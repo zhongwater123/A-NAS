@@ -84,6 +84,12 @@ const domains = {
     name_conflict: "目标位置已有同名项目",
     validation_failed: "名称不符合要求",
   },
+  eink: {
+    device_token_limit: "最多只能登记 10 块墨水屏，先移除一块",
+    validation_failed: "名字要 1–40 个字，不能有控制字符",
+    not_found: "这块墨水屏已不存在，请刷新后重试",
+    forbidden: "只有管理员可以管理墨水屏",
+  },
   media: {
     media_unavailable: "影视中心暂时不可用。",
     media_busy: "设备正在为其他人转码，请稍后再试。",

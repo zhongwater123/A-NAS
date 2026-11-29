@@ -70,6 +70,7 @@ export const searchEntries: SearchEntry[] = [
     keywords: "重置密码 禁用 只读查看 个人空间 私有图库",
     adminOnly: true,
   },
+  { section: "eink", title: "墨水屏", anchor: "eink-screens", keywords: "电子纸 配对 屏 设备令牌", adminOnly: true },
   { section: "web-search", title: "网页搜索开关", anchor: "web-search", keywords: "上网 搜索", adminOnly: true },
   { section: "web-search", title: "种子搜索", anchor: "torrents", keywords: "bt 磁力 下载", adminOnly: true },
   { section: "web-search", title: "搜索引擎", anchor: "engines", adminOnly: true },

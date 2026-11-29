@@ -11,6 +11,7 @@ import {
   ScrollText,
   Search,
   SquareTerminal,
+  Tablet,
   UsersRound,
   Wifi,
   X,
@@ -36,6 +37,7 @@ import { hasNewVersion, useSystemUpdate, waitsForRestart } from "../systemupdate
 import { useToasts } from "../ui/feedback";
 import { AccountSection } from "./AccountSection";
 import { AssistantSection } from "./AssistantSection";
+import { EinkSection } from "./EinkSection";
 import { roleLabel } from "./labels";
 import { type LogsPreset, LogsSection } from "./logs/LogsSection";
 import { NetworkSection } from "./NetworkSection";
@@ -68,7 +70,8 @@ export type SettingsSection =
   | "terminal"
   | "task-manager"
   | "web-search"
-  | "assistant";
+  | "assistant"
+  | "eink";
 
 interface SectionLink {
   id: SettingsSection;
@@ -91,6 +94,7 @@ const sectionGroups: SectionLink[][] = [
     { id: "personalization", label: "个性化", icon: Palette, adminOnly: true },
     { id: "web-search", label: "网页搜索", icon: Globe, adminOnly: true },
     { id: "assistant", label: "VNAS", icon: Bot, adminOnly: true },
+    { id: "eink", label: "墨水屏", icon: Tablet, adminOnly: true },
   ],
   [
     { id: "logs", label: "日志", icon: ScrollText },
@@ -290,6 +294,7 @@ export function SettingsPanel({
               {current === "personalization" && <PersonalizationSection />}
               {current === "web-search" && <WebSearchSection />}
               {current === "network" && <NetworkSection />}
+              {current === "eink" && <EinkSection />}
               {current === "assistant" && <AssistantSection onKeyChange={onAssistantKeyChange} />}
               {current === "users" && (
                 <UsersSection
