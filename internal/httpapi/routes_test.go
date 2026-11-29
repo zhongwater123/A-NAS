@@ -113,9 +113,9 @@ func TestEveryOperationIsRoutedBehindItsPosture(t *testing.T) {
 			if recorder.Code != http.StatusUnauthorized || answerCode(recorder) != "authentication_required" {
 				t.Errorf("%s without a session = %d %s, want 401 authentication_required", name, recorder.Code, recorder.Body.String())
 			}
-			if operation.Extensions["x-anas-posture"] == "agent" {
-				// An agent route takes no session at all: the cookie alone
-				// is refused as no token (ADR 0040).
+			if posture := operation.Extensions["x-anas-posture"]; posture == "agent" || posture == "device" {
+				// An agent or device route takes no session at all: the
+				// cookie alone is refused as no token (ADR 0040, ADR 0041).
 				request := httptest.NewRequest(method, target, strings.NewReader("{}"))
 				request.AddCookie(cookie)
 				recorder = httptest.NewRecorder()
@@ -171,15 +171,28 @@ func TestEveryRouteIsSpecifiedWithItsPosture(t *testing.T) {
 			t.Errorf("route %s %s is %s, but the specification says public = %v", route.Method, route.Pattern, route.Posture, public)
 		}
 		marker := operation.Extensions["x-anas-posture"]
-		if marker != nil && marker != "admin" && marker != "agent" {
-			t.Errorf("operation %s %s has x-anas-posture %v; the values are admin and agent", route.Method, route.Pattern, marker)
-		}
-		if (marker == "admin") != (route.Posture == apiroute.Admin) {
-			t.Errorf("route %s %s is %s, but the specification says x-anas-posture %v", route.Method, route.Pattern, route.Posture, marker)
-		}
 		bearer := operation.Security != nil && len(*operation.Security) == 1 && (*operation.Security)[0]["bearerAuth"] != nil
-		if (marker == "agent") != (route.Posture == apiroute.Agent) || (marker == "agent") != bearer {
-			t.Errorf("route %s %s is %s, but the specification says x-anas-posture %v with bearerAuth = %v", route.Method, route.Pattern, route.Posture, marker, bearer)
+		switch marker {
+		case nil:
+			// Only a session, a mutation or a public route has no marker;
+			// the other postures always name themselves.
+			if route.Posture == apiroute.Admin || route.Posture == apiroute.Agent || route.Posture == apiroute.Device {
+				t.Errorf("route %s %s is %s, but the specification has no x-anas-posture", route.Method, route.Pattern, route.Posture)
+			}
+		case "admin":
+			if route.Posture != apiroute.Admin {
+				t.Errorf("route %s %s is %s, but the specification says x-anas-posture %v", route.Method, route.Pattern, route.Posture, marker)
+			}
+		case "agent":
+			if route.Posture != apiroute.Agent || !bearer {
+				t.Errorf("route %s %s is %s, but the specification says x-anas-posture %v with bearerAuth = %v", route.Method, route.Pattern, route.Posture, marker, bearer)
+			}
+		case "device":
+			if route.Posture != apiroute.Device || !bearer {
+				t.Errorf("route %s %s is %s, but the specification says x-anas-posture %v with bearerAuth = %v", route.Method, route.Pattern, route.Posture, marker, bearer)
+			}
+		default:
+			t.Errorf("operation %s %s has x-anas-posture %v; the values are admin, agent and device", route.Method, route.Pattern, marker)
 		}
 	}
 }
