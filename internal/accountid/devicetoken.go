@@ -14,6 +14,7 @@ import (
 const (
 	// DeviceTokenPrefix starts every device token, so secret scanners and
 	// people can tell one from a session or agent token.
+	//nolint:gosec // G101: a token prefix, not a credential.
 	DeviceTokenPrefix = "anas_dev_"
 	// DeviceTokenIdleLimit ends a token nobody used for this long.
 	DeviceTokenIdleLimit = 90 * 24 * time.Hour
