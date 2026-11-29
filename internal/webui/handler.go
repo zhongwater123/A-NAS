@@ -80,7 +80,7 @@ const desktopPolicy = "default-src 'self'; script-src 'self'; style-src 'self' '
 	"frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/api/") {
+	if forwardsToAPI(r.URL.Path) {
 		// The desktop frames its own file previews, such as PDFs.
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		h.api.ServeHTTP(w, r)
@@ -114,6 +114,18 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// forwardsToAPI tells whether the Product API, not the desktop, answers a
+// path. The ink screen fetches its two frames from the Product Service at
+// fixed paths outside /api/ (ADR 0041), so those two reach the API handler
+// too instead of the desktop's 404.
+func forwardsToAPI(requestPath string) bool {
+	switch requestPath {
+	case "/healthz", "/screen.bin", "/screen-bar.bin":
+		return true
+	}
+	return strings.HasPrefix(requestPath, "/api/")
 }
 
 // pageTabPrefix and a page's ID open that shared page in a tab of its own.

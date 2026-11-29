@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -140,6 +141,41 @@ func TestHandlerKeepsUnknownAPIErrorsAsJSON(t *testing.T) {
 	}
 	if got := recorder.Header().Get("Content-Type"); got != "application/json" {
 		t.Fatalf("Content-Type = %q, want application/json", got)
+	}
+}
+
+// The ink screen fetches its two frames from the Product Service at fixed
+// paths outside /api/ (ADR 0041). The desktop answered them with 404, so a
+// paired screen could be told to refresh and then fail to fetch the frame;
+// the wrapped handler must pass both to the API.
+func TestHandlerForwardsTheScreensFramesToTheProductAPI(t *testing.T) {
+	var forwarded []string
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded = append(forwarded, r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler, err := webui.NewWithOptions(api, webui.Options{})
+	if err != nil {
+		t.Fatalf("NewWithOptions() error = %v", err)
+	}
+	for _, path := range []string{"/screen.bin", "/screen-bar.bin"} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		if got, want := recorder.Code, http.StatusNoContent; got != want {
+			t.Fatalf("%s status = %d, want %d: the frame must reach the Product API", path, got, want)
+		}
+		if got := recorder.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
+			t.Errorf("%s X-Frame-Options = %q, want SAMEORIGIN", path, got)
+		}
+	}
+	if want := []string{"/screen.bin", "/screen-bar.bin"}; !slices.Equal(forwarded, want) {
+		t.Fatalf("API received %v, want %v", forwarded, want)
+	}
+	// A near miss is not a frame and stays the desktop's own 404.
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/screen.binx", nil))
+	if got, want := recorder.Code, http.StatusNotFound; got != want {
+		t.Fatalf("/screen.binx status = %d, want %d", got, want)
 	}
 }
 
