@@ -6265,19 +6265,19 @@ export interface components {
              * @enum {string}
              */
             action: "none" | "partial" | "full";
-            /** @description Why the action was chosen */
+            /** @description Why the action was chosen, in Chinese, for the administrator's logs. */
             reason: string;
             /** @description How many seconds until the screen asks again. */
             next_poll_seconds: number;
             /** @description How many partial refreshes remain before a full refresh is forced. */
             partials_left: number;
-            /** @description True during the night window */
+            /** @description True during the night window, when the screen stays silent. */
             quiet: boolean;
             /** @description The hash of the frame the screen now shows; /screen.bin repeats it as X-Content-Hash. */
             key: string;
             /** @description The server's clock in UTC. */
             server_time: string;
-            /** @description When the screen should ask again */
+            /** @description When the screen should ask again, in UTC. */
             next_at: string;
             /** @description Whether the bottom strip exists. */
             bar: boolean;
