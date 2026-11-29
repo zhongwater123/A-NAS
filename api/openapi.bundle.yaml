@@ -446,6 +446,36 @@ paths:
           $ref: '#/components/responses/ProductError'
         '404':
           $ref: '#/components/responses/ProductError'
+    patch:
+      operationId: renameDeviceToken
+      x-anas-posture: admin
+      description: Rename one screen; its token and poll interval stay. The answer is the screen as the list shows it.
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceTokenRenameRequest'
+      responses:
+        '200':
+          description: The renamed screen
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceTokenUpdated'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
   /api/device/next:
     get:
       operationId: getDeviceNext
@@ -11902,6 +11932,8 @@ components:
           type: string
           format: date-time
           description: Updated at most every 5 minutes; absent until the screen's first call.
+        state:
+          $ref: '#/components/schemas/DeviceState'
     DeviceTokenList:
       type: object
       additionalProperties: false
@@ -18600,6 +18632,62 @@ components:
         token:
           type: string
           description: anas_ws_ and 64 hexadecimal digits. Returned only here; A-NAS keeps its hash.
+    DeviceState:
+      type: object
+      additionalProperties: false
+      required:
+        - battery
+        - charging
+        - usb
+      description: What one screen last reported and when it should ask again (ADR 0041 decision 5). Present once the screen has polled; the settings page shows the battery and 该来没来 from it, never the screen.
+      properties:
+        battery:
+          type: integer
+          minimum: 0
+          maximum: 100
+        millivolts:
+          type: integer
+          minimum: 0
+        charging:
+          type: boolean
+        usb:
+          type: boolean
+        rssi:
+          type: integer
+        firmware:
+          type: string
+        lastSeenAt:
+          type: string
+          format: date-time
+        nextAt:
+          type: string
+          format: date-time
+        lastFailure:
+          type: string
+        wake:
+          type: string
+        reset:
+          type: string
+        awakeMs:
+          type: integer
+          minimum: 0
+    DeviceTokenRenameRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          description: 1–40 characters after trimming, without control characters.
+    DeviceTokenUpdated:
+      type: object
+      additionalProperties: false
+      required:
+        - deviceToken
+      properties:
+        deviceToken:
+          $ref: '#/components/schemas/DeviceToken'
     MissingDisk:
       type: object
       additionalProperties: false

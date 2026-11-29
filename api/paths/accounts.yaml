@@ -156,6 +156,20 @@
       "204": { description: Revoked }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+  patch:
+    operationId: renameDeviceToken
+    x-anas-posture: admin
+    description: >-
+      Rename one screen; its token and poll interval stay. The answer is the screen as the list shows it.
+    parameters:
+      - { name: tokenId, in: path, required: true, schema: { type: string } }
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+    requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/accounts.yaml#/schemas/DeviceTokenRenameRequest" } } } }
+    responses:
+      "200": { description: The renamed screen, content: { application/json: { schema: { $ref: "../components/accounts.yaml#/schemas/DeviceTokenUpdated" } } } }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/profiles:
   get:
     operationId: listProfiles

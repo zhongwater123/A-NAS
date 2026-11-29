@@ -146,6 +146,39 @@ func (s *Service) RevokeDeviceToken(ctx context.Context, actor User, tokenID str
 	return tx.Commit()
 }
 
+// RenameDeviceToken changes the name an administrator gave one screen; its
+// token, poll interval and place in the list stay.
+func (s *Service) RenameDeviceToken(ctx context.Context, actor User, tokenID, name string) (DeviceToken, error) {
+	if !actor.ActiveAdministrator() {
+		return DeviceToken{}, ErrForbidden
+	}
+	name = strings.TrimSpace(name)
+	if !validDeviceTokenName(name) {
+		return DeviceToken{}, fmt.Errorf("%w: name the screen in 1–%d characters", ErrInvalidInput, MaxDeviceTokenName)
+	}
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return DeviceToken{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	token, err := scanDeviceToken(tx.QueryRowContext(ctx,
+		"UPDATE device_tokens SET name = ? WHERE id = ? RETURNING id, name, poll_seconds, created_at, last_used_at",
+		name, tokenID).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DeviceToken{}, ErrDeviceTokenNotFound
+	}
+	if err != nil {
+		return DeviceToken{}, err
+	}
+	if err := s.appendAuditTo(ctx, tx, actor.ID, "device_token_renamed", "device_token", token.ID, token.Name); err != nil {
+		return DeviceToken{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return DeviceToken{}, err
+	}
+	return token, nil
+}
+
 // deviceTokenAttempts is the name device token attempts count under in the
 // sign-in failures: a client that keeps presenting bad tokens waits as one
 // that keeps guessing a password does (#175).

@@ -301,7 +301,8 @@ export interface paths {
         delete: operations["revokeDeviceToken"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** @description Rename one screen; its token and poll interval stay. The answer is the screen as the list shows it. */
+        patch: operations["renameDeviceToken"];
         trace?: never;
     };
     "/api/device/next": {
@@ -6295,6 +6296,7 @@ export interface components {
              * @description Updated at most every 5 minutes; absent until the screen's first call.
              */
             lastUsedAt?: string;
+            state?: components["schemas"]["DeviceState"];
         };
         DeviceTokenList: {
             items: components["schemas"]["DeviceToken"][];
@@ -9026,6 +9028,30 @@ export interface components {
             /** @description anas_ws_ and 64 hexadecimal digits. Returned only here; A-NAS keeps its hash. */
             token: string;
         };
+        /** @description What one screen last reported and when it should ask again (ADR 0041 decision 5). Present once the screen has polled; the settings page shows the battery and 该来没来 from it, never the screen. */
+        DeviceState: {
+            battery: number;
+            millivolts?: number;
+            charging: boolean;
+            usb: boolean;
+            rssi?: number;
+            firmware?: string;
+            /** Format: date-time */
+            lastSeenAt?: string;
+            /** Format: date-time */
+            nextAt?: string;
+            lastFailure?: string;
+            wake?: string;
+            reset?: string;
+            awakeMs?: number;
+        };
+        DeviceTokenRenameRequest: {
+            /** @description 1–40 characters after trimming, without control characters. */
+            name: string;
+        };
+        DeviceTokenUpdated: {
+            deviceToken: components["schemas"]["DeviceToken"];
+        };
         /** @description A disk of the data volume that is not there, as the plan that added it recorded it. */
         MissingDisk: {
             id: components["schemas"]["StableResourceID"];
@@ -10067,6 +10093,9 @@ export type AgentToken = components['schemas']['AgentToken'];
 export type AgentTokenList = components['schemas']['AgentTokenList'];
 export type AgentTokenRequest = components['schemas']['AgentTokenRequest'];
 export type AgentTokenCreated = components['schemas']['AgentTokenCreated'];
+export type DeviceState = components['schemas']['DeviceState'];
+export type DeviceTokenRenameRequest = components['schemas']['DeviceTokenRenameRequest'];
+export type DeviceTokenUpdated = components['schemas']['DeviceTokenUpdated'];
 export type MissingDisk = components['schemas']['MissingDisk'];
 export type PhoneHotspotSettings = components['schemas']['PhoneHotspotSettings'];
 export type PhoneHotspotSettingsChange = components['schemas']['PhoneHotspotSettingsChange'];
@@ -10777,6 +10806,37 @@ export interface operations {
             };
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+        };
+    };
+    renameDeviceToken: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceTokenRenameRequest"];
+            };
+        };
+        responses: {
+            /** @description The renamed screen */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceTokenUpdated"];
+                };
+            };
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
         };
     };
     getDeviceNext: {

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/accountsapi"
 	"github.com/zhongwater123/A-NAS/internal/apiroute"
 	"github.com/zhongwater123/A-NAS/internal/device"
 	"github.com/zhongwater123/A-NAS/internal/httpjson"
@@ -149,6 +151,37 @@ func (h *productHandler) handleDeviceNext(w http.ResponseWriter, r *http.Request
 		Bar:             true,
 		Bin:             binPath(result.Action),
 	})
+}
+
+// deviceState supplies the administrator's screen list with what each screen
+// last reported (ADR 0041 decision 5). Without a device store there is none.
+func (h *productHandler) deviceState(ctx context.Context, tokenID string) (accountsapi.DeviceState, bool, error) {
+	if h.Device == nil {
+		return accountsapi.DeviceState{}, false, nil
+	}
+	state, err := h.Device.State(ctx, tokenID)
+	if err != nil || state == nil {
+		return accountsapi.DeviceState{}, false, err
+	}
+	view := accountsapi.DeviceState{
+		Battery:     state.Report.Battery,
+		Millivolts:  state.Report.Millivolts,
+		Charging:    state.Report.Charging,
+		USB:         state.Report.USB,
+		RSSI:        state.Report.RSSI,
+		Firmware:    state.Report.Firmware,
+		LastFailure: state.Report.Fail,
+		Wake:        state.Report.Wake,
+		Reset:       state.Report.Reset,
+		AwakeMS:     state.Report.AwakeMS,
+	}
+	if !state.LastSeenAt.IsZero() {
+		view.LastSeenAt = state.LastSeenAt.UTC().Format(time.RFC3339)
+	}
+	if !state.NextAt.IsZero() {
+		view.NextAt = state.NextAt.UTC().Format(time.RFC3339)
+	}
+	return view, true, nil
 }
 
 // binPath names the frame the screen fetches after a refresh decision.
