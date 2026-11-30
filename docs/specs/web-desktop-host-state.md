@@ -3,7 +3,7 @@
 状态：implemented；local-console confinement pending
 
 本规格描述 v1.0.0 的只读桌面基线。之后交付的认证、文件、相册、Docker、应用中心、终端、设置与左侧[系统快捷栏](system-rail.md)以各自规格为准，下文“非目标”只适用于该基线。原“资源管理”与“系统设置”窗口已并入[设置](settings.md)。
-更新时间：2026-10-20
+更新时间：2026-11-30
 
 ## 目标
 
@@ -40,6 +40,12 @@
 - Given：设置或其他应用窗口已打开。
 - When：用户拖动、缩放、最小化、恢复、最大化或关闭窗口。
 - Then：窗口在当前浏览器会话中按操作变化；刷新页面后回到默认布局。
+
+### 小屏幕上打开窗口
+
+- Given：浏览器比应用窗口的默认大小小，例如 1024 × 768 或 1366 × 768 的笔记本。
+- When：用户打开一个应用窗口，或在窗口打开时把浏览器缩小。
+- Then：窗口整个留在快捷栏右侧、程序坞上方，与最大化时的边距相同：放得下时只移动位置，放不下时缩小到可用空间，最小 520 × 330；标题栏的最小化、最大化与关闭按钮都在屏幕内。已在屏幕内的窗口不动；手机布局的窗口照常铺满。
 
 ### 点击桌面空白处收起窗口
 
@@ -119,7 +125,7 @@
 ## 关联
 
 - ADR：[Web 桌面技术选择](../adr/0003-use-react-typescript-for-web-desktop.md)
-- 代码：[桌面应用网格](../../web/src/desktop/DesktopGrid.tsx)、[程序坞](../../web/src/desktop/Dock.tsx)、[窗口缩略图](../../web/src/desktop/windowSnapshot.ts)
+- 代码：[桌面应用网格](../../web/src/desktop/DesktopGrid.tsx)、[程序坞](../../web/src/desktop/Dock.tsx)、[窗口缩略图](../../web/src/desktop/windowSnapshot.ts)、[窗口位置与大小](../../web/src/desktop/windows.ts)（测试：[`windows.test.ts`](../../web/src/desktop/windows.test.ts)）
 - ADR：[客户端 REST/OpenAPI](../adr/0002-use-rest-openapi-for-product-clients.md)
 - 运行手册：[部署开发预览](../runbooks/deploy-web-preview-to-experimental-nas.md)
 - 运行手册：[本地控制台](../runbooks/operate-local-kiosk.md)

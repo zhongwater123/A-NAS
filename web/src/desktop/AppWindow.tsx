@@ -6,7 +6,7 @@ import { CodeMissing } from "../ui/lazyCode";
 import { apps } from "./apps";
 import styles from "./desktop.module.css";
 import { WINDOW_ID } from "./windowSnapshot";
-import { MAXIMIZED_INSET, WindowAction, WindowModel } from "./windows";
+import { MAXIMIZED_INSET, MIN_WINDOW, WindowAction, WindowModel } from "./windows";
 
 export function AppWindow({
   model,
@@ -77,8 +77,8 @@ export function AppWindow({
     follow(
       event,
       (moveEvent) => ({
-        width: Math.max(520, origin.width + moveEvent.clientX - origin.pointerX),
-        height: Math.max(330, origin.height + moveEvent.clientY - origin.pointerY),
+        width: Math.max(MIN_WINDOW.width, origin.width + moveEvent.clientX - origin.pointerX),
+        height: Math.max(MIN_WINDOW.height, origin.height + moveEvent.clientY - origin.pointerY),
       }),
       setSizing,
       ({ width, height }) => dispatch({ type: "resize", id: model.id, width, height }),
