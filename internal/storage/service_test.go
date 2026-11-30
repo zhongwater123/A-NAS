@@ -139,14 +139,22 @@ func TestExecutionPlanSurvivesServiceRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	foundSucceeded := false
+	// The activity log names the administrator for the steps they took, so it
+	// says who erased the disks, and the system for the outcome.
+	actors := map[string]string{}
 	for _, event := range audit {
-		if event.Action == "storage.plan.succeeded" {
-			foundSucceeded = true
-		}
+		actors[event.Action] = event.ActorUserID
 	}
-	if !foundSucceeded {
-		t.Fatalf("storage audit = %#v, want succeeded event", audit)
+	want := map[string]string{
+		"storage.plan.planned":   storageAdministrator.ID,
+		"storage.plan.confirmed": storageAdministrator.ID,
+		"storage.plan.running":   storageAdministrator.ID,
+		"storage.plan.succeeded": activity.SystemActor,
+	}
+	for action, actor := range want {
+		if actors[action] != actor {
+			t.Fatalf("storage audit actors = %#v, want %s by %q", actors, action, actor)
+		}
 	}
 }
 

@@ -362,13 +362,13 @@ func (s *Service) PlanVolume(ctx context.Context, actor accounts.User, diskIDs [
 		if pending.State == PlanStatePlanned || pending.State == PlanStateConfirmed {
 			pending.State = PlanStateCancelled
 			s.plans[id] = pending
-			if err := s.savePlanLocked(context.Background(), pending); err != nil {
+			if err := s.savePlanLocked(context.Background(), pending, actor.ID); err != nil {
 				return ExecutionPlan{}, err
 			}
 		}
 	}
 	s.plans[plan.ID] = plan
-	if err := s.savePlanLocked(context.Background(), plan); err != nil {
+	if err := s.savePlanLocked(context.Background(), plan, actor.ID); err != nil {
 		return ExecutionPlan{}, err
 	}
 	return clonePlan(plan), nil
@@ -508,7 +508,7 @@ func (s *Service) ConfirmPlan(ctx context.Context, actor accounts.User, planID, 
 	if !s.now().UTC().Before(plan.ExpiresAt) {
 		plan.State = PlanStateExpired
 		s.plans[planID] = plan
-		_ = s.savePlanLocked(ctx, plan)
+		_ = s.savePlanLocked(ctx, plan, activity.SystemActor)
 		return clonePlan(plan), ErrPlanExpired
 	}
 	if plan.State != PlanStatePlanned {
@@ -519,7 +519,7 @@ func (s *Service) ConfirmPlan(ctx context.Context, actor accounts.User, planID, 
 	}
 	plan.State = PlanStateConfirmed
 	s.plans[planID] = plan
-	if err := s.savePlanLocked(ctx, plan); err != nil {
+	if err := s.savePlanLocked(ctx, plan, actor.ID); err != nil {
 		return ExecutionPlan{}, err
 	}
 	return clonePlan(plan), nil
@@ -549,7 +549,7 @@ func (s *Service) ExecutePlan(ctx context.Context, actor accounts.User, planID s
 		if !s.now().UTC().Before(plan.ExpiresAt) {
 			plan.State = PlanStateExpired
 			s.plans[planID] = plan
-			_ = s.savePlanLocked(ctx, plan)
+			_ = s.savePlanLocked(ctx, plan, activity.SystemActor)
 			s.mu.Unlock()
 			return clonePlan(plan), ErrPlanExpired
 		}
@@ -571,7 +571,7 @@ func (s *Service) ExecutePlan(ctx context.Context, actor accounts.User, planID s
 	}
 	plan.State, plan.Step, plan.Failure = PlanStateRunning, "", ""
 	s.plans[planID] = plan
-	if err := s.savePlanLocked(ctx, plan); err != nil {
+	if err := s.savePlanLocked(ctx, plan, actor.ID); err != nil {
 		s.mu.Unlock()
 		return ExecutionPlan{}, err
 	}
@@ -676,7 +676,7 @@ func (s *Service) CancelPlan(ctx context.Context, actor accounts.User, planID st
 	}
 	plan.State = PlanStateCancelled
 	s.plans[planID] = plan
-	if err := s.savePlanLocked(ctx, plan); err != nil {
+	if err := s.savePlanLocked(ctx, plan, actor.ID); err != nil {
 		return ExecutionPlan{}, err
 	}
 	return clonePlan(plan), nil
@@ -707,7 +707,7 @@ func (s *Service) stopped(planID string, step OperationStep, cause error) (Execu
 	}
 	plan.State, plan.Step, plan.Failure = PlanStateNeedsAttention, step, cause.Error()
 	s.plans[planID] = plan
-	_ = s.savePlanLocked(context.Background(), plan)
+	_ = s.savePlanLocked(context.Background(), plan, activity.SystemActor)
 	s.mu.Unlock()
 	return clonePlan(plan), fmt.Errorf("%w: %v", ErrOperationAttention, cause)
 }
@@ -986,7 +986,11 @@ func (s *Service) loadPlans(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) savePlanLocked(ctx context.Context, plan ExecutionPlan) error {
+// savePlanLocked stores the plan and logs its new state as the actor's doing:
+// the administrator who planned, confirmed, started or cancelled it, or
+// activity.SystemActor when the service did it on its own (the plan expired,
+// ran into trouble or finished).
+func (s *Service) savePlanLocked(ctx context.Context, plan ExecutionPlan, actorID string) error {
 	if s.store == nil {
 		return nil
 	}
@@ -1001,7 +1005,7 @@ ON CONFLICT(id) DO UPDATE SET document_json=excluded.document_json, updated_at=e
 	if err == nil {
 		_, err = s.store.db.ExecContext(ctx, `INSERT INTO audit_events
 (id, actor_user_id, action, resource_type, resource_id, occurred_at, detail) VALUES(?,?,?,?,?,?,?)`,
-			"audit:"+strings.TrimPrefix(randomID(), "plan:"), "system", "storage.plan."+string(plan.State), "storage_plan", plan.ID,
+			"audit:"+strings.TrimPrefix(randomID(), "plan:"), actorID, "storage.plan."+string(plan.State), "storage_plan", plan.ID,
 			sqlitedb.FormatTime(s.now()), plan.Failure)
 	}
 	return err
