@@ -127,9 +127,11 @@ export function PageView({
     );
   }
 
+  // Another version opens where the reader was, or at what it changed; the
+  // one already shown stays as it is.
   const show = (next: Load) => {
     if (next.version === page.latest.version) setIncoming(undefined);
-    setLoad(next);
+    if (next.version !== load.version || next.highlight) setLoad({ scroll: scrollY, ...next });
   };
   return (
     <Viewer
@@ -357,7 +359,12 @@ function Viewer({
           {incoming && !picking && (
             <div className={`${styles.wsFloat} ${styles.news}`} role="status">
               <span title={arrivalText(incoming)}>{arrivalText(incoming)}</span>
-              <button type="button" className={styles.wsLink} onClick={() => onShow({ version: incoming.version })}>
+              {/* Shown when asked, it points at what it changed, as the reader's own version does. */}
+              <button
+                type="button"
+                className={styles.wsLink}
+                onClick={() => onShow({ version: incoming.version, highlight: incoming.changed })}
+              >
                 查看
               </button>
               <button type="button" className={styles.wsNoticeClose} aria-label="关闭提示" onClick={onDismiss}>
