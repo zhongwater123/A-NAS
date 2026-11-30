@@ -3,6 +3,7 @@ import { ErrorInfo, ReactNode, PointerEvent as ReactPointerEvent, useState } fro
 import { ErrorBoundary, type FallbackProps } from "react-error-boundary";
 
 import { CodeMissing } from "../ui/lazyCode";
+import { phoneLayout } from "../ui/usePhoneLayout";
 import { apps } from "./apps";
 import styles from "./desktop.module.css";
 import { WINDOW_ID } from "./windowSnapshot";
@@ -110,7 +111,16 @@ export function AppWindow({
       aria-label={title}
       onPointerDown={() => dispatch({ type: "focus", id: model.id })}
     >
-      <div className={styles.windowTitlebar} onPointerDown={beginDrag}>
+      {/* A double click on the title bar maximizes and restores, as on a computer's desktop; the
+          maximize button stays the way in for the keyboard. A phone's windows already fill the screen. */}
+      <div
+        className={styles.windowTitlebar}
+        onPointerDown={beginDrag}
+        onDoubleClick={(event) => {
+          if (phoneLayout() || (event.target as HTMLElement).closest("button")) return;
+          dispatch({ type: "maximize", id: model.id });
+        }}
+      >
         <div className={styles.windowTitle}>
           <span className={`${styles.windowAppIcon}${lightTitle ? ` ${styles.light}` : ""}`}>
             <Icon size={17} />
