@@ -38,14 +38,14 @@ export function FileStatusBar({
     ? Math.round((uploadsHere.reduce((sum, upload) => sum + upload.transferred, 0) / uploadBytes) * 100)
     : 0;
   const uploadAttention = uploadsHere.some((upload) => upload.phase === "conflict" || upload.phase === "waiting");
+  const counts = [
+    resourceCount && `${resourceCount} 个应用资源`,
+    directoryCount && `${directoryCount} 个文件夹`,
+    fileCount && `${fileCount} 个文件`,
+  ].filter(Boolean);
   return (
     <footer className={styles.fileStatusBar}>
-      <span>
-        {resourceCount ? `${resourceCount} 个应用资源，` : ""}
-        {directoryCount ? `${directoryCount} 个文件夹` : ""}
-        {directoryCount && fileCount ? "，" : ""}
-        {fileCount ? `${fileCount} 个文件` : !directoryCount && !resourceCount ? "0 个项目" : ""}
-      </span>
+      <span>{counts.length ? counts.join("，") : "0 个项目"}</span>
       <span>{filtered && `已筛选 ${shown.length}/${total} 项`}</span>
       <span>{totalSize > 0 && `文件共 ${formatBytes(totalSize)}`}</span>
       {uploadsHere.length > 0 && (

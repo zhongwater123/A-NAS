@@ -543,6 +543,41 @@ describe("file manager", () => {
     fireEvent.pointerUp(window, { clientX: 10, clientY: 150 });
   });
 
+  it("counts what the folder shows and details only what the type line leaves out", async () => {
+    serve({ spaces: [ownSpace], entries: [] });
+    const { unmount } = renderFiles();
+    expect(await screen.findByText("3 个应用资源")).toBeTruthy();
+    unmount();
+
+    serve({
+      spaces: [ownSpace],
+      entries: [
+        folder("家庭", { id: "file:folder", spaceId: ownSpace.id, modifiedAt: "2026-10-07T10:00:00Z" }),
+        entry("A.txt", { id: "file:a", spaceId: ownSpace.id, sizeBytes: 2048 }),
+      ],
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    expect(await screen.findByText("3 个应用资源，1 个文件夹，1 个文件")).toBeTruthy();
+    const details = () => within(screen.getByRole("complementary", { name: "详细信息" }));
+    const terms = () =>
+      details()
+        .queryAllByRole("term")
+        .map((term) => term.textContent);
+
+    await user.click(screen.getByRole("row", { name: /家庭/ }));
+    expect(terms()).toEqual(["所在位置", "修改时间"]);
+    expect(details().getAllByText("文件夹")).toHaveLength(1);
+
+    await user.click(screen.getByRole("row", { name: /A\.txt/ }));
+    expect(terms()).toContain("大小");
+    expect(terms()).not.toContain("资源类型");
+    expect(details().getByText("2.0 KiB")).toBeTruthy();
+
+    await user.click(screen.getByRole("row", { name: /图库/ }));
+    expect(terms()).toEqual(["资源类型", "内容", "所在位置"]);
+  });
+
   it("previews an image file in the details pane", async () => {
     serve({
       spaces: [ownSpace],

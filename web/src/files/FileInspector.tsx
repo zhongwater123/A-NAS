@@ -67,10 +67,21 @@ export function FileInspector({
             <h3>{item.name}</h3>
             <p>{item.type}</p>
             <dl>
-              <dt>资源类型</dt>
-              <dd>{item.kind === "resource" ? "应用资源" : item.type}</dd>
-              <dt>内容</dt>
-              <dd>{item.kind === "file" ? formatBytes(item.sizeBytes) : item.detail}</dd>
+              {/* The type is the line under the name; a row says only what that line does not. */}
+              {item.kind === "resource" && (
+                <>
+                  <dt>资源类型</dt>
+                  <dd>应用资源</dd>
+                  <dt>内容</dt>
+                  <dd>{item.detail}</dd>
+                </>
+              )}
+              {item.kind === "file" && (
+                <>
+                  <dt>大小</dt>
+                  <dd>{formatBytes(item.sizeBytes)}</dd>
+                </>
+              )}
               <dt>所在位置</dt>
               <dd>{location}</dd>
               {item.modifiedAt && (
