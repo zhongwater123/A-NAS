@@ -1,4 +1,4 @@
-package workspace
+package workspace // experiment: a change in a package that others import
 
 import (
 	"context"
