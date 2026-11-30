@@ -1,5 +1,5 @@
 import { Pencil, Trash2 } from "lucide-react";
-import { FormEvent } from "react";
+import { FormEvent, useEffect, useRef } from "react";
 
 import type { FileEntry } from "../api.generated";
 import styles from "./files.module.css";
@@ -47,18 +47,40 @@ export function DeleteDialog({
   );
 }
 
-// RenameDialog asks for an item's new name.
+// The part of a name a rename selects first: a file's name without its
+// extension, as file managers do, so typing keeps ".jpg"; a folder's whole name.
+export function renameSelection(entry: FileEntry): [number, number] {
+  const dot = entry.kind === "directory" ? -1 : entry.name.lastIndexOf(".");
+  return [0, dot > 0 ? dot : entry.name.length];
+}
+
+// RenameDialog asks for an item's new name. Its error, a name the rules or
+// the server refused, shows in the dialog: the panel's banner is behind it.
 export function RenameDialog({
   entry,
   busy,
+  error,
   onCancel,
+  onEdit,
   onSubmit,
 }: {
   entry: FileEntry;
   busy: boolean;
+  error?: string;
   onCancel: () => void;
+  // The name changed after an error.
+  onEdit: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    input.current?.focus();
+    input.current?.setSelectionRange(...renameSelection(entry));
+  }, [entry]);
+  // After a refused name, typing goes back into the name, not the 保存 button.
+  useEffect(() => {
+    if (error) input.current?.focus();
+  }, [error]);
   return (
     <div className={styles.fileDialogBackdrop}>
       <form className={styles.fileRenameDialog} aria-label={`重命名 ${entry.name}`} onSubmit={onSubmit}>
@@ -68,7 +90,23 @@ export function RenameDialog({
         <div>
           <h3>重命名</h3>
           <p>为“{entry.name}”输入新名称。</p>
-          <input autoFocus name="name" aria-label="新名称" defaultValue={entry.name} required />
+          <input
+            ref={input}
+            name="name"
+            aria-label="新名称"
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "file-rename-error" : undefined}
+            defaultValue={entry.name}
+            required
+            onChange={() => {
+              if (error) onEdit();
+            }}
+          />
+          {error && (
+            <p className={styles.fileRenameError} id="file-rename-error" role="alert">
+              {error}
+            </p>
+          )}
         </div>
         <footer>
           <button type="button" disabled={busy} onClick={onCancel}>

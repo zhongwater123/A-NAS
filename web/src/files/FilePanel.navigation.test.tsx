@@ -98,4 +98,33 @@ describe("file operations across navigation", () => {
       expect(writes.moves).toEqual([{ fileId: "file:a", parentId: parentId ?? "", name: "renamed.bin" }]),
     );
   });
+
+  it("selects the name before its extension and keeps a refused name's error in the dialog", async () => {
+    const writes = fileWrites();
+    serve({ spaces: [space] });
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", ({ response }) => response(200).json({ items: [file] })),
+      ...writes.handlers,
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await user.click(await screen.findByRole("row", { name: /A.bin/ }));
+    await user.click(screen.getByRole("button", { name: "重命名" }));
+    const form = screen.getByRole("form", { name: "重命名 A.bin" });
+    const input = within(form).getByLabelText<HTMLInputElement>("新名称");
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 1]);
+
+    // Typing replaces the selection and keeps the extension.
+    await user.keyboard("a/b");
+    expect(input.value).toBe("a/b.bin");
+    await user.click(within(form).getByRole("button", { name: "保存" }));
+    // The panel's banner lies behind the dialog's backdrop: the dialog says it.
+    expect(within(form).getByRole("alert").textContent).toMatch(/名称不能包含/);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(writes.moves).toEqual([]);
+
+    await user.keyboard("{Backspace}");
+    expect(within(form).queryByRole("alert")).toBeNull();
+  });
 });

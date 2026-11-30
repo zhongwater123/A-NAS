@@ -110,6 +110,8 @@ export function FilePanel({
   const [activity, setActivity] = useState("");
   const [creatingDirectory, setCreatingDirectory] = useState(false);
   const [renaming, setRenaming] = useState<FileEntry>();
+  // What was wrong with the name typed in the rename dialog.
+  const [renameError, setRenameError] = useState("");
   const [pendingDelete, setPendingDelete] = useState<FileEntry[]>();
   // The file whose snapshot versions 历史版本 shows.
   const [versionsOf, setVersionsOf] = useState<FileEntry>();
@@ -451,7 +453,7 @@ export function FilePanel({
     const name = String(new FormData(event.currentTarget).get("name"));
     const problem = name === renaming.name ? undefined : nameProblem(name);
     if (problem) {
-      setError(problem);
+      setRenameError(problem);
       return;
     }
     setActivity(`正在重命名“${renaming.name}”…`);
@@ -462,7 +464,7 @@ export function FilePanel({
       setSelectedItemIDs([]);
       reload();
     } catch (caught) {
-      setError(messageOf(caught));
+      setRenameError(messageOf(caught));
     } finally {
       setActivity("");
     }
@@ -489,7 +491,10 @@ export function FilePanel({
     copy: () => setClipboard({ entries: can.entries, mode: "copy" }),
     paste: () => void pasteEntry(),
     download: () => download(can.entries),
-    rename: () => setRenaming(selectedEntry),
+    rename: () => {
+      setRenameError("");
+      setRenaming(selectedEntry);
+    },
     versions: () => setVersionsOf(selectedEntry),
     pin: togglePinned,
     remove: () => setPendingDelete(can.entries),
@@ -718,7 +723,9 @@ export function FilePanel({
         <RenameDialog
           entry={renaming}
           busy={Boolean(activity)}
+          error={renameError}
           onCancel={() => setRenaming(undefined)}
+          onEdit={() => setRenameError("")}
           onSubmit={(event) => void renameEntry(event)}
         />
       )}
