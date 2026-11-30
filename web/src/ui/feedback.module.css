@@ -8,6 +8,10 @@
     display: grid;
     justify-items: center;
     gap: 8px;
+    /* From left: 50% alone the stack would shrink to the half of the window
+       right of its centre: on a phone “已上传“…”” broke over four lines. */
+    width: max-content;
+    max-width: calc(100% - 24px);
     transform: translateX(-50%);
     pointer-events: none;
   }
