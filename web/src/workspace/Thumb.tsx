@@ -12,7 +12,8 @@ const liveLimit = 2 << 20;
 // version in a frame laid out 1280 px wide and scaled to the sheet. The frame
 // is sandboxed with nothing allowed, so no script of the page runs before a
 // member opens it (ADR 0040); what a page draws only with scripts is missing
-// here. It is decoration: the sheet's link names the page.
+// here. It is decoration: the sheet's link names the page. It shows the top
+// of the page without the scrollbar a taller page would have.
 export function Thumb({ page }: { page: WorkspacePageSummary }) {
   const src = viewURL(page.id, page.latest.version);
   const [loaded, setLoaded] = useState<string>();
@@ -32,6 +33,7 @@ export function Thumb({ page }: { page: WorkspacePageSummary }) {
         src={src}
         title={`缩略图：${page.title}`}
         sandbox=""
+        scrolling="no"
         loading="lazy"
         tabIndex={-1}
         aria-hidden="true"

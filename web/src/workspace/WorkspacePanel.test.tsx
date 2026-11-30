@@ -60,6 +60,8 @@ describe("共享工作区", () => {
     expect(sheet.getAttribute("src")).toBe("/api/v1/workspace/pages/page_prd/versions/2/view");
     // Nothing allowed: a page's scripts run only once a member opens it.
     expect(sheet.getAttribute("sandbox")).toBe("");
+    // A tall page shows its top, with no scrollbar down the sheet's edge.
+    expect(sheet.getAttribute("scrolling")).toBe("no");
   });
 
   it("narrows the pages to those whose title has the words searched for", async () => {
