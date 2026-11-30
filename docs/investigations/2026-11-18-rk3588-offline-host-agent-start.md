@@ -1,7 +1,7 @@
 # RK3588 未联网重启后 Host Agent 缺运行目录
 
 状态：resolved
-更新时间：2026-11-18
+更新时间：2026-11-30
 
 ## 症状与影响
 
@@ -34,12 +34,12 @@
 
 ## 后续工作
 
-- 把创建运行目录的责任纳入正式产品包或根镜像并补无网线启动测试；当前修复仅为本板配置，不声称其他设备已修复。
-- 这个缺陷可能不限于 ARM。2026-11-30 只读核对发现：`main` 的 [Host Agent 单元](../../deploy/systemd/system/anas-host-agent.service)仍对 smbd 只用 `Wants=`，`ReadWritePaths` 中的 `/run/samba` 不带 `-` 前缀；实验 NAS 上的 smbd 同样会在 `ExecStartPre` 中等 IPv4，且没有创建 `/run/samba` 的 tmpfiles 规则。由此推断，x86 上不接网线冷启动也可能出现同样的失败，但尚未在 x86 上复现。
+- 产品包已在 2026-11-30 修复（[#717](https://github.com/zhongwater123/A-NAS/pull/717)）：`a-nas` 包的 [tmpfiles 规则](../../deploy/tmpfiles.d/a-nas.conf)在开机时创建 `/run/samba`，[Host Agent 单元](../../deploy/systemd/system/anas-host-agent.service)改为 `-/run/samba`，系统测试补了 smbd 等不到地址时 Host Agent 照常启动的检查。这个缺陷与架构无关，已在 amd64 测试镜像中复现，见[调查](2026-11-30-host-agent-needs-run-samba-before-smbd.md)；本板 `/etc/tmpfiles.d/anas-rk3588-runtime.conf` 的去留写在那篇调查的后续工作中。
 - 厂商 `bootanim.service` 与 `rkaiq_3A.service` 在启动中另有失败，本调查没有停用它们，也不把它们冒充已修。
 
 ## 关联
 
-- [Host Agent 单元](../../deploy/systemd/system/anas-host-agent.service)
+- [Host Agent 单元](../../deploy/systemd/system/anas-host-agent.service)、[产品的 tmpfiles 规则](../../deploy/tmpfiles.d/a-nas.conf)
+- [产品包的修复：smbd 没起来时 Host Agent 也起不来](2026-11-30-host-agent-needs-run-samba-before-smbd.md)
 - [五寸屏部署、回滚与验收](../runbooks/adapt-rk3588-five-inch-display.md)
 - [RK3588 部署状态](../research/rk3588-deployment-feasibility-2026-11.md)
