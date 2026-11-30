@@ -243,7 +243,11 @@ it("saves a subset in a writable folder and reloads persisted jobs after reopeni
   server.use(
     ...sharesHandlers({ received: [tree], jobs }),
     ...filesHandlers({
-      spaces: [{ id: "readonly", name: "只读资料", kind: "shared", writable: false, createdAt: sharedAt }, mine],
+      spaces: [
+        { id: "readonly", name: "只读资料", kind: "shared", writable: false, createdAt: sharedAt },
+        mine,
+        { id: "space:shared", name: "Shared", kind: "shared", writable: true, createdAt: sharedAt },
+      ],
       entries: [
         {
           id: "destination",
@@ -269,6 +273,9 @@ it("saves a subset in a writable folder and reloads persisted jobs after reopeni
   await user.click(screen.getByRole("button", { name: "保存所选 1 项" }));
   const picker = await screen.findByRole("dialog", { name: "保存到我的空间" });
   expect(within(picker).queryByText("只读资料")).toBeNull();
+  // Named as in the file manager, not by the space's stored name.
+  expect(within(picker).getByRole("button", { name: "共享空间" })).toBeTruthy();
+  expect(within(picker).queryByText("Shared")).toBeNull();
   await user.click(await within(picker).findByRole("button", { name: "收件箱" }));
   await waitFor(() =>
     expect(within(picker).getByRole("button", { name: "保存到此文件夹" }).hasAttribute("disabled")).toBe(false),
