@@ -77,7 +77,7 @@ func (h *productHandler) table() []apiroute.Route {
 		accountsapi.NewUsers(h.Accounts, logger),
 		accountsapi.NewProfiles(h.Accounts, h.pictures, logger),
 		accountsapi.NewAgentTokens(h.Accounts, logger),
-		accountsapi.NewDeviceTokens(h.Accounts, h.deviceState, logger),
+		accountsapi.NewDeviceTokens(h.Accounts, h, logger),
 		storageapi.New(h.Storage, logger),
 		filesapi.New(h.Files, h.FilesChanged, logger),
 		filepreviewapi.New(h.FilePreviews, logger),

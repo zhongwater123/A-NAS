@@ -155,7 +155,7 @@ func (h *productHandler) handleDeviceNext(w http.ResponseWriter, r *http.Request
 
 // deviceState supplies the administrator's screen list with what each screen
 // last reported (ADR 0041 decision 5). Without a device store there is none.
-func (h *productHandler) deviceState(ctx context.Context, tokenID string) (accountsapi.DeviceState, bool, error) {
+func (h *productHandler) DeviceState(ctx context.Context, tokenID string) (accountsapi.DeviceState, bool, error) {
 	if h.Device == nil {
 		return accountsapi.DeviceState{}, false, nil
 	}
