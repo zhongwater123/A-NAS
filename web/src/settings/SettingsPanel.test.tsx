@@ -807,6 +807,25 @@ describe("Settings", () => {
     expect(screen.queryByRole("region", { name: "设置硬盘用途" })).toBeNull();
   });
 
+  it("counts the disks of one model in the last warning before erasing", async () => {
+    const disk = storagePlan("plan:pair").disks![0];
+    serve({
+      plan: storagePlan("plan:pair", {
+        layout: "mirror",
+        disks: [disk, { ...disk, id: "disk:fake-data-02", fingerprint: "plan:pair-second" }],
+        confirmationPhrase: "ERASE data-01 data-02",
+      }),
+    });
+    const user = userEvent.setup();
+    renderSettings();
+    await openSection(user, "存储");
+    await user.click(await screen.findByRole("button", { name: "初始化数据卷…" }));
+    await user.click(screen.getByRole("button", { name: "生成格式化计划" }));
+    await user.type(await screen.findByLabelText(/输入确认短语/), "ERASE data-01 data-02");
+    await user.click(screen.getByRole("button", { name: "确认计划" }));
+    expect(await screen.findByText(/^2 块 A-NAS Fake HDD 上的全部分区和数据将被永久清除/)).toBeTruthy();
+  });
+
   it("leaves the wizard by cancelling a plan that has not run", async () => {
     const storage = serve({ plan: storagePlan("plan:leave") });
     const user = userEvent.setup();

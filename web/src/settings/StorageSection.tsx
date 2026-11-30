@@ -1149,7 +1149,7 @@ function PlanReview({
       signature.label ? `${signature.type}（${signature.label}）` : signature.type,
     ),
   );
-  const models = disks.map((disk) => disk.model).join("、");
+  const models = diskModels(disks);
   return (
     <>
       <h4 className={styles.wizTitle}>破坏性操作计划</h4>
@@ -1299,6 +1299,15 @@ function replacementLead(missing: MissingDisk[], needed: number): string {
   const size = needed > 0 ? `不小于 ${formatBytes(needed)} 的` : "";
   if (!missing.length) return `选择一块${size}硬盘替换缺少的硬盘：`;
   return `替换缺少的${missing.map(missingName).join("、")}。选择一块${size}硬盘：`;
+}
+
+// diskModels names the disks a plan erases by model, counting the ones of the
+// same model, as "2 块 ST500DM002": a mirror is usually two of a kind, and
+// "ST500DM002、ST500DM002" read like one disk named twice.
+function diskModels(disks: { model: string }[]): string {
+  const counts = new Map<string, number>();
+  for (const disk of disks) counts.set(disk.model, (counts.get(disk.model) ?? 0) + 1);
+  return [...counts].map(([model, count]) => (count > 1 ? `${count} 块 ${model}` : model)).join("、");
 }
 
 function missingName(disk: MissingDisk): string {
