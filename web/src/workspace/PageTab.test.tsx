@@ -275,12 +275,17 @@ describe("共享页面的标签页", () => {
     expect(screen.getByText("SecurityError: localStorage")).toBeTruthy();
   });
 
-  it("says so when the page is deleted while it is open", async () => {
+  it("says so when the page is deleted while it is open, and shows it again once it is restored", async () => {
     render(<PageTab pageId="page_prd" />);
     await frame();
+    const [page] = store.pages;
     store.pages = [];
     expect(await screen.findByText("这个页面已被删除", undefined, { timeout: 6_000 })).toBeTruthy();
     expect(screen.queryByTitle(/^页面：/)).toBeNull();
+    // Taken back out of the trash (撤销 on the deleter's toast), it comes back.
+    store.pages = [page];
+    expect(await screen.findByTitle("页面：家庭相册分享 PRD", undefined, { timeout: 6_000 })).toBeTruthy();
+    expect(screen.queryByText("这个页面已被删除")).toBeNull();
   });
 
   it("empties itself when an administrator takes the member out", async () => {
