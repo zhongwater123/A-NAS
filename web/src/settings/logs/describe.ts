@@ -243,6 +243,16 @@ const familyActions: Record<string, string> = {
   "family.todo_snoozed": "推迟了待办",
 };
 
+// The to-do events with the to-do's title in the sentence.
+const todoNamed: Record<string, (title: Part) => Part[]> = {
+  "family.todo_added": (title) => ["新建了待办", title],
+  "family.todo_updated": (title) => ["修改了待办", title],
+  "family.todo_done": (title) => ["把待办", title, "标为已处理"],
+  "family.todo_ignored": (title) => ["忽略了待办", title],
+  "family.todo_reopened": (title) => ["重新打开了待办", title],
+  "family.todo_snoozed": (title) => ["推迟了待办", title],
+};
+
 // describeSystemUpdate: an administrator's request, such as
 // system.update.install, or an outcome the update service recorded, such as
 // system.update.result.updated, whose actor is the system and whose detail
@@ -319,6 +329,10 @@ export function describeActivity(event: ActivityEvent, viewerId: string): Descri
       detail.reason ? `原因：${detail.reason}` : "",
       detail.expiresAt ? `${formatDateTime(detail.expiresAt)} 自动结束` : "",
     ].filter(Boolean);
+  // A to-do's events keep its title as their detail (docs/specs/family-todos.md); the
+  // other family events keep ids and kinds there, which are not for reading.
+  if (todoNamed[event.action] && event.detail)
+    return { parts: [actor, ...todoNamed[event.action](name(event.detail))], meta: [] };
   if (familyActions[event.action]) return { parts: [actor, familyActions[event.action]], meta: [] };
   if (workspaceActions[event.action])
     return { parts: [actor, workspaceActions[event.action]], meta: event.detail ? [event.detail] : [] };
