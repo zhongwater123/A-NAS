@@ -112,6 +112,24 @@ describe("共享工作区", () => {
     expect(store.uploads.map((upload) => upload.name)).toEqual(["甲.html", "乙.html", "丙.html"]);
   });
 
+  it("says why a file cannot be a page before sending it", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<WorkspacePanel userId={reader.id} admin={false} />);
+    const prd = await row("家庭相册分享 PRD");
+    const input = container.querySelector<HTMLInputElement>('header input[type="file"]');
+    // “需求” saved as GBK, as older Windows editors do.
+    const gbk = new File([new Uint8Array([0x3c, 0x70, 0x3e, 0xd0, 0xe8, 0xc7, 0xf3])], "需求.html", { type: "text/html" });
+    await user.upload(input as HTMLInputElement, [new File([], "空.html", { type: "text/html" }), gbk]);
+    expect(await screen.findByText("“空.html”是空文件")).toBeTruthy();
+    expect(await screen.findByText("“需求.html”不是 UTF-8 编码：在编辑器里另存为 UTF-8 再上传")).toBeTruthy();
+    // A new version is checked the same way.
+    await user.click(within(prd).getByRole("button", { name: "更多操作：家庭相册分享 PRD" }));
+    await user.click(await screen.findByRole("menuitem", { name: "上传新版本…" }));
+    await user.upload(prd.querySelector<HTMLInputElement>('input[type="file"]') as HTMLInputElement, gbk);
+    await waitFor(() => expect(screen.getAllByText(/“需求.html”不是 UTF-8 编码/)).toHaveLength(2));
+    expect(store.uploads).toEqual([]);
+  });
+
   it("takes the drop hint away when the file is dragged out of the window or the drag is given up", async () => {
     render(<WorkspacePanel userId={reader.id} admin={false} />);
     const sheet = await row("家庭相册分享 PRD");

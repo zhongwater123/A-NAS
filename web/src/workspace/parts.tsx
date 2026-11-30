@@ -28,6 +28,24 @@ export function acceptHTML(files: File[], toast: Kit["toast"]): File[] {
   return pages;
 }
 
+// The service keeps a page of at most 20 MiB that reads as UTF-8
+// (internal/workspace checkContent).
+const maxPageBytes = 20 << 20;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+// refusal is why the service would refuse a file as a page, said before the
+// file is sent and naming what to do; undefined when it would take it.
+export async function refusal(file: File): Promise<string | undefined> {
+  if (!file.size) return `“${file.name}”是空文件`;
+  if (file.size > maxPageBytes) return `“${file.name}”超过 20 MB`;
+  try {
+    utf8.decode(await file.arrayBuffer());
+  } catch {
+    return `“${file.name}”不是 UTF-8 编码：在编辑器里另存为 UTF-8 再上传`;
+  }
+  return undefined;
+}
+
 // HTMLPicker is the hidden input behind an upload button: one HTML file, or
 // several when each becomes a page of its own.
 export function HTMLPicker({

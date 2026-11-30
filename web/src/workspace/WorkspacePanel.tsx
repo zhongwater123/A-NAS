@@ -28,7 +28,7 @@ import { ConnectAgent } from "./ConnectAgent";
 import type { Kit } from "./kit";
 import { Members } from "./Members";
 import { Presence } from "./Presence";
-import { acceptHTML, Failed, HTMLPicker } from "./parts";
+import { acceptHTML, Failed, HTMLPicker, refusal } from "./parts";
 import { WorkspaceQueries } from "./queries";
 import { Thumb } from "./Thumb";
 import { Trash } from "./Trash";
@@ -88,6 +88,11 @@ function Workspace({ userId, admin }: { userId: string; admin: boolean }) {
     setUploading(true);
     try {
       for (const file of files) {
+        const refused = await refusal(file);
+        if (refused) {
+          toast({ text: refused, tone: "error" });
+          continue;
+        }
         try {
           const page = await createPage(file);
           refresh();
@@ -377,7 +382,11 @@ function PageCard({
         ref={upload}
         disabled={busy}
         toast={kit.toast}
-        onFiles={([file]) => void uploadVersion(file, page.latest.version)}
+        onFiles={([file]) =>
+          void refusal(file).then((refused) =>
+            refused ? kit.toast({ text: refused, tone: "error" }) : uploadVersion(file, page.latest.version),
+          )
+        }
       />
     </li>
   );
