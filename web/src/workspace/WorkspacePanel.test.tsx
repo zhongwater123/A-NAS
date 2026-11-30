@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -95,6 +95,39 @@ describe("共享工作区", () => {
     const toast = (await screen.findByText("已上传“新的 PRD”")).parentElement as HTMLElement;
     await user.click(within(toast).getByRole("button", { name: "打开" }));
     expect(open).toHaveBeenCalledWith("/workspace/page_3", "anas-workspace-page_3");
+  });
+
+  it("makes each HTML file chosen or dropped a page of its own", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<WorkspacePanel userId={reader.id} admin={false} />);
+    await row("家庭相册分享 PRD");
+    const input = container.querySelector<HTMLInputElement>('header input[type="file"]');
+    await user.upload(input as HTMLInputElement, [html("甲"), html("乙")]);
+    await screen.findByText("已上传“乙”");
+    const panel = screen.getByRole("searchbox", { name: "搜索页面" }).closest("header")?.parentElement as HTMLElement;
+    const notes = new File(["notes"], "notes.txt", { type: "text/plain" });
+    fireEvent.drop(panel, { dataTransfer: { files: [html("丙"), notes], types: ["Files"] } });
+    await screen.findByText("已上传“丙”");
+    expect(screen.getByText("只能上传 .html 文件")).toBeTruthy();
+    expect(store.uploads.map((upload) => upload.name)).toEqual(["甲.html", "乙.html", "丙.html"]);
+  });
+
+  it("takes the drop hint away when the file is dragged out of the window or the drag is given up", async () => {
+    render(<WorkspacePanel userId={reader.id} admin={false} />);
+    const sheet = await row("家庭相册分享 PRD");
+    const panel = screen.getByRole("searchbox", { name: "搜索页面" }).closest("header")?.parentElement as HTMLElement;
+    const drag = { dataTransfer: { files: [], types: ["Files"] } };
+    // Into the window, then onto a sheet: the window is left for a part of itself.
+    fireEvent.dragEnter(panel, drag);
+    fireEvent.dragEnter(sheet, drag);
+    fireEvent.dragLeave(panel, drag);
+    expect(screen.getByText("松开以上传为新页面")).toBeTruthy();
+    // Off the sheet and out of the window, or given up where it is.
+    fireEvent.dragLeave(sheet, drag);
+    expect(screen.queryByText("松开以上传为新页面")).toBeNull();
+    // Something other than files, such as text from the page, is no upload.
+    fireEvent.dragEnter(panel, { dataTransfer: { files: [], types: ["text/plain"] } });
+    expect(screen.queryByText("松开以上传为新页面")).toBeNull();
   });
 
   it("shows on each row whose agent is at work and who else has it open", async () => {

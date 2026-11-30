@@ -76,40 +76,54 @@ function Workspace({ userId, admin }: { userId: string; admin: boolean }) {
   const [dialogOpen, setDialogOpen] = useState<"connect" | "members" | "trash">();
   const [uploading, setUploading] = useState(false);
   const [dropping, setDropping] = useState(false);
+  // inside counts the window's parts a dragged file is over: the drag leaves
+  // the window, or is given up, when the last one says it left.
+  const inside = useRef(0);
   const picker = useRef<HTMLInputElement>(null);
   const refresh = () => void queries.invalidateQueries({ queryKey: pagesKey });
 
-  // A tab opens only from the member's click, so a new page offers one.
-  const upload = async (file: File) => {
+  // Each file is a page of its own, uploaded in turn. A tab opens only from
+  // the member's click, so each new page offers one.
+  const upload = async (files: File[]) => {
     setUploading(true);
     try {
-      const page = await createPage(file);
-      refresh();
-      toast({ text: `已上传“${page.title}”`, action: { label: "打开", run: () => openPage(page.id) } });
-    } catch (error) {
-      toast({ text: errorText(error, "workspace"), tone: "error" });
+      for (const file of files) {
+        try {
+          const page = await createPage(file);
+          refresh();
+          toast({ text: `已上传“${page.title}”`, action: { label: "打开", run: () => openPage(page.id) } });
+        } catch (error) {
+          toast({ text: `${file.name}：${errorText(error, "workspace")}`, tone: "error" });
+        }
+      }
     } finally {
       setUploading(false);
     }
   };
   const drop = (event: DragEvent) => {
     event.preventDefault();
+    inside.current = 0;
     setDropping(false);
-    const file = event.dataTransfer.files[0];
-    if (file && acceptHTML(file, toast)) void upload(file);
+    const files = acceptHTML(Array.from(event.dataTransfer.files), toast);
+    if (files.length) void upload(files);
   };
 
   return (
     <div
       className={styles.wsApp}
       ref={root}
-      onDragOver={(event) => {
+      onDragEnter={(event) => {
         if (!carriesFiles(event.dataTransfer)) return;
-        event.preventDefault();
+        inside.current += 1;
         setDropping(true);
       }}
+      onDragOver={(event) => {
+        if (carriesFiles(event.dataTransfer)) event.preventDefault();
+      }}
       onDragLeave={(event) => {
-        if (event.currentTarget === event.target) setDropping(false);
+        if (!carriesFiles(event.dataTransfer)) return;
+        inside.current = Math.max(0, inside.current - 1);
+        if (!inside.current) setDropping(false);
       }}
       onDrop={drop}
     >
@@ -167,7 +181,7 @@ function Workspace({ userId, admin }: { userId: string; admin: boolean }) {
           <Plus size={16} aria-hidden="true" />
           <span>{uploading ? "正在上传…" : "上传页面"}</span>
         </button>
-        <HTMLPicker ref={picker} toast={toast} onFile={(file) => void upload(file)} />
+        <HTMLPicker ref={picker} multiple toast={toast} onFiles={(files) => void upload(files)} />
       </header>
       {list.isError && !list.data ? (
         <Failed error={list.error} onRetry={() => void list.refetch()} />
@@ -363,7 +377,7 @@ function PageCard({
         ref={upload}
         disabled={busy}
         toast={kit.toast}
-        onFile={(file) => void uploadVersion(file, page.latest.version)}
+        onFiles={([file]) => void uploadVersion(file, page.latest.version)}
       />
     </li>
   );

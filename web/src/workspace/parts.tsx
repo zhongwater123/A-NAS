@@ -20,37 +20,41 @@ export function Failed({ error, onRetry }: { error: unknown; onRetry: () => void
   );
 }
 
-// acceptHTML tells whether a file can be uploaded as a page, and says so when
-// it cannot.
-export function acceptHTML(file: File, toast: Kit["toast"]): boolean {
-  if (isHTML(file)) return true;
-  toast({ text: "只能上传 .html 文件", tone: "error" });
-  return false;
+// acceptHTML keeps the files that can be uploaded as pages, and says so once
+// when some cannot.
+export function acceptHTML(files: File[], toast: Kit["toast"]): File[] {
+  const pages = files.filter(isHTML);
+  if (pages.length < files.length) toast({ text: "只能上传 .html 文件", tone: "error" });
+  return pages;
 }
 
-// HTMLPicker is the hidden input behind an upload button: one HTML file.
+// HTMLPicker is the hidden input behind an upload button: one HTML file, or
+// several when each becomes a page of its own.
 export function HTMLPicker({
   ref,
+  multiple = false,
   disabled,
   toast,
-  onFile,
+  onFiles,
 }: {
   ref: Ref<HTMLInputElement>;
+  multiple?: boolean;
   disabled?: boolean;
   toast: Kit["toast"];
-  onFile: (file: File) => void;
+  onFiles: (files: File[]) => void;
 }) {
   return (
     <input
       ref={ref}
       type="file"
       accept=".html,.htm,text/html"
+      multiple={multiple}
       hidden
       disabled={disabled}
       onChange={(event) => {
-        const file = event.target.files?.[0];
+        const files = acceptHTML(Array.from(event.target.files ?? []), toast);
         event.target.value = "";
-        if (file && acceptHTML(file, toast)) onFile(file);
+        if (files.length) onFiles(files);
       }}
     />
   );
