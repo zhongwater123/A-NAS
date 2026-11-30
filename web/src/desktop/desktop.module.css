@@ -1146,9 +1146,12 @@ button.net-rates {
   gap: 6px;
   white-space: nowrap;
 }
+/* The badge lives only on the dark status bar: light variants that came
+   later in this file once gave 模拟数据 a cream background under its pale
+   yellow text, and 等待数据 a light grey pill. */
 .status-meta .source-badge {
   padding: 2px 8px;
-  border-color: rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.2);
   color: #fff;
   background: rgba(255, 255, 255, 0.12);
 }
@@ -1157,6 +1160,9 @@ button.net-rates {
 }
 .status-meta .source-badge.live {
   color: #86efac;
+}
+.status-meta .source-badge.pending {
+  color: rgba(255, 255, 255, 0.72);
 }
 .status-meta .source-badge.offline {
   color: #fecdd3;
@@ -1187,27 +1193,6 @@ button.net-rates {
   border-radius: var(--radius-pill);
   font-size: 10px;
   font-weight: 700;
-}
-.source-badge {
-  padding: 3px 7px;
-  color: #168678;
-  background: #e4f7f3;
-  border: 1px solid #c6ece5;
-}
-.source-badge.simulated {
-  color: #8c5b14;
-  background: #fff2dc;
-  border-color: #f4d6a6;
-}
-.source-badge.pending {
-  color: #6d7581;
-  background: #eef1f5;
-  border-color: #dfe4ea;
-}
-.source-badge.offline {
-  color: #b4232f;
-  background: #ffe4e6;
-  border-color: #fecdd3;
 }
 
 .window-layer {
