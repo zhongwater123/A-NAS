@@ -211,12 +211,8 @@ function FileSource({ onPick }: { onPick: (entry: FileEntry) => void }) {
       current = false;
     };
   }, [spaceID, folder]);
-  const folders = (entries ?? [])
-    .filter((entry) => entry.kind === "directory" && !entry.name.startsWith("."))
-    .sort(byName);
-  const images = (entries ?? [])
-    .filter((entry) => entry.kind === "file" && isPreviewableImage(entry.name))
-    .sort(byName);
+  const folders = (entries ?? []).filter((entry) => entry.kind === "directory" && !entry.name.startsWith("."));
+  const images = (entries ?? []).filter((entry) => entry.kind === "file" && isPreviewableImage(entry.name));
   const space = spaces?.find((item) => item.id === spaceID);
   return (
     <div className={styles.avdBrowser}>
@@ -450,10 +446,6 @@ function Empty({ icon: Icon, title, text }: { icon: LucideIcon; title: string; t
 
 function spaceName(space: Space): string {
   return space.kind === "shared" ? "共享空间" : "个人空间";
-}
-
-function byName(left: FileEntry, right: FileEntry): number {
-  return left.name.localeCompare(right.name, "zh-CN", { numeric: true });
 }
 
 export function loadImage(url: string): Promise<HTMLImageElement> {

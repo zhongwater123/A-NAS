@@ -15,6 +15,14 @@ const reserved = new Set([
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((digit) => [`COM${digit}`, `LPT${digit}`]),
 ]);
 const encoder = new TextEncoder();
+const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+
+// compareNames orders file and folder names the way 文件管理 sorts them:
+// Chinese by pinyin and ahead of Latin, numbers by value (第2集 before
+// 第10集), case ignored.
+export function compareNames(left: string, right: string): number {
+  return collator.compare(left, right);
+}
 
 // nameProblem says what is wrong with a name before it is sent, or nothing.
 export function nameProblem(name: string): string | undefined {

@@ -1,5 +1,7 @@
 import { useState } from "react";
 
+import { compareNames } from "../lib/fileNames";
+
 export type FileSort = "name" | "modifiedAt" | "type" | "sizeBytes" | "manual";
 export type FileOrder = {
   sortBy: FileSort;
@@ -67,8 +69,7 @@ export function isPinned(item: OrderableFile, order: FileOrder) {
 
 export function sortFiles<T extends OrderableFile>(items: T[], order: FileOrder): T[] {
   const ranks = new Map(order.manual.map((id, index) => [id, index]));
-  const nameCompare = (a: T, b: T) =>
-    a.name.localeCompare(b.name, "zh-CN", { numeric: true, sensitivity: "base" }) || a.id.localeCompare(b.id);
+  const nameCompare = (a: T, b: T) => compareNames(a.name, b.name) || a.id.localeCompare(b.id);
   return [...items].sort((a, b) => {
     const pin = Number(isPinned(b, order)) - Number(isPinned(a, order));
     if (pin) return pin;

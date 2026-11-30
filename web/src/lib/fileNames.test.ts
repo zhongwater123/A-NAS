@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { APIError } from "../api/client";
-import { nameErrorText, nameNotPortableText, nameProblem, nameTooLongText } from "./fileNames";
+import { compareNames, nameErrorText, nameNotPortableText, nameProblem, nameTooLongText } from "./fileNames";
 
 describe("file names", () => {
   it("follow the same rules as the NAS", () => {
@@ -22,5 +22,17 @@ describe("file names", () => {
     expect(nameErrorText(new APIError(422, "name_not_portable", "x"))).toBe(nameNotPortableText);
     expect(nameErrorText(new APIError(409, "name_conflict", "x"))).toMatch(/不区分大小写/);
     expect(nameErrorText(new Error("other"))).toBeUndefined();
+  });
+
+  it("sort Chinese by pinyin before Latin, numbers by value and without case", () => {
+    expect(["音乐", "文档", "Zoo", "第10集", "apple", "旅行照片", "第2集"].sort(compareNames)).toEqual([
+      "第2集",
+      "第10集",
+      "旅行照片",
+      "文档",
+      "音乐",
+      "apple",
+      "Zoo",
+    ]);
   });
 });

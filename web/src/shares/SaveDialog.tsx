@@ -73,11 +73,9 @@ export function SaveDialog({
       .then((items) => {
         if (stopped) return;
         setFolders(
-          items
-            .filter(
-              (entry) => entry.kind === "directory" && (entry as FileEntry & { writable?: boolean }).writable !== false,
-            )
-            .sort((a, b) => a.name.localeCompare(b.name, "zh-CN")),
+          items.filter(
+            (entry) => entry.kind === "directory" && (entry as FileEntry & { writable?: boolean }).writable !== false,
+          ),
         );
         setError("");
       })
