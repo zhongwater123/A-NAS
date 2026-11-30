@@ -922,11 +922,16 @@
   color: #8fb4ff;
   background: rgba(255, 255, 255, 0.1);
 }
+/* The picture is the element with 48 px around it, as the agent gets it.
+   Fitted whole, a heading across the page shrank to a 5 px line in a white
+   box; filled and held at its top left, the chip shows where the element
+   starts, at a size that can be read. */
 .ws-selection-shot img {
   width: 100%;
   height: 100%;
   background: #fff;
-  object-fit: contain;
+  object-fit: cover;
+  object-position: left top;
 }
 .ws-selection-text {
   display: grid;
