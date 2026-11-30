@@ -480,6 +480,9 @@ export function FilePanel({
       reload();
       await refreshVolume();
     } catch (caught) {
+      // The dialog goes, so the reason shows in the banner it covered. (A
+      // reload would clear the banner as soon as the listing succeeds.)
+      setPendingDelete(undefined);
       setError(messageOf(caught));
     } finally {
       setActivity("");

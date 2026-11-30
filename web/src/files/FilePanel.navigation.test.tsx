@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SharesProvider } from "../shares/SharesProvider";
 import { entry, type FilesOptions, type FileWrite, filesHandlers, fileWrites, folder } from "../test/handlers/files";
-import { http, server } from "../test/server";
+import { apiError, http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
 
@@ -126,5 +126,23 @@ describe("file operations across navigation", () => {
 
     await user.keyboard("{Backspace}");
     expect(within(form).queryByRole("alert")).toBeNull();
+  });
+
+  it("closes the delete dialog when the trash refuses, so its reason shows", async () => {
+    serve({ spaces: [space] });
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", ({ response }) => response(200).json({ items: [file] })),
+      http.delete("/api/v1/files/{fileId}", ({ response }) =>
+        response(423).json(apiError("volume_unavailable", "data volume is offline")),
+      ),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await user.click(await screen.findByRole("row", { name: /A.bin/ }));
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    const confirm = screen.getByRole("alertdialog", { name: "移到回收站？" });
+    await user.click(within(confirm).getByRole("button", { name: "移到回收站" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(await screen.findByText("数据卷当前不可用，请检查存储状态后重试")).toBeTruthy();
   });
 });
