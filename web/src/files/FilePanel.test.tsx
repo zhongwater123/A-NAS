@@ -340,6 +340,33 @@ describe("file manager", () => {
     expect(within(menu).getByRole("menuitem", { name: /移到回收站/ })).toBeTruthy();
   });
 
+  it("acts only on the selected items the search leaves in the list", async () => {
+    serve({
+      spaces: [ownSpace],
+      entries: [
+        entry("笔记.txt", { id: "file:notes", spaceId: ownSpace.id }),
+        entry("购物清单.md", { id: "file:list", spaceId: ownSpace.id }),
+      ],
+      text: "第一行",
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    await user.click(await screen.findByRole("row", { name: /笔记\.txt/ }));
+    expect(screen.getByRole("button", { name: "删除" }).hasAttribute("disabled")).toBe(false);
+
+    // The search hides 笔记.txt: nothing it hides is deleted, renamed or downloaded.
+    await user.type(screen.getByLabelText("搜索当前目录"), "清单");
+    expect(screen.queryByRole("row", { name: /笔记\.txt/ })).toBeNull();
+    for (const name of ["删除", "重命名", "下载", "复制"])
+      expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("选择一个项目")).toBeTruthy();
+
+    // Clearing the search brings the selection back.
+    await user.clear(screen.getByLabelText("搜索当前目录"));
+    expect(screen.getByRole("button", { name: "删除" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("heading", { name: "笔记.txt" })).toBeTruthy();
+  });
+
   it("previews images and PDFs in place on double click and keeps download a separate action", async () => {
     const entries = [
       entry("beach.jpg", { id: "file:beach", spaceId: ownSpace.id, sizeBytes: 20 * 1024 ** 2 }),

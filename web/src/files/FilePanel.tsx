@@ -186,8 +186,11 @@ export function FilePanel({
   const visibleItems = orderedItems.filter((item) =>
     `${item.name} ${item.type}`.toLocaleLowerCase("zh-CN").includes(normalizedQuery),
   );
-  const selectedItems = browserItems.filter((item) => selectedItemIDs.includes(item.id));
-  const selectedItem = browserItems.find((item) => item.id === selectedItemID) ?? selectedItems.at(-1);
+  // The commands, the details pane and the menus act on what the list shows:
+  // an item the search hides is not acted on, and comes back selected when
+  // the search is cleared.
+  const selectedItems = visibleItems.filter((item) => selectedItemIDs.includes(item.id));
+  const selectedItem = visibleItems.find((item) => item.id === selectedItemID) ?? selectedItems.at(-1);
   const selectedEntry = selectedItem?.entry;
   const viewable = visibleItems.flatMap((item) =>
     item.entry?.kind === "file" && isViewable(item.name) ? [item.entry] : [],
