@@ -299,7 +299,7 @@ function Viewer({
           {blocked.length > 0 && (
             <Issue icon={<Globe size={14} aria-hidden="true" />} label={`${blocked.length} 项外网资源未加载`}>
               {blocked.map((item) => (
-                <li key={`${item.directive} ${item.uri}`}>{item.uri}</li>
+                <li key={item.uri}>{item.uri}</li>
               ))}
             </Issue>
           )}
@@ -487,10 +487,13 @@ function VersionMenu({
   );
 }
 
+// merge adds the addresses not listed yet. An address counts once whatever
+// kept it out: taking the picture of a picked element fetches the page's
+// images again, which the sandbox refuses under another directive.
 function merge(current: Blocked[], more: Blocked[]): Blocked[] {
   const next = [...current];
   for (const item of more) {
-    if (!next.some((seen) => seen.uri === item.uri && seen.directive === item.directive)) next.push(item);
+    if (!next.some((seen) => seen.uri === item.uri)) next.push(item);
   }
   return next.slice(0, 50);
 }

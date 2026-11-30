@@ -267,10 +267,12 @@ describe("共享页面的标签页", () => {
       blocked: [{ uri: "https://cdn.example.com/a.css", directive: "style-src-elem" }],
     });
     await fromFrame({ type: "anas:blocked", uri: "https://img.example.com/x.png", directive: "img-src" });
+    // Picking an element fetches the image again for its picture: still one address.
+    await fromFrame({ type: "anas:blocked", uri: "https://img.example.com/x.png", directive: "connect-src" });
     await fromFrame({ type: "anas:error", message: "SecurityError: localStorage" });
     // Each is a mark in the bar that opens its list.
     await user.click(screen.getByRole("button", { name: "2 项外网资源未加载" }));
-    expect(screen.getByText("https://img.example.com/x.png")).toBeTruthy();
+    expect(screen.getAllByText("https://img.example.com/x.png")).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "页面脚本出错" }));
     expect(screen.getByText("SecurityError: localStorage")).toBeTruthy();
   });
