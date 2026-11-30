@@ -115,6 +115,8 @@ paths:
   /api/v1/family: { $ref: "paths/family.yaml#/~1api~1v1~1family" }
   /api/v1/family/catalog: { $ref: "paths/family.yaml#/~1api~1v1~1family~1catalog" }
   /api/v1/family/join: { $ref: "paths/family.yaml#/~1api~1v1~1family~1join" }
+  /api/v1/family/recovery-code: { $ref: "paths/family.yaml#/~1api~1v1~1family~1recovery-code" }
+  /api/v1/family/recover: { $ref: "paths/family.yaml#/~1api~1v1~1family~1recover" }
   /api/v1/family/leave: { $ref: "paths/family.yaml#/~1api~1v1~1family~1leave" }
   /api/v1/family/me: { $ref: "paths/family.yaml#/~1api~1v1~1family~1me" }
   /api/v1/family/requests/{accountId}/approve: { $ref: "paths/family.yaml#/~1api~1v1~1family~1requests~1{accountId}~1approve" }

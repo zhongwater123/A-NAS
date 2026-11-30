@@ -98,7 +98,9 @@ func TestFamilyCenterKeepsToTheContract(t *testing.T) {
 		t.Fatalf("requests = %+v", overview.Requests)
 	}
 	aliceID = overview.Requests[0].AccountID
-	owner.do(http.MethodPost, "/api/v1/family/requests/"+aliceID+"/approve", "", nil, http.StatusOK)
+	// A guardian approves the role shown; a changed request is looked at again.
+	owner.do(http.MethodPost, "/api/v1/family/requests/"+aliceID+"/approve", `{"revision":"stale"}`, nil, http.StatusConflict)
+	owner.do(http.MethodPost, "/api/v1/family/requests/"+aliceID+"/approve", `{"revision":"`+overview.Requests[0].Revision+`"}`, nil, http.StatusOK)
 	bob.do(http.MethodPost, "/api/v1/family/join", `{"role":"舅舅"}`, nil, http.StatusOK)
 	bob.do(http.MethodDelete, "/api/v1/family/join", "", nil, http.StatusNoContent)
 	bob.do(http.MethodPost, "/api/v1/family/join", `{"role":"舅舅"}`, nil, http.StatusOK)
@@ -213,7 +215,8 @@ func TestFamilyCenterKeepsToTheContract(t *testing.T) {
 
 	// Removing a member, deleting a baby and bringing it back.
 	bob.do(http.MethodPost, "/api/v1/family/join", `{"role":"舅舅"}`, nil, http.StatusOK)
-	owner.do(http.MethodPost, "/api/v1/family/requests/"+bobID+"/approve", "", nil, http.StatusOK)
+	decode(t, owner.do(http.MethodGet, "/api/v1/family", "", nil, http.StatusOK).Body, &overview)
+	owner.do(http.MethodPost, "/api/v1/family/requests/"+bobID+"/approve", `{"revision":"`+overview.Requests[0].Revision+`"}`, nil, http.StatusOK)
 	bob.do(http.MethodPost, "/api/v1/family/leave", "", nil, http.StatusNoContent)
 	owner.do(http.MethodDelete, "/api/v1/family/members/"+aliceID, "", nil, http.StatusNoContent)
 	alice.do(http.MethodGet, babyPath+"/records", "", nil, http.StatusForbidden)
@@ -221,6 +224,27 @@ func TestFamilyCenterKeepsToTheContract(t *testing.T) {
 	owner.do(http.MethodDelete, babyPath+"?name=%E5%B0%8F%E7%B1%B3%E7%B2%92", "", nil, http.StatusNoContent)
 	owner.do(http.MethodGet, babyPath, "", nil, http.StatusNotFound)
 	owner.do(http.MethodPost, babyPath+"/restore", "", nil, http.StatusOK)
+	alice.do(http.MethodPost, "/api/v1/family/recovery-code", "", nil, http.StatusForbidden)
+	owner.do(http.MethodPost, "/api/v1/family/recovery-code", "", nil, http.StatusOK)
+	owner.do(http.MethodDelete, "/api/v1/family/recovery-code", "", nil, http.StatusNoContent)
+	blocked := owner.do(http.MethodPost, "/api/v1/family/leave", "", nil, http.StatusConflict)
+	var failure struct{ Error struct{ Code string } }
+	decode(t, blocked.Body, &failure)
+	if failure.Error.Code != "recovery_code_required" {
+		t.Fatalf("leave after revocation: %s", failure.Error.Code)
+	}
+	issued := owner.do(http.MethodPost, "/api/v1/family/recovery-code", "", nil, http.StatusOK)
+	if issued.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("recovery response is cacheable")
+	}
+	var credential struct{ Code string }
+	decode(t, issued.Body, &credential)
+	owner.do(http.MethodPost, "/api/v1/family/leave", "", nil, http.StatusNoContent)
+	alice.do(http.MethodGet, babyPath, "", nil, http.StatusForbidden)
+	payload, _ := json.Marshal(map[string]string{"role": "外婆", "code": credential.Code})
+	alice.do(http.MethodPost, "/api/v1/family/recover", string(payload), nil, http.StatusNoContent)
+	alice.do(http.MethodGet, babyPath, "", nil, http.StatusOK)
+
 }
 
 // familyAPI serves 家庭中心 from a store in dir, as development does: the

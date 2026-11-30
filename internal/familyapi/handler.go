@@ -53,6 +53,9 @@ func New(store *family.Store, logger *slog.Logger, media ffmpegworker.Worker) ht
 	routes := map[string]route{
 		"GET ":                                            h.overview,
 		"GET /catalog":                                    h.catalog,
+		"DELETE /recovery-code":                           h.revokeRecoveryCode,
+		"POST /recovery-code":                             h.issueRecoveryCode,
+		"POST /recover":                                   h.recover,
 		"POST /join":                                      h.join,
 		"DELETE /join":                                    h.cancelJoin,
 		"POST /leave":                                     h.leave,
@@ -156,8 +159,12 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpjson.WriteError(w, http.StatusConflict, "changed", "someone saved a change first")
 	case errors.Is(err, family.ErrConflict):
 		httpjson.WriteError(w, http.StatusConflict, "conflict", "the request conflicts with the current state")
+	case errors.Is(err, family.ErrRecoveryCodeRequired):
+		httpjson.WriteError(w, http.StatusConflict, "recovery_code_required", "save a family recovery code before leaving")
 	case errors.Is(err, family.ErrLastGuardian):
 		httpjson.WriteError(w, http.StatusConflict, "last_guardian", "the family needs at least one guardian")
+	case errors.Is(err, family.ErrRequestChanged):
+		httpjson.WriteError(w, http.StatusConflict, "request_changed", "the join request has changed")
 	case errors.Is(err, family.ErrInChannel):
 		httpjson.WriteError(w, http.StatusConflict, "already_in_channel", "the photos are in the channel already")
 	case errors.Is(err, family.ErrPhotosUnavailable):
@@ -222,8 +229,35 @@ func (h *handler) setRole(w http.ResponseWriter, r *http.Request, actor family.A
 	h.reply(w, r, http.StatusOK, member, err)
 }
 
+func (h *handler) issueRecoveryCode(w http.ResponseWriter, r *http.Request, actor family.Actor) {
+	w.Header().Set("Cache-Control", "no-store")
+	code, err := h.store.IssueRecoveryCode(r.Context(), actor)
+	h.reply(w, r, http.StatusOK, map[string]string{"code": code}, err)
+}
+
+func (h *handler) revokeRecoveryCode(w http.ResponseWriter, r *http.Request, actor family.Actor) {
+	h.reply(w, r, http.StatusNoContent, nil, h.store.RevokeRecoveryCode(r.Context(), actor))
+}
+
+func (h *handler) recover(w http.ResponseWriter, r *http.Request, actor family.Actor) {
+	var request struct {
+		Code string `json:"code"`
+		Role string `json:"role"`
+	}
+	if !httpjson.Read(w, r, maxJSONBytes, &request) {
+		return
+	}
+	h.reply(w, r, http.StatusNoContent, nil, h.store.Recover(r.Context(), actor, request.Code, request.Role))
+}
+
 func (h *handler) approve(w http.ResponseWriter, r *http.Request, actor family.Actor) {
-	member, err := h.store.Approve(r.Context(), actor, r.PathValue("accountID"))
+	var request struct {
+		Revision string `json:"revision"`
+	}
+	if !httpjson.Read(w, r, maxJSONBytes, &request) {
+		return
+	}
+	member, err := h.store.Approve(r.Context(), actor, r.PathValue("accountID"), request.Revision)
 	h.reply(w, r, http.StatusOK, member, err)
 }
 

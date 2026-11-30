@@ -1,7 +1,8 @@
-import { Check, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Check, KeyRound, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { MotionConfig } from "motion/react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
+import { APIError } from "../api/client";
 import { relativeTime } from "../lib/time";
 import { useDialogs, useToasts } from "../ui/feedback";
 import { Modal } from "../ui/modal";
@@ -12,8 +13,11 @@ import {
   familyError,
   getCatalog,
   getFamily,
+  issueRecoveryCode,
   joinFamily,
+  recoverFamily,
   restoreBaby,
+  revokeRecoveryCode,
 } from "./api";
 import { BabyAvatar, BabyDialog } from "./BabyDialog";
 import { Channel } from "./Channel";
@@ -36,6 +40,7 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   const [failure, setFailure] = useState("");
   const [selected, setSelected] = useState<string>();
   const [adding, setAdding] = useState(false);
+  const [codeDialog, setCodeDialog] = useState(false);
   const [restoring, setRestoring] = useState(false);
   // Each request to show a channel reads it again, as photos may have joined it.
   const [opened, setOpened] = useState(0);
@@ -140,12 +145,19 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
         <JoinScreen
           overview={overview}
           roles={catalog.roles}
-          onJoin={async (role) => {
+          onJoin={async (role, code) => {
             try {
-              await joinFamily(role);
+              if (overview.recoveryRequired) await recoverFamily(code, role);
+              else await joinFamily(role);
               await reload();
             } catch (caught) {
-              toast({ text: familyError(caught), tone: "error" });
+              toast({
+                text:
+                  overview.recoveryRequired && caught instanceof APIError && caught.code === "forbidden"
+                    ? "恢复码无效，或家庭中已有成员。"
+                    : familyError(caught),
+                tone: "error",
+              });
             }
           }}
           onCancel={async () => {
@@ -186,6 +198,17 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
                 <Plus size={18} />
               </button>
             )}
+            {overview.me.guardian && (
+              <button
+                type="button"
+                className={styles.fcRailAdd}
+                aria-label="家庭恢复码"
+                title="家庭恢复码"
+                onClick={() => setCodeDialog(true)}
+              >
+                <KeyRound size={17} />
+              </button>
+            )}
             {overview.deletedBabies.length > 0 && (
               <button
                 type="button"
@@ -202,6 +225,9 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
             <Channel key={`${baby.id}:${opened}`} baby={baby} />
           ) : (
             <NoBabies guardian={overview.me.guardian} onAdd={() => setAdding(true)} />
+          )}
+          {codeDialog && overview.me.guardian && (
+            <RecoveryCodeDialog container={root} onClose={() => setCodeDialog(false)} />
           )}
           {adding && (
             <BabyDialog
@@ -254,6 +280,54 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   );
 }
 
+function RecoveryCodeDialog({ container, onClose }: Pick<React.ComponentProps<typeof Modal>, "container" | "onClose">) {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const issue = async () => {
+    setBusy(true);
+    try {
+      setCode((await issueRecoveryCode()).code);
+    } catch (caught) {
+      setError(familyError(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const revoke = async () => {
+    setBusy(true);
+    try {
+      await revokeRecoveryCode();
+      onClose();
+    } catch (caught) {
+      setError(familyError(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="家庭恢复码" container={container} onClose={onClose} busy={busy}>
+      {code ? (
+        <>
+          <p>请将恢复码保存在安全的地方。关闭后无法再次查看。</p>
+          <output aria-label="一次性家庭恢复码">{code}</output>
+        </>
+      ) : (
+        <>
+          <p>所有家人都退出或账号都被删除后，持码人可以恢复宝宝记录并成为家长。生成新码会立即使旧码失效。</p>
+          <button type="button" disabled={busy} className={styles.fcPrimary} onClick={() => void issue()}>
+            生成新恢复码
+          </button>
+          <button type="button" className={styles.fcSecondary} disabled={busy} onClick={() => void revoke()}>
+            停用现有恢复码
+          </button>
+        </>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </Modal>
+  );
+}
+
 function NoBabies({ guardian, onAdd }: { guardian: boolean; onAdd: () => void }) {
   return (
     <div className={styles.fcBlank}>
@@ -276,18 +350,19 @@ function JoinScreen({
 }: {
   overview: FamilyOverview;
   roles: string[];
-  onJoin: (role: string) => Promise<void>;
+  onJoin: (role: string, code: string) => Promise<void>;
   onCancel: () => Promise<void>;
 }) {
   const [role, setRole] = useState("");
   const [custom, setCustom] = useState("");
   const [busy, setBusy] = useState(false);
   const chosen = role === "其他" ? custom.trim() : role;
-  const pending = overview.me.status === "pending";
+  const pending = overview.me.status === "pending" && !overview.recoveryRequired;
+  const [code, setCode] = useState("");
   const submit = async () => {
     if (!chosen || busy) return;
     setBusy(true);
-    await onJoin(chosen);
+    await onJoin(chosen, code.trim());
     setBusy(false);
   };
   return (
@@ -304,12 +379,26 @@ function JoinScreen({
           </>
         ) : (
           <>
-            <h1>{overview.exists ? "加入家庭中心" : "创建家庭中心"}</h1>
+            <h1>{overview.recoveryRequired ? "恢复家庭中心" : overview.exists ? "加入家庭中心" : "创建家庭中心"}</h1>
             <p>
-              {overview.exists
-                ? "选择你在家里的称呼，家长同意后加入。"
-                : "选择你在家里的称呼。创建家庭的人成为家长，可以添加宝宝、审批其他家人加入。"}
+              {overview.recoveryRequired
+                ? "家庭中已没有成员。输入家长保存的恢复码，并选择恢复后的称呼。"
+                : overview.exists
+                  ? "选择你在家里的称呼，家长同意后加入。"
+                  : "选择你在家里的称呼。创建家庭的人成为家长，可以添加宝宝、审批其他家人加入。"}
             </p>
+            {overview.recoveryRequired && (
+              <label>
+                家庭恢复码
+                <input
+                  type="password"
+                  autoComplete="off"
+                  className={styles.fcInput}
+                  value={code}
+                  onChange={(event) => setCode(event.target.value)}
+                />
+              </label>
+            )}
             <div className={styles.fcRoles} role="radiogroup" aria-label="我在家里是">
               {[...roles, "其他"].map((item) => (
                 <button
@@ -336,8 +425,13 @@ function JoinScreen({
                 autoFocus
               />
             )}
-            <button type="button" className={styles.fcPrimary} disabled={!chosen || busy} onClick={() => void submit()}>
-              {overview.exists ? "申请加入" : "创建家庭"}
+            <button
+              type="button"
+              className={styles.fcPrimary}
+              disabled={!chosen || busy || (overview.recoveryRequired && !code.trim())}
+              onClick={() => void submit()}
+            >
+              {overview.recoveryRequired ? "恢复家庭" : overview.exists ? "申请加入" : "创建家庭"}
             </button>
             <p className={styles.fcNote}>宝宝的照片视频存进共享图库，NAS 上的每个账号都能在相册里看到。</p>
           </>

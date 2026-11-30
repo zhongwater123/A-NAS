@@ -62,8 +62,13 @@ ProtectSystem=strict
 # Broker reads, and the records of older releases it moves out.
 # /run/a-nas-assistant: a disabled member's assistant socket, which masking its
 # unit leaves behind (ADR 0024).
-ReadWritePaths=/etc /var/lib/a-nas /var/lib/a-nas-update /var/lib/samba /srv/a-nas /run/a-nas /run/samba /sys/devices
-ReadWritePaths=-/run/a-nas-assistant
+# /run/samba: Samba's lock directory, where smbcontrol, smbstatus and smbpasswd
+# reach smbd. smbd creates it only once it runs, and it cannot run without its
+# interface's address, so the a-nas package's tmpfiles.d creates it at boot.
+# The - keeps a missing one from stopping the Host Agent
+# (docs/investigations/2026-11-30-host-agent-needs-run-samba-before-smbd.md).
+ReadWritePaths=/etc /var/lib/a-nas /var/lib/a-nas-update /var/lib/samba /srv/a-nas /run/a-nas /sys/devices
+ReadWritePaths=-/run/a-nas-assistant -/run/samba
 RestrictAddressFamilies=AF_UNIX
 # What the Host Agent and its commands use (issue #166): users' identities for
 # file workers and terminals (SETUID, SETGID); owners and ACLs on everyone's

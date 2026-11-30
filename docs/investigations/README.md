@@ -4,6 +4,7 @@
 
 ## 索引
 
+- [2026-11-30：smbd 没起来时 Host Agent 也起不来：沙箱要的 /run/samba 由 smbd 创建](2026-11-30-host-agent-needs-run-samba-before-smbd.md)
 - [2026-11-30：问题反馈面板晚到时，测试在焦点移入之前断言](2026-11-30-feedback-focus-after-lazy-panel.md)
 - [2026-11-25：就绪脚本让失败的启动与启动中的停止各等满超时](2026-11-25-readiness-scripts-wait-out-timeouts.md)
 - [2026-11-20：媒体 Worker 拒绝描述符过多的请求时，客户端偶发报“不可用”](2026-11-20-refused-worker-request-broken-pipe.md)

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/atomicfile"
 	"github.com/zhongwater123/A-NAS/internal/files"
 	"github.com/zhongwater123/A-NAS/internal/mediaplay"
 )
@@ -247,7 +248,7 @@ func (s *Service) Subtitle(ctx context.Context, actor accounts.User, videoID, tr
 		return nil, err
 	}
 	if cacheKey != "" {
-		_ = writeAtomically(cacheKey, data)
+		_ = atomicfile.WriteCache(cacheKey, data, 0o600)
 	}
 	return data, nil
 }

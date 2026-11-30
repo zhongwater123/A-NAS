@@ -68,8 +68,10 @@ func TestPruneCacheDropsFramesAndSubtitlesOfVideosThatAreGone(t *testing.T) {
 		return filepath.Join(env.media.cacheDir, "subtitles", cacheName(id)+"-s0-20240501123456.vtt")
 	}
 	gone := "video:GONE"
-	stay := []string{env.media.framePath(kept), subtitle(kept), filepath.Join(env.media.cacheDir, "frames", ".tmp-123")}
-	crashed := filepath.Join(env.media.cacheDir, "subtitles", ".tmp-456")
+	// Temporary files are named like the file they become, after a dot.
+	writing := "." + filepath.Base(env.media.framePath(kept)) + "123"
+	stay := []string{env.media.framePath(kept), subtitle(kept), filepath.Join(env.media.cacheDir, "frames", writing)}
+	crashed := filepath.Join(env.media.cacheDir, "subtitles", "."+filepath.Base(subtitle(gone))+"456")
 	removed := []string{env.media.framePath(gone), subtitle(gone), crashed}
 	for _, name := range append(stay, removed...) {
 		if err := os.WriteFile(name, []byte("cached"), 0o600); err != nil {

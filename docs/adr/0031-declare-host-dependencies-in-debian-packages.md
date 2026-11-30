@@ -35,6 +35,7 @@ A-NAS 在 Debian 13 上运行，依赖 Samba、Btrfs 工具、FFmpeg、Chromium 
    - 启动前最多等 20 秒，等这个接口有 IPv4 地址；
    - 等不到时这次启动失败，systemd 5 秒后再试，直到有地址，所以路由器比 NAS 晚启动时 SMB 也会恢复；
    - 排在 smbd 之后的 Host Agent 在第一次失败后启动，没有网络时产品最多晚 20 秒可用；smbd 没有运行时，Host Agent 的 `smbcontrol all reload-config` 照常成功；
+     2026-11-30 更正：Host Agent 的沙箱要求 `/run/samba` 已经存在，而 Debian 上只有运行起来的 smbd 才创建它，所以这一条此前并不成立；现在由 `a-nas` 包的 tmpfiles.d 在开机时创建（[调查](../investigations/2026-11-30-host-agent-needs-run-samba-before-smbd.md)）；
    - `Restart=on-failure` 同时让崩溃的 smbd 自动重启。
 
    它只用 `iproute2` 的 `ip`（列入 `a-nas-host` 的 `Depends`），与 ifupdown、dhcpcd 等网络工具无关。安装时 smbd 若已在运行，监听不变，配置在它下次启动时生效。两个包都只声明依赖，没有维护脚本；单元、环境文件、Chromium 策略与传感器模块等宿主机配置都由安装器按 release 写入。

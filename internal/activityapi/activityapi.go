@@ -54,10 +54,6 @@ func (a *API) Routes() []apiroute.Route {
 	}
 }
 
-// systemActor is the actor the file and storage modules record for what the
-// device does on its own, such as emptying expired trash.
-const systemActor = "system"
-
 type activityAccount struct {
 	ID       string `json:"id"`
 	Username string `json:"username"`
@@ -120,7 +116,7 @@ func (a *API) activity(w http.ResponseWriter, r *http.Request, session accounts.
 	actorFilter := viewer.ID
 	if admin {
 		scope, actorFilter = "all", r.URL.Query().Get("actor")
-		if _, known := directory.Users[actorFilter]; actorFilter != "" && actorFilter != systemActor && !known {
+		if _, known := directory.Users[actorFilter]; actorFilter != "" && actorFilter != activity.SystemActor && !known {
 			httpjson.WriteError(w, http.StatusBadRequest, "invalid_query", "activity filters are invalid")
 			return
 		}
@@ -132,8 +128,8 @@ func (a *API) activity(w http.ResponseWriter, r *http.Request, session accounts.
 		}
 		q.Reveal = reveal
 	}
-	if actorFilter == systemActor {
-		q.Subject = &activity.Subject{ActorIDs: []string{systemActor}}
+	if actorFilter == activity.SystemActor {
+		q.Subject = &activity.Subject{ActorIDs: []string{activity.SystemActor}}
 	} else if actorFilter != "" {
 		if q.Subject, err = a.accounts.ActivitySubject(ctx, actorFilter); err != nil {
 			httpjson.WriteInternal(w, r, a.logger, err)
@@ -206,7 +202,7 @@ func presentActivity(event activity.Event, directory accounts.Directory, reveal 
 	}
 	item := activityItem{
 		ID: event.ID, OccurredAt: event.OccurredAt, Category: activity.CategoryOf(event.Action), Action: event.Action,
-		Actor: account(event.ActorUserID), System: event.ActorUserID == systemActor,
+		Actor: account(event.ActorUserID), System: event.ActorUserID == activity.SystemActor,
 		ResourceType: event.ResourceType, ResourceID: event.ResourceID, Detail: event.Detail,
 	}
 	spaceID := event.SpaceID

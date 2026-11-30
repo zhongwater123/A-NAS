@@ -18,6 +18,7 @@ import (
 	_ "golang.org/x/image/webp"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/atomicfile"
 	"github.com/zhongwater123/A-NAS/internal/decodepanic"
 	"github.com/zhongwater123/A-NAS/internal/imagerender"
 )
@@ -201,13 +202,13 @@ func (s *Service) resized(ctx context.Context, actor accounts.User, entryID stri
 	scaled, err := s.scaleArtwork(ctx, content.Reader, size)
 	if errors.Is(err, errUndecodable) {
 		// A marker that cannot be written only means decoding it again.
-		_ = writeAtomically(undecodable, nil)
+		_ = atomicfile.WriteCache(undecodable, nil, 0o600)
 		return Image{}, ErrNotFound
 	}
 	if err != nil {
 		return Image{}, err
 	}
-	if err := writeAtomically(target, scaled); err != nil {
+	if err := atomicfile.WriteCache(target, scaled, 0o600); err != nil {
 		return Image{}, err
 	}
 	file, err := os.Open(target)

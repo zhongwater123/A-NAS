@@ -724,15 +724,30 @@ ip link set anas-late0 up
 } >"$late_dropin"
 check "the test's copy of smbd's address wait is shorter" grep -Fq 'timeout 5 sh' "$late_dropin"
 systemctl daemon-reload
-systemctl stop smbd
-systemctl start --no-block smbd
+# As at a boot without the network cable: /run starts empty, systemd-tmpfiles
+# creates what the packages declare, and smbd, which creates /run/samba only
+# once it runs, cannot start. The Host Agent, ordered after smbd, starts when
+# smbd's first try fails, and must start even so
+# (docs/investigations/2026-11-30-host-agent-needs-run-samba-before-smbd.md).
+systemctl stop anas-host-agent smbd
+rm -rf /run/samba
+systemd-tmpfiles --create --prefix=/run/samba
+cold_start_at=$(journal_mark)
+systemctl start --no-block anas-host-agent
 sleep 3
 check "smbd does not start before the interface has an address" test "$(systemctl is-active smbd)" = activating
 for _ in $(seq 1 30); do (($(systemctl show -p NRestarts --value smbd) > 0)) && break; sleep 1; done
 check "smbd tries again while the address is missing" test "$(systemctl show -p NRestarts --value smbd)" -gt 0
+check "the Host Agent starts and reconciles while smbd cannot start" \
+  journal_wait 30 "$cold_start_at" 'data volume reconciled' -u anas-host-agent
 ip address add 192.0.2.10/24 dev anas-late0
 for _ in $(seq 1 10); do systemctl is-active --quiet smbd && break; sleep 1; done
 check "smbd starts once the interface has an address" systemctl is-active --quiet smbd
+# The Host Agent's sandbox sees the directory smbd now uses, writable: a
+# read-only one fails every Samba command with "Unable to initialize
+# messaging context".
+check "the Host Agent's Samba commands reach smbd that started after it" \
+  quiet nsenter --target "$(systemctl show -p MainPID --value anas-host-agent)" --mount smbcontrol smbd ping
 rm -f "$late_dropin"
 ip link delete anas-late0
 systemctl daemon-reload
@@ -1266,6 +1281,35 @@ check "SMB write is owned by the member's UID" \
 check "Web lists the file written over SMB" grep -qx alice-smb.txt <(entries /tmp/alice.jar "$alice_private")
 check "administrator cannot open the member's home over SMB" smb_refused NT_STATUS_ACCESS_DENIED owner alice ls
 check "member cannot open the administrator's home over SMB" smb_refused NT_STATUS_ACCESS_DENIED alice owner ls
+# smbclient indents "N blocks of size S. F blocks available" with tabs.
+smb_free_bytes() {
+  local out unit blocks told
+  out=$(smb "$1" "$2" du 2>&1) || { printf '%s\n' "$out" >>"$hidden"; return 1; }
+  printf '%s\n' "$out" >>"$hidden"
+  read -r blocks unit told < <(sed -n 's/^[^0-9]*\([0-9][0-9]*\) blocks of size \([0-9][0-9]*\)\. \([0-9][0-9]*\) blocks available.*/\1 \2 \3/p' <<<"$out")
+  [[ -n ${told:-} && $blocks -gt 0 && $unit -gt 0 ]] || return 1
+  echo "$((told * unit))"
+}
+# Allow for service writes to the 64 GiB data volume between the two queries.
+# shellcheck disable=SC2317,SC2329 # invoked through check
+smb_keeps_the_reserve() {
+  local told avail
+  told=$(smb_free_bytes alice alice) || return 1
+  avail=$(($(stat -f -c '%a * %S' "$data") - (10 << 30)))
+  printf 'told %s free, beyond the reserve %s\n' "$told" "$avail" >>"$hidden"
+  ((told <= avail + (64 << 20) && told >= avail - (64 << 20)))
+}
+# The tiny filesystem puts this disposable share below the reserve without
+# filling the data volume. Query the installed smbd, including its dfree parser.
+# shellcheck disable=SC2317,SC2329 # invoked through check
+smb_below_reserve() (
+  local share="$data/spaces/private/owner"
+  mount -t tmpfs -o "size=16M,uid=$(id -u owner),mode=0700" tmpfs "$share" || return 1
+  trap 'umount "$share"' EXIT
+  [[ $(smb_free_bytes owner owner) == 0 ]]
+)
+check "SMB clients are told the space beyond the data volume's reserve" smb_keeps_the_reserve
+check "SMB reports exactly zero available bytes below the reserve" smb_below_reserve
 check "administrator reads Shared over SMB" quiet smb owner Shared "get shared.txt /tmp/shared-smb.txt"
 check "SMB read of Shared returns the Web upload" cmp -s /tmp/shared.txt /tmp/shared-smb.txt
 

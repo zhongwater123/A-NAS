@@ -202,7 +202,10 @@ ops-check:
 	grep -Eqx 'u a-nas-kiosk - "[^"]+" /nonexistent /usr/sbin/nologin' deploy/sysusers.d/a-nas-kiosk.conf
 	! grep -rFq /home/anas-dev deploy/systemd/system deploy/site deploy/debian deploy/tmpfiles.d deploy/sysusers.d
 	grep -Fqx 'ExecStart=/usr/lib/a-nas/anas-host-agent' deploy/systemd/system/anas-host-agent.service
-	grep -Fqx 'ReadWritePaths=/etc /var/lib/a-nas /var/lib/a-nas-update /var/lib/samba /srv/a-nas /run/a-nas /run/samba /sys/devices' deploy/systemd/system/anas-host-agent.service
+	grep -Fqx 'ReadWritePaths=/etc /var/lib/a-nas /var/lib/a-nas-update /var/lib/samba /srv/a-nas /run/a-nas /sys/devices' deploy/systemd/system/anas-host-agent.service
+	@# smbd creates /run/samba only once it runs; the Host Agent starts without it (docs/investigations/2026-11-30-host-agent-needs-run-samba-before-smbd.md).
+	grep -Fqx 'ReadWritePaths=-/run/a-nas-assistant -/run/samba' deploy/systemd/system/anas-host-agent.service
+	grep -Fqx 'd /run/samba 0755 root root -' deploy/tmpfiles.d/a-nas.conf
 	grep -Fqx 'User=a-nas' deploy/systemd/system/anas-api.service
 	grep -Fqx 'ExecStart=/usr/lib/a-nas/anas-api' deploy/systemd/system/anas-api.service
 	grep -Fqx 'Environment=ANAS_HOST_AGENT_GROUP=a-nas' deploy/systemd/system/anas-host-agent.service

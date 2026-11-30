@@ -241,7 +241,11 @@ pid-file={RUNTIME}/dnsmasq.pid
 
 def portal_config(host):
     base = hotspot_url(host)
-    status = json.dumps({"captive": True, "user-portal-url": base + PORTAL_PAGE})
+    status = json.dumps({
+        "captive": True,
+        "user-portal-url": base + PORTAL_PAGE,
+        "venue-info-url": f"{base}/",
+    })
     welcome = f"""<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A-NAS 手机直连</title>

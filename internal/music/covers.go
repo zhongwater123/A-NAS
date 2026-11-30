@@ -17,6 +17,7 @@ import (
 
 	"github.com/disintegration/imaging"
 
+	"github.com/zhongwater123/A-NAS/internal/atomicfile"
 	"github.com/zhongwater123/A-NAS/internal/decodepanic"
 	"github.com/zhongwater123/A-NAS/internal/imagerender"
 )
@@ -112,7 +113,8 @@ func (c coverStore) Put(picture []byte) (id string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("decode cover: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(c.path(id, CoverSmall)), 0o700); err != nil {
+	dir := filepath.Dir(c.path(id, CoverSmall))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	for size, pixels := range coverPixels {
@@ -122,6 +124,11 @@ func (c coverStore) Put(picture []byte) (id string, err error) {
 			return "", err
 		}
 	}
+	// The scan records the ID and does not call Put for that picture again,
+	// so the names must survive a power cut too: one sync for both files.
+	if err := atomicfile.SyncDir(dir); err != nil {
+		return "", err
+	}
 	return id, nil
 }
 
@@ -130,25 +137,9 @@ func writeJPEG(target string, picture image.Image) error {
 	if err := jpeg.Encode(&encoded, picture, &jpeg.Options{Quality: 86}); err != nil {
 		return err
 	}
-	temporary, err := os.CreateTemp(filepath.Dir(target), ".cover-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(temporary.Name()) }()
-	if _, err := temporary.Write(encoded.Bytes()); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	// Put never renders a cover again once its file exists, so the file is
-	// synced before it takes its name: a crash must not leave it empty.
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	return os.Rename(temporary.Name(), target)
+	// Put never renders a cover again once its file exists, so a crash must
+	// not leave it empty under its name.
+	return atomicfile.WriteCache(target, encoded.Bytes(), 0o600)
 }
 
 func validCoverID(id string) bool {

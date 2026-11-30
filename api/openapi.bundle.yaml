@@ -2879,7 +2879,8 @@ paths:
   /api/v1/family/join:
     post:
       operationId: joinFamily
-      summary: Ask to join with a family role; the first account, or the first after everyone has gone, founds the family as its guardian
+      summary: Ask to join with a family role; only the founder of a new family becomes its guardian immediately
+      description: While the family has members whose accounts are only disabled, joining is a request like any other. Asking again with another role replaces the request, which then counts as new.
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
       requestBody:
@@ -2919,10 +2920,74 @@ paths:
           description: Withdrawn
         '404':
           $ref: '#/components/responses/ProductError'
+  /api/v1/family/recovery-code:
+    post:
+      operationId: issueFamilyRecoveryCode
+      summary: A guardian issues a single-use recovery code and invalidates the previous code
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '200':
+          description: Save privately now
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                properties:
+                  code:
+                    type: string
+        '403':
+          $ref: '#/components/responses/ProductError'
+    delete:
+      operationId: revokeFamilyRecoveryCode
+      summary: A guardian revokes the outstanding family recovery code
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Code invalidated
+        '403':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/family/recover:
+    post:
+      operationId: recoverFamily
+      summary: Redeem a code to become guardian of an existing family with zero members
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - code
+                - role
+              properties:
+                code:
+                  type: string
+                  minLength: 1
+                role:
+                  type: string
+                  minLength: 1
+                  maxLength: 8
+      responses:
+        '204':
+          description: Family recovered
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
   /api/v1/family/leave:
     post:
       operationId: leaveFamily
-      summary: Leave the family; what the caller added stays. The last guardian must name another first (last_guardian)
+      summary: Leave and retain family content. The last active guardian must appoint another active member (last_guardian), or hold a valid recovery code when leaving alone (recovery_code_required)
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
       responses:
@@ -2968,10 +3033,24 @@ paths:
   /api/v1/family/requests/{accountId}/approve:
     post:
       operationId: approveFamilyJoin
-      summary: A guardian admits a requester; 爸爸 and 妈妈 become guardians
+      summary: A guardian admits a requester with the role the guardian was shown; 爸爸 and 妈妈 become guardians
+      description: A replaced or withdrawn and resubmitted request has a new revision. On request_changed (409), reload before approving.
       parameters:
         - $ref: '#/components/parameters/FamilyAccountID'
         - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - revision
+              properties:
+                revision:
+                  type: string
+                  minLength: 1
       responses:
         '200':
           description: The new member
@@ -2979,9 +3058,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FamilyMember'
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/family/requests/{accountId}:
     delete:
@@ -13808,6 +13891,7 @@ components:
         - username
         - role
         - requestedAt
+        - revision
       properties:
         accountId:
           type: string
@@ -13816,6 +13900,9 @@ components:
         role:
           type: string
           maxLength: 8
+        revision:
+          type: string
+          minLength: 1
         requestedAt:
           type: string
           format: date-time
@@ -13931,6 +14018,9 @@ components:
         - babies
         - deletedBabies
       properties:
+        recoveryRequired:
+          type: boolean
+          description: The existing family has no membership rows left.
         exists:
           type: boolean
           description: Whether anyone has founded the family yet.
