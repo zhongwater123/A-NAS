@@ -429,15 +429,20 @@ function CreateSnapshotDialog({
   onCreated: (snapshot: Snapshot) => void;
 }) {
   const [name, setName] = useState(() => defaultSnapshotName());
+  // A name left as offered names the snapshot after the minute it is taken,
+  // not the minute the dialog opened.
+  const [edited, setEdited] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!name.trim()) return;
+    const chosen = edited ? name.trim() : defaultSnapshotName();
+    setName(chosen);
     setBusy(true);
     setError("");
     try {
-      onCreated(await createSnapshot(space.id, name.trim()));
+      onCreated(await createSnapshot(space.id, chosen));
     } catch (caught) {
       setError(messageOf(caught).replace("目标位置已有同名项目", "这个空间已有同名快照"));
       setBusy(false);
@@ -487,7 +492,10 @@ function CreateSnapshotDialog({
             value={name}
             disabled={busy}
             maxLength={80}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              setName(event.target.value);
+              setEdited(true);
+            }}
             aria-label="快照名称"
           />
         </label>
