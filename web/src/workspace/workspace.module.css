@@ -896,12 +896,15 @@
   font-weight: 500;
   pointer-events: none;
 }
+/* max-content: from left: 50% alone the chip would shrink to the half of
+   the page right of its centre, cutting “body” to “bo…” on a phone. */
 .ws-selection {
   position: absolute;
   z-index: 2;
   bottom: 18px;
   left: 50%;
   gap: 10px;
+  width: max-content;
   max-width: calc(100% - 32px);
   padding: 6px 8px 6px 6px;
   border-radius: 14px;
