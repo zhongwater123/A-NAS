@@ -118,7 +118,9 @@ describe("共享工作区", () => {
     const prd = await row("家庭相册分享 PRD");
     const input = container.querySelector<HTMLInputElement>('header input[type="file"]');
     // “需求” saved as GBK, as older Windows editors do.
-    const gbk = new File([new Uint8Array([0x3c, 0x70, 0x3e, 0xd0, 0xe8, 0xc7, 0xf3])], "需求.html", { type: "text/html" });
+    const gbk = new File([new Uint8Array([0x3c, 0x70, 0x3e, 0xd0, 0xe8, 0xc7, 0xf3])], "需求.html", {
+      type: "text/html",
+    });
     await user.upload(input as HTMLInputElement, [new File([], "空.html", { type: "text/html" }), gbk]);
     expect(await screen.findByText("“空.html”是空文件")).toBeTruthy();
     expect(await screen.findByText("“需求.html”不是 UTF-8 编码：在编辑器里另存为 UTF-8 再上传")).toBeTruthy();
