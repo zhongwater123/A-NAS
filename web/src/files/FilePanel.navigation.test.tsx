@@ -75,30 +75,6 @@ describe("file operations across navigation", () => {
     expect(copies).toEqual([{ fileId: "file:a", spaceId: space.id, parentId: "", name: "A - 副本.bin" }]);
   });
 
-  it.each([undefined, "folder:original"])("renames in the entry's own parent (%s)", async (parentId) => {
-    // A stale entry may differ from the breadcrumb: rename must never turn
-    // that mismatch into a move, even independently of the listing guard.
-    const original = { ...file, parentId };
-    const writes = fileWrites();
-    serve({ spaces: [space] });
-    server.use(
-      // The root lists the entry whatever parent it names.
-      http.get("/api/v1/spaces/{spaceId}/entries", ({ response }) => response(200).json({ items: [original] })),
-      ...writes.handlers,
-    );
-    const user = userEvent.setup();
-    renderFiles();
-    await user.click(await screen.findByRole("row", { name: /A.bin/ }));
-    await user.click(screen.getByRole("button", { name: "重命名" }));
-    const form = screen.getByRole("form", { name: "重命名 A.bin" });
-    await user.clear(within(form).getByLabelText("新名称"));
-    await user.type(within(form).getByLabelText("新名称"), "renamed.bin");
-    await user.click(within(form).getByRole("button", { name: "保存" }));
-    await waitFor(() =>
-      expect(writes.moves).toEqual([{ fileId: "file:a", parentId: parentId ?? "", name: "renamed.bin" }]),
-    );
-  });
-
   it("acts on the selection with the keyboard once a row is pressed", async () => {
     const other = entry("C.bin", { id: "file:c", spaceId: space.id, sizeBytes: 1, modifiedAt: "2026-10-26T00:00:00Z" });
     const writes = fileWrites();
@@ -141,5 +117,29 @@ describe("file operations across navigation", () => {
     await user.click(await screen.findByRole("row", { name: /B.*文件夹/ }));
     await user.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByRole("row", { name: /A.bin/ })).toBeNull());
+  });
+
+  it.each([undefined, "folder:original"])("renames in the entry's own parent (%s)", async (parentId) => {
+    // A stale entry may differ from the breadcrumb: rename must never turn
+    // that mismatch into a move, even independently of the listing guard.
+    const original = { ...file, parentId };
+    const writes = fileWrites();
+    serve({ spaces: [space] });
+    server.use(
+      // The root lists the entry whatever parent it names.
+      http.get("/api/v1/spaces/{spaceId}/entries", ({ response }) => response(200).json({ items: [original] })),
+      ...writes.handlers,
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await user.click(await screen.findByRole("row", { name: /A.bin/ }));
+    await user.click(screen.getByRole("button", { name: "重命名" }));
+    const form = screen.getByRole("form", { name: "重命名 A.bin" });
+    await user.clear(within(form).getByLabelText("新名称"));
+    await user.type(within(form).getByLabelText("新名称"), "renamed.bin");
+    await user.click(within(form).getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(writes.moves).toEqual([{ fileId: "file:a", parentId: parentId ?? "", name: "renamed.bin" }]),
+    );
   });
 });
