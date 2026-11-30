@@ -69,7 +69,8 @@ export const setGuardian = (accountId: string, guardian: boolean) =>
   call(client.PATCH("/api/v1/family/members/{accountId}", { ...account(accountId), body: { guardian } }));
 export const removeMember = (accountId: string) =>
   call(client.DELETE("/api/v1/family/members/{accountId}", account(accountId)));
-export const listHints = async () => (await call(client.GET("/api/v1/family/hints"))).items;
+export const listHints = async (signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/family/hints", { signal }))).items;
 export const markHintsSeen = (keys: string[]) => call(client.POST("/api/v1/family/hints/seen", { body: { keys } }));
 
 export const addBaby = (fields: FamilyBabyFields) => call(client.POST("/api/v1/family/babies", { body: fields }));

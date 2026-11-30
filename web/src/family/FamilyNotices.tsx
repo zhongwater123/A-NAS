@@ -2,34 +2,48 @@
 // vaccine doses coming due and, for guardians, someone asking to join. The
 // server remembers what each member was told, so a hint shows once across
 // devices. Accounts outside the family are told nothing.
+import { QueryClient, useQuery } from "@tanstack/react-query";
 import { HeartHandshake } from "lucide-react";
-import { useEffect, useState } from "react";
 
 import { nameOf, usePeople } from "../people/people";
 import { DeskNotice } from "../ui/DeskNotice";
 import { type FamilyHint, listHints, markHintsSeen } from "./api";
 import styles from "./notices.module.css";
 
-export function FamilyNotices({ onOpen }: { onOpen: () => void }) {
-  const [hints, setHints] = useState<FamilyHint[]>([]);
-  const people = usePeople();
+// The hints are read after signing in, once a minute while the page is in
+// view and whenever it comes back into view (TanStack Query, #271): a
+// guardian whose desktop stays open, as on the local screen, hears of a join
+// request without reloading. A hidden page asks nothing.
+const hintsClient = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnReconnect: false } } });
+// Without a QueryClientProvider nothing mounts the client, and an unmounted
+// client does not hear the page come back into view.
+hintsClient.mount();
+const POLL_MS = 60_000;
+const noHints: FamilyHint[] = [];
+// Every key carries the account, so the next account signed in on this page
+// never sees what the last one was told.
+const hintsKey = (account: string) => ["family", account, "hints"] as const;
 
-  useEffect(() => {
-    let live = true;
-    listHints().then(
-      (items) => {
-        if (live) setHints(items);
+export function FamilyNotices({ account, onOpen }: { account: string; onOpen: () => void }) {
+  const people = usePeople();
+  const key = hintsKey(account);
+  const hints =
+    useQuery(
+      {
+        queryKey: key,
+        queryFn: ({ signal }) => listHints(signal),
+        refetchInterval: POLL_MS,
+        refetchIntervalInBackground: false,
       },
-      () => undefined,
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
+      hintsClient,
+    ).data ?? noHints;
 
   const dismiss = () => {
     const keys = hints.map((hint) => hint.key);
-    setHints([]);
+    // A read on its way would bring the hints back before the server hears
+    // they were seen.
+    void hintsClient.cancelQueries({ queryKey: key });
+    hintsClient.setQueryData(key, noHints);
     if (keys.length) void markHintsSeen(keys).catch(() => undefined);
   };
 

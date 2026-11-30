@@ -396,7 +396,7 @@ export function Desktop({
           </ShellPart>
           <ShellPart name="family hints">
             <Suspense fallback={null}>
-              <FamilyNotices onOpen={() => open("family")} />
+              <FamilyNotices account={session.user.id} onOpen={() => open("family")} />
             </Suspense>
           </ShellPart>
           {montage && (
