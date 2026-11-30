@@ -1,8 +1,8 @@
-import { act, render } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { animationFrames, drawableCanvas } from "../test/canvas";
-import { AuthStage } from "./AuthStage";
+import { AuthHero, AuthStage } from "./AuthStage";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -37,5 +37,13 @@ describe("sign-in stage", () => {
 
     act(() => shown(true));
     expect(frames.queued).toHaveLength(2);
+  });
+
+  it("keeps the product's name on one line in a headline", () => {
+    render(<AuthHero eyebrow="FIRST SIGN-ON" title="启用 A-NAS" />);
+    const heading = screen.getByRole("heading", { name: "启用 A-NAS" });
+    const name = heading.querySelector("span")!;
+    expect(name.textContent).toBe("A-NAS");
+    expect(getComputedStyle(name).whiteSpace).toBe("nowrap");
   });
 });

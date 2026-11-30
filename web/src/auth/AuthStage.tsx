@@ -75,9 +75,24 @@ export function AuthHero({ eyebrow, title, lede }: { eyebrow: string; title: str
   return (
     <header className={styles.authHero}>
       <p className={styles.authEyebrow}>{eyebrow}</p>
-      <h1>{title}</h1>
+      <h1>{keepName(title)}</h1>
       {lede && <p className={styles.authLede}>{lede}</p>}
     </header>
+  );
+}
+
+// keepName keeps the product's name on one line: at the headline's size a
+// browser breaks a line after its hyphen, as "启用 A-" over "NAS".
+function keepName(title: string): ReactNode {
+  return title.split("A-NAS").flatMap((part, index) =>
+    index === 0
+      ? [part]
+      : [
+          <span key={index} className={styles.authName}>
+            A-NAS
+          </span>,
+          part,
+        ],
   );
 }
 
