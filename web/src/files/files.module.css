@@ -283,7 +283,11 @@
   min-height: 47px;
   flex: none;
   display: grid;
-  grid-template-columns: auto minmax(130px, 1fr) minmax(145px, 225px);
+  /* The path takes three parts of the room to the search box's one. A
+     search track with a fixed maximum grew to it before the path got
+     anything, so in a 900 px window the path had 130 px and cut
+     "个人空间 › 旅行照片" down to "个人… › 旅…". */
+  grid-template-columns: auto minmax(130px, 3fr) minmax(124px, 1fr);
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
