@@ -1,5 +1,12 @@
 import { ChevronDown, Clock3, FolderClosed, FolderPlus, Pin, Search } from "lucide-react";
-import { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, useRef, useState } from "react";
+import {
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 
 import { formatBytes } from "../lib/bytes";
 import { rowGestures } from "../ui/rowGestures";
@@ -21,6 +28,10 @@ const columns: Array<{ sort: Exclude<FileSort, "manual">; label: string; classNa
 
 // FileList shows the open folder as a list or as icons. A press on empty
 // space starts a selection box; the list says why it is empty when it is.
+// A press anywhere in it gives it the keyboard focus, for onKeyDown's
+// shortcuts: its rows are not focusable themselves. The shortcuts are
+// accelerators for the toolbar's buttons, so the list keeps its table and
+// listbox roles and listens for them itself.
 export function FileList({
   view,
   items,
@@ -37,6 +48,7 @@ export function FileList({
   onOpen,
   onContextMenu,
   onClearQuery,
+  onKeyDown,
 }: {
   view: FileView;
   items: FileBrowserItem[];
@@ -54,11 +66,21 @@ export function FileList({
   onOpen: (item: FileBrowserItem) => void;
   onContextMenu: (event: ReactMouseEvent, item?: FileBrowserItem) => void;
   onClearQuery: () => void;
+  onKeyDown: (event: KeyboardEvent) => void;
 }) {
   const shellRef = useRef<HTMLDivElement>(null);
+  const keyDown = useEffectEvent((event: KeyboardEvent) => onKeyDown(event));
+  useEffect(() => {
+    const shell = shellRef.current;
+    const listener = (event: KeyboardEvent) => keyDown(event);
+    shell?.addEventListener("keydown", listener);
+    return () => shell?.removeEventListener("keydown", listener);
+  }, []);
   const [selectionRect, setSelectionRect] = useState<SelectionRect>();
   const { sortBy, direction } = order;
   const beginBoxSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!(event.target as HTMLElement).closest("button, a, input, select"))
+      shellRef.current?.focus({ preventScroll: true });
     // A finger on empty space scrolls the list; a selection box is for a mouse.
     if (
       event.button !== 0 ||
@@ -121,6 +143,7 @@ export function FileList({
     <div
       className={styles.fileListShell}
       ref={shellRef}
+      tabIndex={-1}
       onPointerDown={beginBoxSelection}
       onContextMenu={onContextMenu}
     >

@@ -494,6 +494,25 @@ export function FilePanel({
     pin: togglePinned,
     remove: () => setPendingDelete(can.entries),
   };
+  // The list's keys do what the toolbar and the context menu do, as in a
+  // computer's file manager (the trash takes the same Ctrl+A, Delete and Esc).
+  // Nothing happens while a dialog, the viewer or an operation is under way.
+  const keyDown = (event: KeyboardEvent) => {
+    if (event.target !== event.currentTarget || pendingDelete || renaming || viewingID || versionsOf || activity)
+      return;
+    const command = event.ctrlKey || event.metaKey;
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (command && key === "a") selectBox(visibleItems.map((item) => item.id));
+    else if (command && key === "c" && can.mutate) commands.copy();
+    else if (command && key === "x" && can.mutate) commands.cut();
+    else if (command && key === "v" && can.paste) commands.paste();
+    else if ((key === "Delete" || (event.metaKey && key === "Backspace")) && can.mutate) commands.remove();
+    else if (key === "F2" && can.rename) commands.rename();
+    else if (key === "Enter" && selectedItem && selectedItems.length === 1) openItem(selectedItem);
+    else if (key === "Escape" && selectedItemIDs.length && !contextMenu) selectBox([]);
+    else return;
+    event.preventDefault();
+  };
 
   return (
     <div className={styles.fileManager} ref={managerRef} style={panes.style}>
@@ -623,6 +642,7 @@ export function FilePanel({
           onOpen={tapItem}
           onContextMenu={showContextMenu}
           onClearQuery={() => setQuery("")}
+          onKeyDown={keyDown}
         />
         {!viewing && spaceID && (
           <FileUploadControl menuOpen={uploadMenuOpen} onMenuOpen={setUploadMenuOpen} onUpload={upload} />

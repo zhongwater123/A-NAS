@@ -98,4 +98,48 @@ describe("file operations across navigation", () => {
       expect(writes.moves).toEqual([{ fileId: "file:a", parentId: parentId ?? "", name: "renamed.bin" }]),
     );
   });
+
+  it("acts on the selection with the keyboard once a row is pressed", async () => {
+    const other = entry("C.bin", { id: "file:c", spaceId: space.id, sizeBytes: 1, modifiedAt: "2026-10-26T00:00:00Z" });
+    const writes = fileWrites();
+    serve({ spaces: [space], entries: [file, other, directory] });
+    server.use(...writes.handlers);
+    const user = userEvent.setup();
+    renderFiles();
+    await user.click(await screen.findByRole("row", { name: /A.bin/ }));
+    const list = screen.getByRole("table", { name: "文件列表" }).parentElement!;
+    expect(document.activeElement).toBe(list);
+
+    // F2 renames, as the toolbar's 重命名 does.
+    await user.keyboard("{F2}");
+    const form = screen.getByRole("form", { name: "重命名 A.bin" });
+    await user.click(within(form).getByRole("button", { name: "取消" }));
+
+    // Ctrl+A selects every row; Esc lets go of them.
+    await user.click(screen.getByRole("row", { name: /A.bin/ }));
+    await user.keyboard("{Control>}a{/Control}");
+    for (const name of [/A.bin/, /C.bin/, /B.*文件夹/])
+      expect(screen.getByRole("row", { name }).getAttribute("aria-selected")).toBe("true");
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("row", { name: /A.bin/ }).getAttribute("aria-selected")).toBe("false");
+
+    // Ctrl+C then Ctrl+V copies here, keeping both.
+    await user.click(screen.getByRole("row", { name: /C.bin/ }));
+    await user.keyboard("{Control>}c{/Control}{Control>}v{/Control}");
+    await waitFor(() =>
+      expect(writes.copies).toEqual([{ fileId: "file:c", spaceId: space.id, parentId: "", name: "C - 副本.bin" }]),
+    );
+
+    // Delete asks before moving to the trash.
+    await user.click(await screen.findByRole("row", { name: /C.bin/ }));
+    await user.keyboard("{Delete}");
+    const confirm = screen.getByRole("alertdialog", { name: "移到回收站？" });
+    await user.click(within(confirm).getByRole("button", { name: "移到回收站" }));
+    await waitFor(() => expect(writes.trashed).toEqual(["file:c"]));
+
+    // Enter opens a folder, as a double click does.
+    await user.click(await screen.findByRole("row", { name: /B.*文件夹/ }));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("row", { name: /A.bin/ })).toBeNull());
+  });
 });

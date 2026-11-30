@@ -650,6 +650,10 @@
   background: #fff;
   user-select: none;
 }
+/* A press focuses the list for its shortcuts; the selection shows where they act. */
+.file-list-shell:focus {
+  outline: none;
+}
 .file-selection-box {
   position: absolute;
   z-index: 5;
