@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import type { FileEntry, Space } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
+import { spaceLabel } from "../lib/spaces";
 import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
@@ -14,7 +15,7 @@ import {
   snapshotDownloadURL,
 } from "./api";
 import styles from "./backup.module.css";
-import { formatDateTime, formatDay, restoredName, spaceLabel } from "./format";
+import { formatDateTime, formatDay, restoredName } from "./format";
 import { RestoreDialog, type RestoreRequest } from "./RestoreDialog";
 import { snapshotTitle } from "./SnapshotsPage";
 

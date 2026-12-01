@@ -161,8 +161,16 @@ installs_from() {
   grep -qx "installed $3" <<<"$out"
 }
 check "apt installs from it over HTTP" installs_from flat "$work/keyring-4.pgp" 3
+mkdir -p "$work/policy/DEBIAN"
+for version in 1 2 3; do
+  sed "s/@VERSION@/$version/" "$repo/deploy/debian/a-nas-docker-policy/DEBIAN/control" >"$work/policy/DEBIAN/control"
+  check "build policy fixture $version" dpkg-deb --build "$work/policy" "$work/debs/a-nas-docker-policy_${version}_all.deb"
+done
+check "publish three policy versions" publish beta two "$work/debs"/a-nas-docker-policy_*.deb
 check "dev keeps the newest versions it is told to" as beta "$publish_github" flat "$work/flat-2" "$work/two" dev "$work/beta" 2
-check "the older ones are left out" test "$(sed -n 's/^Version: //p' "$work/flat-2/Packages" | sort | paste -sd ' ' -)" = "2 3"
+check "only the newest two keyring and policy versions remain" test \
+  "$(awk '/^Package: / {p=$2} /^Version: / {print p "=" $2}' "$work/flat-2/Packages" | sort | paste -sd ' ' -)" = \
+  "a-nas-archive-keyring=2 a-nas-archive-keyring=3 a-nas-docker-policy=2 a-nas-docker-policy=3"
 check "a test key may not publish where devices look" bash -c "! ANAS_RELEASE_TEST_KEY=1 TAG=apt-dev '$publish_github' '$work/two' dev"
 
 echo "release key test failures=$failures"

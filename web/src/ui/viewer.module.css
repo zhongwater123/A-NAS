@@ -103,6 +103,10 @@
     position: relative;
     min-height: 0;
     display: grid;
+    /* One cell as large as the stage: an image's max-height: 100% resolves
+       against it. In an implicit auto row the image's own height sized the
+       row, so a tall image overflowed the stage and lost its bottom. */
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     place-items: center;
     overflow: hidden;
     padding: 12px 72px 28px;
@@ -121,7 +125,9 @@
   .fv-stage img.ready {
     opacity: 1;
   }
+  /* At actual size the cell grows with the image again, and the stage scrolls. */
   .fv-stage.zoomed {
+    grid-template: none;
     place-items: start;
     overflow: auto;
     padding: 0;

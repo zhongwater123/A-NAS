@@ -25,7 +25,7 @@ import {
 
 import type { Space } from "../api.generated";
 import styles from "./files.module.css";
-import { FileFolder, FileView, fileSortLabel, SelectionCommands } from "./model";
+import { FileFolder, FileView, fileSortLabel, SelectionCommands, spaceLabel } from "./model";
 import { FileOrder, FileSort } from "./useFileOrder";
 
 // FileCommands are what the toolbar and the context menu do with the selection.
@@ -108,15 +108,14 @@ export function FileNavigationBar({
         value={spaceID}
         onChange={(event) => onChooseSpace(event.target.value)}
       >
-        {spaces.map((space) => (
-          <option key={space.id} value={space.id}>
-            {space.kind === "shared"
-              ? "共享空间"
-              : space.viewing
-                ? `只读查看 · ${ownerName(space)}`
-                : `个人空间 · ${space.name}`}
-          </option>
-        ))}
+        {spaces.map((space) => {
+          const label = spaceLabel(space, ownerName(space));
+          return (
+            <option key={space.id} value={space.id}>
+              {space.kind === "shared" || space.viewing ? label : `${label} · ${space.name}`}
+            </option>
+          );
+        })}
       </select>
       <nav className={styles.fileBreadcrumb} aria-label="当前路径">
         <FolderOpen />

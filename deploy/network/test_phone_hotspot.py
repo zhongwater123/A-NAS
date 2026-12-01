@@ -257,6 +257,8 @@ status, mime, cache, body = get(welcome.path)
 assert status == 200 and mime.startswith("text/html") and cache == "no-store"
 assert f'href="https://{host}:{port}/"'.encode() in body
 assert b":root { color-scheme:" in body and "打开 WebOS".encode() in body
+assert info["venue-info-url"] == f"https://{host}:{port}/"
+assert get(urlsplit(info["venue-info-url"]).path)[0] == 200
 assert get("/privkey.pem")[0] == 404
 """
         hotspot.command("python", "-c", script, domain, address, str(hotspot.HTTPS_PORT), str(hotspot.TLS / "trust.pem"),

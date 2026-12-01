@@ -22,6 +22,7 @@ import { CSSProperties, DragEvent, FormEvent, ReactNode, useEffect, useMemo, use
 import type { FileEntry } from "../api.generated";
 import { createDirectory, listEntries } from "../files/api";
 import { formatBytes } from "../lib/bytes";
+import { spaceLabel } from "../lib/spaces";
 import type { Category, LibraryKind, MediaLibrary } from "./api";
 import { messageOf } from "./Browse";
 import { Dropdown } from "./Dropdown";
@@ -404,7 +405,7 @@ export function UploadDialog({
               <div className={styles.mcUploadWhere}>
                 <span
                   className={styles.mcUploadSpace}
-                  title={library.spaceKind === "shared" ? "共享空间：所有成员可见" : "个人空间：只有你能看到"}
+                  title={`${spaceLabel({ kind: library.spaceKind })}：${library.spaceKind === "shared" ? "所有成员可见" : "只有你能看到"}`}
                 >
                   {library.spaceKind === "shared" ? <Users /> : <HardDrive />}
                 </span>

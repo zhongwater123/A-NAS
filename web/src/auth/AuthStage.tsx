@@ -71,7 +71,7 @@ function OsdClock() {
   );
 }
 
-export function AuthHero({ eyebrow, title, lede }: { eyebrow: string; title: string; lede?: string }) {
+export function AuthHero({ eyebrow, title, lede }: { eyebrow: string; title: ReactNode; lede?: string }) {
   return (
     <header className={styles.authHero}>
       <p className={styles.authEyebrow}>{eyebrow}</p>

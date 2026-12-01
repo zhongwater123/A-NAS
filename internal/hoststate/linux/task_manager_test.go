@@ -337,6 +337,39 @@ func TestTaskAcceleratorIdentitySurvivesCardRenumber(t *testing.T) {
 	}
 }
 
+func TestTaskNetworksKeepOtherInterfacesBesideAMalformedLine(t *testing.T) {
+	root := fstest.MapFS{"proc/net/dev": &fstest.MapFile{Data: []byte("eth0: x 1\neth1: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\n")}}
+
+	got := readTaskNetworks(root)
+	if got.Status != taskmanager.Partial || len(got.Items) != 1 || got.Items[0].Name != "eth1" || got.Items[0].ReceiveBytes != 100 || got.Items[0].TransmitBytes != 200 {
+		t.Fatalf("networks = %+v", got)
+	}
+}
+
+func TestTaskDeviceReadsTheCPUModelOnce(t *testing.T) {
+	r, root, now := taskFixture(t)
+	cpuinfo := root["proc/cpuinfo"]
+	delete(root, "proc/cpuinfo")
+	first, err := r.ReadDeviceStatus(context.Background())
+	if err != nil || first.CPU.Model != "" {
+		t.Fatalf("without cpuinfo: model %q, %v", first.CPU.Model, err)
+	}
+
+	root["proc/cpuinfo"] = cpuinfo
+	*now = now.Add(time.Second)
+	second, err := r.ReadDeviceStatus(context.Background())
+	if err != nil || second.CPU.Model != "Fixture CPU" {
+		t.Fatalf("after a failed read: model %q, %v", second.CPU.Model, err)
+	}
+
+	cpuinfo.Data = []byte("model name : Replaced CPU\n")
+	*now = now.Add(time.Second)
+	third, err := r.ReadDeviceStatus(context.Background())
+	if err != nil || third.CPU.Model != "Fixture CPU" {
+		t.Fatalf("model read again: %q, %v", third.CPU.Model, err)
+	}
+}
+
 func TestTaskInterfaceReuseDoesNotInheritRate(t *testing.T) {
 	r, root, now := taskFixture(t)
 	root["sys/class/net/eth0/ifindex"] = &fstest.MapFile{Data: []byte("2")}

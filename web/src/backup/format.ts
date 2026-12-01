@@ -85,7 +85,6 @@ export function describeRetention(
   return `越近越密，最远可回到约 ${settings.tiers[widest]} ${tierLabel[widest].span}前，最多 ${tierTotal(settings.tiers)} 份`;
 }
 
-export const spaceLabel = (space: Pick<Space, "kind">) => (space.kind === "shared" ? "共享空间" : "个人空间");
 export const spaceAudience = (space: Pick<Space, "kind">) => (space.kind === "shared" ? "所有成员可见" : "只有你可见");
 
 export const originLabel = (snapshot: Pick<Snapshot, "origin">) => (snapshot.origin === "scheduled" ? "定时" : "手动");

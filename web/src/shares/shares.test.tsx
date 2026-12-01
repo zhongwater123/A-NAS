@@ -243,7 +243,11 @@ it("saves a subset in a writable folder and reloads persisted jobs after reopeni
   server.use(
     ...sharesHandlers({ received: [tree], jobs }),
     ...filesHandlers({
-      spaces: [{ id: "readonly", name: "只读资料", kind: "shared", writable: false, createdAt: sharedAt }, mine],
+      spaces: [
+        { id: "readonly", name: "只读资料", kind: "shared", writable: false, createdAt: sharedAt },
+        mine,
+        { id: "space:shared", name: "Shared", kind: "shared", writable: true, createdAt: sharedAt },
+      ],
       entries: [
         {
           id: "destination",
@@ -269,6 +273,9 @@ it("saves a subset in a writable folder and reloads persisted jobs after reopeni
   await user.click(screen.getByRole("button", { name: "保存所选 1 项" }));
   const picker = await screen.findByRole("dialog", { name: "保存到我的空间" });
   expect(within(picker).queryByText("只读资料")).toBeNull();
+  // Named as in the file manager, not by the space's stored name.
+  expect(within(picker).getByRole("button", { name: "共享空间" })).toBeTruthy();
+  expect(within(picker).queryByText("Shared")).toBeNull();
   await user.click(await within(picker).findByRole("button", { name: "收件箱" }));
   await waitFor(() =>
     expect(within(picker).getByRole("button", { name: "保存到此文件夹" }).hasAttribute("disabled")).toBe(false),
@@ -285,6 +292,27 @@ it("saves a subset in a writable folder and reloads persisted jobs after reopeni
   );
   await user.click(await screen.findByRole("button", { name: /资料 等 2 项/ }));
   expect(await screen.findByText("正在保存")).toBeTruthy();
+});
+
+it("lists a share's folders first, then names in 文件管理's order", async () => {
+  const tree = {
+    ...share,
+    entries: [
+      { id: "ten", path: "第10集.mp4", isDir: false, size: 2 },
+      { id: "two", path: "第2集.mp4", isDir: false, size: 2 },
+      { id: "dir", path: "资料", isDir: true, size: 0 },
+    ],
+  };
+  server.use(...sharesHandlers({ received: [tree] }));
+  const user = userEvent.setup();
+  render(
+    <SharesProvider userId="bob" active onOpen={() => undefined}>
+      <SharesPanel />
+    </SharesProvider>,
+  );
+  await user.click(await screen.findByRole("button", { name: /第10集\.mp4 等 3 项/ }));
+  const rows = await within(files()).findAllByRole("checkbox", { name: /^选择 / });
+  expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["选择 资料", "选择 第2集.mp4", "选择 第10集.mp4"]);
 });
 
 it("switches sender private threads without showing the previous recipient messages", async () => {

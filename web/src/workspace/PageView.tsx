@@ -1,11 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { Check, ChevronDown, Crosshair, Download, Globe, TriangleAlert, X } from "lucide-react";
-import { DropdownMenu } from "radix-ui";
+import { Check, ChevronDown, Crosshair, Download, FileCode2, Globe, TriangleAlert, X } from "lucide-react";
+import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import { relativeTime } from "../lib/time";
+import { Menu, MenuItem } from "../ui/Menu";
+import { Popover } from "../ui/Popover";
 import {
   clearSelection,
   fileURL,
@@ -38,9 +40,9 @@ type Selected = { picked: Picked; version: number; state: "saving" | "saved" | "
 // PageView shows one shared page in its sandboxed frame (ADR 0040), filling
 // its own browser tab, with its versions, and follows new ones: the reader's
 // own (an upload, or their agent's change) replace the page at once and point
-// at what changed; another member's are announced above it. It reads the
-// page every 3 seconds while the tab can be seen. onClose is the device's own
-// screen's way back to the desktop.
+// at what changed; another member's are announced over its top edge. It reads
+// the page every 3 seconds while the tab can be seen. onClose is the device's
+// own screen's way back to the desktop.
 export function PageView({
   pageId,
   userId,
@@ -72,7 +74,7 @@ export function PageView({
       setLoad({ version: latest.version });
     } else if (latest.savedBy.id === userId) {
       setIncoming(undefined);
-      setLoad({ version: latest.version, highlight: latest.changed, scroll: scrollY });
+      setLoad({ version: latest.version, highlight: changedFrom(latest, load?.version), scroll: scrollY });
     } else {
       setIncoming(latest);
     }
@@ -125,9 +127,11 @@ export function PageView({
     );
   }
 
+  // Another version opens where the reader was, or at what it changed; the
+  // one already shown stays as it is.
   const show = (next: Load) => {
     if (next.version === page.latest.version) setIncoming(undefined);
-    setLoad(next);
+    if (next.version !== load.version || next.highlight) setLoad({ scroll: scrollY, ...next });
   };
   return (
     <Viewer
@@ -173,6 +177,10 @@ function Viewer({
   // post "picked" too, and each one accepted costs the frame a picture.
   const armed = useRef(false);
   const [selected, setSelected] = useState<Selected>();
+  // closedOld is the older version whose notice the member closed.
+  const [closedOld, setClosedOld] = useState<number>();
+  // shot is the picture the frame took of what the member picked.
+  const [shot, setShot] = useState<string>();
   const capture = useRef<{ id: number; selection: Selected }>(undefined);
   const captures = useRef(0);
 
@@ -241,6 +249,7 @@ function Viewer({
           const { type: _, ...picked } = message;
           const selection: Selected = { picked, version: load.version, state: "saving" };
           setSelected(selection);
+          setShot(undefined);
           // A picture of the element and what is around it.
           const id = ++captures.current;
           capture.current = { id, selection };
@@ -252,6 +261,7 @@ function Viewer({
           if (capture.current?.id === message.id) {
             const { selection } = capture.current;
             capture.current = undefined;
+            setShot(message.image);
             void remember(selection, message.image);
           }
           break;
@@ -266,20 +276,44 @@ function Viewer({
 
   const unselect = () => {
     setSelected(undefined);
+    setShot(undefined);
     capture.current = undefined;
     post({ type: "anas:clear" });
     void clearSelection().catch(() => undefined);
   };
 
   const current = page.versions.find((item) => item.version === load.version);
+  // stale is the older version the member chose to look at.
+  const stale = current && load.version !== page.latest.version ? current : undefined;
   return (
     <section className={styles.wsViewer} aria-label={page.title}>
       <header className={styles.wsBar}>
+        <span className={styles.wsBarMark} aria-hidden="true">
+          <FileCode2 size={16} />
+        </span>
         <h1 className={styles.wsTitle} title={page.title}>
           {page.title}
         </h1>
         <VersionMenu page={page} version={load.version} onPick={(version) => onShow({ version })} />
-        <Presence presence={page.presence} userId={userId} latest={page.latest.version} />
+        <span className={styles.wsBarSpace} />
+        {/* What the page could not do and who else is here: a row of its own on a phone, gone when empty. */}
+        <span className={styles.wsBarStatus}>
+          {blocked.length > 0 && (
+            <Issue icon={<Globe size={14} aria-hidden="true" />} label={`${blocked.length} 项外网资源未加载`}>
+              {blocked.map((item) => (
+                <li key={item.uri}>{item.uri}</li>
+              ))}
+            </Issue>
+          )}
+          {errors.length > 0 && (
+            <Issue icon={<TriangleAlert size={14} aria-hidden="true" />} label="页面脚本出错">
+              {errors.map((message) => (
+                <li key={message}>{message}</li>
+              ))}
+            </Issue>
+          )}
+          <Presence presence={page.presence} userId={userId} latest={page.latest.version} />
+        </span>
         <button
           type="button"
           className={`${styles.wsButton} ${picking ? styles.on : ""}`}
@@ -290,59 +324,24 @@ function Viewer({
           <Crosshair size={15} aria-hidden="true" />
           选取
         </button>
-        <a className={styles.wsButton} href={fileURL(page.id, load.version)} download>
-          <Download size={15} aria-hidden="true" />
-          导出
+        <a
+          className={styles.wsIconButton}
+          href={fileURL(page.id, load.version)}
+          download
+          aria-label="导出"
+          title={`导出 v${load.version}`}
+        >
+          <Download size={16} aria-hidden="true" />
         </a>
         {onClose && (
+          // The device's own screen is touched, and this is its only way back: a button with its word.
           <button type="button" className={styles.wsButton} onClick={onClose}>
             <X size={15} aria-hidden="true" />
             关闭
           </button>
         )}
       </header>
-      {incoming && (
-        <div className={`${styles.wsNotice} ${styles.news}`} role="status">
-          <span>{arrivalText(incoming)}</span>
-          <button type="button" className={styles.wsLink} onClick={() => onShow({ version: incoming.version })}>
-            查看
-          </button>
-          <button type="button" className={styles.wsNoticeClose} aria-label="关闭提示" onClick={onDismiss}>
-            <X size={14} />
-          </button>
-        </div>
-      )}
-      {current && load.version !== page.latest.version && !incoming && (
-        <div className={styles.wsNotice}>
-          <span>
-            正在看 v{current.version}（{savedText(current)}，{relativeTime(current.savedAt)}），最新是 v
-            {page.latest.version}
-          </span>
-          <button type="button" className={styles.wsLink} onClick={() => onShow({ version: page.latest.version })}>
-            看最新
-          </button>
-        </div>
-      )}
-      {blocked.length > 0 && (
-        <details className={`${styles.wsNotice} ${styles.warn}`}>
-          <summary>
-            <Globe size={14} aria-hidden="true" />
-            {blocked.length} 项外网资源未加载
-          </summary>
-          <ul>
-            {blocked.map((item) => (
-              <li key={`${item.directive} ${item.uri}`}>{item.uri}</li>
-            ))}
-          </ul>
-        </details>
-      )}
-      {errors.length > 0 && (
-        <div className={`${styles.wsNotice} ${styles.warn}`} role="status">
-          <TriangleAlert size={14} aria-hidden="true" />
-          <span>页面脚本出错：{errors[errors.length - 1]}</span>
-        </div>
-      )}
-      <div className={styles.wsStage}>
+      <div className={`${styles.wsStage} ${picking ? styles.picking : ""}`}>
         {!ready && <div className={styles.wsProgress} role="progressbar" aria-label="正在载入页面" />}
         <iframe
           key={src}
@@ -353,24 +352,68 @@ function Viewer({
           // An origin of its own: no cookies, no desktop, no network (ADR 0040).
           sandbox="allow-scripts"
         />
-        {picking && <div className={styles.wsPickHint}>点页面里的元素选中它</div>}
+        {/* What the member is told floats over the page's top edge, so the page keeps its place;
+            while they pick, only the hint does, so that nothing covers what they may pick. */}
+        <div className={styles.wsFloats}>
+          {picking && <div className={styles.wsPickHint}>点页面里的元素选中它</div>}
+          {incoming && !picking && (
+            <div className={`${styles.wsFloat} ${styles.news}`} role="status">
+              <span title={arrivalText(incoming)}>{arrivalText(incoming)}</span>
+              {/* Shown when asked, it points at what it changed, as the reader's own version does (changedFrom). */}
+              <button
+                type="button"
+                className={styles.wsLink}
+                onClick={() => onShow({ version: incoming.version, highlight: changedFrom(incoming, load.version) })}
+              >
+                查看
+              </button>
+              <button type="button" className={styles.wsNoticeClose} aria-label="关闭提示" onClick={onDismiss}>
+                <X size={14} />
+              </button>
+            </div>
+          )}
+          {/* Closed, the version in the bar still says 旧版本. */}
+          {stale && stale.version !== closedOld && !incoming && !picking && (
+            <div className={`${styles.wsFloat} ${styles.old}`}>
+              <span>
+                正在看 v{stale.version}（{savedText(stale)}，{relativeTime(stale.savedAt)}），最新是 v
+                {page.latest.version}
+              </span>
+              <button type="button" className={styles.wsLink} onClick={() => onShow({ version: page.latest.version })}>
+                看最新
+              </button>
+              <button
+                type="button"
+                className={styles.wsNoticeClose}
+                aria-label="关闭提示"
+                onClick={() => setClosedOld(stale.version)}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+        </div>
         {selected && (
           <div className={styles.wsSelection} role="status">
-            <Crosshair size={15} aria-hidden="true" />
-            <span className={styles.wsSelectionWhat}>
-              已选中 <code>{selected.picked.tag}</code>
-              {selected.picked.text && <> “{selected.picked.text.slice(0, 40)}”</>}
-              {selected.version !== load.version && <>（v{selected.version}）</>}
+            <span className={styles.wsSelectionShot}>
+              {shot ? <img src={shot} alt="" /> : <Crosshair size={16} aria-hidden="true" />}
             </span>
-            <span className={styles.wsSelectionState}>
-              {selected.state === "saving" && "正在记下…"}
-              {selected.state === "saved" && (
-                <>
-                  <Check size={14} aria-hidden="true" />
-                  你的 agent 能读到它
-                </>
-              )}
-              {selected.state === "failed" && `没能记下：${selected.error}`}
+            <span className={styles.wsSelectionText}>
+              <span className={styles.wsSelectionWhat}>
+                已选中 <code>{selected.picked.tag}</code>
+                {selected.picked.text && <> “{selected.picked.text.slice(0, 40)}”</>}
+                {selected.version !== load.version && <>（v{selected.version}）</>}
+              </span>
+              <span className={`${styles.wsSelectionState} ${selected.state === "failed" ? styles.failed : ""}`}>
+                {selected.state === "saving" && "正在记下…"}
+                {selected.state === "saved" && (
+                  <>
+                    <Check size={13} aria-hidden="true" />
+                    你的 agent 能读到它
+                  </>
+                )}
+                {selected.state === "failed" && `没能记下：${selected.error}`}
+              </span>
             </span>
             <button type="button" className={styles.wsNoticeClose} aria-label="清除选中" onClick={unselect}>
               <X size={14} />
@@ -382,7 +425,30 @@ function Viewer({
   );
 }
 
-// VersionMenu lists the page's versions, newest first, and opens one.
+// Issue is something the page could not do, as a mark in the bar that opens
+// the list: outside resources the sandbox kept out, scripts that failed.
+function Issue({ icon, label, children }: { icon: ReactNode; label: string; children: ReactNode }) {
+  return (
+    <Popover
+      label={label}
+      triggerClassName={styles.wsIssue}
+      className={styles.wsIssues}
+      align="end"
+      trigger={
+        <>
+          {icon}
+          <span>{label}</span>
+        </>
+      }
+    >
+      <h2>{label}</h2>
+      <ul>{children}</ul>
+    </Popover>
+  );
+}
+
+// VersionMenu lists the page's versions as stops on a line, newest first,
+// and opens one.
 function VersionMenu({
   page,
   version,
@@ -392,39 +458,57 @@ function VersionMenu({
   version: number;
   onPick: (version: number) => void;
 }) {
+  const latest = version === page.latest.version;
   return (
-    <DropdownMenu.Root modal={false}>
-      <DropdownMenu.Trigger className={styles.wsButton} aria-label={`版本：v${version}`}>
-        v{version}
-        {version === page.latest.version && <span className={styles.wsFaint}>最新</span>}
-        <ChevronDown size={14} aria-hidden="true" />
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content className={styles.wsVersions} align="end" sideOffset={6}>
-          {page.versions.map((item) => (
-            <DropdownMenu.Item
-              key={item.version}
-              className={styles.wsVersion}
-              data-current={item.version === version || undefined}
-              onSelect={() => onPick(item.version)}
-            >
+    <Menu
+      label={`版本：v${version}`}
+      triggerClassName={`${styles.wsVersionPick} ${latest ? "" : styles.old}`}
+      className={styles.wsVersions}
+      trigger={
+        <>
+          <b>v{version}</b>
+          <span>{latest ? "最新" : "旧版本"}</span>
+          <ChevronDown size={14} aria-hidden="true" />
+        </>
+      }
+    >
+      {page.versions.map((item) => (
+        <MenuItem
+          key={item.version}
+          className={styles.wsVersion}
+          current={item.version === version}
+          onSelect={() => onPick(item.version)}
+        >
+          <span className={styles.wsVersionStop} aria-hidden="true" />
+          <span className={styles.wsVersionBody}>
+            <span className={styles.wsVersionHead}>
               <b>v{item.version}</b>
-              <span className={styles.wsVersionWho}>
-                {savedText(item)} · {relativeTime(item.savedAt)}
-              </span>
-              {item.note && <span className={styles.wsVersionNote}>{item.note}</span>}
-            </DropdownMenu.Item>
-          ))}
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+              <span className={styles.wsVersionWho}>{savedText(item)}</span>
+              <time dateTime={item.savedAt}>{relativeTime(item.savedAt)}</time>
+            </span>
+            {item.note && <span className={styles.wsVersionNote}>{item.note}</span>}
+          </span>
+        </MenuItem>
+      ))}
+    </Menu>
   );
 }
 
+// changedFrom is what to point at when version replaces the one shown: the
+// elements its save changed, which are the whole change only from the version
+// just before it. Over several versions it points at none, rather than at
+// the last save's part as if it were all.
+function changedFrom(version: WorkspaceVersion, shown: number | undefined): number[] | undefined {
+  return shown === version.version - 1 ? version.changed : undefined;
+}
+
+// merge adds the addresses not listed yet. An address counts once whatever
+// kept it out: taking the picture of a picked element fetches the page's
+// images again, which the sandbox refuses under another directive.
 function merge(current: Blocked[], more: Blocked[]): Blocked[] {
   const next = [...current];
   for (const item of more) {
-    if (!next.some((seen) => seen.uri === item.uri && seen.directive === item.directive)) next.push(item);
+    if (!next.some((seen) => seen.uri === item.uri)) next.push(item);
   }
   return next.slice(0, 50);
 }

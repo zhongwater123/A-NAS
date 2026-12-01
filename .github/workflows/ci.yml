@@ -75,15 +75,40 @@ jobs:
         with:
           persist-credentials: false
 
+      # Go's module and build caches come from the step after this one, not
+      # from setup-go. Its key is the hash of go.sum alone: it saved a cache
+      # once when go.sum last changed and restored that one, older by the day,
+      # until the next change; and the race and system test jobs shared one
+      # key though they compile differently (-race, -trimpath), so one of
+      # them compiled everything on every run. The day goes into the key.
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: .go-version
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            tools/golangci-lint/go.sum
-            tools/actionlint/go.sum
+          cache: false
+
+      - name: Name today's Go caches
+        id: go-day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      # A cache for this job alone, per Go release. The first run on main
+      # each day saves one (the job's last step); every other run restores
+      # the newest and saves none, so pull requests leave no caches of their
+      # own. It spares compiling what has not changed and nothing else: the
+      # tests themselves always run (-count=1 in the Makefile). Here it also
+      # holds golangci-lint's own cache of what it has analysed. Not for a
+      # documentation-only change, which compiles the document checker alone.
+      - name: Restore the Go caches
+        id: go-cache
+        if: ${{ needs.scope.outputs.docs-only != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: go-check-${{ hashFiles('.go-version') }}-${{ steps.go-day.outputs.day }}
+          restore-keys: go-check-${{ hashFiles('.go-version') }}-
 
       # make docs-check, alone or within make check, checks the documents'
       # links with this lychee release: the one the Makefile names, checked
@@ -192,6 +217,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: make check CHECK_FLAGS=
 
+      # The first run on main each day (see "Restore the Go caches").
+      - name: Save the Go caches
+        if: ${{ github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
   race:
     name: Go tests with the race detector
     needs: scope
@@ -204,11 +240,26 @@ jobs:
         with:
           persist-credentials: false
 
+      # The caches of this job alone, as in Project checks above.
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: .go-version
-          cache: true
+          cache: false
+
+      - name: Name today's Go caches
+        id: go-day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Go caches
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-race-${{ hashFiles('.go-version') }}-${{ steps.go-day.outputs.day }}
+          restore-keys: go-race-${{ hashFiles('.go-version') }}-
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -239,6 +290,16 @@ jobs:
           ANAS_MONTAGE_PYTHON: python3
         run: make race-test
 
+      # The first run on main each day (see "Restore the Go caches").
+      - name: Save the Go caches
+        if: ${{ github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
   system:
     name: System test (Debian 13, systemd)
     needs: scope
@@ -251,11 +312,26 @@ jobs:
         with:
           persist-credentials: false
 
+      # The caches of this job alone, as in Project checks above.
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: .go-version
-          cache: true
+          cache: false
+
+      - name: Name today's Go caches
+        id: go-day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Go caches
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-system-${{ hashFiles('.go-version') }}-${{ steps.go-day.outputs.day }}
+          restore-keys: go-system-${{ hashFiles('.go-version') }}-
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -305,6 +381,18 @@ jobs:
       - name: Run the root integration tests in disposable containers
         run: scripts/root-integration-test.sh anas-systemd:trixie
 
+      # Require all six tests to pass with the device's FFmpeg and libheif (#425).
+      - name: Run the real codec tests in the Debian 13 image
+        run: scripts/codec-test.sh anas-systemd:trixie
+
+      # The app center's engine against the runner's Docker and Compose: a
+      # plan as Docker reports it, what installs and uninstalls leave behind,
+      # the log limit and the wording of pull failures. No other step compiles
+      # these tests (build tag dockerintegration). The runner's Docker is not
+      # the release's pinned one, which the system test below installs.
+      - name: Run the app center engine's tests against a real Docker
+        run: scripts/app-docker-test.sh anas-systemd:trixie
+
       # The Qdrant content package takes the pinned tarball
       # (scripts/build-content-packages.sh).
       - name: Restore the pinned Qdrant server
@@ -349,6 +437,16 @@ jobs:
 
       - name: Check the archive key's procedures with a throwaway key
         run: make release-key-test
+
+      # The first run on main each day (see "Restore the Go caches").
+      - name: Save the Go caches
+        if: ${{ github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
       - name: Upload the failed system test's journal and logs
         if: ${{ failure() }}

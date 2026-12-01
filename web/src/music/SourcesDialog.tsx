@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { errorText } from "../api/errorMessages";
 import type { FileEntry, Space } from "../api.generated";
 import { listEntries, listSpaces } from "../files/api";
+import { spaceLabel } from "../lib/spaces";
 import feedbackStyles from "../ui/feedback.module.css";
 import type { MusicSources } from "./api";
 import styles from "./music.module.css";
@@ -20,8 +21,6 @@ interface Props {
   onSave: (custom: boolean, items: Chosen[]) => Promise<void>;
   onClose: () => void;
 }
-
-const spaceLabel = (kind: string) => (kind === "shared" ? "共享空间" : "个人空间");
 
 // SourcesDialog chooses the music folders: by default the whole personal
 // space and the shared space, or only the folders the member picks.
@@ -116,9 +115,9 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
                   <div key={`${item.spaceId}:${item.path}`} className={styles.muSource}>
                     {item.spaceKind === "shared" ? <Users /> : <HardDrive />}
                     <span>
-                      <strong>{item.path ? item.path.split("/").at(-1) : spaceLabel(item.spaceKind)}</strong>
+                      <strong>{item.path ? item.path.split("/").at(-1) : spaceLabel({ kind: item.spaceKind })}</strong>
                       <small>
-                        {spaceLabel(item.spaceKind)}
+                        {spaceLabel({ kind: item.spaceKind })}
                         {item.path ? ` / ${item.path}` : ""}
                       </small>
                     </span>
@@ -210,14 +209,14 @@ function FolderPicker({ onPick, onCancel }: { onPick: (item: Chosen) => void; on
         >
           <ArrowLeft />
         </button>
-        <span>{space ? `${spaceLabel(space.kind)}${path ? ` / ${path}` : ""}` : "选择位置"}</span>
+        <span>{space ? `${spaceLabel(space)}${path ? ` / ${path}` : ""}` : "选择位置"}</span>
       </div>
       <div className={styles.muPickerList}>
         {!space &&
           (spaces ?? []).map((item) => (
             <button key={item.id} type="button" onClick={() => setSpace(item)}>
               {item.kind === "shared" ? <Users /> : <HardDrive />}
-              <span>{spaceLabel(item.kind)}</span>
+              <span>{spaceLabel(item)}</span>
               <ChevronRight />
             </button>
           ))}
@@ -249,7 +248,7 @@ function FolderPicker({ onPick, onCancel }: { onPick: (item: Chosen) => void; on
           onClick={() => space && onPick({ spaceId: space.id, spaceKind: space.kind, folderId: parent?.id, path })}
         >
           <Check />
-          {trail.length ? `选择“${parent!.name}”` : space ? `选择整个${spaceLabel(space.kind)}` : "选择"}
+          {trail.length ? `选择“${parent!.name}”` : space ? `选择整个${spaceLabel(space)}` : "选择"}
         </button>
       </div>
     </div>

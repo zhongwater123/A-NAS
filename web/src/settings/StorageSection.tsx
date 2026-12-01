@@ -426,7 +426,7 @@ function VolumeCard({
           {members.map((disk) => (
             <li key={disk.id}>
               <HardDrive />
-              <span>{disk.model}</span>
+              <span>{diskName(disk)}</span>
               <small className={styles.setMono}>{shortID(disk.id)}</small>
               {disk.capacityBytes > 0 && <small>{formatBytes(disk.capacityBytes)}</small>}
             </li>
@@ -626,8 +626,8 @@ function DiskRow({ disk, member }: { disk: Disk; member: boolean }) {
     <div className={styles.setRow}>
       <IconTile tone={disk.rotational ? "hdd" : "ssd"} icon={HardDrive} size="lg" />
       <div className={styles.setRowText}>
-        <span>
-          <strong>{disk.model || "未识别设备"}</strong>
+        <span className={styles.diskName}>
+          <strong>{diskName(disk)}</strong>
           <Pill tone={role.tone} outline={spare}>
             {role.label}
           </Pill>
@@ -920,7 +920,7 @@ function VolumeWizard({
                       <IconTile tone={disk.rotational ? "hdd" : "ssd"} icon={HardDrive} />
                       <span className={styles.setRowText}>
                         <span>
-                          <strong>{disk.model || "未识别设备"}</strong>
+                          <strong>{diskName(disk)}</strong>
                           {disk.filesystems.length > 0 && (
                             <Pill tone="warning" outline>
                               有旧数据
@@ -1149,7 +1149,7 @@ function PlanReview({
       signature.label ? `${signature.type}（${signature.label}）` : signature.type,
     ),
   );
-  const models = disks.map((disk) => disk.model).join("、");
+  const models = diskModels(disks);
   return (
     <>
       <h4 className={styles.wizTitle}>破坏性操作计划</h4>
@@ -1189,7 +1189,7 @@ function PlanReview({
             <HardDrive />
             <div>
               <strong>
-                {disk.model}
+                {diskName(disk)}
                 <span>{formatBytes(disk.capacityBytes)}</span>
               </strong>
               <small>
@@ -1299,6 +1299,21 @@ function replacementLead(missing: MissingDisk[], needed: number): string {
   const size = needed > 0 ? `不小于 ${formatBytes(needed)} 的` : "";
   if (!missing.length) return `选择一块${size}硬盘替换缺少的硬盘：`;
   return `替换缺少的${missing.map(missingName).join("、")}。选择一块${size}硬盘：`;
+}
+
+// diskName is how a disk that is present is named: by its model, or, when it
+// reports none, as the storage spec words it.
+function diskName(disk: { model: string }): string {
+  return disk.model || "未识别设备";
+}
+
+// diskModels names the disks a plan erases by model, counting the ones of the
+// same model, as "2 块 ST500DM002": a mirror is usually two of a kind, and
+// "ST500DM002、ST500DM002" read like one disk named twice.
+function diskModels(disks: { model: string }[]): string {
+  const counts = new Map<string, number>();
+  for (const disk of disks) counts.set(diskName(disk), (counts.get(diskName(disk)) ?? 0) + 1);
+  return [...counts].map(([name, count]) => (count > 1 ? `${count} 块 ${name}` : name)).join("、");
 }
 
 function missingName(disk: MissingDisk): string {

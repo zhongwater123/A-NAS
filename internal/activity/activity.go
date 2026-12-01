@@ -21,6 +21,9 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 )
 
+// SystemActor identifies actions performed by the device in activity responses.
+const SystemActor = "system"
+
 // Category groups actions for the activity log's filters.
 type Category string
 
@@ -133,8 +136,11 @@ func TimeBound(value time.Time) string { return value.UTC().Format(cursorLayout)
 // Subject limits events to those done by any of ActorIDs or done to any of
 // ResourceIDs.
 type Subject struct {
-	ActorIDs    []string
-	ResourceIDs []string
+	// SystemAction and SystemRecipient together include system events of one action addressed to that account.
+	SystemAction    string
+	SystemRecipient string
+	ActorIDs        []string
+	ResourceIDs     []string
 }
 
 // Reveal says which events' names the viewer may see: their own, and those in
@@ -344,6 +350,10 @@ FROM audit_events)`
 		if len(q.Subject.ActorIDs) > 0 {
 			alternatives = append(alternatives, "actor IN ("+sqlitedb.Placeholders(len(q.Subject.ActorIDs))+")")
 			arguments = append(arguments, values(q.Subject.ActorIDs)...)
+		}
+		if q.Subject.SystemAction != "" && q.Subject.SystemRecipient != "" {
+			alternatives = append(alternatives, "(actor = ? AND action = ? AND resource_id = ?)")
+			arguments = append(arguments, SystemActor, q.Subject.SystemAction, q.Subject.SystemRecipient)
 		}
 		if len(q.Subject.ResourceIDs) > 0 {
 			alternatives = append(alternatives, "resource_id IN ("+sqlitedb.Placeholders(len(q.Subject.ResourceIDs))+")")

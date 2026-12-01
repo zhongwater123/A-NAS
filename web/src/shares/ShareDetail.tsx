@@ -16,6 +16,7 @@ import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "rea
 import { createPortal } from "react-dom";
 
 import { formatBytes } from "../lib/bytes";
+import { compareNames } from "../lib/fileNames";
 import { usePeople } from "../people/people";
 import { getShare, type Job, listJobs, revokeShare, type Share, type ShareEntry, viewShare } from "./api";
 import { Avatar, nameOf, names } from "./avatars";
@@ -46,8 +47,9 @@ import type { Layout } from "./SharesPanel";
 import { useShares } from "./SharesProvider";
 import styles from "./shares.module.css";
 
+// Folders first, then names in 文件管理's order (第2集 before 第10集).
 const byName = (a: ShareEntry, b: ShareEntry) =>
-  Number(b.isDir) - Number(a.isDir) || leaf(a.path).localeCompare(leaf(b.path), "zh-CN");
+  Number(b.isDir) - Number(a.isDir) || compareNames(leaf(a.path), leaf(b.path));
 
 export function ShareDetail({
   id,

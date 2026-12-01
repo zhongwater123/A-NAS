@@ -1,7 +1,14 @@
 import { ChevronDown, Clock3, FolderClosed, FolderPlus, Pin, Search } from "lucide-react";
-import { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, useRef, useState } from "react";
+import {
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  RefObject,
+  useState,
+} from "react";
 
 import { formatBytes } from "../lib/bytes";
+import { rowGestures } from "../ui/rowGestures";
 import { FileArtwork } from "./FileIcon";
 import styles from "./files.module.css";
 import { FileBrowserItem, FileView, formatFileDate } from "./model";
@@ -20,6 +27,10 @@ const columns: Array<{ sort: Exclude<FileSort, "manual">; label: string; classNa
 
 // FileList shows the open folder as a list or as icons. A press on empty
 // space starts a selection box; the list says why it is empty when it is.
+// A press anywhere in it gives it the keyboard focus, for onKeyDown's
+// shortcuts: its rows are not focusable themselves. The shortcuts are
+// accelerators for the toolbar's buttons, so the list keeps its table and
+// listbox roles and listens for them itself.
 export function FileList({
   view,
   items,
@@ -36,6 +47,8 @@ export function FileList({
   onOpen,
   onContextMenu,
   onClearQuery,
+  onKeyDown,
+  shellRef,
 }: {
   view: FileView;
   items: FileBrowserItem[];
@@ -53,13 +66,18 @@ export function FileList({
   onOpen: (item: FileBrowserItem) => void;
   onContextMenu: (event: ReactMouseEvent, item?: FileBrowserItem) => void;
   onClearQuery: () => void;
+  onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+  // The list itself, which the file manager gives the focus back when a dialog closes.
+  shellRef: RefObject<HTMLDivElement | null>;
 }) {
-  const shellRef = useRef<HTMLDivElement>(null);
   const [selectionRect, setSelectionRect] = useState<SelectionRect>();
   const { sortBy, direction } = order;
   const beginBoxSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("[data-file-item], button, a, input, select"))
-      return;
+    const target = event.target as HTMLElement;
+    const onControl = target.closest("button, a, input, select");
+    if (!onControl) shellRef.current?.focus({ preventScroll: true });
+    // A finger on empty space scrolls the list; a selection box is for a mouse.
+    if (event.button !== 0 || event.pointerType === "touch" || onControl || target.closest("[data-file-item]")) return;
     const shell = shellRef.current;
     if (!shell) return;
     event.preventDefault();
@@ -95,22 +113,32 @@ export function FileList({
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", stop, { once: true });
   };
-  const itemProps = (item: FileBrowserItem) => ({
-    "data-file-item": item.id,
-    ...dragProps(item),
-    onClick: (event: ReactMouseEvent) => onSelect(item, event),
-    onDoubleClick: () => onOpen(item),
-    onContextMenu: (event: ReactMouseEvent) => onContextMenu(event, item),
-  });
+  const itemProps = (item: FileBrowserItem) => {
+    const drag = dragProps(item);
+    return {
+      "data-file-item": item.id,
+      ...drag,
+      ...rowGestures({
+        open: () => onOpen(item),
+        select: (event: ReactMouseEvent) => onSelect(item, event),
+        draggable: drag.draggable,
+      }),
+      onContextMenu: (event: ReactMouseEvent) => onContextMenu(event, item),
+    };
+  };
   const pinBadge = (item: FileBrowserItem) =>
     isPinned(item, order) && <Pin className={styles.filePinBadge} aria-label="已置顶" />;
 
   return (
+    // The keys are accelerators for the toolbar's buttons, which keyboard users reach directly.
+    // oxlint-disable-next-line jsx-a11y/no-static-element-interactions
     <div
       className={styles.fileListShell}
       ref={shellRef}
+      tabIndex={-1}
       onPointerDown={beginBoxSelection}
       onContextMenu={onContextMenu}
+      onKeyDown={onKeyDown}
     >
       {view === "list" ? (
         <div className={styles.fileList} role="table" aria-label="文件列表" aria-busy={loading}>

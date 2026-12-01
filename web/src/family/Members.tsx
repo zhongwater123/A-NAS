@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { APIError } from "../api/client";
 import { relativeTime } from "../lib/time";
 import {
   addWallMessage,
@@ -33,6 +34,8 @@ export function Members({ baby }: { baby: FamilyBaby }) {
       await family.reload();
       if (done) family.toast({ text: done, tone: "done" });
     } catch (caught) {
+      if (caught instanceof APIError && (caught.code === "request_changed" || caught.code === "not_found"))
+        await family.reload();
       family.toast({ text: familyError(caught), tone: "error" });
     }
   };
@@ -57,7 +60,10 @@ export function Members({ baby }: { baby: FamilyBaby }) {
             void family
               .confirm({
                 title: "退出家庭？",
-                message: "你添加的内容会留在频道里。之后可以再申请加入。",
+                message:
+                  overview.members.length === 1 && overview.me.guardian
+                    ? "你是最后一位在用的家长。退出前请确认已保存有效的家庭恢复码。家庭记录会保留。"
+                    : "你添加的内容会留在频道里。之后可以再申请加入。",
                 confirm: "退出",
                 danger: true,
               })
@@ -117,7 +123,9 @@ export function Members({ baby }: { baby: FamilyBaby }) {
                 <button
                   type="button"
                   className={styles.fcPrimary}
-                  onClick={() => void run(() => approveJoin(request.accountId), `${request.role}已加入家庭`)}
+                  onClick={() =>
+                    void run(() => approveJoin(request.accountId, request.revision), `${request.role}已加入家庭`)
+                  }
                 >
                   同意
                 </button>

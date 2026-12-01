@@ -14,8 +14,15 @@ export interface WindowModel {
   opened: number;
 }
 
+// DesktopArea is the size of the layer the windows are placed in.
+export interface DesktopArea {
+  width: number;
+  height: number;
+}
+
 export type WindowAction =
-  | { type: "open"; id: WindowID }
+  // area, when known, keeps the window inside the desktop.
+  | { type: "open"; id: WindowID; area?: DesktopArea }
   | { type: "close"; id: WindowID }
   | { type: "minimize"; id: WindowID }
   | { type: "focus"; id: WindowID }
@@ -23,13 +30,47 @@ export type WindowAction =
   | { type: "move"; id: WindowID; x: number; y: number }
   | { type: "resize"; id: WindowID; width: number; height: number }
   | { type: "show-desktop" }
-  | { type: "restore"; ids: WindowID[] };
+  | { type: "restore"; ids: WindowID[] }
+  // The desktop changed size: open windows that stick out move and shrink back in.
+  | { type: "fit"; area: DesktopArea };
 
 // A maximized window fills the page less these margins, which keep the system rail and the dock clear.
 export const MAXIMIZED_INSET = { left: 88, top: 12, right: 12, bottom: 90 };
+// The smallest a window gets, by hand or to fit (also .app-window's min-width and min-height).
+export const MIN_WINDOW = { width: 520, height: 330 };
+
+type Bounds = Pick<WindowModel, "x" | "y" | "width" | "height">;
+
+// fitBounds keeps a window within the area a maximized one fills, so its
+// title bar, buttons and lower edge stay on screen: an app's default size
+// suits a large screen, and a browser 1024 or 1366 pixels wide would
+// otherwise open it with its close button past the edge. It only moves and
+// shrinks; a window already inside keeps its place.
+export function fitBounds(bounds: Bounds, area: DesktopArea): Bounds {
+  const room = {
+    width: area.width - MAXIMIZED_INSET.left - MAXIMIZED_INSET.right,
+    height: area.height - MAXIMIZED_INSET.top - MAXIMIZED_INSET.bottom,
+  };
+  const width = Math.min(bounds.width, Math.max(MIN_WINDOW.width, room.width));
+  const height = Math.min(bounds.height, Math.max(MIN_WINDOW.height, room.height));
+  const x = Math.max(MAXIMIZED_INSET.left, Math.min(bounds.x, area.width - MAXIMIZED_INSET.right - width));
+  const y = Math.max(MAXIMIZED_INSET.top, Math.min(bounds.y, area.height - MAXIMIZED_INSET.bottom - height));
+  return { x, y, width, height };
+}
+
+function fitted(window: WindowModel, area?: DesktopArea): WindowModel {
+  if (!area) return window;
+  const bounds = fitBounds(window, area);
+  return bounds.x === window.x &&
+    bounds.y === window.y &&
+    bounds.width === window.width &&
+    bounds.height === window.height
+    ? window
+    : { ...window, ...bounds };
+}
 
 // closedWindow is an app's window before it is first opened.
-export function closedWindow(id: WindowID, bounds: Pick<WindowModel, "x" | "y" | "width" | "height">): WindowModel {
+export function closedWindow(id: WindowID, bounds: Bounds): WindowModel {
   return { id, open: false, minimized: false, maximized: false, ...bounds, z: 0, opened: 0 };
 }
 
@@ -41,6 +82,7 @@ export function windowReducer(windows: WindowModel[], action: WindowAction): Win
 }
 
 function nextWindows(windows: WindowModel[], action: WindowAction): WindowModel[] {
+  if (action.type === "fit") return windows.map((window) => (window.open ? fitted(window, action.area) : window));
   if (action.type === "show-desktop")
     return windows.map((window) => (window.open && !window.minimized ? { ...window, minimized: true } : window));
   if (action.type === "restore") {
@@ -61,8 +103,12 @@ function nextWindows(windows: WindowModel[], action: WindowAction): WindowModel[
     if (window.id !== action.id) return window;
     switch (action.type) {
       case "open":
-        if (window.open && !window.minimized && onTop(window)) return window;
-        return { ...window, open: true, minimized: false, z: top, opened: window.open ? window.opened : nextOpened };
+        return fitted(
+          window.open && !window.minimized && onTop(window)
+            ? window
+            : { ...window, open: true, minimized: false, z: top, opened: window.open ? window.opened : nextOpened },
+          action.area,
+        );
       case "close":
         return window.open ? { ...window, open: false, minimized: false } : window;
       case "minimize":

@@ -174,25 +174,33 @@ volumes:
 				}
 				time.Sleep(100 * time.Millisecond)
 			}
-			files, err := filepath.Glob(logPath + "*")
-			if err != nil {
-				t.Fatal(err)
+			// Docker keeps the log under its own directory, which only root
+			// reads: a container lists it, so that the test also runs as a
+			// member of the docker group. Read from here, the files were not
+			// found and the test failed without having looked at them.
+			if logPath == "" {
+				t.Fatal("the container has no log file: its log driver is not json-file")
 			}
+			listing := docker("run", "--rm", "--network=none", "-v", filepath.Dir(logPath)+":/logs:ro", base,
+				"sh", "-ec", `stat -c "%s %n" "/logs/$1"*`, "sh", filepath.Base(logPath))
+			var files int
 			var total int64
-			for _, file := range files {
-				info, err := os.Stat(file)
-				if err != nil {
-					t.Fatal(err)
+			for line := range strings.Lines(listing) {
+				var size int64
+				var name string
+				if _, err := fmt.Sscanf(line, "%d %s", &size, &name); err != nil {
+					t.Fatalf("log listing %q: %v", line, err)
 				}
-				total += info.Size()
-				if info.Size() > 10*1024*1024+4096 {
-					t.Fatalf("unbounded log %s: %d", file, info.Size())
+				files++
+				total += size
+				if size > 10*1024*1024+4096 {
+					t.Fatalf("unbounded log %s: %d", name, size)
 				}
 			}
-			if len(files) < 2 || len(files) > 3 || total > 30*1024*1024+4096 {
-				t.Fatalf("logs: %d files, %d bytes", len(files), total)
+			if files < 2 || files > 3 || total > 30*1024*1024+4096 {
+				t.Fatalf("logs: %d files, %d bytes", files, total)
 			}
-			t.Logf("45 MB output bounded to %d files, %d bytes", len(files), total)
+			t.Logf("45 MB output bounded to %d files, %d bytes", files, total)
 			// A stopped container outside the project protects the shared image.
 			other := docker("create", "--name", id+"-other", image, "true")
 			t.Cleanup(func() { _ = exec.Command("docker", "rm", "-v", other).Run() })
@@ -207,22 +215,23 @@ volumes:
 			uninstall()
 			assertClean(false)
 			docker("rm", "-v", other)
+			// Another tag names the image: the uninstall completes and keeps
+			// the image under both names (docs/specs/app-center.md, 卸载).
 			install()
 			jobState(appstore.JobSucceeded)
 			docker("tag", image, image+"-alias")
 			t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", image+"-alias").Run() })
-			if _, err := store.Uninstall(ctx, id); err != nil {
-				t.Fatal(err)
-			}
-			store.Wait()
-			jobState(appstore.JobFailed)
+			uninstall()
 			assertClean(false)
-			if got := docker("image", "inspect", "--format", "{{.Id}}", image+"-alias"); got != imageID {
-				t.Fatalf("alias changed: %s", got)
+			for _, name := range []string{image, image + "-alias"} {
+				if got := docker("image", "inspect", "--format", "{{.Id}}", name); got != imageID {
+					t.Fatalf("%s names %s after the uninstall, want %s", name, got, imageID)
+				}
 			}
-			// An administrator explicitly resolves the tag conflict; retry
-			// must still find the image although all containers have gone.
+			// Once nothing else names or uses the image, an uninstall removes it.
 			docker("image", "rm", image+"-alias")
+			install()
+			jobState(appstore.JobSucceeded)
 			uninstall()
 			assertClean(true)
 		})

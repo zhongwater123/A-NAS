@@ -1,3 +1,4 @@
+import { compareNames } from "../lib/fileNames";
 import { formatClock as clock, formatDate, relativeTime, relativeUnit } from "../lib/time";
 import { ContainerImage, ContainerSummary } from "./api";
 
@@ -191,10 +192,9 @@ export function groupContainers(items: ContainerSummary[], apps: ReadonlyMap<str
     }
     group.containers.push(item);
   }
-  const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
-  for (const group of groups.values()) group.containers.sort((a, b) => collator.compare(a.name, b.name));
+  for (const group of groups.values()) group.containers.sort((a, b) => compareNames(a.name, b.name));
   return [...groups.values()].sort(
-    (a, b) => (a.key === "" ? 1 : 0) - (b.key === "" ? 1 : 0) || collator.compare(a.title, b.title),
+    (a, b) => (a.key === "" ? 1 : 0) - (b.key === "" ? 1 : 0) || compareNames(a.title, b.title),
   );
 }
 

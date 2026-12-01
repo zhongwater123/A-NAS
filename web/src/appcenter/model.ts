@@ -17,6 +17,7 @@ import { useEffect, useState } from "react";
 import { APIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import { namesDeviceByAddress } from "../lib/deviceHost";
+import { spaceLabel } from "../lib/spaces";
 import { CatalogApp, InstallPlan, ServiceRuntime } from "./api";
 
 export interface Category {
@@ -49,7 +50,7 @@ export function categoryOf(app: CatalogApp): Category {
 
 export const mountLabels: Record<InstallPlan["mounts"][number]["kind"], string> = {
   appdata: "应用数据",
-  shared: "共享空间",
+  shared: spaceLabel({ kind: "shared" }),
   system: "系统只读",
 };
 

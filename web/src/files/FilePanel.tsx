@@ -2,6 +2,7 @@ import { CircleAlert, FolderPlus, FolderUp, ShieldCheck } from "lucide-react";
 import {
   FormEvent,
   DragEvent as ReactDragEvent,
+  KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
   useEffect,
   useEffectEvent,
@@ -11,8 +12,10 @@ import {
 
 import type { FileEntry, Space } from "../api.generated";
 import { VersionsDialog } from "../backup/VersionsDialog";
-import { nameProblem } from "../lib/fileNames";
+import { nameErrorText, nameProblem } from "../lib/fileNames";
 import { carriesFiles, PickedFile, pickedFromDrop } from "../lib/pickedFiles";
+import { spaceLabel as kindLabel } from "../lib/spaces";
+import { lastPointerWasTouch, touchScreen } from "../lib/touch";
 import { displayName, usePeople } from "../people/people";
 import { endViewing } from "../settings/api";
 import { useShares } from "../shares/SharesProvider";
@@ -20,7 +23,7 @@ import type { TransferLocation } from "../transfers/api";
 import { transferStore } from "../transfers/store";
 import { copyFile, createDirectory, deleteFile, moveFile } from "./api";
 import { FileContextMenu, FileContextMenuState } from "./FileContextMenu";
-import { DeleteDialog, RenameDialog } from "./FileDialogs";
+import { DeleteDialog, RenameDialog, type RenameError } from "./FileDialogs";
 import { FileInspector } from "./FileInspector";
 import { FileList } from "./FileList";
 import { FileSidebar } from "./FileSidebar";
@@ -100,11 +103,16 @@ export function FilePanel({
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [selectedItemID, setSelectedItemID] = useState("");
   const [selectedItemIDs, setSelectedItemIDs] = useState<string[]>([]);
+  // On a touch screen a long press starts choosing several items; taps then
+  // add to or take from the selection until nothing shown is selected.
+  const [longPressed, setLongPressed] = useState(false);
   const [collapsedSpaceIDs, setCollapsedSpaceIDs] = useState<string[]>([]);
   const [clipboard, setClipboard] = useState<FileClipboard>();
   const [activity, setActivity] = useState("");
   const [creatingDirectory, setCreatingDirectory] = useState(false);
   const [renaming, setRenaming] = useState<FileEntry>();
+  // Why the last save in the rename dialog failed.
+  const [renameError, setRenameError] = useState<RenameError>();
   const [pendingDelete, setPendingDelete] = useState<FileEntry[]>();
   // The file whose snapshot versions 历史版本 shows.
   const [versionsOf, setVersionsOf] = useState<FileEntry>();
@@ -115,6 +123,7 @@ export function FilePanel({
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const managerRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const dragDepth = useRef(0);
   const panes = usePaneWidths(managerRef);
   const { order, save: saveOrder, storageError, scope: orderScope } = useFileOrder(userID, spaceID, parentID);
@@ -167,27 +176,48 @@ export function FilePanel({
       window.removeEventListener("resize", close);
     };
   }, [contextMenu]);
+  // A dialog, the viewer or the menu takes the focus with it to the page when
+  // it goes; the list takes it back, so the keys go on working, as in the
+  // trash. Focus that went somewhere else, such as another window, stays there.
+  const overlay = Boolean(contextMenu || pendingDelete || renaming || viewingID || versionsOf);
+  useEffect(() => {
+    // The list stays mounted under every dialog, so this is the one to focus.
+    const list = listRef.current;
+    if (!overlay || !list) return;
+    return () => {
+      if (list.isConnected && (!document.activeElement || document.activeElement === document.body))
+        list.focus({ preventScroll: true });
+    };
+  }, [overlay]);
 
   const selectedSpace = spaces.find((space) => space.id === spaceID);
   const viewing = selectedSpace?.viewing;
   const showResources = selectedSpace?.kind === "private" && !viewing && trail.length === 0;
+  const opens = touchScreen() ? "点按" : "双击";
   const browserItems: FileBrowserItem[] = [
     ...(showResources ? personalFileResources : []),
-    ...entries.map(browserItem),
+    ...entries.map((entry) => browserItem(entry, opens)),
   ];
   const normalizedQuery = query.trim().toLocaleLowerCase("zh-CN");
   const orderedItems = sortFiles(browserItems, order);
   const visibleItems = orderedItems.filter((item) =>
     `${item.name} ${item.type}`.toLocaleLowerCase("zh-CN").includes(normalizedQuery),
   );
-  const selectedItems = browserItems.filter((item) => selectedItemIDs.includes(item.id));
-  const selectedItem = browserItems.find((item) => item.id === selectedItemID) ?? selectedItems.at(-1);
+  // The commands, the details pane, the menus and taps act on what the list
+  // shows: an item the search hides is not acted on, and comes back selected
+  // when the search is cleared.
+  const selectedSet = new Set(selectedItemIDs);
+  const selectedItems = visibleItems.filter((item) => selectedSet.has(item.id));
+  const picking = longPressed && selectedItems.length > 0;
+  const selectedItem = visibleItems.find((item) => item.id === selectedItemID) ?? selectedItems.at(-1);
   const selectedEntry = selectedItem?.entry;
   const viewable = visibleItems.flatMap((item) =>
     item.entry?.kind === "file" && isViewable(item.name) ? [item.entry] : [],
   );
   const viewingIndex = viewable.findIndex((entry) => entry.id === viewingID);
-  const selectedSpaceLabel = selectedSpace ? spaceLabel(selectedSpace, ownerName(selectedSpace)) : "个人空间";
+  const selectedSpaceLabel = selectedSpace
+    ? spaceLabel(selectedSpace, ownerName(selectedSpace))
+    : kindLabel({ kind: "private" });
   const can = selectionCommands({
     items: selectedItems,
     item: selectedItem,
@@ -278,6 +308,7 @@ export function FilePanel({
       .catch((caught) => setError(messageOf(caught)));
   };
   const showViewer = (entry: FileEntry) => {
+    setLongPressed(false);
     setViewingID(entry.id);
     setSelectedItemIDs([entry.id]);
     setSelectedItemID(entry.id);
@@ -293,6 +324,15 @@ export function FilePanel({
     else if (item.entry?.kind === "file") download([item.entry]);
     else if (item.resource) openResource(item.resource);
   };
+  const toggleItem = (item: FileBrowserItem) => {
+    setSelectedItemIDs((current) =>
+      current.includes(item.id) ? current.filter((id) => id !== item.id) : [...current, item.id],
+    );
+    setSelectedItemID(item.id);
+  };
+  // A tap opens, as a double click does; while choosing several items after
+  // a long press, it adds to or takes from the selection instead.
+  const tapItem = (item: FileBrowserItem) => (picking ? toggleItem(item) : openItem(item));
   const selectItem = (item: FileBrowserItem, event?: Pick<ReactMouseEvent, "ctrlKey" | "metaKey" | "shiftKey">) => {
     if (event?.shiftKey && selectedItemID) {
       const anchor = visibleItems.findIndex((candidate) => candidate.id === selectedItemID);
@@ -307,10 +347,7 @@ export function FilePanel({
       }
     }
     if (event?.ctrlKey || event?.metaKey) {
-      setSelectedItemIDs((current) =>
-        current.includes(item.id) ? current.filter((id) => id !== item.id) : [...current, item.id],
-      );
-      setSelectedItemID(item.id);
+      toggleItem(item);
       return;
     }
     setSelectedItemIDs([item.id]);
@@ -325,6 +362,7 @@ export function FilePanel({
     event.preventDefault();
     event.stopPropagation();
     if (item && !selectedItemIDs.includes(item.id)) selectItem(item);
+    if (item) setLongPressed(lastPointerWasTouch());
     const bounds = managerRef.current?.getBoundingClientRect();
     if (!bounds) return;
     const width = 178;
@@ -437,7 +475,7 @@ export function FilePanel({
     const name = String(new FormData(event.currentTarget).get("name"));
     const problem = name === renaming.name ? undefined : nameProblem(name);
     if (problem) {
-      setError(problem);
+      setRenameError({ text: problem, invalidName: true });
       return;
     }
     setActivity(`正在重命名“${renaming.name}”…`);
@@ -448,7 +486,7 @@ export function FilePanel({
       setSelectedItemIDs([]);
       reload();
     } catch (caught) {
-      setError(messageOf(caught));
+      setRenameError({ text: messageOf(caught), invalidName: nameErrorText(caught) !== undefined });
     } finally {
       setActivity("");
     }
@@ -464,6 +502,9 @@ export function FilePanel({
       reload();
       await refreshVolume();
     } catch (caught) {
+      // The dialog goes, so the reason shows in the banner it covered. (A
+      // reload would clear the banner as soon as the listing succeeds.)
+      setPendingDelete(undefined);
       setError(messageOf(caught));
     } finally {
       setActivity("");
@@ -475,10 +516,37 @@ export function FilePanel({
     copy: () => setClipboard({ entries: can.entries, mode: "copy" }),
     paste: () => void pasteEntry(),
     download: () => download(can.entries),
-    rename: () => setRenaming(selectedEntry),
+    rename: () => {
+      setRenameError(undefined);
+      setRenaming(selectedEntry);
+    },
     versions: () => setVersionsOf(selectedEntry),
     pin: togglePinned,
     remove: () => setPendingDelete(can.entries),
+  };
+  // The list's keys do what the toolbar and the context menu do, as in a
+  // computer's file manager (the trash takes the same Ctrl+A, Delete and Esc).
+  // They come from the list itself or from an item that took the focus (the
+  // icon view's cards are buttons). Nothing happens while the context menu, a
+  // dialog, the viewer or an operation is under way: the menu takes Esc.
+  const keyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const fromItem = event.target instanceof Element && event.target.closest("[data-file-item]") !== null;
+    if (event.target !== event.currentTarget && !fromItem) return;
+    if (contextMenu || pendingDelete || renaming || viewingID || versionsOf || activity) return;
+    const command = event.ctrlKey || event.metaKey;
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    // 图库, 音乐 and 影视 are not files: selecting them would turn off copy, cut and delete.
+    if (command && key === "a") selectBox(visibleItems.flatMap((item) => (item.entry ? [item.id] : [])));
+    else if (command && key === "c" && can.mutate) commands.copy();
+    else if (command && key === "x" && can.mutate) commands.cut();
+    else if (command && key === "v" && can.paste) commands.paste();
+    else if ((key === "Delete" || (event.metaKey && key === "Backspace")) && can.mutate) commands.remove();
+    else if (key === "F2" && can.rename) commands.rename();
+    // The one item still selected, which a Ctrl click may have left apart from the last one clicked.
+    else if (key === "Enter" && selectedItems.length === 1) openItem(selectedItems[0]);
+    else if (key === "Escape" && selectedItemIDs.length) selectBox([]);
+    else return;
+    event.preventDefault();
   };
 
   return (
@@ -606,9 +674,11 @@ export function FilePanel({
           onSort={changeSort}
           onSelect={selectItem}
           onBoxSelect={selectBox}
-          onOpen={openItem}
+          onOpen={tapItem}
           onContextMenu={showContextMenu}
           onClearQuery={() => setQuery("")}
+          onKeyDown={keyDown}
+          shellRef={listRef}
         />
         {!viewing && spaceID && (
           <FileUploadControl menuOpen={uploadMenuOpen} onMenuOpen={setUploadMenuOpen} onUpload={upload} />
@@ -704,7 +774,9 @@ export function FilePanel({
         <RenameDialog
           entry={renaming}
           busy={Boolean(activity)}
+          error={renameError}
           onCancel={() => setRenaming(undefined)}
+          onEdit={() => setRenameError(undefined)}
           onSubmit={(event) => void renameEntry(event)}
         />
       )}

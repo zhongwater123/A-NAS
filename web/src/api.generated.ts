@@ -1713,10 +1713,48 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Ask to join with a family role; the first account, or the first after everyone has gone, founds the family as its guardian */
+        /**
+         * Ask to join with a family role; only the founder of a new family becomes its guardian immediately
+         * @description While the family has members whose accounts are only disabled, joining is a request like any other. Asking again with another role replaces the request, which then counts as new.
+         */
         post: operations["joinFamily"];
         /** Withdraw the caller's own join request */
         delete: operations["cancelFamilyJoin"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/family/recovery-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A guardian issues a single-use recovery code and invalidates the previous code */
+        post: operations["issueFamilyRecoveryCode"];
+        /** A guardian revokes the outstanding family recovery code */
+        delete: operations["revokeFamilyRecoveryCode"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/family/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Redeem a code to become guardian of an existing family with zero members */
+        post: operations["recoverFamily"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1731,7 +1769,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Leave the family; what the caller added stays. The last guardian must name another first (last_guardian) */
+        /** Leave and retain family content. The last active guardian must appoint another active member (last_guardian), or hold a valid recovery code when leaving alone (recovery_code_required) */
         post: operations["leaveFamily"];
         delete?: never;
         options?: never;
@@ -1765,7 +1803,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** A guardian admits a requester; 爸爸 and 妈妈 become guardians */
+        /**
+         * A guardian admits a requester with the role the guardian was shown; 爸爸 and 妈妈 become guardians
+         * @description A replaced or withdrawn and resubmitted request has a new revision. On request_changed (409), reload before approving.
+         */
         post: operations["approveFamilyJoin"];
         delete?: never;
         options?: never;
@@ -2373,7 +2414,7 @@ export interface paths {
         get: operations["getWorkspacePage"];
         put?: never;
         post?: never;
-        /** Delete a page and all its versions for everyone. Only the account that uploaded it and administrators may (403 forbidden) */
+        /** Move a page and all its versions to the trash, for everyone: it leaves the list and every operation on it answers 404 until it is restored. After 30 days in the trash it goes for good. Only the account that uploaded it and administrators may (403 forbidden) */
         delete: operations["deleteWorkspacePage"];
         options?: never;
         head?: never;
@@ -2436,6 +2477,61 @@ export interface paths {
         get: operations["exportWorkspacePage"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspace/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The deleted pages, the most recently deleted first, with when each goes for good */
+        get: operations["listWorkspaceTrash"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspace/trash/{pageId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pageId: components["parameters"]["WorkspacePageID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a page in the trash and all its versions for good. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404 */
+        delete: operations["purgeWorkspacePage"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspace/trash/{pageId}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pageId: components["parameters"]["WorkspacePageID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bring a page back from the trash with all its versions, in its place in the list. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404 */
+        post: operations["restoreWorkspacePage"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7044,6 +7140,7 @@ export interface components {
             accountId: string;
             username: string;
             role: string;
+            revision: string;
             /** Format: date-time */
             requestedAt: string;
         };
@@ -7086,6 +7183,8 @@ export interface components {
             version?: number;
         };
         FamilyOverview: {
+            /** @description The existing family has no membership rows left. */
+            recoveryRequired?: boolean;
             /** @description Whether anyone has founded the family yet. */
             exists: boolean;
             me: components["schemas"]["FamilyMe"];
@@ -8940,6 +9039,30 @@ export interface components {
             error: components["schemas"]["ErrorDetail"];
             latest: components["schemas"]["WorkspaceVersion"];
         };
+        WorkspaceTrashedPage: {
+            id: string;
+            title: string;
+            createdBy: components["schemas"]["WorkspacePerson"];
+            deletedBy: components["schemas"]["WorkspacePerson"];
+            /** Format: date-time */
+            deletedAt: string;
+            /**
+             * Format: date-time
+             * @description When the page and its versions go for good: 30 days after it was deleted.
+             */
+            purgeAt: string;
+            /** @description How many versions come back with the page */
+            versions: number;
+            /**
+             * Format: int64
+             * @description What the page's versions take up, which purging frees.
+             */
+            sizeBytes: number;
+        };
+        WorkspaceTrash: {
+            /** @description The most recently deleted first */
+            items: components["schemas"]["WorkspaceTrashedPage"][];
+        };
         WorkspaceViewing: {
             pageId: string;
             version: number;
@@ -9341,7 +9464,7 @@ export interface components {
                 cards: number;
             }[];
         };
-        /** @description What a photo is scored on (打分项): one of the built-in ones, overall (总体, named 总分 before), composition, light_color, quality (画质), emotion (情绪, calm to intense rather than poor to good), sharpness, narrative and preference, or custom_<n>, one an administrator made. An ID never changes meaning. */
+        /** @description What a photo is scored on (打分项): one of the built-in ones, composition, light_color (光影, named 光影色彩 before), narrative (叙事性, named 叙事意境 before), subject (主体), overall (总体, named 总分 before), quality (画质), emotion (情绪, calm to intense rather than poor to good), sharpness and preference, or custom_<n>, one an administrator made. An ID never changes meaning. */
         ScoringDimensionID: string;
         ScoringDimension: {
             id: components["schemas"]["ScoringDimensionID"];
@@ -9849,6 +9972,8 @@ export type WorkspacePageSummary = components['schemas']['WorkspacePageSummary']
 export type WorkspacePageList = components['schemas']['WorkspacePageList'];
 export type WorkspacePage = components['schemas']['WorkspacePage'];
 export type WorkspacePageChanged = components['schemas']['WorkspacePageChanged'];
+export type WorkspaceTrashedPage = components['schemas']['WorkspaceTrashedPage'];
+export type WorkspaceTrash = components['schemas']['WorkspaceTrash'];
 export type WorkspaceViewing = components['schemas']['WorkspaceViewing'];
 export type WorkspaceRect = components['schemas']['WorkspaceRect'];
 export type WorkspaceSelection = components['schemas']['WorkspaceSelection'];
@@ -13242,6 +13367,82 @@ export interface operations {
             404: components["responses"]["ProductError"];
         };
     };
+    issueFamilyRecoveryCode: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Save privately now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: string;
+                    };
+                };
+            };
+            403: components["responses"]["ProductError"];
+        };
+    };
+    revokeFamilyRecoveryCode: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Code invalidated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ProductError"];
+        };
+    };
+    recoverFamily: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    code: string;
+                    role: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Family recovered */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+        };
+    };
     leaveFamily: {
         parameters: {
             query?: never;
@@ -13306,7 +13507,13 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: string;
+                };
+            };
+        };
         responses: {
             /** @description The new member */
             200: {
@@ -13317,8 +13524,10 @@ export interface operations {
                     "application/json": components["schemas"]["FamilyMember"];
                 };
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
         };
     };
     rejectFamilyJoin: {
@@ -14643,7 +14852,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Deleted */
+            /** @description Moved to the trash */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -14785,6 +14994,80 @@ export interface operations {
             };
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+        };
+    };
+    listWorkspaceTrash: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The trash */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceTrash"];
+                };
+            };
+            403: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    purgeWorkspacePage: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                pageId: components["parameters"]["WorkspacePageID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed for good */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    restoreWorkspacePage: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                pageId: components["parameters"]["WorkspacePageID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The page, back in the list */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspacePageSummary"];
+                };
+            };
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
         };
     };
     setWorkspaceViewing: {

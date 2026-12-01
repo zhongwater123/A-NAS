@@ -1,7 +1,7 @@
 # 日志
 
 状态：implemented
-更新时间：2026-11-13
+更新时间：2026-11-30
 
 ## 目标
 
@@ -100,6 +100,7 @@
 ## 边界与失败
 
 - 活动记录由产品服务读取各模块的审计表并合并：账号与登录（`control.db`）、文件与快照（`files.db`）、存储计划（`storage.db`），以及数据卷上的相册 Catalog、家庭服务 `family.db` 与共享工作区服务 `workspace.db`。各来源按同一游标（毫秒时间与记录 ID）分页，合并结果严格按时间倒序且不重复、不遗漏。
+- 存储计划的生成、确认、开始执行与取消记在操作的管理员名下（如“你 确认了数据卷初始化计划”），按成员筛选时可以找到；计划过期、需要处理与完成由服务自己记录，记为系统任务。
 - 相册、家庭或共享工作区服务不可用或数据卷离线时，其余来源照常返回，列表上方提示对应类别的活动暂时无法读取；某个来源失败不影响其他来源。
 - 系统日志只经 Host Agent 读取（[ADR 0020](../adr/0020-read-service-logs-through-the-host-agent.md)）：产品服务只能按服务键名请求，Host Agent 以固定参数运行 `journalctl`，只匹配白名单中的单元；关键词在 Host Agent 中按纯文本匹配，不传给 `journalctl` 当作表达式。每行消息超过 16 KiB 时截断并标记。单次读取在 10 秒内结束，超时返回已读到的部分。
 - Host Agent 不可用时，系统日志显示“无法读取系统日志”和“重试”，活动记录不受影响。
@@ -119,5 +120,5 @@
 - 规格：[设置](settings.md)、[统一身份与文件授权](unified-identity-and-file-acl.md)、[局域网 Web 访问](lan-web-access.md)、[系统更新](system-update.md)
 - 架构：[系统总览](../architecture/OVERVIEW.md)
 - ADR：[0020：系统日志经 Host Agent 的白名单 journal 查询读取](../adr/0020-read-service-logs-through-the-host-agent.md)
-- 代码：[日志分区](../../web/src/settings/logs/LogsSection.tsx)、[活动记录](../../internal/activity/activity.go)、[系统日志](../../internal/systemlog/systemlog.go)、[journal 读取](../../internal/systemlog/journal/journal.go)
+- 代码：[日志分区](../../web/src/settings/logs/LogsSection.tsx)、[活动记录](../../internal/activity/activity.go)、[存储计划的记录](../../internal/storage/service.go)（`savePlanLocked`，测试 [`TestExecutionPlanSurvivesServiceRestart`](../../internal/storage/service_test.go)）、[系统日志](../../internal/systemlog/systemlog.go)、[journal 读取](../../internal/systemlog/journal/journal.go)
 - 测试：见“验收证据”

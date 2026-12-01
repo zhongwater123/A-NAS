@@ -10,7 +10,9 @@ import palette from "./palette.module.css";
 import { EntryTile } from "./parts";
 import styles from "./shares.module.css";
 
-const spaceName = (space: Space) => (space.kind === "private" ? "个人空间" : space.name);
+// The spaces as the file manager names them: the shared space's stored name
+// is "Shared", which the desktop shows as 共享空间 everywhere else.
+const spaceName = (space: Space) => (space.kind === "shared" ? "共享空间" : "个人空间");
 
 // SaveDialog picks a folder the reader may write to and starts a save job on
 // the NAS; it does not wait for the copy.
@@ -72,13 +74,7 @@ export function SaveDialog({
     void listEntries(spaceId, parentId)
       .then((items) => {
         if (stopped) return;
-        setFolders(
-          items
-            .filter(
-              (entry) => entry.kind === "directory" && (entry as FileEntry & { writable?: boolean }).writable !== false,
-            )
-            .sort((a, b) => a.name.localeCompare(b.name, "zh-CN")),
-        );
+        setFolders(items.filter((entry) => entry.kind === "directory"));
         setError("");
       })
       .catch((error) => {

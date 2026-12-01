@@ -1,0 +1,36 @@
+/* The card that a Popover or a Menu opens (Popover.tsx, Menu.tsx). It opens
+   in a portal outside the window, above every window, so it reads tokens
+   only; a feature's own class sets its size and what is inside it. */
+@layer ui {
+  .floating {
+    z-index: 10000;
+    max-width: calc(100vw - 24px);
+    border-radius: 14px;
+    color: var(--color-text);
+    background: var(--color-surface);
+    box-shadow:
+      0 0 0 1px var(--color-line-strong),
+      0 16px 40px -8px rgba(10, 14, 22, 0.24);
+    font-size: 13px;
+    outline: none;
+    animation: floating-in 0.18s cubic-bezier(0.2, 0.9, 0.3, 1);
+  }
+  .floating-item {
+    outline: none;
+    cursor: pointer;
+  }
+  .floating-item[data-highlighted] {
+    background: rgba(20, 30, 45, 0.05);
+  }
+  @keyframes floating-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.98);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .floating {
+      animation: none;
+    }
+  }
+}

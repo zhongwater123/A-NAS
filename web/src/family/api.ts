@@ -57,15 +57,20 @@ export const joinFamily = (role: string) => call(client.POST("/api/v1/family/joi
 export const cancelJoin = () => call(client.DELETE("/api/v1/family/join"));
 export const leaveFamily = () => call(client.POST("/api/v1/family/leave"));
 export const setRole = (role: string) => call(client.PATCH("/api/v1/family/me", { body: { role } }));
-export const approveJoin = (accountId: string) =>
-  call(client.POST("/api/v1/family/requests/{accountId}/approve", account(accountId)));
+export const issueRecoveryCode = () => call(client.POST("/api/v1/family/recovery-code"));
+export const revokeRecoveryCode = () => call(client.DELETE("/api/v1/family/recovery-code"));
+export const recoverFamily = (code: string, role: string) =>
+  call(client.POST("/api/v1/family/recover", { body: { code, role } }));
+export const approveJoin = (accountId: string, revision: string) =>
+  call(client.POST("/api/v1/family/requests/{accountId}/approve", { ...account(accountId), body: { revision } }));
 export const rejectJoin = (accountId: string) =>
   call(client.DELETE("/api/v1/family/requests/{accountId}", account(accountId)));
 export const setGuardian = (accountId: string, guardian: boolean) =>
   call(client.PATCH("/api/v1/family/members/{accountId}", { ...account(accountId), body: { guardian } }));
 export const removeMember = (accountId: string) =>
   call(client.DELETE("/api/v1/family/members/{accountId}", account(accountId)));
-export const listHints = async () => (await call(client.GET("/api/v1/family/hints"))).items;
+export const listHints = async (signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/family/hints", { signal }))).items;
 export const markHintsSeen = (keys: string[]) => call(client.POST("/api/v1/family/hints/seen", { body: { keys } }));
 
 export const addBaby = (fields: FamilyBabyFields) => call(client.POST("/api/v1/family/babies", { body: fields }));
@@ -166,7 +171,9 @@ export const CustomVaccineCode = "custom";
 const familyMessages: Record<string, string> = {
   not_family_member: "加入家庭后才能看到这里",
   forbidden: "只有家长或添加它的人可以这样做",
+  recovery_code_required: "退出前，请在宝宝侧栏打开「家庭恢复码」，生成并保存新码。",
   last_guardian: "家庭里至少要有一位家长，请先把另一位家人设为家长",
+  request_changed: "申请已变更，请核对最新申请后再同意",
   already_in_channel: "这些照片都已在频道中",
   changed: "已经有人先保存了修改，请关闭后重新打开再改",
   conflict: "这和现有的内容冲突，例如这个大事记已经配过说明，或有记录早于新的出生日",

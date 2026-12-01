@@ -72,6 +72,21 @@ describe("AppWindow", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "move", id: "trash", x: trash.x + 40, y: trash.y + 30 });
   });
 
+  it("maximizes and restores on a double click of the title bar, not of its buttons", () => {
+    const dispatch = vi.fn();
+    render(
+      <AppWindow model={trash} dispatch={dispatch}>
+        <p>内容</p>
+      </AppWindow>,
+    );
+    fireEvent.doubleClick(screen.getByText("回收站").parentElement!);
+    expect(dispatch).toHaveBeenCalledWith({ type: "maximize", id: "trash" });
+
+    dispatch.mockClear();
+    fireEvent.doubleClick(screen.getByRole("button", { name: "最小化回收站" }));
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "maximize" }));
+  });
+
   it("puts the window back when the browser cancels the press", () => {
     const dispatch = vi.fn();
     render(

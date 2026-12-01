@@ -45,7 +45,10 @@ var (
 	// joining twice.
 	ErrConflict = errors.New("conflicts with the current state")
 	// ErrLastGuardian refuses to leave the family without a guardian.
-	ErrLastGuardian = errors.New("the family needs at least one guardian")
+	ErrLastGuardian         = errors.New("the family needs at least one guardian")
+	ErrRecoveryCodeRequired = errors.New("the last active guardian needs a recovery code before leaving")
+	// ErrRequestChanged means the approval referred to an older revision.
+	ErrRequestChanged = errors.New("the join request changed")
 	// ErrInChannel refuses a photo record whose photos are all in the
 	// channel already.
 	ErrInChannel = errors.New("the photos are in the channel already")
@@ -285,6 +288,13 @@ CREATE UNIQUE INDEX todos_request ON todos(created_by, request_key) WHERE reques
 `, Down: `
 DROP TABLE todos;
 DELETE FROM hints_seen WHERE hint_key LIKE 'todo:%';
+`}, {Up: `
+ALTER TABLE join_requests ADD COLUMN revision TEXT NOT NULL DEFAULT '';
+UPDATE join_requests SET revision = requested_at;
+ALTER TABLE family ADD COLUMN recovery_hash BLOB;
+`, Down: `
+ALTER TABLE family DROP COLUMN recovery_hash;
+ALTER TABLE join_requests DROP COLUMN revision;
 `}}
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -1,4 +1,13 @@
 // Package linux reads host state from stable Debian and Linux interfaces.
+//
+// Its /proc parsers are hand-written on purpose (#272). Measured against
+// github.com/prometheus/procfs on a real /proc, procfs took 2 to 2.7 times as
+// long for /proc/stat and for each process's stat and io, which the task
+// manager reads on every sample, and as long for meminfo and net/dev. These
+// files are kernel ABI that grows only by new keys or at the end of a line,
+// and fuzz_test.go feeds their parsers arbitrary input. Revisit when the
+// package needs many more /proc files, or when procfs parses process stat
+// faster.
 package linux
 
 import (

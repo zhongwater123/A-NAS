@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { MouseEvent, ReactNode, useMemo, useRef } from "react";
 
+import { spaceLabel } from "../lib/spaces";
 import { coverURL, type MusicSources, type Playlist, type Play as PlayRecord, type Track } from "./api";
 import { Cover, Mosaic, useMusic } from "./context";
 import {
@@ -37,8 +38,6 @@ import {
 } from "./library";
 import styles from "./music.module.css";
 import { TrackList, type TrackListProps } from "./TrackList";
-
-const spaceName = (kind: string) => (kind === "shared" ? "共享空间" : "个人空间");
 
 function Actions({ tracks, children }: { tracks: Track[]; children?: ReactNode }) {
   const { player } = useMusic();
@@ -547,8 +546,8 @@ export function FoldersView({ folderKey, sources }: { folderKey?: string; source
                 <FolderOpen />
               </span>
               <span>
-                <strong>{source.path ? source.path.split("/").at(-1) : spaceName(source.spaceKind)}</strong>
-                <small>{source.path ? `${spaceName(source.spaceKind)} / ${source.path}` : "整个空间"}</small>
+                <strong>{source.path ? source.path.split("/").at(-1) : spaceLabel({ kind: source.spaceKind })}</strong>
+                <small>{source.path ? `${spaceLabel({ kind: source.spaceKind })} / ${source.path}` : "整个空间"}</small>
               </span>
               <em>{root ? `${root.total} 首` : "没有音乐"}</em>
               <ChevronRight />
@@ -574,7 +573,7 @@ export function FoldersView({ folderKey, sources }: { folderKey?: string; source
         </button>
         <ChevronRight />
         <button type="button" onClick={() => music.open({ kind: "folders", key: `${folder.spaceId}\u0000` })}>
-          {spaceName(kind)}
+          {spaceLabel({ kind })}
         </button>
         {trail.map((name, at) => (
           <span key={at}>
@@ -590,7 +589,7 @@ export function FoldersView({ folderKey, sources }: { folderKey?: string; source
           </span>
         ))}
       </nav>
-      <Heading title={folder.name || spaceName(kind)} meta={summary(all)}>
+      <Heading title={folder.name || spaceLabel({ kind })} meta={summary(all)}>
         <Actions tracks={all} />
       </Heading>
       {folder.folders.length > 0 && (

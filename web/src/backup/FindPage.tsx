@@ -3,6 +3,7 @@ import { ReactNode, useEffect, useMemo, useState } from "react";
 
 import type { Space } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
+import { spaceLabel } from "../lib/spaces";
 import { EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
@@ -16,7 +17,7 @@ import {
 } from "./api";
 import { useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
-import { formatCount, formatDateTime, formatDay, spaceLabel } from "./format";
+import { formatCount, formatDateTime, formatDay } from "./format";
 import { snapshotTitle } from "./SnapshotsPage";
 
 const collapsedVersions = 3;

@@ -1,6 +1,7 @@
 import { APIError, call, client } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
+import { compareEntries } from "../lib/fileNames";
 
 export type {
   RemovedEntry,
@@ -35,12 +36,14 @@ export const deleteSnapshot = (snapshotId: string) =>
   call(client.DELETE("/api/v1/snapshots/{snapshotId}", snapshot(snapshotId)));
 export const keepSnapshot = (snapshotId: string) =>
   call(client.POST("/api/v1/snapshots/{snapshotId}/keep", snapshot(snapshotId)));
+// listSnapshotEntries lists a snapshot's folder in 文件管理's order, so the
+// same folder reads the same in a snapshot as it does now.
 export const listSnapshotEntries = async (snapshotId: string, parentId = "") =>
   (
     await call(
       client.GET("/api/v1/snapshots/{snapshotId}/entries", { params: { path: { snapshotId }, query: { parentId } } }),
     )
-  ).items;
+  ).items.sort(compareEntries);
 export const snapshotDownloadURL = (snapshotId: string, entryId: string) =>
   `/api/v1/snapshots/${encodeURIComponent(snapshotId)}/entries/${encodeURIComponent(entryId)}/content`;
 // restoreEntry copies a file or a whole folder into parentId of the

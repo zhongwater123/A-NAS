@@ -649,24 +649,23 @@
   position: absolute;
   z-index: 4;
   left: 100px;
-  top: 34px;
-  bottom: 34px;
-  width: min(370px, 31vw);
+  /* Between the status bar and dock, including when the shell exceeds the viewport. */
+  top: 128px;
+  width: calc(min(100%, 100vw) - 148px);
+  height: calc(min(100%, 100dvh) - 218px);
   display: grid;
-  grid-template-columns: repeat(3, 92px);
-  grid-auto-rows: 117px;
-  gap: 9px 19px;
+  --column-gap: calc(12px * var(--shortcut-scale));
+  --row-gap: calc(6px * var(--shortcut-scale));
+  grid-template-columns: repeat(var(--grid-columns), calc(var(--cell-width) - var(--column-gap)));
+  grid-auto-rows: calc(var(--cell-height) - var(--row-gap));
+  gap: var(--row-gap) var(--column-gap);
   align-content: start;
-  overflow-y: auto;
-  padding: 4px 12px 34px 2px;
-  scrollbar-width: none;
-}
-.desktop-grid::-webkit-scrollbar {
-  display: none;
 }
 .desktop-shortcut {
   position: relative;
   height: 110px;
+  zoom: var(--shortcut-scale, 1);
+  min-width: 0;
   border: 0;
   border-radius: 14px;
   padding: 7px 5px 5px;
@@ -731,8 +730,15 @@
     0 18px 34px rgba(20, 14, 46, 0.45);
 }
 .desktop-shortcut > span:nth-child(2) {
-  font-size: 12px;
+  font-size: clamp(12px, calc(10px / var(--shortcut-scale, 1)), 18px);
   font-weight: 720;
+  white-space: nowrap;
+}
+.desktop-shortcut > span:nth-child(2),
+.desktop-shortcut small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .desktop-shortcut small {
@@ -746,6 +752,7 @@
 }
 .desktop-icon {
   position: relative;
+  flex-shrink: 0;
   width: 58px;
   height: 58px;
   border-radius: var(--radius-xl);
@@ -802,8 +809,10 @@
 .icon-montage {
   background: linear-gradient(155deg, #8f7bff, #4b2fd6);
 }
-/* 共享工作区: pages written together, on teal. */
-.icon-workspace {
+/* 共享工作区: pages written together, on teal; its window and a page's tab
+   (workspace.module.css) carry the same tile. */
+.icon-workspace,
+.app-window-workspace .window-app-icon {
   background: linear-gradient(155deg, #43c6d8, #0e7f97);
 }
 /* Docker's own whale and blue (#2496ed). */
@@ -1137,9 +1146,16 @@ button.net-rates {
   gap: 6px;
   white-space: nowrap;
 }
+/* The source badge appears only on the dark status bar. */
 .status-meta .source-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
   padding: 2px 8px;
-  border-color: rgba(255, 255, 255, 0.2);
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  font-weight: 700;
+  border: 1px solid rgba(255, 255, 255, 0.2);
   color: #fff;
   background: rgba(255, 255, 255, 0.12);
 }
@@ -1148,6 +1164,9 @@ button.net-rates {
 }
 .status-meta .source-badge.live {
   color: #86efac;
+}
+.status-meta .source-badge.pending {
+  color: rgba(255, 255, 255, 0.72);
 }
 .status-meta .source-badge.offline {
   color: #fecdd3;
@@ -1169,36 +1188,6 @@ button.net-rates {
 .status-dot.offline {
   background: var(--red);
   box-shadow: 0 0 0 3px rgba(239, 79, 92, 0.22);
-}
-
-.source-badge {
-  display: inline-flex;
-  align-items: center;
-  width: fit-content;
-  border-radius: var(--radius-pill);
-  font-size: 10px;
-  font-weight: 700;
-}
-.source-badge {
-  padding: 3px 7px;
-  color: #168678;
-  background: #e4f7f3;
-  border: 1px solid #c6ece5;
-}
-.source-badge.simulated {
-  color: #8c5b14;
-  background: #fff2dc;
-  border-color: #f4d6a6;
-}
-.source-badge.pending {
-  color: #6d7581;
-  background: #eef1f5;
-  border-color: #dfe4ea;
-}
-.source-badge.offline {
-  color: #b4232f;
-  background: #ffe4e6;
-  border-color: #fecdd3;
 }
 
 .window-layer {
@@ -1936,128 +1925,149 @@ button.net-rates {
   height: min(100vh, calc(100vw * 3 / 4));
 }
 
+/* A narrow computer screen; a phone has its own layout below. */
 @media (max-width: 900px) {
-  .desktop-grid {
-    grid-template-columns: repeat(2, 88px);
-    width: 215px;
-  }
-  .status-bar {
+  .desktop-shell:not([data-phone]) .status-bar {
     right: 14px;
     top: 14px;
     gap: 10px;
     padding-right: 14px;
   }
-  .gauge,
-  .gauge svg {
+  .desktop-shell:not([data-phone]) .gauge,
+  .desktop-shell:not([data-phone]) .gauge svg {
     width: 64px;
   }
-  .gauge svg {
+  .desktop-shell:not([data-phone]) .gauge svg {
     height: 45px;
   }
-  .gauge-caption small {
+  .desktop-shell:not([data-phone]) .gauge-caption small {
     display: none;
   }
-  .status-time strong {
+  .desktop-shell:not([data-phone]) .status-time strong {
     font-size: 22px;
   }
-  .app-window {
+  .desktop-shell:not([data-phone]) .app-window {
     max-width: calc(100vw - 112px);
   }
 }
-@media (max-width: 620px) {
-  .desktop-shell {
-    min-width: 0;
-    min-height: 0;
-  }
-  .system-rail {
-    left: 8px;
-    right: 8px;
-    top: auto;
-    bottom: 8px;
-    width: auto;
-    height: 58px;
-    flex-direction: row;
-    padding: 0 8px;
-    border-radius: 20px;
-  }
-  .rail-group {
-    display: flex;
-  }
-  .rail-button::before {
-    left: 50%;
-    top: auto;
-    bottom: -7px;
-    width: 18px;
-    height: 3px;
-    border-radius: 3px 3px 0 0;
-    transform: translateX(-50%) scaleX(0.2);
-  }
-  .rail-button.on::before {
-    transform: translateX(-50%) scaleX(1);
-  }
-  .rail-tip {
-    display: none;
-  }
-  .launcher,
-  .account-popover {
-    left: 8px;
-    right: 8px;
-    top: auto;
-    bottom: 74px;
-    width: auto;
-    transform-origin: 50% 100%;
-    animation-name: rail-sheet-in;
-  }
-  .launcher {
-    max-height: calc(100% - 150px);
-  }
-  .account-popover {
-    left: auto;
-    width: min(272px, calc(100% - 16px));
-    transform-origin: 100% 100%;
-  }
-  .launcher-footer {
-    display: none;
-  }
-  .desktop-grid {
-    left: 18px;
-    right: 18px;
-    top: 96px;
-    bottom: 78px;
-    width: auto;
-    grid-template-columns: repeat(3, 1fr);
-    justify-items: center;
-  }
-  .status-bar {
-    top: 10px;
-    left: 10px;
-    right: 10px;
-    gap: 8px;
-    padding: 6px 12px 6px 6px;
-    justify-content: space-between;
-  }
-  /* Still 4px inside the bar's smaller padding. */
-  .status-gauges-open {
-    inset: -2px -6px -2px -2px;
-  }
-  .status-meta .source-badge {
-    display: none;
-  }
-  .status-time strong {
-    font-size: 20px;
-  }
-  .app-window,
-  .app-window.maximized {
-    inset: 8px 8px 75px !important;
-    width: auto !important;
-    height: auto !important;
-    min-width: 0;
-    min-height: 0;
-    border-radius: 14px;
-  }
-  .task-shelf {
-    display: none;
-  }
+
+/* Phones: upright, or on their side, where the screen is too short for the
+   desktop's 600px minimum and would be cut off at the bottom (as would a
+   browser window that short on a computer). The desktop marks its <main> with
+   data-phone (ui/usePhoneLayout.ts). */
+.desktop-shell[data-phone] {
+  min-width: 0;
+  min-height: 0;
+}
+.desktop-shell[data-phone] .system-rail {
+  left: 8px;
+  right: 8px;
+  top: auto;
+  bottom: 8px;
+  width: auto;
+  height: 58px;
+  flex-direction: row;
+  padding: 0 8px;
+  border-radius: 20px;
+}
+.desktop-shell[data-phone] .rail-group {
+  display: flex;
+}
+.desktop-shell[data-phone] .rail-button::before {
+  left: 50%;
+  top: auto;
+  bottom: -7px;
+  width: 18px;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  transform: translateX(-50%) scaleX(0.2);
+}
+.desktop-shell[data-phone] .rail-button.on::before {
+  transform: translateX(-50%) scaleX(1);
+}
+.desktop-shell[data-phone] .rail-tip {
+  display: none;
+}
+.desktop-shell[data-phone] .launcher,
+.desktop-shell[data-phone] .account-popover {
+  left: 8px;
+  right: 8px;
+  top: auto;
+  bottom: 74px;
+  width: auto;
+  transform-origin: 50% 100%;
+  animation-name: rail-sheet-in;
+}
+.desktop-shell[data-phone] .launcher {
+  max-height: calc(100% - 150px);
+}
+.desktop-shell[data-phone] .account-popover {
+  left: auto;
+  width: min(272px, calc(100% - 16px));
+  transform-origin: 100% 100%;
+}
+.desktop-shell[data-phone] .launcher-footer {
+  display: none;
+}
+.desktop-shell[data-phone] .desktop-grid {
+  left: 18px;
+  right: 18px;
+  top: 96px;
+  bottom: 78px;
+  width: auto;
+  height: auto;
+  grid-template-columns: repeat(3, 1fr);
+  grid-auto-rows: 117px;
+  gap: 9px 19px;
+  padding: 4px 12px 34px 2px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  justify-items: center;
+}
+.desktop-shell[data-phone] .status-bar {
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  gap: 8px;
+  padding: 6px 12px 6px 6px;
+  justify-content: space-between;
+}
+.desktop-shell[data-phone] .gauge,
+.desktop-shell[data-phone] .gauge svg {
+  width: 64px;
+}
+.desktop-shell[data-phone] .gauge svg {
+  height: 45px;
+}
+.desktop-shell[data-phone] .gauge-caption small {
+  display: none;
+}
+/* Still 4px inside the bar's smaller padding. */
+.desktop-shell[data-phone] .status-gauges-open {
+  inset: -2px -6px -2px -2px;
+}
+.desktop-shell[data-phone] .status-meta .source-badge {
+  display: none;
+}
+.desktop-shell[data-phone] .status-time strong {
+  font-size: 20px;
+}
+.desktop-shell[data-phone] .app-window,
+.desktop-shell[data-phone] .app-window.maximized {
+  inset: 8px 8px 75px !important;
+  width: auto !important;
+  height: auto !important;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 14px;
+}
+.desktop-shell[data-phone] .task-shelf {
+  display: none;
+}
+/* A window always fills the screen, so it cannot be maximized or resized. */
+.desktop-shell[data-phone] .window-actions .window-maximize,
+.desktop-shell[data-phone] .resize-handle {
+  display: none;
 }
 
 /* Account notices and Administrative Viewing Mode */

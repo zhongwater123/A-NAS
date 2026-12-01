@@ -32,6 +32,7 @@ import { SharesProvider, useShares } from "../shares/SharesProvider";
 import { transferStore } from "../transfers/store";
 import { TransferIndicator, TransferToasts } from "../transfers/TransferNotices";
 import { lazyCode } from "../ui/lazyCode";
+import { phoneLayout, usePhoneLayout } from "../ui/usePhoneLayout";
 import { useWebSearch } from "../websearch/status";
 import { type WorkspaceAccess, workspaceAccess } from "../workspace/status";
 import { AppWindow } from "./AppWindow";
@@ -59,7 +60,7 @@ import { DesktopView, SystemRail } from "./SystemRail";
 import { useHostState } from "./useHostState";
 import { useReadOnShow } from "./useReadOnShow";
 import { useWallpaper, wallpaperBackground } from "./wallpaper";
-import { closedWindow, windowReducer } from "./windows";
+import { closedWindow, type DesktopArea, windowReducer } from "./windows";
 
 // 家庭中心's hint, 剪辑中心's notices and 待办's reminder load after the
 // desktop, so their code and styles stay out of the first load.
@@ -108,6 +109,17 @@ const windowLoading = (
 // A press on the wallpaper that moves this many pixels or more is a drag, not a click.
 const wallpaperClickSlop = 6;
 
+// desktopArea is the part of the window layer on screen, or nothing before
+// it is laid out. A phone fills its windows with CSS and leaves their bounds alone.
+function desktopArea(layer: HTMLElement | null): DesktopArea | undefined {
+  if (!layer || phoneLayout()) return undefined;
+  const area = {
+    width: Math.min(layer.clientWidth, window.innerWidth),
+    height: Math.min(layer.clientHeight, window.innerHeight),
+  };
+  return area.width > 0 && area.height > 0 ? area : undefined;
+}
+
 export function Desktop({
   session,
   onLogout,
@@ -141,17 +153,34 @@ export function Desktop({
     },
     [onUserChange],
   );
+  const phone = usePhoneLayout();
   const [windows, dispatch] = useReducer(windowReducer, undefined, () =>
     windowIDs.map((id) => closedWindow(id, apps[id].bounds)),
   );
   const isOpen = (id: WindowID) => windows.some((window) => window.id === id && window.open);
+  // Windows open inside the part of the desktop on screen, and move back in
+  // when the browser gets smaller (windows.ts fitBounds). The layer is state,
+  // not a ref: open travels in the windows' context, and the React Compiler
+  // rejects a ref reached from what render passes on.
+  const [windowLayer, setWindowLayer] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const fit = () => {
+      const area = desktopArea(windowLayer);
+      if (area) dispatch({ type: "fit", area });
+    };
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [windowLayer]);
   // Where other windows asked an app to go. Each request is a new object, so
   // asking for the same place twice shows it twice.
   const [intents, setIntents] = useState<WindowIntents>({});
-  const open = useCallback<OpenWindow>((id, intent?: object) => {
-    if (intent) setIntents((current) => ({ ...current, [id]: { ...intent } }));
-    dispatch({ type: "open", id });
-  }, []);
+  const open = useCallback<OpenWindow>(
+    (id, intent?: object) => {
+      if (intent) setIntents((current) => ({ ...current, [id]: { ...intent } }));
+      dispatch({ type: "open", id, area: desktopArea(windowLayer) });
+    },
+    [windowLayer],
+  );
   const intentHandled = useCallback(
     <ID extends keyof WindowIntentPayloads>(id: ID, handled: WindowIntentPayloads[ID]) =>
       setIntents((current) => (current[id] === handled ? { ...current, [id]: undefined } : current)),
@@ -308,6 +337,10 @@ export function Desktop({
       {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions */}
       <main
         className={styles.desktopShell}
+        // The phone layout and whether a window covers the desktop, for the
+        // styles of the shell and of what floats over it (feedback).
+        data-phone={phone ? "" : undefined}
+        data-window-shown={visible.length ? "" : undefined}
         style={wallpaperBackground(wallpaper)}
         onPointerDownCapture={pressDesktop}
         onPointerCancelCapture={() => {
@@ -333,7 +366,7 @@ export function Desktop({
         </ShellPart>
 
         <ShellPart name="desktop icons">
-          <DesktopGrid apps={launcherApps} />
+          <DesktopGrid apps={launcherApps} phone={phone} />
         </ShellPart>
 
         <ShellPart name="status bar">
@@ -350,7 +383,7 @@ export function Desktop({
         </ShellPart>
 
         <SettingsStateContext.Provider value={settingsState}>
-          <section className={styles.windowLayer} aria-label="A-NAS 桌面窗口">
+          <section className={styles.windowLayer} ref={setWindowLayer} aria-label="A-NAS 桌面窗口">
             {windows.map((window) => {
               // Minimized windows stay mounted so a running terminal session in Settings survives.
               if (!window.open) return null;
@@ -376,7 +409,7 @@ export function Desktop({
                 tone: apps[window.id].tone,
               }))}
             focusedID={focusedID}
-            onOpen={(id) => dispatch({ type: "open", id: id as WindowID })}
+            onOpen={(id) => open(id as WindowID)}
             onMinimize={(id) => dispatch({ type: "minimize", id: id as WindowID })}
             onClose={(id) => dispatch({ type: "close", id: id as WindowID })}
           />
@@ -390,7 +423,11 @@ export function Desktop({
           </ShellPart>
           <ShellPart name="family hints">
             <Suspense fallback={null}>
-              <FamilyNotices onOpen={() => open("family")} />
+              <FamilyNotices
+                account={session.user.id}
+                onWake={isLocalConsole() ? onLocalConsoleDismissed : undefined}
+                onOpen={() => open("family")}
+              />
             </Suspense>
           </ShellPart>
           {montage && (

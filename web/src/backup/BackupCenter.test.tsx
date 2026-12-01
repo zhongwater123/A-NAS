@@ -145,6 +145,39 @@ describe("BackupCenter", () => {
     expect(await screen.findByRole("heading", { name: "定时快照" })).toBeTruthy();
   });
 
+  it("names a snapshot after the minute it is taken, unless the name was changed", async () => {
+    const sent: string[] = [];
+    serve();
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/snapshots", async ({ request, response }) => {
+        const { name } = await request.json();
+        sent.push(name);
+        return response(201).json({ ...manual, id: `snapshot:new-${sent.length}`, name, createdAt: hoursAgo(0) });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    const personalCard = await screen.findByRole("region", { name: "个人空间" });
+    await user.click(within(personalCard).getByRole("button", { name: "立即创建快照" }));
+    const offered = (await screen.findByRole("textbox", { name: "快照名称" })) as HTMLInputElement;
+    expect(offered.value).toBe("手动快照 2026-10-12 12:00");
+    // A keystroke taken back leaves the name as offered. The dialog stays
+    // open past the minute: the snapshot is named when it is taken.
+    await user.type(offered, "x{Backspace}");
+    vi.setSystemTime(new Date(2026, 9, 12, 12, 1, 30));
+    await user.click(screen.getByRole("button", { name: "创建快照" }));
+    await waitFor(() => expect(sent).toEqual(["手动快照 2026-10-12 12:01"]));
+
+    // A name of one's own is kept as typed.
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "快照名称" })).toBeNull());
+    await user.click(within(personalCard).getByRole("button", { name: "立即创建快照" }));
+    const field = await screen.findByRole("textbox", { name: "快照名称" });
+    await user.clear(field);
+    await user.type(field, "整理照片前");
+    await user.click(screen.getByRole("button", { name: "创建快照" }));
+    await waitFor(() => expect(sent).toEqual(["手动快照 2026-10-12 12:01", "整理照片前"]));
+  });
+
   it("says nothing about protection until every space has answered", async () => {
     let release!: () => void;
     const pending = new Promise<void>((resolve) => {

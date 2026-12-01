@@ -1,14 +1,14 @@
 """The desktop's MCP server passes each step to the product service and says what came back.
 
 DesktopToolTests stand in for the MCP SDK, which only the assistant's runtime has.
-SdkPathTests run the server under the real SDK and skip without it; the system test with
-the runtime runs them and refuses a skip (see test_companion_mcp.py for how to by hand).
+SdkPathTests run the server under the real SDK and skip without it; make ai-sdk-test
+and the system test with the runtime run them and refuse a skip (see
+test_companion_mcp.py for how to by hand).
 """
 
-import importlib.util
 import unittest
 
-from tests.test_companion_mcp import ASSISTANT, _Companion, _exec, load
+from tests.test_companion_mcp import ASSISTANT, SDK, SDK_REQUIRED, _Companion, _exec, load
 
 SOURCE = ASSISTANT / "anas_desktop_mcp.py"
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
@@ -87,11 +87,13 @@ class DesktopToolTests(unittest.TestCase):
             self.assertNotIn("url", schema["properties"])
 
 
-@unittest.skipUnless(importlib.util.find_spec("mcp") and importlib.util.find_spec("mcp_types"), "the MCP SDK is in the assistant's runtime only")
+@unittest.skipUnless(SDK or SDK_REQUIRED, "the MCP SDK is in the assistant's runtime and make ai-sdk-test only")
 class SdkPathTests(unittest.TestCase):
     """The server under the real SDK, called as Hermes's MCP client calls it."""
 
     def setUp(self):
+        if not SDK:
+            self.fail("ANAS_COMPANION_MCP_SDK=required, but the MCP SDK cannot be imported")
         self.module = _exec("anas_desktop_mcp_sdk", SOURCE)
         self.service = _Companion(self, self.module, "DESKTOP")
 

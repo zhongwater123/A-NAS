@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { coarsePointer, installTouchInput } from "../lib/touch";
 import { SharesProvider } from "../shares/SharesProvider";
 import {
   downloads,
@@ -339,6 +340,33 @@ describe("file manager", () => {
     expect(within(menu).getByRole("menuitem", { name: /移到回收站/ })).toBeTruthy();
   });
 
+  it("acts only on the selected items the search leaves in the list", async () => {
+    serve({
+      spaces: [ownSpace],
+      entries: [
+        entry("笔记.txt", { id: "file:notes", spaceId: ownSpace.id }),
+        entry("购物清单.md", { id: "file:list", spaceId: ownSpace.id }),
+      ],
+      text: "第一行",
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    await user.click(await screen.findByRole("row", { name: /笔记\.txt/ }));
+    expect(screen.getByRole("button", { name: "删除" }).hasAttribute("disabled")).toBe(false);
+
+    // The search hides 笔记.txt: nothing it hides is deleted, renamed or downloaded.
+    await user.type(screen.getByLabelText("搜索当前目录"), "清单");
+    expect(screen.queryByRole("row", { name: /笔记\.txt/ })).toBeNull();
+    for (const name of ["删除", "重命名", "下载", "复制"])
+      expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("选择一个项目")).toBeTruthy();
+
+    // Clearing the search brings the selection back.
+    await user.clear(screen.getByLabelText("搜索当前目录"));
+    expect(screen.getByRole("button", { name: "删除" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("heading", { name: "笔记.txt" })).toBeTruthy();
+  });
+
   it("previews images and PDFs in place on double click and keeps download a separate action", async () => {
     const entries = [
       entry("beach.jpg", { id: "file:beach", spaceId: ownSpace.id, sizeBytes: 20 * 1024 ** 2 }),
@@ -394,6 +422,100 @@ describe("file manager", () => {
     await waitFor(() => expect(click).toHaveBeenCalledTimes(3));
     expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
     expect(asked.sent).toEqual([["file:cat"], ["file:beach"], ["file:archive"]]);
+  });
+
+  it("opens a file on a tap on a touch screen, and a long press selects it for more", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === coarsePointer }));
+    const uninstall = installTouchInput();
+    try {
+      const entries = [
+        entry("beach.jpg", { id: "file:beach", spaceId: ownSpace.id }),
+        entry("cat.png", { id: "file:cat", spaceId: ownSpace.id }),
+        entry("notes.txt", { id: "file:notes", spaceId: ownSpace.id }),
+        entry("plan.txt", { id: "file:plan", spaceId: ownSpace.id }),
+      ];
+      serve({ spaces: [ownSpace], entries });
+      const user = userEvent.setup();
+      renderFiles();
+      await screen.findByRole("row", { name: /plan\.txt/ });
+      const row = (name: string) => screen.getAllByRole("row").find((item) => item.textContent?.includes(name))!;
+      expect(row("beach.jpg").textContent).toContain("点按预览");
+      expect(row("beach.jpg").getAttribute("draggable")).toBe("false");
+
+      await user.pointer({ keys: "[TouchA]", target: row("beach.jpg") });
+      expect(await screen.findByRole("dialog", { name: "预览 beach.jpg" })).toBeTruthy();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull());
+      // The file viewed stays selected, and the next tap still opens.
+      await user.pointer({ keys: "[TouchA]", target: row("cat.png") });
+      expect(await screen.findByRole("dialog", { name: "预览 cat.png" })).toBeTruthy();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull());
+
+      // A long press arrives as contextmenu: it selects the file and shows its
+      // menu; taps then add to the selection instead of opening.
+      // No click follows it, as on a phone.
+      fireEvent.pointerDown(row("notes.txt"), { pointerType: "touch" });
+      fireEvent.contextMenu(row("notes.txt"));
+      expect(await screen.findByRole("menu", { name: "文件操作" })).toBeTruthy();
+      await user.keyboard("{Escape}");
+      await user.pointer({ keys: "[TouchA]", target: row("plan.txt") });
+      await waitFor(() =>
+        expect(
+          screen
+            .getAllByRole("row")
+            .filter((item) => item.getAttribute("aria-selected") === "true")
+            .map((item) => item.textContent?.match(/\w+\.txt/)?.[0]),
+        ).toEqual(["notes.txt", "plan.txt"]),
+      );
+      expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+      // Taking both out ends the choosing: a tap opens again. plan.txt was
+      // tapped a moment ago, and a second tap on it this soon would be one
+      // double tap (ui/rowGestures.ts), so it waits that out.
+      await user.pointer({ keys: "[TouchA]", target: row("notes.txt") });
+      await new Promise((resolve) => setTimeout(resolve, 550));
+      await user.pointer({ keys: "[TouchA]", target: row("plan.txt") });
+      await waitFor(() =>
+        expect(screen.getAllByRole("row").filter((item) => item.getAttribute("aria-selected") === "true")).toHaveLength(
+          0,
+        ),
+      );
+      await user.pointer({ keys: "[TouchA]", target: row("beach.jpg") });
+      expect(await screen.findByRole("dialog", { name: "预览 beach.jpg" })).toBeTruthy();
+    } finally {
+      uninstall();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("opens on a tap again once the search hides every item a long press chose", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === coarsePointer }));
+    const uninstall = installTouchInput();
+    try {
+      serve({
+        spaces: [ownSpace],
+        entries: [
+          entry("beach.jpg", { id: "file:beach", spaceId: ownSpace.id }),
+          entry("notes.txt", { id: "file:notes", spaceId: ownSpace.id }),
+        ],
+      });
+      const user = userEvent.setup();
+      renderFiles();
+      const notes = await screen.findByRole("row", { name: /notes\.txt/ });
+      fireEvent.pointerDown(notes, { pointerType: "touch" });
+      fireEvent.contextMenu(notes);
+      expect(await screen.findByRole("menu", { name: "文件操作" })).toBeTruthy();
+      await user.keyboard("{Escape}");
+
+      // Nothing the list shows is chosen any more, so a tap opens, as it
+      // would with nothing chosen at all.
+      await user.type(screen.getByLabelText("搜索当前目录"), "beach");
+      await user.pointer({ keys: "[TouchA]", target: screen.getByRole("row", { name: /beach\.jpg/ }) });
+      expect(await screen.findByRole("dialog", { name: "预览 beach.jpg" })).toBeTruthy();
+    } finally {
+      uninstall();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("uploads picked and dropped files through the transfer center without blocking the folder", async () => {
@@ -476,6 +598,37 @@ describe("file manager", () => {
     fireEvent.pointerMove(window, { clientX: 10, clientY: 150 });
     expect(await screen.findByText("已选择 2 个项目")).toBeTruthy();
     fireEvent.pointerUp(window, { clientX: 10, clientY: 150 });
+  });
+
+  it("counts what the folder shows and details only what the type line leaves out", async () => {
+    serve({ spaces: [ownSpace], entries: [] });
+    const { unmount } = renderFiles();
+    expect(await screen.findByText("3 个应用资源")).toBeTruthy();
+    unmount();
+
+    serve({
+      spaces: [ownSpace],
+      entries: [folder("家庭", { spaceId: ownSpace.id }), entry("A.txt", { spaceId: ownSpace.id, sizeBytes: 2048 })],
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    expect(await screen.findByText("3 个应用资源，1 个文件夹，1 个文件")).toBeTruthy();
+    const details = () => within(screen.getByRole("complementary", { name: "详细信息" }));
+    const terms = () =>
+      details()
+        .queryAllByRole("term")
+        .map((term) => term.textContent);
+
+    await user.click(screen.getByRole("row", { name: /家庭/ }));
+    expect(terms()).toEqual(["所在位置", "修改时间"]);
+    expect(details().getAllByText("文件夹")).toHaveLength(1);
+
+    await user.click(screen.getByRole("row", { name: /A\.txt/ }));
+    expect(terms()).toEqual(["大小", "所在位置", "修改时间"]);
+    expect(details().getByText("2.0 KiB")).toBeTruthy();
+
+    await user.click(screen.getByRole("row", { name: /图库/ }));
+    expect(terms()).toEqual(["资源类型", "内容", "所在位置"]);
   });
 
   it("previews an image file in the details pane", async () => {

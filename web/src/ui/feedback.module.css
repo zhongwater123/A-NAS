@@ -8,6 +8,10 @@
     display: grid;
     justify-items: center;
     gap: 8px;
+    /* From left: 50% alone the stack would shrink to the half of the window
+       right of its centre: on a phone “已上传“…”” broke over four lines. */
+    width: max-content;
+    max-width: calc(100% - 24px);
     transform: translateX(-50%);
     pointer-events: none;
   }
@@ -41,12 +45,7 @@
     border: 0;
     border-radius: 7px;
     padding: 0 8px;
-    color: #c6ccd6;
     background: transparent;
-  }
-  .ph-toast .ph-toast-action {
-    color: #8fb4ff;
-    font-weight: 700;
   }
   .ph-toast-close {
     width: 26px;
@@ -107,9 +106,7 @@
     border-radius: var(--radius-md);
     padding: 0 12px;
     outline: 0;
-    color: var(--ph-ink);
     background: #fff;
-    font-size: 14px;
   }
   .ph-dialog input:focus {
     border-color: var(--ph-accent);
@@ -130,14 +127,11 @@
     border-radius: var(--radius-md);
     padding: 0 16px;
     background: rgba(20, 26, 38, 0.07);
-    font-weight: 600;
   }
   .ph-dialog-actions button:global(.primary) {
-    color: #fff;
     background: var(--ph-accent);
   }
   .ph-dialog-actions button.danger {
-    color: #fff;
     background: var(--ph-danger);
   }
   .ph-dialog header {
@@ -185,4 +179,32 @@
       transform: scale(0.96);
     }
   }
+}
+
+/* Outside the layer: a window's own base rules, such as
+   :where(.ws-app) :where(button, input) { font: inherit; color: inherit },
+   are not in a layer and would win over anything inside one, whatever its
+   specificity: the dialog's 保存 was ink on an ink button, its 删除 ink on
+   red, and a toast's action lost its colour (as in ui/modal). Each rule here
+   is also more specific than a class and an element: 相册 writes its base
+   rule as .ph-app button, .ph-app input, and a tie would go to whichever
+   stylesheet loaded last. The prompt's own field is named, so that the
+   inputs of the windows' own dialogs keep their styles. */
+.ph-toast button:not(.ph-toast-action) {
+  color: #c6ccd6;
+}
+.ph-toast .ph-toast-action {
+  color: #8fb4ff;
+  font-weight: 700;
+}
+.ph-dialog .ph-dialog-field {
+  color: var(--ph-ink);
+  font-size: 14px;
+}
+.ph-dialog .ph-dialog-actions button {
+  font-weight: 600;
+}
+.ph-dialog-actions button:global(.primary),
+.ph-dialog-actions button.danger {
+  color: #fff;
 }

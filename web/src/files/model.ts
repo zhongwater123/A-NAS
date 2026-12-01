@@ -1,6 +1,7 @@
 import { errorText } from "../api/errorMessages";
 import type { FileEntry, Space, Volume } from "../api.generated";
 import { fileTypeLabel, isPDFPreviewable, isPreviewableImage } from "../lib/fileTypes";
+import { spaceLabel as kindLabel } from "../lib/spaces";
 import { FileOrder, FileSort, isPinned } from "./useFileOrder";
 
 export type FileView = "list" | "icons";
@@ -57,13 +58,14 @@ export const personalFileResources: FileBrowserItem[] = [
   },
 ];
 
-export function browserItem(entry: FileEntry): FileBrowserItem {
+// opens is how a file opens: "双击" with a mouse, "点按" on a touch screen.
+export function browserItem(entry: FileEntry, opens: "双击" | "点按" = "双击"): FileBrowserItem {
   return {
     id: entry.id,
     name: entry.name,
     kind: entry.kind,
     type: entry.kind === "directory" ? "文件夹" : fileTypeLabel(entry.name),
-    detail: entry.kind === "directory" ? "文件夹" : isViewable(entry.name) ? "双击预览" : "双击下载",
+    detail: entry.kind === "directory" ? "文件夹" : `${opens}${isViewable(entry.name) ? "预览" : "下载"}`,
     modifiedAt: entry.modifiedAt,
     sizeBytes: entry.sizeBytes,
     entry,
@@ -73,7 +75,7 @@ export function browserItem(entry: FileEntry): FileBrowserItem {
 // spaceLabel names a space in the tree and the breadcrumb; a viewed private
 // space is named by its owner, the way they go by.
 export function spaceLabel(space: Space, ownerName: string): string {
-  return space.kind === "shared" ? "共享空间" : space.viewing ? `只读查看 · ${ownerName}` : "个人空间";
+  return space.kind !== "shared" && space.viewing ? `只读查看 · ${ownerName}` : kindLabel(space);
 }
 
 // volumeUsage reads the data volume's usage; without capacity or free space

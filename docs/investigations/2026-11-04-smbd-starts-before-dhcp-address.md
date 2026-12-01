@@ -48,7 +48,7 @@ ADR 0031 写的是“它对 `allow-hotplug` 接口也等到 `ifup` 完成”；�
 - 修复（用户 2026-11-05 选定）：安装器按它写入 `smb.conf` 的接口，为 smbd 写入 `/etc/systemd/system/smbd.service.d/a-nas-lan-address.conf`。smbd 启动前最多等 20 秒，等这个接口有 IPv4 地址；等不到时这次启动失败，systemd 5 秒后再试，直到有地址。`a-nas-host` 不再启用 `ifupdown-wait-online.service`，也不再有 `postinst`。做法与没有选的方案见 [ADR 0031](../adr/0031-declare-host-dependencies-in-debian-packages.md) 的决定 2 与“未选择”。
 - 验证前的实验（2026-11-05，系统测试镜像，systemd 257.13、Samba 4.22.11，与 NAS 相同）：
   - 在没有地址的 veth 上，smbd 停在 `activating`；等待超时后 systemd 按 `Restart=on-failure` 再试；加上地址后约 1 秒启动，并监听这个地址的 445；
-  - 一个排在 smbd 之后、`Wants=` 它的单元（与 Host Agent 相同）在第一次失败后启动，不等以后的重试；
+  - 一个排在 smbd 之后、`Wants=` 它的单元（与 Host Agent 相同）在第一次失败后启动，不等以后的重试；但当时真正的 Host Agent 的沙箱还要求 `/run/samba` 已经存在，开机时 smbd 失败它也起不来，见 [2026-11-30 的调查](2026-11-30-host-agent-needs-run-samba-before-smbd.md)；
   - smbd 没有运行时，`smbcontrol all reload-config` 退出码为 0。
 - 测试：[`scripts/system-test.sh`](../../scripts/system-test.sh) 检查安装器写入的等待与重试，并在一个暂时没有地址的接口上走一遍上面的过程。
 - 实机（2026-11-10，`61744597719c`，NAS 上的 `/var/tmp/a-nas-after-reboot-61744597719c.log`）：

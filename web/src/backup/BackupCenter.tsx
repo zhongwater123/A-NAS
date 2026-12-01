@@ -14,6 +14,7 @@ import {
 import type { FileEntry, Space } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
+import { spaceLabel } from "../lib/spaces";
 import type { TransferLocation } from "../transfers/api";
 import { Dialog, Spinner, type Toast, useToasts } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
@@ -29,7 +30,7 @@ import {
 import styles from "./backup.module.css";
 import { ExternalPage } from "./ExternalPage";
 import { FindPage } from "./FindPage";
-import { defaultSnapshotName, spaceAudience, spaceLabel } from "./format";
+import { defaultSnapshotName, spaceAudience } from "./format";
 import { OverviewPage } from "./OverviewPage";
 import { SpaceIcon } from "./parts";
 import { type Crumb, RestoreDialog, type RestoreRequest } from "./RestoreDialog";
@@ -428,16 +429,23 @@ function CreateSnapshotDialog({
   onClose: () => void;
   onCreated: (snapshot: Snapshot) => void;
 }) {
-  const [name, setName] = useState(() => defaultSnapshotName());
+  const [offered, setOffered] = useState(defaultSnapshotName);
+  const [name, setName] = useState(offered);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!name.trim()) return;
+    // A name left as offered names the snapshot after the minute it is taken,
+    // not the minute the dialog opened.
+    const asOffered = name === offered;
+    const chosen = asOffered ? defaultSnapshotName() : name.trim();
+    if (asOffered) setOffered(chosen);
+    setName(chosen);
     setBusy(true);
     setError("");
     try {
-      onCreated(await createSnapshot(space.id, name.trim()));
+      onCreated(await createSnapshot(space.id, chosen));
     } catch (caught) {
       setError(messageOf(caught).replace("目标位置已有同名项目", "这个空间已有同名快照"));
       setBusy(false);

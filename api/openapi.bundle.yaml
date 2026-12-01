@@ -2879,7 +2879,8 @@ paths:
   /api/v1/family/join:
     post:
       operationId: joinFamily
-      summary: Ask to join with a family role; the first account, or the first after everyone has gone, founds the family as its guardian
+      summary: Ask to join with a family role; only the founder of a new family becomes its guardian immediately
+      description: While the family has members whose accounts are only disabled, joining is a request like any other. Asking again with another role replaces the request, which then counts as new.
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
       requestBody:
@@ -2919,10 +2920,74 @@ paths:
           description: Withdrawn
         '404':
           $ref: '#/components/responses/ProductError'
+  /api/v1/family/recovery-code:
+    post:
+      operationId: issueFamilyRecoveryCode
+      summary: A guardian issues a single-use recovery code and invalidates the previous code
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '200':
+          description: Save privately now
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - code
+                properties:
+                  code:
+                    type: string
+        '403':
+          $ref: '#/components/responses/ProductError'
+    delete:
+      operationId: revokeFamilyRecoveryCode
+      summary: A guardian revokes the outstanding family recovery code
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Code invalidated
+        '403':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/family/recover:
+    post:
+      operationId: recoverFamily
+      summary: Redeem a code to become guardian of an existing family with zero members
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - code
+                - role
+              properties:
+                code:
+                  type: string
+                  minLength: 1
+                role:
+                  type: string
+                  minLength: 1
+                  maxLength: 8
+      responses:
+        '204':
+          description: Family recovered
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
   /api/v1/family/leave:
     post:
       operationId: leaveFamily
-      summary: Leave the family; what the caller added stays. The last guardian must name another first (last_guardian)
+      summary: Leave and retain family content. The last active guardian must appoint another active member (last_guardian), or hold a valid recovery code when leaving alone (recovery_code_required)
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
       responses:
@@ -2968,10 +3033,24 @@ paths:
   /api/v1/family/requests/{accountId}/approve:
     post:
       operationId: approveFamilyJoin
-      summary: A guardian admits a requester; 爸爸 and 妈妈 become guardians
+      summary: A guardian admits a requester with the role the guardian was shown; 爸爸 and 妈妈 become guardians
+      description: A replaced or withdrawn and resubmitted request has a new revision. On request_changed (409), reload before approving.
       parameters:
         - $ref: '#/components/parameters/FamilyAccountID'
         - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - revision
+              properties:
+                revision:
+                  type: string
+                  minLength: 1
       responses:
         '200':
           description: The new member
@@ -2979,9 +3058,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FamilyMember'
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/family/requests/{accountId}:
     delete:
@@ -4149,12 +4232,12 @@ paths:
           $ref: '#/components/responses/ProductError'
     delete:
       operationId: deleteWorkspacePage
-      summary: Delete a page and all its versions for everyone. Only the account that uploaded it and administrators may (403 forbidden)
+      summary: 'Move a page and all its versions to the trash, for everyone: it leaves the list and every operation on it answers 404 until it is restored. After 30 days in the trash it goes for good. Only the account that uploaded it and administrators may (403 forbidden)'
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
       responses:
         '204':
-          description: Deleted
+          description: Moved to the trash
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
@@ -4252,6 +4335,59 @@ paths:
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/workspace/trash:
+    get:
+      operationId: listWorkspaceTrash
+      summary: The deleted pages, the most recently deleted first, with when each goes for good
+      responses:
+        '200':
+          description: The trash
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceTrash'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/workspace/trash/{pageId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePageID'
+    delete:
+      operationId: purgeWorkspacePage
+      summary: Remove a page in the trash and all its versions for good. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Removed for good
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/workspace/trash/{pageId}/restore:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePageID'
+    post:
+      operationId: restoreWorkspacePage
+      summary: Bring a page back from the trash with all its versions, in its place in the list. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '200':
+          description: The page, back in the list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspacePageSummary'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '503':
           $ref: '#/components/responses/ProductError'
   /api/v1/workspace/viewing:
     put:
@@ -13755,6 +13891,7 @@ components:
         - username
         - role
         - requestedAt
+        - revision
       properties:
         accountId:
           type: string
@@ -13763,6 +13900,9 @@ components:
         role:
           type: string
           maxLength: 8
+        revision:
+          type: string
+          minLength: 1
         requestedAt:
           type: string
           format: date-time
@@ -13878,6 +14018,9 @@ components:
         - babies
         - deletedBabies
       properties:
+        recoveryRequired:
+          type: boolean
+          description: The existing family has no membership rows left.
         exists:
           type: boolean
           description: Whether anyone has founded the family yet.
@@ -18523,6 +18666,54 @@ components:
           $ref: '#/components/schemas/ErrorDetail'
         latest:
           $ref: '#/components/schemas/WorkspaceVersion'
+    WorkspaceTrashedPage:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - title
+        - createdBy
+        - deletedBy
+        - deletedAt
+        - purgeAt
+        - versions
+        - sizeBytes
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        createdBy:
+          $ref: '#/components/schemas/WorkspacePerson'
+        deletedBy:
+          $ref: '#/components/schemas/WorkspacePerson'
+        deletedAt:
+          type: string
+          format: date-time
+        purgeAt:
+          type: string
+          format: date-time
+          description: 'When the page and its versions go for good: 30 days after it was deleted.'
+        versions:
+          type: integer
+          minimum: 1
+          description: How many versions come back with the page
+        sizeBytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: What the page's versions take up, which purging frees.
+    WorkspaceTrash:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkspaceTrashedPage'
+          description: The most recently deleted first
     WorkspaceViewing:
       type: object
       additionalProperties: false
@@ -19571,8 +19762,8 @@ components:
                 minimum: 1
     ScoringDimensionID:
       type: string
-      pattern: ^(overall|composition|light_color|quality|emotion|sharpness|narrative|preference|custom_[1-9][0-9]{0,3})$
-      description: 'What a photo is scored on (打分项): one of the built-in ones, overall (总体, named 总分 before), composition, light_color, quality (画质), emotion (情绪, calm to intense rather than poor to good), sharpness, narrative and preference, or custom_<n>, one an administrator made. An ID never changes meaning.'
+      pattern: ^(overall|composition|light_color|subject|quality|emotion|sharpness|narrative|preference|custom_[1-9][0-9]{0,3})$
+      description: 'What a photo is scored on (打分项): one of the built-in ones, composition, light_color (光影, named 光影色彩 before), narrative (叙事性, named 叙事意境 before), subject (主体), overall (总体, named 总分 before), quality (画质), emotion (情绪, calm to intense rather than poor to good), sharpness and preference, or custom_<n>, one an administrator made. An ID never changes meaning.'
     ScoringDimension:
       type: object
       additionalProperties: false
@@ -19675,7 +19866,7 @@ components:
           description: Longest run of the same score in a row.
     ScoringExportField:
       type: string
-      pattern: ^(nickname|rater_id|image_size|duration|submitted_at|kind|links|viewport|display|pixel_ratio|overall|composition|light_color|sharpness|narrative|preference|custom_[1-9][0-9]{0,3})$
+      pattern: ^(nickname|rater_id|image_size|duration|submitted_at|kind|links|viewport|display|pixel_ratio|overall|composition|light_color|subject|quality|emotion|sharpness|narrative|preference|custom_[1-9][0-9]{0,3})$
       description: 'A choice of columns beside image_id, image_path and rater, which every export has: image_size is image_width and image_height; each of the batch''s 打分项 is its own column in points, by its ID, in the batch''s order; duration is duration_s, the seconds spent on the photo (a current answer adds the time of the answer it replaced); kind is kind, repeat and superseded; links is rating_id, replaces and repeat_of; viewport and display are a width and a height each.'
     ScoringExportSummary:
       type: object

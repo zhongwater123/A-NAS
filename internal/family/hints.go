@@ -91,7 +91,7 @@ func (s *Store) Hints(ctx context.Context, actor Actor) ([]Hint, error) {
 			return nil, err
 		}
 		for _, request := range requests {
-			key := "join:" + request.AccountID + ":" + formatTime(request.RequestedAt)
+			key := "join:" + request.AccountID + ":" + request.Revision
 			if seen[key] {
 				continue
 			}

@@ -23,6 +23,7 @@ const messages: Record<string, string> = {
   malformed_response: "服务返回的内容不完整，请稍后重试",
   not_allowed_for_vnas: "没有允许 VNAS 这一步，什么都没有改",
   request_failed: "请求失败，请稍后重试",
+  file_unreadable: "无法读取本地文件，可能已被移动或删除",
 };
 const domains = {
   phoneHotspot: {
@@ -54,7 +55,6 @@ const domains = {
     shares_unavailable: "分享服务暂不可用，请稍后重试",
   },
   transfers: {
-    file_unreadable: "无法读取本地文件，可能已被移动或删除",
     csrf_failed: "登录状态已变化",
     forbidden: "没有写入这个位置的权限",
     not_found: "目标文件夹已不存在",
@@ -138,6 +138,9 @@ const domains = {
     forbidden: "只有上传这个页面的人和管理员能删除它",
     validation_failed: "要上传 UTF-8 编码的 HTML 文件，标题最多 200 个字",
     request_too_large: "页面不能超过 20 MB",
+    // Said in the browser before a file is sent (workspace/parts.tsx).
+    empty_page: "文件是空的",
+    not_utf8: "不是 UTF-8 编码，在编辑器里另存为 UTF-8 再上传",
     agent_token_limit: "每个账号最多连接 20 个 agent，先撤销不用的",
   },
   // The family service serves the to-dos, so its codes name the family; here

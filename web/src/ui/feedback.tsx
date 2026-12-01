@@ -94,6 +94,7 @@ function Dialog({ request, onClose }: { request: DialogRequest; onClose: (value?
             <span>{request.label}</span>
             <input
               ref={input}
+              className={feedbackStyles.phDialogField}
               value={value}
               maxLength={request.maxLength}
               onChange={(event) => setValue(event.target.value)}
@@ -121,7 +122,7 @@ function Dialog({ request, onClose }: { request: DialogRequest; onClose: (value?
 }
 
 // details unfold under the text, behind a button named detailsLabel ("原因"
-// unless given).
+// unless given). Once unfolded, the toast stays until it is closed.
 export interface Toast {
   text: string;
   tone?: "done" | "error";
@@ -135,48 +136,75 @@ export interface Toast {
 export function useToasts() {
   const [toasts, setToasts] = useState<Array<Toast & { id: number }>>([]);
   const next = useRef(0);
-  // Pending dismissals end with the window that showed them.
-  const timers = useRef(new Set<number>());
+  // Pending dismissals, by toast, end with the window that showed them.
+  const timers = useRef(new Map<number, number>());
   useEffect(
     () => () => {
-      for (const timer of timers.current) window.clearTimeout(timer);
+      for (const timer of timers.current.values()) window.clearTimeout(timer);
     },
     [],
   );
-  const dismiss = useCallback((id: number) => setToasts((current) => current.filter((toast) => toast.id !== id)), []);
+  // held are the toasts whose reasons the member opened: neither their time
+  // nor newer toasts take them away, only closing them.
+  const held = useRef(new Set<number>());
+  const dismiss = useCallback((id: number) => {
+    held.current.delete(id);
+    setToasts((current) => current.filter((toast) => toast.id !== id));
+  }, []);
+  const hold = useCallback((id: number) => {
+    window.clearTimeout(timers.current.get(id));
+    timers.current.delete(id);
+    held.current.add(id);
+  }, []);
   const toast = useCallback(
     (value: Toast) => {
       const id = ++next.current;
-      setToasts((current) => [...current.slice(-2), { ...value, id }]);
+      // Three at most: a new toast takes the place of the oldest ones not
+      // held. Held ones stay, even when that makes more than three.
+      setToasts((current) => {
+        let over = current.length + 1 - 3;
+        const kept = current.filter((item) => {
+          if (over <= 0 || held.current.has(item.id)) return true;
+          over -= 1;
+          return false;
+        });
+        return [...kept, { ...value, id }];
+      });
       const timer = window.setTimeout(
         () => {
-          timers.current.delete(timer);
+          timers.current.delete(id);
           dismiss(id);
         },
         value.action || value.details?.length || value.tone === "error" ? 9000 : 4500,
       );
-      timers.current.add(timer);
+      timers.current.set(id, timer);
     },
     [dismiss],
   );
   const element = (
     <div className={feedbackStyles.phToasts} role="status" aria-live="polite">
       {toasts.map((item) => (
-        <ToastView key={item.id} toast={item} onClose={() => dismiss(item.id)} />
+        <ToastView key={item.id} toast={item} onHold={() => hold(item.id)} onClose={() => dismiss(item.id)} />
       ))}
     </div>
   );
   return { toast, element };
 }
 
-function ToastView({ toast, onClose }: { toast: Toast; onClose: () => void }) {
+function ToastView({ toast, onHold, onClose }: { toast: Toast; onHold: () => void; onClose: () => void }) {
   const [expanded, setExpanded] = useState(false);
   return (
     <div className={`${feedbackStyles.phToast} ${feedbackStyles[toast.tone ?? ""] ?? ""}`}>
       {toast.tone === "error" ? <CircleAlert /> : <CircleCheck />}
       <span>{toast.text}</span>
       {toast.details?.length ? (
-        <button type="button" onClick={() => setExpanded(!expanded)}>
+        <button
+          type="button"
+          onClick={() => {
+            setExpanded(!expanded);
+            onHold();
+          }}
+        >
           {expanded ? "收起" : (toast.detailsLabel ?? "原因")}
         </button>
       ) : null}

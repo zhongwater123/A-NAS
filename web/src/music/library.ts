@@ -1,5 +1,6 @@
 import { Lrc } from "lrc-kit";
 
+import { compareNames } from "../lib/fileNames";
 import { relativeTime as formatRelativeTime } from "../lib/time";
 import type { MusicSource, Track } from "./api";
 
@@ -7,9 +8,9 @@ export const unknownAlbum = "未知专辑";
 export const unknownArtist = "未知歌手";
 export const variousArtists = "群星";
 
-// Chinese collation orders Hanzi by pinyin, so 陈奕迅 sorts beside Chen.
-export const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
-export const compareText = (left = "", right = "") => collator.compare(left, right);
+// Chinese collation orders Hanzi by pinyin, so 陈奕迅 sorts beside Chen; a
+// missing title or name sorts as empty.
+export const compareText = (left = "", right = "") => compareNames(left, right);
 
 export interface Album {
   id: string;

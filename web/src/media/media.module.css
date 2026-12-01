@@ -3484,6 +3484,10 @@
   z-index: 70;
   left: 50%;
   top: 66px;
+  /* Without a width, a box set at left: 50% shrinks to the half of the window
+     to its right, and on a phone a toast wrapped to four lines. */
+  width: max-content;
+  max-width: calc(100% - 24px);
   display: grid;
   justify-items: center;
   gap: 8px;

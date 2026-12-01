@@ -231,6 +231,17 @@ describe("activity sentences", () => {
     );
   });
 
+  it("names the to-do a family event is about, and only a to-do", () => {
+    const todo = (action: string) =>
+      event({ category: "family", action, resourceType: "todo", actor: alice, detail: "交物业费" });
+    expect(sentence(todo("family.todo_added"), alice.id)).toBe("你 新建了待办 交物业费");
+    expect(sentence(todo("family.todo_snoozed"), alice.id)).toBe("你 推迟了待办 交物业费");
+    expect(sentence(todo("family.todo_done"), alice.id)).toBe("你 把待办 交物业费 标为已处理");
+    // A family record keeps its kind as the detail, which is not a name to show.
+    const record = event({ category: "family", action: "family.record_added", actor: alice, detail: "journal" });
+    expect(sentence(record, alice.id)).toBe("你 添加了家庭记录");
+  });
+
   it("describes storage plans and unknown actions", () => {
     const failed = describeActivity(
       event({ category: "storage", action: "storage.plan.failed", system: true, detail: "mkfs.btrfs failed" }),

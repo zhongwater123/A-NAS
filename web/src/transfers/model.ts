@@ -1,5 +1,6 @@
 import { errorCodeText } from "../api/errorMessages";
 import { formatRate } from "../lib/bytes";
+import { spaceLabel } from "../lib/spaces";
 import type { Transfer, TransferDirection, TransferLocation } from "./api";
 import type { ExternalUpload, Hold, LocalUpload, TransferRates, TransferSnapshot, UploadPhase } from "./store";
 
@@ -275,7 +276,7 @@ export function transferTotals(
 
 export function locationParts(location?: TransferLocation): string[] {
   if (!location) return [];
-  return [location.spaceKind === "shared" ? "共享空间" : "个人空间", ...location.folders.map((folder) => folder.name)];
+  return [spaceLabel({ kind: location.spaceKind }), ...location.folders.map((folder) => folder.name)];
 }
 
 export function formatRemaining(bytes: number, bytesPerSecond: number): string {

@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -58,7 +58,9 @@ describe("问题反馈的面板按需加载", () => {
     const panel = await screen.findByRole("dialog", { name: "问题反馈" });
     expect(screen.queryByRole("button", { name: "问题反馈，1 条待处理" })).toBeNull();
     const composer = within(panel).getByLabelText("新反馈内容");
-    expect(document.activeElement).toBe(composer);
+    // Code that arrives after the click shows the panel from one of React's
+    // tasks, and the effect that focuses the composer runs in a later one.
+    await waitFor(() => expect(document.activeElement).toBe(composer));
     expect(await within(panel).findByText(heic.text)).toBeTruthy();
     await user.type(composer, "设置页面错位");
     await user.click(within(panel).getByRole("button", { name: "提交" }));
@@ -88,7 +90,8 @@ describe("问题反馈的面板按需加载", () => {
     const missing = await screen.findByRole("dialog", { name: "问题反馈" });
     expect(within(missing).getByRole("heading", { name: "问题反馈没有加载出来" })).toBeTruthy();
     expect(within(missing).getByRole("button", { name: "重新载入页面" })).toBeTruthy();
-    expect(document.activeElement).toBe(within(missing).getByRole("button", { name: "关闭" }));
+    // The same holds for the effect that focuses 关闭.
+    await waitFor(() => expect(document.activeElement).toBe(within(missing).getByRole("button", { name: "关闭" })));
     expect(logged).toHaveBeenCalledWith("A-NAS feedback panel did not load", expect.anything());
 
     await user.click(within(missing).getByRole("button", { name: "关闭" }));

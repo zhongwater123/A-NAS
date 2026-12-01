@@ -28,6 +28,20 @@
 
 约 2 秒的对照结果来自手机可以访问 NAS 内网地址的测试条件。实际使用时，手机平时无法访问该地址，可在 NAS 附近加入直连热点临时上传。
 
+## 热点证书
+
+2026-11-26 实验 NAS 改用公共 CA 的证书，手机不用安装根证书。域名托管在 DNSPod，按下面的步骤由 Let's Encrypt 经 DNS-01 签发。
+
+1. 在自有域名下取一个热点专用的子域名 `<热点域名>`，在公网 DNS 加一条 A 记录指向热点地址 `192.168.173.1`。热点内由 NAS 自己的 DNS 解析；手机经移动网络的 DNS 查询时，也会回到热点。
+2. 在腾讯云 CAM 建一个只开编程访问的子用户，授予自定义策略，策略只含 `dnspod:DescribeRecordList`、`dnspod:DescribeRecordFilterList`、`dnspod:CreateRecord` 与 `dnspod:DeleteRecord`。root 把这个子用户的密钥写进 `/etc/a-nas/phone-hotspot-acme/tencentcloud.env`，写成 `TENCENTCLOUD_SECRET_ID=…` 与 `TENCENTCLOUD_SECRET_KEY=…` 两行，目录权限 `0700`，文件权限 `0600`。
+3. 从 Debian 安装 `acme.sh`（3.1.1），用它的 `dns_tencent`（腾讯云 API 3.0）签发：`acme.sh --home /var/lib/a-nas-hotspot-acme --server letsencrypt --issue --dns dns_tencent -d <热点域名> --keylength ec-256 --dnssleep 60 --renew-hook "/usr/local/sbin/a-nas-hotspot-cert install"`。`dns_tencent` 从环境变量 `Tencent_SecretId` 与 `Tencent_SecretKey` 读密钥，并在 `--home` 目录的 `account.conf` 另存一份（root，`0600`）。Debian 的 `lego` 4.9.1-2 用不了：它的构建去掉了 `tencentcloud`、`dnspod` 等大多数 DNS 服务商，`lego dnshelp` 却仍列出它们，运行时报 `unrecognized DNS provider`。
+4. root 专属的 `/usr/local/sbin/a-nas-hotspot-cert install` 先核对证书一天内不过期、私钥与证书匹配、证书链通到系统信任库，再写入 `/etc/a-nas/phone-hotspot/` 的 `domain`、`fullchain.pem` 与 `privkey.pem`（`0600`）。`a-nas-hotspot-cert.timer` 每天运行 `acme.sh --cron`，到期前 30 天续期后再执行 `install`；热点下次开启时加载新证书。
+5. 排错：acme.sh 3.1.1 查不到域名所在的区域时，不打印腾讯云返回的错误，只报 `Error adding TXT record`。这时逐个调用上面四个接口，看各自的错误码：`AuthFailure.SignatureFailure` 表示 SecretKey 不对，腾讯云的 SecretKey 是 32 位。
+
+核对：`openssl x509 -in /etc/a-nas/phone-hotspot/fullchain.pem -noout -subject -enddate`；`systemctl list-timers a-nas-hotspot-cert.timer`；`journalctl -u a-nas-hotspot-cert.service`。
+
+撤销：`systemctl disable --now a-nas-hotspot-cert.timer`；删除这两个单元、`/usr/local/sbin/a-nas-hotspot-cert`、`/var/lib/a-nas-hotspot-acme` 与 `/etc/a-nas/phone-hotspot-acme`；在 CAM 删除子用户的密钥。删除 `/etc/a-nas/phone-hotspot/` 后，热点会报证书不可用。
+
 ## 验证与回退
 
 2026-11-20 已通过 SSH 复核，`lsusb -t` 显示 `mt76x2u`，`iw list` 列出 `AP`，有线默认路由保持 `enp2s0`，Web 健康检查正常。
@@ -35,7 +49,7 @@
 - 为每台 NAS 准备热点专用域名及与之匹配的证书。热点内的 DNS 直接返回 NAS 热点地址，手机在热点内访问时无需连接公有 DNS。证书可以用 NAS 的有线侧提前签发并更新。
 - 管理员在 NAS 上创建 root 专属的 `/etc/a-nas/phone-hotspot/`，目录权限为 `0700`。将单行域名写入 `domain`，证书链保存为 `fullchain.pem`，私钥保存为 `privkey.pem`，文件由 root 所有且私钥权限为 `0600`。公有 CA 证书使用 NAS 系统信任库。内网 CA 的根证书放在 `trust.pem`，并在连接前通过可信渠道把同一 CA 配到手机信任库。
 - 从有线入口打开「设置 → 网络」，开启手机直连热点。手机连接页面显示的 Wi-Fi 后，打开页面给出的 HTTPS 地址并核对浏览器接受证书，再登录和上传。切回有线入口关闭热点，复查有线端的 `/healthz`。服务启动失败时先看设置页原因，宿主机日志由 `journalctl -u anas-phone-hotspot.service` 查询。
-- 「编辑热点设置」可保存 Wi-Fi 名称、密码和系统连接提示，保存后下次开启时生效。通过「已连接设备」核对手机是否加入以及断开后是否消失。开启连接提示后，用 iPhone 和 Android 核对系统门户，点「打开 WebOS」，再在正常手机浏览器登录并上传。没有系统提示时，可打开设置页显示的 HTTPS 地址。
+- 「编辑热点设置」可保存 Wi-Fi 名称、密码和系统连接提示，保存后下次开启时生效。通过「已连接设备」核对手机是否加入以及断开后是否消失。开启连接提示后，用 iPhone 和 Android 核对系统门户，点「打开 WebOS」，再在正常手机浏览器登录并上传。在 Android 的 Wi-Fi 详情中点「通过浏览器打开」，确认直接进入 WebOS。手机未显示可用入口时，可打开设置页显示的 HTTPS 地址。
 - 如需从控制台结束正式热点，执行 `systemctl stop anas-phone-hotspot.service`。确认无线接口回到宿主机且无热点地址，再按下文决定是否移除可选包。更新证书后，下次开启热点会加载新的证书。
 
 - `lsusb -t` 显示无线接口绑定 `mt76x2u`，`iw dev` 有无线接口，`iw list` 的 `Supported interface modes` 含 `AP`。用 `ip -4 route show default` 确认有线出口，再从开发机验证 NAS Web `/healthz`。

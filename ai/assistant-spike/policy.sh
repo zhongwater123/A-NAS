@@ -20,19 +20,8 @@ policy() {
   [[ -f $policy_orig ]] || cp -p /usr/lib/a-nas/assistant/managed/config.yaml "$policy_orig"
   cp -p "$policy_orig" /usr/lib/a-nas/assistant/managed/config.yaml
   if [[ -n ${1:-} ]]; then
-    "$policy_py" - "$1" <<'PY'
-import sys
-from ruamel.yaml import YAML
-yaml = YAML(typ="safe")
-yaml.default_flow_style, yaml.allow_unicode = False, True
-def merge(base, extra):
-    for key, value in extra.items():
-        base[key] = merge(base.get(key) or {}, value) if isinstance(value, dict) else value
-    return base
-policy = merge(yaml.load(open("/usr/lib/a-nas/assistant/managed/config.yaml")), yaml.load(sys.argv[1]))
-with open("/usr/lib/a-nas/assistant/managed/config.yaml", "w") as out:
-    yaml.dump(policy, out)
-PY
+    # The merge scenarios.py uses for a case's policy too (vnas_eval/policy.py).
+    PYTHONPATH=/spike "$policy_py" -m vnas_eval.policy /usr/lib/a-nas/assistant/managed/config.yaml "$1"
     echo "managed policy for this run adds: $(tr '\n' ' ' <<<"$1")"
   fi
   systemctl stop anas-assistant-api@alice.service anas-assistant@alice.service 2>/dev/null

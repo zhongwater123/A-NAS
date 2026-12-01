@@ -1,10 +1,10 @@
 import { HardDrive, Minus, Plus, UsersRound } from "lucide-react";
 
 import type { Space } from "../api.generated";
+import { spaceLabel } from "../lib/spaces";
 import workspaceStyles from "../ui/workspace.module.css";
 import type { SnapshotOrigin } from "./api";
 import styles from "./backup.module.css";
-import { spaceLabel } from "./format";
 
 export function SpaceIcon({ space }: { space: Pick<Space, "kind"> }) {
   return (

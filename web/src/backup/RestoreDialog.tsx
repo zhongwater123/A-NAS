@@ -4,11 +4,12 @@ import { FormEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { listEntries } from "../files/api";
+import { spaceLabel } from "../lib/spaces";
 import { Dialog, EntryIcon, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import { messageOf, restoreEntry, restoreSnapshot } from "./api";
 import styles from "./backup.module.css";
-import { formatDateTime, restoredName, spaceLabel } from "./format";
+import { formatDateTime, restoredName } from "./format";
 
 export interface RestoreRequest {
   space: Space;

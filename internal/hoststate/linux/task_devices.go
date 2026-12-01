@@ -25,6 +25,9 @@ type deviceTaskSampler struct {
 	gate     taskGate
 	previous *deviceTaskSample
 	cached   taskmanager.DeviceSnapshot
+	// cpuModel is the processor's name once cpuModelRead (taskCPUModel).
+	cpuModel     string
+	cpuModelRead bool
 }
 
 func (r *Reader) ReadDeviceStatus(ctx context.Context) (taskmanager.DeviceSnapshot, error) {
@@ -102,7 +105,7 @@ func (r *Reader) sampleTaskDevice(ctx context.Context) (*deviceTaskSample, error
 		return nil, err
 	}
 	networks := readTaskNetworks(root)
-	model := readTaskCPUModel(root)
+	model := r.taskCPUModel()
 	cpu, err := taskCPU(root, r.dependencies.now())
 	if err != nil {
 		return nil, err
@@ -112,19 +115,38 @@ func (r *Reader) sampleTaskDevice(ctx context.Context) (*deviceTaskSample, error
 	result.Fans = r.taskFans()
 	return &deviceTaskSample{at: at, cpu: cpu, snapshot: result, disks: counters}, nil
 }
-func readTaskCPUModel(root fs.FS) string {
+
+// taskCPUModel reads the processor's name once. It does not change while the
+// agent runs, and /proc/cpuinfo repeats every core's details, so rereading it
+// cost each device sample more than the rest of /proc together. A failed read
+// is tried again on the next sample.
+func (r *Reader) taskCPUModel() string {
+	s := &r.deviceTasks
+	if !s.cpuModelRead {
+		model, err := readTaskCPUModel(r.dependencies.root)
+		if err != nil {
+			return ""
+		}
+		s.cpuModel, s.cpuModelRead = model, true
+	}
+	return s.cpuModel
+}
+func readTaskCPUModel(root fs.FS) (string, error) {
 	data, err := readTaskFile(root, "proc/cpuinfo")
 	if err != nil {
-		return ""
+		return "", err
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		key, value, ok := strings.Cut(line, ":")
 		if ok && (strings.TrimSpace(key) == "model name" || strings.TrimSpace(key) == "Hardware") {
-			return strings.TrimSpace(value)
+			return strings.TrimSpace(value), nil
 		}
 	}
-	return ""
+	return "", nil
 }
+
+// readTaskNetworks lists the interfaces one by one, so a malformed line only
+// leaves its interface out and marks the group partial.
 func readTaskNetworks(root fs.FS) taskmanager.NetworkGroup {
 	result := taskmanager.NetworkGroup{Status: taskmanager.Available, Items: []taskmanager.Network{}}
 	data, err := readTaskFile(root, "proc/net/dev")
@@ -132,29 +154,18 @@ func readTaskNetworks(root fs.FS) taskmanager.NetworkGroup {
 		result.Status = taskmanager.Unavailable
 		return result
 	}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		name, values, ok := strings.Cut(line, ":")
-		name = strings.TrimSpace(name)
-		if !ok || name == "" || name == "lo" || strings.ContainsAny(name, "/|") {
-			continue
-		}
-		fields := strings.Fields(values)
-		if len(fields) < 9 {
-			result.Status = taskmanager.Partial
-			continue
-		}
-		rx, e1 := taskNumber(fields[0])
-		tx, e2 := taskNumber(fields[8])
-		if e1 != nil || e2 != nil {
-			result.Status = taskmanager.Partial
-			continue
-		}
+	lines, malformed := parseNetDev(data)
+	if malformed != "" {
+		result.Status = taskmanager.Partial
+	}
+	for _, line := range lines {
+		name := line.name
 		_, physicalErr := fs.Stat(root, "sys/class/net/"+name+"/device")
 		identity := name
 		if index, err := taskUint(root, "sys/class/net/"+name+"/ifindex"); err == nil {
 			identity = name + ":" + strconv.FormatUint(*index, 10)
 		}
-		result.Items = append(result.Items, taskmanager.Network{ID: identity, Name: name, Physical: physicalErr == nil, ReceiveBytes: rx, TransmitBytes: tx})
+		result.Items = append(result.Items, taskmanager.Network{ID: identity, Name: name, Physical: physicalErr == nil, ReceiveBytes: line.counters.received, TransmitBytes: line.counters.transmitted})
 	}
 	sort.Slice(result.Items, func(i, j int) bool { return result.Items[i].Name < result.Items[j].Name })
 	return result

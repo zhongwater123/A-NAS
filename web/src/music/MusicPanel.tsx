@@ -12,6 +12,7 @@ import {
 
 import { errorText } from "../api/errorMessages";
 import { formatBytes } from "../lib/bytes";
+import { spaceLabel } from "../lib/spaces";
 import { useDialogs, useToasts } from "../ui/feedback";
 import { useStoredState } from "../ui/useStoredState";
 import {
@@ -642,7 +643,7 @@ function TrackInfo({ track, sources, onClose }: { track: Track; sources?: MusicS
     return () => window.removeEventListener("keydown", escape);
   }, [onClose]);
   const kind = sources?.items.find((source) => source.spaceId === track.spaceId)?.spaceKind;
-  const location = [kind === "shared" ? "共享空间" : "个人空间", track.folder, track.name].filter(Boolean).join(" / ");
+  const location = [spaceLabel(kind && { kind }), track.folder, track.name].filter(Boolean).join(" / ");
   const rows: Array<[string, string]> = [
     ["标题", track.title],
     ["歌手", track.artists?.join(" / ") || track.artist || unknownArtist],

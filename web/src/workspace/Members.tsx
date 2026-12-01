@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { RefObject } from "react";
 
 import { errorText } from "../api/errorMessages";
-import { displayName } from "../people/people";
+import { PersonAvatar } from "../people/PersonAvatar";
+import { displayName, person, usePeople } from "../people/people";
 import { listUsers } from "../settings/api";
 import { Modal } from "../ui/modal";
 import { addMember, listMembers, removeMember, type WorkspaceMemberAccount } from "./api";
@@ -25,6 +26,7 @@ export function Members({
   kit: Kit;
   onClose: () => void;
 }) {
+  const people = usePeople();
   const queries = useQueryClient();
   const members = useQuery({ queryKey: membersKey, queryFn: ({ signal }) => listMembers(signal) });
   // Roles come from the accounts list, which administrators read.
@@ -56,14 +58,17 @@ export function Members({
             return (
               <li key={account.id}>
                 <label className={styles.wsMember}>
+                  <PersonAvatar who={person(people, account)} className={styles.wsMemberFace} />
+                  <span className={styles.wsMemberName}>
+                    {displayName(account)}
+                    {admin && <span className={styles.wsFaint}>管理员</span>}
+                  </span>
                   <input
                     type="checkbox"
                     checked={admin || account.member}
                     disabled={admin || account.id === userId}
                     onChange={(event) => change.mutate({ account, member: event.target.checked })}
                   />
-                  <span>{displayName(account)}</span>
-                  {admin && <span className={styles.wsFaint}>管理员</span>}
                 </label>
               </li>
             );

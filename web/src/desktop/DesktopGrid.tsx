@@ -1,4 +1,5 @@
 import {
+  CSSProperties,
   KeyboardEvent,
   ReactNode,
   PointerEvent as ReactPointerEvent,
@@ -58,10 +59,45 @@ const keyboardSteps: Record<string, "previous" | "next" | "up" | "down"> = {
   ArrowDown: "down",
 };
 
-export function DesktopGrid({ apps }: { apps: DesktopApp[] }) {
+// One cell includes the shortcut and the space between it and its neighbours.
+const cellWidth = 108;
+const cellHeight = 120;
+
+function fitGrid(count: number, width: number, height: number) {
+  let best = { columns: 1, scale: 0 };
+  for (let columns = 1; columns <= count; columns++) {
+    const rows = Math.ceil(count / columns);
+    const scale = Math.min(1, width / (columns * cellWidth), height / (rows * cellHeight));
+    if (scale > best.scale) best = { columns, scale };
+    // At full size prefer the fewest columns, leaving more wallpaper free.
+    if (scale === 1) break;
+  }
+  return best;
+}
+
+export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolean }) {
   const { order, setOrder, save } = useDesktopOrder(apps.map((app) => app.id));
   const appsByID = new Map(apps.map((app) => [app.id, app]));
   const gridRef = useRef<HTMLElement>(null);
+  const [layout, setLayout] = useState({ columns: 1, scale: 1 });
+  useLayoutEffect(() => {
+    const grid = gridRef.current;
+    if (phone || !grid || !apps.length) return;
+    const fit = () => {
+      if (grid.clientWidth && grid.clientHeight) setLayout(fitGrid(apps.length, grid.clientWidth, grid.clientHeight));
+    };
+    fit();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(fit);
+    observer.observe(grid);
+    return () => observer.disconnect();
+  }, [apps.length, phone]);
+  const cellStyle = {
+    "--grid-columns": layout.columns,
+    "--cell-width": `${cellWidth * layout.scale}px`,
+    "--cell-height": `${cellHeight * layout.scale}px`,
+    "--shortcut-scale": layout.scale,
+  } as CSSProperties;
   const slots = useRef(new Map<string, HTMLDivElement>());
   const previewRef = useRef<HTMLDivElement>(null);
   const positions = useRef(new Map<string, Position>());
@@ -83,25 +119,30 @@ export function DesktopGrid({ apps }: { apps: DesktopApp[] }) {
     preview.style.transform = `translate3d(${state.pointerX - state.grabX}px, ${state.pointerY - state.grabY}px, 0)`;
   }, []);
 
-  // Slide displaced icons from their previous cell (FLIP) and keep the portal preview under the pointer.
-  useLayoutEffect(() => {
-    const next = new Map<string, Position>();
+  // Capture the current cells immediately before reordering: a resize may
+  // have moved the icons since the last drag or key press.
+  const reorder = (next: Parameters<typeof setOrder>[0]) => {
+    positions.current.clear();
     slots.current.forEach((slot, id) => {
-      const position = { left: slot.offsetLeft, top: slot.offsetTop };
-      next.set(id, position);
-      const previous = positions.current.get(id);
-      const moved = previous && (previous.left !== position.left || previous.top !== position.top);
-      if (moved && id !== drag.current?.id && typeof slot.animate === "function") {
-        slot.animate(
-          [
-            { transform: `translate(${previous.left - position.left}px, ${previous.top - position.top}px)` },
-            { transform: "none" },
-          ],
-          { duration: 200, easing: "cubic-bezier(.2,.8,.2,1)" },
-        );
+      positions.current.set(id, { left: slot.offsetLeft, top: slot.offsetTop });
+    });
+    setOrder(next);
+  };
+
+  useLayoutEffect(() => {
+    positions.current.forEach((previous, id) => {
+      const slot = slots.current.get(id);
+      if (!slot || id === drag.current?.id || typeof slot.animate !== "function") return;
+      const x = previous.left - slot.offsetLeft;
+      const y = previous.top - slot.offsetTop;
+      if (x || y) {
+        slot.animate([{ transform: `translate(${x}px, ${y}px)` }, { transform: "none" }], {
+          duration: 200,
+          easing: "cubic-bezier(.2,.8,.2,1)",
+        });
       }
     });
-    positions.current = next;
+    positions.current.clear();
     placePreview();
   }, [draggingID, order, placePreview]);
 
@@ -115,7 +156,7 @@ export function DesktopGrid({ apps }: { apps: DesktopApp[] }) {
     if (!state?.started) return;
     setDragging(undefined);
     if (cancelled) {
-      setOrder(state.originalOrder);
+      reorder(state.originalOrder);
       return;
     }
     save(orderRef.current);
@@ -170,7 +211,7 @@ export function DesktopGrid({ apps }: { apps: DesktopApp[] }) {
         moveEvent.clientY,
       );
       if (target !== orderRef.current.indexOf(state.id)) {
-        setOrder((current) => moveItem(current, state.id, target));
+        reorder((current) => moveItem(current, state.id, target));
       } else {
         placePreview();
       }
@@ -203,7 +244,7 @@ export function DesktopGrid({ apps }: { apps: DesktopApp[] }) {
     );
     const offset = { previous: -1, next: 1, up: -columns, down: columns }[step];
     const next = moveItem(orderRef.current, id, orderRef.current.indexOf(id) + offset);
-    setOrder(next);
+    reorder(next);
     save(next);
     announceMove(id, next);
   };
@@ -214,6 +255,7 @@ export function DesktopGrid({ apps }: { apps: DesktopApp[] }) {
     <>
       <section
         ref={gridRef}
+        style={phone ? undefined : cellStyle}
         className={`${styles.desktopGrid} ${draggingID ? styles.reordering : ""}`}
         aria-label="桌面应用"
         aria-describedby="desktop-reorder-hint"
@@ -266,7 +308,7 @@ export function DesktopGrid({ apps }: { apps: DesktopApp[] }) {
           <div
             ref={previewRef}
             className={styles.desktopDragPreview}
-            style={{ width: dragging.width, height: dragging.height }}
+            style={{ ...(!phone && cellStyle), width: dragging.width, height: dragging.height }}
             aria-hidden="true"
           >
             <div className={`${styles.desktopShortcut} ${draggingApp.active ? styles.running : ""}`}>

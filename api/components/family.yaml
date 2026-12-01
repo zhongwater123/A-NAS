@@ -35,11 +35,12 @@ schemas:
   FamilyJoinRequest:
     type: object
     additionalProperties: false
-    required: [accountId, username, role, requestedAt]
+    required: [accountId, username, role, requestedAt, revision]
     properties:
       accountId: { type: string }
       username: { type: string }
       role: { type: string, maxLength: 8 }
+      revision: { type: string, minLength: 1 }
       requestedAt: { type: string, format: date-time }
   FamilyAge:
     type: object
@@ -81,6 +82,7 @@ schemas:
     additionalProperties: false
     required: [exists, me, members, requests, babies, deletedBabies]
     properties:
+      recoveryRequired: { type: boolean, description: The existing family has no membership rows left. }
       exists: { type: boolean, description: Whether anyone has founded the family yet. }
       me: { $ref: "#/schemas/FamilyMe" }
       members: { type: array, description: "Empty unless the caller is a member.", items: { $ref: "#/schemas/FamilyMember" } }

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sort"
 	"time"
+
+	"github.com/zhongwater123/A-NAS/internal/activity"
 )
 
 const (
@@ -75,7 +77,7 @@ func (s *Service) succeeded(planID string, operation VolumeOperation) (Execution
 	}
 	plan.State, plan.Step, plan.Failure, plan.Volume = PlanStateSucceeded, "", "", &volume
 	s.plans[planID] = plan
-	if err := s.savePlanLocked(context.Background(), plan); err != nil {
+	if err := s.savePlanLocked(context.Background(), plan, activity.SystemActor); err != nil {
 		return ExecutionPlan{}, err
 	}
 	return clonePlan(plan), nil

@@ -15,6 +15,22 @@ const reserved = new Set([
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((digit) => [`COM${digit}`, `LPT${digit}`]),
 ]);
 const encoder = new TextEncoder();
+let collator: Intl.Collator | undefined;
+
+// compareNames orders names the way 文件管理 sorts them, and music and Docker
+// sort theirs: Chinese by pinyin and ahead of Latin, numbers by value (第2集
+// before 第10集), case ignored. The collator is made on first use: this module
+// loads before sign-in, and making one takes about 10 ms.
+export function compareNames(left: string, right: string): number {
+  collator ??= new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+  return collator.compare(left, right);
+}
+
+// compareEntries orders a folder's listing as 文件管理 does by default:
+// folders first, each part by name. The server orders names by code point.
+export function compareEntries(left: { kind: string; name: string }, right: { kind: string; name: string }): number {
+  return Number(right.kind === "directory") - Number(left.kind === "directory") || compareNames(left.name, right.name);
+}
 
 // nameProblem says what is wrong with a name before it is sent, or nothing.
 export function nameProblem(name: string): string | undefined {

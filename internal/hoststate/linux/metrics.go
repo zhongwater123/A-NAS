@@ -207,40 +207,68 @@ func readMemory(root fs.FS) (hoststate.MemoryMetrics, error) {
 
 // readNetwork returns counters for physical interfaces (those backed by a
 // device in sysfs). Hosts without any, such as some VMs, fall back to every
-// non-loopback interface.
+// non-loopback interface. A malformed line fails the reading: the status bar
+// shows one total, which would understate the traffic without that interface.
 func readNetwork(root fs.FS) (map[string]interfaceCounters, error) {
 	contents, err := fs.ReadFile(root, "proc/net/dev")
 	if err != nil {
 		return nil, err
 	}
-	all := make(map[string]interfaceCounters)
+	lines, malformed := parseNetDev(contents)
+	if malformed != "" {
+		return nil, fmt.Errorf("interface %s counters are invalid", malformed)
+	}
+	all := make(map[string]interfaceCounters, len(lines))
 	physical := make(map[string]interfaceCounters)
-	scanner := bufio.NewScanner(strings.NewReader(string(contents)))
-	for scanner.Scan() {
-		name, rest, ok := strings.Cut(scanner.Text(), ":")
-		name = strings.TrimSpace(name)
-		if !ok || name == "" || name == "lo" || strings.ContainsAny(name, "/|") {
-			continue
-		}
-		fields := strings.Fields(rest)
-		if len(fields) < 9 {
-			return nil, fmt.Errorf("interface %s counters are incomplete", name)
-		}
-		received, errReceived := strconv.ParseUint(fields[0], 10, 64)
-		transmitted, errTransmitted := strconv.ParseUint(fields[8], 10, 64)
-		if errReceived != nil || errTransmitted != nil {
-			return nil, fmt.Errorf("interface %s counters are invalid", name)
-		}
-		counters := interfaceCounters{received: received, transmitted: transmitted}
-		all[name] = counters
-		if _, err := fs.Stat(root, "sys/class/net/"+name+"/device"); err == nil {
-			physical[name] = counters
+	for _, line := range lines {
+		all[line.name] = line.counters
+		if _, err := fs.Stat(root, "sys/class/net/"+line.name+"/device"); err == nil {
+			physical[line.name] = line.counters
 		}
 	}
 	if len(physical) > 0 {
 		return physical, nil
 	}
 	return all, nil
+}
+
+// netDevLine is one interface's byte counters in /proc/net/dev.
+type netDevLine struct {
+	name     string
+	counters interfaceCounters
+}
+
+// parseNetDev returns the byte counters of every interface in /proc/net/dev
+// except loopback, in file order. malformed names the first interface whose
+// line cannot be read; its callers handle that differently.
+func parseNetDev(contents []byte) (lines []netDevLine, malformed string) {
+	for text := range strings.SplitSeq(string(contents), "\n") {
+		name, rest, ok := strings.Cut(text, ":")
+		name = strings.TrimSpace(name)
+		if !ok || name == "" || name == "lo" || strings.ContainsAny(name, "/|") {
+			continue
+		}
+		counters, ok := netDevCounters(strings.Fields(rest))
+		if !ok {
+			if malformed == "" {
+				malformed = name
+			}
+			continue
+		}
+		lines = append(lines, netDevLine{name: name, counters: counters})
+	}
+	return lines, malformed
+}
+
+// netDevCounters reads the received and transmitted bytes: the first and the
+// ninth field after the interface name.
+func netDevCounters(fields []string) (interfaceCounters, bool) {
+	if len(fields) < 9 {
+		return interfaceCounters{}, false
+	}
+	received, errReceived := strconv.ParseUint(fields[0], 10, 64)
+	transmitted, errTransmitted := strconv.ParseUint(fields[8], 10, 64)
+	return interfaceCounters{received: received, transmitted: transmitted}, errReceived == nil && errTransmitted == nil
 }
 
 func sleepContext(ctx context.Context, duration time.Duration) error {

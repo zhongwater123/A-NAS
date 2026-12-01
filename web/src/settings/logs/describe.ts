@@ -1,3 +1,4 @@
+import { spaceLabel } from "../../lib/spaces";
 import { calendarDate, calendarDays, relativeUnit } from "../../lib/time";
 import { byText, isProblemCode, problemText, versionLabel } from "../../systemupdate/texts";
 import type { ActivityAccount, ActivityCategory, ActivityEvent, LogLevel } from "./api";
@@ -168,11 +169,12 @@ function scheduleLabel(detail?: string): string | undefined {
   return `${when} · 保留最近 ${keep} 份`;
 }
 
-function spaceLabel(event: ActivityEvent, viewerId: string): string | undefined {
-  if (!event.space) return undefined;
-  if (event.space.kind === "shared") return "共享空间";
-  const owner = event.space.owner;
-  return !owner || owner.id === viewerId ? "个人空间" : `${owner.nickname || owner.username} 的个人空间`;
+function eventSpaceLabel(event: ActivityEvent, viewerId: string): string | undefined {
+  const space = event.space;
+  if (!space) return undefined;
+  const owner = space.owner;
+  if (space.kind === "shared" || !owner || owner.id === viewerId) return spaceLabel(space);
+  return `${owner.nickname || owner.username} 的${spaceLabel(space)}`;
 }
 
 // hiddenIn says whose private space a hidden name was in, then what happened.
@@ -202,7 +204,10 @@ const workspaceActions: Record<string, string> = {
   "workspace.page_created": "上传了共享页面",
   "workspace.page_saved": "保存了共享页面的新版本",
   "workspace.page_renamed": "修改了共享页面的标题",
-  "workspace.page_deleted": "删除了共享页面",
+  "workspace.page_deleted": "把共享页面移到了回收站",
+  "workspace.page_restored": "从回收站恢复了共享页面",
+  "workspace.page_purged": "彻底删除了回收站里的共享页面",
+  "workspace.page_expired": "删除的共享页面在回收站满 30 天，已彻底删除",
   "workspace.member_added": "允许一个账号使用共享工作区",
   "workspace.member_removed": "不再允许一个账号使用共享工作区",
 };
@@ -213,6 +218,10 @@ const familyActions: Record<string, string> = {
   "family.join_approved": "批准了加入家庭的申请",
   "family.join_rejected": "拒绝了加入家庭的申请",
   "family.role_changed": "修改了家庭称呼",
+  "family.guardian_promoted": "已将你设为家长",
+  "family.recovery_code_issued": "生成了家庭恢复码",
+  "family.recovery_code_revoked": "停用了家庭恢复码",
+  "family.recovered": "使用恢复码恢复了家庭",
   "family.guardian_added": "添加了家长",
   "family.guardian_removed": "取消了家长身份",
   "family.member_removed": "移出了家人",
@@ -227,13 +236,18 @@ const familyActions: Record<string, string> = {
   "family.record_restored": "恢复了家庭记录",
   "family.comment_deleted": "删除了家庭留言",
   "family.vaccine_plan_changed": "修改了接种计划",
-  // 家庭待办 keeps its events with the family service's.
-  "family.todo_added": "新建了待办",
-  "family.todo_updated": "修改了待办",
-  "family.todo_done": "把待办标为已处理",
-  "family.todo_ignored": "忽略了待办",
-  "family.todo_reopened": "重新打开了待办",
-  "family.todo_snoozed": "推迟了待办",
+};
+
+// 家庭待办 keeps its events with the family service's. Their detail is the
+// to-do's title (docs/specs/family-todos.md), which the sentence names between
+// the two halves of its verb: "把待办 交物业费 标为已处理".
+const todoActions: Record<string, [string, string?]> = {
+  "family.todo_added": ["新建了待办"],
+  "family.todo_updated": ["修改了待办"],
+  "family.todo_done": ["把待办", "标为已处理"],
+  "family.todo_ignored": ["忽略了待办"],
+  "family.todo_reopened": ["重新打开了待办"],
+  "family.todo_snoozed": ["推迟了待办"],
 };
 
 // describeSystemUpdate: an administrator's request, such as
@@ -312,6 +326,13 @@ export function describeActivity(event: ActivityEvent, viewerId: string): Descri
       detail.reason ? `原因：${detail.reason}` : "",
       detail.expiresAt ? `${formatDateTime(detail.expiresAt)} 自动结束` : "",
     ].filter(Boolean);
+  const todo = todoActions[event.action];
+  if (todo) {
+    const [before, after = ""] = todo;
+    const parts: Part[] = event.detail ? [before, name(event.detail), after] : [before + after];
+    return { parts: [actor, ...parts.filter(Boolean)], meta: [] };
+  }
+  // The other family events keep ids and kinds as their detail, which are not for reading.
   if (familyActions[event.action]) return { parts: [actor, familyActions[event.action]], meta: [] };
   if (workspaceActions[event.action])
     return { parts: [actor, workspaceActions[event.action]], meta: event.detail ? [event.detail] : [] };
@@ -403,7 +424,7 @@ export function describeActivity(event: ActivityEvent, viewerId: string): Descri
   if (event.action === "snapshot.schedule_updated") {
     return {
       parts: [actor, "修改了定时快照"],
-      meta: [spaceLabel(event, viewerId), scheduleLabel(event.detail)].filter(Boolean) as string[],
+      meta: [eventSpaceLabel(event, viewerId), scheduleLabel(event.detail)].filter(Boolean) as string[],
     };
   }
   if (event.action.startsWith("storage.plan.")) {
@@ -416,7 +437,7 @@ export function describeActivity(event: ActivityEvent, viewerId: string): Descri
   }
   const verb = verbOf(event.action);
   if (verb) {
-    const where = spaceLabel(event, viewerId);
+    const where = eventSpaceLabel(event, viewerId);
     const replaced = event.detail?.endsWith(replacedSuffix) ? "替换了同名文件" : "";
     const meta = [where, verb.meta, replaced].filter(Boolean) as string[];
     if (event.redacted)
@@ -462,7 +483,7 @@ export function describeGroup(group: ActivityGroup, viewerId: string): Described
   const [first] = group.events;
   if (group.events.length === 1) return describeActivity(first, viewerId);
   const verb = verbOf(first.action)!;
-  const where = spaceLabel(first, viewerId);
+  const where = eventSpaceLabel(first, viewerId);
   const counted = verb.counted(group.events.length);
   const parts: Part[] = [actorOf(first, viewerId), ...(first.redacted ? hiddenIn(first, counted) : [counted])];
   const names = first.redacted ? [] : (group.events.map(itemName).filter(Boolean) as string[]);

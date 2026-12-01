@@ -1,5 +1,6 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
@@ -54,6 +55,28 @@ describe("共享工作区", () => {
     expect(screen.queryByRole("button", { name: "成员" })).toBeNull();
   });
 
+  it("shows each page as it looks, in a frame that runs none of its scripts", async () => {
+    render(<WorkspacePanel userId={reader.id} admin={false} />);
+    const sheet = within(await row("家庭相册分享 PRD")).getByTitle("缩略图：家庭相册分享 PRD");
+    expect(sheet.getAttribute("src")).toBe("/api/v1/workspace/pages/page_prd/versions/2/view");
+    // Nothing allowed: a page's scripts run only once a member opens it.
+    expect(sheet.getAttribute("sandbox")).toBe("");
+    // A tall page shows its top, with no scrollbar down the sheet's edge.
+    expect(sheet.getAttribute("scrolling")).toBe("no");
+  });
+
+  it("narrows the pages to those whose title has the words searched for", async () => {
+    const user = userEvent.setup();
+    render(<WorkspacePanel userId={reader.id} admin={false} />);
+    await row("旧方案");
+    const search = screen.getByRole("searchbox", { name: "搜索页面" });
+    await user.type(search, "prd");
+    expect(screen.queryByRole("link", { name: /旧方案/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /家庭相册分享 PRD/ })).toBeTruthy();
+    await user.type(search, "x");
+    expect(screen.getByText("没有标题含“prdx”的页面")).toBeTruthy();
+  });
+
   it("keeps the device's own screen's flag on the tabs it opens", async () => {
     window.history.replaceState(null, "", "/?local-console=1");
     render(<WorkspacePanel userId={reader.id} admin={false} />);
@@ -75,6 +98,166 @@ describe("共享工作区", () => {
     const toast = (await screen.findByText("已上传“新的 PRD”")).parentElement as HTMLElement;
     await user.click(within(toast).getByRole("button", { name: "打开" }));
     expect(open).toHaveBeenCalledWith("/workspace/page_3", "anas-workspace-page_3");
+  });
+
+  it("makes each HTML file chosen or dropped a page of its own", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<WorkspacePanel userId={reader.id} admin={false} />);
+    await row("家庭相册分享 PRD");
+    const input = container.querySelector<HTMLInputElement>('header input[type="file"]');
+    await user.upload(input as HTMLInputElement, [html("甲"), html("乙")]);
+    await screen.findByText("已上传 2 个页面");
+    const panel = screen.getByRole("searchbox", { name: "搜索页面" }).closest("header")?.parentElement as HTMLElement;
+    const notes = new File(["notes"], "notes.txt", { type: "text/plain" });
+    fireEvent.drop(panel, { dataTransfer: { files: [html("丙"), notes], types: ["Files"] } });
+    await screen.findByText("已上传“丙”");
+    expect(screen.getByText("只能上传 .html 文件")).toBeTruthy();
+    expect(store.uploads.map((upload) => upload.name)).toEqual(["甲.html", "乙.html", "丙.html"]);
+  });
+
+  it("adds the files dropped while pages upload to the same batch", async () => {
+    const user = userEvent.setup();
+    // The first page sent waits for the service until it is let through.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = () => resolve();
+    });
+    let sent = 0;
+    server.use(
+      http.post("/api/v1/workspace/pages", async () => {
+        if (++sent === 1) await held;
+      }),
+    );
+    const { container } = render(<WorkspacePanel userId={reader.id} admin={false} />);
+    await row("家庭相册分享 PRD");
+    const input = container.querySelector<HTMLInputElement>('header input[type="file"]');
+    await user.upload(input as HTMLInputElement, [html("甲")]);
+    await screen.findByRole("button", { name: "正在上传…" });
+    const panel = screen.getByRole("searchbox", { name: "搜索页面" }).closest("header")?.parentElement as HTMLElement;
+    const empty = new File([], "空.html", { type: "text/html" });
+    fireEvent.drop(panel, { dataTransfer: { files: [html("乙"), empty], types: ["Files"] } });
+    release();
+    // Still one batch: a toast for its pages, one for the file left out, busy to the last page.
+    expect(await screen.findByText("已上传 2 个页面")).toBeTruthy();
+    expect(screen.getByText("空.html：文件是空的")).toBeTruthy();
+    expect(screen.queryByText(/^已上传“/)).toBeNull();
+    expect(screen.getByRole("button", { name: "上传页面" })).toBeTruthy();
+    expect(store.uploads.map((upload) => upload.name)).toEqual(["甲.html", "乙.html"]);
+  });
+
+  it("says why a file cannot be a page before sending it", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<WorkspacePanel userId={reader.id} admin={false} />);
+    const prd = await row("家庭相册分享 PRD");
+    const input = container.querySelector<HTMLInputElement>('header input[type="file"]');
+    // “需求” saved as GBK, as older Windows editors do.
+    const gbk = new File([new Uint8Array([0x3c, 0x70, 0x3e, 0xd0, 0xe8, 0xc7, 0xf3])], "需求.html", {
+      type: "text/html",
+    });
+    // Moved away after it was chosen.
+    const gone = html("搬走了");
+    gone.arrayBuffer = () => Promise.reject(new DOMException("gone", "NotReadableError"));
+    const big = html("大");
+    Object.defineProperty(big, "size", { value: (20 << 20) + 1 });
+    const files = [new File([], "空.html", { type: "text/html" }), gbk, gone, big, html("好")];
+    await user.upload(input as HTMLInputElement, files);
+    // One toast for the page and one for the rest, each reason kept, however many.
+    expect(await screen.findByText("已上传“好”")).toBeTruthy();
+    await user.click(await screen.findByRole("button", { name: "原因" }));
+    expect(screen.getByText("4 个文件没有上传")).toBeTruthy();
+    const reasons = [
+      "空.html：文件是空的",
+      "需求.html：不是 UTF-8 编码，在编辑器里另存为 UTF-8 再上传",
+      "搬走了.html：无法读取本地文件，可能已被移动或删除",
+      "大.html：页面不能超过 20 MB",
+    ];
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(expect.arrayContaining(reasons));
+    expect(store.uploads.map((upload) => upload.name)).toEqual(["好.html"]);
+    // A new version is checked the same way.
+    await user.click(within(prd).getByRole("button", { name: "更多操作：家庭相册分享 PRD" }));
+    await user.click(await screen.findByRole("menuitem", { name: "上传新版本…" }));
+    await user.upload(prd.querySelector<HTMLInputElement>('input[type="file"]') as HTMLInputElement, gbk);
+    await waitFor(() => expect(screen.getAllByText(reasons[1])).toHaveLength(2));
+    expect(store.uploads.map((upload) => upload.name)).toEqual(["好.html"]);
+  });
+
+  it("stops a batch at a failure the files after it would meet too", async () => {
+    const user = userEvent.setup();
+    const sent: string[] = [];
+    server.use(
+      http.post("/api/v1/workspace/pages", ({ query, response }) => {
+        sent.push(query.get("name") ?? "");
+        // The first is too large for the service; then the network goes.
+        return sent.length === 1 ? response(413).json(apiError("request_too_large")) : HttpResponse.error();
+      }),
+    );
+    const { container } = render(<WorkspacePanel userId={reader.id} admin={false} />);
+    await row("家庭相册分享 PRD");
+    const input = container.querySelector<HTMLInputElement>('header input[type="file"]');
+    await user.upload(input as HTMLInputElement, [html("甲"), html("乙"), html("丙")]);
+    await user.click(await screen.findByRole("button", { name: "原因" }));
+    expect(screen.getByText("3 个文件没有上传")).toBeTruthy();
+    // 丙 is neither read nor sent: it would only have met the same failure.
+    expect(sent).toEqual(["甲.html", "乙.html"]);
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(
+      expect.arrayContaining([
+        "甲.html：页面不能超过 20 MB",
+        "乙.html：网络连接中断，请检查网络后重试",
+        "丙.html：网络连接中断，请检查网络后重试",
+      ]),
+    );
+  });
+
+  it("keeps a sheet busy while the file for its new version is read", async () => {
+    const user = userEvent.setup();
+    render(<WorkspacePanel userId={reader.id} admin={false} />);
+    const prd = await row("家庭相册分享 PRD");
+    const file = html("PRD");
+    const read = file.arrayBuffer.bind(file);
+    let finish!: () => void;
+    file.arrayBuffer = () =>
+      new Promise((resolve) => {
+        finish = () => void read().then(resolve);
+      });
+    await user.click(within(prd).getByRole("button", { name: "更多操作：家庭相册分享 PRD" }));
+    await user.click(await screen.findByRole("menuitem", { name: "上传新版本…" }));
+    const input = prd.querySelector<HTMLInputElement>('input[type="file"]') as HTMLInputElement;
+    await user.upload(input, file);
+    // A second file chosen while this one is read would go on the same version.
+    await waitFor(() => expect(input.disabled).toBe(true));
+    finish();
+    expect(await screen.findByText("“家庭相册分享 PRD”已保存为 v3")).toBeTruthy();
+    expect(input.disabled).toBe(false);
+  });
+
+  it("takes the drop hint away when the file is dragged out of the window or the drag is given up", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<WorkspacePanel userId={reader.id} admin={false} />);
+    const sheet = await row("家庭相册分享 PRD");
+    const panel = screen.getByRole("searchbox", { name: "搜索页面" }).closest("header")?.parentElement as HTMLElement;
+    const drag = { dataTransfer: { files: [], types: ["Files"] } };
+    // Into the window, then onto a sheet: the window is left for a part of itself.
+    fireEvent.dragEnter(panel, drag);
+    fireEvent.dragEnter(sheet, drag);
+    fireEvent.dragLeave(panel, drag);
+    expect(screen.getByText("松开以上传为新页面")).toBeTruthy();
+    // Off the sheet and out of the window, or given up where it is.
+    fireEvent.dragLeave(sheet, drag);
+    expect(screen.queryByText("松开以上传为新页面")).toBeNull();
+    // A part taken off the page under the file, here a toast that goes, never says it left.
+    await user.upload(container.querySelector<HTMLInputElement>('header input[type="file"]') as HTMLInputElement, [
+      html("甲"),
+    ]);
+    const done = await screen.findByText("已上传“甲”");
+    fireEvent.dragEnter(done, drag);
+    fireEvent.click(within(done.parentElement as HTMLElement).getByRole("button", { name: "关闭提示" }));
+    fireEvent.dragEnter(sheet, drag);
+    expect(screen.getByText("松开以上传为新页面")).toBeTruthy();
+    fireEvent.dragLeave(sheet, drag);
+    expect(screen.queryByText("松开以上传为新页面")).toBeNull();
+    // Something other than files, such as text from the page, is no upload.
+    fireEvent.dragEnter(panel, { dataTransfer: { files: [], types: ["text/plain"] } });
+    expect(screen.queryByText("松开以上传为新页面")).toBeNull();
   });
 
   it("shows on each row whose agent is at work and who else has it open", async () => {
@@ -117,7 +300,7 @@ describe("共享工作区", () => {
     expect(store.uploads).toEqual([{ name: null, base: 3, body: expect.stringContaining("<p>x</p>") }]);
   });
 
-  it("renames a page and lets its uploader delete it", async () => {
+  it("renames a page and lets its uploader delete it into the trash", async () => {
     const user = userEvent.setup();
     render(<WorkspacePanel userId={reader.id} admin={false} />);
     const prd = await row("家庭相册分享 PRD");
@@ -136,10 +319,73 @@ describe("共享工作区", () => {
     await user.click(within(renamed).getByRole("button", { name: "更多操作：分享 PRD" }));
     await user.click(await screen.findByRole("menuitem", { name: "删除…" }));
     const confirm = await screen.findByRole("dialog", { name: "删除“分享 PRD”？" });
-    expect(within(confirm).getByText(/全部 2 个版本/)).toBeTruthy();
+    expect(within(confirm).getByText(/全部 2 个版本一起移到回收站/)).toBeTruthy();
     await user.click(within(confirm).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(screen.queryByRole("link", { name: /分享 PRD/ })).toBeNull());
     expect(store.pages.map((page) => page.id)).toEqual(["page_old"]);
+    expect(store.trash.map((item) => item.page.id)).toEqual(["page_prd"]);
+    // The toast takes it back at once.
+    await user.click(await screen.findByRole("button", { name: "撤销" }));
+    await row("分享 PRD");
+    expect(store.trash).toEqual([]);
+  });
+
+  it("brings a deleted page back from the trash, or removes it for good", async () => {
+    const user = userEvent.setup();
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    store.trash = [
+      {
+        page: workspacePage("page_plan", "去年的方案", [version(1), version(2)]),
+        deletedBy: reader,
+        deletedAt: daysAgo(2),
+      },
+      { page: workspacePage("page_draft", "旧草稿", [version(1)]), deletedBy: reader, deletedAt: daysAgo(5) },
+      {
+        page: workspacePage("page_bob", "bob 的草稿", [version(1, { savedBy: other })]),
+        deletedBy: other,
+        deletedAt: daysAgo(1),
+      },
+    ];
+    render(<WorkspacePanel userId={reader.id} admin={false} />);
+    await row("家庭相册分享 PRD");
+    await user.click(screen.getByRole("button", { name: "回收站" }));
+    const dialog = await screen.findByRole("dialog", { name: "回收站" });
+    const items = await within(dialog).findByRole("list", { name: "删除的页面" });
+    expect(within(items).getByText(/^alice 删除 · .+ · 2 个版本 · 28 天后清理$/)).toBeTruthy();
+    // bob uploaded his draft: alice sees it in the trash, as she saw the
+    // page, but only bob and administrators bring it back.
+    expect(within(items).getByText("bob 的草稿")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "恢复“bob 的草稿”" })).toBeNull();
+
+    await user.click(within(dialog).getByRole("button", { name: "恢复“去年的方案”" }));
+    await row("去年的方案");
+    await waitFor(() => expect(within(dialog).queryByText("去年的方案")).toBeNull());
+
+    await user.click(within(dialog).getByRole("button", { name: "彻底删除“旧草稿”" }));
+    const confirm = await screen.findByRole("dialog", { name: "彻底删除“旧草稿”？" });
+    expect(within(confirm).getByText("全部 1 个版本一起删除，不能恢复。")).toBeTruthy();
+    await user.click(within(confirm).getByRole("button", { name: "彻底删除" }));
+    await waitFor(() => expect(store.trash.map((item) => item.page.id)).toEqual(["page_bob"]));
+    await waitFor(() => expect(within(dialog).queryByText("旧草稿")).toBeNull());
+  });
+
+  it("lets an administrator bring back a page someone else uploaded", async () => {
+    const user = userEvent.setup();
+    store.admin = true;
+    store.trash = [
+      {
+        page: workspacePage("page_bob", "bob 的草稿", [version(1, { savedBy: other })]),
+        deletedBy: other,
+        deletedAt: new Date().toISOString(),
+      },
+    ];
+    render(<WorkspacePanel userId={reader.id} admin />);
+    await row("家庭相册分享 PRD");
+    await user.click(screen.getByRole("button", { name: "回收站" }));
+    const dialog = await screen.findByRole("dialog", { name: "回收站" });
+    await user.click(await within(dialog).findByRole("button", { name: "恢复“bob 的草稿”" }));
+    await row("bob 的草稿");
+    expect(store.trash).toEqual([]);
   });
 
   it("empties the window when an administrator takes the member out", async () => {
@@ -158,7 +404,7 @@ describe("共享工作区", () => {
     expect(screen.queryByRole("list", { name: "页面" })).toBeNull();
   });
 
-  it("gives the command that connects Claude Code and waits for its first call", async () => {
+  it("gives the prompt that has Claude Code connect itself and waits for its first call", async () => {
     const user = userEvent.setup();
     // 设置 → 我的账号, open beside it, follows the same list.
     render(
@@ -169,10 +415,13 @@ describe("共享工作区", () => {
     );
     await user.click(screen.getByRole("button", { name: "连接 agent" }));
     const dialog = await screen.findByRole("dialog", { name: "连接 agent" });
-    await user.type(within(dialog).getByRole("textbox", { name: "名字" }), "办公电脑");
-    await user.click(within(dialog).getByRole("button", { name: "生成命令" }));
-    const command = await within(dialog).findByText(/^claude mcp add/);
-    expect(command.textContent).toBe(
+    const name = within(dialog).getByRole("textbox", { name: "名字" });
+    await user.clear(name);
+    await user.type(name, "办公电脑");
+    await user.click(within(dialog).getByRole("button", { name: "生成提示词" }));
+    await within(dialog).findByText("把这段话发给你电脑上的 Claude Code：");
+    const prompt = within(dialog).getByLabelText("提示词");
+    expect(prompt.textContent).toContain(
       `claude mcp add --transport http --scope user a-nas ${location.origin}/api/v1/workspace/mcp ` +
         `--header "Authorization: Bearer anas_ws_${"0".repeat(64)}"`,
     );

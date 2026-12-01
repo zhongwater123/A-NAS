@@ -101,6 +101,7 @@ function SignedIn({
 function Tab({ pageId, userId }: { pageId: string; userId: string }) {
   const [gone, setGone] = useState(false);
   const onGone = useCallback(() => setGone(true), []);
+  const onBack = useCallback(() => setGone(false), []);
   // PageView reads the page; this only follows its title.
   const title = useQuery({
     queryKey: pageKey(pageId),
@@ -114,17 +115,38 @@ function Tab({ pageId, userId }: { pageId: string; userId: string }) {
   return (
     <div className={tabClass}>
       {gone ? (
-        <div className={styles.wsCentered}>
-          <FileX2 className={styles.wsCenteredIcon} aria-hidden="true" />
-          <p>这个页面已被删除</p>
-          {close && (
-            <button type="button" className={styles.wsButton} onClick={close}>
-              关闭
-            </button>
-          )}
-        </div>
+        <Gone pageId={pageId} onBack={onBack} onClose={close} />
       ) : (
         <PageView pageId={pageId} userId={userId} onGone={onGone} onClose={close} />
+      )}
+    </div>
+  );
+}
+
+// Gone is a page deleted while its tab was open. It goes on reading the page
+// while the tab can be seen, so that the page comes back here when someone
+// takes it out of the trash: 撤销 on the deleter's toast, or 恢复.
+function Gone({ pageId, onBack, onClose }: { pageId: string; onBack: () => void; onClose?: () => void }) {
+  const query = useQuery({
+    queryKey: pageKey(pageId),
+    queryFn: ({ signal }) => getPage(pageId, signal),
+    refetchInterval: 3_000,
+    refetchIntervalInBackground: false,
+  });
+  // The page as it was before it went is still in the cache: only a new
+  // answer brings it back.
+  const back = query.status === "success";
+  useEffect(() => {
+    if (back) onBack();
+  }, [back, onBack]);
+  return (
+    <div className={styles.wsCentered}>
+      <FileX2 className={styles.wsCenteredIcon} aria-hidden="true" />
+      <p>这个页面已被删除</p>
+      {onClose && (
+        <button type="button" className={styles.wsButton} onClick={onClose}>
+          关闭
+        </button>
       )}
     </div>
   );

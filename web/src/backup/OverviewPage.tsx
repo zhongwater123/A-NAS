@@ -11,6 +11,7 @@ import {
 
 import type { Space } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
+import { spaceLabel } from "../lib/spaces";
 import { Notice } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import type { Snapshot } from "./api";
@@ -26,7 +27,6 @@ import {
   formatUntil,
   runErrorText,
   spaceAudience,
-  spaceLabel,
 } from "./format";
 import { SpaceIcon } from "./parts";
 

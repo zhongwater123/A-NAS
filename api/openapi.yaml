@@ -115,6 +115,8 @@ paths:
   /api/v1/family: { $ref: "paths/family.yaml#/~1api~1v1~1family" }
   /api/v1/family/catalog: { $ref: "paths/family.yaml#/~1api~1v1~1family~1catalog" }
   /api/v1/family/join: { $ref: "paths/family.yaml#/~1api~1v1~1family~1join" }
+  /api/v1/family/recovery-code: { $ref: "paths/family.yaml#/~1api~1v1~1family~1recovery-code" }
+  /api/v1/family/recover: { $ref: "paths/family.yaml#/~1api~1v1~1family~1recover" }
   /api/v1/family/leave: { $ref: "paths/family.yaml#/~1api~1v1~1family~1leave" }
   /api/v1/family/me: { $ref: "paths/family.yaml#/~1api~1v1~1family~1me" }
   /api/v1/family/requests/{accountId}/approve: { $ref: "paths/family.yaml#/~1api~1v1~1family~1requests~1{accountId}~1approve" }
@@ -155,6 +157,9 @@ paths:
   /api/v1/workspace/pages/{pageId}/versions: { $ref: "paths/workspace.yaml#/~1api~1v1~1workspace~1pages~1{pageId}~1versions" }
   /api/v1/workspace/pages/{pageId}/versions/{version}/view: { $ref: "paths/workspace.yaml#/~1api~1v1~1workspace~1pages~1{pageId}~1versions~1{version}~1view" }
   /api/v1/workspace/pages/{pageId}/versions/{version}/file: { $ref: "paths/workspace.yaml#/~1api~1v1~1workspace~1pages~1{pageId}~1versions~1{version}~1file" }
+  /api/v1/workspace/trash: { $ref: "paths/workspace.yaml#/~1api~1v1~1workspace~1trash" }
+  /api/v1/workspace/trash/{pageId}: { $ref: "paths/workspace.yaml#/~1api~1v1~1workspace~1trash~1{pageId}" }
+  /api/v1/workspace/trash/{pageId}/restore: { $ref: "paths/workspace.yaml#/~1api~1v1~1workspace~1trash~1{pageId}~1restore" }
   /api/v1/workspace/viewing: { $ref: "paths/workspace.yaml#/~1api~1v1~1workspace~1viewing" }
   /api/v1/workspace/viewing/{tab}: { $ref: "paths/workspace.yaml#/~1api~1v1~1workspace~1viewing~1{tab}" }
   /api/v1/workspace/selection: { $ref: "paths/workspace.yaml#/~1api~1v1~1workspace~1selection" }

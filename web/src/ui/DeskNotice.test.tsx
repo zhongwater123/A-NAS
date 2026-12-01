@@ -85,6 +85,28 @@ describe("a feature's notice on the desktop", () => {
     expect(onDismiss).toHaveBeenCalledOnce();
   });
 
+  it("runs onHide instead of onDismiss when it hides itself, and onDismiss when closed", () => {
+    const onDismiss = vi.fn();
+    const onHide = vi.fn();
+    render(
+      <DeskNotice
+        label="测试提醒"
+        source="测试"
+        icon={<Bell />}
+        lines={["一件事"]}
+        onOpen={vi.fn()}
+        onDismiss={onDismiss}
+        onHide={onHide}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(onHide).toHaveBeenCalledOnce();
+    expect(onDismiss).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(onDismiss).toHaveBeenCalledOnce();
+    expect(onHide).toHaveBeenCalledOnce();
+  });
+
   it("hides itself after a while, unless the pointer or the focus is on it", () => {
     const { onDismiss } = show(["一件事"]);
     const notice = screen.getByRole("status").parentElement as HTMLElement;

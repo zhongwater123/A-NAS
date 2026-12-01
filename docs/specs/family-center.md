@@ -1,7 +1,7 @@
 # 家庭中心：宝宝频道
 
 状态：M1 与从相册加入 implemented；M2 其余部分（认领、隐藏）draft
-更新时间：2026-11-16
+更新时间：2026-12-01
 
 ## 目标
 
@@ -28,14 +28,14 @@
 
 ### 家庭与家人
 
-- 第一个打开家庭中心并加入的账号创建家庭，成为家长。
+- 第一个打开家庭中心并加入的账号创建家庭，成为家长。家人都已退出或账号都已删除，原家庭与频道仍保留。家长可以提前在宝宝侧栏生成一次性家庭恢复码；新码立即替代旧码，也可直接停用现有码。最后一位在用家长主动退出时，有其他在用家人须先交接家长身份；只有自己在用时须先保留有效恢复码。家庭成员为零时，持码人登录自己的有效账号即可恢复家庭、成为家长；恢复后需重新生成备用码。升级前已无成员且从未领码的家庭见[旧家庭恢复手册](../runbooks/family-recovery.md)。家人的账号都被禁用时，加入仍是待批的申请：管理员重新启用一位家长的账号后，由他批准。
 - 家庭角色只用于显示，权限另由家长或亲友决定。
   - 预置角色：爸爸、妈妈、爷爷、奶奶、外公、外婆、哥哥、姐姐；其他称呼自己填写，最多 8 个字。
   - 同一个角色可以有几个人，家人可以随时修改自己的角色。
 - 选爸爸、妈妈的账号获批后默认是家长，其他角色默认是亲友。家长可以把任何家人设为家长或亲友，但家庭里至少要留一位家长。
-- 加入申请由任何一位家长批准或拒绝。家长可以移出家人，家人也可以自己退出。
+- 加入申请由任何一位家长批准或拒绝。家长只同意当前看到的申请版本。改称呼、撤回后重提都会产生新版本，即使称呼改回原样也需要刷新并重新确认；改了称呼的申请算新的申请，重新提示家长。家长可以移出家人，家人也可以自己退出。
 - 账号被移出、退出、禁用或删除后，失去访问权限。他添加的内容和留言留在频道里，作者显示为原来的昵称。
-- 最后一位家长的账号被删除时，最早加入的家人自动成为家长。
+- 最后一位家长的账号被删除时，最早加入的家人自动成为家长，由系统写入接任者可见的活动记录。家长的账号只是被禁用时不提升任何人，重新启用后他仍是家长。
 - 设备管理员没有家庭中心的隐式访问权，和其他账号一样申请加入。
 
 ### 宝宝档案
@@ -197,7 +197,7 @@
 - When：grandma 打开家庭中心，选择“外婆”并申请加入。
 - Then：
   - grandma 看到“等待家长批准”，看不到任何记录；
-  - mom 在亲友团和桌面提示中看到申请；
+  - mom 在亲友团和桌面提示中看到申请；mom 的桌面一直开着时（如本机屏幕），一分钟内或回到这个页面时出现，不用刷新。没人碰、自己收起的提示只在这个页面收起，下次打开桌面时再出现，本机屏幕上有人唤醒屏幕时也再出现；mom 点“关闭”或“去看看”之后，任何设备上都不再出现这条提示；
   - mom 批准后，grandma 成为亲友，能看到全部频道。
 
 ### 未加入的账号
@@ -261,7 +261,7 @@
 
 - Given：小米粒的某一剂免疫规划疫苗在 20 天后到期。
 - When：任何一位家人登录桌面。
-- Then：桌面提示一次“小米粒的 X 疫苗第 N 剂可以预约接种”，点开进入疫苗板块。频道右栏同样显示这条提示，接种后不再提示。
+- Then：桌面提示“小米粒的 X 疫苗第 N 剂可以预约接种”，点开进入疫苗板块；与加入申请的提示一样，点“关闭”或“去看看”之后不再提示。频道右栏同样显示这条提示，接种后不再提示。
 
 ### 大事记
 
@@ -351,6 +351,6 @@
 - 术语：[家庭中心、家人、家庭角色、家长、宝宝档案、隐藏内容、频道、云相册](../../CONTEXT.md)
 - 外部标准：WS/T 423—2022《7 岁以下儿童生长标准》；国家疾控局、国家卫生健康委《国家免疫规划疫苗儿童免疫程序及说明（2026 年版）》（[新华社报道](https://www.news.cn/politics/20260707/8a1dfcdac2f942c99070a3125f3eeea4/c.html)）
 - 架构：[家庭中心技术设计](../architecture/family-center.md)
-- 代码：[`internal/family`](../../internal/family/family.go)、[`internal/familyapi`](../../internal/familyapi/handler.go)、[`internal/familyservice`](../../internal/familyservice/service.go)、[相册查询](../../internal/photos/lookup.go)、[共享副本提示](../../internal/photos/hints.go)、[Web 窗口](../../web/src/family/FamilyPanel.tsx)、[从相册加入](../../web/src/family/fromLibrary.ts)、[图库选择窗](../../web/src/family/LibraryPicker.tsx)、[加入宝宝频道](../../web/src/photos/ChannelPicker.tsx)、[接口契约](../../api/paths/family.yaml)
+- 代码：[`internal/family`](../../internal/family/family.go)、[`internal/familyapi`](../../internal/familyapi/handler.go)、[`internal/familyservice`](../../internal/familyservice/service.go)、[相册查询](../../internal/photos/lookup.go)、[共享副本提示](../../internal/photos/hints.go)、[Web 窗口](../../web/src/family/FamilyPanel.tsx)、[从相册加入](../../web/src/family/fromLibrary.ts)、[图库选择窗](../../web/src/family/LibraryPicker.tsx)、[加入宝宝频道](../../web/src/photos/ChannelPicker.tsx)、[桌面提示](../../web/src/family/FamilyNotices.tsx)、[接口契约](../../api/paths/family.yaml)
 - 数据一致性回归：[调查](../investigations/2026-11-05-family-data-integrity.md)、[回归测试](../../internal/family/data_regression_test.go)
-- 测试：[领域测试](../../internal/family/family_test.go)、[从相册加入的领域测试](../../internal/family/photos_test.go)、[接口契约测试](../../internal/httpapi/family_test.go)、[窗口测试](../../web/src/family/FamilyPanel.test.tsx)、[相册窗口测试](../../web/src/photos/PhotosPanel.test.tsx)
+- 测试：[领域测试](../../internal/family/family_test.go)、[从相册加入的领域测试](../../internal/family/photos_test.go)、[接口契约测试](../../internal/httpapi/family_test.go)、[窗口测试](../../web/src/family/FamilyPanel.test.tsx)、[桌面提示测试](../../web/src/family/FamilyNotices.test.tsx)、[相册窗口测试](../../web/src/photos/PhotosPanel.test.tsx)

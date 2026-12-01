@@ -283,7 +283,11 @@
   min-height: 47px;
   flex: none;
   display: grid;
-  grid-template-columns: auto minmax(130px, 1fr) minmax(145px, 225px);
+  /* The path takes three parts of the room to the search box's one. A
+     search track with a fixed maximum grew to it before the path got
+     anything, so in a 900 px window the path had 130 px and cut
+     "个人空间 › 旅行照片" down to "个人… › 旅…". */
+  grid-template-columns: auto minmax(130px, 3fr) minmax(124px, 1fr);
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
@@ -650,6 +654,10 @@
   background: #fff;
   user-select: none;
 }
+/* A press focuses the list for its shortcuts; the selection shows where they act. */
+.file-list-shell:focus {
+  outline: none;
+}
 .file-selection-box {
   position: absolute;
   z-index: 5;
@@ -658,8 +666,11 @@
   background: rgba(76, 151, 228, 0.15);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.36);
 }
+/* The floating upload button sits over the list's lower right corner: the
+   room below the last row (and the icon view's) lets it scroll clear of the button. */
 .file-list {
   min-width: 440px;
+  padding-bottom: 64px;
 }
 .file-list-header,
 .file-list-row {
@@ -859,7 +870,7 @@
   grid-template-columns: repeat(auto-fill, minmax(105px, 1fr));
   align-content: start;
   gap: 8px;
-  padding: 12px;
+  padding: 12px 12px 64px;
 }
 .file-icon-card {
   min-width: 0;
@@ -1514,6 +1525,14 @@
   border-color: #5596d8;
   box-shadow: 0 0 0 3px rgba(55, 132, 214, 0.1);
 }
+.file-rename-dialog input[aria-invalid="true"] {
+  border-color: var(--color-danger);
+  box-shadow: 0 0 0 3px rgba(210, 59, 72, 0.1);
+}
+.file-rename-dialog p.file-rename-error {
+  margin-top: 7px;
+  color: var(--color-danger);
+}
 .file-confirm-actions,
 .file-rename-dialog footer {
   grid-column: 1 / -1;
@@ -1543,6 +1562,15 @@
   background: #2876c8;
 }
 
+/* A finger (lib/touch.ts) needs a taller target; the bar has no room to make
+   them wider. */
+:global(:root[data-touch]) .file-manager .file-command-button {
+  height: 36px;
+}
+:global(:root[data-touch]) .file-icon-button {
+  width: 32px;
+  height: 34px;
+}
 @container filebrowser (max-width: 680px) {
   .file-list {
     min-width: 330px;

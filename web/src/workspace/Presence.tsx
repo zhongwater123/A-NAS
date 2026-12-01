@@ -9,9 +9,9 @@ import styles from "./workspace.module.css";
 
 // Presence shows whose agents are at work on a page and who else has it
 // open, as faces (docs/specs/shared-workspace.md, “谁在看、谁的 agent 在改”):
-// in a page's tab beside its versions, and on its row in the window
-// (compact). The member's own faces are left out; their agents are not,
-// since another of their computers may be at work.
+// in a page's tab beside its versions, and over the foot of its sheet in the
+// window (compact). The member's own faces are left out; their agents are
+// not, since another of their computers may be at work.
 export function Presence({
   presence,
   userId,

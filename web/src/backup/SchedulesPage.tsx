@@ -2,6 +2,7 @@ import { CalendarClock, CircleAlert, CircleCheck, Clock3, Info, SlidersHorizonta
 import { useEffect, useRef, useState } from "react";
 
 import type { Space } from "../api.generated";
+import { spaceLabel } from "../lib/spaces";
 import { Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
@@ -24,7 +25,6 @@ import {
   noTiers,
   runErrorText,
   spaceAudience,
-  spaceLabel,
   suggestedTiers,
   type Tier,
   tierLabel,

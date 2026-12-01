@@ -2,6 +2,7 @@ package family
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/zhongwater123/A-NAS/internal/activity"
 )
 
 // PresetRoles are the family roles offered first; anyone may type another.
@@ -40,6 +43,7 @@ type Member struct {
 }
 
 type JoinRequest struct {
+	Revision    string    `json:"revision"`
 	AccountID   string    `json:"accountId"`
 	Username    string    `json:"username"`
 	Role        string    `json:"role"`
@@ -56,8 +60,9 @@ type Me struct {
 // Overview is what the family center shows on opening: the caller's
 // standing and, for members, the family itself.
 type Overview struct {
-	Exists bool `json:"exists"`
-	Me     Me   `json:"me"`
+	RecoveryRequired bool `json:"recoveryRequired,omitempty"`
+	Exists           bool `json:"exists"`
+	Me               Me   `json:"me"`
 	// Members, Babies and the rest are empty unless the caller is a member.
 	Members  []Member      `json:"members"`
 	Requests []JoinRequest `json:"requests"`
@@ -105,6 +110,17 @@ func (m membership) activeGuardians() int {
 	return count
 }
 
+// hasGuardian reports whether any member is a guardian, with an account
+// enabled or not.
+func (m membership) hasGuardian() bool {
+	for _, member := range m.members {
+		if member.Guardian {
+			return true
+		}
+	}
+	return false
+}
+
 func (m membership) activeMembers() int {
 	count := 0
 	for _, member := range m.members {
@@ -115,10 +131,22 @@ func (m membership) activeMembers() int {
 	return count
 }
 
-// loadMembership reads the family and, when every guardian's account is
-// gone or disabled, makes the earliest-joined active member a guardian so
-// the family can still approve people and look after its babies.
+// loadMembership reads the family and, when no guardian is left because
+// their accounts were deleted (RemoveAccount takes a deleted account out),
+// makes the earliest-joined active member a guardian so the family can still
+// approve people and look after its babies. A guardian whose account is only
+// disabled keeps the role and has it again once the account is enabled; the
+// family waits for that rather than gaining a guardian for good.
 func (s *Store) loadMembership(ctx context.Context, q queryer) (membership, error) {
+	if q == s.db {
+		var result membership
+		err := s.inTx(ctx, func(tx *sql.Tx) error {
+			var err error
+			result, err = s.loadMembership(ctx, tx)
+			return err
+		})
+		return result, err
+	}
 	var created string
 	err := q.QueryRowContext(ctx, "SELECT created_at FROM family WHERE id = 1").Scan(&created)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -154,7 +182,7 @@ func (s *Store) loadMembership(ctx context.Context, q queryer) (membership, erro
 	if err := rows.Err(); err != nil {
 		return membership{}, err
 	}
-	if result.activeGuardians() == 0 {
+	if !result.hasGuardian() {
 		for i := range result.members {
 			if result.members[i].Active {
 				if _, err := q.ExecContext(ctx, "UPDATE members SET guardian = 1 WHERE account_id = ?",
@@ -162,6 +190,9 @@ func (s *Store) loadMembership(ctx context.Context, q queryer) (membership, erro
 					return membership{}, err
 				}
 				result.members[i].Guardian = true
+				if err := s.audit(ctx, q, Actor{AccountID: activity.SystemActor}, "family.guardian_promoted", result.members[i].AccountID, ""); err != nil {
+					return membership{}, err
+				}
 				break
 			}
 		}
@@ -198,7 +229,7 @@ func (s *Store) Overview(ctx context.Context, actor Actor) (Overview, error) {
 		if err != nil {
 			return err
 		}
-		overview = Overview{Exists: family.exists, Me: Me{Status: StatusNone},
+		overview = Overview{Exists: family.exists, RecoveryRequired: family.exists && len(family.members) == 0, Me: Me{Status: StatusNone},
 			Members: []Member{}, Requests: []JoinRequest{}, Babies: []Baby{}, DeletedBabies: []Baby{}}
 		me, ok := family.member(actor.AccountID)
 		if !ok {
@@ -240,7 +271,7 @@ func (s *Store) joinRequests(ctx context.Context, q queryer) ([]JoinRequest, err
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.QueryContext(ctx, "SELECT account_id, username, role, requested_at FROM join_requests ORDER BY requested_at")
+	rows, err := q.QueryContext(ctx, "SELECT account_id, username, role, requested_at, revision FROM join_requests ORDER BY requested_at")
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +280,7 @@ func (s *Store) joinRequests(ctx context.Context, q queryer) ([]JoinRequest, err
 	for rows.Next() {
 		var request JoinRequest
 		var requested string
-		if err := rows.Scan(&request.AccountID, &request.Username, &request.Role, &requested); err != nil {
+		if err := rows.Scan(&request.AccountID, &request.Username, &request.Role, &requested, &request.Revision); err != nil {
 			return nil, err
 		}
 		if _, ok := accounts[request.AccountID]; !ok {
@@ -261,9 +292,7 @@ func (s *Store) joinRequests(ctx context.Context, q queryer) ([]JoinRequest, err
 	return requests, rows.Err()
 }
 
-// Join asks to join the family with a role. The first account to join, or
-// the first after every member has gone, founds the family as its guardian;
-// everyone else waits for a guardian's approval.
+// Join founds a new family or requests admission to an existing one.
 func (s *Store) Join(ctx context.Context, actor Actor, role string) (Me, error) {
 	role, ok := cleanRole(role)
 	if !ok {
@@ -279,11 +308,9 @@ func (s *Store) Join(ctx context.Context, actor Actor, role string) (Me, error) 
 			return ErrConflict
 		}
 		now := formatTime(s.now())
-		if family.activeMembers() == 0 {
-			if !family.exists {
-				if _, err := tx.ExecContext(ctx, "INSERT INTO family(id, created_at, created_by) VALUES(1, ?, ?)", now, actor.AccountID); err != nil {
-					return err
-				}
+		if !family.exists {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO family(id, created_at, created_by) VALUES(1, ?, ?)", now, actor.AccountID); err != nil {
+				return err
 			}
 			if err := s.addMember(ctx, tx, actor.AccountID, actor.Username, role, true, now, ""); err != nil {
 				return err
@@ -291,9 +318,11 @@ func (s *Store) Join(ctx context.Context, actor Actor, role string) (Me, error) 
 			me = Me{Status: StatusMember, Role: role, Guardian: true}
 			return s.audit(ctx, tx, actor, "family.joined", actor.AccountID, role)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO join_requests(account_id, username, role, requested_at) VALUES(?, ?, ?, ?)
-ON CONFLICT(account_id) DO UPDATE SET role = excluded.role, username = excluded.username`,
-			actor.AccountID, actor.Username, role, now); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO join_requests(account_id, username, role, requested_at, revision) VALUES(?, ?, ?, ?, ?)
+ON CONFLICT(account_id) DO UPDATE SET username = excluded.username, role = excluded.role,
+    revision = CASE WHEN join_requests.role = excluded.role THEN join_requests.revision ELSE excluded.revision END,
+    requested_at = CASE WHEN join_requests.role = excluded.role THEN join_requests.requested_at ELSE excluded.requested_at END`,
+			actor.AccountID, actor.Username, role, now, newID("request")); err != nil {
 			return err
 		}
 		me = Me{Status: StatusPending, Role: role}
@@ -327,8 +356,8 @@ func (s *Store) CancelJoin(ctx context.Context, actor Actor) error {
 	})
 }
 
-// Approve admits a requester. Fathers and mothers become guardians.
-func (s *Store) Approve(ctx context.Context, actor Actor, accountID string) (Member, error) {
+// Approve admits the exact request a guardian reviewed.
+func (s *Store) Approve(ctx context.Context, actor Actor, accountID, revision string) (Member, error) {
 	// Asked before the transaction: it is a call to the accounts service, and
 	// family.db's one connection would wait on it.
 	accounts, err := s.accounts(ctx)
@@ -341,13 +370,16 @@ func (s *Store) Approve(ctx context.Context, actor Actor, accountID string) (Mem
 			return err
 		}
 		var request JoinRequest
-		err := tx.QueryRowContext(ctx, "SELECT username, role FROM join_requests WHERE account_id = ?", accountID).
-			Scan(&request.Username, &request.Role)
+		err := tx.QueryRowContext(ctx, "SELECT username, role, revision FROM join_requests WHERE account_id = ?", accountID).
+			Scan(&request.Username, &request.Role, &request.Revision)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if revision == "" || revision != request.Revision {
+			return ErrRequestChanged
 		}
 		account, ok := accounts[accountID]
 		if !ok {
@@ -454,15 +486,24 @@ func (s *Store) Remove(ctx context.Context, actor Actor, accountID string) error
 }
 
 // Leave takes the caller out of the family. The last guardian must first
-// hand the role to someone else unless nobody else is left.
+// hand the role to another active member, or keep a usable code when leaving alone.
 func (s *Store) Leave(ctx context.Context, actor Actor) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		family, me, err := s.requireMember(ctx, tx, actor)
 		if err != nil {
 			return err
 		}
-		if me.Guardian && family.activeGuardians() == 1 && family.activeMembers() > 1 {
-			return ErrLastGuardian
+		if me.Guardian && family.activeGuardians() == 1 {
+			if family.activeMembers() > 1 {
+				return ErrLastGuardian
+			}
+			var hasCode bool
+			if err := tx.QueryRowContext(ctx, "SELECT length(recovery_hash) IS ? FROM family WHERE id = 1", sha256.Size).Scan(&hasCode); err != nil {
+				return err
+			}
+			if !hasCode {
+				return ErrRecoveryCodeRequired
+			}
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM members WHERE account_id = ?", actor.AccountID); err != nil {
 			return err

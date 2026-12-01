@@ -1,6 +1,6 @@
 # 测试与验证
 
-更新时间：2026-11-25
+更新时间：2026-11-30
 
 本文维护检查目标、测试依赖与覆盖范围。机器配置从[开发环境入口](LOCAL_ENVIRONMENT.md)选择；变更需要执行哪些检查，以 [AGENTS.md](../../AGENTS.md#验证) 为准。
 
@@ -16,6 +16,8 @@
 
 `make check-steps` 执行 `make check` 的检查目标；后者还依赖 Git 写入部署校验清单。开发机上 `make check` 以 `make -k` 运行这些目标，一步失败后继续运行其余各步，一次报出全部失败；CI 把 Makefile 的 `CHECK_FLAGS` 设为空，在第一个失败处停止。直接运行 `make check-steps` 时同样加 `-k`。记录实际目标、失败项和日志位置；纯文档检查或缺依赖跳过的测试不能作为完整门禁证据。
 
+`make test` 与 `make race-test` 带 `-count=1`，每个测试都实际运行。不带它时，源码没变的包由 Go 的构建缓存直接回答 `ok (cached)`，而 CI 每次都恢复这份缓存：2026-11-30 两个必需的测试作业各有 97 个包中的 37 个没有运行，11-27 的一次 `main` 推送是 75 个，结果都来自 11-26 存下的缓存。缓存的结果只认源码，看不到 runner 的工具与内核、当天的日期，也不会再碰一次偶发失败的测试。开发时反复跑一个包，直接用 `go test ./internal/<包>`，缓存照常生效；门禁的日志里出现 `(cached)` 就不是完整的门禁证据。
+
 ### 并行
 
 - `make check-steps` 同时运行 `CHECK_JOBS` 个目标，`CHECK_JOBS=1` 逐个运行；默认值、输出方式与负载上限 `CHECK_LOAD` 见 Makefile 中 `check-steps` 的说明。一个长目标运行期间日志没有新行，它结束时才整段打印。最后列出每个目标的秒数，从慢到快，最后一行是全程（[`scripts/check-times.sh`](../../scripts/check-times.sh)）。
@@ -30,6 +32,65 @@
 向量索引的测试（`internal/vectorindex` 与相册的同步）运行 [`deploy/qdrant/qdrant.json`](../../deploy/qdrant/qdrant.json) 固定的 Qdrant 二进制。在 Linux x86_64 开发环境中先运行一次 `scripts/fetch-qdrant.sh`：它下载官方压缩包，核对大小与 SHA-256，把二进制留在 `build/qdrant/<sha256>/`。测试默认取这个位置，也可以用 `ANAS_QDRANT_BINARY` 指定。缺少二进制时这些测试跳过；设 `ANAS_QDRANT_REQUIRED=1` 时改为失败，CI 就是这样设的。ext4 副本不带 `build/`，复制后再把 `build/qdrant` 一并复制过去，或在副本中重新获取。
 
 清单目前固定 Linux x86_64 包。ARM64 Linux 上经 binfmt 注册的 x86_64 模拟（qemu-user-static 或 Rosetta）运行同一个二进制，开发机 C 的做法见 [macOS 环境](environments/macos.md#运行检查)；[`scripts/check-dev-env.sh`](../../scripts/check-dev-env.sh) 检查二进制是否已获取、binfmt 是否已注册。完整检查须设置 `ANAS_QDRANT_REQUIRED=1`，缺失依赖就失败；该标志不会让不兼容的二进制变得可运行。读取及跳过逻辑见 [`vectorindextest`](../../internal/vectorindex/vectorindextest/vectorindextest.go)。
+
+## 真实编解码器的测试
+
+6 个测试用真实的 FFmpeg 与 libheif 检查转码与抽帧、音频解码、HEIC、动态照片和几种视频编码：`internal/ffmpegworker` 的 `TestRealFFmpeg`、`TestRealFFmpegAudio`、`TestRealHEIF`，`internal/music` 的 `TestRealFFmpegDecodesThroughTheWorker`，`internal/photos` 的 `TestRealMotionPhotoCodecs`、`TestRealVideoCodecs`。样本都由测试自己生成。
+
+普通 Go 测试按本机可用的工具运行。CI 的 `Project checks` 为软件包检查按需安装 FFmpeg，缺少 libheif 工具时相关用例仍会跳过。Debian 13 的编解码测试设置 `ANAS_CODECS_REQUIRED=1`，缺工具或生成不了样本会使作业失败（[`codectest`](../../internal/codectest/codectest.go)，[#425](https://github.com/zhongwater123/A-NAS/issues/425)）。
+
+CI 的系统测试作业用 [`scripts/codec-test.sh`](../../scripts/codec-test.sh) 运行它们：在作业中编译这三个包的测试程序，以普通用户在系统测试的 Debian 13 镜像中运行（编解码器与设备上的相同），并核对 6 个测试都出现在输出里且通过。本地有 Docker 与这个镜像时：
+
+```bash
+scripts/build-system-test-image.sh && make codec-test
+```
+
+## 应用中心的真实 Docker 测试
+
+`internal/appstore/engine` 中带 `dockerintegration` 构建标签的 5 个测试用真实的 Docker 与 Compose 运行：按计划启动的服务与契约表（`enginetest`）一致，安装、安装回滚与卸载之后留下什么，日志上限，以及真实的 Docker 怎样措辞 `pull.go` 要读的拉取失败。不带这个标签时它们不被编译，`make test` 与竞态测试都碰不到。
+
+CI 的系统测试作业用 [`scripts/app-docker-test.sh`](../../scripts/app-docker-test.sh) 运行它们：比较带与不带标签时的测试列表，得到只由标签加入的测试，再要求其中每一个都出现在输出里并通过。缺环境变量时这些测试自己跳过，`-run` 选不到测试时也以 0 退出，所以只看退出码不够。用的镜像是系统测试的 Debian 13 镜像（有 shell、`setfacl` 与 Python 3）；runner 的 Docker 与 Compose 不是 release 固定的版本（[`packages.json`](../../deploy/upstream/packages.json)），固定的版本由系统测试安装。本地有 Docker 与这个镜像时：
+
+```bash
+scripts/build-system-test-image.sh && make app-docker-test
+```
+
+这些测试只创建并删除以测试命名的镜像、容器、网络与卷，不做全局清理；拉取测试的镜像仓库监听 `127.0.0.1`，所以 Docker 守护进程要在本机。
+
+2026-11-30 接入 CI 之前，没有任何检查运行它们，其中一个已经过时：10-28 卸载改为“镜像另有标签时保留镜像并完成卸载”（[应用中心规格](../specs/app-center.md)），测试仍期望卸载失败；它还直接读 `/var/lib/docker` 下的日志文件，不是 root 时一个也读不到。没有检查运行的测试会这样悄悄过时，见[默认不运行的测试](#默认不运行的测试)。
+
+## 默认不运行的测试
+
+下面的测试在 `make test` 或 `make ai-test` 中被跳过或不被编译。前一张表的在 CI 的其他步骤运行，后一张表的没有任何检查运行，只能按右栏手动运行。新加一个默认跳过的测试时登记在这里；能放进 CI 的步骤，就让那一步在它没有运行时失败。
+
+在 CI 的其他步骤运行：
+
+| 测试 | 默认为什么不运行 | 在哪里运行 |
+|---|---|---|
+| `internal/hostops/linux` 的 root 集成测试 | 构建标签 `rootintegration` | 系统测试作业，[`root-integration-test.sh`](../../scripts/root-integration-test.sh) |
+| `internal/sharefiles` 的 `TestBtrfsCaptureAtomicAndPublishedCopyIndependent`、`TestShareACLMatrix` | 要 root 与 Btrfs | 同上，[`btrfs.sh`](../../internal/sharefiles/testdata/btrfs.sh) 要求它们出现并通过 |
+| [真实编解码器的 6 个测试](#真实编解码器的测试) | 缺 FFmpeg 或 libheif 时跳过 | 系统测试作业，[`codec-test.sh`](../../scripts/codec-test.sh) 要求它们出现并通过 |
+| `internal/appstore/engine` 的 5 个真实 Docker 测试 | 构建标签 `dockerintegration` | 系统测试作业，[`app-docker-test.sh`](../../scripts/app-docker-test.sh) 要求它们出现并通过 |
+| `ai/tests` 中伙伴与桌面 MCP 服务器的 `SdkPathTests`、`test_worker.ScorerBundleTest` | 缺 MCP SDK 或 pydantic | `make ai-sdk-test`，缺 SDK 即失败 |
+| `deploy/network/test_phone_hotspot.py` 的 2 个网络测试 | 要隔离的 root 网络 | 系统测试（[`system-test.sh`](../../scripts/system-test.sh)） |
+
+没有检查运行：
+
+| 测试 | 开关 | 怎样运行 |
+|---|---|---|
+| `internal/hoststate/linux` 的 `TestReaderReadsLocalLinuxHost` | `ANAS_LINUX_INTEGRATION=1` | [核对 Linux 宿主状态适配器](../runbooks/verify-linux-host-state-adapter.md) |
+| `internal/photos` 的 `TestScaleBaseline`、`TestScaleThumbnailCost` | `ANAS_PHOTO_SCALE=1` | 见上文 [Root 集成测试](#root-集成测试)末尾的规模基线 |
+| `internal/files` 的 `TestReconcileAtScale` | `ANAS_SCALE_ENTRIES` | [调查](../investigations/2026-10-21-whole-space-reconcile-scale.md) |
+| `ai/tests` 的真实模型测试（`test_model`、`test_detector_model`、`test_scorer_model`，共 15 个） | `ANAS_AI_MODEL`、`ANAS_AI_DETECTOR`、`ANAS_AI_SCORER` | [AI 开发与评估](ai-development.md) |
+| `ai/tests/test_montage_music_worker.py` 中要 librosa 的 1 个 | 配乐运行环境里才有 librosa | 用配乐运行环境的 Python 运行这个文件 |
+
+这两张表是 2026-11-30 在共享开发服务器上按下面的命令核对的（装有 FFmpeg、NumPy 与 Pillow，没有 libheif）；Web 测试没有跳过的用例：
+
+```bash
+go test -count=1 -json ./... | jq -r 'select(.Action == "skip" and .Test) | "\(.Package) \(.Test)"' | sort -u
+(cd ai && python3 -m unittest discover -s tests -t . -v 2>&1 | grep skipped)
+git grep -n '^//go:build' -- '*_test.go'
+```
 
 ## 测试素材
 
@@ -91,7 +152,7 @@ npm run dev
 | `make ops-check` | 对每个受 Git 跟踪的 `*.sh` 运行 ShellCheck（`.shellcheckrc`）与 `bash -n`；用 actionlint 校验 `.github/workflows`，其中 `run:` 脚本也经 ShellCheck，版本由 `tools/actionlint/go.mod` 固定，首次运行经 `go tool` 构建；zizmor 检查工作流与 Dependabot 配置的安全问题（见[安全扫描](#安全扫描)）；由 `tools/depcheck` 确认 Dependabot 不把 0.x 的 Web 包放进分组，再核对单元与安装器的约定；ShellCheck 的版本由 Makefile 的 `SHELLCHECK_VERSION` 固定（不同版本判断不同），CI 按哈希安装同一版本 |
 | `make vendor-check` | [`scripts/check-dsh-pet-vendor.sh`](../../scripts/check-dsh-pet-vendor.sh) 离线核对复制进来的 dsh-pet：清单的池等于 `install-media-pool.sh` 固定的池与 README 记录的池，README 列出的补丁与补丁目录一致，每个复制文件的文件头写着固定的提交，目录里的文件正是 `dsh-pet/files.sha256` 列出的、内容与复制脚本写下的一致（手工改过任何一个文件都通不过）。给 `DSH_PET=<检出>`（可再给 `DSH_PET_MOV_ZIP=<zip>`）时在临时目录重新引入、要求没有差异，并确认改过的检出被拒绝；重新引入要装有 json5 的 Python，开发机 B 上给 `VENDOR_PYTHON=~/.local/opt/ai-tools/bin/python`。CI 没有检出与 zip，只运行离线部分并打印 SKIP，完整检查是提里程碑或升级前的本地步骤，见[虚拟伙伴](../specs/virtual-companion.md#验收证据) |
 
-`make check` 另运行 `make ai-sdk-test`：在 `build/companion-mcp-sdk` 里按 [`ai/assistant/companion-mcp-sdk.txt`](../../ai/assistant/companion-mcp-sdk.txt) 带哈希装 Hermes 锁定的 MCP SDK（首次运行从 PyPI 下载），在真实 SDK 下运行伙伴的 MCP 服务器测试；缺 SDK 即失败，不跳过。它用 `python3 -m venv` 建环境并在其中运行 pip，需要 Python 带 `ensurepip`：Debian 与 Ubuntu 上是 `python3-venv` 软件包，[`scripts/check-dev-env.sh`](../../scripts/check-dev-env.sh) 会检查。
+`make check` 另运行 `make ai-sdk-test`：在 `build/companion-mcp-sdk` 里按 [`ai/assistant/companion-mcp-sdk.txt`](../../ai/assistant/companion-mcp-sdk.txt) 带哈希装 Hermes 锁定的 MCP SDK（首次运行从 PyPI 下载），在真实 SDK 下运行伙伴与桌面的 MCP 服务器测试；缺 SDK 即失败，不跳过。只在有 SDK 时才运行的测试要写进这个目标，否则 `make check` 中没有地方运行它。它用 `python3 -m venv` 建环境并在其中运行 pip，需要 Python 带 `ensurepip`：Debian 与 Ubuntu 上是 `python3-venv` 软件包，[`scripts/check-dev-env.sh`](../../scripts/check-dev-env.sh) 会检查。
 
 lychee 从发布页下载，核对 SHA-256（与 CI 中的一致）后放进 `PATH`：
 
@@ -118,6 +179,16 @@ python3 -m venv ~/.local/opt/ai-tools
 Web 代码由 Biome 格式化并排列导入（`web/biome.json`：先 Node 与 npm 包，空一行，再相对路径）：提交前运行 `make fmt`，它只格式化改动的 Go 与 Web 文件，Claude Code 与 Codex 的钩子在每次编辑后也运行它（[编码工具](../../AGENTS.md#编码工具)）；整个 `web/` 仍可用 `cd web && npm run format`。2026-10-22 对全部 Web 代码的一次格式化提交列在 `.git-blame-ignore-revs`，GitHub 的 blame 跳过它，本地运行 `git config blame.ignoreRevsFile .git-blame-ignore-revs`。在它之前分出的分支先合并它的父提交，在分支上运行 `npm run format` 并提交，再合并 `main`，这样只剩真正的冲突。
 
 各作业的 Go 版本取自 `.go-version`，Node.js 版本取自 `.nvmrc`；`package.json` 的 `engines` 只是允许的范围。竞态作业不装 Node.js：`make race-test` 不跑只服务前端构建产物的 `internal/webui`，它由 `make check` 覆盖。系统测试的 Debian 13 镜像按构建脚本与 `a-nas-host` 包定义的哈希及所在的周缓存，二者改了或过了一周才重新组装。
+
+Go 的模块与构建缓存三个作业各有一份，键里带日期：`main` 上每天第一次运行在作业结束时保存，其余运行（包括所有 PR）只恢复最新的一份、不保存，所以 PR 不留下自己的缓存。缓存只省编译，测试结果从不取自缓存（`-count=1`，见[运行入口](#运行入口)）。此前用的是 `setup-go` 自带的缓存，它的键只有 `go.sum` 的哈希：`go.sum` 上次变化时存一次，之后一天比一天旧；竞态与系统测试两个作业还共用一把键，而它们的编译方式不同（`-race`、`-trimpath`），系统测试作业每次都从头编译。2026-11-30 在一个实验 PR 上测得（每个测试都运行，改动在一个被别的包引用的包里，各一次运行）：
+
+| 作业 | 旧缓存 | 新缓存，已保存 | 新缓存，第一次（没有可恢复的） |
+|---|---|---|---|
+| 系统测试 | 637 秒 | 474 秒 | 620 秒 |
+| 项目检查 | 436 秒 | 330 秒 | 723 秒 |
+| 竞态测试 | 296 秒 | 241 秒 | 372 秒 |
+
+三份缓存合计约 1.5 GB（项目检查的一份含 golangci-lint 自己的缓存）。仓库的缓存上限是 10 GB，超出时 GitHub 先删最久没用的，旧日期的缓存就这样退出。换 Go 版本后的第一次运行没有可恢复的缓存，是最右一栏。
 
 另有两个每周定时、不在规则集中的工作流：`vuln.yml` 运行 `make vuln-check`，报告此后新发布的公告；`fuzz.yml` 从代码中找出全部 `func Fuzz…`，每个目标跑 5 分钟，失败时上传触发失败的输入，把它放进该包的 `testdata/fuzz/<目标>/` 就成为回归用例。
 
@@ -161,7 +232,7 @@ docker run --rm --privileged -e ANAS_ROOT_INTEGRATION=1 -e CGO_ENABLED=1 \
 - 检查存储区与套接字的属主、权限和隔离。
 - 注入数据卷故障：把卷建在 device-mapper 设备上，换成 `error` 目标使 Btrfs 转为只读，再懒卸载与重新挂载，并在上传中途强制终止相册服务，确认相册暂停服务、不写系统盘并在卷恢复后自行重新打开。
 
-真实模型测试、运行环境构建和数据集评估见[AI 开发与评估](ai-development.md)。
+真实模型测试、运行环境构建和数据集评估见[AI 开发与评估](ai-development.md)。AI 助手的行为回归（换模型、升级 Hermes、改技能说明之后）见[评分场景](assistant-scenarios.md)。
 
 相册的规模基线（4 名成员、20,000 张，约 5 分钟）与 12 MP 缩略图计时默认跳过，在同一 cgo 容器中加 `-e ANAS_PHOTO_SCALE=1` 运行 `go test -count=1 -timeout 60m -run 'TestScale' -v ./internal/photos/`；结果的解读见[相册技术设计](../architecture/photo-library.md)切片 7。
 
@@ -260,7 +331,9 @@ root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不
 - [CI 工作流](../../.github/workflows/ci.yml)
 - [安全工作流](../../.github/workflows/security.yml)与 [Gitleaks 的放行清单](../../.gitleaksignore)
 - [imaging 的 CVE-2023-36308 调查](../investigations/2026-11-17-imaging-panics-end-the-process.md)与[调色板检查的测试](../../internal/imagerender/imagerender_test.go)
+- [应用中心的真实 Docker 测试](../../scripts/app-docker-test.sh)与[被它运行的测试](../../internal/appstore/engine/cleanup_docker_integration_test.go)
 - [系统测试](../../scripts/system-test.sh)、[助手沙箱的系统测试](../../ai/assistant-spike/system-test.sh)与[沙箱探针](../../ai/assistant-spike/probe.sh)
 - [相册冒烟](../../scripts/smoke-photo-service.sh)
 - [AI 开发与评估](ai-development.md)
+- [AI 助手的评分场景](assistant-scenarios.md)
 - [协议测试](../../ai/tests/test_protocol.py)、[几何测试](../../ai/tests/test_provider_geometry.py)与[启动测试](../../ai/tests/test_worker_startup.py)

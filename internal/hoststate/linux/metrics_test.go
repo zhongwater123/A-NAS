@@ -3,6 +3,7 @@ package linux
 import (
 	"context"
 	"io/fs"
+	"slices"
 	"strconv"
 	"testing"
 	"testing/fstest"
@@ -152,6 +153,19 @@ func TestReadNetworkFallsBackToNonLoopbackInterfaces(t *testing.T) {
 	}
 	if len(interfaces) != 2 || interfaces["enp1s0"].received != 2 || interfaces["docker0"].transmitted != 4 {
 		t.Fatalf("interfaces = %+v", interfaces)
+	}
+}
+
+func TestParseNetDevSkipsHeadersAndLoopbackAndNamesTheFirstMalformedLine(t *testing.T) {
+	contents := netHeader + line("lo", 1, 1) + "  eth0: x 1\n" + line("enp1s0", 2, 3) + "  wlan0: 1 2\n" + line("docker0", 4, 5)
+
+	lines, malformed := parseNetDev([]byte(contents))
+	if malformed != "eth0" {
+		t.Fatalf("malformed = %q, want eth0", malformed)
+	}
+	want := []netDevLine{{"enp1s0", interfaceCounters{2, 3}}, {"docker0", interfaceCounters{4, 5}}}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("lines = %+v, want %+v", lines, want)
 	}
 }
 

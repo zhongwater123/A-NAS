@@ -208,7 +208,14 @@ const definitions = {
     tone: "trash",
     bounds: { x: 260, y: 76, width: 920, height: 620 },
     launcher: { id: "trash", keywords: "删除 恢复" },
-    render: ({ open }) => <TrashPanel onShowInFiles={(location) => open("files", location)} />,
+    render: ({ open, session, workspace }) => (
+      <TrashPanel
+        workspace={Boolean(workspace)}
+        userId={session.user.id}
+        onShowInFiles={(location) => open("files", location)}
+        onOpenWorkspace={() => open("workspace")}
+      />
+    ),
   },
   settings: {
     title: "设置",
@@ -372,7 +379,7 @@ const definitions = {
     title: "共享工作区",
     icon: FileCode2,
     tone: "workspace",
-    bounds: { x: 200, y: 60, width: 900, height: 620 },
+    bounds: { x: 200, y: 56, width: 960, height: 680 },
     launcher: {
       id: "workspace",
       keywords: "共享 工作区 页面 HTML PRD 文档 原型 agent Claude Code Codex workspace",

@@ -24,6 +24,7 @@ export function DeskNotice({
   action,
   onOpen,
   onDismiss,
+  onHide,
   className,
 }: {
   // label names the notice for assistive technology; source is the feature, as the notice shows it.
@@ -35,13 +36,16 @@ export function DeskNotice({
   more?: string;
   // action is the feature's own button beside 去看看, such as 知道了; the notice stays until the feature takes it away.
   action?: { label: string; onClick: () => void };
-  // onOpen opens the feature's window, after onDismiss; onDismiss also runs when the notice hides itself.
+  // onOpen opens the feature's window, after onDismiss; onDismiss also runs when the notice hides
+  // itself, unless onHide is given: then that runs instead, for a feature that tells its server only
+  // what someone closed or followed, not what showed on a screen nobody was looking at.
   onOpen: () => void;
   onDismiss: () => void;
+  onHide?: () => void;
   className?: string;
 }) {
   const [held, setHeld] = useState(false);
-  const dismiss = useEffectEvent(onDismiss);
+  const dismiss = useEffectEvent(onHide ?? onDismiss);
   // The desktop re-renders the notice every few seconds as it polls; the
   // timer starts over only when what the notice says changes or it is let go.
   const says = lines.map((line) => (typeof line === "string" ? line : line.key)).join("\n");

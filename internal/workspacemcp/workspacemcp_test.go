@@ -32,7 +32,9 @@ func TestSinceSaysHowStaleSomethingIs(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	for at, want := range map[time.Time]string{
 		now.Add(-10 * time.Second): "just now",
+		now.Add(-90 * time.Second): "1 minute ago",
 		now.Add(-7 * time.Minute):  "7 minutes ago",
+		now.Add(-61 * time.Minute): "1 hour ago",
 		now.Add(-5 * time.Hour):    "5 hours ago",
 		now.Add(-72 * time.Hour):   "2026-11-22",
 	} {
