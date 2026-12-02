@@ -76,8 +76,14 @@ func (h *handler) addVenusFiles(w http.ResponseWriter, r *http.Request, user acc
 	h.answerVenus(w, r, project, err)
 }
 
+// removeVenusFile is 跳过; taking out the last file deletes the project,
+// answered 204.
 func (h *handler) removeVenusFile(w http.ResponseWriter, r *http.Request, user accounts.User) {
-	project, err := h.store.RemoveVenusFile(r.Context(), user.ID, r.PathValue("projectID"), r.PathValue("fileID"))
+	project, dropped, err := h.store.RemoveVenusFile(r.Context(), user.ID, r.PathValue("projectID"), r.PathValue("fileID"))
+	if err == nil && dropped {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	h.answerVenus(w, r, project, err)
 }
 

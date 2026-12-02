@@ -123,6 +123,8 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpjson.WriteError(w, http.StatusUnprocessableEntity, "too_many_stars", "at most 5 files are starred")
 	case errors.Is(err, domain.ErrFilesUnread):
 		httpjson.WriteError(w, http.StatusConflict, "files_unread", "a file of the list is not read yet")
+	case errors.Is(err, domain.ErrTooManyProjects):
+		httpjson.WriteError(w, http.StatusUnprocessableEntity, "too_many_projects", "a member has at most 999 projects")
 	case errors.Is(err, domain.ErrNothingSelected):
 		httpjson.WriteError(w, http.StatusUnprocessableEntity, "nothing_selected", "no file is selected")
 	case errors.Is(err, domain.ErrTooManyAssets):

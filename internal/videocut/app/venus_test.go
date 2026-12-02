@@ -404,3 +404,62 @@ func TestAnAutomaticAspectFollowsTheSelectionUntilGenerating(t *testing.T) {
 		t.Fatalf("one each way: %v %+v", err, project.Settings)
 	}
 }
+
+func TestSkippingTheLastFileDeletesTheProject(t *testing.T) {
+	e := newVenusEnv(t)
+	project := e.create("user:alice", "k", localFile("a.mov", 0), localFile("b.mov", 0))
+	left, dropped, err := e.store.RemoveVenusFile(t.Context(), "user:alice", project.ID, project.Files[0].ID)
+	if err != nil || dropped || len(left.Files) != 1 {
+		t.Fatalf("skipping one of two: %v %v %+v", err, dropped, left.VenusSummary)
+	}
+	if _, dropped, err := e.store.RemoveVenusFile(t.Context(), "user:alice", project.ID, project.Files[1].ID); err != nil || !dropped {
+		t.Fatalf("skipping the last: %v %v", err, dropped)
+	}
+	if _, err := e.store.VenusProject(t.Context(), "user:alice", project.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("read after skipping the last: %v", err)
+	}
+
+	// A pending project the sweep leaves without files goes too.
+	pending := e.create("user:alice", "k2", localFile("c.mov", 2))
+	pending = e.add("user:alice", pending.ID, localFile("d.mov", 0))
+	if _, _, err := e.store.RemoveVenusFile(t.Context(), "user:alice", pending.ID, pending.Files[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	e.sweepAfter(app.VenusReportTimeout)
+	if _, err := e.store.VenusProject(t.Context(), "user:alice", pending.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("pending with only unread files, swept: %v", err)
+	}
+}
+
+func TestAReportForAProjectGoneIsNotFound(t *testing.T) {
+	e := newVenusEnv(t)
+	project := e.create("user:alice", "k", localFile("a.mov", 0))
+	if err := e.store.ReportVenus(t.Context(), "user:bob", project.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("bob reporting for alice's: %v", err)
+	}
+	e.sweepAfter(app.VenusReportTimeout)
+	if err := e.store.ReportVenus(t.Context(), "user:alice", project.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("reporting for one swept away: %v", err)
+	}
+	if err := e.store.ReportVenus(t.Context(), "user:alice", app.VenusSampleID); err != nil {
+		t.Fatalf("reporting for the sample: %v", err)
+	}
+}
+
+func TestAMemberKeepsAtMost999Projects(t *testing.T) {
+	e := newVenusEnv(t)
+	var last domain.VenusProject
+	for i := range domain.MaxVenusProjects {
+		last = e.create("user:alice", fmt.Sprintf("k%d", i), localFile("a.mov", 2))
+	}
+	more := []domain.VenusLocalFile{localFile("b.mov", 2)}
+	if _, _, err := e.store.CreateVenusProject(t.Context(), "user:alice", "more", more); !errors.Is(err, domain.ErrTooManyProjects) {
+		t.Fatalf("the 1000th: %v", err)
+	}
+	// Another member is not held by it, and deleting one makes room.
+	e.create("user:bob", "more", more...)
+	if err := e.store.DeleteVenusProject(t.Context(), "user:alice", last.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.create("user:alice", "more", more...)
+}

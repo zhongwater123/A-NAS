@@ -28,6 +28,7 @@ export const start = {
   deleted: "已删除",
   deleteFailed: "没能删除，请重试",
   createFailed: "没能建好作品，请重试",
+  tooManyWorks: "作品已满999个，请先删除一些不要的作品",
   card: {
     importing: (read: number, total: number) => `导入中 ${read}/${total}`,
     pending: "待生成",

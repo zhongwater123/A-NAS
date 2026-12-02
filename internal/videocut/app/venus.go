@@ -31,10 +31,6 @@ const (
 // list.
 const VenusSampleID = "sample"
 
-// maxVenusList is how many of a member's projects the list shows, with the
-// sample the contract's 1000.
-const maxVenusList = 999
-
 const (
 	venusUploadNone   = "none"
 	venusUploadDone   = "done"
@@ -154,7 +150,7 @@ func venusFile(file db.VenusFileRow) domain.VenusFile {
 // VenusProjects are owner's projects, the most recently changed first,
 // then the sample.
 func (s *Store) VenusProjects(ctx context.Context, owner string) ([]domain.VenusSummary, error) {
-	rows, err := s.db.VenusProjects(ctx, owner, maxVenusList)
+	rows, err := s.db.VenusProjects(ctx, owner, domain.MaxVenusProjects)
 	if err != nil {
 		return nil, err
 	}
@@ -206,6 +202,10 @@ func (s *Store) readVenus(ctx context.Context, q venusQueryer, owner, id string)
 // is, as a repeated request: nothing is kept.
 var errVenusUnchanged = errors.New("the project stays as it is")
 
+// errVenusDropped is what a change answers that deleted the project: there
+// is nothing left to keep.
+var errVenusDropped = errors.New("the project is deleted")
+
 // changeVenus changes owner's project id in one transaction, under the
 // member's lock: change works on what is kept and the project is kept as
 // it leaves it, with its name worked out again while it is not fixed.
@@ -220,6 +220,7 @@ func (s *Store) changeVenus(ctx context.Context, owner, id string, reported bool
 	}
 	defer unlock()
 	var answer domain.VenusProject
+	dropped := false
 	err = s.db.Update(ctx, func(tx *db.Tx) error {
 		project, err := s.readVenus(ctx, tx, owner, id)
 		if err != nil {
@@ -227,6 +228,9 @@ func (s *Store) changeVenus(ctx context.Context, owner, id string, reported bool
 		}
 		if err := change(tx, project); errors.Is(err, errVenusUnchanged) {
 			answer = project.answer()
+			return nil
+		} else if errors.Is(err, errVenusDropped) {
+			dropped = true
 			return nil
 		} else if err != nil {
 			return err
@@ -242,6 +246,9 @@ func (s *Store) changeVenus(ctx context.Context, owner, id string, reported bool
 		answer = project.answer()
 		return nil
 	})
+	if err == nil && dropped {
+		return domain.VenusProject{}, errVenusDropped
+	}
 	return answer, err
 }
 
@@ -314,7 +321,8 @@ func checkVenusFiles(files []domain.VenusLocalFile) error {
 
 // CreateVenusProject makes owner's project of files (M2-2): importing while
 // a file is not read, pending once all are. The same requestKey again
-// answers the project it made, and created false.
+// answers the project it made, and created false. A member with
+// MaxVenusProjects already is ErrTooManyProjects.
 func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
 	if !printable(requestKey, MaxRequestKey) {
 		return domain.VenusProject{}, false, domain.ErrInvalid
@@ -344,6 +352,15 @@ func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string
 			return domain.ErrConflict
 		case !errors.Is(err, db.ErrNotFound):
 			return err
+		}
+		// A member keeps at most MaxVenusProjects; past that, the page asks
+		// them to delete some (2026-12-02 user decision).
+		count, err := tx.VenusProjectCount(ctx, owner)
+		if err != nil {
+			return err
+		}
+		if count >= domain.MaxVenusProjects {
+			return domain.ErrTooManyProjects
 		}
 		now := s.now()
 		project := &venusProject{
@@ -419,9 +436,11 @@ func (p *venusProject) put(files []domain.VenusLocalFile) error {
 	return nil
 }
 
-// RemoveVenusFile takes a file out of owner's project id (跳过).
-func (s *Store) RemoveVenusFile(ctx context.Context, owner, id, fileID string) (domain.VenusProject, error) {
-	return s.changeVenus(ctx, owner, id, false, func(_ *db.Tx, project *venusProject) error {
+// RemoveVenusFile takes a file out of owner's project id (跳过). Taking
+// out the last one deletes the project, and dropped says so: a project
+// without files is of no use (2026-12-02 user decision).
+func (s *Store) RemoveVenusFile(ctx context.Context, owner, id, fileID string) (project domain.VenusProject, dropped bool, err error) {
+	project, err = s.changeVenus(ctx, owner, id, false, func(tx *db.Tx, project *venusProject) error {
 		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
 			return err
 		}
@@ -429,8 +448,25 @@ func (s *Store) RemoveVenusFile(ctx context.Context, owner, id, fileID string) (
 			return err
 		}
 		project.dropFiles(func(file db.VenusFileRow) bool { return file.ID == fileID })
-		return nil
+		return dropIfEmpty(ctx, tx, project)
 	})
+	if errors.Is(err, errVenusDropped) {
+		return domain.VenusProject{}, true, nil
+	}
+	return project, false, err
+}
+
+// dropIfEmpty deletes project when no file is left in it, answering
+// errVenusDropped then. Only an importing or pending project can be left
+// so, and it has no photo grant yet.
+func dropIfEmpty(ctx context.Context, tx *db.Tx, project *venusProject) error {
+	if len(project.files) > 0 {
+		return nil
+	}
+	if err := tx.DeleteVenusProject(ctx, project.row.ID); err != nil {
+		return err
+	}
+	return errVenusDropped
 }
 
 // dropFiles takes the files drop names out of the list; an importing
@@ -493,15 +529,18 @@ func (s *Store) SelectVenusFiles(ctx context.Context, owner, id string, changes 
 }
 
 // ReportVenus is a 报到 for owner's project id; it changes no state. The
-// sample takes it as any project in a state that needs none.
+// sample takes it as any project in a state that needs none. A project
+// gone, or another member's, is ErrNotFound, in the same statement that
+// notes it, so that one swept away meanwhile is not taken as there.
 func (s *Store) ReportVenus(ctx context.Context, owner, id string) error {
 	if id == VenusSampleID {
 		return nil
 	}
-	if _, err := s.readVenus(ctx, s.db, owner, id); err != nil {
-		return err
+	err := s.db.ReportVenus(ctx, owner, id, s.now())
+	if errors.Is(err, db.ErrNotFound) {
+		return domain.ErrNotFound
 	}
-	return s.db.ReportVenus(ctx, id, s.now())
+	return err
 }
 
 // GenerateVenus is 开始生成 (M4-5): the settings as they are become the
@@ -578,8 +617,8 @@ func (s *Store) DeleteVenusProject(ctx context.Context, owner, id string) error 
 
 // SweepVenus does what two minutes without a 报到 means
 // (docs/specs/venus.md#网页报到): an importing project is dropped, a
-// pending one loses the files not read yet and keeps the rest, and an
-// uploading one is interrupted.
+// pending one loses the files not read yet and keeps the rest, or is
+// dropped when none is left, and an uploading one is interrupted.
 func (s *Store) SweepVenus(ctx context.Context) error {
 	cutoff := s.now().Add(-VenusReportTimeout)
 	due, err := s.db.VenusUnreported(ctx, cutoff)
@@ -618,6 +657,11 @@ func (s *Store) sweepVenus(ctx context.Context, owner, id string, cutoff time.Ti
 				return nil
 			}
 			project.dropFiles(func(file db.VenusFileRow) bool { return !file.Read })
+			if err := dropIfEmpty(ctx, tx, project); errors.Is(err, errVenusDropped) {
+				return nil
+			} else if err != nil {
+				return err
+			}
 		case domain.VenusUploading:
 			project.row.State = string(domain.VenusUploadInterrupted)
 		default:

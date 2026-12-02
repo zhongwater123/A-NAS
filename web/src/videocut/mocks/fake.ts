@@ -40,6 +40,8 @@ export class FakeError extends Error {
 export const SAMPLE_ID = "sample";
 const MAX_FILES = 200;
 const MAX_STARS = 5;
+// A member keeps this many projects at most, the sample aside.
+const MAX_PROJECTS = 999;
 const MAX_RETRIES = 3;
 const CANDIDATES = 6;
 // Two minutes without a 报到 (docs/specs/venus.md#网页报到).
@@ -420,6 +422,8 @@ export class VenusFake {
     const request = createRequest(files);
     const made = this.taken(requestKey, request);
     if (made) return { project: made.project, created: false };
+    const own = [...this.stored.values()].filter((stored) => !stored.project.sample).length;
+    if (own >= MAX_PROJECTS) throw new FakeError(422, "too_many_projects");
     const at = this.now();
     const project: VideoCutProject = {
       id: this.nextId("project"),
@@ -545,11 +549,17 @@ export class VenusFake {
     project.settings.aspect = portrait > landscape ? "9:16" : "16:9";
   }
 
-  removeFile(id: string, fileId: string): VideoCutProject {
+  // removeFile is 跳过; taking out the last file deletes the project, and
+  // it answers undefined then.
+  removeFile(id: string, fileId: string): VideoCutProject | undefined {
     const stored = this.writable(id);
     this.inState(stored, "importing", "pending");
     const files = stored.project.files.filter((file) => file.id !== fileId);
     if (files.length === stored.project.files.length) throw new FakeError(404, "not_found");
+    if (files.length === 0) {
+      this.stored.delete(id);
+      return undefined;
+    }
     stored.project.files = files;
     stored.project.fileCount = files.length;
     stored.project.filesRead = files.filter((file) => file.read).length;

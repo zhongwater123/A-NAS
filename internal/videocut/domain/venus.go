@@ -37,6 +37,9 @@ const (
 	MaxVenusFileBytes = 4 << 30
 	MaxVenusStars     = 5
 	MaxVenusFileName  = 255
+	// MaxVenusProjects is how many projects a member keeps, the sample
+	// aside: with it, the list is the contract's 1000 at most.
+	MaxVenusProjects = 999
 )
 
 // Venus errors, each answered with its own code (protocol).
@@ -53,6 +56,8 @@ var (
 	ErrTooManyStars = errors.New("at most 5 files are starred")
 	// ErrFilesUnread: a file of the list is not read yet (409).
 	ErrFilesUnread = errors.New("a file of the list is not read yet")
+	// ErrTooManyProjects: a member has MaxVenusProjects already (422).
+	ErrTooManyProjects = errors.New("a member has at most 999 projects")
 	// ErrNothingSelected: no file is selected (422).
 	ErrNothingSelected = errors.New("no file is selected")
 	// ErrCatalogUnavailable: no song catalog is installed (503).

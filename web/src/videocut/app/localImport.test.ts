@@ -167,8 +167,7 @@ describe("files added to a pending project (添加素材)", () => {
     expect(missing.map((file) => file.name)).toEqual(["new-0.mov", "new-1.mov", "new-2.mov", "new-3.mov", "new-4.mov"]);
     // Chosen again, a read file has its frame here and tells the server nothing.
     expect(b.store.getSnapshot().entries.every((e) => e.frame)).toBe(true);
-    project = await b.store.skip(id, missing[0].id, "");
-    expect(project.fileCount).toBe(6);
+    expect((await b.store.skip(id, missing[0].id, ""))?.fileCount).toBe(6);
     // Nobody reports for the rest: two minutes later they are gone.
     fake.elapse(120);
     project = await getProject(id);
@@ -200,5 +199,17 @@ describe("files added to a pending project (添加素材)", () => {
       expect(project.files.every((file) => file.selected)).toBe(true);
       expect(missingFiles(project, b.store.getSnapshot().entries)).toEqual([]);
     });
+  });
+});
+
+describe("跳过 the last file", () => {
+  it("deletes the project, and its files here go with it", async () => {
+    const a = tab();
+    await a.store.addToPanel([video("only.mov")]);
+    await settled(a.store);
+    const made = await a.store.create();
+    expect(await a.store.skip(made.id, made.files[0].id, a.store.getSnapshot().entries[0].key)).toBeUndefined();
+    expect(a.store.getSnapshot()).toMatchObject({ entries: [], panel: undefined });
+    await expect(getProject(made.id)).rejects.toMatchObject({ code: "not_found" });
   });
 });

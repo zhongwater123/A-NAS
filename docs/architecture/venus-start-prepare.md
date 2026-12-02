@@ -141,6 +141,8 @@
 | `PATCH /selection` | 勾选或星标读取失败的段回答 `validation_failed`；报读失败时服务端自动去掉它的勾选和星标 | 读取失败的段自动取消勾选 |
 | `POST /heartbeat` | 改写说明：有段没读完的待生成项目也报到，超时只去掉这些段；导入时只在网页还拿着没读完的文件时报到；上传中的项目由桌面级上传资源报到，直到勾选的段都交给作品，上传进度不算报到；建项目、`POST /files`、`POST /generate`、`POST /resume`、`POST /retry`、`POST /assets` 也算一次报到（重置报到时间） | 添加素材时关掉标签页不删项目；关窗不判中断 |
 | `POST /resume` | 改写说明：原标签页网络恢复后也调它，不必重新选择文件 | 断网超过 2 分钟后自动恢复 |
+| `DELETE /files/{fileId}` | 去掉最后一段时删除作品，回答 204；清扫把待生成作品的段去光时也删除 | 没有素材的作品没有用处（2026-12-02 用户决定） |
+| `POST /projects` | 成员已有 999 个作品（示例不算）时回答 `too_many_projects`（422），开始页提示先删一些 | 列表最多 1000 项，超出的作品看不到也删不掉（2026-12-02 用户决定） |
 | `POST /assets` | 带 `fileId` 时，上传中断也可调：记下资产，项目状态不变，回到上传中只靠 `POST /resume`（它登记规划授权） | 网络恢复后上传队列自己接着传，某段可能在 resume 之前传完 |
 | `PATCH /settings`、`POST /song/import` | 项目的歌不可用（`song.status` 为 `unusable`）时，上传中、排队中、生成中（编排之前）和失败且原因为 `song_unusable` 时也可调；这时改的是开始生成时拍下的设置快照里的配乐，`PATCH /settings` 只接受换配乐 | 歌不可用不打断上传，成员随时换歌，可以换成自己导入的歌；生成按快照来，只改当前设置用不上 |
 | `VideoCutFailureReason` | 加 `song_unusable`：素材都传完、分析完时歌仍不可用；这时 `VideoCutFailure.step` 为 `generate`，`POST /retry` 用新配乐直接排队或编排，不重传、不重新分析素材，也不计入 `retries` | 没人换歌时让出生成的位置 |

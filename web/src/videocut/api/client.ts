@@ -40,7 +40,8 @@ export const createProject = (files: LocalFile[]) =>
 export const addFiles = (projectId: string, files: LocalFile[]) =>
   call(client.POST("/api/v1/videocut/projects/{projectId}/files", { ...project(projectId), body: { files } }));
 
-export const removeFile = (projectId: string, fileId: string) =>
+/** 跳过; undefined when it was the last file and the project is deleted. */
+export const removeFile = async (projectId: string, fileId: string): Promise<Project | undefined> =>
   call(
     client.DELETE("/api/v1/videocut/projects/{projectId}/files/{fileId}", {
       params: { path: { projectId, fileId } },

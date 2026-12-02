@@ -55,7 +55,7 @@ export interface Reader {
 export interface ImportAPI {
   create(files: LocalFile[]): Promise<Project>;
   add(projectId: string, files: LocalFile[]): Promise<Project>;
-  remove(projectId: string, fileId: string): Promise<Project>;
+  remove(projectId: string, fileId: string): Promise<Project | undefined>;
   report(projectId: string): Promise<unknown>;
   select(projectId: string, files: { fileId: string; selected: boolean }[]): Promise<Project>;
 }
@@ -259,6 +259,13 @@ export function createLocalImport({
     return { added, taken };
   }
 
+  // dropProject forgets a project's files here: it is deleted.
+  function dropProject(projectId: string) {
+    entries = entries.filter((e) => e.projectId !== projectId);
+    if (panel === projectId) panel = undefined;
+    changed();
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
@@ -346,9 +353,17 @@ export function createLocalImport({
       return read(entry.id);
     },
 
-    /** 跳过: takes a file out of the project's list. */
-    async skip(projectId: string, fileId: string, key: string): Promise<Project> {
-      const project = answered(await api.remove(projectId, fileId));
+    /**
+     * 跳过: takes a file out of the project's list. Taking out the last one
+     * deletes the project: it answers undefined, and its files here go too.
+     */
+    async skip(projectId: string, fileId: string, key: string): Promise<Project | undefined> {
+      const removed = await api.remove(projectId, fileId);
+      if (!removed) {
+        dropProject(projectId);
+        return undefined;
+      }
+      const project = answered(removed);
       entries = entries.filter((e) => !(e.projectId === projectId && e.key === key));
       changed();
       return project;
@@ -392,11 +407,7 @@ export function createLocalImport({
     },
 
     /** Forgets a deleted project's files. */
-    dropProject(projectId: string) {
-      entries = entries.filter((e) => e.projectId !== projectId);
-      if (panel === projectId) panel = undefined;
-      changed();
-    },
+    dropProject,
 
     tick,
   };

@@ -157,10 +157,27 @@ func (tx *Tx) PutVenusProject(ctx context.Context, row VenusProjectRow, files []
 	return nil
 }
 
-// ReportVenus keeps at as project id's last 报到.
-func (c *conn) ReportVenus(ctx context.Context, id string, at time.Time) error {
-	_, err := c.q.ExecContext(ctx, "UPDATE venus_projects SET reported_at = ? WHERE id = ?", sqlitedb.FormatTime(at), id)
-	return err
+// ReportVenus keeps at as owner's project id's last 报到; ErrNotFound
+// when owner has no such project.
+func (c *conn) ReportVenus(ctx context.Context, owner, id string, at time.Time) error {
+	result, err := c.q.ExecContext(ctx, "UPDATE venus_projects SET reported_at = ? WHERE id = ? AND owner_user_id = ?",
+		sqlitedb.FormatTime(at), id, owner)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil {
+		return err
+	} else if changed == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// VenusProjectCount is how many projects owner has.
+func (c *conn) VenusProjectCount(ctx context.Context, owner string) (int, error) {
+	var count int
+	err := queryRow(ctx, c.q, "SELECT COUNT(*) FROM venus_projects WHERE owner_user_id = ?", owner).Scan(&count)
+	return count, err
 }
 
 // DeleteVenusProject forgets project id, its files and its request keys.

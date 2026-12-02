@@ -27,6 +27,7 @@ import { useToast } from "../ui/Toast";
 import { photoAlbum } from "./album";
 import { useLocked } from "./cutStore";
 import { keyOf, type LocalImport, localImport, MAX_FILES, missingFiles } from "./localImport";
+import { useNav } from "./nav";
 import { venusUpload } from "./venusUpload";
 
 venusUpload.setAlbum(photoAlbum);
@@ -174,6 +175,7 @@ export function useLocalFiles(store: LocalImport = localImport) {
 export function useLocalImport() {
   const { entries, panel } = useLocalFiles();
   const setWork = useSetWork();
+  const afterSkip = useAfterSkip();
   const make = useMutation({
     mutationFn: () => localImport.create(),
     onSuccess: setWork,
@@ -189,10 +191,29 @@ export function useLocalImport() {
     retry: (key: string) => localImport.retry(key, panel),
     // ×: off the list before 下一步, out of the project's list after.
     remove: (key: string, fileId?: string) =>
-      panel && fileId ? localImport.skip(panel, fileId, key).then(setWork) : localImport.forget(key),
+      panel && fileId ? localImport.skip(panel, fileId, key).then(afterSkip) : localImport.forget(key),
     // Generated, the project is no longer the list's: the panel is empty again.
     leave: (workId: string) => localImport.leavePanel(workId),
   };
+}
+
+/**
+ * What 跳过 answered goes to the window's cache. Skipping the last file
+ * deleted the project: the window goes back to the start page, and the list
+ * is read again.
+ */
+function useAfterSkip() {
+  const setWork = useSetWork();
+  const client = useQueryClient();
+  const { toStart } = useNav();
+  return useCallback(
+    (work: Project | undefined) => {
+      if (work) return void setWork(work);
+      toStart();
+      void client.invalidateQueries({ queryKey: keys.works });
+    },
+    [setWork, client, toStart],
+  );
 }
 
 /**
@@ -202,7 +223,7 @@ export function useLocalImport() {
  */
 export function useProjectFiles(work: Project) {
   const { entries, minutesLeft } = useLocalFiles();
-  const setWork = useSetWork();
+  const afterSkip = useAfterSkip();
   const own = entries.filter((entry) => entry.projectId === work.id);
   return {
     entries: own,
@@ -212,7 +233,7 @@ export function useProjectFiles(work: Project) {
     missing: missingFiles(work, entries),
     add: (files: File[]) => localImport.addToProject(work.id, files, MAX_FILES - work.fileCount),
     retry: (key: string) => localImport.retry(key, work.id),
-    skip: (fileId: string, key = "") => localImport.skip(work.id, fileId, key).then(setWork),
+    skip: (fileId: string, key = "") => localImport.skip(work.id, fileId, key).then(afterSkip),
     rechoose: (files: File[]) => localImport.rechoose(work, files),
   };
 }

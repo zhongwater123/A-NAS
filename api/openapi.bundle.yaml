@@ -4720,7 +4720,7 @@ paths:
           $ref: '#/components/responses/ProductError'
     post:
       operationId: createVideoCutProject
-      description: 'Make a project of the files the browser has (M2-2): their list only, no video (docs/specs/venus.md#本机文件). It is importing while a file of the list is not read yet, and pending once all are, with the catalog''s defaults as its settings. A file whose reading failed (readFailed) counts as read and is not selected. The same requestKey again returns the same project (200); the key of another request is a conflict. The same file twice in the list counts once. More than 200 files is too_many_files (422), a file over 4 GB file_too_large (422). Making it counts as the project''s first 报到.'
+      description: 'Make a project of the files the browser has (M2-2): their list only, no video (docs/specs/venus.md#本机文件). It is importing while a file of the list is not read yet, and pending once all are, with the catalog''s defaults as its settings. A file whose reading failed (readFailed) counts as read and is not selected. The same requestKey again returns the same project (200); the key of another request is a conflict. The same file twice in the list counts once. More than 200 files is too_many_files (422), a file over 4 GB file_too_large (422). A member keeps 999 projects at most, the sample aside: one more is too_many_projects (422), and the page asks them to delete some first. Making it counts as the project''s first 报到.'
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
       requestBody:
@@ -4838,7 +4838,7 @@ paths:
   /api/v1/videocut/projects/{projectId}/files/{fileId}:
     delete:
       operationId: deleteVideoCutProjectFile
-      summary: Take a file out of the list, while importing or pending (project_state, 409)
+      summary: Take a file out of the list, while importing or pending (project_state, 409). Taking out the last one deletes the project (204)
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/VideoCutFileID'
@@ -4850,6 +4850,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VideoCutProject'
+        '204':
+          description: It was the last file; the project is deleted
         '403':
           $ref: '#/components/responses/ProductError'
         '404':

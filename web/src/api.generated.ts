@@ -2733,7 +2733,7 @@ export interface paths {
         /** The caller's projects, the most recently changed first, and last the sample every member has (M1-1) */
         get: operations["listVideoCutProjects"];
         put?: never;
-        /** @description Make a project of the files the browser has (M2-2): their list only, no video (docs/specs/venus.md#本机文件). It is importing while a file of the list is not read yet, and pending once all are, with the catalog's defaults as its settings. A file whose reading failed (readFailed) counts as read and is not selected. The same requestKey again returns the same project (200); the key of another request is a conflict. The same file twice in the list counts once. More than 200 files is too_many_files (422), a file over 4 GB file_too_large (422). Making it counts as the project's first 报到. */
+        /** @description Make a project of the files the browser has (M2-2): their list only, no video (docs/specs/venus.md#本机文件). It is importing while a file of the list is not read yet, and pending once all are, with the catalog's defaults as its settings. A file whose reading failed (readFailed) counts as read and is not selected. The same requestKey again returns the same project (200); the key of another request is a conflict. The same file twice in the list counts once. More than 200 files is too_many_files (422), a file over 4 GB file_too_large (422). A member keeps 999 projects at most, the sample aside: one more is too_many_projects (422), and the page asks them to delete some first. Making it counts as the project's first 报到. */
         post: operations["createVideoCutProject"];
         delete?: never;
         options?: never;
@@ -2786,7 +2786,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Take a file out of the list, while importing or pending (project_state, 409) */
+        /** Take a file out of the list, while importing or pending (project_state, 409). Taking out the last one deletes the project (204) */
         delete: operations["deleteVideoCutProjectFile"];
         options?: never;
         head?: never;
@@ -15832,6 +15832,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["VideoCutProject"];
                 };
+            };
+            /** @description It was the last file; the project is deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];

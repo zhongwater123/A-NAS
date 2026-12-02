@@ -101,7 +101,10 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
       answer(async () => response(200).json(fake.addFiles(params.projectId, (await request.json()).files))),
     ),
     http.delete("/api/v1/videocut/projects/{projectId}/files/{fileId}", ({ params, response }) =>
-      answer(() => response(200).json(fake.removeFile(params.projectId, params.fileId))),
+      answer(() => {
+        const project = fake.removeFile(params.projectId, params.fileId);
+        return project ? response(200).json(project) : response(204).empty();
+      }),
     ),
     http.patch("/api/v1/videocut/projects/{projectId}/selection", ({ params, request, response }) =>
       answer(async () => response(200).json(fake.select(params.projectId, (await request.json()).files))),

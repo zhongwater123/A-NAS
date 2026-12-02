@@ -185,6 +185,23 @@ describe("VenusFake behind the stand-ins", () => {
     );
   });
 
+  it("deletes a project when its last file is skipped", async () => {
+    const { body } = await send("POST", "/projects", {
+      requestKey: "k11",
+      files: [file("a.mp4"), file("b.mp4", false)],
+    });
+    const [a, b] = body.files as { id: string }[];
+    expect((await send("DELETE", `/projects/${body.id}/files/${a.id}`)).body.fileCount).toBe(1);
+    expect((await send("DELETE", `/projects/${body.id}/files/${b.id}`)).status).toBe(204);
+    expect((await send("GET", `/projects/${body.id}`)).status).toBe(404);
+  });
+
+  it("keeps 999 projects of a member at most, the sample aside", () => {
+    const fake = new VenusFake();
+    for (let i = 0; i < 999; i++) fake.create(`k${i}`, [file("a.mp4")]);
+    expect(() => fake.create("more", [file("a.mp4")])).toThrow(expect.objectContaining({ code: "too_many_projects" }));
+  });
+
   it("changes nothing when it refuses a request", async () => {
     const { body } = await send("POST", "/projects", { requestKey: "k9", files: [file("a.mp4")] });
     const huge = { ...file("big.mp4"), size: 5 * 1024 ** 3 };
