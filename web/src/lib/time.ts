@@ -21,6 +21,19 @@ export function formatDate(value: TimeValue, options: Intl.DateTimeFormatOptions
   return formatter.format(date);
 }
 
+const position = new Intl.DurationFormat("zh-CN", { style: "digital", hoursDisplay: "auto" });
+
+// formatPosition shows seconds into a film or song as 00:04, or 1:02:05 past
+// an hour; a fraction of a second is dropped, as a player's clock does.
+export function formatPosition(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  return position.format({
+    hours: Math.floor(whole / 3600),
+    minutes: Math.floor((whole % 3600) / 60),
+    seconds: whole % 60,
+  });
+}
+
 export function formatClock(value: TimeValue, seconds = false): string {
   return formatDate(value, {
     hour: "2-digit",

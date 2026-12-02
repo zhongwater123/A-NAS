@@ -17,7 +17,7 @@
   - 虚拟伙伴的动画池 `36492963e4112f55`（A-NAS-assets 固定副本，#445）。
   - Caddy 2.11.9 来自 A-NAS 软件源，另装了 `wireguard-tools`；互联网入口关闭（`/etc/a-nas/internet.env` 不存在），第一版暂缓（[决定](../decisions/2026-11-09-home-network-first.md)）。
 - AI 助手 V1：2026-11-19 由 `a-nas` 接管试用（[手册](../runbooks/enable-ai-assistant.md#从试用接管)），成员都能用。
-- 剪辑中心由 drop-in `montage-demo.conf` 只在本机打开（[手册](../runbooks/demo-montage-center.md)）；配乐分析[手动装](../runbooks/enable-montage-music.md)，不随 release 发布。
+- 剪辑中心由 drop-in `montage-demo.conf` 只在本机打开（[手册](../runbooks/demo-videocut-center.md)；部署 #669 改名后的版本时按手册换成 `videocut-demo.conf`）；配乐分析[手动装](../runbooks/enable-videocut-music.md)，不随 release 发布。
 - 照片打分模块以脚本装在本机（11-13 安装，12-01 更新，打分库版本 6，[手册](../runbooks/install-and-remove-photo-scoring.md)）。
 - 美学打分模型只供内部验收，单独装包（[美学打分](../architecture/photo-ai.md#美学打分)）；相册还没有调用它。
 - 手机直连热点：装有 `a-nas-hotspot-radio`；热点证书来自 Let's Encrypt，每天检查续期（[手册](../runbooks/prepare-experimental-nas-hotspot-radio.md#热点证书)）。
@@ -50,7 +50,7 @@
 6. 家庭局域网版的 NAS 侧（发现、配对、HTTPS）：等“开始做”（[决定](../decisions/2026-11-09-home-network-first.md)）。
 7. 硬盘用途 M3：更改冗余方式、移除硬盘（[规格](../specs/disk-roles-and-redundancy.md)）。
 8. 设备镜像：用存档密钥构建正式镜像，按[手册](../runbooks/build-device-image.md)写到真机试点；实验 NAS 改用镜像以 AI 助手 V1 验收通过为前提。
-9. 剪辑中心：allin1 版权待议；二次编辑的界面按新交互重做，先写新的 ADR 与规格（[#632](https://github.com/zhongwater123/A-NAS/issues/632)），再拆 #596 的子 issue；导出与修改稿、重剪从修改稿出发两处要先定（[ADR 0039 的修订说明](../adr/0039-edit-montage-films-as-server-side-drafts-saved-as-new-versions.md#实现与后续修订2026-11-25)）；已有的服务端见[实施方案](../architecture/montage-center.md#出片后的二次编辑)。
+9. 剪辑中心：按 PRD v3 改版 Venus（[#689](https://github.com/zhongwater123/A-NAS/issues/689)，[ADR 0041](../adr/0041-edit-venus-films-on-one-timeline-per-project.md)）；契约、外壳与 M7-1 样板已就绪（[#694](https://github.com/zhongwater123/A-NAS/issues/694)、[#695](https://github.com/zhongwater123/A-NAS/issues/695)、[#699](https://github.com/zhongwater123/A-NAS/issues/699)），下一步按[约定](../../web/src/videocut/AGENTS.md)分模块做；接好生成、导出前勿用它部署实验 NAS（[原因](../architecture/videocut-center.md#venus-改版的网页结构)）；allin1 版权待议。
 10. 家庭待办：把实机验收项写进[已部署功能的验收手册](../runbooks/accept-features-on-experimental-nas.md)（[规格](../specs/family-todos.md)，#503）。
 11. 共享工作区：实机验收 M1（共享页面与 agent 修改），再做 M2 的批注与版本对比（[规格](../specs/shared-workspace.md)）。
 12. 墨水屏第一批（配对、客厅待办屏）：等[决定记录](../decisions/2026-11-27-eink-screens-first-batch.md)中的待定项定下再实现（[规格](../specs/eink-screens.md)，#503；定位与上线清单 #687）。

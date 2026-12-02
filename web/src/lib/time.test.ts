@@ -11,6 +11,7 @@ import {
   dueText,
   formatClock,
   formatDate,
+  formatPosition,
   isoDate,
   relativeTime,
   untilNextDay,
@@ -48,6 +49,15 @@ describe("date-only values", () => {
   it("tell how long until just after the next midnight", () => {
     expect(untilNextDay(new Date(2026, 0, 1, 23, 59), 60_000)).toBe(120_000);
     expect(untilNextDay(new Date(2026, 0, 1, 0, 0), 0)).toBe(86_400_000);
+  });
+});
+
+describe("a position in a film or song", () => {
+  it("shows minutes and seconds, hours only past an hour, and drops fractions", () => {
+    expect(formatPosition(0)).toBe("00:00");
+    expect(formatPosition(4.9)).toBe("00:04");
+    expect(formatPosition(65)).toBe("01:05");
+    expect(formatPosition(3725)).toBe("1:02:05");
   });
 });
 

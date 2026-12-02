@@ -16,15 +16,23 @@
 3. 涉及产品概念、领域命名或资源身份时，读 `CONTEXT.md`。
 4. 改下面“局部规则”中的目录前，读其中的 AGENTS.md；其余文档按“文档路由”只读与任务相关的。
 
+## 剪辑中心分支
+
+`videocut-center` 是剪辑小组的集成分支，本节只在这个分支上，合回 `main` 时删除。
+
+- 在本分支上判断现状按 `origin/videocut-center`。剪辑中心的功能分支从它拉，PR 目标选它（`gh pr create --base videocut-center`），不要选 `main`。
+- 改到剪辑中心以外的公共代码时，从 `main` 另拉分支，PR 目标选 `main`；研究用的改动放 `research/` 分支，不提 PR。
+- 提 PR 前运行检查命令，把公共代码填进 PR 描述。分类、命令与评审要求见[剪辑中心分支与公共代码](docs/development/videocut-center-branch.md)。
+
 ## 局部规则
 
 在那个目录必须遵守的约定。Claude Code 读其中的文件时自动加载；Codex 只加载从仓库根到会话启动目录这一路上的文件，所以在根目录启动时要自己去读。
 
-- [web/AGENTS.md](web/AGENTS.md)：Web 桌面。[api/AGENTS.md](api/AGENTS.md)：产品 API 契约。
+- [web/AGENTS.md](web/AGENTS.md)：Web 桌面。[web/src/videocut/AGENTS.md](web/src/videocut/AGENTS.md)：剪辑中心的网页，分头开发时各守的约定。[api/AGENTS.md](api/AGENTS.md)：产品 API 契约。
 - [deploy/AGENTS.md](deploy/AGENTS.md)：软件包、systemd 单元与设备镜像。
 - [internal/hostops/AGENTS.md](internal/hostops/AGENTS.md)：Host Agent 的 root 一侧，适用于 `.golangci.yml` 中 `host-agent` 规则列出的全部包。
 - [internal/files/AGENTS.md](internal/files/AGENTS.md)：文件服务与文件代理的客户端。[internal/appstore/AGENTS.md](internal/appstore/AGENTS.md)：应用中心与容器代理。
-- [internal/photos/AGENTS.md](internal/photos/AGENTS.md)：相册。[internal/montage/AGENTS.md](internal/montage/AGENTS.md)：剪辑中心（含 `ai/anas_montage`）。
+- [internal/photos/AGENTS.md](internal/photos/AGENTS.md)：相册。[internal/videocut/AGENTS.md](internal/videocut/AGENTS.md)：剪辑中心（含 `ai/anas_videocut`）。
 - [ai/AGENTS.md](ai/AGENTS.md)：Python 一侧的 AI Worker、评估与依赖锁。[ai/assistant/AGENTS.md](ai/assistant/AGENTS.md)：AI 助手 VNAS。
 
 ## 文档路由

@@ -38,7 +38,7 @@ export interface UploadItem extends PendingPhoto {
   completed?: number;
   liveStill?: boolean;
   // assetId is the photo or video the upload became; a MOV that completed a
-  // Live Photo became none (the montage center builds projects of these).
+  // Live Photo became none (VideoCut builds projects of these).
   assetId?: string;
   // uploadKey is the file's upload in the transfer center's queue: a file on
   // its own is sent resumably there, a Live Photo pair in one request here.

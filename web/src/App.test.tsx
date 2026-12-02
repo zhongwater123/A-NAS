@@ -812,30 +812,30 @@ describe("A-NAS v1.0.1 desktop", () => {
     expect(screen.queryByRole("button", { name: "打开照片打分" })).not.toBeInTheDocument();
   });
 
-  it("shows 剪辑中心 only while the device turns it on, and opens its empty project list", async () => {
-    serveDesktop({ montage: true });
+  it("shows 剪辑中心 only while the device turns it on, and opens its start page", async () => {
+    serveDesktop({ videocut: true });
     serveWindows();
     const user = userEvent.setup();
     const { unmount } = render(<App />);
     const icons = await screen.findAllByRole("button", { name: "打开剪辑中心" });
     await user.click(icons[0]);
-    expect(await screen.findByText("还没有项目")).toBeInTheDocument();
+    expect(await screen.findByText("还没有作品")).toBeInTheDocument();
     unmount();
 
-    serveDesktop({ montage: false });
+    serveDesktop({ videocut: false });
     render(<App />);
     await screen.findAllByRole("button", { name: "打开相册" });
     expect(screen.queryByRole("button", { name: "打开剪辑中心" })).not.toBeInTheDocument();
   });
 
   it("asks again whether 剪辑中心 is on when the page comes back into view", async () => {
-    serveDesktop({ montage: true });
+    serveDesktop({ videocut: true });
     serveWindows();
     // The first read fails as on a network error, which the contract does not describe.
     let failed = false;
     server.use(
       http.untyped.get(
-        `${window.location.origin}/api/v1/montage`,
+        `${window.location.origin}/api/v1/videocut`,
         () => {
           failed = true;
           return HttpResponse.error();
