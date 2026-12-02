@@ -11,6 +11,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
+import { APIError } from "../api/client";
+import { errorCodeText } from "../api/errorMessages";
 import { failureText } from "../transfers/model";
 import { type LocalUpload, transferStore, useTransfers } from "../transfers/store";
 import { addToAlbum, photoDestination, uploadPhoto, waitForPhotoUpload } from "./api";
@@ -62,6 +64,19 @@ const maxBytes = 256 * 1024 ** 2;
 const maxVideoBytes = 4 * 1024 ** 3;
 // Live Photo pairs sent at once; files on their own follow the queue's limit.
 const parallel = 2;
+// The library's import failures that sending the file again cannot help.
+const lastingFailures = new Set([
+  "unsupported_media_type",
+  "too_large",
+  "unreadable_media",
+  "invalid_motion_photo",
+  "validation_failed",
+]);
+// The photo API's own refusals of an upload read as the library's; the
+// queue's, as a lost connection, as the transfer center's.
+const libraryRefusals = new Set(["not_found", "forbidden", "too_large", "unsupported_media_type"]);
+const sendFailure = (code: string) =>
+  (libraryRefusals.has(code) ? errorCodeText(code, "photos") : undefined) ?? failureText(code);
 
 function refusal(file: File, motion: File | undefined, video: boolean | undefined) {
   if (!video && !accepted.has(file.type) && !/\.(jpe?g|png|heic|heif)$/i.test(file.name))
@@ -108,23 +123,21 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
     [],
   );
 
-  // follow waits for a queued file to be sent and asks the library what it
-  // became. It is not tied to the window: a photo sent after the window
-  // closed still goes into its album.
-  const follow = useCallback(
-    (item: UploadItem, uploadKey: string) =>
-      void (async () => {
-        const upload = await transferStore.settled(uploadKey);
-        if (upload?.phase !== "completed" || !upload.transferId) {
-          const error =
-            upload?.phase === "canceled" ? "已取消" : upload?.error ? failureText(upload.error.code) : "上传失败";
-          update(item.key, { state: "failed", error });
-          return;
-        }
+  // imported asks the library what a sent file became and adds it to its
+  // album. Closing the page before then is warned about, as an upload is.
+  const imported = useCallback(
+    (item: UploadItem, transferId: string) =>
+      transferStore.followUp(async () => {
         try {
-          const status = await waitForPhotoUpload(upload.transferId);
-          if (status.state === "failed") throw new Error(status.error?.message || "未能加入相册");
-          if (status.assetId) {
+          const status = await waitForPhotoUpload(transferId);
+          if (status.state === "failed") {
+            const code = status.error?.code ?? "internal_error";
+            update(item.key, {
+              state: "failed",
+              error: messageOf(new APIError(422, code, status.error?.message)),
+              lasting: lastingFailures.has(code),
+            });
+          } else if (status.assetId) {
             if (item.target.albumId) await addToAlbum(item.target.albumId, status.assetId);
             update(item.key, {
               state: "done",
@@ -136,8 +149,28 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
         } catch (caught) {
           update(item.key, { state: "failed", error: messageOf(caught) });
         }
-      })(),
+      }),
     [update],
+  );
+
+  // follow waits for a queued file to be sent and asks the library what it
+  // became. It is not tied to the window: a photo sent after the window
+  // closed still goes into its album, and so does one the transfer center
+  // sends again after it failed.
+  const follow = useCallback(
+    (item: UploadItem, uploadKey: string) =>
+      void (async () => {
+        for (;;) {
+          const upload = await transferStore.settled(uploadKey);
+          if (upload?.phase === "completed" && upload.transferId) return imported(item, upload.transferId);
+          const error =
+            upload?.phase === "canceled" ? "已取消" : upload?.error ? sendFailure(upload.error.code) : "上传失败";
+          update(item.key, { state: "failed", error });
+          if (!(await transferStore.reopened(uploadKey))) return;
+          update(item.key, { state: "uploading", error: undefined, progress: 0 });
+        }
+      })(),
+    [update, imported],
   );
 
   // enqueue hands files on their own to the transfer center's queue as one
@@ -314,16 +347,15 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
         return;
       }
       const upload = transferStore.getSnapshot().uploads.find((candidate) => candidate.key === item.uploadKey);
+      // Its follower goes on once the queue sends it again.
       if (upload && (upload.phase === "failed" || upload.phase === "canceled")) {
         transferStore.retry(upload.key);
-        update(key, { state: "uploading", error: undefined, progress: 0 });
-        follow(item, upload.key);
         return;
       }
       const [sent] = enqueue([item], item.target);
       update(key, sent);
     },
-    [items, update, follow, enqueue],
+    [items, update, enqueue],
   );
   const release = useEffectEvent(() => {
     for (const item of items) {
@@ -416,7 +448,7 @@ export function UploadTray({
                             : `已加入${item.target.label}`}
                 </small>
               </span>
-              {item.state === "failed" && !item.rejected && (
+              {item.state === "failed" && !item.rejected && !item.lasting && (
                 <button type="button" aria-label={`重试上传 ${item.name}`} onClick={() => onRetry(item.key)}>
                   <RotateCcw />
                 </button>

@@ -244,6 +244,7 @@ export class TransferStore {
   private userID?: string;
   private counter = 0;
   private watchers = 0;
+  private followUps = 0;
   private pollTimer?: ReturnType<typeof setTimeout>;
   private emitTimer?: ReturnType<typeof setTimeout>;
   private holdTimers = new Map<Hold, ReturnType<typeof setInterval>>();
@@ -304,12 +305,25 @@ export class TransferStore {
     };
   }
 
-  // unfinished counts this browser's uploads that closing the page would stop.
+  // unfinished counts this browser's uploads that closing the page would
+  // stop, and the work still to do in it after a file was sent (followUp).
   unfinished() {
     return (
       this.snapshot.uploads.filter((upload) => unfinishedPhases.includes(upload.phase)).length +
-      this.snapshot.external.filter((upload) => upload.phase === "running").length
+      this.snapshot.external.filter((upload) => upload.phase === "running").length +
+      this.followUps
     );
+  }
+
+  // followUp counts work this page does once a file was sent, as adding a
+  // photo to its album, among the uploads closing the page would stop.
+  async followUp<T>(work: () => Promise<T>): Promise<T> {
+    this.followUps += 1;
+    try {
+      return await work();
+    } finally {
+      this.followUps -= 1;
+    }
   }
 
   // enqueue queues files as one batch; choice answers its name conflicts in
@@ -399,6 +413,23 @@ export class TransferStore {
         const upload = this.find(key);
         if (upload && !settledPhases.includes(upload.phase)) return false;
         resolve(upload);
+        return true;
+      };
+      if (check()) return;
+      const stop = this.subscribe(() => {
+        if (check()) stop();
+      });
+    });
+  }
+
+  // reopened resolves true once a settled upload is sent again, as a retry
+  // in the transfer center does, and false once it is gone.
+  reopened(key: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const check = () => {
+        const upload = this.find(key);
+        if (upload && settledPhases.includes(upload.phase)) return false;
+        resolve(Boolean(upload));
         return true;
       };
       if (check()) return;
@@ -829,9 +860,6 @@ export class TransferStore {
     // A paused or canceled upload stopped on purpose.
     if (!upload || upload.phase !== "running") return;
     const failure = classifyUploadError(error);
-    // A destination refuses a file too large with 413, so a 507 on creating
-    // an upload there means a full volume, which may clear.
-    if (failure.kind === "toolarge" && upload.target.destination) failure.kind = "space";
     const reason: TransferFailure = { code: failure.code, message: failure.message };
     switch (failure.kind) {
       case "network":

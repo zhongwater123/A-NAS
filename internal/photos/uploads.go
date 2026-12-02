@@ -210,6 +210,15 @@ func (s *Service) UploadStatus(ctx context.Context, p Principal, id string) (Upl
 		if status.Offset, err = s.received(row.id); err != nil {
 			return UploadStatus{}, err
 		}
+		// Every byte arrived, but the import did not start, as when the
+		// service stopped right after the last part. tusd does not finish an
+		// upload whose offset is its size again, so asking about it does.
+		if status.Offset == row.size {
+			if err := s.FinishUpload(ctx, p, row.id); err != nil {
+				return UploadStatus{}, err
+			}
+			status.State = UploadImporting
+		}
 	case UploadFailed:
 		status.Error = &UploadFailure{Code: row.errorCode, Message: row.errorMessage}
 	case UploadDone:
@@ -344,18 +353,25 @@ func (s *Service) FinishUpload(ctx context.Context, p Principal, id string) erro
 }
 
 // importUpload imports a received upload as Upload imports one sent in a
-// single request, and records the result.
+// single request, and records the result. A new asset records the upload
+// done in the transaction that creates it (importReceived), so an import
+// that made one never reads as failed or interrupted, even when what comes
+// after it fails or the service stops.
 func (s *Service) importUpload(p Principal, row uploadRow) {
-	ctx := s.closed
-	result, err := s.importReceived(ctx, p, row)
+	result, err := s.importReceived(s.closed, p, row)
+	// The result is recorded even while closing.
+	ctx := context.WithoutCancel(s.closed)
 	now := formatTime(s.now())
 	if err != nil {
-		if ctx.Err() != nil {
-			// Closing; Open marks the upload interrupted.
+		if s.closed.Err() != nil {
+			// Closing; Open marks the upload interrupted unless it is done.
 			return
 		}
 		failure := importFailure(err)
-		if _, err := s.db.ExecContext(ctx, "UPDATE uploads SET state = 'failed', error_code = ?, error_message = ?, updated_at = ? WHERE id = ?",
+		if failure.Code == "internal_error" {
+			slog.Error("importing a photo upload failed", "upload", row.id, "error", err)
+		}
+		if _, err := s.db.ExecContext(ctx, "UPDATE uploads SET state = 'failed', error_code = ?, error_message = ?, updated_at = ? WHERE id = ? AND state = 'importing'",
 			failure.Code, failure.Message, now, row.id); err != nil {
 			s.logUploadError(row.id, err)
 		}
@@ -392,10 +408,19 @@ SELECT id FROM uploads WHERE user_id = ? AND state IN ('done', 'failed') ORDER B
 }
 
 func (s *Service) importReceived(ctx context.Context, p Principal, row uploadRow) (UploadResult, error) {
-	request := ImportRequest{LibraryID: row.libraryID, DirectoryID: row.directoryID, Name: row.name, ModifiedMS: row.modifiedMS, reuse: row.reuse}
-	// The library or directory may have changed while the bytes arrived.
+	request := ImportRequest{LibraryID: row.libraryID, DirectoryID: row.directoryID, Name: row.name, ModifiedMS: row.modifiedMS, reuse: row.reuse,
+		recorded: func(ctx context.Context, tx *sql.Tx, assetID string) error {
+			_, err := tx.ExecContext(ctx, "UPDATE uploads SET state = 'done', asset_id = ?, reused = 0, updated_at = ? WHERE id = ?",
+				assetID, formatTime(s.now()), row.id)
+			return err
+		}}
+	// The library or directory may have changed while the bytes arrived;
+	// then nothing will import them.
 	name, lib, err := s.importTarget(ctx, p, request)
 	if err != nil {
+		if removeErr := s.root.Remove(uploadPath(row.id)); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			return UploadResult{}, errors.Join(err, removeErr)
+		}
 		return UploadResult{}, err
 	}
 	staging := filepath.Join(stagingDir, s.randomHex()+".part")
@@ -443,6 +468,8 @@ func importFailure(err error) UploadFailure {
 		return UploadFailure{"forbidden", "this photo library item cannot be changed by you"}
 	case errors.Is(err, ErrInvalidName):
 		return UploadFailure{"validation_failed", err.Error()}
+	case errors.Is(err, ErrInvalidMotion):
+		return UploadFailure{"invalid_motion_photo", err.Error()}
 	case errors.Is(err, ErrUnsupportedType):
 		return UploadFailure{"unsupported_media_type", "支持 JPEG、PNG、HEIC 照片与 MP4、MOV 等常见视频；Live Photo 请同时选择照片与同名 MOV"}
 	case errors.Is(err, ErrTooLarge):

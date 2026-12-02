@@ -437,3 +437,66 @@ func TestConcurrentReusingUploadsMakeOneAsset(t *testing.T) {
 		t.Fatalf("assets %v, reused %d", assets, reused)
 	}
 }
+
+func TestAnUploadWhoseBytesAllArrivedImportsWhenAskedAbout(t *testing.T) {
+	ctx := context.Background()
+	c := newClock()
+	root := filepath.Join(t.TempDir(), "photos")
+	service := openService(t, root, c.Now)
+	private, _ := libraries(t, service, alice)
+	content := pngBytes(t, 0x44)
+	id, err := service.BeginUpload(ctx, alice, photos.UploadRequest{LibraryID: private.ID, Name: "late.png", Size: int64(len(content))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.WriteUpload(ctx, alice, id, 0, bytes.NewReader(content)); err != nil {
+		t.Fatal(err)
+	}
+	// The service stopped before the last part's answer started the import;
+	// tusd will not finish an upload whose offset is its size again.
+	_ = service.Close()
+	service = openService(t, root, c.Now)
+	if _, err := service.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.UploadStatus(ctx, alice, id)
+	if err != nil || status.State != photos.UploadImporting {
+		t.Fatalf("asked about: %+v, %v", status, err)
+	}
+	service.WaitUploads()
+	if status, err = service.UploadStatus(ctx, alice, id); err != nil || status.State != photos.UploadDone || status.AssetID == "" {
+		t.Fatalf("imported: %+v, %v", status, err)
+	}
+}
+
+func TestAnUploadWhoseDirectoryWentFailsAndDropsItsBytes(t *testing.T) {
+	ctx := context.Background()
+	service, _, root := newService(t)
+	private, _ := libraries(t, service, alice)
+	directory, err := service.CreateDirectory(ctx, alice, private.ID, "", "旅行")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := pngBytes(t, 0x45)
+	id, err := service.BeginUpload(ctx, alice, photos.UploadRequest{LibraryID: private.ID, DirectoryID: directory.ID, Name: "gone.png", Size: int64(len(content))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.WriteUpload(ctx, alice, id, 0, bytes.NewReader(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.DeleteDirectory(ctx, alice, directory.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.FinishUpload(ctx, alice, id); err != nil {
+		t.Fatal(err)
+	}
+	service.WaitUploads()
+	status, err := service.UploadStatus(ctx, alice, id)
+	if err != nil || status.State != photos.UploadFailed || status.Error.Code != "not_found" {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(root, "uploads")); len(entries) != 0 {
+		t.Fatalf("the failed upload left %d files", len(entries))
+	}
+}

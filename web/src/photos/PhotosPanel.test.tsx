@@ -281,6 +281,50 @@ describe("PhotosPanel timeline", () => {
   });
 });
 
+describe("PhotosPanel uploads the library refuses", () => {
+  it("says why an import failed, offers no retry that would fail again, and warns on closing until it is known", async () => {
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => undefined }),
+    );
+    serve({ timelines: mine(() => []) });
+    let answer: "importing" | "failed" = "importing";
+    server.use(
+      ...transfersHandlers().handlers,
+      http.get("/api/v1/photos/uploads/{uploadId}", ({ params, response }) =>
+        response(200).json(
+          answer === "importing"
+            ? { id: params.uploadId, state: "importing", offset: 3, size: 3, reused: false }
+            : {
+                id: params.uploadId,
+                state: "failed",
+                offset: 3,
+                size: 3,
+                reused: false,
+                error: { code: "unreadable_media", message: "video unreadable" },
+              },
+        ),
+      ),
+    );
+    transferStore.attach("user:alice");
+    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
+    const files = [new File(["mp4"], "clip.mp4", { type: "video/mp4" })];
+    fireEvent.dragEnter(dropArea(), { dataTransfer: { types: ["Files"], files } });
+    fireEvent.drop(dropArea(), { dataTransfer: { types: ["Files"], files } });
+
+    // Sent, but not imported yet: closing the page would lose the follow-up.
+    await waitFor(() => expect(transferStore.getSnapshot().uploads[0]?.phase).toBe("completed"));
+    expect(transferStore.unfinished()).toBe(1);
+    answer = "failed";
+    await userEvent.setup().click(await screen.findByRole("button", { name: "展开上传队列" }));
+    // In the timeline's preview and in the queue.
+    expect(await screen.findAllByText("视频无法读取，请选择未修改的原件", {}, { timeout: 3000 })).toHaveLength(2);
+    expect(transferStore.unfinished()).toBe(0);
+    expect(screen.queryByRole("button", { name: "重试上传 clip.mp4" })).toBeNull();
+  });
+});
+
 describe("PhotosPanel Live Photos", () => {
   it("says when a Live Photo arrived without its video and completes it with the MOV later", async () => {
     vi.stubGlobal(

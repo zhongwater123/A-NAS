@@ -222,6 +222,9 @@ export const getPhotoUpload = (uploadId: string, signal?: AbortSignal) =>
 const uploadResults = new QueryClient({
   defaultOptions: { queries: { retry: 2, refetchOnWindowFocus: false, refetchOnReconnect: true } },
 });
+// A retry pauses while the page is hidden or offline; only a mounted client
+// hears the page come back and goes on.
+uploadResults.mount();
 const settledUpload = (status?: PhotoUploadStatus) => status?.state === "done" || status?.state === "failed";
 export const photoUploadQuery = (uploadId: string) =>
   queryOptions({

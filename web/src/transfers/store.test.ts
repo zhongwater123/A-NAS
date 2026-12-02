@@ -246,7 +246,7 @@ describe("the upload queue", () => {
     expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
   });
 
-  it("tells destinations apart by metadata and holds for space when one is full", () => {
+  it("tells destinations apart by metadata and fails only the file that does not fit", () => {
     const library = (libraryId: string): UploadTarget => ({
       spaceId: "",
       spaceKind: "private",
@@ -263,10 +263,37 @@ describe("the upload queue", () => {
     // library's does not.
     tus.uploads[0].fail("POST", 404, "not_found");
     expect(phases()).toEqual(["failed", "running", "running", "failed", "running"]);
-    // 507 on creating an upload there is a full volume, not a file too large.
+    // 507 on creating an upload there is this file not fitting: the others
+    // go on.
     tus.uploads[1].fail("POST", 507, "insufficient_storage");
+    expect(store.getSnapshot().holds).toEqual([]);
+    expect(store.getSnapshot().uploads[1]).toMatchObject({ phase: "failed", error: { code: "file_too_large" } });
+    expect(phases()).toEqual(["failed", "failed", "running", "failed", "running"]);
+    // 507 on a part is the volume filling up: the queue waits for space.
+    tus.uploads[2].fail("PATCH", 507, "insufficient_storage");
     expect(store.getSnapshot().holds).toEqual(["space"]);
-    expect(store.getSnapshot().uploads[1]).toMatchObject({ phase: "waiting", hold: "space" });
+  });
+
+  it("tells a follower when a failed upload is sent again, and counts work left after sending", async () => {
+    store.enqueue([{ file: file("a.jpg") }], target);
+    const key = store.getSnapshot().uploads[0].key;
+    tus.uploads[0].fail("POST", 422, "validation_failed");
+    expect(phases()).toEqual(["failed"]);
+    const reopened = store.reopened(key);
+    store.retry(key);
+    expect(await reopened).toBe(true);
+    // Gone from the list, it is not sent again.
+    store.cancel(key);
+    const gone = store.reopened(key);
+    store.reset();
+    expect(await gone).toBe(false);
+
+    let finish = () => undefined as void;
+    const following = store.followUp(() => new Promise<void>((resolve) => (finish = resolve)));
+    expect(store.unfinished()).toBe(1);
+    finish();
+    await following;
+    expect(store.unfinished()).toBe(0);
   });
 
   it("pauses, resumes and cancels on the NAS as well", async () => {

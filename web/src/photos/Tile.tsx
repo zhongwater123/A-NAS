@@ -169,7 +169,12 @@ export function PendingTile({ box, onRetry }: { box: Box<PendingPhoto>; onRetry:
       ) : (
         <img src={item.url} alt={item.name} className={styles.loaded} draggable={false} />
       )}
-      {item.state === "failed" ? (
+      {item.state === "failed" && item.lasting ? (
+        <span className={styles.phPendingFailed}>
+          <CircleAlert />
+          <span>{item.error ?? "上传失败"}</span>
+        </span>
+      ) : item.state === "failed" ? (
         <button
           type="button"
           className={styles.phPendingFailed}
