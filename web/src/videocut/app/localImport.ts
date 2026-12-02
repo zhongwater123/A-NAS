@@ -22,6 +22,9 @@ import { importPool } from "./resources";
 
 export const MAX_FILES = 200;
 const REPORT_EVERY = 30_000;
+// 约N分钟 waits for 3 files read, or one read after 10 seconds: a first
+// short clip says little of the rest (2026-12-02 用户决定).
+const ESTIMATE_AFTER = { files: 3, seconds: 10 };
 
 export type ReadState = "waiting" | "reading" | "read" | "failed";
 
@@ -105,9 +108,9 @@ export function createLocalImport({
   let entries: Entry[] = [];
   let panel: string | undefined;
   let snapshot: Snapshot = { entries, minutesLeft: {} };
-  // When this tab started reading each project's waiting files, and how
-  // many it had read then.
-  const reading = new Map<string, { since: number; from: number; minutes?: number }>();
+  // When this tab started reading each project's waiting files, how many
+  // it had read then, and how many files it had: more (添加素材) start it again.
+  const reading = new Map<string, { since: number; from: number; files: number; minutes?: number }>();
   // The 重试 in flight, by entry: asked again, 重试 answers the same.
   const retrying = new Map<number, Promise<boolean>>();
   const listeners = new Set<() => void>();
@@ -132,11 +135,14 @@ export function createLocalImport({
       // Only files read count: one that failed at once says nothing of how
       // long the others take.
       const read = own.filter((e) => e.state === "read").length;
-      const base = reading.get(projectId) ?? { since: Date.now(), from: read };
+      const known = reading.get(projectId);
+      const base = known && own.length <= known.files ? known : { since: Date.now(), from: read, files: own.length };
+      base.files = own.length;
       reading.set(projectId, base);
       const done = read - base.from;
       const seconds = (Date.now() - base.since) / 1000;
-      if (done > 0 && seconds > 0) {
+      const enough = done >= ESTIMATE_AFTER.files || (done > 0 && seconds >= ESTIMATE_AFTER.seconds);
+      if (enough && seconds > 0) {
         const minutes = Math.max(1, Math.ceil(((seconds / done) * left) / 60));
         base.minutes = Math.min(base.minutes ?? minutes, minutes);
       }

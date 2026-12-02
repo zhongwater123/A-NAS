@@ -236,4 +236,16 @@ describe("the prepare page's files", () => {
     await waitFor(() => expect(fake.project(project.id).files[0].selected).toBe(true));
     expect(box("a.mov")).toBeChecked();
   });
+
+  it("keeps 开始生成 off while this tab has none of the files, until they are chosen again", async () => {
+    await prepare(["a.mov"]);
+    await waitFor(() => expect(start()).toBeEnabled());
+    // The reload: this tab's files are gone.
+    localImport.clear();
+    expect(await screen.findByText("这个标签页没有这些文件，开始生成前要重新选择")).toBeInTheDocument();
+    expect(start()).toBeDisabled();
+    picked.files = [video("a.mov")];
+    await userEvent.click(screen.getByRole("button", { name: "重新选择文件继续" }));
+    await waitFor(() => expect(start()).toBeEnabled());
+  });
 });

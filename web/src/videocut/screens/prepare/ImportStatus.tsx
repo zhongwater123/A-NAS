@@ -21,9 +21,7 @@ export function ImportStatus({ work }: { work: Project }) {
   // 重试 reads again what this tab has; a failed file it does not have is chosen again.
   const retryable = failed.filter((file) => files.entryOf(file)?.state === "failed");
   const missing = files.missing;
-  // A project this tab has none of the files of: they are wanted again,
-  // for the frames and the upload (重新选择文件继续).
-  const noneHere = files.entries.length === 0 && total > 0;
+  const noneHere = files.noneHere;
   const editable = work.state === "importing" || work.state === "pending";
 
   const rechoose = () =>

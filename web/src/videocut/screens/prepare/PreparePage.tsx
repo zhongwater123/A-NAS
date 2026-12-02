@@ -1,5 +1,5 @@
 import type { Project } from "../../api/client";
-import { useGenerate } from "../../app/features";
+import { useGenerate, useProjectFiles } from "../../app/features";
 import { useNav } from "../../app/nav";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages } from "../../ui/messages";
@@ -17,9 +17,12 @@ import { AspectPicker, FilmLength, MusicPicker, StylePicker } from "./Settings";
 export function PreparePage({ work }: { work: Project }) {
   const nav = useNav();
   const generate = useGenerate(work.id);
+  const { noneHere } = useProjectFiles(work);
   const allRead = work.state === "pending" && work.files.every((file) => file.read);
   const chosen = work.files.filter((file) => file.selected).length;
-  const ready = allRead && chosen > 0;
+  // Without the files in this tab there is nothing to upload: the top bar
+  // asks for them again (2026-12-02 用户决定).
+  const ready = allRead && chosen > 0 && !noneHere;
   return (
     <div className={styles.page}>
       <header className={styles.topBar}>

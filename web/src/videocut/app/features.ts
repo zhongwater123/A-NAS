@@ -241,8 +241,12 @@ export function useProjectFiles(work: Project) {
       toast(errorText(error, "videocut"));
       return undefined;
     });
+  const own = entries.filter((entry) => entry.projectId === work.id);
   return {
-    entries: entries.filter((entry) => entry.projectId === work.id),
+    entries: own,
+    // This tab has none of the project's files, as after a reload: they are
+    // wanted again for the upload (重新选择文件继续).
+    noneHere: own.length === 0 && work.fileCount > 0,
     minutesLeft: minutesLeft[work.id],
     entryOf,
     missing: missingFiles(work, entries),

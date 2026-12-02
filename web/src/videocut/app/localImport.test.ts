@@ -152,6 +152,59 @@ describe("reading files in the browser", () => {
     }
   });
 
+  it("waits for 3 files read before 约N分钟, and estimates again once files are added", async () => {
+    let now = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      // Each file is read when let go by name.
+      const gates = new Map<string, () => void>();
+      const metadata: Metadata = { duration: 8, width: 1920, height: 1080, takenAt: "2026-11-02T20:00:00+08:00" };
+      const reader = {
+        metadata: (file: File) => new Promise<Metadata>((go) => gates.set(file.name, () => go(metadata))),
+        frame: async () => new Blob(["jpeg"], { type: "image/jpeg" }),
+      };
+      const store = createLocalImport({ reader, run: (task) => task() });
+      stores.push(store);
+      const read = async (name: string) => {
+        await vi.waitFor(() => expect(gates.has(name)).toBe(true));
+        gates.get(name)?.();
+        await vi.waitFor(() =>
+          expect(store.getSnapshot().entries.find((e) => e.file.name === name)?.state).toBe("read"),
+        );
+      };
+      await store.addToPanel([video("seed.mov")]);
+      await read("seed.mov");
+      const { id } = await store.create();
+      const minutes = () => store.getSnapshot().minutesLeft[id];
+      await store.addToProject(
+        id,
+        Array.from({ length: 10 }, (_, i) => video(`${i}.mov`)),
+        100,
+      );
+      now = 1_000;
+      await read("0.mov");
+      // One short file read in a second says little of the 9 left.
+      expect(minutes()).toBeUndefined();
+      now = 3_000;
+      await read("1.mov");
+      await read("2.mov");
+      expect(minutes()).toBe(1);
+      // 添加素材: 100 more, estimated again from here.
+      await store.addToProject(
+        id,
+        Array.from({ length: 100 }, (_, i) => video(`more-${i}.mov`)),
+        100,
+      );
+      expect(minutes()).toBeUndefined();
+      now = 20_000;
+      await read("3.mov");
+      // One file in 17 seconds, 106 left.
+      expect(minutes()).toBe(31);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("reports a project only while it has files waiting to be read here", async () => {
     const { store, reader } = tab();
     await store.addToPanel([video("a.mov")]);
