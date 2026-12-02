@@ -46,7 +46,6 @@ const domains = {
     unreadable_media: "视频无法读取，请选择未修改的原件",
     invalid_motion_photo: "动态照片无效：视频须完整且不超过 30 秒",
     interrupted: "相册服务重启，这个文件没有导入完，请重新上传",
-    internal_error: "相册没能导入这个文件",
   },
   shares: {
     request_id_unavailable: "浏览器无法生成请求标识，请更新浏览器后重试。",

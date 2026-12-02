@@ -127,14 +127,17 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
   // album. Closing the page before then is warned about, as an upload is.
   const imported = useCallback(
     (item: UploadItem, transferId: string) =>
-      transferStore.followUp(async () => {
+      transferStore.followUp(async (signal) => {
         try {
-          const status = await waitForPhotoUpload(transferId);
+          const status = await waitForPhotoUpload(transferId, signal);
           if (status.state === "failed") {
             const code = status.error?.code ?? "internal_error";
             update(item.key, {
               state: "failed",
-              error: messageOf(new APIError(422, code, status.error?.message)),
+              error:
+                code === "internal_error"
+                  ? "相册没能导入这个文件"
+                  : messageOf(new APIError(422, code, status.error?.message)),
               lasting: lastingFailures.has(code),
             });
           } else if (status.assetId) {
@@ -147,6 +150,8 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
             });
           } else update(item.key, { state: "done", progress: 1, completed: status.completed?.length ?? 0 });
         } catch (caught) {
+          // The member signed out: what the library made of it is theirs.
+          if (signal.aborted) return;
           update(item.key, { state: "failed", error: messageOf(caught) });
         }
       }),

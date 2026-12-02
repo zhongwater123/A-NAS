@@ -294,6 +294,24 @@ describe("the upload queue", () => {
     finish();
     await following;
     expect(store.unfinished()).toBe(0);
+
+    // Signing out aborts what is left and stops counting it, even before
+    // the work notices.
+    let seen: AbortSignal | undefined;
+    let end = () => undefined as void;
+    const left = store.followUp((signal) => {
+      seen = signal;
+      return new Promise<void>((resolve) => (end = resolve));
+    });
+    expect(store.unfinished()).toBe(1);
+    store.reset();
+    expect(seen?.aborted).toBe(true);
+    expect(store.unfinished()).toBe(0);
+    end();
+    await left;
+    expect(store.unfinished()).toBe(0);
+    const next = store.followUp(async (signal) => signal.aborted);
+    expect(await next).toBe(false);
   });
 
   it("pauses, resumes and cancels on the NAS as well", async () => {

@@ -245,6 +245,8 @@ export class TransferStore {
   private counter = 0;
   private watchers = 0;
   private followUps = 0;
+  // following aborts the follow-ups of the member who signs out (reset).
+  private following = new AbortController();
   private pollTimer?: ReturnType<typeof setTimeout>;
   private emitTimer?: ReturnType<typeof setTimeout>;
   private holdTimers = new Map<Hold, ReturnType<typeof setInterval>>();
@@ -281,6 +283,9 @@ export class TransferStore {
   // reset stops everything, as when signing out.
   reset() {
     for (const upload of this.running.values()) void upload.abort(false);
+    this.following.abort();
+    this.following = new AbortController();
+    this.followUps = 0;
     this.running.clear();
     this.moved = { upload: 0, download: 0, batches: new Map() };
     this.meters = { upload: new RateMeter(), download: new RateMeter(), batches: new Map(), items: new Map() };
@@ -316,13 +321,15 @@ export class TransferStore {
   }
 
   // followUp counts work this page does once a file was sent, as adding a
-  // photo to its album, among the uploads closing the page would stop.
-  async followUp<T>(work: () => Promise<T>): Promise<T> {
+  // photo to its album, among the uploads closing the page would stop. Its
+  // signal aborts when the member signs out; the work then no longer counts.
+  async followUp<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const following = this.following;
     this.followUps += 1;
     try {
-      return await work();
+      return await work(following.signal);
     } finally {
-      this.followUps -= 1;
+      if (following === this.following) this.followUps -= 1;
     }
   }
 

@@ -323,6 +323,36 @@ describe("PhotosPanel uploads the library refuses", () => {
     expect(transferStore.unfinished()).toBe(0);
     expect(screen.queryByRole("button", { name: "重试上传 clip.mp4" })).toBeNull();
   });
+
+  it("stops asking about an import once the member signs out", async () => {
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => undefined }),
+    );
+    serve({ timelines: mine(() => []) });
+    let asked = 0;
+    server.use(
+      ...transfersHandlers().handlers,
+      http.get("/api/v1/photos/uploads/{uploadId}", ({ params, response }) => {
+        asked += 1;
+        return response(200).json({ id: params.uploadId, state: "importing", offset: 3, size: 3, reused: false });
+      }),
+    );
+    transferStore.attach("user:alice");
+    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
+    const files = [new File(["mp4"], "clip.mp4", { type: "video/mp4" })];
+    fireEvent.dragEnter(dropArea(), { dataTransfer: { types: ["Files"], files } });
+    fireEvent.drop(dropArea(), { dataTransfer: { types: ["Files"], files } });
+    await waitFor(() => expect(asked).toBeGreaterThan(0));
+    expect(transferStore.unfinished()).toBe(1);
+
+    transferStore.reset();
+    expect(transferStore.unfinished()).toBe(0);
+    const before = asked;
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    expect(asked).toBe(before);
+  });
 });
 
 describe("PhotosPanel Live Photos", () => {
