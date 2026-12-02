@@ -26,7 +26,7 @@ import {
 import { useToast } from "../ui/Toast";
 import { photoAlbum } from "./album";
 import { useLocked } from "./cutStore";
-import { keyOf, type LocalImport, localImport, MAX_FILES, missingFiles } from "./localImport";
+import { type LocalImport, localImport, MAX_FILES, missingFiles, useEntryOf } from "./localImport";
 import { venusUpload } from "./venusUpload";
 
 venusUpload.setAlbum(photoAlbum);
@@ -69,18 +69,48 @@ function useWorkMutation<T = void>(call: (input: T) => Promise<Project>) {
   return useMutation({ mutationFn: call, onSuccess: setWork });
 }
 
-/** 勾选 and 星标 (M3-3), saved as they change. */
+type SelectionChange = { fileId: string; selected?: boolean; starred?: boolean };
+
+// selected is a project with 勾选 and 星标 changed as the server will change them.
+const selected = (work: Project, changes: SelectionChange[]): Project => ({
+  ...work,
+  files: work.files.map((file) => {
+    const change = changes.find((c) => c.fileId === file.id);
+    return change ? { ...file, ...change } : file;
+  }),
+});
+
+/**
+ * 勾选 and 星标 (M3-3), saved as they change. The page shows a change at
+ * once, so a second click reads the first; only the answer to the last
+ * change in flight goes into the cache, and a refusal reads the project
+ * again for what the server has.
+ */
 export function useSelection(workId: string) {
   const toast = useToast();
-  const mutation = useWorkMutation((files: { fileId: string; selected?: boolean; starred?: boolean }[]) =>
-    updateSelection(workId, files),
-  );
+  const client = useQueryClient();
+  const setWork = useSetWork();
+  const mutationKey = ["videocut", "selection", workId];
+  const mutation = useMutation({
+    mutationKey,
+    mutationFn: (files: SelectionChange[]) => updateSelection(workId, files),
+    onMutate: async (files) => {
+      // A read in flight would put back what was there before the change.
+      await client.cancelQueries({ queryKey: keys.work(workId), exact: true });
+      client.setQueryData<Project>(keys.work(workId), (work) => work && selected(work, files));
+    },
+    // The change answered is still counted while its answer is handled.
+    onSuccess: (work) => {
+      if (client.isMutating({ mutationKey }) <= 1) setWork(work);
+    },
+    onError: () => client.invalidateQueries({ queryKey: keys.work(workId), exact: true }),
+  });
   return {
     select: (fileId: string, selected: boolean) => mutation.mutateAsync([{ fileId, selected }]),
     star: (fileId: string, starred: boolean) => mutation.mutateAsync([{ fileId, starred }]),
     // Several at once, all or none: a whole day, or a star that selects too.
     // A refusal, as a sixth star, is said here, never thrown at the page.
-    change: (files: { fileId: string; selected?: boolean; starred?: boolean }[]) =>
+    change: (files: SelectionChange[]) =>
       mutation.mutateAsync(files).then(
         () => undefined,
         (error: unknown) => toast(errorText(error, "videocut")),
@@ -203,16 +233,25 @@ export function useLocalImport() {
 export function useProjectFiles(work: Project) {
   const { entries, minutesLeft } = useLocalFiles();
   const setWork = useSetWork();
-  const own = entries.filter((entry) => entry.projectId === work.id);
+  const toast = useToast();
+  const entryOf = useEntryOf(entries, work.id);
+  // A refusal is said here, never thrown at the page: it hears undefined.
+  const said = <T>(run: Promise<T>): Promise<T | undefined> =>
+    run.catch((error: unknown) => {
+      toast(errorText(error, "videocut"));
+      return undefined;
+    });
   return {
-    entries: own,
+    entries: entries.filter((entry) => entry.projectId === work.id),
     minutesLeft: minutesLeft[work.id],
-    entryOf: (file: Project["files"][number]) =>
-      own.find((entry) => entry.key === keyOf(file, Date.parse(file.modifiedAt))),
+    entryOf,
     missing: missingFiles(work, entries),
-    add: (files: File[]) => localImport.addToProject(work.id, files, MAX_FILES - work.fileCount),
+    add: (files: File[]) => said(localImport.addToProject(work.id, files, MAX_FILES - work.fileCount)),
+    // Whether it read; asked again while it reads, it answers the same.
     retry: (key: string) => localImport.retry(key, work.id),
-    skip: (fileId: string, key = "") => localImport.skip(work.id, fileId, key).then(setWork),
+    // Whether the file was taken out.
+    skip: (fileId: string, key = "") =>
+      said(localImport.skip(work.id, fileId, key).then(setWork)).then((done) => done !== undefined),
     rechoose: (files: File[]) => localImport.rechoose(work, files),
   };
 }

@@ -120,6 +120,38 @@ describe("reading files in the browser", () => {
     });
   });
 
+  it("answers a 重试 asked again while it reads as the first, not as a failure", async () => {
+    const { store, reader } = tab();
+    await store.addToPanel([video("a.mov"), video("bad.mov")]);
+    await settled(store);
+    const { id } = await store.create();
+    reader.broken = false;
+    reader.held.add("bad.mov");
+    const key = store.getSnapshot().entries[1].key;
+    const first = store.retry(key, id);
+    const again = store.retry(key, id);
+    reader.letGo();
+    expect(await Promise.all([first, again])).toEqual([true, true]);
+  });
+
+  it("estimates from the files read, not from one that failed at once (约N分钟)", async () => {
+    // Each look at the clock is 100 ms on.
+    let now = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => (now += 100));
+    try {
+      const { store, reader } = tab();
+      const { id } = await store.addToPanel([video("seed.mov")]).then(() => settled(store).then(() => store.create()));
+      const names = Array.from({ length: 60 }, (_, i) => `${i}.mov`);
+      for (const name of names) reader.held.add(name);
+      await store.addToProject(id, [video("bad.mov"), ...names.map((name) => video(name))], 100);
+      // bad.mov failed at once: it says nothing of the 60 left.
+      await vi.waitFor(() => expect(store.getSnapshot().entries.some((e) => e.state === "failed")).toBe(true));
+      expect(store.getSnapshot().minutesLeft[id]).toBeUndefined();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("reports a project only while it has files waiting to be read here", async () => {
     const { store, reader } = tab();
     await store.addToPanel([video("a.mov")]);

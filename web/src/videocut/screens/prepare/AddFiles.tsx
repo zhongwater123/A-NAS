@@ -14,15 +14,13 @@ export function AddFiles({ work }: { work: Project }) {
   const files = useProjectFiles(work);
   const toast = useToast();
   if (work.state !== "importing" && work.state !== "pending") return null;
+  // A refusal is said by useProjectFiles.
   const add = (chosen: File[]) =>
-    files.add(chosen).then(
-      (added) => {
-        if (added.format) toast(messages.skippedFormat(added.format));
-        if (added.tooLarge) toast(messages.skippedLarge(added.tooLarge));
-        if (added.overLimit) toast(messages.reachedLimit(added.overLimit));
-      },
-      () => toast(messages.createFailed),
-    );
+    files.add(chosen).then((added) => {
+      if (added?.format) toast(messages.skippedFormat(added.format));
+      if (added?.tooLarge) toast(messages.skippedLarge(added.tooLarge));
+      if (added?.overLimit) toast(messages.reachedLimit(added.overLimit));
+    });
   return (
     <button
       type="button"

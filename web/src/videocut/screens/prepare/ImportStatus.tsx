@@ -18,6 +18,8 @@ export function ImportStatus({ work }: { work: Project }) {
   const read = work.filesRead;
   const minutes = files.minutesLeft;
   const failed = work.files.filter((file) => file.readFailed);
+  // 重试 reads again what this tab has; a failed file it does not have is chosen again.
+  const retryable = failed.filter((file) => files.entryOf(file)?.state === "failed");
   const missing = files.missing;
   // A project this tab has none of the files of: they are wanted again,
   // for the frames and the upload (重新选择文件继续).
@@ -26,21 +28,20 @@ export function ImportStatus({ work }: { work: Project }) {
 
   const rechoose = () =>
     chooseFiles({ accept: ACCEPT, multiple: true }, (chosen) => {
-      files.rechoose(chosen);
+      const { left } = files.rechoose(chosen);
+      if (left > 0) toast(messages.notInWork(left));
     });
   const retryAll = () =>
     Promise.all(
-      failed.map(async (file) => {
+      retryable.map(async (file) => {
         const entry = files.entryOf(file);
-        if (!entry) return;
-        if (!(await files.retry(entry.key))) toast(messages.unreadable(file.name));
+        if (entry && !(await files.retry(entry.key))) toast(messages.unreadable(file.name));
       }),
     );
-  const skipAll = (list: Project["files"]) =>
-    list.reduce<Promise<unknown>>(
-      (done, file) => done.then(() => files.skip(file.id, files.entryOf(file)?.key)),
-      Promise.resolve(),
-    );
+  // One at a time; the first refused stops the rest, and is said once.
+  const skipAll = async (list: Project["files"]) => {
+    for (const file of list) if (!(await files.skip(file.id, files.entryOf(file)?.key))) return;
+  };
 
   return (
     <section className={styles.status} aria-label={messages.importing(read, total)}>
@@ -62,9 +63,18 @@ export function ImportStatus({ work }: { work: Project }) {
       {editable && failed.length > 0 && (
         <p className={styles.statusLine}>
           <span className={styles.danger}>{messages.failedCount(failed.length)}</span>
-          <button type="button" className={styles.link} onClick={() => void retryAll()}>
-            {messages.retryFailed}
-          </button>
+          {retryable.length > 0 ? (
+            <button type="button" className={styles.link} onClick={() => void retryAll()}>
+              {messages.retryFailed}
+            </button>
+          ) : (
+            !noneHere &&
+            failed.some((file) => !files.entryOf(file)) && (
+              <button type="button" className={styles.link} onClick={rechoose}>
+                {messages.chooseAgain}
+              </button>
+            )
+          )}
           <button type="button" className={styles.link} onClick={() => void skipAll(failed)}>
             {messages.skipFailed}
           </button>

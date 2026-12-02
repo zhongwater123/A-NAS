@@ -200,7 +200,7 @@ function Thumb({
       {failed && editable && (
         <span className={styles.overlay}>
           {messages.readFailed}
-          {entry && (
+          {entry?.state === "failed" && (
             <button type="button" onClick={() => onRetry(entry.key)}>
               {messages.retryFailed}
             </button>

@@ -58,13 +58,13 @@ afterEach(() => {
 
 // prepare makes a project of files through the start page's list, as 下一步
 // does, and opens its prepare page.
-async function prepare(names: string[]): Promise<Project> {
+async function prepare(names: string[], poll = 30): Promise<Project> {
   await localImport.addToPanel(names.map(video));
   await waitFor(() =>
     expect(localImport.getSnapshot().entries.some((e) => e.state === "read" || e.state === "failed")).toBe(true),
   );
   const project = await localImport.create();
-  render(<VideoCutPanel poll={30} />);
+  render(<VideoCutPanel poll={poll} />);
   await userEvent.click(await screen.findByRole("button", { name: project.name }));
   await screen.findByRole("region", { name: "按天概览" });
   return project;
@@ -160,6 +160,14 @@ describe("the prepare page's files", () => {
     localImport.rechoose(fake.project(project.id), [video("a.mov")]);
     expect(await screen.findByText("1段没找到文件")).toBeInTheDocument();
     expect(start()).toBeDisabled();
+    // A file chosen again that the project does not have is said, not taken.
+    picked.files = [video("other.mov")];
+    await userEvent.click(
+      within(screen.getByText("1段没找到文件").parentElement as HTMLElement).getByRole("button", {
+        name: "重新选择文件",
+      }),
+    );
+    expect(await screen.findByText("1个文件不在这个作品里，没有加入")).toBeInTheDocument();
     await userEvent.click(
       within(screen.getByText("1段没找到文件").parentElement as HTMLElement).getByRole("button", { name: "跳过" }),
     );
@@ -175,5 +183,57 @@ describe("the prepare page's files", () => {
     expect(await screen.findByText("一个作品最多200段，1段没有加入")).toBeInTheDocument();
     await waitFor(() => expect(box("y.mov")).toBeChecked());
     expect(screen.queryByRole("checkbox", { name: "勾选 z.mov" })).toBeNull();
+  });
+
+  it("offers no 重试 while a file is read again, and says nothing failed once it reads", async () => {
+    reading.broken.add("bad-1.mov");
+    await prepare(["a.mov", "bad-1.mov"]);
+    const line = (await screen.findByText("1段导入失败")).parentElement as HTMLElement;
+    reading.broken.delete("bad-1.mov");
+    reading.held.add("bad-1.mov");
+    const [, onFrame] = screen.getAllByRole("button", { name: "重试" });
+    await userEvent.click(onFrame);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "重试" })).toBeNull());
+    expect(within(line).queryByRole("button", { name: "重新选择文件" })).toBeNull();
+    for (const go of reading.waiting.splice(0)) go();
+    await waitFor(() => expect(box("bad-1.mov")).toBeChecked());
+    expect(screen.queryByText("「bad-1.mov」无法读取，已取消勾选")).toBeNull();
+  });
+
+  it("says why 跳过 left the failed files, once", async () => {
+    reading.broken.add("bad-1.mov");
+    reading.broken.add("bad-2.mov");
+    const project = await prepare(["a.mov", "bad-1.mov", "bad-2.mov"]);
+    const line = (await screen.findByText("2段导入失败")).parentElement as HTMLElement;
+    server.use(
+      http.delete("/api/v1/videocut/projects/{projectId}/files/{fileId}", ({ response }) =>
+        response(409).json({ error: { code: "project_state", message: "x" } }),
+      ),
+    );
+    await userEvent.click(within(line).getByRole("button", { name: "跳过失败的段" }));
+    expect(await screen.findByText("作品的状态已经变化，页面已刷新")).toBeInTheDocument();
+    expect(screen.getAllByText("作品的状态已经变化，页面已刷新")).toHaveLength(1);
+    expect(fake.project(project.id).fileCount).toBe(3);
+  });
+
+  it("shows a click on 勾选 at once, so a second click undoes it (连点)", async () => {
+    const project = await prepare(["a.mov", "b.mov"], 60_000);
+    await waitFor(() => expect(box("a.mov")).toBeChecked());
+    // The server answers only when let go.
+    const held: (() => void)[] = [];
+    server.use(
+      http.patch("/api/v1/videocut/projects/{projectId}/selection", async () => {
+        await new Promise<void>((go) => held.push(go));
+        return undefined;
+      }),
+    );
+    await userEvent.click(box("a.mov"));
+    expect(box("a.mov")).not.toBeChecked();
+    await userEvent.click(box("a.mov"));
+    expect(box("a.mov")).toBeChecked();
+    await waitFor(() => expect(held).toHaveLength(2));
+    for (const go of held.splice(0)) go();
+    await waitFor(() => expect(fake.project(project.id).files[0].selected).toBe(true));
+    expect(box("a.mov")).toBeChecked();
   });
 });

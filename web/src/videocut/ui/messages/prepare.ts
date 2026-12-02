@@ -14,6 +14,7 @@ export const prepare = {
   missingCount: (n: number) => `${n}段没找到文件`,
   chooseAgain: "重新选择文件",
   chooseAgainToGo: "重新选择文件继续",
+  notInWork: (n: number) => `${n}个文件不在这个作品里，没有加入`,
   notHere: "这个标签页没有这些文件，开始生成前要重新选择",
   skip: "跳过",
   overview: (days: number, files: number, length: string) => `${days}天·${files}段·${length}`,
