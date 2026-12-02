@@ -55,3 +55,4 @@
 11. 共享工作区：实机验收 M1（共享页面与 agent 修改），再做 M2 的批注与版本对比（[规格](../specs/shared-workspace.md)）。
 12. 墨水屏第一批（配对、客厅待办屏）：等[决定记录](../decisions/2026-11-27-eink-screens-first-batch.md)中的待定项定下再实现（[规格](../specs/eink-screens.md)，#503；定位与上线清单 #687）。
 13. 后续能力：外部备份（[#27](https://github.com/zhongwater123/A-NAS/issues/27)，依赖 USB 存储 [#25](https://github.com/zhongwater123/A-NAS/issues/25) 或第二块硬盘）；账号数据导出（[#26](https://github.com/zhongwater123/A-NAS/issues/26)）；运行中热插拔与自动恢复；把密码校验与会话签发移到 Host Agent（[#98](https://github.com/zhongwater123/A-NAS/issues/98) 的 E01）。
+14. 低端参考机 RK3588（[里程碑](../releases/rk3588-arm64-milestone-2026-11-18.md)）：先写多架构 ADR，再从 `main` 重做 arm64 构建（[#712](https://github.com/zhongwater123/A-NAS/issues/712)）；板上触控、输入与联网待验收。
