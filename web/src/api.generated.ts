@@ -2806,7 +2806,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** 勾选 and 星标 (M3-3), saved as they change, while importing or pending (project_state, 409). A sixth star is too_many_stars (422); selecting or starring a file whose reading failed is validation_failed (400). Either changes nothing */
+        /** 勾选 and 星标 (M3-3), saved as they change, while importing or pending (project_state, 409). A starred file is always selected: starring selects it, and leaving it out unstars it; asking for both a star and leaving it out is validation_failed (400). A sixth star is too_many_stars (422); selecting or starring a file whose reading failed is validation_failed (400). Either changes nothing */
         patch: operations["updateVideoCutSelection"];
         trace?: never;
     };
@@ -9440,7 +9440,7 @@ export interface components {
             takenAt?: string;
             /** @description 勾选: chosen to be uploaded and made a film of. New files are, unless reading them failed. */
             selected: boolean;
-            /** @description 星标: the film puts it in. Five at most. */
+            /** @description 星标: the film puts it in. Five at most, and always selected. */
             starred: boolean;
             /**
              * @description done once its video is in the photo library and the project has it.

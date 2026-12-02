@@ -192,11 +192,15 @@ func (tx *Tx) DeleteOwnerVenusProjects(ctx context.Context, owner string) error 
 	return err
 }
 
-// VenusUnreported are the projects waiting for a 报到 (importing, pending
-// or uploading) whose last was at cutoff or before, as owner and id.
+// VenusUnreported are the projects waiting for a 报到 whose last was at
+// cutoff or before, as owner and id: importing or uploading ones, and
+// pending ones with a file not read yet. A pending one with every file
+// read needs none, and is left out, or each sweep would take it again.
 func (c *conn) VenusUnreported(ctx context.Context, cutoff time.Time) ([][2]string, error) {
-	rows, err := c.q.QueryContext(ctx, `SELECT owner_user_id, id FROM venus_projects
-		WHERE state IN ('importing', 'pending', 'uploading') AND reported_at <= ? ORDER BY reported_at`, sqlitedb.FormatTime(cutoff))
+	rows, err := c.q.QueryContext(ctx, `SELECT owner_user_id, id FROM venus_projects p
+		WHERE state IN ('importing', 'pending', 'uploading') AND reported_at <= ?
+			AND (state <> 'pending' OR EXISTS (SELECT 1 FROM venus_files f WHERE f.project_id = p.id AND NOT f.read))
+		ORDER BY reported_at`, sqlitedb.FormatTime(cutoff))
 	if err != nil {
 		return nil, err
 	}

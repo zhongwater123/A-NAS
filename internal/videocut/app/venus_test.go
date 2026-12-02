@@ -463,3 +463,32 @@ func TestAMemberKeepsAtMost999Projects(t *testing.T) {
 	}
 	e.create("user:alice", "more", more...)
 }
+
+func TestAStarredFileIsAlwaysSelected(t *testing.T) {
+	e := newVenusEnv(t)
+	project := e.create("user:alice", "k", localFile("a.mov", 2), localFile("b.mov", 2))
+	a, b := project.Files[0].ID, project.Files[1].ID
+	selection := func(changes ...app.VenusSelection) domain.VenusProject {
+		t.Helper()
+		project, err := e.store.SelectVenusFiles(t.Context(), "user:alice", project.ID, changes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return project
+	}
+	selection(choose(a, no(), nil))
+	// Starring an unselected file selects it.
+	project = selection(choose(a, nil, yes()))
+	if got := fileStates(project)[0]; got != [3]any{"a.mov", true, true} {
+		t.Fatalf("starred: %v", got)
+	}
+	// Leaving a starred file out unstars it, alone or with its day.
+	project = selection(choose(a, no(), nil), choose(b, no(), nil))
+	if got := fileStates(project); !slices.Equal(got, [][3]any{{"a.mov", false, false}, {"b.mov", false, false}}) {
+		t.Fatalf("left out: %v", got)
+	}
+	// Both at once cannot be.
+	if _, err := e.store.SelectVenusFiles(t.Context(), "user:alice", project.ID, []app.VenusSelection{choose(a, no(), yes())}); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("starred and left out: %v", err)
+	}
+}

@@ -132,6 +132,16 @@ describe("the prepare page's files", () => {
     expect(star("f.mov")).toHaveAttribute("aria-pressed", "false");
   });
 
+  it("unstars a starred file left out", async () => {
+    await prepare(["a.mov", "b.mov"]);
+    await waitFor(() => expect(box("a.mov")).toBeChecked());
+    await userEvent.click(star("a.mov"));
+    await waitFor(() => expect(star("a.mov")).toHaveAttribute("aria-pressed", "true"));
+    await userEvent.click(box("a.mov"));
+    await waitFor(() => expect(box("a.mov")).not.toBeChecked());
+    expect(star("a.mov")).toHaveAttribute("aria-pressed", "false");
+  });
+
   it("selects a whole day, and puts portrait files first on 竖拍", async () => {
     await prepare(["a.mov", "v-a.mov", "b2.mov"]);
     await waitFor(() => expect(box("b2.mov")).toBeChecked());

@@ -4861,7 +4861,7 @@ paths:
   /api/v1/videocut/projects/{projectId}/selection:
     patch:
       operationId: updateVideoCutSelection
-      summary: 勾选 and 星标 (M3-3), saved as they change, while importing or pending (project_state, 409). A sixth star is too_many_stars (422); selecting or starring a file whose reading failed is validation_failed (400). Either changes nothing
+      summary: '勾选 and 星标 (M3-3), saved as they change, while importing or pending (project_state, 409). A starred file is always selected: starring selects it, and leaving it out unstars it; asking for both a star and leaving it out is validation_failed (400). A sixth star is too_many_stars (422); selecting or starring a file whose reading failed is validation_failed (400). Either changes nothing'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -19609,7 +19609,7 @@ components:
           description: '勾选: chosen to be uploaded and made a film of. New files are, unless reading them failed.'
         starred:
           type: boolean
-          description: '星标: the film puts it in. Five at most.'
+          description: '星标: the film puts it in. Five at most, and always selected.'
         upload:
           type: string
           enum:

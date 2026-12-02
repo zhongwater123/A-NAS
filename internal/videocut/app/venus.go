@@ -485,13 +485,18 @@ func (p *venusProject) dropFiles(drop func(db.VenusFileRow) bool) {
 }
 
 // SelectVenusFiles changes 勾选 and 星标 (M3-3), all or none. A file whose
-// reading failed is never selected or starred.
+// reading failed is never selected or starred. A starred file is always
+// selected, since the film puts it in: starring selects it, and leaving it
+// out unstars it. Asking for both a star and leaving it out is invalid.
 func (s *Store) SelectVenusFiles(ctx context.Context, owner, id string, changes []VenusSelection) (domain.VenusProject, error) {
 	if len(changes) == 0 || len(changes) > domain.MaxVenusFiles {
 		return domain.VenusProject{}, domain.ErrInvalid
 	}
 	for _, change := range changes {
 		if change.FileID == "" || change.Selected == nil && change.Starred == nil {
+			return domain.VenusProject{}, domain.ErrInvalid
+		}
+		if change.Starred != nil && *change.Starred && change.Selected != nil && !*change.Selected {
 			return domain.VenusProject{}, domain.ErrInvalid
 		}
 	}
@@ -513,6 +518,13 @@ func (s *Store) SelectVenusFiles(ctx context.Context, owner, id string, changes 
 			}
 			if change.Starred != nil {
 				file.Starred = *change.Starred
+			}
+			// The server keeps 星标 within 勾选, whatever the page sends.
+			if change.Starred != nil && *change.Starred {
+				file.Selected = true
+			}
+			if change.Selected != nil && !*change.Selected {
+				file.Starred = false
 			}
 		}
 		stars := 0

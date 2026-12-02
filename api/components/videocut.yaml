@@ -85,7 +85,7 @@ schemas:
       height: { type: integer, minimum: 1 }
       takenAt: { type: string, format: date-time }
       selected: { type: boolean, description: "勾选: chosen to be uploaded and made a film of. New files are, unless reading them failed." }
-      starred: { type: boolean, description: "星标: the film puts it in. Five at most." }
+      starred: { type: boolean, description: "星标: the film puts it in. Five at most, and always selected." }
       upload: { type: string, enum: [none, done], description: "done once its video is in the photo library and the project has it." }
       assetId: { type: string, description: "The photo library's video, once uploaded." }
       analysis: { type: string, enum: [none, running, done, skipped] }

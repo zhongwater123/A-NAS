@@ -60,8 +60,8 @@ export function DayOverview({ work }: { work: Project }) {
   const save = (changes: { fileId: string; selected?: boolean; starred?: boolean }[]) => selection.change(changes);
   const star = (file: ProjectFile) => {
     if (!file.starred && stars >= MAX_STARS) return toast(messages.tooManyStars);
-    // A star selects its file too (星标自动勾选).
-    void save([{ fileId: file.id, starred: !file.starred, ...(file.starred ? {} : { selected: true }) }]);
+    // The server selects a file it stars, and unstars one left out (星标自动勾选).
+    void save([{ fileId: file.id, starred: !file.starred }]);
   };
   const toggle = (orientation: Orientation) => setFirst((now) => (now === orientation ? undefined : orientation));
 
