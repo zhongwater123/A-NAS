@@ -36,7 +36,14 @@ export interface ActivityFilters {
   q: string;
 }
 
-export const listActivity = (filters: ActivityFilters, before?: string, limit = 50, signal?: AbortSignal) =>
+interface LogRead {
+  before?: string;
+  since?: string;
+  limit: number;
+  signal?: AbortSignal;
+}
+
+export const listActivity = (filters: ActivityFilters, { before, since, limit, signal }: LogRead) =>
   call(
     client.GET("/api/v1/activity", {
       params: {
@@ -44,7 +51,7 @@ export const listActivity = (filters: ActivityFilters, before?: string, limit = 
           limit,
           category: filters.category,
           actor: filters.actor || undefined,
-          since: sinceOf(filters.range),
+          since,
           q: filters.q.trim() || undefined,
           before,
         },
@@ -81,9 +88,7 @@ export interface SystemLogFilters {
 
 export const listSystemLogs = (
   filters: SystemLogFilters,
-  cursor: { before?: string; after?: string } = {},
-  limit = 200,
-  signal?: AbortSignal,
+  { before, after, since, limit, signal }: LogRead & { after?: string },
 ) =>
   call(
     client.GET("/api/v1/system-logs", {
@@ -92,10 +97,10 @@ export const listSystemLogs = (
           limit,
           service: filters.service,
           level: filters.level,
-          since: sinceOf(filters.range),
+          since,
           q: filters.q.trim() || undefined,
-          before: cursor.before || undefined,
-          after: cursor.after || undefined,
+          before,
+          after,
         },
       },
       signal,

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Session } from "../../api.generated";
 import { type LogsOptions, logsHandlers } from "../../test/handlers/logs";
-import { server } from "../../test/server";
+import { apiError, http, server } from "../../test/server";
 import type { ActivityEvent, SystemLogEntry } from "./api";
 import { forgetRememberedFilters } from "./common";
 import { LogsSection } from "./LogsSection";
@@ -150,8 +150,22 @@ function serve(options: Omit<LogsOptions, "users"> = {}) {
 const sentence = (text: string) => (_: string, element: Element | null) =>
   element?.textContent === text && !Array.from(element.children).some((child) => child.textContent === text);
 
+function captureDownloads() {
+  const blobs: Blob[] = [];
+  URL.createObjectURL ??= () => "blob:test";
+  URL.revokeObjectURL ??= () => {};
+  vi.spyOn(URL, "createObjectURL").mockImplementation((file) => {
+    if (!("arrayBuffer" in file)) throw new Error("expected a log file");
+    blobs.push(file);
+    return "blob:export";
+  });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  return { blobs, click };
+}
+
 beforeEach(() => forgetRememberedFilters());
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -232,25 +246,84 @@ describe("activity log", () => {
     expect(screen.getByRole("radio", { name: "全部" }).getAttribute("aria-checked")).toBe("true");
   });
 
+  it("stops automatic pagination on error and lets the reader retry manually", async () => {
+    const observe = vi.fn();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        observe = observe;
+        disconnect() {}
+      },
+    );
+    let fail = true;
+    serve();
+    server.use(
+      http.get("/api/v1/activity", ({ request, response }) => {
+        if (!new URL(request.url).searchParams.has("before"))
+          return response(200).json({ items: [activity[0]], next: "page-2", scope: "all" });
+        if (fail) return response(400).json(apiError("bad_request"));
+        return response(200).json({ items: [older], scope: "all" });
+      }),
+    );
+    try {
+      const user = userEvent.setup();
+      render(<LogsSection session={admin} />);
+      await waitFor(() => expect(observe).toHaveBeenCalledTimes(1));
+      await user.click(screen.getByRole("button", { name: "加载更早的记录" }));
+      await screen.findByText(/无法读取活动记录/);
+      expect(observe).toHaveBeenCalledTimes(1);
+      fail = false;
+      await user.click(screen.getByRole("button", { name: "加载更早的记录" }));
+      await screen.findByText("没有更早的记录了");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the lower time bound and all unavailable sources across history pages, then resets on refresh", async () => {
+    let refreshed = false;
+    const sent = serve({
+      activity: (params) =>
+        params.has("before")
+          ? { items: [older], unavailable: ["family"], scope: "all" }
+          : { items: [activity[0]], next: "older", unavailable: refreshed ? [] : ["photo"], scope: "all" },
+    });
+    const user = userEvent.setup();
+    render(<LogsSection session={admin} />);
+    await screen.findByRole("region", { name: /^今天/ });
+    await user.selectOptions(screen.getByRole("combobox", { name: "时间范围" }), "近 1 小时");
+    await screen.findByRole("region", { name: /^今天/ });
+    const since = sent.activity.at(-1)?.get("since");
+    expect(since).toBeTruthy();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 60_000);
+    try {
+      await user.click(screen.getByRole("button", { name: "加载更早的记录" }));
+      await screen.findByText("没有更早的记录了");
+      expect(sent.activity.at(-1)?.get("since")).toBe(since);
+      expect(screen.getByText("相册、家庭中心的活动暂时无法读取，其余记录照常显示。")).toBeTruthy();
+      refreshed = true;
+      await user.click(screen.getByRole("button", { name: "刷新活动记录" }));
+      await waitFor(() => expect(screen.queryByText(/的活动暂时无法读取/)).toBeNull());
+      expect(sent.activity.at(-1)?.get("since")).not.toBe(since);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("exports the filtered records as CSV that Excel opens", async () => {
     serve({
       activity: (params) =>
-        params.get("before") ? { items: [older], scope: "all" } : { items: activity, next: "cursor-1", scope: "all" },
+        params.get("before")
+          ? { items: [older], scope: "all" }
+          : { items: activity, next: "cursor-1", scope: "all", unavailable: ["photo"] },
     });
-    const blobs: Blob[] = [];
-    Object.defineProperty(URL, "createObjectURL", {
-      configurable: true,
-      value: (blob: Blob) => {
-        blobs.push(blob);
-        return "blob:export";
-      },
-    });
-    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => undefined });
+    const { blobs } = captureDownloads();
     const user = userEvent.setup();
     render(<LogsSection session={admin} />);
     await screen.findByRole("region", { name: /^今天/ });
     await user.click(screen.getByRole("button", { name: "导出" }));
-    expect(await screen.findByText("已导出 7 条记录。")).toBeTruthy();
+    expect(await screen.findByText("已导出 7 条记录。部分页面未能读取相册的活动。")).toBeTruthy();
     expect([...new Uint8Array(await blobs[0].arrayBuffer()).slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     const csv = await blobs[0].text();
     expect(csv).toContain('"时间","类别","成员","描述","来源","操作代码","对象类型","对象 ID","记录 ID"');
@@ -311,6 +384,133 @@ describe("system log", () => {
     expect(sent.systemLogs.at(-1)?.get("level")).toBe("error");
     await user.selectOptions(screen.getByRole("combobox", { name: "服务" }), "相册服务");
     await waitFor(() => expect(sent.systemLogs.at(-1)?.get("service")).toBe("photos"));
+  });
+
+  it("continues after an empty scan and retries a failed history page at the same cursor", async () => {
+    let attempts = 0;
+    const sent = serve({
+      systemLogs: (query) => {
+        if (!query.has("before"))
+          return { items: [], next: "scan-1", scannedThrough: today(0, 20), dataSource: "live" };
+        if (++attempts === 1) return new Error("temporarily unavailable");
+        return { items: systemLines, dataSource: "live" };
+      },
+    });
+    const user = userEvent.setup();
+    render(<LogsSection session={admin} />);
+    await user.click(screen.getByRole("tab", { name: "系统日志" }));
+    await screen.findByText(/已检查到/);
+    expect(screen.queryByText("暂时没有日志")).toBeNull();
+    expect((screen.getByRole("button", { name: "导出" }) as HTMLButtonElement).disabled).toBe(false);
+    await user.click(screen.getByRole("button", { name: "加载更早的日志" }));
+    await user.click(await screen.findByRole("button", { name: "重试" }));
+    await screen.findByText("已到最早的日志");
+    expect(within(screen.getByRole("log")).getAllByRole("listitem")).toHaveLength(3);
+    expect(sent.systemLogs.map((query) => query.get("before"))).toEqual([null, "scan-1", "scan-1"]);
+  });
+
+  it("exports matching lines beyond an empty scan with the selected service and a fixed time bound", async () => {
+    const now = Date.now();
+    let elapsed = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now + elapsed);
+    const { blobs, click } = captureDownloads();
+    try {
+      const sent = serve({
+        systemLogs: (query) => {
+          if (!query.has("before")) {
+            if (query.get("limit") === "500") elapsed = 60_000;
+            return { items: [], next: "search-older", scannedThrough: today(0, 20), dataSource: "live" };
+          }
+          return { items: [systemLines[0]], dataSource: "live" };
+        },
+      });
+      const user = userEvent.setup();
+      render(<LogsSection session={admin} />);
+      await user.click(screen.getByRole("tab", { name: "系统日志" }));
+      await user.selectOptions(screen.getByRole("combobox", { name: "服务" }), "相册服务");
+      await user.selectOptions(screen.getByRole("combobox", { name: "时间范围" }), "近 1 小时");
+      await screen.findByText(/已检查到/);
+      await user.click(screen.getByRole("button", { name: "导出" }));
+      await screen.findByText("已导出 1 行日志。");
+      const pages = sent.systemLogs.filter((query) => query.get("limit") === "500");
+      expect(pages.map((p) => p.get("before"))).toEqual([null, "search-older"]);
+      expect(pages.map((p) => p.get("service"))).toEqual(["photos", "photos"]);
+      expect(pages[0].get("since")).toBeTruthy();
+      expect(pages[1].get("since")).toBe(pages[0].get("since"));
+      expect(await blobs[0].text()).toContain('photo reconciliation failed error="read-only file system"');
+      expect(click).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(["取消导出", "切换分页", "更换筛选"])(
+    "aborts a pending export on %s without downloading a partial file",
+    async (action) => {
+      serve();
+      let requestSignal: AbortSignal | undefined;
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      server.use(
+        http.get("/api/v1/system-logs", async ({ request, response }) => {
+          if (new URL(request.url).searchParams.get("limit") === "500") {
+            requestSignal = request.signal;
+            await pending;
+          }
+          return response(200).json({ items: systemLines, dataSource: "live" });
+        }),
+      );
+      const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      try {
+        const user = userEvent.setup();
+        render(<LogsSection session={admin} />);
+        await user.click(screen.getByRole("tab", { name: "系统日志" }));
+        await screen.findByRole("log");
+        await user.click(screen.getByRole("button", { name: "导出" }));
+        await waitFor(() => expect(requestSignal).toBeDefined());
+        if (action === "切换分页") await user.click(screen.getByRole("tab", { name: "活动记录" }));
+        else if (action === "更换筛选") await user.click(screen.getByRole("radio", { name: "仅错误" }));
+        else await user.click(screen.getByRole("button", { name: "取消导出" }));
+        await waitFor(() => expect(requestSignal?.aborted).toBe(true));
+        await act(async () => {
+          release();
+        });
+        expect(download).not.toHaveBeenCalled();
+        expect(screen.queryByRole("button", { name: "取消导出" })).toBeNull();
+      } finally {
+        release();
+        download.mockRestore();
+      }
+    },
+  );
+
+  it("keeps the historical scan cursor when a live poll finds no lines", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const sent = serve({
+      systemLogs: (query) => {
+        if (query.get("before") === "scan-2") return { items: systemLines, dataSource: "live" };
+        return {
+          items: [],
+          next: query.has("before") ? "scan-2" : "scan-1",
+          scannedThrough: today(0, 20),
+          dataSource: "live",
+        };
+      },
+    });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<LogsSection session={admin} />);
+    await user.click(screen.getByRole("tab", { name: "系统日志" }));
+    await user.click(await screen.findByRole("button", { name: "加载更早的日志" }));
+    await user.click(screen.getByRole("switch", { name: "实时" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    await waitFor(() => expect(sent.systemLogs.length).toBeGreaterThanOrEqual(3));
+    await user.click(screen.getByRole("button", { name: "加载更早的日志" }));
+    await screen.findByRole("log");
+    expect(sent.systemLogs.map((query) => query.get("before"))).toEqual([null, "scan-1", null, "scan-2"]);
   });
 
   it("follows new lines while live is on", async () => {
