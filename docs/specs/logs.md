@@ -1,7 +1,7 @@
 # 日志
 
 状态：implemented
-更新时间：2026-11-30
+更新时间：2026-12-03
 
 ## 目标
 
@@ -103,6 +103,9 @@
 - 存储计划的生成、确认、开始执行与取消记在操作的管理员名下（如“你 确认了数据卷初始化计划”），按成员筛选时可以找到；计划过期、需要处理与完成由服务自己记录，记为系统任务。
 - 相册、家庭或共享工作区服务不可用或数据卷离线时，其余来源照常返回，列表上方提示对应类别的活动暂时无法读取；某个来源失败不影响其他来源。
 - 系统日志只经 Host Agent 读取（[ADR 0020](../adr/0020-read-service-logs-through-the-host-agent.md)）：产品服务只能按服务键名请求，Host Agent 以固定参数运行 `journalctl`，只匹配白名单中的单元；关键词在 Host Agent 中按纯文本匹配，不传给 `journalctl` 当作表达式。每行消息超过 16 KiB 时截断并标记。单次读取在 10 秒内结束，超时返回已读到的部分。
+- 同一轮翻页或导出沿用开始时的时间范围。刷新或更改筛选会重新计算时间范围。活动记录保留本轮各页报告的缺失来源；自动翻页读取失败后，可以手动继续。
+- 系统日志扫描到单次上限时，即使这一段没有匹配行，也可继续加载更早的日志或导出。加载更早的日志失败时，点击“重试”从失败的游标继续。
+- 两种导出都支持取消；切换日志分页、关闭窗口或更改筛选也会取消进行中的下载。分页游标重复时提示失败。活动记录导出遇到来源不可用时，仍可保存其余记录，完成提示列出受影响的来源。
 - Host Agent 不可用时，系统日志显示“无法读取系统日志”和“重试”，活动记录不受影响。
 - 新文件审计记录写入所在空间；部署前已有的记录在启动时按文件目录、回收站和快照补写空间。仍无法确定空间的旧记录对管理员一律按他人私有内容处理（不显示名称），除非操作者就是管理员本人。
 - 登录失败的记录没有频率限制；局域网中持续猜测密码会让 `control.db` 随之增长。
@@ -111,7 +114,7 @@
 ## 验收证据
 
 - Go：[活动记录合并与游标](../../internal/activity/activity_test.go)、[账号与登录记录](../../internal/accounts/activity_test.go)、[文件记录的空间与隐藏](../../internal/files/activity_test.go)、[相册活动](../../internal/photosapi/handler_test.go)、[活动记录 API](../../internal/httpapi/activity_test.go)、[系统日志 API](../../internal/httpapi/systemlogs_test.go)、[服务白名单与日志行解析](../../internal/systemlog/systemlog_test.go)、[journal 读取](../../internal/systemlog/journal/journal_test.go)、[Host Agent 系统日志接口](../../internal/hoststate/agent/rootagent/logs_test.go)。
-- React：[日志分区测试](../../web/src/settings/logs/LogsSection.test.tsx)、[描述与合并](../../web/src/settings/logs/describe.test.ts)、[导出中的公式单元格](../../web/src/settings/logs/common.test.ts)，以及[桌面测试](../../web/src/App.test.tsx)中桌面不再有“日志”图标。
+- React：[日志分区测试](../../web/src/settings/logs/LogsSection.test.tsx)、[导出分页与上限](../../web/src/settings/logs/logExport.test.ts)、[描述与合并](../../web/src/settings/logs/describe.test.ts)、[导出中的公式单元格](../../web/src/settings/logs/common.test.ts)，以及[桌面测试](../../web/src/App.test.tsx)中桌面不再有“日志”图标。
 - 系统测试：在 Debian 13 systemd 容器中以真实 Host Agent 单元读取产品服务日志，见[系统测试](../development/testing.md#系统测试)。
 - 本地门禁：`make check`。
 
