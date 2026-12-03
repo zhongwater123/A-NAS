@@ -9,12 +9,14 @@ import {
   type SystemLogEntry,
   type SystemLogFilters,
   type SystemLogService,
+  sinceOf,
   systemLogServices,
   type TimeRange,
   timeRanges,
 } from "./api";
-import { downloadText, exportLimit, fileStamp, SearchField, Select, useDebounced, useRemembered } from "./common";
+import { downloadText, fileStamp, SearchField, Select, useDebounced, useRemembered } from "./common";
 import { formatDateTime, fullTime, levelLabels, logTime } from "./describe";
+import { collectLogPages, useLogExport } from "./logExport";
 
 const pageSize = 200;
 const followInterval = 5000;
@@ -38,6 +40,7 @@ interface LogState {
   loading: boolean;
   loaded: boolean;
   error: string;
+  failedBefore?: string;
 }
 
 export function SystemLog() {
@@ -54,8 +57,8 @@ export function SystemLog() {
   const [following, setFollowing] = useState(false);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [exporting, setExporting] = useState<{ count: number } | undefined>();
-  const [notice, setNotice] = useState("");
+  const exporter = useLogExport(filters);
+  const since = useRef<string | undefined>(undefined);
   const controller = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
@@ -69,7 +72,15 @@ export function SystemLog() {
       controller.current = abort;
       setState((current) => ({ ...current, loading: true, error: "" }));
       try {
-        const page = await listSystemLogs(filters, { before }, pageSize, abort.signal);
+        const lowerBound = before ? since.current : sinceOf(filters.range);
+        const page = await listSystemLogs(filters, {
+          before,
+          since: lowerBound,
+          limit: pageSize,
+          signal: abort.signal,
+        });
+        if (abort.signal.aborted) return;
+        since.current = lowerBound;
         setState((current) => ({
           items: before ? [...current.items, ...page.items] : page.items,
           next: page.next,
@@ -84,13 +95,20 @@ export function SystemLog() {
           setFresh(new Set());
         }
       } catch (caught) {
-        if (caught instanceof DOMException && caught.name === "AbortError") return;
-        setState((current) => ({ ...current, loading: false, loaded: true, error: failure(caught) }));
+        if (abort.signal.aborted) return;
+        setState((current) => ({
+          ...current,
+          loading: false,
+          loaded: true,
+          failedBefore: before,
+          error: failure(caught),
+        }));
       }
     },
     [filters],
   );
   useEffect(() => {
+    setState({ items: [], simulated: false, loading: true, loaded: false, error: "" });
     void load();
     return () => controller.current?.abort();
   }, [load]);
@@ -106,8 +124,10 @@ export function SystemLog() {
       if (stateRef.current.loading) return;
       void (async () => {
         try {
-          const page = await listSystemLogs(filters, newest ? { after: newest } : {}, pageSize);
+          const page = await listSystemLogs(filters, { after: newest, since: sinceOf(filters.range), limit: pageSize });
           if (stopped) return;
+          // A quiet live poll must not rewind an unfinished scan of older history.
+          if (!newest && stateRef.current.next && !page.items.length && !page.overflow) return;
           if (page.overflow || !newest) {
             void load();
             return;
@@ -139,20 +159,17 @@ export function SystemLog() {
     setFilters({ range: "all", q: "" });
   };
 
-  const exportText = async () => {
-    setNotice("");
-    setExporting({ count: 0 });
-    try {
-      const lines: SystemLogEntry[] = [];
-      let before: string | undefined;
-      do {
-        const page = await listSystemLogs(filters, { before }, 500);
-        lines.push(...page.items);
-        before = page.next;
-        setExporting({ count: lines.length });
-      } while (before && lines.length < exportLimit);
-      const kept = lines.slice(0, exportLimit);
-      const body = kept
+  const exportText = () =>
+    exporter.run(async (signal, progress) => {
+      const since = sinceOf(filters.range);
+      const { items, truncated } = await collectLogPages<SystemLogEntry>(
+        (before, limit) => listSystemLogs(filters, { before, since, limit, signal }),
+        500,
+        signal,
+        progress,
+      );
+      signal.throwIfAborted();
+      const body = items
         .map((entry) => {
           const fields = Object.entries(entry.fields ?? {})
             .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
@@ -161,15 +178,13 @@ export function SystemLog() {
         })
         .join("\n");
       downloadText(`a-nas-system-log-${fileStamp()}.log`, `${body}\n`, "text/plain;charset=utf-8");
-      setNotice(
-        before ? `只导出了最新的 ${exportLimit.toLocaleString("zh-CN")} 行日志。` : `已导出 ${kept.length} 行日志。`,
-      );
-    } catch (caught) {
-      setNotice(`导出失败：${messageOf(caught)}`);
-    } finally {
-      setExporting(undefined);
-    }
-  };
+      return {
+        tone: "success",
+        text: truncated
+          ? `只导出了最新的 ${items.length.toLocaleString("zh-CN")} 行日志。`
+          : `已导出 ${items.length} 行日志。`,
+      };
+    });
 
   const serviceOptions: Array<{ id: SystemLogService | ""; label: string }> = [
     { id: "", label: "全部服务" },
@@ -216,12 +231,17 @@ export function SystemLog() {
           </button>
           <button
             className={styles.setBtn}
-            disabled={Boolean(exporting) || !state.items.length}
+            disabled={exporter.count !== undefined || (!state.items.length && !state.next)}
             onClick={() => void exportText()}
           >
             <Download />
-            {exporting ? `正在导出 ${exporting.count} 行…` : "导出"}
+            {exporter.count !== undefined ? `正在导出 ${exporter.count} 行…` : "导出"}
           </button>
+          {exporter.count !== undefined && (
+            <button className={styles.setBtn} onClick={exporter.cancel}>
+              取消导出
+            </button>
+          )}
         </div>
         <div className={styles.lgControls}>
           <Select
@@ -239,15 +259,15 @@ export function SystemLog() {
           <SearchField label="搜索系统日志" placeholder="消息或字段" value={text} onChange={setText} />
         </div>
       </div>
-      {notice && (
-        <Banner tone={notice.startsWith("导出失败") ? "error" : "success"} onClose={() => setNotice("")}>
-          {notice}
+      {exporter.notice && (
+        <Banner tone={exporter.notice.tone} onClose={exporter.dismiss}>
+          {exporter.notice.text}
         </Banner>
       )}
       {state.error && (
         <div className={`${styles.setBanner} ${styles.error} ${styles.lgRetry}`} role="alert">
           <span>无法读取系统日志：{state.error}</span>
-          <button className={styles.setBtn} onClick={() => void load()}>
+          <button className={styles.setBtn} onClick={() => void load(state.failedBefore)}>
             重试
           </button>
         </div>
@@ -257,7 +277,8 @@ export function SystemLog() {
           <span className="loader" />
         </div>
       ) : state.items.length === 0 ? (
-        !state.error && (
+        !state.error &&
+        !state.next && (
           <div className={`${styles.setCard} ${styles.lgEmpty}`}>
             <span className={`${styles.lgEmptyArt} ${styles.system}`}>
               <ServerCog />
@@ -297,7 +318,7 @@ export function SystemLog() {
           </ol>
         </>
       )}
-      {state.loaded && state.items.length > 0 && (
+      {state.loaded && (state.items.length > 0 || state.next) && (
         <div className={styles.lgFoot}>
           {state.scannedThrough && <span>已检查到 {formatDateTime(state.scannedThrough)}，更早的日志还没有检查。</span>}
           {state.next ? (

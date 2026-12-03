@@ -25,19 +25,11 @@ import {
   type ActivityEvent,
   type ActivityFilters,
   listActivity,
+  sinceOf,
   type TimeRange,
   timeRanges,
 } from "./api";
-import {
-  downloadText,
-  exportLimit,
-  fileStamp,
-  SearchField,
-  Select,
-  toCSV,
-  useDebounced,
-  useRemembered,
-} from "./common";
+import { downloadText, fileStamp, SearchField, Select, toCSV, useDebounced, useRemembered } from "./common";
 import {
   type ActivityGroup,
   categoryInfo,
@@ -52,6 +44,7 @@ import {
   type Part,
   plainText,
 } from "./describe";
+import { collectLogPages, useLogExport } from "./logExport";
 
 export interface LogsPreset {
   category: ActivityCategory;
@@ -105,8 +98,8 @@ export function ActivityLog({ session, preset }: { session: Session; preset?: Lo
   const [state, setState] = useState<LogState>({ items: [], unavailable: [], loading: true, loaded: false, error: "" });
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [users, setUsers] = useState<User[]>([]);
-  const [exporting, setExporting] = useState<{ count: number } | undefined>();
-  const [notice, setNotice] = useState("");
+  const exporter = useLogExport(filters);
+  const since = useRef<string | undefined>(undefined);
   const controller = useRef<AbortController | undefined>(undefined);
   const sentinel = useRef<HTMLDivElement>(null);
 
@@ -135,33 +128,44 @@ export function ActivityLog({ session, preset }: { session: Session; preset?: Lo
       controller.current = abort;
       setState((current) => ({ ...current, loading: true, error: "" }));
       try {
-        const page = await listActivity(filters, before, pageSize, abort.signal);
+        const lowerBound = before ? since.current : sinceOf(filters.range);
+        const page = await listActivity(filters, {
+          before,
+          since: lowerBound,
+          limit: pageSize,
+          signal: abort.signal,
+        });
+        if (abort.signal.aborted) return;
+        since.current = lowerBound;
         setState((current) => ({
           items: before ? [...current.items, ...page.items] : page.items,
           next: page.next,
-          unavailable: page.unavailable ?? [],
+          unavailable: before
+            ? [...new Set([...current.unavailable, ...(page.unavailable ?? [])])]
+            : (page.unavailable ?? []),
           loading: false,
           loaded: true,
           error: "",
         }));
         if (!before) setExpanded(new Set());
       } catch (caught) {
-        if (caught instanceof DOMException && caught.name === "AbortError") return;
+        if (abort.signal.aborted) return;
         setState((current) => ({ ...current, loading: false, loaded: true, error: messageOf(caught) }));
       }
     },
     [filters],
   );
   useEffect(() => {
+    setState({ items: [], unavailable: [], loading: true, loaded: false, error: "" });
     void load();
     return () => controller.current?.abort();
   }, [load]);
 
   // Scrolling to the end reads the next page, as the button does.
-  const { next, loading } = state;
+  const { next, loading, error } = state;
   useEffect(() => {
     const target = sentinel.current;
-    if (!target || !next || loading || typeof IntersectionObserver === "undefined") return;
+    if (!target || !next || loading || error || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) void load(next);
@@ -170,7 +174,7 @@ export function ActivityLog({ session, preset }: { session: Session; preset?: Lo
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [next, loading, load]);
+  }, [next, loading, error, load]);
 
   const groups = useMemo(() => groupActivity(state.items), [state.items]);
   const days = useMemo(() => {
@@ -198,22 +202,19 @@ export function ActivityLog({ session, preset }: { session: Session; preset?: Lo
     setFilters({ range: "all", q: "" });
   };
 
-  const exportCSV = async () => {
-    setNotice("");
-    setExporting({ count: 0 });
-    try {
-      const rows: ActivityEvent[] = [];
-      let before: string | undefined;
-      do {
-        const page = await listActivity(filters, before, 200);
-        rows.push(...page.items);
-        before = page.next;
-        setExporting({ count: rows.length });
-      } while (before && rows.length < exportLimit);
-      const kept = rows.slice(0, exportLimit);
+  const exportCSV = () =>
+    exporter.run(async (signal, progress) => {
+      const since = sinceOf(filters.range);
+      const { items, truncated, unavailable } = await collectLogPages<ActivityEvent>(
+        (before, limit) => listActivity(filters, { before, since, limit, signal }),
+        200,
+        signal,
+        progress,
+      );
+      signal.throwIfAborted();
       const table = [
         ["时间", "类别", "成员", "描述", "来源", "操作代码", "对象类型", "对象 ID", "记录 ID"],
-        ...kept.map((event) => {
+        ...items.map((event) => {
           const described = describeActivity(event, viewerId);
           return [
             fullTime(event.occurredAt),
@@ -229,15 +230,16 @@ export function ActivityLog({ session, preset }: { session: Session; preset?: Lo
         }),
       ];
       downloadText(`a-nas-activity-${fileStamp()}.csv`, toCSV(table), "text/csv;charset=utf-8");
-      setNotice(
-        before ? `只导出了最新的 ${exportLimit.toLocaleString("zh-CN")} 条记录。` : `已导出 ${kept.length} 条记录。`,
-      );
-    } catch (caught) {
-      setNotice(`导出失败：${messageOf(caught)}`);
-    } finally {
-      setExporting(undefined);
-    }
-  };
+      const result = truncated
+        ? `只导出了最新的 ${items.length.toLocaleString("zh-CN")} 条记录。`
+        : `已导出 ${items.length} 条记录。`;
+      if (unavailable.length)
+        return {
+          tone: "warning",
+          text: `${result}部分页面未能读取${unavailable.map((category) => unavailableLabels[category]).join("、")}的活动。`,
+        };
+      return { tone: "success", text: result };
+    });
 
   const actorOptions = [
     { id: "", label: "所有成员" },
@@ -278,12 +280,17 @@ export function ActivityLog({ session, preset }: { session: Session; preset?: Lo
           </button>
           <button
             className={styles.setBtn}
-            disabled={Boolean(exporting) || !state.items.length}
+            disabled={exporter.count !== undefined || !state.items.length}
             onClick={() => void exportCSV()}
           >
             <Download />
-            {exporting ? `正在导出 ${exporting.count} 条…` : "导出"}
+            {exporter.count !== undefined ? `正在导出 ${exporter.count} 条…` : "导出"}
           </button>
+          {exporter.count !== undefined && (
+            <button className={styles.setBtn} onClick={exporter.cancel}>
+              取消导出
+            </button>
+          )}
         </div>
         <div className={styles.lgControls}>
           {isAdmin && (
@@ -308,9 +315,9 @@ export function ActivityLog({ session, preset }: { session: Session; preset?: Lo
           />
         </div>
       </div>
-      {notice && (
-        <Banner tone={notice.startsWith("导出失败") ? "error" : "success"} onClose={() => setNotice("")}>
-          {notice}
+      {exporter.notice && (
+        <Banner tone={exporter.notice.tone} onClose={exporter.dismiss}>
+          {exporter.notice.text}
         </Banner>
       )}
       {state.unavailable.length > 0 && (
