@@ -75,6 +75,9 @@ export interface LocalUpload {
   // superseded holds the transfers it replaced, which belong to it.
   restarted?: boolean;
   superseded?: string[];
+  // refused holds why a destination would not take a file it received (refuse);
+  // a lasting refusal is one sending the file again cannot help.
+  refused?: { text: string; lasting: boolean };
   createdAt: number;
   finishedAt?: number;
 }
@@ -378,8 +381,25 @@ export class TransferStore {
   resume(key: string) {
     const upload = this.find(key);
     if (!upload || !["paused", "failed", "waiting"].includes(upload.phase)) return;
-    this.update(key, { phase: "queued", error: undefined, hold: undefined });
+    if (upload.refused?.lasting) return;
+    this.update(key, { phase: "queued", error: undefined, hold: undefined, refused: undefined });
     this.schedule();
+  }
+
+  // refuse fails a sent file its destination would not take, as the photo
+  // library refusing a video it cannot read. Sending it again starts over,
+  // since the destination keeps nothing of it; a lasting refusal offers none.
+  refuse(key: string, error: TransferFailure, text: string, lasting: boolean) {
+    const upload = this.find(key);
+    if (upload?.phase !== "completed" || !upload.target.destination) return;
+    this.update(key, {
+      phase: "failed",
+      error,
+      refused: { text, lasting },
+      transferId: undefined,
+      transferred: 0,
+      finishedAt: Date.now(),
+    });
   }
 
   // retry sends a failed or canceled upload again; a canceled one starts

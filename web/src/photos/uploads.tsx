@@ -125,22 +125,25 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
 
   // imported asks the library what a sent file became and adds it to its
   // album. Closing the page before then is warned about, as an upload is.
+  // It resolves true when the library refused the file: the transfer center
+  // then shows it failed, and may send it again.
   const imported = useCallback(
-    (item: UploadItem, transferId: string) =>
+    (item: UploadItem, uploadKey: string, transferId: string) =>
       transferStore.followUp(async (signal) => {
         try {
           const status = await waitForPhotoUpload(transferId, signal);
           if (status.state === "failed") {
             const code = status.error?.code ?? "internal_error";
-            update(item.key, {
-              state: "failed",
-              error:
-                code === "internal_error"
-                  ? "相册没能导入这个文件"
-                  : messageOf(new APIError(422, code, status.error?.message)),
-              lasting: lastingFailures.has(code),
-            });
-          } else if (status.assetId) {
+            const error =
+              code === "internal_error"
+                ? "相册没能导入这个文件"
+                : messageOf(new APIError(422, code, status.error?.message));
+            const lasting = lastingFailures.has(code);
+            update(item.key, { state: "failed", error, lasting });
+            transferStore.refuse(uploadKey, { code, message: status.error?.message ?? "" }, error, lasting);
+            return true;
+          }
+          if (status.assetId) {
             if (item.target.albumId) await addToAlbum(item.target.albumId, status.assetId);
             update(item.key, {
               state: "done",
@@ -151,9 +154,10 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
           } else update(item.key, { state: "done", progress: 1, completed: status.completed?.length ?? 0 });
         } catch (caught) {
           // The member signed out: what the library made of it is theirs.
-          if (signal.aborted) return;
+          if (signal.aborted) return false;
           update(item.key, { state: "failed", error: messageOf(caught) });
         }
+        return false;
       }),
     [update],
   );
@@ -167,10 +171,13 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
       void (async () => {
         for (;;) {
           const upload = await transferStore.settled(uploadKey);
-          if (upload?.phase === "completed" && upload.transferId) return imported(item, upload.transferId);
-          const error =
-            upload?.phase === "canceled" ? "已取消" : upload?.error ? sendFailure(upload.error.code) : "上传失败";
-          update(item.key, { state: "failed", error });
+          if (upload?.phase === "completed" && upload.transferId) {
+            if (!(await imported(item, uploadKey, upload.transferId))) return;
+          } else {
+            const error =
+              upload?.phase === "canceled" ? "已取消" : upload?.error ? sendFailure(upload.error.code) : "上传失败";
+            update(item.key, { state: "failed", error });
+          }
           if (!(await transferStore.reopened(uploadKey))) return;
           update(item.key, { state: "uploading", error: undefined, progress: 0 });
         }

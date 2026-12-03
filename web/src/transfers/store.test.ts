@@ -49,6 +49,7 @@ import { APIError } from "../api/client";
 import { transfersHandlers } from "../test/handlers/transfers";
 import { http, server } from "../test/server";
 import type { Transfer } from "./api";
+import { transferItems } from "./model";
 import { classifyUploadError, TransferStore, type UploadTarget } from "./store";
 
 const target: UploadTarget = {
@@ -244,6 +245,48 @@ describe("the upload queue", () => {
     expect(await store.settled(b.key)).toMatchObject({ phase: "canceled" });
     await vi.advanceTimersByTimeAsync(0);
     expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
+  });
+
+  it("fails a sent file its destination refused, and sends it again from the start unless that cannot help", async () => {
+    const photos: UploadTarget = {
+      spaceId: "",
+      spaceKind: "private",
+      folders: [],
+      parentId: "",
+      label: "相册 · 我的图库",
+      destination: { endpoint: "/api/v1/photos/uploads", metadata: { libraryId: "library:mine", directoryId: "" } },
+    };
+    store.enqueue([{ file: file("a.mp4") }, { file: file("b.mp4") }], photos);
+    const [a, b] = store.getSnapshot().uploads;
+    tus.uploads[0].created("up-a");
+    tus.uploads[1].created("up-b");
+    tus.uploads[0].options.onSuccess();
+    tus.uploads[1].options.onSuccess();
+    expect(phases()).toEqual(["completed", "completed"]);
+
+    // The library could not import a: the transfer center shows why.
+    store.refuse(
+      a.key,
+      { code: "internal_error", message: "the upload could not be imported" },
+      "相册没能导入这个文件",
+      false,
+    );
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "failed", transferId: undefined, transferred: 0 });
+    expect(transferItems(store.getSnapshot()).find((item) => item.name === "a.mp4")).toMatchObject({
+      status: "failed",
+      failure: "相册没能导入这个文件",
+    });
+    // Sending it again starts over: the library kept nothing of it.
+    store.resume(a.key);
+    expect(tus.uploads[2].options).toMatchObject({ endpoint: "/api/v1/photos/uploads", uploadUrl: null });
+    expect(store.getSnapshot().uploads[0].refused).toBeUndefined();
+
+    // b cannot be read at all: sending it again would fail the same way.
+    store.refuse(b.key, { code: "unreadable_media", message: "video unreadable" }, "视频无法读取", true);
+    store.resume(b.key);
+    store.resumeBatch(b.batch);
+    expect(store.getSnapshot().uploads[1]).toMatchObject({ phase: "failed", refused: { lasting: true } });
+    expect(tus.uploads).toHaveLength(3);
   });
 
   it("tells destinations apart by metadata and fails only the file that does not fit", () => {
