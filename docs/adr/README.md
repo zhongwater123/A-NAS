@@ -47,6 +47,7 @@ ADR 记录难以逆转、未来读者无法仅凭代码理解且存在真实权�
 - [0038：剪辑中心以独立服务运行，素材、基础分析与成片归相册，经项目授权访问](0038-keep-montage-media-in-the-photo-library.md)（修订 0011 决定 4、0016 决定 4、0024 决定 3、8 与 10）
 - [0039：剪辑中心出片后的二次编辑存为服务端的修改稿，改完另存新版本](0039-edit-montage-films-as-server-side-drafts-saved-as-new-versions.md)（修订剪辑中心规格的非目标）
 - [0040：共享工作区以独立服务运行，页面在无来源的沙箱里展示，成员的 agent 凭 Agent令牌经 MCP 修改](0040-let-members-agents-edit-shared-pages-through-agent-tokens.md)（proposed；新增第五种路由姿态 agent）
+- 0041：Venus 按 PRD v3 编辑：每个项目一条时间线，只撤一步，导出覆盖；成片存在项目里，删项目只删成片，原片留在相册（draft，PR #692：已合入 `videocut-center`，随剪辑中心合回 `main`）
 
 ## 格式
 
