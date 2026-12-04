@@ -8,7 +8,7 @@
 - 没接网线开机，或者 SMB 网卡迟迟拿不到 IPv4 地址时，Host Agent 不运行：每 2 秒重启一次，每次都在执行程序之前失败，日志为 `Failed to set up mount namespacing: /run/samba: No such file or directory`。
 - Host Agent 是产品里唯一的特权进程。它不运行时，文件、终端、存储与账号等经它完成的功能都不可用；桌面照常显示，API 的健康接口照常返回 200，所以只看画面会以为开机正常。直到网卡有了地址、smbd 启动后，Host Agent 下一次重启才成功。
 - [ADR 0031](../adr/0031-declare-host-dependencies-in-debian-packages.md) 决定 2 预期的是“没有网络时产品最多晚 20 秒可用”，SMB 以外的功能不受网络影响。
-- 与架构无关。2026-11-18 在 RK3588 板上没接网线重启时出现，当时只在板上加了 tmpfiles 规则，记录在 [PR #563](https://github.com/zhongwater123/A-NAS/pull/563) 分支的调查 `docs/investigations/2026-11-18-rk3588-offline-host-agent-start.md` 中（[PR #715](https://github.com/zhongwater123/A-NAS/pull/715) 把它带进 main）；产品单元没有改。x86 的 Experimental NAS 上也没有创建 `/run/samba` 的 tmpfiles 规则（2026-11-30 只读核对），它平时接着网线、smbd 照常启动，所以没出现过。
+- 与架构无关。2026-11-18 在 RK3588 板上没接网线重启时出现，当时只在板上加了 tmpfiles 规则，见[那次的调查](2026-11-18-rk3588-offline-host-agent-start.md)；产品单元没有改。x86 的 Experimental NAS 上也没有创建 `/run/samba` 的 tmpfiles 规则（2026-11-30 只读核对），它平时接着网线、smbd 照常启动，所以没出现过。
 
 ## 最小复现
 

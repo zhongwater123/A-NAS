@@ -55,6 +55,7 @@
 - [2026-11-10：Hermes 的固定提交怎么越过 gateway 运行时](2026-11-10-hermes-gateway-runtime.md)
 - [2026-11-13：VNAS 评分场景用哪个模型当评审](2026-11-13-assistant-eval-judge.md)
 - [2026-11-17：AI 助手 V1 的模型、开启范围、密钥与告知](2026-11-17-assistant-v1-cloud-model.md)
+- [2026-11-24：助手目录写满时，Hermes 的状态怎样不被拖垮](2026-11-24-assistant-hermes-state-under-quota.md)（pending）
 
 ### 桌面与设置
 
@@ -110,6 +111,7 @@
 - [2026-11-18：本机型不支持的功能在界面上隐藏还是标注](2026-11-18-unsupported-feature-display.md)（pending）
 - [2026-11-18：除硬件限制外，是否按档位区分功能](2026-11-18-deliberate-tiering.md)（pending）
 - [2026-11-18：低端设备上的 AI 功能：慢但完整还是关闭](2026-11-18-ai-on-low-tier.md)（pending）
+- [2026-11-18：RK3588 的开机显示使用五寸屏 A-NAS 控制台](2026-11-18-rk3588-boot-console.md)
 
 ### 发布与更新
 
