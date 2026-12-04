@@ -47,7 +47,7 @@ vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
 function serve(options: FilesOptions) {
   server.use(
     ...filesHandlers(options),
-    http.get("/api/v1/shares", ({ response }) => response(200).json({ items: [] })),
+    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
     http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
   );
 }

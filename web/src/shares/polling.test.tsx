@@ -1,9 +1,10 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 
-import { readCursors, sharesHandlers } from "../test/handlers/shares";
+import { memberShare, notice, readCursors, sharesHandlers } from "../test/handlers/shares";
 import { apiError, http, server } from "../test/server";
 import type { Share } from "./api";
 import { useThread } from "./Conversation";
@@ -29,6 +30,21 @@ async function tick(ms = 0) {
       await vi.advanceTimersByTimeAsync(10);
     });
   }
+}
+
+// page sets whether the browser shows the page; the queries read it when their
+// poll comes round.
+function page(state: DocumentVisibilityState) {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+}
+
+// paths records the path of each request the test makes from here on.
+function paths() {
+  const seen: string[] = [];
+  const track = ({ request }: { request: Request }) => seen.push(new URL(request.url).pathname);
+  server.events.on("request:start", track);
+  onTestFinished(() => server.events.removeListener("request:start", track));
+  return seen;
 }
 
 // queries gives a hook the query client SharesProvider gives the window.
@@ -123,9 +139,9 @@ it("stops mounted share-window requests when minimized and refreshes on restore"
   await tick();
   requests.length = 0;
   await tick(60_000);
-  // Desktop notifications remain available even while the window is closed.
-  expect(requests.filter((url) => !url.includes("/notifications") && !url.includes("direction="))).toEqual([]);
-  expect(requests.filter((url) => url.includes("direction="))).toHaveLength(4);
+  // Desktop notifications and the rail's count remain available while the window is closed.
+  expect(requests.filter((url) => !url.includes("/notifications") && !url.endsWith("/unread"))).toEqual([]);
+  expect(requests.filter((url) => url.endsWith("/unread"))).toHaveLength(2);
   rerender(panel(true));
   await tick();
   expect(requests.some((url) => url.endsWith("/s1"))).toBe(true);
@@ -166,34 +182,9 @@ it("refreshes desktop unread counts with the share window closed and no new noti
   let reads = 0;
   server.use(...sharesHandlers());
   server.use(
-    http.get("/api/v1/shares", ({ query, response }) => {
+    http.get("/api/v1/shares/unread", ({ response }) => {
       reads++;
-      return response(200).json({
-        items:
-          unread && query.get("direction") === "received"
-            ? [
-                {
-                  id: "s1",
-                  status: "published",
-                  createdAt: "2026-10-20T00:00:00Z",
-                  expiresAt: "2099-01-01T00:00:00Z",
-                  preparedBytes: 0,
-                  sender: { id: "alice", username: "Alice" },
-                  recipients: [
-                    {
-                      userId: "bob",
-                      readThrough: 0,
-                      senderReadThrough: 0,
-                      lastMessage: 1,
-                      saved: false,
-                      savedFiles: 0,
-                    },
-                  ],
-                  entries: [],
-                },
-              ]
-            : [],
-      });
+      return response(200).json({ received: unread ? 1 : 0, sent: 0 });
     }),
   );
   function Badge() {
@@ -217,4 +208,201 @@ it("refreshes desktop unread counts with the share window closed and no new noti
   } finally {
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
   }
+});
+
+it("keeps the last unread counts when the server answers counts outside the contract", async () => {
+  vi.useFakeTimers();
+  let malformed = false;
+  server.use(...sharesHandlers());
+  server.use(
+    // The contract has a number where the second answer has an object, which
+    // the rail would try to render.
+    http.untyped.get(`${window.location.origin}/api/v1/shares/unread`, () =>
+      HttpResponse.json(malformed ? { received: { count: 2 }, sent: 0 } : { received: 1, sent: 0 }),
+    ),
+  );
+  function Badge() {
+    return <output>{useShares().unread.received}</output>;
+  }
+  render(
+    <SharesProvider userId="bob" active={false} windowVisible={false} onOpen={() => undefined}>
+      <Badge />
+    </SharesProvider>,
+  );
+  await tick();
+  expect(screen.getByRole("status").textContent).toBe("1");
+  malformed = true;
+  await tick(30_000);
+  expect(screen.getByRole("status").textContent).toBe("1");
+});
+
+it("reads the open share and its save jobs again at once when the shares change", async () => {
+  vi.useFakeTimers();
+  server.use(...sharesHandlers({ received: [memberShare()] }));
+  function Refresh() {
+    const { refresh } = useShares();
+    return <button onClick={() => refresh()}>重新读取</button>;
+  }
+  render(
+    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
+      <SharesPanel />
+      <Refresh />
+    </SharesProvider>,
+  );
+  await tick();
+  fireEvent.click(screen.getByRole("button", { name: /计划.txt/ }));
+  await tick();
+  const requests = paths();
+  fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+  // Well inside the three seconds the share's own poll waits.
+  await tick();
+  expect(requests).toContain("/api/v1/shares/s1");
+  expect(requests).toContain("/api/v1/shares/s1/jobs");
+});
+
+it("sends a share's view receipt once, from the window in front, and again after a failed one", async () => {
+  vi.useFakeTimers();
+  let views = 0;
+  let fail = true;
+  server.use(...sharesHandlers({ received: [memberShare()] }));
+  server.use(
+    http.post("/api/v1/shares/{shareId}/view", ({ response }) => {
+      views++;
+      return fail
+        ? response("default").json(apiError("shares_unavailable"), { status: 503 })
+        : response(200).json(memberShare());
+    }),
+  );
+  const panel = (active: boolean) => (
+    <SharesProvider userId="bob" active={active} onOpen={() => undefined}>
+      <SharesPanel />
+    </SharesProvider>
+  );
+  const { rerender } = render(panel(false));
+  await tick();
+  fireEvent.click(screen.getByRole("button", { name: /计划.txt/ }));
+  await tick(3000);
+  expect(views).toBe(0);
+  rerender(panel(true));
+  await tick();
+  expect(views).toBe(1);
+  expect(screen.getByText("分享服务暂不可用，请稍后重试")).toBeTruthy();
+  fail = false;
+  await tick(3000);
+  expect(views).toBe(2);
+  expect(screen.queryByText("分享服务暂不可用，请稍后重试")).toBeNull();
+  await tick(9000);
+  expect(views).toBe(2);
+});
+
+it("stops reading notices while the page is hidden", async () => {
+  vi.useFakeTimers();
+  let reads = 0;
+  server.use(...sharesHandlers());
+  server.use(
+    http.get("/api/v1/shares/notifications", ({ response }) => {
+      reads++;
+      return response(200).json({ items: [] });
+    }),
+  );
+  render(
+    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
+      <div />
+    </SharesProvider>,
+  );
+  await tick();
+  expect(reads).toBe(1);
+  page("hidden");
+  onTestFinished(() => page("visible"));
+  await tick(20_000);
+  expect(reads).toBe(1);
+  page("visible");
+  await tick(5000);
+  expect(reads).toBe(2);
+});
+
+it("shows a failed notice read until it is closed or a read succeeds, and again when the next one fails", async () => {
+  vi.useFakeTimers();
+  let fail = true;
+  server.use(...sharesHandlers());
+  server.use(
+    http.get("/api/v1/shares/notifications", ({ response }) =>
+      fail
+        ? response("default").json(apiError("shares_unavailable"), { status: 503 })
+        : response(200).json({ items: [] }),
+    ),
+  );
+  render(
+    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
+      <div />
+    </SharesProvider>,
+  );
+  const failure = "分享通知暂不可用：分享服务暂不可用，请稍后重试";
+  await tick();
+  expect(screen.getByText(failure)).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("关闭通知错误"));
+  expect(screen.queryByText(failure)).toBeNull();
+  await tick(5000);
+  expect(screen.getByText(failure)).toBeTruthy();
+  fail = false;
+  await tick(5000);
+  expect(screen.queryByText(failure)).toBeNull();
+});
+
+it("counts every notice of a long absence in its conversation's one toast", async () => {
+  vi.useFakeTimers();
+  let notices: ReturnType<typeof notice>[] = [];
+  // No list holds s1 or s2, so the toasts keep their plain wording.
+  server.use(...sharesHandlers());
+  server.use(
+    http.get("/api/v1/shares/notifications", ({ query, response }) => {
+      const after = Number(query.get("after"));
+      return response(200).json({ items: notices.filter((item) => item.id > after).slice(0, 100) });
+    }),
+  );
+  render(
+    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
+      <div />
+    </SharesProvider>,
+  );
+  await tick();
+  notices = [
+    ...Array.from({ length: 101 }, (_, index) => notice(index + 1, { messageId: index + 1 })),
+    notice(102, { shareId: "s2", kind: "share" }),
+  ];
+  await tick(5000);
+  expect(screen.getAllByLabelText("关闭分享通知")).toHaveLength(2);
+  expect(screen.getByText("101 条")).toBeTruthy();
+  expect(localStorage.getItem("anas:shares:notifications:bob")).toBe("102");
+});
+
+it("reads the notice backlog again after a failed page, still without a toast for each notice", async () => {
+  vi.useFakeTimers();
+  let fail = true;
+  const key = "anas:shares:notifications:bob";
+  server.use(
+    ...sharesHandlers({
+      notices: Array.from({ length: 101 }, (_, index) => notice(index + 1, { shareId: `s${index}`, kind: "share" })),
+    }),
+  );
+  server.use(
+    // The second page fails once; the others pass on to sharesHandlers.
+    http.get("/api/v1/shares/notifications", ({ query, response }) => {
+      if (!fail || query.get("after") !== "100") return;
+      fail = false;
+      return response("default").json(apiError("shares_unavailable"), { status: 503 });
+    }),
+  );
+  render(
+    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
+      <div />
+    </SharesProvider>,
+  );
+  await tick();
+  expect(screen.getByText(/分享通知暂不可用/)).toBeTruthy();
+  expect(localStorage.getItem(key)).toBeNull();
+  await tick(5000);
+  expect(localStorage.getItem(key)).toBe("101");
+  expect(screen.queryByText(/分享通知暂不可用/)).toBeNull();
+  expect(screen.queryByLabelText("关闭分享通知")).toBeNull();
 });

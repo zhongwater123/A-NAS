@@ -1474,6 +1474,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/shares/unread": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count the received and sent shares with news for the signed-in member
+         * @description A received share still open and not yet opened, or messages past the member's read cursor in one of its conversations, counts once.
+         */
+        get: operations["countUnreadMemberShares"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/shares/jobs/{jobId}": {
         parameters: {
             query?: never;
@@ -7241,6 +7261,11 @@ export interface components {
             entryIds: string[];
             error?: string;
         };
+        /** @description How many received and sent shares have news for the signed-in member, over all of them. */
+        MemberShareUnread: {
+            received: number;
+            sent: number;
+        };
         MemberShareNotification: {
             id: number;
             shareId: string;
@@ -10076,6 +10101,7 @@ export type MemberShareRecipient = components['schemas']['MemberShareRecipient']
 export type MemberShare = components['schemas']['MemberShare'];
 export type MemberShareMessage = components['schemas']['MemberShareMessage'];
 export type MemberShareJob = components['schemas']['MemberShareJob'];
+export type MemberShareUnread = components['schemas']['MemberShareUnread'];
 export type MemberShareNotification = components['schemas']['MemberShareNotification'];
 export type CreateMemberShare = components['schemas']['CreateMemberShare'];
 export type SaveMemberShare = components['schemas']['SaveMemberShare'];
@@ -13241,6 +13267,27 @@ export interface operations {
                     "application/json": {
                         items: components["schemas"]["MemberShareNotification"][];
                     };
+                };
+            };
+            default: components["responses"]["ProductError"];
+        };
+    };
+    countUnreadMemberShares: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Count the received and sent shares with news for the signed-in member */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemberShareUnread"];
                 };
             };
             default: components["responses"]["ProductError"];
