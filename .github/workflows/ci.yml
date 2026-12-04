@@ -138,23 +138,16 @@ jobs:
         if: ${{ needs.scope.outputs.docs-only == 'true' }}
         run: make docs-check
 
-      - name: Install package media checks
+      # ffmpeg and file for the package media checks. E-ink screens draw with
+      # Noto Sans CJK, which the a-nas-host package depends on; internal/eink's
+      # tests fail without it. The script moves off the runner's mirror when
+      # it is slow; the step's limit stops a fetch that is slow from every
+      # mirror before it eats make check's time, as the mirror's 19 minutes
+      # did on 2026-12-04. A normal run takes under 30 seconds.
+      - name: Install ffmpeg, file and the e-ink screens' font
         if: ${{ needs.scope.outputs.docs-only != 'true' }}
-        run: |
-          if ! command -v ffprobe >/dev/null || ! command -v file >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg file
-          fi
-
-      # E-ink screens draw with Noto Sans CJK, which the a-nas-host package
-      # depends on; internal/eink's tests fail without it.
-      - name: Install the e-ink screens' font
-        if: ${{ needs.scope.outputs.docs-only != 'true' }}
-        run: |
-          if [ ! -f /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
-          fi
+        timeout-minutes: 5
+        run: scripts/ci-apt-install.sh ffmpeg file fonts-noto-cjk
 
       # No npm cache: with none, npm ci in web/ took 6–9 seconds against 6
       # with one (2026-12-02), while every pull request that changed a lockfile
@@ -295,12 +288,10 @@ jobs:
       - name: Fetch the pinned Qdrant server
         run: scripts/fetch-qdrant.sh
 
+      # As in Project checks above.
       - name: Install the e-ink screens' font
-        run: |
-          if [ ! -f /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
-          fi
+        timeout-minutes: 5
+        run: scripts/ci-apt-install.sh fonts-noto-cjk
 
       # No Node.js: make race-test leaves out internal/webui, the one package
       # that needs the built Web assets.
@@ -450,12 +441,10 @@ jobs:
       - name: Fetch the pinned Docker and Caddy packages
         run: scripts/fetch-upstream-packages.sh
 
+      # As in Project checks above.
       - name: Install package media checks
-        run: |
-          if ! command -v ffprobe >/dev/null || ! command -v file >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg file
-          fi
+        timeout-minutes: 5
+        run: scripts/ci-apt-install.sh ffmpeg file
 
       - name: Install the release under systemd and check every entry point
         run: make system-test
