@@ -153,6 +153,7 @@ paths:
   /api/v1/todos/{todoId}/snooze: { $ref: "paths/todos.yaml#/~1api~1v1~1todos~1{todoId}~1snooze" }
   /api/v1/eink/screens: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screens" }
   /api/v1/eink/screens/{screenId}: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screens~1{screenId}" }
+  /api/v1/eink/screens/{screenId}/picture: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screens~1{screenId}~1picture" }
   /api/v1/eink/next: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1next" }
   /api/v1/eink/screen.bin: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screen.bin" }
   /api/v1/eink/screen-bar.bin: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screen-bar.bin" }

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,6 +39,30 @@ describe("Settings → 墨水屏", () => {
     expect(await screen.findByText("客厅")).toBeInTheDocument();
     expect(screen.getByText("还没来过")).toBeInTheDocument();
     expect(screens.map((item) => item.name)).toEqual(["客厅"]);
+  });
+
+  it("shows what a screen would show now, and keeps its token from VNAS", async () => {
+    serve([einkScreen("书房", { role: "baby" })]);
+    const user = userEvent.setup();
+    render(<EinkSection />);
+
+    expect(await screen.findByText(/放宝宝/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "更多操作：书房" }));
+    await user.click(await screen.findByRole("menuitem", { name: "看现在的画面" }));
+    const picture = screen.getByRole("img", { name: "“书房”现在的画面" });
+    expect(picture.getAttribute("src")).toMatch(/^\/api\/v1\/eink\/screens\/scr_%E4%B9%A6%E6%88%BF\/picture\?at=\d+$/);
+    fireEvent.error(picture);
+    expect(screen.getByText("画面暂时画不出来，稍后再试。")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "添加墨水屏" }));
+    await user.type(screen.getByRole("textbox", { name: "名字" }), "客厅");
+    await user.click(screen.getByRole("button", { name: "添加" }));
+    const token = await screen.findByRole("textbox", { name: "设备令牌" });
+    expect(token.closest("[data-vnas-private]")).toHaveAttribute("data-vnas-private", "墨水屏的设备令牌");
+    // Nor does a picture of the page show it: VNAS's look, a feedback report.
+    expect(token).toHaveAttribute("data-picture-blank");
   });
 
   it("says when a name is taken", async () => {
@@ -124,21 +148,22 @@ describe("Settings → 墨水屏", () => {
     expect(screen.queryByText("该来没来")).not.toBeInTheDocument();
   });
 
-  it("renames a screen, sets how often it asks, and removes it", async () => {
+  it("renames a screen, sets what it shows and how often it asks, and removes it", async () => {
     const screens = serve([einkScreen("客厅")]);
     const user = userEvent.setup();
     render(<EinkSection />);
 
     await user.click(await screen.findByRole("button", { name: "更多操作：客厅" }));
-    await user.click(await screen.findByRole("menuitem", { name: "改名与间隔" }));
+    await user.click(await screen.findByRole("menuitem", { name: "改设置" }));
     const name = screen.getByRole("textbox", { name: "名字" });
     await user.clear(name);
     await user.type(name, "玄关");
+    await user.selectOptions(screen.getByRole("combobox", { name: "放什么" }), "玄关（今天、明天要办的）");
     await user.selectOptions(screen.getByRole("combobox", { name: "白天隔多久来问" }), "1 分钟（一直插着电的屏）");
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByText("玄关")).toBeInTheDocument();
-    expect(await screen.findByText(/白天每 1 分钟来问/)).toBeInTheDocument();
-    expect(screens[0]?.pollMinutes).toBe(1);
+    expect(await screen.findByText(/放玄关 · 还没来过 · 白天每 1 分钟来问/)).toBeInTheDocument();
+    expect(screens[0]).toMatchObject({ role: "door", pollMinutes: 1 });
 
     await user.click(screen.getByRole("button", { name: "更多操作：玄关" }));
     await user.click(await screen.findByRole("menuitem", { name: "移除" }));

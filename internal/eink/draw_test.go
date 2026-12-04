@@ -44,7 +44,7 @@ func TestBoardPicture(t *testing.T) {
 		{Text: "一件医疗的事", When: "还有 5 天"},
 		{Text: "续租房合同十个字", When: "还有 45 天"},
 	}
-	picture := f.Board(rows, 2, "都处理完了", "buried", now)
+	picture := f.Board(rows, 2, "都处理完了", "buried", "", now)
 	if picture.Bounds().Dx() != Width || picture.Bounds().Dy() != Height {
 		t.Fatalf("picture is %v", picture.Bounds())
 	}
@@ -65,11 +65,11 @@ func TestBoardPicture(t *testing.T) {
 	if blackIn(picture, image.Rect(leftWidth, 0, Width, Height)) == 0 {
 		t.Error("the companion is missing")
 	}
-	again := f.Board(rows, 2, "都处理完了", "buried", now)
+	again := f.Board(rows, 2, "都处理完了", "buried", "", now)
 	if !bytes.Equal(Pack(picture), Pack(again)) {
 		t.Error("the same board drew two different pictures")
 	}
-	if bytes.Equal(Pack(picture), Pack(f.Board(rows, 2, "都处理完了", "buried", now.Add(time.Minute)))) {
+	if bytes.Equal(Pack(picture), Pack(f.Board(rows, 2, "都处理完了", "buried", "", now.Add(time.Minute)))) {
 		t.Error("the time of the update is not on the picture")
 	}
 }
@@ -79,7 +79,7 @@ func TestBoardPicture(t *testing.T) {
 func TestLongTitleStaysClearOfItsDeadline(t *testing.T) {
 	f := fonts(t)
 	when := "已过期 365 天"
-	picture := f.Board([]Row{{Text: "一二三四五六七八九十", When: when}}, 0, "", "sleep", time.Date(2026, 11, 27, 10, 5, 0, 0, time.Local))
+	picture := f.Board([]Row{{Text: "一二三四五六七八九十", When: when}}, 0, "", "sleep", "", time.Date(2026, 11, 27, 10, 5, 0, 0, time.Local))
 	whenX := leftWidth - margin - width(f.face(true, 40), when)
 	if gap := image.Rect(whenX-20, rowTop, whenX-2, rowTop+rowHeight-16); blackIn(picture, gap) != 0 {
 		t.Errorf("the title runs into the deadline: %d black pixels in %v", blackIn(picture, gap), gap)
@@ -97,7 +97,7 @@ func TestLongTitleStaysClearOfItsDeadline(t *testing.T) {
 
 func TestEmptyBoardSaysSo(t *testing.T) {
 	f := fonts(t)
-	picture := f.Board(nil, 0, "都处理完了", "sleep", time.Date(2026, 11, 27, 10, 5, 0, 0, time.Local))
+	picture := f.Board(nil, 0, "都处理完了", "sleep", "", time.Date(2026, 11, 27, 10, 5, 0, 0, time.Local))
 	if blackIn(picture, image.Rect(margin, 180, leftWidth-margin, 250)) == 0 {
 		t.Error("an empty board is blank")
 	}
@@ -108,15 +108,15 @@ func TestEveryPoseIsDrawn(t *testing.T) {
 	now := time.Date(2026, 11, 27, 10, 5, 0, 0, time.Local)
 	column := image.Rect(leftWidth, 0, Width, Height)
 	for _, pose := range []string{"sleep", "idle", "buried"} {
-		inked := blackIn(f.Board(nil, 0, "都处理完了", pose, now), column)
+		inked := blackIn(f.Board(nil, 0, "都处理完了", pose, "", now), column)
 		if inked == 0 {
 			t.Errorf("pose %s draws nothing", pose)
 		}
 	}
-	if blackIn(f.Board(nil, 0, "都处理完了", "", now), column) != 0 {
+	if blackIn(f.Board(nil, 0, "都处理完了", "", "", now), column) != 0 {
 		t.Error("no pose still drew a companion")
 	}
-	if bytes.Equal(Pack(f.Board(nil, 0, "都处理完了", "sleep", now)), Pack(f.Board(nil, 0, "都处理完了", "idle", now))) {
+	if bytes.Equal(Pack(f.Board(nil, 0, "都处理完了", "sleep", "", now)), Pack(f.Board(nil, 0, "都处理完了", "idle", "", now))) {
 		t.Error("asleep and waiting look the same")
 	}
 }
@@ -166,11 +166,14 @@ func TestDrawBoardSample(t *testing.T) {
 		{Text: "交停车费", When: "已过期 3 天", Urgent: true},
 		{Text: "一件医疗的事", When: "明天截止"},
 		{Text: "交电费", When: "还有 5 天"},
-	}, 2, "都处理完了", "buried", time.Now())
+	}, 2, "都处理完了", "buried", "", time.Now())
 	morning := f.Morning(MorningPage{Date: "12月22日", Weekday: "周二", Term: "冬至",
 		Lines: []string{"交停车费 已过期 3 天", "另有 4 件待办"}, Urgent: true,
-		Yesterday: "办完交燃气费，新来 1 件"}, "9:00 后换回待办", "buried", time.Now())
-	for file, picture := range map[string]*image.Gray{path: board, strings.TrimSuffix(path, ".pgm") + "-morning.pgm": morning} {
+		Yesterday: "办完交燃气费，新来 1 件"}, "9:00 后换回待办", "buried", "", time.Now())
+	baby := f.Baby(BabyPage{Name: "小米", Age: "1 岁 3 个月 5 天", Next: "离 2 岁生日还有 268 天",
+		Moment: "一年前的今天：第一次翻身"}, "NAS 需要管理员看一下", time.Now())
+	for file, picture := range map[string]*image.Gray{path: board, strings.TrimSuffix(path, ".pgm") + "-morning.pgm": morning,
+		strings.TrimSuffix(path, ".pgm") + "-baby.pgm": baby} {
 		var pgm bytes.Buffer
 		pgm.WriteString("P5\n800 480\n255\n")
 		pgm.Write(picture.Pix)
@@ -185,7 +188,7 @@ func TestMorningPicture(t *testing.T) {
 	now := time.Date(2026, 12, 22, 7, 0, 0, 0, time.Local)
 	page := MorningPage{Date: "12月22日", Weekday: "周二", Term: "冬至", Lines: []string{"续车险 已过期 1 天", "另有 4 件待办"},
 		Urgent: true, Yesterday: "办完交燃气费，新来 1 件"}
-	picture := f.Morning(page, "9:00 后换回待办", "buried", now)
+	picture := f.Morning(page, "9:00 后换回待办", "buried", "", now)
 	// The solar term sits in a black tag at the top right of the left column.
 	if tag := image.Rect(leftWidth-margin-40, 30, leftWidth-margin-4, 60); blackIn(picture, tag) < tag.Dx()*tag.Dy()/2 {
 		t.Error("the solar term's tag is missing")
@@ -202,7 +205,7 @@ func TestMorningPicture(t *testing.T) {
 	if blackIn(picture, image.Rect(margin, morningYesterday-30, leftWidth-margin, morningYesterday+8)) == 0 {
 		t.Error("the yesterday line is missing")
 	}
-	if bytes.Equal(Pack(picture), Pack(f.Morning(page, "9:00 后换回待办", "buried", now.Add(time.Minute)))) {
+	if bytes.Equal(Pack(picture), Pack(f.Morning(page, "9:00 后换回待办", "buried", "", now.Add(time.Minute)))) {
 		t.Error("the time of the update is not on the picture")
 	}
 	// Lines too long at the smallest size end in “…” inside the left column.
@@ -214,13 +217,73 @@ func TestMorningPicture(t *testing.T) {
 		image.Rect(right+1, morningLineTop, leftWidth, morningLineTop+morningLinePitch),
 		image.Rect(right+1, morningYesterday-32, leftWidth, morningYesterday+8),
 	} {
-		if n := blackIn(f.Morning(long, "9:00 后换回待办", "sleep", now), area); n != 0 {
+		if n := blackIn(f.Morning(long, "9:00 后换回待办", "sleep", "", now), area); n != 0 {
 			t.Errorf("a long line runs past the left column: %d black pixels in %v", n, area)
 		}
 	}
 	plain := page
 	plain.Term = ""
-	if blackIn(f.Morning(plain, "9:00 后换回待办", "buried", now), image.Rect(leftWidth-margin-40, 30, leftWidth-margin-4, 60)) != 0 {
+	if blackIn(f.Morning(plain, "9:00 后换回待办", "buried", "", now), image.Rect(leftWidth-margin-40, 30, leftWidth-margin-4, 60)) != 0 {
 		t.Error("a day without a solar term still has a tag")
+	}
+}
+
+func TestBabyPicture(t *testing.T) {
+	f := fonts(t)
+	now := time.Date(2026, 11, 24, 10, 5, 0, 0, time.Local)
+	page := BabyPage{Name: "小米", Age: "1 岁 3 个月 5 天", Next: "今天周岁！", Today: true, Moment: "一年前的今天：第一次翻身"}
+	picture := f.Baby(page, "", now)
+	// A milestone today is white on black.
+	band := image.Rect(margin, babyNext+8, Width-margin, babyNext+68)
+	if black, all := blackIn(picture, band), band.Dx()*band.Dy(); black < all/2 {
+		t.Errorf("the milestone today has %d of %d pixels black", black, all)
+	}
+	plain := page
+	plain.Today, plain.Next = false, "离 2 岁生日还有 268 天"
+	if black, all := blackIn(f.Baby(plain, "", now), band), band.Dx()*band.Dy(); black == 0 || black > all/3 {
+		t.Errorf("a milestone to come has %d of %d pixels black", black, all)
+	}
+	// Name, age and moment are written; the companion's column has words only.
+	for _, area := range []image.Rectangle{image.Rect(margin, 40, 300, 100), image.Rect(margin, 160, 500, 220), image.Rect(margin, 350, 500, 400)} {
+		if blackIn(picture, area) == 0 {
+			t.Errorf("nothing written in %v", area)
+		}
+	}
+	if bytes.Equal(Pack(picture), Pack(f.Baby(page, "", now.Add(time.Minute)))) {
+		t.Error("the time of the update is not on the picture")
+	}
+	// A moment whose title has the full thirty characters ends in “…” before
+	// the right edge.
+	long := page
+	long.Moment = "两年前的今天：" + strings.Repeat("一二三四五六七八九十", 3)
+	if n := blackIn(f.Baby(long, "", now), image.Rect(Width-margin+1, babyMoment-40, Width, babyMoment+10)); n != 0 {
+		t.Errorf("a long moment runs off the right edge: %d black pixels", n)
+	}
+	none := f.Baby(BabyPage{Age: "还没有添加宝宝", Next: "在家庭中心添加后这里会显示"}, "", now)
+	if blackIn(none, image.Rect(margin, 160, 500, 220)) == 0 || blackIn(none, image.Rect(margin, babyRule, Width-margin, babyRule+3)) != 0 {
+		t.Error("a page without a baby has no words, or a rule under no name")
+	}
+}
+
+// A notice sits in a black tag at the bottom left, in place of the count of
+// the rest on a board and of when the board comes back on the morning page.
+func TestNoticeAtTheBottomLeft(t *testing.T) {
+	f := fonts(t)
+	now := time.Date(2026, 11, 27, 10, 5, 0, 0, time.Local)
+	tag := image.Rect(margin, footerY-28, margin+120, footerY+6)
+	rows := []Row{{Text: "交电费", When: "还有 5 天"}}
+	with := f.Board(rows, 2, "都处理完了", "buried", "NAS 需要管理员看一下", now)
+	if black, all := blackIn(with, tag), tag.Dx()*tag.Dy(); black < all/2 {
+		t.Errorf("the notice has %d of %d pixels black", black, all)
+	}
+	if black, all := blackIn(f.Board(rows, 2, "都处理完了", "buried", "", now), tag), tag.Dx()*tag.Dy(); black > all/3 {
+		t.Errorf("the count of the rest has %d of %d pixels black", black, all)
+	}
+	page := MorningPage{Date: "11月27日", Weekday: "周五", Lines: []string{"今天没有要办的事"}, Yesterday: "家里没有新事"}
+	if black, all := blackIn(f.Morning(page, "9:00 后换回待办", "sleep", "NAS 需要管理员看一下", now), tag), tag.Dx()*tag.Dy(); black < all/2 {
+		t.Errorf("the morning notice has %d of %d pixels black", black, all)
+	}
+	if black, all := blackIn(f.Baby(BabyPage{Name: "小米", Age: "1 岁"}, "NAS 需要管理员看一下", now), tag), tag.Dx()*tag.Dy(); black < all/2 {
+		t.Errorf("the baby notice has %d of %d pixels black", black, all)
 	}
 }

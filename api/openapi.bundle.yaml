@@ -4178,7 +4178,7 @@ paths:
       - $ref: '#/components/parameters/ScreenID'
     patch:
       operationId: changeEinkScreen
-      summary: Rename a paired screen, or set how long it waits between questions during the day; the name stays unique among the screens. Administrators only
+      summary: Rename a paired screen, set what it shows or how long it waits between questions during the day; the name stays unique among the screens. A new role redraws the screen the next time it asks. Administrators only
       x-anas-posture: admin
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
@@ -4216,6 +4216,34 @@ paths:
       responses:
         '204':
           description: Removed
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/eink/screens/{screenId}/picture:
+    parameters:
+      - $ref: '#/components/parameters/ScreenID'
+    get:
+      operationId: getEinkScreenPicture
+      parameters:
+        - name: at
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Ignored; a page changes it to have the picture drawn again.
+      summary: What the screen would show if it redrew now, by its role, as an 800×480 black and white PNG (docs/specs/eink-screens-second-batch.md); without the line about the NAS's health. Administrators only
+      x-anas-posture: admin
+      responses:
+        '200':
+          description: The picture
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
@@ -15217,6 +15245,7 @@ components:
         - id
         - name
         - createdAt
+        - role
         - pollMinutes
       properties:
         id:
@@ -15226,6 +15255,8 @@ components:
         createdAt:
           type: string
           format: date-time
+        role:
+          $ref: '#/components/schemas/EinkScreenRole'
         pollMinutes:
           $ref: '#/components/schemas/EinkPollMinutes'
         seenAt:
@@ -19115,6 +19146,13 @@ components:
           maxItems: 500
           items:
             type: string
+    EinkScreenRole:
+      type: string
+      enum:
+        - todo
+        - door
+        - baby
+      description: 'What the screen shows: todo, the shared to-dos (the default); door, what to take care of today and tomorrow by the door; baby, a baby''s day.'
     EinkPollMinutes:
       type: integer
       enum:
@@ -19133,6 +19171,8 @@ components:
           minLength: 1
           maxLength: 6
           description: Where the screen hangs, such as 客厅; 1–6 characters after trimming spaces.
+        role:
+          $ref: '#/components/schemas/EinkScreenRole'
         pollMinutes:
           $ref: '#/components/schemas/EinkPollMinutes'
     WorkspaceAccess:

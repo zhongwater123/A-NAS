@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Trash2 } from "lucide-react";
+import { Image, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { errorText } from "../api/errorMessages";
@@ -8,13 +8,16 @@ import {
   type EinkPairedScreen,
   type EinkPollMinutes,
   type EinkScreen,
+  type EinkScreenRole,
   idleDays,
   listScreens,
   lowBattery,
   overdueAfterMs,
   pairScreen,
+  pictureUrl,
   polls,
   removeScreen,
+  roles,
 } from "../eink/api";
 import { copyText } from "../lib/clipboard";
 import { calendarMoment, relativeTime } from "../lib/time";
@@ -42,6 +45,7 @@ function Screens() {
   const now = useNow();
   const [adding, setAdding] = useState(false);
   const [changing, setChanging] = useState<EinkScreen>();
+  const [looking, setLooking] = useState<{ screen: EinkScreen; at: number; failed?: boolean }>();
   const [removing, setRemoving] = useState<EinkScreen>();
   const refresh = () => cache.invalidateQueries({ queryKey });
   const remove = useMutation({
@@ -77,7 +81,8 @@ function Screens() {
             <RowMenu
               label={`更多操作：${screen.name}`}
               items={[
-                { label: "改名与间隔", icon: Pencil, onSelect: () => setChanging(screen) },
+                { label: "看现在的画面", icon: Image, onSelect: () => setLooking({ screen, at: Date.now() }) },
+                { label: "改设置", icon: Pencil, onSelect: () => setChanging(screen) },
                 { label: "移除", icon: Trash2, danger: true, onSelect: () => setRemoving(screen) },
               ]}
             />
@@ -85,6 +90,30 @@ function Screens() {
         ))}
       </Group>
       {adding && <PairDialog onClose={() => setAdding(false)} onPaired={() => void refresh()} />}
+      {looking && (
+        <Modal title={`“${looking.screen.name}”现在的画面`} onClose={() => setLooking(undefined)}>
+          <div className={styles.setDialogForm}>
+            {looking.failed ? (
+              <Banner tone="error">画面暂时画不出来，稍后再试。</Banner>
+            ) : (
+              <img
+                className={styles.setEinkPicture}
+                src={pictureUrl(looking.screen.id, looking.at)}
+                alt={`“${looking.screen.name}”现在的画面`}
+                width={800}
+                height={480}
+                onError={() => setLooking({ ...looking, failed: true })}
+              />
+            )}
+            <p>这块屏下次整屏重画时就是这样。“NAS 需要管理员看一下”那一行只画在屏上，这里不显示。</p>
+            <footer>
+              <button type="button" className={`${styles.setBtn} primary`} onClick={() => setLooking(undefined)}>
+                关闭
+              </button>
+            </footer>
+          </div>
+        </Modal>
+      )}
       {changing && (
         <ChangeDialog screen={changing} onClose={() => setChanging(undefined)} onChanged={() => void refresh()} />
       )}
@@ -129,13 +158,15 @@ function useNow(every = 30_000): number {
   return now;
 }
 
-// describe says when the screen last asked, when it was told to ask again
-// (at night that is 07:00 the next morning, whatever its daytime interval)
-// and what it reported.
+// describe says what the screen shows, when it last asked, when it was told
+// to ask again (at night that is 07:00 the next morning, whatever its
+// daytime interval) and what it reported.
 function describe(screen: EinkScreen, now: number): string {
+  const role = roles.find((item) => item.role === screen.role);
+  const shows = role && role.role !== "todo" ? [`放${role.name}`] : [];
   const every = screen.pollMinutes === 15 ? [] : [`白天每 ${screen.pollMinutes} 分钟来问`];
-  if (!screen.seenAt) return ["还没来过", ...every].join(" · ");
-  const parts = [`${relativeTime(screen.seenAt, now)}来过`];
+  if (!screen.seenAt) return [...shows, "还没来过", ...every].join(" · ");
+  const parts = [...shows, `${relativeTime(screen.seenAt, now)}来过`];
   if (screen.nextAt) parts.push(`说好${calendarMoment(screen.nextAt, now)} 再来`);
   parts.push(...every);
   const report = screen.report;
@@ -175,15 +206,20 @@ function PairDialog({ onClose, onPaired }: { onClose: () => void; onPaired: () =
         <div className={styles.setDialogForm}>
           <p>把下面的令牌写进这块屏的配置。关掉这个窗口后再也看不到它；丢了就移除这块屏、重新添加。</p>
           {/* The whole token wraps in view, so it can be read off and typed in too. */}
-          <Field label="设备令牌">
-            <textarea
-              className={styles.setEinkToken}
-              readOnly
-              rows={2}
-              value={paired.token}
-              onFocus={(event) => event.target.select()}
-            />
-          </Field>
+          {/* VNAS never reads the token: it is for the screen only, so it is
+              neither read as text nor drawn in a picture of the page. */}
+          <div data-vnas-private="墨水屏的设备令牌">
+            <Field label="设备令牌">
+              <textarea
+                data-picture-blank=""
+                className={styles.setEinkToken}
+                readOnly
+                rows={2}
+                value={paired.token}
+                onFocus={(event) => event.target.select()}
+              />
+            </Field>
+          </div>
           {copied === false && <Banner tone="error">无法复制，请手动选择令牌。</Banner>}
           <footer>
             <button type="button" className={styles.setBtn} onClick={() => setCopied(copyText(paired.token))}>
@@ -238,16 +274,17 @@ function ChangeDialog({
   onChanged: () => void;
 }) {
   const [name, setName] = useState(screen.name);
+  const [role, setRole] = useState(screen.role);
   const [pollMinutes, setPollMinutes] = useState(screen.pollMinutes);
   const rename = useMutation({
-    mutationFn: () => changeScreen(screen.id, { name: name.trim(), pollMinutes }),
+    mutationFn: () => changeScreen(screen.id, { name: name.trim(), role, pollMinutes }),
     onSuccess: () => {
       onChanged();
       onClose();
     },
   });
   return (
-    <Modal title={`“${screen.name}”的名字与间隔`} busy={rename.isPending} onClose={onClose}>
+    <Modal title={`“${screen.name}”的设置`} busy={rename.isPending} onClose={onClose}>
       <form
         className={styles.setDialogForm}
         onSubmit={(event) => {
@@ -262,6 +299,19 @@ function ChangeDialog({
             maxLength={6}
             onChange={(event) => setName(event.target.value)}
           />
+        </Field>
+        <Field label="放什么" hint="换了以后，下次来问整屏重画">
+          <select
+            className={styles.setInput}
+            value={role}
+            onChange={(event) => setRole(event.target.value as EinkScreenRole)}
+          >
+            {roles.map((item) => (
+              <option key={item.role} value={item.role}>
+                {item.label}
+              </option>
+            ))}
+          </select>
         </Field>
         <Field label="白天隔多久来问" hint="越勤越费电；夜里一律等到 7:00">
           <select

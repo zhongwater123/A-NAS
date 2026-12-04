@@ -1,9 +1,11 @@
 package familyapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"image"
+	"image/png"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -38,10 +40,11 @@ const deviceTime = "2006-01-02T15:04:05"
 
 func (h *handler) screenRoutes() map[string]route {
 	return map[string]route{
-		"GET ":               h.screens,
-		"POST ":              h.addScreen,
-		"PATCH /{screenID}":  h.changeScreen,
-		"DELETE /{screenID}": h.removeScreen,
+		"GET ":                    h.screens,
+		"POST ":                   h.addScreen,
+		"PATCH /{screenID}":       h.changeScreen,
+		"DELETE /{screenID}":      h.removeScreen,
+		"GET /{screenID}/picture": h.screenPicture,
 	}
 }
 
@@ -95,6 +98,7 @@ type screenName struct {
 // screenChange is what PATCH may change; a field left out stays.
 type screenChange struct {
 	Name        *string `json:"name"`
+	Role        *string `json:"role"`
 	PollMinutes *int    `json:"pollMinutes"`
 }
 
@@ -133,7 +137,7 @@ func (h *handler) changeScreen(w http.ResponseWriter, r *http.Request, _ family.
 		return
 	}
 	screen, err := h.store.ChangeScreen(r.Context(), r.PathValue("screenID"),
-		family.ScreenChange{Name: body.Name, PollMinutes: body.PollMinutes})
+		family.ScreenChange{Name: body.Name, Role: body.Role, PollMinutes: body.PollMinutes})
 	h.reply(w, r, http.StatusOK, screen, err)
 }
 
@@ -142,6 +146,52 @@ func (h *handler) removeScreen(w http.ResponseWriter, r *http.Request, _ family.
 		return
 	}
 	h.reply(w, r, http.StatusNoContent, nil, h.store.RemoveScreen(r.Context(), r.PathValue("screenID")))
+}
+
+// screenPicture draws what a screen would show now, for its administrator
+// and the administrator's VNAS to look at, as a PNG. The notice about the
+// NAS's health is left out: administrators see that in 系统.
+func (h *handler) screenPicture(w http.ResponseWriter, r *http.Request, _ family.Actor) {
+	if !administrator(w, r) {
+		return
+	}
+	screen, err := h.store.Screen(r.Context(), r.PathValue("screenID"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	f, ok := h.drawer(w, r)
+	if !ok {
+		return
+	}
+	now := h.store.Now()
+	content, err := h.content(r.Context(), now, screen.Role, "")
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, content.draw(f, now)); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Content-Length", strconv.Itoa(encoded.Len()))
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(encoded.Bytes())
+}
+
+// hostNotice is written at the bottom left of every picture while the
+// Product Service says the NAS needs an administrator.
+const hostNotice = "NAS 需要管理员看一下"
+
+// notice is the notice for a screen's question: hostNotice when the
+// Product Service attached its header.
+func notice(r *http.Request) string {
+	if r.Header.Get(serviceproxy.HostAttentionHeader) == "1" {
+		return hostNotice
+	}
+	return ""
 }
 
 // device finds the screen behind the request's device token.
@@ -175,7 +225,7 @@ func (h *handler) deviceNext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := h.store.Now()
-	content, err := h.content(r.Context(), now)
+	content, err := h.content(r.Context(), now, screen.Role, notice(r))
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -259,7 +309,8 @@ func (h *handler) drawer(w http.ResponseWriter, r *http.Request) (*eink.Fonts, b
 // devicePicture draws the board as it is now; its key, which the screen
 // keeps as what it shows, travels in X-Content-Hash.
 func (h *handler) devicePicture(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.device(w, r); !ok {
+	screen, ok := h.device(w, r)
+	if !ok {
 		return
 	}
 	f, ok := h.drawer(w, r)
@@ -267,7 +318,7 @@ func (h *handler) devicePicture(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := h.store.Now()
-	content, err := h.content(r.Context(), now)
+	content, err := h.content(r.Context(), now, screen.Role, notice(r))
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -288,10 +339,30 @@ type screenContent struct {
 // morningTurn is written at the bottom of the morning page.
 var morningTurn = strconv.Itoa(family.MorningUntil) + ":00 后换回待办"
 
-// content is the morning page from MorningFrom until MorningUntil, which
-// it gives way to the board at, and the board the rest of the day
+// content is what a screen of role shows at now (docs/specs/eink-screens.md
+// and eink-screens-second-batch.md), with notice at its bottom left.
+func (h *handler) content(ctx context.Context, now time.Time, role, notice string) (screenContent, error) {
+	var content screenContent
+	var err error
+	switch role {
+	case family.RoleDoor:
+		content, err = h.doorContent(ctx, now, notice)
+	case family.RoleBaby:
+		content, err = h.babyContent(ctx, notice)
+	default:
+		content, err = h.todoContent(ctx, now, notice)
+	}
+	if err != nil {
+		return screenContent{}, err
+	}
+	content.key = family.WithNotice(content.key, notice)
+	return content, nil
+}
+
+// todoContent is the morning page from MorningFrom until MorningUntil,
+// which it gives way to the board at, and the board the rest of the day
 // (docs/specs/eink-screens.md, “早上的今天一页”).
-func (h *handler) content(ctx context.Context, now time.Time) (screenContent, error) {
+func (h *handler) todoContent(ctx context.Context, now time.Time, notice string) (screenContent, error) {
 	todos, err := h.store.ScreenTodos(ctx)
 	if err != nil {
 		return screenContent{}, err
@@ -307,7 +378,7 @@ func (h *handler) content(ctx context.Context, now time.Time) (screenContent, er
 			key: page.Key(),
 			draw: func(f *eink.Fonts, at time.Time) *image.Gray {
 				return f.Morning(eink.MorningPage{Date: page.Date, Weekday: page.Weekday, Term: page.Term,
-					Lines: page.Lines, Urgent: page.Urgent, Yesterday: page.Yesterday}, morningTurn, page.Pet, at)
+					Lines: page.Lines, Urgent: page.Urgent, Yesterday: page.Yesterday}, morningTurn, page.Pet, notice, at)
 			},
 			turn: time.Date(now.Year(), now.Month(), now.Day(), family.MorningUntil, 0, 0, 0, now.Location()),
 		}, nil
@@ -315,13 +386,53 @@ func (h *handler) content(ctx context.Context, now time.Time) (screenContent, er
 	return screenContent{
 		key: board.Key(),
 		draw: func(f *eink.Fonts, at time.Time) *image.Gray {
-			rows := make([]eink.Row, len(board.Rows))
-			for i, row := range board.Rows {
-				rows[i] = eink.Row{Text: row.Text, When: row.When, Urgent: row.Urgent}
-			}
-			return f.Board(rows, board.More, family.BoardEmpty, board.Pet, at)
+			return f.Board(rows(board), board.More, family.BoardEmpty, board.Pet, notice, at)
 		},
 	}, nil
+}
+
+// doorContent is the door board, which turns at DoorEvening while it is
+// empty (docs/specs/eink-screens-second-batch.md, “玄关”).
+func (h *handler) doorContent(ctx context.Context, now time.Time, notice string) (screenContent, error) {
+	todos, err := h.store.ScreenTodos(ctx)
+	if err != nil {
+		return screenContent{}, err
+	}
+	door := family.DoorBoard(todos, h.store.Today(), now)
+	content := screenContent{
+		key: door.Key(),
+		draw: func(f *eink.Fonts, at time.Time) *image.Gray {
+			return f.Board(rows(door.Board), door.More, door.Empty, door.Pet, notice, at)
+		},
+	}
+	if len(door.Rows) == 0 {
+		content.turn = family.DoorTurn(now)
+	}
+	return content, nil
+}
+
+// babyContent is the baby page (docs/specs/eink-screens-second-batch.md,
+// “宝宝的今天”).
+func (h *handler) babyContent(ctx context.Context, notice string) (screenContent, error) {
+	page, err := h.store.ScreenBaby(ctx)
+	if err != nil {
+		return screenContent{}, err
+	}
+	return screenContent{
+		key: page.Key(),
+		draw: func(f *eink.Fonts, at time.Time) *image.Gray {
+			return f.Baby(eink.BabyPage{Name: page.Name, Age: page.Age, Next: page.Next, Moment: page.Moment, Today: page.Today}, notice, at)
+		},
+	}, nil
+}
+
+// rows are a board's rows as the screen draws them.
+func rows(board family.Board) []eink.Row {
+	out := make([]eink.Row, len(board.Rows))
+	for i, row := range board.Rows {
+		out[i] = eink.Row{Text: row.Text, When: row.When, Urgent: row.Urgent}
+	}
+	return out
 }
 
 // deviceBar draws the offline bar with the time of this question, which the
