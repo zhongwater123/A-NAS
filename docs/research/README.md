@@ -19,3 +19,4 @@
 - [剪辑配乐在 NAS 上的节拍与副歌分析](montage-music-analysis.md)（开发机完成；配乐探针 P2，beat_this 的 ONNX 与上游逐个相同、节拍过门槛，副歌 4/9 没过门槛，同日用户改用 allin1，本文的做法留作退路；实验 NAS 未测）
 - [剪辑规划在 Hermes 定时任务里运行的验证](montage-hermes-probe.md)（已被取代；Hermes 探针 P1，两项必过都过了，M9 照它实施；2026-11-20 规划改为成员规划进程里的一次对话）
 - [Venus 本机导入要多久](venus-local-import.md)（Mac 部分完成；106 段 4K HEVC 约 3 秒读完，耗时看段数；Windows 与元数据库未测）
+- [卡片遮挡的开发机评估](videocut-occlusion.md)（开发机完成；485 张卡片全部看图定标签，比较四种做法，规格写法认出 9 张挡住大半的卡片中的全部，降级误判多；新素材与实验 NAS 未测）

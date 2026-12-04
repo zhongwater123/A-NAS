@@ -51,6 +51,7 @@
 - [剪辑中心](videocut-center.md)（首版 implemented；二次编辑见 ADR 0039，已被 Venus 的 ADR 0041 取代）
 - [Venus](venus.md)（draft；剪辑中心按 PRD v3 改版的共用规则）
 - [Venus 开始页与准备页](venus-start-prepare.md)（draft；PRD M1–M4）
+- [卡片遮挡](videocut-occlusion.md)（draft；卡片描述时一起判断镜头是否被意外挡住，分废片、废片段、降级、正常四档）
 - [共享工作区](shared-workspace.md)（draft；第一步：共享页面与 agent 修改）
 
 状态只表示规格的实现阶段。哪些功能已部署到 Experimental NAS、哪些实机验收未完成，统一记录在[当前状态](../status/CURRENT.md)，规格中不再重复。
