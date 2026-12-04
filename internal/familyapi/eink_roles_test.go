@@ -27,7 +27,7 @@ func TestScreensShowWhatTheirRoleSays(t *testing.T) {
 	ctx := context.Background()
 	content := func(role, notice string) screenContent {
 		t.Helper()
-		c, err := h.content(ctx, now, role, notice)
+		c, err := h.content(ctx, now, role, notice, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
