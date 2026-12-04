@@ -39,10 +39,10 @@ func (s *Store) Wake() {
 	}
 }
 
-// RunImports scans new batches' folders and renders previews one file at a
+// runImports scans new batches' folders and renders previews one file at a
 // time until ctx ends. Work survives restarts: every file's state is in the
 // database, so an interrupted import continues where it stopped.
-func (s *Store) RunImports(ctx context.Context) {
+func (s *Store) runImports(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
