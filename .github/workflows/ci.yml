@@ -143,7 +143,7 @@ jobs:
       # tests fail without it. The script moves off the runner's mirror when
       # it is slow; the step's limit stops a fetch that is slow from every
       # mirror before it eats make check's time, as the mirror's 19 minutes
-      # did on 2026-12-04. A normal run takes under 30 seconds.
+      # did on 2026-12-04. A normal run takes 15 to 40 seconds.
       - name: Install ffmpeg, file and the e-ink screens' font
         if: ${{ needs.scope.outputs.docs-only != 'true' }}
         timeout-minutes: 5
