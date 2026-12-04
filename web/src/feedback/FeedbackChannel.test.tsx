@@ -91,6 +91,30 @@ async function openPanel(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("问题反馈", () => {
+  it("hides its button behind a window on a phone, not on a computer", async () => {
+    server.use(...feedbackHandlers(() => []));
+    const { rerender } = render(
+      <main data-phone="" data-window-shown="">
+        <FeedbackChannel />
+      </main>,
+    );
+    // Hidden, it has no accessible name to find it by.
+    const button = await screen.findByTitle("问题反馈（可上下拖动）");
+    expect(getComputedStyle(button).display).toBe("none");
+    rerender(
+      <main data-window-shown="">
+        <FeedbackChannel />
+      </main>,
+    );
+    expect(getComputedStyle(button).display).not.toBe("none");
+    rerender(
+      <main data-phone="">
+        <FeedbackChannel />
+      </main>,
+    );
+    expect(getComputedStyle(button).display).not.toBe("none");
+  });
+
   it("names authors by nickname next to their avatar", async () => {
     rememberPerson({ id: "user:lin", username: "lin", nickname: "林老师", avatarVersion: "0123abcd" });
     server.use(...feedbackHandlers(() => [upload, heic]));
