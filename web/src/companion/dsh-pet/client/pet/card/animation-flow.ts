@@ -34,6 +34,13 @@ export interface AnimationFlow {
   sleepPhase(): 'start' | 'loop' | 'end' | null;
   /** A-NAS: the stage's clip to play at the next end, after the clip a command asked for (null: none). */
   deferStage(stage: { name: string; once: boolean } | null): void;
+  /** A-NAS: the chain waits, on the clip in front, until the card is seen again (CardHub.still, stillEnded). */
+  holdStill(): void;
+  /**
+   * A-NAS: the card is seen again. A chain that waited on the clip still in front picks its next clip now; false
+   * when none did, or when something played since, which the chain goes on from at its end.
+   */
+  stillEnded(): boolean;
 }
 
 /** 注入的 react 能力。 */
@@ -82,6 +89,22 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
     });
     const deferStage = (stage: { name: string; once: boolean } | null): void => {
       deferredRef.current = stage;
+    };
+    // A-NAS: the clip in front the chain waits on while nothing shows (holdStill), as its element and source: a
+    // switch since puts another clip in front, in the other element or later in the same one.
+    const stillRef = useRef<{ el: HTMLVideoElement | null; src: string } | null>(null);
+    const holdStill = (): void => {
+      const el = hub.ownAnim.frontVideo();
+      stillRef.current = { el, src: el?.src ?? '' };
+    };
+    const stillEnded = (): boolean => {
+      const held = stillRef.current;
+      stillRef.current = null;
+      if (held === null) return false;
+      const el = hub.ownAnim.frontVideo();
+      if (el !== held.el || (el?.src ?? '') !== held.src) return false;
+      pickNext();
+      return true;
     };
     const sleep = (): ReturnType<typeof createSleepMachine> =>
       (machineRef.current ??= createSleepMachine(hub, pickNext, log));
@@ -157,6 +180,12 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
       if (hub.ownAnim.isFrozen()) return;
       // 睡觉：随机链彻底停住（不掷骰、不转向、不走位），醒来由 applySleep 的 end 段收尾
       if (sleeping()) return;
+      // A-NAS: nor while nothing the card shows is seen: no roll, turn or walk, and the clip that ended holds its
+      // last frame, decoding nothing; the chain picks again once the card is seen (stillEnded).
+      if (hub.still()) {
+        holdStill();
+        return;
+      }
       const roll = Math.random();
       // 宠物固定时，掷骰把「转向/移动」权重按 0 算；菜单点播与显式点播不走这里。
       const kind = rollKind(roll, hub.cfg().animationWeights, { fixed: hub.cfg().fixedEnabled });
@@ -221,6 +250,11 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
       if (cue.kind === 'event-done') {
         // 事件动画抢占播完后立即恢复档位循环，否则长事件期间会误入随机链。
         if (resumeWorkStatusAnim()) return;
+        // A-NAS: no idle clip while nothing shows: the chain waits on this one (pickNext).
+        if (hub.still()) {
+          pickNext();
+          return;
+        }
         if (hub.anims().idle.length) card.actions.setAnim(pick(hub.anims().idle, card.animRef.current));
         card.actions.setOnce(true);
         card.actions.bumpSeq();
@@ -237,6 +271,11 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
       if (cue.kind === 'interaction-done') {
         // 互动动画播完：非终态恢复状态循环，否则回 idle。
         if (resumeWorkStatusAnim()) return;
+        // A-NAS: no idle clip while nothing shows: the chain waits on this one (pickNext).
+        if (hub.still()) {
+          pickNext();
+          return;
+        }
         if (hub.anims().idle.length) card.actions.setAnim(pick(hub.anims().idle, card.animRef.current));
         card.actions.setOnce(true);
         card.actions.bumpSeq();
@@ -269,6 +308,17 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
       hub.bubbles.showWhisper(text, { image, url }, duration);
     };
 
-    return { applyEndedCue, applySleep, deferStage, pickNext, resumeWorkStatusAnim, sleepPhase, sleeping, speak };
+    return {
+      applyEndedCue,
+      applySleep,
+      deferStage,
+      holdStill,
+      pickNext,
+      resumeWorkStatusAnim,
+      sleepPhase,
+      sleeping,
+      speak,
+      stillEnded,
+    };
   };
 }
