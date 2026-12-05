@@ -117,8 +117,9 @@ type FramesResult struct {
 
 // SegmentRequest renders Frames frames (at FilmRate) of a video from Start
 // seconds as MPEG-TS, H.264 without sound: 1920×1080, or 1080×1920 when
-// Portrait. The first frame is the source frame shown at Start, the last
-// one when Start lies past it. Slow (1 or more, no upper bound) stretches
+// Portrait. The first frame is the source frame shown at Start (one less
+// than half a film frame after it counts), the last one when Start lies
+// past it. Slow (1 or more, no upper bound) stretches
 // the source with setpts, so it reads Frames/FilmRate/Slow seconds of it
 // and does not freeze:
 // each film frame shows the source frame of its moment, and a source with
@@ -391,7 +392,11 @@ func (r SegmentRequest) picture() string {
 // frames and wrote nothing.
 //
 // Measured with FFmpeg 6.1 and 7.1 (#863):
-//   - trim=end stops the source two frames past what the segment needs.
+//   - Nothing bounds the source by time: FFmpeg stops reading once
+//     trim=end_frame has the segment, as fast as with a bound for a shot in
+//     the middle of a ten-minute video. A bound cut the first frame away
+//     when the pictures begin after Start (later than the sound) and the
+//     shot is slowed, and the segment came out empty.
 //   - tpad repeats the last frame for ever, so fps never reaches the end of
 //     its input. There fps drops the frames before 0, which leaves nothing
 //     when the source's pictures end before Start (shorter than its sound),
@@ -399,7 +404,11 @@ func (r SegmentRequest) picture() string {
 //     segment and fills the memory. tpad comes before setpts: after it,
 //     FFmpeg 7.1 does not end.
 //   - Only the time from Start on is slowed: the frames before it are only
-//     there for fps to pick the one shown at Start.
+//     there for fps to pick the one shown at Start. fps picks the frame
+//     nearest each film frame, so a frame less than half a film frame after
+//     Start counts as shown at Start; setpts keeps it there however slow
+//     the shot. Otherwise a shot slowed from a cut, whose Start in whole
+//     milliseconds lies just before the cut, showed the shot before it.
 //   - trim=end_frame follows fps: after the picture, the frames fps repeats
 //     between two slowed source frames are scaled before trim drops them,
 //     and fill the memory.
@@ -408,11 +417,9 @@ func (t Tools) segmentCommand(r SegmentRequest) (string, []string) {
 	if slow == 0 {
 		slow = 1
 	}
-	// Two frames more of source than needed: the frames land on 1/30 s.
-	input := float64(r.Frames)/FilmRate/slow + 2.0/FilmRate
-	graph := "trim=end=" + strconv.FormatFloat(input, 'f', 6, 64) + ",tpad=stop_mode=clone:stop=-1,"
+	graph := "tpad=stop_mode=clone:stop=-1,"
 	if slow != 1 {
-		graph += "setpts=if(lt(PTS\\,0)\\,PTS\\," + strconv.FormatFloat(slow, 'f', -1, 64) + "*PTS),"
+		graph += "setpts=if(lt(PTS\\,0)\\,PTS\\,if(lt(PTS\\,1/" + strconv.Itoa(2*FilmRate) + "/TB)\\,0\\," + strconv.FormatFloat(slow, 'f', -1, 64) + "*PTS)),"
 	}
 	graph += "fps=" + strconv.Itoa(FilmRate) + ":start_time=0,trim=end_frame=" + strconv.Itoa(r.Frames) + "," + turn(r.Turned) + r.picture()
 	if r.FadeFrames > 0 {

@@ -147,14 +147,14 @@ func TestSegmentsWithoutTheNewFieldsAreRenderedAsBefore(t *testing.T) {
 		{SegmentRequest{Start: 3, Frames: 75, Slow: 2.5, Blurred: true, FadeFrames: 30, Offset: 150}, []string{
 			"-nostdin", "-hide_banner", "-v", "error", "-filter_threads", "4", "-threads", "4",
 			"-noaccurate_seek", "-ss", "3.000", "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn",
-			"-vf", "trim=end=1.066667,tpad=stop_mode=clone:stop=-1,setpts=if(lt(PTS\\,0)\\,PTS\\,2.5*PTS),fps=30:start_time=0,trim=end_frame=75," + blurred + ",fade=t=out:start_frame=45:nb_frames=30",
+			"-vf", "tpad=stop_mode=clone:stop=-1,setpts=if(lt(PTS\\,0)\\,PTS\\,if(lt(PTS\\,1/60/TB)\\,0\\,2.5*PTS)),fps=30:start_time=0,trim=end_frame=75," + blurred + ",fade=t=out:start_frame=45:nb_frames=30",
 			"-frames:v", "75", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "16M", "-bufsize", "16M", "-pix_fmt", "yuv420p",
 			"-r", "30", "-threads", "4", "-avoid_negative_ts", "disabled", "-output_ts_offset", "5.000000", "-f", "mpegts", "pipe:1",
 		}},
 		{SegmentRequest{Frames: 30, Turned: true}, []string{
 			"-nostdin", "-hide_banner", "-v", "error", "-filter_threads", "4", "-threads", "4",
 			"-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn",
-			"-vf", "trim=end=1.066667,tpad=stop_mode=clone:stop=-1,fps=30:start_time=0,trim=end_frame=30,hflip,vflip," + fitted,
+			"-vf", "tpad=stop_mode=clone:stop=-1,fps=30:start_time=0,trim=end_frame=30,hflip,vflip," + fitted,
 			"-frames:v", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "16M", "-bufsize", "16M", "-pix_fmt", "yuv420p",
 			"-r", "30", "-threads", "4", "-avoid_negative_ts", "disabled", "-output_ts_offset", "0.000000", "-f", "mpegts", "pipe:1",
 		}},
@@ -187,7 +187,7 @@ func TestEditingCommandsAreBuiltFromNumbers(t *testing.T) {
 	_, args = tools.segmentCommand(SegmentRequest{Start: 3, Frames: 75, Slow: 2.5, Blurred: true, FadeFrames: 30, Offset: 150})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{"-filter_threads 4", "-noaccurate_seek -ss 3.000 -i fd:", "gblur=sigma=12",
-		"-vf trim=end=1.066667,tpad=stop_mode=clone:stop=-1,setpts=if(lt(PTS\\,0)\\,PTS\\,2.5*PTS),fps=30:start_time=0,trim=end_frame=75,",
+		"-vf tpad=stop_mode=clone:stop=-1,setpts=if(lt(PTS\\,0)\\,PTS\\,if(lt(PTS\\,1/60/TB)\\,0\\,2.5*PTS)),fps=30:start_time=0,trim=end_frame=75,",
 		"fade=t=out:start_frame=45:nb_frames=30", "-frames:v 75", "-crf 23", "-maxrate 16M -bufsize 16M", "-avoid_negative_ts disabled",
 		"-output_ts_offset 5.000000 -f mpegts pipe:1"} {
 		if !strings.Contains(joined, want) {
@@ -220,8 +220,8 @@ func TestEditingCommandsAreBuiltFromNumbers(t *testing.T) {
 		slow float64
 		want []string
 	}{
-		{40, []string{"-vf trim=end=0.141667,", "PTS\\,40*PTS),fps=30:start_time=0,"}},
-		{1e9, []string{"-vf trim=end=0.066697,", "PTS\\,100000*PTS),fps=30:start_time=0,"}},
+		{40, []string{"\\,0\\,40*PTS)),fps=30:start_time=0,"}},
+		{1e9, []string{"\\,0\\,100000*PTS)),fps=30:start_time=0,"}},
 	} {
 		joined := strings.Join(args0(tools.segmentCommand(SegmentRequest{Frames: 90, Slow: test.slow})), " ")
 		for _, want := range test.want {
@@ -526,6 +526,20 @@ func realSample(t *testing.T, tools Tools, name, source string) *os.File {
 	return file
 }
 
+// cappedTools runs the worker's FFmpeg under a 3 GB address-space limit
+// (ulimit -v of /bin/sh, so it needs no other program), so that a command
+// that makes frames without end fails its test instead of filling the
+// machine: on 2026-12-05 one took 26 GB of the shared development machine
+// (#863).
+func cappedTools(t *testing.T, tools Tools) Tools {
+	t.Helper()
+	tools.FFmpeg = script(t, "ulimit -v "+strconv.Itoa(ffmpegMemoryCap>>10)+" || exit 125\nexec '"+tools.FFmpeg+"' \"$@\"")
+	return tools
+}
+
+// ffmpegMemoryCap is the address space the tests give FFmpeg.
+const ffmpegMemoryCap = 3 << 30
+
 func probeJSON(t *testing.T, tools Tools, path string, args ...string) map[string]any {
 	t.Helper()
 	output, err := exec.Command(tools.FFprobe, append(append([]string{"-v", "error", "-of", "json"}, args...), path)...).Output()
@@ -546,7 +560,7 @@ func TestRealFFmpegFrames(t *testing.T) {
 		codectest.Missing(t, "FFmpeg is not installed")
 	}
 	video := realSample(t, tools, "wide.mp4", "-f lavfi -i testsrc2=size=1280x720:rate=29.97:duration=4 -c:v libx264 -pix_fmt yuv420p")
-	local := Local{Tools: tools}
+	local := Local{Tools: cappedTools(t, tools)}
 	ctx := context.Background()
 	var jpegs [][]byte
 	result, err := local.Frames(ctx, video, FramesRequest{Format: FormatJPEG, Times: []float64{0.5, 1.5, 3.99}, Width: 512, Quality: 3, Blur: true},
@@ -614,7 +628,7 @@ func TestRealFFmpegRangesJoin(t *testing.T) {
 	}
 	// Every frame of testsrc2 differs from the one before it.
 	video := realSample(t, tools, "moving.mp4", "-f lavfi -i testsrc2=size=640x360:rate=29.97:duration=7 -c:v libx264 -pix_fmt yuv420p")
-	local := Local{Tools: tools}
+	local := Local{Tools: cappedTools(t, tools)}
 	take := func(video *os.File, request FramesRequest) ([][]byte, []float64) {
 		t.Helper()
 		var frames [][]byte
@@ -684,7 +698,7 @@ func TestRealFFmpegFilm(t *testing.T) {
 	wide := realSample(t, tools, "wide.mp4", "-f lavfi -i testsrc2=size=1280x720:rate=29.97:duration=8 -c:v libx264 -pix_fmt yuv420p -g 60")
 	tall := realSample(t, tools, "tall.mp4", "-f lavfi -i testsrc2=size=720x1280:rate=30:duration=5 -c:v libx264 -pix_fmt yuv420p")
 	song := realSample(t, tools, "song.mp3", "-f lavfi -i sine=frequency=440:duration=30 -ac 2 -c:a libmp3lame")
-	local := Local{Tools: tools}
+	local := Local{Tools: cappedTools(t, tools)}
 	ctx := context.Background()
 	joined, err := os.Create(filepath.Join(t.TempDir(), "joined.ts"))
 	if err != nil {
@@ -818,7 +832,7 @@ func TestRealFFmpegPortraitFilm(t *testing.T) {
 	stripe := realSample(t, tools, "stripe.mp4", "-f lavfi -i color=c=black:size=1280x720:rate=30:duration=3 -vf drawbox=x=420:y=0:w=440:h=720:color=white:t=fill -c:v libx264 -pix_fmt yuv420p")
 	moving := realSample(t, tools, "moving.mp4", "-f lavfi -i testsrc2=size=1280x720:rate=30:duration=3 -c:v libx264 -pix_fmt yuv420p")
 	song := realSample(t, tools, "song.mp3", "-f lavfi -i sine=frequency=440:duration=30 -ac 2 -c:a libmp3lame")
-	local := Local{Tools: tools}
+	local := Local{Tools: cappedTools(t, tools)}
 	ctx := context.Background()
 	joined, err := os.Create(filepath.Join(t.TempDir(), "joined.ts"))
 	if err != nil {
@@ -929,9 +943,11 @@ func TestRealFFmpegPortraitFilm(t *testing.T) {
 // TestRealFFmpegSparseSourcesSlowed renders sources with no frame in the
 // little of them a segment reads: one frame a second, a phone recording that
 // sends no frames while the screen stands still, and a video whose picture
-// ends before its sound. Every segment has all its frames, the source frame
-// shown at Start held until the next one, also when Start lies after the
-// source's last frame (#863), slowed or not.
+// ends before its sound or begins after it. Every segment has all its
+// frames, the source frame shown at Start held until the next one, also when
+// Start lies after the source's last frame (#863), slowed or not. A frame
+// less than half a film frame after Start counts as shown at Start, so a
+// shot slowed from a cut starts on the new shot.
 func TestRealFFmpegSparseSourcesSlowed(t *testing.T) {
 	tools, ok := LocalTools()
 	if !ok {
@@ -943,7 +959,14 @@ func TestRealFFmpegSparseSourcesSlowed(t *testing.T) {
 	still := realSample(t, tools, "still.mp4", "-f lavfi -i testsrc2=size=640x360:rate=30:duration=7 -vf select=not(between(t\\,1\\,4.99)) -fps_mode vfr -c:v libx264 -pix_fmt yuv420p")
 	// Pictures for 2 s, sound and so the container for 7 s.
 	short := realSample(t, tools, "short.mp4", "-f lavfi -i testsrc2=size=640x360:rate=30:duration=2 -f lavfi -i sine=duration=7 -c:v libx264 -pix_fmt yuv420p -c:a aac")
-	local := Local{Tools: tools}
+	// A cut at frame 60 of 29.97 a second, 2.002002 s: black before it,
+	// white from it.
+	cut := realSample(t, tools, "cut.mp4", "-f lavfi -i color=black:size=640x360:rate=30000/1001:duration=4 -vf drawbox=color=white:t=fill:enable=gte(n\\,60) -c:v libx264 -pix_fmt yuv420p -g 300")
+	// Sound from 0 s, pictures from 0.3 s: encoded, then moved when copied.
+	pictures := realSample(t, tools, "pictures.mp4", "-f lavfi -i testsrc2=size=640x360:rate=30:duration=3 -c:v libx264 -pix_fmt yuv420p")
+	sound := realSample(t, tools, "sound.m4a", "-f lavfi -i sine=duration=3.3 -c:a aac")
+	late := realSample(t, tools, "late.mp4", "-i "+sound.Name()+" -itsoffset 0.3 -i "+pictures.Name()+" -map 1:v -map 0:a -c copy")
+	local := Local{Tools: cappedTools(t, tools)}
 	// shrunk is the picture at at seconds of a video, shrunk to 16×16 gray
 	// pixels.
 	shrunk := func(t *testing.T, path string, at float64) []byte {
@@ -981,6 +1004,14 @@ func TestRealFFmpegSparseSourcesSlowed(t *testing.T) {
 		{"after the last frame, past stillSlow", sparse, SegmentRequest{Start: 5.9, Frames: 30, Slow: 1e9, Turned: true}, 0, 0},
 		{"after the pictures end, before the sound does", short, SegmentRequest{Start: 4, Frames: 60, FadeFrames: 15, Offset: 30}, 0, 0},
 		{"after the pictures end, past stillSlow", short, SegmentRequest{Start: 4, Frames: 30, Slow: 1e9, Blurred: true}, 0, 0},
+		// A card starts on a cut, in whole milliseconds: 1 ms before the
+		// first frame of the new shot, which the segment starts with
+		// however slow (#863 review).
+		{"1 ms before a cut, 100 times slower", cut, SegmentRequest{Start: 2.001, Frames: 30, Slow: 100}, 2.1, 1.9},
+		{"1 ms before a cut, past stillSlow", cut, SegmentRequest{Start: 2.001, Frames: 30, Slow: 1e9}, 2.1, 1.9},
+		// No frame before Start: the first one after it.
+		{"before the pictures begin, past stillSlow", late, SegmentRequest{Frames: 30, Slow: 1e9}, 0, 0},
+		{"while the pictures have not begun, past stillSlow", late, SegmentRequest{Start: 0.1, Frames: 30, Slow: 1e9}, 0, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			body, err := local.Segment(context.Background(), test.file, test.request)
@@ -1017,23 +1048,20 @@ func TestRealFFmpegSparseSourcesSlowed(t *testing.T) {
 // repeats each source frame for thousands of film frames; before #863 some
 // orders of the filters made them all at once and FFmpeg took the whole
 // shared machine's memory (2026-12-05). The slowed render may take at most
-// half as much again plus 100 MB. FFmpeg runs under a 3 GB address-space
-// limit where prlimit is there, so a regression fails here rather than
-// filling the machine.
+// half as much again plus 100 MB. FFmpeg runs under cappedTools' limit, so
+// a regression fails here rather than filling the machine.
 func TestRealFFmpegSlowingTakesNoMoreMemory(t *testing.T) {
 	tools, ok := LocalTools()
 	if !ok {
 		codectest.Missing(t, "FFmpeg is not installed")
 	}
 	source := realSample(t, tools, "full-hd.mp4", "-f lavfi -i testsrc2=size=1920x1080:rate=30:duration=5 -c:v libx264 -preset ultrafast -pix_fmt yuv420p")
-	limit, _ := exec.LookPath("prlimit")
+	capped := cappedTools(t, tools)
 	peak := func(slow float64) int64 {
 		t.Helper()
-		program, args := tools.segmentCommand(SegmentRequest{Start: 1, Frames: 90, Slow: slow, Blurred: true})
+		// The shell execs FFmpeg in the same process, whose peak this is.
+		program, args := capped.segmentCommand(SegmentRequest{Start: 1, Frames: 90, Slow: slow, Blurred: true})
 		command := exec.Command(program, args...)
-		if limit != "" {
-			command = exec.Command(limit, append([]string{"--as=" + strconv.Itoa(3<<30), "--", program}, args...)...)
-		}
 		if _, err := source.Seek(0, io.SeekStart); err != nil {
 			t.Fatal(err)
 		}
