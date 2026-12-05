@@ -14,6 +14,7 @@ import { ErrorBoundary } from "react-error-boundary";
 import { CodeMissing, lazyCode } from "../ui/lazyCode";
 import { describeFeedbackError, FeedbackItem, listFeedback } from "./api";
 import { FEEDBACK_UI } from "./capture";
+import { useFeedbackOpener } from "./entry";
 import styles from "./feedbackButton.module.css";
 
 const loadPanel = () => import("./FeedbackPanel");
@@ -31,6 +32,7 @@ const CLOSED_REFRESH = 60_000;
 // opens one shared checklist every account can add to, edit, tick off and
 // discuss in comments. The desktop shows the button from the start; the
 // panel's code and styles load the first time it opens (FeedbackPanel.tsx).
+// Other parts of the page open the same panel with openFeedback (entry.ts).
 export function FeedbackChannel() {
   const [open, setOpen] = useState(false);
   // Once opened, the panel stays mounted and keeps its draft while closed.
@@ -40,6 +42,11 @@ export function FeedbackChannel() {
   const panelID = useId();
   const button = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
+  // What opened the panel from elsewhere, focused again when it closes.
+  const returnTo = useRef<HTMLElement>(undefined);
+  // The description asked for by the last openFeedback that had one; a new
+  // object each time, so asking twice for the same text still counts.
+  const [prefill, setPrefill] = useState<{ text: string }>();
 
   const refresh = useCallback(
     () =>
@@ -62,7 +69,11 @@ export function FeedbackChannel() {
     return () => window.clearInterval(timer);
   }, [open, refresh]);
   useEffect(() => {
-    if (wasOpen.current && !open) button.current?.focus({ preventScroll: true });
+    if (wasOpen.current && !open) {
+      const from = returnTo.current?.isConnected ? returnTo.current : button.current;
+      returnTo.current = undefined;
+      from?.focus({ preventScroll: true });
+    }
     wasOpen.current = open;
   }, [open]);
 
@@ -72,6 +83,12 @@ export function FeedbackChannel() {
     setStarted(true);
   };
   const close = () => setOpen(false);
+  useFeedbackOpener((from, text) => {
+    if (text !== undefined) setPrefill({ text });
+    if (open) return;
+    returnTo.current = from;
+    show();
+  });
 
   return (
     <>
@@ -98,6 +115,7 @@ export function FeedbackChannel() {
               id={panelID}
               open={open}
               items={items}
+              prefill={prefill}
               loadError={loadError}
               onItems={setItems}
               onRefresh={refresh}

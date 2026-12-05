@@ -42,6 +42,8 @@ export interface FeedbackPanelProps {
   // The list and what reading it last failed with; FeedbackChannel keeps
   // them, for the count on its button.
   items?: FeedbackItem[];
+  // A description to start the draft with, from openFeedback (entry.ts).
+  prefill?: { text: string };
   loadError: string;
   onItems: Dispatch<SetStateAction<FeedbackItem[] | undefined>>;
   onRefresh: () => Promise<FeedbackItem[] | undefined>;
@@ -52,7 +54,16 @@ export interface FeedbackPanelProps {
 // flash. Its code and styles load the first time the panel opens; it then
 // stays mounted while the desktop does, showing the panel only while open, so
 // the draft and the chosen view outlive closing it (FeedbackChannel.tsx).
-export function FeedbackPanel({ id, open, items, loadError, onItems, onRefresh, onClose }: FeedbackPanelProps) {
+export function FeedbackPanel({
+  id,
+  open,
+  items,
+  prefill,
+  loadError,
+  onItems,
+  onRefresh,
+  onClose,
+}: FeedbackPanelProps) {
   const [filter, setFilter] = useState<Filter>("open");
   // Items ticked off or reopened stay in the current view until it changes,
   // so they do not vanish under the pointer.
@@ -62,6 +73,20 @@ export function FeedbackPanel({ id, open, items, loadError, onItems, onRefresh, 
   const [sendError, setSendError] = useState("");
   const [preview, setPreview] = useState<Preview>();
   const [flash, setFlash] = useState(0);
+
+  // A new prefill replaces the draft's text while the member has not written
+  // anything of their own: it is empty, or still what was last filled in.
+  // Images stay either way.
+  const [seenPrefill, setSeenPrefill] = useState<{ text: string }>();
+  const [filled, setFilled] = useState("");
+  if (prefill !== seenPrefill) {
+    setSeenPrefill(prefill);
+    if (prefill && (!draft.text.trim() || draft.text === filled)) {
+      setDraft({ ...draft, text: prefill.text });
+      setFilled(prefill.text);
+      setSendError("");
+    }
+  }
 
   // A draft outlives closing the panel, but not leaving the desktop.
   const releaseOnLeave = useEffectEvent(() => releaseDraft(draft));
