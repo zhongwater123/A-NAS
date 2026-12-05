@@ -18,6 +18,10 @@ const (
 	activeStateQuery = "state NOT IN (" + finishedStates + ")"
 	// dueStates holds for a job that may run once due.
 	dueStates = "state IN ('queued', 'waiting') AND cancel_requested = 0"
+	// notVenus leaves out the Venus jobs: the member's /jobs reads and
+	// requests are the first release's; a Venus job is its project's, seen,
+	// stopped and tried again through the project (#852, round 1 S2).
+	notVenus = "kind <> 'venus'"
 )
 
 // --- planning (docs/architecture/videocut-planning-session.md) ---
@@ -164,19 +168,21 @@ func (d *DB) NextNotBefore(ctx context.Context) (*time.Time, error) {
 }
 
 // DueJob is a job due at now as the runner takes it, its settings still
-// encoded.
+// encoded. A job is for a first-release project (ProjectID) or a Venus one
+// (VenusProjectID), the other "".
 type DueJob struct {
 	ID, Owner, ProjectID, Kind, Settings string
 	Plans                                int
+	VenusProjectID                       string
 }
 
 // DueJob is the job due first at now; ErrNotFound when none is.
 func (tx *Tx) DueJob(ctx context.Context, now time.Time) (DueJob, error) {
 	var job DueJob
-	err := queryRow(ctx, tx.tx, `SELECT id, owner_user_id, project_id, kind, settings_json, plans FROM jobs
+	err := queryRow(ctx, tx.tx, `SELECT id, owner_user_id, IFNULL(project_id, ''), kind, settings_json, plans, IFNULL(venus_project_id, '') FROM jobs
 			WHERE `+dueStates+` AND not_before <= ?
 			ORDER BY not_before, created_at LIMIT 1`, sqlitedb.FormatTime(now)).
-		Scan(&job.ID, &job.Owner, &job.ProjectID, &job.Kind, &job.Settings, &job.Plans)
+		Scan(&job.ID, &job.Owner, &job.ProjectID, &job.Kind, &job.Settings, &job.Plans, &job.VenusProjectID)
 	return job, err
 }
 
@@ -248,7 +254,9 @@ func (d *DB) SaveStarted(ctx context.Context, jobID string) (bool, error) {
 
 // SaveReplay is what replaying jobID's interrupted save reads: its
 // project's grant, what its render step kept, and the input key of its
-// save step.
+// save step. Only the first release's jobs save a film into the photo
+// library: a Venus job has no save step, so this reads first-release
+// projects alone (docs/architecture/venus-generate.md, 决策 1).
 func (d *DB) SaveReplay(ctx context.Context, jobID, renderStep, saveStep string) (grantID, rendered, key string, err error) {
 	err = queryRow(ctx, d.db, `SELECT p.grant_id, r.result_json, w.input_key FROM jobs j
 			JOIN projects p ON p.id=j.project_id JOIN steps r ON r.job_id=j.id AND r.name=?
@@ -256,11 +264,13 @@ func (d *DB) SaveReplay(ctx context.Context, jobID, renderStep, saveStep string)
 	return grantID, rendered, key, err
 }
 
-// JobGrant is the grant of jobID's project (not valid when none);
-// ErrNotFound when there is no such job.
+// JobGrant is the grant of jobID's project, first-release or Venus (not
+// valid when none); ErrNotFound when there is no such job.
 func (d *DB) JobGrant(ctx context.Context, jobID string) (sql.NullString, error) {
 	var grantID sql.NullString
-	err := queryRow(ctx, d.db, `SELECT p.grant_id FROM jobs j JOIN projects p ON p.id = j.project_id WHERE j.id = ?`, jobID).
+	err := queryRow(ctx, d.db, `SELECT CASE WHEN j.project_id IS NOT NULL THEN p.grant_id ELSE NULLIF(v.grant_id, '') END
+			FROM jobs j LEFT JOIN projects p ON p.id = j.project_id LEFT JOIN venus_projects v ON v.id = j.venus_project_id
+			WHERE j.id = ?`, jobID).
 		Scan(&grantID)
 	return grantID, err
 }
@@ -339,22 +349,25 @@ func (tx *Tx) ProjectJobActive(ctx context.Context, projectID string) (bool, err
 
 // NewJob is a job to queue, its settings encoded: an edit names the
 // version it came from, its draft and the draft's revision; a recut the
-// version. Each is nil when the job names none.
+// version. Each is nil when the job names none. A job is for a
+// first-release project (ProjectID) or a Venus one (VenusProjectID).
 type NewJob struct {
 	ID, Owner, ProjectID, RequestKey, Settings string
 	Plans                                      int
 	Kind                                       string
 	SourceVersion, Draft                       *string
 	DraftRevision                              *int
+	VenusProjectID                             string
 }
 
 // AddJob queues job, made and due at at.
 func (tx *Tx) AddJob(ctx context.Context, job NewJob, at time.Time) error {
 	now := sqlitedb.FormatTime(at)
 	_, err := tx.tx.ExecContext(ctx, `INSERT INTO jobs(id, owner_user_id, project_id, request_key, settings_json, plans, state, not_before,
-			created_at, updated_at, kind, source_version_id, draft_id, draft_revision)
-		VALUES(?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
-		job.ID, job.Owner, job.ProjectID, job.RequestKey, job.Settings, job.Plans, now, now, now, job.Kind, job.SourceVersion, job.Draft, job.DraftRevision)
+			created_at, updated_at, kind, source_version_id, draft_id, draft_revision, venus_project_id)
+		VALUES(?, ?, NULLIF(?, ''), ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))`,
+		job.ID, job.Owner, job.ProjectID, job.RequestKey, job.Settings, job.Plans, now, now, now, job.Kind, job.SourceVersion, job.Draft, job.DraftRevision,
+		job.VenusProjectID)
 	return err
 }
 
@@ -381,7 +394,7 @@ func (d *DB) Job(ctx context.Context, owner, jobID string) (JobRow, error) {
 	var created string
 	var finished sql.NullString
 	err := queryRow(ctx, d.db, `SELECT id, project_id, kind, state, step, wait_reason, error, created_at, finished_at, plans
-		FROM jobs WHERE id = ? AND owner_user_id = ?`, jobID, owner).
+		FROM jobs WHERE id = ? AND owner_user_id = ? AND `+notVenus, jobID, owner).
 		Scan(&job.ID, &job.ProjectID, &job.Kind, &job.State, &job.Step, &job.WaitReason, &job.Error, &created, &finished, &job.Plans)
 	job.Created, job.Finished = timeOrZero(created), timeOrNil(finished)
 	return job, err
@@ -404,7 +417,7 @@ func (d *DB) RequestCancel(ctx context.Context, owner, jobID string, at time.Tim
 	err := queryRow(ctx, d.db, `UPDATE jobs SET cancel_requested = 1, updated_at = ?,
 		state = CASE WHEN state = 'running' THEN state ELSE 'cancelled' END,
 		finished_at = CASE WHEN state = 'running' THEN finished_at ELSE ? END
-		WHERE id = ? AND owner_user_id = ? AND save_started = 0 AND `+activeStateQuery+" RETURNING state", now, now, jobID, owner).Scan(&state)
+		WHERE id = ? AND owner_user_id = ? AND save_started = 0 AND `+notVenus+" AND "+activeStateQuery+" RETURNING state", now, now, jobID, owner).Scan(&state)
 	return state, err
 }
 
@@ -418,7 +431,8 @@ func (tx *Tx) Requeue(ctx context.Context, owner, jobID string, at time.Time, st
 		args = append(args, state)
 	}
 	result, err := tx.tx.ExecContext(ctx, `UPDATE jobs SET state = 'queued', attempts = 0, not_before = ?, updated_at = ?, finished_at = NULL,
-		wait_reason = '', error_class = '', error = '', missing_json = NULL, plan_wanted = 0 WHERE id = ? AND owner_user_id = ? AND cancel_requested = 0 AND state IN (`+sqlitedb.Placeholders(len(states))+")", args...)
+		wait_reason = '', error_class = '', error = '', missing_json = NULL, plan_wanted = 0 WHERE id = ? AND owner_user_id = ? AND cancel_requested = 0 AND `+notVenus+`
+		AND state IN (`+sqlitedb.Placeholders(len(states))+")", args...)
 	if err != nil {
 		return false, err
 	}

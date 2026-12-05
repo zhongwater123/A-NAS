@@ -3,71 +3,53 @@
 // finished export and the files analysis left out are told once on this
 // device, whether the page saw the work go on or opens the project later:
 // "told" is remembered by the event itself (exportedAt, the files skipped).
-// Queueing shows in the banner while it lasts, and the project's banners go
-// when the member leaves it. An interrupted upload is not a banner: the page
-// says it where its progress shows (PRD A.2).
+// No project state is the banner's: an interrupted upload is said where the
+// page shows its progress (PRD A.2), queueing in M5-1's estimate line, and a
+// download to start by hand is 下载 beside 导出 in the film page's top bar
+// (M9-1). An upload that does not move is (useUploadStallBanner).
 import { useEffect, useRef } from "react";
 
-import { filmURL, type Project } from "../api/client";
+import type { Project } from "../api/client";
 import { hasFilm } from "../lib/pages";
+import { megabytes } from "../lib/size";
 import { useBanner } from "../ui/Banner";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { useExport, useUploadStall } from "./features";
+import { downloadFilm } from "./media";
 import { toldList } from "./told";
 
 const making = new Set<Project["state"]>(["uploading", "queued", "generating"]);
-const BANNERS = ["queue", "download"];
 const { tell } = toldList("videocut-told");
-
-// download starts the exported film's download. A browser may block it
-// without saying so, so the banner keeps a link to start it by hand.
-function download(work: Project) {
-  const link = document.createElement("a");
-  link.href = filmURL(work.id);
-  link.download = "";
-  link.click();
-}
 
 export function useWorkEvents(work: Project | undefined) {
   const toast = useToast();
-  const banner = useBanner();
   const before = useRef<Project | undefined>(undefined);
-  const workId = work?.id;
-
-  // The project's banners are its own: they go when the member leaves it.
-  useEffect(
-    () => () => {
-      for (const key of BANNERS) banner.hide(key);
-    },
-    [banner, workId],
-  );
 
   useEffect(() => {
     if (!work) return;
     const last = before.current?.id === work.id ? before.current : undefined;
     before.current = work;
 
-    if (work.state === "queued") banner.show({ key: "queue", text: messages.queued });
-    else banner.hide("queue");
-
     if (last && making.has(last.state) && work.state === "ready") toast(messages.generated);
     if (work.progress.skipped > 0 && hasFilm(work.state)) {
       if (tell(`skipped:${work.id}:${work.progress.skipped}`)) toast(messages.skipped(work.progress.skipped));
     }
 
-    const exportedAt = work.film?.exportedAt;
-    if (work.state === "exported" && exportedAt && tell(`exported:${work.id}:${exportedAt}`)) {
-      const save = { label: messages.download, run: () => download(work) };
-      // Seen to finish on this page: it downloads by itself. Finished while
-      // the page was not open: the member starts it (docs/specs/venus.md#边界与失败).
-      if (last) {
-        download(work);
-        toast(messages.exported);
-        banner.show({ key: "download", text: messages.downloadFallback, action: save });
-      } else banner.show({ key: "download", text: messages.downloadReady, action: save });
+    // Seen to finish on this page: it downloads by itself, and the toast
+    // offers it again. Finished while the page was not open: nothing starts
+    // by itself; 下载 in the top bar has it (docs/specs/venus-cut.md#导出与反馈m9).
+    const film = work.film;
+    if (work.state === "exported" && film?.exportedAt && tell(`exported:${work.id}:${film.exportedAt}`) && last) {
+      downloadFilm(work.id);
+      // The contract lets a film come without its size: then none is said, not 0 MB.
+      // The size is in MB as the PRD writes it (lib/size.ts), not the desktop's MiB.
+      toast(messages.exported(film.size === undefined ? undefined : megabytes(film.size)), {
+        label: messages.downloadHere,
+        run: () => downloadFilm(work.id),
+      });
     }
-  }, [work, toast, banner]);
+  }, [work, toast]);
 }
 
 // useUploadStallBanner says why the project's upload does not move, while
@@ -82,21 +64,24 @@ export function useUploadStallBanner(workId: string) {
   useEffect(() => () => banner.hide("stall"), [banner, workId]);
 }
 
+// CONTACT_FROM is from which failure in a row a failed export also says to
+// contact us: the third (retries counts the retries before this failure).
+const CONTACT_FROM = 3;
+
 // useExportFailure tells a failed export once, on this device ("told" by
-// exportFailure.at), with 重试 while retries are left. The film page mounts
-// it, under its store: a failed export has a film, so it always shows there,
-// and 重试 goes through useExport, under the page's lock like every edit.
+// exportFailure.at), always with 重试: retrying has no limit (M9-4). From
+// the third failure in a row it also says to contact us. The film page
+// mounts it, under its store: a failed export has a film, so it always shows
+// there, and 重试 goes through useExport, under the page's lock like every edit.
 export function useExportFailure(work: Project) {
   const toast = useToast();
   const { start } = useExport(work.id);
   const failed = work.exportFailure;
   useEffect(() => {
     if (!failed || !tell(`exportFailed:${work.id}:${failed.at}`)) return;
-    if (failed.retries >= 3) toast(`${messages.exportFailed}：${messages.tooManyRetries}`);
-    else
-      toast(`${messages.exportFailed}：${messages.failure[failed.reason]}`, {
-        label: messages.retry,
-        run: () => void start(),
-      });
+    // 导出失败 · 原因, as PRD A.3 and the prototype write it.
+    const reason = `${messages.exportFailed} · ${messages.exportFailureReason[failed.reason]}`;
+    const text = failed.retries + 1 >= CONTACT_FROM ? `${reason} · ${messages.tooManyRetries}` : reason;
+    toast(text, { label: messages.retry, run: () => void start() });
   }, [work.id, failed, toast, start]);
 }

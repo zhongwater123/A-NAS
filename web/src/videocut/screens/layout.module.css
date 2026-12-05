@@ -11,6 +11,7 @@
 }
 
 .topBar {
+  position: relative;
   display: flex;
   gap: var(--space-3);
   align-items: center;
@@ -24,12 +25,14 @@
   font-weight: 600;
 }
 
-.status {
-  padding: 2px var(--space-2);
-  border-radius: var(--radius-pill);
-  background: rgba(242, 134, 43, 0.16);
-  color: var(--vn-brand);
+/* The status label (生成中, 生成失败) and the film's length after its name:
+   plain grey text, no frame on what cannot be clicked (the prototype's
+   .chip; PRD v0.1). */
+.status,
+.filmLength {
+  color: var(--vn-muted);
   font-size: var(--vn-text-12);
+  white-space: nowrap;
 }
 
 .spacer {
@@ -124,8 +127,185 @@
   background: var(--vn-surface);
 }
 
+/* The inspector's head (M8-1): the two tabs and 处理中; under 1200 wide the
+   tab's name and 收起 instead. The panel under it scrolls inside. */
+.inspectorBody {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  min-height: 0;
+}
+
+.inspectorHead {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  min-height: 28px;
+}
+
+/* While the film is made the head has only the title and 收起, shown under
+   1200 wide: wider, the settings take the whole inspector. */
+.inspectorBody[data-making] {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.inspectorBody[data-making] > .inspectorHead {
+  display: none;
+}
+
+.inspectorPanel {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+
+.tabs {
+  display: flex;
+  flex: 1;
+  gap: var(--space-3);
+}
+
+.tab {
+  padding: var(--space-1) 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--vn-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tab[aria-selected="true"] {
+  border-bottom-color: var(--vn-brand);
+  color: var(--vn-text);
+}
+
+.tab:disabled {
+  cursor: default;
+}
+
+/* 分镜 with no shot selected. Disabled alone (while the film exports) is not
+   greyed here: the whole inspector fades then. */
+.tab[aria-disabled="true"] {
+  opacity: 0.4;
+}
+
+.inspectorTitle,
+.collapse {
+  display: none;
+}
+
+.inspectorTitle {
+  flex: 1;
+  font-weight: 600;
+}
+
+.collapse {
+  border: 0;
+  background: none;
+  color: var(--vn-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.processing {
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+}
+
 .rail {
   display: none;
+}
+
+.railIcon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--vn-muted);
+  cursor: pointer;
+}
+
+.railIcon[aria-pressed="true"] {
+  background: var(--vn-raised);
+  color: var(--vn-brand);
+}
+
+.railIcon[aria-disabled="true"] {
+  opacity: 0.4;
+}
+
+.railIcon:disabled {
+  cursor: default;
+}
+
+/* While the film exports: a 2 px line in the brand orange over the top bar's
+   bottom border, so it moves nothing (M9-2). */
+.exportLine {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+}
+
+.exportLine > span {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--vn-brand);
+}
+
+/* While the network is down: 网络中断，请重试 and 重试 in a line that hangs
+   under the top bar over the page, so nothing moves when it comes or goes
+   (PRD A.2; 5.x 布局稳定). It covers the player's column only, leaving the
+   inspector's head (its tabs, or 收起) clear: right of it is the inspector,
+   and under 1200 wide the rail, with the panel opened over the player
+   drawn above it. */
+.offline {
+  position: absolute;
+  top: 100%;
+  right: 320px;
+  left: 0;
+  z-index: 4;
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  border-bottom: 1px solid var(--vn-line);
+  background: var(--vn-surface);
+  color: var(--vn-text);
+  font-size: var(--vn-text-12);
+}
+
+.offlineRetry {
+  border: 0;
+  background: none;
+  color: var(--vn-brand);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* While the film exports the inspector, the rail and the tracks are grey and
+   their buttons disabled; the player stays as it is (M9-2). As the
+   prototype draws it: each block whole at 0.6, tabs and icons included,
+   each looking as it does otherwise, only fainter. Under 1200 wide the
+   panel open over the player fades with the rest, as in the prototype. */
+.cut[data-exporting="true"] .inspector,
+.cut[data-exporting="true"] .rail,
+.cut[data-exporting="true"] .tracks {
+  opacity: 0.6;
+}
+
+/* A button disabled only by the export (ActionButton greys itself) keeps
+   its usual look inside the faded block, or the two would multiply. */
+.cut[data-exporting="true"] .inspectorPanel button:disabled,
+.cut[data-exporting="true"] .tracks button:disabled {
+  opacity: 1;
 }
 
 .tracks {
@@ -153,6 +333,19 @@
   text-align: left;
 }
 
+/* While the film is made: each part outlined in line 2, no fill, its
+   length after its name (PRD A.2 生成中态; the prototype's .is-wait .seg). */
+.parts[data-making="true"] .part {
+  border-color: var(--vn-line-2);
+  background: none;
+  color: var(--vn-muted);
+}
+
+.partLength {
+  margin-left: var(--space-2);
+  color: var(--vn-muted);
+}
+
 .shots {
   display: flex;
   width: 100%;
@@ -174,14 +367,6 @@
   border-color: var(--vn-brand);
 }
 
-.overlay {
-  position: absolute;
-  top: var(--space-3);
-  left: 50%;
-  z-index: 10;
-  transform: translateX(-50%);
-}
-
 .tooSmall {
   display: none;
   place-items: center;
@@ -198,6 +383,9 @@
 @container venus (max-width: 1197px) {
   .cutMain {
     grid-template-columns: minmax(0, 1fr) 44px;
+  }
+  .offline {
+    right: 44px;
   }
   .rail {
     display: grid;
@@ -218,15 +406,40 @@
   .inspector:not([data-open="true"]) {
     display: none;
   }
+  .tabs {
+    display: none;
+  }
+  .inspectorTitle,
+  .collapse {
+    display: block;
+  }
+  .inspectorBody[data-making] {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .inspectorBody[data-making] > .inspectorHead {
+    display: flex;
+  }
 }
 
-/* 900–1023: the parts join the tracks' tool row. */
+/* 900–1023: the parts join the tracks' tool row; the top bar is compact and
+   the shot cards narrower, the shot track scrolling inside itself. What
+   M6-6 leaves out at this width carries .wideOnly: the film's total length,
+   the aspect label and full screen (M6-1's transport row). */
 @container venus (max-width: 1021px) {
   .parts {
     font-size: var(--vn-text-11);
   }
   .prepareBody {
     grid-template-columns: minmax(0, 1fr) 320px;
+  }
+  .topBar {
+    gap: var(--space-2);
+  }
+  .shot {
+    flex-basis: 56px;
+  }
+  .wideOnly {
+    display: none;
   }
 }
 
@@ -237,18 +450,8 @@
   }
 }
 
-/* Under 900 the top bar is compact; the shot track scrolls inside itself. */
+/* Under 900, the least Venus takes, the window says only to make it larger. */
 @container venus (max-width: 897px) {
-  .topBar {
-    gap: var(--space-2);
-  }
-  .shot {
-    flex-basis: 56px;
-  }
-}
-
-/* Under 720 the window says only to make it larger. */
-@container venus (max-width: 717px) {
   .content {
     display: none;
   }

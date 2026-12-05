@@ -8,6 +8,8 @@
   --vn-surface: #1d2026;
   --vn-raised: #262a31;
   --vn-line: rgba(255, 255, 255, 0.08);
+  /* The prototype's line 2 (--line2): the 生成中 parts' outline. */
+  --vn-line-2: rgba(255, 255, 255, 0.16);
   --vn-text: #eef0f3;
   --vn-muted: #9aa1ab;
   --vn-text-11: 11px;

@@ -309,6 +309,55 @@ class BriefTest(unittest.TestCase):
                 self.assertEqual("按拍摄时间顺序" in data["instruction"], planning["chronological"])
                 self.assertTrue(data["instruction"].startswith(("按拍摄时间顺序，把", "把")), data["instruction"])
 
+    def test_a_venus_brief_marks_the_stars_and_keeps_a_slot_a_shot(self):
+        # The sample VideoCut's domain test builds and its app test reads (#852, 决策 3): a Venus request says venus
+        # and names the starred videos' cards; a first-release request says neither and is briefed as before.
+        from anas_videocut.ops import brief
+
+        sample = json.loads((Path(__file__).resolve().parents[2] / "internal/videocut/domain/testdata/venus-plan-brief.json")
+                            .read_text(encoding="utf-8"))
+        plain = {"cards": sample["cards"], "music": sample["music"], "ask": "", "chronological": True}
+        venus = {**plain, **sample["venus"]}
+        chorus = sample["music"]["parts"][1]["slots"]
+
+        pick = worker.op_plan_brief({**venus, "step": "pick"}, {})
+        self.assertEqual(pick["template"], brief.VENUS_TEMPLATE)
+        self.assertTrue(pick["data"]["catalog"][1].endswith(" | " + brief.MUST_USE), pick["data"]["catalog"])
+        self.assertNotIn(brief.MUST_USE, pick["data"]["catalog"][0])
+        shots = worker.op_plan_brief({**venus, "step": "shots", "picked": sample["picked"]}, {})
+        self.assertEqual(shots["template"], brief.VENUS_TEMPLATE)
+        # The chorus is not merged: its picture takes every slot as a shot of its own.
+        self.assertEqual(shots["slots"][1][0], chorus)
+        picture = shots["data"]["parts"][1]["pictures"][0]
+        self.assertEqual((picture["shots"], picture["cards"][0]["mark"]), (len(chorus), brief.MUST_USE))
+        # Beats listed: the shots and two spare, as many as the card has.
+        beats = shots["schema"]["properties"]["parts"]["properties"]["段落1"]["properties"]["画面1"]["properties"]["beats"]
+        self.assertEqual(beats["minItems"], 2)
+
+        first = worker.op_plan_brief({**plain, "step": "pick"}, {})
+        self.assertEqual(first["template"], brief.TEMPLATE)
+        self.assertNotIn(brief.MUST_USE, json.dumps(first["data"], ensure_ascii=False))
+        first_shots = worker.op_plan_brief({**plain, "step": "shots", "picked": sample["picked"]}, {})
+        self.assertEqual(first_shots["template"], brief.TEMPLATE)
+        self.assertLess(len(first_shots["slots"][1][0]), len(chorus))
+        self.assertNotIn("mark", first_shots["data"]["parts"][1]["pictures"][0]["cards"][0])
+        self.assertEqual(first["schema"], pick["schema"])
+
+    def test_the_venus_template_keeps_plan_v2s_fields_for_one_version(self):
+        from anas_videocut.ops import brief
+
+        prompts = os.path.join(os.path.dirname(worker.__file__), "prompts")
+        with open(os.path.join(prompts, brief.TEMPLATE + ".md"), encoding="utf-8") as f:
+            plan = f.read()
+        with open(os.path.join(prompts, brief.VENUS_TEMPLATE + ".md"), encoding="utf-8") as f:
+            venus = f.read()
+        self.assertEqual(sorted(set(re.findall(r"\$[a-z_]+", venus))), sorted(set(re.findall(r"\$[a-z_]+", plan))))
+        self.assertIn("只出一版", venus)
+        self.assertNotIn("还有下一版", venus)
+        self.assertIn(brief.MUST_USE, venus)
+        self.assertIn("一个镜头只放一个节拍", venus)
+        self.assertNotIn("超过 6 秒才在小节上切开", venus)
+
     def test_a_recuts_briefs_carry_its_sentence_and_the_plan_it_starts_from(self):
         from anas_videocut.ops import brief
 

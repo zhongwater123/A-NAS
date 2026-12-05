@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
@@ -7,13 +8,18 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { publishFocusedWindow } from "../../../desktop/focusedWindow";
 import { WINDOW_ID } from "../../../desktop/windowSnapshot";
 import { http, server } from "../../../test/server";
+import { CutProvider, createCutStore } from "../../app/cutStore";
+import { keys } from "../../app/works";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
+import { messages } from "../../ui/messages";
+import { ToastProvider } from "../../ui/Toast";
 import { VideoCutPanel } from "../../VideoCutPanel";
+import { ThisShot } from "./ThisShot";
 
 // The sample chain of M7-1 (#699), on the stand-ins: select a shot, replace
-// it with a candidate, undo it, and find the candidates locked while the
-// film exports.
+// it with a candidate, undo it, and find the shot gone while the film
+// exports.
 let fake: VenusFake;
 let workId: string;
 
@@ -37,6 +43,12 @@ const inWindow = ({ children }: { children: ReactNode }) => (
 async function openShot(slot: number, wrapper?: typeof inWindow) {
   render(<VideoCutPanel poll={30} />, { wrapper });
   await userEvent.click(await screen.findByRole("button", { name: fake.project(workId).name }));
+  // The shot track shows one part at a time (M6-2): the slot's part first.
+  const part = fake.timeline(workId).parts.find((p) => p.slots.some((s) => s.slot === slot));
+  if (part) {
+    const parts = await screen.findByRole("region", { name: "段落" });
+    await userEvent.click(await within(parts).findByRole("button", { name: part.label }));
+  }
   await userEvent.click(await screen.findByRole("button", { name: `镜头 ${slot}` }));
   return screen.getByRole("region", { name: "分镜" });
 }
@@ -58,7 +70,7 @@ describe("分镜: replacing a shot with a candidate (M7-1)", () => {
     const panel = await openShot(3);
     const facts = within(panel).getByText("0:04–0:06").parentElement;
     expect(facts).toHaveTextContent("2秒");
-    expect(facts).toHaveTextContent("2 拍");
+    expect(facts).toHaveTextContent("1 小节");
     await waitFor(() => expect(candidatesIn(panel)).toHaveLength(6));
     const before = stillOf(panel);
     const undo = screen.getByRole("button", { name: "撤销" });
@@ -70,7 +82,7 @@ describe("分镜: replacing a shot with a candidate (M7-1)", () => {
     // The beat taken out is the first candidate now.
     await waitFor(() => expect(candidatesIn(panel)[0].querySelector("img")?.getAttribute("src")).toBe(before));
     // The player plays again from the shot changed.
-    expect(screen.getByRole("status", { name: "播放头" })).toHaveTextContent("0:04");
+    expect(screen.getByRole("status", { name: "播放头" })).toHaveTextContent("0:04.0");
 
     await waitFor(() => expect(undo).toBeEnabled());
     await userEvent.click(undo);
@@ -90,36 +102,62 @@ describe("分镜: replacing a shot with a candidate (M7-1)", () => {
     await waitFor(() => expect(stillOf(panel)).toBe(before));
   });
 
-  it("locks the candidates while the film exports, and keeps the player", async () => {
+  it("goes with the selection when the film exports, and keeps the player", async () => {
     const panel = await openShot(2);
     await waitFor(() => expect(candidatesIn(panel)).toHaveLength(6));
     act(() => {
       fake.options.advanceOnRead = false;
       fake.export(workId, "e");
     });
-    expect(await screen.findByText("导出中")).toBeInTheDocument();
-    expect(within(screen.getByRole("region", { name: "分镜" })).getByText("导出中，暂不能修改")).toBeInTheDocument();
-    for (const candidate of candidatesIn(panel)) expect(candidate).toBeDisabled();
-    expect(screen.getByRole("region", { name: "M6-1" })).toBeInTheDocument();
+    expect(await screen.findByRole("progressbar", { name: messages.exportProgress })).toBeInTheDocument();
+    // An export takes the selection away (#843, the prototype's startExport):
+    // no candidate is left to click while it runs.
+    await waitFor(() => expect(screen.queryByRole("region", { name: "分镜" })).toBeNull());
+    expect(screen.getByRole("region", { name: "播放器" })).toBeInTheDocument();
   });
 
-  it("shows the sample's candidates, locked", async () => {
+  it("says nothing of the export above the candidates: the top bar alone says it (PRD M9-2)", async () => {
+    // The page takes the selection away as the film exports, so the panel
+    // is drawn here by itself, under an exporting page's state.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(keys.timeline(workId), fake.timeline(workId));
+    render(
+      <QueryClientProvider client={client}>
+        <ToastProvider>
+          <CutProvider store={createCutStore({ mode: "exporting" })}>
+            <ThisShot workId={workId} slot={2} />
+          </CutProvider>
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+    const panel = screen.getByRole("region", { name: "分镜" });
+    await waitFor(() => expect(candidatesIn(panel)).toHaveLength(6));
+    expect(within(panel).queryByText(messages.readOnly)).toBeNull();
+  });
+
+  it("shows the sample's candidates greyed, and nothing more (PRD A.5)", async () => {
     render(<VideoCutPanel poll={30} />);
     await userEvent.click(await screen.findByRole("button", { name: "示例" }));
     await userEvent.click(await screen.findByRole("button", { name: "镜头 2" }));
     const panel = screen.getByRole("region", { name: "分镜" });
     await waitFor(() => expect(candidatesIn(panel)).toHaveLength(6));
     for (const candidate of candidatesIn(panel)) expect(candidate).toBeDisabled();
+    expect(within(panel).queryByText(messages.sampleReadOnly)).toBeNull();
   });
 
-  it("says so when the shot has no candidate left", async () => {
+  it("says so when the shot has no candidate left, as the prototype: 搜索 turns to 助手", async () => {
     server.use(
       http.get("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", ({ params, response }) =>
         response(200).json({ slot: Number(params.slot), items: [] }),
       ),
     );
     const panel = await openShot(4);
-    expect(await within(panel).findByText("这一镜没有可替换的片段")).toBeInTheDocument();
+    const search = await within(panel).findByRole("button", { name: messages.noCandidates.search });
+    expect(search.parentElement).toHaveTextContent(/^没有更多候选，试试搜索或添加素材$/);
+    await userEvent.click(search);
+    // 助手 shows; the shot stays selected.
+    expect(screen.getByRole("region", { name: messages.assistant })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "镜头 4" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("sends nothing on Ctrl+Z with nothing to undo, or while a dialog is open", async () => {
@@ -213,6 +251,6 @@ describe("分镜: replacing a shot with a candidate (M7-1)", () => {
     expect(await within(panel).findByText("没能读取候选片段", {}, { timeout: 5_000 })).toBeInTheDocument();
     fail = false;
     await userEvent.click(within(panel).getByRole("button", { name: "重试" }));
-    expect(await within(panel).findByText("这一镜没有可替换的片段")).toBeInTheDocument();
+    expect(await within(panel).findByRole("button", { name: messages.noCandidates.search })).toBeInTheDocument();
   });
 });

@@ -17,7 +17,9 @@ export type SongStructure = Schemas["VideoCutSongStructure"];
 export type Candidates = Schemas["VideoCutCandidates"];
 export type ProjectAsset = Schemas["VideoCutProjectAsset"];
 export type AssistantReply = Schemas["VideoCutAssistantReply"];
+export type AssistantRating = Schemas["VideoCutAssistantRating"];
 export type Catalog = Schemas["VideoCutCatalog"];
+export type PageEvent = Schemas["VideoCutEvent"];
 
 const project = (projectId: string) => ({ params: { path: { projectId } } });
 
@@ -81,10 +83,6 @@ export const importSong = (projectId: string, file: File) =>
 // songAudioURL is a catalog song, to listen to (试听) with Range.
 export const songAudioURL = (songId: string) => `/api/v1/videocut/songs/${encodeURIComponent(songId)}/audio`;
 
-// projectSongURL is the project's own song, to listen to.
-export const projectSongURL = (projectId: string) =>
-  `/api/v1/videocut/projects/${encodeURIComponent(projectId)}/song/audio`;
-
 export const updateSettings = (projectId: string, change: SettingsChange) =>
   call(client.PATCH("/api/v1/videocut/projects/{projectId}/settings", { ...project(projectId), body: change }));
 
@@ -109,6 +107,17 @@ export const giveVideo = (projectId: string, fileId: string, assetId: string, ke
     client.POST("/api/v1/videocut/projects/{projectId}/assets", {
       ...project(projectId),
       body: { requestKey: key, assetId, fileId },
+    }),
+  );
+
+// addFootage gives a project that is made a video uploaded on the film page
+// (POST .../assets without fileId, M7-4): its analysis starts, and the page
+// puts it in a slot once it is done.
+export const addFootage = (projectId: string, assetId: string, key: string) =>
+  call(
+    client.POST("/api/v1/videocut/projects/{projectId}/assets", {
+      ...project(projectId),
+      body: { requestKey: key, assetId },
     }),
   );
 
@@ -137,6 +146,14 @@ export const undoTimeline = (projectId: string, baseRevision: number) =>
     }),
   );
 
+export const redoTimeline = (projectId: string, baseRevision: number) =>
+  call(
+    client.POST("/api/v1/videocut/projects/{projectId}/timeline/redo", {
+      ...project(projectId),
+      body: { baseRevision },
+    }),
+  );
+
 export const listCandidates = (projectId: string, slot: number, signal?: AbortSignal) =>
   call(
     client.GET("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", {
@@ -159,6 +176,27 @@ export const ask = (projectId: string, text: string, slot?: number, signal?: Abo
     }),
   );
 
+// rateReply keeps a member's 赞 or 踩 of one of the assistant's replies (M8-7).
+export const rateReply = (projectId: string, messageId: string, rating: AssistantRating) =>
+  call(
+    client.POST("/api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating", {
+      params: { path: { projectId, messageId } },
+      body: rating,
+    }),
+  );
+
+// reportEvents sends a batch of the film page's events (PRD 3.6); key is the
+// batch's, so the same batch sent again is not kept twice. keepalive lets a
+// closing tab send it.
+export const reportEvents = (projectId: string, key: string, events: PageEvent[], keepalive = false) =>
+  call(
+    client.POST("/api/v1/videocut/projects/{projectId}/events", {
+      ...project(projectId),
+      body: { requestKey: key, events },
+      keepalive,
+    }),
+  );
+
 export const exportFilm = (projectId: string) =>
   call(
     client.POST("/api/v1/videocut/projects/{projectId}/export", {
@@ -173,3 +211,11 @@ export const filmURL = (projectId: string) => `/api/v1/videocut/projects/${encod
 // frameURL is a frame of one of the project's videos, t milliseconds in.
 export const frameURL = (projectId: string, assetId: string, t = 0) =>
   `/api/v1/videocut/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}/frame?t=${t}`;
+
+// proxyURL is one of the project's videos as the film page's preview plays it, with Range.
+export const proxyURL = (projectId: string, assetId: string) =>
+  `/api/v1/videocut/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}/proxy`;
+
+// projectSongURL is the project's own song, with Range: the preview's clock.
+export const projectSongURL = (projectId: string) =>
+  `/api/v1/videocut/projects/${encodeURIComponent(projectId)}/song/audio`;

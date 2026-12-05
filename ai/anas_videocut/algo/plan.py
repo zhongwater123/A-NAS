@@ -23,6 +23,8 @@ SHORTEST, CAP = 2.0, 6.0
 # 2026-11-16（用户）：同一个视频连着最多 RUN 个镜头，其中中景、近景、特写连着最多 SMALL_RUN 个；带人标精彩度时，
 # 没有精彩节拍的视频最多 RUN_PLAIN 个。按视频数，不按卡片：一次滑车是好几张卡片。
 RUN, RUN_PLAIN, SMALL_RUN = 3, 2, 2
+# Venus（#852 决策 3）：每个画面的节拍比镜头数多列两个备用，填卡位时缺了从这里补。
+SPARE_VENUS = 2
 
 
 class PromptDrift(ValueError):
@@ -103,12 +105,13 @@ def pick_request(case: Case, opts: CutOptions, cards: list[dict], m: dict) -> tu
     return PICK_SYSTEM, user, schema
 
 
-def shots_request(case: Case, opts: CutOptions, picked: dict, cards: dict, m: dict) -> dict:
+def shots_request(case: Case, opts: CutOptions, picked: dict, cards: dict, m: dict, venus: bool = False) -> dict:
     """第二步的请求：{system, user, schema, slots, seconds, pictures}。picked：第一步的回答；cards：{id: 卡片}。
     命令行版 Claude 的严格 schema 不支持 prefixItems，所以每段、每个画面是一个具名字段（段落1、画面1……），
-    每个画面只能从自己的卡片里挑；shots_answer 再转回列表。"""
+    每个画面只能从自己的卡片里挑；shots_answer 再转回列表。
+    venus（#852 决策 3）：高潮段不合并槽，每个画面列出的节拍不少于它的镜头数再多两个备用。"""
     target = round(m["seconds"])
-    slots = slotted(m, picked["parts"])
+    slots = slotted(m, picked["parts"], merge=not venus)
     seconds = [[round(sum(b - a for a, b in pic), 2) for pic in part] for part in slots]
     lines, part_items = [], []
     for n, (p, secs) in enumerate(zip(picked["parts"], seconds, strict=True), 1):
@@ -129,7 +132,7 @@ def shots_request(case: Case, opts: CutOptions, picked: dict, cards: dict, m: di
                     ids.append(f"{cid}/{j}")
                     mark = MARK.get(opts.labels.get(f"{cid}/{j}", ""), "")
                     lines.append(f"      {cid}/{j} {b['shot_size']} {length:.0f}秒 {b['what']}" + (f"【{mark}】" if mark else ""))
-            need = min(len(ids), shots_here + 1)
+            need = min(len(ids), shots_here + (SPARE_VENUS if venus else 1))
             items.append({"type": "object", "required": ["beats", "shows", "link"], "properties": {
                 "beats": {"type": "array", "minItems": max(1, need), "maxItems": max(1, min(len(ids), need + 4)),
                           "items": {"type": "string", "enum": ids}},

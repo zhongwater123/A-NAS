@@ -38,6 +38,15 @@ func (tx *Tx) DoneExcerpt(ctx context.Context, jobID string) (sql.NullString, er
 	return excerpt, err
 }
 
+// DoneStepResult is what jobID's step name kept when done; ErrNotFound
+// when it is not done or kept nothing.
+func (c *conn) DoneStepResult(ctx context.Context, jobID, name string) (string, error) {
+	var result string
+	err := queryRow(ctx, c.q, "SELECT result_json FROM steps WHERE job_id = ? AND name = ? AND state = 'done' AND result_json IS NOT NULL",
+		jobID, name).Scan(&result)
+	return result, err
+}
+
 // DoneResults are what the named steps of jobID kept when they were done,
 // by name; a step that is not done, or that kept nothing, is not among
 // them.

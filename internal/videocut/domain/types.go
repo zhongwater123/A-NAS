@@ -203,6 +203,20 @@ type JobSettings struct {
 	// Recut is what a recut job plans from (#596): the version's plan and
 	// the member's sentence.
 	Recut *RecutSettings `json:"recut,omitempty"`
+	// Venus is what a Venus job keeps of its project (#852).
+	Venus *VenusJobSettings `json:"venus,omitempty"`
+}
+
+// VenusJobSettings is what a Venus job keeps of its project's settings
+// snapshot besides the style, which Ask and Chronological carry
+// (VenusPlanning): the aspect and length the film takes, and the videos
+// starred. The song is not kept: the job reads the project's own each time,
+// as the server may replace it after generating starts
+// (docs/architecture/venus-generate.md, 决策 1 and 2).
+type VenusJobSettings struct {
+	Aspect       string   `json:"aspect"`
+	FilmDuration *float64 `json:"filmDuration,omitempty"`
+	Starred      []string `json:"starred,omitempty"`
 }
 
 // RecutSettings is a recut's sentence and the plan it starts from: the

@@ -34,10 +34,16 @@ export const shared = {
   unknownDay: "未知日期",
   dayCount: (n: number) => `${n}天`,
   dayRange: (first: string, last: string) => `${first}至${last}`,
+  // Why making the film failed (M5-3), and why an export did (M9-4).
   failure: {
-    network: "网络中断",
-    corrupt_file: "文件损坏",
     busy: "服务繁忙",
+    corrupt_file: "文件损坏",
     too_few_assets: "素材不足",
+    service_down: "服务中断",
+  },
+  exportFailureReason: {
+    busy: "服务繁忙",
+    no_space: "空间不足",
+    render_failed: "渲染失败",
   },
 } as const;

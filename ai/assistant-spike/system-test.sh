@@ -43,16 +43,17 @@ check "without a key the model gateway is not running" \
 check "a member cannot open the key's page" test "$(status_of -b /tmp/alice.jar "$api/api/v1/assistant-key")" = 403
 # The requests that may lead to planning in VideoCut register a planning grant for
 # the member behind them first (docs/architecture/videocut-center.md, 规划授权): the File Broker
-# writes it into the Host Agent's own state, for root's planner alone. VideoCut answers 501 once
-# the Product Service has passed the request on, as retrying a failed Venus project is not
-# served yet; without VNAS it passes it on with no grant.
+# writes it into the Host Agent's own state, for root's planner alone. The project asked about
+# does not exist, so once the Product Service has passed the request on VideoCut answers 404
+# (it serves retrying a failed Venus project since #852); without VNAS it passes it on with
+# no grant.
 replan() { # JAR CSRF: the status of asking to retry a film
   status_of -b "$1" -H "X-CSRF-Token: $2" \
     -X POST "$api/api/v1/videocut/projects/project:AAAAAAAAAAAAAAAAAAAAAAAA/retry" || true
 }
 plans=/var/lib/a-nas-host/assistant/plans
 check "without VNAS a planning request reaches VideoCut, and leaves no planning grant" \
-  test "$(replan /tmp/alice.jar "$alice_csrf")" = 501 -a ! -e "$plans/alice"
+  test "$(replan /tmp/alice.jar "$alice_csrf")" = 404 -a ! -e "$plans/alice"
 
 # The scripted model stands where the gateway would reach DeepSeek. Planning VideoCut's
 # job below, its first call takes longer than two minutes.
@@ -105,7 +106,7 @@ check "the members' settings are in the Host Agent's own state" \
   test "$(stat -c '%a %U' /var/lib/a-nas-host 2>/dev/null)" = "700 root" -a -f /var/lib/a-nas-host/assistant/members/alice/config.yaml
 check "alice now has VNAS" test "$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/status" | jq -r .available || true)" = true
 check "with VNAS a planning request registers her grant on its way to VideoCut" \
-  test "$(replan /tmp/alice.jar "$alice_csrf"):$(replan /tmp/bob.jar "$bob_csrf")" = 501:501
+  test "$(replan /tmp/alice.jar "$alice_csrf"):$(replan /tmp/bob.jar "$bob_csrf")" = 404:404
 check "the grants are root's alone, in the Host Agent's own state" \
   test "$(stat -c '%a %U' "$plans" 2>/dev/null):$(stat -c '%a %U %F' "$plans/alice" 2>/dev/null):$(stat -c '%a %U %F' "$plans/bob" 2>/dev/null)" = \
   "700 root:600 root regular file:600 root regular file"

@@ -1,0 +1,129 @@
+package protocol
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/apiroute"
+	"github.com/zhongwater123/A-NAS/internal/httpjson"
+	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
+)
+
+// The film page's assistant (#887, docs/architecture/venus-assistant.md).
+// The page's three operations are the contract's; the rounds' two are
+// anas-api's alone (决策 2), on VideoCut's own socket under InternalPrefix,
+// which the Product Service never forwards: they are not among Endpoints.
+
+// InternalPrefix is where the operations only anas-api calls live.
+const InternalPrefix = "/internal/v1/videocut"
+
+// AssistantUnavailable is the code of a sentence the assistant's model cannot
+// answer now (503): the contract's ProductError code, no enum of its own.
+const AssistantUnavailable = "assistant_unavailable"
+
+// maxAssistantRequest bounds a sentence's request: 500 characters of text.
+const maxAssistantRequest = 16 << 10
+
+// internalRoutes are the rounds' operations, under InternalPrefix.
+func (h *handler) internalRoutes() map[string]route {
+	return map[string]route{
+		"POST /assistant/rounds":     h.registerRound,
+		"POST /assistant/rounds/end": h.endRound,
+	}
+}
+
+func (h *handler) assistantStatus(w http.ResponseWriter, r *http.Request, _ accounts.User) {
+	httpjson.Write(w, http.StatusOK, h.store.AssistantStatus(r.Context()))
+}
+
+type askRequest struct {
+	Text string `json:"text"`
+	Slot *int   `json:"slot,omitempty"`
+}
+
+func (h *handler) askAssistant(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request askRequest
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	reply, err := h.store.AskAssistant(r.Context(), user.ID, r.PathValue("projectID"), request.Text, request.Slot)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, reply)
+}
+
+func (h *handler) rateAssistantReply(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var rating domain.AssistantRating
+	if !httpjson.Read(w, r, maxAssistantRequest, &rating) {
+		return
+	}
+	if err := h.store.RateAssistantReply(r.Context(), user.ID, r.PathValue("projectID"), r.PathValue("messageID"), rating); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// RegisterRoundRequest is anas-api's request to register a round
+// (domain/testdata/assistant/register-round.json): the page's project, text
+// and slot, and the versions it runs the model with.
+type RegisterRoundRequest struct {
+	ProjectID string            `json:"projectId"`
+	Text      string            `json:"text"`
+	Slot      *int              `json:"slot,omitempty"`
+	Versions  map[string]string `json:"versions,omitempty"`
+}
+
+func (h *handler) registerRound(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request RegisterRoundRequest
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	round, err := h.store.RegisterRound(r.Context(), user.ID, request.ProjectID, request.Text, request.Slot, request.Versions)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusCreated, round)
+}
+
+// EndRoundRequest is anas-api's request to end a round
+// (domain/testdata/assistant/end-round.json): finished once the model ended
+// its turn, or unavailable with the reason it could not be used.
+type EndRoundRequest struct {
+	Token   string `json:"token"`
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+func (h *handler) endRound(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request EndRoundRequest
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	if request.Outcome != "finished" && request.Outcome != "unavailable" {
+		httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")
+		return
+	}
+	ended, err := h.store.EndAssistantRound(r.Context(), user.ID, request.Token, request.Outcome == "finished", request.Reason)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, ended)
+}
+
+// serveInternal registers the internal operations on mux's own ServeMux,
+// where they are no operation of Endpoints.
+func (h *handler) serveInternal(mux *apiroute.Mux) {
+	for pattern, serve := range h.internalRoutes() {
+		method, path, _ := strings.Cut(pattern, " ")
+		mux.ServeMux.HandleFunc(method+" "+InternalPrefix+path, h.withUser(serve))
+	}
+	mux.ServeMux.HandleFunc(InternalPrefix+"/", func(w http.ResponseWriter, _ *http.Request) {
+		httpjson.WriteError(w, http.StatusNotFound, "not_found", "resource not found")
+	})
+}

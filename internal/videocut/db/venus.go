@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"reflect"
 	"time"
 
@@ -19,6 +21,53 @@ type VenusProjectRow struct {
 	// GrantID is the photo grant its videos are reached by, "" before the
 	// first arrives.
 	GrantID string
+	// QueuedAt is when it last became queued, which the queue goes by; nil
+	// before it ever was (#852).
+	QueuedAt *time.Time
+	// Why it failed and how often it was tried again (VideoCutFailure);
+	// the server writes them alone, PutVenusProject never does.
+	FailureStep, FailureReason string
+	FailureRetries             int
+	// BackfillFailingSince is since when the photo library could not be
+	// asked for its old videos' content, while generating waits for it (J1).
+	BackfillFailingSince *time.Time
+	// FilledSlots of TotalSlots are how far arranging is, nil before it
+	// starts (决策 7); FewAssets and StarredLeftOut what the film tells once
+	// made (决策 4). The server writes them alone.
+	FilledSlots, TotalSlots *int
+	FewAssets               bool
+	StarredLeftOut          int
+	// UploadStarted is when it began uploading; Estimate the estimate the
+	// sweep last kept, nil for none (G8, 决策 7). The server writes them.
+	UploadStarted *time.Time
+	Estimate      *VenusEstimateRow
+	// Tag is {标签}, written when the film is made; "" before (G6).
+	Tag string
+	// Resumed is when its failed job last went on, tried again; nil for one
+	// never tried again (G8).
+	Resumed *time.Time
+	// The export (#886), which the server writes alone: when it was asked
+	// for and when rendering started (nil while it waits its turn); shots
+	// rendered of how many; why the last one failed ("" when it did not),
+	// when, and how many failed in a row; and the film the last one made,
+	// nil before the first.
+	ExportRequested, ExportStarted *time.Time
+	ExportDone, ExportTotal        int
+	ExportFailureReason            string
+	ExportFailed                   *time.Time
+	ExportFailures                 int
+	Exported                       *time.Time
+	FilmSize                       *int64
+	FilmDuration                   *float64
+}
+
+// VenusEstimateRow is an estimate as kept: the seconds last given and when,
+// and the first and when.
+type VenusEstimateRow struct {
+	Seconds int
+	At      time.Time
+	First   int
+	Started time.Time
 }
 
 // VenusFileRow is a file of a project's list as kept. TakenAt keeps the
@@ -36,6 +85,16 @@ type VenusFileRow struct {
 	AssetID, Analysis string
 	// AssetAdded is when the video was given to the project.
 	AssetAdded time.Time
+	// ObjectID is the content the photo library gave the video, "" for a
+	// video given before it was kept (J1: the sweep fills it in).
+	ObjectID string
+	// Analysed is when its analysis ended, done or skipped; zero before.
+	Analysed time.Time
+	// AnalysisRetried says a failed analysis was asked for again (J2).
+	AnalysisRetried bool
+	// AddedOnCut says the video was added on the film page (M7-4, #880),
+	// not imported: never selected, nor shown in the list.
+	AddedOnCut bool
 }
 
 // VenusCounts are what the list shows of a project's files.
@@ -49,16 +108,45 @@ type VenusSummaryRow struct {
 	VenusCounts
 }
 
-const venusProjectColumns = "id, owner_user_id, name, state, settings_json, reported_at, created_at, updated_at, grant_id"
+const venusProjectColumns = "id, owner_user_id, name, state, settings_json, reported_at, created_at, updated_at, grant_id, queued_at, " +
+	"failure_step, failure_reason, failure_retries, backfill_failing_since, filled_slots, total_slots, few_assets, starred_left_out, " +
+	"upload_started_at, estimate_seconds, estimate_at, estimate_first, estimate_started_at, tag, resumed_at, " +
+	"export_requested_at, export_started_at, export_done, export_total, export_failure_reason, export_failed_at, export_failures, " +
+	"exported_at, film_size, film_duration"
 
 func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, error) {
 	var row VenusProjectRow
 	var reported, created, updated string
-	dest := append([]any{&row.ID, &row.Owner, &row.Name, &row.State, &row.Settings, &reported, &created, &updated, &row.GrantID}, extra...)
+	var queued, failing, uploadStarted, estimateAt, estimateStarted, resumed sql.NullString
+	var requested, started, failed, exported sql.NullString
+	var filled, slots, estimate, estimateFirst, size sql.NullInt64
+	var duration sql.NullFloat64
+	dest := append([]any{&row.ID, &row.Owner, &row.Name, &row.State, &row.Settings, &reported, &created, &updated, &row.GrantID,
+		&queued, &row.FailureStep, &row.FailureReason, &row.FailureRetries, &failing, &filled, &slots, &row.FewAssets, &row.StarredLeftOut,
+		&uploadStarted, &estimate, &estimateAt, &estimateFirst, &estimateStarted, &row.Tag, &resumed,
+		&requested, &started, &row.ExportDone, &row.ExportTotal, &row.ExportFailureReason, &failed, &row.ExportFailures,
+		&exported, &size, &duration}, extra...)
 	if err := scan(dest...); err != nil {
 		return VenusProjectRow{}, err
 	}
+	row.UploadStarted, row.Resumed = timeOrNil(uploadStarted), timeOrNil(resumed)
+	if estimate.Valid && estimateFirst.Valid && estimateAt.Valid && estimateStarted.Valid {
+		row.Estimate = &VenusEstimateRow{Seconds: int(estimate.Int64), At: timeOrZero(estimateAt.String), First: int(estimateFirst.Int64),
+			Started: timeOrZero(estimateStarted.String)}
+	}
+	row.ExportRequested, row.ExportStarted, row.ExportFailed, row.Exported = timeOrNil(requested), timeOrNil(started), timeOrNil(failed), timeOrNil(exported)
+	if size.Valid {
+		row.FilmSize = &size.Int64
+	}
+	if duration.Valid {
+		row.FilmDuration = &duration.Float64
+	}
+	if filled.Valid && slots.Valid {
+		f, s := int(filled.Int64), int(slots.Int64)
+		row.FilledSlots, row.TotalSlots = &f, &s
+	}
 	row.Reported, row.Created, row.Updated = timeOrZero(reported), timeOrZero(created), timeOrZero(updated)
+	row.QueuedAt, row.BackfillFailingSince = timeOrNil(queued), timeOrNil(failing)
 	return row, nil
 }
 
@@ -73,9 +161,16 @@ func (c *conn) VenusProject(ctx context.Context, owner, id string) (VenusProject
 	return row, files, err
 }
 
+// VenusProjectByID is project id, whoever's it is, without its files: what
+// the server's own work reads; ErrNotFound when there is none.
+func (c *conn) VenusProjectByID(ctx context.Context, id string) (VenusProjectRow, error) {
+	return scanVenusProject(queryRow(ctx, c.q, "SELECT "+venusProjectColumns+" FROM venus_projects WHERE id = ?", id).Scan)
+}
+
 func (c *conn) venusFiles(ctx context.Context, projectID string) ([]VenusFileRow, error) {
 	rows, err := c.q.QueryContext(ctx, `SELECT id, name, size, modified_at, read, read_failed, duration, width, height,
-			taken_at, selected, starred, asset_id, analysis, asset_added_at FROM venus_files WHERE project_id = ? ORDER BY position`, projectID)
+			taken_at, selected, starred, asset_id, analysis, asset_added_at, object_id, analysed_at, analysis_retried, added_on_cut
+			FROM venus_files WHERE project_id = ? ORDER BY position`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -83,12 +178,13 @@ func (c *conn) venusFiles(ctx context.Context, projectID string) ([]VenusFileRow
 	files := []VenusFileRow{}
 	for rows.Next() {
 		var file VenusFileRow
-		var modified, added string
+		var modified, added, analysed string
 		if err := rows.Scan(&file.ID, &file.Name, &file.Size, &modified, &file.Read, &file.ReadFailed, &file.Duration,
-			&file.Width, &file.Height, &file.TakenAt, &file.Selected, &file.Starred, &file.AssetID, &file.Analysis, &added); err != nil {
+			&file.Width, &file.Height, &file.TakenAt, &file.Selected, &file.Starred, &file.AssetID, &file.Analysis, &added,
+			&file.ObjectID, &analysed, &file.AnalysisRetried, &file.AddedOnCut); err != nil {
 			return nil, err
 		}
-		file.AssetAdded = timeOrZero(added)
+		file.AssetAdded, file.Analysed = timeOrZero(added), timeOrZero(analysed)
 		if file.ModifiedAt, err = time.Parse(time.RFC3339Nano, modified); err != nil {
 			return nil, err
 		}
@@ -107,7 +203,7 @@ func (c *conn) VenusProjects(ctx context.Context, owner string, limit int, lapse
 			SELECT project_id, COUNT(*) AS files, SUM(read) AS read_count, SUM(selected) AS selected_count,
 				SUM(selected AND asset_id <> '') AS uploaded, SUM(selected AND analysis IN ('done', 'skipped')) AS analysed,
 				SUM(selected AND analysis = 'skipped') AS skipped
-			FROM venus_files WHERE project_id IN (SELECT id FROM venus_projects WHERE owner_user_id = ?)
+			FROM venus_files WHERE NOT added_on_cut AND project_id IN (SELECT id FROM venus_projects WHERE owner_user_id = ?)
 			GROUP BY project_id
 		) c ON c.project_id = p.id
 		WHERE p.owner_user_id = ? AND `+notLapsed+` ORDER BY p.updated_at DESC, p.id LIMIT ?`,
@@ -147,11 +243,17 @@ func (c *conn) VenusNames(ctx context.Context, owner, except, base string, lapse
 // project). Only the files that changed, came or went are written, as one
 // file is read, given or chosen at a time.
 func (tx *Tx) PutVenusProject(ctx context.Context, row VenusProjectRow, kept, files []VenusFileRow) error {
-	_, err := tx.tx.ExecContext(ctx, `INSERT INTO venus_projects(`+venusProjectColumns+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+	var queued any
+	if row.QueuedAt != nil {
+		queued = sqlitedb.FormatTime(*row.QueuedAt)
+	}
+	// The failure and the backfill's time are the server's alone to write.
+	_, err := tx.tx.ExecContext(ctx, `INSERT INTO venus_projects(id, owner_user_id, name, state, settings_json, reported_at, created_at,
+			updated_at, grant_id, queued_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET name = excluded.name, state = excluded.state, settings_json = excluded.settings_json,
-			reported_at = excluded.reported_at, updated_at = excluded.updated_at, grant_id = excluded.grant_id`,
+			reported_at = excluded.reported_at, updated_at = excluded.updated_at, grant_id = excluded.grant_id, queued_at = excluded.queued_at`,
 		row.ID, row.Owner, row.Name, row.State, row.Settings, sqlitedb.FormatTime(row.Reported), sqlitedb.FormatTime(row.Created),
-		sqlitedb.FormatTime(row.Updated), row.GrantID)
+		sqlitedb.FormatTime(row.Updated), row.GrantID, queued)
 	if err != nil {
 		return err
 	}
@@ -181,14 +283,16 @@ func (tx *Tx) PutVenusProject(ctx context.Context, row VenusProjectRow, kept, fi
 			continue
 		}
 		_, err := tx.tx.ExecContext(ctx, `INSERT INTO venus_files(project_id, id, position, name, size, modified_at, read, read_failed,
-				duration, width, height, taken_at, selected, starred, asset_id, analysis, asset_added_at)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				duration, width, height, taken_at, selected, starred, asset_id, analysis, asset_added_at, object_id, analysed_at, analysis_retried, added_on_cut)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(project_id, id) DO UPDATE SET position = excluded.position, read = excluded.read,
 				read_failed = excluded.read_failed, duration = excluded.duration, width = excluded.width, height = excluded.height,
 				taken_at = excluded.taken_at, selected = excluded.selected, starred = excluded.starred, asset_id = excluded.asset_id,
-				analysis = excluded.analysis, asset_added_at = excluded.asset_added_at`,
+				analysis = excluded.analysis, asset_added_at = excluded.asset_added_at, object_id = excluded.object_id,
+				analysed_at = excluded.analysed_at, analysis_retried = excluded.analysis_retried`,
 			row.ID, file.ID, i, file.Name, file.Size, sqlitedb.FormatTime(file.ModifiedAt), file.Read, file.ReadFailed,
-			file.Duration, file.Width, file.Height, file.TakenAt, file.Selected, file.Starred, file.AssetID, file.Analysis, addedAt(file.AssetAdded))
+			file.Duration, file.Width, file.Height, file.TakenAt, file.Selected, file.Starred, file.AssetID, file.Analysis, addedAt(file.AssetAdded),
+			file.ObjectID, addedAt(file.Analysed), file.AnalysisRetried, file.AddedOnCut)
 		if err != nil {
 			return err
 		}
@@ -315,21 +419,79 @@ func (c *conn) VenusGenerating(ctx context.Context, except string) (bool, error)
 
 // StartQueuedVenus is 让位: once no project is generating, the one queued
 // longest, whoever's it is, is (轮到; 上一条完成后自动开始): the NAS makes
-// one film at a time. Queued projects wait in the order they were asked to
-// generate, which last changed them. A generating project that is deleted
-// calls it now, one that fails or is made once generating does those (M5),
-// and the sweep too, so a place left some other way is not kept forever.
-func (tx *Tx) StartQueuedVenus(ctx context.Context) error {
-	_, err := tx.tx.ExecContext(ctx, `UPDATE venus_projects SET state = 'generating' WHERE id = (
+// one film at a time. Queued projects wait in the order they were queued
+// (queued_at; one from before it was kept by when it last changed, which
+// the step that added it copied). It says which project it started, ""
+// for none: app builds that one's job in the same transaction
+// (docs/architecture/venus-generate.md, 决策 1). updatedAt stays: the
+// server's progress is not the member's change.
+func (tx *Tx) StartQueuedVenus(ctx context.Context) (string, error) {
+	var started string
+	err := queryRow(ctx, tx.tx, `UPDATE venus_projects SET state = 'generating' WHERE id = (
 		SELECT id FROM venus_projects WHERE state = 'queued'
 			AND NOT EXISTS (SELECT 1 FROM venus_projects WHERE state = 'generating')
-		ORDER BY updated_at, id LIMIT 1)`)
-	return err
+		ORDER BY IFNULL(queued_at, updated_at), id LIMIT 1) RETURNING id`).Scan(&started)
+	if errors.Is(err, ErrNotFound) {
+		return "", nil
+	}
+	return started, err
 }
 
 // SetVenusGrant records grantID as Venus project id's grant.
 func (d *DB) SetVenusGrant(ctx context.Context, id, grantID string) error {
 	_, err := d.db.ExecContext(ctx, "UPDATE venus_projects SET grant_id = ? WHERE id = ?", grantID, id)
+	return err
+}
+
+// VenusAnalysingFile is a video whose analysis the sweep reads (J2): the
+// project it was given to, the project's grant and the file.
+type VenusAnalysingFile struct {
+	ProjectID, GrantID, FileID, AssetID string
+	// ObjectID is "" for a video given before it was kept (J1).
+	ObjectID string
+	// Retried says its failed analysis was asked for again already.
+	Retried bool
+}
+
+// VenusAnalysing are the videos, given to projects uploading, interrupted,
+// queued or generating, or added on the film page of one made (M7-4, #880),
+// whose analysis has not ended, project by project.
+func (c *conn) VenusAnalysing(ctx context.Context) ([]VenusAnalysingFile, error) {
+	rows, err := c.q.QueryContext(ctx, `SELECT p.id, p.grant_id, f.id, f.asset_id, f.object_id, f.analysis_retried
+		FROM venus_files f JOIN venus_projects p ON p.id = f.project_id
+		WHERE (p.state IN ('uploading', 'upload_interrupted', 'queued', 'generating')
+				OR f.added_on_cut AND p.state IN ('ready', 'exporting', 'exported')) AND p.grant_id <> ''
+			AND f.analysis = 'running' AND f.asset_id <> ''
+		ORDER BY p.id, f.position`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []VenusAnalysingFile
+	for rows.Next() {
+		var file VenusAnalysingFile
+		if err := rows.Scan(&file.ProjectID, &file.GrantID, &file.FileID, &file.AssetID, &file.ObjectID, &file.Retried); err != nil {
+			return nil, err
+		}
+		out = append(out, file)
+	}
+	return out, rows.Err()
+}
+
+// EndVenusAnalysis ends the analysis of projectID's file fileID as analysis,
+// done or skipped, at at, while it runs: one that ended meanwhile stays as
+// it ended. The project's updatedAt stays: the server's progress is not the
+// member's change.
+func (c *conn) EndVenusAnalysis(ctx context.Context, projectID, fileID, analysis string, at time.Time) error {
+	_, err := c.q.ExecContext(ctx, "UPDATE venus_files SET analysis = ?, analysed_at = ? WHERE project_id = ? AND id = ? AND analysis = 'running'",
+		analysis, sqlitedb.FormatTime(at), projectID, fileID)
+	return err
+}
+
+// MarkVenusAnalysisRetried notes that the failed analysis of projectID's file
+// fileID was asked for again.
+func (c *conn) MarkVenusAnalysisRetried(ctx context.Context, projectID, fileID string) error {
+	_, err := c.q.ExecContext(ctx, "UPDATE venus_files SET analysis_retried = 1 WHERE project_id = ? AND id = ?", projectID, fileID)
 	return err
 }
 

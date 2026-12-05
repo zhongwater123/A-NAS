@@ -42,11 +42,11 @@ describe("the page a project opens on", () => {
     ]);
   });
 
-  it("labels the film page only while it cannot be edited", () => {
+  it("labels the film page only while the film is made or failed: 导出中 is the export button's", () => {
     expect([statusOf("generating"), statusOf("failed"), statusOf("exporting"), statusOf("ready")]).toEqual([
       "generating",
       "failed",
-      "exporting",
+      undefined,
       undefined,
     ]);
   });

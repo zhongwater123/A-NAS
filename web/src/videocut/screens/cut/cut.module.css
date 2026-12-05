@@ -1,4 +1,62 @@
-/* The film page's own features: 分镜 (M7) and the undo button. */
+/* The film page's own features: 分镜 (M7), the undo button, and the top
+   bar's export and feedback (M9). */
+
+/* The top bar's right end (M9), as the prototype draws it: the 导出中 line
+   in grey (.sec), 反馈 a ghost button, 下载 a link a step brighter than the
+   line beside it, 导出 the brand's primary button. 导出 keeps its width when
+   it reads 导出中 (PRD 5.x 布局稳定). */
+.exportingLine {
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+  white-space: nowrap;
+}
+
+.feedback,
+.download {
+  min-height: 28px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.feedback {
+  padding: 0 var(--space-3);
+  background: none;
+  color: var(--vn-text);
+}
+
+.feedback:hover:not(:disabled) {
+  background: var(--vn-raised);
+}
+
+.download {
+  padding: 0;
+  background: none;
+  color: var(--vn-text);
+}
+
+.download:hover {
+  text-decoration: underline;
+}
+
+/* 导出 is an ActionButton (its minimum width keeps 导出 and 导出中 alike):
+   button.export outranks its .action for the brand's fill. */
+button.export {
+  border-color: transparent;
+  background: var(--vn-brand);
+  color: #fff;
+}
+
+button.export:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.feedback:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 .thisShot {
   display: grid;
   grid-auto-rows: min-content;
@@ -43,6 +101,23 @@
   gap: var(--space-2);
 }
 
+/* No candidate left: one sentence, its 搜索 a link in the brand orange
+   (the prototype's .sec with a .lnk). */
+.noCandidates {
+  margin: 0;
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--vn-brand);
+  font: inherit;
+  cursor: pointer;
+}
+
 .candidateGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -62,6 +137,461 @@
   border-radius: var(--radius-xs);
   background: var(--vn-bg);
   object-fit: cover;
+}
+
+/* 调整入点 (M7-2): the label and 源素材 on one row, the bar 28 high under
+   them, the window outlined in orange (the prototype's #inpoint, #inwin). */
+.inPoint {
+  display: grid;
+  gap: 6px;
+}
+
+.inPointHead {
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+}
+
+.inPointBar {
+  position: relative;
+  height: 28px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--vn-raised);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.inPointBar[data-fixed="true"] {
+  cursor: default;
+}
+
+.inPointBar:focus-visible {
+  outline: 1px solid var(--vn-brand);
+  outline-offset: 1px;
+}
+
+.inPointWindow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  border: 2px solid var(--vn-brand);
+  border-radius: 3px;
+}
+
+/* 删除镜头 (M7-3): 删除 in magenta across the panel, its note in grey under it. */
+.deleteShot {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.deleteButton {
+  justify-content: center;
+  color: var(--vn-danger);
+}
+
+.deleteNote {
+  margin: 0;
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+}
+
+/* 添加素材 (M7-4): the button as wide as the panel, and its dialog, 640
+   wide over the page's backdrop (the prototype's #dlg-add): a head row with
+   the shot it fills and 关闭, then the days, each a date column and a grid
+   of six, the list scrolling past 360 high (.addday, .addgrid). */
+.addFootage {
+  justify-content: center;
+}
+
+.addDialog {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 41;
+  display: grid;
+  width: min(640px, calc(100% - 32px));
+  border: 1px solid var(--vn-line-2);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  background: var(--vn-surface);
+  color: var(--vn-text);
+  transform: translate(-50%, -50%);
+}
+
+.addHead {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--vn-line);
+}
+
+.addHead h2 {
+  margin: 0;
+  font-size: var(--vn-text-14);
+  font-weight: 500;
+}
+
+.addHead span {
+  flex: 1;
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+}
+
+.addClose {
+  min-width: 24px;
+  min-height: 24px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--vn-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.addClose:hover {
+  color: var(--vn-text);
+}
+
+/* 已导入素材 / 本机文件: the prototype's segmented control (.segc). */
+.addTabs {
+  display: inline-flex;
+  gap: 2px;
+  margin: var(--space-3) var(--space-4) 0;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--vn-raised);
+}
+
+.addTab {
+  padding: 4px var(--space-3);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--vn-muted);
+  font: inherit;
+  font-size: var(--vn-text-12);
+  cursor: pointer;
+}
+
+.addTab[data-state="active"] {
+  background: var(--vn-surface);
+  color: var(--vn-text);
+}
+
+.localFiles {
+  padding: var(--space-3) var(--space-4) var(--space-4);
+}
+
+.localDrop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 160px;
+  margin-bottom: var(--space-2);
+  border: 1px dashed var(--vn-line-2);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--vn-muted);
+  font: inherit;
+  font-size: var(--vn-text-12);
+  cursor: pointer;
+}
+
+.localDrop:hover,
+.localDrop[data-over="true"] {
+  border-color: var(--vn-brand);
+  color: var(--vn-text);
+}
+
+.imported {
+  max-height: 360px;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  overflow: auto;
+}
+
+.importedHint {
+  margin: 0;
+  padding-bottom: 6px;
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+}
+
+.importedDay {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--vn-line);
+}
+
+.importedDay:last-child {
+  border-bottom: 0;
+}
+
+.importedDate {
+  flex: none;
+  width: 92px;
+  margin: 0;
+  padding-top: 2px;
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+}
+
+.importedGrid {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.importedVideo {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+}
+
+.importedVideo img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 3px;
+  background: var(--vn-raised);
+  object-fit: cover;
+}
+
+/* +N: the rest of the day, in the grid's sixth cell (the prototype's last .thumb). */
+.importedMore {
+  aspect-ratio: 16 / 9;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: var(--vn-raised);
+  color: var(--vn-muted);
+  font: inherit;
+  font-size: var(--vn-text-12);
+  cursor: pointer;
+}
+
+.importedMore:hover {
+  color: var(--vn-text);
+}
+
+.importedVideo:hover:not(:disabled) {
+  outline: 1px solid var(--vn-brand);
+  outline-offset: -1px;
+}
+
+/* 撤销、重做、刷新 (M6-5): three icons in the top bar. */
+.history {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+}
+
+/* AI 助手 (M8): the conversation scrolls between its title and the box;
+   the member's lines on the right, the replies on the left, each with its
+   赞 and 踩 under it (prototype .msg-u, .msg-a, .fb, .fbpanel). */
+.assistant {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  gap: var(--space-2);
+  min-height: 0;
+}
+
+.assistant h2 {
+  margin: 0;
+  font-size: var(--vn-text-14);
+}
+
+.log {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.log > * {
+  flex: none;
+}
+
+.line {
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.said {
+  max-width: 85%;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  align-self: flex-end;
+  border-radius: var(--radius-sm);
+  background: var(--vn-raised);
+  overflow-wrap: anywhere;
+}
+
+.reply {
+  display: grid;
+  gap: 2px;
+}
+
+.results {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.groupHead {
+  display: flex;
+  gap: var(--space-2);
+  justify-content: space-between;
+  margin: 0;
+  color: var(--vn-muted);
+}
+
+.hint {
+  font-size: var(--vn-text-11);
+}
+
+.rating {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.thumbs {
+  display: flex;
+  margin-left: -4px;
+}
+
+.thumb,
+.icon {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--vn-muted);
+  cursor: pointer;
+}
+
+.thumb:hover:not(:disabled),
+.icon:hover:not(:disabled) {
+  color: var(--vn-text);
+}
+
+.thumb[aria-pressed="true"] {
+  color: var(--vn-brand);
+}
+
+.thumb:disabled,
+.icon:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.whatsWrong {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: var(--space-2) 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--vn-raised);
+  font-size: var(--vn-text-12);
+}
+
+.whatsWrong legend {
+  float: left;
+  padding: 0;
+  color: var(--vn-muted);
+}
+
+.reason {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: 24px;
+  cursor: pointer;
+}
+
+.whatsWrong textarea {
+  min-height: 48px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--vn-line);
+  border-radius: var(--radius-sm);
+  background: var(--vn-bg);
+  color: var(--vn-text);
+  font: inherit;
+  resize: vertical;
+}
+
+.layerActions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.layerButton {
+  min-height: 28px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--vn-line);
+  border-radius: var(--radius-sm);
+  background: var(--vn-surface);
+  color: var(--vn-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.primary {
+  border-color: transparent;
+  background: var(--vn-brand);
+  color: #fff;
+}
+
+.target {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  min-height: 28px;
+  margin: 0;
+  border-top: 1px solid var(--vn-line);
+  color: var(--vn-muted);
+  font-size: var(--vn-text-11);
+}
+
+.box {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.box input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--vn-line);
+  border-radius: var(--radius-sm);
+  background: var(--vn-bg);
+  color: var(--vn-text);
+  font: inherit;
+}
+
+.box input::placeholder {
+  color: var(--vn-muted);
 }
 
 /* 导入的歌识别不到节拍，已改用「歌名」 (PRD v0.5 3.4). */

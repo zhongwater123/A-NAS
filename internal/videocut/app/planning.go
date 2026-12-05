@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -40,9 +41,18 @@ const PlanTemplate = "plan-v2"
 // (#596).
 const RecutTemplate = "plan-v3"
 
+// VenusTemplate is the template a Venus job's round fills (#852,
+// docs/architecture/venus-generate.md 决策 3): plan-v2's rules for one
+// version, a slot a shot taken from the beat's middle, two spare beats, no
+// merged chorus shots, and the starred videos' cards to be used.
+const VenusTemplate = "plan-v4"
+
 // templateOf is the template a job with these settings is planned with.
 func templateOf(settings domain.JobSettings) string {
-	if settings.Recut != nil {
+	switch {
+	case settings.Venus != nil:
+		return VenusTemplate
+	case settings.Recut != nil:
 		return RecutTemplate
 	}
 	return PlanTemplate
@@ -449,14 +459,23 @@ func (s *Store) ClaimRound(ctx context.Context, owner string) (domain.Claim, err
 		if err != nil {
 			return err
 		}
-		excerpt, err := tx.DoneExcerpt(ctx, claim.JobID)
-		if err != nil && !errors.Is(err, db.ErrNotFound) {
-			return err
-		}
-		claim.TargetSeconds = domain.ExcerptSeconds(excerpt.String)
 		var kept domain.JobSettings
 		if json.Unmarshal([]byte(settings), &kept) == nil {
 			claim.Project = kept.ProjectName
+		}
+		if kept.Venus != nil {
+			// A Venus film lasts its song's span (#852).
+			song, err := venusSongDone(ctx, tx, claim.JobID)
+			if err != nil {
+				return err
+			}
+			claim.TargetSeconds = int(math.Round(song.Music.Span.Seconds()))
+		} else {
+			excerpt, err := tx.DoneExcerpt(ctx, claim.JobID)
+			if err != nil && !errors.Is(err, db.ErrNotFound) {
+				return err
+			}
+			claim.TargetSeconds = domain.ExcerptSeconds(excerpt.String)
 		}
 		claim.RoundID, claim.AttemptToken, claim.Template = newID("round"), newToken(), templateOf(kept)
 		if err := tx.AddRound(ctx, claim.RoundID, claim.JobID, owner, claim.AttemptToken, s.now(), epoch, claim.Template, pickKey); err != nil {

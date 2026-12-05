@@ -209,6 +209,11 @@ func Local(ctx context.Context, root string, config LocalConfig) (http.Handler, 
 	if err := app.WriteDemoCatalog(filepath.Join(root, app.CatalogDir)); err != nil {
 		return nil, nil, nil, err
 	}
+	// Nor the sample cut from evaluation videos: the demo sample stands in
+	// (docs/runbooks/install-videocut-sample.md, #852 G7).
+	if err := app.WriteDemoSample(filepath.Join(root, app.SampleDir)); err != nil {
+		return nil, nil, nil, err
+	}
 	store, err := app.Open(ctx, root, config.options(config.Grants, nil, config.Logger))
 	if err != nil {
 		return nil, nil, nil, err

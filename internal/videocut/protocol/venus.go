@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"mime"
 	"net/http"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
@@ -131,7 +132,7 @@ func (h *handler) answerVenus(w http.ResponseWriter, r *http.Request, project do
 }
 
 // addVenusAsset gives a project a video the browser uploaded. Without
-// fileId it is the film page's 添加素材 (M7-4), not served yet.
+// fileId it is the film page's 添加素材 · 本机文件 (M7-4, #880).
 func (h *handler) addVenusAsset(w http.ResponseWriter, r *http.Request, user accounts.User) {
 	var request struct {
 		RequestKey string `json:"requestKey"`
@@ -141,10 +142,6 @@ func (h *handler) addVenusAsset(w http.ResponseWriter, r *http.Request, user acc
 	if !httpjson.Read(w, r, maxVenusBytes, &request) {
 		return
 	}
-	if request.FileID == "" {
-		notImplemented(w, r, user)
-		return
-	}
 	asset, err := h.store.AddVenusAsset(r.Context(), user.ID, accounts.SessionToken(r.Context()), r.PathValue("projectID"),
 		request.RequestKey, request.AssetID, request.FileID)
 	if err != nil {
@@ -152,6 +149,77 @@ func (h *handler) addVenusAsset(w http.ResponseWriter, r *http.Request, user acc
 		return
 	}
 	httpjson.Write(w, http.StatusOK, asset)
+}
+
+// venusSongStructure is the film's parts and slots as the song makes them
+// (#852): 生成中 draws its empty parts from them.
+func (h *handler) venusSongStructure(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	structure, err := h.store.VenusSongStructure(r.Context(), user.ID, r.PathValue("projectID"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, structure)
+}
+
+// venusTimeline is the film as it is (#883); the sample's, the one installed
+// (#852 G7).
+func (h *handler) venusTimeline(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	timeline, err := h.store.VenusTimeline(r.Context(), user.ID, r.PathValue("projectID"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, timeline)
+}
+
+// exportVenus is 导出 (#886). The sample's film is rendered in advance
+// (#852 G7): its export answers the sample, and the page downloads it.
+func (h *handler) exportVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	id := r.PathValue("projectID")
+	var request struct {
+		RequestKey string `json:"requestKey"`
+	}
+	if !httpjson.Read(w, r, maxVenusBytes, &request) {
+		return
+	}
+	project, err := h.store.ExportVenus(r.Context(), user.ID, id, request.RequestKey)
+	h.answerVenus(w, r, project, err)
+}
+
+// venusFilm is the film the last export made, to download as 作品名.mp4
+// (#886, M9-1), with Range support; the sample's, the one installed (#852
+// G7), as 示例.mp4.
+func (h *handler) venusFilm(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	film, err := h.store.OpenVenusFilm(r.Context(), user.ID, r.PathValue("projectID"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	defer func() { _ = film.File.Close() }()
+	info, err := film.File.Stat()
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "video/mp4")
+	// The name may be Chinese: FormatMediaType gives it as filename* (RFC
+	// 2231), which browsers read.
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": film.Name + ".mp4"}))
+	// Another export puts another film under the same address.
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, "", info.ModTime(), film.File)
+}
+
+// retryVenus is 重试 for a failed project (#852): the planning grant the
+// Product Service registered is noted first, as generating will need it.
+func (h *handler) retryVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	if !h.notePlanGrant(w, r, user) {
+		return
+	}
+	project, err := h.store.RetryVenus(r.Context(), user.ID, r.PathValue("projectID"))
+	h.answerVenus(w, r, project, err)
 }
 
 func (h *handler) resumeVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {

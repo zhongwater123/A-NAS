@@ -2842,7 +2842,7 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Delete the project, stopping its work first: its film, timeline, candidates, anchors and imported song go with it; the videos uploaded stay in the photo library (ADR 0041)
+         * Delete the project, stopping its work first: its film, timeline, candidates, anchors, imported song, assistant messages and ratings, and the events its page sent go with it; the videos uploaded stay in the photo library (ADR 0041)
          * @description The sample is every member's and stays as it is: deleting it only takes it out of the caller's list, other members keep it, and its id still reads it. Deleting it again answers 204 as well.
          */
         delete: operations["deleteVideoCutProject"];
@@ -3040,7 +3040,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Go back to the step a failed project failed at. Other states are project_state (409); a fourth retry is too_many_retries (409)
+         * Go back to the step a failed project failed at, as many times as asked (M5-3). Other states are project_state (409)
          * @description Like .../resume it counts as a 报到: the last one was before the project failed.
          */
         post: operations["retryVideoCutProject"];
@@ -3060,7 +3060,7 @@ export interface paths {
         /** The project's videos in the photo library and how their analysis stands: 添加素材 · 已导入素材 (M7-4) lists the analysed ones */
         get: operations["listVideoCutProjectAssets"];
         put?: never;
-        /** @description Give the project a video the browser uploaded to the caller's photo library, and start its analysis. With fileId it is that file of the list, while uploading or upload_interrupted (project_state, 409): while interrupted the video is kept and the state waits for POST .../resume. Without, it is a video added on the film page (M7-4), while ready or exported, which the page puts in a slot with a place edit once analysed (not served yet: 501). The first video a project is given registers its photo grant with the caller's session; each after is added to it. The same requestKey again changes nothing more; a file already given a video answers it again for the same one and conflict (409) for another. A video the caller cannot see is assets_unavailable (422). It counts as a 报到. */
+        /** @description Give the project a video the browser uploaded to the caller's photo library, and start its analysis. With fileId it is that file of the list, while uploading or upload_interrupted (project_state, 409): while interrupted the video is kept and the state waits for POST .../resume. Without, it is a video added on the film page (M7-4), while ready or exported (else project_state, 409), which the page puts in a slot with a place edit once its analysis is done; it is not of the project's files, has no fileId, and a video the project has already answers as it is. The first video a project is given registers its photo grant with the caller's session; each after is added to it. The same requestKey again changes nothing more; a file already given a video answers it again for the same one and conflict (409) for another. A video the caller cannot see is assets_unavailable (422). With fileId it counts as a 报到. */
         post: operations["addVideoCutProjectAsset"];
         delete?: never;
         options?: never;
@@ -3075,7 +3075,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The video's proxy, for the film page's preview, which plays the shots' proxies one after another, with Range support */
+        /**
+         * The video's proxy, for the film page's preview, which plays the shots' proxies one after another, with Range support
+         * @description Every video a project is given is made into a proxy in advance: 720p, H.264, 30 frames a second, no sound, MP4 (docs/architecture/venus-cut.md, decision 1, measured in #841). A <video> cannot read why a request failed, so whether a proxy is there is said by the asset's proxy (listVideoCutProjectAssets), which the page reads to show a shot as 加载中 until it is ready (M6-1). Asked before it is made, the proxy is proxy_not_ready (409); one that could not be made is proxy_failed (409); a video not the project's is not_found (404).
+         */
         get: operations["getVideoCutProxy"];
         put?: never;
         post?: never;
@@ -3145,8 +3148,31 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Undo the last edit (M6-5), made on baseRevision; its anchors go with it. Nothing to undo is nothing_to_undo (409); conflicts and states as for an edit */
+        /**
+         * Undo the last edit (M6-5), made on baseRevision. Nothing to undo is nothing_to_undo (409); conflicts and states as for an edit
+         * @description One step back: the timeline and everything the edit changed is as it was before it, so an undo is not an edit the other way. Of each kind: replace and place put the shot back with its anchor as it was, and the beat they took out leaves the head of the slot's candidates, which are in their order before; remove puts the shot back, takes the removed beat off the slot's blacklist and gives back the candidate that filled it, with the anchor as it was; set_in_point puts from and to back, with the anchor as it was; reorder_parts puts both parts' shots, names, candidates, blacklists and anchors back, with the shots a part had to drop. The edit undone can then be redone (timeline/redo); a new edit drops it.
+         */
         post: operations["undoVideoCutTimeline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/videocut/projects/{projectId}/timeline/redo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redo the edit the last undo took back (M6-5), made on baseRevision. Nothing to redo is nothing_to_redo (409); conflicts and states as for an edit
+         * @description One step forward again: the timeline and everything the edit changed is as it was right after the edit, which can then be undone again. Only the step the last undo took back: an edit since drops it.
+         */
+        post: operations["redoVideoCutTimeline"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3160,7 +3186,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The slot's candidates, at most six (M7-1): none already in the film, of another orientation, or of the same video as a shot beside it */
+        /** The slot's candidates, at most six (M7-1): another orientation comes last; the same part of a video already in the film and the slot's blacklist are left out */
         get: operations["listVideoCutCandidates"];
         put?: never;
         post?: never;
@@ -3196,8 +3222,42 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description One sentence to the assistant (M8): a search of the project's videos, answered with groups of beats to put in a slot, or a question, answered in words. With slot it is about that shot, as from the box under 分镜 (M8-2, M8-3). Nothing changes until the page makes an edit. Searching that does not work now is search_unavailable (503). */
+        /** @description One sentence to the assistant (M8), sorted into one kind (M8-6): a search of the project's videos, answered with a group of beats, a question about a shot, answered with its facts, or a fixed reply. slot is the shot selected, or the one under the playhead when none is (M8-5). Nothing changes until the page makes an edit. Searching that does not work now is still 200, of kind search_unavailable; 503 is VideoCut, or the assistant's model, being out of reach for now (assistant_unavailable when it is the model). */
         post: operations["askVideoCutAssistant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 赞 or 踩 one of the assistant's replies (M8-7), the latest counting; none takes it back. The sample project takes them too */
+        post: operations["rateVideoCutAssistantReply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/videocut/projects/{projectId}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The film page's events as its member did them (PRD 3.6, M10-2), a batch at a time: entering and leaving the page, each shot operation (replace, in point, delete, reorder, add footage, undo, redo, refresh), each search (which result was taken, or the words changed with none taken), export, and a heartbeat while the page is open. What the assistant did with a sentence is the server's own record, not sent here. Names are not fixed by the contract, so a new one needs no change here; nothing of the videos' pictures, faces or places is sent. Kept with the project, and deleted with it. The sample takes them too. Events of a batch already taken (the same requestKey) are not kept twice. */
+        post: operations["reportVideoCutEvents"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3213,7 +3273,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 导出 (M9-1): render the timeline as it is at 1080p; the project is exporting and reads only until it is exported, or ready again with exportFailure. The new file takes the place of the last one. Only while ready or exported (project_state, 409); the same requestKey again returns the project (200). */
+        /** @description 导出 (M9-1): render the timeline as it is at 1080p; the project is exporting and reads only until it is exported, or ready again with exportFailure. The new file takes the place of the last one. Only while ready or exported (project_state, 409); the same requestKey again returns the project (200). The sample's film is rendered in advance: its export renders nothing, queues nothing and never makes it exporting; it answers the sample as it is, and the page downloads getVideoCutFilm at once. */
         post: operations["exportVideoCutFilm"];
         delete?: never;
         options?: never;
@@ -3228,7 +3288,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The exported film, to download, with Range support. Before the first export it is not_found */
+        /** The exported film, to download, with Range support. Before the first export it is not_found; the sample's is there once installed */
         get: operations["getVideoCutFilm"];
         put?: never;
         post?: never;
@@ -9458,26 +9518,30 @@ export interface components {
             analysed: number;
             /** @description Files analysis could not read and left out: 'N 段无法分析，已跳过' once the film is made. */
             skipped: number;
-            /** @description How far the film's making is, once uploading and analysis are done. */
-            percent: number;
+            /** @description How far arranging the film is; absent until arranging starts, and the page shows — then (M5-1). */
+            percent?: number;
             /** @description The estimate, renewed every 30 seconds and never growing; absent while there is none. */
             remainingSeconds?: number;
             /** @description Past the estimate by half: 比预计慢，仍在处理. */
             slow: boolean;
+            /** @description Once the film is made: its clips were fewer than half its slots, so some videos show more than once (素材较少，成片可能重复, PRD 3.1). Absent before. */
+            fewAssets?: boolean;
+            /** @description Once the film is made: the starred files it could not use, analysis failed, gone or unreadable (N段星标素材无法使用, PRD M3-3). Absent before, and when none. */
+            starredLeftOut?: number;
         };
         /**
-         * @description 网络中断, 文件损坏, 服务繁忙, 素材不足: the only four the page names.
+         * @description 服务繁忙, 文件损坏, 素材不足, 服务中断: the only four the page names for a failed project (M5-3).
          * @enum {string}
          */
-        VideoCutFailureReason: "network" | "corrupt_file" | "busy" | "too_few_assets";
+        VideoCutFailureReason: "busy" | "corrupt_file" | "too_few_assets" | "service_down";
         VideoCutFailure: {
             /**
-             * @description The step that failed, which a retry goes back to.
+             * @description The step that failed, which a retry goes back to. An upload never fails the project: one that cannot go on is upload_interrupted (PRD 3.3).
              * @enum {string}
              */
-            step: "upload" | "analysis" | "generate";
+            step: "analysis" | "generate";
             reason: components["schemas"]["VideoCutFailureReason"];
-            /** @description Retries made; at 3 the page says to contact us and offers none. */
+            /** @description Retries made, with no limit. From retries 2 on (the third failure counted), the page also says to contact us. */
             retries: number;
         };
         VideoCutFilm: {
@@ -9543,14 +9607,29 @@ export interface components {
              */
             takenAt?: string;
         };
+        /**
+         * @description 服务繁忙, 空间不足, 渲染失败: why an export failed (M9-4).
+         * @enum {string}
+         */
+        VideoCutExportFailureReason: "busy" | "no_space" | "render_failed";
         VideoCutExportFailure: {
-            reason: components["schemas"]["VideoCutFailureReason"];
+            reason: components["schemas"]["VideoCutExportFailureReason"];
+            /** @description Exports failed in a row before this one, with no limit. From the third failure in a row on (retries 2), the page also says to contact us. */
             retries: number;
             /**
              * Format: date-time
              * @description When it failed: the page tells it once, for the failure it has not told yet.
              */
             at: string;
+        };
+        /** @description How far an export is (M9-2): the 2 px line under the top bar and 约 N 分钟. */
+        VideoCutExportProgress: {
+            /** @description By the shots rendered. */
+            percent: number;
+            /** @description The estimate; absent while there is none. */
+            remainingSeconds?: number;
+            /** @description True while the export waits for another project's to finish: exports go one at a time (PRD 3.4). percent is 0 then; the page says 排队中 · 上一条完成后自动开始 and its line does not move. Absent once rendering starts. */
+            queued?: boolean;
         };
         /**
          * @description One of the catalog's songs, or a song imported to this project.
@@ -9640,6 +9719,10 @@ export interface components {
             failure?: components["schemas"]["VideoCutFailure"];
             /** @description The last export's failure; the state is ready again. */
             exportFailure?: components["schemas"]["VideoCutExportFailure"];
+            /** @description Only while exporting. */
+            exportProgress?: components["schemas"]["VideoCutExportProgress"];
+            /** @description {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the project's descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made. */
+            tag?: string;
             film?: components["schemas"]["VideoCutFilm"];
             coverAssetId?: string;
             coverAt?: number;
@@ -9656,8 +9739,13 @@ export interface components {
         };
         VideoCutPart: {
             index: number;
-            /** @description 前奏, 主歌, 副歌, 尾奏: the song's section. */
+            /** @description 段落名 (PRD 3.1): the content word most often in its shots' descriptions, 段落 N where there is none. After reorder_parts it goes with the shots. */
             label: string;
+            /**
+             * @description 前奏, 主歌, 副歌, 尾奏: the song's section the part is cut from; it stays with the place.
+             * @enum {string}
+             */
+            section: "intro" | "verse" | "chorus" | "outro";
             /** @description Seconds into the film. */
             start: number;
             end: number;
@@ -9670,6 +9758,12 @@ export interface components {
             from: number;
             to: number;
             parts: components["schemas"]["VideoCutPart"][];
+            /** @description The song's loudness from from to to, one sample every energyStep seconds of the film from its start, 0 to 1: the area of the music track (M6-4). Absent until the song's analysis has it. */
+            energy?: number[];
+            /** @description Seconds of the film between two energy samples; there with energy. */
+            energyStep?: number;
+            /** @description The song's beats from from to to, in seconds into the film (not the song), ascending: the ticks over the shot track (M6-2). */
+            beats?: number[];
         };
         VideoCutProjectAsset: {
             assetId: string;
@@ -9677,6 +9771,11 @@ export interface components {
             fileId?: string;
             /** @enum {string} */
             analysis: "running" | "done" | "skipped";
+            /**
+             * @description Its preview proxy (getVideoCutProxy): pending until it is made, ready once it can be played, failed when it could not be made; a shot whose video's proxy is pending or failed shows 加载中 (M6-1). Absent while VideoCut makes no proxies yet (who converts them is still to be decided): the page then takes the proxy as made and fetches it, showing 加载中 only if that fails, and 这段画面加载失败 after 10 seconds (M6-1). Required again once proxies are made.
+             * @enum {string}
+             */
+            proxy?: "pending" | "ready" | "failed";
             duration?: number;
             width?: number;
             height?: number;
@@ -9694,20 +9793,22 @@ export interface components {
             /** @description Seconds into the film; the slot's. */
             start: number;
             end: number;
-            /** @description 拍数: how many beats of the music the slot takes; not to be confused with beat, the picture in it. */
-            musicBeats: number;
-            /** @description The beat in the slot. */
+            /** @description 小节数: how many bars of the music the slot takes (2.0 秒·1 小节). */
+            bars: number;
+            /** @description The beat in the slot: the picture, not a beat of the music. */
             beat: string;
             /** @description The video it comes from. */
             assetId: string;
+            /** @description Seconds of the whole video it comes from: 源素材 0:14, and the in-point bar's length (M7-2). */
+            sourceDuration: number;
             /** @description Seconds into the video it plays from. */
             from: number;
             to: number;
-            /** @description Below 1 where the beat is slowed to fill the slot. */
+            /** @description Below 1 where the beat is slowed to fill the slot, with no lower limit (PRD 3.1). The preview plays below 0.0625 at 0.0625, the browser's lowest, and holds the last frame; the export is not limited. */
             speed: number;
             /** @description 锚点: changed by the member, so automatic changes leave it. */
             anchor: boolean;
-            /** @description Its video's orientation is not the film's: shown in the middle on a blurred fill. */
+            /** @description Its video's orientation is not the film's: cropped to the film's in the middle (M4-2). */
             fitted: boolean;
             /** Format: date-time */
             takenAt?: string;
@@ -9719,10 +9820,14 @@ export interface components {
             parts: components["schemas"]["VideoCutPart"][];
             /** @description One a slot, in order. */
             shots: components["schemas"]["VideoCutShot"][];
-            /** @description One step back, in this opening of the project only. */
+            /** @description Whether the server has a step to undo. Only an upper bound: whether this opening of the page may undo is the page's own, which a refresh, a conflict or another project clears (M6-5), since the server cannot tell one opening, or tab, from another. */
             canUndo: boolean;
-            /** @description The slots the last edit or undo changed: the preview plays again from the first. */
+            /** @description Whether the server has the step the last undo took back, to redo. An upper bound, as canUndo. */
+            canRedo: boolean;
+            /** @description The slots the last edit, undo or redo changed: the preview plays again from the first. */
             changedSlots?: number[];
+            /** @description After reorder_parts, the slots filled from another part of a video already in them, for want of a candidate: the page says so. */
+            unfilledSlots?: number[];
         };
         /** @description One edit of the timeline, by music slot (docs/specs/venus.md#镜头操作). */
         VideoCutEdit: {
@@ -9730,6 +9835,8 @@ export interface components {
             kind: "replace";
             slot: number;
             beat: string;
+            /** @description A search result's hit frame, seconds into its video: the shot is taken around it (PRD 3.1). */
+            at?: number;
         } | {
             /** @constant */
             kind: "remove";
@@ -9757,29 +9864,94 @@ export interface components {
             from: number;
             to: number;
             duration: number;
+            /** @description Its orientation is not the film's: it would be cropped, and comes after those that are. */
             fitted: boolean;
             /** Format: date-time */
             takenAt?: string;
+            /** @description A search's hit: seconds into its video of the frame found, which from and to are around (M8-2). */
+            at?: number;
         };
         VideoCutCandidates: {
             slot: number;
-            /** @description Best first; the beat a replace took out comes first. */
+            /** @description Best first; the beat a replace took out comes first, and those of another orientation come after the rest. Other parts of a video already in the film may be among them; the same part of it, and the slot's blacklist, are not (M7-1). */
             items: components["schemas"]["VideoCutCandidate"][];
         };
         VideoCutAssistantStatus: {
-            /** @description Whether searching the member's videos works now; the page turns its box off while it does not. */
+            /** @description Whether searching the member's videos works now. While it does not, the box stays on: searches answer search_unavailable, questions as ever. */
             search: boolean;
         };
+        /**
+         * @description What the reply is (M8-1, M8-6); the page writes its sentence from the fixed ones (PRD appendix A.3), never the server. results: a group of beats found (M8-2). answer: the facts of a shot (M8-5). unsupported: understood, not in this version, by category. guide: done by hand on the page, by category. fallback: not understood, or not sure. none_found: a search found nothing. search_unavailable: searching does not work now; questions still do.
+         * @enum {string}
+         */
+        VideoCutAssistantReplyKind: "results" | "answer" | "unsupported" | "guide" | "fallback" | "none_found" | "search_unavailable";
+        /** @description 第3镜：11月20日 14:32拍，源素材12秒，画面是……: the page writes it; landscape or portrait from width and height. */
+        VideoCutAssistantAnswer: {
+            /** @description The shot asked about, by its number over the film. */
+            slot: number;
+            /** Format: date-time */
+            takenAt?: string;
+            /** @description Seconds of the whole video. */
+            sourceDuration?: number;
+            width?: number;
+            height?: number;
+            /** @description What the picture shows in those seconds; absent where analysis has none. */
+            description?: string;
+        };
+        /**
+         * @description 整体调整, 合并镜头, 字幕·转场·调色·配音 (effect says which), 画质要求 (PRD M8-6), and, of questions about a shot or the project (PRD M8-5), 地点, 人物身份 and the whole project's numbers (how many videos, which days). The page says 初版不支持{类别}。 for each; the first four add their fixed sentence, the last three none.
+         * @enum {string}
+         */
+        VideoCutAssistantUnsupported: "overall" | "merge" | "effect" | "quality" | "location" | "identity" | "project_stats";
+        /**
+         * @description 删除镜头, 调整入点, 段落换序, 撤销, 添加素材: where the page does it (PRD M8-6).
+         * @enum {string}
+         */
+        VideoCutAssistantGuide: "delete" | "in_point" | "reorder" | "undo" | "add_footage";
+        /**
+         * @description 字幕, 转场, 调色, 滤镜, 配音: the word of 初版不支持{字幕}. filter is the prototype's; the PRD has no 滤镜.
+         * @enum {string}
+         */
+        VideoCutAssistantEffect: "subtitle" | "transition" | "color" | "filter" | "voiceover";
         VideoCutAssistantReply: {
-            /** @description What the assistant says back. */
-            text: string;
-            /** @description Beats it found, by what they answer; empty for a reply in words only. */
-            groups: {
+            /** @description The reply's message, for its rating (M8-7). */
+            id: string;
+            kind: components["schemas"]["VideoCutAssistantReplyKind"];
+            /** @description For results: 标题 = keyword + the number of items. */
+            group?: {
+                /** @description The keyword searched for. */
                 title: string;
-                /** @description The slot they are for, where the member asked about one. */
+                /** @description The slot they are for, where a shot was selected. */
                 slot?: number;
                 items: components["schemas"]["VideoCutCandidate"][];
-            }[];
+            };
+            answer?: components["schemas"]["VideoCutAssistantAnswer"];
+            /** @description For unsupported, a VideoCutAssistantUnsupported; for guide, a VideoCutAssistantGuide. */
+            category?: components["schemas"]["VideoCutAssistantUnsupported"] | components["schemas"]["VideoCutAssistantGuide"];
+            /** @description For unsupported effect: which one. */
+            effect?: components["schemas"]["VideoCutAssistantEffect"];
+        };
+        /** @description A member's 赞 or 踩 of one reply (M8-7); none takes it back. The latest one counts. */
+        VideoCutAssistantRating: {
+            /** @enum {string} */
+            rating: "up" | "down" | "none";
+            /** @description With down: 结果不相关, 没找到想要的, 没听懂我的意思, 太慢, 其他. */
+            reasons?: ("irrelevant" | "not_found" | "misunderstood" | "too_slow" | "other")[];
+            /** @description 说说你想要的, with down. */
+            text?: string;
+        };
+        /** @description One thing the member did on the film page (PRD 3.6). The fields PRD 3.6 asks for go in data, under names of the page's choosing: the shot operation's slot and the seconds since the last one, a search's words, how many it found, which one was taken (from 1) and how many times the words were changed with none taken, an export's seconds and bytes. Which of the work's exports an export's events belong to is not sent: VideoCut adds it as it keeps them, counting the work's exports. Nothing of the videos' pictures, faces or places. */
+        VideoCutEvent: {
+            /** @description What happened, such as page.enter, shot.replace, search, export.start or heartbeat: not fixed here. */
+            name: string;
+            /**
+             * Format: date-time
+             * @description When, by the browser's clock.
+             */
+            at: string;
+            data?: {
+                [key: string]: string | number | boolean;
+            };
         };
         VideoCutNotice: {
             /** @enum {string} */
@@ -10340,7 +10512,9 @@ export type VideoCutProjectSummary = components['schemas']['VideoCutProjectSumma
 export type VideoCutProjectList = components['schemas']['VideoCutProjectList'];
 export type VideoCutRequestKey = components['schemas']['VideoCutRequestKey'];
 export type VideoCutLocalFile = components['schemas']['VideoCutLocalFile'];
+export type VideoCutExportFailureReason = components['schemas']['VideoCutExportFailureReason'];
 export type VideoCutExportFailure = components['schemas']['VideoCutExportFailure'];
+export type VideoCutExportProgress = components['schemas']['VideoCutExportProgress'];
 export type VideoCutSongSource = components['schemas']['VideoCutSongSource'];
 export type VideoCutProjectSong = components['schemas']['VideoCutProjectSong'];
 export type VideoCutSettings = components['schemas']['VideoCutSettings'];
@@ -10357,7 +10531,14 @@ export type VideoCutEdit = components['schemas']['VideoCutEdit'];
 export type VideoCutCandidate = components['schemas']['VideoCutCandidate'];
 export type VideoCutCandidates = components['schemas']['VideoCutCandidates'];
 export type VideoCutAssistantStatus = components['schemas']['VideoCutAssistantStatus'];
+export type VideoCutAssistantReplyKind = components['schemas']['VideoCutAssistantReplyKind'];
+export type VideoCutAssistantAnswer = components['schemas']['VideoCutAssistantAnswer'];
+export type VideoCutAssistantUnsupported = components['schemas']['VideoCutAssistantUnsupported'];
+export type VideoCutAssistantGuide = components['schemas']['VideoCutAssistantGuide'];
+export type VideoCutAssistantEffect = components['schemas']['VideoCutAssistantEffect'];
 export type VideoCutAssistantReply = components['schemas']['VideoCutAssistantReply'];
+export type VideoCutAssistantRating = components['schemas']['VideoCutAssistantRating'];
+export type VideoCutEvent = components['schemas']['VideoCutEvent'];
 export type VideoCutNotice = components['schemas']['VideoCutNotice'];
 export type VideoCutNotices = components['schemas']['VideoCutNotices'];
 export type ScoringDimensionId = components['schemas']['ScoringDimensionID'];
@@ -16346,7 +16527,6 @@ export interface operations {
             };
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
-            501: components["responses"]["ProductError"];
         };
     };
     importVideoCutSong: {
@@ -16546,7 +16726,6 @@ export interface operations {
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
-            501: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };
@@ -16571,7 +16750,6 @@ export interface operations {
                 };
             };
             404: components["responses"]["ProductError"];
-            501: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };
@@ -16610,7 +16788,6 @@ export interface operations {
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
-            501: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };
@@ -16647,6 +16824,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
             /** @description The range is outside the proxy. */
             416: {
                 headers: {
@@ -16710,7 +16888,6 @@ export interface operations {
             };
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
-            501: components["responses"]["ProductError"];
         };
     };
     editVideoCutTimeline: {
@@ -16747,7 +16924,6 @@ export interface operations {
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
-            501: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };
@@ -16782,7 +16958,39 @@ export interface operations {
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
-            501: components["responses"]["ProductError"];
+        };
+    };
+    redoVideoCutTimeline: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    baseRevision: number;
+                };
+            };
+        };
+        responses: {
+            /** @description The timeline after redoing */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoCutTimeline"];
+                };
+            };
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
         };
     };
     listVideoCutCandidates: {
@@ -16809,7 +17017,6 @@ export interface operations {
             };
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
-            501: components["responses"]["ProductError"];
         };
     };
     getVideoCutAssistant: {
@@ -16831,7 +17038,6 @@ export interface operations {
                 };
             };
             404: components["responses"]["ProductError"];
-            501: components["responses"]["ProductError"];
         };
     };
     askVideoCutAssistant: {
@@ -16866,7 +17072,71 @@ export interface operations {
             400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
-            501: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    rateVideoCutAssistantReply: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+                /** @description The reply's id. */
+                messageId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VideoCutAssistantRating"];
+            };
+        };
+        responses: {
+            /** @description Recorded. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    reportVideoCutEvents: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    requestKey: components["schemas"]["VideoCutRequestKey"];
+                    events: components["schemas"]["VideoCutEvent"][];
+                };
+            };
+        };
+        responses: {
+            /** @description Kept. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };
@@ -16902,7 +17172,6 @@ export interface operations {
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
-            501: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };
@@ -16947,7 +17216,6 @@ export interface operations {
                 };
                 content?: never;
             };
-            501: components["responses"]["ProductError"];
         };
     };
     listVideoCutNotices: {

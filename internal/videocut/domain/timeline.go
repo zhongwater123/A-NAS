@@ -10,12 +10,22 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
-// The film: 1920 × 1080 at 30 frames a second, with the song.
+// The film: 1920 × 1080 at 30 frames a second, with the song; a Venus film
+// of the portrait aspect is 1080 × 1920 (FilmSize).
 const (
 	FilmRate   = 30
 	FilmWidth  = 1920
 	FilmHeight = 1080
 )
+
+// FilmSize is the width and height of a film of aspect (M4-2): 1080p, on
+// its side for VenusPortrait (docs/architecture/venus-cut.md, 决策 6).
+func FilmSize(aspect string) (width, height int) {
+	if aspect == VenusPortrait {
+		return FilmHeight, FilmWidth
+	}
+	return FilmWidth, FilmHeight
+}
 
 const (
 	// narrowBy: a video narrower than 16:9 by more than this is shown on a

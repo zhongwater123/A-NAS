@@ -202,13 +202,19 @@ func VenusAspect(sides [][2]int) string {
 
 // VenusProgress is the three bars of 生成中 (VideoCutProgress).
 type VenusProgress struct {
-	Files            int  `json:"files"`
-	Uploaded         int  `json:"uploaded"`
-	Analysed         int  `json:"analysed"`
-	Skipped          int  `json:"skipped"`
-	Percent          int  `json:"percent"`
+	Files    int `json:"files"`
+	Uploaded int `json:"uploaded"`
+	Analysed int `json:"analysed"`
+	Skipped  int `json:"skipped"`
+	// Percent is how far arranging the film is, nil until it starts: the
+	// page shows — then (M5-1).
+	Percent          *int `json:"percent,omitempty"`
 	RemainingSeconds *int `json:"remainingSeconds,omitempty"`
 	Slow             bool `json:"slow"`
+	// Once the film is made (#852, 决策 4): its clips were few, and how many
+	// starred files it could not use.
+	FewAssets      bool `json:"fewAssets,omitempty"`
+	StarredLeftOut int  `json:"starredLeftOut,omitempty"`
 }
 
 // VenusFailure is why a project failed (VideoCutFailure).
@@ -216,6 +222,29 @@ type VenusFailure struct {
 	Step    string `json:"step"`
 	Reason  string `json:"reason"`
 	Retries int    `json:"retries"`
+}
+
+// Why an export failed (VideoCutExportFailureReason, M9-4): 服务繁忙, 空间不足,
+// 渲染失败.
+const (
+	VenusExportBusy         = "busy"
+	VenusExportNoSpace      = "no_space"
+	VenusExportRenderFailed = "render_failed"
+)
+
+// VenusExportFailure is why the last export failed (VideoCutExportFailure):
+// Retries are the exports failed in a row before it.
+type VenusExportFailure struct {
+	Reason  string    `json:"reason"`
+	Retries int       `json:"retries"`
+	At      time.Time `json:"at"`
+}
+
+// VenusExportProgress is how far an export is (VideoCutExportProgress).
+type VenusExportProgress struct {
+	Percent          int  `json:"percent"`
+	RemainingSeconds *int `json:"remainingSeconds,omitempty"`
+	Queued           bool `json:"queued,omitempty"`
 }
 
 // VenusFilm is the film made (VideoCutFilm).
@@ -257,8 +286,13 @@ type VenusAsset struct {
 // VenusProject is one project (VideoCutProject).
 type VenusProject struct {
 	VenusSummary
-	Settings VenusSettings `json:"settings"`
-	Files    []VenusFile   `json:"files"`
+	// Tag is {标签} of the assistant's sentences (M8-1), once the film is
+	// made (#852, G6).
+	Tag            string               `json:"tag,omitempty"`
+	ExportFailure  *VenusExportFailure  `json:"exportFailure,omitempty"`
+	ExportProgress *VenusExportProgress `json:"exportProgress,omitempty"`
+	Settings       VenusSettings        `json:"settings"`
+	Files          []VenusFile          `json:"files"`
 }
 
 // VenusName is a project's name by its files' days (docs/specs/venus-start-prepare.md,

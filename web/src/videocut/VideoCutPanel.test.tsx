@@ -8,13 +8,15 @@ import { http, server } from "../test/server";
 import { getTimeline, type Project } from "./api/client";
 import { CutProvider, type CutStore, createCutStore } from "./app/cutStore";
 import { useEditor } from "./app/editor";
-import { useExportFailure } from "./app/events";
+import { useExportFailure, useWorkEvents } from "./app/events";
 import { useExport } from "./app/features";
 import { localImport } from "./app/localImport";
 import { venusUpload } from "./app/venusUpload";
 import { keys } from "./app/works";
 import { VenusFake } from "./mocks/fake";
 import { videocutHandlers } from "./mocks/handlers";
+import { BannerProvider } from "./ui/Banner";
+import { messages } from "./ui/messages";
 import { ToastProvider } from "./ui/Toast";
 import { VideoCutPanel } from "./VideoCutPanel";
 
@@ -83,62 +85,128 @@ describe("Venus's shell", () => {
 
     // Being made: the film page's 生成中, the parts drawn from the song and no shots yet.
     expect(await screen.findByText("生成中")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "M5-1" })).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: messages.makingBars.upload })).toBeInTheDocument();
     expect(screen.getByText("生成完成后出现")).toBeInTheDocument();
     expect(
-      await within(screen.getByRole("region", { name: "M6-3" })).findByRole("button", { name: "副歌" }),
+      await within(screen.getByRole("region", { name: "段落" })).findByRole("button", { name: /^副歌/ }),
     ).toBeDisabled();
 
     // Made: the player, the assistant and the shots; the label goes.
     expect(await screen.findByRole("button", { name: "镜头 1" }, { timeout: 5_000 })).toBeInTheDocument();
     expect(screen.queryByText("生成中")).toBeNull();
-    expect(screen.getByRole("region", { name: "M6-1" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "M8" })).toBeInTheDocument();
-    expect(await screen.findByText("成片已生成")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: messages.player })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: messages.assistant })).toBeInTheDocument();
+    expect(await screen.findByText("生成完成")).toBeInTheDocument();
   });
 
   it("turns the inspector to the shot clicked, and moves the playhead to it", async () => {
     render(<VideoCutPanel poll={30} />);
     await userEvent.click(await screen.findByRole("button", { name: "示例" }));
+    // The shot track shows one part at a time: slot 3 is the first of 主歌.
+    await userEvent.click(await screen.findByRole("button", { name: "主歌" }));
     await userEvent.click(await screen.findByRole("button", { name: "镜头 3" }));
     expect(screen.getByRole("button", { name: "镜头 3" })).toHaveAttribute("aria-pressed", "true");
     expect(within(screen.getByRole("region", { name: "分镜" })).getByText("镜头 3")).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "M8" })).toBeNull();
+    expect(screen.queryByRole("region", { name: messages.assistant })).toBeNull();
     // Slot 3 starts 4 seconds in: two 2-second slots of 前奏 before it.
-    expect(screen.getByRole("status", { name: "播放头" })).toHaveTextContent(/^00:04$/);
+    expect(screen.getByRole("status", { name: "播放头" })).toHaveTextContent(/^0:04\.0$/);
   });
 });
 
 describe("what the shell tells once", () => {
-  it("offers the download of a film exported while the page was not open, once", async () => {
+  // download counts the film's downloads started (jsdom cannot follow the link).
+  function countDownloads() {
+    return vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+  }
+
+  it("downloads a film it saw exported, once, with a toast that offers the download again", async () => {
+    const downloads = countDownloads();
     const project = madeFilm("k3");
+    localStorage.clear();
+    render(<VideoCutPanel poll={30} />);
+    await userEvent.click(await screen.findByRole("button", { name: project.name }));
+    await screen.findByRole("region", { name: messages.player });
+    act(() => {
+      fake.options.advanceOnRead = false;
+      fake.export(project.id, "e");
+    });
+    expect(await screen.findByRole("progressbar", { name: messages.exportProgress })).toBeInTheDocument();
+    // Half the shots, then the rest (exportProgress).
+    act(() => {
+      fake.step(project.id);
+      fake.step(project.id);
+    });
+    // The stand-in's film is 48,000,000 bytes: 48 MB as the PRD writes it, not 45.8 MiB.
+    expect(await screen.findByText(messages.exported("48 MB"))).toBeInTheDocument();
+    expect(downloads).toHaveBeenCalledTimes(1);
+    // A plain click: the toast's swipe handling asks for pointer capture.
+    fireEvent.click(screen.getByRole("button", { name: messages.downloadHere }));
+    expect(downloads).toHaveBeenCalledTimes(2);
+    // Read again, the export is not told again.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(downloads).toHaveBeenCalledTimes(2);
+  });
+
+  it("says no size when the film comes without one, rather than 0 B", async () => {
+    const downloads = countDownloads();
+    const project = madeFilm("k12");
+    localStorage.clear();
+    const exporting: Project = { ...fake.step(project.id), state: "exporting" };
+    const exported: Project = {
+      ...exporting,
+      state: "exported",
+      film: { duration: 6, exportedAt: "2026-12-03T10:00:00Z" },
+    };
+    const shell = ({ children }: { children: ReactNode }) => (
+      <ToastProvider>
+        <BannerProvider>{children}</BannerProvider>
+      </ToastProvider>
+    );
+    const { rerender } = renderHook((work: Project) => useWorkEvents(work), {
+      wrapper: shell,
+      initialProps: exporting,
+    });
+    rerender(exported);
+    expect(await screen.findByText(messages.exported())).toBeInTheDocument();
+    expect(screen.getByText(messages.exported())).toHaveTextContent(/1080p$/);
+    expect(downloads).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts nothing for a film exported while the page was not open: 下载 in the top bar has it", async () => {
+    const downloads = countDownloads();
+    const project = madeFilm("k8");
     fake.export(project.id, "e");
     fake.step(project.id);
     localStorage.clear();
-    const first = render(<VideoCutPanel poll={30} />);
-    await userEvent.click(await screen.findByRole("button", { name: project.name }));
-    expect(await screen.findByText("成片已导出，点此下载")).toBeInTheDocument();
-    first.unmount();
     render(<VideoCutPanel poll={30} />);
     await userEvent.click(await screen.findByRole("button", { name: project.name }));
-    await screen.findByRole("region", { name: "M6-1" });
-    expect(screen.queryByText("成片已导出，点此下载")).toBeNull();
+    await screen.findByRole("region", { name: messages.player });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(downloads).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: messages.downloadHere })).toBeNull();
   });
 
-  it("takes a project's banner away when the member leaves it", async () => {
-    const first = fake.create("k4", [file("f.mp4")]).project;
-    fake.generate(first.id, "g");
-    expect(fake.step(first.id).state).toBe("generating");
-    const { project } = fake.create("k6", [file("g.mp4")]);
-    fake.generate(project.id, "g6");
-    expect(fake.step(project.id).state).toBe("queued");
+  it("puts no banner up while the project is queued: M5-1's estimate line says it", async () => {
     fake.options.advanceOnRead = false;
-    render(<VideoCutPanel poll={30} />);
-    await userEvent.click(await screen.findByRole("button", { name: project.name }));
-    expect(await screen.findByText("排队中 · 上一条完成后自动开始")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "返回" }));
-    await screen.findByRole("region", { name: "导入" });
-    expect(screen.queryByText("排队中 · 上一条完成后自动开始")).toBeNull();
+    const first = fake.create("k10", [file("q1.mp4")]).project;
+    fake.generate(first.id, "g1");
+    fake.step(first.id);
+    const queued = fake.create("k11", [file("q2.mp4")]).project;
+    fake.generate(queued.id, "g2");
+    expect(fake.step(queued.id).state).toBe("queued");
+    const shell = ({ children }: { children: ReactNode }) => (
+      <ToastProvider>
+        <BannerProvider>{children}</BannerProvider>
+      </ToastProvider>
+    );
+    const { rerender } = renderHook((work: Project) => useWorkEvents(work), {
+      wrapper: shell,
+      initialProps: fake.project(queued.id),
+    });
+    rerender({ ...fake.project(queued.id) });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.queryByText(messages.queued)).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("says an interrupted upload on the page, not in a banner (PRD A.2)", async () => {
@@ -224,6 +292,24 @@ describe("useEditor", () => {
     await waitFor(() => expect(editor.current.canUndo).toBe(true));
   });
 
+  it("says what was done in PRD A.3's words, and nothing for an in point", async () => {
+    const { id, client } = await readyWork();
+    const editor = editorFor(id, client, "ready");
+    await act(async () => {
+      await editor.current.remove(1);
+    });
+    expect(await screen.findByText("已删除，补入下一候选")).toBeInTheDocument();
+    await act(async () => {
+      await editor.current.setInPoint(2, 0.5);
+    });
+    await act(async () => {
+      await editor.current.reorderParts(1, 2);
+    });
+    expect(await screen.findByText("已调整段落顺序，镜头按新段落的卡位重排")).toBeInTheDocument();
+    expect(screen.queryByText(/入点/)).toBeNull();
+    expect(messages.done.place(4)).toBe("新素材已放进镜头 4");
+  });
+
   it("refuses every edit while the film exports", async () => {
     const { id, client } = await readyWork();
     const editor = editorFor(id, client, "exporting");
@@ -242,11 +328,40 @@ describe("useEditor", () => {
 });
 
 describe("useExportFailure", () => {
+  it("offers 重试 on every failure, the fourth too, and says to contact us from the third", async () => {
+    const project = madeFilm("k7");
+    const failedAt = (retries: number, at: string): Project => ({
+      ...fake.step(project.id),
+      exportFailure: { reason: "busy", retries, at },
+    });
+    localStorage.clear();
+    const wrapper = wrapperFor(new QueryClient(), createCutStore({ mode: "ready" }));
+    // 导出失败 · 原因, as PRD A.3 writes it.
+    const told = `${messages.exportFailed} · ${messages.exportFailureReason.busy}`;
+    expect(told).toBe("导出失败 · 服务繁忙");
+    const { rerender } = renderHook((work: Project) => useExportFailure(work), {
+      wrapper,
+      initialProps: failedAt(0, "2026-12-01T10:00:00Z"),
+    });
+    // The first failure: 重试, no more.
+    expect(await screen.findByText(told)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: messages.retry })).toBeInTheDocument();
+
+    // The third: 重试, and to contact us.
+    rerender(failedAt(2, "2026-12-01T10:05:00Z"));
+    expect(await screen.findByText(`${told} · ${messages.tooManyRetries}`)).toBeInTheDocument();
+
+    // The fourth: still 重试.
+    rerender(failedAt(3, "2026-12-01T10:10:00Z"));
+    await waitFor(() => expect(screen.getAllByText(`${told} · ${messages.tooManyRetries}`)).toHaveLength(2));
+    expect(screen.getAllByRole("button", { name: messages.retry })).toHaveLength(3);
+  });
+
   it("retries a failed export only when no edit is being made, and locks the edits while it starts", async () => {
     const project = madeFilm("k6");
     const failed: Project = {
       ...fake.step(project.id),
-      exportFailure: { reason: "network", retries: 0, at: "2026-12-01T10:00:00Z" },
+      exportFailure: { reason: "render_failed", retries: 0, at: "2026-12-01T10:00:00Z" },
     };
     localStorage.clear();
     const store = createCutStore({ mode: "ready", busy: true });

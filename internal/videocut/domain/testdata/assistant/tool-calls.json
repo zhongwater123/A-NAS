@@ -1,0 +1,118 @@
+{
+  "about": "模型经 MCP 服务器调成片页工具（决策 2、10）：参数原样带上这一轮的 token（$token 换成登记时拿到的），回答一律是结果、不是错误。result 只列要核对的字段：status、final，以及 rejected 时 reasons 不为空、allowed 列出能用的参数。reply 是这一轮定下的回复（$messageId 换成登记时的消息 id），null 表示还没定局。剪辑服务（Go）与 MCP 服务器（Python）的测试都读这一份。",
+  "cases": [
+    {
+      "why": "不支持：合并",
+      "text": "把3、4两个镜头合成一个",
+      "calls": [
+        { "name": "reply", "arguments": { "token": "$token", "kind": "unsupported", "category": "merge" }, "result": { "status": "accepted", "final": true } }
+      ],
+      "reply": { "id": "$messageId", "kind": "unsupported", "category": "merge" },
+      "intent": "unsupported:merge"
+    },
+    {
+      "why": "指路：撤销",
+      "text": "撤销",
+      "calls": [
+        { "name": "reply", "arguments": { "token": "$token", "kind": "guide", "category": "undo" }, "result": { "status": "accepted", "final": true } }
+      ],
+      "reply": { "id": "$messageId", "kind": "guide", "category": "undo" },
+      "intent": "guide:undo"
+    },
+    {
+      "why": "不支持字幕：先漏了 effect 被 rejected，改对后定局",
+      "text": "加字幕",
+      "calls": [
+        { "name": "reply", "arguments": { "token": "$token", "kind": "unsupported", "category": "effect" }, "result": { "status": "rejected", "final": false } },
+        { "name": "reply", "arguments": { "token": "$token", "kind": "unsupported", "category": "effect", "effect": "subtitle" }, "result": { "status": "accepted", "final": true } }
+      ],
+      "reply": { "id": "$messageId", "kind": "unsupported", "category": "effect", "effect": "subtitle" },
+      "intent": "unsupported:effect"
+    },
+    {
+      "why": "指路配了不支持的类别：rejected",
+      "text": "删掉这个镜头",
+      "calls": [
+        { "name": "reply", "arguments": { "token": "$token", "kind": "guide", "category": "merge" }, "result": { "status": "rejected", "final": false } },
+        { "name": "reply", "arguments": { "token": "$token", "kind": "guide", "category": "delete" }, "result": { "status": "accepted", "final": true } }
+      ],
+      "reply": { "id": "$messageId", "kind": "guide", "category": "delete" },
+      "intent": "guide:delete"
+    },
+    {
+      "why": "多给了参数（镜头号不让模型填）：rejected，不悄悄丢掉",
+      "text": "删掉第3镜",
+      "calls": [
+        { "name": "reply", "arguments": { "token": "$token", "kind": "guide", "category": "delete", "slot": 3 }, "result": { "status": "rejected", "final": false } }
+      ],
+      "reply": null
+    },
+    {
+      "why": "表外的工具：rejected",
+      "text": "把第3镜换成鲸鱼",
+      "calls": [
+        { "name": "replace_shot", "arguments": { "token": "$token", "query": "鲸鱼" }, "result": { "status": "rejected", "final": false } }
+      ],
+      "reply": null
+    },
+    {
+      "why": "token 对不上：rejected，不算这一轮的次数",
+      "text": "撤销",
+      "calls": [
+        { "name": "reply", "arguments": { "token": "ffffffffffffffffffffffffffffffff", "kind": "guide", "category": "undo" }, "result": { "status": "rejected", "final": false } }
+      ],
+      "reply": null
+    },
+    {
+      "why": "被 rejected 后再改 3 次还不对：这一轮按兜底结束",
+      "text": "加个转场",
+      "calls": [
+        { "name": "reply", "arguments": { "token": "$token", "kind": "unsupported", "category": "transition" }, "result": { "status": "rejected", "final": false } },
+        { "name": "reply", "arguments": { "token": "$token", "kind": "unsupported", "category": "transition" }, "result": { "status": "rejected", "final": false } },
+        { "name": "reply", "arguments": { "token": "$token", "kind": "unsupported", "category": "transition" }, "result": { "status": "rejected", "final": false } },
+        { "name": "reply", "arguments": { "token": "$token", "kind": "unsupported", "category": "transition" }, "result": { "status": "rejected", "final": true } },
+        { "name": "reply", "arguments": { "token": "$token", "kind": "unsupported", "category": "effect", "effect": "transition" }, "result": { "status": "round_over", "final": false } }
+      ],
+      "reply": { "id": "$messageId", "kind": "fallback" },
+      "intent": "fallback"
+    },
+    {
+      "why": "定局之后再调：round_over，回复不变",
+      "text": "为什么选这个",
+      "calls": [
+        { "name": "reply", "arguments": { "token": "$token", "kind": "fallback" }, "result": { "status": "accepted", "final": true } },
+        { "name": "reply", "arguments": { "token": "$token", "kind": "guide", "category": "undo" }, "result": { "status": "round_over", "final": false } }
+      ],
+      "reply": { "id": "$messageId", "kind": "fallback" },
+      "intent": "fallback"
+    },
+    {
+      "why": "兜底不带类别",
+      "text": "海边",
+      "calls": [
+        { "name": "reply", "arguments": { "token": "$token", "kind": "fallback", "category": "undo" }, "result": { "status": "rejected", "final": false } },
+        { "name": "reply", "arguments": { "token": "$token", "kind": "fallback" }, "result": { "status": "accepted", "final": true } }
+      ],
+      "reply": { "id": "$messageId", "kind": "fallback" },
+      "intent": "fallback"
+    },
+    {
+      "why": "问这一镜但这一轮没传 slot：定局的兜底",
+      "text": "这段是哪天拍的",
+      "calls": [
+        { "name": "shot_info", "arguments": { "token": "$token" }, "result": { "status": "unavailable", "final": true } }
+      ],
+      "reply": { "id": "$messageId", "kind": "fallback" },
+      "intent": "fallback"
+    },
+    {
+      "why": "搜索词太长：rejected，让模型取短，不由程序截断",
+      "text": "找一段很长很长的",
+      "calls": [
+        { "name": "find_shots", "arguments": { "token": "$token", "query": "$longQuery" }, "result": { "status": "rejected", "final": false } },
+        { "name": "find_shots", "arguments": { "token": "$token", "query": "   " }, "result": { "status": "rejected", "final": false } }
+      ],
+      "reply": null
+    }
+  ]
+}

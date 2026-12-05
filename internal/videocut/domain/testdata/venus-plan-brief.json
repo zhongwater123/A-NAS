@@ -1,0 +1,179 @@
+{
+  "cards": [
+    {
+      "answer": {
+        "beats": [
+          {
+            "frames": [
+              1,
+              1
+            ],
+            "shot_size": "全景",
+            "what": "海"
+          },
+          {
+            "frames": [
+              2,
+              2
+            ],
+            "shot_size": "近景",
+            "what": "人"
+          }
+        ],
+        "process": [
+          "走到海边",
+          "望向远处"
+        ],
+        "scene": "海边",
+        "summary": "沿海边走"
+      },
+      "end": 10,
+      "frames": [
+        "v1-0/1",
+        "v1-0/2"
+      ],
+      "id": "v1-0",
+      "start": 0,
+      "times": [
+        1,
+        4
+      ],
+      "video": "photo:a"
+    },
+    {
+      "answer": {
+        "beats": [
+          {
+            "frames": [
+              1,
+              1
+            ],
+            "shot_size": "全景",
+            "what": "海"
+          },
+          {
+            "frames": [
+              2,
+              2
+            ],
+            "shot_size": "近景",
+            "what": "人"
+          }
+        ],
+        "process": [
+          "走到海边",
+          "望向远处"
+        ],
+        "scene": "海边",
+        "summary": "沿海边走"
+      },
+      "end": 10,
+      "frames": [
+        "v2-0/1",
+        "v2-0/2"
+      ],
+      "id": "v2-0",
+      "start": 0,
+      "times": [
+        1,
+        4
+      ],
+      "video": "photo:b"
+    }
+  ],
+  "music": {
+    "song": "海边",
+    "tempo": 120,
+    "bar": 2,
+    "excerpt": [
+      0,
+      16
+    ],
+    "seconds": 16,
+    "parts": [
+      {
+        "start": 0,
+        "end": 8,
+        "level": "中等",
+        "label": "verse",
+        "slots": [
+          [
+            0,
+            4
+          ],
+          [
+            4,
+            8
+          ]
+        ]
+      },
+      {
+        "start": 8,
+        "end": 16,
+        "level": "高潮",
+        "label": "chorus",
+        "slots": [
+          [
+            8,
+            10
+          ],
+          [
+            10,
+            12
+          ],
+          [
+            12,
+            14
+          ],
+          [
+            14,
+            16
+          ]
+        ]
+      }
+    ]
+  },
+  "picked": {
+    "design": "从海边开始",
+    "ending": "v2-0",
+    "opening": "v1-0",
+    "parts": [
+      {
+        "link": "开场",
+        "name": "海",
+        "scenes": [
+          {
+            "cards": [
+              "v1-0"
+            ],
+            "query": "海边远景"
+          }
+        ],
+        "summary": "海边"
+      },
+      {
+        "link": "走近",
+        "name": "人",
+        "scenes": [
+          {
+            "cards": [
+              "v2-0"
+            ],
+            "query": "人望海"
+          }
+        ],
+        "summary": "人"
+      }
+    ],
+    "unmet": []
+  },
+  "starredVideos": [
+    "photo:b"
+  ],
+  "venus": {
+    "starred": [
+      "v2-0"
+    ],
+    "venus": true
+  }
+}

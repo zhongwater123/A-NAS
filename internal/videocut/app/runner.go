@@ -75,6 +75,9 @@ type claimed struct {
 	settings domain.JobSettings
 	// plans is how many 方案 the job makes, as it started.
 	plans int
+	// venusProjectID is the Venus project a Venus job is for (#852); its
+	// projectID is "" then.
+	venusProjectID string
 }
 
 // wakeJobs tells the scheduler a job is due.
@@ -100,6 +103,11 @@ func (s *Store) RecoverJobs(ctx context.Context) error {
 	now := s.now()
 	if err := s.db.Update(ctx, func(tx *db.Tx) error {
 		if err := tx.CancelRequestedJobs(ctx, now); err != nil {
+			return err
+		}
+		// A Venus job's open wait goes on from now: the service being
+		// stopped was no waiting for VNAS or the photo library (round 2, N2).
+		if err := tx.ShiftVenusWaits(ctx, now); err != nil {
 			return err
 		}
 		return tx.RequeueRunningJobs(ctx, now)
@@ -196,10 +204,18 @@ func (s *Store) claim(ctx context.Context) (claimed, bool, error) {
 			return err
 		}
 		job.id, job.owner, job.projectID, job.kind, job.plans = due.ID, due.Owner, due.ProjectID, due.Kind, due.Plans
+		job.venusProjectID = due.VenusProjectID
 		if err := json.Unmarshal([]byte(due.Settings), &job.settings); err != nil {
 			return tx.FailInvalidJob(ctx, job.id, "invalid job settings: "+err.Error(), now)
 		}
 		found = true
+		if job.kind == KindVenus {
+			// Its wait ends as it runs: the time its steps take is no
+			// waiting (round 2, N2).
+			if err := s.closeVenusWaits(ctx, tx, job.id, now); err != nil {
+				return err
+			}
+		}
 		return tx.RunJob(ctx, job.id, now.Add(jobLease), now)
 	})
 	return job, found, err
@@ -220,6 +236,11 @@ func (s *Store) run(ctx context.Context, job claimed) {
 	stop := s.keepJob(stepCtx, job, cancel)
 	err := s.runSteps(stepCtx, job)
 	stop()
+	if err == nil && job.kind == KindVenus && !s.finished(ctx, job.id) {
+		// A Venus job ends with its last step (arrange); returning without it
+		// ending is a fault.
+		err = errVenusUnfinished
+	}
 	if cause := context.Cause(stepCtx); err != nil && stepCtx.Err() != nil && cause != nil && !errors.Is(cause, context.Canceled) {
 		// The lease keeper or the member stopped the step: its reason wins.
 		err = cause
@@ -280,10 +301,14 @@ func (s *Store) keepJob(ctx context.Context, job claimed, cancel context.CancelC
 // settleJob records how a run ended.
 func (s *Store) settleJob(ctx context.Context, job claimed, err error, stopping bool) {
 	if err == nil {
-		// Saving finishes the job and releases its intermediates.
-		s.releaseSong(ctx, job.owner)
+		// Saving finishes the job and releases its intermediates. A Venus
+		// job's song is its project's, which stays (#852).
+		if job.kind != KindVenus {
+			s.releaseSong(ctx, job.owner)
+		}
 		return
 	}
+	failedVenus := false
 	dbErr := s.db.Update(ctx, func(tx *db.Tx) error {
 		attempts, cancelled, saving, readErr := tx.RunningJob(ctx, job.id)
 		if readErr != nil {
@@ -313,6 +338,27 @@ func (s *Store) settleJob(ctx context.Context, job claimed, err error, stopping 
 			// The photo library may already have committed. Replay the same
 			// version key until its outcome is known, retaining the rendered film.
 			state, reason, message, next = JobWaiting, WaitPhotos, err.Error(), now.Add(waitPoll)
+		case job.kind == KindVenus:
+			// A Venus job never stops for the member: it waits, is tried
+			// again, or fails its project (#852).
+			end, venusErr := s.settleVenus(ctx, tx, job.id, err, attempts, now)
+			if venusErr != nil {
+				return venusErr
+			}
+			state, reason, class, message, attempts, next = end.state, end.reason, end.class, end.message, end.attempts, end.next
+			if end.finished {
+				finished = &now
+			}
+			if end.failReason != "" {
+				failedVenus = true
+				if err := tx.SettleJob(ctx, job.id, db.JobSettlement{State: state, WaitReason: reason, Attempts: attempts, ErrorClass: class,
+					Error: message, NotBefore: next, FinishedAt: finished, UpdatedAt: now}); err != nil {
+					return err
+				}
+				// The project fails in the same transaction, and leaves its
+				// place to the one queued longest.
+				return s.failVenus(ctx, tx, job.venusProjectID, job.id, end.failStep, end.failReason)
+			}
 		case errors.As(err, &wait):
 			// The detail says more for the project page, such as why VNAS has
 			// not taken the plan.
@@ -346,9 +392,16 @@ func (s *Store) settleJob(ctx context.Context, job claimed, err error, stopping 
 		return
 	}
 	s.logger.InfoContext(ctx, "VideoCut job stopped", "job", job.id, "reason", err.Error())
+	if failedVenus {
+		// The project queued longest may have started, with its job.
+		s.syncMarkers(ctx)
+		s.wakeJobs()
+	}
 	if s.finished(ctx, job.id) {
 		s.removeJobFiles(job.id)
-		s.releaseSong(ctx, job.owner)
+		if job.kind != KindVenus {
+			s.releaseSong(ctx, job.owner)
+		}
 	}
 }
 

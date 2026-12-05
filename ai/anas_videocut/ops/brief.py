@@ -18,6 +18,16 @@ from ..algo.prompts import CARD_MARKS
 # The template the data and the schema go with (prompts/<TEMPLATE>.md); a recut's (#596) starts from a version's plan.
 TEMPLATE = "plan-v2"
 RECUT_TEMPLATE = "plan-v3"
+# A Venus film's (#852, docs/architecture/venus-generate.md 决策 3): one version, a slot a shot, two spare beats, and the
+# cards of starred videos marked as to be used. The request says venus and which cards are starred; a first-release
+# request says neither and is briefed as before.
+VENUS_TEMPLATE = "plan-v4"
+MUST_USE = "必须用"
+
+
+def starred_of(request):
+    """The cards of the member's starred videos, by id; none for a first-release request."""
+    return set(request.get("starred") or []) if request.get("venus") else set()
 # What a member who asked for nothing gets: the eighth version's cases each wrote their own.
 DEFAULT_INSTRUCTION = "按拍摄时间顺序，把这些素材剪成一个有开头、中间和结尾的短片"
 
@@ -48,6 +58,8 @@ def music_parts(m):
 def recut(request, data):
     """A recut's brief also carries the member's sentence and the plan it starts from: base holds the version's
     outline and, for each part and picture, the beats it was cut with, what it shows and how it links."""
+    if request.get("venus"):
+        return data, VENUS_TEMPLATE
     if not request.get("change"):
         return data, TEMPLATE
     base = request.get("base") or {}
@@ -63,12 +75,14 @@ def pick_brief(request):
     cards, m = numbered(request["cards"]), request["music"]
     many = len({c["video"] for c in cards}) > 1
     _system, _user, schema = planrules.pick_request(case, opts, cards, m)
+    starred = starred_of(request)
     lines = []
     for c in cards:
         where = f"视频{int(c['video'])} " if many else ""
         lines.append(f"{c['id']} {where}{planrules.clock(c['start'])} {c['end'] - c['start']:.0f}秒 | {planrules.place(c['answer'])} | "
                      + " → ".join(c["answer"]["process"])
-                     + (f" | {card_mark(opts.labels, c['id'], len(c['answer']['beats']))}" if opts.labels else ""))
+                     + (f" | {card_mark(opts.labels, c['id'], len(c['answer']['beats']))}" if opts.labels else "")
+                     + (f" | {MUST_USE}" if c["id"] in starred else ""))
     data = {"instruction": opts.instruction(case), "minutes": round(sum(c["end"] - c["start"] for c in cards) / 60, 1),
             "cardCount": len(cards), "lineFormat": CARD_MARKS[0].format(where="所在视频 " if many else ""),
             "catalog": lines, "music": music_parts(m), "order": "free" if opts.free_order else "shooting",
@@ -84,7 +98,8 @@ def shots_brief(request):
     case, opts = case_of(request)
     m, picked = request["music"], request["picked"]
     cards = {c["id"]: c for c in numbered(request["cards"])}
-    built = planrules.shots_request(case, opts, picked, cards, m)
+    starred = starred_of(request)
+    built = planrules.shots_request(case, opts, picked, cards, m, venus=bool(request.get("venus")))
     slots = built["slots"]
     parts = []
     for n, (p, secs) in enumerate(zip(picked["parts"], built["seconds"], strict=True), 1):
@@ -103,7 +118,8 @@ def shots_brief(request):
                                   "what": b["what"], **({"mark": mark} if mark else {})})
                 choices.append({"card": cid, "video": int(c["video"]),
                                 "from": planrules.clock(c["start"]), "to": planrules.clock(c["end"]),
-                                "scene": planrules.place(a), "summary": a["summary"], "beats": beats})
+                                "scene": planrules.place(a), "summary": a["summary"], "beats": beats,
+                                **({"mark": MUST_USE} if cid in starred else {})})
             pictures.append({"picture": k, "query": sc["query"], "seconds": round(sec), "shots": len(slots[n - 1][k - 1]),
                              "cards": choices})
         parts.append({"part": n, "name": p["name"], "summary": p["summary"], "link": p["link"], "pictures": pictures})

@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,7 +23,9 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/photoservice"
 	"github.com/zhongwater123/A-NAS/internal/serviceproxy"
+	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
+	videocutdb "github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 	"github.com/zhongwater123/A-NAS/internal/videocut/external"
 	"github.com/zhongwater123/A-NAS/internal/videocut/protocol"
@@ -90,7 +93,8 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	// Jobs are queued and polled here; no job runs.
 	videoCutStore, err := app.Open(t.Context(), filepath.Join(dir, "videocut"),
 		app.Options{Grants: photoservice.LocalGrants(photoService, sessions, nil, logger), Logger: logger,
-			Media: songMedia{}, JobCompute: idleCompute{}, Editing: ffmpegworker.Local{}, Planner: external.FixedPlanner{}})
+			Media: songMedia{}, JobCompute: idleCompute{}, Editing: ffmpegworker.Local{}, Planner: external.FixedPlanner{},
+			AssistantModel: mergeModel{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,6 +222,14 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	if len(list.Items) != 2 || list.Items[0].ID != project.ID || !list.Items[1].Sample {
 		t.Fatalf("list = %+v", list)
 	}
+	// The film page's events (#877): a batch is kept, once whatever its key
+	// is sent again, the sample's too; another member's work is not found.
+	events := `{"requestKey":"ev1","events":[{"name":"page.enter","at":"2026-12-05T09:00:00.000Z","data":{"page":"cut"}},` +
+		`{"name":"shot.replace","at":"2026-12-05T09:00:02.000Z","data":{"slot":3,"sinceLast":2,"anchored":true}},{"name":"heartbeat","at":"2026-12-05T09:00:30.000Z"}]}`
+	owner.do(http.MethodPost, path+"/events", events, nil, http.StatusNoContent)
+	owner.do(http.MethodPost, path+"/events", events, nil, http.StatusNoContent)
+	owner.do(http.MethodPost, "/api/v1/videocut/projects/sample/events", events, nil, http.StatusNoContent)
+	bob.do(http.MethodPost, path+"/events", events, nil, http.StatusNotFound)
 	// Deleting the sample takes it out of this member's list alone; its
 	// link still reads (PRD v0.5).
 	owner.do(http.MethodDelete, "/api/v1/videocut/projects/sample", "", nil, http.StatusNoContent)
@@ -226,8 +238,208 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		t.Fatalf("list after deleting the sample = %+v", list)
 	}
 	owner.do(http.MethodGet, "/api/v1/videocut/projects/sample", "", nil, http.StatusOK)
+
+	// The film page's timeline (#883): none while the film is not made; once
+	// it is, the one generating wrote, with nothing to undo yet. No job runs
+	// here, so the project is finished as generating finishes it. The
+	// sample's is the one installed (#852 G7): none yet.
+	owner.do(http.MethodGet, path+"/timeline", "", nil, http.StatusConflict)
+	bob.do(http.MethodGet, path+"/timeline", "", nil, http.StatusNotFound)
+	finishVenus(t, filepath.Join(dir, "videocut"), project.ID)
+	var timeline struct {
+		Revision int  `json:"revision"`
+		CanUndo  bool `json:"canUndo"`
+		Shots    []struct {
+			AssetID string `json:"assetId"`
+		} `json:"shots"`
+	}
+	decode(t, owner.do(http.MethodGet, path+"/timeline", "", nil, http.StatusOK).Body, &timeline)
+	if timeline.Revision != 1 || timeline.CanUndo || len(timeline.Shots) != 2 || timeline.Shots[1].AssetID != "asset:b" {
+		t.Fatalf("timeline = %+v", timeline)
+	}
+	bob.do(http.MethodGet, path+"/timeline", "", nil, http.StatusNotFound)
+	owner.do(http.MethodGet, "/api/v1/videocut/projects/sample/timeline", "", nil, http.StatusNotFound)
+	if err := app.WriteDemoSample(filepath.Join(dir, "videocut", app.SampleDir)); err != nil {
+		t.Fatal(err)
+	}
+	bob.do(http.MethodGet, "/api/v1/videocut/projects/sample/timeline", "", nil, http.StatusOK)
+
+	// Editing it (#884): a slot's candidates, an edit on the revision read,
+	// one step of undo and redo; an edit on a revision gone is a conflict, and
+	// one the rules refuse says why. The sample's cannot be edited.
+	var candidates struct {
+		Items []struct {
+			Beat string `json:"beat"`
+		} `json:"items"`
+	}
+	decode(t, owner.do(http.MethodGet, path+"/slots/2/candidates", "", nil, http.StatusOK).Body, &candidates)
+	if len(candidates.Items) != 1 || candidates.Items[0].Beat != "card:asset:c/1" {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	owner.do(http.MethodGet, path+"/slots/9/candidates", "", nil, http.StatusNotFound)
+	bob.do(http.MethodGet, path+"/slots/2/candidates", "", nil, http.StatusNotFound)
+	var stepped struct {
+		Revision     int   `json:"revision"`
+		CanUndo      bool  `json:"canUndo"`
+		CanRedo      bool  `json:"canRedo"`
+		ChangedSlots []int `json:"changedSlots"`
+	}
+	step := func(route, body string, status, revision int, canUndo, canRedo bool) {
+		t.Helper()
+		response := owner.do(http.MethodPost, path+route, body, nil, status)
+		if status != http.StatusOK {
+			return
+		}
+		decode(t, response.Body, &stepped)
+		if stepped.Revision != revision || stepped.CanUndo != canUndo || stepped.CanRedo != canRedo || len(stepped.ChangedSlots) == 0 {
+			t.Fatalf("%s %s = %+v", route, body, stepped)
+		}
+	}
+	step("/timeline/edits", `{"baseRevision":1,"edit":{"kind":"replace","slot":2,"beat":"card:asset:c/1"}}`, http.StatusOK, 2, true, false)
+	step("/timeline/edits", `{"baseRevision":1,"edit":{"kind":"set_in_point","slot":1,"from":2}}`, http.StatusConflict, 0, false, false)
+	step("/timeline/edits", `{"baseRevision":2,"edit":{"kind":"remove","slot":1}}`, http.StatusUnprocessableEntity, 0, false, false)
+	step("/timeline/undo", `{"baseRevision":2}`, http.StatusOK, 3, false, true)
+	step("/timeline/undo", `{"baseRevision":3}`, http.StatusConflict, 0, false, false)
+	step("/timeline/redo", `{"baseRevision":3}`, http.StatusOK, 4, true, false)
+	step("/timeline/redo", `{"baseRevision":4}`, http.StatusConflict, 0, false, false)
+	step("/timeline/edits", `{"baseRevision":4,"edit":{"kind":"set_in_point","slot":1,"from":2}}`, http.StatusOK, 5, true, false)
+	decode(t, owner.do(http.MethodGet, path+"/timeline", "", nil, http.StatusOK).Body, &timeline)
+	if timeline.Revision != 5 || !timeline.CanUndo || timeline.Shots[1].AssetID != "asset:c" {
+		t.Fatalf("timeline after editing = %+v", timeline)
+	}
+	owner.do(http.MethodPost, "/api/v1/videocut/projects/sample/timeline/undo", `{"baseRevision":1}`, nil, http.StatusForbidden)
+	decode(t, owner.do(http.MethodGet, "/api/v1/videocut/projects/sample/slots/1/candidates", "", nil, http.StatusOK).Body, &candidates)
+	if len(candidates.Items) != 3 {
+		t.Fatalf("the sample's candidates = %+v", candidates)
+	}
+	owner.do(http.MethodPost, "/api/v1/videocut/projects/sample/timeline/edits", `{"baseRevision":1,"edit":{"kind":"remove","slot":1}}`, nil, http.StatusForbidden)
+	var assets struct {
+		Items []struct {
+			AssetID string `json:"assetId"`
+		} `json:"items"`
+	}
+	decode(t, owner.do(http.MethodGet, path+"/assets", "", nil, http.StatusOK).Body, &assets)
+	bob.do(http.MethodGet, path+"/assets", "", nil, http.StatusNotFound)
+	decode(t, bob.do(http.MethodGet, "/api/v1/videocut/projects/sample/assets", "", nil, http.StatusOK).Body, &assets)
+	if len(assets.Items) != 6 {
+		t.Fatalf("the sample's videos = %+v", assets)
+	}
+
+	// The export (#886): nothing to download before the first; asked for,
+	// the project is exporting, at 0 until it renders (no export runs here),
+	// and the same key again answers it as it is; exporting, it cannot be
+	// exported again. The sample's is rendered in advance (#852 G7): its
+	// export changes nothing, and its film downloads at once.
+	owner.do(http.MethodGet, path+"/film", "", nil, http.StatusNotFound)
+	var exporting struct {
+		State          string `json:"state"`
+		ExportProgress *struct {
+			Percent int  `json:"percent"`
+			Queued  bool `json:"queued"`
+		} `json:"exportProgress"`
+	}
+	decode(t, owner.do(http.MethodPost, path+"/export", `{"requestKey":"e1"}`, nil, http.StatusOK).Body, &exporting)
+	if exporting.State != "exporting" || exporting.ExportProgress == nil || exporting.ExportProgress.Percent != 0 || exporting.ExportProgress.Queued {
+		t.Fatalf("exporting %+v", exporting)
+	}
+	owner.do(http.MethodPost, path+"/export", `{"requestKey":"e1"}`, nil, http.StatusOK)
+	owner.do(http.MethodPost, path+"/export", `{"requestKey":"e2"}`, nil, http.StatusConflict)
+	bob.do(http.MethodPost, path+"/export", `{"requestKey":"e3"}`, nil, http.StatusNotFound)
+	var sample struct {
+		State string `json:"state"`
+		Film  struct {
+			Size int64 `json:"size"`
+		} `json:"film"`
+	}
+	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects/sample/export", `{"requestKey":"e4"}`, nil, http.StatusOK).Body, &sample)
+	if sample.State != "ready" || sample.Film.Size == 0 {
+		t.Fatalf("the sample exported: %+v", sample)
+	}
+	sampleFilm := owner.do(http.MethodGet, "/api/v1/videocut/projects/sample/film", "", nil, http.StatusOK)
+	if int64(sampleFilm.Body.Len()) != sample.Film.Size || !strings.Contains(sampleFilm.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("the sample's film: %d bytes, %q", sampleFilm.Body.Len(), sampleFilm.Header().Get("Content-Disposition"))
+	}
+	// Failed, it is ready again with why, as the page tells it.
+	settleExport(t, filepath.Join(dir, "videocut"), project.ID, "")
+	var failedExport struct {
+		State         string `json:"state"`
+		ExportFailure *struct {
+			Reason  string `json:"reason"`
+			Retries int    `json:"retries"`
+		} `json:"exportFailure"`
+	}
+	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &failedExport)
+	if failedExport.State != "ready" || failedExport.ExportFailure == nil || failedExport.ExportFailure.Reason != "render_failed" || failedExport.ExportFailure.Retries != 0 {
+		t.Fatalf("failed export %+v", failedExport)
+	}
+	owner.do(http.MethodGet, path+"/film", "", nil, http.StatusNotFound)
+	// Exported, the film downloads as 作品名.mp4, by range too.
+	owner.do(http.MethodPost, path+"/export", `{"requestKey":"e5"}`, nil, http.StatusOK)
+	settleExport(t, filepath.Join(dir, "videocut"), project.ID, "the film's bytes")
+	var exported struct {
+		State string `json:"state"`
+		Film  *struct {
+			ExportedAt string `json:"exportedAt"`
+			Size       int    `json:"size"`
+		} `json:"film"`
+	}
+	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &exported)
+	if exported.State != "exported" || exported.Film == nil || exported.Film.ExportedAt == "" || exported.Film.Size != len("the film's bytes") {
+		t.Fatalf("exported %+v", exported)
+	}
+	film := owner.do(http.MethodGet, path+"/film", "", nil, http.StatusOK)
+	if film.Body.String() != "the film's bytes" || film.Header().Get("Content-Type") != "video/mp4" ||
+		film.Header().Get("Content-Disposition") != "attachment; filename*=utf-8''11-02%C2%B71%E5%A4%A9.mp4" {
+		t.Fatalf("film %q %v", film.Body.String(), film.Header())
+	}
+	if part := owner.do(http.MethodGet, path+"/film", "", map[string]string{"Range": "bytes=4-7"}, http.StatusPartialContent); part.Body.String() != "film" {
+		t.Fatalf("part of the film %q", part.Body.String())
+	}
+	owner.do(http.MethodGet, path+"/film", "", map[string]string{"Range": "bytes=100-"}, http.StatusRequestedRangeNotSatisfiable)
+	bob.do(http.MethodGet, path+"/film", "", nil, http.StatusNotFound)
+	// Edited, the film is no longer the timeline's: ready, nothing to
+	// download (M9-1; the user's decision of 12-05), until the next export
+	// makes the film again in its place.
+	step("/timeline/edits", `{"baseRevision":5,"edit":{"kind":"set_in_point","slot":1,"from":3}}`, http.StatusOK, 6, true, false)
+	exported.Film = nil
+	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &exported)
+	if exported.State != "ready" || exported.Film != nil {
+		t.Fatalf("edited after its export %+v", exported)
+	}
+	owner.do(http.MethodGet, path+"/film", "", nil, http.StatusNotFound)
+	owner.do(http.MethodPost, path+"/export", `{"requestKey":"e6"}`, nil, http.StatusOK)
+	settleExport(t, filepath.Join(dir, "videocut"), project.ID, "the film again")
+	if again := owner.do(http.MethodGet, path+"/film", "", nil, http.StatusOK); again.Body.String() != "the film again" {
+		t.Fatalf("the film exported again %q", again.Body.String())
+	}
 	owner.do(http.MethodDelete, path, "", nil, http.StatusNoContent)
 	owner.do(http.MethodGet, path, "", nil, http.StatusNotFound)
+
+	// The film page's assistant (#887) on the sample, with a stand-in for
+	// the member's Hermes: whether searching works, a sentence's reply, and
+	// its 赞踩; the rounds' own operations are not forwarded.
+	owner.do(http.MethodGet, "/api/v1/videocut/assistant", "", nil, http.StatusOK)
+	var reply struct {
+		ID       string `json:"id"`
+		Kind     string `json:"kind"`
+		Category string `json:"category"`
+	}
+	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects/sample/assistant", `{"text":"把这两镜合并","slot":2}`, nil, http.StatusOK).Body, &reply)
+	if reply.Kind != "unsupported" || reply.Category != "merge" {
+		t.Fatalf("reply = %+v", reply)
+	}
+	rating := "/api/v1/videocut/projects/sample/assistant/" + reply.ID + "/rating"
+	owner.do(http.MethodPost, rating, `{"rating":"down","reasons":["misunderstood"],"text":"想合并"}`, nil, http.StatusNoContent)
+	owner.do(http.MethodPost, rating, `{"rating":"none"}`, nil, http.StatusNoContent)
+	bob.do(http.MethodPost, rating, `{"rating":"up"}`, nil, http.StatusNotFound)
+	before = served
+	browser := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080"+protocol.InternalPrefix+"/assistant/rounds", strings.NewReader(`{"projectId":"sample","text":"撤销"}`))
+	browser.AddCookie(owner.cookie)
+	browser.Header.Set("X-Forwarded-For", owner.forwardedFor)
+	handler.ServeHTTP(httptest.NewRecorder(), browser)
+	if served != before {
+		t.Fatal("a browser reached the rounds' operations")
+	}
 
 	var notices struct {
 		Items []domain.Notice `json:"items"`
@@ -253,6 +465,75 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	}
 }
 
+// finishVenus makes Venus project id ready with a timeline of two shots, as
+// generating's last transaction does (db.Tx.FinishVenus), in the database
+// under root.
+func finishVenus(t *testing.T, root, id string) {
+	t.Helper()
+	shot := func(slot int, asset string) domain.VenusShot {
+		start := float64(slot-1) * 2
+		return domain.VenusShot{Slot: slot, Part: 1, Start: start, End: start + 2, Bars: 1, Beat: "card:" + asset + "/1",
+			AssetID: asset, SourceDuration: 8, From: 1, To: 3, Speed: 1}
+	}
+	timeline, err := json.Marshal(domain.VenusTimeline{Revision: 1, Duration: 4,
+		Parts: []domain.VenusPart{{Index: 1, Label: "段落 1", Section: "verse", Start: 0, End: 4,
+			Slots: []domain.VenusSlotSpan{{Slot: 1, Start: 0, End: 2}, {Slot: 2, Start: 2, End: 4}}}},
+		Shots:      []domain.VenusShot{shot(1, "asset:a"), shot(2, "asset:b")},
+		Candidates: [][]domain.VenusShot{{}, {{Beat: "card:asset:c/1", AssetID: "asset:c", SourceDuration: 8, From: 4, To: 6, Speed: 1}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := sqlitedb.Open(filepath.Join(root, videocutdb.DatabaseName), sqlitedb.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	err = sqlitedb.WithTx(t.Context(), database, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(t.Context(), "UPDATE venus_projects SET state = 'ready' WHERE id = ?", id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO venus_timelines(project_id, revision, timeline_json, created_at, updated_at)
+			VALUES(?, 1, ?, '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z')`, id, string(timeline))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// settleExport ends Venus project id's export, under root, as the export
+// runner does (app.RunVenusExports): with film the film it made, in its
+// place on the store; with none, failed as render_failed.
+func settleExport(t *testing.T, root, id, film string) {
+	t.Helper()
+	database, err := sqlitedb.Open(filepath.Join(root, videocutdb.DatabaseName), sqlitedb.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	if film == "" {
+		_, err = database.ExecContext(t.Context(), `UPDATE venus_projects SET state = 'ready', export_failure_reason = 'render_failed',
+			export_failed_at = '2026-12-05T01:00:00Z', export_failures = export_failures + 1, export_requested_at = NULL WHERE id = ?`, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(root, "films"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "films", id+".mp4"), []byte(film), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = database.ExecContext(t.Context(), `UPDATE venus_projects SET state = 'exported', exported_at = '2026-12-05T02:00:00Z',
+		film_size = ?, film_duration = 4, export_failure_reason = '', export_failed_at = NULL, export_failures = 0,
+		export_requested_at = NULL WHERE id = ?`, len(film), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // planGrants stands in for the File Broker's assistant_plan.
 type planGrants struct {
 	plan       string
@@ -269,6 +550,19 @@ func (g *planGrants) RegisterAssistantPlan(ctx context.Context) (string, error) 
 	}
 	g.registered++
 	return g.plan, nil
+}
+
+// mergeModel stands in for the member's Hermes (#887, 12e): every sentence
+// is 合并, not in this version.
+type mergeModel struct{}
+
+func (mergeModel) Ask(ctx context.Context, prompt app.AssistantPrompt, call app.AssistantCall) error {
+	arguments, err := json.Marshal(map[string]string{"token": prompt.Token, "kind": "unsupported", "category": "merge"})
+	if err != nil {
+		return err
+	}
+	_, err = call(ctx, "reply", arguments)
+	return err
 }
 
 // idleCompute lets jobs be queued; no job runs in this test.

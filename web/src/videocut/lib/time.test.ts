@@ -1,11 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { clock, duration, inLocalOffset } from "./time";
+import { clock, duration, inLocalOffset, timecode } from "./time";
 
 describe("times in the film", () => {
   it("shows minutes and seconds, and lengths in seconds", () => {
     expect([clock(0), clock(4), clock(75.9)]).toEqual(["0:00", "0:04", "1:15"]);
     expect([duration(2), duration(1.5)]).toEqual(["2秒", "1.5秒"]);
+  });
+
+  it("shows the player's time to a tenth, cut rather than rounded", () => {
+    expect([timecode(0), timecode(32.4), timecode(59.96), timecode(65), timecode(-1)]).toEqual([
+      "0:00.0",
+      "0:32.4",
+      "0:59.9",
+      "1:05.0",
+      "0:00.0",
+    ]);
   });
 });
 

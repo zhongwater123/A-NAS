@@ -7,7 +7,10 @@
 # ANAS_VIDEOCUT_ENABLED is on; otherwise every path answers 404. A sample
 # project's id works on every read; anything that changes it is
 # sample_read_only (403), but deleting it, which only takes it out of the
-# caller's list.
+# caller's list. Its export changes nothing (exportVideoCutFilm), and its
+# assistant's replies take ratings and its page sends events. Its timeline,
+# candidates, videos and film are the ones installed on the NAS
+# (docs/runbooks/install-videocut-sample.md); without them they are not_found.
 /api/v1/videocut:
   get:
     operationId: getVideoCut
@@ -88,7 +91,7 @@
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
   delete:
     operationId: deleteVideoCutProject
-    summary: "Delete the project, stopping its work first: its film, timeline, candidates, anchors and imported song go with it; the videos uploaded stay in the photo library (ADR 0041)"
+    summary: "Delete the project, stopping its work first: its film, timeline, candidates, anchors, imported song, assistant messages and ratings, and the events its page sent go with it; the videos uploaded stay in the photo library (ADR 0041)"
     description: >-
       The sample is every member's and stays as it is: deleting it only takes it out of the caller's list, other members
       keep it, and its id still reads it. Deleting it again answers 204 as well.
@@ -212,7 +215,6 @@
       "200": { description: The song's structure, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutSongStructure" } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
-      "501": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/song/import:
   post:
     operationId: importVideoCutSong
@@ -315,7 +317,7 @@
 /api/v1/videocut/projects/{projectId}/retry:
   post:
     operationId: retryVideoCutProject
-    summary: "Go back to the step a failed project failed at. Other states are project_state (409); a fourth retry is too_many_retries (409)"
+    summary: "Go back to the step a failed project failed at, as many times as asked (M5-3). Other states are project_state (409)"
     description: >-
       Like .../resume it counts as a 报到: the last one was before the project failed.
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
@@ -325,7 +327,6 @@
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
-      "501": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/assets:
   get:
     operationId: listVideoCutProjectAssets
@@ -335,18 +336,18 @@
       "200": { description: The videos, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutProjectAssets" } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
-      "501": { $ref: "../components/common.yaml#/responses/ProductError" }
   post:
     operationId: addVideoCutProjectAsset
     description: >-
       Give the project a video the browser uploaded to the caller's photo library, and start its analysis. With fileId
       it is that file of the list, while uploading or upload_interrupted (project_state, 409): while interrupted the
       video is kept and the state waits for POST .../resume. Without, it is a video added on the film page (M7-4),
-      while ready or exported, which the page puts in a slot with a place edit once analysed (not served yet: 501).
-      The first video a project is given registers its photo grant with the caller's session; each after is added to
-      it. The same requestKey again changes nothing more; a file already given a video answers it again for the same
-      one and conflict (409) for another. A video the caller cannot see is assets_unavailable (422).
-      It counts as a 报到.
+      while ready or exported (else project_state, 409), which the page puts in a slot with a place edit once its
+      analysis is done; it is not of the project's files, has no fileId, and a video the project has already answers
+      as it is. The first video a project is given registers its photo grant with the caller's session; each after
+      is added to it. The same requestKey again changes nothing more; a file already given a video answers it again
+      for the same one and conflict (409) for another. A video the caller cannot see is assets_unavailable (422).
+      With fileId it counts as a 报到.
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true
@@ -368,11 +369,16 @@
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
-      "501": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/assets/{assetId}/proxy:
   get:
     operationId: getVideoCutProxy
     summary: "The video's proxy, for the film page's preview, which plays the shots' proxies one after another, with Range support"
+    description: >-
+      Every video a project is given is made into a proxy in advance: 720p, H.264, 30 frames a second, no sound, MP4
+      (docs/architecture/venus-cut.md, decision 1, measured in #841). A <video> cannot read why a request failed, so
+      whether a proxy is there is said by the asset's proxy (listVideoCutProjectAssets), which the page reads to show
+      a shot as 加载中 until it is ready (M6-1). Asked before it is made, the proxy is proxy_not_ready (409); one that
+      could not be made is proxy_failed (409); a video not the project's is not_found (404).
     parameters:
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutAssetID" }
@@ -381,6 +387,7 @@
       "200": { description: The proxy, content: { video/mp4: { schema: { type: string, format: binary } } } }
       "206": { description: Part of the proxy, content: { video/mp4: { schema: { type: string, format: binary } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "416": { description: The range is outside the proxy. }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
       "501": { $ref: "../components/common.yaml#/responses/ProductError" }
@@ -407,7 +414,6 @@
       "200": { description: The timeline, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutTimeline" } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
-      "501": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/timeline/edits:
   post:
     operationId: editVideoCutTimeline
@@ -436,11 +442,18 @@
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
-      "501": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/timeline/undo:
   post:
     operationId: undoVideoCutTimeline
-    summary: "Undo the last edit (M6-5), made on baseRevision; its anchors go with it. Nothing to undo is nothing_to_undo (409); conflicts and states as for an edit"
+    summary: "Undo the last edit (M6-5), made on baseRevision. Nothing to undo is nothing_to_undo (409); conflicts and states as for an edit"
+    description: >-
+      One step back: the timeline and everything the edit changed is as it was before it, so an undo is not an edit
+      the other way. Of each kind: replace and place put the shot back with its anchor as it was, and the beat they
+      took out leaves the head of the slot's candidates, which are in their order before; remove puts the shot back,
+      takes the removed beat off the slot's blacklist and gives back the candidate that filled it, with the anchor as
+      it was; set_in_point puts from and to back, with the anchor as it was; reorder_parts puts both parts' shots,
+      names, candidates, blacklists and anchors back, with the shots a part had to drop. The edit undone can then be
+      redone (timeline/redo); a new edit drops it.
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true
@@ -457,17 +470,38 @@
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
-      "501": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/videocut/projects/{projectId}/timeline/redo:
+  post:
+    operationId: redoVideoCutTimeline
+    summary: "Redo the edit the last undo took back (M6-5), made on baseRevision. Nothing to redo is nothing_to_redo (409); conflicts and states as for an edit"
+    description: >-
+      One step forward again: the timeline and everything the edit changed is as it was right after the edit, which
+      can then be undone again. Only the step the last undo took back: an edit since drops it.
+    parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [baseRevision]
+            properties:
+              baseRevision: { type: integer, minimum: 1 }
+    responses:
+      "200": { description: The timeline after redoing, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutTimeline" } } } }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "409": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/slots/{slot}/candidates:
   get:
     operationId: listVideoCutCandidates
-    summary: "The slot's candidates, at most six (M7-1): none already in the film, of another orientation, or of the same video as a shot beside it"
+    summary: "The slot's candidates, at most six (M7-1): another orientation comes last; the same part of a video already in the film and the slot's blacklist are left out"
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/videocut.yaml#/parameters/VideoCutSlot" }]
     responses:
       "200": { description: The candidates, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutCandidates" } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
-      "501": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/assistant:
   get:
     operationId: getVideoCutAssistant
@@ -475,15 +509,15 @@
     responses:
       "200": { description: What works, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutAssistantStatus" } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
-      "501": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/assistant:
   post:
     operationId: askVideoCutAssistant
     description: >-
-      One sentence to the assistant (M8): a search of the project's videos, answered with groups of beats to put in a
-      slot, or a question, answered in words. With slot it is about that shot, as from the box under 分镜 (M8-2,
-      M8-3). Nothing changes until the page makes an edit. Searching that does not work now is search_unavailable
-      (503).
+      One sentence to the assistant (M8), sorted into one kind (M8-6): a search of the project's videos, answered with
+      a group of beats, a question about a shot, answered with its facts, or a fixed reply. slot is the shot selected,
+      or the one under the playhead when none is (M8-5). Nothing changes until the page makes an edit. Searching that
+      does not work now is still 200, of kind search_unavailable; 503 is VideoCut, or the assistant's model, being out of
+      reach for now (assistant_unavailable when it is the model).
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true
@@ -502,14 +536,63 @@
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
-      "501": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating:
+  post:
+    operationId: rateVideoCutAssistantReply
+    summary: "赞 or 踩 one of the assistant's replies (M8-7), the latest counting; none takes it back. The sample project takes them too"
+    parameters:
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
+      - { name: messageId, in: path, required: true, description: "The reply's id.", schema: { type: string, minLength: 1 } }
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutAssistantRating" }
+    responses:
+      "204": { description: Recorded. }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/videocut/projects/{projectId}/events:
+  post:
+    operationId: reportVideoCutEvents
+    description: >-
+      The film page's events as its member did them (PRD 3.6, M10-2), a batch at a time: entering and leaving the
+      page, each shot operation (replace, in point, delete, reorder, add footage, undo, redo, refresh), each search
+      (which result was taken, or the words changed with none taken), export, and a heartbeat while the page is open.
+      What the assistant did with a sentence is the server's own record, not sent here. Names are not fixed by the
+      contract, so a new one needs no change here; nothing of the videos' pictures, faces or places is sent. Kept
+      with the project, and deleted with it. The sample takes them too. Events of a batch already taken (the same
+      requestKey) are not kept twice.
+    parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [requestKey, events]
+            properties:
+              requestKey: { $ref: "../components/videocut.yaml#/schemas/VideoCutRequestKey" }
+              events: { type: array, minItems: 1, maxItems: 100, items: { $ref: "../components/videocut.yaml#/schemas/VideoCutEvent" } }
+    responses:
+      "204": { description: Kept. }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/export:
   post:
     operationId: exportVideoCutFilm
     description: >-
       导出 (M9-1): render the timeline as it is at 1080p; the project is exporting and reads only until it is
       exported, or ready again with exportFailure. The new file takes the place of the last one. Only while ready or
-      exported (project_state, 409); the same requestKey again returns the project (200).
+      exported (project_state, 409); the same requestKey again returns the project (200). The sample's film is
+      rendered in advance: its export renders nothing, queues nothing and never makes it exporting; it answers the
+      sample as it is, and the page downloads getVideoCutFilm at once.
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true
@@ -528,11 +611,10 @@
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
-      "501": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/film:
   get:
     operationId: getVideoCutFilm
-    summary: "The exported film, to download, with Range support. Before the first export it is not_found"
+    summary: "The exported film, to download, with Range support. Before the first export it is not_found; the sample's is there once installed"
     parameters:
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
       - { name: Range, in: header, schema: { type: string } }
@@ -544,7 +626,6 @@
       "206": { description: Part of the film, content: { video/mp4: { schema: { type: string, format: binary } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "416": { description: The range is outside the film. }
-      "501": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/notices:
   get:
     operationId: listVideoCutNotices

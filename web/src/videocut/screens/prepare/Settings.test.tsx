@@ -280,7 +280,8 @@ describe("生成设置", () => {
     await userEvent.click(screen.getByRole("button", { name: "开始生成" }));
     await waitFor(() => expect(fake.project(workId).state).toBe("uploading"));
     expect(fake.project(workId).settings.styleText).toBe("先风景后人物");
-    expect(screen.queryByText(/不能|失败/)).toBeNull();
+    // Nothing refused; the film page's 生成设置 (M5-2) says the settings cannot change from now on.
+    expect(screen.queryByText(/不能|失败/, { ignore: "[aria-label='生成设置'] *" })).toBeNull();
   });
 
   it("saves the style while a song uploads, and 开始生成 waits for the song (M4-1, M4-5)", async () => {

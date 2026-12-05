@@ -99,15 +99,17 @@ def music_note(m: dict) -> str:
 TAKE_MOST = 6.0     # 秒：高潮段一个镜头最长（和 plan.CAP 相同）
 
 
-def slotted(m: dict, parts: list[dict]) -> list:
-    """每个画面的槽：一段的槽按顺序尽量平均分给它的画面，多出来的给前面的画面；高潮段一个画面一个镜头（one_take）。"""
+def slotted(m: dict, parts: list[dict], merge: bool = True) -> list:
+    """每个画面的槽：一段的槽按顺序尽量平均分给它的画面，多出来的给前面的画面；高潮段一个画面一个镜头（one_take）。
+    merge 为 False 时（Venus，#852 决策 3）高潮段不合并，一个槽一个镜头，和其他段一样。"""
     out = []
     for mp, part in zip(m["parts"], parts, strict=True):
         each, extra = divmod(len(mp["slots"]), len(part["scenes"]))
         got, at = [], 0
         for k in range(len(part["scenes"])):
             take = each + (1 if k < extra else 0)
-            got.append(one_take(mp["slots"][at:at + take], mp["level"]))
+            mine = mp["slots"][at:at + take]
+            got.append(one_take(mine, mp["level"]) if merge else [list(s) for s in mine])
             at += take
         out.append(got)
     return out

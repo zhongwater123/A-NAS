@@ -1,0 +1,254 @@
+/* 镜头轨 (M6-2) and 音乐轴 (M6-4). The tracks' frame and the room between
+   them are the skeleton's (screens/layout.module.css). */
+.shotTrack {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+}
+
+.partName {
+  color: var(--vn-text);
+  font-weight: 600;
+}
+
+/* The cards share the row by their slots' lengths, no card narrower than
+   48 px; with more than the row holds (900–1023 wide, a long part) the row
+   scrolls inside itself. */
+.cards {
+  display: flex;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.column {
+  position: relative;
+  display: grid;
+  grid-template-rows: 12px 96px;
+  flex-basis: 0;
+  min-width: 48px;
+}
+
+/* The band over the cards: one tick a beat, and where the playhead is dragged from. */
+.band {
+  position: relative;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.tick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 6px;
+  background: var(--vn-muted);
+}
+
+.card {
+  position: relative;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid transparent;
+  border-radius: var(--radius-xs);
+  background: var(--vn-raised);
+  color: #fff;
+  font: inherit;
+  font-size: var(--vn-text-11);
+  cursor: pointer;
+  container-type: inline-size;
+}
+
+.card[aria-pressed="true"] {
+  border-color: var(--vn-brand);
+}
+
+.card:disabled {
+  cursor: default;
+}
+
+.frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* The number and the length are plain white text over the frame, no block
+   behind them and no shadow, as the prototype's .ix and .du (PRD v0.1: no
+   block behind what cannot be clicked). */
+.index,
+.length {
+  position: absolute;
+}
+
+.index {
+  top: 2px;
+  left: 2px;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.length {
+  right: 2px;
+  bottom: 2px;
+  color: rgba(255, 255, 255, 0.75);
+}
+
+/* 上传中 / 分析中 over a card waiting for a video from this computer (M7-4),
+   as the prototype's .clip .up: the card under it can still be clicked. */
+.waiting {
+  position: absolute;
+  inset: 12px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-xs);
+  background: rgba(0, 0, 0, 0.5);
+  color: var(--vn-text);
+  font-size: var(--vn-text-11);
+  pointer-events: none;
+}
+
+.cancelWaiting {
+  position: absolute;
+  top: 14px;
+  right: 2px;
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font: inherit;
+  font-size: var(--vn-text-11);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.cancelWaiting:hover {
+  background: rgba(0, 0, 0, 0.85);
+}
+
+/* A card held at 48 px shows its number only. */
+@container (max-width: 44px) {
+  .frame,
+  .length {
+    display: none;
+  }
+}
+
+/* The playhead: an orange line over its shot's band and card, dragged by its knob. */
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--vn-brand);
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.playhead::before {
+  position: absolute;
+  top: 0;
+  left: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--vn-brand);
+  content: "";
+}
+
+/* 音乐轴: 56 high, 48 up to 1023 wide, 36 in a low window whatever its
+   width; it cannot be clicked. */
+.music {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: center;
+  height: 56px;
+}
+
+.musicLabel {
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+}
+
+.axis {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.energy {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: rgba(154, 161, 171, 0.35);
+}
+
+.boundary {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--vn-line);
+}
+
+.musicPlayhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--vn-brand);
+}
+
+/* While the film exports the whole timeline is read only (M9-2): the shot
+   track takes no pointer, so the playhead is not dragged either (the music
+   track never takes one). The skeleton greys the tracks
+   (screens/layout.module.css). */
+.shotTrack[data-exporting="true"] {
+  pointer-events: none;
+}
+
+/* The window's widths and heights as the skeleton draws them: 1021 and 748
+   here are a 1023 wide and a 799 high window. The low window comes last, so
+   it wins when both hold. */
+@container venus (max-width: 1021px) {
+  .music {
+    height: 48px;
+  }
+  /* The tool row's part name, times and count give way (the prototype's
+     .toolname); M6-3's parts (data-parts) join it. */
+  .tools {
+    min-height: 1.5em;
+  }
+  .tools > :not([data-parts]) {
+    display: none;
+  }
+}
+
+@container venus (max-height: 748px) {
+  .music {
+    height: 36px;
+  }
+  .column {
+    grid-template-rows: 12px 72px;
+  }
+}

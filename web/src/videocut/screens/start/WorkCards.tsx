@@ -32,7 +32,7 @@ export function stateLine(work: ProjectSummary): string {
     case "uploading":
       return card.uploading(work.progress.uploaded, work.progress.files);
     case "generating":
-      return card.generating(work.progress.percent);
+      return card.generating(work.progress.percent ?? 0);
     case "ready":
       return card.ready(length);
     case "exported":

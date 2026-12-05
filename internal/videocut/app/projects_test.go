@@ -47,10 +47,16 @@ type library struct {
 	asked []string
 	// described, when set, changes a video's analysis before it is read.
 	described func(assetID string, analysis *photos.GrantAnalysis)
+	// analysisFault, when set, is what reading an analysis fails with,
+	// though the lookup answers.
+	analysisFault error
 	// saving, when set, runs when a film arrives, outside the lock.
 	saving func()
 	// registered, when set, runs after a registration, outside the lock.
 	registered func()
+	// paths are the files Open opens for some videos, real ones for FFmpeg
+	// (#886); any other opens an empty file.
+	paths map[string]string
 }
 
 // A video lasts ten seconds unless seconds says otherwise.

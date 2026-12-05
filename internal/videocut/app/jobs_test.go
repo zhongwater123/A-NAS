@@ -48,7 +48,11 @@ func (l *library) Open(_ context.Context, grantID, assetID string) (*os.File, st
 	if err != nil {
 		return nil, "", err
 	}
-	file, err := os.Open(os.DevNull)
+	path := os.DevNull
+	if real, ok := l.paths[assetID]; ok {
+		path = real
+	}
+	file, err := os.Open(path)
 	return file, v.object, err
 }
 
@@ -77,6 +81,9 @@ func (l *library) Analyze(_ context.Context, _ string, ids []string, retry bool)
 func (l *library) Analysis(_ context.Context, grantID, assetID string) (photos.GrantAnalysis, []byte, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.analysisFault != nil {
+		return photos.GrantAnalysis{}, nil, l.analysisFault
+	}
 	v, err := l.grantedVideo(grantID, assetID)
 	if err != nil {
 		return photos.GrantAnalysis{}, nil, err
@@ -314,6 +321,11 @@ type editing struct {
 	badFilm     bool
 	// ranges are the ranges of frames asked for: start, end and rate.
 	ranges [][3]float64
+	// requests are the segments asked for, assembled the last film's
+	// request (#886); segmentErr, when set, is what each segment answers.
+	requests   []ffmpegworker.SegmentRequest
+	assembled  ffmpegworker.AssembleRequest
+	segmentErr error
 }
 
 func (e *editing) Frames(_ context.Context, _ *os.File, request ffmpegworker.FramesRequest, each func([]byte) error) (ffmpegworker.FramesResult, error) {
@@ -336,14 +348,19 @@ func (e *editing) Frames(_ context.Context, _ *os.File, request ffmpegworker.Fra
 func (e *editing) Segment(ctx context.Context, _ *os.File, request ffmpegworker.SegmentRequest) (io.ReadCloser, error) {
 	e.mu.Lock()
 	e.segments++
+	e.requests = append(e.requests, request)
 	hook := e.onSegment
 	fail := e.failSegment > 0
 	if fail {
 		e.failSegment--
 	}
+	failWith := e.segmentErr
 	e.mu.Unlock()
 	if fail {
 		return nil, errors.New("ffmpeg worker: killed")
+	}
+	if failWith != nil {
+		return nil, failWith
 	}
 	if hook != nil {
 		if err := hook(ctx); err != nil {
@@ -362,10 +379,13 @@ func (e *editing) Assemble(_ context.Context, video, song *os.File, request ffmp
 	}
 	e.mu.Lock()
 	e.frames = request.Frames
+	e.assembled = request
 	e.mu.Unlock()
 	return io.NopCloser(strings.NewReader("film")), nil
 }
 
+// Probe answers the film of the segments last asked for: on its side when
+// they were portrait.
 func (e *editing) Probe(context.Context, *os.File) (ffmpegworker.Probe, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -373,8 +393,12 @@ func (e *editing) Probe(context.Context, *os.File) (ffmpegworker.Probe, error) {
 	if e.badFilm {
 		duration++
 	}
+	width, height := 1920, 1080
+	if n := len(e.requests); n > 0 && e.requests[n-1].Portrait {
+		width, height = 1080, 1920
+	}
 	return ffmpegworker.Probe{Format: ffmpegworker.ProbeFormat{Duration: duration}, Streams: []ffmpegworker.ProbeStream{
-		{Type: "video", Width: 1920, Height: 1080, FrameRate: 30}, {Type: "audio"},
+		{Type: "video", Width: width, Height: height, FrameRate: 30}, {Type: "audio"},
 	}}, nil
 }
 

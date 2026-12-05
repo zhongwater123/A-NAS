@@ -37,7 +37,7 @@ const (
 )
 
 // The film: every segment and the film itself are 1920×1080 at 30 frames
-// a second.
+// a second, or 1080×1920 when it is portrait (SegmentRequest.Portrait).
 const (
 	FilmRate   = 30
 	FilmWidth  = 1920
@@ -56,10 +56,15 @@ const (
 	maxFilm        = 150 * FilmRate // frames of output
 	maxSegmentSize = 48 << 20
 	maxFilmSize    = 512 << 20
-	slowest        = 2.5
-	filmFadeIn     = 0.3
-	filmFadeOut    = 2.5
-	editThreads    = "4"
+	// stillSlow is where slowing stops changing the picture: 12 seconds of
+	// film then read 120 µs of source, less than one frame of any camera, so
+	// the segment shows the first frame whether Slow is this or more. The
+	// command uses no more, which keeps setpts' product of the timestamps
+	// far inside 64 bits.
+	stillSlow   = 1e5
+	filmFadeIn  = 0.3
+	filmFadeOut = 2.5
+	editThreads = "4"
 	// backgroundNice lowers FFmpeg below playback; raising one's own nice
 	// value needs no privilege.
 	backgroundNice = 10
@@ -111,18 +116,28 @@ type FramesResult struct {
 }
 
 // SegmentRequest renders Frames frames (at FilmRate) of a video from Start
-// seconds as MPEG-TS, H.264 1920×1080 without sound. Slow (1 to 2.5)
-// stretches the source, so it reads Frames/FilmRate/Slow seconds of it;
-// Blurred sets a picture that is not 16:9 on a blurred copy of itself
-// rather than black bars; FadeFrames fade the last frames to black. Offset
-// is the frame at which the segment starts in the film: the timestamps
-// carry it, so segments written one after another play continuously.
+// seconds as MPEG-TS, H.264 without sound: 1920×1080, or 1080×1920 when
+// Portrait. The first frame is the source frame shown at Start (one less
+// than half a film frame after it counts), the last one when Start lies
+// past it. Slow (1 or more, no upper bound) stretches
+// the source with setpts, so it reads Frames/FilmRate/Slow seconds of it
+// and does not freeze:
+// each film frame shows the source frame of its moment, and a source with
+// more than FilmRate×Slow frames a second loses the rest to fps. A picture of
+// another shape than the film's is fitted inside it on black bars; Blurred
+// sets it on a blurred copy of itself instead, and Cropped scales it to cover
+// the film and cuts it about the centre. FadeFrames fade the last frames to
+// black. Offset is the frame at which the segment starts in the film: the
+// timestamps carry it, so segments written one after another play
+// continuously.
 type SegmentRequest struct {
 	Start      float64 `json:"start"`
 	Frames     int     `json:"frames"`
 	Slow       float64 `json:"slow,omitempty"`
 	Turned     bool    `json:"turned,omitempty"`
+	Portrait   bool    `json:"portrait,omitempty"`
 	Blurred    bool    `json:"blurred,omitempty"`
+	Cropped    bool    `json:"cropped,omitempty"`
 	FadeFrames int     `json:"fadeFrames,omitempty"`
 	Offset     int     `json:"offset"`
 }
@@ -244,8 +259,8 @@ func (r FramesRequest) timeout() time.Duration {
 }
 
 func (r SegmentRequest) validate() error {
-	if !finiteIn(r.Start, 0, 1e6) || r.Frames < 1 || r.Frames > maxSegment || r.Slow != 0 && !finiteIn(r.Slow, 1, slowest) ||
-		r.FadeFrames < 0 || r.FadeFrames > r.Frames || r.Offset < 0 || r.Offset > maxFilm-r.Frames {
+	if !finiteIn(r.Start, 0, 1e6) || r.Frames < 1 || r.Frames > maxSegment || r.Slow != 0 && !finiteIn(r.Slow, 1, math.MaxFloat64) ||
+		r.Blurred && r.Cropped || r.FadeFrames < 0 || r.FadeFrames > r.Frames || r.Offset < 0 || r.Offset > maxFilm-r.Frames {
 		return errors.New("invalid segment request")
 	}
 	return nil
@@ -340,42 +355,79 @@ func (t Tools) blurCommand() (string, []string) {
 		"-vf", "blurdetect,metadata=print:file=-", "-f", "null", "-")
 }
 
-// The pictures of a film: fitted inside 1920×1080, on black or on a dimmed,
-// blurred copy of itself (the prototype's render).
-const (
-	fitted  = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p"
-	blurred = "split[back][front];[back]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,gblur=sigma=12,scale=1920:1080,eq=brightness=-0.08[behind];" +
-		"[front]scale=1920:1080:force_original_aspect_ratio=decrease[shown];[behind][shown]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p"
-)
+// size is the film's width and height.
+func (r SegmentRequest) size() (int, int) {
+	if r.Portrait {
+		return FilmHeight, FilmWidth
+	}
+	return FilmWidth, FilmHeight
+}
 
+// picture makes the source's picture the film's: fitted inside it on black
+// or on a dimmed, blurred copy of itself (the prototype's render), or
+// scaled to cover it and cut about the centre.
+func (r SegmentRequest) picture() string {
+	width, height := r.size()
+	size := strconv.Itoa(width) + ":" + strconv.Itoa(height)
+	switch {
+	case r.Cropped:
+		return "scale=" + size + ":force_original_aspect_ratio=increase,crop=" + size + ",setsar=1,format=yuv420p"
+	case r.Blurred:
+		back := strconv.Itoa(width/4) + ":" + strconv.Itoa(height/4)
+		return "split[back][front];[back]scale=" + back + ":force_original_aspect_ratio=increase,crop=" + back + ",gblur=sigma=12,scale=" + size + ",eq=brightness=-0.08[behind];" +
+			"[front]scale=" + size + ":force_original_aspect_ratio=decrease[shown];[behind][shown]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p"
+	}
+	return "scale=" + size + ":force_original_aspect_ratio=decrease,pad=" + size + ":(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p"
+}
+
+// segmentCommand renders a segment. The source's time starts at Start, and
+// the frames from the keyframe the seek lands on to Start stay
+// (-noaccurate_seek, FFmpeg's documented way to keep what the seek decodes):
+// fps=…:start_time=0 then takes for every film frame the source frame shown
+// at its moment, the first one included, even when Start lies after the
+// source's last frame (#863). With the accurate seek, FFmpeg dropped those
+// frames and wrote nothing.
+//
+// Measured with FFmpeg 6.1 and 7.1 (#863):
+//   - Nothing bounds the source by time: FFmpeg stops reading once
+//     trim=end_frame has the segment, as fast as with a bound for a shot in
+//     the middle of a ten-minute video. A bound cut the first frame away
+//     when the pictures begin after Start (later than the sound) and the
+//     shot is slowed, and the segment came out empty.
+//   - tpad repeats the last frame for ever, so fps never reaches the end of
+//     its input. There fps drops the frames before 0, which leaves nothing
+//     when the source's pictures end before Start (shorter than its sound),
+//     and makes every frame up to the end, which slowed lies far past the
+//     segment and fills the memory. tpad comes before setpts: after it,
+//     FFmpeg 7.1 does not end.
+//   - Only the time from Start on is slowed: the frames before it are only
+//     there for fps to pick the one shown at Start. fps picks the frame
+//     nearest each film frame, so a frame less than half a film frame after
+//     Start counts as shown at Start; setpts keeps it there however slow
+//     the shot. Otherwise a shot slowed from a cut, whose Start in whole
+//     milliseconds lies just before the cut, showed the shot before it.
+//   - trim=end_frame follows fps: after the picture, the frames fps repeats
+//     between two slowed source frames are scaled before trim drops them,
+//     and fill the memory.
 func (t Tools) segmentCommand(r SegmentRequest) (string, []string) {
-	slow := r.Slow
+	slow := min(r.Slow, stillSlow)
 	if slow == 0 {
 		slow = 1
 	}
-	picture := fitted
-	if r.Blurred {
-		picture = blurred
-	}
-	graph := turn(r.Turned) + picture
+	graph := "tpad=stop_mode=clone:stop=-1,"
 	if slow != 1 {
-		graph += ",setpts=" + strconv.FormatFloat(slow, 'f', -1, 64) + "*PTS"
+		graph += "setpts=if(lt(PTS\\,0)\\,PTS\\,if(lt(PTS\\,1/" + strconv.Itoa(2*FilmRate) + "/TB)\\,0\\," + strconv.FormatFloat(slow, 'f', -1, 64) + "*PTS)),"
 	}
-	// tpad repeats the last frame when the source ends a frame or two early,
-	// so the segment always has Frames frames. It must come before setpts:
-	// after it, FFmpeg 7.1 ends the stream without padding.
-	graph += ",fps=" + strconv.Itoa(FilmRate) + ",tpad=stop_mode=clone:stop=-1,setpts=PTS-STARTPTS,trim=end_frame=" + strconv.Itoa(r.Frames)
+	graph += "fps=" + strconv.Itoa(FilmRate) + ":start_time=0,trim=end_frame=" + strconv.Itoa(r.Frames) + "," + turn(r.Turned) + r.picture()
 	if r.FadeFrames > 0 {
 		graph += ",fade=t=out:start_frame=" + strconv.Itoa(r.Frames-r.FadeFrames) + ":nb_frames=" + strconv.Itoa(r.FadeFrames)
 	}
-	// Two frames more of source than needed: the frames land on 1/30 s.
-	input := float64(r.Frames)/FilmRate/slow + 2.0/FilmRate
 	offset := strconv.FormatFloat(float64(r.Offset)/FilmRate, 'f', 6, 64)
 	args := editingFilters()
 	if r.Start > 0 {
-		args = append(args, "-ss", seconds(r.Start))
+		args = append(args, "-noaccurate_seek", "-ss", seconds(r.Start))
 	}
-	args = append(args, "-t", strconv.FormatFloat(input, 'f', 6, 64), "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn",
+	args = append(args, "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn",
 		"-vf", graph, "-frames:v", strconv.Itoa(r.Frames),
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "16M", "-bufsize", "16M", "-pix_fmt", "yuv420p",
 		"-r", strconv.Itoa(FilmRate), "-threads", editThreads,

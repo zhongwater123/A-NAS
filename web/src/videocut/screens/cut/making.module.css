@@ -1,0 +1,163 @@
+/* 生成中, 生成失败 and 生成设置 (M5), as the prototype draws #wait,
+   #wait-fail and #insp-wait. */
+
+/* The middle: the bars 480 wide at most, centred where the player goes. */
+.making,
+.failed {
+  display: flex;
+  flex-direction: column;
+  align-self: center;
+  justify-self: center;
+  width: 480px;
+  max-width: 100%;
+  margin: auto;
+  gap: 6px;
+}
+
+.failed {
+  align-items: center;
+  gap: 14px;
+}
+
+.bar {
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+  height: 36px;
+}
+
+.barLabel {
+  flex: none;
+  width: 72px;
+}
+
+.track {
+  flex: 1;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--vn-line-2);
+}
+
+.track > span {
+  display: block;
+  height: 3px;
+  background: var(--vn-brand);
+  transition: width 0.5s linear;
+}
+
+.barCount {
+  flex: none;
+  width: 80px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 约 N 分钟 · 上传完成后自动分析和生成 · 上传期间请勿关闭页面, spaced, not dotted. */
+.estimate {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin: 14px 0 0;
+  color: var(--vn-muted);
+  font-size: var(--vn-text-13);
+}
+
+/* 上传中断 and 生成失败 · 原因: magenta words, no banner. */
+.alert {
+  margin: 0;
+  color: var(--vn-danger);
+}
+
+.actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.primary {
+  min-width: 72px;
+  min-height: 28px;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  cursor: pointer;
+}
+
+.primary {
+  background: var(--vn-brand);
+  color: #fff;
+}
+
+.primary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* 生成设置: rows of a name and a value, the grey line at the bottom. */
+.settings {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.settingsTitle {
+  margin: 0;
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--vn-line);
+  font-size: var(--vn-text-14);
+  font-weight: 500;
+}
+
+.rows {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: var(--space-3) 0;
+}
+
+.row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: 32px;
+}
+
+.row dt {
+  flex: none;
+  width: 52px;
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+}
+
+.row dd {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+}
+
+.chip,
+.unit {
+  color: var(--vn-muted);
+}
+
+.note {
+  margin: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--vn-line);
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+}
+
+/* Under 1200 wide the panel's head says 生成设置 (CutPage): the body does not
+   say it again (the user's decision of 12-04). */
+@container venus (max-width: 1197px) {
+  .settingsTitle {
+    display: none;
+  }
+}

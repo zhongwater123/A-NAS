@@ -1,0 +1,118 @@
+/* 播放器 (M6-1): the picture takes the room the transport row leaves, as
+   large as a 16:9 frame can be; the page never scrolls for it. */
+.player {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 0;
+  background: var(--vn-bg);
+}
+
+.stage {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  container-type: size;
+}
+
+.screen {
+  position: relative;
+  width: min(100cqw, calc(100cqh * 16 / 9));
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: #000;
+}
+
+/* Full screen, the browser sizes it to the screen; the picture keeps its
+   proportions inside (object-fit). */
+.screen:fullscreen {
+  border-radius: 0;
+}
+
+/* Two pictures take turns; only the one in front shows. */
+.picture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  visibility: hidden;
+}
+
+.picture[data-front="true"] {
+  visibility: visible;
+}
+
+/* A shot whose video has not loaded: grey, while the song goes on; after
+   ten seconds, 这段画面加载失败 and 重试. */
+.loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--space-2);
+  background: var(--vn-raised);
+  color: var(--vn-muted);
+}
+
+.retry {
+  padding: 2px var(--space-3);
+  border: 1px solid var(--vn-line);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--vn-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.playingShot {
+  position: absolute;
+  bottom: var(--space-2);
+  left: var(--space-2);
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-xs);
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: var(--vn-text-12);
+}
+
+.transport {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  min-height: 32px;
+}
+
+.button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--vn-text);
+  cursor: pointer;
+}
+
+.button[aria-pressed="true"] {
+  color: var(--vn-brand);
+}
+
+.time {
+  font-variant-numeric: tabular-nums;
+}
+
+.spacer {
+  flex: 1;
+}
+
+/* The aspect: plain text, as the prototype's .chip (PRD v0.2: no frame on
+   what cannot be clicked). */
+.aspect {
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
+}

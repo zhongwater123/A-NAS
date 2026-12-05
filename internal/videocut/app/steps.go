@@ -69,6 +69,10 @@ type jobRun struct {
 	planned  json.RawMessage
 	timeline timelineResult
 	render   renderResult
+	// A Venus job's (#852): the song's structure its venus-song key read,
+	// and the step's result.
+	venusStructure *videocutcompute.Structure
+	venusSong      venusSongResult
 }
 
 // stepKey names a step's input for a run: a step whose key is the one its
@@ -130,8 +134,11 @@ func planKey(pickKey string, plan int) string {
 // says the order: what a job shows (Job) and which steps a new input makes
 // stale (startStep) read it.
 func (s *Store) steps(kind string, plans int) []step {
-	if kind == KindEdit {
+	switch kind {
+	case KindEdit:
 		return s.editSteps()
+	case KindVenus:
+		return s.venusSteps()
 	}
 	steps := []step{
 		{name: "analysis", key: s.analysisKey, do: s.analyse,
@@ -446,6 +453,34 @@ func (s *Store) lookupAssets(ctx context.Context, grantID string, ids []string) 
 	return result, nil
 }
 
+// assetState is how the photo library stands on a video, as Venus's
+// analysis and checks read it (#852): whether it is there for the grant, of
+// which content, and where its analysis is.
+type assetState struct {
+	Available                          bool
+	ObjectID                           string
+	Done, Failed, Unavailable, Unasked bool
+}
+
+// assetStates looks the videos up, each by id; one missing from the answer
+// is not in the map. The lookup itself comes back too, for readAnalyses.
+func (s *Store) assetStates(ctx context.Context, grantID string, ids []string) (map[string]assetState, map[string]photos.GrantedAsset, error) {
+	looked, err := s.lookupAssets(ctx, grantID, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	states := make(map[string]assetState, len(looked))
+	about := make(map[string]photos.GrantedAsset, len(looked))
+	for _, asset := range looked {
+		stages := allStages(asset)
+		states[asset.AssetID] = assetState{Available: asset.Status == photos.GrantAvailable, ObjectID: asset.ObjectID,
+			Done: allDone(stages...), Failed: slices.Contains(stages, photos.AnalysisFailed),
+			Unavailable: slices.Contains(stages, photos.AnalysisUnavailable), Unasked: slices.Contains(stages, photos.AnalysisNone)}
+		about[asset.AssetID] = asset
+	}
+	return states, about, nil
+}
+
 func (s *Store) analyzeAssets(ctx context.Context, grantID string, ids []string, retry bool) error {
 	for batch := range slices.Chunk(ids, photos.MaxGrantAssets) {
 		if err := s.grants.Analyze(ctx, grantID, batch, retry); err != nil {
@@ -481,6 +516,10 @@ func jobGrantError(err error, ids []string) error {
 // checkAssets looks up the job's videos: a video in the trash makes the job
 // wait, one gone or changed makes it need the member.
 func (s *Store) checkAssets(ctx context.Context, job claimed) error {
+	if job.kind == KindVenus {
+		// A Venus job skips them instead (#852, 不停下等成员).
+		return s.checkVenusAssets(ctx, job)
+	}
 	grantID, ids, err := s.jobGrant(ctx, job.id)
 	if err != nil {
 		return err
@@ -651,65 +690,91 @@ func (s *Store) analysisKey(ctx context.Context, run *jobRun) (string, error) {
 	if err := s.analysisReady(ctx, run.grantID, available, allStages); err != nil {
 		return "", err
 	}
-	result := analysisResult{}
-	for n, asset := range run.assets {
-		analysis, _, err := s.grants.Analysis(ctx, run.grantID, asset.AssetID)
-		if err != nil {
-			return "", jobGrantError(err, []string{asset.AssetID})
-		}
-		if analysis.ObjectID != asset.ObjectID {
-			return "", &stepNeeds{reason: NeedMissing, missing: []string{asset.AssetID}}
-		}
-		// The analysis may have gone stale since the lookup, as when the
-		// windows are made again for a new model: the library then answers
-		// with its state and leaves out what is no longer current. Planning
-		// from that would leave the video's cards out, or find no footage
-		// at all; the next round's lookup decides again.
-		if !allDone(analysis.Windows, analysis.Cards, analysis.Quality, analysis.Described) {
-			s.logger.InfoContext(ctx, "a video's analysis changed after it was looked up; waiting for it again", "asset", asset.AssetID,
-				"windows", analysis.Windows, "cards", analysis.Cards, "quality", analysis.Quality, "descriptions", analysis.Described)
-			return "", &stepWait{reason: WaitAnalysis, delay: waitPoll}
-		}
-		video := analysedVideo{AssetID: asset.AssetID, ObjectID: asset.ObjectID, Identity: analysis.Identity, Dimensions: analysis.Dimensions,
-			CardsIdentity: analysis.CardsIdentity, QualityIdentity: analysis.QualityIdentity, DescriptionsIdentity: analysis.DescriptionsIdentity,
-			Duration: about[asset.AssetID].Duration, Width: about[asset.AssetID].Width, Height: about[asset.AssetID].Height,
-			TakenAt: about[asset.AssetID].TakenAt, Windows: analysis.List, Measures: map[string]json.RawMessage{}}
-		described := map[int]json.RawMessage{}
-		for _, d := range analysis.Descriptions {
-			if d.Error == "" && len(d.Description) > 0 {
-				described[d.Card] = d.Description
-			}
-		}
-		for _, card := range analysis.CardList {
-			answer, ok := described[card.Index]
-			if !ok {
-				continue // a card the reader could not describe cannot be planned
-			}
-			seen, ok := beatTimes(answer, card.Times)
-			if !ok {
-				s.logger.WarnContext(ctx, "a card's description does not place its beats among the key frames",
-					"asset", asset.AssetID, "card", card.Index)
-				continue
-			}
-			id := fmt.Sprintf("v%d-%d", n+1, card.Index)
-			frames := make([]string, len(seen))
-			for i := range seen {
-				frames[i] = domain.BeatID(id, i+1)
-			}
-			video.Cards = append(video.Cards, videocutcompute.CatalogCard{ID: id, Video: asset.AssetID, Start: float64(card.StartMs) / 1000,
-				End: float64(card.EndMs) / 1000, Times: seen, Frames: frames, Answer: answer})
-			if card.Quality != nil {
-				measured, err := json.Marshal(card.Quality)
-				if err != nil {
-					return "", err
-				}
-				video.Measures[id] = measured
-			}
-		}
-		result.Videos = append(result.Videos, video)
+	result, err := s.readAnalyses(ctx, run, about, nil)
+	if err != nil {
+		return "", err
 	}
 	run.analysis = result
 	return digestJSON(result), nil
+}
+
+// readAnalyses reads the photo library's analysis of the job's videos that
+// include takes (every one when nil), each looked up as about has it: a
+// card is named by its video's place among all the job's videos, so that
+// leaving one out does not rename the others' cards.
+func (s *Store) readAnalyses(ctx context.Context, run *jobRun, about map[string]photos.GrantedAsset, include func(assetID string) bool) (analysisResult, error) {
+	result := analysisResult{}
+	for n, asset := range run.assets {
+		if include != nil && !include(asset.AssetID) {
+			continue
+		}
+		video, err := s.readVideoAnalysis(ctx, run.grantID, asset.AssetID, asset.ObjectID, about[asset.AssetID], fmt.Sprintf("v%d", n+1))
+		if err != nil {
+			return analysisResult{}, err
+		}
+		result.Videos = append(result.Videos, video)
+	}
+	return result, nil
+}
+
+// readVideoAnalysis reads the photo library's analysis of the video
+// assetID, of content objectID, looked up as about: its cards are named
+// prefix-<card>, which no other video of the project's is.
+func (s *Store) readVideoAnalysis(ctx context.Context, grantID, assetID, objectID string, about photos.GrantedAsset, prefix string) (analysedVideo, error) {
+	analysis, _, err := s.grants.Analysis(ctx, grantID, assetID)
+	if err != nil {
+		return analysedVideo{}, jobGrantError(err, []string{assetID})
+	}
+	if analysis.ObjectID != objectID {
+		return analysedVideo{}, &stepNeeds{reason: NeedMissing, missing: []string{assetID}}
+	}
+	// The analysis may have gone stale since the lookup, as when the
+	// windows are made again for a new model: the library then answers
+	// with its state and leaves out what is no longer current. Planning
+	// from that would leave the video's cards out, or find no footage
+	// at all; the next round's lookup decides again.
+	if !allDone(analysis.Windows, analysis.Cards, analysis.Quality, analysis.Described) {
+		s.logger.InfoContext(ctx, "a video's analysis changed after it was looked up; waiting for it again", "asset", assetID,
+			"windows", analysis.Windows, "cards", analysis.Cards, "quality", analysis.Quality, "descriptions", analysis.Described)
+		return analysedVideo{}, &stepWait{reason: WaitAnalysis, delay: waitPoll}
+	}
+	video := analysedVideo{AssetID: assetID, ObjectID: objectID, Identity: analysis.Identity, Dimensions: analysis.Dimensions,
+		CardsIdentity: analysis.CardsIdentity, QualityIdentity: analysis.QualityIdentity, DescriptionsIdentity: analysis.DescriptionsIdentity,
+		Duration: about.Duration, Width: about.Width, Height: about.Height,
+		TakenAt: about.TakenAt, Windows: analysis.List, Measures: map[string]json.RawMessage{}}
+	described := map[int]json.RawMessage{}
+	for _, d := range analysis.Descriptions {
+		if d.Error == "" && len(d.Description) > 0 {
+			described[d.Card] = d.Description
+		}
+	}
+	for _, card := range analysis.CardList {
+		answer, ok := described[card.Index]
+		if !ok {
+			continue // a card the reader could not describe cannot be planned
+		}
+		seen, ok := beatTimes(answer, card.Times)
+		if !ok {
+			s.logger.WarnContext(ctx, "a card's description does not place its beats among the key frames",
+				"asset", assetID, "card", card.Index)
+			continue
+		}
+		id := fmt.Sprintf("%s-%d", prefix, card.Index)
+		frames := make([]string, len(seen))
+		for i := range seen {
+			frames[i] = domain.BeatID(id, i+1)
+		}
+		video.Cards = append(video.Cards, videocutcompute.CatalogCard{ID: id, Video: assetID, Start: float64(card.StartMs) / 1000,
+			End: float64(card.EndMs) / 1000, Times: seen, Frames: frames, Answer: answer})
+		if card.Quality != nil {
+			measured, err := json.Marshal(card.Quality)
+			if err != nil {
+				return analysedVideo{}, err
+			}
+			video.Measures[id] = measured
+		}
+	}
+	return video, nil
 }
 
 // beatTimes are the instants a description's beats were seen at, one a beat:
@@ -750,6 +815,12 @@ type catalogResult struct {
 
 // makeCatalog lists the cards that may go into the film, in shooting order.
 func (s *Store) makeCatalog(ctx context.Context, run *jobRun) (any, error) {
+	return s.makeCatalogKeeping(ctx, run, nil)
+}
+
+// makeCatalogKeeping is makeCatalog keeping also the cards keep takes, which
+// the compute Worker left out (a Venus film's starred videos, #852).
+func (s *Store) makeCatalogKeeping(ctx context.Context, run *jobRun, keep func(videocutcompute.CatalogCard) bool) (any, error) {
 	videos := slices.Clone(run.analysis.Videos)
 	slices.SortStableFunc(videos, func(a, b analysedVideo) int {
 		switch {
@@ -777,6 +848,27 @@ func (s *Store) makeCatalog(ctx context.Context, run *jobRun) (any, error) {
 	usable, err := s.jobCompute.Catalog(ctx, request)
 	if err != nil {
 		return nil, err
+	}
+	if keep != nil {
+		// In shooting order, those the Worker took and those kept.
+		taken := map[string]bool{}
+		for _, id := range usable {
+			taken[id] = true
+		}
+		var both []string
+		for _, card := range request.Cards {
+			if taken[card.ID] || keep(card) {
+				both = append(both, card.ID)
+				delete(taken, card.ID)
+			}
+		}
+		// What the Worker named that was not given stays, for the check below.
+		for _, id := range usable {
+			if taken[id] {
+				both = append(both, id)
+			}
+		}
+		usable = both
 	}
 	if len(usable) == 0 {
 		return nil, &stepNeeds{reason: NeedNoFootage}
@@ -843,7 +935,12 @@ func (s *Store) planInput(run *jobRun, step string) domain.PlanInput {
 	for _, id := range run.catalog.Catalog {
 		cards = append(cards, run.catalog.Cards[id])
 	}
-	return domain.PlanInput{JobID: run.id, Plan: run.plan, Cards: cards, Music: run.excerpt.Music, Settings: run.settings, Picked: run.picked,
+	music := run.excerpt.Music
+	if run.settings.Venus != nil {
+		// A Venus job's music is its venus-song step's (#852).
+		music = venusPlanMusic(run.venusSong)
+	}
+	return domain.PlanInput{JobID: run.id, Plan: run.plan, Cards: cards, Music: music, Settings: run.settings, Picked: run.picked,
 		StepKey: run.keys[planStep(step, run.plan)], PickKey: run.keys["pick"]}
 }
 

@@ -5,7 +5,7 @@
 // as when the button clicked was greyed while its edit was made. A key
 // pressed elsewhere on the desktop (the companion, a desktop dialog) or
 // typed into a text field is not the film's.
-import { type RefObject, useEffect, useEffectEvent } from "react";
+import { type RefObject, useEffect, useEffectEvent, useRef } from "react";
 
 import { focusedWindow } from "../../desktop/focusedWindow";
 import { WINDOW_ID } from "../../desktop/windowSnapshot";
@@ -31,9 +31,36 @@ const dialogOpen = (frame?: Element | null) =>
     return owner === null || owner === frame;
   });
 
-export function useShortcuts(page: RefObject<HTMLElement | null>, keys: { undo: () => void }) {
+// The film's keys: Ctrl+Z (⌘Z) undoes, Ctrl+Shift+Z and Ctrl+Y (⌘⇧Z, ⌘Y)
+// redo (M6-5); the space bar plays and pauses, a focused button's too, so
+// after a click on the play button it does not click it again (M6-1), and
+// a focused shot card is not clicked (M6-2); Esc takes the selection away
+// (M6-2).
+interface Keys {
+  undo?: () => void;
+  redo?: () => void;
+  playPause?: () => void;
+  deselect?: () => void;
+}
+
+const plain = (event: KeyboardEvent) => !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+
+function actionOf(event: KeyboardEvent, keys: Keys): (() => void) | undefined {
+  const command = (event.ctrlKey || event.metaKey) && !event.altKey;
+  const key = event.key.toLowerCase();
+  if (command && key === "z") return event.shiftKey ? keys.redo : keys.undo;
+  if (command && !event.shiftKey && key === "y") return keys.redo;
+  if (event.key === " " && plain(event)) return keys.playPause;
+  if (event.key === "Escape" && plain(event)) return keys.deselect;
+  return undefined;
+}
+
+export function useShortcuts(page: RefObject<HTMLElement | null>, keys: Keys) {
+  // The space bar taken: its release must not click the focused button.
+  const spaceTaken = useRef(false);
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (!((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "z")) return;
+    const action = actionOf(event, keys);
+    if (!action) return;
     // A key something in the page already took (a field's own undo, say) is not the film's too.
     if (event.defaultPrevented) return;
     const frame = page.current?.closest(`[${WINDOW_ID}]`);
@@ -41,10 +68,21 @@ export function useShortcuts(page: RefObject<HTMLElement | null>, keys: { undo: 
     if (frame && focusedWindow()?.id !== frame.getAttribute(WINDOW_ID)) return;
     if (!pressedHere(event.target, frame ?? page.current) || typing(event.target) || dialogOpen(frame)) return;
     event.preventDefault();
-    keys.undo();
+    if (event.key === " ") spaceTaken.current = true;
+    // Held down, the space bar plays or pauses once.
+    if (!event.repeat) action();
+  });
+  const onKeyUp = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== " " || !spaceTaken.current) return;
+    spaceTaken.current = false;
+    event.preventDefault();
   });
   useEffect(() => {
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("keyup", onKeyUp);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keyup", onKeyUp);
+    };
   }, []);
 }

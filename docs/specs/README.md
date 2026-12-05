@@ -50,6 +50,7 @@
 - [墨水屏（第一批：配对、客厅待办屏）](eink-screens.md)（draft）
 - [剪辑中心](videocut-center.md)（首版 implemented；二次编辑见 ADR 0039，已被 Venus 的 ADR 0041 取代）
 - [Venus](venus.md)（draft；剪辑中心按 PRD v3 改版的共用规则）
+- [Venus 成片页](venus-cut.md)（draft；PRD M5–M9）
 - [Venus 开始页与准备页](venus-start-prepare.md)（draft；PRD M1–M4）
 - [共享工作区](shared-workspace.md)（draft；第一步：共享页面与 agent 修改）
 

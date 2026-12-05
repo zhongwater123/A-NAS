@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
@@ -332,38 +331,8 @@ func (s *Store) Thumbnail(ctx context.Context, owner, projectID, assetID string,
 	if err != nil {
 		return nil, err
 	}
-	select {
-	case s.thumbnails <- struct{}{}:
-		defer func() { <-s.thumbnails }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if object == "" {
+		return nil, domain.ErrNotFound // frameOf would take any content for it
 	}
-	file, opened, err := s.grants.Open(ctx, grantID.String, assetID)
-	if assetGone(err) {
-		return nil, domain.ErrNotFound // there is no frame of it
-	}
-	if err != nil {
-		return nil, domain.GrantError(err)
-	}
-	defer func() { _ = file.Close() }()
-	if opened != object {
-		return nil, domain.ErrNotFound // the video is not the one the project holds
-	}
-	var frame []byte
-	request := ffmpegworker.FramesRequest{Times: []float64{float64(ms) / 1000}, Format: ffmpegworker.FormatJPEG,
-		LongEdge: thumbnailEdge, Quality: thumbnailQuality}
-	_, err = s.editing.Frames(ffmpegworker.WithPriority(ctx, ffmpegworker.Interactive), file, request, func(jpeg []byte) error {
-		if frame != nil {
-			return errors.New("more than one frame")
-		}
-		frame = bytes.Clone(jpeg)
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", domain.ErrMediaUnavailable, err)
-	}
-	if frame == nil {
-		return nil, fmt.Errorf("%w: no frame", domain.ErrMediaUnavailable)
-	}
-	return frame, nil
+	return s.frameOf(ctx, grantID.String, assetID, object, ms)
 }

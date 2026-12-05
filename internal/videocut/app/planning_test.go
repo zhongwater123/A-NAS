@@ -901,8 +901,8 @@ func TestNoticesTellWaitingFromPlanning(t *testing.T) {
 func TestAPlanningGrantIsNotedOnlyOnTheProductServicesWord(t *testing.T) {
 	env := newPlanEnv(t)
 	api := serviceproxy.Local(protocol.New(env.store, nil))
-	// Retrying a failed project answers 501 until Venus serves it, having
-	// noted the grant.
+	// Retrying a project that is not there answers 404, having noted the
+	// grant first.
 	replan := func(said string, browser bool) {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodPost, protocol.PathPrefix+"/projects/project:1/retry", nil)
@@ -914,7 +914,7 @@ func TestAPlanningGrantIsNotedOnlyOnTheProductServicesWord(t *testing.T) {
 		}
 		recorder := httptest.NewRecorder()
 		api.ServeHTTP(recorder, request.WithContext(ctx))
-		if recorder.Code != http.StatusNotImplemented {
+		if recorder.Code != http.StatusNotFound {
 			t.Fatalf("retry answered %d %s", recorder.Code, recorder.Body)
 		}
 	}

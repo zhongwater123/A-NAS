@@ -79,6 +79,85 @@ func TestGoingBackBeforeJobKindsForgetsEditsAndRecuts(t *testing.T) {
 	}
 }
 
+// The step that ties jobs to Venus projects (#852) keeps the first
+// release's jobs as they were and queues the projects queued by when they
+// last changed; going back forgets the Venus jobs and what hangs on them,
+// and keeps the rest.
+func TestVenusJobsComeAndGoWithTheirStep(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqlitedb.Open(t.TempDir()+"/videocut.db", sqlitedb.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	exec := func(statements ...string) {
+		t.Helper()
+		for _, statement := range statements {
+			if _, err := db.ExecContext(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+	}
+	count := func(query string) int {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(ctx, query).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return n
+	}
+	before := schema
+	before.Steps = schema.Steps[:13]
+	if err := sqlitedb.Migrate(ctx, db, before); err != nil {
+		t.Fatal(err)
+	}
+	at := "2026-12-01T08:00:00Z"
+	exec(`INSERT INTO projects(id, owner_user_id, name, grant_id, state, created_at, updated_at) VALUES('project:1', 'user:alice', '海边', 'grant:1', 'ready', '`+at+`', '`+at+`')`,
+		`INSERT INTO jobs(id, owner_user_id, project_id, request_key, settings_json, state, not_before, created_at, updated_at)
+			VALUES('job:1', 'user:alice', 'project:1', 'k1', '{}', 'done', '`+at+`', '`+at+`', '`+at+`')`,
+		`INSERT INTO steps(job_id, name, input_key, state, started_at) VALUES('job:1', 'fill', 'k', 'done', '`+at+`')`,
+		`INSERT INTO venus_projects(id, owner_user_id, name, state, settings_json, reported_at, created_at, updated_at)
+			VALUES('venus:1', 'user:alice', '11-02·1天', 'queued', '{}', '`+at+`', '`+at+`', '`+at+`'),
+			('venus:2', 'user:alice', '11-03·1天', 'generating', '{}', '`+at+`', '`+at+`', '`+at+`')`)
+	if err := sqlitedb.Migrate(ctx, db, schema); err != nil {
+		t.Fatal(err)
+	}
+	if count("SELECT COUNT(*) FROM jobs WHERE id = 'job:1' AND project_id = 'project:1' AND venus_project_id IS NULL AND kind = 'generate'") != 1 ||
+		count("SELECT COUNT(*) FROM steps WHERE job_id = 'job:1'") != 1 {
+		t.Fatal("the first release's job did not stay")
+	}
+	if count("SELECT COUNT(*) FROM venus_projects WHERE queued_at = '"+at+"'") != 1 || count("SELECT COUNT(*) FROM venus_projects WHERE queued_at IS NULL") != 1 {
+		t.Fatal("queued_at is not the queued project's updated_at")
+	}
+	// A job is for one project or the other, never both nor neither.
+	for _, bad := range []string{"'project:1', 'venus:2'", "NULL, NULL"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO jobs(id, owner_user_id, project_id, venus_project_id, request_key, settings_json, state, not_before, created_at, updated_at, kind)
+			VALUES('job:x', 'user:alice', `+bad+`, 'kx', '{}', 'queued', '`+at+`', '`+at+`', '`+at+`', 'venus')`); err == nil {
+			t.Fatalf("a job for %s was taken", bad)
+		}
+	}
+	exec(`INSERT INTO jobs(id, owner_user_id, venus_project_id, request_key, settings_json, state, not_before, created_at, updated_at, kind)
+			VALUES('job:2', 'user:alice', 'venus:2', 'k2', '{}', 'running', '`+at+`', '`+at+`', '`+at+`', 'venus')`,
+		`INSERT INTO job_assets(job_id, asset_id, object_id) VALUES('job:2', 'asset:a', 'object:a')`,
+		`INSERT INTO steps(job_id, name, input_key, state, started_at) VALUES('job:2', 'analysis', 'k', 'done', '`+at+`')`,
+		`INSERT INTO rounds(id, job_id, owner_user_id, attempt_token, state, claimed_at) VALUES('round:1', 'job:2', 'user:alice', 't', 'ended', '`+at+`')`)
+	if err := sqlitedb.Migrate(ctx, db, before); err != nil {
+		t.Fatalf("going back: %v", err)
+	}
+	for query, want := range map[string]int{
+		"SELECT COUNT(*) FROM jobs":                    1,
+		"SELECT COUNT(*) FROM steps":                   1,
+		"SELECT COUNT(*) FROM job_assets":              0,
+		"SELECT COUNT(*) FROM rounds":                  0,
+		"SELECT COUNT(*) FROM venus_projects":          2,
+		"SELECT COUNT(*) FROM jobs WHERE id = 'job:1'": 1,
+	} {
+		if got := count(query); got != want {
+			t.Errorf("%s = %d, want %d", query, got, want)
+		}
+	}
+}
+
 // A build from before the hidden sample (#771) drops who deleted it, and
 // lists the sample for them again; the step applied again starts empty.
 func TestGoingBackBeforeTheHiddenSampleListsItAgain(t *testing.T) {
@@ -94,8 +173,9 @@ func TestGoingBackBeforeTheHiddenSampleListsItAgain(t *testing.T) {
 	if hidden, err := d.VenusSampleHidden(ctx, "user:alice"); err != nil || !hidden {
 		t.Fatalf("hidden = %v, %v", hidden, err)
 	}
+	// The hidden sample is step 12: the steps after it go back with it.
 	before := schema
-	before.Steps = schema.Steps[:len(schema.Steps)-1]
+	before.Steps = schema.Steps[:11]
 	if err := sqlitedb.Migrate(ctx, d.SQLForTests(), before); err != nil {
 		t.Fatalf("going back: %v", err)
 	}

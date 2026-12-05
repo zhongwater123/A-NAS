@@ -87,6 +87,14 @@ func main() {
 		}
 		return
 	}
+	// A command run by hand writes its table, not the service's log.
+	if len(os.Args) >= 2 && os.Args[1] == videoCutExportCommand {
+		if err := runVideoCutExport(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, "anas-api "+videoCutExportCommand+":", err)
+			os.Exit(1)
+		}
+		return
+	}
 	// Code without a logger of its own, such as decode guards, logs here too.
 	slog.SetDefault(logger)
 	if len(os.Args) == 2 && os.Args[1] == "share-service" {

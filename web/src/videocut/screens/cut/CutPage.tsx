@@ -1,20 +1,31 @@
-import { PanelRight } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Film as FilmIcon, MessageSquare, PanelRight } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 
-import { formatPosition } from "../../../lib/time";
 import type { Project } from "../../api/client";
-import { CutProvider, createCutStore, useCut, useCutStore } from "../../app/cutStore";
+import { CutProvider, createCutStore, type InspectorTab, select, useCut, useCutStore } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
 import { useExportFailure } from "../../app/events";
-import { useSongStructure, useTimeline } from "../../app/features";
+import { useRefresh, useTimeline } from "../../app/features";
 import { useNav } from "../../app/nav";
-import { useFollowSelection } from "../../app/player";
+import { useOffline } from "../../app/network";
+import { useFollowSelection, usePlayer } from "../../app/player";
 import { useShortcuts } from "../../app/shortcuts";
+import { useTracking } from "../../app/track";
 import { type CutMode, cutModeOf, isMaking, statusOf } from "../../lib/pages";
+import { clock } from "../../lib/time";
 import { ActionLock } from "../../ui/lock";
 import { messages } from "../../ui/messages";
 import { Slot } from "../../ui/Slot";
+import { useToast } from "../../ui/Toast";
 import styles from "../layout.module.css";
+import { Assistant } from "./Assistant";
+import { ExportButtons, ExportingLine, FeedbackButton } from "./Export";
+import { Making, MakingFailed } from "./Making";
+import { MusicTrack } from "./MusicTrack";
+import { PartOverview } from "./PartOverview";
+import { Player } from "./Player";
+import { SettingsReadOnly } from "./SettingsReadOnly";
+import { ShotTrack } from "./ShotTrack";
 import { ThisShot } from "./ThisShot";
 import { UndoButton } from "./UndoButton";
 
@@ -34,60 +45,85 @@ export function CutPage({ work }: { work: Project }) {
 
 function Film({ work }: { work: Project }) {
   const nav = useNav();
+  const store = useCutStore();
   const mode = useCut((state) => state.mode);
   const editor = useEditor(work.id);
-  useTimeline(work.id, !isMaking(mode));
+  const length = useTimeline(work.id, !isMaking(mode)).data?.duration;
   useFollowSelection(work.id);
+  const player = usePlayer(work.id);
   useExportFailure(work);
+  // The page's events (PRD 3.6): entering, leaving, the time it shows, exports.
+  useTracking(work);
+  const offline = useOffline(work.id);
+  const { refresh } = useRefresh(work.id);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const status = statusOf(mode);
   const label = status && messages.status[status];
+  // An export takes the selection away (the prototype's startExport): the
+  // inspector shows 助手 while the film exports.
+  useEffect(() => {
+    if (mode === "exporting") store.set(select(null));
+  }, [store, mode]);
 
-  // Ctrl+Z (⌘Z) undoes (app/shortcuts.ts).
+  // Ctrl+Z (⌘Z) undoes, Ctrl+Shift+Z and Ctrl+Y redo, saying so when there
+  // is nothing to (M6-5); the space bar plays and pauses, and Esc takes the
+  // selection away, as a press on the shot track's blank does (app/shortcuts.ts).
+  // While the film is being made, or failed, there is no player and no
+  // shot track, and nothing to undo: the keys are left to the page.
   const page = useRef<HTMLDivElement>(null);
+  const made = !isMaking(mode);
   useShortcuts(page, {
-    undo: () => {
-      if (editor.canUndo) void editor.undo();
-    },
+    undo: made ? editor.undoByKey : undefined,
+    redo: made ? editor.redoByKey : undefined,
+    playPause: made ? player.toggle : undefined,
+    deselect: made
+      ? () => {
+          const { mode: now, busy } = store.get();
+          if (now !== "exporting" && !busy) store.set(select(null));
+        }
+      : undefined,
   });
 
+  // The top bar keeps its place while the film exports (M9-2: no banner).
+  // What comes and goes is left of the spacer's right end, so it takes the
+  // spacer's room and moves nothing: the status label after undo (生成中,
+  // 生成失败; 导出中 is the button's alone), the 导出中 line (M9-2), and
+  // 下载 left of 导出 (M9-1; 导出's minimum width keeps 导出 and 导出中 the
+  // same). The prototype's order: 小字 · 反馈 · 下载 · 导出 (screens/cut/Export.tsx).
+  // The film's length follows its name once it is made, 1024 wide and more
+  // (M6-6). The 2 px line under the bar is drawn over its border, and the
+  // line saying the network is down hangs under the bar, over the page, so
+  // it moves nothing either.
   return (
     <ActionLock.Provider value={editor.locked}>
-      <div className={styles.cut} ref={page}>
+      <div className={styles.cut} ref={page} data-exporting={mode === "exporting"}>
         <header className={styles.topBar}>
           <button type="button" className={styles.back} onClick={nav.toStart}>
             {messages.back}
           </button>
           <h1>{work.name}</h1>
+          {made && length !== undefined && (
+            <span className={`${styles.filmLength} ${styles.wideOnly}`}>{messages.topBarLength(clock(length))}</span>
+          )}
+          <UndoButton workId={work.id} />
           {label && <span className={styles.status}>{label}</span>}
           <span className={styles.spacer} />
-          <UndoButton workId={work.id} />
-          <Slot id="M9-1" />
-          <Slot id="M9-3" />
+          <ExportingLine work={work} />
+          <FeedbackButton work={work} />
+          <ExportButtons work={work} />
+          {mode === "exporting" && <ExportLine percent={work.exportProgress?.percent ?? 0} />}
+          {made && offline && <OfflineLine refresh={refresh} />}
         </header>
         <div className={styles.cutMain}>
           <div className={styles.center}>
-            <Center mode={mode} />
+            <Center mode={mode} work={work} />
           </div>
           <div className={styles.rail}>
-            <button
-              type="button"
-              className={styles.back}
-              title={messages.inspector}
-              aria-expanded={inspectorOpen}
-              onClick={() => setInspectorOpen((open) => !open)}
-            >
-              <PanelRight size={18} />
-            </button>
+            <Rail mode={mode} open={inspectorOpen} setOpen={setInspectorOpen} />
           </div>
           <aside className={styles.inspector} data-open={inspectorOpen} aria-label={messages.inspector}>
-            <Inspector mode={mode} workId={work.id} />
+            <Inspector mode={mode} work={work} close={() => setInspectorOpen(false)} />
           </aside>
-          {mode === "exporting" && (
-            <div className={styles.overlay}>
-              <Slot id="M9-2" />
-            </div>
-          )}
         </div>
         <Tracks mode={mode} workId={work.id} />
       </div>
@@ -95,29 +131,194 @@ function Film({ work }: { work: Project }) {
   );
 }
 
-function Center({ mode }: { mode: CutMode }) {
-  if (mode === "generating") return <Slot id="M5-1" />;
-  if (mode === "failed") return <Slot id="M5-3" />;
+// ExportLine is the 2 px line under the top bar while the film exports,
+// drawn to the export's percent (exportProgress); 0 while it waits its turn.
+function ExportLine({ percent }: { percent: number }) {
   return (
-    <Slot id="M6-1">
-      <Clock />
-    </Slot>
+    <div
+      className={styles.exportLine}
+      role="progressbar"
+      aria-label={messages.exportProgress}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={percent}
+    >
+      <span style={{ width: `${percent}%` }} />
+    </div>
   );
 }
 
-// Clock redraws when the shown second changes, not on every frame of the playhead.
-function Clock() {
-  const text = useCut((state) => formatPosition(state.playhead));
-  return <output aria-label={messages.playhead}>{text}</output>;
+// OfflineLine says the network is down, under the top bar, once for the
+// page (PRD A.2 网络中断, made film): the preview does not say each shot
+// failed meanwhile (app/player.ts). Its 重试 is the top bar's 刷新 (useRefresh).
+function OfflineLine({ refresh }: { refresh: () => void }) {
+  return (
+    <div className={styles.offline} role="status">
+      <span>{messages.offline}</span>
+      <button type="button" className={styles.offlineRetry} onClick={refresh}>
+        {messages.retry}
+      </button>
+    </div>
+  );
 }
 
-// The inspector shows 分镜 while a shot is selected, the assistant
-// otherwise, and the settings read only while the film is being made.
-function Inspector({ mode, workId }: { mode: CutMode; workId: string }) {
+function Center({ mode, work }: { mode: CutMode; work: Project }) {
+  if (mode === "generating") return <Making work={work} />;
+  if (mode === "failed") return <MakingFailed work={work} />;
+  return <Player workId={work.id} aspect={work.settings.aspect} />;
+}
+
+// shownTab is the tab the inspector shows: 分镜 only while a shot is selected.
+const shownTab = (tab: InspectorTab, selected: number | null): InspectorTab =>
+  tab === "shot" && selected !== null ? "shot" : "assistant";
+
+// The inspector (M8-1): the settings, read only, while the film is being
+// made; once it is made, two tabs, 助手 and 分镜. A shot card turns it to 分镜
+// (select); 助手 keeps the selection. 1200 wide and more, 分镜 is greyed and
+// cannot be clicked until a shot is selected (aria-disabled greys it).
+// Narrower, the rail's icons are the tabs, and the head has the tab's name
+// and 收起 instead (CSS picks). While the film exports the inspector is grey
+// and its tabs cannot be clicked (M9-2): what it shows stays, read only.
+function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close: () => void }) {
+  const { id: workId, tag } = work;
+  const store = useCutStore();
   const selected = useCut((state) => state.selectedSlot);
-  if (isMaking(mode)) return <Slot id="M5-2" />;
-  if (selected !== null) return <ThisShot workId={workId} slot={selected} />;
-  return <Slot id="M8" />;
+  const shown = useCut((state) => shownTab(state.inspectorTab, state.selectedSlot));
+  const id = useId();
+  // While the film is made: the settings (M5-2). Under 1200 wide the head
+  // has a title and 收起, as once it is made (PRD M6-6; the user's decision
+  // of 12-04); wider, no head (CSS picks).
+  if (isMaking(mode)) {
+    return (
+      <div className={styles.inspectorBody} data-making>
+        <div className={styles.inspectorHead}>
+          <span className={styles.inspectorTitle}>{messages.makingInspector}</span>
+          <button type="button" className={styles.collapse} onClick={close}>
+            {messages.collapse}
+          </button>
+        </div>
+        <SettingsReadOnly work={work} />
+      </div>
+    );
+  }
+  const tab = (name: InspectorTab, text: string) => (
+    <button
+      type="button"
+      role="tab"
+      id={`${id}-${name}`}
+      className={styles.tab}
+      aria-selected={shown === name}
+      aria-controls={`${id}-panel`}
+      aria-disabled={name === "shot" && selected === null}
+      disabled={mode === "exporting" || (name === "shot" && selected === null)}
+      onClick={() => store.set({ inspectorTab: name })}
+    >
+      {text}
+    </button>
+  );
+  return (
+    <div className={styles.inspectorBody}>
+      <div className={styles.inspectorHead}>
+        <div role="tablist" aria-label={messages.inspector} className={styles.tabs}>
+          {tab("assistant", messages.assistant)}
+          {tab("shot", messages.thisShot)}
+        </div>
+        <span className={styles.inspectorTitle}>{shown === "shot" ? messages.thisShot : messages.assistant}</span>
+        <Processing />
+        <button type="button" className={styles.collapse} onClick={close}>
+          {messages.collapse}
+        </button>
+      </div>
+      <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${shown}`} className={styles.inspectorPanel}>
+        {shown === "shot" && selected !== null ? (
+          <ThisShot workId={workId} slot={selected} />
+        ) : (
+          <Assistant workId={workId} tag={tag} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// PROCESSING_AFTER is how long an edit runs before the inspector's head says 处理中 (M7).
+const PROCESSING_AFTER = 1_000;
+
+function Processing() {
+  const busy = useCut((state) => state.busy);
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setTimeout(() => setLate(true), PROCESSING_AFTER);
+    return () => {
+      clearTimeout(timer);
+      setLate(false);
+    };
+  }, [busy]);
+  return busy && late ? <span className={styles.processing}>{messages.processing}</span> : null;
+}
+
+// Rail is the inspector folded under 1200 wide (M6-6): while the film is made,
+// one button opens the settings; once it is made, the two tabs as icons. One
+// opens its tab over the player; pressed again it stays open, and only the
+// panel's 收起 closes it (the prototype's railOpen and toggleInsp; while the
+// film is made too, the user's decision of 12-04). 分镜 with no shot
+// selected is greyed, and a click says to select one first. A shot card
+// opens the panel on 分镜, as the prototype's selectClip does; at 1200 wide
+// and more the open state shows nothing. While the film exports both icons
+// are greyed and cannot be clicked (M9-2).
+function Rail({ mode, open, setOpen }: { mode: CutMode; open: boolean; setOpen: (open: boolean) => void }) {
+  const store = useCutStore();
+  const toast = useToast();
+  const selected = useCut((state) => state.selectedSlot);
+  const shown = useCut((state) => shownTab(state.inspectorTab, state.selectedSlot));
+  const exporting = mode === "exporting";
+  useEffect(() => {
+    if (selected !== null) setOpen(true);
+  }, [selected, setOpen]);
+  if (isMaking(mode)) {
+    return (
+      <button
+        type="button"
+        className={styles.back}
+        title={messages.inspector}
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+      >
+        <PanelRight size={18} />
+      </button>
+    );
+  }
+  const turnTo = (tab: InspectorTab) => {
+    store.set({ inspectorTab: tab });
+    setOpen(true);
+  };
+  return (
+    <>
+      <button
+        type="button"
+        className={styles.railIcon}
+        title={messages.assistant}
+        aria-label={messages.assistant}
+        aria-pressed={open && shown === "assistant"}
+        disabled={exporting}
+        onClick={() => turnTo("assistant")}
+      >
+        <MessageSquare size={18} />
+      </button>
+      <button
+        type="button"
+        className={styles.railIcon}
+        title={messages.thisShot}
+        aria-label={messages.thisShot}
+        aria-pressed={open && shown === "shot"}
+        aria-disabled={selected === null}
+        disabled={exporting}
+        onClick={() => (selected === null ? toast(messages.pickShotFirst) : turnTo("shot"))}
+      >
+        <FilmIcon size={18} />
+      </button>
+    </>
+  );
 }
 
 // The tracks: parts, music and shots. While the film is being made the
@@ -127,56 +328,15 @@ function Tracks({ mode, workId }: { mode: CutMode; workId: string }) {
   const making = isMaking(mode);
   return (
     <div className={styles.tracks}>
-      <Slot id="M6-3">
-        <Parts workId={workId} making={making} />
-      </Slot>
-      <Slot id="M6-4" />
-      <Slot id="M6-2">{making ? <p>{messages.shotsAfterGenerating}</p> : <Shots workId={workId} />}</Slot>
-    </div>
-  );
-}
-
-function Parts({ workId, making }: { workId: string; making: boolean }) {
-  const store = useCutStore();
-  const song = useSongStructure(workId, making);
-  const timeline = useTimeline(workId, false);
-  const parts = (making ? song.data?.parts : timeline.data?.parts) ?? [];
-  return (
-    <div className={styles.parts}>
-      {parts.map((part) => (
-        <button
-          key={part.index}
-          type="button"
-          className={styles.part}
-          disabled={making}
-          onClick={() => store.set({ activePart: part.index, playhead: part.start })}
-        >
-          {part.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-// Shots stands in for M6-2's cards until the feature: a click selects the
-// shot and nothing else.
-function Shots({ workId }: { workId: string }) {
-  const store = useCutStore();
-  const selected = useCut((state) => state.selectedSlot);
-  const shots = useTimeline(workId, false).data?.shots ?? [];
-  return (
-    <div className={styles.shots}>
-      {shots.map((shot) => (
-        <button
-          key={shot.slot}
-          type="button"
-          className={styles.shot}
-          aria-pressed={selected === shot.slot}
-          onClick={() => store.set({ selectedSlot: shot.slot })}
-        >
-          {messages.shot(shot.slot)}
-        </button>
-      ))}
+      <PartOverview workId={workId} making={making} />
+      <MusicTrack workId={workId} making={making} />
+      {making ? (
+        <Slot id="M6-2">
+          <p>{messages.shotsAfterGenerating}</p>
+        </Slot>
+      ) : (
+        <ShotTrack workId={workId} />
+      )}
     </div>
   );
 }

@@ -1,0 +1,25 @@
+{
+  "about": "anas-api 登记一轮（docs/architecture/venus-assistant.md 决策 2）：剪辑服务查作品状态和 slot，生成这一轮的 token 与消息 id。剪辑服务与 anas-api 的测试都读这一份。",
+  "path": "POST /internal/v1/videocut/assistant/rounds",
+  "formats": {
+    "token": "^[0-9a-f]{32}$",
+    "messageId": "^message:[A-Z2-7]{26}$",
+    "versionKey": "^[a-z][a-z0-9_]{0,63}$"
+  },
+  "request": {
+    "projectId": "sample",
+    "text": "找一段有鲸鱼的",
+    "slot": 3,
+    "versions": { "prompt": "cut-assistant-v1", "hermes": "0123456789abcdef" }
+  },
+  "response": {
+    "status": 201,
+    "body": { "token": "0123456789abcdef0123456789abcdef", "messageId": "message:ABCDEFGHIJKLMNOPQRSTUVWXYZ", "expiresAt": "2026-12-05T08:00:30Z" }
+  },
+  "refusals": [
+    { "why": "空的一句话", "request": { "projectId": "sample", "text": "" }, "status": 400, "code": "validation_failed" },
+    { "why": "slot 小于 1", "request": { "projectId": "sample", "text": "这段是哪天拍的", "slot": 0 }, "status": 400, "code": "validation_failed" },
+    { "why": "版本的键不合格", "request": { "projectId": "sample", "text": "撤销", "versions": { "Prompt Version": "v1" } }, "status": 400, "code": "validation_failed" },
+    { "why": "不是这个成员的作品", "request": { "projectId": "venus:NOSUCHPROJECT", "text": "撤销" }, "status": 404, "code": "not_found" }
+  ]
+}

@@ -32,12 +32,3 @@ func (h *handler) notePlanGrant(w http.ResponseWriter, r *http.Request, user acc
 	}
 	return true
 }
-
-// planningNotImplemented is notImplemented for the planning routes: the
-// planning grant the Product Service registered is noted already, as
-// generating will need it.
-func (h *handler) planningNotImplemented(w http.ResponseWriter, r *http.Request, user accounts.User) {
-	if h.notePlanGrant(w, r, user) {
-		notImplemented(w, r, user)
-	}
-}

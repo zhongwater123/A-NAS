@@ -42,36 +42,39 @@ func New(store *app.Store, logger *slog.Logger) http.Handler {
 	// Venus's operations (#694): the contract came first, and VideoCut
 	// serves an operation as it is built; until then it answers 501.
 	routes := map[string]route{
-		"GET /catalog":                                      h.catalog,
-		"GET /songs/{songID}/audio":                         h.catalogSong,
-		"GET /projects":                                     h.venusProjects,
-		"POST /projects":                                    h.createVenusProject,
-		"GET /projects/{projectID}":                         h.venusProject,
-		"DELETE /projects/{projectID}":                      h.deleteVenusProject,
-		"POST /projects/{projectID}/files":                  h.addVenusFiles,
-		"DELETE /projects/{projectID}/files/{fileID}":       h.removeVenusFile,
-		"PATCH /projects/{projectID}/selection":             h.selectVenusFiles,
-		"PATCH /projects/{projectID}/settings":              h.setVenusSettings,
-		"GET /projects/{projectID}/song":                    notImplemented,
-		"POST /projects/{projectID}/song/import":            h.importVenusSong,
-		"GET /projects/{projectID}/song/audio":              h.venusSong,
-		"POST /projects/{projectID}/heartbeat":              h.reportVenus,
-		"POST /projects/{projectID}/generate":               h.generateVenus,
-		"POST /projects/{projectID}/resume":                 h.resumeVenus,
-		"POST /projects/{projectID}/retry":                  h.planningNotImplemented,
-		"GET /projects/{projectID}/assets":                  notImplemented,
-		"POST /projects/{projectID}/assets":                 h.addVenusAsset,
-		"GET /projects/{projectID}/assets/{assetID}/proxy":  notImplemented,
-		"GET /projects/{projectID}/assets/{assetID}/frame":  notImplemented,
-		"GET /projects/{projectID}/timeline":                notImplemented,
-		"POST /projects/{projectID}/timeline/edits":         notImplemented,
-		"POST /projects/{projectID}/timeline/undo":          notImplemented,
-		"GET /projects/{projectID}/slots/{slot}/candidates": notImplemented,
-		"GET /assistant":                                    notImplemented,
-		"POST /projects/{projectID}/assistant":              notImplemented,
-		"POST /projects/{projectID}/export":                 notImplemented,
-		"GET /projects/{projectID}/film":                    notImplemented,
-		"GET /notices":                                      h.notices,
+		"GET /catalog":                                            h.catalog,
+		"GET /songs/{songID}/audio":                               h.catalogSong,
+		"GET /projects":                                           h.venusProjects,
+		"POST /projects":                                          h.createVenusProject,
+		"GET /projects/{projectID}":                               h.venusProject,
+		"DELETE /projects/{projectID}":                            h.deleteVenusProject,
+		"POST /projects/{projectID}/files":                        h.addVenusFiles,
+		"DELETE /projects/{projectID}/files/{fileID}":             h.removeVenusFile,
+		"PATCH /projects/{projectID}/selection":                   h.selectVenusFiles,
+		"PATCH /projects/{projectID}/settings":                    h.setVenusSettings,
+		"GET /projects/{projectID}/song":                          h.venusSongStructure,
+		"POST /projects/{projectID}/song/import":                  h.importVenusSong,
+		"GET /projects/{projectID}/song/audio":                    h.venusSong,
+		"POST /projects/{projectID}/heartbeat":                    h.reportVenus,
+		"POST /projects/{projectID}/generate":                     h.generateVenus,
+		"POST /projects/{projectID}/resume":                       h.resumeVenus,
+		"POST /projects/{projectID}/retry":                        h.retryVenus,
+		"GET /projects/{projectID}/assets":                        h.venusProjectAssets,
+		"POST /projects/{projectID}/assets":                       h.addVenusAsset,
+		"GET /projects/{projectID}/assets/{assetID}/proxy":        h.venusProxy,
+		"GET /projects/{projectID}/assets/{assetID}/frame":        h.venusFrame,
+		"GET /projects/{projectID}/timeline":                      h.venusTimeline,
+		"POST /projects/{projectID}/timeline/edits":               h.editVenusTimeline,
+		"POST /projects/{projectID}/timeline/redo":                h.redoVenusTimeline,
+		"POST /projects/{projectID}/events":                       h.reportVenusEvents,
+		"POST /projects/{projectID}/timeline/undo":                h.undoVenusTimeline,
+		"GET /projects/{projectID}/slots/{slot}/candidates":       h.venusCandidates,
+		"GET /assistant":                                          h.assistantStatus,
+		"POST /projects/{projectID}/assistant":                    h.askAssistant,
+		"POST /projects/{projectID}/assistant/{messageID}/rating": h.rateAssistantReply,
+		"POST /projects/{projectID}/export":                       h.exportVenus,
+		"GET /projects/{projectID}/film":                          h.venusFilm,
+		"GET /notices":                                            h.notices,
 	}
 	for pattern, serve := range routes {
 		method, path, _ := strings.Cut(pattern, " ")
@@ -80,6 +83,7 @@ func New(store *app.Store, logger *slog.Logger) http.Handler {
 	h.mux.HandleFunc(PathPrefix+"/", func(w http.ResponseWriter, _ *http.Request) {
 		httpjson.WriteError(w, http.StatusNotFound, "not_found", "resource not found")
 	})
+	h.serveInternal(h.mux)
 	return h
 }
 
@@ -167,6 +171,8 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, videocutcompute.ErrWorkerUnavailable), errors.Is(err, videocutcompute.ErrWorkerFailed), errors.Is(err, videocutcompute.ErrWorkerRefused):
 		h.logger.WarnContext(r.Context(), "compute worker unavailable", "error", err)
 		httpjson.WriteError(w, http.StatusServiceUnavailable, "compute_unavailable", "the VideoCut compute worker is not available")
+	case errors.Is(err, domain.ErrAssistantUnavailable):
+		httpjson.WriteError(w, http.StatusServiceUnavailable, AssistantUnavailable, "the assistant cannot answer now; try again later")
 	case errors.Is(err, domain.ErrPhotosUnavailable):
 		h.logger.WarnContext(r.Context(), "photo library unavailable", "error", err)
 		httpjson.WriteError(w, http.StatusServiceUnavailable, "photos_unavailable", "the photo library is not available")

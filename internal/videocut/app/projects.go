@@ -162,6 +162,41 @@ func (s *Store) batch(ctx context.Context, owner, requestKey, kind, projectID, n
 // use (Venus's uploads, venusassets.go).
 func grantAvailable(asset photos.GrantedAsset) bool { return asset.Status == photos.GrantAvailable }
 
+// grantVenusVideo adds assetID to a Venus project's photo grant with the
+// member's session, which the photo library checks the video is theirs to
+// give, and looks it up: the grant and the video as the library has it
+// (venusassets.go: the uploads and the film page's 本机文件, #880). Run
+// under the member's lock.
+func (s *Store) grantVenusVideo(ctx context.Context, session string, project *venusProject, assetID string) (string, photos.GrantedAsset, error) {
+	id := project.row.ID
+	grant, err := s.grants.Register(ctx, session, id, []string{assetID})
+	if err != nil {
+		return "", photos.GrantedAsset{}, domain.GrantError(err)
+	}
+	// The project holds its grant from the first registration on, so that
+	// deleting it revokes the grant even if no video was given yet.
+	if project.row.GrantID != grant.ID {
+		if err := s.db.SetVenusGrant(ctx, id, grant.ID); err != nil {
+			return "", photos.GrantedAsset{}, err
+		}
+	}
+	looked, err := s.grants.Lookup(ctx, grant.ID, []string{assetID})
+	if err != nil {
+		return "", photos.GrantedAsset{}, domain.GrantError(err)
+	}
+	if len(looked) != 1 || !grantAvailable(looked[0]) {
+		// It left the member's sight after the grant took it: the grant
+		// names only the videos given (#709 D10), unless another file has it.
+		if !project.holds(assetID) {
+			if err := s.grants.Remove(ctx, grant.ID, []string{assetID}); err != nil {
+				s.logger.WarnContext(ctx, "taking a refused video out of a Venus project's grant failed", "project", id, "error", err)
+			}
+		}
+		return "", photos.GrantedAsset{}, domain.ErrAssetsRefused
+	}
+	return grant.ID, looked[0], nil
+}
+
 // register grants a registering batch's videos to its project, with the
 // member's session, and records them. A refusal undoes the batch at once.
 // A batch the photo library did not answer for stays registering: the
@@ -800,8 +835,19 @@ func (s *Store) RemoveAccount(ctx context.Context, userID string) error {
 		if err := tx.ForgetVenusSampleHidden(ctx, userID); err != nil {
 			return err
 		}
-		// A project of theirs that was generating leaves its place (让位).
-		if err := tx.StartQueuedVenus(ctx); err != nil {
+		// Their film pages' events, the sample's too (#877).
+		if err := tx.DeleteOwnerVenusEvents(ctx, userID); err != nil {
+			return err
+		}
+		// What they said to the sample's assistant (#887); their projects'
+		// sentences went with the projects.
+		if err := tx.DeleteOwnerAssistantMessages(ctx, userID); err != nil {
+			return err
+		}
+		// A project of theirs that was generating leaves its place (让位), and
+		// the project it starts gets its job (#852). Their own jobs, Venus
+		// ones too, went with their projects and are stopped below.
+		if err := s.startQueuedVenus(ctx, tx); err != nil {
 			return err
 		}
 		// Their planning grant goes too: the name may be another member's later.
@@ -818,6 +864,7 @@ func (s *Store) RemoveAccount(ctx context.Context, userID string) error {
 		s.removeJobFiles(id)
 	}
 	s.syncMarkers(ctx)
+	s.wakeJobs()
 	s.songs.Lock()
 	defer s.songs.Unlock()
 	s.removeUnusedCopies(ctx)

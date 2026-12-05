@@ -300,7 +300,9 @@ func validateTimeline(run *jobRun, answer videocutcompute.FillAnswer) error {
 		if video.Duration > 0 && clip.End > video.Duration+0.05 {
 			return domain.Failed("shot %d ends at %.3f, after its video's %.3f seconds", i+1, clip.End, video.Duration)
 		}
-		if clip.Slow != 0 && (clip.Slow < 1 || clip.Slow > 2.5) {
+		// Slowing has no upper bound (PRD 3.1, docs/architecture/venus-cut.md
+		// 决策 6): the FFmpeg Worker stretches the source with setpts.
+		if clip.Slow != 0 && clip.Slow < 1 {
 			return domain.Failed("shot %d is slowed %v times", i+1, clip.Slow)
 		}
 		frames := domain.ClipFrames(clip)
@@ -440,7 +442,7 @@ func (s *Store) renderFilm(ctx context.Context, run *jobRun) (any, error) {
 	if err := writeFile(path, film); err != nil {
 		return nil, storage(err)
 	}
-	if err := s.checkFilm(ctx, path, total); err != nil {
+	if err := s.checkFilm(ctx, path, total, domain.FilmWidth, domain.FilmHeight); err != nil {
 		_ = os.Remove(path)
 		return nil, err
 	}
@@ -504,8 +506,9 @@ func writeFile(path string, content io.Reader) error {
 }
 
 // checkFilm checks the film against the timeline: its length within 0.1
-// seconds, 1920 × 1080 at 30 frames a second, with sound.
-func (s *Store) checkFilm(ctx context.Context, path string, frames int) error {
+// seconds, width × height (1920 × 1080, or a Venus film's FilmSize) at 30
+// frames a second, with sound.
+func (s *Store) checkFilm(ctx context.Context, path string, frames, width, height int) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
@@ -523,7 +526,7 @@ func (s *Store) checkFilm(ctx context.Context, path string, frames int) error {
 	for _, stream := range probe.Streams {
 		switch stream.Type {
 		case "video":
-			if stream.Width != domain.FilmWidth || stream.Height != domain.FilmHeight || !finite(stream.FrameRate) || math.Abs(stream.FrameRate-domain.FilmRate) > 0.01 {
+			if stream.Width != width || stream.Height != height || !finite(stream.FrameRate) || math.Abs(stream.FrameRate-domain.FilmRate) > 0.01 {
 				return domain.Failed("the film is %d×%d at %v frames a second", stream.Width, stream.Height, stream.FrameRate)
 			}
 			picture = true

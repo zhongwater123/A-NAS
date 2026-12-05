@@ -1,0 +1,628 @@
+package domain
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
+)
+
+// Editing a Venus film's timeline on the cut page (#884; docs/specs/
+// venus-cut.md M6-3, M7-1–M7-4; PRD 3.1): pure functions, so that every rule
+// of an edit is tested without a database. A slot keeps its candidates and
+// its blacklist (the beats deleted from it); a shot the member changed is an
+// anchor. Reordering moves shots, candidates, blacklists and anchors with the
+// content.
+
+// Errors of an edit, an undo or a redo.
+var (
+	// ErrTimelineConflict: the timeline moved on since the revision the
+	// edit was made on, as when another tab changed it (409).
+	ErrTimelineConflict = errors.New("the timeline changed since")
+	// ErrNothingToUndo: there is no edit to undo (409).
+	ErrNothingToUndo = errors.New("nothing to undo")
+	// ErrNothingToRedo: there is no undone edit to redo (409).
+	ErrNothingToRedo = errors.New("nothing to redo")
+	// ErrEditRefused: the rules do not allow the edit (422); a
+	// *VenusRefusal says why, in the words the page shows.
+	ErrEditRefused = errors.New("the edit is not allowed")
+)
+
+// VenusRefusal is an edit the rules refuse, with the reason the page shows.
+type VenusRefusal struct{ Reason string }
+
+func (r *VenusRefusal) Error() string { return "edit refused: " + r.Reason }
+func (r *VenusRefusal) Unwrap() error { return ErrEditRefused }
+
+func refuse(reason string) error { return &VenusRefusal{Reason: reason} }
+
+// What a refused edit says (docs/specs/venus-cut.md, M7).
+const (
+	VenusNoCandidate   = "没有候选可补，试试搜索或添加素材"
+	VenusBeatInFilm    = "这段素材已经在成片里了"
+	VenusBeatBlocked   = "这段素材已从这个镜头删除过"
+	VenusBeatUnknown   = "找不到这段素材"
+	VenusAssetUnusable = "这段素材还不能放进镜头"
+	VenusSourceShort   = "源素材比镜头短，已放慢，不能调整入点"
+)
+
+// The kinds of an edit (VideoCutEdit).
+const (
+	VenusReplace      = "replace"
+	VenusRemove       = "remove"
+	VenusSetInPoint   = "set_in_point"
+	VenusReorderParts = "reorder_parts"
+	VenusPlace        = "place"
+)
+
+// VenusEdit is one edit of the timeline (VideoCutEdit). From is set_in_point's
+// seconds into the video and reorder_parts' part, To reorder_parts' other part.
+type VenusEdit struct {
+	Kind    string   `json:"kind"`
+	Slot    int      `json:"slot,omitempty"`
+	Beat    string   `json:"beat,omitempty"`
+	At      *float64 `json:"at,omitempty"`
+	From    *float64 `json:"from,omitempty"`
+	To      int      `json:"to,omitempty"`
+	AssetID string   `json:"assetId,omitempty"`
+}
+
+// VenusSource is a beat a slot may take that is not one of its candidates:
+// a search's hit (replace with at) or a video put in (place). Center is the
+// second of its video the shot is taken around.
+type VenusSource struct {
+	Beat           string
+	AssetID        string
+	SourceDuration float64
+	Center         float64
+	Fitted         bool
+	TakenAt        *time.Time
+}
+
+// VenusSources finds what an edit names that the timeline does not hold:
+// Beat a beat of the project's catalog, Asset one of its analysed videos,
+// taken from its middle. Either may be nil, finding nothing.
+type VenusSources struct {
+	Beat  func(beat string) (VenusSource, bool)
+	Asset func(assetID string) (VenusSource, bool)
+}
+
+// VenusEdited is a timeline after an edit, with the slots it changed and,
+// after reorder_parts, those filled without a new beat.
+type VenusEdited struct {
+	Timeline VenusTimeline
+	Changed  []int
+	Unfilled []int
+}
+
+// VenusMaxCandidates is how many candidates a slot shows (M7-1).
+const VenusMaxCandidates = 6
+
+// normalized is timeline with one candidate list and one blacklist a slot,
+// as editing reads them.
+func (timeline VenusTimeline) normalized() VenusTimeline {
+	n := len(timeline.Shots)
+	cands := make([][]VenusShot, n)
+	blocked := make([][]string, n)
+	for i := range n {
+		if i < len(timeline.Candidates) {
+			cands[i] = slices.Clone(timeline.Candidates[i])
+		}
+		if i < len(timeline.Blocked) {
+			blocked[i] = slices.Clone(timeline.Blocked[i])
+		}
+		if cands[i] == nil {
+			cands[i] = []VenusShot{}
+		}
+		if blocked[i] == nil {
+			blocked[i] = []string{}
+		}
+	}
+	timeline.Shots = slices.Clone(timeline.Shots)
+	timeline.Parts = slices.Clone(timeline.Parts)
+	timeline.Candidates, timeline.Blocked = cands, blocked
+	return timeline
+}
+
+// inFilm are the beats the film's shots play.
+func inFilm(shots []VenusShot) map[string]bool {
+	beats := make(map[string]bool, len(shots))
+	for _, shot := range shots {
+		beats[shot.Beat] = true
+	}
+	return beats
+}
+
+// usable are candidates without those the film plays and those blocked, in
+// their order, another orientation after the rest (M7-1).
+func usable(candidates []VenusShot, film map[string]bool, blocked []string) []VenusShot {
+	out := []VenusShot{}
+	for _, c := range candidates {
+		if !film[c.Beat] && !slices.Contains(blocked, c.Beat) {
+			out = append(out, c)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b VenusShot) int {
+		switch {
+		case a.Fitted == b.Fitted:
+			return 0
+		case b.Fitted:
+			return -1
+		}
+		return 1
+	})
+	return out
+}
+
+// VenusCandidates are slot's candidates as the page shows them, at most six
+// (listVideoCutCandidates); ErrNotFound for a slot the film does not have.
+func (timeline VenusTimeline) VenusCandidates(slot int) ([]VenusShot, error) {
+	t := timeline.normalized()
+	if slot < 1 || slot > len(t.Shots) {
+		return nil, ErrNotFound
+	}
+	list := usable(t.Candidates[slot-1], inFilm(t.Shots), t.Blocked[slot-1])
+	list = list[:min(len(list), VenusMaxCandidates)]
+	// Each as it would play in the slot.
+	for k := range list {
+		list[k] = into(t.Shots[slot-1], list[k])
+	}
+	return list, nil
+}
+
+// VenusCandidate is a candidate as the page reads it (VideoCutCandidate).
+type VenusCandidate struct {
+	Beat     string     `json:"beat"`
+	AssetID  string     `json:"assetId"`
+	From     float64    `json:"from"`
+	To       float64    `json:"to"`
+	Duration float64    `json:"duration"`
+	Fitted   bool       `json:"fitted"`
+	TakenAt  *time.Time `json:"takenAt,omitempty"`
+	// At is a search's hit: seconds into the video of the frame found, which
+	// From and To are around (M8-2); none for a slot's candidates.
+	At *float64 `json:"at,omitempty"`
+}
+
+// VenusCandidatesAnswer are a slot's candidates (VideoCutCandidates).
+type VenusCandidatesAnswer struct {
+	Slot  int              `json:"slot"`
+	Items []VenusCandidate `json:"items"`
+}
+
+// CandidatesAnswer is slot's candidates as listVideoCutCandidates answers.
+func (timeline VenusTimeline) CandidatesAnswer(slot int) (VenusCandidatesAnswer, error) {
+	list, err := timeline.VenusCandidates(slot)
+	if err != nil {
+		return VenusCandidatesAnswer{}, err
+	}
+	answer := VenusCandidatesAnswer{Slot: slot, Items: make([]VenusCandidate, 0, len(list))}
+	for _, c := range list {
+		answer.Items = append(answer.Items, VenusCandidate{Beat: c.Beat, AssetID: c.AssetID, From: c.From, To: c.To,
+			Duration: venusRound3(c.To - c.From), Fitted: c.Fitted, TakenAt: c.TakenAt})
+	}
+	return answer, nil
+}
+
+// SourcesOf finds beats and videos in what generating read (in's aspect,
+// cards, catalog and videos): a beat of a card of the catalog, taken around
+// its middle; a video, from its middle, as the beat of its cards there or
+// nearest it (M7-4, PRD 3.1). A video of no known length gives none.
+func SourcesOf(in VenusFillInput) VenusSources {
+	source := func(card string, n int) (VenusSource, bool) {
+		c, ok := in.Cards[card]
+		video := in.Videos[c.Video]
+		if !ok || n < 1 || n > len(c.Times) || video.Duration <= 0 {
+			return VenusSource{}, false
+		}
+		start, end := venusBeatSpan(c, n)
+		return VenusSource{Beat: BeatID(card, n), AssetID: c.Video, SourceDuration: video.Duration, Center: (start + end) / 2,
+			Fitted: in.fitted(c.Video), TakenAt: video.TakenAt}, true
+	}
+	return VenusSources{
+		Beat: func(beat string) (VenusSource, bool) {
+			card, n, ok := SplitBeat(beat)
+			if !ok {
+				return VenusSource{}, false
+			}
+			return source(card, n)
+		},
+		Asset: func(assetID string) (VenusSource, bool) {
+			video, ok := in.Videos[assetID]
+			if !ok || video.Duration <= 0 {
+				return VenusSource{}, false
+			}
+			middle := video.Duration / 2
+			best, bestCard, bestN := math.Inf(1), "", 0
+			for _, id := range in.Catalog {
+				c, ok := in.Cards[id]
+				if !ok || c.Video != assetID {
+					continue
+				}
+				for n := 1; n <= len(c.Times); n++ {
+					start, end := venusBeatSpan(c, n)
+					off := 0.0
+					if middle < start {
+						off = start - middle
+					} else if middle > end {
+						off = middle - end
+					}
+					if off < best {
+						best, bestCard, bestN = off, id, n
+					}
+				}
+			}
+			if bestCard == "" {
+				return VenusSource{}, false
+			}
+			found, ok := source(bestCard, bestN)
+			found.Center = middle
+			return found, ok
+		},
+	}
+}
+
+// venusBeatSpan is beat n's span in its video: from its key frame to the
+// next, the first from the card's start, the last to its end (venusClips).
+func venusBeatSpan(c videocutcompute.CatalogCard, n int) (start, end float64) {
+	k := n - 1
+	start, end = c.Start, c.End
+	if k > 0 {
+		start = c.Times[k]
+	}
+	if k+1 < len(c.Times) {
+		end = c.Times[k+1]
+	}
+	return start, end
+}
+
+// venusTake is the window of a video of duration seconds for a slot of
+// length seconds around center: moved inside the video where it meets its
+// start or end; the whole video, slowed, when it is shorter than the slot
+// (PRD 3.1, as VenusFill takes it).
+func venusTake(duration, center, length float64) (from, to, speed float64) {
+	if duration <= length {
+		to = venusRound3(duration)
+		return 0, to, min(to/length, 1)
+	}
+	from = min(max(center-length/2, 0), duration-length)
+	return venusRound3(from), venusRound3(from + length), 1
+}
+
+// into is content put in the slot of at: its slot, part, times and bars;
+// its window kept when it lasts the slot at its speed (a beat replaced and
+// put back keeps its in-point), else taken again around its middle.
+func into(at, content VenusShot) VenusShot {
+	shot := content
+	shot.Slot, shot.Part, shot.Start, shot.End, shot.Bars = at.Slot, at.Part, at.Start, at.End, at.Bars
+	length := at.End - at.Start
+	if content.Speed > 0 && content.To > content.From && math.Abs((content.To-content.From)/content.Speed-length) <= 0.01 {
+		return shot
+	}
+	shot.From, shot.To, shot.Speed = venusTake(content.SourceDuration, (content.From+content.To)/2, length)
+	return shot
+}
+
+// fromSource is a shot of source in the slot of at, taken around its center.
+func fromSource(at VenusShot, source VenusSource) VenusShot {
+	shot := at
+	shot.Beat, shot.AssetID, shot.SourceDuration, shot.Fitted, shot.TakenAt = source.Beat, source.AssetID, source.SourceDuration, source.Fitted, source.TakenAt
+	shot.From, shot.To, shot.Speed = venusTake(source.SourceDuration, source.Center, at.End-at.Start)
+	return shot
+}
+
+// asCandidate is a shot taken out of its slot, as the slot's candidate.
+func asCandidate(shot VenusShot) VenusShot {
+	shot.Anchor = false
+	return shot
+}
+
+func withoutBeat(candidates []VenusShot, beat string) []VenusShot {
+	return slices.DeleteFunc(slices.Clone(candidates), func(c VenusShot) bool { return c.Beat == beat })
+}
+
+// Edit applies edit to the timeline as it is (revision and all), giving the
+// next revision. sources finds what the timeline does not hold.
+func (timeline VenusTimeline) Edit(edit VenusEdit, sources VenusSources) (VenusEdited, error) {
+	t := timeline.normalized()
+	var changed, unfilled []int
+	var err error
+	switch edit.Kind {
+	case VenusReplace:
+		changed, err = t.replace(edit, sources)
+	case VenusRemove:
+		changed, err = t.remove(edit)
+	case VenusSetInPoint:
+		changed, err = t.setInPoint(edit)
+	case VenusPlace:
+		changed, err = t.place(edit, sources)
+	case VenusReorderParts:
+		changed, unfilled, err = t.reorder(edit)
+	default:
+		err = fmt.Errorf("%w: edit kind %q", ErrInvalid, edit.Kind)
+	}
+	if err != nil {
+		return VenusEdited{}, err
+	}
+	t.Revision = timeline.Revision + 1
+	return VenusEdited{Timeline: t, Changed: changed, Unfilled: unfilled}, nil
+}
+
+func (t *VenusTimeline) slotIndex(slot int) (int, error) {
+	if slot < 1 || slot > len(t.Shots) {
+		return 0, fmt.Errorf("%w: slot %d of %d", ErrInvalid, slot, len(t.Shots))
+	}
+	return slot - 1, nil
+}
+
+// put makes content slot i's shot, an anchor, the shot it takes out leading
+// the slot's candidates (M7-1, M7-4).
+func (t *VenusTimeline) put(i int, content VenusShot) {
+	old := t.Shots[i]
+	content.Anchor = true
+	t.Candidates[i] = append([]VenusShot{asCandidate(old)}, withoutBeat(t.Candidates[i], content.Beat)...)
+	t.Shots[i] = content
+}
+
+// replace puts a candidate, or a search's hit, in the slot (M7-1, M8-2).
+func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, error) {
+	i, err := t.slotIndex(edit.Slot)
+	if err != nil {
+		return nil, err
+	}
+	if edit.Beat == "" {
+		return nil, fmt.Errorf("%w: replace without a beat", ErrInvalid)
+	}
+	if inFilm(t.Shots)[edit.Beat] {
+		return nil, refuse(VenusBeatInFilm)
+	}
+	if slices.Contains(t.Blocked[i], edit.Beat) {
+		return nil, refuse(VenusBeatBlocked)
+	}
+	var content VenusShot
+	k := slices.IndexFunc(t.Candidates[i], func(c VenusShot) bool { return c.Beat == edit.Beat })
+	switch {
+	case k >= 0 && edit.At == nil:
+		content = into(t.Shots[i], t.Candidates[i][k])
+	default:
+		source, ok := VenusSource{}, false
+		if k >= 0 {
+			c := t.Candidates[i][k]
+			source, ok = VenusSource{Beat: c.Beat, AssetID: c.AssetID, SourceDuration: c.SourceDuration, Center: (c.From + c.To) / 2, Fitted: c.Fitted, TakenAt: c.TakenAt}, true
+		} else if sources.Beat != nil {
+			source, ok = sources.Beat(edit.Beat)
+		}
+		if !ok {
+			return nil, refuse(VenusBeatUnknown)
+		}
+		if edit.At != nil {
+			source.Center = min(max(*edit.At, 0), source.SourceDuration)
+		}
+		content = fromSource(t.Shots[i], source)
+	}
+	t.put(i, content)
+	return []int{edit.Slot}, nil
+}
+
+// remove gives the slot its next candidate, an anchor; the beat removed goes
+// on the slot's blacklist (M7-3, PRD 3.1).
+func (t *VenusTimeline) remove(edit VenusEdit) ([]int, error) {
+	i, err := t.slotIndex(edit.Slot)
+	if err != nil {
+		return nil, err
+	}
+	next := usable(t.Candidates[i], inFilm(t.Shots), t.Blocked[i])
+	if len(next) == 0 {
+		return nil, refuse(VenusNoCandidate)
+	}
+	old := t.Shots[i]
+	content := into(old, next[0])
+	content.Anchor = true
+	t.Candidates[i] = withoutBeat(t.Candidates[i], content.Beat)
+	if !slices.Contains(t.Blocked[i], old.Beat) {
+		t.Blocked[i] = append(t.Blocked[i], old.Beat)
+	}
+	t.Shots[i] = content
+	return []int{edit.Slot}, nil
+}
+
+// setInPoint plays the same video from another second (M7-2); a video
+// shorter than the slot fills it slowed and has no other in-point.
+func (t *VenusTimeline) setInPoint(edit VenusEdit) ([]int, error) {
+	i, err := t.slotIndex(edit.Slot)
+	if err != nil {
+		return nil, err
+	}
+	if edit.From == nil || *edit.From < 0 || math.IsNaN(*edit.From) {
+		return nil, fmt.Errorf("%w: set_in_point without from", ErrInvalid)
+	}
+	shot := t.Shots[i]
+	length := shot.End - shot.Start
+	if shot.SourceDuration <= length {
+		return nil, refuse(VenusSourceShort)
+	}
+	from := venusRound3(min(*edit.From, shot.SourceDuration-length))
+	shot.From, shot.To, shot.Speed, shot.Anchor = from, venusRound3(from+length), 1, true
+	t.Shots[i] = shot
+	return []int{edit.Slot}, nil
+}
+
+// place puts one of the project's analysed videos in the slot, from its
+// middle (M7-4, PRD 3.1).
+func (t *VenusTimeline) place(edit VenusEdit, sources VenusSources) ([]int, error) {
+	i, err := t.slotIndex(edit.Slot)
+	if err != nil {
+		return nil, err
+	}
+	if edit.AssetID == "" {
+		return nil, fmt.Errorf("%w: place without a video", ErrInvalid)
+	}
+	var source VenusSource
+	ok := false
+	if sources.Asset != nil {
+		source, ok = sources.Asset(edit.AssetID)
+	}
+	if !ok {
+		return nil, refuse(VenusAssetUnusable)
+	}
+	if t.Shots[i].Beat == source.Beat {
+		// The same beat again: it moves to the video's middle.
+		shot := fromSource(t.Shots[i], source)
+		shot.Anchor = true
+		t.Shots[i] = shot
+		return []int{edit.Slot}, nil
+	}
+	if inFilm(t.Shots)[source.Beat] {
+		return nil, refuse(VenusBeatInFilm)
+	}
+	t.put(i, fromSource(t.Shots[i], source))
+	return []int{edit.Slot}, nil
+}
+
+// venusCarried is a shot as reordering moves it: with its slot's candidates
+// and blacklist.
+type venusCarried struct {
+	shot       VenusShot
+	candidates []VenusShot
+	blocked    []string
+	// unfilled: another moment of a video of the set, for want of a
+	// candidate.
+	unfilled bool
+}
+
+// reorder swaps two parts' content (M6-3): each set is poured into the
+// other's slots, the part names going with it.
+func (t *VenusTimeline) reorder(edit VenusEdit) ([]int, []int, error) {
+	if edit.From == nil || *edit.From != math.Trunc(*edit.From) {
+		return nil, nil, fmt.Errorf("%w: reorder_parts without from", ErrInvalid)
+	}
+	a, b := int(*edit.From), edit.To
+	if a < 1 || b < 1 || a > len(t.Parts) || b > len(t.Parts) || a == b {
+		return nil, nil, fmt.Errorf("%w: reorder parts %d and %d of %d", ErrInvalid, a, b, len(t.Parts))
+	}
+	slotsOf := func(part int) []int {
+		var out []int
+		for i, shot := range t.Shots {
+			if shot.Part == part {
+				out = append(out, i)
+			}
+		}
+		return out
+	}
+	slotsA, slotsB := slotsOf(a), slotsOf(b)
+	if len(slotsA) == 0 || len(slotsB) == 0 {
+		return nil, nil, fmt.Errorf("%w: a part without shots", ErrInvalid)
+	}
+	carry := func(slots []int) []venusCarried {
+		out := make([]venusCarried, 0, len(slots))
+		for _, i := range slots {
+			out = append(out, venusCarried{shot: t.Shots[i], candidates: t.Candidates[i], blocked: t.Blocked[i]})
+		}
+		return out
+	}
+	toB, toA := fit(carry(slotsA), len(slotsB)), fit(carry(slotsB), len(slotsA))
+	// The film the fills must not repeat: every other part's shots and both
+	// sets as kept.
+	film := map[string]bool{}
+	for _, shot := range t.Shots {
+		if shot.Part != a && shot.Part != b {
+			film[shot.Beat] = true
+		}
+	}
+	for _, c := range append(slices.Clone(toB), toA...) {
+		film[c.shot.Beat] = true
+	}
+	var unfilled []int
+	pour := func(set []venusCarried, slots []int) {
+		filled := fill(set, len(slots), film)
+		for k, i := range slots {
+			c := filled[k]
+			shot := into(t.Shots[i], c.shot)
+			if c.unfilled {
+				// Another moment of a video already in the set (补不满).
+				others := slices.Concat(t.Shots[:i], t.Shots[i+1:])
+				shot = apart(shot, others)
+				unfilled = append(unfilled, i+1)
+			}
+			t.Shots[i], t.Candidates[i], t.Blocked[i] = shot, c.candidates, c.blocked
+		}
+	}
+	pour(toB, slotsB)
+	pour(toA, slotsA)
+	slices.Sort(unfilled)
+	t.Parts[a-1].Label, t.Parts[b-1].Label = t.Parts[b-1].Label, t.Parts[a-1].Label
+	var changed []int
+	for _, i := range append(slotsA, slotsB...) {
+		changed = append(changed, i+1)
+	}
+	slices.Sort(changed)
+	return changed, unfilled, nil
+}
+
+// fit keeps at most n of set: dropped from the end, shots not anchors first
+// (M6-3, 卡位不够的一侧), their candidates and blacklists with them.
+func fit(set []venusCarried, n int) []venusCarried {
+	set = slices.Clone(set)
+	for len(set) > n {
+		drop := len(set) - 1
+		for k, c := range slices.Backward(set) {
+			if !c.shot.Anchor {
+				drop = k
+				break
+			}
+		}
+		set = slices.Delete(set, drop, drop+1)
+	}
+	return set
+}
+
+// fill makes set n long (M6-3, 卡位多出来的一侧): in turn over the set's
+// shots, each slot more takes from the next one's candidates the first not
+// in film nor on its blacklist, with a copy of that shot's candidates left
+// and its blacklist; once none is left, a slot takes another moment of the
+// set's videos, without candidates, marked unfilled. film
+// gains each beat taken.
+func fill(set []venusCarried, n int, film map[string]bool) []venusCarried {
+	out := slices.Clone(set)
+	pools := make([][]VenusShot, len(set))
+	for k, c := range set {
+		pools[k] = slices.Clone(c.candidates)
+	}
+	for turn, dry := 0, 0; len(out) < n && dry < len(set); turn++ {
+		k := turn % len(set)
+		next := usable(pools[k], film, set[k].blocked)
+		if len(next) == 0 {
+			dry++
+			continue
+		}
+		dry = 0
+		pick := next[0]
+		pools[k] = withoutBeat(pools[k], pick.Beat)
+		film[pick.Beat] = true
+		out = append(out, venusCarried{shot: asCandidate(pick), candidates: slices.Clone(pools[k]), blocked: slices.Clone(set[k].blocked)})
+	}
+	for k := 0; len(out) < n; k++ {
+		again := asCandidate(set[k%len(set)].shot)
+		out = append(out, venusCarried{shot: again, candidates: []VenusShot{}, blocked: []string{}, unfilled: true})
+	}
+	return out
+}
+
+// VenusChanged are the slots whose shots differ between two timelines of the
+// same slots: what an undo or redo changed.
+func VenusChanged(before, after VenusTimeline) []int {
+	var changed []int
+	for i := range min(len(before.Shots), len(after.Shots)) {
+		if !sameShot(before.Shots[i], after.Shots[i]) {
+			changed = append(changed, i+1)
+		}
+	}
+	return changed
+}
+
+func sameShot(a, b VenusShot) bool {
+	return a.Beat == b.Beat && a.AssetID == b.AssetID && a.From == b.From && a.To == b.To && a.Speed == b.Speed && a.Anchor == b.Anchor
+}

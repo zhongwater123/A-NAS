@@ -194,9 +194,12 @@ paths:
   /api/v1/videocut/projects/{projectId}/timeline: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1timeline" }
   /api/v1/videocut/projects/{projectId}/timeline/edits: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1timeline~1edits" }
   /api/v1/videocut/projects/{projectId}/timeline/undo: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1timeline~1undo" }
+  /api/v1/videocut/projects/{projectId}/timeline/redo: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1timeline~1redo" }
   /api/v1/videocut/projects/{projectId}/slots/{slot}/candidates: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1slots~1{slot}~1candidates" }
   /api/v1/videocut/assistant: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1assistant" }
   /api/v1/videocut/projects/{projectId}/assistant: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1assistant" }
+  /api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1assistant~1{messageId}~1rating" }
+  /api/v1/videocut/projects/{projectId}/events: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1events" }
   /api/v1/videocut/projects/{projectId}/export: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1export" }
   /api/v1/videocut/projects/{projectId}/film: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1film" }
   /api/v1/videocut/notices: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1notices" }

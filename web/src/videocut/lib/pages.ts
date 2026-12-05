@@ -39,9 +39,12 @@ export const isMaking = (mode: CutMode) => mode === "generating" || mode === "fa
 // hasFilm is whether the project has a made film, exported or not.
 export const hasFilm = (state: VideoCutProjectState) => modes[state] === "ready" || modes[state] === "exporting";
 
-// The film page's status (顶栏的状态标签), which ui/messages words; none
-// while the film can be edited.
-export const statusOf = (mode: CutMode): Exclude<CutMode, "ready"> | undefined => (mode === "ready" ? undefined : mode);
+// The film page's status (顶栏的状态标签), which ui/messages words: only
+// while the film is being made, or failed to be. None while it can be
+// edited, nor while it exports: 导出中 is the export button's alone (PRD
+// M9-2; the prototype's label is 生成中 only).
+export const statusOf = (mode: CutMode): Exclude<CutMode, "ready" | "exporting"> | undefined =>
+  mode === "generating" || mode === "failed" ? mode : undefined;
 
 // editable is whether the project's list and settings still change: before
 // generating is asked for.

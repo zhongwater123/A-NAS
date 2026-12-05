@@ -43,8 +43,10 @@ async function answer(run: () => Response | Promise<Response>): Promise<Response
 // to the server all the same, so that one flow does not go half to the
 // server and half to the stand-ins. Drop one from here with its 501.
 export const partlyServed = new Set([
-  // With fileId (#780); without, the film page's 添加素材 (M7-4) is 501.
-  "POST /api/v1/videocut/projects/{projectId}/assets",
+  // A project's own videos (#885); the sample's, made with the sample (#852 G7), are 501.
+  // Until proxies are made (step 10a) every proxy is proxy_not_ready: the shot shows 加载中.
+  "GET /api/v1/videocut/projects/{projectId}/assets/{assetId}/frame",
+  "GET /api/v1/videocut/projects/{projectId}/assets/{assetId}/proxy",
 ]);
 
 // served are the operations VideoCut serves, as "METHOD path": the Fake
@@ -59,6 +61,8 @@ export const served = new Set([
   "GET /api/v1/videocut/projects/{projectId}",
   "DELETE /api/v1/videocut/projects/{projectId}",
   "POST /api/v1/videocut/projects/{projectId}/files",
+  // With fileId (#780), and without: the film page's 本机文件 (M7-4, #880).
+  "POST /api/v1/videocut/projects/{projectId}/assets",
   "DELETE /api/v1/videocut/projects/{projectId}/files/{fileId}",
   "PATCH /api/v1/videocut/projects/{projectId}/selection",
   "PATCH /api/v1/videocut/projects/{projectId}/settings",
@@ -67,6 +71,28 @@ export const served = new Set([
   "POST /api/v1/videocut/projects/{projectId}/heartbeat",
   "POST /api/v1/videocut/projects/{projectId}/generate",
   "POST /api/v1/videocut/projects/{projectId}/resume",
+  // The timeline (#883), the export and film (#886), the candidates and videos
+  // (#884); the sample's are the ones installed on the NAS, its film rendered
+  // in advance (#852 G7).
+  "GET /api/v1/videocut/projects/{projectId}/timeline",
+  "POST /api/v1/videocut/projects/{projectId}/export",
+  "GET /api/v1/videocut/projects/{projectId}/film",
+  "GET /api/v1/videocut/projects/{projectId}/slots/{slot}/candidates",
+  "GET /api/v1/videocut/projects/{projectId}/assets",
+  // Edits, undo and redo (#884): the sample's are sample_read_only.
+  "POST /api/v1/videocut/projects/{projectId}/timeline/edits",
+  "POST /api/v1/videocut/projects/{projectId}/timeline/undo",
+  "POST /api/v1/videocut/projects/{projectId}/timeline/redo",
+  // #852: the song's parts and slots while generating, and retrying a failed project.
+  "GET /api/v1/videocut/projects/{projectId}/song",
+  "POST /api/v1/videocut/projects/{projectId}/retry",
+  // #877: the film page's events.
+  "POST /api/v1/videocut/projects/{projectId}/events",
+  // The assistant (#887): a sentence answers 503 assistant_unavailable
+  // until the model is connected (12e), which the page says as 这次没查到.
+  "GET /api/v1/videocut/assistant",
+  "POST /api/v1/videocut/projects/{projectId}/assistant",
+  "POST /api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating",
 ]);
 
 // operationOf is a handler's operation as "METHOD path", the contract's way.
@@ -165,7 +191,7 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     ),
     http.get("/api/v1/videocut/projects/{projectId}/assets/{assetId}/proxy", ({ params }) =>
       answer(() => {
-        fake.media(params.projectId, params.assetId);
+        fake.proxy(params.projectId, params.assetId);
         return binary("video/mp4");
       }),
     ),
@@ -187,14 +213,30 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects/{projectId}/timeline/undo", ({ params, request, response }) =>
       answer(async () => response(200).json(fake.undo(params.projectId, (await request.json()).baseRevision))),
     ),
+    http.post("/api/v1/videocut/projects/{projectId}/timeline/redo", ({ params, request, response }) =>
+      answer(async () => response(200).json(fake.redo(params.projectId, (await request.json()).baseRevision))),
+    ),
     http.get("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", ({ params, response }) =>
       answer(() => response(200).json(fake.candidates(params.projectId, Number(params.slot)))),
     ),
-    http.get("/api/v1/videocut/assistant", ({ response }) => response(200).json({ search: true })),
+    http.get("/api/v1/videocut/assistant", ({ response }) => response(200).json({ search: fake.search })),
     http.post("/api/v1/videocut/projects/{projectId}/assistant", ({ params, request, response }) =>
       answer(async () => {
         const body = await request.json();
         return response(200).json(fake.ask(params.projectId, body.text, body.slot));
+      }),
+    ),
+    http.post("/api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating", ({ params, request, response }) =>
+      answer(async () => {
+        fake.rate(params.projectId, params.messageId, await request.json());
+        return response(204).empty();
+      }),
+    ),
+    http.post("/api/v1/videocut/projects/{projectId}/events", ({ params, request, response }) =>
+      answer(async () => {
+        const body = await request.json();
+        fake.reportEvents(params.projectId, body.requestKey, body.events);
+        return response(204).empty();
       }),
     ),
     http.post("/api/v1/videocut/projects/{projectId}/export", ({ params, request, response }) =>

@@ -8,6 +8,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { errorText } from "../../api/errorMessages";
 import { transferStore } from "../../transfers/store";
 import {
+  type AssistantRating,
   ask,
   exportFilm,
   generate,
@@ -19,18 +20,22 @@ import {
   listCandidates,
   listImported,
   type Project,
+  rateReply,
   resumeUpload,
   retry,
   type SettingsChange,
   updateSelection,
   updateSettings,
 } from "../api/client";
+import { megabytes } from "../lib/size";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { heldUpload, photoAlbum } from "./album";
-import { useLocked } from "./cutStore";
+import { awaitingReply, type ChatEntry, noHistory, useCutStore, useLocked } from "./cutStore";
 import { type LocalImport, localImport, missingFiles, noneHere, useEntryOf } from "./localImport";
+import { downloadFilm } from "./media";
 import { useNav } from "./nav";
+import { exportEnded, exportStarted, trackSearch, trackShot } from "./track";
 import { venusUpload } from "./venusUpload";
 import { keys, type SelectionChange, selected, selectionKey, useSetWork } from "./works";
 
@@ -393,12 +398,69 @@ export function useProjectFiles(work: Project) {
   };
 }
 
-/** A sentence to the assistant (M8), about a shot when slot is given. */
+// ASSISTANT_TIMEOUT is how long the page waits for a reply (M8-1): then the
+// request is given up, and the box is free again.
+export const ASSISTANT_TIMEOUT = 30_000;
+
+/**
+ * A sentence to the assistant (M8), about a shot when slot is given. The
+ * sentence and the reply go into the page's conversation (useCutStore's
+ * chat), so it outlasts the panel: the reply lands there even if the member
+ * turned to 分镜 meanwhile. One at a time: while the reply is awaited
+ * (awaitingReply) another sentence is not sent. A reply not there in 30
+ * seconds is given up for 搜索超时; a request that fails leaves 这次没查到
+ * (the page cannot tell a search from a question before the reply). Either
+ * way the conversation says so, then send throws, so the sentence is never
+ * left waiting.
+ *
+ * rate keeps a reply's 赞 or 踩 (M8-7), the sample's too; none takes it
+ * back. It answers whether the server took it, and says a refusal here.
+ */
 export function useAssistant(workId: string) {
+  const store = useCutStore();
+  const toast = useToast();
   const mutation = useMutation({
-    mutationFn: ({ text, slot }: { text: string; slot?: number }) => ask(workId, text, slot),
+    mutationFn: async ({ text, slot }: { text: string; slot?: number }) => {
+      if (awaitingReply(store.get())) throw new Error("a reply is awaited");
+      const add = (entry: ChatEntry) => store.set({ chat: [...store.get().chat, entry] });
+      add(slot === undefined ? { from: "member", text } : { from: "member", text, slot });
+      const given = new AbortController();
+      const timer = setTimeout(() => given.abort(), ASSISTANT_TIMEOUT);
+      try {
+        const reply = await ask(workId, text, slot, given.signal);
+        add({ from: "assistant", reply });
+        trackSearch(workId, text, reply);
+        return reply;
+      } catch (error) {
+        add({ from: "assistant", failed: given.signal.aborted ? messages.chat.timeout : messages.chat.failed });
+        trackSearch(workId, text, { failed: given.signal.aborted ? "timeout" : "error" });
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
   });
-  return { send: mutation.mutateAsync, sending: mutation.isPending };
+  const rate = useCallback(
+    async (messageId: string, rating: AssistantRating): Promise<boolean> => {
+      try {
+        await rateReply(workId, messageId, rating);
+      } catch (error) {
+        toast(errorText(error, "videocut"));
+        return false;
+      }
+      const rated = (entry: ChatEntry): ChatEntry => {
+        if (!("reply" in entry) || entry.reply.id !== messageId) return entry;
+        const { reply } = entry;
+        return rating.rating === "none"
+          ? { from: "assistant", reply }
+          : { from: "assistant", reply, rating: rating.rating };
+      };
+      store.set({ chat: store.get().chat.map(rated) });
+      return true;
+    },
+    [workId, store, toast],
+  );
+  return { send: mutation.mutateAsync, sending: mutation.isPending, rate };
 }
 
 /**
@@ -407,22 +469,82 @@ export function useAssistant(workId: string) {
  * made, and the edits are locked from the click and stay locked once the
  * project is exporting (the shell turns the page read-only then, so there is
  * no moment between).
+ * The sample's film is rendered in advance (the contract's exportVideoCutFilm):
+ * its export changes nothing and locks nothing, so it is not held back as
+ * the sample's edits are; the download starts at once, and the toast offers
+ * it again, as after any export (app/events.ts).
  * start answers whether the export started; a refusal is told here, never
  * thrown. It stays the same function while the page does.
  */
 export function useExport(workId: string) {
   const locked = useLocked();
+  const store = useCutStore();
+  const toast = useToast();
   const setWork = useSetWork();
   const client = useQueryClient();
-  const start = useCallback(
-    () =>
-      locked(async () => {
-        setWork(await exportFilm(workId));
-        await client.invalidateQueries({ queryKey: keys.works });
-      }),
-    [locked, setWork, client, workId],
-  );
+  const start = useCallback(async () => {
+    if (store.get().sample) {
+      let sample: Project;
+      try {
+        sample = await exportFilm(workId);
+      } catch (error) {
+        toast(errorText(error, "videocut"));
+        return false;
+      }
+      downloadFilm(workId);
+      const size = sample.film?.size;
+      toast(messages.exported(size === undefined ? undefined : megabytes(size)), {
+        label: messages.downloadHere,
+        run: () => downloadFilm(workId),
+      });
+      // Rendered in advance: started and done at once.
+      exportStarted(workId);
+      exportEnded(workId, "export.done", { bytes: size });
+      return true;
+    }
+    return locked(async () => {
+      const exporting = await exportFilm(workId);
+      // Kept before anything reads the project again, which may already
+      // find the export done or failed (useTracking).
+      exportStarted(workId);
+      setWork(exporting);
+      await client.invalidateQueries({ queryKey: keys.works });
+    });
+  }, [locked, store, toast, setWork, client, workId]);
   return { start };
+}
+
+/**
+ * 刷新 (M6-5): reads the whole work again, as the server has it: the
+ * project, its timeline, its song, the slots' candidates and its videos, and the
+ * preview loads every picture anew and stops (the player reads reloads).
+ * Not the page loaded again: what was saved stays, and so do the selection
+ * and the inspector's tab. Nothing is left to undo or redo. Once the
+ * timeline is read it says 已刷新; a timeline that could not be read says
+ * nothing more (the network line stays). The top bar's 刷新 button and the
+ * 重试 of 网络中断 (PRD A.2) both call it.
+ */
+export function useRefresh(workId: string) {
+  const client = useQueryClient();
+  const store = useCutStore();
+  const toast = useToast();
+  const refresh = useCallback(async () => {
+    const { reloads } = store.get();
+    store.set({ history: noHistory, reloads: reloads + 1 });
+    await Promise.all([
+      client.invalidateQueries({ queryKey: keys.work(workId), exact: true }),
+      client.invalidateQueries({ queryKey: keys.timeline(workId), exact: true }),
+      client.invalidateQueries({ queryKey: keys.song(workId), exact: true }),
+      client.invalidateQueries({ queryKey: keys.allCandidates(workId) }),
+      // 已导入素材 (M7-4) and each video's proxy state.
+      client.invalidateQueries({ queryKey: keys.imported(workId) }),
+    ]);
+    // Done once the timeline is read again: only then is it said, and kept (app/track.ts).
+    if (client.getQueryState(keys.timeline(workId))?.status !== "success") return;
+    toast(messages.refreshed);
+    trackShot(workId, "refresh");
+  }, [client, store, toast, workId]);
+  return { refresh: () => void refresh() };
 }
 
 /**

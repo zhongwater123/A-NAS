@@ -1,0 +1,112 @@
+text,tool,kind,category,effect,query,source
+撤销,reply,guide,undo,,,原型
+撤回刚才的操作,reply,guide,undo,,,原型
+刚才那步撤销一下,reply,guide,undo,,,原型
+回到上一步,reply,guide,undo,,,补充
+我后悔了，把刚才的改回去,reply,guide,undo,,,补充
+撤销删除,reply,guide,undo,,,A4 前面的类优先
+删掉这个镜头,reply,guide,delete,,,原型
+删除第3镜,reply,guide,delete,,,原型
+这段删了吧,reply,guide,delete,,,原型
+去掉这个,reply,guide,delete,,,原型
+不要这个,reply,guide,delete,,,原型
+这个镜头不想要了,reply,guide,delete,,,补充
+把这一镜拿掉,reply,guide,delete,,,补充
+入点往后一点,reply,guide,in_point,,,原型
+往后挪两秒,reply,guide,in_point,,,原型
+往前挪一点,reply,guide,in_point,,,原型
+换个时刻,reply,guide,in_point,,,原型
+晚一点开始,reply,guide,in_point,,,原型
+早一点开始,reply,guide,in_point,,,原型
+这镜从他转身那一下开始,reply,guide,in_point,,,补充
+调整一下顺序,reply,guide,reorder,,,原型
+两个段落换序,reply,guide,reorder,,,原型
+把海边那段放前面,reply,guide,reorder,,,原型
+结尾那段放后面一点,reply,guide,reorder,,,A4 前面的类优先（换序先于整体调整的“结尾”）
+把第二段挪到前面,reply,guide,reorder,,,原型
+第一段挪到后面去,reply,guide,reorder,,,原型
+把吃饭的调到前面,reply,guide,reorder,,,原型
+添加素材,reply,guide,add_footage,,,原型
+我想加一段新的视频,reply,guide,add_footage,,,原型
+再传一段,reply,guide,add_footage,,,原型
+上传几个视频,reply,guide,add_footage,,,原型
+我手机里还有别的视频，怎么放进来,reply,guide,add_footage,,,补充
+把昨天拍的也加进来,reply,guide,add_footage,,,补充
+把3、4两个镜头合成一个,reply,unsupported,merge,,,PRD M8-4
+让这个片段占两个小节,reply,unsupported,merge,,,PRD M8-4
+合并这两镜,reply,unsupported,merge,,,原型
+这个镜头占两拍,reply,unsupported,merge,,,原型
+把这一镜拆成两个,reply,unsupported,merge,,,原型
+这两段能合并吗,reply,unsupported,merge,,,原型
+让它占四拍,reply,unsupported,merge,,,原型
+这段是哪天拍的,shot_info,answer,,,,PRD M8-5
+这个镜头拍的是什么,shot_info,answer,,,,PRD M8-5
+什么时候拍的,shot_info,answer,,,,原型
+几点拍的,shot_info,answer,,,,原型
+这镜什么内容,shot_info,answer,,,,原型
+原视频多长,shot_info,answer,,,,原型
+分辨率是多少,shot_info,answer,,,,原型
+这段是横的还是竖的,shot_info,answer,,,,原型
+横屏还是竖屏,shot_info,answer,,,,A4 前面的类优先（问素材先于整体调整的“横屏、竖屏”）
+这是几号拍的,shot_info,answer,,,,补充
+这个画面里在干什么,shot_info,answer,,,,补充
+源素材有多少秒,shot_info,answer,,,,补充
+这是在哪拍的,reply,unsupported,location,,,PRD M8-5
+哪里拍的,reply,unsupported,location,,,PRD M8-5
+这是什么地方,reply,unsupported,location,,,PRD M8-5
+这是哪个城市,reply,unsupported,location,,,补充
+拍摄地点在哪,reply,unsupported,location,,,补充
+这是谁,reply,unsupported,identity,,,PRD M8-5
+画面里的人是谁,reply,unsupported,identity,,,PRD M8-5
+哪个人是我,reply,unsupported,identity,,,PRD M8-5
+这个女生叫什么,reply,unsupported,identity,,,补充
+中间那个是谁,reply,unsupported,identity,,,补充
+一共有多少段,reply,unsupported,project_stats,,,PRD M8-5
+我传了几段视频,reply,unsupported,project_stats,,,PRD M8-5
+这些素材是哪几天拍的,reply,unsupported,project_stats,,,PRD M8-5
+总共用了多少个视频,reply,unsupported,project_stats,,,补充
+一共几个镜头,reply,unsupported,project_stats,,,补充
+换个更稳的,reply,unsupported,quality,,,原型
+稳一点,reply,unsupported,quality,,,原型
+亮一点的,reply,unsupported,quality,,,原型
+太暗了,reply,unsupported,quality,,,补充
+近一点,reply,unsupported,quality,,,原型
+远一点的镜头,reply,unsupported,quality,,,原型
+这段太抖了,reply,unsupported,quality,,,原型
+要清晰一点的,reply,unsupported,quality,,,原型
+找一段亮一点的海,reply,unsupported,quality,,,A4 前面的类优先（画质要求先于找片段）
+节奏快一点,reply,unsupported,overall,,,PRD M8-6
+多些人物,reply,unsupported,overall,,,PRD M8-6
+多点风景,reply,unsupported,overall,,,原型
+换个开场,reply,unsupported,overall,,,PRD M8-6
+结尾换一下,reply,unsupported,overall,,,原型
+换首歌,reply,unsupported,overall,,,PRD M8-6
+短一点,reply,unsupported,overall,,,PRD M8-6
+整体长一点,reply,unsupported,overall,,,原型
+改成竖屏,reply,unsupported,overall,,,PRD M8-6
+换个比例,reply,unsupported,overall,,,原型
+加字幕,reply,unsupported,effect,subtitle,,PRD M8-6
+加个转场,reply,unsupported,effect,transition,,PRD M8-6
+调色调得暖一点,reply,unsupported,effect,color,,PRD M8-6
+加个滤镜,reply,unsupported,effect,filter,,原型
+配个音,reply,unsupported,effect,voiceover,,PRD M8-6
+加点旁白,reply,unsupported,effect,voiceover,,补充
+找一段有鲸鱼的,find_shots,results,,,鲸鱼,PRD M8-2
+找海边的画面,find_shots,results,,,海边,原型
+搜索日落,find_shots,results,,,日落,原型
+有没有小狗的片段,find_shots,results,,,小狗,原型
+换个吃饭的镜头,find_shots,results,,,吃饭,原型
+来一个雪山,find_shots,results,,,雪山,原型
+找一段孩子在沙滩上跑的,find_shots,results,,,孩子在沙滩上跑,补充
+有没有晚上放烟花的,find_shots,results,,,晚上放烟花,补充
+换成两个人走路的,find_shots,results,,,两个人走路,原型
+搜一下冰川,find_shots,results,,,冰川,原型
+有雪山吗,find_shots,results,,,雪山,原型
+为什么选这个,reply,fallback,,,,A5
+海边,reply,fallback,,,,A6 只说名词
+鲸鱼,reply,fallback,,,,A6 只说名词
+你好,reply,fallback,,,,补充
+这个片子好看吗,reply,fallback,,,,补充
+帮我做得更好一点,reply,fallback,,,,补充
+今天天气怎么样,reply,fallback,,,,补充
+嗯,reply,fallback,,,,补充

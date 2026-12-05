@@ -126,21 +126,30 @@ func (s *Store) storedInput(ctx context.Context, jobID string) (domain.PlanInput
 	if err != nil {
 		return domain.PlanInput{}, fmt.Errorf("the job has no catalog yet: %w", err)
 	}
-	songJSON, err := s.db.DoneExcerpt(ctx, jobID)
-	if err != nil {
-		return domain.PlanInput{}, fmt.Errorf("the job has no excerpt yet: %w", err)
-	}
 	var catalog catalogResult
 	if err := json.Unmarshal([]byte(catalogJSON), &catalog); err != nil {
-		return domain.PlanInput{}, err
-	}
-	var excerpt domain.Excerpt
-	if err := json.Unmarshal([]byte(songJSON), &excerpt); err != nil {
 		return domain.PlanInput{}, err
 	}
 	input.Cards = make([]videocutcompute.CatalogCard, 0, len(catalog.Catalog))
 	for _, id := range catalog.Catalog {
 		input.Cards = append(input.Cards, catalog.Cards[id])
+	}
+	if input.Settings.Venus != nil {
+		// A Venus job's music is its venus-song step's (#852).
+		song, err := venusSongDone(ctx, s.db, jobID)
+		if err != nil {
+			return domain.PlanInput{}, err
+		}
+		input.Music = venusPlanMusic(song)
+		return input, nil
+	}
+	songJSON, err := s.db.DoneExcerpt(ctx, jobID)
+	if err != nil {
+		return domain.PlanInput{}, fmt.Errorf("the job has no excerpt yet: %w", err)
+	}
+	var excerpt domain.Excerpt
+	if err := json.Unmarshal([]byte(songJSON), &excerpt); err != nil {
+		return domain.PlanInput{}, err
 	}
 	input.Music = excerpt.Music
 	return input, nil
@@ -165,8 +174,8 @@ func (s *Store) briefOf(ctx context.Context, jobID, step, key string, input func
 	if err != nil {
 		return videocutcompute.PlanBrief{}, err
 	}
-	request := videocutcompute.PlanBriefRequest{Step: step, Cards: in.Cards, Music: in.Music, Ask: in.Settings.Ask,
-		Chronological: in.Settings.Chronological, Picked: in.Picked}
+	request := venusBriefRequest(videocutcompute.PlanBriefRequest{Step: step, Cards: in.Cards, Music: in.Music, Ask: in.Settings.Ask,
+		Chronological: in.Settings.Chronological, Picked: in.Picked}, in.Settings)
 	if recut := in.Settings.Recut; recut != nil {
 		request.Change = recut.Change
 		if request.Base, err = alignBase(recut.Base, recut.Cards, in.Cards); err != nil {

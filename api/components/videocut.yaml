@@ -18,37 +18,56 @@ schemas:
       generating is asked for. Files added while pending leave it pending.
   VideoCutFailureReason:
     type: string
-    enum: [network, corrupt_file, busy, too_few_assets]
-    description: "网络中断, 文件损坏, 服务繁忙, 素材不足: the only four the page names."
+    enum: [busy, corrupt_file, too_few_assets, service_down]
+    description: "服务繁忙, 文件损坏, 素材不足, 服务中断: the only four the page names for a failed project (M5-3)."
   VideoCutFailure:
     type: object
     additionalProperties: false
     required: [step, reason, retries]
     properties:
-      step: { type: string, enum: [upload, analysis, generate], description: "The step that failed, which a retry goes back to." }
+      step: { type: string, enum: [analysis, generate], description: "The step that failed, which a retry goes back to. An upload never fails the project: one that cannot go on is upload_interrupted (PRD 3.3)." }
       reason: { $ref: "#/schemas/VideoCutFailureReason" }
-      retries: { type: integer, minimum: 0, maximum: 3, description: "Retries made; at 3 the page says to contact us and offers none." }
+      retries: { type: integer, minimum: 0, description: "Retries made, with no limit. From retries 2 on (the third failure counted), the page also says to contact us." }
+  VideoCutExportFailureReason:
+    type: string
+    enum: [busy, no_space, render_failed]
+    description: "服务繁忙, 空间不足, 渲染失败: why an export failed (M9-4)."
   VideoCutExportFailure:
     type: object
     additionalProperties: false
     required: [reason, retries, at]
     properties:
-      reason: { $ref: "#/schemas/VideoCutFailureReason" }
-      retries: { type: integer, minimum: 0, maximum: 3 }
+      reason: { $ref: "#/schemas/VideoCutExportFailureReason" }
+      retries: { type: integer, minimum: 0, description: "Exports failed in a row before this one, with no limit. From the third failure in a row on (retries 2), the page also says to contact us." }
       at: { type: string, format: date-time, description: "When it failed: the page tells it once, for the failure it has not told yet." }
+  VideoCutExportProgress:
+    type: object
+    additionalProperties: false
+    required: [percent]
+    description: "How far an export is (M9-2): the 2 px line under the top bar and 约 N 分钟."
+    properties:
+      percent: { type: integer, minimum: 0, maximum: 100, description: "By the shots rendered." }
+      remainingSeconds: { type: integer, minimum: 0, description: "The estimate; absent while there is none." }
+      queued:
+        type: boolean
+        description: >-
+          True while the export waits for another project's to finish: exports go one at a time (PRD 3.4). percent
+          is 0 then; the page says 排队中 · 上一条完成后自动开始 and its line does not move. Absent once rendering starts.
   VideoCutProgress:
     type: object
     additionalProperties: false
-    required: [files, uploaded, analysed, skipped, percent, slow]
+    required: [files, uploaded, analysed, skipped, slow]
     description: "The three bars of 生成中 (M5-1)."
     properties:
       files: { type: integer, minimum: 0, maximum: 200, description: "Files chosen to make the film from." }
       uploaded: { type: integer, minimum: 0, maximum: 200 }
       analysed: { type: integer, minimum: 0, maximum: 200, description: "Analysed or skipped; analysis starts as each file is uploaded." }
       skipped: { type: integer, minimum: 0, maximum: 200, description: "Files analysis could not read and left out: 'N 段无法分析，已跳过' once the film is made." }
-      percent: { type: integer, minimum: 0, maximum: 100, description: "How far the film's making is, once uploading and analysis are done." }
+      percent: { type: integer, minimum: 0, maximum: 100, description: "How far arranging the film is; absent until arranging starts, and the page shows — then (M5-1)." }
       remainingSeconds: { type: integer, minimum: 0, description: "The estimate, renewed every 30 seconds and never growing; absent while there is none." }
       slow: { type: boolean, description: "Past the estimate by half: 比预计慢，仍在处理." }
+      fewAssets: { type: boolean, description: "Once the film is made: its clips were fewer than half its slots, so some videos show more than once (素材较少，成片可能重复, PRD 3.1). Absent before." }
+      starredLeftOut: { type: integer, minimum: 0, maximum: 5, description: "Once the film is made: the starred files it could not use, analysis failed, gone or unreadable (N段星标素材无法使用, PRD M3-3). Absent before, and when none." }
   VideoCutLocalFile:
     type: object
     additionalProperties: false
@@ -198,6 +217,13 @@ schemas:
       progress: { $ref: "#/schemas/VideoCutProgress" }
       failure: { $ref: "#/schemas/VideoCutFailure" }
       exportFailure: { $ref: "#/schemas/VideoCutExportFailure", description: "The last export's failure; the state is ready again." }
+      exportProgress: { $ref: "#/schemas/VideoCutExportProgress", description: "Only while exporting." }
+      tag:
+        type: string
+        minLength: 1
+        description: >-
+          {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the project's
+          descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made.
       film: { $ref: "#/schemas/VideoCutFilm" }
       coverAssetId: { type: string }
       coverAt: { type: number, minimum: 0 }
@@ -249,10 +275,16 @@ schemas:
   VideoCutPart:
     type: object
     additionalProperties: false
-    required: [index, label, start, end, slots]
+    required: [index, label, section, start, end, slots]
     properties:
       index: { type: integer, minimum: 1 }
-      label: { type: string, description: "前奏, 主歌, 副歌, 尾奏: the song's section." }
+      label:
+        type: string
+        minLength: 1
+        description: >-
+          段落名 (PRD 3.1): the content word most often in its shots' descriptions, 段落 N where there is none. After
+          reorder_parts it goes with the shots.
+      section: { type: string, enum: [intro, verse, chorus, outro], description: "前奏, 主歌, 副歌, 尾奏: the song's section the part is cut from; it stays with the place." }
       start: { type: number, minimum: 0, description: "Seconds into the film." }
       end: { type: number, minimum: 0 }
       slots: { type: array, minItems: 1, items: { $ref: "#/schemas/VideoCutSlotSpan" } }
@@ -266,35 +298,62 @@ schemas:
       from: { type: number, minimum: 0, description: "Seconds into the song the film starts at." }
       to: { type: number, minimum: 0 }
       parts: { type: array, minItems: 1, items: { $ref: "#/schemas/VideoCutPart" } }
+      energy:
+        type: array
+        maxItems: 10000
+        description: >-
+          The song's loudness from from to to, one sample every energyStep seconds of the film from its start, 0 to 1:
+          the area of the music track (M6-4). Absent until the song's analysis has it.
+        items: { type: number, minimum: 0, maximum: 1 }
+      energyStep: { type: number, exclusiveMinimum: 0, description: "Seconds of the film between two energy samples; there with energy." }
+      beats:
+        type: array
+        maxItems: 10000
+        description: "The song's beats from from to to, in seconds into the film (not the song), ascending: the ticks over the shot track (M6-2)."
+        items: { type: number, minimum: 0 }
   VideoCutShot:
     type: object
     additionalProperties: false
-    required: [slot, part, start, end, musicBeats, beat, assetId, from, to, speed, anchor, fitted]
+    required: [slot, part, start, end, bars, beat, assetId, sourceDuration, from, to, speed, anchor, fitted]
     properties:
       slot: { type: integer, minimum: 1 }
       part: { type: integer, minimum: 1 }
       start: { type: number, minimum: 0, description: "Seconds into the film; the slot's." }
       end: { type: number, minimum: 0 }
-      musicBeats: { type: integer, minimum: 1, maximum: 2, description: "拍数: how many beats of the music the slot takes; not to be confused with beat, the picture in it." }
-      beat: { type: string, description: "The beat in the slot." }
+      bars: { type: integer, minimum: 1, maximum: 2, description: "小节数: how many bars of the music the slot takes (2.0 秒·1 小节)." }
+      beat: { type: string, description: "The beat in the slot: the picture, not a beat of the music." }
       assetId: { type: string, description: "The video it comes from." }
+      sourceDuration: { type: number, minimum: 0, description: "Seconds of the whole video it comes from: 源素材 0:14, and the in-point bar's length (M7-2)." }
       from: { type: number, minimum: 0, description: "Seconds into the video it plays from." }
       to: { type: number, minimum: 0 }
-      speed: { type: number, minimum: 0.5, maximum: 1, description: "Below 1 where the beat is slowed to fill the slot." }
+      speed:
+        type: number
+        exclusiveMinimum: 0
+        maximum: 1
+        description: >-
+          Below 1 where the beat is slowed to fill the slot, with no lower limit (PRD 3.1). The preview plays below
+          0.0625 at 0.0625, the browser's lowest, and holds the last frame; the export is not limited.
       anchor: { type: boolean, description: "锚点: changed by the member, so automatic changes leave it." }
-      fitted: { type: boolean, description: "Its video's orientation is not the film's: shown in the middle on a blurred fill." }
+      fitted: { type: boolean, description: "Its video's orientation is not the film's: cropped to the film's in the middle (M4-2)." }
       takenAt: { type: string, format: date-time }
   VideoCutTimeline:
     type: object
     additionalProperties: false
-    required: [revision, duration, parts, shots, canUndo]
+    required: [revision, duration, parts, shots, canUndo, canRedo]
     properties:
       revision: { type: integer, minimum: 1, description: "Every edit names the revision it was made on." }
       duration: { type: number, minimum: 0 }
       parts: { type: array, minItems: 1, items: { $ref: "#/schemas/VideoCutPart" } }
       shots: { type: array, minItems: 1, description: "One a slot, in order.", items: { $ref: "#/schemas/VideoCutShot" } }
-      canUndo: { type: boolean, description: "One step back, in this opening of the project only." }
-      changedSlots: { type: array, description: "The slots the last edit or undo changed: the preview plays again from the first.", items: { type: integer, minimum: 1 } }
+      canUndo:
+        type: boolean
+        description: >-
+          Whether the server has a step to undo. Only an upper bound: whether this opening of the page may undo is the
+          page's own, which a refresh, a conflict or another project clears (M6-5), since the server cannot tell one
+          opening, or tab, from another.
+      canRedo: { type: boolean, description: "Whether the server has the step the last undo took back, to redo. An upper bound, as canUndo." }
+      changedSlots: { type: array, description: "The slots the last edit, undo or redo changed: the preview plays again from the first.", items: { type: integer, minimum: 1 } }
+      unfilledSlots: { type: array, description: "After reorder_parts, the slots filled from another part of a video already in them, for want of a candidate: the page says so.", items: { type: integer, minimum: 1 } }
   VideoCutCandidate:
     type: object
     additionalProperties: false
@@ -305,27 +364,39 @@ schemas:
       from: { type: number, minimum: 0, description: "The part of its video it would play." }
       to: { type: number, minimum: 0 }
       duration: { type: number, minimum: 0 }
-      fitted: { type: boolean }
+      fitted: { type: boolean, description: "Its orientation is not the film's: it would be cropped, and comes after those that are." }
       takenAt: { type: string, format: date-time }
+      at: { type: number, minimum: 0, description: "A search's hit: seconds into its video of the frame found, which from and to are around (M8-2)." }
   VideoCutCandidates:
     type: object
     additionalProperties: false
     required: [slot, items]
     properties:
       slot: { type: integer, minimum: 1 }
-      items: { type: array, maxItems: 6, description: "Best first; the beat a replace took out comes first.", items: { $ref: "#/schemas/VideoCutCandidate" } }
+      items:
+        type: array
+        maxItems: 6
+        description: >-
+          Best first; the beat a replace took out comes first, and those of another orientation come after the rest.
+          Other parts of a video already in the film may be among them; the same part of it, and the slot's
+          blacklist, are not (M7-1).
+        items: { $ref: "#/schemas/VideoCutCandidate" }
   VideoCutEdit:
     description: "One edit of the timeline, by music slot (docs/specs/venus.md#镜头操作)."
     oneOf:
       - type: object
         additionalProperties: false
         required: [kind, slot, beat]
-        description: "Replace the slot's beat with a candidate or a search result (M7-1, M8-2, M8-3)."
-        properties: { kind: { const: replace }, slot: { type: integer, minimum: 1 }, beat: { type: string, minLength: 1 } }
+        description: "Replace the slot's beat with a candidate or a search result (M7-1, M8-2)."
+        properties:
+          kind: { const: replace }
+          slot: { type: integer, minimum: 1 }
+          beat: { type: string, minLength: 1 }
+          at: { type: number, minimum: 0, description: "A search result's hit frame, seconds into its video: the shot is taken around it (PRD 3.1)." }
       - type: object
         additionalProperties: false
         required: [kind, slot]
-        description: "Delete the shot: its slot takes the next candidate (M7-3)."
+        description: "Delete the shot (M7-3): its slot takes the next candidate and becomes an anchor, and the beat deleted goes on the slot's blacklist, never offered to it again (PRD 3.1)."
         properties: { kind: { const: remove }, slot: { type: integer, minimum: 1 } }
       - type: object
         additionalProperties: false
@@ -335,12 +406,17 @@ schemas:
       - type: object
         additionalProperties: false
         required: [kind, from, to]
-        description: "Move a part's shots to another part's place (M6-3); the slots stay."
+        description: >-
+          Swap two parts' shots (M6-3): each set is poured into the other's slots, which stay; candidates, blacklists
+          and anchors go with the shots, and so do the part names. A slot more is filled from the incoming shots'
+          candidates in turn, then from another part of their videos without candidates; a slot fewer drops shots
+          from the end, anchors last, with their candidates and blacklists, all back on undo
+          (docs/specs/venus-cut.md). The timeline answered names the slots that got no new beat in unfilledSlots.
         properties: { kind: { const: reorder_parts }, from: { type: integer, minimum: 1 }, to: { type: integer, minimum: 1 } }
       - type: object
         additionalProperties: false
         required: [kind, slot, assetId]
-        description: "Put one of the project's analysed videos in the slot (M7-4)."
+        description: "Put one of the project's analysed videos in the slot (M7-4), played from the middle of the video (PRD 3.1); the slot becomes an anchor, and the beat taken out leads its candidates, as with replace."
         properties: { kind: { const: place }, slot: { type: integer, minimum: 1 }, assetId: { type: string, minLength: 1 } }
   VideoCutProjectAsset:
     type: object
@@ -350,6 +426,15 @@ schemas:
       assetId: { type: string }
       fileId: { type: string, description: "The file of the list it was uploaded from; absent for one added on the film page." }
       analysis: { type: string, enum: [running, done, skipped] }
+      proxy:
+        type: string
+        enum: [pending, ready, failed]
+        description: >-
+          Its preview proxy (getVideoCutProxy): pending until it is made, ready once it can be played, failed when it
+          could not be made; a shot whose video's proxy is pending or failed shows 加载中 (M6-1). Absent while VideoCut
+          makes no proxies yet (who converts them is still to be decided): the page then takes the proxy as made and
+          fetches it, showing 加载中 only if that fails, and 这段画面加载失败 after 10 seconds (M6-1). Required again
+          once proxies are made.
       duration: { type: number, minimum: 0 }
       width: { type: integer, minimum: 1 }
       height: { type: integer, minimum: 1 }
@@ -361,29 +446,101 @@ schemas:
     required: [items]
     properties:
       items: { type: array, maxItems: 1000, items: { $ref: "#/schemas/VideoCutProjectAsset" } }
+  VideoCutAssistantReplyKind:
+    type: string
+    enum: [results, answer, unsupported, guide, fallback, none_found, search_unavailable]
+    description: >-
+      What the reply is (M8-1, M8-6); the page writes its sentence from the fixed ones (PRD appendix A.3), never the
+      server. results: a group of beats found (M8-2). answer: the facts of a shot (M8-5). unsupported: understood,
+      not in this version, by category. guide: done by hand on the page, by category. fallback: not understood, or not
+      sure. none_found: a search found nothing. search_unavailable: searching does not work now; questions still do.
+  VideoCutAssistantUnsupported:
+    type: string
+    enum: [overall, merge, effect, quality, location, identity, project_stats]
+    description: >-
+      整体调整, 合并镜头, 字幕·转场·调色·配音 (effect says which), 画质要求 (PRD M8-6), and, of questions about a
+      shot or the project (PRD M8-5), 地点, 人物身份 and the whole project's numbers (how many videos, which days).
+      The page says 初版不支持{类别}。 for each; the first four add their fixed sentence, the last three none.
+  VideoCutAssistantEffect:
+    type: string
+    enum: [subtitle, transition, color, filter, voiceover]
+    description: "字幕, 转场, 调色, 滤镜, 配音: the word of 初版不支持{字幕}. filter is the prototype's; the PRD has no 滤镜."
+  VideoCutAssistantGuide:
+    type: string
+    enum: [delete, in_point, reorder, undo, add_footage]
+    description: "删除镜头, 调整入点, 段落换序, 撤销, 添加素材: where the page does it (PRD M8-6)."
+  VideoCutAssistantAnswer:
+    type: object
+    additionalProperties: false
+    required: [slot]
+    description: "第3镜：11月20日 14:32拍，源素材12秒，画面是……: the page writes it; landscape or portrait from width and height."
+    properties:
+      slot: { type: integer, minimum: 1, description: "The shot asked about, by its number over the film." }
+      takenAt: { type: string, format: date-time }
+      sourceDuration: { type: number, minimum: 0, description: "Seconds of the whole video." }
+      width: { type: integer, minimum: 1 }
+      height: { type: integer, minimum: 1 }
+      description: { type: string, minLength: 1, description: "What the picture shows in those seconds; absent where analysis has none." }
   VideoCutAssistantReply:
     type: object
     additionalProperties: false
-    required: [text, groups]
+    required: [id, kind]
     properties:
-      text: { type: string, description: "What the assistant says back." }
-      groups:
+      id: { type: string, minLength: 1, description: "The reply's message, for its rating (M8-7)." }
+      kind: { $ref: "#/schemas/VideoCutAssistantReplyKind" }
+      group:
+        type: object
+        additionalProperties: false
+        required: [title, items]
+        description: "For results: 标题 = keyword + the number of items."
+        properties:
+          title: { type: string, minLength: 1, description: "The keyword searched for." }
+          slot: { type: integer, minimum: 1, description: "The slot they are for, where a shot was selected." }
+          items: { type: array, minItems: 1, maxItems: 6, items: { $ref: "#/schemas/VideoCutCandidate" } }
+      answer: { $ref: "#/schemas/VideoCutAssistantAnswer" }
+      category:
+        description: "For unsupported, a VideoCutAssistantUnsupported; for guide, a VideoCutAssistantGuide."
+        oneOf: [{ $ref: "#/schemas/VideoCutAssistantUnsupported" }, { $ref: "#/schemas/VideoCutAssistantGuide" }]
+      effect: { $ref: "#/schemas/VideoCutAssistantEffect", description: "For unsupported effect: which one." }
+  VideoCutAssistantRating:
+    type: object
+    additionalProperties: false
+    required: [rating]
+    description: "A member's 赞 or 踩 of one reply (M8-7); none takes it back. The latest one counts."
+    properties:
+      rating: { type: string, enum: [up, down, none] }
+      reasons:
         type: array
-        description: "Beats it found, by what they answer; empty for a reply in words only."
-        items:
-          type: object
-          additionalProperties: false
-          required: [title, items]
-          properties:
-            title: { type: string }
-            slot: { type: integer, minimum: 1, description: "The slot they are for, where the member asked about one." }
-            items: { type: array, maxItems: 12, items: { $ref: "#/schemas/VideoCutCandidate" } }
+        maxItems: 5
+        uniqueItems: true
+        description: "With down: 结果不相关, 没找到想要的, 没听懂我的意思, 太慢, 其他."
+        items: { type: string, enum: [irrelevant, not_found, misunderstood, too_slow, other] }
+      text: { type: string, maxLength: 200, description: "说说你想要的, with down." }
   VideoCutAssistantStatus:
     type: object
     additionalProperties: false
     required: [search]
     properties:
-      search: { type: boolean, description: "Whether searching the member's videos works now; the page turns its box off while it does not." }
+      search: { type: boolean, description: "Whether searching the member's videos works now. While it does not, the box stays on: searches answer search_unavailable, questions as ever." }
+  VideoCutEvent:
+    type: object
+    additionalProperties: false
+    required: [name, at]
+    description: >-
+      One thing the member did on the film page (PRD 3.6). The fields PRD 3.6 asks for go in data, under names of
+      the page's choosing: the shot operation's slot and the seconds since the last one, a search's words, how many
+      it found, which one was taken (from 1) and how many times the words were changed with none taken, an export's
+      seconds and bytes. Which of the work's exports an export's events belong to is not sent: VideoCut adds it as
+      it keeps them, counting the work's exports. Nothing of the videos' pictures, faces or places.
+    properties:
+      name: { type: string, pattern: "^[a-z][a-z0-9_.]{0,63}$", description: "What happened, such as page.enter, shot.replace, search, export.start or heartbeat: not fixed here." }
+      at: { type: string, format: date-time, description: "When, by the browser's clock." }
+      data:
+        type: object
+        maxProperties: 20
+        propertyNames: { pattern: "^[a-zA-Z][a-zA-Z0-9_]{0,31}$" }
+        additionalProperties:
+          oneOf: [{ type: string, maxLength: 500 }, { type: number }, { type: boolean }]
   VideoCutNotice:
     type: object
     additionalProperties: false

@@ -1,0 +1,116 @@
+{
+  "version": "cut-tools-1",
+  "about": "成片页助手的工具表（docs/architecture/venus-assistant.md 决策 2、10）：剪辑服务按它分发、校验与存档，MCP 服务器按它列出工具，两边读这一份。每个工具只读；每次调用都带这一轮的 token，原样照抄；镜头号不由模型填。",
+  "statuses": {
+    "accepted": "已收下，这一轮的回复定了，不用再调工具",
+    "rejected": "参数不对，按 reasons 改了再调；改 3 次还不对，这一轮按兜底结束",
+    "none_found": "素材里没有，这一轮的回复定了（没找到）",
+    "unavailable": "现在做不了，这一轮的回复定了（告诉成员暂时不可用）",
+    "round_over": "这一轮已结束，不要再调工具"
+  },
+  "finalStatuses": ["accepted", "none_found", "unavailable"],
+  "maxRetries": 3,
+  "tools": [
+    {
+      "name": "find_shots",
+      "intent": "search",
+      "readOnly": true,
+      "description": "找片段（类别 11）：成员要找某种画面时用，例如“找一段有鲸鱼的”“换个吃饭的镜头”“来一个雪山”。query 是从原话里取出的画面内容：去掉开头的“找一段、找、搜索、搜、有没有、换个、换成、来一个”，去掉结尾的“的、的画面、片段、镜头”；取出的词也是候选组的标题。做不到：按稳、亮、暗、远近、清晰找（那是画质要求，调 reply）；只说一个名词、没说要找（“海边”）不调它，调 reply 回兜底。",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["token", "query"],
+        "properties": {
+          "token": { "type": "string", "minLength": 1, "maxLength": 64, "description": "这一轮的 token，原样照抄" },
+          "query": { "type": "string", "minLength": 1, "maxLength": 200, "description": "要找的画面内容，1 到 200 个字；太长回 rejected，取短一点再调" }
+        }
+      },
+      "returns": {
+        "accepted": "找到了，回复是候选组；只告诉你条数和标题",
+        "none_found": "素材里没有、都已用在片里、或都不够长",
+        "unavailable": "搜索现在不可用（回复是“搜索暂不可用”）",
+        "rejected": "query 为空或太长，或多给了参数",
+        "round_over": "这一轮已结束"
+      },
+      "examples": [
+        { "text": "找一段有鲸鱼的", "arguments": { "query": "鲸鱼" } },
+        { "text": "换个吃饭的镜头", "arguments": { "query": "吃饭" } },
+        { "text": "有没有小狗的片段", "arguments": { "query": "小狗" } }
+      ]
+    },
+    {
+      "name": "shot_info",
+      "intent": "answer",
+      "readOnly": true,
+      "description": "问素材（类别 7）：成员问这一镜的拍摄日期、时刻、原片时长、分辨率、横竖、画面内容时用，例如“这段是哪天拍的”“这个镜头拍的是什么”“横屏还是竖屏”。问的是哪一镜由页面定，不用填镜头号。做不到：问地点、人物身份、整个作品（多少段、哪几天）、为什么选这个，这些调 reply。",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["token"],
+        "properties": {
+          "token": { "type": "string", "minLength": 1, "maxLength": 64, "description": "这一轮的 token，原样照抄" }
+        }
+      },
+      "returns": {
+        "accepted": "回复是这一镜的事实字段",
+        "unavailable": "这一镜的信息现在读不到；这一轮没有选中镜头时回复是兜底",
+        "rejected": "多给了参数",
+        "round_over": "这一轮已结束"
+      },
+      "examples": [
+        { "text": "这段是哪天拍的", "arguments": {} },
+        { "text": "这个镜头拍的是什么", "arguments": {} }
+      ]
+    },
+    {
+      "name": "reply",
+      "intent": "reply",
+      "readOnly": true,
+      "description": "固定回复：不支持、指路、兜底都用它。按顺序归类，前面的类优先，一句话只归一类；同时像两类的归前一类。1 撤销→guide/undo；2 删除镜头→guide/delete；3 调整入点→guide/in_point；4 段落换序→guide/reorder；5 添加素材→guide/add_footage；6 合并、占几拍几小节、拆→unsupported/merge；7 问这一镜→调 shot_info；7a 问地点→unsupported/location；7b 问人物身份→unsupported/identity；7c 问整个作品（多少段、哪几天、一共）→unsupported/project_stats；8 画质要求（稳、抖、亮、暗、清晰、远近）→unsupported/quality；9 整体调整（节奏、人物、风景、开场、结尾、换歌、长短、横竖屏、比例）→unsupported/overall；10 字幕、转场、调色、滤镜、配音→unsupported/effect，effect 填是哪一种；11 找片段→调 find_shots；12 都不是→fallback。“为什么选这个”回 fallback；只说名词（“海边”“鲸鱼”）回 fallback，不去搜。",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["token", "kind"],
+        "properties": {
+          "token": { "type": "string", "minLength": 1, "maxLength": 64, "description": "这一轮的 token，原样照抄" },
+          "kind": { "enum": ["unsupported", "guide", "fallback"], "description": "unsupported 初版不支持；guide 页面上自己做；fallback 没听懂" },
+          "category": {
+            "enum": ["overall", "merge", "effect", "quality", "location", "identity", "project_stats", "delete", "in_point", "reorder", "undo", "add_footage"],
+            "description": "unsupported 填 overall、merge、effect、quality、location、identity、project_stats 之一；guide 填 delete、in_point、reorder、undo、add_footage 之一；fallback 不填"
+          },
+          "effect": { "enum": ["subtitle", "transition", "color", "filter", "voiceover"], "description": "只在 category 为 effect 时填：字幕、转场、调色、滤镜、配音" }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "kind": { "const": "unsupported" } }, "required": ["kind"] },
+            "then": { "required": ["category"], "properties": { "category": { "enum": ["overall", "merge", "effect", "quality", "location", "identity", "project_stats"] } } }
+          },
+          {
+            "if": { "properties": { "kind": { "const": "guide" } }, "required": ["kind"] },
+            "then": { "required": ["category"], "properties": { "category": { "enum": ["delete", "in_point", "reorder", "undo", "add_footage"] } } }
+          },
+          {
+            "if": { "properties": { "kind": { "const": "fallback" } }, "required": ["kind"] },
+            "then": { "properties": { "category": false, "effect": false } }
+          },
+          {
+            "if": { "properties": { "category": { "const": "effect" } }, "required": ["category"] },
+            "then": { "required": ["effect"] },
+            "else": { "properties": { "effect": false } }
+          }
+        ]
+      },
+      "returns": {
+        "accepted": "回复定了",
+        "rejected": "kind、category、effect 不在表里或不配套，或多给了参数",
+        "round_over": "这一轮已结束"
+      },
+      "examples": [
+        { "text": "把这两镜合并", "arguments": { "kind": "unsupported", "category": "merge" } },
+        { "text": "加字幕", "arguments": { "kind": "unsupported", "category": "effect", "effect": "subtitle" } },
+        { "text": "撤销", "arguments": { "kind": "guide", "category": "undo" } },
+        { "text": "为什么选这个", "arguments": { "kind": "fallback" } }
+      ]
+    }
+  ]
+}

@@ -1,16 +1,55 @@
-import { Undo2 } from "lucide-react";
+import { Redo2, RotateCw, Undo2 } from "lucide-react";
 
+import { useCut } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
+import { useRefresh } from "../../app/features";
+import { isMaking } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages } from "../../ui/messages";
+import styles from "./cut.module.css";
 
-// 撤销 (M6-5): one step back, the last edit only; grey when there is none.
-// Ctrl+Z does the same (app/shortcuts.ts).
+// 撤销、重做与刷新 (M6-5): three icons in the top bar, each named by its
+// tooltip, left to right as PRD M6-5 has them. 撤销 takes the last edit back
+// and 重做 makes it again, one step each; each is grey when this opening of
+// the page has nothing for it (useEditor). 刷新 reads the whole work again
+// (useRefresh). An edit being made, or the film exporting, greys all three
+// (PRD A.5); while the film is made they are not there (the prototype's
+// .only-edit). The keys do the same as the first two (app/shortcuts.ts).
 export function UndoButton({ workId }: { workId: string }) {
   const editor = useEditor(workId);
+  const { refresh } = useRefresh(workId);
+  const mode = useCut((state) => state.mode);
+  const busy = useCut((state) => state.busy);
+  if (isMaking(mode)) return null;
   return (
-    <ActionButton disabled={!editor.canUndo} onClick={() => void editor.undo()}>
-      <Undo2 size={15} aria-hidden="true" /> {messages.undo}
-    </ActionButton>
+    <span className={styles.history}>
+      <ActionButton
+        title={messages.undo}
+        aria-label={messages.undo}
+        disabled={!editor.canUndo}
+        onClick={() => void editor.undo()}
+      >
+        <Undo2 size={15} aria-hidden="true" />
+      </ActionButton>
+      <ActionButton
+        title={messages.redo}
+        aria-label={messages.redo}
+        disabled={!editor.canRedo}
+        onClick={() => void editor.redo()}
+      >
+        <Redo2 size={15} aria-hidden="true" />
+      </ActionButton>
+      {/* Not an edit: the sample may be read again too. */}
+      <button
+        type="button"
+        className={styles.icon}
+        title={messages.refresh}
+        aria-label={messages.refresh}
+        disabled={busy || mode === "exporting"}
+        onClick={refresh}
+      >
+        <RotateCw size={15} aria-hidden="true" />
+      </button>
+    </span>
   );
 }

@@ -39,6 +39,33 @@ export function usePreview(which: "hover" | "song") {
   return player;
 }
 
+// perPage makes one of something for each film page, by the page's shared
+// state (its CutStore), and lets it go with the page: the film's preview
+// (app/player.ts) is one, the same for every part of the page that asks.
+export function perPage<Page extends object, T>(make: (page: Page) => T): (page: Page) => T {
+  const made = new WeakMap<Page, T>();
+  return (page) => {
+    let one = made.get(page);
+    if (one === undefined) {
+      one = make(page);
+      made.set(page, one);
+    }
+    return one;
+  };
+}
+
+/**
+ * The preview's song and pictures (页面级): the page sets their sources, not
+ * React, and lets them go when the player leaves the page, so nothing goes on
+ * downloading. An element that never loaded has nothing to let go.
+ */
+export function releaseMedia(element: HTMLMediaElement) {
+  if (!element.paused) element.pause();
+  if (element.networkState === HTMLMediaElement.NETWORK_EMPTY) return;
+  element.removeAttribute("src");
+  element.load();
+}
+
 // pool runs at most parallel tasks at once, the rest in turn. A finished
 // task hands its place straight to the next waiting one, so a new call
 // cannot take it in between and run one too many. Written here rather than
