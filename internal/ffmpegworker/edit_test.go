@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1008,6 +1009,50 @@ func TestRealFFmpegSparseSourcesSlowed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRealFFmpegSlowingTakesNoMoreMemory renders the same 1080p shot at its
+// own speed and slowed as far as the command goes (stillSlow), with the
+// worker's segment command, and compares FFmpeg's peak memory. Slowed, fps
+// repeats each source frame for thousands of film frames; before #863 some
+// orders of the filters made them all at once and FFmpeg took the whole
+// shared machine's memory (2026-12-05). The slowed render may take at most
+// half as much again plus 100 MB. FFmpeg runs under a 3 GB address-space
+// limit where prlimit is there, so a regression fails here rather than
+// filling the machine.
+func TestRealFFmpegSlowingTakesNoMoreMemory(t *testing.T) {
+	tools, ok := LocalTools()
+	if !ok {
+		codectest.Missing(t, "FFmpeg is not installed")
+	}
+	source := realSample(t, tools, "full-hd.mp4", "-f lavfi -i testsrc2=size=1920x1080:rate=30:duration=5 -c:v libx264 -preset ultrafast -pix_fmt yuv420p")
+	limit, _ := exec.LookPath("prlimit")
+	peak := func(slow float64) int64 {
+		t.Helper()
+		program, args := tools.segmentCommand(SegmentRequest{Start: 1, Frames: 90, Slow: slow, Blurred: true})
+		command := exec.Command(program, args...)
+		if limit != "" {
+			command = exec.Command(limit, append([]string{"--as=" + strconv.Itoa(3<<30), "--", program}, args...)...)
+		}
+		if _, err := source.Seek(0, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		command.Stdin, command.Stdout, command.Stderr = source, io.Discard, &stderr
+		if err := command.Run(); err != nil {
+			t.Fatalf("segment slowed %v: %v %s", slow, err, stderr.Bytes())
+		}
+		usage, ok := command.ProcessState.SysUsage().(*syscall.Rusage)
+		if !ok {
+			t.Fatal("no resource usage for FFmpeg")
+		}
+		return usage.Maxrss // KiB on Linux
+	}
+	own, slowed := peak(1), peak(stillSlow)
+	if slowed > own*3/2+100<<10 {
+		t.Errorf("slowed %v times FFmpeg peaked at %d KiB, at its own speed %d KiB", stillSlow, slowed, own)
+	}
+	t.Logf("peak memory: %d KiB at its own speed, %d KiB slowed %v times", own, slowed, float64(stillSlow))
 }
 
 // TestRealFFmpegSamples checks that the raw samples are those music analysis
