@@ -63,6 +63,8 @@ type handler struct {
 	service *photos.Service
 	logger  *slog.Logger
 	mux     *apiroute.Mux
+	// uploads serves resumable uploads over tus (uploads.go).
+	uploads http.Handler
 }
 
 // New returns the photo API. A nil service means the photo library is not
@@ -120,6 +122,7 @@ func (h *handler) routes() {
 	h.mux.HandleFunc("GET "+p+"/libraries/{libraryID}/timeline/months", h.timelineMonths)
 	h.mux.HandleFunc("GET "+p+"/libraries/{libraryID}/entries", h.entries)
 	h.mux.HandleFunc("POST "+p+"/libraries/{libraryID}/uploads", h.upload)
+	h.mux.HandleFunc("POST "+p+"/libraries/{libraryID}/asset-matches", h.matchAssets)
 	h.mux.HandleFunc("POST "+p+"/libraries/{libraryID}/live-photos", h.uploadLive)
 	h.mux.HandleFunc("POST "+p+"/libraries/{libraryID}/live-videos", h.uploadLiveVideo)
 	h.mux.HandleFunc("GET "+p+"/assets/{assetID}/preview", h.preview)
@@ -142,6 +145,7 @@ func (h *handler) routes() {
 	h.mux.HandleFunc("POST "+p+"/assets/{assetID}/copies", h.copyAsset)
 	h.mux.HandleFunc("POST "+p+"/assets/{assetID}/restore", h.restoreAsset)
 	h.mux.HandleFunc("DELETE "+p+"/trash/{assetID}", h.purgeAsset)
+	h.uploadRoutes()
 	h.metadataRoutes()
 	h.peopleRoutes()
 	h.videoRoutes()
@@ -368,9 +372,9 @@ type imageSearchResponse struct {
 // library by. It is encoded at once and never stored.
 func (h *handler) searchByImage(w http.ResponseWriter, r *http.Request) {
 	principal, _ := principalFrom(r)
-	reader, err := r.MultipartReader()
+	reader, err := httpjson.MultipartReader(r)
 	if err != nil {
-		httpjson.WriteError(w, http.StatusBadRequest, "invalid_multipart", "multipart upload is invalid")
+		h.fail(w, r, err)
 		return
 	}
 	for {
@@ -379,7 +383,7 @@ func (h *handler) searchByImage(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if err != nil {
-			httpjson.WriteError(w, http.StatusBadRequest, "invalid_multipart", "multipart upload is invalid")
+			h.fail(w, r, err)
 			return
 		}
 		if part.FormName() != "file" {
@@ -434,9 +438,9 @@ func (h *handler) entries(w http.ResponseWriter, r *http.Request) {
 // "directoryId" part, and streams it straight into the library.
 func (h *handler) upload(w http.ResponseWriter, r *http.Request) {
 	principal, _ := principalFrom(r)
-	reader, err := r.MultipartReader()
+	reader, err := httpjson.MultipartReader(r)
 	if err != nil {
-		httpjson.WriteError(w, http.StatusBadRequest, "invalid_multipart", "multipart upload is invalid")
+		h.fail(w, r, err)
 		return
 	}
 	var directoryID string
@@ -446,7 +450,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if err != nil {
-			httpjson.WriteError(w, http.StatusBadRequest, "invalid_multipart", "multipart upload is invalid")
+			h.fail(w, r, err)
 			return
 		}
 		switch part.FormName() {
@@ -671,67 +675,86 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, content photos.C
 }
 
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
+	status, code, message := describe(err)
+	if status == http.StatusInternalServerError {
+		h.logger.ErrorContext(r.Context(), "photo request failed", "path", r.URL.Path, "error", err)
+	}
+	httpjson.WriteError(w, status, code, message)
+}
+
+// describe gives an error the status, code and message the photo API
+// answers it with.
+func describe(err error) (status int, code, message string) {
 	var bodyLimit *http.MaxBytesError
 	switch {
-	case errors.As(err, &bodyLimit):
-		httpjson.WriteError(w, http.StatusRequestEntityTooLarge, "too_large", photos.ErrTooLarge.Error())
+	case errors.As(err, &bodyLimit), errors.Is(err, httpjson.ErrTooLarge):
+		return http.StatusRequestEntityTooLarge, "too_large", photos.ErrTooLarge.Error()
+	case errors.Is(err, httpjson.ErrInvalid):
+		return http.StatusBadRequest, "invalid_multipart", "multipart upload is invalid"
 	case errors.Is(err, photos.ErrNotFound):
-		httpjson.WriteError(w, http.StatusNotFound, "not_found", "photo library item was not found")
+		return http.StatusNotFound, "not_found", "photo library item was not found"
 	case errors.Is(err, photos.ErrNotVideo):
-		httpjson.WriteError(w, http.StatusNotFound, "not_video", "this photo library item is not a video")
+		return http.StatusNotFound, "not_video", "this photo library item is not a video"
 	case errors.Is(err, photos.ErrInvalidStart):
-		httpjson.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return http.StatusBadRequest, "invalid_request", err.Error()
 	case errors.Is(err, photos.ErrMediaBusy):
-		httpjson.WriteError(w, http.StatusServiceUnavailable, "media_busy", "正在同时转换播放的视频太多，请稍后再试")
+		return http.StatusServiceUnavailable, "media_busy", "正在同时转换播放的视频太多，请稍后再试"
 	case errors.Is(err, photos.ErrThumbnailUnavailable):
-		httpjson.WriteError(w, http.StatusNotFound, "thumbnail_unavailable", "the thumbnail is not ready; use the original")
+		return http.StatusNotFound, "thumbnail_unavailable", "the thumbnail is not ready; use the original"
 	case errors.Is(err, photos.ErrSensitivePhoto):
-		httpjson.WriteError(w, http.StatusForbidden, "sensitive_photo",
-			"the photo is an ID card, a bank card, a bank slip, an invoice or a receipt, or shows a long number; "+
-				"an assistant reads its text instead, where each sensitive number is a handle")
+		return http.StatusForbidden, "sensitive_photo",
+			"the photo is an ID card, a bank card, a bank slip, an invoice or a receipt, or shows a long number; " +
+				"an assistant reads its text instead, where each sensitive number is a handle"
 	case errors.Is(err, photos.ErrUnreadPhoto):
-		httpjson.WriteError(w, http.StatusForbidden, "unread_photo",
-			"the photo's text is not read yet; until it is, an assistant gets no view of it")
+		return http.StatusForbidden, "unread_photo",
+			"the photo's text is not read yet; until it is, an assistant gets no view of it"
 	case errors.Is(err, photos.ErrForbidden):
-		httpjson.WriteError(w, http.StatusForbidden, "forbidden", "this photo library item cannot be changed by you")
+		return http.StatusForbidden, "forbidden", "this photo library item cannot be changed by you"
 	case errors.Is(err, photos.ErrConflict):
-		httpjson.WriteError(w, http.StatusConflict, "conflict", "the item conflicts with its current state or an existing name")
+		return http.StatusConflict, "conflict", "the item conflicts with its current state or an existing name"
 	case errors.Is(err, photos.ErrInvalidName):
-		httpjson.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", err.Error())
+		return http.StatusUnprocessableEntity, "validation_failed", err.Error()
 	case errors.Is(err, photos.ErrInvalidText):
-		httpjson.WriteError(w, http.StatusUnprocessableEntity, "validation_failed",
-			"a field holds at most "+strconv.Itoa(photos.MaxCorrectionRunes)+" characters and no control characters")
+		return http.StatusUnprocessableEntity, "validation_failed",
+			"a field holds at most " + strconv.Itoa(photos.MaxCorrectionRunes) + " characters and no control characters"
 	case errors.Is(err, photos.ErrInvalidCursor):
-		httpjson.WriteError(w, http.StatusBadRequest, "invalid_cursor", err.Error())
+		return http.StatusBadRequest, "invalid_cursor", err.Error()
 	case errors.Is(err, photos.ErrInvalidMonth):
-		httpjson.WriteError(w, http.StatusBadRequest, "invalid_month", "month must be YYYY-MM")
+		return http.StatusBadRequest, "invalid_month", "month must be YYYY-MM"
 	case errors.Is(err, photos.ErrInvalidQuery):
-		httpjson.WriteError(w, http.StatusBadRequest, "invalid_query", "search needs a query of 1 to "+strconv.Itoa(photos.MaxQueryRunes)+" characters")
+		return http.StatusBadRequest, "invalid_query", "search needs a query of 1 to " + strconv.Itoa(photos.MaxQueryRunes) + " characters"
 	case errors.Is(err, photos.ErrInvalidMotion):
-		httpjson.WriteError(w, http.StatusUnprocessableEntity, "invalid_motion_photo", err.Error())
+		return http.StatusUnprocessableEntity, "invalid_motion_photo", err.Error()
 	case errors.Is(err, photos.ErrNoLiveStill):
-		httpjson.WriteError(w, http.StatusUnprocessableEntity, "live_photo_not_found", "这个图库里没有在等这段视频的实况照片：请拖到放着对应照片的图库，并使用未修改的原件")
+		return http.StatusUnprocessableEntity, "live_photo_not_found", "这个图库里没有在等这段视频的实况照片：请拖到放着对应照片的图库，并使用未修改的原件"
 	case errors.Is(err, ffmpegworker.ErrUnavailable):
-		httpjson.WriteError(w, http.StatusServiceUnavailable, "media_unavailable", "媒体解码服务暂不可用，请稍后重试")
+		return http.StatusServiceUnavailable, "media_unavailable", "媒体解码服务暂不可用，请稍后重试"
 	case errors.Is(err, ffmpegworker.ErrUnreadable):
-		httpjson.WriteError(w, http.StatusUnprocessableEntity, "unreadable_media", "动态片段无法读取，请选择未修改的原件")
+		return http.StatusUnprocessableEntity, "unreadable_media", "动态片段无法读取，请选择未修改的原件"
 	case errors.Is(err, photos.ErrNoMetadata):
-		httpjson.WriteError(w, http.StatusUnsupportedMediaType, "no_metadata", "视频的拍摄信息还读不了，只有照片的可以")
+		return http.StatusUnsupportedMediaType, "no_metadata", "视频的拍摄信息还读不了，只有照片的可以"
 	case errors.Is(err, photos.ErrNoView):
-		httpjson.WriteError(w, http.StatusUnsupportedMediaType, "no_view", "视频没有可以查看的画面，只有照片有")
+		return http.StatusUnsupportedMediaType, "no_view", "视频没有可以查看的画面，只有照片有"
 	case errors.Is(err, photos.ErrUnsupportedType):
-		httpjson.WriteError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "支持 JPEG、PNG、HEIC 照片与 MP4、MOV 等常见视频；Live Photo 请同时选择照片与同名 MOV")
+		return http.StatusUnsupportedMediaType, "unsupported_media_type", "支持 JPEG、PNG、HEIC 照片与 MP4、MOV 等常见视频；Live Photo 请同时选择照片与同名 MOV"
 	case errors.Is(err, photos.ErrTooLarge):
-		httpjson.WriteError(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
+		return http.StatusRequestEntityTooLarge, "too_large", err.Error()
 	case errors.Is(err, photos.ErrInsufficientSpace):
-		httpjson.WriteError(w, http.StatusInsufficientStorage, "insufficient_storage", err.Error())
+		return http.StatusInsufficientStorage, "insufficient_storage", err.Error()
 	case errors.Is(err, photos.ErrImageSearchExpired):
-		httpjson.WriteError(w, http.StatusNotFound, "search_expired", "the image search is no longer kept; send the image again")
+		return http.StatusNotFound, "search_expired", "the image search is no longer kept; send the image again"
 	case errors.Is(err, photos.ErrAIUnavailable):
-		httpjson.WriteError(w, http.StatusServiceUnavailable, "ai_unavailable", "local AI cannot read the image right now; try again later")
+		return http.StatusServiceUnavailable, "ai_unavailable", "local AI cannot read the image right now; try again later"
+	case errors.Is(err, photos.ErrUploadState):
+		return http.StatusConflict, "upload_state", err.Error()
+	case errors.Is(err, photos.ErrUploadOffset):
+		return http.StatusConflict, "upload_offset", err.Error()
+	case errors.Is(err, photos.ErrTooManyUploads):
+		return http.StatusTooManyRequests, "too_many_uploads", err.Error()
+	case errors.Is(err, photos.ErrTooManyMatches):
+		return http.StatusUnprocessableEntity, "validation_failed", err.Error()
 	default:
-		h.logger.ErrorContext(r.Context(), "photo request failed", "path", r.URL.Path, "error", err)
-		httpjson.WriteError(w, http.StatusInternalServerError, "internal_error", "request could not be completed")
+		return http.StatusInternalServerError, "internal_error", "request could not be completed"
 	}
 }
 

@@ -1,45 +1,23 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import sidecars from "../../../internal/media/sidecar-extensions.json";
+import videoExtensions from "../../../internal/mediatype/video-extensions.json";
+import { extensionOf } from "../lib/fileTypes";
 import { type PickedFile, pickedFromInput, pickedFromDrop as pickFromDrop } from "../lib/pickedFiles";
 import { failureText } from "../transfers/model";
 import { type LocalUpload, transferStore, useTransfers } from "../transfers/store";
 
-// The files a library scan reads: the scanner's video extensions plus the
-// subtitles, NFO documents and artwork it picks up beside them.
-const videoTypes = [
-  ".mp4",
-  ".m4v",
-  ".mkv",
-  ".webm",
-  ".mov",
-  ".avi",
-  ".wmv",
-  ".flv",
-  ".f4v",
-  ".ts",
-  ".m2ts",
-  ".mts",
-  ".mpg",
-  ".mpeg",
-  ".rmvb",
-  ".rm",
-  ".3gp",
-  ".vob",
-  ".ogv",
-  ".asf",
-  ".divx",
-];
-const subtitleTypes = [".srt", ".ass", ".ssa", ".vtt"];
-const imageTypes = [".jpg", ".jpeg", ".png", ".webp"];
-export const acceptedTypes = [...videoTypes, ...subtitleTypes, ".nfo", ...imageTypes].join(",");
+// The files a library scan reads, from the scanner's own lists: videos, and
+// the subtitles, NFO documents and artwork it picks up beside them.
+const subtitleExtensions = Object.keys(sidecars.subtitles);
+export const acceptedTypes = [...videoExtensions, ...subtitleExtensions, ".nfo", ...sidecars.images].join(",");
 
 export type FileRole = "video" | "subtitle" | "image" | "nfo" | "other";
 export function roleOf(name: string): FileRole {
-  const dot = name.lastIndexOf(".");
-  const extension = dot < 0 ? "" : name.slice(dot).toLowerCase();
-  if (videoTypes.includes(extension)) return "video";
-  if (subtitleTypes.includes(extension)) return "subtitle";
-  if (imageTypes.includes(extension)) return "image";
+  const extension = extensionOf(name);
+  if (videoExtensions.includes(extension)) return "video";
+  if (subtitleExtensions.includes(extension)) return "subtitle";
+  if (sidecars.images.includes(extension)) return "image";
   return extension === ".nfo" ? "nfo" : "other";
 }
 

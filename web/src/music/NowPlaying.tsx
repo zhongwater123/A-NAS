@@ -1,5 +1,5 @@
 import { ChevronDown, Disc3, Mic2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { coverURL, getLyrics } from "./api";
@@ -151,8 +151,8 @@ export function NowPlaying({ onClose }: { onClose: () => void }) {
 
 function LyricsView({ lyrics }: { lyrics: Lyrics }) {
   const { player } = useMusic();
-  const time = usePlaybackTime(player);
-  const active = activeLine(lyrics, time.position);
+  // Playback time changes several times per line. Only a new line changes the lyrics view.
+  const active = usePlaybackTime(player, (time) => activeLine(lyrics, time.position));
   const container = useRef<HTMLDivElement>(null);
   // Reading back through the lyrics pauses following for a few seconds.
   const manual = useRef(0);
@@ -163,7 +163,7 @@ function LyricsView({ lyrics }: { lyrics: Lyrics }) {
     if (!line) return;
     element.scrollTo({ top: line.offsetTop - element.clientHeight / 2 + line.clientHeight / 2, behavior: "smooth" });
   }, [active]);
-  const lines = useMemo(() => lyrics.lines, [lyrics]);
+
   return (
     <div
       ref={container}
@@ -175,7 +175,7 @@ function LyricsView({ lyrics }: { lyrics: Lyrics }) {
         manual.current = Date.now();
       }}
     >
-      {lines.map((line, at) => (
+      {lyrics.lines.map((line, at) => (
         <p key={at} className={at === active ? styles.active : at < active ? styles.past : ""}>
           {lyrics.synced ? (
             <button

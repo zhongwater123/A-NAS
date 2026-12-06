@@ -40,8 +40,8 @@
 # mkosi and the tools run in a privileged container of the Debian 13 image
 # builder (scripts/image-builder.sh). WORK, by default build/image-work, holds
 # mkosi's cache and output, up to about 30 GB; a path ending in .img is an
-# ext4 image file that the container mounts, for WSL, whose own disk never
-# shrinks. ANAS_IMAGE_EXTRA, a directory, is copied over the base image: for
+# ext4 image file that the container mounts, which its owner removes with rm.
+# On WSL, keep WORK on WSL's own disk (scripts/image-builder.sh). ANAS_IMAGE_EXTRA, a directory, is copied over the base image: for
 # tests only; it changes the base but not what the product needs from it.
 set -euo pipefail
 shopt -s inherit_errexit

@@ -1,4 +1,4 @@
-import { type CrtParams, createRenderer } from "./crtRenderer";
+import { type CrtParams, createRenderer, type Renderer } from "./crtRenderer";
 
 // The A-NAS startup ident: an 80s TV-station logo on a CRT. A drive array is
 // built bottom-up, the roof is drawn over it, the name locks in like a VHS
@@ -648,6 +648,8 @@ export function crtParams(t: number, now: number): CrtParams {
 // Playback
 
 export interface BootIdentHooks {
+  // onShow follows the first frame drawn: from then on the viewer has seen the ident.
+  onShow(): void;
   onFade(opacity: number): void;
   onDone(): void;
 }
@@ -657,15 +659,23 @@ export interface BootIdentPlayer {
   stop(): void;
 }
 
-// Returns null when the browser cannot draw the ident, so the caller can go straight to the desktop.
+// Returns null when the browser cannot draw the ident, so the caller can go
+// straight to the desktop; a canvas that throws while the scene is drawn counts.
 export function startBootIdent(canvas: HTMLCanvasElement, hooks: BootIdentHooks): BootIdentPlayer | null {
-  const scene = createIdentScene();
-  const renderer = scene && createRenderer(canvas);
+  let scene: IdentScene | null, renderer: Renderer | null;
+  try {
+    scene = createIdentScene();
+    renderer = scene && createRenderer(canvas);
+  } catch (error) {
+    console.warn("A-NAS boot ident cannot start", error);
+    return null;
+  }
   if (!scene || !renderer) return null;
 
   let origin = performance.now(),
     frame = 0,
-    running = true;
+    running = true,
+    shown = false;
   const fit = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = Math.max(1, Math.min(1600, Math.round(canvas.getBoundingClientRect().width * dpr)));
@@ -689,10 +699,15 @@ export function startBootIdent(canvas: HTMLCanvasElement, hooks: BootIdentHooks)
     try {
       scene.draw(t, now);
       renderer.render(scene.canvas, scene.glow, crtParams(t, now), now);
-    } catch {
+    } catch (error) {
+      console.warn("A-NAS boot ident stopped", error);
       return finish();
     }
     if (renderer.lost) return finish();
+    if (!shown) {
+      shown = true;
+      hooks.onShow();
+    }
     hooks.onFade(1 - progress(t, BOOT_TIMELINE.fadeStart, BOOT_TIMELINE.end));
     frame = requestAnimationFrame(tick);
   };
@@ -737,9 +752,8 @@ export interface IdentLockup {
   stop(): void;
 }
 
-// `held` keeps the lockup on its first frame while the boot ident still covers
-// the page. Returns null when the browser cannot draw it.
-export function startIdentLockup(canvas: HTMLCanvasElement, held: () => boolean): IdentLockup | null {
+// Returns null when the browser cannot draw the lockup.
+export function startIdentLockup(canvas: HTMLCanvasElement): IdentLockup | null {
   let scene: IdentScene | null, context: CanvasRenderingContext2D | null;
   try {
     scene = createIdentScene();
@@ -789,7 +803,6 @@ export function startIdentLockup(canvas: HTMLCanvasElement, held: () => boolean)
   };
   const tick = (ms: number) => {
     if (!running || paused) return;
-    if (held()) origin = ms;
     if (!attempt(() => paint(lockupTime((ms - origin) / 1000), ms / 1000))) return;
     frame = requestAnimationFrame(tick);
   };

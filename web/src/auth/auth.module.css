@@ -508,12 +508,6 @@
 .auth-fields > .auth-error {
   animation: auth-shake 0.42s var(--auth-ease);
 }
-/* Held while the boot ident still covers the page (boot/BootSplash.tsx). */
-body:has([data-boot-splash]) .auth-shell *,
-body:has([data-boot-splash]) .auth-shell *::before,
-body:has([data-boot-splash]) .auth-shell *::after {
-  animation-play-state: paused;
-}
 
 @keyframes auth-tune {
   0% {

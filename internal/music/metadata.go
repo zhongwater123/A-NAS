@@ -21,14 +21,8 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/decodepanic"
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
+	"github.com/zhongwater123/A-NAS/internal/mediatype"
 )
-
-// formats maps the audio file extensions the library indexes to their format.
-var formats = map[string]string{
-	".mp3": "mp3", ".flac": "flac", ".m4a": "m4a", ".aac": "aac",
-	".ogg": "ogg", ".oga": "ogg", ".opus": "opus", ".wav": "wav",
-	".ape": "ape", ".wma": "wma", ".wv": "wv", ".aif": "aiff", ".aiff": "aiff", ".dsf": "dsf", ".dff": "dff",
-}
 
 // browserFormats play in Chromium as they are. The others, and ALAC inside
 // .m4a, are decoded to FLAC by the media worker while they play.
@@ -43,7 +37,8 @@ var contentTypes = map[string]string{
 	"ogg": "audio/ogg", "opus": "audio/ogg", "wav": "audio/wav",
 }
 
-func formatOf(name string) string { return formats[strings.ToLower(path.Ext(name))] }
+// formatOf is the format of a file the library indexes, or "" (internal/mediatype).
+func formatOf(name string) string { return mediatype.AudioFormat(name) }
 
 func playsInBrowser(format, codec string) bool { return browserFormats[format] && codec != "alac" }
 

@@ -322,12 +322,21 @@ func (s *Service) Pause(ctx context.Context, owner accounts.User, id string) (Tr
 		s.mu.Unlock()
 		return Transfer{}, ErrState
 	}
-	live.transfer.State = StatePaused
-	live.transfer.UpdatedAt = s.now()
-	t := live.snapshot(s.now())
 	s.mu.Unlock()
-	if err := s.store.save(ctx, owner.ID, t); err != nil {
+	return s.pause(ctx, live)
+}
+
+// pause saves a live upload as paused, unless it ended meanwhile.
+func (s *Service) pause(ctx context.Context, live *liveTransfer) (Transfer, error) {
+	t, saved, err := s.saveLive(ctx, live, func() bool {
+		live.transfer.State = StatePaused
+		return true
+	})
+	if err != nil {
 		return Transfer{}, err
+	}
+	if !saved {
+		return Transfer{}, ErrState
 	}
 	t.decorate()
 	return t, nil
@@ -479,25 +488,52 @@ func (s *Service) finish(t Transfer, state State, failure *Failure) Transfer {
 // flush saves the progress of live transfers.
 func (s *Service) flush(ctx context.Context) {
 	s.mu.Lock()
-	now := s.now()
-	type pending struct {
-		owner string
-		t     Transfer
-	}
-	var dirty []pending
+	var dirty []*liveTransfer
 	for _, live := range s.live {
 		if live.dirty {
-			live.dirty = false
-			live.transfer.UpdatedAt = now
-			dirty = append(dirty, pending{live.owner.ID, live.snapshot(now)})
+			dirty = append(dirty, live)
 		}
 	}
 	s.mu.Unlock()
-	for _, item := range dirty {
-		if err := s.store.save(ctx, item.owner, item.t); err != nil {
-			s.logger.ErrorContext(ctx, "save transfer progress", "transfer_id", item.t.ID, "error", err)
+	for _, live := range dirty {
+		if err := s.flushProgress(ctx, live); err != nil {
+			s.logger.ErrorContext(ctx, "save transfer progress", "transfer_id", live.transfer.ID, "error", err)
 		}
 	}
+}
+
+func (s *Service) flushProgress(ctx context.Context, live *liveTransfer) error {
+	_, _, err := s.saveLive(ctx, live, func() bool { return live.dirty })
+	return err
+}
+
+// saveLive saves a live transfer when change, run under mu, says to. It
+// reserves the store's single connection before it reads the live state, so a
+// final write either already retired the transfer, and nothing is saved, or
+// follows this save; a write that is not final goes through here.
+func (s *Service) saveLive(ctx context.Context, live *liveTransfer, change func() bool) (Transfer, bool, error) {
+	conn, err := s.store.db.Conn(ctx)
+	if err != nil {
+		return Transfer{}, false, err
+	}
+	defer func() { _ = conn.Close() }()
+	s.mu.Lock()
+	if s.live[live.transfer.ID] != live || !change() {
+		s.mu.Unlock()
+		return Transfer{}, false, nil
+	}
+	now := s.now()
+	live.transfer.UpdatedAt = now
+	t := live.snapshot(now)
+	live.dirty = false
+	s.mu.Unlock()
+	if err := saveTransfer(ctx, conn, live.owner.ID, t); err != nil {
+		s.mu.Lock()
+		live.dirty = true
+		s.mu.Unlock()
+		return Transfer{}, false, err
+	}
+	return t, true, nil
 }
 
 // endAbandoned ends uploads nothing was written to for abandonedAfter.

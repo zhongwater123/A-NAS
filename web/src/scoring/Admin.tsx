@@ -831,7 +831,7 @@ function NewBatchDialog({ onClose, onCreated }: { onClose: () => void; onCreated
                 </>
               }
             />
-            <MinimumNote />
+            <AnchorNote />
           </>
         )}
       </form>
@@ -1099,13 +1099,11 @@ function DimensionMaker({ onCancel, onMade }: { onCancel: () => void; onMade: (d
   );
 }
 
-function MinimumNote() {
+function AnchorNote() {
   return (
     <p className={styles.scNote}>
       <Info aria-hidden="true" />
       <span>
-        长边不足 2400 像素的照片不加入批次。
-        <br />
         参考照片放在照片文件夹的 <code>_锚点</code> 子文件夹里，文件名以 0–5 的参考分开头，如{" "}
         <code>3.5-湖边日落.jpg</code>。
       </span>
@@ -1115,7 +1113,7 @@ function MinimumNote() {
 
 // Why the import skipped files, as the batch page says it.
 const skipReasons: Record<ScoringBatch["import"]["skippedBy"][number]["reason"], string> = {
-  too_small: "长边不足 2400 像素",
+  too_small: "长边不足 2400 像素", // batches imported by earlier versions only
   unsupported_type: "格式不支持",
   undecodable: "无法解码",
   too_large: "太大",

@@ -1,0 +1,10 @@
+# Schemathesis makes requests from the contract (api/openapi.bundle.yaml) for
+# the test that asks the Product Service every operation
+# (internal/httpapi/automatic_test.go). A development tool: nothing of it
+# ships. `make test` installs what requirements.txt pins, each with its
+# hashes, into build/schemathesis. After a change here write that file again,
+# in this directory:
+#    uv pip compile --universal --generate-hashes --python-version 3.13 requirements.in -o requirements.txt
+# and run `make test`: the test reads the tool's requests, not its report, and
+# fails when the tool no longer asks an operation or gets other answers.
+schemathesis==4.34.4

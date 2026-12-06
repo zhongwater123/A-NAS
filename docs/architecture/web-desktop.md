@@ -15,8 +15,8 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
 | `desktop/` | 桌面外壳：窗口注册表 `apps.tsx`、窗口状态、`AppWindow`、程序坞、系统快捷栏、状态栏、桌面图标、通知、壁纸与屏保；外壳读取的接口在 `desktop/api.ts`，样式在 `desktop.module.css`（开机画面与根错误边界的兜底页也用它） |
 | 功能目录 | 每个应用窗口一个目录：`files`、`trash`、`settings`、`appcenter`、`docker`、`media`、`music`、`photos`、`backup`、`transfers`、`shares`、`assistant`、`family`、`todos`（家庭待办，另有外壳上的待办提醒）、`scoring`（可移除模块照片打分，模块未安装时不显示）、`workspace`（共享工作区，管理员加入的成员才显示；隔离框架里的辅助脚本在 `workspace/frame/`，由 `vite.frame.config.ts` 单独构建）；设置窗口的分区在 `settings/` 下（如 `settings/logs`、`settings/taskmanager`）；桌面上的 `feedback` |
 | 领域目录 | 不是窗口的领域：`auth`（登录与会话，登录画面的样式在 `auth.module.css`）、`people`（各账号的名字与头像）、`boot`（开机画面） |
-| `ui/` | 不认识任何功能的共享组件、钩子与样式：窗口内的对话框与提示（`feedback`）、家庭中心与待办共用的表单对话框（`modal`，挂到调用方给出的容器里）、列表行末的“更多操作”菜单（`RowMenu`）、按钮旁打开的卡片（`Popover`）与选项菜单（`Menu`，两者共用 `floating.module.css` 的卡片样式）、各功能留在桌面上的提示（`DeskNotice`，桌面把它们上下排开）、文件查看器的外框（`viewer`）、备份中心与回收站共用的工作区部件（`workspace`）、存进 localStorage 的状态（`useStoredState`）、窗口最小化时停止轮询（`useWindowShown`）、桌面是否按手机布局（`usePhoneLayout`）、列表行的点按与双击（`rowGestures`）、按需加载组件（`lazyCode`）。从功能移来的部件暂时保留原来的类名前缀 |
-| `lib/` | 不依赖 React 与接口的函数：容量、时间、纯日期与人民币金额的格式化，文件名与类型、剪贴板、读取拖入或选择的文件、只在窗口的滚动区内滚到某一项（`scroll`）、手指与鼠标的区分（`touch`；iOS 的长按 `longPress` 与开发用的 `touchSimulator` 按需加载）、照片横滑的阈值（`swipe`）、页面是否开在本机屏幕上、屏保是否盖住页面（`localConsole`） |
+| `ui/` | 不认识任何功能的共享组件、钩子与样式：窗口内的对话框与提示（`feedback`）、家庭中心与待办共用的表单对话框（`modal`，挂到调用方给出的容器里）、列表行末的“更多操作”菜单（`RowMenu`）、按钮旁打开的卡片（`Popover`）与选项菜单（`Menu`，两者共用 `floating.module.css` 的卡片样式）、各功能留在桌面上的提示（`DeskNotice`，桌面把它们上下排开）、文件查看器的外框（`viewer`）、备份中心与回收站共用的工作区部件（`workspace`）、存进 localStorage 的状态（`useStoredState`）、窗口最小化时停止轮询（`useWindowShown`）、每两秒读一次的快照（`useSnapshot`，状态栏与任务管理器用，窗口最小化时不读）与图表要的历史（`useHistory`）、桌面是否按手机布局（`usePhoneLayout`）、列表行的点按与双击（`rowGestures`）、按需加载组件（`lazyCode`）。从功能移来的部件暂时保留原来的类名前缀 |
+| `lib/` | 不依赖 React 与接口的函数：容量、时间、纯日期与人民币金额的格式化，文件名与类型、剪贴板、读取拖入或选择的文件、只在窗口的滚动区内滚到某一项（`scroll`）、手指与鼠标的区分（`touch`；iOS 的长按 `longPress` 与开发用的 `touchSimulator` 按需加载）、输入法的选词按键（`keys`）、照片横滑的阈值（`swipe`）、页面是否开在本机屏幕上、屏保是否盖住页面（`localConsole`） |
 | `test/` | 测试基础设施：按领域的请求处理器、测试数据与渲染帮助函数 |
 | `assets/` | 静态图片 |
 
@@ -42,6 +42,7 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
   - 拖动与缩放时，按下的标题栏或缩放角捕获指针（pointer capture），窗口自己跟随指针，松开后才告诉桌面；浏览器取消这次按压时窗口回到原处。
   - 窗口内容是 `memo` 组件。桌面给它的上下文 `WindowContext` 只放很少变化的东西，所以拖动、缩放与切换焦点不会重新渲染其他窗口。
   - 主机状态每次轮询都是新的。它与设置窗口的分区、待执行的存储计划一起放在 `SettingsStateContext` 中，只有设置窗口因它们重新渲染。
+- **最大化与全屏：** 标题栏的最大化只在页面内放大窗口，留出快捷栏与程序坞。在 `apps.tsx` 中登记了 `fullscreen` 的应用（照片打分）没有这种最大化：标题栏的按钮与双击改为浏览器全屏窗口内容；应用自己的全屏入口经 `useWindowFullscreen()` 用同一个开关、读同一个状态（`desktop/windowFullscreen.ts`），两边始终一致。
 - **打开与跳转：** 窗口之间只通过桌面的 `open(id, intent)` 通信，意图的类型在 `WindowIntentPayloads` 中，例如文件管理的某个文件夹、相册的某张照片。窗口按对象身份比较意图：每次请求都是新对象，所以再次请求同一个地方仍会生效。窗口处理完后把它处理的那个意图交给 `onIntentHandled(intent)`；桌面只在这个意图仍是最新的时才清除，所以晚到的旧请求不会抹掉新请求。被新请求取代的旧请求不交回。
 - **出错：** 错误边界来自 react-error-boundary。
   - 每个窗口有自己的边界，“重新打开”只重新挂载这一个窗口；
@@ -71,7 +72,8 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
 - **触屏：** `lib/touch.ts` 在 `<html>` 上标 `data-touch`，样式写 `:root[data-touch]`，代码用 `touchScreen()`，两边不各写媒体查询；它还记录每次按下是手指还是鼠标（`lastPointerWasTouch()`，按键会清掉）。
 - **手势：** 列表行用 `ui/rowGestures.ts`：鼠标单击选中、双击打开，手指点按就打开；能用鼠标拖动的行在触屏上不拖动（会抢走长按和滚动）。长按是 `contextmenu`，打开行菜单或进入多选，之后点按增减所选。安卓、Windows、ChromeOS 的浏览器长按自带 `contextmenu`，iOS Safari 没有，由只在 iOS 上加载的 `lib/longPress.ts` 补上并吞掉随后的那次点击。框选只给鼠标；只在悬停时出现的控件在触屏上要么常显，要么不接收点按。回收站的行菜单用 radix 的 `ContextMenu`（它自带触屏长按）；文件管理与音乐的行菜单还是手写的，迁移见 #672。查看照片的横滑用 `lib/swipe.ts` 的同一条阈值。
 - **输入框：** iOS Safari 遇到小于 16px 的输入框会在聚焦时放大整页，桌面不滚动，页面就停在被裁切的样子。`installTouchInput` 只在 iOS 上给 viewport 加 `maximum-scale=1`：聚焦不再放大，双指缩放仍可用；其他设备保持窗口自己的字号。
-- **选择文件：** 临时创建的 `<input type=file>` 要放进页面再点（`lib/pickedFiles.ts` 的 `chooseFiles`），否则 iOS Safari 可能不报告用户选了什么。
+- **选择文件：** 临时创建的 `<input type=file>` 要放进页面再点（`lib/pickedFiles.ts` 的 `chooseFiles`），否则 iOS Safari 可能不报告用户选了什么。选好之后，iPhone 要先把 iCloud 里的照片下载下来、可能还要转格式，才交给页面；这段时间选择器一直留在屏幕上，页面收不到任何消息，也盖不过它。相册在触屏上等页面重新可见或拿回焦点时才开始显示“正在读取所选的照片和视频…”（iPad 的选择器是弹出框，不能一打开就显示），`chooseFiles` 的 `onClosed`（文件交来或取消时）结束它；不支持 `cancel` 事件的旧浏览器取消后什么也不报，回到页面 10 秒内文件没来就不再显示；选择器打开 2 分钟后页面还没回来过，就不再等（iPadOS 16.4 以下点弹出框外面关掉它时，页面既不失焦也不隐藏，否则之后从别的应用切回来会凭空显示正在读取）。说明 iCloud 的那句提示只在 iOS 上出现。
+- **上传：** 相册的上传队列（`photos/uploads.tsx`）同时传 2 个，选多少张都排进队列。等待中的照片显示由 `photos/previews.ts` 一张一张画出的小图（长边 320px；PNG 画成 PNG，保留透明，其余画成 JPEG），不同时解码原图：一张 1200 万像素的照片解码后约 48 MB，几十张一起解码会卡住手机。进度每秒最多刷新 4 次。面板的“正在上传 3/20 张”按一轮计数（`useUploads` 的 `run`：从队列空闲后第一次加入算起，传完的也算；这一轮有过视频就按“项”计，列表里留着的、不属于这一轮的视频不算），不按列表剩下几项：相册、AI 聚合等视图传完一张就从列表移走。上传中又选了一批时，面板保留这一轮的进度，另起一行显示“正在读取新选的照片和视频…”。触屏上上传时提示不要离开页面、不要锁屏：手机会暂停后台网页，局域网的 HTTP 页面也用不了屏幕常亮。
 - **检查：** 开发服务器上的 `/phone.html` 按几种手机浏览器的可视区并排嵌入桌面，横竖屏可切换；它的“触屏”开关让桌面以 `?touch` 载入，开发构建因此加载 `lib/touchSimulator.ts`：标上 `data-touch`，鼠标点击按点按、按住半秒按长按处理。设备的构建不含这个模块。逐个窗口确认没有控件超出窗口、主要操作可点；真机至少各看一次 iPhone Safari 与安卓 Chrome。
 
 ## 样式
@@ -120,6 +122,7 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
 
 - 对话框、菜单、提示与悬浮卡片使用 Radix（`radix-ui` 已是依赖），封装后放在 `ui/` 中（[#268](https://github.com/zhongwater123/A-NAS/issues/268)）。
 - 功能不再自己实现焦点约束、Esc 与方向键。
+- 焦点可能在输入框中时，按键处理在响应 Enter、Esc 或方向键之前，先用 `lib/keys.ts` 的 `composing` 排除输入法的选词按键。否则用拼音选词时按下的 Enter 会提交、Esc 会关闭或取消。
 
 ## 格式化
 

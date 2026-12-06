@@ -15,16 +15,17 @@ type Direction = NonNullable<NonNullable<operations["listMemberShares"]["paramet
 const share = (shareId: string) => ({ params: { path: { shareId } } });
 
 export const listMembers = async () => (await call(client.GET("/api/v1/shares/members"))).items;
-export const listShares = (direction: Direction, offset = 0) =>
-  call(client.GET("/api/v1/shares", { params: { query: { direction, offset, limit: 100 } } }));
+export const listShares = (direction: Direction, offset = 0, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/shares", { params: { query: { direction, offset, limit: 100 } }, signal }));
 export const getShare = (shareId: string) => call(client.GET("/api/v1/shares/{shareId}", share(shareId)));
 export const viewShare = (shareId: string) => call(client.POST("/api/v1/shares/{shareId}/view", share(shareId)));
 export const createShare = (body: CreateMemberShare) => call(client.POST("/api/v1/shares", { body }));
 export const revokeShare = (shareId: string) => call(client.POST("/api/v1/shares/{shareId}/revoke", share(shareId)));
-export const listMessages = (shareId: string, recipientId: string, after = 0) =>
+export const listMessages = (shareId: string, recipientId: string, after = 0, signal?: AbortSignal) =>
   call(
     client.GET("/api/v1/shares/{shareId}/messages", {
       params: { path: { shareId }, query: { recipientId, after, limit: 100 } },
+      signal,
     }),
   );
 export const sendMessage = (shareId: string, body: { recipientId: string; requestId: string; text: string }) =>

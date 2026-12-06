@@ -1,66 +1,59 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, LockKeyhole, Send, X } from "lucide-react";
-import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
+import { APIError } from "../api/client";
 import { usePeople } from "../people/people";
 import { listMessages, type Message, markRead, requestKey, type Share, sendMessage } from "./api";
 import { Avatar, nameOf } from "./avatars";
 import { EmojiInput } from "./EmojiInput";
 import { clock, dayLabel, errorText, isActive, receipt } from "./format";
+import { threadKey } from "./queries";
 import { useShares } from "./SharesProvider";
 import styles from "./shares.module.css";
 
+const pollInterval = 3000;
+const noMessages: Message[] = [];
+interface Read {
+  shareId: string;
+  recipientId: string;
+  through: number;
+}
+
 // useThread keeps one private conversation of a share current. It runs while
 // the conversation is collapsed too, so the header can show the newest line.
+// Each conversation is a query of its own, so a switch to another recipient
+// never shows, or marks read, the previous one for a render.
 export function useThread(shareId: string, recipientId: string, visible = true) {
-  // Messages carry the conversation they came from, so a switch to another
-  // recipient never shows, or marks read, the previous one for a render.
-  const key = `${shareId}:${recipientId}`;
-  const [state, setState] = useState<{ key: string; messages: Message[] }>({ key: "", messages: [] });
-  const [error, setError] = useState("");
-  const [errorKey, setErrorKey] = useState(key);
-  if (errorKey !== key) {
-    setErrorKey(key);
-    setError("");
-  }
-  const [revision, setRevision] = useState(0);
-  const currentMessages = useEffectEvent(() => (state.key === key ? state.messages : []));
-  useEffect(() => {
-    if (!recipientId || !visible) return;
-    let stopped = false,
-      loading = false;
-    const poll = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const previous = currentMessages();
-        const collected: Message[] = [];
-        let after = previous.at(-1)?.id ?? 0;
-        while (!stopped) {
-          const page = (await listMessages(shareId, recipientId, after)).items ?? [];
-          const fresh = page.filter((message) => message.id > after);
-          collected.push(...fresh);
-          if (page.length < 100 || !fresh.length) break;
-          after = fresh[fresh.length - 1].id;
-        }
-        if (!stopped) {
-          setState({ key, messages: [...previous, ...collected] });
-          setError("");
-        }
-      } catch (error) {
-        if (!stopped) setError(errorText(error));
-      } finally {
-        loading = false;
+  const queries = useQueryClient();
+  const key = threadKey(shareId, recipientId);
+  const thread = useQuery({
+    queryKey: key,
+    // Each read asks only for what came after the last message held. With
+    // nothing new the list is equal to the last, which the query keeps, so
+    // nothing renders again.
+    queryFn: async ({ signal }) => {
+      const previous = queries.getQueryData<Message[]>(key) ?? noMessages;
+      const collected: Message[] = [];
+      let after = previous.at(-1)?.id ?? 0;
+      for (;;) {
+        const page = (await listMessages(shareId, recipientId, after, signal)).items ?? [];
+        const fresh = page.filter((message) => message.id > after);
+        collected.push(...fresh);
+        if (page.length < 100 || !fresh.length) break;
+        after = fresh[fresh.length - 1].id;
       }
-    };
-    void poll();
-    const timer = setInterval(() => void poll(), 3000);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-    };
-  }, [key, shareId, recipientId, revision, visible]);
-  const loaded = state.key === key;
-  return { messages: loaded ? state.messages : [], error, loaded, reload: () => setRevision((value) => value + 1) };
+      return [...previous, ...collected];
+    },
+    enabled: Boolean(recipientId) && visible,
+    refetchInterval: pollInterval,
+  });
+  return {
+    messages: thread.data ?? noMessages,
+    error: thread.error ? errorText(thread.error) : "",
+    loaded: thread.data !== undefined,
+    reload: () => void thread.refetch(),
+  };
 }
 export type Thread = ReturnType<typeof useThread>;
 
@@ -103,7 +96,6 @@ export function Conversation({
   const [atBottom, setAtBottom] = useState(true);
   const through = useRef(0);
   const attempt = useRef<{ text: string; key: string } | undefined>(undefined);
-  const [readError, setReadError] = useState("");
   const { messages } = thread;
   const sender = share.sender.id === context.userId;
   const active = context.active && documentVisible && visible;
@@ -114,19 +106,42 @@ export function Conversation({
     setRecipientBefore(recipientId);
     setText("");
     setSendError("");
-    setReadError("");
     setAtBottom(true);
   }
+  const { thread: setThread, refresh } = context;
+  // The read position the conversation shows now; an acknowledgement that a
+  // newer one replaced, or whose conversation closed, stops retrying.
+  const wanted = useRef<Read | undefined>(undefined);
+  const {
+    mutate: acknowledge,
+    failureReason: readFailure,
+    reset: forgetRead,
+  } = useMutation({
+    mutationFn: async (read: Read) => {
+      if (wanted.current === read) await markRead(read.shareId, read.recipientId, read.through);
+    },
+    // An acknowledgement lost to the connection or the server is sent again
+    // until it arrives, even when no new message comes to send it again; the
+    // server only moves the cursor on. One the server refused stays refused.
+    retry: (_, error) => !(error instanceof APIError && error.status >= 400 && error.status < 500),
+    retryDelay: pollInterval,
+    onSuccess: (_, read) => {
+      if (wanted.current !== read) return;
+      through.current = read.through;
+      refresh();
+    },
+  });
+  const readError = readFailure ? errorText(readFailure) : "";
   useEffect(() => {
     through.current = 0;
     attempt.current = undefined;
-  }, [recipientId]);
+    forgetRead();
+  }, [recipientId, forgetRead]);
   useEffect(() => {
     const change = () => setDocumentVisible(document.visibilityState !== "hidden");
     document.addEventListener("visibilitychange", change);
     return () => document.removeEventListener("visibilitychange", change);
   }, []);
-  const { thread: setThread, refresh } = context;
   useEffect(() => {
     setThread(active ? { id: share.id, recipientId } : undefined);
     return () => setThread(undefined);
@@ -136,23 +151,14 @@ export function Conversation({
     const last = messages[messages.length - 1].id;
     if (last <= through.current) return;
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-    let stopped = false;
     // React has committed the actual thread before its read cursor advances.
-    void markRead(share.id, recipientId, last)
-      .then(() => {
-        if (!stopped) {
-          through.current = last;
-          setReadError("");
-          refresh();
-        }
-      })
-      .catch((error) => {
-        if (!stopped) setReadError(errorText(error));
-      });
+    const read = { shareId: share.id, recipientId, through: last };
+    wanted.current = read;
+    acknowledge(read);
     return () => {
-      stopped = true;
+      if (wanted.current === read) wanted.current = undefined;
     };
-  }, [active, atBottom, messages, share.id, recipientId, refresh]);
+  }, [active, atBottom, messages, share.id, recipientId, acknowledge]);
   const send = async () => {
     if (busy || !text.trim() || !open) return;
     setBusy(true);

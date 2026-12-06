@@ -43,6 +43,9 @@ set -euo pipefail
 if [[ "${1:-}" != --inside ]]; then
   image=${1:-anas-systemd:trixie}
   repo=$(cd "$(dirname "$0")/.." && pwd)
+  # The image and the assistant runtime must match this checkout, or the test
+  # would run in an environment nobody built for it (scripts/check-system-test-env.sh).
+  bash "$repo/scripts/check-system-test-env.sh" --image "$image" || exit 2
   shopt -s nullglob
   products=("$repo"/build/packages/a-nas_*.deb)
   ((${#products[@]} == 1)) || { echo "build/packages needs exactly one a-nas package: run make packages" >&2; exit 2; }
@@ -639,6 +642,8 @@ check "systemd accepts every installed A-NAS unit" \
 check "the Host Agent writes its Samba configuration once it serves" \
   journal_wait 60 "$installed_at" 'data volume reconciled' -u anas-host-agent
 check "smbd then listens only on the loopback and SMB interface's addresses" smbd_listens_only_on_its_interfaces
+check "Samba disables SMB3 directory leases for changes made through Web files (#9)" \
+  test "$(testparm -s --parameter-name='smb3 directory leases' /etc/samba/smb.conf 2>/dev/null)" = No
 
 # --- Every service runs under its production unit (issue #38).
 # One unit per check: systemctl is-active A B succeeds when any of them is (#423).
@@ -1693,13 +1698,12 @@ check "a member nobody chose gets no batches" \
 check "a member cannot reach the module's administration" \
   test "$(status_of -b /tmp/alice.jar "$api/api/v1/modules/scoring/admin/batches")" = 403
 install -d "$data/spaces/shared/照片打分/第一批"
-# A photo to score has a longer side of at least 2400 pixels; the small one
-# is skipped.
+# Photos of any size are scored, a small one too.
 python3 - "$data/spaces/shared/照片打分/第一批/a.png" <<'PY'
 import struct, sys, zlib
 def chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-width, height = 2400, 1600
+width, height = 64, 48
 row = bytes(value for x in range(width) for value in (x % 256, (x * 3) % 256, 96))
 png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
 png += chunk(b"IDAT", zlib.compress(b"".join(b"\x00" + row for _ in range(height)))) + chunk(b"IEND", b"")
@@ -1713,12 +1717,12 @@ scoring_batch=$(curl -fsS -b /tmp/owner.jar -H "X-CSRF-Token: $owner_csrf" -H 'C
 scoring_open() {
   for _ in $(seq 1 30); do
     curl -fsS -b /tmp/owner.jar "$api/api/v1/modules/scoring/admin/batches" |
-      jq -e '.items[0].state == "open" and .items[0].photos == 1 and .items[0].import.skippedBy == [{"reason":"too_small","count":1}]' >/dev/null && return 0
+      jq -e '.items[0].state == "open" and .items[0].photos == 2 and .items[0].import.skippedBy == []' >/dev/null && return 0
     sleep 1
   done
   return 1
 }
-check "the module imports a folder of 照片打分 as a batch, skipping a photo too small to score" scoring_open
+check "the module imports a folder of 照片打分 as a batch, small photos too" scoring_open
 check "an administrator chooses a member as rater" \
   test "$(status_of -X PUT -b /tmp/owner.jar -H "X-CSRF-Token: $owner_csrf" "$api/api/v1/modules/scoring/admin/raters/$alice_user")" = 204
 scoring_claim=$(curl -fsS -b /tmp/alice.jar -X POST -H "X-CSRF-Token: $alice_csrf" \

@@ -1,10 +1,23 @@
-import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo } from "react";
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { chooseFiles } from "../lib/pickedFiles";
+import { touchScreen } from "../lib/touch";
 import type { useToasts } from "../ui/feedback";
 import type { PhotoLibrary } from "./api";
 import { type Caller, canEditAlbum, libraryName, libraryOf, liveVideoHint, type Place, placeLibrary } from "./model";
 import { type UploadSummary, type UploadTarget, useUploads } from "./uploads";
+
+// How long the page waits, once back from the picker, for the files or a
+// cancel before it stops saying it is reading: an iPhone keeps its picker up
+// until the files are ready, so they follow at once, and a browser without the
+// cancel event never says the pick was cancelled.
+export const readingGivesUpAfter = 10_000;
+// How long after the picker opens a return to the page still counts as coming
+// back from it. A browser without the cancel event, with a popover put away
+// without the page losing focus or hiding (an iPad below iPadOS 16.4), never
+// says the pick is over; the next return from another app would otherwise show
+// the tray reading for nothing.
+export const pickerWatchedFor = 2 * 60_000;
 
 interface Options {
   place?: Place;
@@ -75,7 +88,41 @@ export function usePlaceUploads({ place, caller, mine, viewingLibrary, toast, se
   useEffect(() => {
     if (place?.kind !== "timeline" && uploadItems.some((item) => item.state === "done")) pruneUploads();
   }, [uploadItems, place, pruneUploads]);
+  // reading: the page is back from a phone's picker (it shows again or takes
+  // the focus back) and the files have not come yet. It starts only then, not
+  // as the picker opens: an iPad's picker is a popover the tray would show
+  // behind. A computer hands files over at once.
+  const [reading, setReading] = useState(false);
+  const watching = useRef<AbortController | undefined>(undefined);
+  const stopReading = useCallback(() => {
+    watching.current?.abort();
+    watching.current = undefined;
+    setReading(false);
+  }, []);
+  useEffect(() => () => watching.current?.abort(), []);
   const pickFiles = () => {
+    stopReading();
+    if (touchScreen()) {
+      const watch = new AbortController();
+      watching.current = watch;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const giveUp = setTimeout(() => {
+        if (watching.current === watch && !timer) stopReading();
+      }, pickerWatchedFor);
+      watch.signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        clearTimeout(giveUp);
+      });
+      const back = () => {
+        if (document.visibilityState === "hidden" || timer) return;
+        setReading(true);
+        timer = setTimeout(() => {
+          if (watching.current === watch) stopReading();
+        }, readingGivesUpAfter);
+      };
+      window.addEventListener("focus", back, { signal: watch.signal });
+      document.addEventListener("visibilitychange", back, { signal: watch.signal });
+    }
     chooseFiles(
       {
         accept:
@@ -85,8 +132,9 @@ export function usePlaceUploads({ place, caller, mine, viewingLibrary, toast, se
       (files) => {
         if (uploadTarget) uploads.add(files, uploadTarget);
       },
+      stopReading,
     );
   };
 
-  return { uploadTarget, uploads, pending, pickFiles };
+  return { uploadTarget, uploads, pending, pickFiles, reading, stopReading };
 }

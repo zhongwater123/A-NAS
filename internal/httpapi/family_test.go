@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"net/textproto"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
 	"github.com/zhongwater123/A-NAS/internal/httpapi"
 	"github.com/zhongwater123/A-NAS/internal/photos"
+	"github.com/zhongwater123/A-NAS/internal/serviceproxy"
 )
 
 // decode reads a JSON answer into target.
@@ -27,6 +29,25 @@ func decode(t *testing.T, body *bytes.Buffer, target any) {
 	t.Helper()
 	if err := json.Unmarshal(body.Bytes(), target); err != nil {
 		t.Fatalf("decode %s: %v", body.String(), err)
+	}
+}
+
+// sendUnreadableParts sends, as the client, multipart/form-data bodies that
+// cannot be read, and fails unless the answer is that the request is not
+// valid: one whose first part has a header line that is none, and one that
+// breaks off inside its file. The contract does not allow such a request, so
+// it does not go through do, which checks the request too.
+func sendUnreadableParts(t *testing.T, c *contractClient, method, path string) {
+	t.Helper()
+	for name, body := range map[string]string{
+		"a header line that is none": "--x\r\nnot a header\r\n\r\nvalue\r\n--x--\r\n",
+		"ends inside the file":       "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.m4a\"\r\nContent-Type: audio/mp4\r\n\r\nval",
+	} {
+		recorder := httptest.NewRecorder()
+		c.handler.ServeHTTP(recorder, c.request(method, path, body, map[string]string{"Content-Type": "multipart/form-data; boundary=x"}))
+		if recorder.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s %s (%s) = %d %s, want 422", method, path, name, recorder.Code, recorder.Body)
+		}
 	}
 }
 
@@ -123,6 +144,9 @@ func TestFamilyCenterKeepsToTheContract(t *testing.T) {
 	owner.do(http.MethodPatch, babyPath, `{"name":"小米粒","sex":"female","birthDate":"2026-03-15","version":1}`, nil, http.StatusConflict)
 	body, contentType := multipartFile(t, "avatar.png", tinyPNG(t))
 	owner.do(http.MethodPut, babyPath+"/avatar", body, map[string]string{"Content-Type": contentType}, http.StatusOK)
+	// A body that cannot be read as parts is a request that is not valid: it
+	// was answered as a failure of the server (500) until 2026-12-02.
+	sendUnreadableParts(t, owner, http.MethodPut, babyPath+"/avatar")
 	alice.do(http.MethodGet, babyPath+"/avatar", "", nil, http.StatusOK)
 	owner.do(http.MethodDelete, babyPath+"/avatar", "", nil, http.StatusOK)
 	alice.do(http.MethodGet, babyPath+"/avatar", "", nil, http.StatusNotFound)
@@ -201,6 +225,7 @@ func TestFamilyCenterKeepsToTheContract(t *testing.T) {
 	alice.do(http.MethodGet, "/api/v1/family/records/"+recording.ID+"/audio", "", map[string]string{"Range": "bytes=0-9"}, http.StatusPartialContent)
 	body, contentType = familyForm(t, nil, "clip.mp4", "video/mp4", []byte("not audio"))
 	alice.do(http.MethodPost, babyPath+"/recordings", body, map[string]string{"Content-Type": contentType}, http.StatusUnprocessableEntity)
+	sendUnreadableParts(t, alice, http.MethodPost, babyPath+"/recordings")
 
 	// The desktop tells each member once.
 	var hints struct {
@@ -274,5 +299,7 @@ func familyAPI(t *testing.T, dir string, users *accounts.Service, photoAPI http.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	return familyapi.New(store, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	// As development serves it: the family service's headers, such as a
+	// screen's device token, arrive as they would over its socket.
+	return serviceproxy.Local(familyapi.New(store, slog.New(slog.NewTextHandler(io.Discard, nil)), nil))
 }

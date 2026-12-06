@@ -6,6 +6,11 @@ name: Fuzz
 # into the package's testdata/fuzz/<target>/ so that `go test` keeps checking
 # it. Like the weekly vulnerability check, this is never a required check:
 # other pull requests do not run it.
+#
+# No Go cache: setup-go's, keyed by go.sum alone, is a copy that only this
+# weekly run reads, and an entry unread for a week is dropped. On 2026-12-02
+# this run and the vulnerability check kept alive two caches the old CI jobs
+# had saved on 2026-11-26 (1.2 GB of the repository's 10 GB).
 on:
   schedule:
     - cron: "41 3 * * 6" # Saturdays 03:41 UTC
@@ -33,7 +38,7 @@ jobs:
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: .go-version
-          cache: true
+          cache: false
 
       # go test -list prints a package's matching tests, then "ok <package>".
       - name: List each package's fuzz targets
@@ -70,7 +75,7 @@ jobs:
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: .go-version
-          cache: true
+          cache: false
 
       - name: Fuzz for five minutes
         run: go test -run='^$' -fuzz="^${TARGET}\$" -fuzztime=5m "$PACKAGE"

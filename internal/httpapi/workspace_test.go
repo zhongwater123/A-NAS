@@ -3,8 +3,11 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"io"
@@ -374,6 +377,7 @@ func TestAnAgentMovesWholePagesThroughOneTimeLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
+	var said string
 	link := func(tool string, arguments map[string]any) string {
 		t.Helper()
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: arguments})
@@ -381,6 +385,7 @@ func TestAnAgentMovesWholePagesThroughOneTimeLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := result.Content[0].(*mcp.TextContent).Text
+		said = text
 		match := curlLink.FindStringSubmatch(text)
 		if match == nil || !strings.HasPrefix(match[1], server.URL) {
 			t.Fatalf("%s gave no link at the agent's address: %s", tool, text)
@@ -417,8 +422,20 @@ func TestAnAgentMovesWholePagesThroughOneTimeLinks(t *testing.T) {
 		answer, _ := io.ReadAll(response.Body)
 		return response.StatusCode, string(answer)
 	}
-	if status, answer := put(upload, []byte("<title>新版式</title>")); status != http.StatusCreated || !strings.Contains(answer, `"version":2`) {
-		t.Fatalf("upload = %d %s", status, answer)
+	// The agent is told where the new version will open and to check what
+	// was stored against its file. A whole page records nothing of what
+	// changed, so the answer promises no marks.
+	if want := server.URL + workspace.PageTabPath + page.ID + "?version=2"; !strings.Contains(said, want) || !strings.Contains(said, "sha256") ||
+		strings.Contains(said, "change marked") {
+		t.Fatalf("the upload's answer lacks %s or the check, or promises marks: %s", want, said)
+	}
+	rewrite := []byte("<title>新版式</title>")
+	sum := sha256.Sum256(rewrite)
+	status, answer := put(upload, rewrite)
+	for _, want := range []string{`"version":2`, `"sha256":"` + hex.EncodeToString(sum[:]) + `"`, fmt.Sprintf(`"size":%d`, len(rewrite)), `"savedAt":"`} {
+		if status != http.StatusCreated || !strings.Contains(answer, want) {
+			t.Fatalf("upload = %d %s, lacking %s", status, answer, want)
+		}
 	}
 	stale := link("workspace_upload", map[string]any{"page": page.ID, "base_version": 1, "note": "又一版"})
 	if status, answer := put(stale, []byte("<title>又一版</title>")); status != http.StatusConflict || !strings.Contains(answer, "page_changed") {

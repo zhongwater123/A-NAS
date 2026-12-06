@@ -407,6 +407,10 @@ type Service struct {
 	passwordCost PasswordCost
 	passwords    *passwordWork
 	signIns      signInFailures
+	// deviceTokens counts refused e-ink screen tokens apart from signIns: a
+	// screen is another device than the family's browsers behind the same
+	// address, and neither may make the other wait.
+	deviceTokens signInFailures
 	sessions     sessionMemory
 	// deletionDelay is Options.DeletionDelay; deletionWake tells
 	// RunDeletions that a deletion was asked for or cancelled.

@@ -50,29 +50,33 @@ type contractClient struct {
 	forwardedFor string
 }
 
+// request makes a request of the client: its session, CSRF token and
+// address, a body declared JSON unless headers say otherwise.
+func (c *contractClient) request(method, path, body string, headers map[string]string) *http.Request {
+	request := httptest.NewRequest(method, "http://127.0.0.1:8080"+path, strings.NewReader(body))
+	if c.cookie != nil {
+		request.AddCookie(c.cookie)
+	}
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if method != http.MethodGet && c.csrf != "" {
+		request.Header.Set("X-CSRF-Token", c.csrf)
+	}
+	if c.forwardedFor != "" {
+		request.Header.Set("X-Forwarded-For", c.forwardedFor)
+	}
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
+	return request
+}
+
 // do sends a request, checks its status and validates request and response
 // against the OpenAPI contract.
 func (c *contractClient) do(method, path, body string, headers map[string]string, want int) *httptest.ResponseRecorder {
 	c.t.Helper()
-	newRequest := func() *http.Request {
-		request := httptest.NewRequest(method, "http://127.0.0.1:8080"+path, strings.NewReader(body))
-		if c.cookie != nil {
-			request.AddCookie(c.cookie)
-		}
-		if body != "" {
-			request.Header.Set("Content-Type", "application/json")
-		}
-		if method != http.MethodGet && c.csrf != "" {
-			request.Header.Set("X-CSRF-Token", c.csrf)
-		}
-		if c.forwardedFor != "" {
-			request.Header.Set("X-Forwarded-For", c.forwardedFor)
-		}
-		for name, value := range headers {
-			request.Header.Set(name, value)
-		}
-		return request
-	}
+	newRequest := func() *http.Request { return c.request(method, path, body, headers) }
 	recorder := httptest.NewRecorder()
 	c.handler.ServeHTTP(recorder, newRequest())
 	if recorder.Code != want {

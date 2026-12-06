@@ -45,11 +45,15 @@ type Selected = { picked: Picked; version: number; state: "saving" | "saved" | "
 // own screen's way back to the desktop.
 export function PageView({
   pageId,
+  opening,
   userId,
   onGone,
   onClose,
 }: {
   pageId: string;
+  // opening is the version a link asked for: an agent's receipt names the
+  // version it saved, shown with what that save changed marked.
+  opening?: number;
   userId: string;
   onGone: () => void;
   onClose?: () => void;
@@ -71,7 +75,8 @@ export function PageView({
     const latest = page.latest;
     setSeen(latest.version);
     if (seen === 0) {
-      setLoad({ version: latest.version });
+      const asked = page.versions.find((item) => item.version === opening);
+      setLoad(asked ? { version: asked.version, highlight: asked.changed } : { version: latest.version });
     } else if (latest.savedBy.id === userId) {
       setIncoming(undefined);
       setLoad({ version: latest.version, highlight: changedFrom(latest, load?.version), scroll: scrollY });

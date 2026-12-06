@@ -2,7 +2,9 @@ package httpjson_test
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -91,6 +93,53 @@ func TestReadAnswersARefusedBody(t *testing.T) {
 		}
 		if recorder.Code != want {
 			t.Errorf("Read(%q) = %d %s, want %d", body, recorder.Code, recorder.Body.String(), want)
+		}
+	}
+}
+
+// A multipart body that cannot be read is the sender's doing, wherever
+// reading it fails: at the next part, or inside a part a service reads.
+func TestPartsTellABodyThatCannotBeReadAsTheSenders(t *testing.T) {
+	const part = "--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n"
+	tests := []struct {
+		name, contentType, body string
+		want                    error
+	}{
+		{name: "whole", body: part + "value\r\n--x--\r\n"},
+		{name: "a last boundary that is not marked last", body: part + "value\r\n--x"},
+		{name: "not multipart", contentType: "application/json", body: `{}`, want: httpjson.ErrInvalid},
+		{name: "a header line that is none", body: "--x\r\nnot a header\r\n\r\nvalue\r\n--x--\r\n", want: httpjson.ErrInvalid},
+		{name: "ends inside a part", body: part + "val", want: httpjson.ErrInvalid},
+		{name: "over the limit", body: part + strings.Repeat("v", 64) + "\r\n--x--\r\n", want: httpjson.ErrTooLarge},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(test.body))
+			r.Header.Set("Content-Type", cmp.Or(test.contentType, "multipart/form-data; boundary=x"))
+			r.Body = http.MaxBytesReader(httptest.NewRecorder(), r.Body, 96)
+			err := readParts(r)
+			if !errors.Is(err, test.want) {
+				t.Fatalf("reading the parts = %v, want %v", err, test.want)
+			}
+		})
+	}
+}
+
+func readParts(r *http.Request) error {
+	parts, err := httpjson.MultipartReader(r)
+	if err != nil {
+		return err
+	}
+	for {
+		part, err := parts.NextPart()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(io.Discard, part); err != nil {
+			return err
 		}
 	}
 }

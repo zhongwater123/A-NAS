@@ -32,7 +32,7 @@ export const recordPointer = (type: string) => {
 
 // iOS and iPadOS Safari fire no contextmenu after a long press and zoom into
 // small text fields; iPadOS calls itself a Mac with a touch screen.
-const isIOS = () =>
+export const isIOS = () =>
   /iP(hone|ad|od)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 export function installTouchInput() {

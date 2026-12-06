@@ -70,10 +70,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # With the parent of a pull request's merge commit, which is its base
+      # branch: scripts/contract-lists.sh compares the contract's lists with it.
       - name: Check out repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       # Go's module and build caches come from the step after this one, not
       # from setup-go. Its key is the hash of go.sum alone: it saved a cache
@@ -143,15 +146,24 @@ jobs:
             sudo apt-get install -y --no-install-recommends ffmpeg file
           fi
 
+      # E-ink screens draw with Noto Sans CJK, which the a-nas-host package
+      # depends on; internal/eink's tests fail without it.
+      - name: Install the e-ink screens' font
+        if: ${{ needs.scope.outputs.docs-only != 'true' }}
+        run: |
+          if [ ! -f /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fi
+
+      # No npm cache: with none, npm ci in web/ took 6–9 seconds against 6
+      # with one (2026-12-02), while every pull request that changed a lockfile
+      # saved its own 106 MB copy that nothing else could restore.
       - name: Set up Node.js
         if: ${{ needs.scope.outputs.docs-only != 'true' }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            web/package-lock.json
-            tools/openapi/package-lock.json
 
       # The runner's ShellCheck is older and judges differently; this is the
       # release the Makefile names, checked against its published SHA-256.
@@ -213,6 +225,7 @@ jobs:
         if: ${{ needs.scope.outputs.docs-only != 'true' }}
         env:
           ANAS_QDRANT_REQUIRED: "1"
+          ANAS_EINK_FONTS_REQUIRED: "1"
           ANAS_MONTAGE_PYTHON: python3
           GH_TOKEN: ${{ github.token }}
         run: make check CHECK_FLAGS=
@@ -282,11 +295,19 @@ jobs:
       - name: Fetch the pinned Qdrant server
         run: scripts/fetch-qdrant.sh
 
+      - name: Install the e-ink screens' font
+        run: |
+          if [ ! -f /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fi
+
       # No Node.js: make race-test leaves out internal/webui, the one package
       # that needs the built Web assets.
       - name: Run the Go tests with the race detector
         env:
           ANAS_QDRANT_REQUIRED: "1"
+          ANAS_EINK_FONTS_REQUIRED: "1"
           ANAS_MONTAGE_PYTHON: python3
         run: make race-test
 
@@ -333,12 +354,11 @@ jobs:
           key: go-system-${{ hashFiles('.go-version') }}-${{ steps.go-day.outputs.day }}
           restore-keys: go-system-${{ hashFiles('.go-version') }}-
 
+      # No npm cache, as in Project checks above.
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: web/package-lock.json
 
       # Assembling the image with debootstrap took two of the job's six
       # minutes. A cached image serves until its build script changes, or for
@@ -346,7 +366,7 @@ jobs:
       # week every run tests against the same packages.
       - name: Name the cached Debian 13 systemd image
         id: image
-        run: echo "key=system-test-image-$(date -u +%G-W%V)-${{ hashFiles('scripts/build-system-test-image.sh', 'deploy/debian/a-nas-host/DEBIAN/control', 'deploy/debian/a-nas-docker-policy/DEBIAN/control', 'deploy/upstream/packages.json') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=system-test-image-$(scripts/system-test-image-key.sh)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Debian 13 systemd image
         id: image-cache
@@ -361,13 +381,18 @@ jobs:
 
       - name: Build the Debian 13 systemd image
         if: ${{ steps.image-cache.outputs.cache-hit != 'true' }}
-        run: |
-          scripts/build-system-test-image.sh anas-systemd:trixie debian:bookworm
-          docker save --output "$RUNNER_TEMP/anas-systemd.tar" anas-systemd:trixie
+        run: scripts/build-system-test-image.sh anas-systemd:trixie debian:bookworm
 
-      # Saved at once, so that a failing test does not discard the image.
+      # Only main saves the image, at once, so that a failing test does not
+      # discard it. A pull request that changes what the key hashes rebuilds
+      # the image on each run: its own copy (390 MB) could serve no other pull
+      # request, and two such pull requests held four of them on 2026-12-02.
+      - name: Export the Debian 13 systemd image for the cache
+        if: ${{ steps.image-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
+        run: docker save --output "$RUNNER_TEMP/anas-systemd.tar" anas-systemd:trixie
+
       - name: Cache the Debian 13 systemd image
-        if: ${{ steps.image-cache.outputs.cache-hit != 'true' }}
+        if: ${{ steps.image-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/anas-systemd.tar

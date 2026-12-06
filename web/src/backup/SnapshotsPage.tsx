@@ -506,7 +506,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
               className={`${styles.bkEntry}${selected === entry.id ? ` ${styles.selected}` : ""}`}
               {...rowGestures({ open: () => open(entry), select: () => setSelected(entry.id) })}
               onKeyDown={(event) => {
-                if (event.key === "Enter") open(entry);
+                if (event.key === "Enter" && event.target === event.currentTarget) open(entry);
               }}
             >
               <span role="gridcell" className={styles.bkEntryName}>

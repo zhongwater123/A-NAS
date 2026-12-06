@@ -1086,12 +1086,8 @@
 }
 
 /* In the desktop's phone layout (data-phone on its <main>) the rail is a bar
-   along the bottom; the panel fills the space above it. Windows fill the
-   screen there too, so the button would sit on top of their content: it
-   shows only while no window does (data-window-shown). */
-:global(main[data-phone][data-window-shown]) .fb-fab {
-  display: none;
-}
+   along the bottom; the panel fills the space above it. The button hides
+   behind windows there (feedbackButton.module.css). */
 :global(main[data-phone]) .fb-panel {
   top: 8px;
   right: 8px;

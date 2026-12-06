@@ -138,7 +138,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
   const viewingLibrary = sideLibrary?.viewing ? sideLibrary : undefined;
   const readOnlyPlace = Boolean(viewingLibrary);
 
-  const { uploadTarget, uploads, pending, pickFiles } = usePlaceUploads({
+  const { uploadTarget, uploads, pending, pickFiles, reading, stopReading } = usePlaceUploads({
     place,
     caller,
     mine,
@@ -437,7 +437,14 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           pickSearchImage={pickSearchImage}
         />
         {toastElement}
-        <UploadTray items={uploads.items} onRetry={uploads.retry} onClear={uploads.clear} />
+        <UploadTray
+          items={uploads.items}
+          run={uploads.run}
+          reading={reading}
+          onRetry={uploads.retry}
+          onClear={uploads.clear}
+          onStopReading={stopReading}
+        />
       </main>
 
       {dragging && <DropOverlay target={uploadTarget} search={Boolean(imageOver)} />}

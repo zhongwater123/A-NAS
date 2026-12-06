@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import audioFormats from "../../../internal/mediatype/audio-formats.json";
 import { fileCategory, fileTypeLabel, isTextPreviewable, isVideoFile } from "./fileTypes";
 
 describe("file categories", () => {
@@ -11,6 +12,14 @@ describe("file categories", () => {
     expect(fileTypeLabel("g.Zip")).toBe("ZIP 文件");
     expect(fileTypeLabel("noext")).toBe("文件");
   });
+});
+
+it("calls every format the music library indexes audio, in any case", () => {
+  for (const extension of Object.keys(audioFormats)) {
+    expect(fileTypeLabel(`recording${extension}`)).toBe("音频");
+    expect(fileTypeLabel(`recording${extension.toUpperCase()}`)).toBe("音频");
+  }
+  expect(fileCategory("recording.opus.zip")).toBe("archive");
 });
 
 describe("video files", () => {

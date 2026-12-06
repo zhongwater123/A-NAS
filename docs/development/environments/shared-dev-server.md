@@ -1,6 +1,6 @@
 # 共享开发服务器
 
-更新时间：2026-11-26
+更新时间：2026-12-01
 
 完整门禁（`make check-steps`）、`make race-test`、系统测试和长时间的评估，默认放到共享开发服务器上运行。只跑一个 Go 包或几个 vitest 文件、Fake 预览这类小范围的事，留在本机。服务器比开发机大得多，几个会话的门禁也能同时跑；本机 WSL 只在服务器连不上时作为备用（[check-in-wsl](../../../.agents/skills/check-in-wsl/SKILL.md)）。
 
@@ -20,6 +20,7 @@
 | 资源 | 24 个 CPU、27 GiB 内存，多个开发者共用 |
 | 工具链 | 由 `/etc/profile.d/anas-toolchain.sh` 加入 `PATH`：Go 1.27.4、Node 26.9.0，Python 3.13 工具链 `/opt/anas/ai-tools`（带 NumPy 与 Pillow，门禁里的剪辑 Worker 测试会运行），以及 lychee、ruff、pip-audit 等门禁工具 |
 | Docker | 所有开发账号都在 `docker` 组，可以跑系统测试；`docker` 组等同 root，只用它跑自己的容器 |
+| KVM | 没有 `/dev/kvm`（2026-12-01 核对），所以 `make image-test` 的虚拟机起不来，虽然 `anas-gate` 为它留了独占槽位：镜像测试在有 `/dev/kvm` 的机器上跑，例如[开发机 B](windows.md#开发机-bda-nas) 的 WSL |
 | 门禁包装 | `anas-gate <make 目标…>`：全机共用 3 个槽位；`system-test`、`root-integration-test`、`image-test`、`release-key-test`、`image`、`release` 独占全部槽位。当前占用写在 `/opt/anas/lock/anas-gate.holder` |
 | 辅助命令 | `anas-clean`（清理 `~/src/*/build` 与门禁副本目录 `~/anas-check`）、`anas-batch`（在可被抢占的低优先级 slice 中运行重任务）、`anas-images`（系统测试共享镜像的状态）、`anas-usage`（谁在用多少资源） |
 

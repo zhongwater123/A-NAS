@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -546,6 +547,28 @@ func TestPlaylistsBelongToTheirMember(t *testing.T) {
 	}
 	if playlist, err = f.library.AddToPlaylist(f.ctx, f.admin, playlist.ID, []string{a, b, a}); err != nil || len(playlist.TrackIDs) != 3 {
 		t.Fatalf("add = %+v, %v", playlist, err)
+	}
+	empty, err := f.library.CreatePlaylist(f.ctx, f.admin, "Empty", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lists, err := f.library.Playlists(f.ctx, f.admin)
+	if err != nil || len(lists) != 2 {
+		t.Fatalf("list = %+v, %v", lists, err)
+	}
+	for _, list := range lists {
+		switch list.ID {
+		case empty.ID:
+			if list.TrackIDs == nil || len(list.TrackIDs) != 0 {
+				t.Fatalf("empty playlist tracks = %#v", list.TrackIDs)
+			}
+		case playlist.ID:
+			if !slices.Equal(list.TrackIDs, []string{a, b, a}) {
+				t.Fatalf("tracks out of order: %v", list.TrackIDs)
+			}
+		default:
+			t.Fatalf("unexpected playlist: %s", list.ID)
+		}
 	}
 	name, order := "Evening", []string{b, a}
 	if playlist, err = f.library.UpdatePlaylist(f.ctx, f.admin, playlist.ID, music.PlaylistChange{Name: &name, TrackIDs: &order}); err != nil || playlist.Name != "Evening" || playlist.TrackIDs[0] != b {

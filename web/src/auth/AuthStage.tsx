@@ -1,7 +1,6 @@
 import { CircleAlert, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { type InputHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
-import { bootSplashShowing } from "../boot/BootSplash";
 import { startIdentLockup } from "../boot/bootIdent";
 import { formatClock, formatDate } from "../lib/time";
 import styles from "./auth.module.css";
@@ -20,7 +19,7 @@ export function AuthStage({ children }: { children: ReactNode }) {
   const lockupRef = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const sky = skyRef.current && startMeteorShower(skyRef.current);
-    const lockup = lockupRef.current && startIdentLockup(lockupRef.current, bootSplashShowing);
+    const lockup = lockupRef.current && startIdentLockup(lockupRef.current);
     const shown =
       stageRef.current && typeof IntersectionObserver !== "undefined"
         ? new IntersectionObserver(([entry]) => {

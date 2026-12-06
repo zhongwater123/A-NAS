@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import { APIError } from "../api/client";
-import { accountErrorText, nicknameProblem, passwordProblem, usernameProblem } from "./accountRules";
+import {
+  accountErrorText,
+  keepCanonicalUsername,
+  nicknameProblem,
+  passwordProblem,
+  usernameProblem,
+} from "./accountRules";
 
 describe("account rules", () => {
   it("take the names the NAS takes", () => {
@@ -14,6 +20,21 @@ describe("account rules", () => {
     for (const name of ["Shared", "homes", "global", "printers", "a-nas", "a-nas-photos", "app-memos"]) {
       expect(usernameProblem(name), name).toMatch(/留给系统/);
     }
+  });
+
+  it("keep an account name as the NAS stores it while it is typed", () => {
+    const input = document.createElement("input");
+    const typed = (value: string, caret = value.length) => {
+      input.value = value;
+      input.setSelectionRange(caret, caret);
+      keepCanonicalUsername({ currentTarget: input } as Parameters<typeof keepCanonicalUsername>[0]);
+      return [input.value, input.selectionStart];
+    };
+    expect(typed(" Owner ")).toEqual(["owner", 5]);
+    // A letter typed in the middle keeps the caret after it.
+    expect(typed("alIce", 3)).toEqual(["alice", 3]);
+    expect(typed("al ice", 3)).toEqual(["alice", 2]);
+    expect(typed("bob_2")).toEqual(["bob_2", 5]);
   });
 
   it("count password characters as the NAS does", () => {

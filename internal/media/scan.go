@@ -404,22 +404,15 @@ func sidecar(byName map[string]files.TreeEntry, names ...string) (files.TreeEntr
 }
 
 func imageNames(stems ...string) []string {
-	var names []string
-	for _, stem := range stems {
-		for extension := range imageExtensions {
+	// Each extension in the order a scan prefers it, then each stem in order,
+	// so the same files give the same choice.
+	names := make([]string, 0, len(imageExtensions)*len(stems))
+	for _, extension := range imageExtensions {
+		for _, stem := range stems {
 			names = append(names, stem+extension)
 		}
 	}
-	// Map order is random; keep .jpg first for stable choices.
-	ordered := make([]string, 0, len(names))
-	for _, preferred := range []string{".jpg", ".jpeg", ".png", ".webp"} {
-		for _, name := range names {
-			if strings.HasSuffix(name, preferred) {
-				ordered = append(ordered, name)
-			}
-		}
-	}
-	return ordered
+	return names
 }
 
 func (s *Service) classify(ctx context.Context, actor accounts.User, library libraryRow, video *scannedVideo, directory, rootName string,

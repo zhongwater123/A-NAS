@@ -2,7 +2,10 @@
 # Prints the Debian version of the product built from a commit (ADR 0034).
 #
 # - A release tag on the commit gives the release's version: v1.0.2 is 1.0.2,
-#   v1.0.1-rc.7 is 1.0.1~rc.7, which Debian sorts before 1.0.1.
+#   v1.0.1-rc.7 is 1.0.1~rc.7, which Debian sorts before 1.0.1. A commit
+#   with several, such as a tested candidate tagged again as the release
+#   (v1.0.2-rc.1 and v1.0.2), takes the newest as dpkg ranks them, whatever
+#   the builder's Git versionsort.suffix; later builds count from it.
 # - A commit after a release tag vX.Y.Z is a development build of the next
 #   patch release: X.Y.(Z+1)~dev<date>.<n>+g<commit>, before that release
 #   and before its candidates (~dev sorts before ~rc).
@@ -26,11 +29,25 @@ debian_of_tag() {
   printf '%s%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]:+~${BASH_REMATCH[3]}}"
 }
 
-# dev_version TAG DATE N COMMIT: a development build N first-parent commits
-# after TAG.
+# newest_release COMMIT: the Debian version of COMMIT's newest release tag,
+# or nothing when it has none; it fails when dpkg cannot rank two of them.
+newest_release() {
+  local tag version newest=
+  while read -r tag; do
+    version=$(debian_of_tag "$tag") || continue
+    if [[ -n $newest ]]; then
+      dpkg --compare-versions "$version" gt "$newest" ||
+        { (($? == 1)) && continue; echo "release-version: dpkg cannot rank $version and $newest" >&2; exit 1; }
+    fi
+    newest=$version
+  done < <(git -C "$repo" tag --points-at "$1" --list 'v[0-9]*')
+  [[ -z $newest ]] || echo "$newest"
+}
+
+# dev_version BASE DATE N COMMIT: a development build N first-parent commits
+# after the release whose Debian version is BASE.
 dev_version() {
-  local tag=$1 date=$2 count=$3 commit=$4 base
-  base=$(debian_of_tag "$tag") || return 1
+  local base=$1 date=$2 count=$3 commit=$4
   if [[ "$base" == *'~'* ]]; then
     printf '%s+dev%s.%s+g%s\n' "$base" "$date" "$count" "$commit"
   else
@@ -51,8 +68,8 @@ if [[ "${1:-}" == --check ]]; then
   expect 1.0.1~rc.7 debian_of_tag v1.0.1-rc.7
   expect '(none)' debian_of_tag video-edit-results-A-r1
   expect '(none)' debian_of_tag v1.0
-  expect 1.0.1~rc.6+dev20261111.3+g083bb9db1234 dev_version v1.0.1-rc.6 20261111 3 083bb9db1234
-  expect 1.0.2~dev20261120.1+gabcdefabcdef dev_version v1.0.1 20261120 1 abcdefabcdef
+  expect 1.0.1~rc.6+dev20261111.3+g083bb9db1234 dev_version 1.0.1~rc.6 20261111 3 083bb9db1234
+  expect 1.0.2~dev20261120.1+gabcdefabcdef dev_version 1.0.1 20261120 1 abcdefabcdef
   # Each version sorts after the one before it: the host packages the
   # Experimental NAS has, a candidate, development builds after it, the next
   # candidate, the release, development builds of the next one, its candidate
@@ -61,15 +78,15 @@ if [[ "${1:-}" == --check ]]; then
     0~61744597719c
     0~dev
     1.0.1~rc.6
-    "$(dev_version v1.0.1-rc.6 20261111 3 083bb9db1234)"
-    "$(dev_version v1.0.1-rc.6 20261111 12 0123456789ab)"
-    "$(dev_version v1.0.1-rc.6 20261112 13 fedcba987654)"
+    "$(dev_version 1.0.1~rc.6 20261111 3 083bb9db1234)"
+    "$(dev_version 1.0.1~rc.6 20261111 12 0123456789ab)"
+    "$(dev_version 1.0.1~rc.6 20261112 13 fedcba987654)"
     1.0.1~rc.7
     1.0.1
-    "$(dev_version v1.0.1 20261120 1 abcdefabcdef)"
-    "$(dev_version v1.0.1 20261121 2 000000000000)"
+    "$(dev_version 1.0.1 20261120 1 abcdefabcdef)"
+    "$(dev_version 1.0.1 20261121 2 000000000000)"
     1.0.2~rc.1
-    "$(dev_version v1.0.2-rc.1 20261125 1 111111111111)"
+    "$(dev_version 1.0.2~rc.1 20261125 1 111111111111)"
     1.0.2
     1.0.10
   )
@@ -97,6 +114,14 @@ if [[ "${1:-}" == --check ]]; then
   expect "1.0.2~dev20261120.2+g$(git -C "$scratch" rev-parse --short=12 HEAD)" bash "$0" "$scratch"
   in_scratch tag v1.0.2-rc.1
   expect 1.0.2~rc.1 bash "$0" "$scratch"
+  # The candidate tagged again as the release wins, though Git lists the
+  # candidate first and, with an empty versionsort.suffix, ranks it newer.
+  in_scratch tag v1.0.2
+  in_scratch config tag.sort -refname
+  in_scratch config versionsort.suffix ""
+  expect 1.0.2 bash "$0" "$scratch"
+  in_scratch commit --allow-empty -m four
+  expect "1.0.3~dev20261120.1+g$(git -C "$scratch" rev-parse --short=12 HEAD)" bash "$0" "$scratch"
   exit "$failed"
 fi
 
@@ -105,29 +130,19 @@ if ! git -C "$repo" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
   echo 0~dev
   exit 0
 fi
-# A release tag on the commit itself, the newest if there are several.
-while read -r tag; do
-  if version=$(debian_of_tag "$tag"); then
-    echo "$version"
-    exit 0
-  fi
-done < <(git -C "$repo" tag --points-at HEAD --sort=-version:refname --list 'v[0-9]*')
 commit=$(git -C "$repo" rev-parse --short=12 HEAD)
 date=$(TZ=UTC git -C "$repo" log -1 --format=%cd --date=format-local:%Y%m%d HEAD)
-# The newest release tag the commit follows on its first-parent line. git
-# describe names one tag; a v-tag that is not a release, such as v1.1, is
-# excluded and the next one asked for.
-tag=
+# The newest release the commit carries or follows on its first-parent line.
+# git describe names one tag, the commit's own first; a v-tag that is not a
+# release, such as v1.1, is excluded and the next one asked for.
 excluded=()
-while candidate=$(git -C "$repo" describe --tags --first-parent --abbrev=0 --match 'v[0-9]*' "${excluded[@]}" HEAD 2>/dev/null); do
-  if debian_of_tag "$candidate" >/dev/null; then
-    tag=$candidate
-    break
+while tag=$(git -C "$repo" describe --tags --first-parent --abbrev=0 --match 'v[0-9]*' "${excluded[@]}" HEAD 2>/dev/null); do
+  base=$(newest_release "$tag^{commit}")
+  if [[ -n $base ]]; then
+    count=$(git -C "$repo" rev-list --count --first-parent "$tag..HEAD")
+    if ((count == 0)); then echo "$base"; else dev_version "$base" "$date" "$count" "$commit"; fi
+    exit 0
   fi
-  excluded+=(--exclude "$candidate")
+  excluded+=(--exclude "$tag")
 done
-if [[ -z "$tag" ]]; then
-  echo "0~dev$date.$(git -C "$repo" rev-list --count --first-parent HEAD)+g$commit"
-  exit 0
-fi
-dev_version "$tag" "$date" "$(git -C "$repo" rev-list --count --first-parent "$tag..HEAD")" "$commit"
+echo "0~dev$date.$(git -C "$repo" rev-list --count --first-parent HEAD)+g$commit"

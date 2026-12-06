@@ -12,7 +12,7 @@
 scripts/fetch-models.sh /mnt/d/A-NAS-models     # Windows 在 WSL 中运行；macOS 用 ~/A-NAS-models
 ```
 
-脚本需要 jq 和已登录 GitHub 的 gh，账号要能读这个仓库（请仓库所有者加为协作者）。文件放进脚本里 `layout` 给出的目录（下面的模型测试与评估命令用的就是这些目录），逐个核对清单中的大小与 SHA-256；已就位且校验通过的文件跳过。只拉部分模型时，在目录后列出它们的清单。2 GiB 以上的文件超过 GitHub 单个附件的上限，按 1 GiB 分段存放，下载后拼回；中断后重跑，已下完的分段不再下载。2026-11-04 共 8 个文件，约 4.4 GB。发布与真实模型的系统测试用的内容库按哈希存放模型（`models/<SHA-256>/<文件名>`，见 [`scripts/build-content-packages.sh`](../../scripts/build-content-packages.sh)），与这里的目录不同。
+脚本需要 jq 和已登录 GitHub 的 gh，账号要能读这个仓库（请仓库所有者加为协作者）。文件放进脚本里 `layout` 给出的目录（下面的模型测试与评估命令用的就是这些目录），逐个核对清单中的大小与 SHA-256；已就位且校验通过的文件跳过。只拉部分模型时，在目录后列出它们的清单。2 GiB 以上的文件超过 GitHub 单个附件的上限，按 1 GiB 分段存放，下载后拼回；中断后重跑，已下完的分段不再下载，拼接时磁盘写满也一样，腾出空间后重跑。2026-11-04 共 8 个文件，约 4.4 GB。发布与真实模型的系统测试用的内容库按哈希存放模型（`models/<SHA-256>/<文件名>`，见 [`scripts/build-content-packages.sh`](../../scripts/build-content-packages.sh)），与这里的目录不同。
 
 新增或更换模型时，按清单在本机放好文件，再上传：
 

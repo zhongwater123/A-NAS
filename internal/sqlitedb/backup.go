@@ -86,6 +86,11 @@ type DailyBackup struct {
 // power cut left in the folder, so that nothing stays there for good or
 // counts against the room the next copy asks for. A copy guards against a
 // damaged database or a mistake, not against losing the disk it is on.
+//
+// The old copies go on every call, not only after a new one: a crash can
+// come between writing the day's copy and removing them, and a copy the
+// volume has no room for is when their room counts most. A failed write is
+// the error the caller hears; a failed removal only when the write did not.
 func BackUpDaily(ctx context.Context, backup DailyBackup) error {
 	if err := removeLeftovers(backup.Dir, backup.Prefix); err != nil {
 		return err
@@ -94,6 +99,15 @@ func BackUpDaily(ctx context.Context, backup DailyBackup) error {
 	if backup.Compress {
 		suffix = ".db.gz"
 	}
+	err := writeDay(ctx, backup, suffix)
+	if pruned := KeepNewest(backup.Dir, backup.Prefix, suffix, backup.Keep); err == nil {
+		err = pruned
+	}
+	return err
+}
+
+// writeDay writes the day's copy unless it is there.
+func writeDay(ctx context.Context, backup DailyBackup, suffix string) error {
 	name := filepath.Join(backup.Dir, backup.Prefix+backup.Day.UTC().Format("2006-01-02")+suffix)
 	if _, err := os.Stat(name); err == nil {
 		return nil
@@ -115,14 +129,9 @@ func BackUpDaily(ctx context.Context, backup DailyBackup) error {
 		return err
 	}
 	if backup.Compress {
-		err = compressedCopy(ctx, backup.Path, name)
-	} else {
-		err = Copy(ctx, backup.Path, name)
+		return compressedCopy(ctx, backup.Path, name)
 	}
-	if err != nil {
-		return err
-	}
-	return KeepNewest(backup.Dir, backup.Prefix, suffix, backup.Keep)
+	return Copy(ctx, backup.Path, name)
 }
 
 // removeLeftovers removes the files of copies that did not finish: the
@@ -204,10 +213,12 @@ func (c cancellable) Read(p []byte) (int, error) {
 
 // KeepNewest removes the oldest of the files in dir named prefix…suffix until
 // keep remain. The names hold dates that sort as text, so the oldest sort
-// first.
+// first. A dir that is not there yet holds none.
 func KeepNewest(dir, prefix, suffix string, keep int) error {
 	entries, err := os.ReadDir(dir)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	var kept []string

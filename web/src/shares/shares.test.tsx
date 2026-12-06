@@ -413,12 +413,13 @@ it("keeps older loaded shares visible when the background list refreshes", async
   vi.useFakeTimers();
   server.use(...sharesHandlers());
   server.use(
-    // Received shares come in pages of one: a newer one, then an older one.
+    // A new share arriving between pages can move the first item onto the second page.
     http.get("/api/v1/shares", ({ query, response }) => {
       if (query.get("direction") !== "received") return response(200).json({ items: [] });
       const offset = Number(query.get("offset"));
       return response(200).json({
         items: [
+          ...(offset ? [{ ...share, id: "page-0", entries: [{ ...share.entries[0], path: "分页重叠.txt" }] }] : []),
           {
             ...share,
             id: `page-${offset}`,
@@ -438,6 +439,8 @@ it("keeps older loaded shares visible when the background list refreshes", async
   fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
   await tick();
   expect(screen.getByText("较早分享.txt")).toBeTruthy();
+  expect(screen.getByText("新的分享.txt")).toBeTruthy();
+  expect(screen.queryByText("分页重叠.txt")).toBeNull();
   await tick(5000);
   expect(screen.getByText("较早分享.txt")).toBeTruthy();
 });
@@ -464,6 +467,29 @@ it("retries a failed read cursor update after the connection recovers", async ()
   expect(reads).toBe(1);
   await tick(3000);
   expect(reads).toBe(2);
+});
+
+it("does not send again a read cursor update the server refused", async () => {
+  vi.useFakeTimers();
+  let reads = 0;
+  server.use(
+    ...sharesHandlers({ received: [share], messages: () => [message(1, "一条消息")] }),
+    http.post("/api/v1/shares/{shareId}/read", ({ response }) => {
+      reads++;
+      return response("default").json(apiError("share_not_found"), { status: 404 });
+    }),
+  );
+  render(
+    <SharesProvider userId="bob" active onOpen={() => undefined}>
+      <SharesPanel />
+    </SharesProvider>,
+  );
+  await tick();
+  fireEvent.click(screen.getByRole("button", { name: /计划.txt/ }));
+  await tick();
+  expect(reads).toBe(1);
+  await tick(9000);
+  expect(reads).toBe(1);
 });
 
 it("marks a newly received share unread even when it has no initial message", async () => {

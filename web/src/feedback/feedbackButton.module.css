@@ -149,3 +149,10 @@
     animation: none;
   }
 }
+
+/* Windows fill the screen in the desktop's phone layout (data-phone on its
+   <main>), so the button would sit on top of their content: it shows only
+   while no window does (data-window-shown). */
+:global(main[data-phone][data-window-shown]) .fb-fab {
+  display: none;
+}

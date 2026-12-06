@@ -1,10 +1,13 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import type { ScoringBatchInput } from "../api.generated";
+import { AppWindow } from "../desktop/AppWindow";
+import { apps } from "../desktop/apps";
+import { closedWindow } from "../desktop/windows";
 import { session } from "../test/fixtures";
 import {
   adminBatch,
@@ -644,7 +647,8 @@ describe("ScoringPanel for an administrator", () => {
     expect(await within(dialog).findByRole("button", { name: "空间层次，第 3 项" })).toBeTruthy();
     expect(within(dialog).queryByRole("group", { name: "新的打分项" })).toBeNull();
     expect(made.at(-1)).toEqual({ name: "空间层次", description: "前景、中景、远景是否分明" });
-    expect(within(dialog).getByText("长边不足 2400 像素的照片不加入批次。", { exact: false })).toBeTruthy();
+    expect(within(dialog).queryByText("长边不足 2400 像素", { exact: false })).toBeNull();
+    expect(within(dialog).getByText("子文件夹里，文件名以 0–5 的参考分开头", { exact: false })).toBeTruthy();
     // Five levels, the first card, unless chosen otherwise; they have no
     // decimals to hide.
     const scales = within(dialog).getAllByRole("radio") as HTMLInputElement[];
@@ -925,5 +929,85 @@ describe("the 100% view", () => {
     await expect(fetchFull("t1")).rejects.toThrow("数据卷剩余空间不足");
     refusal = [410, "original_changed"];
     await expect(fetchFull("t1")).rejects.toThrow("原图已不在，或已不是导入时的照片");
+  });
+});
+
+describe("the window's full screen", () => {
+  // jsdom has no full screen: an element asked to fill the screen does at
+  // once, and leaving it, by the page or by the browser's Esc, tells the page.
+  let shown: Element | null = null;
+  const show = (element: Element | null) => {
+    shown = element;
+    document.dispatchEvent(new Event("fullscreenchange"));
+  };
+  // requestFullscreen is called on the element that is to fill the screen.
+  const request = vi.fn(function (this: Element) {
+    show(this);
+    return Promise.resolve();
+  });
+  const exit = vi.fn(() => {
+    show(null);
+    return Promise.resolve();
+  });
+  beforeEach(() => {
+    serveAccess(false, true);
+    shown = null;
+    request.mockClear();
+    exit.mockClear();
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => shown });
+    Object.defineProperty(document, "exitFullscreen", { configurable: true, value: exit });
+    Object.defineProperty(Element.prototype, "requestFullscreen", { configurable: true, value: request });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(document, "fullscreenElement");
+    Reflect.deleteProperty(document, "exitFullscreen");
+    Reflect.deleteProperty(Element.prototype, "requestFullscreen");
+  });
+
+  it("is one full screen from the window's title bar and from F, and both tell when it is left", async () => {
+    const batch = raterBatch({ id: `b-${Math.random()}` });
+    server.use(...raterHandlers(batch, ["t1", "t2"]).handlers);
+    const dispatch = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <AppWindow model={{ ...closedWindow("scoring", apps.scoring.bounds), open: true, z: 1 }} dispatch={dispatch}>
+        <ScoringPanel userId="user:alice" access={{ admin: false, rater: true }} />
+      </AppWindow>,
+    );
+    await openBatch(user);
+    await shownPhoto();
+    const stage = screen.getByRole("application");
+    const leaving = () => screen.queryAllByRole("button", { name: "退出全屏" });
+
+    // The title bar's button fills the screen with the window's content, the
+    // stage in it, and never grows the window within the page.
+    await user.click(screen.getByRole("button", { name: "全屏显示照片打分" }));
+    expect(request).toHaveBeenCalledOnce();
+    const content = request.mock.contexts[0] as Element;
+    expect(content.contains(stage)).toBe(true);
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "maximize" }));
+    expect(leaving()).toHaveLength(2);
+    // The stage has the keys back, and F leaves that full screen.
+    expect(stage.contains(document.activeElement)).toBe(true);
+    await user.keyboard("f");
+    expect(exit).toHaveBeenCalledOnce();
+    expect(leaving()).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "全屏显示照片打分" })).toBeTruthy();
+    expect(within(stage).getByRole("button", { name: "全屏" })).toBeTruthy();
+
+    // F fills the screen with the same content, the title bar tells it too,
+    // and the browser's Esc leaves it for both.
+    await user.keyboard("f");
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.contexts[1]).toBe(content);
+    expect(leaving()).toHaveLength(2);
+    act(() => show(null));
+    expect(leaving()).toHaveLength(0);
+
+    // A double click on the title bar fills the screen the same way.
+    fireEvent.doubleClick(screen.getByText("照片打分"));
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request.mock.contexts[2]).toBe(content);
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "maximize" }));
   });
 });

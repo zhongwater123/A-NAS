@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { QueryClient, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { isTextPreviewable } from "../lib/fileTypes";
 import { readFileTextPreview } from "./api";
@@ -7,49 +8,27 @@ import { FileBrowserItem, messageOf } from "./model";
 const textPreviewLimit = 1024 * 1024;
 
 // useTextPreview reads the text of a text file selected alone; a large one
-// says why it is not shown.
-export function useTextPreview(item: FileBrowserItem | undefined, count: number) {
-  const [textPreview, setTextPreview] = useState<{ id: string; content?: string; error?: string }>();
-  const previewText = Boolean(item?.entry) && isTextPreviewable(item?.name ?? "") && count === 1;
-  const previewTooLarge = previewText && (item?.sizeBytes ?? 0) > textPreviewLimit;
-  const [previewFor, setPreviewFor] = useState<{
-    id?: string;
-    entry?: FileBrowserItem["entry"];
-    name?: string;
-    sizeBytes?: number;
-    count: number;
-  }>();
-  if (
-    !previewFor ||
-    previewFor.id !== item?.id ||
-    previewFor.entry !== item?.entry ||
-    previewFor.name !== item?.name ||
-    previewFor.sizeBytes !== item?.sizeBytes ||
-    previewFor.count !== count
-  ) {
-    setPreviewFor({ id: item?.id, entry: item?.entry, name: item?.name, sizeBytes: item?.sizeBytes, count });
-    setTextPreview(
-      !previewText || !item
-        ? undefined
-        : previewTooLarge
-          ? { id: item.id, error: "文本超过 1 MiB，请下载后查看完整内容。" }
-          : { id: item.id },
-    );
-  }
-  useEffect(() => {
-    if (!item?.entry || !isTextPreviewable(item.name) || count !== 1) return;
-    if (item.sizeBytes > textPreviewLimit) return;
-    let cancelled = false;
-    void readFileTextPreview(item.entry.id)
-      .then((content) => {
-        if (!cancelled) setTextPreview({ id: item.id, content });
-      })
-      .catch((caught) => {
-        if (!cancelled) setTextPreview({ id: item.id, error: messageOf(caught) });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [item?.id, item?.entry, item?.name, item?.sizeBytes, count]);
-  return textPreview;
+// says why it is not shown. It is a query (TanStack Query, #271): selecting
+// another file cancels the download of the last one, and a file selected
+// again is read again.
+export function useTextPreview(
+  item: FileBrowserItem | undefined,
+  count: number,
+): { id: string; content?: string; error?: string } | undefined {
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, refetchOnWindowFocus: false } } }),
+  );
+  const shown = item?.entry && isTextPreviewable(item.name) && count === 1 ? item : undefined;
+  const tooLarge = (shown?.sizeBytes ?? 0) > textPreviewLimit;
+  const text = useQuery(
+    {
+      queryKey: ["files", "text", shown?.id, shown?.entry, shown?.sizeBytes],
+      queryFn: ({ signal }) => readFileTextPreview(shown!.entry!.id, signal),
+      enabled: Boolean(shown) && !tooLarge,
+    },
+    client,
+  );
+  if (!shown) return undefined;
+  if (tooLarge) return { id: shown.id, error: "文本超过 1 MiB，请下载后查看完整内容。" };
+  return { id: shown.id, content: text.data, error: text.error ? messageOf(text.error) : undefined };
 }

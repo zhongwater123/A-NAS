@@ -8,9 +8,9 @@
 # checked against its manifest's size and SHA-256 before it takes its place
 # in DIR, in the directories listed below (layout), from which the
 # release content store is filled (scripts/build-content-packages.sh). A file already in place that
-# passes the check is kept. An interrupted download keeps the parts it
-# finished in DIR/.incoming/<sha256>/; a file that fails the check is
-# removed, and the next run downloads it again.
+# passes the check is kept. An interrupted download, or a join that runs out
+# of room, keeps the parts it finished in DIR/.incoming/<sha256>/; a file
+# that fails the check is removed, and the next run downloads it again.
 #
 # --publish uploads the files the given manifests pin from the same layout in
 # DIR, after the same check. It skips a model whose release exists already:
@@ -19,8 +19,10 @@
 # Usage: scripts/fetch-models.sh DIR [MANIFEST...]
 #        scripts/fetch-models.sh --publish DIR MANIFEST...
 # DIR is D:\A-NAS-models (/mnt/d/A-NAS-models in WSL) on Windows and
-# ~/A-NAS-models on macOS. Without MANIFEST, fetch all except the internal evaluation scorer.
-# Pass its manifest explicitly to fetch it. Both forms need jq and gh signed in to an account that can read
+# ~/A-NAS-models on macOS. Without MANIFEST, fetch all except the internal evaluation scorer,
+# which takes its manifest given explicitly, and the montage center's music models (allin1,
+# htdemucs), which are not in the repository while their licence is pending: they come from
+# Hugging Face (docs/runbooks/enable-montage-music.md). Both forms need jq and gh signed in to an account that can read
 # (for --publish, write) the repository; ANAS_ASSETS_REPO names another one.
 set -euo pipefail
 
@@ -43,7 +45,10 @@ root=$(cd -- "$1" && pwd)
 shift
 if [[ $# -eq 0 ]]; then
   for manifest in "$repo"/deploy/models/*.json; do
-    [[ ${manifest##*/} == qwen35-4b-aesthetic-scorer.json ]] || set -- "$@" "$manifest"
+    case ${manifest##*/} in
+      qwen35-4b-aesthetic-scorer.json | allin1-harmonix-all.json | htdemucs.json) ;;
+      *) set -- "$@" "$manifest" ;;
+    esac
   done
 fi
 
@@ -95,20 +100,31 @@ fetch() {
     echo "cannot download $1 (release sha256-$4) from $assets" >&2
     exit 4
   fi
-  if [[ ! -f "$incoming/$2" ]]; then
-    parts=("$incoming/$2".part-*)
-    if [[ ! -f "${parts[0]}" ]]; then
-      echo "release sha256-$4 in $assets holds no $2" >&2
+  # A file in place that failed the check goes once its replacement is here,
+  # so the join does not need room for both.
+  rm -f -- "$target"
+  parts=("$incoming/$2".part-*)
+  if [[ -f "${parts[0]}" ]]; then
+    # While the parts are here, the file is joined again, over whatever a join
+    # cut short left; one that fails goes at once, so its room is free.
+    if ! cat -- "${parts[@]}" >"$incoming/$2"; then
+      rm -f -- "$incoming/$2"
+      echo "cannot join $2 (is the disk full?): free some room and run again; the downloaded parts stay" >&2
       exit 4
     fi
-    cat -- "${parts[@]}" >"$incoming/$2"
-    rm -f -- "${parts[@]}"
+  elif [[ ! -f "$incoming/$2" ]]; then
+    echo "release sha256-$4 in $assets holds no $2" >&2
+    exit 4
   fi
   if ! pinned "$incoming/$2" "$3" "$4"; then
     rm -rf -- "$incoming"
     echo "the downloaded $2 does not match its manifest; run again to download it again" >&2
     exit 4
   fi
+  # The parts go before the file takes its place: a run stopped between the
+  # two would leave them in .incoming, which the next run, finding the file
+  # in place, never visits.
+  rm -f -- "${parts[@]}"
   mkdir -p -- "$5"
   mv -f -- "$incoming/$2" "$target"
   rm -rf -- "$incoming"
@@ -135,7 +151,11 @@ publish() {
   outgoing=$(mktemp -d "$root/.outgoing-XXXXXX")
   files=("$source")
   if (($3 >= asset_limit)); then
-    split -b "$part_bytes" -d -a 2 -- "$source" "$outgoing/$2.part-"
+    if ! split -b "$part_bytes" -d -a 2 -- "$source" "$outgoing/$2.part-"; then
+      rm -rf -- "$outgoing"
+      echo "cannot split $2 (is the disk full?): free some room and run again" >&2
+      exit 4
+    fi
     files=("$outgoing/$2".part-*)
   fi
   fence='```'
@@ -156,7 +176,7 @@ publish() {
 }
 
 for manifest in "$@"; do
-  field() { jq -er --arg key "$1" '.[$key]' "$manifest"; }
+  field() { jq -er --arg key "$1" '.[$key]' "$manifest" || { echo "$manifest has no $1" >&2 && exit 2; }; }
   name=$(field name)
   file=$(field file)
   size=$(field sizeBytes)

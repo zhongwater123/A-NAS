@@ -1,0 +1,163 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { setSession } from "../api/client";
+import { session } from "../test/fixtures";
+import { einkHandlers, einkScreen } from "../test/handlers/eink";
+import { apiError, http, server } from "../test/server";
+import { EinkSection } from "./EinkSection";
+
+function serve(initial = einkHandlers().screens) {
+  const eink = einkHandlers(initial);
+  server.use(...eink.handlers);
+  return eink.screens;
+}
+
+describe("Settings → 墨水屏", () => {
+  beforeEach(() => setSession(session()));
+  afterEach(() => setSession());
+
+  it("pairs a screen and shows its token once", async () => {
+    const screens = serve([]);
+    const user = userEvent.setup();
+    render(<EinkSection />);
+
+    expect(await screen.findByText("还没有配对的墨水屏")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "添加墨水屏" }));
+    await user.type(screen.getByRole("textbox", { name: "名字" }), "客厅");
+    await user.click(screen.getByRole("button", { name: "添加" }));
+
+    const token = await screen.findByRole("textbox", { name: "设备令牌" });
+    expect(token).toHaveValue("TOKENTOKENTOKENTOKENTOKENTOKENTOKENTOKENTOKEN");
+    expect(screen.getByText(/关掉这个窗口后再也看不到它/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制令牌" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "已经写好了" }));
+
+    expect(screen.queryByRole("textbox", { name: "设备令牌" })).not.toBeInTheDocument();
+    expect(await screen.findByText("客厅")).toBeInTheDocument();
+    expect(screen.getByText("还没来过")).toBeInTheDocument();
+    expect(screens.map((item) => item.name)).toEqual(["客厅"]);
+  });
+
+  it("says when a name is taken", async () => {
+    serve([einkScreen("客厅")]);
+    const user = userEvent.setup();
+    render(<EinkSection />);
+
+    await screen.findByText("客厅");
+    await user.click(screen.getByRole("button", { name: "添加墨水屏" }));
+    await user.type(screen.getByRole("textbox", { name: "名字" }), "客厅");
+    await user.click(screen.getByRole("button", { name: "添加" }));
+    expect(await screen.findByText("已经有一块屏叫这个名字")).toBeInTheDocument();
+  });
+
+  it("shows what a screen last said, when it is overdue and when to charge it", async () => {
+    const asked = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    const due = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    serve([
+      einkScreen("客厅", {
+        seenAt: asked,
+        nextAt: due,
+        report: { battery: 8, firmware: "0.2.5-s3", fail: "wifi", history: "0715k-wifi-11" },
+      }),
+    ]);
+    render(<EinkSection />);
+
+    const row = (await screen.findByText("客厅")).closest("[class]") as HTMLElement;
+    await waitFor(() => expect(screen.getByText(/电量 8%/)).toBeInTheDocument());
+    expect(screen.getByText(/固件 0.2.5-s3/)).toBeInTheDocument();
+    expect(screen.getByText(/最近醒来：0715k-wifi-11/)).toBeInTheDocument();
+    expect(within(row.parentElement ?? row).getByText("该来没来")).toBeInTheDocument();
+    expect(screen.getByText("该充电了")).toBeInTheDocument();
+  });
+
+  it("warns on a page left open once a quiet screen is ten minutes late", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date(2026, 11, 3, 10, 0));
+      serve([
+        einkScreen("客厅", {
+          seenAt: new Date(2026, 11, 3, 9, 35).toISOString(),
+          nextAt: new Date(2026, 11, 3, 9, 50, 30).toISOString(),
+        }),
+      ]);
+      render(<EinkSection />);
+      expect(await screen.findByText(/来过/)).toBeInTheDocument();
+      expect(screen.queryByText("该来没来")).not.toBeInTheDocument();
+
+      // The list is asked again meanwhile and answers just the same.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(screen.getByText("该来没来")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says when a screen was told to come back, the next morning after a night", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date(2026, 11, 3, 22, 30));
+      serve([
+        einkScreen("客厅", {
+          pollMinutes: 5,
+          seenAt: new Date(2026, 11, 3, 21, 50).toISOString(),
+          nextAt: new Date(2026, 11, 4, 7, 0).toISOString(),
+        }),
+      ]);
+      render(<EinkSection />);
+      expect(await screen.findByText(/说好明天 07:00 再来/)).toBeInTheDocument();
+      expect(screen.getByText(/白天每 5 分钟来问/)).toBeInTheDocument();
+      expect(screen.queryByText("该来没来")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says when a screen stayed away so long it must be added again", async () => {
+    serve([einkScreen("书房", { createdAt: "2026-01-01T00:00:00Z", seenAt: "2026-02-01T00:00:00Z" })]);
+    render(<EinkSection />);
+    expect(await screen.findByText("超过 90 天没来，请移除后重新添加")).toBeInTheDocument();
+    expect(screen.queryByText("该来没来")).not.toBeInTheDocument();
+  });
+
+  it("renames a screen, sets how often it asks, and removes it", async () => {
+    const screens = serve([einkScreen("客厅")]);
+    const user = userEvent.setup();
+    render(<EinkSection />);
+
+    await user.click(await screen.findByRole("button", { name: "更多操作：客厅" }));
+    await user.click(await screen.findByRole("menuitem", { name: "改名与间隔" }));
+    const name = screen.getByRole("textbox", { name: "名字" });
+    await user.clear(name);
+    await user.type(name, "玄关");
+    await user.selectOptions(screen.getByRole("combobox", { name: "白天隔多久来问" }), "1 分钟（一直插着电的屏）");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByText("玄关")).toBeInTheDocument();
+    expect(await screen.findByText(/白天每 1 分钟来问/)).toBeInTheDocument();
+    expect(screens[0]?.pollMinutes).toBe(1);
+
+    await user.click(screen.getByRole("button", { name: "更多操作：玄关" }));
+    await user.click(await screen.findByRole("menuitem", { name: "移除" }));
+    await user.click(screen.getByRole("button", { name: "移除" }));
+    expect(await screen.findByText("还没有配对的墨水屏")).toBeInTheDocument();
+    expect(screens).toEqual([]);
+  });
+
+  it("says when this NAS serves no screens", async () => {
+    // Without the family service the e-ink routes are not registered at all,
+    // so the 404 is outside the contract and the answer is untyped.
+    server.use(
+      http.get("/api/v1/eink/screens", ({ response }) =>
+        response.untyped(HttpResponse.json(apiError("not_found"), { status: 404 })),
+      ),
+    );
+    render(<EinkSection />);
+
+    expect(await screen.findByText("这台 NAS 还没有墨水屏功能")).toBeInTheDocument();
+    expect(screen.queryByText("这块屏已经移除了")).not.toBeInTheDocument();
+  });
+});

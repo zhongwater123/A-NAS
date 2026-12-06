@@ -195,6 +195,24 @@ describe("共享页面的标签页", () => {
     expect((await frame()).getAttribute("src")).toBe("/api/v1/workspace/pages/page_prd/versions/5/view?scroll=640");
   });
 
+  it("opens the version an agent's receipt links to, with what that save changed marked", async () => {
+    addVersion(store, "page_prd", {
+      via: { kind: "claude-code", name: "办公电脑" },
+      note: "把按钮改小",
+      changed: [4321],
+    });
+    addVersion(store, "page_prd", { savedBy: other, note: "改标题", changed: [100] });
+    render(<PageTab pageId="page_prd" version={3} />);
+    expect((await frame()).getAttribute("src")).toBe("/api/v1/workspace/pages/page_prd/versions/3/view?highlight=4321");
+    // An older version than the latest, it says so as the version menu's do.
+    expect(await screen.findByText(/^正在看 v3/)).toBeTruthy();
+  });
+
+  it("opens the latest version when a link names one the page does not have", async () => {
+    render(<PageTab pageId="page_prd" version={9} />);
+    expect((await frame()).getAttribute("src")).toBe("/api/v1/workspace/pages/page_prd/versions/2/view");
+  });
+
   it("opens an older version from the version menu and says so in a notice the member can close", async () => {
     const user = userEvent.setup();
     render(<PageTab pageId="page_prd" />);

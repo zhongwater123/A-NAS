@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
 	"github.com/zhongwater123/A-NAS/internal/httpapi"
 	"github.com/zhongwater123/A-NAS/internal/sessiondir"
+	"github.com/zhongwater123/A-NAS/internal/workspace"
 	"github.com/zhongwater123/A-NAS/internal/workspaceservice"
 )
 
@@ -94,64 +97,13 @@ func text(result *mcp.CallToolResult) string {
 // control.db, the API, the MCP endpoint and the store.
 func TestAMembersAgentChangesWhatTheMemberPicked(t *testing.T) {
 	ctx := context.Background()
-	dir := t.TempDir()
-	controlDB := filepath.Join(dir, "control.db")
-	store, err := accounts.OpenSQLite(controlDB)
+	c := startChain(t)
+	users, product, owner := c.users, c.product, c.owner
+	alice, err := users.CreateMember(ctx, c.admin, "alice", "another long passphrase")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = store.Close() })
-	users := accounts.NewService(store, credentials{}, accounts.Options{PasswordCost: accounts.PasswordCost{MemoryKiB: 64, Iterations: 1, Parallelism: 1}})
-	admin, err := users.SetupAdministrator(ctx, "owner", "correct horse battery staple")
-	if err != nil {
-		t.Fatal(err)
-	}
-	alice, err := users.CreateMember(ctx, admin, "alice", "another long passphrase")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	root := filepath.Join(dir, "workspace")
-	if err := os.Mkdir(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	socket := filepath.Join(dir, "workspace.sock")
-	directory := sessiondir.New(controlDB)
-	t.Cleanup(func() { _ = directory.Close() })
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	serviceCtx, stop := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() {
-		done <- workspaceservice.Run(serviceCtx, workspaceservice.Config{Root: root, SocketPath: socket, Directory: directory, Logger: logger,
-			CheckStore: func(string) error { return nil }, RetryInterval: 20 * time.Millisecond,
-			// A temporary directory has less room than the data volume's reserve.
-			Admits: func(string, int64) (bool, error) { return true, nil }})
-	}()
-	t.Cleanup(func() {
-		stop()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
-	product := httptest.NewServer(httpapi.NewProduct(httpapi.ProductDependencies{
-		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: users,
-		Workspace: workspaceservice.Proxy(socket, logger), Logger: logger,
-	}))
-	t.Cleanup(product.Close)
-
-	owner := signIn(t, product, "owner", "correct horse battery staple")
 	member := signIn(t, product, "alice", "another long passphrase")
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		status, _ := owner.call(t, http.MethodGet, "/api/v1/workspace", "", nil)
-		if status == http.StatusOK {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the workspace service did not start: %d", status)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 	if status, _ := member.call(t, http.MethodGet, "/api/v1/workspace", "", nil); status != http.StatusNotFound {
 		t.Fatalf("a member nobody added sees the workspace: %d", status)
 	}
@@ -224,8 +176,18 @@ func TestAMembersAgentChangesWhatTheMemberPicked(t *testing.T) {
 		"page": page.ID, "base_version": 1, "note": "把按钮改小",
 		"edits": []map[string]string{{"old_text": rule, "new_text": strings.Replace(rule, "padding: 14px 28px; font-size: 16px", "padding: 8px 18px; font-size: 14px", 1)}},
 	}})
-	if err != nil || !strings.HasPrefix(text(edited), "Saved v2.") {
+	if err != nil || !strings.HasPrefix(text(edited), "Saved v2 at ") {
 		t.Fatalf("the edit: %v %s", err, text(edited))
+	}
+	// The answer is a receipt the agent hands the member: who saved what,
+	// that the version before is kept, and a link that opens this version at
+	// the address the agent reached the NAS at.
+	receipt := text(edited)
+	link := product.URL + workspace.PageTabPath + page.ID + "?version=2"
+	for _, want := range []string{" by alice via 办公电脑.", "v1 and every version before it are kept", "with its change marked: " + link} {
+		if !strings.Contains(receipt, want) {
+			t.Fatalf("the edit's receipt lacks %q: %s", want, receipt)
+		}
 	}
 
 	status, body = member.call(t, http.MethodGet, "/api/v1/workspace/pages/"+page.ID, "", nil)
@@ -270,6 +232,203 @@ func TestAMembersAgentChangesWhatTheMemberPicked(t *testing.T) {
 	if response.StatusCode != http.StatusForbidden {
 		t.Fatalf("a removed member's agent: %d", response.StatusCode)
 	}
+}
+
+// Stopping the service ends an agent's subscriptions/listen stream, which
+// Claude Code keeps open on the MCP endpoint, rather than waiting the whole
+// grace for it and cutting it off: six such streams failed the service's
+// stop in an upgrade on 2026-12-01.
+func TestStoppingEndsAnAgentsListenStream(t *testing.T) {
+	ctx := context.Background()
+	c := startChain(t)
+	_, token, err := c.users.CreateAgentToken(ctx, c.admin, "办公电脑", accounts.AgentClaudeCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	streams := listens{next: bearer{token}, open: make(chan struct{}, 1), ended: make(chan ending, 1)}
+	// A handler for tools/list_changed makes the client listen for it.
+	client := mcp.NewClient(&mcp.Implementation{Name: "claude-code-test", Version: "1"}, &mcp.ClientOptions{
+		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {},
+	})
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: c.product.URL + "/api/v1/workspace/mcp", HTTPClient: &http.Client{Transport: streams}, DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("an agent connects: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	select {
+	case <-streams.open:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the agent did not listen")
+	}
+
+	began := time.Now()
+	if err := c.stop(); err != nil {
+		t.Fatalf("stopping with an agent listening: %v", err)
+	}
+	// The grace is 15 seconds; the rest is room for a loaded machine.
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("stopping waited %v for the agent", took)
+	}
+	select {
+	case ended := <-streams.ended:
+		if !errors.Is(ended.err, io.EOF) {
+			t.Fatalf("the listen stream was cut off: %v", ended.err)
+		}
+		// The listen's result came before the end, as when the agent ends it.
+		var last struct {
+			Method string
+			Result json.RawMessage
+		}
+		if err := json.Unmarshal([]byte(ended.lastData), &last); err != nil || last.Method != "" || last.Result == nil {
+			t.Fatalf("the listen stream ended without its result; its last message: %s", ended.lastData)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the listen stream did not end")
+	}
+}
+
+// listens passes an agent's requests to next and reports its first
+// subscriptions/listen stream: on open once the service answered it, and on
+// ended how it ended. Both have room for one; later streams, such as the
+// client opening one again, are not reported and never wait.
+type listens struct {
+	next  http.RoundTripper
+	open  chan struct{}
+	ended chan ending
+}
+
+// ending is how a stream ended: the error that ended its body, io.EOF when it
+// ended whole, and its last SSE data.
+type ending struct {
+	err      error
+	lastData string
+}
+
+func (l listens) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := l.next.RoundTrip(request)
+	if err != nil || request.Header.Get("Mcp-Method") != "subscriptions/listen" {
+		return response, err
+	}
+	if response.StatusCode == http.StatusOK {
+		select {
+		case l.open <- struct{}{}:
+		default:
+		}
+	}
+	response.Body = &endingBody{ReadCloser: response.Body, ended: l.ended}
+	return response, nil
+}
+
+type endingBody struct {
+	io.ReadCloser
+	ended chan<- ending
+	read  bytes.Buffer
+}
+
+func (b *endingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.read.Write(p[:n])
+	if err != nil {
+		var last string
+		for line := range strings.Lines(b.read.String()) {
+			if data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:"); ok {
+				last = strings.TrimSpace(data)
+			}
+		}
+		// The first end is the one reported; ended has room for one.
+		select {
+		case b.ended <- ending{err, last}:
+		default:
+		}
+	}
+	return n, err
+}
+
+// chain runs the workspace service behind the Product Service, as on a
+// NAS, with "owner" as its administrator, signed in.
+type chain struct {
+	users   *accounts.Service
+	admin   accounts.User
+	product *httptest.Server
+	owner   member
+	// stop ends the workspace service and returns what its Run returned;
+	// later calls return the same.
+	stop func() error
+}
+
+func startChain(t *testing.T) chain {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	controlDB := filepath.Join(dir, "control.db")
+	store, err := accounts.OpenSQLite(controlDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	users := accounts.NewService(store, credentials{}, accounts.Options{PasswordCost: accounts.PasswordCost{MemoryKiB: 64, Iterations: 1, Parallelism: 1}})
+	admin, err := users.SetupAdministrator(ctx, "owner", "correct horse battery staple")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := filepath.Join(dir, "workspace")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(dir, "workspace.sock")
+	directory := sessiondir.New(controlDB)
+	t.Cleanup(func() { _ = directory.Close() })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// The service's own log is read only once it stopped.
+	var serviceLog bytes.Buffer
+	serviceCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- workspaceservice.Run(serviceCtx, workspaceservice.Config{Root: root, SocketPath: socket, Directory: directory,
+			Logger: slog.New(slog.NewTextHandler(&serviceLog, nil)), CheckStore: func(string) error { return nil }, RetryInterval: 20 * time.Millisecond,
+			// A temporary directory has less room than the data volume's reserve.
+			Admits: func(string, int64) (bool, error) { return true, nil }})
+	}()
+	stop := sync.OnceValue(func() error {
+		cancel()
+		return <-done
+	})
+	// Every test stops the service promptly: nothing an agent or a member
+	// left open holds it for the grace.
+	t.Cleanup(func() {
+		began := time.Now()
+		if err := stop(); err != nil {
+			t.Error(err)
+		}
+		if took := time.Since(began); took > 5*time.Second {
+			t.Errorf("stopping the workspace service took %v", took)
+		}
+		if t.Failed() {
+			t.Logf("the workspace service's log:\n%s", serviceLog.String())
+		}
+	})
+	product := httptest.NewServer(httpapi.NewProduct(httpapi.ProductDependencies{
+		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: users,
+		Workspace: workspaceservice.Proxy(socket, logger), Logger: logger,
+	}))
+	t.Cleanup(product.Close)
+
+	owner := signIn(t, product, "owner", "correct horse battery staple")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		status, _ := owner.call(t, http.MethodGet, "/api/v1/workspace", "", nil)
+		if status == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the workspace service did not start: %d", status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return chain{users: users, admin: admin, product: product, owner: owner, stop: stop}
 }
 
 // checkConnection sends the request in the setup prompt's connection check,

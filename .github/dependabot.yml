@@ -113,6 +113,15 @@ updates:
       ai:
         update-types: [minor, patch]
 
+  # Schemathesis for the contract's test; how an update is checked is in
+  # tools/schemathesis/requirements.in.
+  - package-ecosystem: uv
+    directory: /tools/schemathesis
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

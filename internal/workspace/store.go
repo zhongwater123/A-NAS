@@ -23,6 +23,11 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 )
 
+// PageTabPath and a page's ID open that page in a browser tab of its own:
+// internal/webui serves it, web/src/workspace/api.ts tabURL builds it, and an
+// agent hands it to the member after a save.
+const PageTabPath = "/workspace/"
+
 // Limits on what members and agents save.
 const (
 	MaxPageBytes  = 20 << 20

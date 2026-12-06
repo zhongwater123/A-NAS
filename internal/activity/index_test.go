@@ -40,6 +40,9 @@ space_id TEXT NOT NULL DEFAULT '');` + IndexStatement); err != nil {
 			t.Fatalf("query(%v) matches nothing", values)
 		}
 		joined := strings.Join(queryPlan(t, db, statement, arguments), "; ")
+		if q.Before != nil && !strings.Contains(joined, "SEARCH audit_events USING INDEX audit_events_at") {
+			t.Fatalf("cursor page %v scanned from the newest event: %s", values, joined)
+		}
 		if !strings.Contains(joined, "audit_events_at") || strings.Contains(joined, "TEMP B-TREE") {
 			t.Fatalf("plan for %v = %q, want a walk of audit_events_at without sorting", values, joined)
 		}

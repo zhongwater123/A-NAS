@@ -361,6 +361,22 @@ describe("BackupCenter", () => {
     );
   });
 
+  it("restores a folder with Enter without also opening its row", async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    await user.click(
+      within(await screen.findByRole("navigation", { name: "备份中心导航" })).getByRole("button", { name: "快照" }),
+    );
+    const browser = await screen.findByRole("region", { name: `快照 ${nightly.name}` });
+    (await within(browser).findByRole("button", { name: "恢复 文档" })).focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog", { name: "恢复文件夹" })).toBeTruthy();
+    // The row did not open: the place in the snapshot is still its top.
+    const place = within(browser).getByRole("navigation", { name: "快照中的位置", hidden: true });
+    expect(within(place).queryByRole("button", { name: "文档", hidden: true })).toBeNull();
+  });
+
   it("marks what differs from the space now and restores a whole snapshot into a new folder", async () => {
     const removedFile: SnapshotEntry = {
       id: "entry:photo",

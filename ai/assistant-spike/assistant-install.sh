@@ -6,7 +6,7 @@
 # broker, then assistant-layout.sh prepare for each account, which writes what the Host Agent
 # would.
 #   assistant-install.sh ACCOUNT...
-# Environment: SPIKE_MODEL, SPIKE_UPSTREAM, SPIKE_CHANNEL, SPIKE_APPROVAL_TIMEOUT and
+# Environment: SPIKE_MODEL, SPIKE_UPSTREAM, SPIKE_PROVIDER, SPIKE_CHANNEL, SPIKE_APPROVAL_TIMEOUT and
 # SPIKE_BROKER_NO_RESERVE as for run.sh; PRODUCT_USER, the account of the product service, which alone may connect to the
 # broker's product socket and the instance sockets, and gets a copy of each instance secret.
 # On an A-NAS the a-nas package and the Host Agent do all of this; the system test checks
@@ -28,7 +28,22 @@ install -d -m 0755 "$lib/managed" "$lib/empty"
 install -m 0755 "$src"/ai/assistant/*.sh "$src"/ai/assistant/*.py "$lib/"
 install -m 0644 "$src/ai/assistant/member-skill.md" "$lib/"
 rm -rf "$lib/skills" && cp -r "$src/ai/assistant/skills" "$lib/skills" && chmod -R u=rwX,go=rX "$lib/skills"
+# The product's deepseek provider for the scripted model (it ignores the extra fields) and a
+# DeepSeek model on DeepSeek's own API; plain custom for anything else, e.g. Qwen, or any model
+# through a relay (SPIKE_UPSTREAM), which may reject DeepSeek's thinking field. SPIKE_PROVIDER
+# overrides.
+upstream=${SPIKE_UPSTREAM:-api.deepseek.com}
+if [[ -n "${SPIKE_PROVIDER:-}" ]]; then
+  spike_provider=$SPIKE_PROVIDER
+elif [[ -z "${SPIKE_MODEL:-}" ]]; then
+  spike_provider=deepseek
+elif [[ "$SPIKE_MODEL" == deepseek-* && ( "$upstream" == api.deepseek.com || "$upstream" == api.deepseek.com/* ) ]]; then
+  spike_provider=deepseek
+else
+  spike_provider=custom
+fi
 sed -e "s/^  default: deepseek-flash$/  default: ${SPIKE_MODEL:-spike-model}/" \
+  -e "s/^  provider: deepseek$/  provider: ${spike_provider}/" \
   -e "s/^  timeout: 86400$/  timeout: ${SPIKE_APPROVAL_TIMEOUT:-86400}/" \
   "$src/ai/assistant/managed-config.yaml" > "$lib/managed/config.yaml"
 chmod 0644 "$lib/managed/config.yaml"

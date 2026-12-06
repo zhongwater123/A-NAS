@@ -123,4 +123,16 @@ func TestLiveVideoAloneNeedsItsAppleIdentifier(t *testing.T) {
 	if result := send(""); result.Code != http.StatusBadRequest || !bytes.Contains(result.Body.Bytes(), []byte(`"file_required"`)) {
 		t.Fatalf("no file: %d %s", result.Code, result.Body.String())
 	}
+	// A body that cannot be read as parts is the sender's mistake, also when
+	// it breaks off inside the file the service reads: both were answered as
+	// a failure of the server (500) until 2026-12-02.
+	for name, body := range map[string]string{
+		"a header line that is none": "--x\r\nnot a header\r\n\r\nvalue\r\n--x--\r\n",
+		"ends inside the file":       "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"IMG_1.MOV\"\r\n\r\n\x00\x00\x00\x18ftypqt  ",
+	} {
+		broken := c.do(http.MethodPost, "/api/v1/photos/libraries/"+private.ID+"/live-videos", []byte(body), "multipart/form-data; boundary=x")
+		if broken.Code != http.StatusBadRequest || !bytes.Contains(broken.Body.Bytes(), []byte(`"invalid_multipart"`)) {
+			t.Errorf("%s: %d %s", name, broken.Code, broken.Body.String())
+		}
+	}
 }

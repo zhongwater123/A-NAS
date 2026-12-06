@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"mime/multipart"
 	"net/http"
 )
 
@@ -54,8 +55,61 @@ func WriteInternal(w http.ResponseWriter, r *http.Request, logger *slog.Logger, 
 var (
 	ErrContentType = errors.New("Content-Type must be application/json")
 	ErrTooLarge    = errors.New("request body is too large")
-	ErrInvalid     = errors.New("request body must be one JSON value of the expected shape")
+	ErrInvalid     = errors.New("request body is not valid")
 )
+
+// BodyError tells what reading a request body failed with, as the sender's
+// doing: ErrTooLarge for a body over its limit (http.MaxBytesReader), and
+// ErrInvalid for any other, such as JSON of another shape, a multipart body
+// that cannot be read as parts, or one that ends inside a part. A failure to
+// read the body is never the server's.
+func BodyError(err error) error {
+	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+		return fmt.Errorf("%w: %v", ErrTooLarge, err)
+	}
+	return fmt.Errorf("%w: %v", ErrInvalid, err)
+}
+
+// Parts reads a multipart request body part by part, as
+// http.Request.MultipartReader does, and tells what reading it fails with as
+// BodyError does: the errors of NextPart, and of reading a part, whoever reads
+// it. So a handler that streams a part into a service needs no rule of its
+// own for a body that breaks off.
+type Parts struct{ reader *multipart.Reader }
+
+// Part is a part of a multipart body whose read errors BodyError tells.
+type Part struct{ *multipart.Part }
+
+// MultipartReader returns the parts of r's body. It fails with ErrInvalid
+// when the body is not multipart.
+func MultipartReader(r *http.Request) (*Parts, error) {
+	reader, err := r.MultipartReader()
+	if err != nil {
+		return nil, BodyError(err)
+	}
+	return &Parts{reader}, nil
+}
+
+// NextPart returns the next part, and io.EOF after the last one, also when the
+// body ends at a boundary that does not mark itself the last.
+func (p *Parts) NextPart() (*Part, error) {
+	part, err := p.reader.NextPart()
+	if errors.Is(err, io.EOF) {
+		return nil, io.EOF
+	}
+	if err != nil {
+		return nil, BodyError(err)
+	}
+	return &Part{part}, nil
+}
+
+func (p *Part) Read(b []byte) (int, error) {
+	n, err := p.Part.Read(b)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = BodyError(err)
+	}
+	return n, err
+}
 
 // Decode reads the request body into target. The body must be declared
 // application/json (parameters such as charset are allowed), hold at most
@@ -76,10 +130,7 @@ func Decode(w http.ResponseWriter, r *http.Request, limit int64, target any) err
 			err = errors.New("more than one JSON value")
 		}
 	}
-	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-		return ErrTooLarge
-	}
-	return fmt.Errorf("%w: %v", ErrInvalid, err)
+	return BodyError(err)
 }
 
 // Read decodes like Decode and answers a refused body: 413 request_too_large

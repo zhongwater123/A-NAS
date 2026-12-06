@@ -21,13 +21,14 @@ const tabClass = styles.wsApp;
 // the desktop's session. On the device's own screen a tab has no browser
 // bar, so 关闭 takes the member back to the desktop, and the tab is what the
 // screen shows, so it keeps the desktop's screen saver and 息屏, which only
-// the device's own screen downloads (DeviceScreenSaver.tsx).
-export function PageTab({ pageId }: { pageId: string }) {
+// the device's own screen downloads (DeviceScreenSaver.tsx). version is the
+// one a link asked for, which the tab opens first.
+export function PageTab({ pageId, version }: { pageId: string; version?: number }) {
   // undefined while it asks, null when nobody is signed in.
   const [session, setSessionState] = useState<Session | null>();
   return (
     <>
-      <SignedIn pageId={pageId} session={session} onSession={setSessionState} />
+      <SignedIn pageId={pageId} version={version} session={session} onSession={setSessionState} />
       {/* The sign-in message has no screen saver but still goes black, as on the desktop. */}
       <DeviceScreenSaver videos={Boolean(session)} />
     </>
@@ -36,10 +37,12 @@ export function PageTab({ pageId }: { pageId: string }) {
 
 function SignedIn({
   pageId,
+  version,
   session,
   onSession: setSessionState,
 }: {
   pageId: string;
+  version?: number;
   session: Session | null | undefined;
   onSession: (session: Session | null) => void;
 }) {
@@ -93,12 +96,12 @@ function SignedIn({
   }
   return (
     <WorkspaceQueries className={tabClass}>
-      <Tab pageId={pageId} userId={session.user.id} />
+      <Tab pageId={pageId} version={version} userId={session.user.id} />
     </WorkspaceQueries>
   );
 }
 
-function Tab({ pageId, userId }: { pageId: string; userId: string }) {
+function Tab({ pageId, version, userId }: { pageId: string; version?: number; userId: string }) {
   const [gone, setGone] = useState(false);
   const onGone = useCallback(() => setGone(true), []);
   const onBack = useCallback(() => setGone(false), []);
@@ -117,7 +120,7 @@ function Tab({ pageId, userId }: { pageId: string; userId: string }) {
       {gone ? (
         <Gone pageId={pageId} onBack={onBack} onClose={close} />
       ) : (
-        <PageView pageId={pageId} userId={userId} onGone={onGone} onClose={close} />
+        <PageView pageId={pageId} opening={version} userId={userId} onGone={onGone} onClose={close} />
       )}
     </div>
   );

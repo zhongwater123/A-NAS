@@ -12,6 +12,7 @@ import {
 
 import { requestKey } from "../api/requestKey";
 import type { ScoringScores } from "../api.generated";
+import { useWindowFullscreen } from "../desktop/windowFullscreen";
 import { Spinner } from "../ui/workspace";
 import {
   claimImageURL,
@@ -43,6 +44,7 @@ import { Guide } from "./Guide";
 import { Loupe } from "./Loupe";
 import {
   type Answer,
+  fitIn,
   formatCount,
   formatScore,
   hiddenKeys,
@@ -179,15 +181,6 @@ const captionRoom = 40;
 const compareDelay = 110;
 const compareLinger = 160;
 
-// fitIn is the size a photo of width by height is shown at in a box: whole,
-// as large as fits, never enlarged past its own size. With the box not
-// measured yet (or in jsdom) the stylesheet alone keeps the photo inside.
-function fitIn(width: number, height: number, boxWidth: number, boxHeight: number) {
-  if (boxWidth <= 0 || boxHeight <= 0 || width <= 0 || height <= 0) return undefined;
-  const scale = Math.min(boxWidth / width, boxHeight / height, 1);
-  return { inlineSize: Math.round(width * scale), blockSize: Math.round(height * scale) };
-}
-
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 // useHidden tells whether the page is in the background.
@@ -199,18 +192,6 @@ function useHidden() {
     return () => document.removeEventListener("visibilitychange", update);
   }, []);
   return hidden;
-}
-
-// useFullscreen tells whether the window fills the screen, through the
-// browser's full screen like the media center's player.
-function useFullscreen() {
-  const [full, setFull] = useState(() => Boolean(document.fullscreenElement));
-  useEffect(() => {
-    const update = () => setFull(Boolean(document.fullscreenElement));
-    document.addEventListener("fullscreenchange", update);
-    return () => document.removeEventListener("fullscreenchange", update);
-  }, []);
-  return full;
 }
 
 // Stage shows a rater one photo at a time, whole and never cropped, on a
@@ -283,7 +264,8 @@ export function Stage({
   // The step the guide goes back to after the bubble on 情绪.
   const resumeStep = useRef<CoachStep>("free");
   const hidden = useHidden();
-  const fullscreen = useFullscreen();
+  // The window's full screen, the one its title bar also offers.
+  const { full: fullscreen, toggle: toggleFullscreen } = useWindowFullscreen();
   const root = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const ruler = useRef<HTMLDivElement>(null);
@@ -355,6 +337,11 @@ export function Stage({
     root.current?.focus({ preventScroll: true });
   });
   useEffect(() => start(), []);
+  // Filled from the window's title bar, the focus is left on its button, out
+  // of sight: the stage takes it back for its keys.
+  useEffect(() => {
+    if (fullscreen && !root.current?.contains(document.activeElement)) root.current?.focus({ preventScroll: true });
+  }, [fullscreen]);
   // The rater's own latest scores, from before this window too.
   useEffect(() => {
     let live = true;
@@ -776,16 +763,6 @@ export function Stage({
   const clickPhoto = (event: MouseEvent<HTMLElement>) => {
     if (zoom) setZoom(undefined);
     else startZoom("click", { x: event.clientX, y: event.clientY });
-  };
-
-  const toggleFullscreen = () => {
-    if (document.fullscreenElement) {
-      void document.exitFullscreen?.().catch(() => undefined);
-      return;
-    }
-    // The whole window fills the screen, so that its notices show there too.
-    const target = root.current?.closest<HTMLElement>("[data-scoring-window]") ?? root.current;
-    void target?.requestFullscreen?.().catch(() => undefined);
   };
 
   const track = (event: PointerEvent<HTMLDivElement>) => {

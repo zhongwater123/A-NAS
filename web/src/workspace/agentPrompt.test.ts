@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { connectionCheck, defaultAgentName, promptFor } from "./agentPrompt";
+import { connectionCheck, defaultAgentName, promptFor, sayings } from "./agentPrompt";
 
 // The Go chain test sends the same request through the product service
 // (internal/workspaceservice/chain_test.go).
@@ -62,8 +62,12 @@ describe("the prompt that connects an agent", () => {
       const prompt = promptFor(kind, endpoint, token);
       expect(prompt).toMatch(/^请把我们团队 NAS 上的“A-NAS 共享工作区”接入为你的 MCP 服务器/);
       expect(prompt).toContain("不要在回复里重复令牌");
-      expect(prompt).toContain("“把这个改小”");
+      // Members kept going back to the conversation they connected in.
+      expect(prompt).toContain("以后这台电脑上的每个新对话都能用，不用回到这个对话");
+      for (const saying of sayings) expect(prompt).toContain(saying);
     }
+    expect(sayings.join("")).toContain("上传到共享工作区");
+    expect(sayings.join("")).toContain("“把这个改小”");
   });
 
   it("names the agent after the computer the browser runs on", () => {

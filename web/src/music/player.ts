@@ -95,8 +95,12 @@ export interface Player {
   cycleRepeat: () => void;
 }
 
-export function usePlaybackTime(player: Pick<Player, "time">): PlaybackTime {
-  return useSyncExternalStore(player.time.subscribe, player.time.get);
+export function usePlaybackTime(player: Pick<Player, "time">): PlaybackTime;
+// With select, a component renders again only when what it selects changes,
+// not on every tick of the clock.
+export function usePlaybackTime<T>(player: Pick<Player, "time">, select: (time: PlaybackTime) => T): T;
+export function usePlaybackTime<T>(player: Pick<Player, "time">, select?: (time: PlaybackTime) => T) {
+  return useSyncExternalStore(player.time.subscribe, () => (select ? select(player.time.get()) : player.time.get()));
 }
 
 interface Options {

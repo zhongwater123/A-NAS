@@ -1228,6 +1228,22 @@
   margin: -8px 0 0;
   font-size: 12.5px;
 }
+/* What to say to a connected agent: plain lines on the dialog's tint. */
+.ws-sayings {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--ws-canvas);
+}
+.ws-sayings p {
+  margin: 0 0 6px;
+}
+.ws-sayings ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ws-ink-2);
+}
 .ws-dialog-foot {
   display: flex;
   align-items: center;

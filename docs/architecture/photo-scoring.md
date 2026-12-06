@@ -20,7 +20,7 @@ Host Agent ── 按 /etc/a-nas/modules/scoring.json 建 module-scoring 子卷�
 ```
 
 - 打分服务的单元用 `TemporaryFileSystem=/srv:ro` 盖住整个数据卷，再绑定自己的存储（读写）与 `照片打分`（只读）。读共享空间靠单元授予的 `a-nas-users` 组；这个组对共享空间有写权限，所以只读完全来自只读绑定挂载，系统测试核对写入失败。
-- 导入时读原图：先从文件头读尺寸，要打分的照片长边不足 2400 px 的直接跳过（`too_small`，锚点不限）；其余哈希、读 EXIF 方向、在解码预算内解码（[`imagerender`](../../internal/imagerender/imagerender.go)，与相册共用），写出长边 2048 px 的 JPEG 预览。标准库编码不写 EXIF、XMP 与 ICC。最小长边是 `scoring.Options.MinLongEdge`，默认 2400；测试用小图时调低。
+- 导入时读原图：不论尺寸（早期版本导入的批次跳过了长边不足 2400 px 的照片，原因记为 `too_small`），哈希、读 EXIF 方向、在解码预算内解码（[`imagerender`](../../internal/imagerender/imagerender.go)，与相册共用），写出长边最多 2048 px 的 JPEG 预览（`imaging.Fit` 不放大，更小的照片保持原尺寸，由打分页放大显示）。标准库编码不写 EXIF、XMP 与 ICC。
 - 100% 查看再读一次原图：只给领取者本人，每个批次都有。模块按 `item_paths` 依次打开原图，SHA-256 仍等于导入时的才用，否则 `original_changed`（410）。在同一解码预算内解码，按存储方向原样编码成质量 92 的 JPEG（[`imagerender.FullJPEG`](../../internal/imagerender/imagerender.go)），不转正，因此不透明的照片不再复制像素，6000 万像素的 JPEG 解码后约 90 MB，在单元 768 MB 的内存上限内；EXIF 方向放在响应头 `X-Image-Orientation`，网页用 CSS 矩阵转正。结果按内容缓存在 `full/`，只留最近用过的 16 份，同一张照片的几位打分人共用。
 
 ## 模块与身份
@@ -70,7 +70,7 @@ Host Agent ── 按 /etc/a-nas/modules/scoring.json 建 module-scoring 子卷�
 
 整个窗口是一间中性深灰的“暗房”：灰色不带色相，只有指针、进度和选中用一种暖色；数字用随前端打包的 Fraunces 衬线体（[`@fontsource-variable/fraunces`](https://fontsource.org/fonts/fraunces)，SIL OFL），只在打开窗口时加载拉丁字符子集，NAS 不能上网时也一样。打分页上照片的显示尺寸由窗口按预览的宽高算出（[`Stage.tsx`](../../web/src/scoring/Stage.tsx) 的 `fitIn`），所以并排对照时两张照片的缩放可以平滑过渡；还没量到窗口时只靠样式表保证完整显示。
 
-多个打分项共用一条数轴：网页为每张照片保存一组百分之一分，新照片从空的一组开始，数轴按正在打的项取分数排列缩略图，打完的照片落到第一项的分数处。只打总体的批次不显示项名，其余都写出正在打的项和自定义项的说明。打分项的目录（内置与自定义）只在管理员接口 `/admin/dimensions` 中；打分人从自己的批次里拿到这一批的打分项与打分方式。数轴按打分方式画成细刻度、整数的六个圆点、三档的三块或五档的五块；同一个分数的缩略图在整数与分档上并排，不叠在一点。不给打分人看分数时窗口不画任何分数，但接口照样返回本人的分数，所以这只是界面上的约定，不是保密手段。点选后进入下一项、最后一项后提交，都由一个 0.35 秒的计时完成，按下数轴或任意键就取消。“上一张”只能回到刚提交的一张，因为模块只允许替换本人最近一次的回答（`rating_locked`）；回去前网页把这一张已打的分数和所在的项暂存，改完提交或按 Esc 后恢复。全屏用浏览器的 Fullscreen API，作用在带 `data-scoring-window` 的打分窗口上，让窗口的提示一起留在屏幕上。100% 查看（[`Loupe.tsx`](../../web/src/scoring/Loupe.tsx)）把原图按设备像素比缩到一个原图像素对一个屏幕像素，用 `orientationMatrix` 转正，平移到鼠标所指的点不动；右下角的小窗用已经加载的预览图，不再多读一次；原图用对象 URL 保存，换照片时释放。
+多个打分项共用一条数轴：网页为每张照片保存一组百分之一分，新照片从空的一组开始，数轴按正在打的项取分数排列缩略图，打完的照片落到第一项的分数处。只打总体的批次不显示项名，其余都写出正在打的项和自定义项的说明。打分项的目录（内置与自定义）只在管理员接口 `/admin/dimensions` 中；打分人从自己的批次里拿到这一批的打分项与打分方式。数轴按打分方式画成细刻度、整数的六个圆点、三档的三块或五档的五块；同一个分数的缩略图在整数与分档上并排，不叠在一点。不给打分人看分数时窗口不画任何分数，但接口照样返回本人的分数，所以这只是界面上的约定，不是保密手段。点选后进入下一项、最后一项后提交，都由一个 0.35 秒的计时完成，按下数轴或任意键就取消。“上一张”只能回到刚提交的一张，因为模块只允许替换本人最近一次的回答（`rating_locked`）；回去前网页把这一张已打的分数和所在的项暂存，改完提交或按 Esc 后恢复。全屏是桌面给窗口的全屏（[`windowFullscreen.ts`](../../web/src/desktop/windowFullscreen.ts)）：浏览器的 Fullscreen API 作用在窗口内容上，窗口的提示一起留在屏幕上；打分页的“全屏”与 `F` 和标题栏的按钮用同一个开关、读同一个状态。100% 查看（[`Loupe.tsx`](../../web/src/scoring/Loupe.tsx)）把原图按设备像素比缩到一个原图像素对一个屏幕像素，用 `orientationMatrix` 转正，平移到鼠标所指的点不动；右下角的小窗用已经加载的预览图，不再多读一次；原图用对象 URL 保存，换照片时释放。
 
 打开批次时窗口直接显示打分页；本浏览器第一次打开某个批次时（`localStorage` 的 `a-nas.scoring.coach.<用户>.<批次>`），打分页先放一张练习照片，用气泡带着打（[`Coach.tsx`](../../web/src/scoring/Coach.tsx)）。练习照片在 `Stage` 里排在所有照片之前，用同一套打分、换项与按键，但它的回答不进发件箱、不计数、不落到数轴上，也不能看 100% 或回到上一张，用指针选分后不自动跳到下一项，要按 Enter；气泡是 `src/ui/` 里的 [`CoachMark`](../../web/src/ui/CoachMark.tsx)（Radix Popover），按 `data-coach` 找到它说的元素放在旁边，那个元素加一圈高亮；气泡不拿走焦点，打分的按键照常可用，焦点在气泡的按钮上时 Enter 按那个按钮。从打分标准重新看引导时，正在打的照片的分数与看的时间按“上一张”同样的办法暂存，练习结束后恢复。打分标准（[`Guide.tsx`](../../web/src/scoring/Guide.tsx)）在批次的说明与锚点图下面接着手册的要点（[`HandbookContent.tsx`](../../web/src/scoring/HandbookContent.tsx)）。手册的文字与 15 张示例照片随前端打包（[`handbook.ts`](../../web/src/scoring/handbook.ts) 与 `tutorial/`），按打分项 ID 与批次的打分项对上，不经过模块的接口，所以手册改了要改前端。示例照片只在打开窗口后按需加载，不计入桌面首屏的体积；试打的选择只在页面里，不提交也不保存。
 
@@ -81,12 +81,12 @@ Host Agent ── 按 /etc/a-nas/modules/scoring.json 建 module-scoring 子卷�
 
 ## 验证
 
-- [`internal/scoring/store_test.go`](../../internal/scoring/store_test.go)：导入与去重、按原因计数的跳过、2400 像素限制与锚点例外、先凑满再开新图、8 位打分人并发时没有一张图超过人数、租期与迟到提交、重试与改分、重复检查、统计、打分项按选择的顺序与锁定、自定义打分项、打分方式收的分数与锁定、第 1、2、4 版数据库的升级（第 4 版升级前的副本与同名自定义项的改名）、导出的列与记录及改过分照片的耗时、100% 查看、备份保留。
+- [`internal/scoring/store_test.go`](../../internal/scoring/store_test.go)：导入与去重、按原因计数的跳过、任何尺寸的照片都导入、先凑满再开新图、8 位打分人并发时没有一张图超过人数、租期与迟到提交、重试与改分、重复检查、统计、打分项按选择的顺序与锁定、自定义打分项、打分方式收的分数与锁定、第 1、2、4 版数据库的升级（第 4 版升级前的副本与同名自定义项的改名）、导出的列与记录及改过分照片的耗时、100% 查看、备份保留。
 - [`internal/scoring/schema_test.go`](../../internal/scoring/schema_test.go)：带反向步骤的迁移退回后与旧版本新建的数据库结构相同，再升级后与原来相同（`sqlitedbtest.CheckReversible`）。
 - [`internal/scoringapi/handler_test.go`](../../internal/scoringapi/handler_test.go)：打分人看不到别人的图与分数，成员进不了管理接口，批次缩略图只给管理员且不长期缓存；打分项（按选择的顺序，第一项在 `score`）、自定义打分项与同名拒绝、打分方式（打分人的批次带上它，拒绝不符合的分数与第一条打分后的改动）、100% 查看与导出选项经过接口。
 - [`internal/modules/modules_test.go`](../../internal/modules/modules_test.go)：清单校验、未安装 404、未运行 503、转发只带会话令牌。
 - [`internal/httpapi/routes_test.go`](../../internal/httpapi/routes_test.go)：每个接口都在契约中并按姿态守卫。
-- [系统测试](../../scripts/system-test.sh)：安装脚本、存储归属、套接字权限、单元内只看到存储与 `照片打分`、写不进共享空间、跳过太小的照片、沙箱内重读原图的 100% 查看、按全部打分项提交、移除脚本。
+- [系统测试](../../scripts/system-test.sh)：安装脚本、存储归属、套接字权限、单元内只看到存储与 `照片打分`、写不进共享空间、小尺寸照片也加入批次、沙箱内重读原图的 100% 查看、按全部打分项提交、移除脚本。
 - [`web/src/scoring`](../../web/src/scoring/ScoringPanel.test.tsx)：键盘打分、改分、悬停缩略图并排对照、新照片没有分数、逐项打分与自动进入下一项和下一张、撤销一步与改上一张、两侧箭头、单击与按住 Z 的 100% 查看、管理员的批次缩略图、按原因的跳过、按项的打分人统计与提醒、导出对话框、打分人开关、第一次打开批次时练习照片上的引导、跳过与重新看，打分标准里的手册要点与试打；[`model.test.ts`](../../web/src/scoring/model.test.ts)：计时、八种 EXIF 方向的转正矩阵、导出的列序。
 
 ## 关联

@@ -64,11 +64,15 @@ export function dayOf(photo: Pick<PhotoAsset, "takenAt" | "importedAt">): string
 // together where they fit, so that each day stays one record.
 export function batchByDay(photos: Array<{ id: string; day: string }>): string[][] {
   const days = new Map<string, string[]>();
-  for (const photo of [...photos].sort((a, b) => a.day.localeCompare(b.day)))
-    days.set(photo.day, [...(days.get(photo.day) ?? []), photo.id]);
+  for (const photo of photos) {
+    const group = days.get(photo.day);
+    if (group) group.push(photo.id);
+    else days.set(photo.day, [photo.id]);
+  }
   const batches: string[][] = [];
   let batch: string[] = [];
-  for (const group of days.values()) {
+  for (const day of [...days.keys()].sort()) {
+    const group = days.get(day)!;
     if (batch.length && batch.length + group.length > maxPhotos) {
       batches.push(batch);
       batch = [];

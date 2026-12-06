@@ -18,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/zhongwater123/A-NAS/internal/workspace"
 )
 
 //go:embed all:dist
@@ -28,7 +30,7 @@ type handler struct {
 	assets fs.FS
 	index  []byte
 	// pageTab is a shared page on its own in a browser tab (ADR 0040,
-	// web/workspace.html), at pageTabPrefix and the page's ID.
+	// web/workspace.html), at workspace.PageTabPath and the page's ID.
 	pageTab              []byte
 	etags                map[string]string
 	screensaverDirectory string
@@ -116,11 +118,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// pageTabPrefix and a page's ID open that shared page in a tab of its own.
-const pageTabPrefix = "/workspace/"
-
 func isPageTab(path string) bool {
-	id, ok := strings.CutPrefix(path, pageTabPrefix)
+	id, ok := strings.CutPrefix(path, workspace.PageTabPath)
 	return ok && id != "" && !strings.Contains(id, "/")
 }
 

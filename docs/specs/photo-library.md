@@ -59,6 +59,7 @@
 - 第一版导入入口包括网页上传、从 NAS 普通文件夹导入和从 USB 存储导入。
 - 从 NAS 普通文件夹或 USB 导入时复制并保留来源文件；可以由用户事后手动删除来源，首版导入流程不提供删除来源功能。
 - 第一版媒体边界为：JPEG/PNG/HEIC 支持预览、元数据和 AI 检索；GIF 保留动画并以代表帧进行 AI 检索；RAW 保留原文件并优先使用内嵌预览；Live Photo 作为照片与短视频组成的单一资产；普通视频支持播放、封面和元数据，暂不参与任何 AI 功能（[决定](../decisions/2026-10-19-videos-in-the-photo-library.md)，见[相册视频](photo-video.md)）。
+- 网页上传的单个文件经断点续传送达，断网后从断点接着传；规则见[断点续传](#断点续传)（2026-11-30 用户决定，[Venus 开始页与准备页](https://github.com/zhongwater123/A-NAS/issues/779)）。
 - 网页上传的 JPEG/PNG/HEIC 与动态照片每个原文件上限为 256 MiB，普通视频为 4 GiB；动态照片的配对、完整下载、资源限制与 AI 边界见[动态照片规格](photo-motion.md)，普通视频的格式、播放与 AI 边界见[相册视频](photo-video.md)。
 - JPEG/PNG 另按解码后的像素存储校验：预算为 256 MiB，每像素至少按 4 字节计（包括灰度、调色板及 JPEG，给缩放中间图留空间），16 位 RGB/RGBA 按 8 字节计；宽、高均不超过 65,535 像素。超限导入返回 `too_large`，不留下对象或派生任务；图库外图片搜索也遵守该预算。已存入的超限图片仍可读取原图，但本机派生和助手视图拒绝解码，派生任务永久失败，不因重启反复尝试。
 - 删除的照片资产进入回收站并保留 15 天；期满后自动永久删除。
@@ -219,6 +220,12 @@
 - Given：照片资产显示在图库投影的虚拟目录中。
 - When：用户重命名虚拟目录或将照片移动到另一个虚拟目录。
 - Then：产品组织发生变化，照片资产的稳定资源 ID 和受管存储路径保持不变。
+
+### 上传途中断网
+
+- Given：成员正在网页上传一个视频，数据空间可用。
+- When：网络断开，几分钟后恢复。
+- Then：上传挂起等待网络，恢复后从相册已收到的位置接着传，不从头重传；相册保存的原图与成员本机的文件 SHA-256 一致。
 
 ### 导入内容完全相同的图片
 
@@ -448,8 +455,20 @@ RAW 厂商格式仍需建立测试样本矩阵；动态照片已实现范围与�
 - 跨成员重复提示只出现在私有图库所有者自己的照片上，列出其他私有图库中保存了相同原图的成员用户名；管理员查看模式和共享图库中不显示。另一成员把照片移到回收站后，提示随即消失。成员可以借上传一张照片来探测其他成员是否保存过它；由于提示只含用户名、只对字节完全相同的原图生效，产品接受这一代价（2026-10-08 确认）。
 - 私有图库所有者自己的照片还带着共享副本提示：共享图库里有相同原图（含实况视频）的照片时，指出最早存入的那一张。家庭中心据此把私有照片加入宝宝频道时不再复制一份（[家庭中心规格](family-center.md#从相册加入)）。共享图库对所有成员可见，提示不泄露额外信息；管理员查看模式中、助手的会话里与共享图库的照片上都不出现，那一张进回收站后换成下一张。
 - 重复组中的照片资产保留独立身份、图库归属、用户元数据、回收站状态和权限。
+- 例外：断点续传要求复用时，同一图库里已有相同原图就不新建资产（见[断点续传](#断点续传)）。
 - 相册 Module 可以在不改变用户可见复制语义的前提下复用不可变原图字节；只有最后一个引用永久删除后才能回收对应物理对象。
 - 物理对象的引用计数和回收属于相册 Module 的内部 Implementation，图库、文件管理和网络共享只观察照片资产身份及其生命周期。
+
+### 断点续传
+
+- 网页上传的单个照片或视频经 tus 1.0 送达（`/api/v1/photos/uploads`），与文件管理的上传共用传输中心的上传队列：断网、会话过期时挂起整个队列，恢复后从相册已收到的位置接着传，在传输中心与相册窗口都能看到进度；关闭相册窗口后照常传完，并照常加入选定的相册。
+- 实况照片的静态画面与 MOV 一起选中时仍在一个请求里成对上传（`live-photos`），因为配对要两个文件同时到达；单独的 MOV 照常经断点续传补全等它的静态画面。原有的单请求上传接口（`uploads`、`live-photos`、`live-videos`）保留，家庭中心等其他入口仍在使用。
+- 开始上传时检查目标图库的写入权限、文件名、整个文件能否放进视频上限（4 GiB）和数据卷的保留空间。与文件管理的上传一样：开始时整个文件就放不下，只有这个文件失败，队列里其他文件照常上传；分片写进相册自己的上传目录，每个分片写入前再查一次保留空间，传到一半空间不够时网页的队列整体暂停，等空间腾出后继续。最后一个分片到达后，相册在后台按单请求上传的同一规则导入（格式、大小上限、视频读取、实况照片配对），网页按上传 ID 询问结果，拿到资产 ID，或单请求上传会回答的失败原因。字节已经收齐、导入却没开始（例如相册服务恰在最后一个分片之后停止）的上传，下次被询问时开始导入。上传快于导入时，收齐的上传排队等导入，询问时显示“导入中”；排队的上传仍算在下面每人 64 个的上限里，所以一次选很多文件也不会无限堆积。
+- 网页按失败原因的代码显示文案；格式不支持、超过大小上限、视频读不了、动态照片无效这类重传也不会成功的失败，不提供“重试”。导入失败时，传输中心里这一项同样记为失败并显示同一原因，不再显示“已完成”；重试会从头重传，因为相册没有留下它的字节。在传输中心重试一个失败的上传，传完后照常加入选定的相册。照片已经进了图库、只是没能加入相册（或网络断了没问到结果）时，相册窗口与传输中心都显示失败；从任一处重试只补加入相册，不重传，图库里也不会多出一份。直到相册回答了导入结果、照片也加进了选定的相册，关闭页面都会提示，与还在传的上传一样。
+- 导入前发现目标图库或目录已经不在时，这次上传记为失败，已收到的字节立即删除。一天没有分片到达的上传连同已收到的字节一起删除；导入完成或失败的结果保留一周。相册服务在导入途中停止时，这次上传记为失败（`interrupted`），需要重新上传；已经导入（包括单独的实况 MOV 已经补全了静态画面）的上传不受影响，按上传 ID 仍能查到结果；还在接收分片的上传不受重启影响。查上传时 NAS 暂时读不了已收到的字节，回答服务端错误而不是“上传不存在”，网页稍后重试并从原断点接着传。
+- 上传只对发起的成员可见；助手不能上传，也查不到上传。每名成员同时最多 64 个上传在接收分片（再开回答 `too_many_uploads`，网页的队列稍后再试），导入完成或失败的结果最多保留最近 1000 个。
+- 原文件的修改时间随断点续传一起记下。成员可以按名称、大小和修改时间一次查最多 200 个文件在某个图库里是否已有对应的照片或视频（回收站里的不算）；剪辑中心据此不再重传同一趟素材（[Venus 开始页与准备页](https://github.com/zhongwater123/A-NAS/issues/779)）。两个不同文件三项都相同时会被当成同一个，产品接受这一代价。
+- 上传时可以要求复用（`reuse`）：图库里已有字节完全相同、成员看得到的照片或视频时，不再新建资产，直接返回已有的那一个。只有剪辑中心这样用，因为它要的是一份原片；网页上传不复用，仍按[重复与复制](#重复与复制)新建资产。
 
 ### 隐私
 
@@ -502,4 +521,4 @@ RAW 厂商格式仍需建立测试样本矩阵；动态照片已实现范围与�
 - 规格：[统一身份与文件授权](unified-identity-and-file-acl.md)
 - 研究：[本地照片 AI 模型与 Runtime 选型](../research/photo-ai-model-runtime-selection.md)
 - 代码：[`internal/photos`](../../internal/photos/photos.go)（Catalog、受管存储、Policy、缩略图任务与崩溃对账）、[`internal/photosapi`](../../internal/photosapi/handler.go)、[Web 相册窗口](../../web/src/photos/PhotosPanel.tsx)（界面行为见 [Web 相册界面](photo-gallery-ui.md)）、[相册服务进程](../../internal/photoservice/photoservice.go)；M2 的[自然语言搜索](../../internal/photos/search.go)、[AI 聚合](../../internal/photos/ailabels.go)与[标签词表](../../internal/photos/labels/labels.go)、[相册](../../internal/photos/albums.go)、[用户标签与 AI 纠错](../../internal/photos/usertags.go)、[AI Worker 客户端](../../internal/aiworker/client.go)与 [Python Worker](../../ai/anas_ai/worker.py)；部署见[启用相册服务](../runbooks/enable-photo-service.md)
-- 测试：[权限矩阵](../../internal/photos/policy_test.go)、[生命周期](../../internal/photos/service_test.go)、[缩略图与 EXIF](../../internal/photos/media_test.go)、[崩溃对账](../../internal/photos/reconcile_test.go)、[跨成员泄漏与重复提示](../../internal/photos/leak_test.go)、[私有图库查看授权](../../internal/accounts/library_viewing_test.go)、[API](../../internal/photosapi/handler_test.go)、[Web](../../web/src/photos/PhotosPanel.test.tsx)、[时间线按月](../../internal/photos/timeline_test.go)、[端到端冒烟](../../scripts/smoke-photo-service.sh)；M2 的[向量任务](../../internal/photos/ai_test.go)、[搜索范围、两段结果与分页](../../internal/photos/search_test.go)、[AI 聚合、纠错与“不参与搜索”](../../internal/photos/ailabels_test.go)、[相册与用户标签](../../internal/photos/albums_test.go)、[Worker 协议](../../internal/aiworker/python_test.go)
+- 测试：[权限矩阵](../../internal/photos/policy_test.go)、[生命周期](../../internal/photos/service_test.go)、[缩略图与 EXIF](../../internal/photos/media_test.go)、[崩溃对账](../../internal/photos/reconcile_test.go)、[跨成员泄漏与重复提示](../../internal/photos/leak_test.go)、[私有图库查看授权](../../internal/accounts/library_viewing_test.go)、[API](../../internal/photosapi/handler_test.go)、断点续传的[相册](../../internal/photos/uploads_test.go)、[tus 接口与断连续传](../../internal/photosapi/uploads_test.go)与[上传队列](../../web/src/transfers/store.test.ts)、[Web](../../web/src/photos/PhotosPanel.test.tsx)、[时间线按月](../../internal/photos/timeline_test.go)、[端到端冒烟](../../scripts/smoke-photo-service.sh)；M2 的[向量任务](../../internal/photos/ai_test.go)、[搜索范围、两段结果与分页](../../internal/photos/search_test.go)、[AI 聚合、纠错与“不参与搜索”](../../internal/photos/ailabels_test.go)、[相册与用户标签](../../internal/photos/albums_test.go)、[Worker 协议](../../internal/aiworker/python_test.go)

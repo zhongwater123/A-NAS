@@ -65,12 +65,14 @@ func configuredWorkspace(config Config, controlDB string, logger *slog.Logger) (
 	stopUpkeep := storeservice.Every(context.Background(), workspaceservice.UpkeepInterval, func(ctx context.Context) {
 		workspaceservice.Upkeep(ctx, store, logger)
 	})
+	serving, endServing := context.WithCancel(context.Background())
 	closeStore := func() {
+		endServing()
 		stopUpkeep()
 		_ = store.Close()
 		_ = directory.Close()
 	}
-	api := workspaceapi.New(store, workspaceapi.Options{Logger: logger, Directory: directory})
+	api := workspaceapi.New(store, workspaceapi.Options{Logger: logger, Directory: directory, Serving: serving})
 	// The headers the service gets are those the socket would carry.
 	return serviceproxy.Local(workspaceservice.Authenticate(directory, logger, api)), store.RemoveAccount, closeStore, nil
 }

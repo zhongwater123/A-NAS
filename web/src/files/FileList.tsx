@@ -52,7 +52,7 @@ export function FileList({
 }: {
   view: FileView;
   items: FileBrowserItem[];
-  selectedIDs: string[];
+  selectedIDs: ReadonlySet<string>;
   order: FileOrder;
   loading: boolean;
   hasSpace: boolean;
@@ -162,10 +162,10 @@ export function FileList({
           {!loading &&
             items.map((item) => (
               <div
-                className={`${styles.fileListRow} ${selectedIDs.includes(item.id) ? styles.selected : ""}`}
+                className={`${styles.fileListRow} ${selectedIDs.has(item.id) ? styles.selected : ""}`}
                 role="row"
                 key={item.id}
-                aria-selected={selectedIDs.includes(item.id)}
+                aria-selected={selectedIDs.has(item.id)}
                 {...itemProps(item)}
               >
                 <div className={styles.fileNameCell} role="cell">
@@ -215,10 +215,10 @@ export function FileList({
           {!loading &&
             items.map((item) => (
               <button
-                className={`${styles.fileIconCard} ${selectedIDs.includes(item.id) ? styles.selected : ""}`}
+                className={`${styles.fileIconCard} ${selectedIDs.has(item.id) ? styles.selected : ""}`}
                 role="option"
                 key={item.id}
-                aria-selected={selectedIDs.includes(item.id)}
+                aria-selected={selectedIDs.has(item.id)}
                 {...itemProps(item)}
               >
                 <span

@@ -2,6 +2,7 @@ import { Clock3, Grid2X2, Home, LogOut, Monitor, Search, Settings, Share2, UserR
 import { KeyboardEvent, ReactNode, RefObject, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import type { Session, User } from "../api.generated";
+import { composing } from "../lib/keys";
 import { calendarDate, formatClock } from "../lib/time";
 import { PersonAvatar } from "../people/PersonAvatar";
 import { displayName } from "../people/people";
@@ -239,7 +240,7 @@ function DismissableLayer({
       if (!inside(event.target)) dismiss(false);
     };
     const key = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") dismiss(true);
+      if (event.key === "Escape" && !composing(event)) dismiss(true);
     };
     window.addEventListener("pointerdown", pointer);
     window.addEventListener("keydown", key);
@@ -294,6 +295,7 @@ function Launcher({ apps, onLaunch }: { apps: DesktopApp[]; onLaunch: (app: Desk
       ? Math.max(1, getComputedStyle(grid.current).gridTemplateColumns.split(" ").filter(Boolean).length)
       : 4;
   const searchKey = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (composing(event.nativeEvent)) return;
     if (event.key === "Enter" && available[0]) {
       event.preventDefault();
       onLaunch(available[0]);

@@ -1,3 +1,4 @@
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Share2, X } from "lucide-react";
 import {
   createContext,
@@ -20,6 +21,7 @@ import { getShare, listMessages, listShareNotifications, listShares, type Share,
 import { Avatar, nameOf } from "./avatars";
 import { errorText, isUnread, shareTitle } from "./format";
 import palette from "./palette.module.css";
+import { sharesListKey, sharesQueryClient, unreadKey } from "./queries";
 import styles from "./toasts.module.css";
 
 // The send dialog loads its code and the window's styles when first opened,
@@ -39,7 +41,6 @@ interface SharesContext {
   active: boolean;
   windowVisible: boolean;
   focus?: Focus;
-  revision: number;
   unread: Unread;
   open: (id: string, recipientId?: string) => void;
   compose: (entries: FileEntry[]) => void;
@@ -89,6 +90,7 @@ interface Toast {
 const toastLife = 10_000;
 const countUnread = (items: Share[] | null | undefined, userId: string) =>
   (items ?? []).filter((share) => isUnread(share, userId)).length;
+const noUnread: Unread = { received: 0, sent: 0 };
 
 function Provider({
   userId,
@@ -110,19 +112,19 @@ function Provider({
     return () => document.removeEventListener("visibilitychange", change);
   }, []);
   const pollWindow = windowVisible && documentVisible;
+  const [queries] = useState(sharesQueryClient);
   const [focus, setFocus] = useState<Focus>();
   const [draft, setDraft] = useState<FileEntry[]>();
-  const [revision, setRevision] = useState(0);
+  // A notice or a local change reloads the list and the unread counts.
+  const changed = useCallback(() => {
+    void queries.invalidateQueries({ queryKey: sharesListKey });
+    void queries.invalidateQueries({ queryKey: unreadKey });
+  }, [queries]);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [pollError, setPollError] = useState("");
   // Why the send dialog closed on its own: its code did not download, which
   // lasts until a reload, or it failed.
   const [composerFailure, setComposerFailure] = useState("");
-  const [unread, setUnread] = useState<Unread>({ received: 0, sent: 0 });
-  // What was unread when the desktop opened is summarised once instead of
-  // replaying every notice since this browser last looked.
-  const [summary, setSummary] = useState<Unread>();
-  const summarised = useRef(false);
   const currentThread = useRef<Focus | undefined>(undefined);
   const visible = useRef(active);
   useLayoutEffect(() => {
@@ -174,7 +176,7 @@ function Provider({
           }
           cursor = fresh[fresh.length - 1].id;
           setDelivered(cursor);
-          setRevision((value) => value + 1);
+          changed();
           more = items.length === 100;
         }
         caughtUp = true;
@@ -191,39 +193,38 @@ function Provider({
       stopped = true;
       clearInterval(timer);
     };
-  }, [key]);
-  // The rail and the list's tabs count unread shares; any notice or local
-  // read changes the revision, and a slow timer covers another device.
-  useEffect(() => {
-    let stopped = false;
-    const load = async () => {
-      try {
-        const [received, sent] = await Promise.all([listShares("received"), listShares("sent")]);
-        if (stopped) return;
-        const counts = { received: countUnread(received?.items, userId), sent: countUnread(sent?.items, userId) };
-        setUnread(counts);
-        if (!summarised.current) {
-          summarised.current = true;
-          if (counts.received + counts.sent > 0) setSummary(counts);
-        }
-      } catch {
-        /* Keep the last counts; the notice poll reports connection trouble. */
-      }
-    };
-    void load();
-    const timer = setInterval(() => {
-      if (document.visibilityState !== "hidden") void load();
-    }, 30_000);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-    };
-  }, [revision, userId]);
+  }, [key, changed]);
+  // The rail and the list's tabs count unread shares, with the window closed
+  // too; a notice or local read reloads them, and a slow poll covers another
+  // device. A failed read keeps the last counts; the notice poll reports
+  // connection trouble.
+  const unread =
+    useQuery(
+      {
+        queryKey: unreadKey,
+        queryFn: async ({ signal }) => {
+          const [received, sent] = await Promise.all([
+            listShares("received", 0, signal),
+            listShares("sent", 0, signal),
+          ]);
+          return { received: countUnread(received?.items, userId), sent: countUnread(sent?.items, userId) };
+        },
+        refetchInterval: 30_000,
+      },
+      queries,
+    ).data ?? noUnread;
+  // What was unread when the desktop opened is summarised once instead of
+  // replaying every notice since this browser last looked.
+  const [summary, setSummary] = useState<Unread>();
+  const [summarised, setSummarised] = useState(false);
+  if (!summarised && unread !== noUnread) {
+    setSummarised(true);
+    if (unread.received + unread.sent > 0) setSummary(unread);
+  }
   const open = (id: string, recipientId?: string) => {
     setFocus({ id, recipientId });
     onOpen();
   };
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
   const thread = useCallback((value?: Focus) => {
     currentThread.current = value;
   }, []);
@@ -235,15 +236,14 @@ function Provider({
         active: active && !draft,
         windowVisible: pollWindow,
         focus,
-        revision,
         unread,
         open,
         compose: setDraft,
-        refresh,
+        refresh: changed,
         thread,
       }}
     >
-      {children}
+      <QueryClientProvider client={queries}>{children}</QueryClientProvider>
       {draft && (
         <ErrorBoundary
           fallback={null}
@@ -263,7 +263,7 @@ function Provider({
               onClose={() => setDraft(undefined)}
               onCreated={(id) => {
                 setDraft(undefined);
-                refresh();
+                changed();
                 open(id);
               }}
             />

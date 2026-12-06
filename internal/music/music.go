@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -680,31 +681,32 @@ const (
 )
 
 func (s *Service) Playlists(ctx context.Context, actor accounts.User) ([]Playlist, error) {
-	rows, err := s.store.db.QueryContext(ctx, "SELECT id, name, created_at, updated_at FROM playlists WHERE user_id = ? ORDER BY created_at", actor.ID)
+	rows, err := s.store.db.QueryContext(ctx, `
+SELECT p.id, p.name, p.created_at, p.updated_at, t.track_id
+FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist_id = p.id
+WHERE p.user_id = ? ORDER BY p.created_at, p.id, t.position`, actor.ID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []Playlist{}
 	for rows.Next() {
-		var item Playlist
-		var created, updated string
-		if err := rows.Scan(&item.ID, &item.Name, &created, &updated); err != nil {
+		var id, name, created, updated string
+		var trackID sql.NullString
+		if err := rows.Scan(&id, &name, &created, &updated, &trackID); err != nil {
 			return nil, err
 		}
-		item.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
-		item.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
-		items = append(items, item)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, err
-	}
-	for index := range items {
-		if items[index].TrackIDs, err = s.playlistTracks(ctx, items[index].ID); err != nil {
-			return nil, err
+		if len(items) == 0 || items[len(items)-1].ID != id {
+			createdAt, _ := time.Parse(time.RFC3339Nano, created)
+			updatedAt, _ := time.Parse(time.RFC3339Nano, updated)
+			items = append(items, Playlist{ID: id, Name: name, CreatedAt: createdAt, UpdatedAt: updatedAt, TrackIDs: []string{}})
+		}
+		if trackID.Valid {
+			last := &items[len(items)-1]
+			last.TrackIDs = append(last.TrackIDs, trackID.String)
 		}
 	}
-	return items, nil
+	return items, rows.Err()
 }
 
 func (s *Service) playlistTracks(ctx context.Context, id string) ([]string, error) {

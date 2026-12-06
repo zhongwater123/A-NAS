@@ -57,8 +57,8 @@ func checkedProduct(t *testing.T, dependencies httpapi.ProductDependencies) http
 // missing session, CSRF token, new password or administrator are the same
 // for every operation and documented by its security and the CSRFToken
 // parameter, so they are not looked up per operation. WebSocket upgrades
-// pass through unchecked. Each checked status is recorded for the report in
-// TestMain.
+// pass through unchecked. The answer is judged by openapitest.Response, as in
+// openapitest.Check, which records it for TestMain.
 func contractChecked(t *testing.T, next http.Handler) http.Handler {
 	t.Helper()
 	router := openapitest.Router(t)
@@ -91,15 +91,8 @@ func contractChecked(t *testing.T, next http.Handler) http.Handler {
 					t.Errorf("validate request %s %s: %v", r.Method, r.URL.Path, err)
 				}
 			}
-			response := &openapi3filter.ResponseValidationInput{
-				RequestValidationInput: input, Status: recorder.Code, Header: recorder.Header(),
-				Options: &openapi3filter.Options{IncludeResponseStatus: true},
-			}
-			response.SetBodyBytes(recorder.Body.Bytes())
-			if err := openapi3filter.ValidateResponse(ctx, response); err != nil {
+			if err := openapitest.Response(input, recorder.Code, recorder.Header(), recorder.Body.Bytes()); err != nil {
 				t.Errorf("validate response %s %s: %d %v", r.Method, r.URL.Path, recorder.Code, err)
-			} else {
-				openapitest.Record(route, recorder.Code)
 			}
 		}
 		maps.Copy(w.Header(), recorder.Header())

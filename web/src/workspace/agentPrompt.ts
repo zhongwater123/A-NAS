@@ -31,8 +31,18 @@ const intro =
 const failures =
   "401 是令牌不对或已撤销，403 是我还不能用共享工作区，连不上是这台电脑到 NAS 的网络不通：告诉我是哪一种。";
 
+// sayings are what a member says to a connected agent in any conversation.
+// Members who could not tell whether a new conversation had the workspace
+// kept going back to the one they connected in, so the setup prompt ends with
+// them and the connect dialog shows them.
+export const sayings = [
+  "“把 report.html 上传到共享工作区”",
+  "“把共享工作区里《页面标题》的标题改成……”",
+  "“把《页面标题》下载到这个文件夹，我在这里改，改好再传回去”",
+  "在页面里点“选取”选中元素，再说“把这个改小”",
+];
 const done = (fresh: string) =>
-  `告诉我接好了：${fresh}就能用；以后在共享工作区的页面里点“选取”选中元素，再对你说“把这个改小”这样的话。`;
+  `告诉我接好了：${fresh}就能用，以后这台电脑上的每个新对话都能用，不用回到这个对话。在新对话里可以这样说：${sayings.join("；")}。`;
 
 // promptFor is what the member sends to their agent, which then connects
 // itself to the workspace at endpoint with token on whatever system it runs

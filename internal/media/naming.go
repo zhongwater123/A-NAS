@@ -1,6 +1,8 @@
 package media
 
 import (
+	_ "embed"
+	"encoding/json"
 	"path"
 	"regexp"
 	"strconv"
@@ -17,9 +19,23 @@ import (
 // rules here only add what it does not know: the Plex/Jellyfin/Kodi folder
 // conventions, Chinese season and episode markers, and camera file names.
 
-var imageExtensions = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true}
+// The files a scan picks up beside a video, which the Web uploader accepts
+// too (web/src/media/uploads.ts): subtitles by extension with their format,
+// and artwork in the order a scan prefers it, .jpg first.
+//
+//go:embed sidecar-extensions.json
+var sidecarList []byte
 
-var subtitleExtensions = map[string]string{".srt": "srt", ".ass": "ass", ".ssa": "ass", ".vtt": "webvtt"}
+var subtitleExtensions, imageExtensions = func() (map[string]string, []string) {
+	var sidecars struct {
+		Subtitles map[string]string `json:"subtitles"`
+		Images    []string          `json:"images"`
+	}
+	if err := json.Unmarshal(sidecarList, &sidecars); err != nil {
+		panic(err)
+	}
+	return sidecars.Subtitles, sidecars.Images
+}()
 
 func isVideo(name string) bool { return mediatype.IsVideo(name) }
 

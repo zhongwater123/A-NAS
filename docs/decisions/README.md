@@ -64,12 +64,14 @@
 - [2026-10-30：Web 桌面首屏 JavaScript 上限放宽到 200 kB](2026-10-30-desktop-js-budget.md)
 - [2026-10-30：不调节风扇转速](2026-10-30-no-fan-control.md)
 - [2026-11-16：重新启用与删除账号的做法](2026-11-16-account-deletion.md)
+- [2026-12-01：浏览器记住密码，开机动画每个账号只看一次](2026-12-01-remember-password-and-boot-ident-once.md)
 
 ### 虚拟伙伴
 
 - [2026-11-06：虚拟伙伴（大肥鱼）V1 的形象、实现方式与 VNAS 的控制](2026-11-06-companion-v1.md)
 - [2026-11-06：虚拟伙伴 V1 是否不含待办与专注计时](2026-11-06-companion-v1-no-todo-focus.md)（pending）
 - [2026-11-06：虚拟伙伴旧分支中的第三方素材怎么清除](2026-11-06-companion-old-branches.md)（pending）
+- [2026-11-26：虚拟伙伴停在成员放的地方、点它和 VNAS 说话、自己的开关菜单](2026-11-26-companion-stays-and-talks.md)
 
 ### 家庭中心
 
@@ -86,7 +88,7 @@
 ### 家庭待办
 
 - [2026-11-16：家庭待办是不是本体能力、按什么分范围、先做哪一步](2026-11-16-family-todos-first-step.md)
-- [2026-11-17：家庭待办规格中补充的默认规则](2026-11-17-family-todos-default-rules.md)（pending）
+- [2026-11-17：家庭待办规格中补充的默认规则](2026-11-17-family-todos-default-rules.md)
 
 ### 墨水屏
 
@@ -125,6 +127,10 @@
 
 - [2026-11-17：仓库保持公开，声明保留所有权利](2026-11-17-all-rights-reserved.md)
 - [2026-11-17：版权人与贡献者授权](2026-11-17-copyright-holder-and-contributor-grants.md)（pending）
+
+### 开发环境
+
+- [2026-11-23：实习生的 SSH 账号](2026-11-23-developer-ssh-accounts.md)
 
 ## 状态
 

@@ -228,8 +228,6 @@ type form struct {
 	versioned bool
 }
 
-var errRequestTooLarge = errors.New("request is too large")
-
 // readForm reads a multipart form of one text part, an optional version,
 // keep parts naming attached images that stay, and image parts.
 func readForm(w http.ResponseWriter, r *http.Request) (form, error) {
@@ -238,9 +236,9 @@ func readForm(w http.ResponseWriter, r *http.Request) (form, error) {
 		return result, errInvalid
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
-	parts, err := r.MultipartReader()
+	parts, err := httpjson.MultipartReader(r)
 	if err != nil {
-		return result, errInvalid
+		return result, err
 	}
 	for {
 		part, err := parts.NextPart()
@@ -248,7 +246,7 @@ func readForm(w http.ResponseWriter, r *http.Request) (form, error) {
 			return result, nil
 		}
 		if err != nil {
-			return result, bodyError(err)
+			return result, err
 		}
 		switch part.FormName() {
 		case "text":
@@ -298,19 +296,12 @@ var (
 func readAll(part io.Reader, limit int64) ([]byte, error) {
 	value, err := io.ReadAll(io.LimitReader(part, limit+1))
 	if err != nil {
-		return nil, bodyError(err)
+		return nil, err
 	}
 	if int64(len(value)) > limit {
 		return nil, errPartTooLarge
 	}
 	return value, nil
-}
-
-func bodyError(err error) error {
-	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-		return errRequestTooLarge
-	}
-	return errInvalid
 }
 
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
@@ -329,11 +320,11 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpjson.WriteError(w, http.StatusBadRequest, "text_too_long", err.Error())
 	case errors.Is(err, feedback.ErrTooManyImages):
 		httpjson.WriteError(w, http.StatusBadRequest, "too_many_images", err.Error())
-	case errors.Is(err, feedback.ErrImageTooLarge), errors.Is(err, errRequestTooLarge):
+	case errors.Is(err, feedback.ErrImageTooLarge), errors.Is(err, httpjson.ErrTooLarge):
 		httpjson.WriteError(w, http.StatusRequestEntityTooLarge, "image_too_large", feedback.ErrImageTooLarge.Error())
 	case errors.Is(err, feedback.ErrUnsupportedImage):
 		httpjson.WriteError(w, http.StatusUnsupportedMediaType, "unsupported_image", err.Error())
-	case errors.Is(err, errInvalid), errors.Is(err, errPartTooLarge):
+	case errors.Is(err, errInvalid), errors.Is(err, httpjson.ErrInvalid), errors.Is(err, errPartTooLarge):
 		httpjson.WriteError(w, http.StatusBadRequest, "invalid_request", "request body is invalid")
 	case errors.Is(err, context.Canceled):
 	default:

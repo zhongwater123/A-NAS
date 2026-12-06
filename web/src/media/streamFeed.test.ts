@@ -127,6 +127,30 @@ describe("StreamFeed", () => {
       stop();
     }
   });
+  it("releases the response reader when the decoder rejects an append", async () => {
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array([1]));
+      },
+      cancel,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: true, body })),
+    );
+    const onFallback = vi.fn();
+    const feed = new StreamFeed("/stream", "video/mp4", () => null, { onError: vi.fn(), onFallback });
+    vi.spyOn(FakeSource.last.buffer, "appendBuffer").mockImplementation(() => {
+      throw new Error("decode failed");
+    });
+    FakeSource.last.open();
+    await vi.waitFor(() => expect(onFallback).toHaveBeenCalledOnce());
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+    feed.close();
+  });
+
   it("reads until enough is buffered ahead, then waits for playback", async () => {
     vi.useFakeTimers();
     const video = { currentTime: 0 } as HTMLVideoElement;

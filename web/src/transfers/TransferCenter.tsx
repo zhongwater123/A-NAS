@@ -30,6 +30,7 @@ import {
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { formatBytes, formatRate } from "../lib/bytes";
+import { isAudioFile, isPreviewableImage, isVideoFile } from "../lib/fileTypes";
 import type { TransferLocation } from "./api";
 import {
   dayLabel,
@@ -694,7 +695,7 @@ function RowActions({ item }: { item: TransferItem }) {
             <Play />
           </IconButton>
         )}
-        {item.status === "failed" && (
+        {item.status === "failed" && !local.refused?.lasting && (
           <IconButton label="重试" onClick={() => transferStore.resume(local.key)}>
             <RotateCcw />
           </IconButton>
@@ -900,11 +901,11 @@ function FileTile({ item }: { item: TransferItem }) {
   const [Icon, tone] =
     item.kind === "archive"
       ? [FileArchive, "archive"]
-      : ["jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "avif"].includes(extension)
+      : isPreviewableImage(item.name)
         ? [FileImage, "image"]
-        : ["mp4", "mkv", "mov", "avi", "webm", "m4v", "ts"].includes(extension)
+        : isVideoFile(item.name)
           ? [FileVideo, "video"]
-          : ["mp3", "flac", "wav", "m4a", "aac", "ogg", "ape"].includes(extension)
+          : isAudioFile(item.name)
             ? [FileMusic, "audio"]
             : ["txt", "md", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv"].includes(extension)
               ? [FileText, "document"]

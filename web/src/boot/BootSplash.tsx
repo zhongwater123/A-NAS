@@ -3,39 +3,42 @@ import { useEffect, useRef, useState } from "react";
 import styles from "../desktop/desktop.module.css";
 import { type BootIdentPlayer, startBootIdent } from "./bootIdent";
 
-export const bootIdentStorageKey = "a-nas.boot-ident.played.v1";
+export const bootIdentSeenKey = (userId: string) => `a-nas.boot-ident.seen.v1:${userId}`;
 
-// The ident plays once per browser tab: a kiosk restart or a new tab shows it,
-// a reload does not. Users who ask for reduced motion never see it.
-export function shouldPlayBootIdent(): boolean {
+// The ident plays once for each account in each browser, the first time that
+// account's desktop opens there; the browser remembers it in local storage.
+// Users who ask for reduced motion never see it.
+export function shouldPlayBootIdent(userId: string): boolean {
   if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return false;
   try {
-    return sessionStorage.getItem(bootIdentStorageKey) === null;
+    return localStorage.getItem(bootIdentSeenKey(userId)) === null;
   } catch {
     return true;
   }
 }
 
-// Whether the ident still covers the page, so what lies beneath can hold its
-// entrance. The sign-in screen's styles read the same data-boot-splash hook.
-export const bootSplashShowing = () => document.querySelector("[data-boot-splash]") !== null;
-
-// Full-screen startup ident above the desktop. The desktop keeps loading
-// underneath; any key or pointer press skips to the switch-off.
-export function BootSplash() {
-  const [active, setActive] = useState(shouldPlayBootIdent);
+// Full-screen startup ident above the desktop of a signed-in account. The
+// desktop keeps loading underneath; any key or pointer press skips to the
+// switch-off.
+export function BootSplash({ userId }: { userId: string }) {
+  const [active, setActive] = useState(() => shouldPlayBootIdent(userId));
   const shellRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const playerRef = useRef<BootIdentPlayer | null>(null);
 
   useEffect(() => {
     if (!active || !canvasRef.current) return;
-    try {
-      sessionStorage.setItem(bootIdentStorageKey, "1");
-    } catch {
-      // Storage can be unavailable; the ident then plays again on the next load.
-    }
+    let shown = false;
     const player = startBootIdent(canvasRef.current, {
+      // Counted as seen from its first frame: skipping it after that still counts.
+      onShow: () => {
+        shown = true;
+        try {
+          localStorage.setItem(bootIdentSeenKey(userId), "1");
+        } catch {
+          // Storage can be unavailable; the ident then plays again on the next load.
+        }
+      },
       onFade: (opacity) => {
         if (shellRef.current) shellRef.current.style.opacity = String(opacity);
       },
@@ -46,26 +49,33 @@ export function BootSplash() {
       return;
     }
     playerRef.current = player;
-    // Keys must not reach the login form or the desktop underneath while the ident is up.
+    // Keys must not reach the desktop underneath while the ident is up.
     const onKey = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
       player.skip();
     };
     window.addEventListener("keydown", onKey, true);
+    // Tabs that open together, as when the browser restores them, all start the
+    // ident; the first to draw it records it, and the others, which have shown
+    // nothing yet (a background tab draws no frames), close theirs.
+    const onStorage = (event: StorageEvent) => {
+      if (!shown && event.key === bootIdentSeenKey(userId) && event.newValue !== null) setActive(false);
+    };
+    window.addEventListener("storage", onStorage);
     return () => {
       window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("storage", onStorage);
       player.stop();
       playerRef.current = null;
     };
-  }, [active]);
+  }, [active, userId]);
 
   if (!active) return null;
   return (
     <div
       ref={shellRef}
       className={styles.bootSplash}
-      data-boot-splash
       aria-hidden="true"
       onPointerDown={() => playerRef.current?.skip()}
     >

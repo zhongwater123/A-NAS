@@ -180,8 +180,13 @@ schemas:
   WorkspaceTransferSaved:
     type: object
     additionalProperties: false
-    required: [page, version]
+    description: >-
+      An upload's receipt. size and sha256 are of the bytes stored, for the agent to check against the file it sent
+    required: [page, version, savedAt, size, sha256]
     properties:
       page: { type: string }
       title: { type: string }
       version: { type: integer, minimum: 1 }
+      savedAt: { type: string, format: date-time }
+      size: { type: integer, minimum: 1 }
+      sha256: { type: string, pattern: "^[0-9a-f]{64}$" }

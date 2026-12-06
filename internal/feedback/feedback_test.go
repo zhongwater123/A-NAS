@@ -125,6 +125,56 @@ func TestEveryAccountEditsResolvesAndDeletesTheSameList(t *testing.T) {
 	}
 }
 
+func TestReadsKeepTextAndImagesFromOneRevision(t *testing.T) {
+	store, _ := openStore(t)
+	ctx := t.Context()
+	item, err := store.Create(ctx, owner, Content{Text: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	picture := pngBytes(t)
+	finished := make(chan error, 1)
+	go func() {
+		version := item.Version
+		for i := range 100 {
+			content := Content{Text: "plain"}
+			if i%2 == 0 {
+				content = Content{Text: "illustrated", New: [][]byte{picture}}
+			}
+			updated, err := store.Edit(ctx, member, item.ID, version, content)
+			if err != nil {
+				finished <- err
+				return
+			}
+			version = updated.Version
+		}
+		finished <- nil
+	}()
+	for {
+		rows, err := store.List(ctx)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("list: %v, %v", rows, err)
+		}
+		detail, err := store.Get(ctx, item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, got := range []Item{rows[0], detail} {
+			if (got.Text == "illustrated") != (len(got.Images) == 1) {
+				t.Fatalf("mixed feedback revision: %+v", got)
+			}
+		}
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		default:
+		}
+	}
+}
+
 func TestContentIsValidated(t *testing.T) {
 	ctx := context.Background()
 	store, _ := openStore(t)

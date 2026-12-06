@@ -28,12 +28,12 @@ jobs:
           persist-credentials: false
 
       # The Go release matters as much as the modules: the standard library
-      # has advisories of its own.
+      # has advisories of its own. No Go cache, for the reason in fuzz.yml.
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: .go-version
-          cache: true
+          cache: false
 
       # pip-audit, pinned by the development tools' lock.
       - name: Set up Python

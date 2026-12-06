@@ -3,7 +3,6 @@ import { createRoot } from "react-dom/client";
 import { ErrorBoundary } from "react-error-boundary";
 
 import App from "./App";
-import { BootSplash } from "./boot/BootSplash";
 import styles from "./desktop/desktop.module.css";
 import { installTouchInput } from "./lib/touch";
 
@@ -47,13 +46,6 @@ createRoot(container, {
       onError={(error, info) => console.error("A-NAS desktop failed", error, info.componentStack)}
     >
       <App />
-    </ErrorBoundary>
-    {/* The splash only covers the start; if it fails, the page goes on without it. */}
-    <ErrorBoundary
-      fallback={null}
-      onError={(error, info) => console.error("A-NAS boot splash failed", error, info.componentStack)}
-    >
-      <BootSplash />
     </ErrorBoundary>
   </StrictMode>,
 );

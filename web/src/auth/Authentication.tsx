@@ -5,7 +5,13 @@ import { errorText } from "../api/errorMessages";
 import type { Session } from "../api.generated";
 import { isLocalConsole } from "../lib/localConsole";
 import { AuthError, AuthField, AuthHero, AuthStage, AuthSubmit } from "./AuthStage";
-import { passwordProblem, passwordRuleText, usernameProblem, usernameRuleText } from "./accountRules";
+import {
+  keepCanonicalUsername,
+  passwordProblem,
+  passwordRuleText,
+  usernameProblem,
+  usernameRuleText,
+} from "./accountRules";
 import { login, setupAdministrator } from "./api";
 import styles from "./auth.module.css";
 
@@ -81,9 +87,16 @@ export function Authentication({
     }
   };
   const setup = mode === "setup";
+  // The form leaves autocomplete on, so a browser offers to save the account
+  // and fills it in next time. The local console's Chromium keeps its password
+  // manager off by policy (deploy/chromium), as anyone can reach that screen.
   return (
     <AuthStage>
-      <form className={styles.authPanel} autoComplete="off" onSubmit={(event) => void submit(event)}>
+      <form
+        className={styles.authPanel}
+        aria-label={setup ? "启用 A-NAS" : "登录"}
+        onSubmit={(event) => void submit(event)}
+      >
         <AuthHero
           eyebrow={setup ? "FIRST SIGN-ON" : "SIGN ON"}
           title={
@@ -106,6 +119,7 @@ export function Authentication({
             name="username"
             required
             autoComplete="username"
+            onInput={keepCanonicalUsername}
             autoCapitalize="none"
             spellCheck={false}
             hint={setup ? usernameRuleText : undefined}

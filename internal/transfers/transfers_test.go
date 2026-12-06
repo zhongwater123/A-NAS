@@ -36,6 +36,50 @@ type fixture struct {
 	changed  []string
 }
 
+func TestLateProgressCannotRecreateCanceledOrRemovedHistory(t *testing.T) {
+	f := newFixture(t)
+	item := f.beginUpload(t, f.alice, "late.txt", 12)
+	s := f.service
+	live := s.live[item.ID]
+	s.progress(live, 3)
+	if _, err := s.Cancel(f.ctx, f.alice, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.flushProgress(f.ctx, live); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state(t, f.alice, item.ID); got.State != StateCanceled {
+		t.Fatalf("late save: %+v", got)
+	}
+	if err := s.Remove(f.ctx, f.alice, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.flushProgress(f.ctx, live); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(f.ctx, f.alice, item.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("removed history: %v", err)
+	}
+}
+
+// A pause found the upload live, then a cancel ended it before the pause was
+// saved: the pause saves nothing.
+func TestALatePauseCannotUndoACancel(t *testing.T) {
+	f := newFixture(t)
+	item := f.beginUpload(t, f.alice, "late.txt", 12)
+	s := f.service
+	live := s.live[item.ID]
+	if _, err := s.Cancel(f.ctx, f.alice, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pause(f.ctx, live); !errors.Is(err, ErrState) {
+		t.Fatalf("late pause: %v", err)
+	}
+	if got := f.state(t, f.alice, item.ID); got.State != StateCanceled {
+		t.Fatalf("late pause saved: %+v", got)
+	}
+}
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	ctx := context.Background()

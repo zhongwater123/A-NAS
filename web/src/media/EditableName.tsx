@@ -1,6 +1,7 @@
 import { PenLine } from "lucide-react";
 import { KeyboardEvent, ReactNode, useEffect, useRef, useState } from "react";
 
+import { composing } from "../lib/keys";
 import { messageOf } from "./Browse";
 import styles from "./media.module.css";
 
@@ -80,12 +81,14 @@ export function EditableName({
   // Names sit in headings and paragraphs, where a form may not, so the keys
   // do what a form would.
   const keys = (event: KeyboardEvent<HTMLInputElement>) => {
+    // Escape stays in the field, also one that only closes the candidates.
+    if (event.key === "Escape") event.stopPropagation();
+    if (composing(event.nativeEvent)) return;
     if (event.key === "Escape") {
       event.preventDefault();
-      event.stopPropagation();
       cancel();
     }
-    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+    if (event.key === "Enter") {
       event.preventDefault();
       void commit();
     }

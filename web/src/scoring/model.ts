@@ -513,6 +513,16 @@ export const repeatPoor = 0.6;
 export const fastShareAlert = 0.1;
 export const sameRunAlert = 15;
 
+// fitIn is the size a photo of width by height is shown at in a box: whole
+// and as large as fits, a small photo enlarged too, so that every photo
+// fills the wall alike. With the box not measured yet (or in jsdom) the
+// stylesheet alone keeps the photo inside.
+export function fitIn(width: number, height: number, boxWidth: number, boxHeight: number) {
+  if (boxWidth <= 0 || boxHeight <= 0 || width <= 0 || height <= 0) return undefined;
+  const scale = Math.min(boxWidth / width, boxHeight / height);
+  return { inlineSize: Math.round(width * scale), blockSize: Math.round(height * scale) };
+}
+
 // share is how far a batch is: photos with all their raters among all.
 export function share(done: number, total: number): number {
   return total > 0 ? Math.min(1, done / total) : 0;

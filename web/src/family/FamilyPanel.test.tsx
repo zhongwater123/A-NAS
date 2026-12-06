@@ -68,6 +68,36 @@ afterEach(() => {
 });
 
 describe("FamilyPanel", () => {
+  it("releases a microphone granted after the recording dialog closes", async () => {
+    const stop = vi.fn();
+    let grant!: (stream: MediaStream) => void;
+    const request = vi.fn(
+      () =>
+        new Promise<MediaStream>((resolve) => {
+          grant = resolve;
+        }),
+    );
+    vi.stubGlobal("isSecureContext", true);
+    vi.stubGlobal("MediaRecorder", class {});
+    const previous = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: request } });
+    try {
+      server.use(...familyHandlers());
+      const panel = render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+      const side = await screen.findByRole("complementary", { name: "小米粒的资料" });
+      await userEvent.click(within(side).getByRole("button", { name: "录音" }));
+      const start = await screen.findByRole("button", { name: "开始录音" });
+      await userEvent.dblClick(start);
+      expect(request).toHaveBeenCalledTimes(1);
+      panel.unmount();
+      grant({ getTracks: () => [{ stop }] } as unknown as MediaStream);
+      await waitFor(() => expect(stop).toHaveBeenCalledOnce());
+    } finally {
+      if (previous) Object.defineProperty(navigator, "mediaDevices", previous);
+      else Reflect.deleteProperty(navigator, "mediaDevices");
+    }
+  });
+
   it("lets an account outside the family ask to join with a role", async () => {
     let asked = "";
     const outside = familyOverview({ me: { status: "none", guardian: false }, members: [], babies: [] });

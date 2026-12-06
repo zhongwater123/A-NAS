@@ -329,6 +329,11 @@ type Service struct {
 	// staging holds the names of staging files that imports are still writing.
 	stagingMu sync.Mutex
 	staging   map[string]struct{}
+	// uploadWork counts the imports of resumable uploads still running.
+	uploadWork sync.WaitGroup
+	// imports lines up the resumable uploads whose bytes all arrived for an
+	// import slot (startImports).
+	imports importQueue
 }
 
 const (
@@ -351,7 +356,7 @@ func Open(root string, options Options) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open photo library root: %w", err)
 	}
-	for _, dir := range []string{objectsDir, stagingDir, derivedDir} {
+	for _, dir := range []string{objectsDir, stagingDir, derivedDir, uploadsDir} {
 		if err := opened.MkdirAll(dir, 0o700); err != nil {
 			_ = opened.Close()
 			return nil, fmt.Errorf("create %s: %w", dir, err)
@@ -428,11 +433,17 @@ func Open(root string, options Options) (*Service, error) {
 		_ = service.Close()
 		return nil, err
 	}
+	if err := service.interruptUploads(context.Background()); err != nil {
+		_ = service.Close()
+		return nil, err
+	}
 	return service, nil
 }
 
 func (s *Service) Close() error {
 	s.closeWorkers()
+	s.stopImports()
+	s.uploadWork.Wait()
 	return errors.Join(s.db.Close(), s.root.Close())
 }
 

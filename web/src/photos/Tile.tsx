@@ -137,8 +137,8 @@ export const Tile = memo(function Tile({
   );
 });
 
-// PendingTile is a photo or video being uploaded, shown from the file
-// itself: a video by its first frame, where the browser decodes it.
+// PendingTile is a photo or video being uploaded: a photo by a small copy
+// once one is drawn, a video by its first frame where the browser decodes it.
 export function PendingTile({ box, onRetry }: { box: Box<PendingPhoto>; onRetry: (key: string) => void }) {
   const item = box.item;
   const circumference = 2 * Math.PI * 15;
@@ -167,9 +167,14 @@ export function PendingTile({ box, onRetry }: { box: Box<PendingPhoto>; onRetry:
           </span>
         </>
       ) : (
-        <img src={item.url} alt={item.name} className={styles.loaded} draggable={false} />
+        item.url && <img src={item.url} alt={item.name} className={styles.loaded} draggable={false} />
       )}
-      {item.state === "failed" ? (
+      {item.state === "failed" && item.lasting ? (
+        <span className={styles.phPendingFailed}>
+          <CircleAlert />
+          <span>{item.error ?? "上传失败"}</span>
+        </span>
+      ) : item.state === "failed" ? (
         <button
           type="button"
           className={styles.phPendingFailed}

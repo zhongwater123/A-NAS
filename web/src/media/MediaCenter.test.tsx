@@ -323,6 +323,57 @@ describe("MediaCenter", () => {
     await waitFor(() => expect(lists.queries.some((query) => query.get("q") === "沙丘")).toBe(true));
   });
 
+  it("gives each of a card's controls its own button", async () => {
+    const favorites: string[] = [];
+    serve([library], { titles: listed().titles, videos: [detail(film)] });
+    server.use(
+      http.put("/api/v1/media/favorites/{titleId}", ({ params, response }) => {
+        favorites.push(params.titleId);
+        return response(204).empty();
+      }),
+    );
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    const recent = await screen.findByRole("region", { name: "最近添加" });
+    const card = within(recent).getByRole("article", { name: "盗火线" });
+    // A button's contents are not separate controls, so the cover holds none
+    // of the others; Tab goes cover, play, 收藏, more.
+    const cover = within(card).getByRole("button", { name: "打开盗火线" });
+    const controls = [
+      within(card).getByRole("button", { name: "播放盗火线" }),
+      within(card).getByRole("button", { name: "收藏" }),
+      within(card).getByRole("button", { name: "盗火线的更多操作" }),
+    ];
+    for (const control of controls) expect(cover.contains(control)).toBe(false);
+    cover.focus();
+    for (const control of controls) {
+      await user.tab();
+      expect(document.activeElement).toBe(control);
+    }
+
+    // Enter on 收藏 is the heart's alone.
+    controls[1].focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(favorites).toEqual(["video:heat"]));
+    expect(screen.queryByRole("heading", { name: "盗火线" })).toBeNull();
+
+    // On a still card's menu, Enter opens the menu, not the player.
+    within(screen.getByRole("region", { name: "继续观看" }))
+      .getByRole("button", { name: "沙丘的更多操作" })
+      .focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("menu")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "播放 沙丘" })).toBeNull();
+    await user.keyboard("{Escape}");
+
+    // Space on the cover opens the title, as Enter does.
+    within(screen.getByRole("region", { name: "最近添加" }))
+      .getByRole("button", { name: "打开盗火线" })
+      .focus();
+    await user.keyboard(" ");
+    expect(await screen.findByRole("heading", { name: "盗火线" })).toBeTruthy();
+  });
+
   it("lists history by day and removes entries", async () => {
     const episode: Title = {
       ...film,
@@ -690,7 +741,11 @@ describe("MediaCenter", () => {
     await user.dblClick(heading);
     input = within(heading).getByRole("textbox", { name: "重命名片源" }) as HTMLInputElement;
     await user.clear(input);
-    await user.type(input, "盗火线 (1995){Enter}");
+    // Keys that pick or confirm a pinyin candidate neither save nor cancel.
+    await user.type(input, "盗火线");
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    await user.type(input, " (1995){Enter}");
     expect(await screen.findByText("已重命名为“盗火线 (1995).mkv”，正在重新识别片名")).toBeTruthy();
     expect(renames.sent).toEqual([{ videoId: "video:heat", fileName: "盗火线 (1995).mkv" }]);
     expect(within(heading).queryByRole("textbox")).toBeNull();

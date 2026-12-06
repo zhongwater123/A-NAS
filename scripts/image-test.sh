@@ -29,8 +29,9 @@
 # Usage: make packages && scripts/image-test.sh [STEP...]
 # Steps: build vm clean (default: build vm). IMAGE_TEST_DIR (default
 # build/image-test), a directory of the test's own, holds the update files
-# and, in build.img, mkosi's work and cache: about 40 GB; on WSL put it on a
-# Windows drive. The repository and the keys stay in build/image-test-local.
+# and, in build.img, mkosi's work and cache: up to 40 GB; on WSL keep it on
+# WSL's own disk (scripts/image-builder.sh says why). The repository and the
+# keys stay in build/image-test-local.
 # Needs Docker, /dev/kvm and Go. Test keys only.
 set -euo pipefail
 

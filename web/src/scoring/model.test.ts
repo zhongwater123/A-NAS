@@ -4,6 +4,7 @@ import { APIError } from "../api/client";
 import { retryable } from "./api";
 import {
   exportColumns,
+  fitIn,
   formatCorrelation,
   formatScore,
   formatSeconds,
@@ -192,6 +193,16 @@ describe("numbers", () => {
     expect(formatSeconds(3420)).toBe("3.4 秒");
     expect(share(3, 0)).toBe(0);
     expect(share(5, 4)).toBe(1);
+  });
+});
+
+describe("a photo on the wall", () => {
+  it("fills the box whole, a small photo enlarged as a large one is shrunk", () => {
+    expect(fitIn(640, 360, 1600, 900)).toEqual({ inlineSize: 1600, blockSize: 900 });
+    expect(fitIn(64, 48, 1600, 900)).toEqual({ inlineSize: 1200, blockSize: 900 });
+    expect(fitIn(4032, 3024, 1600, 900)).toEqual({ inlineSize: 1200, blockSize: 900 });
+    expect(fitIn(1080, 1440, 1600, 900)).toEqual({ inlineSize: 675, blockSize: 900 });
+    expect(fitIn(640, 360, 0, 900)).toBeUndefined();
   });
 });
 

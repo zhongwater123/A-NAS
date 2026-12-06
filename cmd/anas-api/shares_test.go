@@ -86,10 +86,8 @@ func TestMemberSharingProductWorkflow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			input := &openapi3filter.ResponseValidationInput{RequestValidationInput: &openapi3filter.RequestValidationInput{Request: request, PathParams: params, Route: route}, Status: response.Code, Header: response.Header(),
-				Options: &openapi3filter.Options{IncludeResponseStatus: true}}
-			input.SetBodyBytes(response.Body.Bytes())
-			if err := openapi3filter.ValidateResponse(ctx, input); err != nil {
+			input := &openapi3filter.RequestValidationInput{Request: request, PathParams: params, Route: route}
+			if err := openapitest.Response(input, response.Code, response.Header(), response.Body.Bytes()); err != nil {
 				t.Fatalf("%s %s contract: %v", method, url, err)
 			}
 		}

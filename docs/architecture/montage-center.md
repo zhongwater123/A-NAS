@@ -288,7 +288,7 @@ montage/
 | 表 | 主要列 |
 |---|---|
 | `video_windows` | object_id、idx、start_ms、end_ms、flat、vector（BLOB，768 个 float32）、identity |
-| `video_cards` | object_id、card、start_ms、end_ms、keyframes（JSON：关键帧时刻）、identity |
+| `video_cards` | object_id、card、start_ms、end_ms、keyframes（JSON：关键帧时刻）、beats（JSON：每张关键帧的节拍，Catalog 第 23 步）、identity |
 | `video_card_quality` | object_id、card、result（JSON）、identity |
 | `video_card_descriptions` | object_id、card、result（JSON）、identity |
 | `montage_grants` | id、owner_user_id、project_id、created_at、revoked_at |
@@ -839,7 +839,7 @@ ADR 0038 的“未选择”列出了身份与归属层面的替代方案。实�
 - **一次 `filter_complex` 渲染整条成片**：FFmpeg 只运行一次，但要几十个输入描述符；内存和时间随镜头数增长；失败了要整条重来。逐段渲染每次只有一个输入，单段失败只重做那一段，第八版也是这样做的。
 - **预先按整张卡片算好镜头的无遮挡区间，填槽时不再取帧**：`picture.clear` 往前扫描时以 `lo` 为采样起点，提前算出的区间截取后与第八版不一致。
 - **`fill` 在同一个连接上一问一答地要帧**：第八版的计算同样不用改，但计算 Worker 是单实例，一次填槽要几十到上百次取帧，期间相册的 `cards`、`quality` 都得排队。
-- **上传改用 tus 断点续传**：业内传几 GB 的文件通常用 tus，主线的传输中心也在用；但相册的上传是 multipart，改它超出本次范围。首版接受单文件 4 GiB、断了要重传。
+- **上传改用 tus 断点续传**：业内传几 GB 的文件通常用 tus，主线的传输中心也在用；但相册的上传当时是 multipart，改它超出首版范围。首版接受单文件 4 GiB、断了要重传。相册后来加了断点续传（[#779](https://github.com/zhongwater123/A-NAS/issues/779)，[相册规格 · 断点续传](../specs/photo-library.md#断点续传)），Venus 的上传改用它（[#780](https://github.com/zhongwater123/A-NAS/issues/780)）。
 - **首版就出三版让用户挑**：原型是这么做的，但三版的耗时和费用都是三倍，还要处理部分失败。#514 要求默认出一条。
 
 ## 风险
@@ -863,7 +863,7 @@ ADR 0038 的“未选择”列出了身份与归属层面的替代方案。实�
 | 剪辑渲染与剪辑分析同时占着全机仅有的 2 个后台 FFmpeg 槽位 | 缩略图、影视与音乐扫描变慢 | 各自同一时刻只发 1 个；跟着 FFmpeg 槽位的决定调整 | 实施中验证 |
 | 黄金比对的样本来自真人素材，不能进公开仓库 | 新会话无法在仓库里复现比对 | 样本留在开发机，测试按环境变量读取、没有样本时跳过；PR 写明位置与摘要 | 不处理 |
 | 第八版代码在 PR #454 的分支上（2026-11-17） | 来源不稳定 | 固定从 `19f2d6db` 复制，PR 描述写明来源 | 不处理 |
-| 单文件 4 GiB、不能断点续传 | 大文件上传失败要重传 | 上传队列逐个重试；续传另开 issue | 不处理 |
+| 单文件 4 GiB、不能断点续传 | 大文件上传失败要重传 | 上传队列逐个重试。相册已有断点续传（[#779](https://github.com/zhongwater123/A-NAS/issues/779)），Venus 的上传在 [#780](https://github.com/zhongwater123/A-NAS/issues/780) 改用它；首版剪辑中心的上传不再改 | 不处理 |
 
 ## 验证
 

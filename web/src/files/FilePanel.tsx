@@ -361,7 +361,7 @@ export function FilePanel({
   const showContextMenu = (event: ReactMouseEvent, item?: FileBrowserItem) => {
     event.preventDefault();
     event.stopPropagation();
-    if (item && !selectedItemIDs.includes(item.id)) selectItem(item);
+    if (item && !selectedSet.has(item.id)) selectItem(item);
     if (item) setLongPressed(lastPointerWasTouch());
     const bounds = managerRef.current?.getBoundingClientRect();
     if (!bounds) return;
@@ -664,7 +664,7 @@ export function FilePanel({
         <FileList
           view={view}
           items={visibleItems}
-          selectedIDs={selectedItemIDs}
+          selectedIDs={selectedSet}
           order={order}
           loading={loading}
           hasSpace={Boolean(spaceID)}

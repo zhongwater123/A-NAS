@@ -17,8 +17,11 @@ image_builder=anas-image-builder:trixie-$(printf '%s' "$image_builder_packages" 
 
 # image_builder_start WORK: makes the builder image unless it is there, and
 # WORK: a directory, or an ext4 image file of 40 GB when WORK ends in .img.
-# On WSL, put it on a Windows drive, since WSL's own disk never shrinks; the
-# Windows drive does not keep it sparse, so it takes its 40 GB until removed.
+# On WSL, keep it on WSL's own disk, not on a Windows drive (/mnt/...): an
+# image test with build.img on D: (2026-12-01) built a base whose /usr read
+# back corrupted (erofs read error -117), and the same commit built on WSL's
+# disk passed. The .img stays sparse there, but WSL's disk does not shrink
+# once it is removed (about 8.5 GB more for that image test).
 image_builder_start() {
   image_builder_work=$1
   if ! docker image inspect "$image_builder" >/dev/null 2>&1; then

@@ -1,0 +1,17 @@
+{
+  ".mp3": "mp3",
+  ".flac": "flac",
+  ".m4a": "m4a",
+  ".aac": "aac",
+  ".ogg": "ogg",
+  ".oga": "ogg",
+  ".opus": "opus",
+  ".wav": "wav",
+  ".ape": "ape",
+  ".wma": "wma",
+  ".wv": "wv",
+  ".aif": "aiff",
+  ".aiff": "aiff",
+  ".dsf": "dsf",
+  ".dff": "dff"
+}

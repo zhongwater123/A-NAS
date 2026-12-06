@@ -102,7 +102,7 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
       transferred: upload.transferred,
       speed: upload.speed,
       status: phaseStatus[upload.phase],
-      failure: upload.error ? failureText(upload.error.code) : undefined,
+      failure: upload.refused?.text ?? (upload.error ? failureText(upload.error.code) : undefined),
       hold: upload.hold,
       savedName: upload.savedName ?? remote?.savedName,
       replaced: upload.replaced ?? remote?.replaced,

@@ -13,9 +13,11 @@ import { PageTab } from "./PageTab";
 window.opener = null;
 
 const pageId = decodeURIComponent(window.location.pathname.split("/")[2] ?? "");
+// The link in an agent's receipt names the version it saved.
+const version = Number(new URLSearchParams(window.location.search).get("version")) || undefined;
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <PageTab pageId={pageId} />
+    <PageTab pageId={pageId} version={version} />
   </StrictMode>,
 );

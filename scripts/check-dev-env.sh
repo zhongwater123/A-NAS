@@ -23,7 +23,7 @@ required_tools=(
   sqlite3
   ansible
 )
-optional_tools=(node npm docker rustc cargo)
+optional_tools=(docker rustc cargo)
 missing=0
 warnings=0
 # Free space below which the script warns: the Web and AI dependencies, the
@@ -54,6 +54,10 @@ for tool in "${required_tools[@]}"; do
     missing=1
   fi
 done
+
+# node and npm, and that both run a Node built for this system: the Makefile
+# asks the same before npm installs anything.
+bash "$project_root/scripts/check-node-runtime.sh" || missing=1
 
 # make ai-sdk-test builds a virtual environment and runs pip in it. Debian and
 # Ubuntu ship ensurepip in python3-venv, not with python3 itself.

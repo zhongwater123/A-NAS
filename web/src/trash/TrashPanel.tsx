@@ -121,7 +121,14 @@ export function TrashPanel({
         setSpaces(visible);
         setError("");
         setPageError(pages.error);
-        setSelected((current) => new Set([...current].filter((id) => next.some((item) => item.id === id))));
+        setSelected((current) => {
+          if (!current.size) return current;
+          const kept = new Set<string>();
+          for (const item of next) {
+            if (current.has(item.id)) kept.add(item.id);
+          }
+          return kept.size === current.size ? current : kept;
+        });
       })
       .catch((caught: unknown) => {
         if (latest()) setError(messageOf(caught));

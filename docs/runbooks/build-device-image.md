@@ -1,7 +1,7 @@
 # 构建与安装设备镜像
 
 状态：draft（2026-11-17 `make image-test` 在虚拟机中经更新服务更新；尚未写到真机）
-更新时间：2026-11-17
+更新时间：2026-12-01
 
 ## 目的
 
@@ -32,7 +32,7 @@
 
 ## 前提与风险
 
-- 开发机：能运行 `make release`；有 Docker 与 `/dev/kvm`；有约 40 GB 的空间放构建（WSL 上放在 Windows 盘的 `.img` 文件中，WSL 自己的磁盘删文件后不会变小）。构建在特权容器中运行 Debian 13 的 mkosi（`scripts/image-builder.sh`）。
+- 开发机：能运行 `make release`；有 Docker 与 `/dev/kvm`；有约 40 GB 的空间放构建（WSL 上放在 WSL 自己的磁盘上，不放 Windows 盘：2026-12-01 构建目录在 D 盘的一次镜像测试，基础镜像的 `/usr` 读出损坏，同一提交在 WSL 的磁盘上构建通过；WSL 的磁盘删文件后不会变小，那次镜像测试让它多占了约 8.5 GB）。构建在特权容器中运行 Debian 13 的 mkosi（`scripts/image-builder.sh`）。
 - 签名密钥：同 `make release`，正式发布用存档密钥（[管理发布签名密钥](manage-release-key.md)），它的口令在构建开始前问一次；测试时 `ANAS_RELEASE_TEST_KEY=1`。
 - 设备：x86-64，UEFI 启动，Secure Boot 关闭（[决定记录](../decisions/2026-11-13-device-image-defaults.md)）；系统盘至少 32 GB，数据卷在另外的硬盘上。
 - **写系统盘会抹掉它上面的全部内容。** 只写确认过的那块盘；数据卷所在的硬盘不要接在写盘的机器上。
@@ -45,8 +45,9 @@
 
 1. 开发机：在 main 上要发布的提交上运行 `make release`（[部署 A-NAS 软件包](deploy-a-nas-packages.md) 第 1 步），再构建镜像。`UPDATES` 是每次发布都沿用的更新文件目录；只有变了的部分会新增文件。
    ```bash
-   make image REPO=/mnt/d/A-NAS-releases/apt UPDATES=/mnt/d/A-NAS-releases/updates WORK=/mnt/d/A-NAS-releases/image-work.img
+   make image REPO=/mnt/d/A-NAS-releases/apt UPDATES=/mnt/d/A-NAS-releases/updates WORK=$HOME/a-nas-image-work.img
    ```
+   - `WORK` 中有 mkosi 的软件包缓存，留着下次构建就不用重新下载；不再构建时 `rm -f ~/a-nas-image-work.img`。
    - 完成标准：最后一行写明 `image <序号> (<版本>): base …; product <序号>; …`。更新文件在 `UPDATES/x86-64/` 中，按架构分目录；`UPDATES/x86-64/install/a-nas_<序号>.raw.zst` 是新设备的整盘镜像。
 2. 开发机：把整盘镜像写到新设备的系统盘。用 USB 硬盘盒或硬盘底座接上它，然后：
    - 识别目标：
@@ -86,7 +87,8 @@
 ## 验证
 
 - `make image-test`（`scripts/image-test.sh`）：构建四个镜像，把第一个写进虚拟机的磁盘，再像设备一样更新：推送进暂存目录，以 Host Agent 的方式请求更新服务。检查：
-  - 新设备：整盘镜像中没有 SSH 主机密钥；从它启动，产品与每种内容都已合并，基础镜像是产品需要的那个，并链接了它的产品，根文件系统扩展到整块盘，设备生成了自己的主机密钥，`a-nas-check` 通过；
+  - 新设备：整盘镜像中没有 SSH 主机密钥，也没有 systemd 的凭据密钥；从它启动，产品与每种内容都已合并，基础镜像是产品需要的那个，并链接了它的产品，根文件系统扩展到整块盘，设备生成了自己的主机密钥与凭据密钥，`a-nas-check` 通过；
+  - AI 助手的密钥：Host Agent 保存管理员的 DeepSeek 密钥（测试编造的），凭据只有 root 读得到且不是明文，模型网关读到它后在只有成员组能连的套接字上应答；之后的产品更新、新的基础镜像、回到上一版本与回退后，网关照样读得到并应答，凭据密钥不变；
   - 产品更新不重启，数据库多出新版本的一步，没变的内容与基础镜像不再写；回到上一版本，数据库退回；
   - 写基础镜像时断电，设备仍是原版本，安装重新提供；软件包脚本建的账号缺了，下次开机补上；
   - 新的基础镜像等待重启，重启后带着自己的产品通过健康检查并被确认，即使有一项检查在它之前就不通过；它在 `/etc` 中新增的文件到了设备上，设备删掉的文件没有再出现；

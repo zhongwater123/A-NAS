@@ -9,6 +9,7 @@ import { sizedScrollers } from "../test/layout";
 import { http, server } from "../test/server";
 import type { Track } from "./api";
 import { MusicPanel } from "./MusicPanel";
+import styles from "./music.module.css";
 import { track } from "./testTracks";
 
 const library: Track[] = [
@@ -105,7 +106,7 @@ describe("MusicPanel", () => {
       ...musicHandlers({ tracks: [track("file:l1", { title: "有歌词的歌", lyrics: true, durationMs: 200_000 })] }),
       http.get("/api/v1/music/tracks/{trackId}/lyrics", async ({ response }) => {
         await lyrics;
-        return response(200).json({ text: "[00:01.00]第一句" });
+        return response(200).json({ text: "[00:01.00]第一句\n[00:05.00]第二句" });
       }),
     );
     render(<MusicPanel userId="user:u1" />);
@@ -116,7 +117,14 @@ describe("MusicPanel", () => {
     expect(within(stage).getByText("正在载入歌词…")).toBeTruthy();
     expect(within(stage).queryByText("暂无歌词")).toBeNull();
     deliver();
-    expect(await within(stage).findByText("第一句")).toBeTruthy();
+    const first = await within(stage).findByRole("button", { name: "第一句" });
+    const second = within(stage).getByRole("button", { name: "第二句" });
+    first.closest("p")!.parentElement!.scrollTo = vi.fn();
+    fireEvent.click(second);
+    expect(second.closest("p")).toHaveClass(styles.active);
+    fireEvent.click(first);
+    expect(first.closest("p")).toHaveClass(styles.active);
+    expect(second.closest("p")).not.toHaveClass(styles.active);
   });
 
   it("restarts a decoded track's stream from where the listener seeks", async () => {
@@ -152,6 +160,19 @@ describe("MusicPanel", () => {
     expect(await screen.findByRole("heading", { name: "我的收藏" })).toBeTruthy();
     expect(rowOf("晴天")).toBeTruthy();
     expect(screen.queryByText("以父之名")).toBeNull();
+  });
+
+  it("leaves Enter on a song's own button to that button, with songs selected", async () => {
+    const user = userEvent.setup();
+    const favorites = musicFavorites();
+    server.use(...musicHandlers({ tracks: library }), ...favorites.handlers);
+    render(<MusicPanel userId="user:u1" />);
+    const row = await waitFor(() => rowOf("晴天"));
+    fireEvent.click(row);
+    within(row).getByRole("button", { name: "收藏" }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(favorites.sent).toEqual([{ trackId: "file:a1", favorite: true }]));
+    expect(played).toEqual([]);
   });
 
   it("creates a playlist from a song's context menu", async () => {

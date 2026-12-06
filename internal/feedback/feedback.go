@@ -198,7 +198,13 @@ CREATE INDEX IF NOT EXISTS comment_images_comment ON comment_images(comment_id, 
 // List returns every item, newest first, with its comments and without image
 // content.
 func (s *Store) List(ctx context.Context) ([]Item, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, text, version, created_by, created_by_id, created_at, updated_by, updated_by_id, updated_at, resolved_by, resolved_by_id, resolved_at
+	// Keep item versions, attachments and comments on the same SQLite snapshot.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT id, text, version, created_by, created_by_id, created_at, updated_by, updated_by_id, updated_at, resolved_by, resolved_by_id, resolved_at
 FROM items ORDER BY created_at DESC, id`)
 	if err != nil {
 		return nil, err
@@ -217,7 +223,7 @@ FROM items ORDER BY created_at DESC, id`)
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	images, err := s.db.QueryContext(ctx, `SELECT item_id, id, content_type, size_bytes FROM images ORDER BY item_id, position`)
+	images, err := tx.QueryContext(ctx, `SELECT item_id, id, content_type, size_bytes FROM images ORDER BY item_id, position`)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +241,7 @@ FROM items ORDER BY created_at DESC, id`)
 	if err := errors.Join(images.Err(), images.Close()); err != nil {
 		return nil, err
 	}
-	comments, err := s.listComments(ctx, s.db, "")
+	comments, err := s.listComments(ctx, tx, "")
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +254,12 @@ FROM items ORDER BY created_at DESC, id`)
 }
 
 func (s *Store) Get(ctx context.Context, id string) (Item, error) {
-	return s.get(ctx, s.db, id)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Item{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	return s.get(ctx, tx, id)
 }
 
 func (s *Store) Create(ctx context.Context, actor Actor, content Content) (Item, error) {

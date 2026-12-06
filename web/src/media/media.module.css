@@ -895,11 +895,26 @@
   aspect-ratio: 16 / 9;
 }
 .mc-card-art:hover,
-.mc-card-art:focus-visible {
+.mc-card-art:has(> .mc-card-cover:focus-visible) {
   transform: translateY(-4px);
   box-shadow:
     0 18px 38px rgba(0, 0, 0, 0.55),
     0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+/* The cover button's own ring would be clipped by the artwork's rounded
+   corners, so the artwork draws it. */
+.mc-card-art:has(> .mc-card-cover:focus-visible) {
+  outline: 2px solid var(--mc-accent);
+}
+.mc-card-cover {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.mc-app .mc-card-cover:focus-visible {
+  outline: none;
 }
 .mc-card-hover {
   position: absolute;
@@ -909,6 +924,11 @@
   background: linear-gradient(0deg, rgba(0, 0, 0, 0.72), rgba(0, 0, 0, 0.05) 55%);
   opacity: 0;
   transition: opacity 0.22s;
+  /* Clicks between the overlay's buttons reach the cover button. */
+  pointer-events: none;
+}
+.mc-card-hover > button {
+  pointer-events: auto;
 }
 .mc-card-art:hover .mc-card-hover,
 .mc-card-art:focus-within .mc-card-hover {

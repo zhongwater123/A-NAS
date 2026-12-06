@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
+import { ErrorBoundary } from "react-error-boundary";
 
 import { onSessionEnded, setSession } from "./api/client";
 import type { Session } from "./api.generated";
 import { Authentication, AuthMode } from "./auth/Authentication";
 import { currentSession, getSetupStatus, logout } from "./auth/api";
 import { PasswordChange } from "./auth/PasswordChange";
+import { BootSplash } from "./boot/BootSplash";
 import { Desktop } from "./desktop/Desktop";
 import { DeviceScreenSaver } from "./desktop/DeviceScreenSaver";
 import { transferStore } from "./transfers/store";
@@ -69,6 +71,7 @@ export default function App() {
         <Authentication mode={mode} error={error} onAuthenticated={authenticated} />
       ) : session.user.mustChangePassword ? (
         <PasswordChange
+          username={session.user.username}
           onChanged={() => setSessionState({ ...session, user: { ...session.user, mustChangePassword: false } })}
           onLogout={signOut}
         />
@@ -81,6 +84,15 @@ export default function App() {
       )}
       {/* The sign-in pages have no screen saver but still go black. */}
       <DeviceScreenSaver videos={signedIn} />
+      {/* The ident opens an account's desktop; if it fails, the desktop goes on without it. */}
+      {signedIn && session && (
+        <ErrorBoundary
+          fallback={null}
+          onError={(error, info) => console.error("A-NAS boot splash failed", error, info.componentStack)}
+        >
+          <BootSplash key={session.user.id} userId={session.user.id} />
+        </ErrorBoundary>
+      )}
     </>
   );
 }

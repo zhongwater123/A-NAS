@@ -267,28 +267,24 @@ export function PosterCard({ title, extra }: { title: Title; extra?: CardAction[
   const actions = useMediaActions();
   return (
     <article className={`${styles.mcCard} ${styles.mcPosterCard}`} aria-label={heading(title)}>
-      <div
-        className={styles.mcCardArt}
-        role="button"
-        tabIndex={0}
-        aria-label={`打开${heading(title)}`}
-        onClick={() => actions.open(title)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") actions.open(title);
-        }}
-      >
+      <div className={styles.mcCardArt}>
         <Artwork title={title} kind="poster" fallback="thumb" />
         <Badges title={title} />
         <ProgressBar title={title} />
+        {/* The cover button sits beside the overlay's buttons, not around
+            them: a button's contents are not separate controls. */}
+        <button
+          type="button"
+          className={styles.mcCardCover}
+          aria-label={`打开${heading(title)}`}
+          onClick={() => actions.open(title)}
+        />
         <div className={styles.mcCardHover}>
           <button
             type="button"
             className={styles.mcCardPlay}
             aria-label={`播放${heading(title)}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              actions.play(title);
-            }}
+            onClick={() => actions.play(title)}
           >
             <Play />
           </button>
@@ -297,10 +293,7 @@ export function PosterCard({ title, extra }: { title: Title; extra?: CardAction[
             className={`${styles.mcCardHeart} ${title.favorite ? styles.on : ""}`}
             aria-label={title.favorite ? "取消收藏" : "收藏"}
             aria-pressed={title.favorite}
-            onClick={(event) => {
-              event.stopPropagation();
-              actions.toggleFavorite(title);
-            }}
+            onClick={() => actions.toggleFavorite(title)}
           >
             <Heart />
           </button>
@@ -327,28 +320,23 @@ export function StillCard({ title, extra, caption }: { title: Title; extra?: Car
   const primary = () => (playOnClick ? actions.play(title) : actions.open(title));
   return (
     <article className={`${styles.mcCard} ${styles.mcStillCard}`} aria-label={heading(title)}>
-      <div
-        className={styles.mcCardArt}
-        role="button"
-        tabIndex={0}
-        aria-label={playOnClick ? `播放${heading(title)}` : `打开${heading(title)}`}
-        onClick={primary}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") primary();
-        }}
-      >
+      <div className={styles.mcCardArt}>
         <Artwork title={title} kind="thumb" fallback="backdrop" label={false} />
         <Badges title={title} />
         <ProgressBar title={title} />
+        {title.duration ? <span className={styles.mcCardDuration}>{timecode(title.duration)}</span> : null}
+        <button
+          type="button"
+          className={styles.mcCardCover}
+          aria-label={playOnClick ? `播放${heading(title)}` : `打开${heading(title)}`}
+          onClick={primary}
+        />
         <div className={styles.mcCardHover}>
           <button
             type="button"
             className={styles.mcCardPlay}
             aria-label={`播放${heading(title)}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              actions.play(title);
-            }}
+            onClick={() => actions.play(title)}
           >
             <Play />
           </button>
@@ -358,7 +346,6 @@ export function StillCard({ title, extra, caption }: { title: Title; extra?: Car
             className={styles.mcCardMore}
           />
         </div>
-        {title.duration ? <span className={styles.mcCardDuration}>{timecode(title.duration)}</span> : null}
       </div>
       <div className={styles.mcCardText}>
         <strong title={heading(title)}>{heading(title)}</strong>

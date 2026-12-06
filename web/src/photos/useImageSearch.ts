@@ -18,28 +18,43 @@ interface Options {
 export function useImageSearch({ caller, placeRef, setPlace, setImageOver, endDrag, reportError }: Options) {
   // The images searched by stay viewable while their places can come back.
   const imageURLs = useRef<string[]>([]);
-  useEffect(() => () => imageURLs.current.forEach((url) => URL.revokeObjectURL(url)), []);
+  const request = useRef(0);
+  // A search still decoding, or a file picker answering, after the window
+  // closed shows nothing.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      for (const url of imageURLs.current) URL.revokeObjectURL(url);
+      imageURLs.current = [];
+    };
+  }, []);
 
   // The browser reads the image; local AI on the NAS encodes it once and the
   // photos like it come back as similar photos do. Another image takes the
   // place of the last one, so going back leaves the image search.
   const searchByImage = async (file: File, pasted = false) => {
+    const current = ++request.current;
     let query: ImageQuery;
     try {
       query = await prepareImageQuery(file, pasted ? "粘贴的图片" : file.name || "图片");
     } catch {
-      reportError("无法读取这张图片，换一张试试");
+      if (mounted.current && current === request.current) reportError("无法读取这张图片，换一张试试");
+      return;
+    }
+    const from = placeRef.current;
+    if (!mounted.current || request.current !== current || !from) {
+      URL.revokeObjectURL(query.url);
       return;
     }
     imageURLs.current.push(query.url);
-    const from = placeRef.current;
-    if (from)
-      setPlace({
-        kind: "image",
-        viewing: placeViewing(caller, from),
-        query,
-        from: from.kind === "image" ? from.from : from,
-      });
+    setPlace({
+      kind: "image",
+      viewing: placeViewing(caller, from),
+      query,
+      from: from.kind === "image" ? from.from : from,
+    });
   };
   const pickSearchImage = () => pickImage((file) => void searchByImage(file));
   // A search box takes an image dropped onto it or pasted into it.

@@ -11,9 +11,11 @@ import {
   Search,
   Thermometer,
 } from "lucide-react";
-import { type CSSProperties, type ReactNode, useId, useState } from "react";
+import { type CSSProperties, type ReactNode, useId, useRef, useState } from "react";
 
 import { formatBytes, formatRate } from "../../lib/bytes";
+import { useHistory, useSnapshot } from "../../ui/useSnapshot";
+import { useWindowShown } from "../../ui/useWindowShown";
 import { Banner, PageHeader } from "../parts";
 import styles from "../settings.module.css";
 import { FanSpeed, fanName, TemperatureGauge } from "../Temperature";
@@ -28,7 +30,6 @@ import {
   type Temperature,
 } from "./api";
 import { TaskIcon } from "./TaskIcon";
-import { type SnapshotView, useSnapshot } from "./useSnapshot";
 
 const deviceTabs = ["总览", "CPU", "GPU", "NPU", "内存", "网络", "硬盘"] as const;
 type DeviceTab = (typeof deviceTabs)[number];
@@ -117,17 +118,19 @@ function AvailabilityNote({ status }: { status: Availability }) {
   );
 }
 function DevicePanel() {
-  const view = useSnapshot(readDevice);
+  const root = useRef<HTMLElement>(null);
+  const view = useSnapshot(readDevice, useWindowShown(root));
+  const history = useHistory(view.data);
   const [tab, setTab] = useState<DeviceTab>("总览");
   return (
-    <section className={styles.tmPanel} aria-label="设备运行状态">
+    <section ref={root} className={styles.tmPanel} aria-label="设备运行状态">
       <Choices label="设备资源" items={deviceTabs} value={tab} onChange={setTab} />
       {!view.data ? (
         <Pending {...view} />
       ) : (
         <>
           <ReadError error={view.error} retry={view.retry} />
-          <DeviceDetails tab={tab} view={view as SnapshotView<DeviceSnapshot> & { data: DeviceSnapshot }} />
+          <DeviceDetails tab={tab} data={view.data} history={history} />
         </>
       )}
     </section>
@@ -149,13 +152,7 @@ function aggregate(data: DeviceSnapshot, kind: "receive" | "transmit" | "read" |
   );
   return values.some((value) => value === null) ? null : values.reduce<number>((sum, value) => sum + value!, 0);
 }
-function DeviceDetails({
-  tab,
-  view: { data, history },
-}: {
-  tab: DeviceTab;
-  view: SnapshotView<DeviceSnapshot> & { data: DeviceSnapshot };
-}) {
+function DeviceDetails({ tab, data, history }: { tab: DeviceTab; data: DeviceSnapshot; history: DeviceSnapshot[] }) {
   const cpu = (
     <Metric
       title="CPU 使用率"
@@ -634,10 +631,11 @@ const columns = [
 ] as const;
 type SortKey = (typeof columns)[number]["key"];
 function TasksPanel() {
-  const view = useSnapshot(readTasks, 1);
+  const root = useRef<HTMLElement>(null);
+  const view = useSnapshot(readTasks, useWindowShown(root));
   const [kind, setKind] = useState("运行中的服务");
   return (
-    <section className={styles.tmPanel} aria-label="服务与进程">
+    <section ref={root} className={styles.tmPanel} aria-label="服务与进程">
       {!view.data ? (
         <Pending {...view} />
       ) : (

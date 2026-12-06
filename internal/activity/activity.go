@@ -324,7 +324,9 @@ FROM audit_events)`
 		arguments = append(arguments, values...)
 	}
 	if q.Before != nil {
-		add("(at < ? OR (at = ? AND id < ?))", q.Before.At, q.Before.At, q.Before.ID)
+		// Give SQLite an explicit upper bound on the expression index so a deep
+		// page starts at its cursor instead of scanning from the newest event.
+		add("at <= ? AND (at < ? OR id < ?)", q.Before.At, q.Before.At, q.Before.ID)
 	}
 	if !q.Since.IsZero() {
 		add("at >= ?", TimeBound(q.Since))

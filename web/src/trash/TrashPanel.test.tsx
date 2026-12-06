@@ -433,6 +433,20 @@ describe("TrashPanel", () => {
     expect(await screen.findByText("已恢复“笔记.txt”到 个人空间")).toBeTruthy();
   });
 
+  it("keeps only the selected items that still exist after refresh", async () => {
+    let items = [plan, photos];
+    serve(() => items);
+    const user = userEvent.setup();
+    render(<Bin />);
+    await user.click(await screen.findByRole("checkbox", { name: "全选" }));
+    items = [orphan, photos];
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    await screen.findByTitle(orphan.name);
+    expect(screen.getByRole("toolbar", { name: "所选项目的操作" }).textContent).toContain("已选 1 项");
+    expect(within(row(photos.name)).getByRole("checkbox")).toBeChecked();
+    expect(within(row(orphan.name)).getByRole("checkbox")).not.toBeChecked();
+  });
+
   it("restores a selection and asks once what to do with the items whose name is taken", async () => {
     const { restores } = serve([plan, photos, orphan], (id, body) => {
       if (id !== orphan.id && body.conflict === "ask") return "name_conflict";

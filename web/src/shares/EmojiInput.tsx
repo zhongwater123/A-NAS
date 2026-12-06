@@ -1,6 +1,7 @@
 import { Search, Smile, X } from "lucide-react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
+import { composing } from "../lib/keys";
 import { allEmoji, emojiGroups } from "./emoji";
 import styles from "./shares.module.css";
 
@@ -133,14 +134,7 @@ export function EmojiInput({
           rows={variant === "chat" ? 1 : 3}
           placeholder={placeholder}
           onKeyDown={(event) => {
-            if (
-              !onEnter ||
-              event.key !== "Enter" ||
-              event.shiftKey ||
-              event.nativeEvent.isComposing ||
-              event.keyCode === 229
-            )
-              return;
+            if (!onEnter || event.key !== "Enter" || event.shiftKey || composing(event.nativeEvent)) return;
             event.preventDefault();
             onEnter();
           }}

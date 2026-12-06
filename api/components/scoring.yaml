@@ -140,7 +140,7 @@ schemas:
           skipped: { type: integer, minimum: 0 }
           skippedBy:
             type: array
-            description: "The skipped files by reason, most first: too_small (a photo to score whose longer side is under 2400 pixels), unsupported_type, undecodable, too_large, unreadable, missing, not_a_file, anchor_name (an anchor without a score in its name)."
+            description: "The skipped files by reason, most first: too_small (legacy: only in batches imported by earlier versions, a photo to score whose longer side was under 2400 pixels), unsupported_type, undecodable, too_large, unreadable, missing, not_a_file, anchor_name (an anchor without a score in its name)."
             items:
               type: object
               additionalProperties: false

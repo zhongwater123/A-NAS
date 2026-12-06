@@ -62,10 +62,10 @@ agent 的“这个页面”是这个账号最后用的标签页：按最后有�
 `Upkeep`（服务每 10 分钟一次，开发模式同样）在清理过期的传输地址、审计与回收站之后调用 `BackupIfDue`，它交给照片打分也用的 `sqlitedb.BackUpDaily`：
 
 1. 删掉断电或崩溃留下的半成品：`….partial` 与 renameio 以点开头的临时文件。它们不会一直留着，也不会在空间检查里被算作已用。
-2. 当天（UTC）的 `backups/workspace-YYYY-MM-DD.db.gz` 已在就结束。
-3. 按数据库页数的两倍向数据卷预留空间询问（未压缩的副本与压缩文件同时存在片刻），不够时这一天不备份，返回 `ErrVolumeFull`。`Upkeep` 只在第一次遇到时把它交给服务日志，之后不再每 10 分钟重复，备份成功后再遇到才再说。
+2. 当天（UTC）的 `backups/workspace-YYYY-MM-DD.db.gz` 已在就跳到第 5 步。
+3. 按数据库页数的两倍向数据卷预留空间询问（未压缩的副本与压缩文件同时存在片刻），不够时这一天不备份，跳到第 5 步后返回 `ErrVolumeFull`。`Upkeep` 只在第一次遇到时把它交给服务日志，之后不再每 10 分钟重复，备份成功后再遇到才再说。
 4. 经一个只读连接 `VACUUM INTO` 出一份一致的副本，打开它后立即删掉它的名字，从打开的文件用 gzip 最快一档压缩进 renameio 的临时文件，原子改名并同步目录。崩溃或停服务时没有留下未压缩的副本；压缩在服务停止时随即停下。
-5. 删掉多于 14 份的旧备份（`sqlitedb.KeepNewest`）。
+5. 删掉多于 14 份的旧备份（`sqlitedb.KeepNewest`）。每次都做：写完副本、删旧备份之前崩溃留下的，当天下一次就删；空间不够写副本时，旧备份照样删，腾出它们的空间。删不掉时只在副本没有出错时报告。
 
 - 存储只开一个连接（`sqlitedb.Open`），在它上面 `VACUUM INTO` 会让整份复制期间的请求都排队；WAL 模式下另开的只读连接不等写入，也不挡写入。
 - 2026-11-27 在 WSL 上测：30 个约 110 KB 的页面各 40 个版本（130 MB），只读连接 `VACUUM INTO` 0.2 秒，gzip 最快一档 0.9 秒压到 71 MB，默认一档 2.3 秒压到 68 MB。随机汉字的页面压缩比约 2，所以 14 份备份约占数据库的 7 倍。版本之间几乎相同，带长窗口的压缩（zstd `--long`）能把它降到很小，那要多一个依赖，等数据库真的变大再定。
@@ -92,6 +92,8 @@ agent（产品服务的 `agent` 姿态）：`POST|GET|DELETE /api/v1/workspace/m
 
 请求体：JSON 最多 1 MiB（选中带一张截图）；上传的 HTML 最多 20 MiB；MCP 最多 4 MiB。
 
+Claude Code（MCP 协议 2026-07-28）的每个会话都在 `POST /api/v1/workspace/mcp` 上一直开着一个 `subscriptions/listen` 流，等工具列表变化的通知。服务停止或数据卷撤下存储时，`storeservice` 交给 API 的上下文结束，MCP 端点用 SDK 的接收中间件只结束监听：SDK 先回监听的结果，流随即正常收尾，不让停止等满宽限期，也不让撤下存储一直等下去；工具调用与上传下载照旧做完（[调查](../investigations/2026-12-01-workspace-stop-held-by-mcp-listen-streams.md)）。
+
 ## agent 姿态
 
 产品服务的 `guard` 对 `apiroute.Agent` 路由：
@@ -110,7 +112,7 @@ agent（产品服务的 `agent` 姿态）：`POST|GET|DELETE /api/v1/workspace/m
 
 - Claude Code：`claude mcp remove a-nas --scope user` 去掉旧的，再 `claude mcp add --transport http --scope user a-nas <地址> --header "Authorization: Bearer <令牌>"`，这一行在 zsh、bash 与 PowerShell 里写法相同；`claude mcp get a-nas` 检查连接。
 - Codex：`codex mcp add` 只有 `--bearer-token-env-var`，而桌面版与编辑器插件读不到 shell 里设的环境变量，所以写进 `config.toml` 的 `[mcp_servers.a-nas]`：`url` 与 `http_headers = { Authorization = "Bearer …" }`（Codex 源码 `codex-rs/config/src/mcp_types.rs` 的 `StreamableHttp`）。`codex mcp list` 不连接服务，所以另外发一次 `tools/list`：macOS 与 Linux 用 `curl`，Windows 用 `Invoke-RestMethod`（Windows PowerShell 5.1 给外部程序传参时会弄乱 JSON 里的引号）。无状态的 MCP 服务不要求先 `initialize`，但要求 `Accept` 同时含 `application/json` 与 `text/event-stream`。
-- 两者都让 agent 最后告诉成员开一个新对话：新加的服务在之后开始的对话里才可用。
+- 两者都让 agent 最后告诉成员开一个新对话：新加的服务在之后开始的对话里才可用；还说明以后每个新对话都能用、不用回到这个对话，并给出几种说法（`agentPrompt.ts` 的 `sayings`，连接对话框也显示它们）。
 
 令牌在产品服务核验时记下上次使用时间，所以试连的那一次就让对话框变成“已连接”。令牌经过成员与 agent 的对话，因而也到了模型厂商与本机的对话记录里；这项代价与没有采用的一次性配对链接见 [ADR 0040 的后果](../adr/0040-let-members-agents-edit-shared-pages-through-agent-tokens.md#后果)。
 
@@ -121,13 +123,15 @@ agent（产品服务的 `agent` 姿态）：`POST|GET|DELETE /api/v1/workspace/m
 | 工具 | 输入 | 输出 |
 |---|---|---|
 | `workspace_context` | 无 | 成员正在看的页面、版本与最新版本；选中元素：标签、文字、尺寸、计算样式、源码行号与原文（脚本生成的给最近的源码祖先与 DOM）、作用在它上面的样式规则的行号与原文；选中区域的截图（JPEG） |
-| `workspace_list_pages` | 可选的关键字 | 页面 ID、标题、最新版本、最后保存者与时间 |
+| `workspace_list_pages` | 可选的关键字 | 页面 ID、标题、最新版本、最后保存者与时间，以及页面链接的写法 |
 | `workspace_read_page` | 页面、可选版本、起始行 | 一段源码（不超过 4 万字符），说明版本、总行数与下一段的起始行；大段 base64 折叠为 `data:…;base64,…（48 KB，#3）` |
-| `workspace_edit_page` | 页面、基线版本、若干处原文与新文、说明 | 新版本号、改动的行；基线不是最新时说明“已在 vN 之上保存” |
+| `workspace_edit_page` | 页面、基线版本、若干处原文与新文、说明 | 回执：新版本号、保存时间、谁经哪个 agent、改动的行、之前的版本都保留、打开这一版并标出改动的链接；基线不是最新时说明“已在 vN 之上保存” |
 | `workspace_checkout` | 页面、可选版本 | 一次性下载地址与 `curl.exe` 命令（macOS 与 Linux 上用 `curl`） |
-| `workspace_upload` | 页面（为空即新建）、基线版本、说明 | 一次性上传地址与 `curl.exe` 命令（macOS 与 Linux 上用 `curl`） |
+| `workspace_upload` | 页面（为空即新建）、基线版本、说明 | 一次性上传地址与 `curl.exe` 命令（macOS 与 Linux 上用 `curl`）；怎样用回答里的 SHA-256 与本地文件比对；新版本的链接，新页面是链接的写法。上传的回答（`WorkspaceTransferSaved`）是页面、版本、保存时间、存下的大小与 SHA-256（存储层不改写内容，所以就是发出的字节） |
 
-提示词 `fix-selection`：读上下文、按选中的元素做成员要求的修改。截图长边不超过 1280，JPEG，每次最多 4 张。Claude Code 对单个工具结果默认限 2.5 万 token、纯文本超过 5 万字符转存为文件，所以读源码分段。
+提示词 `fix-selection`：读上下文、按选中的元素做成员要求的修改。Claude 桌面版输入 `/` 时不列出 MCP 提示词（2026-12-01 实测），所以说法写在连接提示词与对话框里，不靠命令。
+
+保存之后的回答是给成员的回执，数字都来自存储层：版本、保存时间、保存者与 agent、之前的版本都保留，以及打开这一版的链接；`workspace_edit_page` 保存的版本记下改动的元素（`changed`），打开时标出，整页上传（`SaveVersion`）不记，所以上传的回答不说会标出改动。链接是 agent 连到 NAS 的地址加上 `workspace.PageTabPath`、页面 ID 与 `?version=`；这个地址也打开桌面，桌面服务（`internal/webui`）与网页的 `tabURL` 用同一个路径；标签页按 `version` 打开那一版，标出它自己的改动（`changed`）。服务说明另写：成员说把 HTML 文件传到 NAS、放到共享工作区、让大家都能看到，就是上传成新页面；按标题指页面时只在恰好一个对得上时动手；成员想自己看着每处改动时，下载到成员的文件夹里改，再按下载的版本上传；保存后把回执告诉成员，没有回答不说已保存。截图长边不超过 1280，JPEG，每次最多 4 张。Claude Code 对单个工具结果默认限 2.5 万 token、纯文本超过 5 万字符转存为文件，所以读源码分段。
 
 ## 源码位置
 
@@ -183,7 +187,7 @@ agent（产品服务的 `agent` 姿态）：`POST|GET|DELETE /api/v1/workspace/m
 | 桌面 ↔ 共享工作区服务 | `api/paths/workspace.yaml` | 生成的类型与校验；`internal/httpapi` 契约测试 |
 | 产品服务 ↔ 共享工作区服务 | `serviceproxy` 的请求头；`storeservice` 的认证钩子 | 经产品服务的 agent 姿态到真实认证钩子的 Go 测试 |
 | 共享工作区服务 ↔ Host Agent | `internal/sessionlookup` | 同一份 `sessiondir` 测试数据库 |
-| agent ↔ MCP | Go SDK 从结构体生成的工具 Schema | SDK 客户端经 HTTP 调用的 Go 测试 |
+| agent ↔ MCP | Go SDK 从结构体生成的工具 Schema | SDK 客户端经 HTTP 调用的 Go 测试；SDK 客户端开着 `subscriptions/listen` 时停止服务，流先送出监听的结果再结束 |
 | 连接提示词的试连 ↔ MCP | `internal/workspacemcp/testdata/connection-check.json` | 链路测试经产品服务发这个请求，令牌随即记为用过；Vitest 核对提示词里 `curl` 与 `Invoke-RestMethod` 两行用的正是它 |
 | 页面上限：窗口发送前的检查（`web/src/workspace/parts.tsx`）↔ 服务的 `MaxPageBytes` 与 `checkContent` | `internal/workspace/testdata/page-limit.json` | Go 测试核对样例与 `MaxPageBytes`；Vitest 核对网页的上限与“页面不能超过 20 MB”这句文案 |
 

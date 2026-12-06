@@ -1,3 +1,6 @@
+import audioFormats from "../../../internal/mediatype/audio-formats.json";
+import videoExtensions from "../../../internal/mediatype/video-extensions.json";
+
 // What a file is, judged by its name: a label for lists and whether the
 // browser can show it in place.
 
@@ -8,7 +11,7 @@ export function fileCategory(name: string): FileCategory {
   const extension = (name.includes(".") ? name.split(".").pop()?.toLocaleLowerCase("en-US") : "") ?? "";
   if (isPreviewableImage(name)) return "image";
   if (isVideoFile(name)) return "video";
-  if (["mp3", "flac", "wav", "m4a", "aac"].includes(extension)) return "audio";
+  if (isAudioFile(name)) return "audio";
   if (extension === "pdf") return "pdf";
   if (["xls", "xlsx", "csv"].includes(extension)) return "sheet";
   if (["doc", "docx", "txt", "md"].includes(extension)) return "document";
@@ -80,8 +83,22 @@ export function isPreviewableImage(name: string): boolean {
   return isBrowserPreviewableImage(name) || isHEIFImage(name);
 }
 
+// extensionOf is a name's extension in lower case with its dot, as the server's
+// lists hold them ("Film.MKV" gives ".mkv"), or "" without one.
+export function extensionOf(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot < 0 ? "" : name.slice(dot).toLocaleLowerCase("en-US");
+}
+
+// isAudioFile follows the music library's formats (internal/mediatype), which
+// it indexes, plays or decodes to play.
+export function isAudioFile(name: string): boolean {
+  return Object.hasOwn(audioFormats, extensionOf(name));
+}
+
 // isVideoFile follows the server's video types (internal/mediatype), which
 // it shows a frame of. All but .ts: here that is TypeScript, shown as text.
 export function isVideoFile(name: string): boolean {
-  return /\.(mp4|mov|mkv|webm|avi|m4v|mpg|mpeg|mts|m2ts|flv|f4v|wmv|3gp|rmvb|rm|vob|ogv|asf|divx)$/i.test(name);
+  const extension = extensionOf(name);
+  return extension !== ".ts" && videoExtensions.includes(extension);
 }

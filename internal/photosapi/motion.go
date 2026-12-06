@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"mime"
-	"mime/multipart"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -18,7 +17,7 @@ import (
 // staging. No original is buffered in RAM or spilled onto the system disk.
 func (h *handler) uploadLive(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 2*photos.DefaultMaxImportBytes+(1<<20))
-	reader, err := r.MultipartReader()
+	reader, err := httpjson.MultipartReader(r)
 	if err != nil {
 		httpjson.WriteError(w, 400, "invalid_multipart", "请选择照片与同名 MOV")
 		return
@@ -26,8 +25,12 @@ func (h *handler) uploadLive(w http.ResponseWriter, r *http.Request) {
 	var directoryID string
 	for {
 		part, err := reader.NextPart()
-		if err != nil {
+		if errors.Is(err, io.EOF) {
 			httpjson.WriteError(w, 400, "invalid_multipart", "请选择照片与同名 MOV")
+			return
+		}
+		if err != nil {
+			h.fail(w, r, err)
 			return
 		}
 		if part.FormName() == "directoryId" {
@@ -63,9 +66,9 @@ func (h *handler) uploadLive(w http.ResponseWriter, r *http.Request) {
 // completes the photos of the library that were waiting for it.
 func (h *handler) uploadLiveVideo(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, photos.DefaultMaxImportBytes+(1<<20))
-	reader, err := r.MultipartReader()
+	reader, err := httpjson.MultipartReader(r)
 	if err != nil {
-		httpjson.WriteError(w, http.StatusBadRequest, "invalid_multipart", "multipart upload is invalid")
+		h.fail(w, r, err)
 		return
 	}
 	for {
@@ -97,8 +100,8 @@ func (h *handler) uploadLiveVideo(w http.ResponseWriter, r *http.Request) {
 }
 
 type pairedPartReader struct {
-	reader *multipart.Reader
-	part   *multipart.Part
+	reader *httpjson.Parts
+	part   *httpjson.Part
 	name   string
 	done   bool
 }

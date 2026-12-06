@@ -30,6 +30,9 @@ export interface PendingPhoto {
   progress: number;
   state: "waiting" | "uploading" | "done" | "failed";
   error?: string;
+  // lasting marks a file the library refused once it arrived, as one it
+  // cannot read: sending it again fails the same way, so none is offered.
+  lasting?: boolean;
   video?: boolean;
 }
 

@@ -86,6 +86,8 @@ describe("buildIndex", () => {
     expect(index.artistsByKey.get("leo")?.tracks.map((item) => item.id)).toEqual(["b1"]);
     expect(index.artistsByKey.get("mira chen")?.albums.map((album) => album.id)).toEqual(["album:mid"]);
     expect(index.artistsByKey.get("周杰伦")?.coverId).toBe("c1");
+    expect(index.artistsByKey.get("周杰伦")?.albums.map((album) => album.id)).toEqual(["album:yhm"]);
+    expect(index.artistsByKey.get("陈奕迅")?.albums).toEqual([]);
   });
 
   it("counts tracks in folders and every folder below", () => {

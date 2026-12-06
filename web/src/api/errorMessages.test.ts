@@ -44,4 +44,11 @@ describe("product error copy", () => {
     expect(appError(new APIError(409, "port_in_use", "port in use: 8080/tcp"))).toBe("端口已被占用（8080/tcp）");
     expect(appError(new APIError(409, "port_in_use", "unexpected private diagnostic"))).toBe("端口已被占用");
   });
+  it("does not word every photo failure as an import", () => {
+    // The photo API answers any unclassified error 500 internal_error, so
+    // renaming or making an album must not read as a failed import.
+    expect(photoError(new APIError(500, "internal_error", "request could not be completed"))).toBe(
+      "服务暂时不可用，请稍后重试",
+    );
+  });
 });

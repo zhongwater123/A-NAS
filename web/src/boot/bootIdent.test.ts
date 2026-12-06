@@ -16,6 +16,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const hooks = () => ({ onShow: vi.fn(), onFade: vi.fn(), onDone: vi.fn() });
+
 describe("boot ident timeline", () => {
   it("powers on from a beam through static to a steady picture", () => {
     const warming = crtParams(0.05, 0);
@@ -40,7 +42,47 @@ describe("boot ident timeline", () => {
 
   it("does not start when the browser cannot draw on a canvas", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => null);
-    expect(startBootIdent(document.createElement("canvas"), { onFade: vi.fn(), onDone: vi.fn() })).toBeNull();
+    expect(startBootIdent(document.createElement("canvas"), hooks())).toBeNull();
+  });
+
+  it("does not start, and says why, when the canvas fails while the scene is drawn", () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      () => ({}) as unknown as CanvasRenderingContext2D,
+    );
+    expect(startBootIdent(document.createElement("canvas"), hooks())).toBeNull();
+    expect(warned).toHaveBeenCalledWith("A-NAS boot ident cannot start", expect.any(TypeError));
+  });
+
+  it("tells the caller once, after the first frame is drawn", () => {
+    drawableCanvas();
+    const frames = animationFrames();
+    const on = hooks();
+    const player = startBootIdent(document.createElement("canvas"), on);
+    expect(player).not.toBeNull();
+    expect(on.onShow).not.toHaveBeenCalled();
+
+    frames.queued[0](16);
+    frames.queued[1](32);
+    expect(on.onShow).toHaveBeenCalledTimes(1);
+    expect(on.onDone).not.toHaveBeenCalled();
+    player?.stop();
+  });
+
+  it("ends without counting as shown, and says why, when the first frame fails", () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const clears = drawableCanvas();
+    const frames = animationFrames();
+    const on = hooks();
+    expect(startBootIdent(document.createElement("canvas"), on)).not.toBeNull();
+
+    clears.mockImplementation(() => {
+      throw new Error("context lost");
+    });
+    frames.queued[0](16);
+    expect(on.onShow).not.toHaveBeenCalled();
+    expect(on.onDone).toHaveBeenCalledTimes(1);
+    expect(warned).toHaveBeenCalledWith("A-NAS boot ident stopped", expect.any(Error));
   });
 });
 
@@ -55,13 +97,13 @@ describe("sign-in lockup", () => {
 
   it("does not start when the browser cannot draw on a canvas", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => null);
-    expect(startIdentLockup(document.createElement("canvas"), () => false)).toBeNull();
+    expect(startIdentLockup(document.createElement("canvas"))).toBeNull();
   });
 
   it("draws nothing while paused and carries on when resumed", () => {
     const clears = drawableCanvas();
     const frames = animationFrames();
-    const lockup = startIdentLockup(document.createElement("canvas"), () => false);
+    const lockup = startIdentLockup(document.createElement("canvas"));
     expect(lockup).not.toBeNull();
     expect(frames.queued).toHaveLength(1);
 

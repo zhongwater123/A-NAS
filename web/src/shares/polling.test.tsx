@@ -1,10 +1,13 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 
 import { readCursors, sharesHandlers } from "../test/handlers/shares";
 import { apiError, http, server } from "../test/server";
 import type { Share } from "./api";
 import { useThread } from "./Conversation";
+import { sharesQueryClient } from "./queries";
 import { SharesPanel } from "./SharesPanel";
 import { SharesProvider, useShares } from "./SharesProvider";
 
@@ -26,6 +29,14 @@ async function tick(ms = 0) {
       await vi.advanceTimersByTimeAsync(10);
     });
   }
+}
+
+// queries gives a hook the query client SharesProvider gives the window.
+function queries() {
+  const client = sharesQueryClient();
+  return ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
 }
 
 const message = (id: number, recipient = "bob") => ({
@@ -54,6 +65,7 @@ it("resumes a conversation from its last message across polls, refreshes and vis
   );
   const { result, rerender } = renderHook(({ recipient, visible }) => useThread("s1", recipient, visible), {
     initialProps: { recipient: "bob", visible: true },
+    wrapper: queries(),
   });
   await tick();
   expect(result.current.messages.map((item) => item.id)).toEqual([1, 2]);
@@ -61,9 +73,11 @@ it("resumes a conversation from its last message across polls, refreshes and vis
   await tick(3000);
   expect(requests.at(-1)).toEqual({ recipient: "bob", after: 2 });
   expect(result.current.messages.map((item) => item.id)).toEqual([1, 2, 3]);
+  const unchanged = result.current.messages;
   act(() => result.current.reload());
   await tick();
   expect(requests.at(-1)).toEqual({ recipient: "bob", after: 3 });
+  expect(result.current.messages).toBe(unchanged);
   rerender({ recipient: "bob", visible: false });
   const count = requests.length;
   await tick(9000);
@@ -134,7 +148,7 @@ it("retries a failed page without dropping history or skipping messages", async 
       });
     }),
   );
-  const { result } = renderHook(() => useThread("s1", "bob"));
+  const { result } = renderHook(() => useThread("s1", "bob"), { wrapper: queries() });
   await tick();
   expect(cursors).toEqual([0, 100]);
   expect(result.current.loaded).toBe(false);

@@ -49,6 +49,10 @@ type api struct {
 	handler http.Handler
 	// full stands for a data volume at its reserve.
 	full *atomic.Bool
+	// store and photos are what handler serves: the module's store and the
+	// scoring folder.
+	store  *scoring.Store
+	photos string
 }
 
 func (a api) call(token, method, path string, body any) *httptest.ResponseRecorder {
@@ -102,11 +106,11 @@ func setup(t *testing.T) api {
 			t.Fatal(err)
 		}
 	}
-	// The test photos are small; any size will do. The data volume is at
-	// its reserve only when a test says so, wherever its folder is.
+	// The data volume is at its reserve only when a test says so, wherever
+	// its folder is.
 	full := &atomic.Bool{}
 	store, err := scoring.Open(t.TempDir(), scoring.Options{
-		PhotosDir: photos, Photos: filesystem.NewRootFileSystem(photos, false), MinLongEdge: 1,
+		PhotosDir: photos, Photos: filesystem.NewRootFileSystem(photos, false),
 		Admits: func(string, int64) (bool, error) { return !full.Load(), nil },
 	})
 	if err != nil {
@@ -123,7 +127,7 @@ func setup(t *testing.T) api {
 		"bob-token":   {UserID: "user:bob", Username: "bob", Role: accounts.RoleMember},
 		"carol-token": {UserID: "user:carol", Username: "carol", Role: accounts.RoleMember},
 	}
-	return api{t: t, handler: scoringapi.Start(ctx, store, directory, "test", nil), full: full}
+	return api{t: t, handler: scoringapi.Start(ctx, store, directory, "test", nil), full: full, store: store, photos: photos}
 }
 
 type batchList struct {

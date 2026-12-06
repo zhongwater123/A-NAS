@@ -168,7 +168,8 @@ export function TrackList({
       : {};
 
   const onKey = (event: KeyboardEvent) => {
-    if (event.key === "Enter" && selected.size) {
+    // Enter on a song's own button (收藏, the artist, play) is that button's.
+    if (event.key === "Enter" && selected.size && event.target === event.currentTarget) {
       event.preventDefault();
       onPlay(Math.min(...selected));
     }

@@ -2162,6 +2162,36 @@
   width: 16px;
   height: 16px;
 }
+.ph-upload-tray header .ph-upload-percent {
+  color: var(--ph-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* More files on their way from the phone while others upload. */
+.ph-upload-reading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -4px 12px 4px 38px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.ph-upload-reading::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border: 2px solid rgba(20, 26, 38, 0.15);
+  border-top-color: var(--ph-accent);
+  border-radius: 50%;
+  animation: ph-spin 0.8s linear infinite;
+}
+.ph-upload-hint {
+  margin: -4px 12px 8px 38px;
+  color: var(--ph-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
 .ph-upload-bar {
   height: 3px;
   margin: 0 12px 10px;
@@ -2174,6 +2204,25 @@
   height: 100%;
   background: var(--ph-accent);
   transition: width 0.25s;
+}
+/* Files still on their way from the phone: no amount to show yet. */
+.ph-upload-bar.reading span {
+  width: 35%;
+  animation: ph-upload-reading 1.2s ease-in-out infinite;
+}
+@keyframes ph-upload-reading {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+.ph-app.phone .ph-upload-tray {
+  right: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  left: 12px;
+  width: auto;
 }
 .ph-upload-tray ul {
   max-height: 240px;

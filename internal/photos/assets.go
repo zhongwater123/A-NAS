@@ -23,9 +23,19 @@ type ImportRequest struct {
 	Content       io.Reader
 	MotionContent io.Reader
 	MotionName    string
+	// ModifiedMS is the original file's modification time in Unix
+	// milliseconds, kept to find the asset by later (MatchAssets); 0 when
+	// unknown.
+	ModifiedMS int64
+	// reuse returns an available asset of the library with the same bytes
+	// instead of importing another (UploadRequest.Reuse).
+	reuse bool
 	// recorded runs in the transaction that creates the asset, so that what
 	// it records commits with the asset or not at all (SaveFilm).
 	recorded func(ctx context.Context, tx *sql.Tx, assetID string) error
+	// paired runs in the transaction in which a Live Photo's MOV uploaded on
+	// its own completes stills, with their IDs (Upload).
+	paired func(ctx context.Context, tx *sql.Tx, stillIDs []string) error
 }
 
 // Import persists one original, a photo or a video, and creates its photo
@@ -49,6 +59,8 @@ func (s *Service) Import(ctx context.Context, p Principal, request ImportRequest
 type UploadResult struct {
 	Asset     *Asset
 	Completed []Asset
+	// Reused is set when Asset already held the same bytes (ImportRequest.reuse).
+	Reused bool
 }
 
 // Upload imports an original uploaded on its own. A Live Photo's MOV whose
@@ -65,17 +77,22 @@ func (s *Service) Upload(ctx context.Context, p Principal, request ImportRequest
 		return UploadResult{}, err
 	}
 	defer s.discardStaging(staged.name)
+	return s.uploadStaged(ctx, p, lib, name, request, staged)
+}
+
+// uploadStaged imports a staged original uploaded on its own.
+func (s *Service) uploadStaged(ctx context.Context, p Principal, lib library, name string, request ImportRequest, staged stagedObject) (UploadResult, error) {
 	if video := staged.video; video != nil && video.liveID != "" && video.clip && strings.EqualFold(filepath.Ext(name), ".mov") {
-		completed, err := s.completeLivePhotos(ctx, p, lib, name, staged, video.liveID, video.duration)
+		completed, err := s.completeLivePhotos(ctx, p, lib, name, staged, video.liveID, video.duration, request.paired)
 		if !errors.Is(err, ErrNoLiveStill) {
 			return UploadResult{Completed: completed}, err
 		}
 	}
-	asset, err := s.importStaged(ctx, p, lib, name, request, staged)
+	asset, reused, err := s.importOrReuse(ctx, p, lib, name, request, staged)
 	if err != nil {
 		return UploadResult{}, err
 	}
-	return UploadResult{Asset: &asset}, nil
+	return UploadResult{Asset: &asset, Reused: reused}, nil
 }
 
 // importTarget checks an import's name and that p may add to its library
@@ -117,31 +134,50 @@ func (s *Service) stageOriginal(ctx context.Context, content io.Reader) (stagedO
 // importStaged publishes a staged original, with a Live Photo's or motion
 // photo's video for a still, and creates its asset.
 func (s *Service) importStaged(ctx context.Context, p Principal, lib library, name string, request ImportRequest, staged stagedObject) (Asset, error) {
+	asset, _, err := s.importOrReuse(ctx, p, lib, name, request, staged)
+	return asset, err
+}
+
+// importOrReuse is importStaged that, with request.reuse, returns an
+// available asset of lib with the same bytes instead and reports so. The
+// lookup holds the commit lock, so two identical uploads finishing at once
+// make one asset.
+func (s *Service) importOrReuse(ctx context.Context, p Principal, lib library, name string, request ImportRequest, staged stagedObject) (Asset, bool, error) {
 	var companion *motionImport
 	liveID := ""
 	if staged.video != nil {
 		// Only a still has a Live Photo's or motion photo's video.
 		if request.MotionContent != nil {
-			return Asset{}, ErrInvalidMotion
+			return Asset{}, false, ErrInvalidMotion
 		}
 	} else {
 		var err error
 		if companion, err = s.prepareMotion(ctx, staged, request); err != nil {
-			return Asset{}, err
+			return Asset{}, false, err
 		}
 		if companion != nil {
 			defer s.discardStaging(companion.object.name)
 		}
 		if liveID, err = s.stillLiveID(staged.name); err != nil {
-			return Asset{}, err
+			return Asset{}, false, err
 		}
 	}
 
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
+	if request.reuse {
+		existing, err := s.sameContent(ctx, p, lib, staged.id)
+		if err != nil {
+			return Asset{}, false, err
+		}
+		if existing != "" {
+			asset, err := s.Get(ctx, p, existing)
+			return asset, err == nil, err
+		}
+	}
 	created, err := s.publish(staged)
 	if err != nil {
-		return Asset{}, err
+		return Asset{}, false, err
 	}
 	motionCreated := false
 	if companion != nil {
@@ -150,7 +186,7 @@ func (s *Service) importStaged(ctx context.Context, p Principal, lib library, na
 			if created {
 				_ = s.removeObject(staged.id)
 			}
-			return Asset{}, err
+			return Asset{}, false, err
 		}
 	}
 	assetID := s.randomID("photo")
@@ -180,9 +216,9 @@ func (s *Service) importStaged(ctx context.Context, p Principal, lib library, na
 			takenAt = formatTime(metadata.takenAt)
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO assets(id, library_id, directory_id, object_id, name, uploaded_by, imported_at, taken_at)
-			 VALUES(?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?)`,
-			assetID, lib.id, request.DirectoryID, staged.id, name, p.UserID, now, takenAt); err != nil {
+			`INSERT INTO assets(id, library_id, directory_id, object_id, name, uploaded_by, imported_at, taken_at, modified_ms)
+			 VALUES(?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, NULLIF(?, 0))`,
+			assetID, lib.id, request.DirectoryID, staged.id, name, p.UserID, now, takenAt, max(request.ModifiedMS, 0)); err != nil {
 			return err
 		}
 		if companion != nil {
@@ -218,14 +254,14 @@ func (s *Service) importStaged(ctx context.Context, p Principal, lib library, na
 		if created {
 			_ = s.removeObject(staged.id)
 		}
-		return Asset{}, err
+		return Asset{}, false, err
 	}
 	s.wakeMedia()
 	hinted := []assetRecord{imported}
 	if err := s.addDuplicateHints(ctx, s.db, p, hinted); err != nil {
-		return Asset{}, err
+		return Asset{}, false, err
 	}
-	return hinted[0].Asset, nil
+	return hinted[0].Asset, false, nil
 }
 
 // Get returns an asset p may see. Trashed assets are visible only to those

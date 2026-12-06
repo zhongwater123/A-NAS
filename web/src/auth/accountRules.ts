@@ -1,3 +1,5 @@
+import type { FormEvent } from "react";
+
 import { APIError } from "../api/client";
 
 // The rules for account names and passwords, as internal/accounts enforces
@@ -19,6 +21,23 @@ export function usernameProblem(value: string): string | undefined {
   if (reservedNames.has(name) || name.startsWith("a-nas-") || name.startsWith("app-"))
     return `“${name}”留给系统使用，请换一个账号名`;
   return undefined;
+}
+
+// keepCanonicalUsername rewrites an account-name field, as it is typed, the
+// way the NAS stores the name: lower case, without spaces. A browser that
+// saves the sign-in then files it under the name the password-change forms
+// give, and updates that entry instead of adding a second one.
+export function keepCanonicalUsername(event: FormEvent<HTMLInputElement>) {
+  const input = event.currentTarget,
+    typed = input.value;
+  const canonical = typed.replace(/\s/g, "").toLowerCase();
+  if (canonical === typed) return;
+  const caret = typed
+    .slice(0, input.selectionStart ?? typed.length)
+    .replace(/\s/g, "")
+    .toLowerCase().length;
+  input.value = canonical;
+  input.setSelectionRange(caret, caret);
 }
 
 // passwordProblem says what is wrong with a password being set, or nothing.

@@ -9,7 +9,15 @@ import styles from "./auth.module.css";
 
 // PasswordChange blocks the desktop after an administrator reset the
 // password, so only the member knows the password in use.
-export function PasswordChange({ onChanged, onLogout }: { onChanged: () => void; onLogout: () => void }) {
+export function PasswordChange({
+  username,
+  onChanged,
+  onLogout,
+}: {
+  username: string;
+  onChanged: () => void;
+  onLogout: () => void;
+}) {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -38,7 +46,9 @@ export function PasswordChange({ onChanged, onLogout }: { onChanged: () => void;
   };
   return (
     <AuthStage>
-      <form className={styles.authPanel} autoComplete="off" onSubmit={(event) => void submit(event)}>
+      <form className={styles.authPanel} aria-label="设置新密码" onSubmit={(event) => void submit(event)}>
+        {/* Names the account, so a browser that saved its password updates that entry. */}
+        <input type="text" name="username" autoComplete="username" value={username} readOnly hidden />
         <AuthHero
           eyebrow="PASSWORD RESET"
           title="设置新密码"

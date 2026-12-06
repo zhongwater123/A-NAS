@@ -1,6 +1,29 @@
 package media
 
-import "testing"
+import (
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The Web uploader imports sidecar-extensions.json as it is and matches a
+// name's extension in lower case with its dot, as the scan does.
+func TestTheSidecarListsHoldLowerCaseExtensions(t *testing.T) {
+	extensions := slices.Collect(maps.Keys(subtitleExtensions))
+	extensions = append(extensions, imageExtensions...)
+	for _, extension := range extensions {
+		if !strings.HasPrefix(extension, ".") || extension != strings.ToLower(extension) {
+			t.Errorf("sidecar-extensions.json has %q; want lower case with its dot", extension)
+		}
+	}
+	if len(imageExtensions) == 0 || imageExtensions[0] != ".jpg" {
+		t.Errorf("artwork comes in the order %v; a scan prefers .jpg first", imageExtensions)
+	}
+	if got := imageNames("poster", "folder"); !slices.Equal(got[:3], []string{"poster.jpg", "folder.jpg", "poster.jpeg"}) {
+		t.Errorf("imageNames() = %v; want each extension in order, then each stem", got)
+	}
+}
 
 func TestParseNameReadsReleaseChineseAndCameraNames(t *testing.T) {
 	cases := []struct {

@@ -38,6 +38,12 @@ error_code, error_message, batch, relative_path, last_modified, entry_id, saved_
 created_at, updated_at, finished_at`
 
 func (s *store) save(ctx context.Context, ownerID string, t Transfer) error {
+	return saveTransfer(ctx, s.db, ownerID, t)
+}
+
+func saveTransfer(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, ownerID string, t Transfer) error {
 	location, err := json.Marshal(t.Location)
 	if err != nil {
 		return err
@@ -53,7 +59,7 @@ func (s *store) save(ctx context.Context, ownerID string, t Transfer) error {
 	if t.FinishedAt != nil {
 		finished = formatTime(*t.FinishedAt)
 	}
-	_, err = s.db.ExecContext(ctx, `
+	_, err = db.ExecContext(ctx, `
 INSERT INTO transfers(owner_id, `+transferColumns+`)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET

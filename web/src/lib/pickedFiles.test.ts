@@ -88,4 +88,21 @@ describe("choosing files", () => {
     expect(chosen).not.toHaveBeenCalled();
     click.mockRestore();
   });
+
+  it("says the picker closed, chosen or cancelled, before handing files over", () => {
+    const click = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+    const order: string[] = [];
+    const chosen = () => order.push("chosen");
+    const closed = () => order.push("closed");
+    chooseFiles({ accept: "image/*" }, chosen, closed);
+    document.querySelector("body > input[type=file]")!.dispatchEvent(new Event("cancel"));
+    expect(order).toEqual(["closed"]);
+
+    chooseFiles({ accept: "image/*" }, chosen, closed);
+    const input = document.querySelector<HTMLInputElement>("body > input[type=file]")!;
+    Object.defineProperty(input, "files", { value: [new File(["x"], "a.jpg", { type: "image/jpeg" })] });
+    input.dispatchEvent(new Event("change"));
+    expect(order).toEqual(["closed", "closed", "chosen"]);
+    click.mockRestore();
+  });
 });

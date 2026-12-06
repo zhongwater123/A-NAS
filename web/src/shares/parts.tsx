@@ -11,7 +11,7 @@ import {
   Presentation,
 } from "lucide-react";
 
-import { isPreviewableImage, isVideoFile } from "../lib/fileTypes";
+import { isAudioFile, isPreviewableImage, isVideoFile } from "../lib/fileTypes";
 import styles from "./shares.module.css";
 
 // A kind gives an item its label and tile colour in lists, the header and
@@ -22,6 +22,7 @@ interface Kind {
   Icon: LucideIcon;
 }
 const extension = (name: string) => (name.includes(".") ? name.split(".").at(-1)!.toLowerCase() : "");
+// isAudio files play in the browser as they are, so the preview plays them.
 export const isAudio = (name: string) => /\.(mp3|flac|wav|m4a|aac|ogg|opus)$/i.test(name);
 export function kindOf(name: string, isDir: boolean): Kind {
   if (isDir) return { label: "文件夹", tone: "folder", Icon: Folder };
@@ -29,7 +30,7 @@ export function kindOf(name: string, isDir: boolean): Kind {
   if (isPreviewableImage(name) || ["heic", "heif"].includes(ext))
     return { label: "图片", tone: "image", Icon: FileImage };
   if (isVideoFile(name)) return { label: "视频", tone: "video", Icon: FileVideo };
-  if (isAudio(name)) return { label: "音频", tone: "audio", Icon: FileAudio };
+  if (isAudioFile(name)) return { label: "音频", tone: "audio", Icon: FileAudio };
   if (ext === "pdf") return { label: "PDF", tone: "pdf", Icon: FileText };
   if (["xls", "xlsx", "csv", "numbers", "et"].includes(ext))
     return { label: "表格", tone: "sheet", Icon: FileSpreadsheet };

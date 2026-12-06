@@ -1,6 +1,6 @@
 # API 契约开发
 
-更新时间：2026-10-27
+更新时间：2026-12-02
 
 修改产品 API、重新生成客户端或补充响应校验时阅读本文。
 
@@ -31,6 +31,32 @@ Web 客户端只经 [`api.ts`](../../web/src/api/client.ts) 的 `client`（opena
 - 桌面外壳在窗口错误边界之外读取的响应（登录、状态栏、通知、头像、壁纸、应用快捷方式、VNAS、分享提醒、传输提示与问题反馈），由客户端中间件按契约校验，不符合的响应让这次调用以 `malformed_response` 失败，而不是让桌面空白（[10-07 的空白桌面](../investigations/2026-10-07-blank-disk-plan-ui-crash.md)；测试见 [`client.test.ts`](../../web/src/api/client.test.ts)）。校验只管形状（类型、必有字段、枚举与 `null`），格式与字符串长度留给服务端：服务端按字符数限制昵称，生成的校验只能按 UTF-16 单元计数。外壳新读取一个接口时，把操作加进 `validators.mjs` 的列表并运行 `make api`；这些响应在 Go 侧也要有契约测试，用 `openapitest.Check` 校验请求与响应（如 `internal/httpapi/shell_contract_test.go`）。
 
 Web 测试由 [MSW](https://mswjs.io/) 应答产品 API（[`test/server.ts`](../../web/src/test/server.ts)）。处理器用 openapi-msw 按 `api.generated.ts` 的路径与类型编写，按领域放在 [`test/handlers/`](../../web/src/test/handlers/shell.ts)，测试数据也以生成的类型声明：路径不在契约中、状态码或响应形状不对时无法通过类型检查，外壳的响应在运行时还会被客户端拒绝。没有处理器应答的请求让发出它的测试失败（[`test/setup.ts`](../../web/src/test/setup.ts)）。jsdom 的 `FormData` 进不了 Node 的 `Request`，[`test/forms.ts`](../../web/src/test/forms.ts) 为处理器留下原表单（`formOf`）；带进度的上传与 tus 在测试中替换 `XMLHttpRequest` 或 tus-js-client。
+
+## 服务端的契约测试
+
+服务端的响应从两处对照契约检查，判定用同一个函数 [`openapitest.Response`](../../internal/openapitest/openapitest.go)（底层是 kin-openapi）：契约没有为这个操作声明的状态码算不符合，声明了的状态码下响应体与响应头要与契约一致。
+
+- **手写的测试**：`internal/httpapi` 的测试把请求与它得到的响应交给 `openapitest.Check`，它先检查请求本身符合契约，再交给 `Response`。
+- **按契约自动发请求**：[`automatic_test.go`](../../internal/httpapi/automatic_test.go) 启动 Fake 模式的产品服务（真实的 `anas-api`，宿主机是模拟的），让 [Schemathesis](https://schemathesis.readthedocs.io/) 按契约给每个操作生成请求。请求经过测试里的一个代理，代理用 `openapitest.Find` 找到操作，再交给 `Response`。启用与登录、用户管理、AI 助手和联网搜索不发，原因写在该文件的 `unasked`；工具该问而没有问到某个操作时测试失败，所以它什么都没做时不会通过。
+
+两处得到的成功响应记在一起。每次完整运行之后，[`TestMain`](../../internal/httpapi/main_test.go) 把“契约声明了 2xx、却没有任何经检查的 2xx 响应的操作”与 [`testdata/unchecked-operations.txt`](../../internal/httpapi/testdata/unchecked-operations.txt) 对比，不一致就让这次运行失败：
+
+- 不在清单里的操作没有经检查的成功响应：它是新加的，或者丢了原来的检查。自动请求拿不到它的成功响应时（多半因为它要先有数据），给它写一个成功响应经过 `openapitest.Check` 的测试，不往清单里加行。
+- 清单里的操作现在有了经检查的成功响应，或已经从契约删除：把它从清单删掉，以后再丢掉检查就会被发现。
+
+自动请求得到的不符合契约的响应与 [`testdata/contract-findings.txt`](../../internal/httpapi/testdata/contract-findings.txt) 对比，规则相同：清单里没有的，改契约（声明这个状态码）或改响应，不往清单里加行；改好的从清单删掉。
+
+两份清单只减不增。上面的对比两个方向都会失败，分不出“为了通过而加的一行”，所以另有 [`scripts/contract-lists.sh`](../../scripts/contract-lists.sh)（`make contract-lists`，在 `make check` 里）把清单与改动的基线对比：比基线多出一行就失败。基线怎么取、没有 Git 历史时怎样，见脚本开头。
+
+怎样运行：
+
+- `make test` 按 [`tools/schemathesis/requirements.txt`](../../tools/schemathesis/requirements.txt) 装好 Schemathesis（第一次要从 PyPI 下载几十 MB，依赖见[测试与验证](testing.md)），用 `ANAS_CONTRACT_TOOL` 告诉测试它在哪里。整个包因此多用约 8 秒。
+- 直接运行 `go test ./internal/httpapi` 时没有这个变量，自动请求的测试被跳过。这时只能发现“清单里的操作已经有了检查”，发现不了“操作不在清单里”，输出里会写明；`make race-test` 也是这样。
+- 只跑一部分测试（`-run`、`-skip`、`-list`）时不做对比。
+
+为什么只用工具的一个阶段：2026-12-02 在共享开发服务器上量过，只跑它从契约的边界值取请求的阶段（`--phases coverage`）、单线程、固定种子时，从空状态连跑 4 次、换 3 个种子，拿到成功响应的是同一批 121 个操作；用 4 个线程，或加上随机生成请求的阶段，每次会差几个操作，拿来当门禁会无故失败。随机阶段能找到这里找不到的问题（当天找到 3 个上传操作把读不出分段的请求体答成 500，已修），它不在门禁里，要用时手动对 Fake 预览栈运行。
+
+为什么对比要让运行失败：它原来只是一份报告，而 `go test ./...` 不显示通过的包的输出。2026-10-27 到 11-30 的五周里，没有经检查的成功响应的操作从 89 个涨到 146 个，门禁一直是绿的（[#307](https://github.com/zhongwater123/A-NAS/issues/307)）。现在的数就是两份清单的行数。契约没有声明 2xx 的操作（WebSocket 升级、MCP 端点的 `GET` 与 `DELETE`）没有成功响应可查，不计入。
 
 ## 关联
 

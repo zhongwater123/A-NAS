@@ -140,6 +140,7 @@ export function AccountSection({
       )}
       {editing === "password" && (
         <PasswordDialog
+          username={user.username}
           onClose={() => setEditing(undefined)}
           onSaved={() => {
             setEditing(undefined);
@@ -211,7 +212,15 @@ function NicknameDialog({
   );
 }
 
-function PasswordDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+function PasswordDialog({
+  username,
+  onClose,
+  onSaved,
+}: {
+  username: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -238,12 +247,9 @@ function PasswordDialog({ onClose, onSaved }: { onClose: () => void; onSaved: ()
   };
   return (
     <Modal title="修改密码" description="网页登录和 SMB 共享会一起改用新密码。" busy={saving} onClose={onClose}>
-      <form
-        className={styles.setDialogForm}
-        aria-label="修改密码"
-        autoComplete="off"
-        onSubmit={(event) => void submit(event)}
-      >
+      <form className={styles.setDialogForm} aria-label="修改密码" onSubmit={(event) => void submit(event)}>
+        {/* Names the account, so a browser that saved its password updates that entry. */}
+        <input type="text" name="username" autoComplete="username" value={username} readOnly hidden />
         <Field label="当前密码">
           <PasswordInput name="currentPassword" autoComplete="current-password" autoFocus />
         </Field>

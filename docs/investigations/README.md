@@ -4,6 +4,8 @@
 
 ## 索引
 
+- [2026-12-02：伙伴的透明视频盖住毛玻璃时出现亮带](2026-12-02-companion-light-band-over-blur.md)
+- [2026-12-01：agent 开着的 MCP 监听流让共享工作区服务停止时等满 15 秒，并以失败退出](2026-12-01-workspace-stop-held-by-mcp-listen-streams.md)
 - [2026-11-30：smbd 没起来时 Host Agent 也起不来：沙箱要的 /run/samba 由 smbd 创建](2026-11-30-host-agent-needs-run-samba-before-smbd.md)
 - [2026-11-30：问题反馈面板晚到时，测试在焦点移入之前断言](2026-11-30-feedback-focus-after-lazy-panel.md)
 - [2026-11-25：就绪脚本让失败的启动与启动中的停止各等满超时](2026-11-25-readiness-scripts-wait-out-timeouts.md)
@@ -79,6 +81,7 @@
 
 - [2026-10-28：保存快照保留设置后，后台仍按旧策略删除快照](2026-10-28-snapshot-retention-policy-race.md)
 - [2026-10-28：本机屏幕播放屏保时占用约 1.4 个核](2026-10-28-screensaver-video-cpu.md)
+- [2026-11-30：Web 恢复回收站文件后，已连接的 Windows SMB 会话仍读到旧目录](2026-11-30-smb-directory-cache-after-web-restore.md)
 
 
 ## 状态

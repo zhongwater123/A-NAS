@@ -1,11 +1,12 @@
-import { CircleAlert, CloudOff, Maximize2, Minus, PanelLeftClose, X } from "lucide-react";
-import { ErrorInfo, ReactNode, PointerEvent as ReactPointerEvent, useState } from "react";
+import { CircleAlert, CloudOff, Maximize2, Minimize2, Minus, PanelLeftClose, X } from "lucide-react";
+import { ErrorInfo, ReactNode, PointerEvent as ReactPointerEvent, useRef, useState } from "react";
 import { ErrorBoundary, type FallbackProps } from "react-error-boundary";
 
 import { CodeMissing } from "../ui/lazyCode";
 import { phoneLayout } from "../ui/usePhoneLayout";
 import { apps } from "./apps";
 import styles from "./desktop.module.css";
+import { useFullscreen, WindowFullscreenContext } from "./windowFullscreen";
 import { WINDOW_ID } from "./windowSnapshot";
 import { MAXIMIZED_INSET, MIN_WINDOW, WindowAction, WindowModel } from "./windows";
 
@@ -25,6 +26,8 @@ export function AppWindow({
   // cancels puts the window back, and the listeners go with the element.
   const [moving, setMoving] = useState<{ x: number; y: number }>();
   const [sizing, setSizing] = useState<{ width: number; height: number }>();
+  const content = useRef<HTMLDivElement>(null);
+  const fullscreen = useFullscreen(content);
   const follow = <Value,>(
     press: ReactPointerEvent<HTMLElement>,
     update: (moveEvent: PointerEvent) => Value,
@@ -86,7 +89,19 @@ export function AppWindow({
     );
   };
 
-  const { title, icon: Icon, lightTitle } = apps[model.id];
+  const { title, icon: Icon, lightTitle, fullscreen: fillsScreen } = apps[model.id];
+  // An app with the full screen has it in place of 最大化, which only grows the window within the page.
+  const grow = fillsScreen
+    ? {
+        label: fullscreen.full ? "退出全屏" : `全屏显示${title}`,
+        icon: fullscreen.full ? <Minimize2 /> : <Maximize2 />,
+        act: fullscreen.toggle,
+      }
+    : {
+        label: `${model.maximized ? "还原" : "最大化"}${title}`,
+        icon: model.maximized ? <PanelLeftClose /> : <Maximize2 />,
+        act: () => dispatch({ type: "maximize", id: model.id }),
+      };
   // The dock floats over the bottom of the desktop whenever a window is open,
   // so a maximized window ends above it and keeps its bottom controls reachable.
   const style = model.maximized
@@ -111,14 +126,15 @@ export function AppWindow({
       aria-label={title}
       onPointerDown={() => dispatch({ type: "focus", id: model.id })}
     >
-      {/* A double click on the title bar maximizes and restores, as on a computer's desktop; the
-          maximize button stays the way in for the keyboard. A phone's windows already fill the screen. */}
+      {/* A double click on the title bar maximizes and restores, or fills the screen, as on a computer's
+          desktop; the button beside it stays the way in for the keyboard. A phone's windows already fill
+          the screen. */}
       <div
         className={styles.windowTitlebar}
         onPointerDown={beginDrag}
         onDoubleClick={(event) => {
           if (phoneLayout() || (event.target as HTMLElement).closest("button")) return;
-          dispatch({ type: "maximize", id: model.id });
+          grow.act();
         }}
       >
         <div className={styles.windowTitle}>
@@ -131,12 +147,8 @@ export function AppWindow({
           <button aria-label={`最小化${title}`} onClick={() => dispatch({ type: "minimize", id: model.id })}>
             <Minus />
           </button>
-          <button
-            className={styles.windowMaximize}
-            aria-label={`${model.maximized ? "还原" : "最大化"}${title}`}
-            onClick={() => dispatch({ type: "maximize", id: model.id })}
-          >
-            {model.maximized ? <PanelLeftClose /> : <Maximize2 />}
+          <button className={styles.windowMaximize} aria-label={grow.label} onClick={grow.act}>
+            {grow.icon}
           </button>
           <button
             className={styles.close}
@@ -147,10 +159,12 @@ export function AppWindow({
           </button>
         </div>
       </div>
-      <div className={`${styles.windowContent} ${styles[`window-content-${model.id}`] ?? ""}`}>
-        <ErrorBoundary FallbackComponent={WindowFailed} onError={logWindowError(model.id)}>
-          {children}
-        </ErrorBoundary>
+      <div ref={content} className={`${styles.windowContent} ${styles[`window-content-${model.id}`] ?? ""}`}>
+        <WindowFullscreenContext.Provider value={fullscreen}>
+          <ErrorBoundary FallbackComponent={WindowFailed} onError={logWindowError(model.id)}>
+            {children}
+          </ErrorBoundary>
+        </WindowFullscreenContext.Provider>
       </div>
       {!model.maximized && <div className={styles.resizeHandle} aria-hidden="true" onPointerDown={beginResize} />}
     </section>

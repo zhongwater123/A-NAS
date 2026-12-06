@@ -78,10 +78,6 @@ const (
 	MaxScore = 500
 	// Recent is how many of a rater's latest scores the ruler shows.
 	Recent = 12
-	// DefaultMinLongEdge is the shortest longer side, in pixels, of a photo
-	// to score; smaller ones are skipped on import. Anchors are exempt: they
-	// are shown, never scored.
-	DefaultMinLongEdge = 2400
 	// maxOriginalBytes skips files no camera writes; the decode budget
 	// bounds the pixels separately.
 	maxOriginalBytes = 1 << 30
@@ -113,24 +109,21 @@ type Options struct {
 	Now       func() time.Time
 	// Random returns a uniform float in [0, 1).
 	Random func() float64
-	// MinLongEdge replaces DefaultMinLongEdge when it is not 0.
-	MinLongEdge int
 	// Admits checks the data-volume reserve; nil uses capacity.Admits.
 	Admits func(path string, incoming int64) (bool, error)
 }
 
 // Store is the module's state in dir.
 type Store struct {
-	db          *sql.DB
-	dir         string
-	photosDir   string
-	photos      Photos
-	logger      *slog.Logger
-	now         func() time.Time
-	random      func() float64
-	minLongEdge int
-	admits      func(string, int64) (bool, error)
-	wake        chan struct{}
+	db        *sql.DB
+	dir       string
+	photosDir string
+	photos    Photos
+	logger    *slog.Logger
+	now       func() time.Time
+	random    func() float64
+	admits    func(string, int64) (bool, error)
+	wake      chan struct{}
 	// importPaused is set while imports wait for space on the data volume.
 	importPaused atomic.Bool
 }
@@ -151,14 +144,11 @@ func Open(dir string, options Options) (*Store, error) {
 	}
 	store := &Store{
 		db: db, dir: dir, photosDir: filepath.Clean(options.PhotosDir), photos: options.Photos,
-		logger: options.Logger, now: options.Now, random: options.Random, minLongEdge: options.MinLongEdge, admits: options.Admits,
+		logger: options.Logger, now: options.Now, random: options.Random, admits: options.Admits,
 		wake: make(chan struct{}, 1),
 	}
 	if store.admits == nil {
 		store.admits = capacity.Admits
-	}
-	if store.minLongEdge == 0 {
-		store.minLongEdge = DefaultMinLongEdge
 	}
 	if store.logger == nil {
 		store.logger = slog.Default()

@@ -72,7 +72,7 @@ Web（File Broker 的用户 Worker）/ SMB3（smbd 以登录者身份）→ 内�
 6. 个人空间和共享空间的文件数据由 POSIX ACL 授权（[ADR 0008](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)），Web 与 SMB 都以登录者本人身份访问；照片资产由相册 Catalog Policy 授权；独立分享副本由分享服务按参与者、有效期与任务授权（[ADR 0023](../adr/0023-isolate-member-share-copies-in-a-dedicated-service.md)）；家庭中心的记录与录音由家庭服务按家人、家长与作者授权，频道里的照片仍由相册 Policy 授权；家庭待办由家庭服务按共享（所有有效账号）与本人授权，不看家人关系（[ADR 0029](../adr/0029-keep-the-baby-as-a-profile-and-channel-photos-in-the-shared-library.md)）；共享页面由共享工作区服务按管理员选定的成员授权，成员的 agent 只凭 Agent令牌、只能访问共享工作区（[ADR 0040](../adr/0040-let-members-agents-edit-shared-pages-through-agent-tokens.md)）。搜索与 AI 检索在返回前按同一 Policy 过滤。
 7. AI 派生数据可重建、可清除，原文件只读进入 AI Pipeline。
 8. Fake 与 Linux Adapter 遵循同一契约，差异由契约测试暴露。
-9. 本地控制台、隧道、局域网与互联网浏览器使用同一 Web UI 和产品 API；产品服务只监听回环，局域网只经 Caddy 入口进入并带转发头（[ADR 0012](../adr/0012-serve-the-web-desktop-on-the-lan-over-http-through-caddy.md)）。Kiosk 只多一个不过期的本机会话，不获得额外宿主机权限。会话只在登录时的客户端上有效，桌面页面不允许其他来源嵌入：已安装应用与桌面同站，会收到会话 Cookie（ADR 0012 决定 7）。互联网只经 HTTPS 进入，到达产品服务专用的回环端口，请求按到达的端口而不是请求头认定来自互联网（[`internal/webentry`](../../internal/webentry/webentry.go)）。外网会话只在互联网入口有效、不按地址绑定，不签发本机会话，不打开终端（[ADR 0032](../adr/0032-reach-the-web-desktop-from-the-internet-through-an-edge-relay.md)）。Agent令牌不是会话：它不绑定客户端，只在 `agent` 姿态的路由上有效，带 `Origin` 头的请求一律拒绝（[ADR 0040](../adr/0040-let-members-agents-edit-shared-pages-through-agent-tokens.md)）。
+9. 本地控制台、隧道、局域网与互联网浏览器使用同一 Web UI 和产品 API；产品服务只监听回环，局域网只经 Caddy 入口进入并带转发头（[ADR 0012](../adr/0012-serve-the-web-desktop-on-the-lan-over-http-through-caddy.md)）。Kiosk 只多一个不过期的本机会话，不获得额外宿主机权限。会话只在登录时的客户端上有效，桌面页面不允许其他来源嵌入：已安装应用与桌面同站，会收到会话 Cookie（ADR 0012 决定 7）。互联网只经 HTTPS 进入，到达产品服务专用的回环端口，请求按到达的端口而不是请求头认定来自互联网（[`internal/webentry`](../../internal/webentry/webentry.go)）。外网会话只在互联网入口有效、不按地址绑定，不签发本机会话，不打开终端（[ADR 0032](../adr/0032-reach-the-web-desktop-from-the-internet-through-an-edge-relay.md)）。Agent令牌不是会话：它不绑定客户端，只在 `agent` 姿态的路由上有效，带 `Origin` 头的请求一律拒绝（[ADR 0040](../adr/0040-let-members-agents-edit-shared-pages-through-agent-tokens.md)）。墨水屏的设备令牌也不是会话：它不属于任何账号，只在 `device` 姿态的三条只读路由上有效，带 `Origin` 头的请求与从互联网入口来的请求一律拒绝；家庭服务只存它的 SHA-256，自己核对是哪块屏，移除屏或 90 天没来过即失效（[ADR 0042](../adr/0042-let-eink-screens-read-their-picture-with-device-tokens-the-family-service-keeps.md)）。
 10. 受管图库以稳定照片资产 ID 表达用户可见身份；内容对象路径和内容哈希不成为公共文件身份。
 11. AI Worker 不能写原图、权限或用户元数据；只有 Photo Library Module 可以提交权威目录状态。
 12. 数据卷离线、只读或低于保留容量时拒绝写入；不得在系统盘创建替代空间。
@@ -92,7 +92,7 @@ Web（File Broker 的用户 Worker）/ SMB3（smbd 以登录者身份）→ 内�
 产品 API 按领域拆包（[#192](https://github.com/zhongwater123/A-NAS/issues/192)）：
 
 - 领域逻辑在 `internal/<domain>`，不依赖 HTTP；它的 HTTP 接口在 `internal/<domain>api`，负责解析请求、调用领域服务，并把领域错误映射为状态码与错误码。别的接口也要回答这个领域的错误时，复用该包导出的 `WriteError`，例如 `filesapi.WriteError` 与 `accountsapi.WriteError`。
-- `<domain>api` 用 `Routes()` 返回 [`apiroute.Route`](../../internal/apiroute/apiroute.go) 列表，每项包含方法、路径、姿态与处理函数。姿态有五种：`public`、`session`、`mutation`、`admin` 与 `agent`。`agent` 只用于成员电脑上的编码 agent（[ADR 0040](../adr/0040-let-members-agents-edit-shared-pages-through-agent-tokens.md)）：不认 Cookie、不要 CSRF 令牌，只认 `Authorization: Bearer` 的 Agent令牌，拒绝带 `Origin` 头的请求，失败的尝试按登录失败限流；令牌经转发的内部请求头交给服务，服务自己向 Host Agent 再确认。OpenAPI 中这类操作用 `bearerAuth` 方案并标 `x-anas-posture: agent`。
+- `<domain>api` 用 `Routes()` 返回 [`apiroute.Route`](../../internal/apiroute/apiroute.go) 列表，每项包含方法、路径、姿态与处理函数。姿态有六种：`public`、`session`、`mutation`、`admin`、`agent` 与 `device`。`agent` 只用于成员电脑上的编码 agent（[ADR 0040](../adr/0040-let-members-agents-edit-shared-pages-through-agent-tokens.md)）：不认 Cookie、不要 CSRF 令牌，只认 `Authorization: Bearer` 的 Agent令牌，拒绝带 `Origin` 头的请求，失败的尝试按登录失败限流；令牌经转发的内部请求头交给服务，服务自己向 Host Agent 再确认。OpenAPI 中这类操作用 `bearerAuth` 方案并标 `x-anas-posture: agent`。`device` 只用于墨水屏（[规格](../specs/eink-screens.md)）：只能是 `GET`，不认 Cookie，只认 `Authorization: Bearer` 的设备令牌，拒绝带 `Origin` 头的请求与从互联网入口来的请求，被拒的令牌按登录失败的规则限流，但单独计数，不和登录、Agent 令牌共用；令牌经内部请求头 `X-A-NAS-Device-Token` 交给家庭服务，由它核对。OpenAPI 中这类操作用 `deviceAuth` 方案并标 `x-anas-posture: device`。
 - 产品服务（[`internal/httpapi`](../../internal/httpapi/routes.go)）把各包的路由与自己的合成一张表，在处理函数之前统一检查姿态：
   - 本客户端的会话 Cookie；
   - 管理员重置密码后，先要求改密；
@@ -110,12 +110,13 @@ Web（File Broker 的用户 Worker）/ SMB3（smbd 以登录者身份）→ 内�
 - JSON 只经 [`internal/httpjson`](../../internal/httpjson/httpjson.go) 读写：
   - 错误统一为 `{"error":{"code","message"}}`；
   - 请求体必须声明为 `application/json`，不超过限额（默认 1 MiB，超出回 413 `request_too_large`），不含未知字段，并且只有一个 JSON 值；
+  - 读请求体失败都算请求方的错（`httpjson.BodyError`）：超过限额是 `ErrTooLarge`，回 413；其余是 `ErrInvalid`，回契约声明的 4xx，不回 500。上传的 multipart 请求体经 `httpjson.MultipartReader` 读，读每个分段时出的错同样这样分类；文件上传（`internal/filesapi`）还直接读；
   - 响应编码失败时记日志并回 500，不 panic。
 - 契约由 `internal/httpapi` 的测试保证：
   - 遍历接口契约（`make api` 打包的 `api/openapi.bundle.yaml`）的每个操作，检查展开后的路由表中有它、没有 Cookie 时回 401、非 GET 请求没有 CSRF 时回 403；
   - 展开后的每条路由，包括挂载接口的每个操作，都要在规格中，并且 `public` 与规格中的 `security: []` 一致；
   - 产品测试的每次请求都经同一个包装器按规格校验，规格未声明的状态码同样失败（kin-openapi 的 `IncludeResponseStatus`）；规格中没有的请求也失败，回答 `404 not_found` 或 `405 method_not_allowed` 的除外；
-  - 包装器记下每个操作被校验过的状态码，跑完全部测试后列出没有任何 2xx 被校验过的操作（在 `internal/httpapi` 中运行 `go test` 可见），目前只报告、不失败。
+  - 契约声明了 2xx 的每个操作都要有一个经检查的成功响应，来自上面的产品测试，或来自按契约自动发的请求：Schemathesis 经测试里的代理问 Fake 模式的 `anas-api`，代理用同一个 `openapitest.Response` 判定。还欠着的操作与自动请求得到的不符合契约的响应各记在一份只减不增的清单里，`make test` 的结果与清单不一致就失败，`make contract-lists` 拒绝新加的行（[服务端的契约测试](../development/api-contract.md#服务端的契约测试)）。
 
 ## 当前代码入口
 
@@ -158,7 +159,7 @@ Web（File Broker 的用户 Worker）/ SMB3（smbd 以登录者身份）→ 内�
 | `internal/filepreview` | 普通文件的视频抽帧与 HEIC/HEIF 预览；每次以用户身份打开文件后使用隔离 Worker，带有界内存与系统盘派生缓存，命中与 HTTP 304 前仍验证源文件访问权 | `internal/filepreviewapi` 提供 `/api/v1/files/{fileId}/preview`，见[基础存储与共享](../specs/basic-storage-and-sharing.md) |
 | `internal/mediaplay` | 浏览器怎样播放视频：能力解析、直接播放/转封装/转码的决定、转换流的 MIME、起点校验与每个进程的转换槽位；影视中心与相册各自把视频描述为 `mediaplay.Source` 并适配决定 | 已实现，影视中心与相册共用 |
 | `internal/ffmpegworker` | FFmpeg Worker：与应用无关的类型化协议（探测、截图、HEIF 图片、字幕、视频流、音频解码与配乐分析用的浮点采样；剪辑用的批量取帧 `frames`、逐段渲染 `segment`、配乐成片 `assemble`，后三者按未知字段拒绝请求、默认后台优先级、FFmpeg 以 nice 10 运行，见 `edit.go`）、FFmpeg 与 libheif 命令、按连接服务端（`anas-api ffmpeg-worker`）与客户端，只使用自己的类型与错误；影视中心经 `media.WorkerProcessor`、音乐经 `music.Options.Worker`、相册经 `photos.Options.Media` 使用它；开发模式在进程内运行同一服务端 | 已实现，含真实 FFmpeg 测试（安装时运行） |
-| `internal/transfers` / `internal/transfersapi` | 传输中心：每名账号的上传与下载记录（`transfers.db`），tus 分片上传（tusd `pkg/handler` 与写入 `files.PendingUpload` 的数据存储，[ADR 0019](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)）、按发送字节跟踪的下载与 ZIP 打包，以及 `/api/v1/transfers`、`/api/v1/uploads` | 已实现，单元测试、真实 tus 请求的 API 测试与 OpenAPI 契约测试覆盖，见[传输中心规格](../specs/transfer-center.md) |
+| `internal/transfers` / `internal/transfersapi` | 传输中心：每名账号的上传与下载记录（`transfers.db`），tus 分片上传（tusd `pkg/handler` 与写入 `files.PendingUpload` 的数据存储，[ADR 0019](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)）、按发送字节跟踪的下载与 ZIP 打包，以及 `/api/v1/transfers`、`/api/v1/uploads`；tus 的协议设置与相册的断点续传共用 `internal/tusupload` | 已实现，单元测试、真实 tus 请求的 API 测试与 OpenAPI 契约测试覆盖，见[传输中心规格](../specs/transfer-center.md) |
 | `internal/modules` / `internal/modulemanifest` | 可移除模块的通用部分：产品服务按模块登记表转发并判断是否已安装，模块端确认会话与检查存储；`modulemanifest` 只用标准库，供 Host Agent 读清单（[ADR 0037](../adr/0037-plug-removable-modules-in-as-separate-services.md)） | 单元测试与系统测试覆盖 |
 | `internal/storeservice` | 以自己身份运行、记录存在数据卷上自己子卷的服务的通用生命周期：监听套接字，向 Host Agent 确认会话，数据卷可用时提供服务、不可用时回答各自的 `*_unavailable`，撤下存储前等进行中的请求结束；服务自己的定期维护（剪辑中心与相册授权对账、重试撤销）与请求和存储检查并行，撤下存储前先停下它；剪辑服务（`internal/montageservice`，ADR 0038）用它，相册、分享与家庭服务仍各有一份自己的 | 单元测试与系统测试覆盖 |
 | `internal/scoring` / `internal/scoringapi` / `cmd/anas-scoring` | 照片打分模块：批次、领取、盲评的回答、统计与导出，独立进程与账号（[技术设计](photo-scoring.md)） | 单元、接口与系统测试覆盖；实验 NAS 待安装 |
