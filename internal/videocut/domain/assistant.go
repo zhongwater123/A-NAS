@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -149,6 +150,21 @@ func (t AssistantTools) Names() []string {
 
 // Final reports whether a result of status settles the round.
 func (t AssistantTools) Final(status string) bool { return slices.Contains(t.FinalStatuses, status) }
+
+//go:embed assistantprompt.md
+var assistantPrompt string
+
+// AssistantPromptVersion is the version of the prompt a round is asked
+// with, which its record keeps; change it with the prompt (决策 7: the
+// evaluation is run again).
+const AssistantPromptVersion = "cut-assistant-v1"
+
+// AssistantPrompt is what the model is given of a round: the fixed
+// template (assistantprompt.md) with the round's token and the member's
+// sentence (决策 2).
+func AssistantPrompt(token, text string) string {
+	return strings.NewReplacer("{{token}}", token, "{{text}}", text).Replace(assistantPrompt)
+}
 
 // AssistantStatus is what works now (VideoCutAssistantStatus).
 type AssistantStatus struct {

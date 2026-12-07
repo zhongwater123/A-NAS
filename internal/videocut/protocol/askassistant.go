@@ -1,0 +1,145 @@
+package protocol
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/apiroute"
+	"github.com/zhongwater123/A-NAS/internal/httpjson"
+	"github.com/zhongwater123/A-NAS/internal/videocut/app"
+	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
+)
+
+// The page's sentence where anas-api has the member's planning instance to
+// ask it (#887 12e, docs/architecture/venus-assistant.md 决策 2): anas-api
+// registers the round with VideoCut, hands the sentence to the member's
+// model with the round's token, reads the round after each tool call, and
+// ends it with what the model did and when, which gives the reply. VideoCut
+// itself never reaches a member's instance.
+
+// AskRoute is the page's sentence (askVideoCutAssistant), which anas-api
+// answers itself when it can ask the member's planning instance.
+var AskRoute = apiroute.Endpoint{Method: http.MethodPost, Pattern: PathPrefix + "/projects/{projectID}/assistant"}
+
+// AssistantTurn is how the member's model took a sentence: when the
+// instance was reached and the prompt handed to it, and whether the model
+// finished or why it could not be used (a reason of end-round.json).
+type AssistantTurn struct {
+	Connected, Submitted *time.Time
+	Finished             bool
+	Reason               string
+}
+
+// AssistantAsker hands a sentence's prompt to the planning instance of
+// account, the member signed in on the context's session, and waits for its
+// model: until its turn ends or settled reports the round has its reply.
+type AssistantAsker interface {
+	Ask(ctx context.Context, account, prompt string, settled func(context.Context) (bool, error)) AssistantTurn
+}
+
+// AssistantVersions are what a round is asked with, as its record keeps it.
+var AssistantVersions = map[string]string{"prompt": domain.AssistantPromptVersion, "instance": "plan"}
+
+// AskAssistant answers the page's sentence by asking the member's model
+// through asker, with VideoCut's internal operations on next (the VideoCut
+// API). The round is ended whatever happens, so that it is kept; a round
+// without a reply answers 503 assistant_unavailable.
+func AskAssistant(asker AssistantAsker, next http.Handler, logger *slog.Logger) apiroute.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return func(w http.ResponseWriter, r *http.Request, session accounts.Session) {
+		ctx := accounts.WithUser(r.Context(), session.User)
+		var request askRequest
+		if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+			return
+		}
+		status, body := internalCall(ctx, next, "/assistant/rounds",
+			RegisterRoundRequest{ProjectID: r.PathValue("projectID"), Text: request.Text, Slot: request.Slot, Versions: AssistantVersions})
+		if status != http.StatusCreated {
+			relay(w, status, body)
+			return
+		}
+		var round app.AssistantRound
+		if err := json.Unmarshal(body, &round); err != nil || round.Token == "" {
+			logger.ErrorContext(ctx, "VideoCut registered a round it did not describe", "error", err)
+			httpjson.WriteError(w, http.StatusBadGateway, Unavailable, "VideoCut answered unexpectedly")
+			return
+		}
+		settled := func(ctx context.Context) (bool, error) {
+			status, body := internalCall(ctx, next, "/assistant/rounds/reply", RoundReplyRequest{Token: round.Token})
+			if status != http.StatusOK {
+				return false, fmt.Errorf("reading the round answered %d", status)
+			}
+			var state app.AssistantRoundState
+			if err := json.Unmarshal(body, &state); err != nil {
+				return false, err
+			}
+			return state.Ended && state.Reply != nil, nil
+		}
+		turn := asker.Ask(ctx, session.User.Username, domain.AssistantPrompt(round.Token, request.Text), settled)
+		end := EndRoundRequest{Token: round.Token, Outcome: "finished", Timings: app.AssistantClientTimes{Connected: turn.Connected, Submitted: turn.Submitted}}
+		if !turn.Finished {
+			end.Outcome, end.Reason = "unavailable", turn.Reason
+		}
+		// The page may have given up; the round is kept all the same.
+		status, body = internalCall(context.WithoutCancel(ctx), next, "/assistant/rounds/end", end)
+		if status != http.StatusOK {
+			logger.ErrorContext(ctx, "VideoCut did not end the round", "status", status)
+			relay(w, status, body)
+			return
+		}
+		var ended app.AssistantEnded
+		if err := json.Unmarshal(body, &ended); err != nil {
+			logger.ErrorContext(ctx, "VideoCut ended the round undescribed", "error", err)
+			httpjson.WriteError(w, http.StatusBadGateway, Unavailable, "VideoCut answered unexpectedly")
+			return
+		}
+		if ended.Reply == nil {
+			httpjson.WriteError(w, http.StatusServiceUnavailable, AssistantUnavailable, "the assistant's model is not available right now")
+			return
+		}
+		httpjson.Write(w, http.StatusOK, ended.Reply)
+	}
+}
+
+// internalCall makes one of VideoCut's internal operations on next, as the
+// member on ctx, and returns its status and body.
+func internalCall(ctx context.Context, next http.Handler, path string, request any) (int, []byte) {
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		return http.StatusInternalServerError, nil
+	}
+	call, err := http.NewRequestWithContext(ctx, http.MethodPost, InternalPrefix+path, bytes.NewReader(encoded))
+	if err != nil {
+		return http.StatusInternalServerError, nil
+	}
+	call.Header.Set("Content-Type", "application/json")
+	answer := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
+	next.ServeHTTP(answer, call)
+	return answer.status, answer.body.Bytes()
+}
+
+// relay writes VideoCut's answer as it was.
+func relay(w http.ResponseWriter, status int, body []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+// bufferedResponse keeps an internal operation's answer.
+type bufferedResponse struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (b *bufferedResponse) Header() http.Header         { return b.header }
+func (b *bufferedResponse) WriteHeader(status int)      { b.status = status }
+func (b *bufferedResponse) Write(p []byte) (int, error) { return b.body.Write(p) }
