@@ -46,8 +46,12 @@ type planServe struct {
 	late map[string]time.Duration
 	// silent are the methods taken and never answered.
 	silent map[string]bool
+	// held is how many prompts are refused as session busy first, as while
+	// the last turn's background review holds the conversation.
+	held int
 
 	mu        sync.Mutex
+	titles    []string
 	methods   []string
 	submitted []map[string]any
 	answered  []string
@@ -143,8 +147,19 @@ func (p *planServe) gateway(w http.ResponseWriter, r *http.Request) {
 		p.mu.Unlock()
 		p.mu.Lock()
 		hold, silent := p.late[message.Method], p.silent[message.Method]
+		refuse := message.Method == "prompt.submit" && p.held > 0
+		if refuse {
+			p.held--
+		}
+		if message.Method == "session.title" {
+			p.titles = append(p.titles, fmt.Sprint(message.Params["title"]))
+		}
 		p.mu.Unlock()
 		if silent {
+			continue
+		}
+		if refuse {
+			send(map[string]any{"jsonrpc": "2.0", "id": message.ID, "error": map[string]any{"code": 4009, "message": "session busy"}})
 			continue
 		}
 		if hold > 0 {
@@ -284,6 +299,43 @@ func TestTheNextSentenceWaitsForTheTurnLeftRunning(t *testing.T) {
 	asker.Wait()
 	if methods, _, _, _ := p.seen(); countOf(methods, "prompt.submit") != 3 {
 		t.Fatalf("methods %v", methods)
+	}
+}
+
+// A prompt Hermes refuses while the last turn's review holds the conversation
+// (session busy) is handed in again, nothing interrupted, until the review
+// lets go, within the sentence's own time; past it, the sentence timed out.
+// Each conversation has a title of its own: Hermes keeps titles unique.
+func TestASentenceWaitsForTheReviewThatHoldsTheConversation(t *testing.T) {
+	p := newPlanServe(t, "text")
+	asker := newTestCutAsker(p)
+	asker.busyRetry = 20 * time.Millisecond
+	asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+	p.mu.Lock()
+	p.held = 3
+	p.mu.Unlock()
+	if turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "删掉这个", always(false)); !turn.Finished || turn.Reason != "" {
+		t.Fatalf("turn %+v", turn)
+	}
+	methods, _, _, _ := p.seen()
+	if countOf(methods, "prompt.submit") != 5 || slices.Contains(methods, "session.interrupt") || countOf(methods, "client.capabilities") != 1 {
+		t.Fatalf("methods %v", methods)
+	}
+	p.mu.Lock()
+	p.held = 1000
+	p.mu.Unlock()
+	asker.timeout = 200 * time.Millisecond
+	if turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false)); turn.Reason != CutTimedOut || turn.Submitted != nil {
+		t.Fatalf("held throughout: %+v", turn)
+	}
+	if methods, _, _, _ = p.seen(); slices.Contains(methods, "session.interrupt") {
+		t.Fatalf("interrupted: %v", methods)
+	}
+	p.mu.Lock()
+	titles := slices.Clone(p.titles)
+	p.mu.Unlock()
+	if !slices.Equal(titles, []string{"成片页助手 abcdef"}) {
+		t.Fatalf("titles %v", titles)
 	}
 }
 

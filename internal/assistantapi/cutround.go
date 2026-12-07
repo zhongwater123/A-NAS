@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -61,9 +62,16 @@ const CutGrace = 5 * time.Second
 // the earliest, not a promise (see above).
 const CutIdle = 2 * time.Hour
 
-// CutTitle is the title of the film page's conversations, as the member sees
-// them among their VNAS conversations while they last.
+// CutTitle begins the title of the film page's conversations, as the member
+// sees them among their VNAS conversations while they last; Hermes keeps
+// titles unique, so each ends with its stored id's last part (cutTitleOf).
 const CutTitle = "成片页助手"
+
+// cutTitleOf is the title of the stored conversation: "成片页助手 356a03" for
+// 20261207_093910_356a03.
+func cutTitleOf(stored string) string {
+	return CutTitle + " " + stored[strings.LastIndexAny(stored, "_-")+1:]
+}
 
 const (
 	// cutCallTimeout bounds the wait for each JSON-RPC call's answer, within
@@ -80,6 +88,9 @@ const (
 	// cutSettle is how long an interrupted turn is given to report its end,
 	// so that the next sentence's turn starts on a quiet connection.
 	cutSettle = 2 * time.Second
+	// cutBusyRetry is how often a prompt refused while the last turn's review
+	// holds the conversation is handed in again.
+	cutBusyRetry = 500 * time.Millisecond
 	// cutLinger is how long the connection stays after a sentence: the
 	// planner waits as long for the background review (videocut-planning-session.md).
 	cutLinger = 150 * time.Second
@@ -120,6 +131,7 @@ type CutAsker struct {
 	idle      time.Duration
 	linger    time.Duration
 	settle    time.Duration
+	busyRetry time.Duration
 	now       func() time.Time
 	// forgetBetween is how long a removal waits for the conversation to be
 	// let go of before it tries again.
@@ -201,7 +213,7 @@ func NewCutAsker(connector Connector, records CutRecords, logger *slog.Logger) *
 		logger = slog.Default()
 	}
 	return &CutAsker{connector: connector, records: records, most: CutMost, logger: logger, timeout: CutTimeout, grace: CutGrace,
-		call: cutCallTimeout, idle: CutIdle, linger: cutLinger, settle: cutSettle,
+		call: cutCallTimeout, idle: CutIdle, linger: cutLinger, settle: cutSettle, busyRetry: cutBusyRetry,
 		now: time.Now, forgetBetween: cutForgetBetween, conversations: map[string]*cutConversation{}}
 }
 
@@ -526,8 +538,26 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 		turn.Reason = CutTimedOut
 		return turn, false
 	}
-	gateway.drain()
-	if _, err := gateway.call(tail, "prompt.submit", params); err != nil {
+	var err error
+	for {
+		gateway.drain()
+		_, err = gateway.call(tail, "prompt.submit", params)
+		if err == nil || !isSessionBusy(err) {
+			break
+		}
+		// Refused, not taken: the last turn's background review still holds
+		// the conversation. The sentence waits for it, within its own time,
+		// and nothing is interrupted, so that the review goes on (正常复盘).
+		select {
+		case <-ctx.Done():
+		case <-time.After(c.busyRetry):
+		}
+		if ctx.Err() != nil {
+			turn.Reason = CutTimedOut
+			return turn, false
+		}
+	}
+	if err != nil {
 		// It may have reached Hermes and gone unanswered.
 		gateway.interrupt(tail, conv.session, c.settle)
 		c.drop(conv)
@@ -619,7 +649,7 @@ func (c *CutAsker) attach(ctx, tail context.Context, conv *cutConversation) erro
 		}
 	}
 	// Titled past the limit too, so that the member can tell it apart.
-	if _, err := gateway.call(tail, "session.title", map[string]any{"session_id": conv.session, "title": CutTitle}); err != nil {
+	if _, err := gateway.call(tail, "session.title", map[string]any{"session_id": conv.session, "title": cutTitleOf(conv.stored)}); err != nil {
 		c.logger.Warn("the film page's conversation could not be titled", "account", conv.account, "error", err)
 	}
 	return nil
@@ -945,7 +975,14 @@ func (g *cutGateway) call(ctx context.Context, method string, params any) (json.
 		return nil, fmt.Errorf("%s: the instance closed the connection", method)
 	case reply := <-waiter:
 		if len(reply.Error) > 0 {
-			return nil, fmt.Errorf("%s: %.300s", method, reply.Error)
+			failure := &cutRPCError{method: method, raw: reply.Error}
+			var coded struct {
+				Code int `json:"code"`
+			}
+			if json.Unmarshal(reply.Error, &coded) == nil {
+				failure.code = coded.Code
+			}
+			return nil, failure
 		}
 		return reply.Result, nil
 	}
@@ -981,6 +1018,24 @@ func (g *cutGateway) interrupt(ctx context.Context, session string, settle time.
 			}
 		}
 	}
+}
+
+// cutRPCError is the instance's error answer to a call, with its code.
+type cutRPCError struct {
+	method string
+	code   int
+	raw    json.RawMessage
+}
+
+func (e *cutRPCError) Error() string { return fmt.Sprintf("%s: %.300s", e.method, e.raw) }
+
+// cutSessionBusy is Hermes's code for a prompt refused while the conversation
+// is held: after its turn ended, by the background review.
+const cutSessionBusy = 4009
+
+func isSessionBusy(err error) bool {
+	failure, ok := errors.AsType[*cutRPCError](err)
+	return ok && failure.code == cutSessionBusy
 }
 
 // close drops the connection at once: a closing handshake could keep a

@@ -739,7 +739,8 @@ if "$real_runtime"; then
   cut_called() { cut_export assistant-tool-calls | grep -F ',reply,' | grep -F ',accepted,true,' | grep -qvF token; }
   check "VideoCut kept the round with its timings, the moments anas-api gave among them" cut_kept
   check "and its tool call, the token left out" cut_called
-  for _ in $(seq 1 45); do
+  # Its conversation stays while the background review may run (150 s, 正常复盘).
+  for _ in $(seq 1 100); do
     [[ "$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" | jq '.sessions | length' || true)" == "$sessions_before" ]] && break
     sleep 2
   done
@@ -753,7 +754,7 @@ if "$real_runtime"; then
     curl -sS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
       -d "{\"text\":\"撤销\",\"conversationId\":\"$opening\"}" "$api/api/v1/videocut/projects/sample/assistant" || true
   }
-  cut_titled() { curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" | jq '[.sessions[] | select(.title == "成片页助手")] | length' || true; }
+  cut_titled() { curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" | jq '[.sessions[] | select(.title | startswith("成片页助手"))] | length' || true; }
   opening_from=$(date +%s.%N)
   opening_replies="$(ask_opening)$(ask_opening)"
   echo "INFO film page assistant, one opening: $opening_replies"
