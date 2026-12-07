@@ -6,6 +6,7 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tansta
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { errorText } from "../../api/errorMessages";
+import { requestKey } from "../../api/requestKey";
 import { transferStore } from "../../transfers/store";
 import {
   type AssistantRating,
@@ -32,7 +33,7 @@ import { megabytes } from "../lib/size";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { heldUpload, photoAlbum } from "./album";
-import { awaitingReply, type ChatEntry, newOpening, noHistory, useCutStore, useLocked } from "./cutStore";
+import { awaitingReply, type ChatEntry, noHistory, useCutStore, useLocked } from "./cutStore";
 import { type LocalImport, localImport, missingFiles, noneHere, useEntryOf } from "./localImport";
 import { downloadFilm } from "./media";
 import { useNav } from "./nav";
@@ -425,7 +426,7 @@ export function useAssistantLeave(workId: string) {
       if (store.get().chat.length === 0) return;
       leaveConversation(workId, store.get().opening).catch(() => undefined);
     },
-    () => store.set({ opening: newOpening() }),
+    () => store.set({ opening: requestKey() }),
   );
 }
 

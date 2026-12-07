@@ -102,4 +102,26 @@ describe("usePageLeave", () => {
     expect(first).not.toHaveBeenCalled();
     expect(latest).toHaveBeenCalledOnce();
   });
+
+  it("comes back with the back of the latest render", () => {
+    const first = vi.fn();
+    const latest = vi.fn();
+    const page = renderHook(({ back }) => usePageLeave(() => undefined, back), { initialProps: { back: first } });
+    page.rerender({ back: latest });
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    expect(first).not.toHaveBeenCalled();
+    expect(latest).toHaveBeenCalledOnce();
+  });
+
+  it("comes back when StrictMode sets it up again after leaving, as when the browser shows a kept page", () => {
+    const leave = vi.fn();
+    const back = vi.fn();
+    const page = renderHook(() => usePageLeave(leave, back), { wrapper: StrictMode });
+    // StrictMode mounted it, left, and mounted it again: each leave has its back.
+    expect(leave).toHaveBeenCalledOnce();
+    expect(back).toHaveBeenCalledOnce();
+    page.unmount();
+    expect(leave).toHaveBeenCalledTimes(2);
+    expect(back).toHaveBeenCalledOnce();
+  });
 });

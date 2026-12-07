@@ -7,7 +7,7 @@ import { http, server } from "../../test/server";
 import { VenusFake } from "../mocks/fake";
 import { videocutHandlers } from "../mocks/handlers";
 import { messages } from "../ui/messages";
-import { CutProvider, createCutStore, newOpening, select } from "./cutStore";
+import { CutProvider, createCutStore, select } from "./cutStore";
 import { useAssistant, useAssistantLeave } from "./features";
 
 let fake: VenusFake;
@@ -28,11 +28,10 @@ describe("the film page's shared state", () => {
     expect(store.get()).toMatchObject({ selectedSlot: null, inspectorTab: "assistant" });
   });
 
-  it("names each opening of the page anew, opaque and long enough not to be guessed", () => {
+  it("names each opening of the page anew, as the contract's VideoCutAssistantConversationId", () => {
     const first = createCutStore().get().opening;
-    expect(first).toMatch(/^[0-9a-f]{32}$/);
+    expect(first).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
     expect(createCutStore().get().opening).not.toBe(first);
-    expect(newOpening()).not.toBe(newOpening());
   });
 
   it("keeps the conversation with the assistant, even once its panel is gone", async () => {

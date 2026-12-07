@@ -1,6 +1,6 @@
 // Resources by how long they live (docs/architecture/videocut-center.md,
 // 资源分级). Register a new one by its level before writing it.
-import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useSyncExternalStore } from "react";
 
 // singlePlayer allows one playing element at a time: a new one pauses the
 // last, so nothing plays in the background. It does not clear the source:
@@ -45,25 +45,32 @@ export function usePreview(which: "hover" | "song") {
  * may run more than once, so it is safe to repeat: a request it sends uses
  * keepalive to outlive a closing tab. A page the browser kept and shows again
  * (pageshow with persisted, from the back-forward cache) left already, so
- * back runs: what leave let go has to begin anew. Hiding the tab
- * (visibilitychange) is not leaving.
+ * back runs: what leave let go has to begin anew. So does a page whose
+ * effect is set up again after its cleanup ran leave (StrictMode's second
+ * mounting, a hot update). Hiding the tab (visibilitychange) is not leaving.
+ * Both are the latest render's.
  */
 export function usePageLeave(leave: () => void, back?: () => void) {
-  const latest = useRef({ leave, back });
-  useLayoutEffect(() => {
-    latest.current = { leave, back };
-  });
+  const onLeave = useEffectEvent(leave);
+  const onBack = useEffectEvent(() => back?.());
+  // left says leave ran on unmounting, so that the page set up again comes back.
+  const left = useRef(false);
   useEffect(() => {
-    const left = () => latest.current.leave();
+    if (left.current) {
+      left.current = false;
+      onBack();
+    }
+    const hidden = () => onLeave();
     const shown = (event: PageTransitionEvent) => {
-      if (event.persisted) latest.current.back?.();
+      if (event.persisted) onBack();
     };
-    window.addEventListener("pagehide", left);
+    window.addEventListener("pagehide", hidden);
     window.addEventListener("pageshow", shown);
     return () => {
-      window.removeEventListener("pagehide", left);
+      window.removeEventListener("pagehide", hidden);
       window.removeEventListener("pageshow", shown);
-      left();
+      left.current = true;
+      onLeave();
     };
   }, []);
 }

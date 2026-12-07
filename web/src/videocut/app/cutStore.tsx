@@ -6,6 +6,7 @@
 import { createContext, type ReactNode, useCallback, useContext, useState, useSyncExternalStore } from "react";
 
 import { errorText } from "../../api/errorMessages";
+import { requestKey } from "../../api/requestKey";
 import type { AssistantReply } from "../api/client";
 import type { CutMode } from "../lib/pages";
 import { messages } from "../ui/messages";
@@ -69,13 +70,6 @@ export interface CutStore {
   subscribe: (listener: () => void) => () => void;
 }
 
-// newOpening names an opening of the film page (#887 12e, 决策 9): 32 random
-// hex digits. getRandomValues, unlike randomUUID, works on a NAS reached by
-// plain http on the home network.
-export function newOpening(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 export function createCutStore(initial: Partial<CutState> = {}): CutStore {
   let state: CutState = {
     selectedSlot: null,
@@ -88,7 +82,7 @@ export function createCutStore(initial: Partial<CutState> = {}): CutStore {
     sample: false,
     waitingSlots: [],
     chat: [],
-    opening: newOpening(),
+    opening: requestKey(), // a random UUID, the contract's VideoCutAssistantConversationId (#887 12e, 决策 9)
     history: noHistory,
     reloads: 0,
     ...initial,
