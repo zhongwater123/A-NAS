@@ -28,6 +28,13 @@ schemas:
       step: { type: string, enum: [analysis, generate], description: "The step that failed, which a retry goes back to. An upload never fails the project: one that cannot go on is upload_interrupted (PRD 3.3)." }
       reason: { $ref: "#/schemas/VideoCutFailureReason" }
       retries: { type: integer, minimum: 0, description: "Retries made, with no limit. From retries 2 on (the third failure counted), the page also says to contact us." }
+      cause:
+        type: string
+        enum: [vnas_key_refused]
+        description: >-
+          What else the page tells of the reason. vnas_key_refused: service_down because DeepSeek refused VNAS's key
+          (401 or 403), which only an administrator mends in 设置 → VNAS; the project fails at once rather than after
+          15 minutes of waiting (#952 P0-9). Absent otherwise.
   VideoCutExportFailureReason:
     type: string
     enum: [busy, no_space, render_failed]

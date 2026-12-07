@@ -5703,12 +5703,12 @@ export interface paths {
         };
         /**
          * Whether the household's DeepSeek key for VNAS is saved (设置 → VNAS, ADR 0024)
-         * @description Administrators only. The key itself is never answered: once saved it can be replaced or deleted, not read.
+         * @description Administrators only. The key itself is never answered: once saved it can be replaced or deleted, not read. While the gateway runs, DeepSeek is asked about the key saved (check), which takes a request to it.
          */
         get: operations["getAssistantKey"];
         /**
          * Save or replace the DeepSeek key, which gives every member VNAS
-         * @description Administrators only. acknowledged must be true: the administrator confirms that members' conversations with VNAS, the file contents and photo information it reads to answer, and the photos and desktop screens it looks at go to DeepSeek's servers (400 acknowledgement_required). The Host Agent keeps the key encrypted on the device, where only the model gateway reads it, and prepares every active member's assistant; 400 invalid_key when it cannot be a DeepSeek key. Nothing logs the key.
+         * @description Administrators only. acknowledged must be true: the administrator confirms that members' conversations with VNAS, the file contents and photo information it reads to answer, and the photos and desktop screens it looks at go to DeepSeek's servers (400 acknowledgement_required). The Host Agent keeps the key encrypted on the device, where only the model gateway reads it, restarts the gateway with it and asks DeepSeek about it (check); 400 key_refused when DeepSeek refuses it (401 or 403), and the key saved before, if any, stays. Otherwise it prepares every active member's assistant; 400 invalid_key when it cannot be a DeepSeek key. Nothing logs the key.
          */
         put: operations["saveAssistantKey"];
         post?: never;
@@ -8985,6 +8985,11 @@ export interface components {
              * @enum {string}
              */
             gateway: "running" | "starting" | "stopped" | "failed";
+            /**
+             * @description What DeepSeek said of the key when asked through the gateway (GET /v1/models, no tokens): on saving it, and on reading the state while the gateway runs. accepted: it answered; refused: it answered 401 or 403, the key is not valid (a key refused on saving is not kept, 400 key_refused); unverified: it could not be asked or answered something else, and a key saved so is kept. Absent when it was not asked.
+             * @enum {string}
+             */
+            check?: "accepted" | "refused" | "unverified";
         };
         AssistantKeyRequest: {
             /** @description The DeepSeek API key (printable ASCII, no spaces). */
@@ -9543,6 +9548,11 @@ export interface components {
             reason: components["schemas"]["VideoCutFailureReason"];
             /** @description Retries made, with no limit. From retries 2 on (the third failure counted), the page also says to contact us. */
             retries: number;
+            /**
+             * @description What else the page tells of the reason. vnas_key_refused: service_down because DeepSeek refused VNAS's key (401 or 403), which only an administrator mends in 设置 → VNAS; the project fails at once rather than after 15 minutes of waiting (#952 P0-9). Absent otherwise.
+             * @enum {string}
+             */
+            cause?: "vnas_key_refused";
         };
         VideoCutFilm: {
             /** @description Seconds. */

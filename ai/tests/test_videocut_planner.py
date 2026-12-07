@@ -22,6 +22,8 @@ SOURCE = Path(__file__).resolve().parents[1] / "assistant" / "videocut-planner.p
 SPEC = importlib.util.spec_from_file_location("videocut_planner", SOURCE)
 planner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(planner)
+# The tests stand in for it but one, which asks a stand-in gateway.
+MODEL_CHECK = planner.model_check
 
 ROUND = "round:" + "A" * 26
 JOB = "job:" + "B" * 26
@@ -156,7 +158,7 @@ class PlannerTests(unittest.TestCase):
             return planner.Hermes(self.hermes)
 
         for p in (patch.object(planner, "active_account", lambda account: account != "carol"),
-                  patch.object(planner, "model_answers", lambda: True),
+                  patch.object(planner, "model_check", lambda: ("ok", 200)),
                   patch.object(planner, "connect", connect),
                   patch.object(planner, "REVIEW", 2),
                   patch.object(planner, "say", self.said.append)):
@@ -314,10 +316,34 @@ class PlannerTests(unittest.TestCase):
     def test_the_models_gateway_not_answering_abandons_the_round_as_unreachable(self):
         self.member("alice")
         self.instance()
-        with patch.object(planner, "model_answers", lambda: False):
+        with patch.object(planner, "model_check", lambda: ("unreachable", None)):
             planner.Planner().cycle(self.now)
         self.assertEqual([a["failure"] for a in self.abandoned], ["unreachable"])
         self.assertEqual(self.connected, [])
+
+    def test_a_key_deepseek_refuses_abandons_the_round_as_key_refused(self):
+        # #952 P0-9: a 401 is the key's, which VideoCut fails the job for at once; it is not retried as unreachable.
+        self.member("alice")
+        self.instance()
+        with patch.object(planner, "model_check", lambda: ("refused", 401)):
+            planner.Planner().cycle(self.now)
+        self.assertEqual([a["failure"] for a in self.abandoned], ["key_refused"])
+        self.assertIn("401", self.abandoned[0]["outcome"])
+        self.assertEqual(self.connected, [])
+        self.assertEqual(sum(self.counts().values()), 0)
+
+    def test_the_model_check_tells_a_refused_key_from_a_gateway_that_does_not_answer(self):
+        self.assertEqual(MODEL_CHECK(), ("unreachable", None))  # nothing listens on the socket
+        status = {"now": 200}
+        server, calls = serve(str(self.root / "model.sock"), lambda method, path, headers, body: (status["now"], [], {}))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for answer, verdict in ((200, "ok"), (401, "refused"), (403, "refused"), (502, "unreachable"), (404, "unreachable"),
+                                (500, "unreachable")):
+            with self.subTest(status=answer):
+                status["now"] = answer
+                self.assertEqual(MODEL_CHECK(), (verdict, answer))
+        self.assertEqual({(method, path) for method, path, _, _ in calls}, {("GET", "/v1/models")})
 
     def test_an_answer_that_is_not_hermess_before_the_prompt_is_an_error(self):
         self.member("alice")

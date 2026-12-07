@@ -60,6 +60,11 @@ var (
 	// ErrPlanFailed: the planning was tried as many rounds as a job's is
 	// and none finished it; the job fails (docs/architecture/videocut-planning-session.md, 重试).
 	ErrPlanFailed = errors.New("the planning failed")
+	// ErrPlanRefused: DeepSeek refused the key VNAS's model gateway holds
+	// (401 or 403); no round can plan until an administrator saves another
+	// in 设置 → VNAS, so the job fails at once instead of waiting (#952
+	// P0-9). Errors that are this are ErrPlanFailed too.
+	ErrPlanRefused = errors.New("VNAS's model refused its key")
 )
 
 // Planning errors the planner and the tools are told.

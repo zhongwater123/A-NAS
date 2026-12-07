@@ -206,6 +206,17 @@ describe("生成失败 (M5-3)", () => {
     expect(fake.project(id).state).toBe("generating");
   });
 
+  // #952 P0-9: DeepSeek refused VNAS's key; the project failed at once and says who mends it.
+  it("says an administrator checks VNAS's key when DeepSeek refused it", async () => {
+    const id = generating("k");
+    fake.step(id);
+    fake.fail(id, "generate", "service_down", "vnas_key_refused");
+    await open(id);
+    expect(await screen.findByText(messages.makingFailed(messages.failure.service_down))).toBeInTheDocument();
+    expect(screen.getByText(messages.failureCause.vnas_key_refused)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: messages.retry })).toBeInTheDocument();
+  });
+
   it("offers no 重试 for 素材不足, and says to make a new project with more files", async () => {
     const id = generating("l");
     fake.step(id);

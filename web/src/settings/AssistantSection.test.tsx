@@ -10,8 +10,9 @@ import { AssistantSection } from "./AssistantSection";
 
 const testKey = "sk-0123456789abcdef0123456789abcdef";
 
-// serve answers the key's page as the Host Agent would and records what was saved.
-function serve(initial: AssistantKeyState) {
+// serve answers the key's page as the Host Agent would and records what was saved. check is
+// what DeepSeek says of a key saved: refused is not kept (#952 P0-9).
+function serve(initial: AssistantKeyState, check?: AssistantKeyState["check"]) {
   let state = initial;
   const sent: { saved: AssistantKeyRequest[]; deleted: number } = { saved: [], deleted: 0 };
   server.use(
@@ -20,7 +21,8 @@ function serve(initial: AssistantKeyState) {
       const body = await request.json();
       sent.saved.push(body);
       if (body.key.length < 16) return response(400).json(apiError("invalid_key"));
-      state = { configured: true, gateway: "running" };
+      if (check === "refused") return response(400).json(apiError("key_refused"));
+      state = { configured: true, gateway: "running", ...(check && { check }) };
       return response(200).json(state);
     }),
     http.delete("/api/v1/assistant-key", ({ response }) => {
@@ -75,6 +77,45 @@ describe("Settings → VNAS", () => {
 
     expect(await screen.findByText("这不是 DeepSeek 的 API 密钥，请检查后重新粘贴")).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "填写 DeepSeek 密钥" })).toBeInTheDocument();
+  });
+
+  // #952 P0-9: DeepSeek is asked about the key before it is kept.
+  it("keeps no key DeepSeek refuses, and says so in the dialog", async () => {
+    serve({ configured: false, gateway: "stopped" }, "refused");
+    const user = userEvent.setup();
+    render(<AssistantSection />);
+
+    await user.click(await screen.findByRole("button", { name: "填写" }));
+    await user.type(screen.getByLabelText("API 密钥"), testKey);
+    await user.click(screen.getByRole("checkbox", { name: "我已了解，并同意这些内容发往 DeepSeek" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(await screen.findByText(/DeepSeek 拒绝了这个密钥，没有保存/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "填写 DeepSeek 密钥" })).toBeInTheDocument();
+    expect(screen.getByText("未填写")).toBeInTheDocument();
+  });
+
+  it("saves a key DeepSeek could not be asked about, and says it is not confirmed", async () => {
+    serve({ configured: false, gateway: "stopped" }, "unverified");
+    const user = userEvent.setup();
+    render(<AssistantSection />);
+
+    await user.click(await screen.findByRole("button", { name: "填写" }));
+    await user.type(screen.getByLabelText("API 密钥"), testKey);
+    await user.click(screen.getByRole("checkbox", { name: "我已了解，并同意这些内容发往 DeepSeek" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(await screen.findByText("已保存，但暂时连不上 DeepSeek，没能确认密钥可用")).toBeInTheDocument();
+    expect(screen.getByText("已填写")).toBeInTheDocument();
+  });
+
+  it("says a key saved earlier is refused now, so that the administrator replaces it", async () => {
+    serve({ configured: true, gateway: "running", check: "refused" });
+    render(<AssistantSection />);
+
+    expect(await screen.findByText("密钥无效")).toBeInTheDocument();
+    expect(screen.getByText("DeepSeek 拒绝了这个密钥，VNAS 用不了，请替换")).toBeInTheDocument();
+    expect(screen.queryByText("全家成员都能使用 VNAS")).not.toBeInTheDocument();
   });
 
   it("deletes the key after confirming, which turns VNAS off for everyone", async () => {

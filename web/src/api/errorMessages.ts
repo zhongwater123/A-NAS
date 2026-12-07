@@ -185,6 +185,7 @@ const domains = {
   },
   assistantKey: {
     invalid_key: "这不是 DeepSeek 的 API 密钥，请检查后重新粘贴",
+    key_refused: "DeepSeek 拒绝了这个密钥，没有保存。请确认粘贴的是 DeepSeek 开放平台的 API 密钥",
     acknowledgement_required: "请先确认同意这些内容发往 DeepSeek",
     assistant_unavailable: "没能完成，请稍后重试",
   },

@@ -249,6 +249,35 @@ func TestARoundVNASCouldNotBeReachedForIsTriedAgainLaterEachTime(t *testing.T) {
 	}
 }
 
+// A round the planner found DeepSeek refusing VNAS's key for (401 or 403)
+// fails the job at once and says an administrator must check the key: no
+// round mends it, and waiting only kept the member from knowing (#952
+// P0-9). The member plans it again with one click once the key is mended.
+func TestAKeyDeepSeekRefusesFailsTheJobAtOnce(t *testing.T) {
+	ctx := context.Background()
+	env := newPlanEnv(t)
+	env.grant(t)
+	job := env.waitForPlan(t, env.generate(t, "generate:1").ID)
+	claim, err := env.store.ClaimRound(ctx, "user:alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.AbandonRound(ctx, "user:alice", claim.RoundID, "DeepSeek answered 401 to the key", "key_refused"); err != nil {
+		t.Fatal(err)
+	}
+	failed := env.settle(t, job.ID)
+	if failed.State != app.JobFailed || failed.WaitReason != app.FailPlanning ||
+		failed.Error != app.DetailKeyRefused+"（DeepSeek answered 401 to the key）" || env.marked(t) {
+		t.Fatalf("job = %+v, marked %v", failed, env.marked(t))
+	}
+	if _, err := env.store.Replan(ctx, "user:alice", job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if env.waitForPlan(t, job.ID); !env.marked(t) {
+		t.Fatal("no marker after replanning")
+	}
+}
+
 // replansAfterAMinute checks that the job waits a minute after a round that
 // did not finish its planning, wanting none meanwhile, and then wants
 // another on its own.

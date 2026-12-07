@@ -28,6 +28,10 @@ type VenusProjectRow struct {
 	// the server writes them alone, PutVenusProject never does.
 	FailureStep, FailureReason string
 	FailureRetries             int
+	// LastRoundFailure is, while it is failed, why the latest planning
+	// round of its latest job stopped short (rounds.failure) for the job's
+	// current planning epoch; "" for none. Read, never written.
+	LastRoundFailure string
 	// BackfillFailingSince is since when the photo library could not be
 	// asked for its old videos' content, while generating waits for it (J1).
 	BackfillFailingSince *time.Time
@@ -119,7 +123,12 @@ const venusProjectColumns = "id, owner_user_id, name, state, settings_json, repo
 	// How long its timeline plays, once generating wrote one: the film's
 	// length before any export and after an edit (VideoCutFilm, #842). The
 	// bare id is the project's, as venus_timelines has none.
-	"(SELECT json_extract(timeline_json, '$.duration') FROM venus_timelines WHERE project_id = id)"
+	"(SELECT json_extract(timeline_json, '$.duration') FROM venus_timelines WHERE project_id = id), " +
+	// Why the latest round of its latest job stopped short, while it is
+	// failed (LastRoundFailure). The queries name the project p.
+	"CASE WHEN p.state = 'failed' THEN (SELECT r.failure FROM rounds r JOIN jobs j ON j.id = r.job_id " +
+	"WHERE j.id = (SELECT l.id FROM jobs l WHERE l.venus_project_id = p.id ORDER BY l.created_at DESC, l.id DESC LIMIT 1) " +
+	"AND r.epoch = j.plan_epoch ORDER BY r.claimed_at DESC, r.id DESC LIMIT 1) END"
 
 func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, error) {
 	var row VenusProjectRow
@@ -128,11 +137,12 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	var requested, started, failed, exported sql.NullString
 	var filled, slots, estimate, estimateFirst, size sql.NullInt64
 	var duration, played sql.NullFloat64
+	var lastRound sql.NullString
 	dest := append([]any{&row.ID, &row.Owner, &row.Name, &row.State, &row.Settings, &reported, &created, &updated, &row.GrantID,
 		&queued, &row.FailureStep, &row.FailureReason, &row.FailureRetries, &failing, &filled, &slots, &row.FewAssets, &row.StarredLeftOut,
 		&uploadStarted, &estimate, &estimateAt, &estimateFirst, &estimateStarted, &row.Tag, &resumed,
 		&requested, &started, &row.ExportDone, &row.ExportTotal, &row.ExportFailureReason, &failed, &row.ExportFailures,
-		&exported, &size, &duration, &played}, extra...)
+		&exported, &size, &duration, &played, &lastRound}, extra...)
 	if err := scan(dest...); err != nil {
 		return VenusProjectRow{}, err
 	}
@@ -155,6 +165,7 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 		f, s := int(filled.Int64), int(slots.Int64)
 		row.FilledSlots, row.TotalSlots = &f, &s
 	}
+	row.LastRoundFailure = lastRound.String
 	row.Reported, row.Created, row.Updated = timeOrZero(reported), timeOrZero(created), timeOrZero(updated)
 	row.QueuedAt, row.BackfillFailingSince = timeOrNil(queued), timeOrNil(failing)
 	return row, nil
@@ -163,7 +174,7 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 // VenusProject is owner's project id and its files in their order;
 // ErrNotFound when owner has none.
 func (c *conn) VenusProject(ctx context.Context, owner, id string) (VenusProjectRow, []VenusFileRow, error) {
-	row, err := scanVenusProject(queryRow(ctx, c.q, "SELECT "+venusProjectColumns+" FROM venus_projects WHERE id = ? AND owner_user_id = ?", id, owner).Scan)
+	row, err := scanVenusProject(queryRow(ctx, c.q, "SELECT "+venusProjectColumns+" FROM venus_projects p WHERE id = ? AND owner_user_id = ?", id, owner).Scan)
 	if err != nil {
 		return VenusProjectRow{}, nil, err
 	}
@@ -174,7 +185,7 @@ func (c *conn) VenusProject(ctx context.Context, owner, id string) (VenusProject
 // VenusProjectByID is project id, whoever's it is, without its files: what
 // the server's own work reads; ErrNotFound when there is none.
 func (c *conn) VenusProjectByID(ctx context.Context, id string) (VenusProjectRow, error) {
-	return scanVenusProject(queryRow(ctx, c.q, "SELECT "+venusProjectColumns+" FROM venus_projects WHERE id = ?", id).Scan)
+	return scanVenusProject(queryRow(ctx, c.q, "SELECT "+venusProjectColumns+" FROM venus_projects p WHERE id = ?", id).Scan)
 }
 
 func (c *conn) venusFiles(ctx context.Context, projectID string) ([]VenusFileRow, error) {

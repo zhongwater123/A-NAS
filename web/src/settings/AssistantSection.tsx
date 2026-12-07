@@ -19,12 +19,18 @@ const gatewayText: Record<AssistantKeyState["gateway"], { text: string; tone: To
   failed: { text: "模型网关出错", tone: "danger" },
 };
 
+// What DeepSeek said of the key saved when the page asked (#952 P0-9). A key refused on saving
+// is not kept, and the dialog says so (key_refused).
+const refusedText = "DeepSeek 拒绝了这个密钥，VNAS 用不了，请替换";
+const savedText = "已保存，全家成员都能使用 VNAS";
+const unverifiedText = "已保存，但暂时连不上 DeepSeek，没能确认密钥可用";
+
 // AssistantSection is Settings → VNAS, shown to administrators only: the household's DeepSeek
 // key, which gives every member VNAS. Once saved it is only replaced or deleted, never shown.
 export function AssistantSection({ onKeyChange }: { onKeyChange?: () => void }) {
   const [state, setState] = useState<AssistantKeyState | null>(null);
   const [error, setError] = useState("");
-  const [saved, setSaved] = useState("");
+  const [saved, setSaved] = useState<{ text: string; tone: "success" | "warning" } | null>(null);
   const [dialog, setDialog] = useState<"save" | "delete" | null>(null);
   useEffect(() => {
     let active = true;
@@ -35,14 +41,15 @@ export function AssistantSection({ onKeyChange }: { onKeyChange?: () => void }) 
       active = false;
     };
   }, []);
-  const changed = (next: AssistantKeyState, message: string) => {
+  const changed = (next: AssistantKeyState, message: string, tone: "success" | "warning" = "success") => {
     setState(next);
     setDialog(null);
     setError("");
-    setSaved(message);
+    setSaved({ text: message, tone });
     onKeyChange?.();
   };
   const gateway = state?.configured ? gatewayText[state.gateway] : undefined;
+  const refused = state?.configured && state.check === "refused";
   return (
     <>
       <PageHeader title="VNAS" />
@@ -52,8 +59,8 @@ export function AssistantSection({ onKeyChange }: { onKeyChange?: () => void }) 
         </Banner>
       )}
       {saved && (
-        <Banner tone="success" onClose={() => setSaved("")}>
-          {saved}
+        <Banner tone={saved.tone} onClose={() => setSaved(null)}>
+          {saved.text}
         </Banner>
       )}
       <Group title="DeepSeek 密钥" anchor="assistant-key">
@@ -65,9 +72,10 @@ export function AssistantSection({ onKeyChange }: { onKeyChange?: () => void }) 
                 <Pill tone={state.configured ? "success" : "neutral"}>{state.configured ? "已填写" : "未填写"}</Pill>
               )}
               {gateway && <Pill tone={gateway.tone}>{gateway.text}</Pill>}
+              {refused && <Pill tone="danger">密钥无效</Pill>}
             </>
           }
-          detail={state?.configured ? "全家成员都能使用 VNAS" : "填写后，全家成员都能使用 VNAS"}
+          detail={refused ? refusedText : state?.configured ? "全家成员都能使用 VNAS" : "填写后，全家成员都能使用 VNAS"}
         >
           {state?.configured && (
             <button type="button" className={`${styles.setBtn} ${styles.danger}`} onClick={() => setDialog("delete")}>
@@ -89,7 +97,9 @@ export function AssistantSection({ onKeyChange }: { onKeyChange?: () => void }) 
         <SaveDialog
           replacing={state?.configured ?? false}
           onClose={() => setDialog(null)}
-          onSaved={(next) => changed(next, "已保存，全家成员都能使用 VNAS")}
+          onSaved={(next) =>
+            next.check === "unverified" ? changed(next, unverifiedText, "warning") : changed(next, savedText)
+          }
         />
       )}
       {dialog === "delete" && (

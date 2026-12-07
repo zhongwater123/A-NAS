@@ -17,6 +17,10 @@ type State struct {
 	Configured bool `json:"configured"`
 	// Gateway is running, starting, stopped or failed.
 	Gateway string `json:"gateway"`
+	// Check is what DeepSeek said of the key when it was asked through the gateway: on saving
+	// it, and when the administrator's page reads the state (CheckAssistantKey). Empty when
+	// it was not asked (#952 P0-9).
+	Check string `json:"check,omitempty"`
 }
 
 // The states Gateway takes.
@@ -27,15 +31,41 @@ const (
 	Failed   = "failed"
 )
 
+// What Check says. Accepted: the model answered GET /v1/models with the key. Refused: it
+// answered 401 or 403, which only the key explains; a key refused on saving is not kept.
+// Unverified: it did not answer, or answered something else, and nothing is known of the
+// key; one saved so is kept.
+const (
+	Accepted   = "accepted"
+	Refused    = "refused"
+	Unverified = "unverified"
+)
+
+// CheckOf is what the model's answer to GET /v1/models, through the gateway, says of the
+// key. The gateway answers 502 itself when DeepSeek cannot be reached.
+func CheckOf(status int) string {
+	switch status {
+	case 200:
+		return Accepted
+	case 401, 403:
+		return Refused
+	}
+	return Unverified
+}
+
 // MinKeyBytes and MaxKeyBytes bound a key: DeepSeek's are "sk-" and 32 hexadecimal digits.
 const (
 	MinKeyBytes = 16
 	MaxKeyBytes = 512
 )
 
-// Keeper saves and deletes the key and reports its state.
+// Keeper saves and deletes the key and reports its state. SetAssistantKey asks the model
+// about the new key and keeps none it refuses (its state's Check is Refused, and the key
+// saved before stays); CheckAssistantKey is AssistantKey with the model asked about the key
+// saved, which takes a request to DeepSeek.
 type Keeper interface {
 	AssistantKey(ctx context.Context) (State, error)
+	CheckAssistantKey(ctx context.Context) (State, error)
 	SetAssistantKey(ctx context.Context, key string) (State, error)
 	DeleteAssistantKey(ctx context.Context) (State, error)
 }
@@ -54,7 +84,7 @@ func ValidKey(key string) bool {
 }
 
 // Memory is a Keeper for development, where there is no Host Agent: it remembers only
-// whether a key was saved.
+// whether a key was saved, and no model is asked about it.
 type Memory struct {
 	mu         sync.Mutex
 	configured bool
@@ -65,6 +95,8 @@ func (m *Memory) AssistantKey(context.Context) (State, error) {
 	defer m.mu.Unlock()
 	return m.stateLocked(), nil
 }
+
+func (m *Memory) CheckAssistantKey(ctx context.Context) (State, error) { return m.AssistantKey(ctx) }
 
 func (m *Memory) SetAssistantKey(_ context.Context, key string) (State, error) {
 	if !ValidKey(key) {

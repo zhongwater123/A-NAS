@@ -263,7 +263,9 @@
     operationId: getAssistantKey
     x-anas-posture: admin
     summary: "Whether the household's DeepSeek key for VNAS is saved (设置 → VNAS, ADR 0024)"
-    description: "Administrators only. The key itself is never answered: once saved it can be replaced or deleted, not read."
+    description: >-
+      Administrators only. The key itself is never answered: once saved it can be replaced or deleted, not read. While
+      the gateway runs, DeepSeek is asked about the key saved (check), which takes a request to it.
     responses:
       "200": { description: The key's state, content: { application/json: { schema: { $ref: "../components/assistant.yaml#/schemas/AssistantKeyState" } } } }
       "401": { $ref: "../components/common.yaml#/responses/ProductError" }
@@ -277,8 +279,9 @@
       Administrators only. acknowledged must be true: the administrator confirms that members' conversations with VNAS,
       the file contents and photo information it reads to answer, and the photos and desktop screens it looks at go to
       DeepSeek's servers (400 acknowledgement_required). The Host Agent keeps the key encrypted on the device, where only
-      the model gateway reads it, and prepares every active member's assistant; 400 invalid_key when it cannot be a
-      DeepSeek key. Nothing logs the key.
+      the model gateway reads it, restarts the gateway with it and asks DeepSeek about it (check); 400 key_refused when
+      DeepSeek refuses it (401 or 403), and the key saved before, if any, stays. Otherwise it prepares every active
+      member's assistant; 400 invalid_key when it cannot be a DeepSeek key. Nothing logs the key.
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/assistant.yaml#/schemas/AssistantKeyRequest" } } } }
     responses:

@@ -247,6 +247,10 @@ func (s *Store) settleVenus(ctx context.Context, tx *db.Tx, jobID string, err er
 		end.state, end.reason, end.message, end.next = JobWaiting, wait.reason, wait.detail, now.Add(wait.delay)
 	case errors.As(err, &needs):
 		end.failStep, end.failReason = venusNeedsFailure(needs.reason)
+	case errors.Is(err, domain.ErrPlanRefused):
+		// DeepSeek refused VNAS's key: nothing the job waits for mends it,
+		// and the page says an administrator must (#952 P0-9).
+		end.failStep, end.failReason = VenusStepGenerate, VenusServiceDown
 	case errors.As(err, &bad):
 		// The planning tried its rounds and none finished it, or a fault
 		// trying again cannot mend.

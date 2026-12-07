@@ -98,7 +98,8 @@ const { tell } = toldList("videocut-told");
  * stays hidden (the reviewer's J5 of 12-04, #852). Too few assets (素材不足)
  * has no 重试: the same files would fail the same way, so the line says to
  * make a new project with more files instead, and nothing says to contact us
- * (the user's decision P1 of 12-04, #852).
+ * (the user's decision P1 of 12-04, #852). A service_down because DeepSeek
+ * refused VNAS's key also says that an administrator checks it (#952).
  */
 export function MakingFailed({ work }: { work: Project }) {
   const toast = useToast();
@@ -116,6 +117,8 @@ export function MakingFailed({ work }: { work: Project }) {
           {retriable ? messages.makingFailed(messages.failure[failure.reason]) : messages.tooFewAssets}
         </p>
       )}
+      {/* What mends it, where only an administrator can (#952 P0-9). */}
+      {failure?.cause && <p className={styles.cause}>{messages.failureCause[failure.cause]}</p>}
       {retriable && (
         <div className={styles.actions}>
           <button type="button" className={styles.primary} disabled={starting} onClick={() => void retry()}>
