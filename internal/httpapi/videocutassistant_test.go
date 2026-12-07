@@ -1,0 +1,78 @@
+package httpapi_test
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
+	"github.com/zhongwater123/A-NAS/internal/httpapi"
+	"github.com/zhongwater123/A-NAS/internal/serviceproxy"
+	"github.com/zhongwater123/A-NAS/internal/videocut/app"
+	"github.com/zhongwater123/A-NAS/internal/videocut/protocol"
+)
+
+// noLibrary is a photo library the sample's sentences never ask.
+type noLibrary struct{ app.Grants }
+
+// planInstance stands in for the member's planning instance: its model
+// writes words alone, which VideoCut answers as fallback.
+type planInstance struct {
+	accounts []string
+	prompts  []string
+}
+
+func (p *planInstance) Ask(_ context.Context, account, prompt string, _ func(context.Context) (bool, error)) protocol.AssistantTurn {
+	p.accounts = append(p.accounts, account)
+	p.prompts = append(p.prompts, prompt)
+	return protocol.AssistantTurn{Finished: true}
+}
+
+// With the member's planning instance to ask (#887 12e), the Product Service
+// answers the film page's sentence itself, by the contract, VideoCut keeping
+// the round; the other assistant operations still go to VideoCut.
+func TestTheFilmPagesSentenceIsAskedOfThePlanningInstance(t *testing.T) {
+	dir := t.TempDir()
+	controlDB := filepath.Join(dir, "control.db")
+	store, err := accounts.OpenSQLite(controlDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	users := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := os.Mkdir(filepath.Join(dir, "videocut"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	videoCutStore, err := app.Open(t.Context(), filepath.Join(dir, "videocut"), app.Options{Grants: noLibrary{}, Logger: logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = videoCutStore.Close() })
+	instance := &planInstance{}
+	handler := checkedProduct(t, httpapi.ProductDependencies{
+		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: users, Logger: logger,
+		VideoCut: serviceproxy.Local(protocol.New(videoCutStore, logger)), VideoCutAssistant: instance,
+	})
+	f := &activityFixture{t: t, handler: handler, client: &contractClient{t: t, handler: handler}}
+	owner := f.signIn("/api/v1/setup/admin", "owner", "correct horse battery staple", "", http.StatusCreated)
+	response := owner.do(http.MethodPost, "/api/v1/videocut/projects/sample/assistant", `{"text":"你好"}`, nil, http.StatusOK)
+	if !strings.Contains(response.Body.String(), `"kind":"fallback"`) {
+		t.Fatalf("reply %s", response.Body.String())
+	}
+	if len(instance.accounts) != 1 || instance.accounts[0] != "owner" || !strings.Contains(instance.prompts[0], "「你好」") {
+		t.Fatalf("asked %v %v", instance.accounts, instance.prompts)
+	}
+	owner.do(http.MethodGet, "/api/v1/videocut/assistant", "", nil, http.StatusOK)
+	// A sentence VideoCut refuses never reaches the instance.
+	owner.do(http.MethodPost, "/api/v1/videocut/projects/venus:NOSUCHPROJECT/assistant", `{"text":"撤销"}`, nil, http.StatusNotFound)
+	if len(instance.accounts) != 1 {
+		t.Fatalf("a refused sentence was asked: %v", instance.accounts)
+	}
+}

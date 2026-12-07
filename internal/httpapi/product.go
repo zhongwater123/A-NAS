@@ -70,6 +70,10 @@ type ProductDependencies struct {
 	// posture, and one-time transfer links. On a NAS the workspace service
 	// confirms the session or the agent token itself.
 	Workspace http.Handler
+	// VideoCutAssistant asks the member's planning instance the film page's
+	// sentences (#887 12e); nil leaves them to VideoCut, which answers 503
+	// assistant_unavailable without a model.
+	VideoCutAssistant protocol.AssistantAsker
 	// PlanGrants registers the member's planning grant for VideoCut's
 	// background planning (the File Broker); nil goes on without.
 	PlanGrants protocol.PlanRegistrar
