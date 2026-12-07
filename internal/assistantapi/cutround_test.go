@@ -653,6 +653,10 @@ type memoryRecords struct {
 	mu      sync.Mutex
 	now     func() time.Time
 	records []CutRecord
+	// listing, when set, is told of each List, which then waits for hold
+	// to close.
+	listing chan struct{}
+	hold    chan struct{}
 }
 
 func (m *memoryRecords) Keep(_ context.Context, project, conversation, stored string) error {
@@ -669,6 +673,10 @@ func (m *memoryRecords) Keep(_ context.Context, project, conversation, stored st
 }
 
 func (m *memoryRecords) List(context.Context) ([]CutRecord, error) {
+	if m.listing != nil {
+		m.listing <- struct{}{}
+		<-m.hold
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := slices.Clone(m.records)
@@ -789,5 +797,29 @@ func TestLeavingStopsTheSentenceUnderWay(t *testing.T) {
 	}
 	if i := slices.Index(methods, "session.interrupt"); i < 0 || i > slices.Index(methods, "session.close") || !slices.Equal(deleted, []string{planStored}) {
 		t.Fatalf("methods %v, deleted %v", methods, deleted)
+	}
+}
+
+// The opening's next sentence, which notes its context as it comes, may come
+// while the first is still looking up the records; the first reads none of
+// that unlocked (review of 78ae57b9: go test -race catches it).
+func TestASentenceThatComesDuringTheLookUpRacesWithNothing(t *testing.T) {
+	p := newPlanServe(t, "text")
+	now := time.Now()
+	records := &memoryRecords{now: func() time.Time { return now }, listing: make(chan struct{}), hold: make(chan struct{})}
+	records.records = append(records.records, CutRecord{Project: "sample", Conversation: "page-left-behind-000000", Stored: planLeftover, Used: now.Add(-3 * time.Hour)})
+	asker := NewCutAsker(p, records, nil)
+	asker.forgetBetween = 10 * time.Millisecond
+	var asked sync.WaitGroup
+	asked.Go(func() { asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false)) })
+	<-records.listing
+	asked.Go(func() { asker.Ask(t.Context(), "alice", "sample", planOpening, "删掉这个", always(false)) })
+	// The second sentence notes its context, then waits for its turn.
+	time.Sleep(100 * time.Millisecond)
+	close(records.hold)
+	asked.Wait()
+	asker.Wait()
+	if _, _, deleted, _ := p.seen(); !slices.Equal(deleted, []string{planLeftover}) {
+		t.Fatalf("deleted %v", deleted)
 	}
 }

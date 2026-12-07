@@ -344,10 +344,13 @@ func (c *CutAsker) lookUp(ctx context.Context, conv *cutConversation) {
 		}
 		others = append(others, record)
 	}
+	// Removed with this sentence's session, past the sentence: conv.ctx is
+	// CutAsker.mu's, which a later sentence of the opening notes meanwhile.
+	session := context.WithoutCancel(ctx)
 	over := len(others) + 1 - c.most
 	for i, record := range others {
 		if i < over || c.now().Sub(record.Used) >= c.idle {
-			c.discard(conv.account, record, conv.ctx)
+			c.discard(conv.account, record, session)
 		}
 	}
 }
