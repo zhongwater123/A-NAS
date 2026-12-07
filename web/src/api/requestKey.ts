@@ -1,10 +1,9 @@
 import { APIError } from "./client";
 
 // requestKey is a random UUID (v4): it names one attempt at a request, so a
-// retry is not done twice, and an opening of 剪辑中心's film page, whose
-// sentences are one conversation of the assistant's (cutStore). LAN HTTP is a
-// supported entry: randomUUID is restricted to secure contexts, but
-// getRandomValues remains available.
+// retry is not done twice, or anything else that needs a one-time identity.
+// LAN HTTP is a supported entry: randomUUID is restricted to secure contexts,
+// but getRandomValues remains available.
 export function requestKey(): string {
   if (typeof globalThis.crypto?.getRandomValues !== "function") {
     throw new APIError(0, "request_id_unavailable");

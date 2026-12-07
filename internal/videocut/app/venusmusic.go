@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
@@ -131,18 +130,10 @@ func venusPlanMusic(song venusSongResult) json.RawMessage {
 }
 
 // venusBriefRequest is request for a job of settings: a Venus job's says so
-// and names the cards of its starred videos (决策 3; the user chose
-// adding the two fields on 2026-12-05); any other's is left as it is.
+// (决策 3); any other's is left as it is. Starred videos are not named to
+// the planning: the fill puts them in.
 func venusBriefRequest(request videocutcompute.PlanBriefRequest, settings domain.JobSettings) videocutcompute.PlanBriefRequest {
-	if settings.Venus == nil {
-		return request
-	}
-	request.Venus = true
-	for _, card := range request.Cards {
-		if slices.Contains(settings.Venus.Starred, card.Video) {
-			request.Starred = append(request.Starred, card.ID)
-		}
-	}
+	request.Venus = settings.Venus != nil
 	return request
 }
 

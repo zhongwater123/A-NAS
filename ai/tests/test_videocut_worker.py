@@ -309,9 +309,9 @@ class BriefTest(unittest.TestCase):
                 self.assertEqual("按拍摄时间顺序" in data["instruction"], planning["chronological"])
                 self.assertTrue(data["instruction"].startswith(("按拍摄时间顺序，把", "把")), data["instruction"])
 
-    def test_a_venus_brief_marks_the_stars_and_keeps_a_slot_a_shot(self):
-        # The sample VideoCut's domain test builds and its app test reads (#852, 决策 3): a Venus request says venus
-        # and names the starred videos' cards; a first-release request says neither and is briefed as before.
+    def test_a_venus_brief_keeps_a_slot_a_shot(self):
+        # The sample VideoCut's domain test builds and its app test reads (#852, 决策 3): a Venus request says venus;
+        # a first-release request does not and is briefed as before. Neither marks a card as to be used.
         from anas_videocut.ops import brief
 
         sample = json.loads((Path(__file__).resolve().parents[2] / "internal/videocut/domain/testdata/venus-plan-brief.json")
@@ -322,21 +322,21 @@ class BriefTest(unittest.TestCase):
 
         pick = worker.op_plan_brief({**venus, "step": "pick"}, {})
         self.assertEqual(pick["template"], brief.VENUS_TEMPLATE)
-        self.assertTrue(pick["data"]["catalog"][1].endswith(" | " + brief.MUST_USE), pick["data"]["catalog"])
-        self.assertNotIn(brief.MUST_USE, pick["data"]["catalog"][0])
+        self.assertNotIn("必须用", json.dumps(pick["data"], ensure_ascii=False))
         shots = worker.op_plan_brief({**venus, "step": "shots", "picked": sample["picked"]}, {})
         self.assertEqual(shots["template"], brief.VENUS_TEMPLATE)
         # The chorus is not merged: its picture takes every slot as a shot of its own.
         self.assertEqual(shots["slots"][1][0], chorus)
         picture = shots["data"]["parts"][1]["pictures"][0]
-        self.assertEqual((picture["shots"], picture["cards"][0]["mark"]), (len(chorus), brief.MUST_USE))
+        self.assertEqual(picture["shots"], len(chorus))
+        self.assertNotIn("必须用", json.dumps(shots["data"], ensure_ascii=False))
         # Beats listed: the shots and two spare, as many as the card has.
         beats = shots["schema"]["properties"]["parts"]["properties"]["段落1"]["properties"]["画面1"]["properties"]["beats"]
         self.assertEqual(beats["minItems"], 2)
 
         first = worker.op_plan_brief({**plain, "step": "pick"}, {})
         self.assertEqual(first["template"], brief.TEMPLATE)
-        self.assertNotIn(brief.MUST_USE, json.dumps(first["data"], ensure_ascii=False))
+        self.assertNotIn("必须用", json.dumps(first["data"], ensure_ascii=False))
         first_shots = worker.op_plan_brief({**plain, "step": "shots", "picked": sample["picked"]}, {})
         self.assertEqual(first_shots["template"], brief.TEMPLATE)
         self.assertLess(len(first_shots["slots"][1][0]), len(chorus))
@@ -354,7 +354,7 @@ class BriefTest(unittest.TestCase):
         self.assertEqual(sorted(set(re.findall(r"\$[a-z_]+", venus))), sorted(set(re.findall(r"\$[a-z_]+", plan))))
         self.assertIn("只出一版", venus)
         self.assertNotIn("还有下一版", venus)
-        self.assertIn(brief.MUST_USE, venus)
+        self.assertNotIn("必须用", venus)
         self.assertIn("一个镜头只放一个节拍", venus)
         self.assertNotIn("超过 6 秒才在小节上切开", venus)
 

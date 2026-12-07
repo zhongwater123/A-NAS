@@ -44,7 +44,7 @@ const RecutTemplate = "plan-v3"
 // VenusTemplate is the template a Venus job's round fills (#852,
 // docs/architecture/venus-generate.md 决策 3): plan-v2's rules for one
 // version, a slot a shot taken from the beat's middle, two spare beats, no
-// merged chorus shots, and the starred videos' cards to be used.
+// merged chorus shots.
 const VenusTemplate = "plan-v4"
 
 // templateOf is the template a job with these settings is planned with.

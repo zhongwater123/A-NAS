@@ -31,10 +31,9 @@ func venusPlanContent(t *testing.T) []byte {
 				"beats": []map[string]any{{"frames": []int{1, 1}, "shot_size": "全景", "what": "海"}, {"frames": []int{2, 2}, "shot_size": "近景", "what": "人"}}}}
 	}
 	sample := map[string]any{
-		"music":         json.RawMessage(domain.VenusPlanMusic("海边", music)),
-		"cards":         []map[string]any{card("v1-0", "photo:a", 0), card("v2-0", "photo:b", 0)},
-		"starredVideos": []string{"photo:b"},
-		"venus":         map[string]any{"venus": true, "starred": []string{"v2-0"}},
+		"music": json.RawMessage(domain.VenusPlanMusic("海边", music)),
+		"cards": []map[string]any{card("v1-0", "photo:a", 0), card("v2-0", "photo:b", 0)},
+		"venus": map[string]any{"venus": true},
 		"picked": map[string]any{"design": "从海边开始", "opening": "v1-0", "ending": "v2-0", "unmet": []string{},
 			"parts": []map[string]any{
 				{"name": "海", "summary": "海边", "link": "开场", "scenes": []map[string]any{{"query": "海边远景", "cards": []string{"v1-0"}}}},

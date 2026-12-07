@@ -23,13 +23,10 @@ type PlanBriefRequest struct {
 	// outline and shots of the version it starts from.
 	Change string          `json:"change,omitempty"`
 	Base   json.RawMessage `json:"base,omitempty"`
-	// Venus and Starred, for a Venus film (#852,
-	// docs/architecture/venus-generate.md 决策 3): briefed for plan-v4, a
-	// slot a shot, and the cards of the starred videos, by id, marked as to
-	// be used. A first-release request leaves both out and is briefed as
-	// before.
-	Venus   bool     `json:"venus,omitempty"`
-	Starred []string `json:"starred,omitempty"`
+	// Venus, for a Venus film (#852, docs/architecture/venus-generate.md
+	// 决策 3): briefed for plan-v4, a slot a shot. A first-release request
+	// leaves it out and is briefed as before.
+	Venus bool `json:"venus,omitempty"`
 }
 
 // PlanBrief is a step's brief: Data and Schema go to the model; Slots and

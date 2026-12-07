@@ -144,9 +144,9 @@
 ### 3. Venus 的规划模板
 
 - 新加 `ai/anas_videocut/prompts/plan-v4.md`，照 `plan-v2.md` 的规则、只出一版（`plan-v3.md` 是重剪的模板，不照它）。任务种类 `venus` 用它：`app/planning.go` 的 `templateOf` 按种类给 `plan-v4`，`app/briefs.go` 的模板校验认它。规划发起方按领取回答里的模板名加载，只认 `plan-v[0-9]+`（`ai/assistant/videocut-planner.py` 的 `TEMPLATE`），所以不叫 `venus-v1`，正则不改。规则只在模板里（[`internal/videocut/AGENTS.md`](../../internal/videocut/AGENTS.md)）。
-- 与 `plan-v2.md` 不同的规则：一个卡位放一个片段；片段从中间取；每个画面列出的节拍不少于它分到的卡位数，再多列两个备用；高潮段不合并卡位；星标素材的卡片标明“必须用”。
+- 与 `plan-v2.md` 不同的规则：一个卡位放一个片段；片段从中间取；每个画面列出的节拍不少于它分到的卡位数，再多列两个备用；高潮段不合并卡位。星标素材不在规划里标出（用户 12-07 定，原先标“必须用”）：星标的段由编排放进成片，见下面“星标”。
 - 第二步的卡位分配（`algo/music.py` 的 `slotted`）加一个不合并的开关，Venus 打开，首版不变，第八版黄金比对不受影响。
-- **简报请求怎样标明 Venus**（用户 12-05 选 A）：`internal/videocutcompute` 的 `PlanBriefRequest` 加两个可省略的字段 `venus`（布尔）与 `starred`（星标素材的卡片 id）。带 `venus` 的请求按 `plan-v4` 出简报、`slotted` 不合并、每个画面的节拍下限是镜头数加 2、星标卡片标“必须用”；首版的请求不带这两个字段，Worker 收到的内容与之前完全相同。没选的 B：把这两项放进 Go 传给 Python 的 `music` 里，不改那个包，但语义不对。两边的测试读 `internal/videocut/domain/testdata/venus-plan-brief.json`，带与不带这两个字段各测一次。这个包主要由 Mr-Trizzy 写，PR 说明里单列。
+- **简报请求怎样标明 Venus**（用户 12-05 选 A）：`internal/videocutcompute` 的 `PlanBriefRequest` 加一个可省略的字段 `venus`（布尔）。带 `venus` 的请求按 `plan-v4` 出简报、`slotted` 不合并、每个画面的节拍下限是镜头数加 2；首版的请求不带这个字段，Worker 收到的内容与之前完全相同。原先还有 `starred`（星标素材的卡片 id，用来标“必须用”），12-07 随“必须用”一起删掉；已收下的规划照用，Venus 规划的版本（`venus-plan/v1`）不升。没选的 B：把这项放进 Go 传给 Python 的 `music` 里，不改那个包，但语义不对。两边的测试读 `internal/videocut/domain/testdata/venus-plan-brief.json`，带与不带这个字段各测一次。这个包主要由 Mr-Trizzy 写，PR 说明里单列。
 - 风格仍经 `VenusPlanning` 进 `ask` 与 `chronological`。
 - 质量：三套评测素材各出一条，人工对比（提示词改了，不在黄金比对之内）；验收数字见[验收](#验收)。
 
@@ -324,8 +324,8 @@ PRD 3.1：每个卡位 6 到 8 个，不含已在片中的同一片段与黑名�
 | 新 `internal/videocut/domain/venusfill.go`、`venuscandidates.go` | 填卡位、取段、候选（纯函数） |
 | 新 `internal/videocut/app/venusestimate.go`，`app/venus.go` 的 `venusSummary` | 生成百分比与估时，读作品时填进 `progress` |
 | `internal/videocut/protocol/handler.go` | `GET /song`、`POST /retry` 不再回 501 |
-| `ai/anas_videocut/prompts/plan-v4.md`、`algo/music.py`、`algo/plan.py`、`ops/brief.py` | 模板、不合并的开关、备用节拍、星标 |
-| `internal/videocutcompute/messages.go` | `PlanBriefRequest` 加 `venus`、`starred`（用户 12-05 选 A，见决策 3） |
+| `ai/anas_videocut/prompts/plan-v4.md`、`algo/music.py`、`algo/plan.py`、`ops/brief.py` | 模板、不合并的开关、备用节拍 |
+| `internal/videocutcompute/messages.go` | `PlanBriefRequest` 加 `venus`（用户 12-05 选 A，见决策 3；`starred` 12-07 删去） |
 | `internal/videocut/domain/testdata/` | Go 与 Python 共读的样例 |
 
 `venus.go`、`venusassets.go`、`db/venus.go` 与开始页卡片是建树负责的代码，改动在 PR 里单列，请他审。下面 J1、J2 会让这份清单变长。

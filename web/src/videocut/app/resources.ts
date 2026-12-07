@@ -53,13 +53,11 @@ export function usePreview(which: "hover" | "song") {
 export function usePageLeave(leave: () => void, back?: () => void) {
   const onLeave = useEffectEvent(leave);
   const onBack = useEffectEvent(() => back?.());
-  // left says leave ran on unmounting, so that the page set up again comes back.
-  const left = useRef(false);
+  // The effect, its deps empty, is set up again only after its cleanup ran leave.
+  const setUp = useRef(false);
   useEffect(() => {
-    if (left.current) {
-      left.current = false;
-      onBack();
-    }
+    if (setUp.current) onBack();
+    setUp.current = true;
     const hidden = () => onLeave();
     const shown = (event: PageTransitionEvent) => {
       if (event.persisted) onBack();
@@ -69,7 +67,6 @@ export function usePageLeave(leave: () => void, back?: () => void) {
     return () => {
       window.removeEventListener("pagehide", hidden);
       window.removeEventListener("pageshow", shown);
-      left.current = true;
       onLeave();
     };
   }, []);

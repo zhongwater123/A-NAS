@@ -93,24 +93,17 @@ describe("usePageLeave", () => {
     expect(back).toHaveBeenCalledOnce();
   });
 
-  it("runs the leave of the latest render", () => {
-    const first = vi.fn();
-    const latest = vi.fn();
-    const page = renderHook(({ leave }) => usePageLeave(leave), { initialProps: { leave: first } });
-    page.rerender({ leave: latest });
-    page.unmount();
-    expect(first).not.toHaveBeenCalled();
-    expect(latest).toHaveBeenCalledOnce();
-  });
-
-  it("comes back with the back of the latest render", () => {
-    const first = vi.fn();
-    const latest = vi.fn();
-    const page = renderHook(({ back }) => usePageLeave(() => undefined, back), { initialProps: { back: first } });
-    page.rerender({ back: latest });
+  it("runs the leave and the back of the latest render", () => {
+    const first = { leave: vi.fn(), back: vi.fn() };
+    const latest = { leave: vi.fn(), back: vi.fn() };
+    const page = renderHook(({ leave, back }) => usePageLeave(leave, back), { initialProps: first });
+    page.rerender(latest);
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
-    expect(first).not.toHaveBeenCalled();
-    expect(latest).toHaveBeenCalledOnce();
+    page.unmount();
+    expect(first.leave).not.toHaveBeenCalled();
+    expect(first.back).not.toHaveBeenCalled();
+    expect(latest.leave).toHaveBeenCalledOnce();
+    expect(latest.back).toHaveBeenCalledOnce();
   });
 
   it("comes back when StrictMode sets it up again after leaving, as when the browser shows a kept page", () => {
