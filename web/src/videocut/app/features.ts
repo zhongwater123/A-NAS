@@ -32,7 +32,7 @@ import { megabytes } from "../lib/size";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { heldUpload, photoAlbum } from "./album";
-import { awaitingReply, type ChatEntry, noHistory, useCutStore, useLocked } from "./cutStore";
+import { awaitingReply, type ChatEntry, newOpening, noHistory, useCutStore, useLocked } from "./cutStore";
 import { type LocalImport, localImport, missingFiles, noneHere, useEntryOf } from "./localImport";
 import { downloadFilm } from "./media";
 import { useNav } from "./nav";
@@ -405,13 +405,18 @@ export function useProjectFiles(work: Project) {
  * page does (#887 12e, 决策 9): every sentence of the opening carried its name
  * (useCutStore's opening), and leaving says so, once a sentence was sent. The
  * server removes it after two hours unused anyway, should this not get through.
+ * A page the browser kept and shows again left its conversation already, so
+ * it takes a new name: its next sentence begins another conversation.
  */
 export function useAssistantLeave(workId: string) {
   const store = useCutStore();
-  usePageLeave(() => {
-    if (store.get().chat.length === 0) return;
-    leaveConversation(workId, store.get().opening).catch(() => undefined);
-  });
+  usePageLeave(
+    () => {
+      if (store.get().chat.length === 0) return;
+      leaveConversation(workId, store.get().opening).catch(() => undefined);
+    },
+    () => store.set({ opening: newOpening() }),
+  );
 }
 
 // ASSISTANT_TIMEOUT is how long the page waits for a reply (M8-1): then the

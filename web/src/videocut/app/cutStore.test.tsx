@@ -146,4 +146,39 @@ describe("the film page's shared state", () => {
     page.unmount();
     await vi.waitFor(() => expect(fake.left).toHaveLength(2));
   });
+
+  it("names the opening anew when the browser shows a page it kept, so its next sentence begins another conversation", async () => {
+    const workId = fake.made("k5", [
+      { name: "e.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
+    ]).id;
+    const named: unknown[] = [];
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/assistant", async ({ params, request, response }) => {
+        const body = await request.json();
+        named.push(body.conversationId);
+        return response(200).json(fake.ask(params.projectId, body.text, body.slot));
+      }),
+    );
+    const store = createCutStore({ mode: "ready" });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <CutProvider store={store}>{children}</CutProvider>
+      </QueryClientProvider>
+    );
+    const page = renderHook(
+      () => {
+        useAssistantLeave(workId);
+        return useAssistant(workId);
+      },
+      { wrapper },
+    );
+    await act(() => page.result.current.send({ text: "撤销" }));
+    const first = store.get().opening;
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    await vi.waitFor(() => expect(fake.left).toEqual([first]));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    expect(store.get().opening).not.toBe(first);
+    await act(() => page.result.current.send({ text: "找一段海" }));
+    expect(named).toEqual([first, store.get().opening]);
+  });
 });
