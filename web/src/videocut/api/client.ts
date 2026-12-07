@@ -167,12 +167,31 @@ export async function listImported(projectId: string, signal?: AbortSignal): Pro
     .items;
 }
 
-export const ask = (projectId: string, text: string, slot?: number, signal?: AbortSignal) =>
+// ask sends one sentence of this opening of the film page (conversation, the
+// page's name for it): the opening's sentences are one conversation of the
+// member's model (#887 12e, 决策 9).
+export const ask = (
+  projectId: string,
+  text: string,
+  slot: number | undefined,
+  conversation: string,
+  signal?: AbortSignal,
+) =>
   call(
     client.POST("/api/v1/videocut/projects/{projectId}/assistant", {
       ...project(projectId),
-      body: slot === undefined ? { text } : { text, slot },
+      body: slot === undefined ? { text, conversation } : { text, slot, conversation },
       signal,
+    }),
+  );
+
+// leaveConversation says the page left this opening of the film page, so the
+// assistant's conversation of it goes. keepalive lets a closing tab send it.
+export const leaveConversation = (projectId: string, conversation: string) =>
+  call(
+    client.DELETE("/api/v1/videocut/projects/{projectId}/assistant/conversations/{conversation}", {
+      params: { path: { projectId, conversation } },
+      keepalive: true,
     }),
   );
 

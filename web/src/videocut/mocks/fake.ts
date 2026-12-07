@@ -1266,6 +1266,15 @@ export class VenusFake {
     return { ...reply, kind: "fallback" };
   }
 
+  // leave is the page leaving an opening of the film page (决策 9): the
+  // fake keeps no conversation, so only the project is looked for. left
+  // lists the openings it was told of, for the tests.
+  left: string[] = [];
+  leave(id: string, conversation: string) {
+    this.find(id);
+    this.left.push(conversation);
+  }
+
   // rate keeps a reply's latest rating (M8-7); a reply it never gave is not_found.
   rate(id: string, messageId: string, rating: VideoCutAssistantRating) {
     const stored = this.find(id);

@@ -41,6 +41,7 @@ export interface CutState {
   sample: boolean; // the sample every member has: it plays, and nothing changes it
   waitingSlots: number[]; // slots waiting for a video from this computer (M7-4)
   chat: ChatEntry[]; // the conversation with the assistant, oldest first (useAssistant writes it)
+  opening: string; // this opening of the page's name, made with the store: its sentences are one conversation of the assistant's
   history: History; // what this opening of the page may undo and redo (useEditor writes it)
   reloads: number; // how many times 刷新 was asked for (useRefresh writes); the player loads its pictures anew on each
 }
@@ -68,6 +69,13 @@ export interface CutStore {
   subscribe: (listener: () => void) => () => void;
 }
 
+// newOpening names an opening of the film page (#887 12e, 决策 9): 32 random
+// hex digits. getRandomValues, unlike randomUUID, works on a NAS reached by
+// plain http on the home network.
+export function newOpening(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export function createCutStore(initial: Partial<CutState> = {}): CutStore {
   let state: CutState = {
     selectedSlot: null,
@@ -80,6 +88,7 @@ export function createCutStore(initial: Partial<CutState> = {}): CutStore {
     sample: false,
     waitingSlots: [],
     chat: [],
+    opening: newOpening(),
     history: noHistory,
     reloads: 0,
     ...initial,

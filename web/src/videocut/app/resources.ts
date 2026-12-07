@@ -1,6 +1,6 @@
 // Resources by how long they live (docs/architecture/videocut-center.md,
 // 资源分级). Register a new one by its level before writing it.
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 // singlePlayer allows one playing element at a time: a new one pauses the
 // last, so nothing plays in the background. It does not clear the source:
@@ -37,6 +37,27 @@ export function usePreview(which: "hover" | "song") {
   const player = which === "hover" ? hoverPreview : songPreview;
   useEffect(() => () => player.stop(), [player]);
   return player;
+}
+
+/**
+ * leave runs when the page goes (页面级): when it unmounts, and when the tab
+ * is closed or the browser leaves it (pagehide), where no unmount comes. It
+ * may run more than once, so it is safe to repeat: a request it sends uses
+ * keepalive to outlive a closing tab.
+ */
+export function usePageLeave(leave: () => void) {
+  const latest = useRef(leave);
+  useLayoutEffect(() => {
+    latest.current = leave;
+  });
+  useEffect(() => {
+    const left = () => latest.current();
+    window.addEventListener("pagehide", left);
+    return () => {
+      window.removeEventListener("pagehide", left);
+      left();
+    };
+  }, []);
 }
 
 // perPage makes one of something for each film page, by the page's shared
