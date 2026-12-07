@@ -1053,7 +1053,8 @@ func (r cutRecords) List(ctx context.Context) ([]assistantapi.CutRecord, error) 
 	}
 	records := make([]assistantapi.CutRecord, 0, len(items))
 	for _, item := range items {
-		records = append(records, assistantapi.CutRecord{Project: item.ProjectID, Conversation: item.ConversationID, Stored: item.StoredSessionID, Used: item.UsedAt})
+		records = append(records, assistantapi.CutRecord{Project: item.ProjectID, Conversation: item.ConversationID, Stored: item.StoredSessionID, Used: item.UsedAt,
+			Left: !item.LeftAt.IsZero()})
 	}
 	return records, nil
 }

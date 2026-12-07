@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -142,6 +143,8 @@ type CutAsker struct {
 	records CutRecords
 	// most is how many openings' conversations a member keeps at once.
 	most int
+	// tookTurn, for the tests, runs once a sentence took its opening's turn.
+	tookTurn func()
 
 	mu            sync.Mutex
 	conversations map[string]*cutConversation
@@ -156,10 +159,12 @@ type CutAsker struct {
 const CutMost = 8
 
 // CutRecord is an opening's conversation as kept: the project, the page's
-// name for the opening, the stored conversation, and when it was last used.
+// name for the opening, the stored conversation, when it was last used, and
+// whether the page left it while it could not be removed.
 type CutRecord struct {
 	Project, Conversation, Stored string
 	Used                          time.Time
+	Left                          bool
 }
 
 // CutRecords keeps, past a restart, which conversation of the member's
@@ -174,6 +179,9 @@ type CutRecords interface {
 	List(ctx context.Context) ([]CutRecord, error)
 	// Forget forgets the opening whose stored conversation was removed.
 	Forget(ctx context.Context, stored string) error
+	// Left notes that the opening whose stored conversation could not be
+	// removed is to go at the member's next sentence, however recently used.
+	Left(ctx context.Context, stored string) error
 }
 
 // cutConversation is one opening's conversation.
@@ -272,9 +280,25 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 	if !ok {
 		return CutTurn{Reason: CutTimedOut}
 	}
+	if c.tookTurn != nil {
+		c.tookTurn()
+	}
+	// Leave closes left and stops the sentence under CutAsker.mu: so a
+	// leaving that came since take either finds stop or is seen here (#945
+	// review).
 	c.mu.Lock()
 	conv.stop = stop
+	gone := false
+	select {
+	case <-conv.left:
+		gone = true
+	default:
+	}
 	c.mu.Unlock()
+	if gone {
+		<-conv.turn
+		return CutTurn{Reason: CutTimedOut}
+	}
 	c.lookUp(ctx, conv)
 	turn, running := c.askIn(ctx, tail, conv, prompt, settled)
 	c.afterTurn(ctx, limit, conv, running, func() {
@@ -337,19 +361,25 @@ func (c *CutAsker) lookUp(ctx context.Context, conv *cutConversation) {
 		c.logger.Warn("the film page's conversations could not be read", "account", conv.account, "error", err)
 		return
 	}
-	var others []CutRecord
-	for _, record := range records {
-		if record.Project == conv.project && record.Conversation == conv.name {
-			if conv.stored == "" {
-				conv.stored = record.Stored
-			}
-			continue
-		}
-		others = append(others, record)
-	}
 	// Removed with this sentence's session, past the sentence: conv.ctx is
 	// CutAsker.mu's, which a later sentence of the opening notes meanwhile.
 	session := context.WithoutCancel(ctx)
+	var others []CutRecord
+	for _, record := range records {
+		switch {
+		case record.Left:
+			// The page left it and it could not be removed then: it goes now,
+			// however recently it was used; an opening named again so begins
+			// anew.
+			c.forgetting.Go(func() { c.forget(session, conv.account, record.Stored) })
+		case record.Project == conv.project && record.Conversation == conv.name:
+			if conv.stored == "" {
+				conv.stored = record.Stored
+			}
+		default:
+			others = append(others, record)
+		}
+	}
 	over := len(others) + 1 - c.most
 	for i, record := range others {
 		if i < over || c.now().Sub(record.Used) >= c.idle {
@@ -619,8 +649,10 @@ func (c *CutAsker) open(ctx context.Context, account string) (*cutGateway, error
 }
 
 // attach takes conv's conversation up on its connection: its stored
-// conversation resumed, or a new one. One that cannot be resumed is left
-// to the sweep for conversations an earlier run forgot.
+// conversation resumed, or a new one. One Hermes refuses to resume may still
+// be there: it is removed in the background, and kept meanwhile in a record
+// of its own, which a failed removal notes as left, so that the member's next
+// sentence removes it (#945 review); the opening's record then names the new.
 func (c *CutAsker) attach(ctx, tail context.Context, conv *cutConversation) error {
 	gateway := conv.gateway
 	if conv.stored != "" {
@@ -636,6 +668,7 @@ func (c *CutAsker) attach(ctx, tail context.Context, conv *cutConversation) erro
 			return fmt.Errorf("session.resume: %w", errors.Join(err, ctx.Err()))
 		}
 		c.logger.Warn("the film page's conversation could not be resumed; a new one is begun", "account", conv.account, "error", err)
+		c.abandon(tail, conv)
 		conv.stored, conv.turns = "", 0
 	}
 	var created struct {
@@ -680,6 +713,26 @@ func (c *CutAsker) attach(ctx, tail context.Context, conv *cutConversation) erro
 	}
 	return nil
 }
+
+// abandon removes conv's stored conversation, which could not be resumed, in
+// the background. Its own record keeps it meanwhile, named by itself (a
+// stored id of the film page's is a name an opening could have), so that
+// the opening's record may name a new one: a removal that fails notes it as
+// left (forget), and the member's next sentence removes it (lookUp).
+func (c *CutAsker) abandon(ctx context.Context, conv *cutConversation) {
+	account, stored := conv.account, conv.stored
+	if c.records != nil && conv.name != "" && cutOpeningName.MatchString(stored) {
+		if err := c.records.Keep(ctx, conv.project, stored, stored); err != nil {
+			c.logger.Warn("the film page's conversation that could not be resumed could not be noted", "account", account, "error", err)
+		}
+	}
+	removing := context.WithoutCancel(ctx)
+	c.forgetting.Go(func() { c.forget(removing, account, stored) })
+}
+
+// cutOpeningName is what the page's name for an opening looks like (the
+// contract's VideoCutAssistantConversationId).
+var cutOpeningName = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 
 // drop closes conv's connection after a failure; the next sentence connects
 // anew and resumes the conversation.
@@ -851,8 +904,15 @@ func (c *CutAsker) forget(ctx context.Context, account, stored string) {
 			return
 		}
 		if errors.Is(err, ErrSessionRejected) || try == cutForgetTries-1 {
-			// Signed out: its record stays, for the member's next sentence (lookUp).
+			// Signed out, or held throughout: its record stays, noted as
+			// left, so that the member's next sentence removes it however
+			// recently it was used (lookUp; #945 review).
 			c.logger.Warn("the film page's conversation could not be removed", "account", account, "session", stored, "status", status, "error", err)
+			if c.records != nil {
+				if err := c.records.Left(ctx, stored); err != nil {
+					c.logger.Warn("the film page's conversation could not be noted as left", "account", account, "error", err)
+				}
+			}
 			return
 		}
 		time.Sleep(c.forgetBetween)

@@ -49,6 +49,9 @@ type planServe struct {
 	// held is how many prompts are refused as session busy first, as while
 	// the last turn's background review holds the conversation.
 	held int
+	// unresumable makes session.resume answer an error, the conversation
+	// still stored all the same.
+	unresumable bool
 
 	mu        sync.Mutex
 	titles    []string
@@ -160,6 +163,10 @@ func (p *planServe) gateway(w http.ResponseWriter, r *http.Request) {
 		}
 		if refuse {
 			send(map[string]any{"jsonrpc": "2.0", "id": message.ID, "error": map[string]any{"code": 4009, "message": "session busy"}})
+			continue
+		}
+		if message.Method == "session.resume" && p.unresumable {
+			send(map[string]any{"jsonrpc": "2.0", "id": message.ID, "error": map[string]any{"code": 4007, "message": "session not found"}})
 			continue
 		}
 		if hold > 0 {
@@ -727,11 +734,25 @@ func (m *memoryRecords) Keep(_ context.Context, project, conversation, stored st
 	}
 	for i, r := range m.records {
 		if r.Project == project && r.Conversation == conversation {
+			if m.records[i].Stored != stored {
+				m.records[i].Left = false
+			}
 			m.records[i].Stored, m.records[i].Used = stored, m.now()
 			return nil
 		}
 	}
 	m.records = append(m.records, CutRecord{Project: project, Conversation: conversation, Stored: stored, Used: m.now()})
+	return nil
+}
+
+func (m *memoryRecords) Left(_ context.Context, stored string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, r := range m.records {
+		if r.Stored == stored {
+			m.records[i].Left = true
+		}
+	}
 	return nil
 }
 
@@ -884,5 +905,105 @@ func TestASentenceThatComesDuringTheLookUpRacesWithNothing(t *testing.T) {
 	asker.Wait()
 	if _, _, deleted, _ := p.seen(); !slices.Equal(deleted, []string{planLeftover}) {
 		t.Fatalf("deleted %v", deleted)
+	}
+}
+
+// A conversation Hermes refuses to resume may still be stored: it is removed
+// before the opening's record names the new one; one whose removal fails is
+// kept in a record of its own, noted as left, and the member's next sentence
+// removes it (#945 review).
+func TestAConversationThatCannotBeResumedIsRemovedAllTheSame(t *testing.T) {
+	t.Run("removed at once", func(t *testing.T) {
+		p := newPlanServe(t, "text")
+		p.unresumable = true
+		records := &memoryRecords{now: time.Now}
+		records.records = append(records.records, CutRecord{Project: "sample", Conversation: planOpening, Stored: planLeftover, Used: time.Now()})
+		asker := NewCutAsker(p, records, nil)
+		asker.forgetBetween = 10 * time.Millisecond
+		if turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false)); !turn.Finished {
+			t.Fatalf("turn %+v", turn)
+		}
+		asker.Wait()
+		methods, _, deleted, _ := p.seen()
+		if countOf(methods, "session.resume") != 1 || countOf(methods, "session.create") != 1 || !slices.Equal(deleted, []string{planLeftover}) {
+			t.Fatalf("methods %v, deleted %v", methods, deleted)
+		}
+		if kept := records.stored(); !slices.Equal(kept, []string{planStored}) {
+			t.Fatalf("kept %v", kept)
+		}
+	})
+	t.Run("removed at the next sentence", func(t *testing.T) {
+		p := newPlanServe(t, "text")
+		p.unresumable = true
+		p.busy = cutForgetTries
+		records := &memoryRecords{now: time.Now}
+		records.records = append(records.records, CutRecord{Project: "sample", Conversation: planOpening, Stored: planLeftover, Used: time.Now()})
+		asker := NewCutAsker(p, records, nil)
+		asker.forgetBetween = 10 * time.Millisecond
+		asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+		asker.Wait()
+		if _, _, deleted, _ := p.seen(); len(deleted) != 0 {
+			t.Fatalf("deleted %v while Hermes held it", deleted)
+		}
+		records.mu.Lock()
+		left := slices.ContainsFunc(records.records, func(r CutRecord) bool { return r.Stored == planLeftover && r.Left })
+		records.mu.Unlock()
+		if !left || !slices.Contains(records.stored(), planStored) {
+			t.Fatalf("records %+v", records.records)
+		}
+		asker.Ask(t.Context(), "alice", "sample", "page-fedcba9876543210", "撤销", always(false))
+		asker.Wait()
+		if _, _, deleted, _ := p.seen(); !slices.Equal(deleted, []string{planLeftover}) || slices.Contains(records.stored(), planLeftover) {
+			t.Fatalf("deleted %v, kept %v", deleted, records.stored())
+		}
+	})
+}
+
+// An opening the page left whose conversation could not be removed then is
+// removed at the member's next sentence, however recently it was used: it is
+// noted as left, not left to be unused for CutIdle (#945 review).
+func TestALeftConversationIsRemovedAtTheNextSentence(t *testing.T) {
+	p := newPlanServe(t, "text")
+	records := &memoryRecords{now: time.Now}
+	asker := NewCutAsker(p, records, nil)
+	asker.forgetBetween = 10 * time.Millisecond
+	asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+	asker.Wait()
+	p.mu.Lock()
+	p.busy = cutForgetTries
+	p.mu.Unlock()
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	if _, _, deleted, _ := p.seen(); len(deleted) != 0 {
+		t.Fatalf("deleted %v while Hermes held it", deleted)
+	}
+	records.mu.Lock()
+	left := len(records.records) == 1 && records.records[0].Left
+	records.mu.Unlock()
+	if !left {
+		t.Fatalf("records %+v", records.records)
+	}
+	// Moments later, another opening's first sentence.
+	asker.Ask(t.Context(), "alice", "sample", "page-fedcba9876543210", "撤销", always(false))
+	asker.Wait()
+	if _, _, deleted, _ := p.seen(); !slices.Equal(deleted, []string{planStored}) {
+		t.Fatalf("deleted %v", deleted)
+	}
+}
+
+// A leaving that comes just as a sentence took its turn, before it can be
+// stopped, is seen: the sentence ends without asking (#945 review).
+func TestALeavingAsTheTurnIsTakenStopsTheSentence(t *testing.T) {
+	p := newPlanServe(t, "text")
+	asker := newTestCutAsker(p)
+	asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+	asker.tookTurn = func() { asker.Leave(t.Context(), "alice", "sample", planOpening) }
+	if turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "删掉这个", always(false)); turn.Reason != CutTimedOut || turn.Submitted != nil {
+		t.Fatalf("turn %+v", turn)
+	}
+	asker.Wait()
+	methods, _, deleted, _ := p.seen()
+	if countOf(methods, "prompt.submit") != 1 || !slices.Equal(deleted, []string{planStored}) {
+		t.Fatalf("methods %v, deleted %v", methods, deleted)
 	}
 }
