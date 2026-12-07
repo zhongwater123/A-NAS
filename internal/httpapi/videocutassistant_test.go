@@ -28,7 +28,7 @@ type planInstance struct {
 	prompts  []string
 }
 
-func (p *planInstance) Ask(_ context.Context, account, prompt string, _ func(context.Context) (bool, error)) protocol.AssistantTurn {
+func (p *planInstance) Ask(_ context.Context, account, _, _, prompt string, _ func(context.Context) (bool, error)) protocol.AssistantTurn {
 	p.accounts = append(p.accounts, account)
 	p.prompts = append(p.prompts, prompt)
 	return protocol.AssistantTurn{Finished: true}

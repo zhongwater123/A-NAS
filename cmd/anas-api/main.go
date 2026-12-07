@@ -430,7 +430,7 @@ func run(logger *slog.Logger) error {
 		Transfers:    transferAPI,
 		Assistant:    assistant,
 		// The film page's sentences go to the member's planning instance (#887 12e).
-		VideoCutAssistant: filmPageAssistant(config, broker, logger),
+		VideoCutAssistant: filmPageAssistant(background, config, broker, logger),
 		// Signing in keeps the member's assistant running (ADR 0024).
 		AssistantKeeper: assistant,
 		AssistantKey:    assistantkeyapi.New(assistantKey, logger),
@@ -1006,19 +1006,22 @@ func (g gatedAssistant) Connect(ctx context.Context, account string, fresh bool)
 // filmPageAssistant asks members' planning instances the film page's
 // sentences through the File Broker's session gate (#887 12e), where there
 // is one and VNAS and VideoCut are on; nil leaves them to VideoCut, which
-// answers assistant_unavailable.
-func filmPageAssistant(config Config, broker *filebroker.Client, logger *slog.Logger) protocol.AssistantAsker {
+// answers assistant_unavailable. The conversations left unused are removed
+// until background ends.
+func filmPageAssistant(background context.Context, config Config, broker *filebroker.Client, logger *slog.Logger) protocol.AssistantAsker {
 	if broker == nil || config.Assistant.SocketDir == "" || !config.VideoCutEnabled {
 		return nil
 	}
-	return cutAssistant{assistantapi.NewCutAsker(gatedPlan{broker}, logger)}
+	asker := assistantapi.NewCutAsker(gatedPlan{broker}, logger)
+	go asker.Run(background)
+	return cutAssistant{asker}
 }
 
 // cutAssistant is the CutAsker as the VideoCut API asks it.
 type cutAssistant struct{ asker *assistantapi.CutAsker }
 
-func (c cutAssistant) Ask(ctx context.Context, account, prompt string, settled func(context.Context) (bool, error)) protocol.AssistantTurn {
-	return protocol.AssistantTurn(c.asker.Ask(ctx, account, prompt, settled))
+func (c cutAssistant) Ask(ctx context.Context, account, project, conversation, prompt string, settled func(context.Context) (bool, error)) protocol.AssistantTurn {
+	return protocol.AssistantTurn(c.asker.Ask(ctx, account, project, conversation, prompt, settled))
 }
 
 // gatedPlan reaches a member's planning instance through the File Broker,

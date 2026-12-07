@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -14,12 +15,21 @@ import (
 )
 
 // The film page's assistant (#887 12e, docs/architecture/venus-assistant.md
-// 决策 2): one sentence of the member's is handed to their planning instance
+// 决策 2, 9): a sentence of the member's is handed to their planning instance
 // (anas-assistant-plan@, the user's choice C of 2026-12-07), whose model
 // answers it by calling one of VideoCut's tools with the round's token. The
 // connection goes through the File Broker's session gate like the VNAS
-// window's (ADR 0024 decision 10); the conversation is the member's, made
-// for the one sentence and removed afterwards.
+// window's (ADR 0024 decision 10).
+//
+// One opening of the film page is one Hermes conversation (决策 9, the user's
+// choice of 2026-12-07): the page names it, and every sentence of that
+// opening is a turn of it; yet each turn gives the model its sentence alone,
+// the conversation cut back before its first sentence as it is handed in
+// (prompt.submit's truncate_before_row_id; one turn later, a few). It is
+// removed when the page says it left, after CutIdle unused when it could not
+// say so, and, left behind by a restart, at the member's next sentence. The
+// connection stays open a while after each sentence, for Hermes's
+// background review (C2, accepted).
 //
 // The planning instance runs one MCP connection to VideoCut for all its
 // conversations, and Hermes calls it one at a time: a sentence asked while
@@ -33,9 +43,27 @@ import (
 // the round's reply: within the page's 30 s (决策 2, 退路).
 const CutTimeout = 20 * time.Second
 
-// cutCallTimeout bounds each JSON-RPC call of a round, and the interrupt
-// and close sent after it.
-const cutCallTimeout = 5 * time.Second
+// CutIdle is how long a conversation may go unused before it is removed:
+// the page could not say it left (the user's choice of 2026-12-07).
+const CutIdle = 2 * time.Hour
+
+// CutTitle is the title of the film page's conversations, by which those a
+// restart forgot are found again.
+const CutTitle = "成片页助手"
+
+const (
+	// cutCallTimeout bounds each JSON-RPC call of a round, and the interrupt
+	// and close sent after it.
+	cutCallTimeout = 5 * time.Second
+	// cutSettle is how long an interrupted turn is given to report its end,
+	// so that the next sentence's turn starts on a quiet connection.
+	cutSettle = 2 * time.Second
+	// cutLinger is how long the connection stays after a sentence: the
+	// planner waits as long for the background review (videocut-planning-session.md).
+	cutLinger = 150 * time.Second
+	// cutSweepEvery is how often idle conversations are looked for.
+	cutSweepEvery = 5 * time.Minute
+)
 
 // Why a sentence's model could not be used, as VideoCut's record keeps it
 // (internal/videocut/domain/testdata/assistant/end-round.json, reasons).
@@ -65,48 +93,269 @@ type CutAsker struct {
 	connector Connector
 	logger    *slog.Logger
 	timeout   time.Duration
+	idle      time.Duration
+	linger    time.Duration
+	settle    time.Duration
 	now       func() time.Time
-	// forgetting is the removals of the sentences' conversations under way.
-	forgetting sync.WaitGroup
 	// forgetBetween is how long a removal waits for the conversation to be
 	// let go of before it tries again.
 	forgetBetween time.Duration
+
+	mu            sync.Mutex
+	conversations map[string]*cutConversation
+	// swept are the accounts whose conversations left by an earlier run
+	// were looked for.
+	swept map[string]bool
+	// forgetting is the removals under way.
+	forgetting sync.WaitGroup
+}
+
+// cutConversation is one opening's conversation.
+type cutConversation struct {
+	account string
+	// turn is held by the sentence under way, and by whoever closes or
+	// removes the conversation: one at a time.
+	turn chan struct{}
+	// Held by turn: the stored conversation, its runtime session while one
+	// connection has it, the connection, and how many sentences it had.
+	stored, session string
+	gateway         *cutGateway
+	turns           int
+	// Held by CutAsker.mu: when it was last used, the context of the latest
+	// sentence (the member's session, to remove it with), and which
+	// sentence's lingering may close the connection.
+	last       time.Time
+	ctx        context.Context
+	generation int
 }
 
 // NewCutAsker returns a CutAsker that reaches planning instances with
-// connector.
+// connector. Run removes the conversations left unused.
 func NewCutAsker(connector Connector, logger *slog.Logger) *CutAsker {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &CutAsker{connector: connector, logger: logger, timeout: CutTimeout, now: time.Now, forgetBetween: cutForgetBetween}
+	return &CutAsker{connector: connector, logger: logger, timeout: CutTimeout, idle: CutIdle, linger: cutLinger, settle: cutSettle,
+		now: time.Now, forgetBetween: cutForgetBetween, conversations: map[string]*cutConversation{}, swept: map[string]bool{}}
+}
+
+func cutKey(account, project, conversation string) string {
+	return account + "\x00" + project + "\x00" + conversation
 }
 
 // Ask hands prompt to the planning instance of account, the member signed in
-// on ctx's session, and waits for its model: until its turn ends, or until
+// on ctx's session, as a turn of the conversation of project's film page
+// opening conversation, and waits for its model: until its turn ends, until
 // settled, asked after each tool call, reports the round has its reply, or
 // until CutTimeout. Whenever it stops waiting on a turn still running, it
-// interrupts it first. The conversation is removed afterwards, in the
-// background.
-func (c *CutAsker) Ask(ctx context.Context, account, prompt string, settled func(context.Context) (bool, error)) CutTurn {
+// interrupts it first. Without a conversation, the sentence has one of its
+// own, removed afterwards.
+func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prompt string, settled func(context.Context) (bool, error)) CutTurn {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
+	if conversation == "" {
+		// Kept among the openings while it runs, so that no sweep takes it
+		// for one an earlier run left.
+		alone := &cutConversation{account: account, turn: make(chan struct{}, 1), ctx: context.WithoutCancel(ctx), last: c.now()}
+		key := cutKey(account, project, fmt.Sprintf("alone %p", alone))
+		alone.turn <- struct{}{}
+		c.mu.Lock()
+		c.conversations[key] = alone
+		c.mu.Unlock()
+		turn := c.askIn(ctx, alone, prompt, settled)
+		<-alone.turn
+		c.mu.Lock()
+		delete(c.conversations, key)
+		c.mu.Unlock()
+		c.remove(alone)
+		return turn
+	}
+	conv := c.conversation(ctx, account, project, conversation)
+	select {
+	case conv.turn <- struct{}{}:
+	case <-ctx.Done():
+		return CutTurn{Reason: CutTimedOut}
+	}
+	turn := c.askIn(ctx, conv, prompt, settled)
+	generation := c.touch(conv)
+	<-conv.turn
+	time.AfterFunc(c.linger, func() { c.letGo(conv, generation) })
+	return turn
+}
+
+// Leave removes the conversation of project's film page opening
+// conversation, once its sentence under way, if any, is over.
+func (c *CutAsker) Leave(ctx context.Context, account, project, conversation string) {
+	c.mu.Lock()
+	key := cutKey(account, project, conversation)
+	conv := c.conversations[key]
+	delete(c.conversations, key)
+	if conv != nil {
+		conv.ctx = context.WithoutCancel(ctx)
+	}
+	c.mu.Unlock()
+	if conv != nil {
+		c.remove(conv)
+	}
+}
+
+// Run removes the conversations left unused for CutIdle until ctx ends.
+func (c *CutAsker) Run(ctx context.Context) {
+	ticker := time.NewTicker(cutSweepEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			c.sweep()
+		}
+	}
+}
+
+// sweep removes the conversations unused for CutIdle.
+func (c *CutAsker) sweep() {
+	c.mu.Lock()
+	var idle []*cutConversation
+	for key, conv := range c.conversations {
+		if c.now().Sub(conv.last) >= c.idle {
+			idle = append(idle, conv)
+			delete(c.conversations, key)
+		}
+	}
+	c.mu.Unlock()
+	for _, conv := range idle {
+		c.remove(conv)
+	}
+}
+
+// Wait waits for the removals under way.
+func (c *CutAsker) Wait() { c.forgetting.Wait() }
+
+// conversation is the conversation of the opening, a new one the first time.
+func (c *CutAsker) conversation(ctx context.Context, account, project, conversation string) *cutConversation {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := cutKey(account, project, conversation)
+	conv := c.conversations[key]
+	if conv == nil {
+		conv = &cutConversation{account: account, turn: make(chan struct{}, 1)}
+		c.conversations[key] = conv
+	}
+	conv.last, conv.ctx = c.now(), context.WithoutCancel(ctx)
+	return conv
+}
+
+// touch notes a sentence of conv done, and returns which lingering may let
+// go of its connection.
+func (c *CutAsker) touch(conv *cutConversation) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	conv.last = c.now()
+	conv.generation++
+	return conv.generation
+}
+
+// letGo closes conv's connection once the background review has had its
+// time, unless a later sentence has come since: one under way bumps the
+// generation before it lets go of the turn.
+func (c *CutAsker) letGo(conv *cutConversation, generation int) {
+	conv.turn <- struct{}{}
+	defer func() { <-conv.turn }()
+	c.mu.Lock()
+	current := conv.generation == generation
+	c.mu.Unlock()
+	if current && conv.gateway != nil {
+		conv.gateway.close()
+		conv.gateway, conv.session = nil, ""
+	}
+}
+
+// askIn hands prompt to conv's conversation, holding its turn.
+func (c *CutAsker) askIn(ctx context.Context, conv *cutConversation, prompt string, settled func(context.Context) (bool, error)) CutTurn {
 	var turn CutTurn
-	gateway, err := c.dial(ctx, account)
-	if err != nil {
-		turn.Reason = c.unreachable(ctx, account, err)
-		return turn
+	if conv.gateway == nil || conv.gateway.isClosed() {
+		gateway, err := c.open(ctx, conv.account)
+		if err != nil {
+			turn.Reason = c.unreachable(ctx, conv.account, err)
+			return turn
+		}
+		conv.gateway, conv.session = gateway, ""
 	}
-	defer gateway.close()
-	if err := gateway.ready(ctx); err != nil {
-		turn.Reason = c.unreachable(ctx, account, err)
-		return turn
-	}
+	gateway := conv.gateway
 	connected := c.now()
 	turn.Connected = &connected
-	if _, err := gateway.call(ctx, "client.capabilities", map[string]any{"server_requests": true}); err != nil {
-		turn.Reason = c.unreachable(ctx, account, err)
+	if conv.session == "" {
+		if err := c.attach(ctx, conv); err != nil {
+			c.drop(conv)
+			turn.Reason = c.unreachable(ctx, conv.account, err)
+			return turn
+		}
+	}
+	params := map[string]any{"session_id": conv.session, "text": prompt}
+	if conv.turns > 0 {
+		// The model is given this sentence alone (决策 9).
+		row, err := firstUserRow(ctx, gateway, conv.session)
+		if err != nil {
+			c.logger.Warn("the film page's conversation could not be cut back; the sentence is asked after the earlier ones",
+				"account", conv.account, "error", err)
+		} else if row != nil {
+			params["truncate_before_row_id"] = *row
+			params["confirm_truncate"], params["confirm_empty_truncate"], params["confirm_deep_truncate"] = true, true, true
+		}
+	}
+	gateway.drain()
+	if _, err := gateway.call(ctx, "prompt.submit", params); err != nil {
+		c.drop(conv)
+		turn.Reason = c.unreachable(ctx, conv.account, err)
 		return turn
+	}
+	conv.turns++
+	submitted := c.now()
+	turn.Submitted = &submitted
+	turn.Finished, turn.Reason = c.wait(ctx, gateway, conv.session, settled)
+	if turn.Reason == CutInstanceFail {
+		c.drop(conv)
+	}
+	return turn
+}
+
+// open connects to the instance and waits until it is ready.
+func (c *CutAsker) open(ctx context.Context, account string) (*cutGateway, error) {
+	gateway, err := c.dial(ctx, account)
+	if err != nil {
+		return nil, err
+	}
+	if err := gateway.ready(ctx); err != nil {
+		gateway.close()
+		return nil, err
+	}
+	if _, err := gateway.call(ctx, "client.capabilities", map[string]any{"server_requests": true}); err != nil {
+		gateway.close()
+		return nil, err
+	}
+	return gateway, nil
+}
+
+// attach takes conv's conversation up on its connection: its stored
+// conversation resumed, or a new one. One that cannot be resumed is left
+// to the sweep for conversations an earlier run forgot.
+func (c *CutAsker) attach(ctx context.Context, conv *cutConversation) error {
+	gateway := conv.gateway
+	if conv.stored != "" {
+		var resumed struct {
+			SessionID string `json:"session_id"`
+		}
+		result, err := gateway.call(ctx, "session.resume", map[string]any{"session_id": conv.stored, "cols": 100, "omit_messages": true})
+		if err == nil && json.Unmarshal(result, &resumed) == nil && runtimeIDPattern.MatchString(resumed.SessionID) {
+			conv.session = resumed.SessionID
+			return nil
+		}
+		if ctx.Err() != nil || gateway.isClosed() {
+			return fmt.Errorf("session.resume: %w", errors.Join(err, ctx.Err()))
+		}
+		c.logger.Warn("the film page's conversation could not be resumed; a new one is begun", "account", conv.account, "error", err)
+		conv.stored, conv.turns = "", 0
 	}
 	var created struct {
 		SessionID string `json:"session_id"`
@@ -120,18 +369,53 @@ func (c *CutAsker) Ask(ctx context.Context, account, prompt string, settled func
 		err = fmt.Errorf("session.create answered %.200s", result)
 	}
 	if err != nil {
-		turn.Reason = c.unreachable(ctx, account, err)
-		return turn
+		return err
 	}
-	defer c.forget(context.WithoutCancel(ctx), account, gateway, created.SessionID, created.StoredID)
-	if _, err := gateway.call(ctx, "prompt.submit", map[string]any{"session_id": created.SessionID, "text": prompt}); err != nil {
-		turn.Reason = c.unreachable(ctx, account, err)
-		return turn
+	conv.session, conv.stored, conv.turns = created.SessionID, created.StoredID, 0
+	if _, err := gateway.call(ctx, "session.title", map[string]any{"session_id": conv.session, "title": CutTitle}); err != nil {
+		c.logger.Warn("the film page's conversation could not be titled", "account", conv.account, "error", err)
 	}
-	submitted := c.now()
-	turn.Submitted = &submitted
-	turn.Finished, turn.Reason = c.wait(ctx, gateway, created.SessionID, settled)
-	return turn
+	c.sweepLeftovers(conv)
+	return nil
+}
+
+// drop closes conv's connection after a failure; the next sentence connects
+// anew and resumes the conversation.
+func (c *CutAsker) drop(conv *cutConversation) {
+	if conv.gateway != nil {
+		conv.gateway.close()
+	}
+	conv.gateway, conv.session = nil, ""
+}
+
+// firstUserRow is the stored row of the first sentence the conversation of
+// session holds, nil when it holds none.
+func firstUserRow(ctx context.Context, gateway *cutGateway, session string) (*int64, error) {
+	result, err := gateway.call(ctx, "session.history", map[string]any{"session_id": session})
+	if err != nil {
+		return nil, err
+	}
+	var history struct {
+		Messages []map[string]json.RawMessage `json:"messages"`
+		History  []map[string]json.RawMessage `json:"history"`
+	}
+	if err := json.Unmarshal(result, &history); err != nil {
+		return nil, err
+	}
+	for _, message := range append(history.Messages, history.History...) {
+		var role string
+		if json.Unmarshal(message["role"], &role) != nil || role != "user" {
+			continue
+		}
+		for _, field := range []string{"_row_id", "row_id"} {
+			var row int64
+			if raw, ok := message[field]; ok && json.Unmarshal(raw, &row) == nil {
+				return &row, nil
+			}
+		}
+		return nil, errors.New("the conversation's first sentence has no stored row")
+	}
+	return nil, nil
 }
 
 // wait follows the turn of session until it ends, the round is settled or
@@ -141,7 +425,7 @@ func (c *CutAsker) wait(ctx context.Context, gateway *cutGateway, session string
 		var ev event
 		select {
 		case <-ctx.Done():
-			gateway.interrupt(session)
+			gateway.interrupt(session, c.settle)
 			return false, CutTimedOut
 		case <-gateway.closed:
 			return false, CutInstanceFail
@@ -160,7 +444,7 @@ func (c *CutAsker) wait(ctx context.Context, gateway *cutGateway, session string
 			if done {
 				// The tool's result is the reply; what the model would write
 				// after it is not the page's (决策 2, 只用工具的结果).
-				gateway.interrupt(session)
+				gateway.interrupt(session, c.settle)
 				return true, ""
 			}
 		case "message.complete":
@@ -194,33 +478,110 @@ func (c *CutAsker) unreachable(ctx context.Context, account string, err error) s
 	return CutInstanceFail
 }
 
-// forget closes the sentence's conversation and removes it, so that it is
-// not left among the member's VNAS conversations; Hermes lets go of it once
-// it is closed, and a removal it refuses while it is busy is tried again.
-func (c *CutAsker) forget(ctx context.Context, account string, gateway *cutGateway, session, stored string) {
-	closing, cancel := context.WithTimeout(ctx, cutCallTimeout)
-	_, _ = gateway.call(closing, "session.close", map[string]any{"session_id": session})
-	cancel()
-	rest := &Handler{options: Options{Connector: c.connector}}
+// remove closes conv and removes its conversation, in the background, once
+// its sentence under way, if any, is over: so that it is not left among the
+// member's VNAS conversations. A removal Hermes refuses while it holds the
+// conversation is tried again.
+func (c *CutAsker) remove(conv *cutConversation) {
 	c.forgetting.Go(func() {
-		for try := range cutForgetTries {
-			removing, cancel := context.WithTimeout(ctx, requestTimeout)
-			status, _, err := rest.writeSession(removing, account, http.MethodDelete, stored, nil)
-			cancel()
-			if err == nil && (status < 300 || status == http.StatusNotFound) {
-				return
+		conv.turn <- struct{}{}
+		defer func() { <-conv.turn }()
+		c.mu.Lock()
+		ctx := conv.ctx
+		c.mu.Unlock()
+		if conv.gateway != nil {
+			if conv.session != "" {
+				closing, cancel := context.WithTimeout(ctx, cutCallTimeout)
+				_, _ = conv.gateway.call(closing, "session.close", map[string]any{"session_id": conv.session})
+				cancel()
 			}
-			if try == cutForgetTries-1 {
-				c.logger.Warn("the film page's conversation could not be removed", "account", account, "session", stored, "status", status, "error", err)
-				return
-			}
-			time.Sleep(c.forgetBetween)
+			conv.gateway.close()
+			conv.gateway, conv.session = nil, ""
+		}
+		if conv.stored != "" {
+			c.forget(ctx, conv.account, conv.stored)
 		}
 	})
 }
 
-// Wait waits for the removals of the conversations under way.
-func (c *CutAsker) Wait() { c.forgetting.Wait() }
+// forget removes the stored conversation of account, trying again while
+// Hermes holds it.
+func (c *CutAsker) forget(ctx context.Context, account, stored string) {
+	rest := &Handler{options: Options{Connector: c.connector}}
+	for try := range cutForgetTries {
+		removing, cancel := context.WithTimeout(ctx, requestTimeout)
+		status, _, err := rest.writeSession(removing, account, http.MethodDelete, stored, nil)
+		cancel()
+		if err == nil && (status < 300 || status == http.StatusNotFound) {
+			return
+		}
+		if errors.Is(err, ErrSessionRejected) || try == cutForgetTries-1 {
+			// Signed out: left to the sweep at the member's next sentence.
+			c.logger.Warn("the film page's conversation could not be removed", "account", account, "session", stored, "status", status, "error", err)
+			return
+		}
+		time.Sleep(c.forgetBetween)
+	}
+}
+
+// sweepLeftovers removes, once per run for each member, the film page's
+// conversations of theirs an earlier run left: titled CutTitle and none of
+// this run's.
+func (c *CutAsker) sweepLeftovers(conv *cutConversation) {
+	c.mu.Lock()
+	if c.swept[conv.account] {
+		c.mu.Unlock()
+		return
+	}
+	c.swept[conv.account] = true
+	ctx := conv.ctx
+	c.mu.Unlock()
+	account := conv.account
+	c.forgetting.Go(func() {
+		listing, cancel := context.WithTimeout(ctx, requestTimeout)
+		defer cancel()
+		query := url.Values{"limit": {fmt.Sprint(sessionLimit)}, "order": {"recent"}, "archived": {"exclude"}, "exclude_sources": {"cron"}}
+		status, data, err := (&Handler{options: Options{Connector: c.connector}}).rest(listing, account, http.MethodGet, "/api/sessions?"+query.Encode(), nil)
+		var page struct {
+			Sessions []hermesSession `json:"sessions"`
+		}
+		if err == nil && status == http.StatusOK {
+			err = json.Unmarshal(data, &page)
+		} else if err == nil {
+			err = fmt.Errorf("listing answered %d", status)
+		}
+		if err != nil {
+			c.logger.Warn("the film page's earlier conversations could not be looked for", "account", account, "error", err)
+			return
+		}
+		live := c.storedOf(account)
+		for _, item := range page.Sessions {
+			if item.Title != nil && *item.Title == CutTitle && storedIDPattern.MatchString(item.ID) && !live[item.ID] {
+				c.forget(ctx, account, item.ID)
+			}
+		}
+	})
+}
+
+// storedOf are the stored conversations account's openings have now.
+func (c *CutAsker) storedOf(account string) map[string]bool {
+	c.mu.Lock()
+	conversations := make([]*cutConversation, 0, len(c.conversations))
+	for _, conv := range c.conversations {
+		if conv.account == account {
+			conversations = append(conversations, conv)
+		}
+	}
+	c.mu.Unlock()
+	live := map[string]bool{}
+	for _, conv := range conversations {
+		// Read under the conversation's turn: its sentence may be beginning it.
+		conv.turn <- struct{}{}
+		live[conv.stored] = true
+		<-conv.turn
+	}
+	return live
+}
 
 // cutGateway is one JSON-RPC connection to an instance's /api/ws: its events,
 // the answers to its calls, and the server's requests, every approval
@@ -243,7 +604,7 @@ func (c *CutAsker) dial(ctx context.Context, account string) (*cutGateway, error
 		return nil, err
 	}
 	gateway := &cutGateway{conn: upstream, events: make(chan event, 256), closed: make(chan struct{}), pending: map[string]chan frame{}}
-	// The reading outlives ctx: the interrupt sent once ctx is done waits for its answer.
+	// The reading outlives ctx: the connection stays for the next sentence.
 	go gateway.read(context.WithoutCancel(ctx))
 	return gateway, nil
 }
@@ -302,6 +663,26 @@ func (g *cutGateway) send(f frame) error {
 	return g.conn.Write(ctx, websocket.MessageText, data)
 }
 
+func (g *cutGateway) isClosed() bool {
+	select {
+	case <-g.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+// drain drops the events of earlier turns and of the background review.
+func (g *cutGateway) drain() {
+	for {
+		select {
+		case <-g.events:
+		default:
+			return
+		}
+	}
+}
+
 // ready waits for the instance's gateway.ready: a cold start takes seconds.
 func (g *cutGateway) ready(ctx context.Context) error {
 	for {
@@ -349,11 +730,29 @@ func (g *cutGateway) call(ctx context.Context, method string, params any) (json.
 }
 
 // interrupt stops the turn of session: a VideoCut call it waits for is let
-// go of without counting towards Hermes's circuit breaker (C1).
-func (g *cutGateway) interrupt(session string) {
+// go of without counting towards Hermes's circuit breaker (C1). It waits up
+// to settle for the turn to report its end, so that the next sentence's turn
+// does not take that end for its own.
+func (g *cutGateway) interrupt(session string, settle time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), cutCallTimeout)
 	defer cancel()
-	_, _ = g.call(ctx, "session.interrupt", map[string]any{"session_id": session})
+	if _, err := g.call(ctx, "session.interrupt", map[string]any{"session_id": session}); err != nil {
+		return
+	}
+	timer := time.NewTimer(settle)
+	defer timer.Stop()
+	for {
+		select {
+		case <-timer.C:
+			return
+		case <-g.closed:
+			return
+		case ev := <-g.events:
+			if ev.Type == "message.complete" && (ev.SessionID == "" || ev.SessionID == session) {
+				return
+			}
+		}
+	}
 }
 
 func (g *cutGateway) close() { _ = g.conn.Close(websocket.StatusNormalClosure, "") }

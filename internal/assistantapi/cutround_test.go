@@ -16,13 +16,21 @@ import (
 	"github.com/coder/websocket"
 )
 
+// The stored conversation the stand-in makes, and one an earlier run left.
+const (
+	planStored    = "20261207_101010_abcdef"
+	planLeftover  = "20261201_090000_aaaaaa"
+	planOtherChat = "20261201_090000_bbbbbb"
+	planOpening   = "page-0123456789abcdef"
+)
+
 // planServe stands in for a member's planning instance (`hermes serve`) for
 // the film page's assistant: its gateway, which plays the turn the test
-// scripts, and the removal of a conversation.
+// scripts, the listing of conversations and their removal.
 type planServe struct {
 	t      *testing.T
 	server *httptest.Server
-	// script is what the turn does once the prompt is handed in: "settle"
+	// script is what each turn does once the prompt is handed in: "settle"
 	// calls a tool and then keeps writing until interrupted, "text" ends
 	// with words alone, "error" ends with the model failing, "hang" does
 	// nothing, "approval" asks for an approval first, then ends.
@@ -30,11 +38,11 @@ type planServe struct {
 	// busy is how many removals are refused as session_busy first.
 	busy int
 
-	mu       sync.Mutex
-	methods  []string
-	prompt   string
-	answered []string
-	deleted  []string
+	mu        sync.Mutex
+	methods   []string
+	submitted []map[string]any
+	answered  []string
+	deleted   []string
 }
 
 func newPlanServe(t *testing.T, script string) *planServe {
@@ -42,6 +50,10 @@ func newPlanServe(t *testing.T, script string) *planServe {
 	p := &planServe{t: t, script: script}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/ws", p.gateway)
+	mux.HandleFunc("GET /api/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"sessions":[{"id":"` + planLeftover + `","title":"成片页助手"},{"id":"` + planOtherChat + `","title":"旅行计划"},` +
+			`{"id":"` + planStored + `","title":"成片页助手"}]}`))
+	})
 	mux.HandleFunc("GET /api/sessions/{id}/mutation-snapshot", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"exists":true,"runtime_revision":3,"runtime_generation":1}`))
 	})
@@ -102,7 +114,6 @@ func (p *planServe) gateway(w http.ResponseWriter, r *http.Request) {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Params map[string]any  `json:"params"`
-			Result map[string]any  `json:"result"`
 		}
 		if json.Unmarshal(data, &message) != nil {
 			continue
@@ -117,20 +128,24 @@ func (p *planServe) gateway(w http.ResponseWriter, r *http.Request) {
 		}
 		p.mu.Lock()
 		p.methods = append(p.methods, message.Method)
+		if message.Method == "prompt.submit" {
+			p.submitted = append(p.submitted, message.Params)
+		}
 		p.mu.Unlock()
 		result := map[string]any{}
 		switch message.Method {
 		case "session.create":
-			result = map[string]any{"session_id": "0a1b2c3d", "stored_session_id": "20261207_101010_abcdef"}
+			result = map[string]any{"session_id": "0a1b2c3d", "stored_session_id": planStored}
+		case "session.resume":
+			result = map[string]any{"session_id": "0a1b2c3d"}
+		case "session.history":
+			result = map[string]any{"messages": []map[string]any{{"role": "user", "_row_id": 7}, {"role": "assistant", "_row_id": 8}}}
 		case "session.interrupt":
 			result = map[string]any{"status": "interrupted"}
 		}
 		send(map[string]any{"jsonrpc": "2.0", "id": message.ID, "result": result})
 		switch message.Method {
 		case "prompt.submit":
-			p.mu.Lock()
-			p.prompt, _ = message.Params["text"].(string)
-			p.mu.Unlock()
 			switch p.script {
 			case "settle":
 				ev("tool.start", map[string]any{"name": "mcp__videocut__reply"})
@@ -149,44 +164,138 @@ func (p *planServe) gateway(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *planServe) seen() ([]string, []string, []string) {
+func (p *planServe) seen() (methods, answered, deleted []string, submitted []map[string]any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return slices.Clone(p.methods), slices.Clone(p.answered), slices.Clone(p.deleted)
+	return slices.Clone(p.methods), slices.Clone(p.answered), slices.Clone(p.deleted), slices.Clone(p.submitted)
+}
+
+func countOf(values []string, value string) int {
+	n := 0
+	for _, v := range values {
+		if v == value {
+			n++
+		}
+	}
+	return n
 }
 
 func newTestCutAsker(p *planServe) *CutAsker {
 	asker := NewCutAsker(p, nil)
 	asker.forgetBetween = 10 * time.Millisecond
+	asker.settle = 200 * time.Millisecond
 	return asker
 }
 
+func always(done bool) func(context.Context) (bool, error) {
+	return func(context.Context) (bool, error) { return done, nil }
+}
+
 // A round settled by a tool stops the model at once: the turn is
-// interrupted, never just left (C1), and the conversation is removed.
+// interrupted, never just left (C1). A sentence that names no opening has a
+// conversation of its own, removed afterwards.
 func TestASettledRoundInterruptsTheTurn(t *testing.T) {
 	p := newPlanServe(t, "settle")
 	p.busy = 2
 	asker := newTestCutAsker(p)
 	asked := 0
-	turn := asker.Ask(t.Context(), "alice", "这一轮的 token：t", func(context.Context) (bool, error) {
+	turn := asker.Ask(t.Context(), "alice", "sample", "", "这一轮的 token：t", func(context.Context) (bool, error) {
 		asked++
 		return true, nil
 	})
 	asker.Wait()
-	methods, _, deleted := p.seen()
+	methods, _, deleted, submitted := p.seen()
 	if !turn.Finished || turn.Reason != "" || turn.Connected == nil || turn.Submitted == nil || turn.Submitted.Before(*turn.Connected) || asked != 1 {
 		t.Fatalf("turn %+v, asked %d", turn, asked)
 	}
-	want := []string{"client.capabilities", "session.create", "prompt.submit", "session.interrupt", "session.close"}
+	want := []string{"client.capabilities", "session.create", "session.title", "prompt.submit", "session.interrupt", "session.close"}
 	if !slices.Equal(methods, want) {
 		t.Fatalf("methods %v, want %v", methods, want)
 	}
-	// Removed although Hermes refused twice while it let go of it.
-	p.mu.Lock()
-	prompt := p.prompt
-	p.mu.Unlock()
-	if !slices.Equal(deleted, []string{"20261207_101010_abcdef"}) || prompt != "这一轮的 token：t" {
-		t.Fatalf("deleted %v, prompt %q", deleted, prompt)
+	if submitted[0]["text"] != "这一轮的 token：t" || submitted[0]["truncate_before_row_id"] != nil {
+		t.Fatalf("submitted %v", submitted)
+	}
+	// Removed although Hermes refused twice while it let go of it; the
+	// conversation an earlier run left goes too, the member's own chat stays.
+	if countOf(deleted, planLeftover) != 1 || countOf(deleted, planStored) < 1 || countOf(deleted, planOtherChat) != 0 {
+		t.Fatalf("deleted %v", deleted)
+	}
+}
+
+// One opening of the film page is one conversation (决策 9): its second
+// sentence is a turn of the same conversation on the same connection, cut
+// back so that the model is given the sentence alone; once the connection
+// was let go of, the conversation is resumed; leaving removes it.
+func TestOneOpeningIsOneConversationCutBackEachTurn(t *testing.T) {
+	p := newPlanServe(t, "text")
+	asker := newTestCutAsker(p)
+	for _, said := range []string{"撤销", "加字幕"} {
+		if turn := asker.Ask(t.Context(), "alice", "sample", planOpening, said, always(false)); !turn.Finished {
+			t.Fatalf("%s: %+v", said, turn)
+		}
+	}
+	methods, _, _, submitted := p.seen()
+	if countOf(methods, "session.create") != 1 || countOf(methods, "client.capabilities") != 1 || countOf(methods, "session.close") != 0 {
+		t.Fatalf("methods %v", methods)
+	}
+	if submitted[0]["truncate_before_row_id"] != nil || submitted[1]["truncate_before_row_id"] != float64(7) ||
+		submitted[1]["confirm_truncate"] != true || submitted[1]["confirm_empty_truncate"] != true || submitted[1]["confirm_deep_truncate"] != true {
+		t.Fatalf("submitted %v", submitted)
+	}
+	// The connection let go of after the background review's time.
+	asker.mu.Lock()
+	conv := asker.conversations[cutKey("alice", "sample", planOpening)]
+	generation := conv.generation
+	asker.mu.Unlock()
+	asker.letGo(conv, generation)
+	if turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false)); !turn.Finished {
+		t.Fatalf("resumed: %+v", turn)
+	}
+	methods, _, _, submitted = p.seen()
+	if countOf(methods, "session.resume") != 1 || countOf(methods, "session.create") != 1 || submitted[2]["truncate_before_row_id"] != float64(7) {
+		t.Fatalf("resumed: methods %v, submitted %v", methods, submitted)
+	}
+	// Another opening is another conversation.
+	asker.Ask(t.Context(), "alice", "sample", "page-fedcba9876543210", "撤销", always(false))
+	if methods, _, _, _ = p.seen(); countOf(methods, "session.create") != 2 {
+		t.Fatalf("another opening: %v", methods)
+	}
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	methods, _, deleted, _ := p.seen()
+	if countOf(methods, "session.close") != 1 || countOf(deleted, planStored) < 1 {
+		t.Fatalf("left: methods %v, deleted %v", methods, deleted)
+	}
+	asker.mu.Lock()
+	_, kept := asker.conversations[cutKey("alice", "sample", planOpening)]
+	asker.mu.Unlock()
+	if kept {
+		t.Fatal("the opening is still kept")
+	}
+	// Leaving an opening that is not there is nothing.
+	asker.Leave(t.Context(), "alice", "sample", "page-unknown0000000000")
+	asker.Wait()
+}
+
+// An opening the page never said it left is removed once unused for CutIdle.
+func TestAnIdleConversationIsRemoved(t *testing.T) {
+	p := newPlanServe(t, "text")
+	asker := newTestCutAsker(p)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	asker.now = func() time.Time { return now }
+	asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+	asker.Wait()
+	now = now.Add(CutIdle - time.Minute)
+	asker.sweep()
+	asker.Wait()
+	if _, _, deleted, _ := p.seen(); countOf(deleted, planStored) != 0 {
+		t.Fatalf("removed before its time: %v", deleted)
+	}
+	now = now.Add(2 * time.Minute)
+	asker.sweep()
+	asker.Wait()
+	if _, _, deleted, _ := p.seen(); countOf(deleted, planStored) != 1 || len(asker.conversations) != 0 {
+		t.Fatalf("idle: deleted %v, kept %d", deleted, len(asker.conversations))
 	}
 }
 
@@ -197,14 +306,13 @@ func TestARoundPastItsTimeIsInterrupted(t *testing.T) {
 	p := newPlanServe(t, "hang")
 	asker := newTestCutAsker(p)
 	asker.timeout = 300 * time.Millisecond
-	turn := asker.Ask(t.Context(), "alice", "撤销", func(context.Context) (bool, error) { return false, nil })
-	asker.Wait()
-	methods, _, deleted := p.seen()
+	turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+	methods, _, _, _ := p.seen()
 	if turn.Finished || turn.Reason != CutTimedOut || turn.Submitted == nil {
 		t.Fatalf("turn %+v", turn)
 	}
-	if !slices.Contains(methods, "session.interrupt") || len(deleted) != 1 {
-		t.Fatalf("methods %v, deleted %v", methods, deleted)
+	if !slices.Contains(methods, "session.interrupt") {
+		t.Fatalf("methods %v", methods)
 	}
 }
 
@@ -213,20 +321,18 @@ func TestARoundPastItsTimeIsInterrupted(t *testing.T) {
 func TestATurnThatEndsIsFinished(t *testing.T) {
 	for _, c := range []struct {
 		script   string
-		settled  bool
 		finished bool
 		reason   string
 	}{
-		{"text", false, true, ""},
-		{"error", false, false, CutModelError},
-		{"approval", false, true, ""},
+		{"text", true, ""},
+		{"error", false, CutModelError},
+		{"approval", true, ""},
 	} {
 		t.Run(c.script, func(t *testing.T) {
 			p := newPlanServe(t, c.script)
 			asker := newTestCutAsker(p)
-			turn := asker.Ask(t.Context(), "alice", "你好", func(context.Context) (bool, error) { return c.settled, nil })
-			asker.Wait()
-			methods, answered, _ := p.seen()
+			turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "你好", always(false))
+			methods, answered, _, _ := p.seen()
 			if turn.Finished != c.finished || turn.Reason != c.reason {
 				t.Fatalf("turn %+v", turn)
 			}
@@ -245,19 +351,19 @@ func TestATurnThatEndsIsFinished(t *testing.T) {
 func TestAnUnreachableInstanceSaysWhy(t *testing.T) {
 	p := newPlanServe(t, "text")
 	asker := newTestCutAsker(p)
-	if turn := asker.Ask(t.Context(), "bob", "撤销", nil); turn.Reason != CutVNASOff || turn.Connected != nil || turn.Finished {
+	if turn := asker.Ask(t.Context(), "bob", "sample", planOpening, "撤销", nil); turn.Reason != CutVNASOff || turn.Connected != nil || turn.Finished {
 		t.Fatalf("no instance: %+v", turn)
 	}
 	broken := NewCutAsker(connectorFunc(func(context.Context, string, bool) (net.Conn, string, error) {
 		return nil, "", errors.New("the File Broker is not answering")
 	}), nil)
-	if turn := broken.Ask(t.Context(), "alice", "撤销", nil); turn.Reason != CutInstanceFail {
+	if turn := broken.Ask(t.Context(), "alice", "sample", planOpening, "撤销", nil); turn.Reason != CutInstanceFail {
 		t.Fatalf("unreachable: %+v", turn)
 	}
 	rejected := NewCutAsker(connectorFunc(func(context.Context, string, bool) (net.Conn, string, error) {
 		return nil, "", ErrSessionRejected
 	}), nil)
-	if turn := rejected.Ask(t.Context(), "alice", "撤销", nil); turn.Reason != CutNotConnected {
+	if turn := rejected.Ask(t.Context(), "alice", "sample", "", "撤销", nil); turn.Reason != CutNotConnected {
 		t.Fatalf("session refused: %+v", turn)
 	}
 }
