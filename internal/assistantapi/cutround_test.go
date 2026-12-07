@@ -498,3 +498,20 @@ func TestTheWorstSentenceEndsWithinTheLimitAndTheGrace(t *testing.T) {
 		})
 	}
 }
+
+// A prompt Hermes takes and never answers is interrupted once the call's
+// limit gives up on it, before the connection goes (review of 087f8cbe).
+func TestAPromptNeverAnsweredIsInterrupted(t *testing.T) {
+	p := newPlanServe(t, "text")
+	p.silent = map[string]bool{"prompt.submit": true}
+	asker := newTestCutAsker(p)
+	asker.call = 100 * time.Millisecond
+	turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+	methods, _, _, _ := p.seen()
+	if turn.Finished || turn.Reason != CutInstanceFail || turn.Submitted != nil {
+		t.Fatalf("turn %+v", turn)
+	}
+	if i := slices.Index(methods, "prompt.submit"); i < 0 || !slices.Contains(methods[i:], "session.interrupt") {
+		t.Fatalf("the prompt never answered was not interrupted: %v", methods)
+	}
+}

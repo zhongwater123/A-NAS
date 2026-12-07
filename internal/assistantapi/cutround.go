@@ -111,6 +111,7 @@ type CutAsker struct {
 	logger    *slog.Logger
 	timeout   time.Duration
 	grace     time.Duration
+	call      time.Duration
 	idle      time.Duration
 	linger    time.Duration
 	settle    time.Duration
@@ -156,7 +157,7 @@ func NewCutAsker(connector Connector, logger *slog.Logger) *CutAsker {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &CutAsker{connector: connector, logger: logger, timeout: CutTimeout, grace: CutGrace, idle: CutIdle,
+	return &CutAsker{connector: connector, logger: logger, timeout: CutTimeout, grace: CutGrace, call: cutCallTimeout, idle: CutIdle,
 		linger: cutLinger, settle: cutSettle,
 		now: time.Now, forgetBetween: cutForgetBetween, conversations: map[string]*cutConversation{}, swept: map[string]bool{}}
 }
@@ -557,7 +558,7 @@ func (c *CutAsker) remove(conv *cutConversation) {
 		c.mu.Unlock()
 		if conv.gateway != nil {
 			if conv.session != "" {
-				closing, cancel := context.WithTimeout(ctx, cutCallTimeout)
+				closing, cancel := context.WithTimeout(ctx, c.call)
 				_, _ = conv.gateway.call(closing, "session.close", map[string]any{"session_id": conv.session})
 				cancel()
 			}
@@ -655,12 +656,14 @@ func (c *CutAsker) storedOf(account string) map[string]bool {
 // the answers to its calls, and the server's requests, every approval
 // refused (nobody approves anything here) and anything else not handled.
 type cutGateway struct {
-	conn    *websocket.Conn
-	events  chan event
-	closed  chan struct{}
-	mu      sync.Mutex
-	next    int
-	pending map[string]chan frame
+	conn *websocket.Conn
+	// callTimeout bounds the wait for each call's answer (CutAsker.call).
+	callTimeout time.Duration
+	events      chan event
+	closed      chan struct{}
+	mu          sync.Mutex
+	next        int
+	pending     map[string]chan frame
 }
 
 func (c *CutAsker) dial(ctx context.Context, account string) (*cutGateway, error) {
@@ -671,7 +674,7 @@ func (c *CutAsker) dial(ctx context.Context, account string) (*cutGateway, error
 	if err != nil {
 		return nil, err
 	}
-	gateway := &cutGateway{conn: upstream, events: make(chan event, 256), closed: make(chan struct{}), pending: map[string]chan frame{}}
+	gateway := &cutGateway{conn: upstream, callTimeout: c.call, events: make(chan event, 256), closed: make(chan struct{}), pending: map[string]chan frame{}}
 	// The reading outlives ctx: the connection stays for the next sentence.
 	go gateway.read(context.WithoutCancel(ctx))
 	return gateway, nil
@@ -782,7 +785,7 @@ func (g *cutGateway) call(ctx context.Context, method string, params any) (json.
 	if err := g.send(frame{JSONRPC: "2.0", ID: id, Method: method, Params: encoded}); err != nil {
 		return nil, err
 	}
-	calling, cancel := context.WithTimeout(ctx, cutCallTimeout)
+	calling, cancel := context.WithTimeout(ctx, g.callTimeout)
 	defer cancel()
 	select {
 	case <-calling.Done():
