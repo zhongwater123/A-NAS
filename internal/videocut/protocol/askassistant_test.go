@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -39,9 +38,7 @@ func (m *modelStandIn) Leave(_ context.Context, account, project, conversation s
 	m.left = append(m.left, account+" "+project+" "+conversation)
 }
 
-var tokenInPrompt = regexp.MustCompile(`token：([0-9a-f]+)`)
-
-func (m *modelStandIn) Ask(ctx context.Context, account, _, _, prompt string, settled func(context.Context) (bool, error)) AssistantTurn {
+func (m *modelStandIn) Ask(ctx context.Context, account, _, _, token, _ string, settled func(context.Context) (bool, error)) AssistantTurn {
 	m.asked++
 	m.account = account
 	connected := time.Now()
@@ -51,7 +48,7 @@ func (m *modelStandIn) Ask(ctx context.Context, account, _, _, prompt string, se
 		turn.Connected, turn.Submitted = &connected, &submitted
 	}
 	if m.tool != "" {
-		arguments := map[string]any{"token": tokenInPrompt.FindStringSubmatch(prompt)[1]}
+		arguments := map[string]any{"token": token}
 		maps.Copy(arguments, m.arguments)
 		encoded, _ := json.Marshal(arguments)
 		if _, err := m.store.CallAssistantTool(ctx, "user:alice", m.tool, encoded); err != nil {

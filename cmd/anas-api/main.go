@@ -64,6 +64,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/transfersapi"
 	"github.com/zhongwater123/A-NAS/internal/vectorindex"
 	"github.com/zhongwater123/A-NAS/internal/videocut"
+	videocutdomain "github.com/zhongwater123/A-NAS/internal/videocut/domain"
 	"github.com/zhongwater123/A-NAS/internal/videocut/protocol"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 	"github.com/zhongwater123/A-NAS/internal/webentry"
@@ -1012,15 +1013,28 @@ func filmPageAssistant(background context.Context, config Config, broker *filebr
 	if broker == nil || config.Assistant.SocketDir == "" || !config.VideoCutEnabled {
 		return nil
 	}
+	// The prompt is VideoCut's template, installed beside the planning's
+	// (ai/anas_videocut/prompts); without it the sentences go to VideoCut,
+	// which answers assistant_unavailable.
+	template, err := os.ReadFile(filepath.Join(config.Assistant.VideoCutPrompts, videocutdomain.AssistantPromptVersion+".md"))
+	if err != nil {
+		logger.Warn("the film page's assistant is off: its prompt is not installed", "error", err)
+		return nil
+	}
 	asker := assistantapi.NewCutAsker(gatedPlan{broker}, logger)
 	go asker.Run(background)
-	return cutAssistant{asker}
+	return cutAssistant{asker: asker, template: string(template)}
 }
 
-// cutAssistant is the CutAsker as the VideoCut API asks it.
-type cutAssistant struct{ asker *assistantapi.CutAsker }
+// cutAssistant is the CutAsker as the VideoCut API asks it, with the prompt's
+// template.
+type cutAssistant struct {
+	asker    *assistantapi.CutAsker
+	template string
+}
 
-func (c cutAssistant) Ask(ctx context.Context, account, project, conversation, prompt string, settled func(context.Context) (bool, error)) protocol.AssistantTurn {
+func (c cutAssistant) Ask(ctx context.Context, account, project, conversation, token, text string, settled func(context.Context) (bool, error)) protocol.AssistantTurn {
+	prompt := videocutdomain.FillAssistantPrompt(c.template, token, text)
 	return protocol.AssistantTurn(c.asker.Ask(ctx, account, project, conversation, prompt, settled))
 }
 

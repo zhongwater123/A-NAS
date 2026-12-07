@@ -25,7 +25,7 @@ type noLibrary struct{ app.Grants }
 // writes words alone, which VideoCut answers as fallback.
 type planInstance struct {
 	accounts      []string
-	prompts       []string
+	texts         []string
 	conversations []string
 	left          []string
 }
@@ -34,10 +34,10 @@ func (p *planInstance) Leave(_ context.Context, account, project, conversation s
 	p.left = append(p.left, account+" "+project+" "+conversation)
 }
 
-func (p *planInstance) Ask(_ context.Context, account, _, conversation, prompt string, _ func(context.Context) (bool, error)) protocol.AssistantTurn {
+func (p *planInstance) Ask(_ context.Context, account, _, conversation, _, text string, _ func(context.Context) (bool, error)) protocol.AssistantTurn {
 	p.accounts = append(p.accounts, account)
 	p.conversations = append(p.conversations, conversation)
-	p.prompts = append(p.prompts, prompt)
+	p.texts = append(p.texts, text)
 	return protocol.AssistantTurn{Finished: true}
 }
 
@@ -73,8 +73,8 @@ func TestTheFilmPagesSentenceIsAskedOfThePlanningInstance(t *testing.T) {
 	if !strings.Contains(response.Body.String(), `"kind":"fallback"`) {
 		t.Fatalf("reply %s", response.Body.String())
 	}
-	if len(instance.accounts) != 1 || instance.accounts[0] != "owner" || !strings.Contains(instance.prompts[0], "「你好」") {
-		t.Fatalf("asked %v %v", instance.accounts, instance.prompts)
+	if len(instance.accounts) != 1 || instance.accounts[0] != "owner" || instance.texts[0] != "你好" {
+		t.Fatalf("asked %v %v", instance.accounts, instance.texts)
 	}
 	owner.do(http.MethodGet, "/api/v1/videocut/assistant", "", nil, http.StatusOK)
 	// One opening of the film page (决策 9): its name with each sentence, and its leaving.

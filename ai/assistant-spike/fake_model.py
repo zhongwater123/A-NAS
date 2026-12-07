@@ -155,8 +155,8 @@ def plan(messages, tools, prompt):
     return {"text": "规划停下：" + said[:300]}
 
 
-# The first line of the film page assistant's prompt (internal/videocut/domain/assistantprompt.md).
-CUT_PROMPT = "这是剪辑中心成片页助手的一句话"
+# The start of the film page assistant's prompt (ai/anas_videocut/prompts/cut-assistant-v1.md).
+CUT_PROMPT = "这是剪辑中心成片页的助手"
 
 
 def cut_page(messages):
@@ -167,7 +167,7 @@ def cut_page(messages):
 
 def cut(messages, tools, prompt):
     """The film page's model: 撤销 is 指路 (reply guide/undo), with the round's token; then nothing more."""
-    token = re.search(r"这一轮的 token：([0-9a-f]+)", prompt)
+    token = re.search(r"这一轮的 token 是 ([0-9a-f]+)", prompt)
     reply = next((t for t in tools if t.endswith("videocut__reply")), "")
     if not token or not reply:
         return {"text": "提示词里没有 token，或没有成片页的工具"}
