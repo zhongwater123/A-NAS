@@ -233,6 +233,67 @@ func (f *Fonts) Board(rows []Row, more int, empty, pose string, now time.Time) *
 	return picture
 }
 
+// MorningPage is what the morning page says (family.MorningPage).
+type MorningPage struct {
+	Date, Weekday, Term string
+	Lines               []string
+	Urgent              bool
+	Yesterday           string
+}
+
+// Morning page layout: the date over a rule, the lines of today, a dotted
+// rule, the yesterday line, and the footer.
+const (
+	morningRule      = 80
+	morningLineTop   = 96
+	morningLinePitch = 64
+	morningYesterday = 340
+)
+
+// Morning draws the morning page: the date and weekday, the solar term in a
+// black tag; what is on today, the first line white on black when urgent;
+// what happened yesterday; when the board comes back and the time of the
+// update at the bottom; the companion in its pose.
+func (f *Fonts) Morning(page MorningPage, until, pose string, now time.Time) *image.Gray {
+	picture := image.NewGray(image.Rect(0, 0, Width, Height))
+	draw.Draw(picture, picture.Bounds(), image.NewUniform(white), image.Point{}, draw.Src)
+	right := leftWidth - margin
+	date := f.face(true, 44)
+	text(picture, date, black, margin, 60, page.Date)
+	text(picture, f.face(false, 28), black, margin+width(date, page.Date)+14, 60, page.Weekday)
+	if page.Term != "" {
+		tag := f.face(true, 28)
+		x0 := right - width(tag, page.Term) - 24
+		draw.Draw(picture, image.Rect(x0, 22, right, 68), image.NewUniform(black), image.Point{}, draw.Src)
+		text(picture, tag, white, x0+12, 56, page.Term)
+	}
+	draw.Draw(picture, image.Rect(margin, morningRule, right, morningRule+3), image.NewUniform(black), image.Point{}, draw.Src)
+	for i, line := range page.Lines {
+		top := morningLineTop + i*morningLinePitch
+		ink := black
+		if i == 0 && page.Urgent {
+			draw.Draw(picture, image.Rect(margin-12, top, right+20, top+morningLinePitch-8), image.NewUniform(black), image.Point{}, draw.Src)
+			ink = white
+		}
+		face, words := f.fitLine(true, 40, 28, line, right-margin)
+		text(picture, face, ink, margin, top+44, words)
+	}
+	for x := margin; x < right; x += 8 {
+		draw.Draw(picture, image.Rect(x, morningYesterday-48, x+3, morningYesterday-46), image.NewUniform(black), image.Point{}, draw.Src)
+	}
+	label := f.face(true, 30)
+	text(picture, label, black, margin, morningYesterday, "昨天")
+	start := margin + width(label, "昨天") + 14
+	yesterday, words := f.fitLine(false, 30, 22, page.Yesterday, right-start)
+	text(picture, yesterday, black, start, morningYesterday, words)
+	small := f.face(false, 24)
+	text(picture, small, black, margin, footerY, until)
+	updated := "更新 " + now.Format("15:04")
+	text(picture, small, black, right-width(small, updated), footerY, updated)
+	f.drawPet(picture, pose)
+	return picture
+}
+
 // Bar draws the offline bar: white on black, 停止更新 · 画面停在 M月D日 HH:MM,
 // the time being when the screen last heard from the NAS.
 func (f *Fonts) Bar(now time.Time) *image.Gray {

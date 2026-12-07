@@ -18,6 +18,7 @@
   - Caddy 2.11.9 来自 A-NAS 软件源，另装了 `wireguard-tools`；互联网入口关闭（`/etc/a-nas/internet.env` 不存在），第一版暂缓（[决定](../decisions/2026-11-09-home-network-first.md)）。
 - AI 助手 V1：2026-11-19 由 `a-nas` 接管试用（[手册](../runbooks/enable-ai-assistant.md#从试用接管)），成员都能用。
 - 剪辑中心由 drop-in `montage-demo.conf` 只在本机打开（[手册](../runbooks/demo-videocut-center.md)；部署 #669 改名后的版本时按手册换成 `videocut-demo.conf`）；配乐分析[手动装](../runbooks/enable-videocut-music.md)，不随 release 发布。
+- 开发者 SSH 账号：2026-11-23 起 4 个（[手册](../runbooks/manage-developer-ssh-accounts.md)），开发者首次登录待核对。NAS 上的 sshd 规则还允许转发到任何地址：合并后按手册暂存新脚本、重跑 `setup`，改为只能转发到 NAS 本机。
 - 照片打分模块以脚本装在本机（11-13 安装，12-01 更新，打分库版本 6，[手册](../runbooks/install-and-remove-photo-scoring.md)）。
 - 美学打分模型只供内部验收，单独装包（[美学打分](../architecture/photo-ai.md#美学打分)）；相册还没有调用它。
 - 手机直连热点：装有 `a-nas-hotspot-radio`；热点证书来自 Let's Encrypt，每天检查续期（[手册](../runbooks/prepare-experimental-nas-hotspot-radio.md#热点证书)）。
@@ -52,5 +53,5 @@
 8. 设备镜像：用存档密钥构建正式镜像，按[手册](../runbooks/build-device-image.md)写到真机试点；实验 NAS 改用镜像以 AI 助手 V1 验收通过为前提。
 9. 剪辑中心：按 PRD v3 改版 Venus（[#689](https://github.com/zhongwater123/A-NAS/issues/689)，[ADR 0041](../adr/0041-edit-venus-films-on-one-timeline-per-project.md)）；契约、外壳与 M7-1 样板已就绪（[#694](https://github.com/zhongwater123/A-NAS/issues/694)、[#695](https://github.com/zhongwater123/A-NAS/issues/695)、[#699](https://github.com/zhongwater123/A-NAS/issues/699)），下一步按[约定](../../web/src/videocut/AGENTS.md)分模块做；接好生成、导出前勿用它部署实验 NAS（[原因](../architecture/videocut-center.md#venus-改版的网页结构)）；allin1 版权待议。
 10. 共享工作区：实机验收 M1（共享页面与 agent 修改），再做 M2 的批注与版本对比（[规格](../specs/shared-workspace.md)）。
-11. 墨水屏第一批（配对、客厅待办屏）：已实现，PR [#688](https://github.com/zhongwater123/A-NAS/pull/688) 审查中，待定项收进 [ADR 0042](../adr/0042-let-eink-screens-read-their-picture-with-device-tokens-the-family-service-keeps.md)（proposed）；下一步在实验 NAS 上用真屏跑一遍（[规格](../specs/eink-screens.md)，#503；定位与上线清单 #687）。
+11. 墨水屏第一批（配对、客厅待办屏）：已合入（[#688](https://github.com/zhongwater123/A-NAS/pull/688)），早上的“今天”一页在 [#707](https://github.com/zhongwater123/A-NAS/pull/707) 审查中，待定项在 [ADR 0042](../adr/0042-let-eink-screens-read-their-picture-with-device-tokens-the-family-service-keeps.md)（proposed）；下一步在实验 NAS 上用真屏跑一遍（[规格](../specs/eink-screens.md)，#503，上线清单 #687）。
 12. 后续能力：外部备份（[#27](https://github.com/zhongwater123/A-NAS/issues/27)，依赖 USB 存储 [#25](https://github.com/zhongwater123/A-NAS/issues/25) 或第二块硬盘）；账号数据导出（[#26](https://github.com/zhongwater123/A-NAS/issues/26)）；运行中热插拔与自动恢复；把密码校验与会话签发移到 Host Agent（[#98](https://github.com/zhongwater123/A-NAS/issues/98) 的 E01）。

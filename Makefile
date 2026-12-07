@@ -518,8 +518,12 @@ app-docker-test:
 
 # Installs the release with apt from a signed repository into a disposable
 # Debian 13 systemd container, then upgrades, rolls back and upgrades again;
-# needs Docker, Go and the image from scripts/build-system-test-image.sh.
-system-test: packages
+# needs Docker, Go and the image from scripts/build-system-test-image.sh. The
+# image is checked first: a wrong one fails at once, not after the packages
+# are built, while the shared dev server's gate holds every slot.
+system-test:
+	scripts/check-system-test-env.sh --image $(SYSTEM_TEST_IMAGE)
+	@$(MAKE) --no-print-directory packages
 	scripts/system-test.sh $(SYSTEM_TEST_IMAGE)
 
 # The A-NAS archive key's procedures with a throwaway key: two machines sign

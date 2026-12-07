@@ -47,6 +47,10 @@ type Ask struct {
 	Pressed bool
 	// Poll is how often this screen asks during the day; zero means DayPoll.
 	Poll time.Duration
+	// Turn is when the picture changes by the clock alone, such as the
+	// morning page giving way to the board; zero for none. A screen due to
+	// ask later than that asks then instead.
+	Turn time.Time
 }
 
 // Decision is the answer to an Ask.
@@ -66,6 +70,9 @@ func Decide(ask Ask) Decision {
 		poll = DayPoll
 	}
 	next := ask.Now.Add(poll).Truncate(time.Second)
+	if ask.Turn.After(ask.Now) && ask.Turn.Before(next) {
+		next = ask.Turn
+	}
 	if quiet(ask.Now) || quiet(next) {
 		next = morningAfter(ask.Now)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -152,23 +153,74 @@ func TestPack(t *testing.T) {
 	}
 }
 
-// TestDrawBoardSample writes a sample when asked, to look at by eye:
-// EINK_SAMPLE=/tmp/board.pgm go test ./internal/eink -run Sample.
+// TestDrawBoardSample writes samples when asked, to look at by eye:
+// EINK_SAMPLE=/tmp/board.pgm go test ./internal/eink -run Sample writes the
+// board there and the morning page next to it, as /tmp/board-morning.pgm.
 func TestDrawBoardSample(t *testing.T) {
 	path := os.Getenv("EINK_SAMPLE")
 	if path == "" {
 		t.Skip("set EINK_SAMPLE to write a sample picture")
 	}
 	f := fonts(t)
-	picture := f.Board([]Row{
+	board := f.Board([]Row{
 		{Text: "交停车费", When: "已过期 3 天", Urgent: true},
 		{Text: "一件医疗的事", When: "明天截止"},
 		{Text: "交电费", When: "还有 5 天"},
 	}, 2, "都处理完了", "buried", time.Now())
-	var pgm bytes.Buffer
-	pgm.WriteString("P5\n800 480\n255\n")
-	pgm.Write(picture.Pix)
-	if err := os.WriteFile(path, pgm.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
+	morning := f.Morning(MorningPage{Date: "12月22日", Weekday: "周二", Term: "冬至",
+		Lines: []string{"交停车费 已过期 3 天", "另有 4 件待办"}, Urgent: true,
+		Yesterday: "办完交燃气费，新来 1 件"}, "9:00 后换回待办", "buried", time.Now())
+	for file, picture := range map[string]*image.Gray{path: board, strings.TrimSuffix(path, ".pgm") + "-morning.pgm": morning} {
+		var pgm bytes.Buffer
+		pgm.WriteString("P5\n800 480\n255\n")
+		pgm.Write(picture.Pix)
+		if err := os.WriteFile(file, pgm.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMorningPicture(t *testing.T) {
+	f := fonts(t)
+	now := time.Date(2026, 12, 22, 7, 0, 0, 0, time.Local)
+	page := MorningPage{Date: "12月22日", Weekday: "周二", Term: "冬至", Lines: []string{"续车险 已过期 1 天", "另有 4 件待办"},
+		Urgent: true, Yesterday: "办完交燃气费，新来 1 件"}
+	picture := f.Morning(page, "9:00 后换回待办", "buried", now)
+	// The solar term sits in a black tag at the top right of the left column.
+	if tag := image.Rect(leftWidth-margin-40, 30, leftWidth-margin-4, 60); blackIn(picture, tag) < tag.Dx()*tag.Dy()/2 {
+		t.Error("the solar term's tag is missing")
+	}
+	// The urgent first line is white on black; the second black on white.
+	first := image.Rect(margin, morningLineTop+8, leftWidth-margin, morningLineTop+morningLinePitch-16)
+	if black, all := blackIn(picture, first), first.Dx()*first.Dy(); black < all*3/4 {
+		t.Errorf("the urgent line has %d of %d pixels black", black, all)
+	}
+	second := image.Rect(margin, morningLineTop+morningLinePitch+4, leftWidth-margin, morningLineTop+2*morningLinePitch-12)
+	if black, all := blackIn(picture, second), second.Dx()*second.Dy(); black == 0 || black > all/3 {
+		t.Errorf("the second line has %d of %d pixels black", black, all)
+	}
+	if blackIn(picture, image.Rect(margin, morningYesterday-30, leftWidth-margin, morningYesterday+8)) == 0 {
+		t.Error("the yesterday line is missing")
+	}
+	if bytes.Equal(Pack(picture), Pack(f.Morning(page, "9:00 后换回待办", "buried", now.Add(time.Minute)))) {
+		t.Error("the time of the update is not on the picture")
+	}
+	// Lines too long at the smallest size end in “…” inside the left column.
+	long := MorningPage{Date: "12月22日", Weekday: "周二",
+		Lines:     []string{"一二三四五六七八九十 已过期 365 天，再加二十个字也放不下的说明", "另有 4 件待办"},
+		Yesterday: "办完一二三四五六七八九十，新来 99 件，还有更多更多更多更多的字"}
+	right := leftWidth - margin
+	for _, area := range []image.Rectangle{
+		image.Rect(right+1, morningLineTop, leftWidth, morningLineTop+morningLinePitch),
+		image.Rect(right+1, morningYesterday-32, leftWidth, morningYesterday+8),
+	} {
+		if n := blackIn(f.Morning(long, "9:00 后换回待办", "sleep", now), area); n != 0 {
+			t.Errorf("a long line runs past the left column: %d black pixels in %v", n, area)
+		}
+	}
+	plain := page
+	plain.Term = ""
+	if blackIn(f.Morning(plain, "9:00 后换回待办", "buried", now), image.Rect(leftWidth-margin-40, 30, leftWidth-margin-4, 60)) != 0 {
+		t.Error("a day without a solar term still has a tag")
 	}
 }

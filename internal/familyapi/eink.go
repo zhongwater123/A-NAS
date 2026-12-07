@@ -1,7 +1,9 @@
 package familyapi
 
 import (
+	"context"
 	"errors"
+	"image"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -172,24 +174,23 @@ func (h *handler) deviceNext(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	todos, err := h.store.ScreenTodos(r.Context())
+	now := h.store.Now()
+	content, err := h.content(r.Context(), now)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	now := h.store.Now()
-	board := family.TodoBoard(todos, h.store.Today())
-	key := board.Key() + ":bw"
+	key := content.key + ":bw"
 	query := r.URL.Query()
 	shown, dirty, pressed := deviceAsk(query)
 	decision := eink.Decide(eink.Ask{
 		Now: now, Known: screen.SeenAt != nil, Shown: shown, Current: key, Dirty: dirty, Pressed: pressed,
-		Poll: time.Duration(screen.PollMinutes) * time.Minute,
+		Poll: time.Duration(screen.PollMinutes) * time.Minute, Turn: content.turn,
 	})
 	answer := deviceAnswer{Action: decision.Action, Reason: decision.Reason, Key: key, Bar: BarPath,
 		ServerTime: now.Format(deviceTime), NextAt: decision.NextAt.Format(deviceTime)}
 	if decision.Action == eink.ActionFull {
-		answer.Bin = PicturePath + "?h=" + board.Key()
+		answer.Bin = PicturePath + "?h=" + content.key
 	}
 	// What the screen shows is what it said: told to redraw, it has not
 	// drawn anything until it fetched the picture, which may still fail. Its
@@ -265,19 +266,62 @@ func (h *handler) devicePicture(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	todos, err := h.store.ScreenTodos(r.Context())
+	now := h.store.Now()
+	content, err := h.content(r.Context(), now)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	board := family.TodoBoard(todos, h.store.Today())
-	rows := make([]eink.Row, len(board.Rows))
-	for i, row := range board.Rows {
-		rows[i] = eink.Row{Text: row.Text, When: row.When, Urgent: row.Urgent}
-	}
-	picture := eink.Pack(f.Board(rows, board.More, family.BoardEmpty, board.Pet, h.store.Now()))
-	w.Header().Set("X-Content-Hash", board.Key())
+	picture := eink.Pack(content.draw(f, now))
+	w.Header().Set("X-Content-Hash", content.key)
 	writePicture(w, picture)
+}
+
+// screenContent is what a screen shows at a moment: its key, how to draw
+// it, and when it changes by the clock alone.
+type screenContent struct {
+	key  string
+	draw func(*eink.Fonts, time.Time) *image.Gray
+	turn time.Time
+}
+
+// morningTurn is written at the bottom of the morning page.
+var morningTurn = strconv.Itoa(family.MorningUntil) + ":00 后换回待办"
+
+// content is the morning page from MorningFrom until MorningUntil, which
+// it gives way to the board at, and the board the rest of the day
+// (docs/specs/eink-screens.md, “早上的今天一页”).
+func (h *handler) content(ctx context.Context, now time.Time) (screenContent, error) {
+	todos, err := h.store.ScreenTodos(ctx)
+	if err != nil {
+		return screenContent{}, err
+	}
+	board := family.TodoBoard(todos, h.store.Today())
+	if family.InMorning(now) {
+		yesterday, err := h.store.ScreenYesterday(ctx)
+		if err != nil {
+			return screenContent{}, err
+		}
+		page := family.Morning(board, yesterday, h.store.Today())
+		return screenContent{
+			key: page.Key(),
+			draw: func(f *eink.Fonts, at time.Time) *image.Gray {
+				return f.Morning(eink.MorningPage{Date: page.Date, Weekday: page.Weekday, Term: page.Term,
+					Lines: page.Lines, Urgent: page.Urgent, Yesterday: page.Yesterday}, morningTurn, page.Pet, at)
+			},
+			turn: time.Date(now.Year(), now.Month(), now.Day(), family.MorningUntil, 0, 0, 0, now.Location()),
+		}, nil
+	}
+	return screenContent{
+		key: board.Key(),
+		draw: func(f *eink.Fonts, at time.Time) *image.Gray {
+			rows := make([]eink.Row, len(board.Rows))
+			for i, row := range board.Rows {
+				rows[i] = eink.Row{Text: row.Text, When: row.When, Urgent: row.Urgent}
+			}
+			return f.Board(rows, board.More, family.BoardEmpty, board.Pet, at)
+		},
+	}, nil
 }
 
 // deviceBar draws the offline bar with the time of this question, which the

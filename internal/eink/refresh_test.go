@@ -39,6 +39,10 @@ func TestDecide(t *testing.T) {
 			ActionFull, ReasonChanged, at(28, 7, 15)},
 		{"the last ask of the day lands on the morning", Ask{Now: at(27, 21, 50), Known: true, Shown: shown, Current: shown},
 			ActionNone, ReasonSame, at(28, 7, 0)},
+		{"the morning page gives way to the board at nine", Ask{Now: at(28, 8, 50), Known: true, Shown: shown, Current: shown, Turn: at(28, 9, 0)},
+			ActionNone, ReasonSame, at(28, 9, 0)},
+		{"a turn past the next question changes nothing", Ask{Now: at(28, 8, 30), Known: true, Shown: shown, Current: shown, Turn: at(28, 9, 0)},
+			ActionNone, ReasonSame, at(28, 8, 45)},
 		{"a screen's own poll", Ask{Now: at(27, 10, 0), Known: true, Shown: shown, Current: shown, Poll: time.Minute},
 			ActionNone, ReasonSame, at(27, 10, 1)},
 	} {

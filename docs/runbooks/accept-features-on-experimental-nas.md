@@ -1,7 +1,7 @@
 # 在实验 NAS 上验收已部署的功能
 
 状态：draft
-更新时间：2026-12-02
+更新时间：2026-12-06
 
 ## 目的
 
@@ -36,6 +36,7 @@
 - 缩略图与预览：HEIC/HEIF 照片可以预览，视频有缩略图（[调查](../investigations/2026-10-14-file-media-previews.md)）；重访视频较多的文件夹时缩略图直接出现，重启产品服务后不重新生成（[缓存调查](../investigations/2026-10-14-file-preview-cache.md)）。
 - 列表跟随当前文件夹（#264）：在几个文件夹与空间之间快速来回点击，列表始终是最后打开的文件夹；在子文件夹中重命名一个条目，它留在原处（[调查](../investigations/2026-10-26-file-listing-navigation-race.md)）。
 - 回收站与对账（#164）：一人在共享空间反复列目录，另一人删除并恢复带子文件夹的文件夹，恢复成功、子条目不变（[调查](../investigations/2026-10-21-stale-reconcile-scan-rewrote-trash-rows.md#后续工作)）。
+- 回收站恢复后原 Windows SMB 会话的可见性（#9）：按 [v1.0.1 实机验收](provision-v1.0.1-experimental-storage.md#功能验收)执行，结果写入[目录租约调查](../investigations/2026-11-30-smb-directory-cache-after-web-restore.md)。
 - 按范围对账（#167）：按[调查的后续工作](../investigations/2026-10-21-whole-space-reconcile-scale.md#后续工作)记录大空间列目录的耗时，核对经 SMB 改名后的打开、影视中心的扫描间隔与复制大文件夹时的其他操作。
 - 会话：本机屏幕退出并重新登录一次，之后跨夜和重启仍保持登录；局域网浏览器登录满 12 小时后回到登录页并提示“登录已过期”（[调查](../investigations/2026-10-09-local-console-disconnected-after-session-expiry.md)）。
 - 会话只在登录时的客户端上有效（#205）：局域网浏览器重新登录一次、本机屏幕保持登录；打开一个应用的网页后桌面仍登录；CSP 下 PDF 预览、终端、VNAS、影视与音乐播放正常。
@@ -73,6 +74,7 @@
 - 超大图片（#265）：上传超出解码预算的图片（如 16384 × 16384 的 16 位 PNG）被拒绝并说明原因，相册服务没有因内存上限重启（[调查](../investigations/2026-10-26-photo-decode-memory-budget.md)）。
 - 视频（#146）：用 iPhone（HEVC、竖拍、实况 MOV）、安卓与摄像机的真实文件验收导入、封面、播放与转码负载。Catalog 已到第 13 次迁移，回滚到更早的 release 前须先彻底删除视频资产。
 - 向量索引（#411）：按[启用向量索引第 5 步](enable-vector-index.md#步骤)核对相册排序从索引读的结果与精确扫描一致（[读路径](../architecture/vector-index.md#读路径)）。
+- 向量索引的就绪判断：部署后运行一周，`journalctl -u 'anas-vectors@*'` 中每条 `Qdrant exited before it accepted connections` 之前都有同一次启动的 `Main process exited`，正常运行的 Qdrant 不再被判启动失败（[调查](../investigations/2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md)）。
 - 读文字（OCR 步骤 6）：按[实施方案](../architecture/photo-ocr.md)在实验 NAS 上验收，含 VNAS 用读出的文字回答（[助手的工具](../architecture/photo-ocr.md#助手的工具)）。
 
 ### 家庭中心
@@ -164,6 +166,10 @@ A、B 各用一个浏览器会话登录，B 是没有加入家庭中心的测试
 - 品杰一组：两个方案与第八版直连 Claude 的成片人工对比，记下差异（[规格](../specs/videocut-center.md#剪辑行为迁移)）。
 - 渲染时在相册播放一段需要转码的视频，播放不卡；记下 FFmpeg 切片的内存峰值（2026-11-20 到了 3 GiB 上限）。
 - 配乐分析按[手册](enable-videocut-music.md)第 5 步实测。
+
+### 共享工作区
+
+- 停止时结束 agent 的监听流（[调查](../investigations/2026-12-01-workspace-stop-held-by-mcp-listen-streams.md)）：至少一个 Claude Code 会话连着共享工作区时，升级或由设备所有者执行 `systemctl restart anas-workspace`。`journalctl -u anas-workspace` 中从 `Stopping` 到 `Stopped` 不到 1 秒，没有 `Failed with result`；`journalctl -u caddy` 在那一刻没有 `/api/v1/workspace/mcp` 的 `aborting with incomplete response`；重启后该会话仍能调用 `workspace_context`。
 
 ## 验证
 

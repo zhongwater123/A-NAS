@@ -36,6 +36,16 @@ aesthetic_role=(
 # pin_field FILE KEY: a field of a pin, failing when it is missing.
 pin_field() { jq -er --arg key "$2" '.[$key]' "$1"; }
 
+# file_matches FILE SIZE SHA256: FILE is there with this size and SHA-256.
+file_matches() {
+  [[ -f "$1" && "$(stat -c %s "$1")" == "$2" ]] &&
+    printf '%s  %s\n' "$3" "$1" | sha256sum --check --quiet - >/dev/null 2>&1
+}
+
+# file_matches_pin FILE MANIFEST: FILE is the one MANIFEST pins by size and
+# SHA-256.
+file_matches_pin() { file_matches "$1" "$(pin_field "$2" sizeBytes)" "$(pin_field "$2" sha256)"; }
+
 # package_name TEXT: TEXT as a Debian package name.
 package_name() { tr 'A-Z_' 'a-z-' <<<"$1"; }
 

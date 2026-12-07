@@ -178,7 +178,9 @@ func Run(ctx context.Context, config Config) error {
 			assistant.Serve(protocol.Assistant(store, config.Logger))
 			return &servedStore{Store: store, assistant: assistant}, nil
 		},
-		API:            func(store *servedStore) http.Handler { return protocol.New(store.Store, config.Logger) },
+		API: func(_ context.Context, store *servedStore) http.Handler {
+			return protocol.New(store.Store, config.Logger)
+		},
 		Remove:         func(store *servedStore) accountremoval.Remove { return RemoveAccount(store.Store) },
 		Upkeep:         func(ctx context.Context, store *servedStore) { store.Upkeep(ctx) },
 		UpkeepInterval: app.UpkeepInterval,

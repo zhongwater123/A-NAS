@@ -1,6 +1,6 @@
 # 开发环境
 
-更新时间：2026-11-26
+更新时间：2026-12-03
 
 日常编辑、Fake 预览与小范围测试优先在本机运行。完整门禁、race 测试、系统测试和长时间的评估默认放到[共享开发服务器](environments/shared-dev-server.md)；模型已在服务器上，或本机的空间、内存不足时，也把计算放到那里。
 
@@ -35,6 +35,7 @@
 | Windows Fake 预览与会话隔离 | [fake-preview](../../.agents/skills/fake-preview/SKILL.md) |
 | macOS Fake 预览 | [Colima 预览](environments/macos.md#fake-预览) |
 | 实验 NAS 身份、SSH 指纹、密钥和连接配置 | [SSH 运行手册](../runbooks/bootstrap-experimental-nas-ssh.md) |
+| 用开发者账号（`dev-<缩写>`）连接实验 NAS | [接入说明](experimental-nas-access.md) |
 | 暂存、安装和回滚实验 NAS 服务 | [实验存储运行手册](../runbooks/provision-v1.0.1-experimental-storage.md) |
 
 ## 关联
