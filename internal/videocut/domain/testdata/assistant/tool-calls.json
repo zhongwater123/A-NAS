@@ -1,5 +1,39 @@
 {
-  "about": "模型经 MCP 服务器调成片页工具（决策 2、10）：参数原样带上这一轮的 token（$token 换成登记时拿到的），回答一律是结果、不是错误。result 只列要核对的字段：status、final，以及 rejected 时 reasons 不为空、allowed 列出能用的参数。reply 是这一轮定下的回复（$messageId 换成登记时的消息 id），null 表示还没定局。剪辑服务（Go）与 MCP 服务器（Python）的测试都读这一份。",
+  "about": "模型经 MCP 服务器调成片页工具（决策 2、10）：参数原样带上这一轮的 token（$token 换成登记时拿到的），回答一律是结果、不是错误。MCP 服务器在剪辑服务的助手套接字上按 list 取工具表、按 path 调工具（{name} 是工具名，请求体就是模型写的参数）。result 只列要核对的字段：status、final，以及 rejected 时 reasons 不为空、allowed 列出能用的参数。reply 是这一轮定下的回复（$messageId 换成登记时的消息 id），null 表示还没定局。cases 在示例作品上跑；searches 是找片段的三种定局，要一个生成过的作品和检索替身（search 说替身怎么答：hits 有突出的窗口、nothing 没有突出的、unavailable 相册不可用），reply 只列要核对的字段。剪辑服务（Go）与 MCP 服务器（Python）的测试都读这一份。",
+  "list": "GET /v1/cut-tools",
+  "path": "POST /v1/cut-tools/{name}",
+  "searches": [
+    {
+      "why": "找到了：回复是候选组，带 group，标题就是搜索词",
+      "text": "找一段有鲸鱼的",
+      "search": "hits",
+      "calls": [
+        { "name": "find_shots", "arguments": { "token": "$token", "query": "鲸鱼" }, "result": { "status": "accepted", "final": true, "count": 2, "title": "鲸鱼" } }
+      ],
+      "reply": { "id": "$messageId", "kind": "results", "group": { "title": "鲸鱼" } },
+      "intent": "search"
+    },
+    {
+      "why": "素材里没有：没找到，定局",
+      "text": "找一段有鲸鱼的",
+      "search": "nothing",
+      "calls": [
+        { "name": "find_shots", "arguments": { "token": "$token", "query": "鲸鱼" }, "result": { "status": "none_found", "final": true } }
+      ],
+      "reply": { "id": "$messageId", "kind": "none_found" },
+      "intent": "search"
+    },
+    {
+      "why": "相册的检索不可用：搜索暂不可用，定局，不重试",
+      "text": "找一段有鲸鱼的",
+      "search": "unavailable",
+      "calls": [
+        { "name": "find_shots", "arguments": { "token": "$token", "query": "鲸鱼" }, "result": { "status": "unavailable", "final": true } }
+      ],
+      "reply": { "id": "$messageId", "kind": "search_unavailable" },
+      "intent": "search"
+    }
+  ],
   "cases": [
     {
       "why": "不支持：合并",

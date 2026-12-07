@@ -5,7 +5,9 @@ VideoCut fail where each side's own tests pass. These run the server with stand-
 (tests.test_companion_mcp.load) against a VideoCut on a socket of its own.
 """
 
+import json
 import unittest
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from tests import test_companion_mcp as companion_tests
@@ -72,6 +74,128 @@ class VideoCutToolTests(unittest.TestCase):
         self.assertIn("不合格", said)
         self.assertIn("jobId", said)
         self.assertNotIn("连不上", said)
+
+
+REPO = Path(__file__).resolve().parents[2]
+SAMPLES = REPO / "internal" / "videocut" / "domain" / "testdata" / "assistant" / "tool-calls.json"
+TABLE = REPO / "internal" / "videocut" / "domain" / "assistanttools.json"
+ROUND = "ab" * 16  # a round's token, as VideoCut gives one
+
+
+def substitute(value):
+    """The samples' arguments with a round's token and a query longer than any search takes."""
+    if isinstance(value, dict):
+        return {key: substitute(inner) for key, inner in value.items()}
+    if value == "$token":
+        return ROUND
+    if value == "$longQuery":
+        return "海" * 201
+    return value
+
+
+class _VideoCut:
+    """VideoCut's assistant socket for the film page's tools: the table, and a result for each call in turn."""
+
+    def __init__(self, case, module, table_status=200):
+        self.service = companion_tests._Companion(case, module, attribute="SOCKET")
+        self.received, self.answers = [], []
+        table = json.loads(TABLE.read_text(encoding="utf-8"))
+        listed = {"version": table["version"], "tools": [
+            {"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"], "readOnly": t["readOnly"]}
+            for t in table["tools"]]}
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self, status, body):
+                data = json.dumps(body, ensure_ascii=False).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                outer.received.append(("GET", self.path, None))
+                self.answer(table_status, listed if table_status == 200 else {"error": {"code": "assistant_unavailable"}})
+
+            def do_POST(self):
+                length = int(self.headers["Content-Length"])
+                outer.received.append(("POST", self.path, json.loads(self.rfile.read(length))))
+                self.answer(200, outer.answers.pop(0) if outer.answers else {"status": "round_over", "final": False, "message": "m"})
+
+            def log_message(self, *_):
+                pass
+
+        self.service.listen(Handler)
+
+
+class CutToolTests(unittest.TestCase):
+    """The film page's tools (#887 12e): listed from VideoCut's table, called with the arguments as written."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.module = videocut_server()
+        cls.samples = json.loads(SAMPLES.read_text(encoding="utf-8"))
+
+    def test_the_paths_are_the_shared_samples(self):
+        self.assertEqual(self.samples["list"], "GET " + self.module.CUT_LIST)
+        self.assertEqual(self.samples["path"], "POST " + self.module.CUT_CALL)
+
+    def test_the_table_is_listed_after_the_planning_tools(self):
+        videocut = _VideoCut(self, self.module)
+        tools = self.module.tools()
+        table = json.loads(TABLE.read_text(encoding="utf-8"))
+        names = [tool.name for tool in tools]
+        self.assertEqual(names, list(self.module.TOOLS) + [t["name"] for t in table["tools"]])
+        for tool, listed in zip(tools[len(self.module.TOOLS):], table["tools"], strict=True):
+            self.assertEqual(tool.input_schema, listed["inputSchema"])
+            self.assertEqual(tool.description, listed["description"])
+            self.assertIs(tool.annotations.readOnlyHint, True)
+        self.assertEqual(videocut.received, [("GET", self.module.CUT_LIST, None)])
+
+    def test_without_the_table_only_the_planning_tools_are_listed(self):
+        _VideoCut(self, self.module, table_status=503)
+        self.assertEqual([tool.name for tool in self.module.tools()], list(self.module.TOOLS))
+
+    def test_each_call_of_the_shared_samples_reaches_videocut_as_written_and_comes_back_a_result(self):
+        cases = self.samples["cases"] + self.samples["searches"]
+        self.assertTrue(any(c.get("search") == "hits" for c in cases))
+        for case in cases:
+            for call in case["calls"]:
+                with self.subTest(case=case["why"], tool=call["name"]):
+                    videocut = _VideoCut(self, self.module)
+                    want = call["result"]
+                    answer = {"status": want["status"], "final": want["final"], "message": f"{want['status']} 的意思"}
+                    if want["status"] == "rejected":
+                        answer.update(reasons=["kind 不在表里"], allowed=["kind", "token"])
+                    answer.update({key: want[key] for key in ("count", "title") if key in want})
+                    videocut.answers.append(answer)
+                    arguments = substitute(call["arguments"])
+                    result = self.module.call(call["name"], arguments)
+                    self.assertEqual(videocut.received, [("POST", self.module.CUT_CALL.format(name=call["name"]), arguments)])
+                    self.assertIs(result.is_error, False)
+                    self.assertEqual(result.structured_content["status"], want["status"])
+                    self.assertEqual(result.structured_content["final"], want["final"])
+                    said = result.content[0].text
+                    self.assertIn(answer["message"], said)
+                    if want["status"] == "rejected":
+                        self.assertIn("kind 不在表里", said)
+                        self.assertIn("token", said)
+                    if "title" in want:
+                        self.assertIn(want["title"], said)
+
+    def test_videocut_not_answering_is_a_result_that_says_to_stop(self):
+        result = self.module.call("reply", {"token": ROUND, "kind": "fallback"})
+        self.assertIs(result.is_error, False)
+        self.assertEqual(result.structured_content["status"], "unavailable")
+        self.assertIs(result.structured_content["final"], False)
+        self.assertIn("[SILENT]", result.content[0].text)
+
+    def test_a_name_that_is_no_path_is_refused_without_asking(self):
+        videocut = _VideoCut(self, self.module)
+        result = self.module.call("../rounds/claim", {"token": ROUND})
+        self.assertEqual(result.structured_content["status"], "rejected")
+        self.assertIs(result.is_error, False)
+        self.assertEqual(videocut.received, [])
 
 
 if __name__ == "__main__":

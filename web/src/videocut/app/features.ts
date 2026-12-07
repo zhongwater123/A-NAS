@@ -6,6 +6,7 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tansta
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { errorText } from "../../api/errorMessages";
+import { requestKey } from "../../api/requestKey";
 import { transferStore } from "../../transfers/store";
 import {
   type AssistantRating,
@@ -17,6 +18,7 @@ import {
   getTimeline,
   importSong,
   isPastImport,
+  leaveConversation,
   listCandidates,
   listImported,
   type Project,
@@ -35,6 +37,7 @@ import { awaitingReply, type ChatEntry, noHistory, useCutStore, useLocked } from
 import { type LocalImport, localImport, missingFiles, noneHere, useEntryOf } from "./localImport";
 import { downloadFilm } from "./media";
 import { useNav } from "./nav";
+import { usePageLeave } from "./resources";
 import { exportEnded, exportStarted, trackSearch, trackShot } from "./track";
 import { venusUpload } from "./venusUpload";
 import { keys, type SelectionChange, selected, selectionKey, useSetWork } from "./works";
@@ -408,6 +411,25 @@ export function useProjectFiles(work: Project) {
   };
 }
 
+/**
+ * The assistant's conversation of this opening of the film page goes when the
+ * page does (#887 12e, 决策 9): every sentence of the opening carried its name
+ * (useCutStore's opening), and leaving says so, once a sentence was sent. The
+ * server removes it after two hours unused anyway, should this not get through.
+ * A page the browser kept and shows again left its conversation already, so
+ * it takes a new name: its next sentence begins another conversation.
+ */
+export function useAssistantLeave(workId: string) {
+  const store = useCutStore();
+  usePageLeave(
+    () => {
+      if (store.get().chat.length === 0) return;
+      leaveConversation(workId, store.get().opening).catch(() => undefined);
+    },
+    () => store.set({ opening: requestKey() }),
+  );
+}
+
 // ASSISTANT_TIMEOUT is how long the page waits for a reply (M8-1): then the
 // request is given up, and the box is free again.
 export const ASSISTANT_TIMEOUT = 30_000;
@@ -438,7 +460,7 @@ export function useAssistant(workId: string) {
       const given = new AbortController();
       const timer = setTimeout(() => given.abort(), ASSISTANT_TIMEOUT);
       try {
-        const reply = await ask(workId, text, slot, given.signal);
+        const reply = await ask(workId, text, slot, store.get().opening, given.signal);
         add({ from: "assistant", reply });
         searched(reply);
         return reply;

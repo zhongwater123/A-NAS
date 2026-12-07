@@ -515,6 +515,10 @@ schemas:
         description: "With down: 结果不相关, 没找到想要的, 没听懂我的意思, 太慢, 其他."
         items: { type: string, enum: [irrelevant, not_found, misunderstood, too_slow, other] }
       text: { type: string, maxLength: 200, description: "说说你想要的, with down." }
+  VideoCutAssistantConversationId:
+    type: string
+    pattern: "^[A-Za-z0-9_-]{16,64}$"
+    description: "One opening of the film page, named by the page when it opens (a UUID will do): opaque, scoped to the caller and the project."
   VideoCutAssistantStatus:
     type: object
     additionalProperties: false

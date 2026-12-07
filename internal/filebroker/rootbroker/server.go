@@ -77,6 +77,12 @@ type Config struct {
 	// AssistantSockets holds each member's assistant socket, <username>.sock,
 	// which only root may connect to; empty turns the assistant off (ADR 0024).
 	AssistantSockets string
+	// AssistantPlanSockets holds each member's planning instance's socket,
+	// <username>.sock, which only root may connect to
+	// (anas-assistant-planapi@.socket). The film page's assistant asks it
+	// through the same gate, with the member's session (#887 12e); empty
+	// turns that off.
+	AssistantPlanSockets string
 	// AssistantTokens holds <username>.env with the instance's
 	// HERMES_DASHBOARD_SESSION_TOKEN, readable by root alone.
 	AssistantTokens string

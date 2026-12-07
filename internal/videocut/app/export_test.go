@@ -68,6 +68,14 @@ func KeepVenusEvents(t interface{ Cleanup(func()) }, n int) {
 	t.Cleanup(func() { maxVenusEventsKept = was })
 }
 
+// ShortenAssistantSearch makes 找片段 wait at most d for the photo
+// library's search until the test ends.
+func ShortenAssistantSearch(t interface{ Cleanup(func()) }, d time.Duration) {
+	was := assistantSearchTimeout
+	assistantSearchTimeout = d
+	t.Cleanup(func() { assistantSearchTimeout = was })
+}
+
 // SetRoom makes the store see room, or none, for what it writes.
 func (s *Store) SetRoom(room bool) {
 	s.admits = func(string, int64) (bool, error) { return room, nil }

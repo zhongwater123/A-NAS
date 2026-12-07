@@ -163,6 +163,9 @@ type AssistantConfig struct {
 	// (ai/assistant-spike/broker-spike), which runs the File Broker's executor
 	// of the assistant's changes in development; a NAS uses the File Broker.
 	SpikeBrokerSocket string `env:"ANAS_ASSISTANT_SPIKE_BROKER_SOCKET"`
+	// VideoCutPrompts holds VideoCut's prompts for the members' VNAS, the
+	// film page assistant's among them (#887 12e); the package installs them.
+	VideoCutPrompts string `env:"ANAS_ASSISTANT_VIDEOCUT_PROMPTS" envDefault:"/usr/lib/a-nas/assistant/videocut-prompts"`
 }
 
 // WebSearchConfig reaches the built-in SearXNG service (ADR 0030); the

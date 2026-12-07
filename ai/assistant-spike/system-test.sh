@@ -708,6 +708,67 @@ if "$real_runtime"; then
       test "$(systemctl is-active anas-assistant-plan@alice.service || true)" != active
     echo "INFO VideoCut planning: $(journalctl -u anas-videocut-planner.service -o cat --no-pager | tail -n 6 | tr '\n' ';' || true)"
   fi
+  # --- The film page's assistant (#887 12e, docs/architecture/venus-assistant.md 决策 2): alice
+  # says 撤销 on the sample's film page; the Product Service registers the round with VideoCut and
+  # hands the sentence to her planning instance through the File Broker's session gate; the
+  # scripted model calls the film page's reply tool with the round's token on VideoCut's
+  # assistant socket; the page gets the reply that tool settled. The round is kept with its
+  # timings and its tool call, and the sentence's conversation is not left in her VNAS history.
+  for _ in $(seq 1 90); do systemctl is-active --quiet anas-assistant-plan@alice.service || break; sleep 2; done
+  sessions_before=$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" | jq '.sessions | length' || true)
+  cut_from=$(date +%s.%N)
+  cut_reply=$(curl -sS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
+    -d '{"text":"撤销"}' -w '\n%{http_code}' "$api/api/v1/videocut/projects/sample/assistant" || true)
+  echo "INFO film page assistant: $(tr '\n' ' ' <<<"$cut_reply")"
+  check "her sentence on the film page gets the reply the tool settled" \
+    jq -e '.kind == "guide" and .category == "undo" and (.id | startswith("message:"))' <<<"$(head -n 1 <<<"$cut_reply")"
+  check "it was asked of her planning instance" \
+    test "$(systemctl show -p ActiveEnterTimestampMonotonic --value anas-assistant-plan@alice.service)" != 0
+  # shellcheck disable=SC2016 # $from is jq's
+  cut_tools=$(jq -sc --argjson from "$cut_from" '[.[] | select(.t >= $from and .cut and (.review | not)) | .tools[]] | unique' \
+    /var/log/fake-model.jsonl || true)
+  echo "INFO film page assistant: tools offered: $cut_tools"
+  check "the model was offered the film page's tools from VideoCut's table" \
+    jq -e 'index("mcp__videocut__find_shots") and index("mcp__videocut__shot_info") and index("mcp__videocut__reply")' <<<"$cut_tools"
+  cut_export() {
+    ANAS_VIDEOCUT_ROOT="$data/videocut" setpriv --reuid=a-nas-videocut --regid=a-nas-videocut --clear-groups \
+      /usr/lib/a-nas/anas-api videocut-export "$1" 2>/dev/null || true
+  }
+  # The timings are JSON in a CSV cell, its quotes doubled: the keys are looked for as words.
+  cut_kept() { cut_export assistant-messages | grep -F guide:undo | tail -n 1 | grep -F connected | grep -qF toolArrived; }
+  cut_called() { cut_export assistant-tool-calls | grep -F ',reply,' | grep -F ',accepted,true,' | grep -qvF token; }
+  check "VideoCut kept the round with its timings, the moments anas-api gave among them" cut_kept
+  check "and its tool call, the token left out" cut_called
+  # Its conversation stays while the background review may run (150 s, 正常复盘).
+  for _ in $(seq 1 100); do
+    [[ "$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" | jq '.sessions | length' || true)" == "$sessions_before" ]] && break
+    sleep 2
+  done
+  check "the sentence's conversation is not left in her VNAS history" \
+    test "$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" | jq '.sessions | length' || true)" = "$sessions_before"
+  # One opening of the film page (决策 9): two sentences named for it are one conversation of hers,
+  # the second cut back so the model is given it alone (were the first left in, the scripted model
+  # would see its tool call and answer no tool); leaving the page removes the conversation.
+  opening=0123456789abcdef0123456789abcdef
+  ask_opening() {
+    curl -sS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
+      -d "{\"text\":\"撤销\",\"conversationId\":\"$opening\"}" "$api/api/v1/videocut/projects/sample/assistant" || true
+  }
+  cut_titled() { curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" | jq '[.sessions[] | select(.title | startswith("成片页助手"))] | length' || true; }
+  opening_from=$(date +%s.%N)
+  opening_replies="$(ask_opening)$(ask_opening)"
+  echo "INFO film page assistant, one opening: $opening_replies"
+  check "both sentences of one opening get the reply the tool settled" \
+    jq -es 'length == 2 and all(.[]; .kind == "guide" and .category == "undo")' <<<"$opening_replies"
+  check "they are one conversation of hers while the page is open" test "$(cut_titled)" = 1
+  # shellcheck disable=SC2016 # $from is jq's
+  check "each sentence was given to the model alone" jq -es --argjson from "$opening_from" \
+    '[.[] | select(.t >= $from and .cut and (.review | not) and .decision.tool != null)] | length == 2 and all(.[]; .messages == 2)' \
+    /var/log/fake-model.jsonl
+  check "leaving the film page is taken" test "$(status_of -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -X DELETE \
+    "$api/api/v1/videocut/projects/sample/assistant/conversations/$opening")" = 204
+  for _ in $(seq 1 45); do [[ "$(cut_titled)" == 0 ]] && break; sleep 2; done
+  check "and her conversation of that opening goes" test "$(cut_titled)" = 0
 fi
 
 # --- The layout, for comparison with the spike's (layout-acl.sh in both).

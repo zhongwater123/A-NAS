@@ -525,7 +525,16 @@
       a group of beats, a question about a shot, answered with its facts, or a fixed reply. slot is the shot selected,
       or the one under the playhead when none is (M8-5). Nothing changes until the page makes an edit. Searching that
       does not work now is still 200, of kind search_unavailable; 503 is VideoCut, or the assistant's model, being out of
-      reach for now (assistant_unavailable when it is the model).
+      reach for now (assistant_unavailable when it is the model). conversationId names this opening of the film page:
+      the page makes it when the page opens and sends it with each sentence of the opening. It is opaque, scoped to the
+      caller and the project: the server keeps a conversation of the member's model for each, never using the value
+      itself as one, and the same value on another project is another opening. The opening's sentences are turns of
+      that conversation, each asked alone. Two sentences of one opening are answered one after the other: the second
+      waits for the first within its own time, and answers 503 when that runs out. The conversation is removed when the
+      page leaves (deleteVideoCutAssistantConversation). One left unused for two hours may be removed from then on: not
+      at a set time, but while the caller is signed in, or with the first sentence of their next opening; so is the
+      least recently used of a caller's openings past eight.
+      Without it, the sentence is a conversation of its own.
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true
@@ -538,11 +547,29 @@
             properties:
               text: { type: string, minLength: 1, maxLength: 500 }
               slot: { type: integer, minimum: 1 }
+              conversationId: { $ref: "../components/videocut.yaml#/schemas/VideoCutAssistantConversationId" }
     responses:
       "200": { description: The reply, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutAssistantReply" } } } }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}:
+  delete:
+    operationId: deleteVideoCutAssistantConversation
+    description: >-
+      The page left the film page: the assistant's conversation of that opening is removed from the member's model, a
+      sentence of the opening still under way stopped first. One already removed, never begun, or of a project no longer
+      there answers the same: the conversation is the caller's, not the project's. The page sends it as it leaves, so
+      it may outlive the page. 404 is only VideoCut being off (getVideoCut).
+    parameters:
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
+      - { name: conversationId, in: path, required: true, description: "The opening, as its sentences named it.", schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutAssistantConversationId" } }
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+    responses:
+      "204": { description: "Removed, or nothing to remove." }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating:
   post:

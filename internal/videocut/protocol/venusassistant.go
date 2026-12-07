@@ -7,6 +7,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/apiroute"
 	"github.com/zhongwater123/A-NAS/internal/httpjson"
+	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
@@ -28,18 +29,99 @@ const maxAssistantRequest = 16 << 10
 // internalRoutes are the rounds' operations, under InternalPrefix.
 func (h *handler) internalRoutes() map[string]route {
 	return map[string]route{
-		"POST /assistant/rounds":     h.registerRound,
-		"POST /assistant/rounds/end": h.endRound,
+		"POST /assistant/rounds":       h.registerRound,
+		"POST /assistant/rounds/end":   h.endRound,
+		"POST /assistant/rounds/reply": h.roundReply,
+		// The film page's openings' conversations (决策 9).
+		"POST /assistant/conversations":        h.keepConversation,
+		"POST /assistant/conversations/list":   h.listConversations,
+		"POST /assistant/conversations/forget": h.forgetConversation,
+		"POST /assistant/conversations/left":   h.leftConversation,
 	}
+}
+
+// leftConversation is anas-api's note that the page left an opening whose
+// conversation it could not remove then (ForgetConversationRequest's form).
+func (h *handler) leftConversation(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request ForgetConversationRequest
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	if err := h.store.LeaveAssistantConversation(r.Context(), user.ID, request.StoredSessionID); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// KeepConversationRequest is anas-api's note of an opening's conversation:
+// begun, or used again.
+type KeepConversationRequest struct {
+	ProjectID       string `json:"projectId"`
+	ConversationID  string `json:"conversationId"`
+	StoredSessionID string `json:"storedSessionId"`
+}
+
+func (h *handler) keepConversation(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request KeepConversationRequest
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	if err := h.store.KeepAssistantConversation(r.Context(), user.ID, request.ProjectID, request.ConversationID, request.StoredSessionID); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ConversationList is the member's openings' conversations, the least
+// recently used first.
+type ConversationList struct {
+	Items []app.AssistantConversation `json:"items"`
+}
+
+func (h *handler) listConversations(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request struct{}
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	items, err := h.store.AssistantConversations(r.Context(), user.ID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, ConversationList{Items: items})
+}
+
+// ForgetConversationRequest is anas-api's note that it removed an opening's
+// conversation from the instance.
+type ForgetConversationRequest struct {
+	StoredSessionID string `json:"storedSessionId"`
+}
+
+func (h *handler) forgetConversation(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request ForgetConversationRequest
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	if err := h.store.ForgetAssistantConversation(r.Context(), user.ID, request.StoredSessionID); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *handler) assistantStatus(w http.ResponseWriter, r *http.Request, _ accounts.User) {
 	httpjson.Write(w, http.StatusOK, h.store.AssistantStatus(r.Context()))
 }
 
+// askRequest is the page's sentence; Conversation names the opening of the
+// film page it was said in, which anas-api keeps a conversation for
+// (AskAssistant), VideoCut none.
 type askRequest struct {
-	Text string `json:"text"`
-	Slot *int   `json:"slot,omitempty"`
+	Text         string `json:"text"`
+	Slot         *int   `json:"slot,omitempty"`
+	Conversation string `json:"conversationId,omitempty"`
 }
 
 func (h *handler) askAssistant(w http.ResponseWriter, r *http.Request, user accounts.User) {
@@ -62,6 +144,18 @@ func (h *handler) rateAssistantReply(w http.ResponseWriter, r *http.Request, use
 	}
 	if err := h.store.RateAssistantReply(r.Context(), user.ID, r.PathValue("projectID"), r.PathValue("messageID"), rating); err != nil {
 		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// leaveAssistant is the page leaving the film page: VideoCut holds no
+// conversation of the assistant's (anas-api does, LeaveAssistant), so there
+// is nothing to remove once the name is checked. A project that is gone
+// answers the same: the conversation was the member's, not the project's.
+func (h *handler) leaveAssistant(w http.ResponseWriter, r *http.Request, _ accounts.User) {
+	if !conversationPattern.MatchString(r.PathValue("conversationID")) {
+		httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -92,11 +186,32 @@ func (h *handler) registerRound(w http.ResponseWriter, r *http.Request, user acc
 
 // EndRoundRequest is anas-api's request to end a round
 // (domain/testdata/assistant/end-round.json): finished once the model ended
-// its turn, or unavailable with the reason it could not be used.
+// its turn, or unavailable with the reason it could not be used; with when
+// it reached the member's instance and handed it the prompt (T1, T2).
 type EndRoundRequest struct {
-	Token   string `json:"token"`
-	Outcome string `json:"outcome"`
-	Reason  string `json:"reason,omitempty"`
+	Token   string                   `json:"token"`
+	Outcome string                   `json:"outcome"`
+	Reason  string                   `json:"reason,omitempty"`
+	Timings app.AssistantClientTimes `json:"timings,omitzero"`
+}
+
+// RoundReplyRequest is anas-api's request for a round as it stands
+// (domain/testdata/assistant/round-reply.json), after each tool call.
+type RoundReplyRequest struct {
+	Token string `json:"token"`
+}
+
+func (h *handler) roundReply(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request RoundReplyRequest
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	state, err := h.store.AssistantRoundReply(r.Context(), user.ID, request.Token)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, state)
 }
 
 func (h *handler) endRound(w http.ResponseWriter, r *http.Request, user accounts.User) {
@@ -108,7 +223,7 @@ func (h *handler) endRound(w http.ResponseWriter, r *http.Request, user accounts
 		httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")
 		return
 	}
-	ended, err := h.store.EndAssistantRound(r.Context(), user.ID, request.Token, request.Outcome == "finished", request.Reason)
+	ended, err := h.store.EndAssistantRound(r.Context(), user.ID, request.Token, request.Outcome == "finished", request.Reason, request.Timings)
 	if err != nil {
 		h.fail(w, r, err)
 		return

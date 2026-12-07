@@ -27,6 +27,17 @@ type AssistantConn struct {
 // the member signed in on the context's session. fresh asks for a new login,
 // when the instance refused the last token.
 func (c *Client) ConnectAssistant(ctx context.Context, fresh bool) (*AssistantConn, error) {
+	return c.connectAssistant(ctx, "", fresh)
+}
+
+// ConnectAssistantPlan is ConnectAssistant to the member's planning
+// instance, which the film page's assistant asks (#887 12e): by the same
+// session and the same rules.
+func (c *Client) ConnectAssistantPlan(ctx context.Context, fresh bool) (*AssistantConn, error) {
+	return c.connectAssistant(ctx, wire.AssistantPlanChannel, fresh)
+}
+
+func (c *Client) connectAssistant(ctx context.Context, channel string, fresh bool) (*AssistantConn, error) {
 	token := accountid.SessionToken(ctx)
 	if token == "" {
 		return nil, fmt.Errorf("%w: no session for the assistant", wire.ErrUnavailable)
@@ -39,7 +50,7 @@ func (c *Client) ConnectAssistant(ctx context.Context, fresh bool) (*AssistantCo
 	control := connection.(*net.UnixConn)
 	stop := context.AfterFunc(ctx, func() { _ = control.Close() })
 	defer stop()
-	if err := wire.WriteMessage(control, wire.Request{Token: token, Op: wire.OpAssistant, Fresh: fresh}, nil); err != nil {
+	if err := wire.WriteMessage(control, wire.Request{Token: token, Op: wire.OpAssistant, Fresh: fresh, Channel: channel}, nil); err != nil {
 		_ = control.Close()
 		return nil, fmt.Errorf("%w: %v", wire.ErrUnavailable, err)
 	}

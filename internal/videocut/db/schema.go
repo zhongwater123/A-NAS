@@ -798,5 +798,61 @@ INSERT INTO venus_proxies(project_id, asset_id, object_id, added_at)
 `, Down: `
 DROP TABLE venus_proxies;
 `},
+		// The film page's assistant on the member's planning instance (#887
+		// 12e): when each part of a round happened, as milliseconds after it
+		// was registered (timings_json, kept once it ends: AssistantTimings),
+		// and every tool call of a round, with its arguments without the
+		// token, what it answered and when it came and went. Phoenix is not
+		// used (the user's decision of 12-07); these stand in for it. A
+		// sentence's calls go with it. Going back forgets them.
+		{Up: `
+ALTER TABLE assistant_messages ADD COLUMN timings_json TEXT NOT NULL DEFAULT '{}';
+CREATE TABLE assistant_tool_calls (
+    message_id TEXT NOT NULL REFERENCES assistant_messages(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    arguments_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    final INTEGER NOT NULL CHECK (final IN (0, 1)),
+    arrived_at TEXT NOT NULL,
+    returned_at TEXT NOT NULL,
+    PRIMARY KEY (message_id, seq)
+);
+`, Down: `
+DROP TABLE assistant_tool_calls;
+ALTER TABLE assistant_messages DROP COLUMN timings_json;
+`},
+		// The film page's openings (#887 12e, 决策 9): which conversation of
+		// the member's planning instance anas-api keeps for an opening the
+		// page named (its conversationId, opaque, scoped to the member and the
+		// project), and when it was last used, so that one a restart forgot,
+		// or one left unused, is removed at the member's next sentence
+		// (ADR 0024 decision 10: anas-api reaches the instance only with the
+		// member's session). Kept by the member's account, not the project:
+		// the conversation is the member's, and goes with the account.
+		// Going back forgets them.
+		{Up: `
+CREATE TABLE assistant_conversations (
+    owner_user_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    stored_session_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    used_at TEXT NOT NULL,
+    PRIMARY KEY (owner_user_id, project_id, conversation_id)
+);
+CREATE INDEX assistant_conversations_by_owner ON assistant_conversations(owner_user_id, used_at);
+`, Down: `
+DROP TABLE assistant_conversations;
+`},
+		// When the page left an opening whose conversation could not be
+		// removed then (the member signed out, the instance held it): the
+		// member's next sentence removes it, however recently it was used
+		// (#945 review). Going back forgets it.
+		{Up: `
+ALTER TABLE assistant_conversations ADD COLUMN left_at TEXT;
+`, Down: `
+ALTER TABLE assistant_conversations DROP COLUMN left_at;
+`},
 	},
 }
