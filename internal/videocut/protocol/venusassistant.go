@@ -73,6 +73,21 @@ func (h *handler) rateAssistantReply(w http.ResponseWriter, r *http.Request, use
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// leaveAssistant is the page leaving the film page of owner's project: VideoCut
+// keeps no conversation of the assistant's (anas-api does, LeaveAssistant),
+// so there is nothing to remove once the project and the name are checked.
+func (h *handler) leaveAssistant(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	if !conversationPattern.MatchString(r.PathValue("conversation")) {
+		httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")
+		return
+	}
+	if _, err := h.store.VenusProject(r.Context(), user.ID, r.PathValue("projectID")); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // RegisterRoundRequest is anas-api's request to register a round
 // (domain/testdata/assistant/register-round.json): the page's project, text
 // and slot, and the versions it runs the model with.

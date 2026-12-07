@@ -32,6 +32,11 @@ type modelStandIn struct {
 	asked     int
 	account   string
 	settled   bool
+	left      []string
+}
+
+func (m *modelStandIn) Leave(_ context.Context, account, project, conversation string) {
+	m.left = append(m.left, account+" "+project+" "+conversation)
 }
 
 var tokenInPrompt = regexp.MustCompile(`token：([0-9a-f]+)`)
@@ -134,5 +139,44 @@ func TestThePagesSentenceIsAskedOfTheMembersModel(t *testing.T) {
 	AskAssistant(refused, api, testLogger())(recorder, request, accounts.Session{User: accounts.User{ID: "user:alice", Username: "alice"}})
 	if recorder.Code != http.StatusNotFound || refused.asked != 0 {
 		t.Fatalf("no such project: %d %s", recorder.Code, recorder.Body)
+	}
+}
+
+// Leaving the film page removes the opening's conversation once VideoCut has
+// checked the project and the name; VideoCut itself keeps none, so without
+// anas-api the page's leaving is nothing to remove (#887 12e, 决策 9).
+func TestLeavingTheFilmPageRemovesTheOpeningsConversation(t *testing.T) {
+	_, api, _ := newAssistantAPI(t)
+	model := &modelStandIn{}
+	leave := func(project, conversation string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodDelete, PathPrefix+"/projects/"+project+"/assistant/conversations/"+conversation, nil)
+		request.SetPathValue("projectID", project)
+		request.SetPathValue("conversation", conversation)
+		recorder := httptest.NewRecorder()
+		LeaveAssistant(model, api)(recorder, request, accounts.Session{User: accounts.User{ID: "user:alice", Username: "alice"}})
+		return recorder
+	}
+	if got := leave("sample", "page-0123456789abcdef"); got.Code != http.StatusNoContent || len(model.left) != 1 || model.left[0] != "alice sample page-0123456789abcdef" {
+		t.Fatalf("left: %d %s, %v", got.Code, got.Body, model.left)
+	}
+	if got := leave("sample", "short"); got.Code != http.StatusBadRequest || len(model.left) != 1 {
+		t.Fatalf("a name that is none: %d, %v", got.Code, model.left)
+	}
+	if got := leave("venus:NOSUCHPROJECT", "page-0123456789abcdef"); got.Code != http.StatusNotFound || len(model.left) != 1 {
+		t.Fatalf("no such project: %d, %v", got.Code, model.left)
+	}
+	// VideoCut alone answers it as done.
+	if got := sendAs(t, api, "user:alice", http.MethodDelete, PathPrefix+"/projects/sample/assistant/conversations/page-0123456789abcdef", ""); got.Code != http.StatusNoContent {
+		t.Fatalf("VideoCut alone: %d %s", got.Code, got.Body)
+	}
+	// A sentence's request takes the opening's name; a malformed one is refused before any round.
+	request := httptest.NewRequest(http.MethodPost, PathPrefix+"/projects/sample/assistant", strings.NewReader(`{"text":"撤销","conversation":"bad name"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.SetPathValue("projectID", "sample")
+	recorder := httptest.NewRecorder()
+	AskAssistant(model, api, testLogger())(recorder, request, accounts.Session{User: accounts.User{ID: "user:alice", Username: "alice"}})
+	if recorder.Code != http.StatusBadRequest || model.asked != 0 {
+		t.Fatalf("a malformed opening: %d %s", recorder.Code, recorder.Body)
 	}
 }

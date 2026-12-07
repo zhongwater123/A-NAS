@@ -5713,7 +5713,7 @@ paths:
   /api/v1/videocut/projects/{projectId}/assistant:
     post:
       operationId: askVideoCutAssistant
-      description: 'One sentence to the assistant (M8), sorted into one kind (M8-6): a search of the project''s videos, answered with a group of beats, a question about a shot, answered with its facts, or a fixed reply. slot is the shot selected, or the one under the playhead when none is (M8-5). Nothing changes until the page makes an edit. Searching that does not work now is still 200, of kind search_unavailable; 503 is VideoCut, or the assistant''s model, being out of reach for now (assistant_unavailable when it is the model).'
+      description: 'One sentence to the assistant (M8), sorted into one kind (M8-6): a search of the project''s videos, answered with a group of beats, a question about a shot, answered with its facts, or a fixed reply. slot is the shot selected, or the one under the playhead when none is (M8-5). Nothing changes until the page makes an edit. Searching that does not work now is still 200, of kind search_unavailable; 503 is VideoCut, or the assistant''s model, being out of reach for now (assistant_unavailable when it is the model). conversation names this opening of the film page, which the page makes when the page opens and sends with each sentence of it: its sentences are one conversation of the member''s model, each asked alone, removed when the page leaves (deleteVideoCutAssistantConversation) or after two hours unused. Without it, the sentence is a conversation of its own.'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -5734,6 +5734,8 @@ paths:
                 slot:
                   type: integer
                   minimum: 1
+                conversation:
+                  $ref: '#/components/schemas/VideoCutAssistantConversation'
       responses:
         '200':
           description: The reply
@@ -5746,6 +5748,28 @@ paths:
         '404':
           $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversation}:
+    delete:
+      operationId: deleteVideoCutAssistantConversation
+      description: 'The page left the film page: the assistant''s conversation of that opening is removed from the member''s model. One already removed, or never begun, answers the same. The page sends it as it leaves, so it may outlive the page.'
+      parameters:
+        - $ref: '#/components/parameters/VideoCutProjectID'
+        - name: conversation
+          in: path
+          required: true
+          description: The opening's conversation, as the sentences carried it.
+          schema:
+            $ref: '#/components/schemas/VideoCutAssistantConversation'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Removed, or nothing to remove.
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '404':
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
@@ -20661,6 +20685,10 @@ components:
         search:
           type: boolean
           description: 'Whether searching the member''s videos works now. While it does not, the box stays on: searches answer search_unavailable, questions as ever.'
+    VideoCutAssistantConversation:
+      type: string
+      pattern: ^[A-Za-z0-9_-]{16,64}$
+      description: One opening of the film page, named by the page when it opens (a UUID will do); its sentences are one conversation of the assistant's.
     VideoCutAssistantReplyKind:
       type: string
       enum:

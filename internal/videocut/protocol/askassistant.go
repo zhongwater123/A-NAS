@@ -42,8 +42,35 @@ type AssistantTurn struct {
 // conversation of project's film page opening conversation (决策 9; none: a
 // conversation of its own), and waits for its model: until its turn ends or
 // settled reports the round has its reply.
+//
+// Leave removes the conversation of the opening, when the page leaves the
+// film page.
 type AssistantAsker interface {
 	Ask(ctx context.Context, account, project, conversation, prompt string, settled func(context.Context) (bool, error)) AssistantTurn
+	Leave(ctx context.Context, account, project, conversation string)
+}
+
+// LeaveRoute is the page leaving the film page
+// (deleteVideoCutAssistantConversation), which anas-api answers itself when
+// it keeps the openings' conversations.
+var LeaveRoute = apiroute.Endpoint{Method: http.MethodDelete, Pattern: PathPrefix + "/projects/{projectID}/assistant/conversations/{conversation}"}
+
+// LeaveAssistant removes the conversation of the opening the page left,
+// once VideoCut, on next, has checked the project and the name.
+func LeaveAssistant(asker AssistantAsker, next http.Handler) apiroute.Handler {
+	return func(w http.ResponseWriter, r *http.Request, session accounts.Session) {
+		ctx := accounts.WithUser(r.Context(), session.User)
+		answer := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
+		next.ServeHTTP(answer, r.WithContext(ctx))
+		if answer.status == http.StatusNoContent {
+			asker.Leave(ctx, session.User.Username, r.PathValue("projectID"), r.PathValue("conversation"))
+		}
+		for key, values := range answer.header {
+			w.Header()[key] = values
+		}
+		w.WriteHeader(answer.status)
+		_, _ = w.Write(answer.body.Bytes())
+	}
 }
 
 // conversationPattern is what an opening's conversation, which the page
