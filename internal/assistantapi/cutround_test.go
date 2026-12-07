@@ -37,6 +37,9 @@ type planServe struct {
 	script string
 	// busy is how many removals are refused as session_busy first.
 	busy int
+	// late holds back the answer to these methods this long; Hermes has
+	// taken the call all the same.
+	late map[string]time.Duration
 
 	mu        sync.Mutex
 	methods   []string
@@ -132,6 +135,12 @@ func (p *planServe) gateway(w http.ResponseWriter, r *http.Request) {
 			p.submitted = append(p.submitted, message.Params)
 		}
 		p.mu.Unlock()
+		p.mu.Lock()
+		hold := p.late[message.Method]
+		p.mu.Unlock()
+		if hold > 0 {
+			time.Sleep(hold)
+		}
 		result := map[string]any{}
 		switch message.Method {
 		case "session.create":
@@ -372,4 +381,56 @@ type connectorFunc func(context.Context, string, bool) (net.Conn, string, error)
 
 func (f connectorFunc) Connect(ctx context.Context, account string, fresh bool) (net.Conn, string, error) {
 	return f(ctx, account, fresh)
+}
+
+// A sentence the time limit catches while it is getting ready is never
+// handed in; one it catches as it is handed in is interrupted, never left
+// (C1, review of ea947db1); a conversation begun as the limit passed is
+// known, and removed when the page leaves.
+func TestTheTimeLimitHandsNothingInAndLeavesNothingRunning(t *testing.T) {
+	t.Run("caught getting ready", func(t *testing.T) {
+		p := newPlanServe(t, "text")
+		asker := newTestCutAsker(p)
+		asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+		// The second sentence's cutting back answers after the limit.
+		p.mu.Lock()
+		p.late = map[string]time.Duration{"session.history": 400 * time.Millisecond}
+		p.mu.Unlock()
+		asker.timeout = 200 * time.Millisecond
+		turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+		methods, _, _, _ := p.seen()
+		if turn.Reason != CutTimedOut || turn.Submitted != nil || countOf(methods, "prompt.submit") != 1 || countOf(methods, "session.interrupt") != 0 {
+			t.Fatalf("turn %+v, methods %v", turn, methods)
+		}
+	})
+	t.Run("caught as it is handed in", func(t *testing.T) {
+		p := newPlanServe(t, "text")
+		p.late = map[string]time.Duration{"prompt.submit": 400 * time.Millisecond}
+		asker := newTestCutAsker(p)
+		asker.timeout = 200 * time.Millisecond
+		turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+		methods, _, _, _ := p.seen()
+		if turn.Reason != CutTimedOut || turn.Finished || countOf(methods, "prompt.submit") != 1 {
+			t.Fatalf("turn %+v, methods %v", turn, methods)
+		}
+		if i := slices.Index(methods, "prompt.submit"); i < 0 || !slices.Contains(methods[i:], "session.interrupt") {
+			t.Fatalf("the turn handed in was not interrupted: %v", methods)
+		}
+	})
+	t.Run("a conversation begun as the limit passed", func(t *testing.T) {
+		p := newPlanServe(t, "text")
+		p.late = map[string]time.Duration{"session.create": 400 * time.Millisecond}
+		asker := newTestCutAsker(p)
+		asker.timeout = 200 * time.Millisecond
+		turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+		methods, _, _, _ := p.seen()
+		if turn.Reason != CutTimedOut || countOf(methods, "prompt.submit") != 0 {
+			t.Fatalf("turn %+v, methods %v", turn, methods)
+		}
+		asker.Leave(t.Context(), "alice", "sample", planOpening)
+		asker.Wait()
+		if _, _, deleted, _ := p.seen(); countOf(deleted, planStored) < 1 {
+			t.Fatalf("the conversation begun late was left: %v", deleted)
+		}
+	})
 }

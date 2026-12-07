@@ -304,8 +304,18 @@ func (c *CutAsker) askIn(ctx context.Context, conv *cutConversation, prompt stri
 			params["confirm_truncate"], params["confirm_empty_truncate"], params["confirm_deep_truncate"] = true, true, true
 		}
 	}
+	// A call is sent whatever ctx says, its answer awaited until ctx is done:
+	// so past the time limit nothing is handed in, and what was handed in is
+	// answered on a context of its own and interrupted if the limit passed
+	// meanwhile (C1: a turn given up on is interrupted, never left).
+	if ctx.Err() != nil {
+		turn.Reason = CutTimedOut
+		return turn
+	}
 	gateway.drain()
-	if _, err := gateway.call(ctx, "prompt.submit", params); err != nil {
+	if _, err := gateway.call(context.WithoutCancel(ctx), "prompt.submit", params); err != nil {
+		// It may have reached Hermes and gone unanswered.
+		gateway.interrupt(conv.session, c.settle)
 		c.drop(conv)
 		turn.Reason = c.unreachable(ctx, conv.account, err)
 		return turn
@@ -313,6 +323,11 @@ func (c *CutAsker) askIn(ctx context.Context, conv *cutConversation, prompt stri
 	conv.turns++
 	submitted := c.now()
 	turn.Submitted = &submitted
+	if ctx.Err() != nil {
+		gateway.interrupt(conv.session, c.settle)
+		turn.Reason = CutTimedOut
+		return turn
+	}
 	turn.Finished, turn.Reason = c.wait(ctx, gateway, conv.session, settled)
 	if turn.Reason == CutInstanceFail {
 		c.drop(conv)
@@ -361,7 +376,13 @@ func (c *CutAsker) attach(ctx context.Context, conv *cutConversation) error {
 		SessionID string `json:"session_id"`
 		StoredID  string `json:"stored_session_id"`
 	}
-	result, err := gateway.call(ctx, "session.create", map[string]any{"cols": 100})
+	// Nothing is begun past the time limit; what is begun is answered on a
+	// context of its own, so that its stored conversation is known and can be
+	// removed (askIn's prompt.submit says why).
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	result, err := gateway.call(context.WithoutCancel(ctx), "session.create", map[string]any{"cols": 100})
 	if err == nil {
 		err = json.Unmarshal(result, &created)
 	}
@@ -372,7 +393,8 @@ func (c *CutAsker) attach(ctx context.Context, conv *cutConversation) error {
 		return err
 	}
 	conv.session, conv.stored, conv.turns = created.SessionID, created.StoredID, 0
-	if _, err := gateway.call(ctx, "session.title", map[string]any{"session_id": conv.session, "title": CutTitle}); err != nil {
+	// Titled whatever the time: the title is how a restart finds it again.
+	if _, err := gateway.call(context.WithoutCancel(ctx), "session.title", map[string]any{"session_id": conv.session, "title": CutTitle}); err != nil {
 		c.logger.Warn("the film page's conversation could not be titled", "account", conv.account, "error", err)
 	}
 	c.sweepLeftovers(conv)
