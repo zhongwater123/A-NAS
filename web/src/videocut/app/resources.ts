@@ -43,18 +43,26 @@ export function usePreview(which: "hover" | "song") {
  * leave runs when the page goes (页面级): when it unmounts, and when the tab
  * is closed or the browser leaves it (pagehide), where no unmount comes. It
  * may run more than once, so it is safe to repeat: a request it sends uses
- * keepalive to outlive a closing tab.
+ * keepalive to outlive a closing tab. A page the browser kept and shows again
+ * (pageshow with persisted, from the back-forward cache) left already, so
+ * back runs: what leave let go has to begin anew. Hiding the tab
+ * (visibilitychange) is not leaving.
  */
-export function usePageLeave(leave: () => void) {
-  const latest = useRef(leave);
+export function usePageLeave(leave: () => void, back?: () => void) {
+  const latest = useRef({ leave, back });
   useLayoutEffect(() => {
-    latest.current = leave;
+    latest.current = { leave, back };
   });
   useEffect(() => {
-    const left = () => latest.current();
+    const left = () => latest.current.leave();
+    const shown = (event: PageTransitionEvent) => {
+      if (event.persisted) latest.current.back?.();
+    };
     window.addEventListener("pagehide", left);
+    window.addEventListener("pageshow", shown);
     return () => {
       window.removeEventListener("pagehide", left);
+      window.removeEventListener("pageshow", shown);
       left();
     };
   }, []);

@@ -7,7 +7,7 @@ import { http, server } from "../../test/server";
 import { VenusFake } from "../mocks/fake";
 import { videocutHandlers } from "../mocks/handlers";
 import { messages } from "../ui/messages";
-import { CutProvider, createCutStore, select } from "./cutStore";
+import { CutProvider, createCutStore, newOpening, select } from "./cutStore";
 import { useAssistant, useAssistantLeave } from "./features";
 
 let fake: VenusFake;
@@ -26,6 +26,13 @@ describe("the film page's shared state", () => {
     expect(store.get()).toMatchObject({ selectedSlot: 4, inspectorTab: "assistant" });
     store.set(select(null));
     expect(store.get()).toMatchObject({ selectedSlot: null, inspectorTab: "assistant" });
+  });
+
+  it("names each opening of the page anew, opaque and long enough not to be guessed", () => {
+    const first = createCutStore().get().opening;
+    expect(first).toMatch(/^[0-9a-f]{32}$/);
+    expect(createCutStore().get().opening).not.toBe(first);
+    expect(newOpening()).not.toBe(newOpening());
   });
 
   it("keeps the conversation with the assistant, even once its panel is gone", async () => {
@@ -93,8 +100,6 @@ describe("the film page's shared state", () => {
       }),
     );
     const store = createCutStore({ mode: "ready" });
-    expect(store.get().opening).toMatch(/^[0-9a-f]{32}$/);
-    expect(createCutStore().get().opening).not.toBe(store.get().opening);
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={new QueryClient()}>
         <CutProvider store={store}>{children}</CutProvider>
