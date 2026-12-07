@@ -1024,6 +1024,10 @@ func (c cutAssistant) Ask(ctx context.Context, account, project, conversation, p
 	return protocol.AssistantTurn(c.asker.Ask(ctx, account, project, conversation, prompt, settled))
 }
 
+func (c cutAssistant) Leave(ctx context.Context, account, project, conversation string) {
+	c.asker.Leave(ctx, account, project, conversation)
+}
+
 // gatedPlan reaches a member's planning instance through the File Broker,
 // as gatedAssistant their VNAS.
 type gatedPlan struct{ broker *filebroker.Client }
