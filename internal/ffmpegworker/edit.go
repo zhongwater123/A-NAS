@@ -177,7 +177,11 @@ type (
 	}
 )
 
-func isEditing(op string) bool { return op == OpFrames || op == OpSegment || op == OpAssemble }
+// isEditing reports the operations decoded strictly that run as background
+// work: the editing operations, and the preview proxy (proxy.go).
+func isEditing(op string) bool {
+	return op == OpFrames || op == OpSegment || op == OpAssemble || op == OpProxy
+}
 
 // count checks the request against every limit before FFmpeg starts and
 // returns how many frames it may produce.
@@ -496,7 +500,7 @@ func allowEditStatus(ctx context.Context, conn *net.UnixConn) {
 // came with it, already at their start.
 func serveEditing(ctx context.Context, conn *net.UnixConn, tools Tools, op string, body []byte, files []*os.File) error {
 	invalid := func(err error) error { return writeFrame(conn, Response{Code: CodeInvalid, Message: err.Error()}, nil) }
-	want := map[string]int{OpFrames: 1, OpSegment: 1, OpAssemble: 2}[op]
+	want := map[string]int{OpFrames: 1, OpSegment: 1, OpAssemble: 2, OpProxy: 1}[op]
 	if len(files) != want {
 		return invalid(fmt.Errorf("%s takes %d file descriptors", op, want))
 	}
@@ -509,6 +513,13 @@ func serveEditing(ctx context.Context, conn *net.UnixConn, tools Tools, op strin
 	defer cancel()
 	go func() { _, _ = conn.Read(make([]byte, 1)); cancel() }()
 	switch op {
+	case OpProxy:
+		// A proxy request has no fields to check: the worker decides
+		// everything about the proxy.
+		if err := decodeStrict(body, new(proxyWire)); err != nil {
+			return invalid(err)
+		}
+		return serveProxy(ctx, conn, tools, files[0])
 	case OpFrames:
 		var request framesWire
 		if err := decodeStrict(body, &request); err != nil {
