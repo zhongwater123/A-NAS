@@ -109,30 +109,19 @@ func (s *ProxyStream) Close() error { return s.body.Close() }
 // next reads the next message: a piece of the proxy, or the end and the
 // trailer, which it turns into io.EOF or the error that ends the stream.
 func (s *ProxyStream) next() error {
-	lost := func(err error) error {
-		if s.body.ctx.Err() != nil {
-			return s.body.ctx.Err()
-		}
-		return fmt.Errorf("%w: %v", ErrInterrupted, err)
-	}
 	data, extra, err := unixmsg.ReadBody(s.body.UnixConn, proxyChunk)
 	unixmsg.CloseFile(extra)
 	if err != nil {
-		return lost(err)
+		return s.body.lost(err)
 	}
 	if len(data) > 0 {
 		s.chunk = data
 		s.received += int64(len(data))
 		return nil
 	}
-	data, extra, err = unixmsg.ReadBody(s.body.UnixConn, maxFrame)
-	unixmsg.CloseFile(extra)
-	if err != nil {
-		return lost(err)
-	}
 	var trailer proxyTrailer
-	if err := json.Unmarshal(data, &trailer); err != nil {
-		return fmt.Errorf("%w: proxy trailer: %v", ErrInterrupted, err)
+	if err := s.body.readTrailer("proxy", &trailer); err != nil {
+		return err
 	}
 	switch {
 	case !trailer.OK:
@@ -173,7 +162,7 @@ func proxyLimit(duration float64) int64 {
 	return int64((min(duration, proxyLongest)*4e6+8e6)/8*1.5) + 1<<20
 }
 
-func validDuration(seconds float64) bool { return finiteIn(seconds, 0, math.MaxFloat64) && seconds > 0 }
+func validDuration(seconds float64) bool { return seconds > 0 && !math.IsInf(seconds, 1) }
 
 // proxyTimeout is how long FFmpeg may take: a minute, and four times the
 // source's length.
@@ -197,9 +186,7 @@ func proxyEncoder() []string {
 // the frames upright before the filter, so the sides are the picture's as
 // it is shown.
 func proxyScale() string {
-	side := strconv.Itoa(proxyShortSide)
-	short := "trunc(min(" + side + ",%s)/2)*2"
-	return "scale='if(lte(iw,ih)," + fmt.Sprintf(short, "iw") + ",-2)':'if(lte(iw,ih),-2," + fmt.Sprintf(short, "ih") + ")'"
+	return fmt.Sprintf("scale='if(lte(iw,ih),trunc(min(%[1]d,iw)/2)*2,-2)':'if(lte(iw,ih),-2,trunc(min(%[1]d,ih)/2)*2)'", proxyShortSide)
 }
 
 // proxyCommand turns the video on standard input into the proxy on standard
@@ -280,18 +267,17 @@ func serveProxy(ctx context.Context, conn *net.UnixConn, tools Tools, file *os.F
 	command, stderr := newCommand(ctx, program, args, true)
 	command.Stdin = file
 	stdout, err := command.StdoutPipe()
-	if err != nil {
-		return writeProxyTrailer(ctx, conn, outcome(ctx, err, stderr), 0)
+	if err == nil {
+		err = command.Start()
 	}
-	if err := command.Start(); err != nil {
-		return writeProxyTrailer(ctx, conn, outcome(ctx, err, stderr), 0)
+	if err != nil {
+		return writeTrailer(ctx, conn, proxyTrailer{Response: outcome(ctx, err, stderr)})
 	}
 	var sent int64
 	limit := proxyLimit(duration)
-	tooLarge := false
 	buffer := make([]byte, proxyChunk)
 	for {
-		n, readErr := io.ReadAtLeast(stdout, buffer, len(buffer))
+		n, readErr := io.ReadFull(stdout, buffer)
 		if ctx.Err() != nil {
 			// Out of time or the caller left: what FFmpeg wrote last is
 			// not sent, and the trailer says why the proxy ends early.
@@ -299,9 +285,10 @@ func serveProxy(ctx context.Context, conn *net.UnixConn, tools Tools, file *os.F
 		}
 		if sent+int64(n) > limit {
 			// Stopped rather than cut short: nothing past the limit goes out.
-			tooLarge = true
 			_ = command.Process.Kill()
-			break
+			_ = command.Wait()
+			err := fmt.Errorf("%w: the proxy grew past %d bytes", errTooLarge, limit)
+			return writeTrailer(ctx, conn, proxyTrailer{Response: outcome(ctx, err, stderr), Bytes: sent})
 		}
 		if n > 0 {
 			if err := unixmsg.WriteBody(conn, buffer[:n], nil); err != nil {
@@ -316,13 +303,10 @@ func serveProxy(ctx context.Context, conn *net.UnixConn, tools Tools, file *os.F
 			break
 		}
 	}
-	err = command.Wait()
-	if tooLarge {
-		err = fmt.Errorf("%w: the proxy grew past %d bytes", errTooLarge, limit)
-	} else if err == nil && sent == 0 {
+	if err = command.Wait(); err == nil && sent == 0 {
 		err = fmt.Errorf("%w: no output", ErrUnreadable)
 	}
-	return writeProxyTrailer(ctx, conn, proxyOutcome(ctx, err, stderr), sent)
+	return writeTrailer(ctx, conn, proxyTrailer{Response: proxyOutcome(ctx, err, stderr), Bytes: sent})
 }
 
 // proxyOutcome is outcome, except that ffprobe or FFmpeg stopped by a
@@ -336,16 +320,4 @@ func proxyOutcome(ctx context.Context, err error, stderr *limitedBuffer) Respons
 		}
 	}
 	return outcome(ctx, err, stderr)
-}
-
-func writeProxyTrailer(ctx context.Context, conn *net.UnixConn, result Response, sent int64) error {
-	allowEditStatus(ctx, conn)
-	if err := unixmsg.WriteBody(conn, nil, nil); err != nil {
-		return err
-	}
-	body, err := unixmsg.Encode(proxyTrailer{Response: result, Bytes: sent}, maxFrame)
-	if err != nil {
-		return err
-	}
-	return unixmsg.WriteBody(conn, body, nil)
 }

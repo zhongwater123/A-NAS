@@ -705,13 +705,19 @@ func serveFrames(ctx context.Context, conn *net.UnixConn, tools Tools, request F
 }
 
 func writeFramesTrailer(ctx context.Context, conn *net.UnixConn, result Response, frames FramesResult) error {
-	allowEditStatus(ctx, conn)
-	if err := unixmsg.WriteBody(conn, nil, nil); err != nil {
-		return err
-	}
 	trailer := framesTrailer{Response: result}
 	if result.OK {
 		trailer.FramesResult = frames
+	}
+	return writeTrailer(ctx, conn, trailer)
+}
+
+// writeTrailer ends a run of messages, as frames and proxy send them: an
+// empty message, then the trailer.
+func writeTrailer(ctx context.Context, conn *net.UnixConn, trailer any) error {
+	allowEditStatus(ctx, conn)
+	if err := unixmsg.WriteBody(conn, nil, nil); err != nil {
+		return err
 	}
 	body, err := unixmsg.Encode(trailer, maxFrame)
 	if err != nil {

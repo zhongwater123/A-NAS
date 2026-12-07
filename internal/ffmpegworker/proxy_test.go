@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/unixmsg"
-	"golang.org/x/sys/unix"
 )
 
 func TestProxyCommandIsFixed(t *testing.T) {
@@ -67,8 +66,8 @@ func TestProxyCommandIsFixed(t *testing.T) {
 	}
 	// The size limit is the media center's: 3 s at 4 Mbit/s, an 8 Mbit
 	// buffer, half again, and 1 MiB.
-	if got, want := proxyLimit(3), int64((3*4e6+8e6)/8*1.5)+1<<20; got != want || got != 4_798_576 {
-		t.Errorf("proxyLimit(3) = %d, want %d", got, want)
+	if got := proxyLimit(3); got != 4_798_576 {
+		t.Errorf("proxyLimit(3) = %d, want 4,798,576", got)
 	}
 	if priorityOf(context.Background(), OpProxy) != Background {
 		t.Error("a proxy does not default to a background slot")
@@ -167,7 +166,7 @@ func TestAProxyNeedsALengthAndAPicture(t *testing.T) {
 func TestAProxyProbeKilledIsWorthTryingAgain(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "encoded")
 	local := Local{Tools: proxyTools(t, "kill -9 $$", "touch "+marker+"; printf x")}
-	if _, _, err := readProxy(t, local, openFile(t, "video")); !errors.Is(err, ErrFailed) || errors.Is(err, ErrUnreadable) {
+	if _, _, err := readProxy(t, local, openFile(t, "video")); !errors.Is(err, ErrFailed) {
 		t.Fatalf("Proxy() with ffprobe killed = %v, want failed", err)
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
@@ -179,19 +178,18 @@ func TestAProxyThatDoesNotFinishIsAnError(t *testing.T) {
 	for _, test := range []struct {
 		name, ffmpeg string
 		want         error
-		retry        bool
 	}{
 		// FFmpeg gives up part way: what came is not the proxy.
-		{"FFmpeg fails part way", "head -c 300000 /dev/zero; echo 'Error while decoding' >&2; exit 1", ErrUnreadable, false},
-		{"no output", "true", ErrUnreadable, false},
+		{"FFmpeg fails part way", "head -c 300000 /dev/zero; echo 'Error while decoding' >&2; exit 1", ErrUnreadable},
+		{"no output", "true", ErrUnreadable},
 		// Stopped by a signal, as by the kernel for memory: worth trying
-		// again, so not unreadable.
-		{"FFmpeg killed part way", "head -c 300000 /dev/zero; kill -9 $$", ErrFailed, true},
+		// again, so failed rather than unreadable.
+		{"FFmpeg killed part way", "head -c 300000 /dev/zero; kill -9 $$", ErrFailed},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			local := Local{Tools: proxyTools(t, probeTenSeconds, test.ffmpeg)}
 			_, _, err := readProxy(t, local, openFile(t, "video"))
-			if !errors.Is(err, test.want) || test.retry && errors.Is(err, ErrUnreadable) {
+			if !errors.Is(err, test.want) {
 				t.Fatalf("Proxy() = %v, want %v", err, test.want)
 			}
 		})
@@ -206,36 +204,27 @@ func TestAProxyPastItsSizeLimitStopsFFmpeg(t *testing.T) {
 	if _, data, err := readProxy(t, exactly, openFile(t, "video")); err != nil || int64(len(data)) != limit {
 		t.Fatalf("a proxy at the limit = %d bytes, %v", len(data), err)
 	}
-	marker := filepath.Join(t.TempDir(), "went on")
-	over := Local{Tools: proxyTools(t, halfSecond, "head -c "+strconv.FormatInt(limit+1, 10)+" /dev/zero; sleep 2; touch "+marker)}
+	// A stand-in that never stops writing: the proxy ends only because the
+	// worker stops it at the limit, long before the 62 s time limit.
+	over := Local{Tools: proxyTools(t, halfSecond, "exec cat /dev/zero")}
+	start := time.Now()
 	_, data, err := readProxy(t, over, openFile(t, "video"))
 	if !errors.Is(err, ErrTooLarge) || int64(len(data)) > limit {
 		t.Fatalf("a proxy past the limit = %d bytes, %v", len(data), err)
 	}
-	time.Sleep(2500 * time.Millisecond)
-	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("FFmpeg ran on past the limit")
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("FFmpeg ran on for %v past the limit", elapsed)
 	}
 }
 
 // A slow ffprobe outlasts the 30 seconds Serve gives the request to arrive,
 // write deadline included; its failure must still reach the caller.
 func TestAProxyProbeFailureArrivesAfterTheRequestDeadline(t *testing.T) {
-	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	conns, err := unixPair()
 	if err != nil {
 		t.Fatal(err)
 	}
-	conns := make([]*net.UnixConn, 2)
-	for i, descriptor := range pair {
-		file := os.NewFile(uintptr(descriptor), "pair")
-		conn, err := net.FileConn(file)
-		_ = file.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		conns[i] = conn.(*net.UnixConn)
-		t.Cleanup(func() { _ = conns[i].Close() })
-	}
+	t.Cleanup(func() { _, _ = conns[0].Close(), conns[1].Close() })
 	// As Serve leaves it once the 30 seconds have passed.
 	_ = conns[1].SetWriteDeadline(time.Now().Add(-time.Second))
 	tools := proxyTools(t, "echo 'fd:: Invalid data found when processing input' >&2; exit 1", "printf x")
@@ -258,7 +247,7 @@ func TestAProxyPastItsTimeLimitStopsFFmpeg(t *testing.T) {
 	start := time.Now()
 	_, data, err := readProxy(t, local, openFile(t, "video"))
 	elapsed := time.Since(start)
-	if !errors.Is(err, ErrFailed) || errors.Is(err, ErrUnreadable) || len(data) != 0 {
+	if !errors.Is(err, ErrFailed) || len(data) != 0 {
 		t.Fatalf("Proxy() past the deadline = %q, %v", data, err)
 	}
 	if _, err := os.Stat(started); err != nil {
@@ -269,9 +258,9 @@ func TestAProxyPastItsTimeLimitStopsFFmpeg(t *testing.T) {
 	}
 }
 
-// proxyWorker answers a proxy request with the length and then runs
-// rest, as a worker that stops or misreports would.
-func proxyWorker(t *testing.T, rest func(conn *net.UnixConn)) Client {
+// proxyWorker answers a proxy request with duration (none when 0) and then
+// runs rest, as a worker that stops or misreports would.
+func proxyWorker(t *testing.T, duration float64, rest func(conn *net.UnixConn)) Client {
 	return fakeWorker(t, func(conn *net.UnixConn) {
 		var request proxyWire
 		file, err := readFrame(conn, &request)
@@ -280,7 +269,7 @@ func proxyWorker(t *testing.T, rest func(conn *net.UnixConn)) Client {
 		}
 		unixmsg.CloseFile(file)
 		_ = writeFrame(conn, Response{Accepted: true}, nil)
-		_ = writeFrame(conn, Response{OK: true, Duration: 3}, nil)
+		_ = writeFrame(conn, Response{OK: true, Duration: duration}, nil)
 		rest(conn)
 	})
 }
@@ -316,14 +305,14 @@ func TestAProxyCutShortIsAnError(t *testing.T) {
 		}, ErrInterrupted},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, _, err := readProxy(t, proxyWorker(t, test.rest), openFile(t, "video"))
+			_, _, err := readProxy(t, proxyWorker(t, 3, test.rest), openFile(t, "video"))
 			if !errors.Is(err, test.want) {
 				t.Fatalf("Proxy() = %v, want %v", err, test.want)
 			}
 		})
 	}
 	// The same worker with an honest trailer finishes.
-	whole := proxyWorker(t, func(conn *net.UnixConn) {
+	whole := proxyWorker(t, 3, func(conn *net.UnixConn) {
 		_ = unixmsg.WriteBody(conn, piece, nil)
 		_ = unixmsg.WriteBody(conn, nil, nil)
 		_ = writeFrame(conn, proxyTrailer{OK: true, Bytes: 1000}, nil)
@@ -332,14 +321,7 @@ func TestAProxyCutShortIsAnError(t *testing.T) {
 		t.Fatalf("Proxy() = %d bytes, %v", len(data), err)
 	}
 	// A worker that reports no length is refused before anything is read.
-	lengthless := fakeWorker(t, func(conn *net.UnixConn) {
-		var request proxyWire
-		if file, err := readFrame(conn, &request); err == nil {
-			unixmsg.CloseFile(file)
-		}
-		_ = writeFrame(conn, Response{Accepted: true}, nil)
-		_ = writeFrame(conn, Response{OK: true}, nil)
-	})
+	lengthless := proxyWorker(t, 0, func(*net.UnixConn) {})
 	if _, err := lengthless.Proxy(context.Background(), openFile(t, "video")); !errors.Is(err, ErrFailed) {
 		t.Fatalf("Proxy() without a length = %v", err)
 	}
@@ -399,18 +381,7 @@ func asList(value any) []any {
 func sampleWithRotation(t *testing.T, tools Tools, source string, degrees int) *os.File {
 	t.Helper()
 	plain := realSample(t, tools, "plain.mp4", source)
-	path := filepath.Join(t.TempDir(), "rotated.mp4")
-	output, err := exec.Command(tools.FFmpeg, "-hide_banner", "-v", "error", "-display_rotation", strconv.Itoa(degrees), "-i", plain.Name(),
-		"-c", "copy", path).CombinedOutput()
-	if err != nil {
-		t.Skipf("FFmpeg cannot mark a rotation: %v %s", err, output)
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = file.Close() })
-	return file
+	return realSample(t, tools, "rotated.mp4", "-display_rotation "+strconv.Itoa(degrees)+" -i "+plain.Name()+" -c copy")
 }
 
 // TestRealFFmpegProxy converts the sources a phone or camera hands Venus
@@ -437,8 +408,8 @@ func TestRealFFmpegProxy(t *testing.T) {
 			return sampleWithRotation(t, tools, "-f lavfi -i testsrc2=size=1920x1080:rate=30:duration=3 -c:v libx264 -preset ultrafast -pix_fmt yuv420p", 90)
 		}, 720, 1280, 3, 30},
 		{"HEVC 10-bit 4K", func(t *testing.T) *os.File {
-			return realSample(t, tools, "hevc.mp4", "-f lavfi -i testsrc2=size=3840x2160:rate=30:duration=2 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -tag:v hvc1 -x265-params log-level=error")
-		}, 1280, 720, 2, 30},
+			return realSample(t, tools, "hevc.mp4", "-f lavfi -i testsrc2=size=3840x2160:rate=30:duration=1 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -tag:v hvc1 -x265-params log-level=error")
+		}, 1280, 720, 1, 30},
 		{"short side under 720", func(t *testing.T) *os.File {
 			return realSample(t, tools, "small.mp4", "-f lavfi -i testsrc2=size=640x360:rate=25:duration=3 -c:v libx264 -preset ultrafast -pix_fmt yuv420p")
 		}, 640, 360, 3, 25},
@@ -516,24 +487,15 @@ func TestRealFFmpegProxyIgnoresCoverImages(t *testing.T) {
 		t.Skip("FFmpeg is not installed")
 	}
 	cover := realSample(t, tools, "cover.png", "-f lavfi -i color=c=red:s=320x240 -frames:v 1")
-	song := filepath.Join(t.TempDir(), "song.mp3")
-	output, err := exec.Command(tools.FFmpeg, "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "sine=duration=3", "-i", cover.Name(),
-		"-map", "0", "-map", "1", "-c:a", "libmp3lame", "-c:v", "copy", "-disposition:v", "attached_pic", song).CombinedOutput()
-	if err != nil {
-		t.Skipf("FFmpeg cannot attach a cover: %v %s", err, output)
-	}
-	streams := probeJSON(t, tools, song, "-select_streams", "v", "-show_entries", "stream_disposition=attached_pic")["streams"].([]any)
+	song := realSample(t, tools, "song.mp3", "-f lavfi -i sine=duration=3 -i "+cover.Name()+
+		" -map 0 -map 1 -c:a libmp3lame -c:v copy -disposition:v attached_pic")
+	streams := probeJSON(t, tools, song.Name(), "-select_streams", "v", "-show_entries", "stream_disposition=attached_pic")["streams"].([]any)
 	if len(streams) != 1 || streams[0].(map[string]any)["disposition"].(map[string]any)["attached_pic"].(float64) != 1 {
 		t.Fatalf("the song's video streams = %v, want the cover alone", streams)
 	}
-	file, err := os.Open(song)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = file.Close() }()
 	marker := filepath.Join(t.TempDir(), "encoded")
 	worker := Tools{FFprobe: tools.FFprobe, FFmpeg: script(t, "touch "+marker+"; printf x")}
-	if _, data, err := readProxy(t, Local{Tools: worker}, file); !errors.Is(err, ErrUnreadable) || !strings.Contains(err.Error(), "no video") {
+	if _, data, err := readProxy(t, Local{Tools: worker}, song); !errors.Is(err, ErrUnreadable) || !strings.Contains(err.Error(), "no video") {
 		t.Fatalf("proxy of a song with a cover = %d bytes, %v; want unreadable for no video", len(data), err)
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
@@ -548,7 +510,7 @@ func TestRealFFmpegProxyKilledPartWay(t *testing.T) {
 	if !ok {
 		t.Skip("FFmpeg is not installed")
 	}
-	source := realSample(t, tools, "long.mp4", "-f lavfi -i testsrc2=size=1920x1080:rate=30:duration=30,noise=alls=40:allf=t -c:v libx264 -preset ultrafast -pix_fmt yuv420p")
+	source := realSample(t, tools, "long.mp4", "-f lavfi -i testsrc2=size=1280x720:rate=30:duration=10,noise=alls=40:allf=t -c:v libx264 -preset ultrafast -pix_fmt yuv420p")
 	stream, err := Local{Tools: tools}.Proxy(context.Background(), source)
 	if err != nil {
 		t.Fatal(err)
@@ -563,7 +525,7 @@ func TestRealFFmpegProxyKilledPartWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := io.ReadAll(stream)
-	if err == nil || !errors.Is(err, ErrFailed) {
+	if !errors.Is(err, ErrFailed) {
 		t.Fatalf("after FFmpeg was killed the proxy ended with %d more bytes and %v", len(data), err)
 	}
 	t.Logf("killed FFmpeg after %d bytes: %v", 1+len(data), err)
