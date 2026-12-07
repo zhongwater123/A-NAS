@@ -571,10 +571,9 @@ func TestTheTimeLimitHandsNothingInAndLeavesNothingRunning(t *testing.T) {
 	})
 }
 
-// A sentence that waited for its turn while the page left takes the
-// opening's conversation anew, one the sweeps know, never the removed one's
-// stand-in that nobody keeps (review of ea947db1).
-func TestASentenceThatWaitedThroughTheLeavingTakesTheOpeningAnew(t *testing.T) {
+// A sentence that waited for its turn while the page left ends there: no
+// conversation is begun for an opening that is gone (#887 self-review).
+func TestASentenceThatWaitedThroughTheLeavingEndsThere(t *testing.T) {
 	p := newPlanServe(t, "text")
 	asker := newTestCutAsker(p)
 	asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
@@ -583,16 +582,75 @@ func TestASentenceThatWaitedThroughTheLeavingTakesTheOpeningAnew(t *testing.T) {
 	asker.mu.Unlock()
 	asker.Leave(t.Context(), "alice", "sample", planOpening)
 	asker.Wait()
-	conv, ok := asker.take(t.Context(), stale, "alice", "sample", planOpening)
-	if !ok || conv == stale || conv.gone || stale.stored != "" {
-		t.Fatalf("took %p (gone %v), stale %p kept %q", conv, conv.gone, stale, stale.stored)
+	if conv, ok := asker.take(t.Context(), stale, "alice", "sample", planOpening); ok || conv != nil {
+		t.Fatalf("took %p after the leaving", conv)
 	}
-	<-conv.turn
 	asker.mu.Lock()
-	kept := asker.conversations[cutKey("alice", "sample", planOpening)]
+	_, kept := asker.conversations[cutKey("alice", "sample", planOpening)]
 	asker.mu.Unlock()
-	if kept != conv {
-		t.Fatal("the conversation taken is not the opening's")
+	if kept {
+		t.Fatal("an opening that is gone is kept again")
+	}
+}
+
+// Two sentences said back to back and the page leaving at once leave nothing:
+// the one under way is interrupted, the one waiting for its turn ends without
+// asking, and the conversation and its record go (#887 self-review).
+func TestLeavingStopsTheSentencesWaitingToo(t *testing.T) {
+	p := newPlanServe(t, "hang")
+	records := &memoryRecords{now: time.Now}
+	asker := NewCutAsker(p, records, nil)
+	asker.forgetBetween = 10 * time.Millisecond
+	turns := make(chan CutTurn, 2)
+	go func() { turns <- asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false)) }()
+	for range 200 {
+		if methods, _, _, _ := p.seen(); slices.Contains(methods, "prompt.submit") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	go func() { turns <- asker.Ask(t.Context(), "alice", "sample", planOpening, "删掉这个", always(false)) }()
+	time.Sleep(100 * time.Millisecond)
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	for range 2 {
+		select {
+		case turn := <-turns:
+			if turn.Finished || turn.Reason != CutTimedOut {
+				t.Fatalf("turn %+v", turn)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a sentence was not stopped")
+		}
+	}
+	asker.Wait()
+	methods, _, deleted, _ := p.seen()
+	if countOf(methods, "session.create") != 1 || countOf(methods, "prompt.submit") != 1 || !slices.Equal(deleted, []string{planStored}) || len(records.stored()) != 0 {
+		t.Fatalf("methods %v, deleted %v, kept %v", methods, deleted, records.stored())
+	}
+	asker.mu.Lock()
+	left := len(asker.conversations)
+	asker.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d openings kept", left)
+	}
+}
+
+// A conversation whose record cannot be written would be left among the
+// member's conversations by a restart: it is removed at once, and the
+// sentence is not asked (#887 self-review).
+func TestAConversationThatCannotBeNotedIsRemovedAtOnce(t *testing.T) {
+	p := newPlanServe(t, "text")
+	records := &memoryRecords{now: time.Now, refuse: true}
+	asker := NewCutAsker(p, records, nil)
+	asker.forgetBetween = 10 * time.Millisecond
+	turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+	asker.Wait()
+	methods, _, deleted, _ := p.seen()
+	if turn.Finished || turn.Reason != CutInstanceFail || turn.Submitted != nil {
+		t.Fatalf("turn %+v", turn)
+	}
+	if slices.Contains(methods, "prompt.submit") || !slices.Contains(methods, "session.close") || !slices.Equal(deleted, []string{planStored}) {
+		t.Fatalf("methods %v, deleted %v", methods, deleted)
 	}
 }
 
@@ -657,11 +715,16 @@ type memoryRecords struct {
 	// to close.
 	listing chan struct{}
 	hold    chan struct{}
+	// refuse makes Keep fail, as when VideoCut's store cannot be written.
+	refuse bool
 }
 
 func (m *memoryRecords) Keep(_ context.Context, project, conversation, stored string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.refuse {
+		return errors.New("the store is read-only")
+	}
 	for i, r := range m.records {
 		if r.Project == project && r.Conversation == conversation {
 			m.records[i].Stored, m.records[i].Used = stored, m.now()

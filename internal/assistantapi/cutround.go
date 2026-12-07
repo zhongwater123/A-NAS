@@ -202,6 +202,9 @@ type cutConversation struct {
 	generation int
 	// stop cancels the sentence under way, for the page's leaving.
 	stop context.CancelFunc
+	// left is closed when the page left the opening: the sentences waiting
+	// for their turn end without asking (take).
+	left chan struct{}
 }
 
 // NewCutAsker returns a CutAsker that reaches planning instances with
@@ -372,16 +375,27 @@ func (c *CutAsker) discard(account string, record CutRecord, ctx context.Context
 	c.forgetting.Go(func() { c.forget(ctx, account, record.Stored) })
 }
 
-// take takes conv's turn; a conversation removed while the sentence waited
-// for it (the page left) is no longer the opening's, so the opening's
-// conversation now is taken instead: a new one, which the sweeps know.
-// It answers false when ctx is done first.
+// take takes conv's turn. It answers false when ctx is done first, or when
+// the page left the opening meanwhile: a sentence still waiting is stopped as
+// the one under way is, no conversation begun for an opening that is gone
+// (#887 contract, deleteVideoCutAssistantConversation). A conversation
+// removed another way while the sentence waited (unused, or past CutMost) is
+// no longer the opening's, so the opening's conversation now is taken
+// instead: a new one, which the records know.
 func (c *CutAsker) take(ctx context.Context, conv *cutConversation, account, project, conversation string) (*cutConversation, bool) {
 	for {
 		select {
 		case conv.turn <- struct{}{}:
 		case <-ctx.Done():
 			return nil, false
+		case <-conv.left:
+			return nil, false
+		}
+		select {
+		case <-conv.left:
+			<-conv.turn
+			return nil, false
+		default:
 		}
 		if !conv.gone {
 			return conv, true
@@ -406,6 +420,7 @@ func (c *CutAsker) Leave(ctx context.Context, account, project, conversation str
 		if conv.stop != nil {
 			conv.stop()
 		}
+		close(conv.left)
 	}
 	c.mu.Unlock()
 	if conv != nil {
@@ -467,7 +482,7 @@ func (c *CutAsker) conversation(ctx context.Context, account, project, conversat
 	key := cutKey(account, project, conversation)
 	conv := c.conversations[key]
 	if conv == nil {
-		conv = &cutConversation{account: account, project: project, name: conversation, turn: make(chan struct{}, 1)}
+		conv = &cutConversation{account: account, project: project, name: conversation, turn: make(chan struct{}, 1), left: make(chan struct{})}
 		c.conversations[key] = conv
 	}
 	conv.last, conv.ctx = c.now(), context.WithoutCancel(ctx)
@@ -645,10 +660,18 @@ func (c *CutAsker) attach(ctx, tail context.Context, conv *cutConversation) erro
 	}
 	conv.session, conv.stored, conv.turns = created.SessionID, created.StoredID, 0
 	// Noted at once: should this run end now, the member's next sentence
-	// still finds it to remove.
+	// still finds it to remove. One that cannot be noted would be left among
+	// the member's conversations by a restart, nothing knowing it: it goes at
+	// once, and the sentence is not asked (503).
 	if c.records != nil && conv.name != "" {
 		if err := c.records.Keep(tail, conv.project, conv.name, conv.stored); err != nil {
-			c.logger.Warn("the film page's conversation could not be noted", "account", conv.account, "error", err)
+			closing, cancel := context.WithTimeout(tail, c.call)
+			_, _ = gateway.call(closing, "session.close", map[string]any{"session_id": conv.session})
+			cancel()
+			account, stored, removing := conv.account, conv.stored, context.WithoutCancel(tail)
+			c.forgetting.Go(func() { c.forget(removing, account, stored) })
+			conv.session, conv.stored = "", ""
+			return fmt.Errorf("the film page's conversation could not be noted: %w", err)
 		}
 	}
 	// Titled past the limit too, so that the member can tell it apart.
