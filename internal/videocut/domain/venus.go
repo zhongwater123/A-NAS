@@ -273,9 +273,12 @@ type VenusSummary struct {
 
 // VenusAsset is a video given to a project (VideoCutProjectAsset).
 type VenusAsset struct {
-	AssetID  string     `json:"assetId"`
-	FileID   string     `json:"fileId,omitempty"`
-	Analysis string     `json:"analysis"`
+	AssetID  string `json:"assetId"`
+	FileID   string `json:"fileId,omitempty"`
+	Analysis string `json:"analysis"`
+	// Proxy is how its preview proxy stands: pending, ready or failed
+	// (#934).
+	Proxy    string     `json:"proxy"`
 	Duration *float64   `json:"duration,omitempty"`
 	Width    *int       `json:"width,omitempty"`
 	Height   *int       `json:"height,omitempty"`

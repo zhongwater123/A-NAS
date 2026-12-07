@@ -49,7 +49,9 @@ func (h *handler) venusProxy(w http.ResponseWriter, r *http.Request, user accoun
 		notImplemented(w, r, user)
 		return
 	}
-	file, err := h.store.VenusProxy(r.Context(), user.ID, id, r.PathValue("assetID"))
+	// The next shot's, fetched ahead, moves its project alone (#936).
+	prefetch := r.URL.Query().Get("prefetch") == "1"
+	file, err := h.store.VenusProxy(r.Context(), user.ID, id, r.PathValue("assetID"), prefetch)
 	switch {
 	case errors.Is(err, domain.ErrProxyNotReady):
 		httpjson.WriteError(w, http.StatusConflict, "proxy_not_ready", "the video's proxy is not made yet")

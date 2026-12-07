@@ -31,7 +31,8 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
           <video ref={second} className={styles.picture} data-front={view.front === 1} muted playsInline />
           {!view.picture &&
             (view.failed ? (
-              // Ten seconds without a frame (M6-1): this shot alone is loaded again.
+              // Ten seconds without a frame (M6-1), or a proxy that could not be
+              // made: 重试 loads this shot alone again.
               <div className={styles.loading}>
                 <span>{messages.pictureFailed}</span>
                 <button type="button" className={styles.retry} onClick={retryPicture}>

@@ -17,6 +17,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/accountid"
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/serviceproxy"
 )
@@ -151,5 +152,19 @@ func TestTheStoreMustBeTheServicesOwnOnTheDataVolume(t *testing.T) {
 	// A temporary directory is not on the Btrfs data volume.
 	if err := RequireOwnedStore(t.TempDir()); !errors.Is(err, ErrStoreUnavailable) {
 		t.Fatalf("RequireOwnedStore(tmp) = %v", err)
+	}
+}
+
+// The FFmpeg Worker makes the proxies when it has the proxy operation, as
+// its client and the in-process worker do (#928); without a worker they
+// stay pending.
+func TestTheFFmpegWorkerMakesTheProxies(t *testing.T) {
+	for _, media := range []Media{ffmpegworker.Client{Socket: "/run/a-nas-ffmpeg/ffmpeg.sock"}, ffmpegworker.Local{}} {
+		if (Workers{Media: media}).options(noGrants{}, nil, nil).ProxyMaker == nil {
+			t.Fatalf("%T makes no proxies", media)
+		}
+	}
+	if (Workers{}).options(noGrants{}, nil, nil).ProxyMaker != nil {
+		t.Fatal("proxies are made without a worker")
 	}
 }

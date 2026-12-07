@@ -231,9 +231,27 @@ export const filmURL = (projectId: string) => `/api/v1/videocut/projects/${encod
 export const frameURL = (projectId: string, assetId: string, t = 0) =>
   `/api/v1/videocut/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}/frame?t=${t}`;
 
+// ProxyQuery is what a proxy's address says besides which video it is.
+// prefetch: the next shot's, loaded ahead while its proxy is not made yet;
+// asked for so, the server moves only the project up its queue, and the
+// shot being watched is still made first
+// (docs/architecture/venus-preview-proxy.md, decision 4). retry and refresh
+// only make the address new, so the browser loads it anew (重试, 刷新).
+export interface ProxyQuery {
+  prefetch?: boolean;
+  retry?: number;
+  refresh?: number;
+}
+
 // proxyURL is one of the project's videos as the film page's preview plays it, with Range.
-export const proxyURL = (projectId: string, assetId: string) =>
-  `/api/v1/videocut/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}/proxy`;
+export const proxyURL = (projectId: string, assetId: string, { prefetch, retry, refresh }: ProxyQuery = {}) => {
+  const query = new URLSearchParams();
+  if (prefetch) query.set("prefetch", "1");
+  if (retry !== undefined) query.set("retry", String(retry));
+  if (refresh !== undefined) query.set("refresh", String(refresh));
+  const search = query.toString();
+  return `/api/v1/videocut/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}/proxy${search ? `?${search}` : ""}`;
+};
 
 // projectSongURL is the project's own song, with Range: the preview's clock.
 export const projectSongURL = (projectId: string) =>

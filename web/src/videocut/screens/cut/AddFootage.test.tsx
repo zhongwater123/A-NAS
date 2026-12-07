@@ -535,6 +535,7 @@ describe("byDay", () => {
   const video = (assetId: string, takenAt?: string, analysis: "done" | "running" | "skipped" = "done") => ({
     assetId,
     analysis,
+    proxy: "ready" as const,
     addedAt: "2026-12-01T00:00:00Z",
     ...(takenAt && { takenAt }),
   });

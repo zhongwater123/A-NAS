@@ -763,6 +763,41 @@ ALTER TABLE venus_files ADD COLUMN added_on_cut INTEGER NOT NULL DEFAULT 0 CHECK
 DELETE FROM venus_files WHERE added_on_cut;
 ALTER TABLE venus_files DROP COLUMN added_on_cut;
 `},
+		// Venus's preview proxies (#934, docs/architecture/venus-preview-proxy.md,
+		// 决策 2): a row a video of a project, however many of its files
+		// were given it, so that each is made once. It is not kept with the
+		// project's files, which are written whole and would put an old state
+		// back. The content it was given as ('' for one given before #852
+		// J1), and when; how its proxy stands and why it failed; how often
+		// the worker failed it, when it is tried next, when the film page last
+		// asked for its project (wanted_at) and for it alone (asked_at, so
+		// that the shot watched stays ahead of its project's others), and
+		// when an export last took its turn. The videos
+		// given before this step wait for theirs. The sample has none: its
+		// proxies are installed with it. Going back forgets them; the files
+		// on disk go with their project.
+		{Up: `
+CREATE TABLE venus_proxies (
+    project_id TEXT NOT NULL REFERENCES venus_projects(id) ON DELETE CASCADE,
+    asset_id TEXT NOT NULL,
+    object_id TEXT NOT NULL DEFAULT '',
+    added_at TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'ready', 'failed')),
+    reason TEXT NOT NULL DEFAULT '' CHECK (reason IN ('', 'unreadable', 'source_gone', 'worker_failed')),
+    tries INTEGER NOT NULL DEFAULT 0,
+    due_at TEXT,
+    wanted_at TEXT,
+    asked_at TEXT,
+    yielded_at TEXT,
+    PRIMARY KEY (project_id, asset_id)
+);
+CREATE INDEX venus_proxies_pending ON venus_proxies(added_at) WHERE state = 'pending';
+INSERT INTO venus_proxies(project_id, asset_id, object_id, added_at)
+    SELECT project_id, asset_id, MAX(object_id), COALESCE(MIN(NULLIF(asset_added_at, '')), '') FROM venus_files WHERE asset_id <> ''
+    GROUP BY project_id, asset_id;
+`, Down: `
+DROP TABLE venus_proxies;
+`},
 		// The film page's assistant on the member's planning instance (#887
 		// 12e): when each part of a round happened, as milliseconds after it
 		// was registered (timings_json, kept once it ends: AssistantTimings),

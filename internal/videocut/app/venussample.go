@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
@@ -136,9 +137,13 @@ func (s *Store) sampleVideos() ([]domain.VenusAsset, error) {
 	if err := s.readSampleJSON(SampleVideosFile, &videos); err != nil {
 		return nil, err
 	}
-	for _, video := range videos.Items {
+	for i, video := range videos.Items {
 		if video.AssetID == "" || video.Analysis == "" {
 			return nil, fmt.Errorf("%w: %s has a video without assetId or analysis", ErrVenusSample, SampleVideosFile)
+		}
+		// Its proxies are installed with it, never made here (#910).
+		if video.Proxy == "" {
+			videos.Items[i].Proxy = db.ProxyReady
 		}
 	}
 	if videos.Items == nil {

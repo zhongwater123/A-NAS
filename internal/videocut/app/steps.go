@@ -453,6 +453,16 @@ func (s *Store) lookupAssets(ctx context.Context, grantID string, ids []string) 
 	return result, nil
 }
 
+// assetTrashed says whether the library has assetID in the trash, as
+// grantID sees it.
+func (s *Store) assetTrashed(ctx context.Context, grantID, assetID string) (bool, error) {
+	looked, err := s.lookupAssets(ctx, grantID, []string{assetID})
+	if err != nil {
+		return false, err
+	}
+	return len(looked) == 1 && looked[0].Status == photos.GrantTrashed, nil
+}
+
 // assetState is how the photo library stands on a video, as Venus's
 // analysis and checks read it (#852): whether it is there for the grant, of
 // which content, and where its analysis is.

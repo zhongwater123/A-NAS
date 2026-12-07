@@ -421,7 +421,7 @@ schemas:
   VideoCutProjectAsset:
     type: object
     additionalProperties: false
-    required: [assetId, analysis, addedAt]
+    required: [assetId, analysis, proxy, addedAt]
     properties:
       assetId: { type: string }
       fileId: { type: string, description: "The file of the list it was uploaded from; absent for one added on the film page." }
@@ -430,11 +430,10 @@ schemas:
         type: string
         enum: [pending, ready, failed]
         description: >-
-          Its preview proxy (getVideoCutProxy): pending until it is made, ready once it can be played, failed when it
-          could not be made; a shot whose video's proxy is pending or failed shows 加载中 (M6-1). Absent while VideoCut
-          makes no proxies yet (who converts them is still to be decided): the page then takes the proxy as made and
-          fetches it, showing 加载中 only if that fails, and 这段画面加载失败 after 10 seconds (M6-1). Required again
-          once proxies are made.
+          Its preview proxy (getVideoCutProxy), made from every video a project is given as it arrives
+          (docs/specs/venus-preview-proxy.md): pending until it is made, ready once it can be played, failed when it
+          could not be made. A shot whose video's proxy is pending shows 加载中 until it is ready, and one whose proxy
+          failed shows 这段画面加载失败 at once (M6-1). The sample's are installed with it: ready.
       duration: { type: number, minimum: 0 }
       width: { type: integer, minimum: 1 }
       height: { type: integer, minimum: 1 }

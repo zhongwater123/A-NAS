@@ -67,6 +67,11 @@ func (w Workers) options(grants Grants, markers app.Markers, logger *slog.Logger
 		client := videocutcompute.Client{SocketPath: w.ComputeSocket}
 		options.Compute, options.JobCompute = client, client
 	}
+	// The FFmpeg Worker makes the videos' preview proxies (#928) when it
+	// has the proxy operation; without it they stay pending.
+	if worker, ok := w.Media.(app.ProxyWorker); ok {
+		options.ProxyMaker = app.WorkerProxyMaker(worker)
+	}
 	if w.PlanAnswers != "" {
 		options.Planner = external.FixedPlanner{Dir: w.PlanAnswers}
 	}

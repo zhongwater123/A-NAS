@@ -821,9 +821,13 @@ func (s *Store) RemoveAccount(ctx context.Context, userID string) error {
 		return err
 	}
 	defer unlock()
-	var jobs []string
+	var jobs, venus []string
 	err = s.db.Update(ctx, func(tx *db.Tx) error {
 		if jobs, err = tx.OwnerJobIDs(ctx, userID); err != nil {
+			return err
+		}
+		// Their Venus projects' proxies go once they do (#936).
+		if venus, err = tx.OwnerVenusProjectIDs(ctx, userID); err != nil {
 			return err
 		}
 		if err := tx.DeleteOwnerProjects(ctx, userID); err != nil {
@@ -862,6 +866,9 @@ func (s *Store) RemoveAccount(ctx context.Context, userID string) error {
 	for _, id := range jobs {
 		s.cancelRunning(id)
 		s.removeJobFiles(id)
+	}
+	for _, id := range venus {
+		s.removeProxies(id)
 	}
 	s.syncMarkers(ctx)
 	s.wakeJobs()

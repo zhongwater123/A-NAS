@@ -843,6 +843,8 @@ func (s *Store) DeleteVenusProject(ctx context.Context, owner, id string) error 
 		}
 		// Its film goes; an export rendering stops at its next shot (#886).
 		s.removeVenusFilm(id)
+		// Its proxies go, the one being made stopped (#936).
+		s.removeProxies(id)
 		s.syncMarkers(ctx)
 		s.wakeJobs()
 		// Its imported song goes unless something else uses it.

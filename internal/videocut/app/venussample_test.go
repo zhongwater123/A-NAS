@@ -74,7 +74,8 @@ func TestTheSampleReadsAsInstalled(t *testing.T) {
 		t.Fatalf("slot 12: %v", err)
 	}
 	videos, err := store.VenusProjectAssets(ctx, "user:alice", id)
-	if err != nil || len(videos) != 6 || videos[0].Analysis != "done" || *videos[0].Duration != 20 {
+	// Its proxies are installed with it (#910): ready.
+	if err != nil || len(videos) != 6 || videos[0].Analysis != "done" || *videos[0].Duration != 20 || videos[0].Proxy != "ready" {
 		t.Fatalf("videos = %+v, %v", videos, err)
 	}
 	if _, err := store.ExportVenus(ctx, "user:alice", id, " "); !errors.Is(err, domain.ErrInvalid) {

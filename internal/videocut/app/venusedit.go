@@ -36,7 +36,7 @@ func (s *Store) VenusCandidates(ctx context.Context, owner, id string, slot int)
 }
 
 // VenusProjectAssets are the videos given to owner's project id, in the
-// order of its list, and how their analysis stands (listVideoCutProjectAssets,
+// order of its list, and how their analysis and proxies stand (listVideoCutProjectAssets,
 // M7-4 已导入素材). The sample's are the ones installed with it (#852 G7).
 func (s *Store) VenusProjectAssets(ctx context.Context, owner, id string) ([]domain.VenusAsset, error) {
 	if id == VenusSampleID {
@@ -46,10 +46,18 @@ func (s *Store) VenusProjectAssets(ctx context.Context, owner, id string) ([]dom
 	if err != nil {
 		return nil, err
 	}
+	proxies, err := s.db.VenusProxyStates(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	assets := []domain.VenusAsset{}
 	for _, file := range project.files {
 		if file.AssetID != "" {
-			assets = append(assets, venusAsset(file))
+			asset := venusAsset(file)
+			if state, ok := proxies[file.AssetID]; ok {
+				asset.Proxy = state
+			}
+			assets = append(assets, asset)
 		}
 	}
 	return assets, nil

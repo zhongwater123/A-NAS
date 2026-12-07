@@ -130,14 +130,14 @@ func TestEveryProxyIsNotReadyUntilProxiesAreMade(t *testing.T) {
 	if _, err := e.give(project, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.store.VenusProxy(t.Context(), "user:alice", project.ID, "asset:k1:a.mov"); !errors.Is(err, domain.ErrProxyNotReady) {
+	if _, err := e.store.VenusProxy(t.Context(), "user:alice", project.ID, "asset:k1:a.mov", false); !errors.Is(err, domain.ErrProxyNotReady) {
 		t.Fatalf("no proxies made: %v", err)
 	}
 	// Not the project's is not found, whether or not proxies are made.
-	if _, err := e.store.VenusProxy(t.Context(), "user:bob", project.ID, "asset:k1:a.mov"); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := e.store.VenusProxy(t.Context(), "user:bob", project.ID, "asset:k1:a.mov", false); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("bob: %v", err)
 	}
-	if _, err := e.store.VenusProxy(t.Context(), "user:alice", project.ID, "asset:other"); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := e.store.VenusProxy(t.Context(), "user:alice", project.ID, "asset:other", false); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("another video: %v", err)
 	}
 }
@@ -154,7 +154,7 @@ func TestAProxyIsOpenedAsProxiesSay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	file, err := e.store.VenusProxy(t.Context(), "user:alice", project.ID, "asset:k1:a.mov")
+	file, err := e.store.VenusProxy(t.Context(), "user:alice", project.ID, "asset:k1:a.mov", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestAProxyIsOpenedAsProxiesSay(t *testing.T) {
 	if len(shelf.asked) != 1 || shelf.asked[0] != project.ID+" asset:k1:a.mov object:a.mov" {
 		t.Fatalf("asked %q", shelf.asked)
 	}
-	if _, err := e.store.VenusProxy(t.Context(), "user:alice", project.ID, "asset:k1:b.mov"); !errors.Is(err, domain.ErrProxyFailed) {
+	if _, err := e.store.VenusProxy(t.Context(), "user:alice", project.ID, "asset:k1:b.mov", false); !errors.Is(err, domain.ErrProxyFailed) {
 		t.Fatalf("failed one: %v", err)
 	}
 }

@@ -3077,7 +3077,7 @@ export interface paths {
         };
         /**
          * The video's proxy, for the film page's preview, which plays the shots' proxies one after another, with Range support
-         * @description Every video a project is given is made into a proxy in advance: 720p, H.264, 30 frames a second, no sound, MP4 (docs/architecture/venus-cut.md, decision 1, measured in #841). A <video> cannot read why a request failed, so whether a proxy is there is said by the asset's proxy (listVideoCutProjectAssets), which the page reads to show a shot as 加载中 until it is ready (M6-1). Asked before it is made, the proxy is proxy_not_ready (409); one that could not be made is proxy_failed (409); a video not the project's is not_found (404).
+         * @description Every video a project is given is made into a proxy in advance: 720p, H.264, 30 frames a second, no sound, MP4 (docs/architecture/venus-cut.md, decision 1, measured in #841). A <video> cannot read why a request failed, so whether a proxy is there is said by the asset's proxy (listVideoCutProjectAssets), which the page reads to show a shot as 加载中 until it is ready (M6-1). Asked before it is made, the proxy is proxy_not_ready (409), and the video is made next, before the project's other videos, and the project's before other projects' (docs/specs/venus-preview-proxy.md); one that could not be made is proxy_failed (409); a video not the project's is not_found (404).
          */
         get: operations["getVideoCutProxy"];
         put?: never;
@@ -9789,10 +9789,10 @@ export interface components {
             /** @enum {string} */
             analysis: "running" | "done" | "skipped";
             /**
-             * @description Its preview proxy (getVideoCutProxy): pending until it is made, ready once it can be played, failed when it could not be made; a shot whose video's proxy is pending or failed shows 加载中 (M6-1). Absent while VideoCut makes no proxies yet (who converts them is still to be decided): the page then takes the proxy as made and fetches it, showing 加载中 only if that fails, and 这段画面加载失败 after 10 seconds (M6-1). Required again once proxies are made.
+             * @description Its preview proxy (getVideoCutProxy), made from every video a project is given as it arrives (docs/specs/venus-preview-proxy.md): pending until it is made, ready once it can be played, failed when it could not be made. A shot whose video's proxy is pending shows 加载中 until it is ready, and one whose proxy failed shows 这段画面加载失败 at once (M6-1). The sample's are installed with it: ready.
              * @enum {string}
              */
-            proxy?: "pending" | "ready" | "failed";
+            proxy: "pending" | "ready" | "failed";
             duration?: number;
             width?: number;
             height?: number;
@@ -16813,7 +16813,10 @@ export interface operations {
     };
     getVideoCutProxy: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 1 when the page fetches the next shot's proxy ahead of playing it: one not made yet moves the project's videos ahead of other projects', but not this one ahead of the shot being watched. */
+                prefetch?: "1";
+            };
             header?: {
                 Range?: string;
             };

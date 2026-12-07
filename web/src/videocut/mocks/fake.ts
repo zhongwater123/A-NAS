@@ -161,6 +161,9 @@ interface Stored {
   undo?: Step;
   redo?: Step;
   assets: VideoCutProjectAsset[];
+  // What a pending proxy becomes, by video, and after how many more reads
+  // of the video list; one not here stays pending.
+  proxyTurns?: Map<string, ProxyTurn>;
   // The beats replace and place took out of each slot, latest first: candidates again.
   replaced?: Map<number, VideoCutCandidate[]>;
   // The beats deleted from each slot, never offered to it again (PRD 3.1).
@@ -203,6 +206,13 @@ export interface FakeOptions {
   advanceOnRead?: boolean;
   // Uploading needs nothing from the page: every selected file arrives at the next step.
   uploadsArrive?: boolean;
+}
+
+// ProxyTurn is a pending proxy made, or failed, after looks more reads of
+// the project's video list, as the server would in its own time.
+export interface ProxyTurn {
+  to: "ready" | "failed";
+  looks: number;
 }
 
 export class VenusFake {
@@ -348,13 +358,15 @@ export class VenusFake {
     return stored.project;
   }
 
-  // made creates a project from files and steps it until its film is made.
+  // made creates a project from files and steps it until its film is made,
+  // and its videos' proxies with it.
   made(requestKey: string, files: VideoCutLocalFile[]): VideoCutProject {
     const { project } = this.create(requestKey, files);
     // A key is one request's: generating takes its own.
     this.generate(project.id, `${requestKey}:generate`);
     for (let i = 0; i < 20 && project.state !== "ready"; i++) this.step(project.id);
     if (project.state !== "ready") throw new Error(`fake: ${project.id} stopped at ${project.state}`);
+    for (const asset of this.find(project.id).assets) this.setProxy(project.id, asset.assetId, "ready");
     return project;
   }
 
@@ -850,11 +862,17 @@ export class VenusFake {
 
   assetsOf(id: string): VideoCutProjectAsset[] {
     const stored = this.find(id);
-    // An added video's analysis and proxy end by the next look.
+    // An added video's analysis ends by the next look; a pending proxy turns
+    // when its turn says.
     const listed = stored.assets.map((asset) => ({ ...asset }));
     for (const asset of stored.assets) {
       if (asset.analysis === "running") asset.analysis = "done";
-      if (asset.proxy === "pending") asset.proxy = "ready";
+      const turn = stored.proxyTurns?.get(asset.assetId);
+      if (asset.proxy !== "pending" || !turn) continue;
+      turn.looks -= 1;
+      if (turn.looks > 0) continue;
+      asset.proxy = turn.to;
+      stored.proxyTurns?.delete(asset.assetId);
     }
     return listed;
   }
@@ -867,20 +885,19 @@ export class VenusFake {
   ) {
     const known = stored.assets.find((asset) => asset.assetId === assetId);
     if (known) return known;
+    // Every video given waits for its proxy, as on the server: pending, and
+    // made by the next look at the list (made() has them made with the film).
     const asset: VideoCutProjectAsset = {
       assetId,
       analysis,
+      proxy: "pending",
       addedAt: this.now(),
       duration: 12,
       width: 1920,
       height: 1080,
     };
-    // A video uploaded from the list carries no proxy state, as VideoCut
-    // answers today: it makes no proxies yet, and the page takes the proxy as
-    // made. One added on the film page shows the states a made proxy goes
-    // through, pending until the next look.
+    (stored.proxyTurns ??= new Map()).set(assetId, { to: "ready", looks: 1 });
     if (fileId) asset.fileId = fileId;
-    else asset.proxy = "pending";
     // When it was shot, as its file says: 已导入素材 lists the videos by day (M7-4).
     const takenAt = fileId && stored.project.files.find((file) => file.id === fileId)?.takenAt;
     if (takenAt) asset.takenAt = takenAt;
@@ -948,10 +965,15 @@ export class VenusFake {
   }
 
   // setProxy is the server finishing, or failing, a proxy, for the tests.
-  setProxy(id: string, assetId: string, proxy: VideoCutProjectAsset["proxy"]) {
-    const asset = this.find(id).assets.find((a) => a.assetId === assetId);
+  // Set pending, it stays so until set again, or, given a turn, until that
+  // many more reads of the video list.
+  setProxy(id: string, assetId: string, proxy: VideoCutProjectAsset["proxy"], turn?: ProxyTurn) {
+    const stored = this.find(id);
+    const asset = stored.assets.find((a) => a.assetId === assetId);
     if (!asset) throw new FakeError(404, "not_found");
     asset.proxy = proxy;
+    if (proxy === "pending" && turn) (stored.proxyTurns ??= new Map()).set(assetId, { ...turn });
+    else stored.proxyTurns?.delete(assetId);
   }
 
   // songAudio says whether the project has a song to play.

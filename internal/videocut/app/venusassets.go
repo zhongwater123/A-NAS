@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
@@ -29,6 +30,23 @@ const MaxVenusAssetID = 64
 // video arrived while uploading, the project is queued or generating. The
 // same requestKey again answers the same video. It counts as a 报到.
 func (s *Store) AddVenusAsset(ctx context.Context, owner, session, id, requestKey, assetID, fileID string) (domain.VenusAsset, error) {
+	asset, err := s.addVenusAsset(ctx, owner, session, id, requestKey, assetID, fileID)
+	if err != nil {
+		return domain.VenusAsset{}, err
+	}
+	// How its proxy stands, as for one the project had (#934); venusAsset
+	// said pending.
+	proxy, err := s.db.VenusProxy(ctx, id, asset.AssetID)
+	switch {
+	case err == nil:
+		asset.Proxy = proxy.State
+	case !errors.Is(err, db.ErrNotFound):
+		return domain.VenusAsset{}, err
+	}
+	return asset, nil
+}
+
+func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKey, assetID, fileID string) (domain.VenusAsset, error) {
 	if !printable(requestKey, MaxRequestKey) || !printable(assetID, MaxVenusAssetID) {
 		return domain.VenusAsset{}, domain.ErrInvalid
 	}
@@ -104,6 +122,11 @@ func (s *Store) AddVenusAsset(ctx context.Context, owner, session, id, requestKe
 			file.Width, file.Height = &asset.Width, &asset.Height
 		}
 		project.row.GrantID = grantID
+		// Its proxy is made from now on, once for the project however many
+		// of its files were given it (#934).
+		if err := tx.AddVenusProxy(ctx, id, assetID, asset.ObjectID, now); err != nil {
+			return err
+		}
 		// A 报到; updatedAt stays: the upload is the server's progress, not
 		// the member's change (#770).
 		project.row.Reported = now
@@ -132,6 +155,7 @@ func (s *Store) AddVenusAsset(ctx context.Context, owner, session, id, requestKe
 		return domain.VenusAsset{}, err
 	}
 	s.wakeJobs()
+	s.wakeProxies()
 	// Analysing starts now; the generating that waits for it asks again.
 	if err := s.grants.Analyze(ctx, grantID, []string{assetID}, false); err != nil {
 		s.logger.WarnContext(ctx, "asking for a Venus video's analysis failed", "project", id, "error", err)
@@ -206,6 +230,9 @@ func (s *Store) addCutVenusAsset(ctx context.Context, owner, session, id, reques
 		}
 		project.files = append(project.files, file)
 		project.row.GrantID = grantID
+		if err := tx.AddVenusProxy(ctx, id, assetID, asset.ObjectID, now); err != nil {
+			return err
+		}
 		if err := tx.AddVenusRequest(ctx, owner, requestKey, request, id); err != nil {
 			return err
 		}
@@ -219,6 +246,7 @@ func (s *Store) addCutVenusAsset(ctx context.Context, owner, session, id, reques
 	if err != nil {
 		return domain.VenusAsset{}, err
 	}
+	s.wakeProxies()
 	if err := s.grants.Analyze(ctx, grantID, []string{assetID}, false); err != nil {
 		// The sweep asks for a stage the library has not queued.
 		s.logger.WarnContext(ctx, "asking for an added Venus video's analysis failed", "project", id, "error", err)
@@ -297,9 +325,11 @@ func (p *venusProject) holds(assetID string) bool {
 }
 
 // venusAsset is file's video as the contract has it: one added on the film
-// page is of no file of the list.
+// page is of no file of the list. Its proxy is pending, as for a video with
+// no row in venus_proxies yet: the callers that read the row say how it
+// stands (#934).
 func venusAsset(file db.VenusFileRow) domain.VenusAsset {
-	asset := domain.VenusAsset{AssetID: file.AssetID, FileID: file.ID, Analysis: file.Analysis,
+	asset := domain.VenusAsset{AssetID: file.AssetID, FileID: file.ID, Analysis: file.Analysis, Proxy: db.ProxyPending,
 		Duration: file.Duration, Width: file.Width, Height: file.Height, AddedAt: file.AssetAdded}
 	// When it was shot, as the list keeps it (RFC 3339 with the offset it was
 	// told with): 已导入素材 (M7-4) lays the videos out by the day shot.

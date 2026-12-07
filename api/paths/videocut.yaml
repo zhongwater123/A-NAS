@@ -377,11 +377,19 @@
       Every video a project is given is made into a proxy in advance: 720p, H.264, 30 frames a second, no sound, MP4
       (docs/architecture/venus-cut.md, decision 1, measured in #841). A <video> cannot read why a request failed, so
       whether a proxy is there is said by the asset's proxy (listVideoCutProjectAssets), which the page reads to show
-      a shot as 加载中 until it is ready (M6-1). Asked before it is made, the proxy is proxy_not_ready (409); one that
-      could not be made is proxy_failed (409); a video not the project's is not_found (404).
+      a shot as 加载中 until it is ready (M6-1). Asked before it is made, the proxy is proxy_not_ready (409), and the
+      video is made next, before the project's other videos, and the project's before other projects'
+      (docs/specs/venus-preview-proxy.md); one that could not be made is proxy_failed (409); a video not the
+      project's is not_found (404).
     parameters:
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutAssetID" }
+      - name: prefetch
+        in: query
+        description: >-
+          1 when the page fetches the next shot's proxy ahead of playing it: one not made yet moves the project's
+          videos ahead of other projects', but not this one ahead of the shot being watched.
+        schema: { type: string, enum: ["1"] }
       - { name: Range, in: header, schema: { type: string } }
     responses:
       "200": { description: The proxy, content: { video/mp4: { schema: { type: string, format: binary } } } }

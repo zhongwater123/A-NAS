@@ -501,10 +501,9 @@ describe("VenusFake for the film page", () => {
     server.use(...videocutHandlers(fake, http));
     const proxyOf = (assetId: string) =>
       fetch(`${window.location.origin}/api/v1/videocut/projects/${id}/assets/${encodeURIComponent(assetId)}/proxy`);
-    // Uploaded from the list: no proxy state, as VideoCut answers while it
-    // makes no proxies; the page takes it as made, and it plays.
+    // Uploaded from the list: made() has it made with the film, and it plays.
     const [uploaded] = fake.assetsOf(id);
-    expect(uploaded.proxy).toBeUndefined();
+    expect(uploaded.proxy).toBe("ready");
     expect((await proxyOf(uploaded.assetId)).status).toBe(200);
     // Added on the film page: not yet, until the next look.
     expect(fake.addVideo(id, "a2", "asset:late").proxy).toBe("pending");
@@ -517,6 +516,34 @@ describe("VenusFake for the film page", () => {
     fake.setProxy(id, "asset:late", "failed");
     expect((await (await proxyOf("asset:late")).json()).error.code).toBe("proxy_failed");
     expect((await proxyOf("asset:other")).status).toBe(404);
+  });
+
+  it("has a video uploaded from the list wait for its proxy too, as the server does (#934)", () => {
+    const fake = new VenusFake();
+    const { project } = fake.create("k", [file("a.mp4")]);
+    fake.generate(project.id, "g");
+    expect(fake.addVideo(project.id, "a1", "photo:a", project.files[0].id).proxy).toBe("pending");
+    const proxy = () => fake.assetsOf(project.id)[0].proxy;
+    expect([proxy(), proxy()]).toEqual(["pending", "ready"]);
+  });
+
+  it("keeps a proxy pending until set again, or until its turn (#937)", () => {
+    const fake = new VenusFake();
+    const { id } = fake.made("p1", [file("p1.mp4")]);
+    const [{ assetId }] = fake.assetsOf(id);
+    const proxy = () => fake.assetsOf(id).find((a) => a.assetId === assetId)?.proxy;
+    // Set pending with no turn: as long as the server takes.
+    fake.setProxy(id, assetId, "pending");
+    expect([proxy(), proxy(), proxy()]).toEqual(["pending", "pending", "pending"]);
+    fake.setProxy(id, assetId, "ready");
+    expect(proxy()).toBe("ready");
+    // With a turn: given up on after two more reads.
+    fake.setProxy(id, assetId, "pending", { to: "failed", looks: 2 });
+    expect([proxy(), proxy(), proxy()]).toEqual(["pending", "pending", "failed"]);
+    // Set again before its turn, the turn is dropped.
+    fake.setProxy(id, assetId, "pending", { to: "ready", looks: 1 });
+    fake.setProxy(id, assetId, "pending");
+    expect([proxy(), proxy()]).toEqual(["pending", "pending"]);
   });
 
   it("downloads the sample's film at once: its export changes nothing", async () => {

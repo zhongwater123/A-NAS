@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
+	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
@@ -20,15 +22,15 @@ import (
 // frames a second, no sound, MP4, made in advance from each video a project
 // is given and kept in VideoCut's project directory, deleted with the
 // project (docs/architecture/venus-cut.md, decision 1, as #841 measured).
-// Making them is step 10a, which belongs to preprocessing and whose owner is
-// still to be decided; until it is done the store has none (Options.Proxies
-// is nil) and every proxy is ErrProxyNotReady.
+// They are made by step 10a (docs/architecture/venus-preview-proxy.md):
+// each video a project is given waits in venus_proxies (#934) until the
+// queue makes it (#935). The store opens those made in its directory
+// (proxyFiles); Options.Proxies stands in for them in tests.
 //
-// What 10a gives here: Open for the proxy GET .../proxy serves, which
-// answers Range from the file. The proxy's state also goes on the asset
+// Open is for the proxy GET .../proxy serves, which answers Range from the
+// file. How each proxy stands also goes on the asset
 // listVideoCutProjectAssets answers (VideoCutProjectAsset.proxy: pending,
-// ready, failed), required again once proxies are made; that list is 9b's
-// (M7-4) and takes it from the same place.
+// ready, failed), from venus_proxies.
 type Proxies interface {
 	// Open opens the proxy made of projectID's video assetID as the content
 	// objectID: ErrProxyNotReady while it is being made or waits to be,
@@ -84,17 +86,66 @@ func (s *Store) VenusFrame(ctx context.Context, owner, id, assetID string, ms in
 
 // VenusProxy opens the preview proxy of owner's project id's video assetID
 // (getVideoCutProxy). ErrNotFound for a video not the project's;
-// ErrProxyNotReady and ErrProxyFailed as Proxies say, and ErrProxyNotReady
-// for every video while no proxies are made (step 10a).
-func (s *Store) VenusProxy(ctx context.Context, owner, id, assetID string) (*os.File, error) {
+// ErrProxyNotReady and ErrProxyFailed as Proxies say. One not ready moves
+// ahead in the queue (#936, 决策 4); prefetch, the page fetching the next
+// shot, moves its project alone.
+func (s *Store) VenusProxy(ctx context.Context, owner, id, assetID string, prefetch bool) (*os.File, error) {
 	_, object, err := s.venusVideo(ctx, owner, id, assetID)
 	if err != nil {
 		return nil, err
 	}
-	if s.proxies == nil {
+	file, err := s.proxies.Open(ctx, id, assetID, object)
+	if errors.Is(err, domain.ErrProxyNotReady) {
+		s.wantProxy(ctx, id, assetID, prefetch)
+	}
+	return file, err
+}
+
+// proxiesDir holds the proxies made, proxies/<project-id>/<asset-id>.mp4
+// (docs/architecture/venus-preview-proxy.md, 决策 6).
+const proxiesDir = "proxies"
+
+// proxyDir is where project projectID's proxies are kept in the store's
+// directory root; proxyName is the name of its video assetID's in it. The
+// video's id is the library's: what opens or writes a proxy does so through
+// an os.Root on proxyDir, which keeps the name inside it whatever it is.
+func proxyDir(root, projectID string) string { return filepath.Join(root, proxiesDir, projectID) }
+
+func proxyName(assetID string) string { return assetID + ".mp4" }
+
+// proxyFiles are the proxies made in the store's directory root, as
+// venus_proxies has them.
+type proxyFiles struct {
+	db   *db.DB
+	root string
+}
+
+// Open opens the proxy of projectID's video assetID once it is ready. A
+// video the project holds as another content than the proxy was made of is
+// ErrNotFound, as with its frames; either one "" is not compared.
+func (p proxyFiles) Open(ctx context.Context, projectID, assetID, objectID string) (*os.File, error) {
+	proxy, err := p.db.VenusProxy(ctx, projectID, assetID)
+	if errors.Is(err, db.ErrNotFound) {
 		return nil, domain.ErrProxyNotReady
 	}
-	return s.proxies.Open(ctx, id, assetID, object)
+	if err != nil {
+		return nil, err
+	}
+	switch proxy.State {
+	case db.ProxyReady:
+	case db.ProxyFailed:
+		return nil, domain.ErrProxyFailed
+	default:
+		return nil, domain.ErrProxyNotReady
+	}
+	if objectID != "" && proxy.ObjectID != "" && objectID != proxy.ObjectID {
+		return nil, domain.ErrNotFound
+	}
+	file, err := os.OpenInRoot(proxyDir(p.root, projectID), proxyName(assetID))
+	if err != nil {
+		return nil, fmt.Errorf("the ready proxy of %s's video %s cannot be opened: %w", projectID, assetID, err)
+	}
+	return file, nil
 }
 
 // frameOf is a frame of grant grantID's video assetID at ms milliseconds,

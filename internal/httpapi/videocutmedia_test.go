@@ -76,6 +76,24 @@ func TestVideoCutServesItsVideosFramesAndProxies(t *testing.T) {
 		owner.do(http.MethodPost, path+"/assets", `{"requestKey":"a`+asset+`","assetId":"`+asset+`","fileId":"`+project.Files[i].ID+`"}`, nil, http.StatusOK)
 	}
 
+	// Each video given waits for its proxy (#934), and the list, checked
+	// against the contract, says so.
+	var assets struct {
+		Items []struct {
+			AssetID string `json:"assetId"`
+			Proxy   string `json:"proxy"`
+		} `json:"items"`
+	}
+	decode(t, owner.do(http.MethodGet, path+"/assets", "", nil, http.StatusOK).Body, &assets)
+	if len(assets.Items) != 3 {
+		t.Fatalf("assets = %+v", assets.Items)
+	}
+	for _, asset := range assets.Items {
+		if asset.Proxy != "pending" {
+			t.Fatalf("%s: proxy %q", asset.AssetID, asset.Proxy)
+		}
+	}
+
 	// Frames: the browser keeps them.
 	frame := owner.do(http.MethodGet, path+"/assets/asset:a/frame?t=1500", "", nil, http.StatusOK)
 	if frame.Body.String() != "\xff\xd8jpeg" || !strings.Contains(frame.Header().Get("Cache-Control"), "immutable") {
@@ -93,6 +111,8 @@ func TestVideoCutServesItsVideosFramesAndProxies(t *testing.T) {
 		t.Fatalf("part = %q", part.Body)
 	}
 	owner.do(http.MethodGet, path+"/assets/asset:a/proxy", "", map[string]string{"Range": "bytes=100-"}, http.StatusRequestedRangeNotSatisfiable)
+	// The next shot's, fetched ahead of playing it.
+	owner.do(http.MethodGet, path+"/assets/asset:a/proxy?prefetch=1", "", nil, http.StatusOK)
 	for asset, code := range map[string]string{"asset:b": "proxy_not_ready", "asset:c": "proxy_failed"} {
 		if refused := owner.do(http.MethodGet, path+"/assets/"+asset+"/proxy", "", nil, http.StatusConflict); answerCode(refused) != code {
 			t.Fatalf("%s: %s", asset, refused.Body)

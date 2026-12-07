@@ -62,7 +62,8 @@ function withPending(client: QueryClient, work: Project): Project {
   );
 }
 
-function useInterval(): number | false {
+/** How often what the page shows is read again: every Poll, and not while the window is minimized. */
+export function useInterval(): number | false {
   const shown = useShown();
   const poll = useContext(Poll);
   return shown ? poll : false;

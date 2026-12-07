@@ -9,6 +9,7 @@ toolchain go1.27.4
 ignore node_modules
 
 require (
+	github.com/Eyevinn/mp4ff v0.64.0
 	github.com/abema/go-mp4 v1.7.4
 	github.com/caarlos0/env/v11 v11.4.1
 	github.com/coder/websocket v1.8.15
