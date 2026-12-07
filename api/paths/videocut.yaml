@@ -553,7 +553,7 @@
       The page left the film page: the assistant's conversation of that opening is removed from the member's model, a
       sentence of the opening still under way stopped first. One already removed, never begun, or of a project no longer
       there answers the same: the conversation is the caller's, not the project's. The page sends it as it leaves, so
-      it may outlive the page.
+      it may outlive the page. 404 is only VideoCut being off (getVideoCut).
     parameters:
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
       - { name: conversationId, in: path, required: true, description: "The opening, as its sentences named it.", schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutAssistantConversationId" } }
@@ -561,6 +561,7 @@
     responses:
       "204": { description: "Removed, or nothing to remove." }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating:
   post:

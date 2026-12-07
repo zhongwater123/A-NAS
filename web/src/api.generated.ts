@@ -3240,7 +3240,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** @description The page left the film page: the assistant's conversation of that opening is removed from the member's model, a sentence of the opening still under way stopped first. One already removed, never begun, or of a project no longer there answers the same: the conversation is the caller's, not the project's. The page sends it as it leaves, so it may outlive the page. */
+        /** @description The page left the film page: the assistant's conversation of that opening is removed from the member's model, a sentence of the opening still under way stopped first. One already removed, never begun, or of a project no longer there answers the same: the conversation is the caller's, not the project's. The page sends it as it leaves, so it may outlive the page. 404 is only VideoCut being off (getVideoCut). */
         delete: operations["deleteVideoCutAssistantConversation"];
         options?: never;
         head?: never;
@@ -17119,6 +17119,7 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };
