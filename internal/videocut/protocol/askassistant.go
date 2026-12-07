@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"time"
@@ -65,9 +66,7 @@ func LeaveAssistant(asker AssistantAsker, next http.Handler) apiroute.Handler {
 		if answer.status == http.StatusNoContent {
 			asker.Leave(ctx, session.User.Username, r.PathValue("projectID"), r.PathValue("conversation"))
 		}
-		for key, values := range answer.header {
-			w.Header()[key] = values
-		}
+		maps.Copy(w.Header(), answer.header)
 		w.WriteHeader(answer.status)
 		_, _ = w.Write(answer.body.Bytes())
 	}
