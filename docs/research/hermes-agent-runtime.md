@@ -541,6 +541,16 @@ spike 中由 [`broker-spike`](../../ai/assistant-spike/broker-spike/main.go) 运
 - 调用不带对话：stdio 上的调用只有工具名与参数（`mcp_tool_handlers.py` 396）；子进程的环境在启动时按白名单过滤，单元的 `ANAS_ASSISTANT_CHANNEL` 到不了它（`tools/mcp_tool_config.py` 147、184–192）。能对应到对话的只有 `tool.start`（`tui_gateway/tool_progress.py` 276–302）；委派子代理的镜像行 `tool_id` 以 `submirror:` 开头、参数为空（`tui_gateway/agent_callbacks.py` 81–88）。
 - 立即运行：`POST /api/cron/jobs/{id}/trigger` 在 `serve` 进程内经 `fire_due` 执行（`hermes_cli/web_routers/cron.py` 629–637、729–731；`hermes_cli/web_server_cron.py` 292–316），与对话共用 `serve` 的 MCP 子进程；`cron/scheduler.py` 不设工具进度回调，所以它的调用没有 `tool.start`。到点运行的 `hermes cron tick` 是另一个单元里的另一个进程，有自己的子进程。
 
+#### 成片页助手排队时中断
+
+12e 使用 `ai/assistant-spike/run.sh` 固定的 Hermes `8fd9f70600f143b2d8e294f3848e0874377c206d`。以下按该提交核对调用次序。
+
+1. `session.interrupt` 定位目标会话并调用 `_interrupt_session_turn`。MCP 调用协程先获取该服务器的 `_rpc_lock`，获得锁后才向服务器发出工具请求。[中断入口](https://github.com/NousResearch/hermes-agent/blob/8fd9f70600f143b2d8e294f3848e0874377c206d/tui_gateway/methods_session_interrupt.py#L70-L105) · [会话中断处理](https://github.com/NousResearch/hermes-agent/blob/8fd9f70600f143b2d8e294f3848e0874377c206d/tui_gateway/session_lifecycle.py#L771-L825) · [工具请求与锁](https://github.com/NousResearch/hermes-agent/blob/8fd9f70600f143b2d8e294f3848e0874377c206d/tools/mcp_tool_handlers.py#L724-L731)
+2. 等待者从调度协程时起计算超时，轮询时先查工具线程的中断标志。发现中断会取消 future 并抛出 `InterruptedError`；到期则抛出 `TimeoutError`。若取消在协程仍等锁时生效，它不会执行锁内的工具请求。[等待循环](https://github.com/NousResearch/hermes-agent/blob/8fd9f70600f143b2d8e294f3848e0874377c206d/tools/mcp_tool_loop.py#L163-L183)
+3. `_dispatch` 单独捕获 `InterruptedError` 并直接返回中断结果；未恢复的普通异常才调用失败处理函数，后者递增该服务器的熔断计数。阈值为连续 3 次，冷却 60 秒。[异常分支](https://github.com/NousResearch/hermes-agent/blob/8fd9f70600f143b2d8e294f3848e0874377c206d/tools/mcp_tool_handlers.py#L460-L475) · [失败计数入口](https://github.com/NousResearch/hermes-agent/blob/8fd9f70600f143b2d8e294f3848e0874377c206d/tools/mcp_tool_handlers.py#L738-L745) · [阈值和计数](https://github.com/NousResearch/hermes-agent/blob/8fd9f70600f143b2d8e294f3848e0874377c206d/tools/mcp_tool.py#L510-L546)
+
+因此，成片页在 20 秒预算用尽时先请求中断，再断开连接。上述结论只覆盖取消在等锁期间生效的调用；已经获得锁并发给服务器的请求可能已执行。此次核对依据是固定版本源码，实验 NAS 上两种任务并行运行的表现留给 #913 验收。
+
 ## 开放 Hermes 自带的工具
 
 2026-10-16：实验 NAS 上试用时，助手复制不了共享空间里的一张图片：文件工具只读写文字，“提交更改”只写暂存区里写好的内容，上游复制二进制文件靠终端，而终端关着。用户决定：只拦能做出破坏性操作的，其余尽量让助手用（[ADR 0024](../adr/0024-run-a-sandboxed-hermes-agent-per-member.md) 决定 8 已改写）。此前只开 `file`、`memory`、`session_search`、`skills`、`todo`，关闭其余 32 个工具集（`toolsets.py` 中的 29 个与运行时注册的 3 个）。
