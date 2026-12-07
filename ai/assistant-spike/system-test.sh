@@ -745,6 +745,29 @@ if "$real_runtime"; then
   done
   check "the sentence's conversation is not left in her VNAS history" \
     test "$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" | jq '.sessions | length' || true)" = "$sessions_before"
+  # One opening of the film page (决策 9): two sentences named for it are one conversation of hers,
+  # the second cut back so the model is given it alone (were the first left in, the scripted model
+  # would see its tool call and answer no tool); leaving the page removes the conversation.
+  opening=0123456789abcdef0123456789abcdef
+  ask_opening() {
+    curl -sS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
+      -d "{\"text\":\"撤销\",\"conversation\":\"$opening\"}" "$api/api/v1/videocut/projects/sample/assistant" || true
+  }
+  cut_titled() { curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" | jq '[.sessions[] | select(.title == "成片页助手")] | length' || true; }
+  opening_from=$(date +%s.%N)
+  opening_replies="$(ask_opening)$(ask_opening)"
+  echo "INFO film page assistant, one opening: $opening_replies"
+  check "both sentences of one opening get the reply the tool settled" \
+    jq -es 'length == 2 and all(.[]; .kind == "guide" and .category == "undo")' <<<"$opening_replies"
+  check "they are one conversation of hers while the page is open" test "$(cut_titled)" = 1
+  # shellcheck disable=SC2016 # $from is jq's
+  check "each sentence was given to the model alone" jq -es --argjson from "$opening_from" \
+    '[.[] | select(.t >= $from and .cut and (.review | not) and .decision.tool != null)] | length == 2 and all(.[]; .messages == 2)' \
+    /var/log/fake-model.jsonl
+  check "leaving the film page is taken" test "$(status_of -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -X DELETE \
+    "$api/api/v1/videocut/projects/sample/assistant/conversations/$opening")" = 204
+  for _ in $(seq 1 45); do [[ "$(cut_titled)" == 0 ]] && break; sleep 2; done
+  check "and her conversation of that opening goes" test "$(cut_titled)" = 0
 fi
 
 # --- The layout, for comparison with the spike's (layout-acl.sh in both).
