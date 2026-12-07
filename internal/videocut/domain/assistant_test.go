@@ -189,7 +189,7 @@ func TestThePromptNamesEveryTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompt, err := os.ReadFile(filepath.Join("..", "..", "..", "ai", "anas_videocut", "prompts", "cut-assistant-v1.md"))
+	prompt, err := os.ReadFile(filepath.Join("..", "..", "..", "ai", "anas_videocut", "prompts", domain.AssistantPromptVersion+".md"))
 	if err != nil {
 		t.Fatal(err)
 	}

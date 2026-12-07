@@ -155,7 +155,7 @@ def plan(messages, tools, prompt):
     return {"text": "规划停下：" + said[:300]}
 
 
-# The start of the film page assistant's prompt (ai/anas_videocut/prompts/cut-assistant-v1.md).
+# The start of the film page assistant's prompt (ai/anas_videocut/prompts/cut-assistant-v*.md).
 CUT_PROMPT = "这是剪辑中心成片页的助手"
 
 
