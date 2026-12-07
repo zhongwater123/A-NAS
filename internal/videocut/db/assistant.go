@@ -37,20 +37,29 @@ type AssistantRoundRow struct {
 	Expires, Created     time.Time
 	Rejections           int
 	Ended                bool
-	Reply                *string
+	// EndedAt is when it ended; zero while it is open.
+	EndedAt time.Time
+	Reply   *string
 }
 
-const assistantRoundColumns = `id, project_id, owner_user_id, slot, expires_at, created_at, rejections, ended_at IS NOT NULL, reply_json`
+const assistantRoundColumns = `id, project_id, owner_user_id, slot, expires_at, created_at, rejections, ended_at, reply_json`
 
 func scanAssistantRound(scan func(...any) error) (AssistantRoundRow, error) {
 	var row AssistantRoundRow
 	var expires, created string
-	if err := scan(&row.ID, &row.ProjectID, &row.Owner, &row.Slot, &expires, &created, &row.Rejections, &row.Ended, &row.Reply); err != nil {
+	var ended *string
+	if err := scan(&row.ID, &row.ProjectID, &row.Owner, &row.Slot, &expires, &created, &row.Rejections, &ended, &row.Reply); err != nil {
 		return AssistantRoundRow{}, err
 	}
 	var err error
 	if row.Expires, err = time.Parse(time.RFC3339Nano, expires); err != nil {
 		return AssistantRoundRow{}, err
+	}
+	if ended != nil {
+		row.Ended = true
+		if row.EndedAt, err = time.Parse(time.RFC3339Nano, *ended); err != nil {
+			return AssistantRoundRow{}, err
+		}
 	}
 	row.Created, err = time.Parse(time.RFC3339Nano, created)
 	return row, err
@@ -100,6 +109,55 @@ func (c *conn) EndAssistantRound(ctx context.Context, id string, end AssistantEn
 	}
 	n, err := result.RowsAffected()
 	return n == 1, err
+}
+
+// AssistantToolCallRow is one tool call of a round: its arguments without
+// the token, the status it answered and whether that settled the round, and
+// when it came and when it was answered.
+type AssistantToolCallRow struct {
+	MessageID, Name, Arguments, Status string
+	Final                              bool
+	Arrived, Returned                  time.Time
+}
+
+// InsertAssistantToolCall keeps one tool call of a round, after its others.
+func (c *conn) InsertAssistantToolCall(ctx context.Context, row AssistantToolCallRow) error {
+	_, err := c.q.ExecContext(ctx, `INSERT INTO assistant_tool_calls(message_id, seq, name, arguments_json, status, final, arrived_at, returned_at)
+		VALUES(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM assistant_tool_calls WHERE message_id = ?), ?, ?, ?, ?, ?, ?)`,
+		row.MessageID, row.MessageID, row.Name, row.Arguments, row.Status, row.Final, sqlitedb.FormatTime(row.Arrived), sqlitedb.FormatTime(row.Returned))
+	return err
+}
+
+// AssistantToolCalls are the tool calls of round id, in the order they were kept.
+func (c *conn) AssistantToolCalls(ctx context.Context, id string) ([]AssistantToolCallRow, error) {
+	rows, err := c.q.QueryContext(ctx, `SELECT name, arguments_json, status, final, arrived_at, returned_at FROM assistant_tool_calls
+		WHERE message_id = ? ORDER BY seq`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var calls []AssistantToolCallRow
+	for rows.Next() {
+		call := AssistantToolCallRow{MessageID: id}
+		var arrived, returned string
+		if err := rows.Scan(&call.Name, &call.Arguments, &call.Status, &call.Final, &arrived, &returned); err != nil {
+			return nil, err
+		}
+		if call.Arrived, err = time.Parse(time.RFC3339Nano, arrived); err != nil {
+			return nil, err
+		}
+		if call.Returned, err = time.Parse(time.RFC3339Nano, returned); err != nil {
+			return nil, err
+		}
+		calls = append(calls, call)
+	}
+	return calls, rows.Err()
+}
+
+// SetAssistantTimings keeps the timings of the ended round id.
+func (c *conn) SetAssistantTimings(ctx context.Context, id, timings string) error {
+	_, err := c.q.ExecContext(ctx, "UPDATE assistant_messages SET timings_json = ? WHERE id = ? AND ended_at IS NOT NULL", timings, id)
+	return err
 }
 
 // ExpiredAssistantRounds are the open rounds whose time ran out before now.
@@ -156,13 +214,14 @@ type AssistantRecord struct {
 	ResultCount                  *int64
 	Error, Unavailable, Versions string
 	DurationMS                   *int64
+	Timings                      string
 }
 
 // EachAssistantRecord calls each with the ended sentences, the earliest
 // first.
 func (d *DB) EachAssistantRecord(ctx context.Context, each func(AssistantRecord) error) error {
 	rows, err := d.db.QueryContext(ctx, `SELECT id, project_id, created_at, text, slot, intent, reply_json, query, result_count, error,
-		unavailable_reason, versions_json, duration_ms FROM assistant_messages WHERE ended_at IS NOT NULL ORDER BY created_at, id`)
+		unavailable_reason, versions_json, duration_ms, timings_json FROM assistant_messages WHERE ended_at IS NOT NULL ORDER BY created_at, id`)
 	if err != nil {
 		return err
 	}
@@ -170,10 +229,34 @@ func (d *DB) EachAssistantRecord(ctx context.Context, each func(AssistantRecord)
 	for rows.Next() {
 		var r AssistantRecord
 		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Created, &r.Text, &r.Slot, &r.Intent, &r.Reply, &r.Query, &r.ResultCount, &r.Error,
-			&r.Unavailable, &r.Versions, &r.DurationMS); err != nil {
+			&r.Unavailable, &r.Versions, &r.DurationMS, &r.Timings); err != nil {
 			return err
 		}
 		if err := each(r); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// EachAssistantToolCall calls each with the tool calls of the ended
+// sentences, the earliest sentence's first, each sentence's in order.
+func (d *DB) EachAssistantToolCall(ctx context.Context, each func(row AssistantToolCallRow, seq int, arrived, returned string) error) error {
+	rows, err := d.db.QueryContext(ctx, `SELECT c.message_id, c.seq, c.name, c.arguments_json, c.status, c.final, c.arrived_at, c.returned_at
+		FROM assistant_tool_calls c JOIN assistant_messages m ON m.id = c.message_id WHERE m.ended_at IS NOT NULL
+		ORDER BY m.created_at, m.id, c.seq`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r AssistantToolCallRow
+		var seq int
+		var arrived, returned string
+		if err := rows.Scan(&r.MessageID, &seq, &r.Name, &r.Arguments, &r.Status, &r.Final, &arrived, &returned); err != nil {
+			return err
+		}
+		if err := each(r, seq, arrived, returned); err != nil {
 			return err
 		}
 	}

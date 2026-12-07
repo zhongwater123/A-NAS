@@ -1,41 +1,42 @@
 {
-  "about": "anas-api 结束一轮（决策 2，决定记录 A13）：模型回完话后（finished）或模型用不了时（unavailable，带原因）按 token 叫剪辑服务结束这一轮并存档。已由定局的工具结果结束的轮，回它定下的回复；没有回复的（模型用不了、超时）回答里不带 reply，anas-api 回网页 503 assistant_unavailable。剪辑服务与 anas-api 的测试都读这一份。",
+  "about": "anas-api 结束一轮（docs/architecture/venus-assistant.md 决策 2，决定记录 A13）：模型回完话后（finished）或模型用不了时（unavailable，带原因）按 token 叫剪辑服务结束这一轮并存档。已由定局的工具结果结束的轮，回它定下的回复；没有回复的（模型用不了、超时）回答里不带 reply，anas-api 回网页 503 assistant_unavailable。timings 是 anas-api 连上成员实例（T1，connected）和交出提示词（T2，submitted）的时刻，RFC 3339，没走到那一步就不带；剪辑服务把它们和工具到达、返回、结束的时刻一起存成登记后的毫秒数（archive.timings 只列要核对的键）。$registered+<时长> 换成登记时刻加上这段时长。剪辑服务与 anas-api 的测试都读这一份。",
   "path": "POST /internal/v1/videocut/assistant/rounds/end",
   "reasons": ["no_key", "vnas_off", "instance_failed", "model_error", "timeout", "not_connected"],
   "cases": [
     {
       "why": "模型调了 reply，定局了",
       "calls": [{ "name": "reply", "arguments": { "token": "$token", "kind": "unsupported", "category": "merge" } }],
-      "request": { "token": "$token", "outcome": "finished" },
+      "request": { "token": "$token", "outcome": "finished", "timings": { "connected": "$registered+800ms", "submitted": "$registered+900ms" } },
       "response": { "status": 200, "body": { "messageId": "$messageId", "reply": { "id": "$messageId", "kind": "unsupported", "category": "merge" } } },
-      "archive": { "intent": "unsupported:merge", "error": "", "unavailable": "" }
+      "archive": { "intent": "unsupported:merge", "error": "", "unavailable": "", "timings": { "connected": 800, "submitted": 900, "calls": 1 } }
     },
     {
       "why": "模型只写了字，一个工具都没调：兜底，也存档（A13）",
       "calls": [],
-      "request": { "token": "$token", "outcome": "finished" },
+      "request": { "token": "$token", "outcome": "finished", "timings": { "connected": "$registered+300ms", "submitted": "$registered+350ms" } },
       "response": { "status": 200, "body": { "messageId": "$messageId", "reply": { "id": "$messageId", "kind": "fallback" } } },
-      "archive": { "intent": "fallback", "error": "no_tool", "unavailable": "" }
+      "archive": { "intent": "fallback", "error": "no_tool", "unavailable": "", "timings": { "connected": 300, "submitted": 350, "calls": 0 } }
     },
     {
-      "why": "模型用不了：存档记下原因，没有回复",
+      "why": "模型用不了：存档记下原因，没有回复；连上了实例、没交出提示词",
       "calls": [],
-      "request": { "token": "$token", "outcome": "unavailable", "reason": "timeout" },
+      "request": { "token": "$token", "outcome": "unavailable", "reason": "timeout", "timings": { "connected": "$registered+500ms" } },
       "response": { "status": 200, "body": { "messageId": "$messageId" } },
-      "archive": { "intent": "", "error": "", "unavailable": "timeout" }
+      "archive": { "intent": "", "error": "", "unavailable": "timeout", "timings": { "connected": 500, "calls": 0 } }
     },
     {
       "why": "已定局后模型才超时：定下的回复不变",
       "calls": [{ "name": "reply", "arguments": { "token": "$token", "kind": "guide", "category": "undo" } }],
       "request": { "token": "$token", "outcome": "unavailable", "reason": "timeout" },
       "response": { "status": 200, "body": { "messageId": "$messageId", "reply": { "id": "$messageId", "kind": "guide", "category": "undo" } } },
-      "archive": { "intent": "guide:undo", "error": "", "unavailable": "" }
+      "archive": { "intent": "guide:undo", "error": "", "unavailable": "", "timings": { "calls": 1 } }
     }
   ],
   "refusals": [
     { "why": "finished 不带原因", "request": { "token": "$token", "outcome": "finished", "reason": "timeout" }, "status": 400, "code": "validation_failed" },
     { "why": "unavailable 要带原因", "request": { "token": "$token", "outcome": "unavailable" }, "status": 400, "code": "validation_failed" },
     { "why": "不认识的 outcome", "request": { "token": "$token", "outcome": "done" }, "status": 400, "code": "validation_failed" },
+    { "why": "时刻离登记差了一小时以上", "request": { "token": "$token", "outcome": "finished", "timings": { "connected": "$registered+2h" } }, "status": 400, "code": "validation_failed" },
     { "why": "token 对不上", "request": { "token": "ffffffffffffffffffffffffffffffff", "outcome": "finished" }, "status": 404, "code": "not_found" }
   ]
 }

@@ -159,6 +159,16 @@ func hashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// AssistantToolTable is the table of the film page's tools, which the MCP
+// server lists to the model (决策 2: the one source); ErrAssistantUnavailable
+// while VideoCut has none.
+func (s *Store) AssistantToolTable() (domain.AssistantTools, error) {
+	if s.assistant == nil {
+		return domain.AssistantTools{}, domain.ErrAssistantUnavailable
+	}
+	return s.assistant.AssistantTools, nil
+}
+
 // AssistantStatus is whether searching works now (GET /videocut/assistant):
 // VideoCut has the photo library's search and the assistant's last search
 // did not find it unavailable. The library is not asked (决策 5).
@@ -188,39 +198,67 @@ func (s *Store) RegisterRound(ctx context.Context, owner, id, text string, slot 
 		versions[key] = value
 	}
 	versions["tools"] = s.assistant.Version
-	project, err := s.VenusProject(ctx, owner, id)
-	if err != nil {
-		return AssistantRound{}, err
-	}
-	if project.State != domain.VenusReady && project.State != domain.VenusExported {
-		return AssistantRound{}, domain.ErrProjectState
-	}
-	// The sample's slots are checked against its installed timeline (#852,
-	// G7), as a project's against its own: 404 when none is installed. The
-	// page sends a slot with every sentence, so a sample without its
-	// videos.json is not refused here: only 问素材 is unavailable on it.
-	if slot != nil {
-		timeline, err := s.VenusTimeline(ctx, owner, id)
-		if err != nil {
-			return AssistantRound{}, err
-		}
-		if *slot > len(timeline.Shots) {
-			return AssistantRound{}, domain.ErrInvalid
-		}
-	}
 	encoded, err := json.Marshal(versions)
 	if err != nil {
 		return AssistantRound{}, err
 	}
-	now := s.now()
-	round := AssistantRound{Token: newToken(), MessageID: newID("message"), ExpiresAt: now.Add(AssistantRoundTimeout)}
-	row := db.AssistantMessageRow{ID: round.MessageID, ProjectID: id, Owner: owner, Text: text, TokenHash: hashToken(round.Token),
-		Expires: round.ExpiresAt, Created: now, Versions: string(encoded)}
-	row.Slot = slot
-	if err := s.db.InsertAssistantMessage(ctx, row); err != nil {
+	var round AssistantRound
+	// The project is read and the round kept in one transaction (#896
+	// review): a project deleted in between leaves no round behind.
+	err = s.db.Update(ctx, func(tx *db.Tx) error {
+		if err := s.roundCheck(ctx, tx, owner, id, slot); err != nil {
+			return err
+		}
+		now := s.now()
+		round = AssistantRound{Token: newToken(), MessageID: newID("message"), ExpiresAt: now.Add(AssistantRoundTimeout)}
+		row := db.AssistantMessageRow{ID: round.MessageID, ProjectID: id, Owner: owner, Text: text, TokenHash: hashToken(round.Token),
+			Expires: round.ExpiresAt, Created: now, Versions: string(encoded), Slot: slot}
+		return tx.InsertAssistantMessage(ctx, row)
+	})
+	if err != nil {
 		return AssistantRound{}, err
 	}
 	return round, nil
+}
+
+// roundCheck checks, in tx, that owner's project id takes a round: its film
+// is made and not being exported, and slot is one of its shots.
+func (s *Store) roundCheck(ctx context.Context, tx *db.Tx, owner, id string, slot *int) error {
+	if id == VenusSampleID {
+		// The sample's slots are checked against its installed timeline (#852,
+		// G7), as a project's against its own: 404 when none is installed. The
+		// page sends a slot with every sentence, so a sample without its
+		// videos.json is not refused here: only 问素材 is unavailable on it.
+		if slot == nil {
+			return nil
+		}
+		timeline, err := s.sampleTimelineAnswer()
+		if err != nil {
+			return err
+		}
+		if *slot > len(timeline.Shots) {
+			return domain.ErrInvalid
+		}
+		return nil
+	}
+	project, err := s.liveVenus(ctx, tx, owner, id)
+	if err != nil {
+		return err
+	}
+	if state := project.answer().State; state != domain.VenusReady && state != domain.VenusExported {
+		return domain.ErrProjectState
+	}
+	if slot == nil {
+		return nil
+	}
+	kept, err := s.readVenusTimeline(ctx, tx, owner, id, domain.VenusReady, domain.VenusExported)
+	if err != nil {
+		return err
+	}
+	if *slot > len(kept.timeline.Shots) {
+		return domain.ErrInvalid
+	}
+	return nil
 }
 
 // CallAssistantTool runs owner's call of tool name with arguments, which
@@ -246,6 +284,23 @@ func (s *Store) CallAssistantTool(ctx context.Context, owner, name string, argum
 	if err != nil {
 		return domain.AssistantToolResult{}, err
 	}
+	arrived := s.now()
+	result, err := s.answerTool(ctx, round, name, arguments)
+	if err != nil {
+		return domain.AssistantToolResult{}, err
+	}
+	// Kept before the answer leaves: anas-api reads the round once Hermes
+	// says the call is done.
+	call := db.AssistantToolCallRow{MessageID: round.ID, Name: name, Arguments: withoutToken(arguments), Status: result.Status,
+		Final: result.Final, Arrived: arrived, Returned: s.now()}
+	if err := s.db.InsertAssistantToolCall(ctx, call); err != nil {
+		return domain.AssistantToolResult{}, err
+	}
+	return result, nil
+}
+
+// answerTool answers a call of tool name on round, which is owner's.
+func (s *Store) answerTool(ctx context.Context, round db.AssistantRoundRow, name string, arguments json.RawMessage) (domain.AssistantToolResult, error) {
 	if round.Ended || !s.now().Before(round.Expires) {
 		return s.toolResult(domain.ToolStatusRoundOver, false, assistantOutcome{}), nil
 	}
@@ -266,6 +321,30 @@ func (s *Store) CallAssistantTool(ctx context.Context, owner, name string, argum
 		return s.toolResult(domain.ToolStatusRoundOver, false, assistantOutcome{}), nil
 	}
 	return s.toolResult(outcome.status, true, outcome), nil
+}
+
+// maxKeptArguments bounds a tool call's arguments as kept.
+const maxKeptArguments = 2 << 10
+
+// withoutToken is a call's arguments as kept: the token is the round's
+// secret, the rest as the model wrote them, cut short past maxKeptArguments.
+func withoutToken(arguments json.RawMessage) string {
+	var fields map[string]json.RawMessage
+	kept := string(arguments)
+	if json.Unmarshal(arguments, &fields) == nil && fields != nil {
+		delete(fields, "token")
+		if encoded, err := json.Marshal(fields); err == nil {
+			kept = string(encoded)
+		}
+	} else {
+		kept = `"not an object"`
+	}
+	if len(kept) > maxKeptArguments {
+		// Still JSON: the start, as a string.
+		encoded, _ := json.Marshal(strings.ToValidUTF8(kept[:maxKeptArguments], ""))
+		kept = string(encoded)
+	}
+	return kept
 }
 
 // runTool checks arguments against the tool's schema and runs it.
@@ -486,11 +565,39 @@ func fixedReply(_ context.Context, _ *Store, _ db.AssistantRoundRow, arguments m
 		reply: domain.AssistantReply{Kind: kind, Category: category, Effect: effect}}
 }
 
+// AssistantClientTimes are when the caller of the model reached the
+// member's instance (T1) and handed it the prompt (T2), as anas-api saw
+// them; either may be missing, as when the instance could not be reached.
+type AssistantClientTimes struct {
+	Connected *time.Time `json:"connected,omitempty"`
+	Submitted *time.Time `json:"submitted,omitempty"`
+}
+
+// AssistantTimings are when the parts of a round happened, in milliseconds
+// after it was registered (T0): anas-api reached the instance (T1) and
+// handed it the prompt (T2), the first tool call came (T3), the call that
+// settled the round, or the last call when none did, was answered (T4), and
+// the round ended (T5). Calls counts the tool calls; what each was is kept
+// beside the round (assistant_tool_calls).
+type AssistantTimings struct {
+	Connected    *int64 `json:"connected,omitempty"`
+	Submitted    *int64 `json:"submitted,omitempty"`
+	ToolArrived  *int64 `json:"toolArrived,omitempty"`
+	ToolReturned *int64 `json:"toolReturned,omitempty"`
+	Ended        *int64 `json:"ended,omitempty"`
+	Calls        int    `json:"calls"`
+}
+
+// clientTimesWindow bounds the times anas-api reports: its clock is the
+// device's, as VideoCut's.
+const clientTimesWindow = time.Hour
+
 // EndAssistantRound ends owner's round of token with what the caller saw: the model
 // finished, maybe without calling a tool (fallback), or could not be used,
-// for reason. A round a tool already settled keeps its reply; one that ended
-// another way answers the same again.
-func (s *Store) EndAssistantRound(ctx context.Context, owner, token string, finished bool, reason string) (AssistantEnded, error) {
+// for reason; times are when the caller reached the instance and handed it
+// the prompt. A round a tool already settled keeps its reply; one that ended
+// another way answers the same again. Either way its timings are kept.
+func (s *Store) EndAssistantRound(ctx context.Context, owner, token string, finished bool, reason string, times AssistantClientTimes) (AssistantEnded, error) {
 	if s.assistant == nil {
 		return AssistantEnded{}, domain.ErrAssistantUnavailable
 	}
@@ -503,6 +610,11 @@ func (s *Store) EndAssistantRound(ctx context.Context, owner, token string, fini
 	}
 	if err != nil {
 		return AssistantEnded{}, err
+	}
+	for _, at := range []*time.Time{times.Connected, times.Submitted} {
+		if at != nil && (at.Before(round.Created.Add(-clientTimesWindow)) || at.After(round.Created.Add(clientTimesWindow))) {
+			return AssistantEnded{}, domain.ErrInvalid
+		}
 	}
 	if !round.Ended {
 		outcome := assistantOutcome{unavailable: reason}
@@ -517,7 +629,78 @@ func (s *Store) EndAssistantRound(ctx context.Context, owner, token string, fini
 			return AssistantEnded{}, err
 		}
 	}
+	if err := s.keepTimings(ctx, round, times); err != nil {
+		return AssistantEnded{}, err
+	}
 	return endedOf(round)
+}
+
+// keepTimings keeps the timings of the ended round, with times from the
+// caller of the model.
+func (s *Store) keepTimings(ctx context.Context, round db.AssistantRoundRow, times AssistantClientTimes) error {
+	calls, err := s.db.AssistantToolCalls(ctx, round.ID)
+	if err != nil {
+		return err
+	}
+	since := func(at time.Time) *int64 {
+		ms := at.Sub(round.Created).Milliseconds()
+		return &ms
+	}
+	timings := AssistantTimings{Calls: len(calls)}
+	if times.Connected != nil {
+		timings.Connected = since(*times.Connected)
+	}
+	if times.Submitted != nil {
+		timings.Submitted = since(*times.Submitted)
+	}
+	if len(calls) > 0 {
+		timings.ToolArrived = since(calls[0].Arrived)
+		returned := calls[len(calls)-1].Returned
+		if i := slices.IndexFunc(calls, func(call db.AssistantToolCallRow) bool { return call.Final }); i >= 0 {
+			returned = calls[i].Returned
+		}
+		timings.ToolReturned = since(returned)
+	}
+	if round.Ended {
+		timings.Ended = since(round.EndedAt)
+	}
+	encoded, err := json.Marshal(timings)
+	if err != nil {
+		return err
+	}
+	return s.db.SetAssistantTimings(ctx, round.ID, string(encoded))
+}
+
+// AssistantRoundState is a round as it stands, for the caller of the model
+// to read after each tool call: whether it ended, and its reply if it has
+// one.
+type AssistantRoundState struct {
+	AssistantEnded
+	Ended bool `json:"ended"`
+}
+
+// AssistantRoundReply is owner's round of token as it stands: anas-api
+// reads it once a tool call is done, and stops the model as soon as the
+// round has its reply (决策 2, 只用工具的结果). Reading changes nothing.
+func (s *Store) AssistantRoundReply(ctx context.Context, owner, token string) (AssistantRoundState, error) {
+	if s.assistant == nil {
+		return AssistantRoundState{}, domain.ErrAssistantUnavailable
+	}
+	if token == "" || len(token) > 64 {
+		return AssistantRoundState{}, domain.ErrInvalid
+	}
+	round, err := s.db.AssistantRoundByToken(ctx, hashToken(token))
+	if errors.Is(err, db.ErrNotFound) || err == nil && round.Owner != owner {
+		return AssistantRoundState{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return AssistantRoundState{}, err
+	}
+	ended, err := endedOf(round)
+	if err != nil {
+		return AssistantRoundState{}, err
+	}
+	return AssistantRoundState{AssistantEnded: ended, Ended: round.Ended}, nil
 }
 
 func endedOf(round db.AssistantRoundRow) (AssistantEnded, error) {
@@ -562,7 +745,7 @@ func (s *Store) AskAssistant(ctx context.Context, owner, id, text string, slot *
 		}
 	}
 	// The page may have given up; the round is kept all the same.
-	ended, err := s.EndAssistantRound(context.WithoutCancel(ctx), owner, round.Token, reason == "", reason)
+	ended, err := s.EndAssistantRound(context.WithoutCancel(ctx), owner, round.Token, reason == "", reason, AssistantClientTimes{})
 	if err != nil {
 		return domain.AssistantReply{}, err
 	}
@@ -587,7 +770,17 @@ func (s *Store) SweepAssistant(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if _, err := s.endRound(ctx, round, assistantOutcome{unavailable: assistantTimedOut}); err != nil {
+		ended, err := s.endRound(ctx, round, assistantOutcome{unavailable: assistantTimedOut})
+		if err != nil {
+			return err
+		}
+		if !ended {
+			continue
+		}
+		if round, err = s.db.AssistantMessage(ctx, id); err != nil {
+			return err
+		}
+		if err := s.keepTimings(ctx, round, AssistantClientTimes{}); err != nil {
 			return err
 		}
 	}

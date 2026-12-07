@@ -17,19 +17,34 @@ import (
 // assistantSearch stands in for the photo library's window search: each text
 // finds hits, as a test sets them, or fails with err.
 type assistantSearch struct {
-	mu   sync.Mutex
-	hits []photos.WindowMatch
-	err  error
+	mu    sync.Mutex
+	hits  []photos.WindowMatch
+	err   error
+	stuck bool
+	asked int
 }
 
 func (s *assistantSearch) set(hits []photos.WindowMatch, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.hits, s.err = hits, err
+	s.hits, s.err, s.stuck = hits, err, false
 }
 
-func (s *assistantSearch) SearchWindows(_ context.Context, _ string, texts []string, _ int) ([][]photos.WindowMatch, error) {
+// hang makes the search answer nothing until it is given up on.
+func (s *assistantSearch) hang() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stuck = true
+}
+
+func (s *assistantSearch) SearchWindows(ctx context.Context, _ string, texts []string, _ int) ([][]photos.WindowMatch, error) {
+	s.mu.Lock()
+	s.asked++
+	if s.stuck {
+		s.mu.Unlock()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	defer s.mu.Unlock()
 	if s.err != nil {
 		return nil, s.err
@@ -120,7 +135,7 @@ func (e *searchEnv) ask(slot *int) (domain.AssistantToolResult, domain.Assistant
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	ended, err := e.store.EndAssistantRound(ctx, "user:alice", round.Token, true, "")
+	ended, err := e.store.EndAssistantRound(ctx, "user:alice", round.Token, true, "", app.AssistantClientTimes{})
 	if err != nil || ended.Reply == nil {
 		e.t.Fatalf("ended %+v, %v", ended, err)
 	}
@@ -234,6 +249,115 @@ func TestASearchFindsNothingOrCannotSearch(t *testing.T) {
 	e.search.set(hot(e.assets, 4), nil)
 	if _, reply, _ := e.ask(nil); reply.Kind != domain.AssistantResults || !e.store.AssistantStatus(ctx).Search {
 		t.Fatalf("again: %+v", reply)
+	}
+}
+
+// 找片段's three final answers answer as the shared samples say
+// (domain/testdata/assistant/tool-calls.json, searches), which the MCP
+// server's tests read too (#902 review).
+func TestFindShotsAnswersAsTheSharedSamplesSay(t *testing.T) {
+	var samples struct {
+		Searches []struct {
+			Why    string `json:"why"`
+			Text   string `json:"text"`
+			Search string `json:"search"`
+			Calls  []struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+				Result    struct {
+					Status string `json:"status"`
+					Final  bool   `json:"final"`
+					Count  int    `json:"count"`
+					Title  string `json:"title"`
+				} `json:"result"`
+			} `json:"calls"`
+			Reply  map[string]any `json:"reply"`
+			Intent string         `json:"intent"`
+		} `json:"searches"`
+	}
+	readSample(t, "tool-calls.json", &samples)
+	if len(samples.Searches) != 3 {
+		t.Fatalf("%d searches in the samples", len(samples.Searches))
+	}
+	e := newSearchEnv(t)
+	for _, c := range samples.Searches {
+		t.Run(c.Why, func(t *testing.T) {
+			switch c.Search {
+			case "hits":
+				e.search.set(hot(e.assets, 4), nil)
+			case "nothing":
+				e.search.set(hot(e.assets, -1), nil)
+			case "unavailable":
+				e.search.set(nil, domain.ErrSearchUnavailable)
+			default:
+				t.Fatalf("search %q", c.Search)
+			}
+			round, err := e.store.RegisterRound(t.Context(), "user:alice", e.project, c.Text, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, call := range c.Calls {
+				arguments, _ := substitute(call.Arguments, round).(map[string]any)
+				encoded, _ := json.Marshal(arguments)
+				got, err := e.store.CallAssistantTool(t.Context(), "user:alice", call.Name, encoded)
+				want := call.Result
+				if err != nil || got.Status != want.Status || got.Final != want.Final || got.Count != want.Count || got.Title != want.Title && want.Title != "" {
+					t.Fatalf("call %d = %+v, %v; want %+v", i, got, err, want)
+				}
+			}
+			var kept map[string]any
+			if err := json.Unmarshal([]byte(e.store.Text(t, "SELECT reply_json FROM assistant_messages WHERE id = ?", round.MessageID)), &kept); err != nil {
+				t.Fatal(err)
+			}
+			if want, _ := substitute(c.Reply, round).(map[string]any); !contains(kept, want) {
+				t.Fatalf("kept %v, want at least %v", kept, want)
+			}
+			if intent := e.store.Text(t, "SELECT intent FROM assistant_messages WHERE id = ?", round.MessageID); intent != c.Intent {
+				t.Fatalf("intent %s", intent)
+			}
+		})
+	}
+}
+
+// contains reports whether got has every field of want, as want has it,
+// objects compared field by field.
+func contains(got, want map[string]any) bool {
+	for key, value := range want {
+		inner, isObject := value.(map[string]any)
+		switch other := got[key].(type) {
+		case map[string]any:
+			if !isObject || !contains(other, inner) {
+				return false
+			}
+		default:
+			if isObject || other != value {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// A search the photo library does not answer in time is search_unavailable
+// at once, final, and not tried again (#887 12e: the model's call holds the
+// planning instance's VideoCut tools).
+func TestASlowSearchIsUnavailableAndNotTriedAgain(t *testing.T) {
+	app.ShortenAssistantSearch(t, 50*time.Millisecond)
+	e := newSearchEnv(t)
+	e.search.hang()
+	started := time.Now()
+	result, reply, id := e.ask(nil)
+	if result.Status != domain.ToolStatusUnavailable || !result.Final || reply.Kind != domain.AssistantSearchUnavailable {
+		t.Fatalf("%+v %+v", result, reply)
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		t.Fatalf("took %s", took)
+	}
+	if e.search.asked != 1 {
+		t.Fatalf("searched %d times", e.search.asked)
+	}
+	if problem := e.store.Text(t, "SELECT error FROM assistant_messages WHERE id = ?", id); problem == "" {
+		t.Fatal("why is not kept")
 	}
 }
 

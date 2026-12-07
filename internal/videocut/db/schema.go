@@ -763,5 +763,29 @@ ALTER TABLE venus_files ADD COLUMN added_on_cut INTEGER NOT NULL DEFAULT 0 CHECK
 DELETE FROM venus_files WHERE added_on_cut;
 ALTER TABLE venus_files DROP COLUMN added_on_cut;
 `},
+		// The film page's assistant on the member's planning instance (#887
+		// 12e): when each part of a round happened, as milliseconds after it
+		// was registered (timings_json, kept once it ends: AssistantTimings),
+		// and every tool call of a round, with its arguments without the
+		// token, what it answered and when it came and went. Phoenix is not
+		// used (the user's decision of 12-07); these stand in for it. A
+		// sentence's calls go with it. Going back forgets them.
+		{Up: `
+ALTER TABLE assistant_messages ADD COLUMN timings_json TEXT NOT NULL DEFAULT '{}';
+CREATE TABLE assistant_tool_calls (
+    message_id TEXT NOT NULL REFERENCES assistant_messages(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    arguments_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    final INTEGER NOT NULL CHECK (final IN (0, 1)),
+    arrived_at TEXT NOT NULL,
+    returned_at TEXT NOT NULL,
+    PRIMARY KEY (message_id, seq)
+);
+`, Down: `
+DROP TABLE assistant_tool_calls;
+ALTER TABLE assistant_messages DROP COLUMN timings_json;
+`},
 	},
 }

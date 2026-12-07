@@ -7,6 +7,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/apiroute"
 	"github.com/zhongwater123/A-NAS/internal/httpjson"
+	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
@@ -28,8 +29,9 @@ const maxAssistantRequest = 16 << 10
 // internalRoutes are the rounds' operations, under InternalPrefix.
 func (h *handler) internalRoutes() map[string]route {
 	return map[string]route{
-		"POST /assistant/rounds":     h.registerRound,
-		"POST /assistant/rounds/end": h.endRound,
+		"POST /assistant/rounds":       h.registerRound,
+		"POST /assistant/rounds/end":   h.endRound,
+		"POST /assistant/rounds/reply": h.roundReply,
 	}
 }
 
@@ -92,11 +94,32 @@ func (h *handler) registerRound(w http.ResponseWriter, r *http.Request, user acc
 
 // EndRoundRequest is anas-api's request to end a round
 // (domain/testdata/assistant/end-round.json): finished once the model ended
-// its turn, or unavailable with the reason it could not be used.
+// its turn, or unavailable with the reason it could not be used; with when
+// it reached the member's instance and handed it the prompt (T1, T2).
 type EndRoundRequest struct {
-	Token   string `json:"token"`
-	Outcome string `json:"outcome"`
-	Reason  string `json:"reason,omitempty"`
+	Token   string                   `json:"token"`
+	Outcome string                   `json:"outcome"`
+	Reason  string                   `json:"reason,omitempty"`
+	Timings app.AssistantClientTimes `json:"timings,omitzero"`
+}
+
+// RoundReplyRequest is anas-api's request for a round as it stands
+// (domain/testdata/assistant/round-reply.json), after each tool call.
+type RoundReplyRequest struct {
+	Token string `json:"token"`
+}
+
+func (h *handler) roundReply(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request RoundReplyRequest
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	state, err := h.store.AssistantRoundReply(r.Context(), user.ID, request.Token)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, state)
 }
 
 func (h *handler) endRound(w http.ResponseWriter, r *http.Request, user accounts.User) {
@@ -108,7 +131,7 @@ func (h *handler) endRound(w http.ResponseWriter, r *http.Request, user accounts
 		httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")
 		return
 	}
-	ended, err := h.store.EndAssistantRound(r.Context(), user.ID, request.Token, request.Outcome == "finished", request.Reason)
+	ended, err := h.store.EndAssistantRound(r.Context(), user.ID, request.Token, request.Outcome == "finished", request.Reason, request.Timings)
 	if err != nil {
 		h.fail(w, r, err)
 		return

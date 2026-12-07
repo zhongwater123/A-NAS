@@ -34,6 +34,7 @@ var CSVTables = []CSVTable{
 	{Name: "events", About: "the film page's events (#877)", Write: writeVenusEventsCSV},
 	{Name: "assistant-messages", About: "the film page assistant's sentences and replies (#887)", Write: writeAssistantMessagesCSV},
 	{Name: "assistant-ratings", About: "the 赞 and 踩 of the assistant's replies, by message_id (#887)", Write: writeAssistantRatingsCSV},
+	{Name: "assistant-tool-calls", About: "every tool call of the assistant's sentences, by message_id (#887)", Write: writeAssistantToolCallsCSV},
 }
 
 // WriteCSV writes table name of the database in root to out, reading it as

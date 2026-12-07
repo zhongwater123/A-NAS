@@ -1,0 +1,28 @@
+{
+  "about": "anas-api 按 token 取回这一轮现在的样子（#887 12e，决策 2“定局的结果一返回 anas-api 就结束这一轮”）：每次 Hermes 报工具调用完成（tool.complete）就读一次；ended 为 true 且带 reply 时，anas-api 立刻中断模型（session.interrupt），再调结束接口。读不改任何东西。剪辑服务与 anas-api 的测试都读这一份。",
+  "path": "POST /internal/v1/videocut/assistant/rounds/reply",
+  "cases": [
+    {
+      "why": "还没调工具：没定局",
+      "calls": [],
+      "request": { "token": "$token" },
+      "response": { "status": 200, "body": { "messageId": "$messageId", "ended": false } }
+    },
+    {
+      "why": "被 rejected：没定局，模型接着改",
+      "calls": [{ "name": "reply", "arguments": { "token": "$token", "kind": "guide", "category": "merge" } }],
+      "request": { "token": "$token" },
+      "response": { "status": 200, "body": { "messageId": "$messageId", "ended": false } }
+    },
+    {
+      "why": "定局了：带回复",
+      "calls": [{ "name": "reply", "arguments": { "token": "$token", "kind": "guide", "category": "undo" } }],
+      "request": { "token": "$token" },
+      "response": { "status": 200, "body": { "messageId": "$messageId", "ended": true, "reply": { "id": "$messageId", "kind": "guide", "category": "undo" } } }
+    }
+  ],
+  "refusals": [
+    { "why": "没带 token", "request": { "token": "" }, "status": 400, "code": "validation_failed" },
+    { "why": "token 对不上", "request": { "token": "ffffffffffffffffffffffffffffffff" }, "status": 404, "code": "not_found" }
+  ]
+}

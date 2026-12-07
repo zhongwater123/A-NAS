@@ -236,6 +236,103 @@ func TestToolCallsAnswerAsTheSharedSamplesSay(t *testing.T) {
 	}
 }
 
+// Every tool call of a round is kept with its arguments, the token left
+// out, what it answered and when; once the round ends, its timings are
+// kept in milliseconds after it was registered, with the moments anas-api
+// gives (T1, T2), and exported (#887 12e). A round nobody ends gets them too.
+func TestToolCallsAndTimingsAreKept(t *testing.T) {
+	e := newAssistantEnv(t, false)
+	e.installSample()
+	ctx := t.Context()
+	round := e.register("user:alice", app.VenusSampleID, "删掉这个镜头", nil)
+	e.clock.advance(1200 * time.Millisecond)
+	if got := e.call("user:alice", "reply", map[string]any{"token": round.Token, "kind": "guide", "category": "merge"}); got.Status != domain.ToolStatusRejected {
+		t.Fatalf("%+v", got)
+	}
+	e.clock.advance(300 * time.Millisecond)
+	if got := e.call("user:alice", "reply", map[string]any{"token": round.Token, "kind": "guide", "category": "delete"}); !got.Final {
+		t.Fatalf("%+v", got)
+	}
+	e.clock.advance(100 * time.Millisecond)
+	if got := e.call("user:alice", "reply", map[string]any{"token": round.Token, "kind": "guide", "category": "undo"}); got.Status != domain.ToolStatusRoundOver {
+		t.Fatalf("%+v", got)
+	}
+	// Another member's token is no call of this round.
+	_ = e.call("user:bob", "reply", map[string]any{"token": round.Token, "kind": "fallback"})
+	if n := e.store.Count(t, "SELECT COUNT(*) FROM assistant_tool_calls WHERE message_id = ?", round.MessageID); n != 3 {
+		t.Fatalf("%d calls kept", n)
+	}
+	if arguments := e.store.Text(t, "SELECT arguments_json FROM assistant_tool_calls WHERE message_id = ? AND seq = 2", round.MessageID); arguments != `{"category":"delete","kind":"guide"}` {
+		t.Fatalf("arguments kept %s", arguments)
+	}
+	if status := e.store.Text(t, "SELECT group_concat(status || ':' || final, ',') FROM (SELECT status, final FROM assistant_tool_calls WHERE message_id = ? ORDER BY seq)", round.MessageID); status != "rejected:0,accepted:1,round_over:0" {
+		t.Fatalf("statuses %s", status)
+	}
+	// Read before it is ended, the round already has its reply.
+	state, err := e.store.AssistantRoundReply(ctx, "user:alice", round.Token)
+	if err != nil || !state.Ended || state.Reply == nil || state.Reply.Category != "delete" {
+		t.Fatalf("state %+v, %v", state, err)
+	}
+	if _, err := e.store.AssistantRoundReply(ctx, "user:bob", round.Token); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("bob reading alice's round: %v", err)
+	}
+	registered := e.clock.now().Add(-1600 * time.Millisecond)
+	connected, submitted := registered.Add(800*time.Millisecond), registered.Add(900*time.Millisecond)
+	e.clock.advance(400 * time.Millisecond)
+	if _, err := e.store.EndAssistantRound(ctx, "user:alice", round.Token, true, "", app.AssistantClientTimes{Connected: &connected, Submitted: &submitted}); err != nil {
+		t.Fatal(err)
+	}
+	var timings app.AssistantTimings
+	if err := json.Unmarshal([]byte(e.store.Text(t, "SELECT timings_json FROM assistant_messages WHERE id = ?", round.MessageID)), &timings); err != nil {
+		t.Fatal(err)
+	}
+	// Settled at 1.5 s by the second call; ended then too.
+	want := app.AssistantTimings{Connected: new(int64(800)), Submitted: new(int64(900)), ToolArrived: new(int64(1200)), ToolReturned: new(int64(1500)),
+		Ended: new(int64(1500)), Calls: 3}
+	if !reflect.DeepEqual(timings, want) {
+		got, _ := json.Marshal(timings)
+		t.Fatalf("timings %s", got)
+	}
+	// A round nobody ends is timed out with what VideoCut saw.
+	open := e.register("user:alice", app.VenusSampleID, "撤销", nil)
+	e.clock.advance(app.AssistantRoundTimeout + time.Second)
+	if err := e.store.SweepAssistant(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if kept := e.store.Text(t, "SELECT timings_json FROM assistant_messages WHERE id = ?", open.MessageID); kept != `{"ended":31000,"calls":0}` {
+		t.Fatalf("swept timings %s", kept)
+	}
+	var out strings.Builder
+	if err := app.WriteCSV(ctx, e.root, "assistant-tool-calls", &out); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(out.String(), "\xef\xbb\xbf"))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 4 || rows[1][0] != round.MessageID || rows[2][2] != "reply" || rows[2][3] != `{"category":"delete","kind":"guide"}` ||
+		rows[2][4] != "accepted" || rows[2][5] != "true" || strings.Contains(out.String(), round.Token) {
+		t.Fatalf("tool calls %v", rows)
+	}
+	messages := e.readCSV("assistant-messages")
+	if column := slices.Index(messages[0], "timings"); column < 0 || !strings.Contains(messages[1][column]+messages[2][column], `"toolArrived":1200`) {
+		t.Fatalf("messages %v", messages)
+	}
+}
+
+func (e *assistantEnv) readCSV(table string) [][]string {
+	e.t.Helper()
+	var out strings.Builder
+	if err := app.WriteCSV(e.t.Context(), e.root, table, &out); err != nil {
+		e.t.Fatal(err)
+	}
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(out.String(), "\xef\xbb\xbf"))).ReadAll()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return rows
+}
+
 // A rejected call names the arguments the tool takes; one that names
 // another tool's arguments is not quietly cut down.
 func TestARejectedCallSaysWhatTheToolTakes(t *testing.T) {
@@ -316,7 +413,7 @@ func TestATokenOnlyReachesItsMembersRoundInTime(t *testing.T) {
 	if got := e.call("user:bob", "reply", map[string]any{"token": bob.Token, "kind": "guide", "category": "undo"}); got.Status != domain.ToolStatusRoundOver {
 		t.Fatalf("after its time: %+v", got)
 	}
-	if _, err := e.store.EndAssistantRound(t.Context(), "user:bob", alice.Token, true, ""); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := e.store.EndAssistantRound(t.Context(), "user:bob", alice.Token, true, "", app.AssistantClientTimes{}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("bob ending alice's round: %v", err)
 	}
 }
@@ -348,7 +445,7 @@ func TestWithoutSearchingAndOnTheSampleASearchIsUnavailable(t *testing.T) {
 	if got := e.call("user:alice", "shot_info", map[string]any{"token": ask.Token}); got.Status != domain.ToolStatusAccepted || !got.Final {
 		t.Fatalf("shot_info: %+v", got)
 	}
-	ended, err := e.store.EndAssistantRound(t.Context(), "user:alice", ask.Token, true, "")
+	ended, err := e.store.EndAssistantRound(t.Context(), "user:alice", ask.Token, true, "", app.AssistantClientTimes{})
 	if err != nil || ended.Reply == nil || ended.Reply.Kind != domain.AssistantAnswer || ended.Reply.Answer == nil {
 		t.Fatalf("ended: %+v, %v", ended, err)
 	}
@@ -375,7 +472,7 @@ func TestOnASampleWithoutItsVideosAShotIsNotAnswered(t *testing.T) {
 	if got := e.call("user:alice", "shot_info", map[string]any{"token": ask.Token}); got.Status != domain.ToolStatusUnavailable || !got.Final {
 		t.Fatalf("shot_info: %+v", got)
 	}
-	ended, err := e.store.EndAssistantRound(t.Context(), "user:alice", ask.Token, true, "")
+	ended, err := e.store.EndAssistantRound(t.Context(), "user:alice", ask.Token, true, "", app.AssistantClientTimes{})
 	if err != nil || ended.Reply == nil || ended.Reply.Kind != domain.AssistantFallback || ended.Reply.Answer != nil {
 		t.Fatalf("ended: %+v, %v", ended, err)
 	}
@@ -510,7 +607,7 @@ func TestARoundNobodyEndsTimesOut(t *testing.T) {
 		t.Fatalf("settled round %+v", record)
 	}
 	// anas-api ending it late finds the record as it is.
-	ended, err := e.store.EndAssistantRound(t.Context(), "user:alice", open.Token, false, "timeout")
+	ended, err := e.store.EndAssistantRound(t.Context(), "user:alice", open.Token, false, "timeout", app.AssistantClientTimes{})
 	if err != nil || ended.MessageID != open.MessageID || ended.Reply != nil {
 		t.Fatalf("ended late: %+v, %v", ended, err)
 	}
@@ -710,7 +807,7 @@ func TestAQuestionAboutAShotAnswersItsFacts(t *testing.T) {
 	if err != nil || result.Status != domain.ToolStatusAccepted || !result.Final || result.Count != 0 || result.Title != "" {
 		t.Fatalf("shot_info: %+v, %v", result, err)
 	}
-	ended, err := e.store.EndAssistantRound(ctx, "user:alice", round.Token, true, "")
+	ended, err := e.store.EndAssistantRound(ctx, "user:alice", round.Token, true, "", app.AssistantClientTimes{})
 	if err != nil || ended.Reply == nil || ended.Reply.Kind != domain.AssistantAnswer || ended.Reply.Answer == nil {
 		t.Fatalf("ended: %+v, %v", ended, err)
 	}
