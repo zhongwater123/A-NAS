@@ -825,6 +825,9 @@ type AssistantConversation struct {
 	ConversationID  string    `json:"conversationId"`
 	StoredSessionID string    `json:"storedSessionId"`
 	UsedAt          time.Time `json:"usedAt"`
+	// LeftAt is when the page left it, its removal having failed; zero
+	// while it has not.
+	LeftAt time.Time `json:"leftAt,omitzero"`
 }
 
 // KeepAssistantConversation keeps that owner's opening conversation of
@@ -848,9 +851,19 @@ func (s *Store) AssistantConversations(ctx context.Context, owner string) ([]Ass
 	}
 	out := make([]AssistantConversation, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, AssistantConversation{ProjectID: r.ProjectID, ConversationID: r.ConversationID, StoredSessionID: r.StoredSessionID, UsedAt: r.Used})
+		out = append(out, AssistantConversation{ProjectID: r.ProjectID, ConversationID: r.ConversationID, StoredSessionID: r.StoredSessionID, UsedAt: r.Used, LeftAt: r.Left})
 	}
 	return out, nil
+}
+
+// LeaveAssistantConversation notes that the page left owner's opening whose
+// stored conversation anas-api could not remove then: the member's next
+// sentence removes it, however recently it was used.
+func (s *Store) LeaveAssistantConversation(ctx context.Context, owner, stored string) error {
+	if !assistantStoredSession.MatchString(stored) {
+		return domain.ErrInvalid
+	}
+	return s.db.LeaveAssistantConversation(ctx, owner, stored, s.now())
 }
 
 // ForgetAssistantConversation forgets owner's opening whose stored

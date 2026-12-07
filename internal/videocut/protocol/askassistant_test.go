@@ -235,6 +235,26 @@ func TestTheOpeningsConversationsAreKeptPerMember(t *testing.T) {
 	if listed, _ = records.List(bob); len(listed) != 1 || listed[0].StoredSessionID != "20261207_090002_cccccc" {
 		t.Fatalf("bob's: %+v", listed)
 	}
+	// One whose removal failed as the page left is noted as left, by its
+	// stored conversation, the member's alone; begun anew, it is not.
+	if err := records.Left(bob, "20261207_090001_bbbbbb"); err != nil {
+		t.Fatal(err)
+	}
+	if listed, _ = records.List(alice); !listed[0].LeftAt.IsZero() {
+		t.Fatalf("bob left alice's: %+v", listed)
+	}
+	if err := records.Left(alice, "20261207_090001_bbbbbb"); err != nil {
+		t.Fatal(err)
+	}
+	if listed, _ = records.List(alice); listed[0].LeftAt.IsZero() {
+		t.Fatalf("not left: %+v", listed)
+	}
+	if err := records.Keep(alice, "venus:GONE", "page-fedcba9876543210", "20261207_090004_eeeeee"); err != nil {
+		t.Fatal(err)
+	}
+	if listed, _ = records.List(alice); !listed[0].LeftAt.IsZero() || listed[0].StoredSessionID != "20261207_090004_eeeeee" {
+		t.Fatalf("begun anew: %+v", listed)
+	}
 	// None of it is an operation the browser reaches.
 	if got := sendAs(t, api, "user:alice", http.MethodPost, PathPrefix+"/assistant/conversations/list", "{}"); got.Code != http.StatusNotFound {
 		t.Fatalf("the browser's path: %d", got.Code)

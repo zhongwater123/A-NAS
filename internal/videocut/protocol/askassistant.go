@@ -185,6 +185,16 @@ func (r ConversationRecords) Forget(ctx context.Context, stored string) error {
 	return nil
 }
 
+// Left notes that the page left the opening whose stored conversation could
+// not be removed then.
+func (r ConversationRecords) Left(ctx context.Context, stored string) error {
+	status, _ := internalCall(ctx, r.VideoCut, "/assistant/conversations/left", ForgetConversationRequest{StoredSessionID: stored})
+	if status != http.StatusNoContent {
+		return fmt.Errorf("noting an opening left answered %d", status)
+	}
+	return nil
+}
+
 // internalCall makes one of VideoCut's internal operations on next, as the
 // member on ctx, and returns its status and body.
 func internalCall(ctx context.Context, next http.Handler, path string, request any) (int, []byte) {

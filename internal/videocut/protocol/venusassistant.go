@@ -36,7 +36,22 @@ func (h *handler) internalRoutes() map[string]route {
 		"POST /assistant/conversations":        h.keepConversation,
 		"POST /assistant/conversations/list":   h.listConversations,
 		"POST /assistant/conversations/forget": h.forgetConversation,
+		"POST /assistant/conversations/left":   h.leftConversation,
 	}
+}
+
+// leftConversation is anas-api's note that the page left an opening whose
+// conversation it could not remove then (ForgetConversationRequest's form).
+func (h *handler) leftConversation(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request ForgetConversationRequest
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	if err := h.store.LeaveAssistantConversation(r.Context(), user.ID, request.StoredSessionID); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // KeepConversationRequest is anas-api's note of an opening's conversation:

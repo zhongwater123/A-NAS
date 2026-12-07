@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
@@ -178,21 +179,23 @@ func (c *conn) DeleteOwnerAssistantMessages(ctx context.Context, owner string) e
 }
 
 // AssistantConversationRow is an opening's conversation of the member's
-// planning instance (anas-api's): the stored conversation, and when it was
-// begun and last used.
+// planning instance (anas-api's): the stored conversation, when it was begun
+// and last used, and when the page left it, should its removal have failed
+// (zero while it has not).
 type AssistantConversationRow struct {
 	ProjectID, ConversationID, StoredSessionID string
-	Created, Used                              time.Time
+	Created, Used, Left                        time.Time
 }
 
 // KeepAssistantConversation keeps owner's opening's conversation as used at
 // row.Used: a new one, or the same one used again; an opening that begins
-// another (its last was gone) takes the new stored conversation.
+// another (its last was gone) takes the new stored conversation, not left.
 func (c *conn) KeepAssistantConversation(ctx context.Context, owner string, row AssistantConversationRow) error {
 	_, err := c.q.ExecContext(ctx, `INSERT INTO assistant_conversations(owner_user_id, project_id, conversation_id, stored_session_id, created_at, used_at)
 		VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(owner_user_id, project_id, conversation_id) DO UPDATE SET
-		stored_session_id = excluded.stored_session_id, used_at = excluded.used_at,
-		created_at = CASE WHEN stored_session_id = excluded.stored_session_id THEN created_at ELSE excluded.created_at END`,
+		created_at = CASE WHEN stored_session_id = excluded.stored_session_id THEN created_at ELSE excluded.created_at END,
+		left_at = CASE WHEN stored_session_id = excluded.stored_session_id THEN left_at ELSE NULL END,
+		stored_session_id = excluded.stored_session_id, used_at = excluded.used_at`,
 		owner, row.ProjectID, row.ConversationID, row.StoredSessionID, sqlitedb.FormatTime(row.Created), sqlitedb.FormatTime(row.Used))
 	return err
 }
@@ -200,7 +203,7 @@ func (c *conn) KeepAssistantConversation(ctx context.Context, owner string, row 
 // AssistantConversations are owner's openings' conversations, the least
 // recently used first.
 func (c *conn) AssistantConversations(ctx context.Context, owner string) ([]AssistantConversationRow, error) {
-	rows, err := c.q.QueryContext(ctx, `SELECT project_id, conversation_id, stored_session_id, created_at, used_at FROM assistant_conversations
+	rows, err := c.q.QueryContext(ctx, `SELECT project_id, conversation_id, stored_session_id, created_at, used_at, left_at FROM assistant_conversations
 		WHERE owner_user_id = ? ORDER BY used_at, project_id, conversation_id`, owner)
 	if err != nil {
 		return nil, err
@@ -210,7 +213,8 @@ func (c *conn) AssistantConversations(ctx context.Context, owner string) ([]Assi
 	for rows.Next() {
 		var r AssistantConversationRow
 		var created, used string
-		if err := rows.Scan(&r.ProjectID, &r.ConversationID, &r.StoredSessionID, &created, &used); err != nil {
+		var left sql.NullString
+		if err := rows.Scan(&r.ProjectID, &r.ConversationID, &r.StoredSessionID, &created, &used, &left); err != nil {
 			return nil, err
 		}
 		if r.Created, err = time.Parse(time.RFC3339Nano, created); err != nil {
@@ -219,9 +223,23 @@ func (c *conn) AssistantConversations(ctx context.Context, owner string) ([]Assi
 		if r.Used, err = time.Parse(time.RFC3339Nano, used); err != nil {
 			return nil, err
 		}
+		if left.Valid {
+			if r.Left, err = time.Parse(time.RFC3339Nano, left.String); err != nil {
+				return nil, err
+			}
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// LeaveAssistantConversation notes, at at, that the page left owner's
+// opening whose conversation is stored, and its removal failed: the member's
+// next sentence removes it, however recently it was used.
+func (c *conn) LeaveAssistantConversation(ctx context.Context, owner, stored string, at time.Time) error {
+	_, err := c.q.ExecContext(ctx, "UPDATE assistant_conversations SET left_at = COALESCE(left_at, ?) WHERE owner_user_id = ? AND stored_session_id = ?",
+		sqlitedb.FormatTime(at), owner, stored)
+	return err
 }
 
 // ForgetAssistantConversation forgets owner's opening whose conversation is

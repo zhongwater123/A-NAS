@@ -845,5 +845,14 @@ CREATE INDEX assistant_conversations_by_owner ON assistant_conversations(owner_u
 `, Down: `
 DROP TABLE assistant_conversations;
 `},
+		// When the page left an opening whose conversation could not be
+		// removed then (the member signed out, the instance held it): the
+		// member's next sentence removes it, however recently it was used
+		// (#945 review). Going back forgets it.
+		{Up: `
+ALTER TABLE assistant_conversations ADD COLUMN left_at TEXT;
+`, Down: `
+ALTER TABLE assistant_conversations DROP COLUMN left_at;
+`},
 	},
 }
