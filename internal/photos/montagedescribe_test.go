@@ -39,16 +39,23 @@ type describingEmbedder struct {
 	// embedding, when set, is the image model in place of colour-1: a new
 	// one makes the windows again, and with them the cards.
 	embedding string
+	// describer, when set, describes the cards in place of the reader, with
+	// describerMemory as its memory: an endpoint off the device (#952 P0-8).
+	describer       string
+	describerMemory uint64
 }
 
 func (d *describingEmbedder) Info(ctx context.Context) (photos.EmbedderInfo, error) {
 	d.dmu.Lock()
 	d.infos++
-	embedding := d.embedding
+	embedding, describer, describerMemory := d.embedding, d.describer, d.describerMemory
 	d.dmu.Unlock()
 	info, err := d.readingEmbedder.Info(ctx)
 	if embedding != "" {
 		info.Model = embedding
+	}
+	if describer != "" {
+		info.Describer, info.DescriberMemoryBytes = describer, describerMemory
 	}
 	return info, err
 }
@@ -89,11 +96,14 @@ func (d *describingEmbedder) DescribeFrames(ctx context.Context, frames []*os.Fi
 	d.dmu.Lock()
 	d.layouts = append(d.layouts, card)
 	d.frames = append(d.frames, len(frames))
-	call, answer, template, block, describing := len(d.layouts), d.answer, d.template, d.blockDescribing, d.describing
+	call, answer, template, block, describing, describer := len(d.layouts), d.answer, d.template, d.blockDescribing, d.describing, d.describer
 	d.dmu.Unlock()
 	d.mu.Lock()
 	model := d.model
 	d.mu.Unlock()
+	if describer != "" {
+		model = describer
+	}
 	if block {
 		describing <- struct{}{}
 		<-ctx.Done()
@@ -131,10 +141,18 @@ func newDescribeFixture(t *testing.T) describeFixture {
 
 func newDescribeFixtureWith(t *testing.T, reader string) describeFixture {
 	t.Helper()
+	return newDescribeFixtureDescribedBy(t, reader, "")
+}
+
+// newDescribeFixtureDescribedBy is newDescribeFixtureWith a Worker whose
+// cards describer describes, when not empty, in place of the reader.
+func newDescribeFixtureDescribedBy(t *testing.T, reader, describer string) describeFixture {
+	t.Helper()
 	ctx := context.Background()
 	f := describeFixture{montageFixture: newMontageFixture(t), embedder: newDescribingEmbedder()}
 	f.enableCompute(t)
 	f.embedder.model = reader
+	f.embedder.describer, f.embedder.describerMemory = describer, 1<<19
 	private, _ := libraries(t, f.service, namedAlice)
 	f.video = importPhoto(t, f.service, namedAlice, private.ID, "", "trip.mp4", mp4Bytes(1))
 	grant, err := f.service.RegisterGrant(ctx, granting(namedAlice), "project:1", []string{f.video.ID})
@@ -152,7 +170,7 @@ func newDescribeFixtureWith(t *testing.T, reader string) describeFixture {
 	}
 	// The compute Worker's two cards, both good, are described once their
 	// quality is measured, or wait for a reader.
-	if want := map[bool]int{true: 2, false: 0}[reader != ""]; len(f.descriptions(t)) != want || f.embedder.calls() != want {
+	if want := map[bool]int{true: 2, false: 0}[reader != "" || describer != ""]; len(f.descriptions(t)) != want || f.embedder.calls() != want {
 		t.Fatalf("after the chain: %d descriptions, %d calls, want %d", len(f.descriptions(t)), f.embedder.calls(), want)
 	}
 	// The beats the compute Worker gave reach the description.
@@ -420,6 +438,57 @@ func TestDescriptionsWaitForATextReader(t *testing.T) {
 	}
 	if state := f.lookup(t).Descriptions; state != photos.AnalysisDone {
 		t.Fatalf("descriptions with a reader = %q", state)
+	}
+}
+
+func TestCardsDescribedOffTheDeviceWeighOnlyTheWorker(t *testing.T) {
+	// #952 P0-8: the reader's 1 GiB does not fit, but the endpoint loads
+	// nothing in the Worker: the cards are described, under its name.
+	f := newDescribeFixtureDescribedBy(t, "reader-1", "remote:m@describer.example")
+	gate := &roomGate{room: 1 << 20}
+	if rounds := processAI(t, f.service, f.embedder, gate); rounds != 2 || f.embedder.calls() != 2 {
+		t.Fatalf("%d rounds, %d descriptions; the reader's memory held them back", rounds, f.embedder.calls())
+	}
+	stored := f.descriptions(t)
+	if len(stored) != 2 || stored[0].result == "" || !strings.HasPrefix(stored[0].identity, "remote:m@describer.example|tpl=") {
+		t.Fatalf("stored descriptions = %+v", stored)
+	}
+	if state := f.lookup(t).Descriptions; state != photos.AnalysisDone {
+		t.Fatalf("descriptions = %q", state)
+	}
+	// Turning the endpoint off describes them again here, once the reader fits.
+	f.embedder.dmu.Lock()
+	f.embedder.describer = ""
+	f.embedder.dmu.Unlock()
+	_ = f.service.Close()
+	service, err := photos.Open(f.root, photos.Options{Now: f.clock.Now, Media: f.montageFixture.video, Compute: f.compute, DisableCapacityReserve: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	f.service = service
+	if rounds := processAI(t, f.service, f.embedder, gate); rounds != 0 || f.embedder.calls() != 2 {
+		t.Fatalf("the reader that does not fit described: %d rounds, %d descriptions", rounds, f.embedder.calls())
+	}
+	if rounds := processAI(t, f.service, f.embedder, f.gate); rounds != 2 || f.embedder.calls() != 4 {
+		t.Fatalf("the reader described again: %d rounds, %d descriptions", rounds, f.embedder.calls())
+	}
+	if stored := f.descriptions(t); !strings.HasPrefix(stored[1].identity, "reader-1|") {
+		t.Fatalf("identity after the endpoint went = %q", stored[1].identity)
+	}
+}
+
+func TestCardsAreDescribedOffTheDeviceWithoutAReader(t *testing.T) {
+	// #952 P0-8: the endpoint needs no text reader; there is none to wait for.
+	f := newDescribeFixtureDescribedBy(t, "", "remote:m@describer.example")
+	if rounds := processAI(t, f.service, f.embedder, f.gate); rounds != 2 || len(f.descriptions(t)) != 2 {
+		t.Fatalf("%d rounds, %d descriptions", rounds, len(f.descriptions(t)))
+	}
+	if state := f.lookup(t).Descriptions; state != photos.AnalysisDone {
+		t.Fatalf("descriptions without a reader = %q, want them done off the device", state)
+	}
+	if reads := f.embedder.readCount(); reads != 0 {
+		t.Fatalf("%d readings without a reader", reads)
 	}
 }
 

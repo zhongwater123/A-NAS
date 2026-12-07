@@ -281,6 +281,21 @@ func TestCancellingADetectionHangsUp(t *testing.T) {
 	}
 }
 
+func TestInfoNamesTheCardDescriberApart(t *testing.T) {
+	// #952 P0-8: cards described off the device weigh only the Worker.
+	socket := aiworkertest.Serve(t, func(request aiworker.Request, _ *os.File) *aiworker.Response {
+		if request.Op != aiworker.OpInfo {
+			return nil
+		}
+		return &aiworker.Response{OK: true, Model: "fake-1", Dimensions: 2, MemoryBytes: 1 << 30,
+			OCRModel: "reader-1", OCRMemoryBytes: 4 << 30, DescribeModel: "remote:m@describer.example", DescribeMemoryBytes: 1 << 29}
+	})
+	info, err := aiworker.Client{SocketPath: socket}.Info(context.Background())
+	if err != nil || info.Describer != "remote:m@describer.example" || info.DescriberMemoryBytes != 1<<29 || info.OCRMemoryBytes != 4<<30 {
+		t.Fatalf("Info() = %+v, %v; want the describer and its memory apart from the reader's", info, err)
+	}
+}
+
 func TestReadingTextCrossesTheSocket(t *testing.T) {
 	var mu sync.Mutex
 	var requests []aiworker.Request
@@ -308,6 +323,9 @@ func TestReadingTextCrossesTheSocket(t *testing.T) {
 	info, err := client.Info(context.Background())
 	if err != nil || info.OCR != "reader-1" || info.OCRMemoryBytes != 4<<30 || info.MemoryBytes != 1<<30 {
 		t.Fatalf("Info() = %+v, %v; want the reader and its memory apart from the other models'", info, err)
+	}
+	if info.Describer != "" || info.DescriberMemoryBytes != 0 {
+		t.Fatalf("Info() = %+v; a Worker that names no describer leaves it to the photo library", info)
 	}
 	path := filepath.Join(t.TempDir(), "receipt.jpg")
 	if err := os.WriteFile(path, []byte("回单"), 0o600); err != nil {

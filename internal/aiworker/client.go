@@ -123,6 +123,12 @@ type Response struct {
 	// holds while it reads, in answer to info.
 	OCRModel       string `json:"ocrModel,omitempty"`
 	OCRMemoryBytes uint64 `json:"ocrMemoryBytes,omitempty"`
+	// DescribeModel names what describes montage cards, and
+	// DescribeMemoryBytes is what the Worker holds while it does, in answer
+	// to info: the text reader's, or an endpoint's off the device that
+	// loads nothing here (#952 P0-8).
+	DescribeModel       string `json:"describeModel,omitempty"`
+	DescribeMemoryBytes uint64 `json:"describeMemoryBytes,omitempty"`
 	// Reading answers read_text.
 	Reading *WireReading `json:"reading,omitempty"`
 	// Vectors answer embed_animals, one per box, each as Vector is.
@@ -207,7 +213,8 @@ func (c Client) Info(ctx context.Context) (photos.EmbedderInfo, error) {
 	}
 	return photos.EmbedderInfo{Model: response.Model, Dimensions: response.Dimensions, Detector: response.Detector,
 		Faces: response.FaceModel, Animals: response.AnimalModel, MemoryBytes: response.MemoryBytes,
-		OCR: response.OCRModel, OCRMemoryBytes: response.OCRMemoryBytes}, nil
+		OCR: response.OCRModel, OCRMemoryBytes: response.OCRMemoryBytes,
+		Describer: response.DescribeModel, DescriberMemoryBytes: response.DescribeMemoryBytes}, nil
 }
 
 // ReadText reads an upright image's whole text, or with schema, its fields.
