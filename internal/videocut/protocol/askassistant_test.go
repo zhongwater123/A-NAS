@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -46,9 +47,7 @@ func (m *modelStandIn) Ask(ctx context.Context, account, prompt string, settled 
 	}
 	if m.tool != "" {
 		arguments := map[string]any{"token": tokenInPrompt.FindStringSubmatch(prompt)[1]}
-		for key, value := range m.arguments {
-			arguments[key] = value
-		}
+		maps.Copy(arguments, m.arguments)
 		encoded, _ := json.Marshal(arguments)
 		if _, err := m.store.CallAssistantTool(ctx, "user:alice", m.tool, encoded); err != nil {
 			panic(err)

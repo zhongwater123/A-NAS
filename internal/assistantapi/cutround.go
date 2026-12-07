@@ -243,7 +243,8 @@ func (c *CutAsker) dial(ctx context.Context, account string) (*cutGateway, error
 		return nil, err
 	}
 	gateway := &cutGateway{conn: upstream, events: make(chan event, 256), closed: make(chan struct{}), pending: map[string]chan frame{}}
-	go gateway.read()
+	// The reading outlives ctx: the interrupt sent once ctx is done waits for its answer.
+	go gateway.read(context.WithoutCancel(ctx))
 	return gateway, nil
 }
 
@@ -251,10 +252,10 @@ func (c *CutAsker) dialOnce(ctx context.Context, account string, fresh bool) (*w
 	return (&Handler{options: Options{Connector: c.connector}}).dialGatewayOnce(ctx, account, fresh)
 }
 
-func (g *cutGateway) read() {
+func (g *cutGateway) read(ctx context.Context) {
 	defer close(g.closed)
 	for {
-		_, data, err := g.conn.Read(context.Background())
+		_, data, err := g.conn.Read(ctx)
 		if err != nil {
 			return
 		}
@@ -277,7 +278,8 @@ func (g *cutGateway) read() {
 			if f.Method == "approval" {
 				answer = rpcResult(f.ID, map[string]string{"choice": "deny"})
 			}
-			g.send(answer)
+			// A request left unanswered is refused by Hermes all the same.
+			_ = g.send(answer)
 		case f.isResponse():
 			g.mu.Lock()
 			waiter := g.pending[string(f.ID)]
