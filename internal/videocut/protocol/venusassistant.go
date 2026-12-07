@@ -39,9 +39,13 @@ func (h *handler) assistantStatus(w http.ResponseWriter, r *http.Request, _ acco
 	httpjson.Write(w, http.StatusOK, h.store.AssistantStatus(r.Context()))
 }
 
+// askRequest is the page's sentence; Conversation names the opening of the
+// film page it was said in, which anas-api keeps a conversation for
+// (AskAssistant), VideoCut none.
 type askRequest struct {
-	Text string `json:"text"`
-	Slot *int   `json:"slot,omitempty"`
+	Text         string `json:"text"`
+	Slot         *int   `json:"slot,omitempty"`
+	Conversation string `json:"conversation,omitempty"`
 }
 
 func (h *handler) askAssistant(w http.ResponseWriter, r *http.Request, user accounts.User) {

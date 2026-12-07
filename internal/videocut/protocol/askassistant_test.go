@@ -36,7 +36,7 @@ type modelStandIn struct {
 
 var tokenInPrompt = regexp.MustCompile(`token：([0-9a-f]+)`)
 
-func (m *modelStandIn) Ask(ctx context.Context, account, prompt string, settled func(context.Context) (bool, error)) AssistantTurn {
+func (m *modelStandIn) Ask(ctx context.Context, account, _, _, prompt string, settled func(context.Context) (bool, error)) AssistantTurn {
 	m.asked++
 	m.account = account
 	connected := time.Now()

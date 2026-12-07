@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
@@ -37,11 +38,17 @@ type AssistantTurn struct {
 }
 
 // AssistantAsker hands a sentence's prompt to the planning instance of
-// account, the member signed in on the context's session, and waits for its
-// model: until its turn ends or settled reports the round has its reply.
+// account, the member signed in on the context's session, as a turn of the
+// conversation of project's film page opening conversation (决策 9; none: a
+// conversation of its own), and waits for its model: until its turn ends or
+// settled reports the round has its reply.
 type AssistantAsker interface {
-	Ask(ctx context.Context, account, prompt string, settled func(context.Context) (bool, error)) AssistantTurn
+	Ask(ctx context.Context, account, project, conversation, prompt string, settled func(context.Context) (bool, error)) AssistantTurn
 }
+
+// conversationPattern is what an opening's conversation, which the page
+// names, looks like.
+var conversationPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 
 // AssistantVersions are what a round is asked with, as its record keeps it.
 var AssistantVersions = map[string]string{"prompt": domain.AssistantPromptVersion, "instance": "plan"}
@@ -58,6 +65,10 @@ func AskAssistant(asker AssistantAsker, next http.Handler, logger *slog.Logger) 
 		ctx := accounts.WithUser(r.Context(), session.User)
 		var request askRequest
 		if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+			return
+		}
+		if request.Conversation != "" && !conversationPattern.MatchString(request.Conversation) {
+			httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")
 			return
 		}
 		status, body := internalCall(ctx, next, "/assistant/rounds",
@@ -83,7 +94,7 @@ func AskAssistant(asker AssistantAsker, next http.Handler, logger *slog.Logger) 
 			}
 			return state.Ended && state.Reply != nil, nil
 		}
-		turn := asker.Ask(ctx, session.User.Username, domain.AssistantPrompt(round.Token, request.Text), settled)
+		turn := asker.Ask(ctx, session.User.Username, r.PathValue("projectID"), request.Conversation, domain.AssistantPrompt(round.Token, request.Text), settled)
 		end := EndRoundRequest{Token: round.Token, Outcome: "finished", Timings: app.AssistantClientTimes{Connected: turn.Connected, Submitted: turn.Submitted}}
 		if !turn.Finished {
 			end.Outcome, end.Reason = "unavailable", turn.Reason
