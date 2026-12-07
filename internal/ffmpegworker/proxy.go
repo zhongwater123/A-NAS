@@ -18,7 +18,8 @@ import (
 )
 
 // The preview proxy is a small H.264 copy of a video that a web page can
-// seek in at once (docs/architecture/venus-preview-proxy.md, decision 5).
+// seek in at once (docs/architecture/media-center.md has the protocol; the
+// design is decision 5 of https://github.com/zhongwater123/A-NAS/pull/929).
 // The request has no settings: the worker alone decides what the proxy is,
 // so a caller cannot ask for anything else. The worker reads the source's
 // length with ffprobe, answers with it, then sends the fragmented MP4 in
@@ -38,6 +39,10 @@ const (
 	// proxyProbeTimeout bounds reading the source's length.
 	proxyProbeTimeout = time.Minute
 )
+
+// proxyGrace is how long FFmpeg may take beyond four times the source's
+// length; a variable so that a test can reach the limit in a moment.
+var proxyGrace = time.Minute
 
 // ProxyRequest asks for the preview proxy of a video. It has no fields.
 type ProxyRequest struct{}
@@ -159,10 +164,11 @@ func (l Local) Proxy(ctx context.Context, file *os.File) (*ProxyStream, error) {
 }
 
 // proxyLimit is the most bytes a proxy of a source this long may have, the
-// limit the media center also holds it to (venus-preview-proxy.md, decision
-// 5): the 4 Mbit/s rate cap over the length, one more 8 Mbit buffer the
-// encoder may start nearly full with, half again for the fragments' boxes
-// and the estimate, and 1 MiB for the index.
+// limit the media center also holds it to (decision 5 of the design in
+// https://github.com/zhongwater123/A-NAS/pull/929): the 4 Mbit/s rate cap
+// over the length, one more 8 Mbit buffer the encoder may start nearly full
+// with, half again for the fragments' boxes and the estimate, and 1 MiB for
+// the index.
 func proxyLimit(duration float64) int64 {
 	return int64((min(duration, proxyLongest)*4e6+8e6)/8*1.5) + 1<<20
 }
@@ -172,14 +178,18 @@ func validDuration(seconds float64) bool { return finiteIn(seconds, 0, math.MaxF
 // proxyTimeout is how long FFmpeg may take: a minute, and four times the
 // source's length.
 func proxyTimeout(duration float64) time.Duration {
-	return time.Minute + time.Duration(4*min(duration, proxyLongest)*float64(time.Second))
+	return proxyGrace + time.Duration(4*min(duration, proxyLongest)*float64(time.Second))
 }
 
 // proxyEncoder is the one place that chooses how the proxy is encoded.
-// Encoding on a GPU, when it comes, changes only this.
+// Encoding on a GPU, when it comes, changes only this. A keyframe starts
+// each second of the picture whatever its frame rate, so a page seeks within
+// a second and a fragment holds a second: -g counts frames, which leaves
+// seconds between keyframes at a low or variable rate. A scene cut may add
+// one between.
 func proxyEncoder() []string {
 	return []string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "4M", "-bufsize", "8M",
-		"-g", "30", "-pix_fmt", "yuv420p", "-threads", editThreads}
+		"-force_key_frames", "expr:gte(t,n_forced)", "-pix_fmt", "yuv420p", "-threads", editThreads}
 }
 
 // proxyScale caps the shorter side at proxyShortSide without enlarging,
@@ -221,7 +231,7 @@ func proxyDuration(ctx context.Context, tools Tools, file *os.File) (float64, Re
 	stdout := &limitedBuffer{limit: 64 << 10}
 	command.Stdout = stdout
 	if err := command.Run(); err != nil {
-		return 0, outcome(ctx, err, stderr)
+		return 0, proxyOutcome(ctx, err, stderr)
 	}
 	var info struct {
 		Streams []struct {
@@ -315,9 +325,9 @@ func serveProxy(ctx context.Context, conn *net.UnixConn, tools Tools, file *os.F
 	return writeProxyTrailer(ctx, conn, proxyOutcome(ctx, err, stderr), sent)
 }
 
-// proxyOutcome is outcome, except that FFmpeg stopped by a signal, as when
-// the kernel ends it for memory, is a failure the caller may try again, not
-// a file FFmpeg cannot read.
+// proxyOutcome is outcome, except that ffprobe or FFmpeg stopped by a
+// signal, as when the kernel ends it for memory, is a failure the caller may
+// try again, not a file FFmpeg cannot read.
 func proxyOutcome(ctx context.Context, err error, stderr *limitedBuffer) Response {
 	var exitError *exec.ExitError
 	if ctx.Err() == nil && errors.As(err, &exitError) {

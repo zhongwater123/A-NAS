@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"net"
@@ -31,7 +30,7 @@ func TestProxyCommandIsFixed(t *testing.T) {
 	for _, want := range []string{
 		"-filter_threads 4 -threads 4 -i fd: -map 0:V:0 -an -sn -dn -map_metadata -1 -map_chapters -1",
 		"-vf scale='if(lte(iw,ih),trunc(min(720,iw)/2)*2,-2)':'if(lte(iw,ih),-2,trunc(min(720,ih)/2)*2)'",
-		"-c:v libx264 -preset veryfast -crf 23 -maxrate 4M -bufsize 8M -g 30 -pix_fmt yuv420p -threads 4",
+		"-c:v libx264 -preset veryfast -crf 23 -maxrate 4M -bufsize 8M -force_key_frames expr:gte(t,n_forced) -pix_fmt yuv420p -threads 4",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("proxy command lacks %q: %s", want, joined)
@@ -42,7 +41,8 @@ func TestProxyCommandIsFixed(t *testing.T) {
 	}
 	// Nothing turns the picture by hand or switches autorotation off:
 	// FFmpeg turns it upright by the display matrix before the filter.
-	for _, refused := range []string{"0:v:0", "-noautorotate", "transpose", "hflip", "/proc/self/fd"} {
+	// Keyframes come by time, not by a count of frames.
+	for _, refused := range []string{"0:v:0", "-noautorotate", "transpose", "hflip", "/proc/self/fd", "-g "} {
 		if strings.Contains(joined, refused) {
 			t.Errorf("proxy command has %q: %s", refused, joined)
 		}
@@ -162,6 +162,19 @@ func TestAProxyNeedsALengthAndAPicture(t *testing.T) {
 	}
 }
 
+// ffprobe stopped by a signal, as by the kernel for memory, says nothing of
+// the source: worth trying again, so not unreadable, and FFmpeg never starts.
+func TestAProxyProbeKilledIsWorthTryingAgain(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "encoded")
+	local := Local{Tools: proxyTools(t, "kill -9 $$", "touch "+marker+"; printf x")}
+	if _, _, err := readProxy(t, local, openFile(t, "video")); !errors.Is(err, ErrFailed) || errors.Is(err, ErrUnreadable) {
+		t.Fatalf("Proxy() with ffprobe killed = %v, want failed", err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("FFmpeg ran without a length")
+	}
+}
+
 func TestAProxyThatDoesNotFinishIsAnError(t *testing.T) {
 	for _, test := range []struct {
 		name, ffmpeg string
@@ -234,23 +247,25 @@ func TestAProxyProbeFailureArrivesAfterTheRequestDeadline(t *testing.T) {
 }
 
 func TestAProxyPastItsTimeLimitStopsFFmpeg(t *testing.T) {
-	worker := proxyTools(t, probeTenSeconds, "printf start; exec sleep 30")
-	client := fakeWorker(t, func(conn *net.UnixConn) {
-		// The work deadline comes from the source's length; here the
-		// worker's own context stands in for it.
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
-		if err := Serve(ctx, conn, worker); err != nil {
-			t.Logf("Serve: %v", err)
-		}
-	})
+	// The limit is the grace and four times the length ffprobe read: here
+	// 0.2 s and 4 × 0.05 s.
+	grace := proxyGrace
+	proxyGrace = 200 * time.Millisecond
+	t.Cleanup(func() { proxyGrace = grace })
+	const probeShort = `printf '{"streams":[{"duration":"0.05"}],"format":{"duration":"0.050000"}}'`
+	started := filepath.Join(t.TempDir(), "started")
+	local := Local{Tools: proxyTools(t, probeShort, "touch "+started+"; printf start; exec sleep 30")}
 	start := time.Now()
-	_, data, err := readProxy(t, client, openFile(t, "video"))
+	_, data, err := readProxy(t, local, openFile(t, "video"))
+	elapsed := time.Since(start)
 	if !errors.Is(err, ErrFailed) || errors.Is(err, ErrUnreadable) || len(data) != 0 {
 		t.Fatalf("Proxy() past the deadline = %q, %v", data, err)
 	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Fatalf("FFmpeg ran on for %v after the deadline", elapsed)
+	if _, err := os.Stat(started); err != nil {
+		t.Fatalf("FFmpeg never started, so the work deadline was not what ended it: %v", err)
+	}
+	if elapsed < proxyTimeout(0.05) || elapsed > 10*time.Second {
+		t.Fatalf("the proxy ended after %v, want the %v limit", elapsed, proxyTimeout(0.05))
 	}
 }
 
@@ -427,6 +442,10 @@ func TestRealFFmpegProxy(t *testing.T) {
 		{"short side under 720", func(t *testing.T) *os.File {
 			return realSample(t, tools, "small.mp4", "-f lavfi -i testsrc2=size=640x360:rate=25:duration=3 -c:v libx264 -preset ultrafast -pix_fmt yuv420p")
 		}, 640, 360, 3, 25},
+		// Counting 30 frames would leave 6 s between keyframes here.
+		{"5 frames a second", func(t *testing.T) *os.File {
+			return realSample(t, tools, "slow.mp4", "-f lavfi -i testsrc2=size=640x360:rate=5:duration=3 -c:v libx264 -preset ultrafast -pix_fmt yuv420p")
+		}, 640, 360, 3, 5},
 		{"odd sides under 720", func(t *testing.T) *os.File {
 			return realSample(t, tools, "odd.mkv", "-f lavfi -i testsrc2=size=481x271:rate=25:duration=2 -c:v ffv1")
 		}, 480, 270, 2, 25},
@@ -465,19 +484,22 @@ func TestRealFFmpegProxy(t *testing.T) {
 			if want := int(math.Round(test.length * test.rate)); spec.frames != want {
 				t.Errorf("proxy has %d frames, want %d", spec.frames, want)
 			}
-			// A keyframe at least every second, so a page seeks in a step.
+			// A keyframe every second whatever the frame rate, so a page
+			// seeks in a step: the first frame at or past each second, so
+			// at most a second and a frame apart.
+			frame := 1 / test.rate
 			for i, at := range spec.keyframes {
 				next := spec.start + spec.duration
 				if i+1 < len(spec.keyframes) {
 					next = spec.keyframes[i+1]
 				}
-				if next-at > 1.25 {
+				if next-at > 1+frame+0.001 {
 					t.Errorf("keyframes %v leave %.2f s without one", spec.keyframes, next-at)
 				}
 			}
 			// The first frame is a keyframe; B-frames move the start a frame
 			// or two past zero.
-			if len(spec.keyframes) == 0 || spec.keyframes[0] != spec.start || spec.start > 0.1 {
+			if len(spec.keyframes) == 0 || spec.keyframes[0] != spec.start || spec.start > 2*frame+0.001 {
 				t.Errorf("keyframes = %v, start %v", spec.keyframes, spec.start)
 			}
 			t.Logf("%s: %d bytes, %d×%d, %d frames, keyframes %v, %v", test.name, len(data), spec.width, spec.height, spec.frames, spec.keyframes, time.Since(start).Round(time.Millisecond))
@@ -547,31 +569,19 @@ func TestRealFFmpegProxyKilledPartWay(t *testing.T) {
 	t.Logf("killed FFmpeg after %d bytes: %v", 1+len(data), err)
 }
 
-// childNamed finds this process's child running name.
+// childNamed finds this process's child running name with pgrep (procps).
 func childNamed(t *testing.T, name string) int {
 	t.Helper()
+	pgrep, err := exec.LookPath("pgrep")
+	if err != nil {
+		t.Skip("pgrep is not installed")
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		entries, _ := os.ReadDir("/proc")
-		for _, entry := range entries {
-			pid, err := strconv.Atoi(entry.Name())
-			if err != nil {
-				continue
-			}
-			stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-			if err != nil {
-				continue
-			}
-			// pid (comm) state ppid ...
-			end := bytes.LastIndexByte(stat, ')')
-			start := bytes.IndexByte(stat, '(')
-			if start < 0 || end < start {
-				continue
-			}
-			fields := strings.Fields(string(stat[end+1:]))
-			if string(stat[start+1:end]) == name && len(fields) > 1 && fields[1] == strconv.Itoa(os.Getpid()) {
-				return pid
-			}
+		// pgrep exits 1 while there is no such child yet.
+		output, _ := exec.Command(pgrep, "-P", strconv.Itoa(os.Getpid()), "-x", name).Output()
+		if pid, err := strconv.Atoi(strings.TrimSpace(strings.SplitN(string(output), "\n", 2)[0])); err == nil {
+			return pid
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
