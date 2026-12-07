@@ -802,6 +802,67 @@ func (s *Store) sweepAssistantEvery(ctx context.Context) {
 	}
 }
 
+// The film page's openings (决策 9): anas-api keeps one conversation of the
+// member's planning instance for each opening the page names, and keeps here
+// which, so that a restart forgets none and the member's next sentence removes
+// those left unused (ADR 0024 decision 10). VideoCut never reaches the
+// instance; it only remembers.
+
+var (
+	// assistantConversationID is an opening as the page names it
+	// (VideoCutAssistantConversationId): opaque, scoped to the member and the
+	// project.
+	assistantConversationID = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
+	// assistantStoredSession is a stored conversation of the instance's, as
+	// anas-api got it from Hermes.
+	assistantStoredSession = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+)
+
+// AssistantConversation is an opening's conversation as kept: its project,
+// the page's name for the opening, the instance's stored conversation, and
+// when it was last used.
+type AssistantConversation struct {
+	ProjectID       string    `json:"projectId"`
+	ConversationID  string    `json:"conversationId"`
+	StoredSessionID string    `json:"storedSessionId"`
+	UsedAt          time.Time `json:"usedAt"`
+}
+
+// KeepAssistantConversation keeps that owner's opening conversation of
+// project has the instance's stored conversation, used now. The project
+// need not be there: the conversation is the member's.
+func (s *Store) KeepAssistantConversation(ctx context.Context, owner, project, conversation, stored string) error {
+	if project == "" || len(project) > 128 || !assistantConversationID.MatchString(conversation) || !assistantStoredSession.MatchString(stored) {
+		return domain.ErrInvalid
+	}
+	now := s.now()
+	return s.db.KeepAssistantConversation(ctx, owner, db.AssistantConversationRow{ProjectID: project, ConversationID: conversation,
+		StoredSessionID: stored, Created: now, Used: now})
+}
+
+// AssistantConversations are owner's openings' conversations, the least
+// recently used first.
+func (s *Store) AssistantConversations(ctx context.Context, owner string) ([]AssistantConversation, error) {
+	rows, err := s.db.AssistantConversations(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AssistantConversation, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, AssistantConversation{ProjectID: r.ProjectID, ConversationID: r.ConversationID, StoredSessionID: r.StoredSessionID, UsedAt: r.Used})
+	}
+	return out, nil
+}
+
+// ForgetAssistantConversation forgets owner's opening whose stored
+// conversation anas-api removed from the instance.
+func (s *Store) ForgetAssistantConversation(ctx context.Context, owner, stored string) error {
+	if !assistantStoredSession.MatchString(stored) {
+		return domain.ErrInvalid
+	}
+	return s.db.ForgetAssistantConversation(ctx, owner, stored)
+}
+
 // RateAssistantReply keeps owner's rating of reply messageID on project id
 // (M8-7), the latest counting; none takes it back. The sample takes them
 // too, each member's on their own replies.

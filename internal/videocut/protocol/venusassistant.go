@@ -32,7 +32,68 @@ func (h *handler) internalRoutes() map[string]route {
 		"POST /assistant/rounds":       h.registerRound,
 		"POST /assistant/rounds/end":   h.endRound,
 		"POST /assistant/rounds/reply": h.roundReply,
+		// The film page's openings' conversations (决策 9).
+		"POST /assistant/conversations":        h.keepConversation,
+		"POST /assistant/conversations/list":   h.listConversations,
+		"POST /assistant/conversations/forget": h.forgetConversation,
 	}
+}
+
+// KeepConversationRequest is anas-api's note of an opening's conversation:
+// begun, or used again.
+type KeepConversationRequest struct {
+	ProjectID       string `json:"projectId"`
+	ConversationID  string `json:"conversationId"`
+	StoredSessionID string `json:"storedSessionId"`
+}
+
+func (h *handler) keepConversation(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request KeepConversationRequest
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	if err := h.store.KeepAssistantConversation(r.Context(), user.ID, request.ProjectID, request.ConversationID, request.StoredSessionID); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ConversationList is the member's openings' conversations, the least
+// recently used first.
+type ConversationList struct {
+	Items []app.AssistantConversation `json:"items"`
+}
+
+func (h *handler) listConversations(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request struct{}
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	items, err := h.store.AssistantConversations(r.Context(), user.ID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, ConversationList{Items: items})
+}
+
+// ForgetConversationRequest is anas-api's note that it removed an opening's
+// conversation from the instance.
+type ForgetConversationRequest struct {
+	StoredSessionID string `json:"storedSessionId"`
+}
+
+func (h *handler) forgetConversation(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request ForgetConversationRequest
+	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
+		return
+	}
+	if err := h.store.ForgetAssistantConversation(r.Context(), user.ID, request.StoredSessionID); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *handler) assistantStatus(w http.ResponseWriter, r *http.Request, _ accounts.User) {
@@ -45,7 +106,7 @@ func (h *handler) assistantStatus(w http.ResponseWriter, r *http.Request, _ acco
 type askRequest struct {
 	Text         string `json:"text"`
 	Slot         *int   `json:"slot,omitempty"`
-	Conversation string `json:"conversation,omitempty"`
+	Conversation string `json:"conversationId,omitempty"`
 }
 
 func (h *handler) askAssistant(w http.ResponseWriter, r *http.Request, user accounts.User) {
@@ -73,16 +134,13 @@ func (h *handler) rateAssistantReply(w http.ResponseWriter, r *http.Request, use
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// leaveAssistant is the page leaving the film page of owner's project: VideoCut
-// keeps no conversation of the assistant's (anas-api does, LeaveAssistant),
-// so there is nothing to remove once the project and the name are checked.
-func (h *handler) leaveAssistant(w http.ResponseWriter, r *http.Request, user accounts.User) {
-	if !conversationPattern.MatchString(r.PathValue("conversation")) {
+// leaveAssistant is the page leaving the film page: VideoCut holds no
+// conversation of the assistant's (anas-api does, LeaveAssistant), so there
+// is nothing to remove once the name is checked. A project that is gone
+// answers the same: the conversation was the member's, not the project's.
+func (h *handler) leaveAssistant(w http.ResponseWriter, r *http.Request, _ accounts.User) {
+	if !conversationPattern.MatchString(r.PathValue("conversationID")) {
 		httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")
-		return
-	}
-	if _, err := h.store.VenusProject(r.Context(), user.ID, r.PathValue("projectID")); err != nil {
-		h.fail(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

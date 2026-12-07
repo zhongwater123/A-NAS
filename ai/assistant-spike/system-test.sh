@@ -751,7 +751,7 @@ if "$real_runtime"; then
   opening=0123456789abcdef0123456789abcdef
   ask_opening() {
     curl -sS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
-      -d "{\"text\":\"撤销\",\"conversation\":\"$opening\"}" "$api/api/v1/videocut/projects/sample/assistant" || true
+      -d "{\"text\":\"撤销\",\"conversationId\":\"$opening\"}" "$api/api/v1/videocut/projects/sample/assistant" || true
   }
   cut_titled() { curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" | jq '[.sessions[] | select(.title == "成片页助手")] | length' || true; }
   opening_from=$(date +%s.%N)

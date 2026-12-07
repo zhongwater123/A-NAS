@@ -169,7 +169,65 @@ func (c *conn) ExpiredAssistantRounds(ctx context.Context, now time.Time) ([]str
 // DeleteOwnerAssistantMessages forgets the sentences owner said, with their
 // ratings: those on the sample, which no project of theirs takes along.
 func (c *conn) DeleteOwnerAssistantMessages(ctx context.Context, owner string) error {
-	_, err := c.q.ExecContext(ctx, "DELETE FROM assistant_messages WHERE owner_user_id = ?", owner)
+	if _, err := c.q.ExecContext(ctx, "DELETE FROM assistant_messages WHERE owner_user_id = ?", owner); err != nil {
+		return err
+	}
+	// The openings' conversations were the member's too.
+	_, err := c.q.ExecContext(ctx, "DELETE FROM assistant_conversations WHERE owner_user_id = ?", owner)
+	return err
+}
+
+// AssistantConversationRow is an opening's conversation of the member's
+// planning instance (anas-api's): the stored conversation, and when it was
+// begun and last used.
+type AssistantConversationRow struct {
+	ProjectID, ConversationID, StoredSessionID string
+	Created, Used                              time.Time
+}
+
+// KeepAssistantConversation keeps owner's opening's conversation as used at
+// row.Used: a new one, or the same one used again; an opening that begins
+// another (its last was gone) takes the new stored conversation.
+func (c *conn) KeepAssistantConversation(ctx context.Context, owner string, row AssistantConversationRow) error {
+	_, err := c.q.ExecContext(ctx, `INSERT INTO assistant_conversations(owner_user_id, project_id, conversation_id, stored_session_id, created_at, used_at)
+		VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(owner_user_id, project_id, conversation_id) DO UPDATE SET
+		stored_session_id = excluded.stored_session_id, used_at = excluded.used_at,
+		created_at = CASE WHEN stored_session_id = excluded.stored_session_id THEN created_at ELSE excluded.created_at END`,
+		owner, row.ProjectID, row.ConversationID, row.StoredSessionID, sqlitedb.FormatTime(row.Created), sqlitedb.FormatTime(row.Used))
+	return err
+}
+
+// AssistantConversations are owner's openings' conversations, the least
+// recently used first.
+func (c *conn) AssistantConversations(ctx context.Context, owner string) ([]AssistantConversationRow, error) {
+	rows, err := c.q.QueryContext(ctx, `SELECT project_id, conversation_id, stored_session_id, created_at, used_at FROM assistant_conversations
+		WHERE owner_user_id = ? ORDER BY used_at, project_id, conversation_id`, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AssistantConversationRow
+	for rows.Next() {
+		var r AssistantConversationRow
+		var created, used string
+		if err := rows.Scan(&r.ProjectID, &r.ConversationID, &r.StoredSessionID, &created, &used); err != nil {
+			return nil, err
+		}
+		if r.Created, err = time.Parse(time.RFC3339Nano, created); err != nil {
+			return nil, err
+		}
+		if r.Used, err = time.Parse(time.RFC3339Nano, used); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ForgetAssistantConversation forgets owner's opening whose conversation is
+// stored, once it was removed from the member's instance.
+func (c *conn) ForgetAssistantConversation(ctx context.Context, owner, stored string) error {
+	_, err := c.q.ExecContext(ctx, "DELETE FROM assistant_conversations WHERE owner_user_id = ? AND stored_session_id = ?", owner, stored)
 	return err
 }
 

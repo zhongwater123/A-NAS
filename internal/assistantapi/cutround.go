@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"sync"
 	"time"
 
@@ -22,14 +21,19 @@ import (
 // window's (ADR 0024 decision 10).
 //
 // One opening of the film page is one Hermes conversation (决策 9, the user's
-// choice of 2026-12-07): the page names it, and every sentence of that
-// opening is a turn of it; yet each turn gives the model its sentence alone,
-// the conversation cut back before its first sentence as it is handed in
-// (prompt.submit's truncate_before_row_id; one turn later, a few). It is
-// removed when the page says it left, after CutIdle unused when it could not
-// say so, and, left behind by a restart, at the member's next sentence. The
-// connection stays open a while after each sentence, for Hermes's
-// background review (C2, accepted).
+// choice of 2026-12-07): the page names it (its conversationId, opaque, scoped
+// to the member and the project: never handed to Hermes), and every sentence
+// of that opening is a turn of the conversation anas-api began for it; yet
+// each turn gives the model its sentence alone, the conversation cut back
+// before its first sentence as it is handed in (prompt.submit's
+// truncate_before_row_id; one turn later, a few). Which conversation each
+// opening has is kept past a restart (CutRecords). It is removed when the
+// page says it left; one left unused for CutIdle may be removed from then
+// on: by this run while the member's session still lets it in, and
+// otherwise at the member's next sentence, as are those past CutMost (ADR
+// 0024 decision 10: anas-api reaches the instance only with the member's
+// session). The connection stays open a while after each sentence, for
+// Hermes's background review (C2, accepted).
 //
 // The planning instance runs one MCP connection to VideoCut for all its
 // conversations, and Hermes calls it one at a time: a sentence asked while
@@ -52,12 +56,13 @@ const CutTimeout = 20 * time.Second
 // (review of 087f8cbe).
 const CutGrace = 5 * time.Second
 
-// CutIdle is how long a conversation may go unused before it is removed:
-// the page could not say it left (the user's choice of 2026-12-07).
+// CutIdle is how long a conversation goes unused before it may be removed,
+// for a page that could not say it left (the user's choice of 2026-12-07):
+// the earliest, not a promise (see above).
 const CutIdle = 2 * time.Hour
 
-// CutTitle is the title of the film page's conversations, by which those a
-// restart forgot are found again.
+// CutTitle is the title of the film page's conversations, as the member sees
+// them among their VNAS conversations while they last.
 const CutTitle = "成片页助手"
 
 const (
@@ -120,18 +125,50 @@ type CutAsker struct {
 	// let go of before it tries again.
 	forgetBetween time.Duration
 
+	// records keeps which conversation each opening has, past a restart
+	// (VideoCut's store); nil keeps them in memory alone.
+	records CutRecords
+	// most is how many openings' conversations a member keeps at once.
+	most int
+
 	mu            sync.Mutex
 	conversations map[string]*cutConversation
-	// swept are the accounts whose conversations left by an earlier run
-	// were looked for.
-	swept map[string]bool
-	// forgetting is the removals under way.
+	// forgetting is the work in the background: removals, and notes of
+	// conversations used.
 	forgetting sync.WaitGroup
+}
+
+// CutMost is how many openings' conversations a member keeps at once: past
+// it, the least recently used goes, so that a page naming a new opening for
+// every sentence cannot pile conversations up (#887 contract review).
+const CutMost = 8
+
+// CutRecord is an opening's conversation as kept: the project, the page's
+// name for the opening, the stored conversation, and when it was last used.
+type CutRecord struct {
+	Project, Conversation, Stored string
+	Used                          time.Time
+}
+
+// CutRecords keeps, past a restart, which conversation of the member's
+// instance each of their openings has (VideoCut keeps them), for the member
+// signed in on the context: anas-api reaches the instance only with that
+// member's session (ADR 0024 decision 10), so a conversation left unused
+// or forgotten by a restart is removed at their next sentence.
+type CutRecords interface {
+	// Keep notes that the opening has the stored conversation, used now.
+	Keep(ctx context.Context, project, conversation, stored string) error
+	// List lists the member's openings' conversations, least recently used first.
+	List(ctx context.Context) ([]CutRecord, error)
+	// Forget forgets the opening whose stored conversation was removed.
+	Forget(ctx context.Context, stored string) error
 }
 
 // cutConversation is one opening's conversation.
 type cutConversation struct {
 	account string
+	// project and name are the opening's, as its records keep them.
+	project, name string
 	// turn is held by the sentence under way, and by whoever closes or
 	// removes the conversation: one at a time.
 	turn chan struct{}
@@ -143,23 +180,29 @@ type cutConversation struct {
 	// gone says it was removed: a sentence that waited for its turn takes
 	// the opening's conversation anew (take).
 	gone bool
+	// looked says its records were looked at (lookUp).
+	looked bool
 	// Held by CutAsker.mu: when it was last used, the context of the latest
 	// sentence (the member's session, to remove it with), and which
 	// sentence's lingering may close the connection.
 	last       time.Time
 	ctx        context.Context
 	generation int
+	// stop cancels the sentence under way, for the page's leaving.
+	stop context.CancelFunc
 }
 
 // NewCutAsker returns a CutAsker that reaches planning instances with
-// connector. Run removes the conversations left unused.
-func NewCutAsker(connector Connector, logger *slog.Logger) *CutAsker {
+// connector and keeps its openings' conversations in records. Run removes
+// those left unused while the member's session lasts; the member's next
+// sentence removes the rest.
+func NewCutAsker(connector Connector, records CutRecords, logger *slog.Logger) *CutAsker {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &CutAsker{connector: connector, logger: logger, timeout: CutTimeout, grace: CutGrace, call: cutCallTimeout, idle: CutIdle,
-		linger: cutLinger, settle: cutSettle,
-		now: time.Now, forgetBetween: cutForgetBetween, conversations: map[string]*cutConversation{}, swept: map[string]bool{}}
+	return &CutAsker{connector: connector, records: records, most: CutMost, logger: logger, timeout: CutTimeout, grace: CutGrace,
+		call: cutCallTimeout, idle: CutIdle, linger: cutLinger, settle: cutSettle,
+		now: time.Now, forgetBetween: cutForgetBetween, conversations: map[string]*cutConversation{}}
 }
 
 func cutKey(account, project, conversation string) string {
@@ -198,15 +241,84 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 		c.remove(alone)
 		return turn
 	}
+	// A sentence of the same opening waits for the one under way, within its
+	// own time; the page's leaving cancels it (stop).
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	conv, ok := c.take(ctx, c.conversation(ctx, account, project, conversation), account, project, conversation)
 	if !ok {
 		return CutTurn{Reason: CutTimedOut}
 	}
+	c.mu.Lock()
+	conv.stop = stop
+	c.mu.Unlock()
+	c.lookUp(ctx, conv)
 	turn := c.askIn(ctx, tail, conv, prompt, settled)
 	generation := c.touch(conv)
+	if conv.stored != "" && c.records != nil {
+		project, name, stored, kept := conv.project, conv.name, conv.stored, context.WithoutCancel(ctx)
+		c.forgetting.Go(func() {
+			if err := c.records.Keep(kept, project, name, stored); err != nil {
+				c.logger.Warn("the film page's conversation could not be noted as used", "account", account, "error", err)
+			}
+		})
+	}
+	c.mu.Lock()
+	conv.stop = nil
+	c.mu.Unlock()
 	<-conv.turn
 	time.AfterFunc(c.linger, func() { c.letGo(conv, generation) })
 	return turn
+}
+
+// lookUp, at an opening's first sentence of this run, holding its turn,
+// takes its stored conversation from the records, should an earlier run have
+// begun one, and removes the member's conversations left unused for CutIdle,
+// and the least recently used past CutMost: the member's session is here now
+// (ADR 0024 decision 10).
+func (c *CutAsker) lookUp(ctx context.Context, conv *cutConversation) {
+	if conv.looked || c.records == nil {
+		return
+	}
+	conv.looked = true
+	records, err := c.records.List(ctx)
+	if err != nil {
+		c.logger.Warn("the film page's conversations could not be read", "account", conv.account, "error", err)
+		return
+	}
+	var others []CutRecord
+	for _, record := range records {
+		if record.Project == conv.project && record.Conversation == conv.name {
+			if conv.stored == "" {
+				conv.stored = record.Stored
+			}
+			continue
+		}
+		others = append(others, record)
+	}
+	over := len(others) + 1 - c.most
+	for i, record := range others {
+		if i < over || c.now().Sub(record.Used) >= c.idle {
+			c.discard(conv.account, record, conv.ctx)
+		}
+	}
+}
+
+// discard removes the opening of record: the one this run holds, as when the
+// page leaves, or only its stored conversation and its record.
+func (c *CutAsker) discard(account string, record CutRecord, ctx context.Context) {
+	c.mu.Lock()
+	key := cutKey(account, record.Project, record.Conversation)
+	conv := c.conversations[key]
+	if conv != nil {
+		delete(c.conversations, key)
+	}
+	c.mu.Unlock()
+	if conv != nil {
+		c.remove(conv)
+		return
+	}
+	c.forgetting.Go(func() { c.forget(ctx, account, record.Stored) })
 }
 
 // take takes conv's turn; a conversation removed while the sentence waited
@@ -229,7 +341,10 @@ func (c *CutAsker) take(ctx context.Context, conv *cutConversation, account, pro
 }
 
 // Leave removes the conversation of project's film page opening
-// conversation, once its sentence under way, if any, is over.
+// conversation: a sentence under way is stopped, its turn interrupted, and
+// then the conversation goes. An opening this run does not hold is looked
+// for in the records; one that never had a sentence has no conversation,
+// and the instance is not asked.
 func (c *CutAsker) Leave(ctx context.Context, account, project, conversation string) {
 	c.mu.Lock()
 	key := cutKey(account, project, conversation)
@@ -237,10 +352,27 @@ func (c *CutAsker) Leave(ctx context.Context, account, project, conversation str
 	delete(c.conversations, key)
 	if conv != nil {
 		conv.ctx = context.WithoutCancel(ctx)
+		if conv.stop != nil {
+			conv.stop()
+		}
 	}
 	c.mu.Unlock()
 	if conv != nil {
 		c.remove(conv)
+		return
+	}
+	if c.records == nil {
+		return
+	}
+	records, err := c.records.List(ctx)
+	if err != nil {
+		c.logger.Warn("the film page's conversations could not be read", "account", account, "error", err)
+		return
+	}
+	for _, record := range records {
+		if record.Project == project && record.Conversation == conversation {
+			c.discard(account, record, context.WithoutCancel(ctx))
+		}
 	}
 }
 
@@ -284,7 +416,7 @@ func (c *CutAsker) conversation(ctx context.Context, account, project, conversat
 	key := cutKey(account, project, conversation)
 	conv := c.conversations[key]
 	if conv == nil {
-		conv = &cutConversation{account: account, turn: make(chan struct{}, 1)}
+		conv = &cutConversation{account: account, project: project, name: conversation, turn: make(chan struct{}, 1)}
 		c.conversations[key] = conv
 	}
 	conv.last, conv.ctx = c.now(), context.WithoutCancel(ctx)
@@ -438,11 +570,17 @@ func (c *CutAsker) attach(ctx, tail context.Context, conv *cutConversation) erro
 		return err
 	}
 	conv.session, conv.stored, conv.turns = created.SessionID, created.StoredID, 0
-	// Titled past the limit too: the title is how a restart finds it again.
+	// Noted at once: should this run end now, the member's next sentence
+	// still finds it to remove.
+	if c.records != nil && conv.name != "" {
+		if err := c.records.Keep(tail, conv.project, conv.name, conv.stored); err != nil {
+			c.logger.Warn("the film page's conversation could not be noted", "account", conv.account, "error", err)
+		}
+	}
+	// Titled past the limit too, so that the member can tell it apart.
 	if _, err := gateway.call(tail, "session.title", map[string]any{"session_id": conv.session, "title": CutTitle}); err != nil {
 		c.logger.Warn("the film page's conversation could not be titled", "account", conv.account, "error", err)
 	}
-	c.sweepLeftovers(conv)
 	return nil
 }
 
@@ -582,74 +720,20 @@ func (c *CutAsker) forget(ctx context.Context, account, stored string) {
 		status, _, err := rest.writeSession(removing, account, http.MethodDelete, stored, nil)
 		cancel()
 		if err == nil && (status < 300 || status == http.StatusNotFound) {
+			if c.records != nil {
+				if err := c.records.Forget(ctx, stored); err != nil {
+					c.logger.Warn("the film page's removed conversation could not be forgotten", "account", account, "error", err)
+				}
+			}
 			return
 		}
 		if errors.Is(err, ErrSessionRejected) || try == cutForgetTries-1 {
-			// Signed out: left to the sweep at the member's next sentence.
+			// Signed out: its record stays, for the member's next sentence (lookUp).
 			c.logger.Warn("the film page's conversation could not be removed", "account", account, "session", stored, "status", status, "error", err)
 			return
 		}
 		time.Sleep(c.forgetBetween)
 	}
-}
-
-// sweepLeftovers removes, once per run for each member, the film page's
-// conversations of theirs an earlier run left: titled CutTitle and none of
-// this run's.
-func (c *CutAsker) sweepLeftovers(conv *cutConversation) {
-	c.mu.Lock()
-	if c.swept[conv.account] {
-		c.mu.Unlock()
-		return
-	}
-	c.swept[conv.account] = true
-	ctx := conv.ctx
-	c.mu.Unlock()
-	account := conv.account
-	c.forgetting.Go(func() {
-		listing, cancel := context.WithTimeout(ctx, requestTimeout)
-		defer cancel()
-		query := url.Values{"limit": {fmt.Sprint(sessionLimit)}, "order": {"recent"}, "archived": {"exclude"}, "exclude_sources": {"cron"}}
-		status, data, err := (&Handler{options: Options{Connector: c.connector}}).rest(listing, account, http.MethodGet, "/api/sessions?"+query.Encode(), nil)
-		var page struct {
-			Sessions []hermesSession `json:"sessions"`
-		}
-		if err == nil && status == http.StatusOK {
-			err = json.Unmarshal(data, &page)
-		} else if err == nil {
-			err = fmt.Errorf("listing answered %d", status)
-		}
-		if err != nil {
-			c.logger.Warn("the film page's earlier conversations could not be looked for", "account", account, "error", err)
-			return
-		}
-		live := c.storedOf(account)
-		for _, item := range page.Sessions {
-			if item.Title != nil && *item.Title == CutTitle && storedIDPattern.MatchString(item.ID) && !live[item.ID] {
-				c.forget(ctx, account, item.ID)
-			}
-		}
-	})
-}
-
-// storedOf are the stored conversations account's openings have now.
-func (c *CutAsker) storedOf(account string) map[string]bool {
-	c.mu.Lock()
-	conversations := make([]*cutConversation, 0, len(c.conversations))
-	for _, conv := range c.conversations {
-		if conv.account == account {
-			conversations = append(conversations, conv)
-		}
-	}
-	c.mu.Unlock()
-	live := map[string]bool{}
-	for _, conv := range conversations {
-		// Read under the conversation's turn: its sentence may be beginning it.
-		conv.turn <- struct{}{}
-		live[conv.stored] = true
-		<-conv.turn
-	}
-	return live
 }
 
 // cutGateway is one JSON-RPC connection to an instance's /api/ws: its events,

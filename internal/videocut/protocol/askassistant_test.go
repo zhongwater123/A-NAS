@@ -140,7 +140,7 @@ func TestThePagesSentenceIsAskedOfTheMembersModel(t *testing.T) {
 }
 
 // Leaving the film page removes the opening's conversation once VideoCut has
-// checked the project and the name; VideoCut itself keeps none, so without
+// checked the name; VideoCut itself keeps none, so without
 // anas-api the page's leaving is nothing to remove (#887 12e, 决策 9).
 func TestLeavingTheFilmPageRemovesTheOpeningsConversation(t *testing.T) {
 	_, api, _ := newAssistantAPI(t)
@@ -149,7 +149,7 @@ func TestLeavingTheFilmPageRemovesTheOpeningsConversation(t *testing.T) {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodDelete, PathPrefix+"/projects/"+project+"/assistant/conversations/"+conversation, nil)
 		request.SetPathValue("projectID", project)
-		request.SetPathValue("conversation", conversation)
+		request.SetPathValue("conversationID", conversation)
 		recorder := httptest.NewRecorder()
 		LeaveAssistant(model, api)(recorder, request, accounts.Session{User: accounts.User{ID: "user:alice", Username: "alice"}})
 		return recorder
@@ -160,7 +160,9 @@ func TestLeavingTheFilmPageRemovesTheOpeningsConversation(t *testing.T) {
 	if got := leave("sample", "short"); got.Code != http.StatusBadRequest || len(model.left) != 1 {
 		t.Fatalf("a name that is none: %d, %v", got.Code, model.left)
 	}
-	if got := leave("venus:NOSUCHPROJECT", "page-0123456789abcdef"); got.Code != http.StatusNotFound || len(model.left) != 1 {
+	// The conversation was the member's, not the project's: a project that is
+	// gone still has it removed.
+	if got := leave("venus:NOSUCHPROJECT", "page-0123456789abcdef"); got.Code != http.StatusNoContent || len(model.left) != 2 || model.left[1] != "alice venus:NOSUCHPROJECT page-0123456789abcdef" {
 		t.Fatalf("no such project: %d, %v", got.Code, model.left)
 	}
 	// VideoCut alone answers it as done.
@@ -168,12 +170,73 @@ func TestLeavingTheFilmPageRemovesTheOpeningsConversation(t *testing.T) {
 		t.Fatalf("VideoCut alone: %d %s", got.Code, got.Body)
 	}
 	// A sentence's request takes the opening's name; a malformed one is refused before any round.
-	request := httptest.NewRequest(http.MethodPost, PathPrefix+"/projects/sample/assistant", strings.NewReader(`{"text":"撤销","conversation":"bad name"}`))
+	request := httptest.NewRequest(http.MethodPost, PathPrefix+"/projects/sample/assistant", strings.NewReader(`{"text":"撤销","conversationId":"bad name"}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.SetPathValue("projectID", "sample")
 	recorder := httptest.NewRecorder()
 	AskAssistant(model, api, testLogger())(recorder, request, accounts.Session{User: accounts.User{ID: "user:alice", Username: "alice"}})
 	if recorder.Code != http.StatusBadRequest || model.asked != 0 {
 		t.Fatalf("a malformed opening: %d %s", recorder.Code, recorder.Body)
+	}
+}
+
+// anas-api keeps each opening's conversation in VideoCut through
+// ConversationRecords: per member, whether the project is there or not, the
+// least recently used first, and forgotten by its stored id (决策 9).
+func TestTheOpeningsConversationsAreKeptPerMember(t *testing.T) {
+	_, api, _ := newAssistantAPI(t)
+	records := ConversationRecords{VideoCut: api}
+	as := func(member string) context.Context {
+		return accounts.WithUser(t.Context(), accounts.User{ID: "user:" + member, Username: member})
+	}
+	alice, bob := as("alice"), as("bob")
+	if err := records.Keep(alice, "sample", "page-0123456789abcdef", "20261207_090000_aaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if err := records.Keep(alice, "venus:GONE", "page-fedcba9876543210", "20261207_090001_bbbbbb"); err != nil {
+		t.Fatalf("a project that is gone: %v", err)
+	}
+	if err := records.Keep(bob, "sample", "page-0123456789abcdef", "20261207_090002_cccccc"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	// Used again: it comes last.
+	if err := records.Keep(alice, "sample", "page-0123456789abcdef", "20261207_090000_aaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := records.List(alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 2 || listed[0].StoredSessionID != "20261207_090001_bbbbbb" || listed[1].StoredSessionID != "20261207_090000_aaaaaa" ||
+		listed[1].ProjectID != "sample" || listed[1].ConversationID != "page-0123456789abcdef" {
+		t.Fatalf("alice's: %+v", listed)
+	}
+	if err := records.Keep(alice, "sample", "bad name", "20261207_090003_dddddd"); err == nil {
+		t.Fatal("a malformed opening was kept")
+	}
+	if err := records.Keep(alice, "sample", "page-0123456789abcdef", "../escape"); err == nil {
+		t.Fatal("a malformed stored id was kept")
+	}
+	// Bob forgetting alice's stored id changes nothing of hers.
+	if err := records.Forget(bob, "20261207_090000_aaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	if listed, _ = records.List(alice); len(listed) != 2 {
+		t.Fatalf("bob forgot alice's: %+v", listed)
+	}
+	if err := records.Forget(alice, "20261207_090000_aaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	if listed, _ = records.List(alice); len(listed) != 1 || listed[0].StoredSessionID != "20261207_090001_bbbbbb" {
+		t.Fatalf("after forgetting: %+v", listed)
+	}
+	if listed, _ = records.List(bob); len(listed) != 1 || listed[0].StoredSessionID != "20261207_090002_cccccc" {
+		t.Fatalf("bob's: %+v", listed)
+	}
+	// None of it is an operation the browser reaches.
+	if got := sendAs(t, api, "user:alice", http.MethodPost, PathPrefix+"/assistant/conversations/list", "{}"); got.Code != http.StatusNotFound {
+		t.Fatalf("the browser's path: %d", got.Code)
 	}
 }

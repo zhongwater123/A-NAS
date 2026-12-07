@@ -431,7 +431,7 @@ func run(logger *slog.Logger) error {
 		Transfers:    transferAPI,
 		Assistant:    assistant,
 		// The film page's sentences go to the member's planning instance (#887 12e).
-		VideoCutAssistant: filmPageAssistant(background, config, broker, logger),
+		VideoCutAssistant: filmPageAssistant(background, config, broker, videoCutAPI, logger),
 		// Signing in keeps the member's assistant running (ADR 0024).
 		AssistantKeeper: assistant,
 		AssistantKey:    assistantkeyapi.New(assistantKey, logger),
@@ -1009,7 +1009,7 @@ func (g gatedAssistant) Connect(ctx context.Context, account string, fresh bool)
 // is one and VNAS and VideoCut are on; nil leaves them to VideoCut, which
 // answers assistant_unavailable. The conversations left unused are removed
 // until background ends.
-func filmPageAssistant(background context.Context, config Config, broker *filebroker.Client, logger *slog.Logger) protocol.AssistantAsker {
+func filmPageAssistant(background context.Context, config Config, broker *filebroker.Client, videoCut http.Handler, logger *slog.Logger) protocol.AssistantAsker {
 	if broker == nil || config.Assistant.SocketDir == "" || !config.VideoCutEnabled {
 		return nil
 	}
@@ -1021,7 +1021,7 @@ func filmPageAssistant(background context.Context, config Config, broker *filebr
 		logger.Warn("the film page's assistant is off: its prompt is not installed", "error", err)
 		return nil
 	}
-	asker := assistantapi.NewCutAsker(gatedPlan{broker}, logger)
+	asker := assistantapi.NewCutAsker(gatedPlan{broker}, cutRecords{protocol.ConversationRecords{VideoCut: videoCut}}, logger)
 	go asker.Run(background)
 	return cutAssistant{asker: asker, template: string(template)}
 }
@@ -1040,6 +1040,22 @@ func (c cutAssistant) Ask(ctx context.Context, account, project, conversation, t
 
 func (c cutAssistant) Leave(ctx context.Context, account, project, conversation string) {
 	c.asker.Leave(ctx, account, project, conversation)
+}
+
+// cutRecords are VideoCut's records of the openings' conversations, as the
+// CutAsker keeps them.
+type cutRecords struct{ protocol.ConversationRecords }
+
+func (r cutRecords) List(ctx context.Context) ([]assistantapi.CutRecord, error) {
+	items, err := r.ConversationRecords.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]assistantapi.CutRecord, 0, len(items))
+	for _, item := range items {
+		records = append(records, assistantapi.CutRecord{Project: item.ProjectID, Conversation: item.ConversationID, Stored: item.StoredSessionID, Used: item.UsedAt})
+	}
+	return records, nil
 }
 
 // gatedPlan reaches a member's planning instance through the File Broker,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -195,7 +196,7 @@ func countOf(values []string, value string) int {
 }
 
 func newTestCutAsker(p *planServe) *CutAsker {
-	asker := NewCutAsker(p, nil)
+	asker := NewCutAsker(p, nil, nil)
 	asker.forgetBetween = 10 * time.Millisecond
 	asker.settle = 200 * time.Millisecond
 	return asker
@@ -229,9 +230,9 @@ func TestASettledRoundInterruptsTheTurn(t *testing.T) {
 	if submitted[0]["text"] != "这一轮的 token：t" || submitted[0]["truncate_before_row_id"] != nil {
 		t.Fatalf("submitted %v", submitted)
 	}
-	// Removed although Hermes refused twice while it let go of it; the
-	// conversation an earlier run left goes too, the member's own chat stays.
-	if countOf(deleted, planLeftover) != 1 || countOf(deleted, planStored) < 1 || countOf(deleted, planOtherChat) != 0 {
+	// Removed although Hermes refused twice while it let go of it; nothing
+	// else of the member's is touched.
+	if countOf(deleted, planStored) != 1 || countOf(deleted, planLeftover) != 0 || countOf(deleted, planOtherChat) != 0 {
 		t.Fatalf("deleted %v", deleted)
 	}
 }
@@ -370,13 +371,13 @@ func TestAnUnreachableInstanceSaysWhy(t *testing.T) {
 	}
 	broken := NewCutAsker(connectorFunc(func(context.Context, string, bool) (net.Conn, string, error) {
 		return nil, "", errors.New("the File Broker is not answering")
-	}), nil)
+	}), nil, nil)
 	if turn := broken.Ask(t.Context(), "alice", "sample", planOpening, "撤销", nil); turn.Reason != CutInstanceFail {
 		t.Fatalf("unreachable: %+v", turn)
 	}
 	rejected := NewCutAsker(connectorFunc(func(context.Context, string, bool) (net.Conn, string, error) {
 		return nil, "", ErrSessionRejected
-	}), nil)
+	}), nil, nil)
 	if turn := rejected.Ask(t.Context(), "alice", "sample", "", "撤销", nil); turn.Reason != CutNotConnected {
 		t.Fatalf("session refused: %+v", turn)
 	}
@@ -513,5 +514,150 @@ func TestAPromptNeverAnsweredIsInterrupted(t *testing.T) {
 	}
 	if i := slices.Index(methods, "prompt.submit"); i < 0 || !slices.Contains(methods[i:], "session.interrupt") {
 		t.Fatalf("the prompt never answered was not interrupted: %v", methods)
+	}
+}
+
+// memoryRecords stands in for VideoCut's records of the openings'
+// conversations, one member's.
+type memoryRecords struct {
+	mu      sync.Mutex
+	now     func() time.Time
+	records []CutRecord
+}
+
+func (m *memoryRecords) Keep(_ context.Context, project, conversation, stored string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, r := range m.records {
+		if r.Project == project && r.Conversation == conversation {
+			m.records[i].Stored, m.records[i].Used = stored, m.now()
+			return nil
+		}
+	}
+	m.records = append(m.records, CutRecord{Project: project, Conversation: conversation, Stored: stored, Used: m.now()})
+	return nil
+}
+
+func (m *memoryRecords) List(context.Context) ([]CutRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := slices.Clone(m.records)
+	slices.SortStableFunc(out, func(a, b CutRecord) int { return a.Used.Compare(b.Used) })
+	return out, nil
+}
+
+func (m *memoryRecords) Forget(_ context.Context, stored string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.records = slices.DeleteFunc(m.records, func(r CutRecord) bool { return r.Stored == stored })
+	return nil
+}
+
+func (m *memoryRecords) stored() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, r := range m.records {
+		out = append(out, r.Stored)
+	}
+	return out
+}
+
+// An opening's conversation is kept past a restart: the next run resumes it
+// rather than begin another (#887 contract review).
+func TestAnOpeningsConversationOutlivesARestart(t *testing.T) {
+	p := newPlanServe(t, "text")
+	records := &memoryRecords{now: time.Now}
+	first := NewCutAsker(p, records, nil)
+	first.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+	first.Wait()
+	if kept := records.stored(); !slices.Equal(kept, []string{planStored}) {
+		t.Fatalf("kept %v", kept)
+	}
+	second := NewCutAsker(p, records, nil)
+	second.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+	second.Wait()
+	methods, _, deleted, _ := p.seen()
+	if countOf(methods, "session.create") != 1 || countOf(methods, "session.resume") != 1 || len(deleted) != 0 {
+		t.Fatalf("methods %v, deleted %v", methods, deleted)
+	}
+	// Leaving from the second run removes it, and its record.
+	second.Leave(t.Context(), "alice", "sample", planOpening)
+	second.Wait()
+	if _, _, deleted, _ = p.seen(); !slices.Equal(deleted, []string{planStored}) || len(records.stored()) != 0 {
+		t.Fatalf("deleted %v, kept %v", deleted, records.stored())
+	}
+}
+
+// The member's next sentence removes their conversations left unused for
+// CutIdle, and the least recently used past CutMost, while their session
+// lets anas-api in (ADR 0024 decision 10).
+func TestTheMembersNextSentenceRemovesWhatWasLeft(t *testing.T) {
+	p := newPlanServe(t, "text")
+	now := time.Now()
+	records := &memoryRecords{now: func() time.Time { return now }}
+	// One three hours unused; eight more, of the last minutes.
+	records.records = append(records.records, CutRecord{Project: "sample", Conversation: "page-left-behind-000000", Stored: planLeftover, Used: now.Add(-3 * time.Hour)})
+	for i := range CutMost {
+		records.records = append(records.records, CutRecord{Project: "sample", Conversation: fmt.Sprintf("page-recent-%010d", i),
+			Stored: fmt.Sprintf("20261207_0900%02d_cccccc", i), Used: now.Add(time.Duration(i-10) * time.Minute)})
+	}
+	asker := NewCutAsker(p, records, nil)
+	asker.now = func() time.Time { return now }
+	asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+	asker.Wait()
+	_, _, deleted, _ := p.seen()
+	slices.Sort(deleted)
+	// Ten openings would be kept: the one unused for hours and the least
+	// recently used of the rest go, CutMost stay.
+	if want := []string{planLeftover, "20261207_090000_cccccc"}; !slices.Equal(deleted, want) {
+		t.Fatalf("deleted %v, want %v", deleted, want)
+	}
+	if kept := records.stored(); len(kept) != CutMost || slices.Contains(kept, planLeftover) || !slices.Contains(kept, planStored) {
+		t.Fatalf("kept %v", kept)
+	}
+}
+
+// An opening that never had a sentence has no conversation: its leaving asks
+// nothing of the instance.
+func TestLeavingAnOpeningWithoutAConversationAsksNothing(t *testing.T) {
+	p := newPlanServe(t, "text")
+	asker := NewCutAsker(p, &memoryRecords{now: time.Now}, nil)
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	if methods, _, deleted, _ := p.seen(); len(methods) != 0 || len(deleted) != 0 {
+		t.Fatalf("asked %v, deleted %v", methods, deleted)
+	}
+}
+
+// The page leaving while a sentence of the opening is under way stops it,
+// its turn interrupted, and then removes the conversation (#887 contract review).
+func TestLeavingStopsTheSentenceUnderWay(t *testing.T) {
+	p := newPlanServe(t, "hang")
+	asker := NewCutAsker(p, &memoryRecords{now: time.Now}, nil)
+	asker.forgetBetween = 10 * time.Millisecond
+	done := make(chan CutTurn, 1)
+	go func() { done <- asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false)) }()
+	for range 200 {
+		if methods, _, _, _ := p.seen(); slices.Contains(methods, "prompt.submit") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	started := time.Now()
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	var turn CutTurn
+	select {
+	case turn = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sentence under way was not stopped")
+	}
+	asker.Wait()
+	methods, _, deleted, _ := p.seen()
+	if turn.Finished || time.Since(started) > 4*time.Second {
+		t.Fatalf("turn %+v", turn)
+	}
+	if i := slices.Index(methods, "session.interrupt"); i < 0 || i > slices.Index(methods, "session.close") || !slices.Equal(deleted, []string{planStored}) {
+		t.Fatalf("methods %v, deleted %v", methods, deleted)
 	}
 }

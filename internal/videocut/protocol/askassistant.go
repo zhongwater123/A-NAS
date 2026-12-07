@@ -55,7 +55,7 @@ type AssistantAsker interface {
 // LeaveRoute is the page leaving the film page
 // (deleteVideoCutAssistantConversation), which anas-api answers itself when
 // it keeps the openings' conversations.
-var LeaveRoute = apiroute.Endpoint{Method: http.MethodDelete, Pattern: PathPrefix + "/projects/{projectID}/assistant/conversations/{conversation}"}
+var LeaveRoute = apiroute.Endpoint{Method: http.MethodDelete, Pattern: PathPrefix + "/projects/{projectID}/assistant/conversations/{conversationID}"}
 
 // LeaveAssistant removes the conversation of the opening the page left,
 // once VideoCut, on next, has checked the project and the name.
@@ -65,7 +65,7 @@ func LeaveAssistant(asker AssistantAsker, next http.Handler) apiroute.Handler {
 		answer := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
 		next.ServeHTTP(answer, r.WithContext(ctx))
 		if answer.status == http.StatusNoContent {
-			asker.Leave(ctx, session.User.Username, r.PathValue("projectID"), r.PathValue("conversation"))
+			asker.Leave(ctx, session.User.Username, r.PathValue("projectID"), r.PathValue("conversationID"))
 		}
 		maps.Copy(w.Header(), answer.header)
 		w.WriteHeader(answer.status)
@@ -145,6 +145,44 @@ func AskAssistant(asker AssistantAsker, next http.Handler, logger *slog.Logger) 
 		}
 		httpjson.Write(w, http.StatusOK, ended.Reply)
 	}
+}
+
+// ConversationRecords keeps in VideoCut which conversation of the member's
+// instance each opening of theirs has (决策 9), through VideoCut's internal
+// operations on VideoCut, for the member on the context.
+type ConversationRecords struct{ VideoCut http.Handler }
+
+// Keep notes that the opening conversation of project has the stored
+// conversation, used now.
+func (r ConversationRecords) Keep(ctx context.Context, project, conversation, stored string) error {
+	status, _ := internalCall(ctx, r.VideoCut, "/assistant/conversations",
+		KeepConversationRequest{ProjectID: project, ConversationID: conversation, StoredSessionID: stored})
+	if status != http.StatusNoContent {
+		return fmt.Errorf("keeping an opening's conversation answered %d", status)
+	}
+	return nil
+}
+
+// List lists the member's openings' conversations, least recently used first.
+func (r ConversationRecords) List(ctx context.Context) ([]app.AssistantConversation, error) {
+	status, body := internalCall(ctx, r.VideoCut, "/assistant/conversations/list", struct{}{})
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("listing the openings' conversations answered %d", status)
+	}
+	var list ConversationList
+	if err := json.Unmarshal(body, &list); err != nil {
+		return nil, err
+	}
+	return list.Items, nil
+}
+
+// Forget forgets the opening whose stored conversation was removed.
+func (r ConversationRecords) Forget(ctx context.Context, stored string) error {
+	status, _ := internalCall(ctx, r.VideoCut, "/assistant/conversations/forget", ForgetConversationRequest{StoredSessionID: stored})
+	if status != http.StatusNoContent {
+		return fmt.Errorf("forgetting an opening's conversation answered %d", status)
+	}
+	return nil
 }
 
 // internalCall makes one of VideoCut's internal operations on next, as the

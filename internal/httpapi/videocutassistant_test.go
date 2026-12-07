@@ -79,7 +79,7 @@ func TestTheFilmPagesSentenceIsAskedOfThePlanningInstance(t *testing.T) {
 	owner.do(http.MethodGet, "/api/v1/videocut/assistant", "", nil, http.StatusOK)
 	// One opening of the film page (决策 9): its name with each sentence, and its leaving.
 	opening := "0b9f2c1e-4a6d-4f3e-9a1b-2c3d4e5f6a7b"
-	owner.do(http.MethodPost, "/api/v1/videocut/projects/sample/assistant", `{"text":"撤销","conversation":"`+opening+`"}`, nil, http.StatusOK)
+	owner.do(http.MethodPost, "/api/v1/videocut/projects/sample/assistant", `{"text":"撤销","conversationId":"`+opening+`"}`, nil, http.StatusOK)
 	owner.do(http.MethodDelete, "/api/v1/videocut/projects/sample/assistant/conversations/"+opening, "", nil, http.StatusNoContent)
 	if len(instance.conversations) != 2 || instance.conversations[1] != opening || len(instance.left) != 1 || instance.left[0] != "owner sample "+opening {
 		t.Fatalf("the opening: asked %v, left %v", instance.conversations, instance.left)

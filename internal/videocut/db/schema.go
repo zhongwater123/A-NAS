@@ -787,5 +787,28 @@ CREATE TABLE assistant_tool_calls (
 DROP TABLE assistant_tool_calls;
 ALTER TABLE assistant_messages DROP COLUMN timings_json;
 `},
+		// The film page's openings (#887 12e, 决策 9): which conversation of
+		// the member's planning instance anas-api keeps for an opening the
+		// page named (its conversationId, opaque, scoped to the member and the
+		// project), and when it was last used, so that one a restart forgot,
+		// or one left unused, is removed at the member's next sentence
+		// (ADR 0024 decision 10: anas-api reaches the instance only with the
+		// member's session). Kept by the member's account, not the project:
+		// the conversation is the member's, and goes with the account.
+		// Going back forgets them.
+		{Up: `
+CREATE TABLE assistant_conversations (
+    owner_user_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    stored_session_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    used_at TEXT NOT NULL,
+    PRIMARY KEY (owner_user_id, project_id, conversation_id)
+);
+CREATE INDEX assistant_conversations_by_owner ON assistant_conversations(owner_user_id, used_at);
+`, Down: `
+DROP TABLE assistant_conversations;
+`},
 	},
 }
