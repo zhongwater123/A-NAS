@@ -40,6 +40,8 @@ type planServe struct {
 	// late holds back the answer to these methods this long; Hermes has
 	// taken the call all the same.
 	late map[string]time.Duration
+	// silent are the methods taken and never answered.
+	silent map[string]bool
 
 	mu        sync.Mutex
 	methods   []string
@@ -136,8 +138,11 @@ func (p *planServe) gateway(w http.ResponseWriter, r *http.Request) {
 		}
 		p.mu.Unlock()
 		p.mu.Lock()
-		hold := p.late[message.Method]
+		hold, silent := p.late[message.Method], p.silent[message.Method]
 		p.mu.Unlock()
+		if silent {
+			continue
+		}
 		if hold > 0 {
 			time.Sleep(hold)
 		}
@@ -457,5 +462,39 @@ func TestASentenceThatWaitedThroughTheLeavingTakesTheOpeningAnew(t *testing.T) {
 	asker.mu.Unlock()
 	if kept != conv {
 		t.Fatal("the conversation taken is not the opening's")
+	}
+}
+
+// Past the time limit, every step shares one grace (CutGrace): a sentence
+// whose prompt or conversation is never answered, nor its interrupt, ends
+// within the limit and the grace, so the page, which waits 30 s, is told 503
+// (review of 087f8cbe). The call limit, at its 5 s, would otherwise add up.
+func TestTheWorstSentenceEndsWithinTheLimitAndTheGrace(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		silent map[string]bool
+	}{
+		{"its prompt and the interrupt unanswered", map[string]bool{"prompt.submit": true, "session.interrupt": true}},
+		{"its conversation unanswered", map[string]bool{"session.create": true}},
+		{"its title unanswered", map[string]bool{"session.title": true, "prompt.submit": true, "session.interrupt": true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newPlanServe(t, "hang")
+			p.silent = c.silent
+			asker := newTestCutAsker(p)
+			asker.timeout, asker.grace = 300*time.Millisecond, 300*time.Millisecond
+			started := time.Now()
+			turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+			if took := time.Since(started); took > asker.timeout+asker.grace+cutLastWord+cutWriteTimeout {
+				t.Fatalf("took %s, past %s and the grace", took, asker.timeout)
+			}
+			if turn.Finished || turn.Reason == "" {
+				t.Fatalf("turn %+v", turn)
+			}
+			methods, _, _, _ := p.seen()
+			if i := slices.Index(methods, "prompt.submit"); i >= 0 && !slices.Contains(methods[i:], "session.interrupt") {
+				t.Fatalf("a prompt handed in was not interrupted: %v", methods)
+			}
+		})
 	}
 }

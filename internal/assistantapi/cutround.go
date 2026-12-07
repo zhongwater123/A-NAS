@@ -43,6 +43,15 @@ import (
 // the round's reply: within the page's 30 s (决策 2, 退路).
 const CutTimeout = 20 * time.Second
 
+// CutGrace is all the time the steps after CutTimeout share: the answer to a
+// prompt or a conversation handed in as the limit passed, the interrupt and
+// the turn's end. An interrupt the grace left no time for still gets
+// cutLastWord for its answer, and a message write takes at most
+// cutWriteTimeout: a sentence so ends within 27 s, leaving VideoCut's
+// registering and ending and the network their seconds of the page's 30
+// (review of 087f8cbe).
+const CutGrace = 5 * time.Second
+
 // CutIdle is how long a conversation may go unused before it is removed:
 // the page could not say it left (the user's choice of 2026-12-07).
 const CutIdle = 2 * time.Hour
@@ -52,9 +61,17 @@ const CutIdle = 2 * time.Hour
 const CutTitle = "成片页助手"
 
 const (
-	// cutCallTimeout bounds each JSON-RPC call of a round, and the interrupt
-	// and close sent after it.
+	// cutCallTimeout bounds the wait for each JSON-RPC call's answer, within
+	// what the round has left.
 	cutCallTimeout = 5 * time.Second
+	// cutWriteTimeout bounds writing one message to the instance's socket:
+	// a local socket takes it at once, and an interrupt is written even
+	// once the round's time is all gone.
+	cutWriteTimeout = time.Second
+	// cutLastWord is how long an interrupt written once the grace is over
+	// waits for its answer before the connection goes: closed at once, the
+	// connection could take the interrupt down with it unread.
+	cutLastWord = time.Second
 	// cutSettle is how long an interrupted turn is given to report its end,
 	// so that the next sentence's turn starts on a quiet connection.
 	cutSettle = 2 * time.Second
@@ -93,6 +110,7 @@ type CutAsker struct {
 	connector Connector
 	logger    *slog.Logger
 	timeout   time.Duration
+	grace     time.Duration
 	idle      time.Duration
 	linger    time.Duration
 	settle    time.Duration
@@ -138,7 +156,8 @@ func NewCutAsker(connector Connector, logger *slog.Logger) *CutAsker {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &CutAsker{connector: connector, logger: logger, timeout: CutTimeout, idle: CutIdle, linger: cutLinger, settle: cutSettle,
+	return &CutAsker{connector: connector, logger: logger, timeout: CutTimeout, grace: CutGrace, idle: CutIdle,
+		linger: cutLinger, settle: cutSettle,
 		now: time.Now, forgetBetween: cutForgetBetween, conversations: map[string]*cutConversation{}, swept: map[string]bool{}}
 }
 
@@ -154,7 +173,12 @@ func cutKey(account, project, conversation string) string {
 // interrupts it first. Without a conversation, the sentence has one of its
 // own, removed afterwards.
 func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prompt string, settled func(context.Context) (bool, error)) CutTurn {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	// ctx is the round's time; tail is the same and CutGrace more, for what
+	// must still be answered or stopped once that is over.
+	limit := time.Now().Add(c.timeout)
+	tail, cancelTail := context.WithDeadline(context.WithoutCancel(ctx), limit.Add(c.grace))
+	defer cancelTail()
+	ctx, cancel := context.WithDeadline(ctx, limit)
 	defer cancel()
 	if conversation == "" {
 		// Kept among the openings while it runs, so that no sweep takes it
@@ -165,7 +189,7 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 		c.mu.Lock()
 		c.conversations[key] = alone
 		c.mu.Unlock()
-		turn := c.askIn(ctx, alone, prompt, settled)
+		turn := c.askIn(ctx, tail, alone, prompt, settled)
 		<-alone.turn
 		c.mu.Lock()
 		delete(c.conversations, key)
@@ -177,7 +201,7 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 	if !ok {
 		return CutTurn{Reason: CutTimedOut}
 	}
-	turn := c.askIn(ctx, conv, prompt, settled)
+	turn := c.askIn(ctx, tail, conv, prompt, settled)
 	generation := c.touch(conv)
 	<-conv.turn
 	time.AfterFunc(c.linger, func() { c.letGo(conv, generation) })
@@ -292,7 +316,7 @@ func (c *CutAsker) letGo(conv *cutConversation, generation int) {
 }
 
 // askIn hands prompt to conv's conversation, holding its turn.
-func (c *CutAsker) askIn(ctx context.Context, conv *cutConversation, prompt string, settled func(context.Context) (bool, error)) CutTurn {
+func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, prompt string, settled func(context.Context) (bool, error)) CutTurn {
 	var turn CutTurn
 	if conv.gateway == nil || conv.gateway.isClosed() {
 		gateway, err := c.open(ctx, conv.account)
@@ -306,7 +330,7 @@ func (c *CutAsker) askIn(ctx context.Context, conv *cutConversation, prompt stri
 	connected := c.now()
 	turn.Connected = &connected
 	if conv.session == "" {
-		if err := c.attach(ctx, conv); err != nil {
+		if err := c.attach(ctx, tail, conv); err != nil {
 			c.drop(conv)
 			turn.Reason = c.unreachable(ctx, conv.account, err)
 			return turn
@@ -326,16 +350,16 @@ func (c *CutAsker) askIn(ctx context.Context, conv *cutConversation, prompt stri
 	}
 	// A call is sent whatever ctx says, its answer awaited until ctx is done:
 	// so past the time limit nothing is handed in, and what was handed in is
-	// answered on a context of its own and interrupted if the limit passed
-	// meanwhile (C1: a turn given up on is interrupted, never left).
+	// answered within the grace after it (tail) and interrupted if the limit
+	// passed meanwhile (C1: a turn given up on is interrupted, never left).
 	if ctx.Err() != nil {
 		turn.Reason = CutTimedOut
 		return turn
 	}
 	gateway.drain()
-	if _, err := gateway.call(context.WithoutCancel(ctx), "prompt.submit", params); err != nil {
+	if _, err := gateway.call(tail, "prompt.submit", params); err != nil {
 		// It may have reached Hermes and gone unanswered.
-		gateway.interrupt(conv.session, c.settle)
+		gateway.interrupt(tail, conv.session, c.settle)
 		c.drop(conv)
 		turn.Reason = c.unreachable(ctx, conv.account, err)
 		return turn
@@ -344,11 +368,11 @@ func (c *CutAsker) askIn(ctx context.Context, conv *cutConversation, prompt stri
 	submitted := c.now()
 	turn.Submitted = &submitted
 	if ctx.Err() != nil {
-		gateway.interrupt(conv.session, c.settle)
+		gateway.interrupt(tail, conv.session, c.settle)
 		turn.Reason = CutTimedOut
 		return turn
 	}
-	turn.Finished, turn.Reason = c.wait(ctx, gateway, conv.session, settled)
+	turn.Finished, turn.Reason = c.wait(ctx, tail, gateway, conv.session, settled)
 	if turn.Reason == CutInstanceFail {
 		c.drop(conv)
 	}
@@ -375,7 +399,7 @@ func (c *CutAsker) open(ctx context.Context, account string) (*cutGateway, error
 // attach takes conv's conversation up on its connection: its stored
 // conversation resumed, or a new one. One that cannot be resumed is left
 // to the sweep for conversations an earlier run forgot.
-func (c *CutAsker) attach(ctx context.Context, conv *cutConversation) error {
+func (c *CutAsker) attach(ctx, tail context.Context, conv *cutConversation) error {
 	gateway := conv.gateway
 	if conv.stored != "" {
 		var resumed struct {
@@ -396,13 +420,13 @@ func (c *CutAsker) attach(ctx context.Context, conv *cutConversation) error {
 		SessionID string `json:"session_id"`
 		StoredID  string `json:"stored_session_id"`
 	}
-	// Nothing is begun past the time limit; what is begun is answered on a
-	// context of its own, so that its stored conversation is known and can be
-	// removed (askIn's prompt.submit says why).
+	// Nothing is begun past the time limit; what is begun is answered within
+	// the grace after it (tail), so that its stored conversation is known and
+	// can be removed (askIn's prompt.submit says why).
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	result, err := gateway.call(context.WithoutCancel(ctx), "session.create", map[string]any{"cols": 100})
+	result, err := gateway.call(tail, "session.create", map[string]any{"cols": 100})
 	if err == nil {
 		err = json.Unmarshal(result, &created)
 	}
@@ -413,8 +437,8 @@ func (c *CutAsker) attach(ctx context.Context, conv *cutConversation) error {
 		return err
 	}
 	conv.session, conv.stored, conv.turns = created.SessionID, created.StoredID, 0
-	// Titled whatever the time: the title is how a restart finds it again.
-	if _, err := gateway.call(context.WithoutCancel(ctx), "session.title", map[string]any{"session_id": conv.session, "title": CutTitle}); err != nil {
+	// Titled past the limit too: the title is how a restart finds it again.
+	if _, err := gateway.call(tail, "session.title", map[string]any{"session_id": conv.session, "title": CutTitle}); err != nil {
 		c.logger.Warn("the film page's conversation could not be titled", "account", conv.account, "error", err)
 	}
 	c.sweepLeftovers(conv)
@@ -462,12 +486,12 @@ func firstUserRow(ctx context.Context, gateway *cutGateway, session string) (*in
 
 // wait follows the turn of session until it ends, the round is settled or
 // ctx is done, and says whether the model finished, or why not.
-func (c *CutAsker) wait(ctx context.Context, gateway *cutGateway, session string, settled func(context.Context) (bool, error)) (bool, string) {
+func (c *CutAsker) wait(ctx, tail context.Context, gateway *cutGateway, session string, settled func(context.Context) (bool, error)) (bool, string) {
 	for {
 		var ev event
 		select {
 		case <-ctx.Done():
-			gateway.interrupt(session, c.settle)
+			gateway.interrupt(tail, session, c.settle)
 			return false, CutTimedOut
 		case <-gateway.closed:
 			return false, CutInstanceFail
@@ -486,7 +510,7 @@ func (c *CutAsker) wait(ctx context.Context, gateway *cutGateway, session string
 			if done {
 				// The tool's result is the reply; what the model would write
 				// after it is not the page's (决策 2, 只用工具的结果).
-				gateway.interrupt(session, c.settle)
+				gateway.interrupt(tail, session, c.settle)
 				return true, ""
 			}
 		case "message.complete":
@@ -702,7 +726,7 @@ func (g *cutGateway) send(f frame) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cutCallTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), cutWriteTimeout)
 	defer cancel()
 	return g.conn.Write(ctx, websocket.MessageText, data)
 }
@@ -774,12 +798,16 @@ func (g *cutGateway) call(ctx context.Context, method string, params any) (json.
 }
 
 // interrupt stops the turn of session: a VideoCut call it waits for is let
-// go of without counting towards Hermes's circuit breaker (C1). It waits up
-// to settle for the turn to report its end, so that the next sentence's turn
-// does not take that end for its own.
-func (g *cutGateway) interrupt(session string, settle time.Duration) {
-	ctx, cancel := context.WithTimeout(context.Background(), cutCallTimeout)
-	defer cancel()
+// go of without counting towards Hermes's circuit breaker (C1). The interrupt
+// is written whatever ctx says; its answer, and the turn's report of its end
+// (up to settle, so that the next sentence's turn does not take that end for
+// its own), are waited for only while ctx lasts.
+func (g *cutGateway) interrupt(ctx context.Context, session string, settle time.Duration) {
+	if ctx.Err() != nil {
+		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), cutLastWord)
+		defer cancel()
+		ctx = last
+	}
 	if _, err := g.call(ctx, "session.interrupt", map[string]any{"session_id": session}); err != nil {
 		return
 	}
@@ -788,6 +816,8 @@ func (g *cutGateway) interrupt(session string, settle time.Duration) {
 	for {
 		select {
 		case <-timer.C:
+			return
+		case <-ctx.Done():
 			return
 		case <-g.closed:
 			return
@@ -799,4 +829,6 @@ func (g *cutGateway) interrupt(session string, settle time.Duration) {
 	}
 }
 
-func (g *cutGateway) close() { _ = g.conn.Close(websocket.StatusNormalClosure, "") }
+// close drops the connection at once: a closing handshake could keep a
+// sentence's reply waiting, and Hermes takes a dropped connection the same.
+func (g *cutGateway) close() { _ = g.conn.CloseNow() }
