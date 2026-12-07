@@ -264,7 +264,7 @@ T0–T5 是决策 6 记的时间点。
 
 ## 告知维护者的
 
-VNAS 的维护者是 zhongwater123（`ai/assistant/` 等目录近两个月的提交大多是他的，规划进程 `anas-assistant-plan@` 也是他加的）。12-05 在 #887 问他的两件（加 `anas-assistant-cut@` 进程、Phoenix）不再问：用户说他已当面同意复用规划进程，Phoenix 不接（决策 2、6）。在 #887 跟一条告知，按规矩不 @ 他，请建树转：
+VNAS 的维护者是 zhongwater123（`ai/assistant/` 等目录近两个月的提交大多是他的，规划进程 `anas-assistant-plan@` 也是他加的）。12-05 在 #887 问他的两件（加 `anas-assistant-cut@` 进程、Phoenix）不再问：用户说他已当面同意复用规划进程，Phoenix 不接（决策 2、6）。12-07 已在 #887 告知（[评论](https://github.com/zhongwater123/A-NAS/issues/887#issuecomment-7470213801)，按规矩不 @ 他，请建树转）：
 
 1. 方案改为复用规划进程 `anas-assistant-plan@`，不新加进程。
 2. 三处公共代码（MCP 工具、文件代理放行规划进程入口、anas-api 转发）由我们写，先进 `videocut-center`，同时开 `待合主干` Issue，一周内按[剪辑中心分支规则](../development/videocut-center-branch.md)补主干 PR，请他审；C6（一个入口两种信任方式）在主干 PR 里写清楚。
@@ -282,7 +282,7 @@ VNAS 的维护者是 zhongwater123（`ai/assistant/` 等目录近两个月的提
 
 - 搜索（12c）在 9b 后面，9a、9b 又在 #852 后面；12-06 检查点前助手的搜索接不上真数据。12a 不受影响。
 - 评测素材还不在实验 NAS 的相册里，门槛定不下来；不调研就上线，“不给不相干的”这条验收很可能不过。
-- 走 Hermes 加 DeepSeek，P90 ≤ 3 秒多半达不到，要靠预热、裁短提示词，或请产品放宽。
+- 走 Hermes 加 DeepSeek，P90 ≤ 3 秒多半达不到，要靠预热，或请产品放宽（复用规划进程后提示词裁不短，C4）。
 - 三处公共代码要补主干 PR、由维护者审；先进 `videocut-center` 联调不等他，但他审时提出改动（尤其 C6）要回头改。不用规则以后，没有 Hermes 助手就完全用不了。
 - 复用规划进程：规划跑着时助手可能排队到超时（C1），助手出问题可能拖垮规划（C3）。排队的调用若挂到 Hermes 超时，会累积进程共用的熔断，连规划也调不了剪辑工具约 60 秒；靠 anas-api 到时中断这一轮挡住（C1 实测），12e 的测试要检查这一步。
 
