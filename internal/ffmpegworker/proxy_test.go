@@ -124,7 +124,7 @@ func TestAProxyArrivesWithTheSourceLength(t *testing.T) {
 		t.Fatalf("proxy = %d bytes starting %q", len(data), data[:min(len(data), 16)])
 	}
 	// Reading on after the end stays at the end.
-	if n, err := stream.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+	if n, err := stream.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("Read() after the end = %d, %v", n, err)
 	}
 	// A container without a length takes the video stream's.
@@ -160,18 +160,19 @@ func TestAProxyThatDoesNotFinishIsAnError(t *testing.T) {
 	for _, test := range []struct {
 		name, ffmpeg string
 		want         error
+		retry        bool
 	}{
 		// FFmpeg gives up part way: what came is not the proxy.
-		{"FFmpeg fails part way", "head -c 300000 /dev/zero; echo 'Error while decoding' >&2; exit 1", ErrUnreadable},
-		{"no output", "true", ErrUnreadable},
+		{"FFmpeg fails part way", "head -c 300000 /dev/zero; echo 'Error while decoding' >&2; exit 1", ErrUnreadable, false},
+		{"no output", "true", ErrUnreadable, false},
 		// Stopped by a signal, as by the kernel for memory: worth trying
 		// again, so not unreadable.
-		{"FFmpeg killed part way", "head -c 300000 /dev/zero; kill -9 $$", ErrFailed},
+		{"FFmpeg killed part way", "head -c 300000 /dev/zero; kill -9 $$", ErrFailed, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			local := Local{Tools: proxyTools(t, probeTenSeconds, test.ffmpeg)}
 			_, _, err := readProxy(t, local, openFile(t, "video"))
-			if !errors.Is(err, test.want) || test.want == ErrFailed && errors.Is(err, ErrUnreadable) {
+			if !errors.Is(err, test.want) || test.retry && errors.Is(err, ErrUnreadable) {
 				t.Fatalf("Proxy() = %v, want %v", err, test.want)
 			}
 		})
@@ -234,12 +235,12 @@ func TestAProxyCutShortIsAnError(t *testing.T) {
 		{"fewer bytes than the trailer says", func(conn *net.UnixConn) {
 			_ = unixmsg.WriteBody(conn, piece, nil)
 			_ = unixmsg.WriteBody(conn, nil, nil)
-			_ = writeFrame(conn, proxyTrailer{Response: Response{OK: true}, Bytes: 2000}, nil)
+			_ = writeFrame(conn, proxyTrailer{OK: true, Bytes: 2000}, nil)
 		}, ErrInterrupted},
 		{"the trailer says it failed", func(conn *net.UnixConn) {
 			_ = unixmsg.WriteBody(conn, piece, nil)
 			_ = unixmsg.WriteBody(conn, nil, nil)
-			_ = writeFrame(conn, proxyTrailer{Response: Response{Code: CodeFailed, Message: "timed out"}, Bytes: 1000}, nil)
+			_ = writeFrame(conn, proxyTrailer{Code: CodeFailed, Message: "timed out", Bytes: 1000}, nil)
 		}, ErrFailed},
 		{"a message over the limit", func(conn *net.UnixConn) {
 			_ = unixmsg.WriteBody(conn, make([]byte, proxyChunk+1), nil)
@@ -256,7 +257,7 @@ func TestAProxyCutShortIsAnError(t *testing.T) {
 	whole := proxyWorker(t, func(conn *net.UnixConn) {
 		_ = unixmsg.WriteBody(conn, piece, nil)
 		_ = unixmsg.WriteBody(conn, nil, nil)
-		_ = writeFrame(conn, proxyTrailer{Response: Response{OK: true}, Bytes: 1000}, nil)
+		_ = writeFrame(conn, proxyTrailer{OK: true, Bytes: 1000}, nil)
 	})
 	if stream, data, err := readProxy(t, whole, openFile(t, "video")); err != nil || len(data) != 1000 || stream.Duration != 3 {
 		t.Fatalf("Proxy() = %d bytes, %v", len(data), err)
