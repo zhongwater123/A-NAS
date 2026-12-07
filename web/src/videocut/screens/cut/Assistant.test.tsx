@@ -196,7 +196,7 @@ describe("AI 助手 (M8-1)", () => {
     expect(asked[0]).toEqual({
       text: "这段是哪天拍的",
       slot: 1,
-      conversation: expect.stringMatching(/^[0-9a-f]{32}$/),
+      conversationId: expect.stringMatching(/^[0-9a-f]{32}$/),
     });
   });
 

@@ -94,7 +94,7 @@ export const served = new Set([
   "POST /api/v1/videocut/projects/{projectId}/assistant",
   "POST /api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating",
   // 12e: the page leaving an opening of the film page (决策 9).
-  "DELETE /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversation}",
+  "DELETE /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}",
 ]);
 
 // operationOf is a handler's operation as "METHOD path", the contract's way.
@@ -229,10 +229,10 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
       }),
     ),
     http.delete(
-      "/api/v1/videocut/projects/{projectId}/assistant/conversations/{conversation}",
+      "/api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}",
       ({ params, response }) =>
         answer(() => {
-          fake.leave(params.projectId, params.conversation);
+          fake.leave(params.projectId, params.conversationId);
           return response(204).empty();
         }),
     ),

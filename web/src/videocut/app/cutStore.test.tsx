@@ -88,7 +88,7 @@ describe("the film page's shared state", () => {
     server.use(
       http.post("/api/v1/videocut/projects/{projectId}/assistant", async ({ params, request, response }) => {
         const body = await request.json();
-        named.push(body.conversation);
+        named.push(body.conversationId);
         return response(200).json(fake.ask(params.projectId, body.text, body.slot));
       }),
     );
