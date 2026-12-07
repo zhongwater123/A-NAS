@@ -577,7 +577,8 @@ type AssistantClientTimes struct {
 // after it was registered (T0): anas-api reached the instance (T1) and
 // handed it the prompt (T2), the first tool call came (T3), the call that
 // settled the round, or the last call when none did, was answered (T4), and
-// the round ended (T5). Calls counts the tool calls; what each was is kept
+// the round ended at anas-api (T5, 决策 6: when anas-api ended it, as the
+// page has its reply; a round nobody ended, when VideoCut timed it out). Calls counts the tool calls; what each was is kept
 // beside the round (assistant_tool_calls).
 type AssistantTimings struct {
 	Connected    *int64 `json:"connected,omitempty"`
@@ -629,15 +630,15 @@ func (s *Store) EndAssistantRound(ctx context.Context, owner, token string, fini
 			return AssistantEnded{}, err
 		}
 	}
-	if err := s.keepTimings(ctx, round, times); err != nil {
+	if err := s.keepTimings(ctx, round, times, s.now()); err != nil {
 		return AssistantEnded{}, err
 	}
 	return endedOf(round)
 }
 
-// keepTimings keeps the timings of the ended round, with times from the
-// caller of the model.
-func (s *Store) keepTimings(ctx context.Context, round db.AssistantRoundRow, times AssistantClientTimes) error {
+// keepTimings keeps the timings of the round, ended at ended, with times
+// from the caller of the model.
+func (s *Store) keepTimings(ctx context.Context, round db.AssistantRoundRow, times AssistantClientTimes, ended time.Time) error {
 	calls, err := s.db.AssistantToolCalls(ctx, round.ID)
 	if err != nil {
 		return err
@@ -661,9 +662,7 @@ func (s *Store) keepTimings(ctx context.Context, round db.AssistantRoundRow, tim
 		}
 		timings.ToolReturned = since(returned)
 	}
-	if round.Ended {
-		timings.Ended = since(round.EndedAt)
-	}
+	timings.Ended = since(ended)
 	encoded, err := json.Marshal(timings)
 	if err != nil {
 		return err
@@ -780,7 +779,7 @@ func (s *Store) SweepAssistant(ctx context.Context) error {
 		if round, err = s.db.AssistantMessage(ctx, id); err != nil {
 			return err
 		}
-		if err := s.keepTimings(ctx, round, AssistantClientTimes{}); err != nil {
+		if err := s.keepTimings(ctx, round, AssistantClientTimes{}, round.EndedAt); err != nil {
 			return err
 		}
 	}

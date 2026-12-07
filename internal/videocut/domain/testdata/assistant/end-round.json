@@ -1,5 +1,5 @@
 {
-  "about": "anas-api 结束一轮（docs/architecture/venus-assistant.md 决策 2，决定记录 A13）：模型回完话后（finished）或模型用不了时（unavailable，带原因）按 token 叫剪辑服务结束这一轮并存档。已由定局的工具结果结束的轮，回它定下的回复；没有回复的（模型用不了、超时）回答里不带 reply，anas-api 回网页 503 assistant_unavailable。timings 是 anas-api 连上成员实例（T1，connected）和交出提示词（T2，submitted）的时刻，RFC 3339，没走到那一步就不带；剪辑服务把它们和工具到达、返回、结束的时刻一起存成登记后的毫秒数（archive.timings 只列要核对的键）。$registered+<时长> 换成登记时刻加上这段时长。剪辑服务与 anas-api 的测试都读这一份。",
+  "about": "anas-api 结束一轮（docs/architecture/venus-assistant.md 决策 2，决定记录 A13）：模型回完话后（finished）或模型用不了时（unavailable，带原因）按 token 叫剪辑服务结束这一轮并存档。已由定局的工具结果结束的轮，回它定下的回复；没有回复的（模型用不了、超时）回答里不带 reply，anas-api 回网页 503 assistant_unavailable。timings 是 anas-api 连上成员实例（T1，connected）和交出提示词（T2，submitted）的时刻，RFC 3339，没走到那一步就不带；剪辑服务把它们和工具到达、返回的时刻，以及收到这个结束请求的时刻（T5，决策 6），一起存成登记后的毫秒数（archive.timings 只列要核对的键）。$registered+<时长> 换成登记时刻加上这段时长。剪辑服务与 anas-api 的测试都读这一份。",
   "path": "POST /internal/v1/videocut/assistant/rounds/end",
   "reasons": ["no_key", "vnas_off", "instance_failed", "model_error", "timeout", "not_connected"],
   "cases": [

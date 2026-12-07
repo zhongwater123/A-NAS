@@ -286,9 +286,9 @@ func TestToolCallsAndTimingsAreKept(t *testing.T) {
 	if err := json.Unmarshal([]byte(e.store.Text(t, "SELECT timings_json FROM assistant_messages WHERE id = ?", round.MessageID)), &timings); err != nil {
 		t.Fatal(err)
 	}
-	// Settled at 1.5 s by the second call; ended then too.
+	// Settled at 1.5 s by the second call; ended by anas-api at 2 s (T5, 决策 6).
 	want := app.AssistantTimings{Connected: new(int64(800)), Submitted: new(int64(900)), ToolArrived: new(int64(1200)), ToolReturned: new(int64(1500)),
-		Ended: new(int64(1500)), Calls: 3}
+		Ended: new(int64(2000)), Calls: 3}
 	if !reflect.DeepEqual(timings, want) {
 		got, _ := json.Marshal(timings)
 		t.Fatalf("timings %s", got)
