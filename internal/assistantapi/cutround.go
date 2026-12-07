@@ -101,8 +101,8 @@ const (
 
 // CutTurn is how one sentence went: when the instance was reached and the
 // prompt handed to it (either nil when it never was); and either the model
-// finished, its turn ended or stopped once the round had its reply, or why
-// it could not be used.
+// finished, its turn ended or its round had its reply, or why it could not
+// be used.
 type CutTurn struct {
 	Connected, Submitted *time.Time
 	Finished             bool
@@ -213,9 +213,12 @@ func cutKey(account, project, conversation string) string {
 // on ctx's session, as a turn of the conversation of project's film page
 // opening conversation, and waits for its model: until its turn ends, until
 // settled, asked after each tool call, reports the round has its reply, or
-// until CutTimeout. Whenever it stops waiting on a turn still running, it
-// interrupts it first. Without a conversation, the sentence has one of its
-// own, removed afterwards.
+// until CutTimeout. A turn whose round is settled is answered at once and
+// left to end in the background (finish), so that Hermes reviews it; the
+// opening's next sentence waits for it, within its own time. Whenever a turn
+// is given up on still running, it is interrupted first (C1). Without a
+// conversation, the sentence has one of its own, removed once the review had
+// its time.
 func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prompt string, settled func(context.Context) (bool, error)) CutTurn {
 	// ctx is the round's time; tail is the same and CutGrace more, for what
 	// must still be answered or stopped once that is over.
@@ -225,7 +228,7 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 	ctx, cancel := context.WithDeadline(ctx, limit)
 	defer cancel()
 	if conversation == "" {
-		// Kept among the openings while it runs, so that no sweep takes it
+		// Kept among the openings while it lasts, so that no sweep takes it
 		// for one an earlier run left.
 		alone := &cutConversation{account: account, turn: make(chan struct{}, 1), ctx: context.WithoutCancel(ctx), last: c.now()}
 		key := cutKey(account, project, fmt.Sprintf("alone %p", alone))
@@ -233,12 +236,17 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 		c.mu.Lock()
 		c.conversations[key] = alone
 		c.mu.Unlock()
-		turn := c.askIn(ctx, tail, alone, prompt, settled)
-		<-alone.turn
-		c.mu.Lock()
-		delete(c.conversations, key)
-		c.mu.Unlock()
-		c.remove(alone)
+		turn, running := c.askIn(ctx, tail, alone, prompt, settled)
+		c.afterTurn(ctx, limit, alone, running, func() {
+			<-alone.turn
+			c.forgetting.Go(func() {
+				time.Sleep(c.linger)
+				c.mu.Lock()
+				delete(c.conversations, key)
+				c.mu.Unlock()
+				c.remove(alone)
+			})
+		})
 		return turn
 	}
 	// A sentence of the same opening waits for the one under way, within its
@@ -253,22 +261,50 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 	conv.stop = stop
 	c.mu.Unlock()
 	c.lookUp(ctx, conv)
-	turn := c.askIn(ctx, tail, conv, prompt, settled)
-	generation := c.touch(conv)
-	if conv.stored != "" && c.records != nil {
-		project, name, stored, kept := conv.project, conv.name, conv.stored, context.WithoutCancel(ctx)
-		c.forgetting.Go(func() {
-			if err := c.records.Keep(kept, project, name, stored); err != nil {
-				c.logger.Warn("the film page's conversation could not be noted as used", "account", account, "error", err)
-			}
-		})
-	}
-	c.mu.Lock()
-	conv.stop = nil
-	c.mu.Unlock()
-	<-conv.turn
-	time.AfterFunc(c.linger, func() { c.letGo(conv, generation) })
+	turn, running := c.askIn(ctx, tail, conv, prompt, settled)
+	c.afterTurn(ctx, limit, conv, running, func() {
+		generation := c.touch(conv)
+		c.mu.Lock()
+		conv.stop = nil
+		// An opening the page left meanwhile is not noted again.
+		current := c.conversations[cutKey(account, project, conversation)] == conv
+		c.mu.Unlock()
+		if current && conv.stored != "" && c.records != nil {
+			project, name, stored, kept := conv.project, conv.name, conv.stored, context.WithoutCancel(ctx)
+			c.forgetting.Go(func() {
+				if err := c.records.Keep(kept, project, name, stored); err != nil {
+					c.logger.Warn("the film page's conversation could not be noted as used", "account", account, "error", err)
+				}
+			})
+		}
+		<-conv.turn
+		time.AfterFunc(c.linger, func() { c.letGo(conv, generation) })
+	})
 	return turn
+}
+
+// afterTurn runs done, which lets go of conv's turn, once the turn is over:
+// now, or for a turn still running, in the background once it ends or is
+// interrupted at the round's limit or the page's leaving (finish).
+func (c *CutAsker) afterTurn(ctx context.Context, limit time.Time, conv *cutConversation, running bool, done func()) {
+	if !running {
+		done()
+		return
+	}
+	// The request's own context ends with Ask: the rest of the turn has the
+	// round's time, and the grace after it, of its own.
+	rest, cancelRest := context.WithDeadline(context.WithoutCancel(ctx), limit)
+	tail, cancelTail := context.WithDeadline(context.WithoutCancel(ctx), limit.Add(c.grace))
+	c.mu.Lock()
+	conv.stop = cancelRest
+	c.mu.Unlock()
+	gateway, session := conv.gateway, conv.session
+	c.forgetting.Go(func() {
+		defer cancelTail()
+		defer cancelRest()
+		c.finish(rest, tail, conv, gateway, session)
+		done()
+	})
 }
 
 // lookUp, at an opening's first sentence of this run, holding its turn,
@@ -448,14 +484,15 @@ func (c *CutAsker) letGo(conv *cutConversation, generation int) {
 	}
 }
 
-// askIn hands prompt to conv's conversation, holding its turn.
-func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, prompt string, settled func(context.Context) (bool, error)) CutTurn {
+// askIn hands prompt to conv's conversation, holding its turn, and says too
+// whether the turn still runs, its round settled (finish).
+func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, prompt string, settled func(context.Context) (bool, error)) (CutTurn, bool) {
 	var turn CutTurn
 	if conv.gateway == nil || conv.gateway.isClosed() {
 		gateway, err := c.open(ctx, conv.account)
 		if err != nil {
 			turn.Reason = c.unreachable(ctx, conv.account, err)
-			return turn
+			return turn, false
 		}
 		conv.gateway, conv.session = gateway, ""
 	}
@@ -466,7 +503,7 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 		if err := c.attach(ctx, tail, conv); err != nil {
 			c.drop(conv)
 			turn.Reason = c.unreachable(ctx, conv.account, err)
-			return turn
+			return turn, false
 		}
 	}
 	params := map[string]any{"session_id": conv.session, "text": prompt}
@@ -487,7 +524,7 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 	// passed meanwhile (C1: a turn given up on is interrupted, never left).
 	if ctx.Err() != nil {
 		turn.Reason = CutTimedOut
-		return turn
+		return turn, false
 	}
 	gateway.drain()
 	if _, err := gateway.call(tail, "prompt.submit", params); err != nil {
@@ -495,7 +532,7 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 		gateway.interrupt(tail, conv.session, c.settle)
 		c.drop(conv)
 		turn.Reason = c.unreachable(ctx, conv.account, err)
-		return turn
+		return turn, false
 	}
 	conv.turns++
 	submitted := c.now()
@@ -503,13 +540,17 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 	if ctx.Err() != nil {
 		gateway.interrupt(tail, conv.session, c.settle)
 		turn.Reason = CutTimedOut
-		return turn
+		return turn, false
 	}
 	turn.Finished, turn.Reason = c.wait(ctx, tail, gateway, conv.session, settled)
-	if turn.Reason == CutInstanceFail {
+	switch turn.Reason {
+	case CutInstanceFail:
 		c.drop(conv)
+	case cutRunning:
+		turn.Reason = ""
+		return turn, true
 	}
-	return turn
+	return turn, false
 }
 
 // open connects to the instance and waits until it is ready.
@@ -647,10 +688,11 @@ func (c *CutAsker) wait(ctx, tail context.Context, gateway *cutGateway, session 
 				continue
 			}
 			if done {
-				// The tool's result is the reply; what the model would write
-				// after it is not the page's (决策 2, 只用工具的结果).
-				gateway.interrupt(tail, session, c.settle)
-				return true, ""
+				// The tool's result is the reply; what the model writes after
+				// it is not the page's (决策 2, 只用工具的结果). The turn is
+				// left to end as any turn, so that Hermes reviews it (the
+				// user's choice of 2026-12-07, 正常复盘): finish follows it.
+				return true, cutRunning
 			}
 		case "message.complete":
 			var payload struct {
@@ -664,6 +706,31 @@ func (c *CutAsker) wait(ctx, tail context.Context, gateway *cutGateway, session 
 				return false, CutModelError
 			default:
 				return false, CutInstanceFail
+			}
+		}
+	}
+}
+
+// cutRunning is wait's word for a round settled while its turn still runs:
+// no reason of the record's, never returned by Ask.
+const cutRunning = "running"
+
+// finish follows the turn of session left running once its round had its
+// reply, until it ends (the model's [SILENT]), so that Hermes reviews it as
+// any turn; past the round's time, or once the page left (ctx), it is
+// interrupted, never just left (C1). A connection that closes is dropped.
+func (c *CutAsker) finish(ctx, tail context.Context, conv *cutConversation, gateway *cutGateway, session string) {
+	for {
+		select {
+		case <-ctx.Done():
+			gateway.interrupt(tail, session, c.settle)
+			return
+		case <-gateway.closed:
+			c.drop(conv)
+			return
+		case ev := <-gateway.events:
+			if ev.Type == "message.complete" && (ev.SessionID == "" || ev.SessionID == session) {
+				return
 			}
 		}
 	}

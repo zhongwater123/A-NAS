@@ -1,5 +1,5 @@
 {
-  "about": "anas-api 按 token 取回这一轮现在的样子（#887 12e，决策 2“定局的结果一返回 anas-api 就结束这一轮”）：每次 Hermes 报工具调用完成（tool.complete）就读一次；ended 为 true 且带 reply 时，anas-api 立刻中断模型（session.interrupt），再调结束接口。读不改任何东西。剪辑服务与 anas-api 的测试都读这一份。",
+  "about": "anas-api 按 token 取回这一轮现在的样子（#887 12e，决策 2“定局的结果一返回 anas-api 就结束这一轮”）：每次 Hermes 报工具调用完成（tool.complete）就读一次；ended 为 true 且带 reply 时，anas-api 立刻调结束接口、回网页；模型这一轮不中断，让它正常走完（回 [SILENT]）并照常复盘（用户 12-07 定）。读不改任何东西。剪辑服务与 anas-api 的测试都读这一份。",
   "path": "POST /internal/v1/videocut/assistant/rounds/reply",
   "cases": [
     {

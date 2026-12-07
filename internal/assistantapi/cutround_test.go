@@ -32,10 +32,13 @@ type planServe struct {
 	t      *testing.T
 	server *httptest.Server
 	// script is what each turn does once the prompt is handed in: "settle"
-	// calls a tool and then keeps writing until interrupted, "text" ends
+	// calls a tool and then keeps writing until interrupted, "silent" calls
+	// a tool and ends with [SILENT] after tail, "text" ends
 	// with words alone, "error" ends with the model failing, "hang" does
 	// nothing, "approval" asks for an approval first, then ends.
 	script string
+	// tail is how long a "silent" turn writes after its tool call.
+	tail time.Duration
 	// busy is how many removals are refused as session_busy first.
 	busy int
 	// late holds back the answer to these methods this long; Hermes has
@@ -166,6 +169,16 @@ func (p *planServe) gateway(w http.ResponseWriter, r *http.Request) {
 				ev("tool.start", map[string]any{"name": "mcp__videocut__reply"})
 				ev("tool.complete", map[string]any{"name": "mcp__videocut__reply"})
 				ev("message.delta", map[string]any{"text": "已经"})
+			case "silent":
+				ev("tool.start", map[string]any{"name": "mcp__videocut__reply"})
+				ev("tool.complete", map[string]any{"name": "mcp__videocut__reply"})
+				go func() {
+					p.mu.Lock()
+					tail := p.tail
+					p.mu.Unlock()
+					time.Sleep(tail)
+					ev("message.complete", map[string]any{"status": "complete", "text": "[SILENT]"})
+				}()
 			case "text":
 				ev("message.complete", map[string]any{"status": "complete", "text": "你好"})
 			case "error":
@@ -206,24 +219,31 @@ func always(done bool) func(context.Context) (bool, error) {
 	return func(context.Context) (bool, error) { return done, nil }
 }
 
-// A round settled by a tool stops the model at once: the turn is
-// interrupted, never just left (C1). A sentence that names no opening has a
-// conversation of its own, removed afterwards.
-func TestASettledRoundInterruptsTheTurn(t *testing.T) {
-	p := newPlanServe(t, "settle")
+// A round settled by a tool is answered at once; its turn is left to end as
+// any turn, never interrupted, so that Hermes reviews it (the user's choice
+// of 2026-12-07, 正常复盘). A sentence that names no opening has a
+// conversation of its own, removed once the review had its time.
+func TestASettledRoundIsAnsweredAtOnceAndItsTurnLeftToEnd(t *testing.T) {
+	p := newPlanServe(t, "silent")
+	p.tail = 400 * time.Millisecond
 	p.busy = 2
 	asker := newTestCutAsker(p)
+	asker.linger = 50 * time.Millisecond
 	asked := 0
+	started := time.Now()
 	turn := asker.Ask(t.Context(), "alice", "sample", "", "这一轮的 token：t", func(context.Context) (bool, error) {
 		asked++
 		return true, nil
 	})
-	asker.Wait()
-	methods, _, deleted, submitted := p.seen()
+	if took := time.Since(started); took >= p.tail {
+		t.Fatalf("answered after %s, not before the turn ended", took)
+	}
 	if !turn.Finished || turn.Reason != "" || turn.Connected == nil || turn.Submitted == nil || turn.Submitted.Before(*turn.Connected) || asked != 1 {
 		t.Fatalf("turn %+v, asked %d", turn, asked)
 	}
-	want := []string{"client.capabilities", "session.create", "session.title", "prompt.submit", "session.interrupt", "session.close"}
+	asker.Wait()
+	methods, _, deleted, submitted := p.seen()
+	want := []string{"client.capabilities", "session.create", "session.title", "prompt.submit", "session.close"}
 	if !slices.Equal(methods, want) {
 		t.Fatalf("methods %v, want %v", methods, want)
 	}
@@ -234,6 +254,64 @@ func TestASettledRoundInterruptsTheTurn(t *testing.T) {
 	// else of the member's is touched.
 	if countOf(deleted, planStored) != 1 || countOf(deleted, planLeftover) != 0 || countOf(deleted, planOtherChat) != 0 {
 		t.Fatalf("deleted %v", deleted)
+	}
+}
+
+// The opening's next sentence waits for the turn its last one left running,
+// within its own time: it is handed in once that turn ended, uninterrupted.
+func TestTheNextSentenceWaitsForTheTurnLeftRunning(t *testing.T) {
+	p := newPlanServe(t, "silent")
+	p.tail = 300 * time.Millisecond
+	asker := newTestCutAsker(p)
+	first := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(true))
+	second := asker.Ask(t.Context(), "alice", "sample", planOpening, "删掉这个", always(true))
+	if !first.Finished || !second.Finished || second.Submitted == nil || second.Submitted.Sub(*first.Submitted) < 300*time.Millisecond {
+		t.Fatalf("first %+v, second %+v", first, second)
+	}
+	asker.Wait()
+	if methods, _, _, _ := p.seen(); countOf(methods, "session.interrupt") != 0 || countOf(methods, "session.create") != 1 {
+		t.Fatalf("methods %v", methods)
+	}
+	// One that cannot wait long enough answers it timed out, handing nothing in.
+	p.mu.Lock()
+	p.tail = time.Second
+	p.mu.Unlock()
+	asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(true))
+	asker.timeout = 200 * time.Millisecond
+	if turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(true)); turn.Reason != CutTimedOut || turn.Connected != nil {
+		t.Fatalf("waited past its time: %+v", turn)
+	}
+	asker.Wait()
+	if methods, _, _, _ := p.seen(); countOf(methods, "prompt.submit") != 3 {
+		t.Fatalf("methods %v", methods)
+	}
+}
+
+// A settled turn that does not end is interrupted at the round's time limit
+// (C1), the reply long given; so is one the page leaves, before its
+// conversation goes.
+func TestASettledTurnThatGoesOnIsInterruptedAtTheLimit(t *testing.T) {
+	p := newPlanServe(t, "settle")
+	asker := newTestCutAsker(p)
+	asker.timeout = 300 * time.Millisecond
+	started := time.Now()
+	if turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(true)); !turn.Finished || time.Since(started) >= asker.timeout {
+		t.Fatalf("turn %+v after %s", turn, time.Since(started))
+	}
+	if methods, _, _, _ := p.seen(); slices.Contains(methods, "session.interrupt") {
+		t.Fatalf("interrupted before the limit: %v", methods)
+	}
+	asker.Wait()
+	if methods, _, _, _ := p.seen(); countOf(methods, "session.interrupt") != 1 {
+		t.Fatalf("methods %v", methods)
+	}
+	asker.timeout = 10 * time.Second
+	asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(true))
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	methods, _, deleted, _ := p.seen()
+	if closed := slices.Index(methods, "session.close"); closed < 0 || countOf(methods[:closed], "session.interrupt") != 2 || countOf(deleted, planStored) != 1 {
+		t.Fatalf("left: methods %v, deleted %v", methods, deleted)
 	}
 }
 
