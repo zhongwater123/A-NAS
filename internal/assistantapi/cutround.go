@@ -121,6 +121,9 @@ type cutConversation struct {
 	stored, session string
 	gateway         *cutGateway
 	turns           int
+	// gone says it was removed: a sentence that waited for its turn takes
+	// the opening's conversation anew (take).
+	gone bool
 	// Held by CutAsker.mu: when it was last used, the context of the latest
 	// sentence (the member's session, to remove it with), and which
 	// sentence's lingering may close the connection.
@@ -170,10 +173,8 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 		c.remove(alone)
 		return turn
 	}
-	conv := c.conversation(ctx, account, project, conversation)
-	select {
-	case conv.turn <- struct{}{}:
-	case <-ctx.Done():
+	conv, ok := c.take(ctx, c.conversation(ctx, account, project, conversation), account, project, conversation)
+	if !ok {
 		return CutTurn{Reason: CutTimedOut}
 	}
 	turn := c.askIn(ctx, conv, prompt, settled)
@@ -181,6 +182,25 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 	<-conv.turn
 	time.AfterFunc(c.linger, func() { c.letGo(conv, generation) })
 	return turn
+}
+
+// take takes conv's turn; a conversation removed while the sentence waited
+// for it (the page left) is no longer the opening's, so the opening's
+// conversation now is taken instead: a new one, which the sweeps know.
+// It answers false when ctx is done first.
+func (c *CutAsker) take(ctx context.Context, conv *cutConversation, account, project, conversation string) (*cutConversation, bool) {
+	for {
+		select {
+		case conv.turn <- struct{}{}:
+		case <-ctx.Done():
+			return nil, false
+		}
+		if !conv.gone {
+			return conv, true
+		}
+		<-conv.turn
+		conv = c.conversation(ctx, account, project, conversation)
+	}
 }
 
 // Leave removes the conversation of project's film page opening
@@ -520,8 +540,10 @@ func (c *CutAsker) remove(conv *cutConversation) {
 			conv.gateway.close()
 			conv.gateway, conv.session = nil, ""
 		}
+		conv.gone = true
 		if conv.stored != "" {
 			c.forget(ctx, conv.account, conv.stored)
+			conv.stored = ""
 		}
 	})
 }

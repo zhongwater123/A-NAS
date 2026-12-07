@@ -434,3 +434,28 @@ func TestTheTimeLimitHandsNothingInAndLeavesNothingRunning(t *testing.T) {
 		}
 	})
 }
+
+// A sentence that waited for its turn while the page left takes the
+// opening's conversation anew, one the sweeps know, never the removed one's
+// stand-in that nobody keeps (review of ea947db1).
+func TestASentenceThatWaitedThroughTheLeavingTakesTheOpeningAnew(t *testing.T) {
+	p := newPlanServe(t, "text")
+	asker := newTestCutAsker(p)
+	asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
+	asker.mu.Lock()
+	stale := asker.conversations[cutKey("alice", "sample", planOpening)]
+	asker.mu.Unlock()
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	conv, ok := asker.take(t.Context(), stale, "alice", "sample", planOpening)
+	if !ok || conv == stale || conv.gone || stale.stored != "" {
+		t.Fatalf("took %p (gone %v), stale %p kept %q", conv, conv.gone, stale, stale.stored)
+	}
+	<-conv.turn
+	asker.mu.Lock()
+	kept := asker.conversations[cutKey("alice", "sample", planOpening)]
+	asker.mu.Unlock()
+	if kept != conv {
+		t.Fatal("the conversation taken is not the opening's")
+	}
+}
