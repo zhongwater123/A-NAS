@@ -27,6 +27,12 @@ import (
 // instance's secret, never leaves root. Like a terminal, the session is
 // checked again while the connection is open, and when it stops being valid
 // the connection is cut for every holder.
+//
+// The member's planning instance (req.Channel wire.AssistantPlanChannel) is
+// reached the same way, by the same rules, for the film page's assistant
+// (#887 12e): the member is there, signed in, and the connection lives no
+// longer than the session. Its login is the same instance secret's, cached
+// apart, since that instance signs its own tokens.
 func (s *Server) serveAssistant(conn *net.UnixConn, req wire.Request) {
 	ctx := context.Background()
 	identity, refused := s.identify(ctx, req.Token)
@@ -34,7 +40,19 @@ func (s *Server) serveAssistant(conn *net.UnixConn, req wire.Request) {
 		_ = wire.WriteMessage(conn, wire.Response{Error: refused}, nil)
 		return
 	}
-	if s.config.AssistantSockets == "" {
+	sockets, cached := s.config.AssistantSockets, identity.Username
+	switch req.Channel {
+	case "":
+	case wire.AssistantPlanChannel:
+		sockets, cached = s.config.AssistantPlanSockets, identity.Username+"/"+wire.AssistantPlanChannel
+		if s.config.AssistantSockets == "" {
+			sockets = ""
+		}
+	default:
+		_ = wire.WriteMessage(conn, wire.Response{Error: &wire.Error{Code: wire.CodeInvalidRequest, Message: "no such assistant channel"}}, nil)
+		return
+	}
+	if sockets == "" {
 		_ = wire.WriteMessage(conn, wire.Response{Error: &wire.Error{Code: wire.CodeUnavailable, Message: "the assistant is not enabled"}}, nil)
 		return
 	}
@@ -42,7 +60,7 @@ func (s *Server) serveAssistant(conn *net.UnixConn, req wire.Request) {
 		_ = wire.WriteMessage(conn, wire.Response{Error: &wire.Error{Code: wire.CodeForbidden, Message: "this account has no assistant"}}, nil)
 		return
 	}
-	instance, token, err := s.dialAssistant(ctx, identity.Username, req.Fresh)
+	instance, token, err := s.dialAssistant(ctx, sockets, cached, identity.Username, req.Fresh)
 	if err != nil {
 		code := wire.CodeUnavailable
 		if errors.Is(err, fs.ErrNotExist) {
@@ -97,15 +115,17 @@ func (s *Server) serveAssistant(conn *net.UnixConn, req wire.Request) {
 // login triggers through its socket.
 const assistantLoginTimeout = 90 * time.Second
 
-func (s *Server) dialAssistant(ctx context.Context, username string, fresh bool) (*net.UnixConn, string, error) {
+// dialAssistant connects to username's instance in sockets with an access
+// token of its login, which the cache keeps under cached.
+func (s *Server) dialAssistant(ctx context.Context, sockets, cached, username string, fresh bool) (*net.UnixConn, string, error) {
 	secret, err := readAssistantToken(filepath.Join(s.config.AssistantTokens, username+".env"))
 	if err != nil {
 		return nil, "", err
 	}
-	token, err := s.logins.Token(ctx, username, fresh, func(ctx context.Context) (string, time.Time, error) {
+	token, err := s.logins.Token(ctx, cached, fresh, func(ctx context.Context) (string, time.Time, error) {
 		ctx, cancel := context.WithTimeout(ctx, assistantLoginTimeout)
 		defer cancel()
-		connection, err := s.connectAssistant(username)
+		connection, err := connectAssistant(sockets, username)
 		if err != nil {
 			return "", time.Time{}, err
 		}
@@ -115,16 +135,16 @@ func (s *Server) dialAssistant(ctx context.Context, username string, fresh bool)
 	if err != nil {
 		return nil, "", err
 	}
-	connection, err := s.connectAssistant(username)
+	connection, err := connectAssistant(sockets, username)
 	if err != nil {
 		return nil, "", err
 	}
 	return connection, token, nil
 }
 
-func (s *Server) connectAssistant(username string) (*net.UnixConn, error) {
+func connectAssistant(sockets, username string) (*net.UnixConn, error) {
 	dialer := net.Dialer{Timeout: 10 * time.Second}
-	connection, err := dialer.Dial("unix", filepath.Join(s.config.AssistantSockets, username+".sock"))
+	connection, err := dialer.Dial("unix", filepath.Join(sockets, username+".sock"))
 	if err != nil {
 		if errors.Is(err, syscall.ENOENT) {
 			return nil, fmt.Errorf("%w: %v", fs.ErrNotExist, err)

@@ -96,7 +96,11 @@ type config struct {
 	// assistant (Executor.AssistantTokenDir), so they have no setting; nor
 	// have the members' planning grants for VideoCut, which the
 	// File Broker keeps beside them (Executor.AssistantPlanDir).
-	AssistantSockets       string `env:"ANAS_ASSISTANT_SOCKET_DIR"`
+	AssistantSockets string `env:"ANAS_ASSISTANT_SOCKET_DIR"`
+	// The members' planning instances (anas-assistant-planapi@.socket), which
+	// the film page's assistant asks through the same gate (#887 12e); only
+	// where the assistant is on.
+	AssistantPlanSockets   string `env:"ANAS_ASSISTANT_PLAN_SOCKET_DIR" envDefault:"/run/a-nas-assistant-plan"`
 	AssistantChanges       string `env:"ANAS_ASSISTANT_CHANGES_DIR"`
 	AssistantChangesSocket string `env:"ANAS_ASSISTANT_CHANGES_SOCKET" envDefault:"/run/a-nas/assistant-changes.sock"`
 	// The scheduled tasks members asked to run now wait here for a round of
@@ -143,7 +147,7 @@ func loadConfig(environment map[string]string) (config, error) {
 		c.AssistantChanges = filepath.Join(c.DataMount, "assistant", ".changes")
 	}
 	if c.AssistantSockets == "" {
-		c.AssistantChanges, c.AssistantRuns = "", ""
+		c.AssistantChanges, c.AssistantRuns, c.AssistantPlanSockets = "", "", ""
 	}
 	if c.PhotoSessionGroup == "" {
 		c.PhotoSessionGroup = accountid.PhotoServiceUser
@@ -232,14 +236,15 @@ func run(logger *slog.Logger) error {
 	}
 	broker, err := rootbroker.NewServer(rootbroker.Config{
 		Sessions: sessions, VolumeRoot: mountPoint, VolumeReady: executor.DataVolumeReady, Logger: logger,
-		AssistantSockets: config.AssistantSockets,
-		AssistantTokens:  executor.AssistantTokenDir(),
-		AssistantChanges: assistantChanges,
-		AssistantRuns:    config.AssistantRuns,
-		AssistantPlans:   assistantPlans,
-		AssistantOn:      executor.AssistantOn,
-		Accounts:         sessions,
-		Scopes:           scopes,
+		AssistantSockets:     config.AssistantSockets,
+		AssistantPlanSockets: config.AssistantPlanSockets,
+		AssistantTokens:      executor.AssistantTokenDir(),
+		AssistantChanges:     assistantChanges,
+		AssistantRuns:        config.AssistantRuns,
+		AssistantPlans:       assistantPlans,
+		AssistantOn:          executor.AssistantOn,
+		Accounts:             sessions,
+		Scopes:               scopes,
 	})
 	if err != nil {
 		return err

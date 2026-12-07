@@ -110,6 +110,94 @@ func TestStoppingTheBrokerCutsAssistantConnections(t *testing.T) {
 	}
 }
 
+// The member's planning instance, which the film page's assistant asks
+// (#887 12e), is reached through the same gate by the same rules: only for
+// the session's own member, logged in with the same secret but its own
+// token, and cut when the session ends.
+func TestPlanningInstanceConnectionsFollowTheSameRules(t *testing.T) {
+	var h *assistantHarness
+	h = newAssistantHarness(t, func(config *Config) {
+		sockets := shortTempDir(t)
+		listener, err := net.Listen("unix", filepath.Join(sockets, "alice.sock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					defer conn.Close()
+					reader := bufio.NewReader(conn)
+					first, err := reader.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if strings.HasPrefix(first, "POST /auth/password-login ") {
+						h.login(conn, reader)
+						return
+					}
+					_, _ = io.WriteString(conn, "plan:"+strings.TrimSpace(first)+"\n")
+					lines := bufio.NewScanner(reader)
+					for lines.Scan() {
+						_, _ = io.WriteString(conn, "plan:"+lines.Text()+"\n")
+					}
+				}()
+			}
+		}()
+		config.AssistantPlanSockets = sockets
+	})
+	if _, err := h.client.ConnectAssistantPlan(accountid.WithSessionToken(context.Background(), "forged"), false); !errors.Is(err, filesystem.ErrForbidden) {
+		t.Fatalf("forged: %v, want ErrForbidden", err)
+	}
+	if _, err := h.client.ConnectAssistantPlan(accountid.WithSessionToken(context.Background(), "admin-token"), false); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("admin: %v, want ErrNotExist", err)
+	}
+	member := accountid.WithSessionToken(context.Background(), "member-token")
+	vnas, err := h.client.ConnectAssistant(member, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = vnas.Close() }()
+	plan, err := h.client.ConnectAssistantPlan(member, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = plan.Close() }()
+	// Two instances, two logins: each signs its own tokens.
+	if plan.Username != "alice" || plan.Token == vnas.Token || h.logins.Load() != 2 {
+		t.Fatalf("grants %q %q and %q, %d logins", plan.Username, plan.Token, vnas.Token, h.logins.Load())
+	}
+	if got := roundTrip(t, plan, "hello"); got != "plan:hello" {
+		t.Fatalf("the planning instance answered %q", got)
+	}
+	if got := roundTrip(t, vnas, "hello"); got != "alice:hello" {
+		t.Fatalf("the VNAS answered %q", got)
+	}
+	h.revoke("member-token")
+	_ = plan.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := plan.Read(make([]byte, 16)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read after the session ended: %v, want the connection cut", err)
+	}
+}
+
+// Without the planning instances' sockets, or with the assistant off, there
+// is no planning instance to reach; nor is there any other channel.
+func TestPlanningInstanceIsOffWithoutItsSockets(t *testing.T) {
+	member := accountid.WithSessionToken(context.Background(), "member-token")
+	h := newAssistantHarness(t)
+	if _, err := h.client.ConnectAssistantPlan(member, false); !errors.Is(err, wire.ErrUnavailable) {
+		t.Fatalf("without its sockets: %v, want ErrUnavailable", err)
+	}
+	off := newAssistantHarness(t, func(config *Config) { config.AssistantSockets, config.AssistantPlanSockets = "", shortTempDir(t) })
+	if _, err := off.client.ConnectAssistantPlan(member, false); !errors.Is(err, wire.ErrUnavailable) {
+		t.Fatalf("the assistant off: %v, want ErrUnavailable", err)
+	}
+}
+
 func TestAssistantIsOffWithoutSockets(t *testing.T) {
 	h := newAssistantHarness(t, func(config *Config) { config.AssistantSockets = "" })
 	if _, err := h.client.ConnectAssistant(accountid.WithSessionToken(context.Background(), "member-token"), false); !errors.Is(err, wire.ErrUnavailable) {
