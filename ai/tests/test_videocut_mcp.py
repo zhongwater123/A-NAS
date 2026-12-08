@@ -52,6 +52,14 @@ class VideoCutToolTests(unittest.TestCase):
         self.assertEqual(center.received,
                          [("/v1/tools/outline", {"jobId": "job:X", "attemptToken": "ab" * 16, "answer": {"design": "海"}})])
 
+    def test_job_number_with_or_without_prefix_reaches_the_same_job(self):
+        center = self.center(200, {"status": "accepted"})
+        bare = "A" * 26
+        token = "ab" * 16
+        for job in (bare, f"job:{bare}"):
+            self.module.call("videocut_brief", {"jobId": job, "attemptToken": token})
+        self.assertEqual(center.received, [("/v1/tools/brief", {"jobId": f"job:{bare}", "attemptToken": token})] * 2)
+
     def test_each_acceptance_says_the_next_step_and_none_reads_as_another(self):
         self.center(200, {"status": "accepted"})
         outline = self.said(self.module.call("videocut_submit_outline", {"jobId": "job:X", "attemptToken": "t", "answer": {}}))

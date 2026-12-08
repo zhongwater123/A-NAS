@@ -694,8 +694,8 @@ if "$real_runtime"; then
     check "a model call of more than two minutes in the round was waited out" \
       jq -e 'any(.[]; (.decision.sleep // 0) >= 120)' <<<"$plan_requests"
     # shellcheck disable=SC2016 # $title is jq's
-    check "the planning stays in her VNAS history, titled for the project" jq -e --arg title "剪辑规划 · $plan_name" \
-      'any(.sessions[]; .title == $title)' <<<"$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" || true)"
+    check "the planning stays in her VNAS history, titled for the project and round" jq -e --arg title "剪辑规划 · $plan_name · " \
+      'any(.sessions[]; (.title // "") | startswith($title))' <<<"$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" || true)"
     check "Hermes's background review of the planning ran" \
       jq -es 'any(.[]; .plan and .review and .decision.tool == "skill_manage")' /var/log/fake-model.jsonl
     check "and wrote what it learned as a skill of hers" \

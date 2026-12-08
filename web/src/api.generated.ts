@@ -9552,10 +9552,10 @@ export interface components {
             starredLeftOut?: number;
         };
         /**
-         * @description 服务繁忙, 文件损坏, 素材不足, 服务中断: the only four the page names for a failed project (M5-3).
+         * @description 服务繁忙, 文件损坏, 素材不足, 服务中断, VNAS 规划未完成: the reasons shown for a failed project (M5-3).
          * @enum {string}
          */
-        VideoCutFailureReason: "busy" | "corrupt_file" | "too_few_assets" | "service_down";
+        VideoCutFailureReason: "busy" | "corrupt_file" | "too_few_assets" | "service_down" | "planning_failed";
         VideoCutFailure: {
             /**
              * @description The step that failed, which a retry goes back to. An upload never fails the project: one that cannot go on is upload_interrupted (PRD 3.3).

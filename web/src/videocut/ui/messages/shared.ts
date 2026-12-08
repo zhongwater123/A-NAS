@@ -40,6 +40,7 @@ export const shared = {
     corrupt_file: "文件损坏",
     too_few_assets: "素材不足",
     service_down: "服务中断",
+    planning_failed: "VNAS 规划未完成",
   },
   exportFailureReason: {
     busy: "服务繁忙",

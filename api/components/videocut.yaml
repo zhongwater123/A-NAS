@@ -18,8 +18,8 @@ schemas:
       generating is asked for. Files added while pending leave it pending.
   VideoCutFailureReason:
     type: string
-    enum: [busy, corrupt_file, too_few_assets, service_down]
-    description: "服务繁忙, 文件损坏, 素材不足, 服务中断: the only four the page names for a failed project (M5-3)."
+    enum: [busy, corrupt_file, too_few_assets, service_down, planning_failed]
+    description: "服务繁忙, 文件损坏, 素材不足, 服务中断, VNAS 规划未完成: the reasons shown for a failed project (M5-3)."
   VideoCutFailure:
     type: object
     additionalProperties: false

@@ -315,8 +315,11 @@ type planFailed struct {
 	said   string
 }
 
+// The prefix also identifies planning errors saved as busy by earlier builds.
+const planFailurePrefix = "规划试了 "
+
 func (p *planFailed) Error() string {
-	return fmt.Sprintf("规划试了 %d 轮都没有完成：%s", p.rounds, cmp.Or(p.said, "没有交回规划"))
+	return fmt.Sprintf("%s%d 轮都没有完成：%s", planFailurePrefix, p.rounds, cmp.Or(p.said, "没有交回规划"))
 }
 func (p *planFailed) Unwrap() error { return domain.ErrPlanFailed }
 

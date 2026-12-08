@@ -17,14 +17,14 @@ import (
 // project generating, and ended by the project ready or failed in the same
 // transaction that ends the job. A Venus job never stops for the member:
 // what the first release asked the member for either skips a video or fails
-// the project with one of the four reasons the page names (M5-3), and a
+// the project with a reason the page names (M5-3), and a
 // failed project tried again goes on with the same job.
 
 // KindVenus is a Venus project's job (#852).
 const KindVenus = "venus"
 
 // Why a Venus project failed (VideoCutFailure): the step it goes back to,
-// and the four reasons the page names (M5-3).
+// and the reasons the page names (M5-3).
 const (
 	VenusStepAnalysis = "analysis"
 	VenusStepGenerate = "generate"
@@ -33,6 +33,7 @@ const (
 	VenusCorruptFile  = "corrupt_file"
 	VenusTooFewAssets = "too_few_assets"
 	VenusServiceDown  = "service_down"
+	VenusPlanFailed   = "planning_failed"
 )
 
 // venusWaitLimit is how long, all waits added up, a Venus job waits for
@@ -251,9 +252,10 @@ func (s *Store) settleVenus(ctx context.Context, tx *db.Tx, jobID string, err er
 		// DeepSeek refused VNAS's key: nothing the job waits for mends it,
 		// and the page says an administrator must (#952 P0-9).
 		end.failStep, end.failReason = VenusStepGenerate, VenusServiceDown
+	case errors.Is(err, domain.ErrPlanFailed):
+		end.failStep, end.failReason = VenusStepGenerate, VenusPlanFailed
 	case errors.As(err, &bad):
-		// The planning tried its rounds and none finished it, or a fault
-		// trying again cannot mend.
+		// A fault trying again cannot mend.
 		end.failStep, end.failReason = VenusStepGenerate, VenusBusy
 	default:
 		// A fault: tried again, and after the last attempt the project fails
