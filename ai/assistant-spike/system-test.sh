@@ -666,65 +666,82 @@ if "$real_runtime"; then
     for _ in $(seq 1 60); do waits_for_vnas && break; sleep 2; done
     check "her job comes to planning by itself and waits for VNAS" waits_for_vnas
     echo "INFO VideoCut planning: the job before its round: $(videocut_job | jq -c '{state, step, waitReason, error}' || true)"
-    planner_said() { journalctl -u anas-videocut-planner.service -o cat --no-pager | grep -q "$1"; }
-    for _ in $(seq 1 30); do planner_said "alice: round .* handed to VNAS" && break; sleep 2; done
-    check "root's planner claims a round for her and hands it to her planning instance" planner_said "alice: round .* handed to VNAS"
-    check "her planning instance runs apart from her ordinary one" \
-      test "$(systemctl show -p ActiveEnterTimestampMonotonic --value anas-assistant-plan@alice.service)" != 0
-    completed_plan_session() {
+    # This test expects one round for its new job. Keep that round's
+    # terminal result even if the planner claims an automatic retry.
+    read_plan_round() {
+      local state
       # shellcheck disable=SC2016 # The field references are awk's.
-      journalctl -u anas-videocut-planner.service -o cat --no-pager |
+      state=$(journalctl -u anas-videocut-planner.service -o cat --no-pager |
         awk -v job="$plan_job" '
           $1 == "alice:" && $2 == "round" {
-            if ($4 == "of" && $5 == "job" && $6 == job && $7 == "claimed") claimed[$3] = 1
-            if (!($3 in claimed)) next
-            if ($4 == "handed" && $8 == "conversation") sessions[$3] = $9
-            if ($4 == "ended:" && $5 == "complete") completed = $3
+            if (round == "" && $4 == "of" && $5 == "job" && $6 == job && $7 == "claimed") round = $3
+            if ($3 != round || (result != "" && result != "running")) next
+            if ($4 == "handed" && $8 == "conversation") { session = $9; result = "running" }
+            if ($4 == "ended:" && NF >= 5) result = $5
+            if ($4 == "not" && $5 == "started") result = "abandoned"
+            if ($4 == "was" && $5 == "not" && $6 == "recorded" && $8 == "started") result = "not-recorded"
           }
-          END { if (completed in sessions) print completed, sessions[completed] }'
+          END { if (result != "") print round, result, session }') || true
+      read -r plan_round plan_result plan_session <<<"$state" || true
     }
-    for _ in $(seq 1 240); do
-      plan_completed=$(completed_plan_session || true)
-      [[ -n $plan_completed ]] && break
+    for _ in $(seq 1 30); do
+      read_plan_round
+      [[ -n $plan_result ]] && break
       sleep 2
     done
-    check "the round ends with both 方案 handed in" test -n "$plan_completed"
-    check "VideoCut took both steps of both 方案" test "$(journalctl -u anas-videocut.service -o cat --no-pager |
-      grep 'planning step taken' | grep -cF "$plan_job")" = 4
-    past_planning() {
-      videocut_job | jq -e '([.steps[] | select(.name == "pick" or .name == "shots") | .state] == ["done", "done"])
-        and (.step | IN("pick", "shots") | not)' >/dev/null
-    }
-    for _ in $(seq 1 60); do past_planning && break; sleep 2; done
-    check "her job goes past planning with what VNAS handed in" past_planning
-    echo "INFO VideoCut planning: the job after its round: $(videocut_job | jq -c '{state, step, waitReason, error}' || true)"
-    plan_requests=$(jq -sc '[.[] | select(.plan and (.review | not) and (.tools | length) > 0)]' /var/log/fake-model.jsonl || true)
-    plan_tools=$(jq -c '[.[].tools[]] | unique' <<<"$plan_requests" || true)
-    check "the model was offered the videocut, memory and skill tools alone" test "$plan_tools" = \
-      '["mcp__videocut__videocut_brief","mcp__videocut__videocut_shots_brief","mcp__videocut__videocut_submit_outline","mcp__videocut__videocut_submit_shots","memory","skill_manage","skill_view","skills_list"]'
-    echo "INFO VideoCut planning: tools offered: $plan_tools"
-    # What the scripted VNAS did, step by step, and what each step answered to.
-    jq -c '.[] | {decision: (.decision | {tool, text: ((.text // "") | .[0:160]), args: ((.args // "") | .[0:160])}),
-      after: [(.tail // [])[] | {role, calls, text: (.text | .[0:200])}]}' <<<"$plan_requests" 2>/dev/null |
-      sed 's/^/INFO VideoCut planning step: /' || true
-    check "a model call of more than two minutes in the round was waited out" \
-      jq -e 'any(.[]; (.decision.sleep // 0) >= 120)' <<<"$plan_requests"
-    read -r plan_round plan_session <<<"$plan_completed" || true
-    # shellcheck disable=SC2016 # $id, $round and $title are jq's.
-    check "her VNAS history stores the completed round's conversation with its exact title" jq -e \
-      --arg id "$plan_session" --arg round "${plan_round#round:}" --arg title "剪辑规划 · $plan_name · ${plan_round#round:}" \
-      '($id != "" and $round != "") and any(.sessions[]; .id == $id and .title == $title)' \
-      <<<"$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" || true)"
-    check "Hermes's background review of the planning ran" \
-      jq -es 'any(.[]; .plan and .review and .decision.tool == "skill_manage")' /var/log/fake-model.jsonl
-    check "and wrote what it learned as a skill of hers" \
-      test -n "$(find "$data/assistant/alice/hermes/skills" -path '*/videocut-planning-notes/SKILL.md' 2>/dev/null)"
-    check "the planner counted the round on her grant" \
-      jq -e '[.counts | to_entries[] | select(.key | startswith("alice|")) | .value] == [1]' /var/lib/anas-videocut-planner/state.json
-    check "no marker is left for her" test ! -e /run/a-nas-videocut/plans/alice
-    for _ in $(seq 1 90); do systemctl is-active --quiet anas-assistant-plan@alice.service || break; sleep 2; done
-    check "her planning instance stops once the planner has left it" \
-      test "$(systemctl is-active anas-assistant-plan@alice.service || true)" != active
+    check "root's planner hands this job's round to her planning instance" test -n "$plan_session"
+    if [[ -n $plan_session ]]; then
+      check "her planning instance runs apart from her ordinary one" \
+        test "$(systemctl show -p ActiveEnterTimestampMonotonic --value anas-assistant-plan@alice.service)" != 0
+    fi
+    if [[ $plan_result == running ]]; then
+      for _ in $(seq 1 240); do
+        read_plan_round
+        [[ -n $plan_result && $plan_result != running ]] && break
+        sleep 2
+      done
+    fi
+    plan_round_succeeded() { [[ $plan_result == complete && -n $plan_session ]]; }
+    check "the round ends with both 方案 handed in" plan_round_succeeded
+    if plan_round_succeeded; then
+      check "VideoCut took both steps of both 方案" test "$(journalctl -u anas-videocut.service -o cat --no-pager |
+        grep 'planning step taken' | grep -cF "$plan_job")" = 4
+      past_planning() {
+        videocut_job | jq -e '([.steps[] | select(.name == "pick" or .name == "shots") | .state] == ["done", "done"])
+          and (.step | IN("pick", "shots") | not)' >/dev/null
+      }
+      for _ in $(seq 1 60); do past_planning && break; sleep 2; done
+      check "her job goes past planning with what VNAS handed in" past_planning
+      echo "INFO VideoCut planning: the job after its round: $(videocut_job | jq -c '{state, step, waitReason, error}' || true)"
+      plan_requests=$(jq -sc '[.[] | select(.plan and (.review | not) and (.tools | length) > 0)]' /var/log/fake-model.jsonl || true)
+      plan_tools=$(jq -c '[.[].tools[]] | unique' <<<"$plan_requests" || true)
+      check "the model was offered the videocut, memory and skill tools alone" test "$plan_tools" = \
+        '["mcp__videocut__videocut_brief","mcp__videocut__videocut_shots_brief","mcp__videocut__videocut_submit_outline","mcp__videocut__videocut_submit_shots","memory","skill_manage","skill_view","skills_list"]'
+      echo "INFO VideoCut planning: tools offered: $plan_tools"
+      # What the scripted VNAS did, step by step, and what each step answered to.
+      jq -c '.[] | {decision: (.decision | {tool, text: ((.text // "") | .[0:160]), args: ((.args // "") | .[0:160])}),
+        after: [(.tail // [])[] | {role, calls, text: (.text | .[0:200])}]}' <<<"$plan_requests" 2>/dev/null |
+        sed 's/^/INFO VideoCut planning step: /' || true
+      check "a model call of more than two minutes in the round was waited out" \
+        jq -e 'any(.[]; (.decision.sleep // 0) >= 120)' <<<"$plan_requests"
+      # shellcheck disable=SC2016 # $id, $round and $title are jq's.
+      check "her VNAS history stores the completed round's conversation with its exact title" jq -e \
+        --arg id "$plan_session" --arg round "${plan_round#round:}" --arg title "剪辑规划 · $plan_name · ${plan_round#round:}" \
+        '($id != "" and $round != "") and any(.sessions[]; .id == $id and .title == $title)' \
+        <<<"$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" || true)"
+      check "Hermes's background review of the planning ran" \
+        jq -es 'any(.[]; .plan and .review and .decision.tool == "skill_manage")' /var/log/fake-model.jsonl
+      check "and wrote what it learned as a skill of hers" \
+        test -n "$(find "$data/assistant/alice/hermes/skills" -path '*/videocut-planning-notes/SKILL.md' 2>/dev/null)"
+      check "the planner counted the round on her grant" \
+        jq -e '[.counts | to_entries[] | select(.key | startswith("alice|")) | .value] == [1]' /var/lib/anas-videocut-planner/state.json
+      check "no marker is left for her" test ! -e /run/a-nas-videocut/plans/alice
+      for _ in $(seq 1 90); do systemctl is-active --quiet anas-assistant-plan@alice.service || break; sleep 2; done
+      check "her planning instance stops once the planner has left it" \
+        test "$(systemctl is-active anas-assistant-plan@alice.service || true)" != active
+    else
+      echo "INFO VideoCut planning: round ${plan_round:-not claimed} returned ${plan_result:-no result}"
+    fi
     echo "INFO VideoCut planning: $(journalctl -u anas-videocut-planner.service -o cat --no-pager | tail -n 6 | tr '\n' ';' || true)"
   fi
   # --- The film page's assistant (#887 12e, docs/architecture/venus-assistant.md 决策 2): alice
