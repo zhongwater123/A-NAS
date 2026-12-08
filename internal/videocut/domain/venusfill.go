@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -240,44 +241,120 @@ func (in VenusFillInput) separateWindows(shots []VenusShot, clips []venusClip, b
 			order = append(order, i)
 		}
 	}
+	// Reserve every original window that is already compatible, including
+	// later shots. Repairing an early collision must not consume their space.
 	var occupied []VenusShot
+	var collisions []int
 	for _, i := range order {
-		shot := shots[i]
-		if !overlapsFootage(shot, occupied) {
-			occupied = append(occupied, shot)
-			continue
+		if overlapsFootage(shots[i], occupied) {
+			collisions = append(collisions, i)
+		} else {
+			occupied = append(occupied, shots[i])
 		}
+	}
+	for _, i := range collisions {
+		shot := shots[i]
 		clip := byBeat[shot.Beat]
 		if moved, ok := freeWindow(shot, clip.start, clip.end, occupied); ok {
 			shots[i] = moved
 			occupied = append(occupied, moved)
 			continue
 		}
-		for _, other := range in.orderOf(owners[i], clips, byBeat) {
-			if (len(clips) >= len(shots) && count[other.beat] > 0) ||
-				(other.video != shot.AssetID && (slices.Contains(in.Starred, shot.AssetID) || makesLongRun(shots, i, other.video))) {
-				continue
-			}
-			next := in.shot(shot.Part-1, i, other)
-			if overlapsFootage(next, occupied) {
-				var ok bool
-				next, ok = freeWindow(next, other.start, other.end, occupied)
-				if !ok {
-					continue
+		if moved, ok := freeWindow(shot, 0, shot.SourceDuration, occupied); ok {
+			shots[i] = moved
+			occupied = append(occupied, moved)
+			continue
+		}
+		ranked := in.orderOf(owners[i], clips, byBeat)
+		keepStar := slices.Contains(in.Starred, shot.AssetID) &&
+			!slices.ContainsFunc(occupied, func(other VenusShot) bool { return other.AssetID == shot.AssetID })
+		ranked = slices.DeleteFunc(ranked, func(other venusClip) bool {
+			return (other.video != shot.AssetID && (keepStar || makesLongRun(shots, i, other.video))) ||
+				(len(clips) >= len(shots) && count[other.beat] > 0 && other.beat != shot.Beat)
+		})
+		var next VenusShot
+		found := false
+		for _, wholeSource := range []bool{false, true} {
+			for _, other := range ranked {
+				candidate := in.shot(shot.Part-1, i, other)
+				if !overlapsFootage(candidate, occupied) {
+					next, found = candidate, true
+					break
+				}
+				start, end := other.start, other.end
+				if wholeSource {
+					start, end = 0, candidate.SourceDuration
+				}
+				if next, found = freeWindow(candidate, start, end, occupied); found {
+					break
 				}
 			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			packed, packedOK := packSourceWindows(shot, occupied)
+			for _, other := range ranked {
+				if packedOK {
+					break
+				}
+				if other.video != shot.AssetID {
+					packed, packedOK = packSourceWindows(in.shot(shot.Part-1, i, other), occupied)
+				}
+			}
+			if packedOK {
+				for _, moved := range packed {
+					shots[moved.Slot-1] = moved
+				}
+				for j, old := range occupied {
+					occupied[j] = shots[old.Slot-1]
+				}
+				next, found = shots[i], true
+			}
+		}
+		if found {
 			count[shot.Beat]--
 			count[next.Beat]++
 			shots[i] = next
-			break
-		}
-		// Short beats may need frames outside their own span. The existing
-		// whole-source fallback can still fill the slot without replay.
-		if overlapsFootage(shots[i], occupied) {
+		} else {
+			// The existing best-effort playback for footage that cannot
+			// fill the remaining slots with the current source assignments.
 			shots[i] = apart(shot, occupied)
 		}
 		occupied = append(occupied, shots[i])
 	}
+}
+
+// packSourceWindows resolves gaps split into pieces too short for shot by
+// moving existing windows on that source. Keep their order and stay as
+// close to each in point as the remaining space permits.
+func packSourceWindows(shot VenusShot, occupied []VenusShot) ([]VenusShot, bool) {
+	group := []VenusShot{shot}
+	for _, existing := range occupied {
+		if existing.AssetID == shot.AssetID {
+			group = append(group, existing)
+		}
+	}
+	slices.SortStableFunc(group, func(a, b VenusShot) int { return cmp.Compare(a.From, b.From) })
+	ms := func(t float64) int { return int(math.Round(t * 1000)) }
+	lengths := make([]int, len(group))
+	spare := ms(shot.SourceDuration)
+	for i, take := range group {
+		lengths[i] = ms(take.To) - ms(take.From)
+		spare -= lengths[i]
+	}
+	if spare < 0 {
+		return nil, false
+	}
+	cursor := 0
+	for i, take := range group {
+		start := min(max(ms(take.From), cursor), cursor+spare)
+		spare -= start - cursor
+		cursor = start + lengths[i]
+		group[i].From, group[i].To = float64(start)/1000, float64(cursor)/1000
+	}
+	return group, true
 }
 
 func makesLongRun(shots []VenusShot, i int, video string) bool {

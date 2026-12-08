@@ -182,3 +182,35 @@ func TestCandidatesFromUnusedFootageOfSelectedBeats(t *testing.T) {
 		}
 	}
 }
+
+func TestLongSlotCandidatesUseFreeSpaceOutsideShortBeats(t *testing.T) {
+	in := fillInput(t, 50)
+	card := in.Cards[in.Catalog[0]]
+	card.End = 7
+	card.Times = []float64{0, 1, 2, 3, 4, 5, 6}
+	in.Cards[card.ID] = card
+	var shots []domain.VenusShot
+	for part, music := range in.Music.Parts {
+		for _, slot := range music.Slots {
+			shots = append(shots, domain.VenusShot{
+				Slot: len(shots) + 1, Part: part + 1, Start: slot.Start, End: slot.End,
+				AssetID: card.Video, SourceDuration: 50, Beat: domain.BeatID(card.ID, 1),
+				From: slot.Start, To: slot.End, Speed: 1,
+			})
+		}
+	}
+	list := domain.NewVenusCandidates(in, shots, domain.VenusFound{}).For(0)
+	if len(list) < domain.VenusCandidatesOffered {
+		t.Fatalf("long slot only received %d candidates: %+v", len(list), list)
+	}
+	for i, candidate := range list {
+		if candidate.From < shots[len(shots)-1].To || candidate.To-candidate.From != shots[0].End-shots[0].Start {
+			t.Fatalf("candidate is outside the available footage or has the wrong duration: %+v", candidate)
+		}
+		for _, other := range list[:i] {
+			if candidate.Beat == other.Beat || candidate.From < other.To && other.From < candidate.To {
+				t.Fatalf("duplicate candidates: %+v and %+v", candidate, other)
+			}
+		}
+	}
+}

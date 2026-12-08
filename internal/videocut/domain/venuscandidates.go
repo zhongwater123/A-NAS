@@ -152,6 +152,7 @@ func (c *VenusCandidates) For(n int) []VenusShot {
 	}
 	out := make([]VenusShot, 0, VenusCandidatesKept)
 	occupied := slices.Clone(c.shots)
+	selected := map[string]bool{}
 	// Prefer unused beats. When all the beats have been selected, a long
 	// catalog beat can still contain genuinely unused footage. Keep at
 	// most one window per beat so the edit request identifies it uniquely.
@@ -173,10 +174,72 @@ func (c *VenusCandidates) For(n int) []VenusShot {
 			}
 			out = append(out, candidate)
 			occupied = append(occupied, candidate)
+			selected[clip.beat] = true
+		}
+	}
+	// Long slots can outlast the catalog beats that anchor them. Use
+	// unplayed space elsewhere in their source if the ranked beats alone
+	// could not fill the list. Keep candidates distinct and selectable.
+	for _, clip := range ranked {
+		if len(out) >= VenusCandidatesOffered {
+			break
+		}
+		if selected[clip.beat] {
+			continue
+		}
+		candidate := c.in.shot(shot.Part-1, n, clip)
+		if moved, ok := freeWindow(candidate, 0, candidate.SourceDuration, occupied); ok {
+			out = append(out, moved)
+			occupied = append(occupied, moved)
+			selected[clip.beat] = true
+		}
+	}
+	// Candidates are alternatives, so they may share footage with each
+	// other. If disjoint choices were insufficient, permit a window that
+	// starts at least half a shot away from another on the same source.
+	for _, clip := range ranked {
+		if len(out) >= VenusCandidatesOffered {
+			break
+		}
+		if selected[clip.beat] {
+			continue
+		}
+		candidate := c.in.shot(shot.Part-1, n, clip)
+		if moved, ok := packCandidateWindows(candidate, c.shots, out); ok {
+			out = append(out, moved)
 		}
 	}
 	sortCandidates(out)
 	return out
+}
+
+// Use the earliest possible starts so centered windows do not waste space.
+// Repack only this source and keep the earlier choices if adding fails.
+func packCandidateWindows(shot VenusShot, film, candidates []VenusShot) (VenusShot, bool) {
+	start := 0.0
+	place := func(candidate VenusShot) (VenusShot, bool) {
+		length := venusRound3(candidate.To - candidate.From)
+		candidate.From, candidate.To = start, venusRound3(start+length)
+		moved, ok := freeWindow(candidate, start, candidate.SourceDuration, film)
+		start = venusRound3(moved.From + max(0.001, venusRound3(length/2)))
+		return moved, ok
+	}
+	packed := slices.Clone(candidates)
+	for i, candidate := range packed {
+		if candidate.AssetID != shot.AssetID {
+			continue
+		}
+		moved, ok := place(candidate)
+		if !ok {
+			return shot, false
+		}
+		packed[i] = moved
+	}
+	added, ok := place(shot)
+	if ok {
+		copy(candidates, packed)
+	}
+	return added, ok
 }
 
 // alike are the beats with a mean vector, most like beat's first; none when

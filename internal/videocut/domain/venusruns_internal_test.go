@@ -63,3 +63,75 @@ func TestSeparatingSourceWindowsKeepsRunsAndReservesStarredFootage(t *testing.T)
 		t.Fatalf("replacement lost run or star: %+v", shots)
 	}
 }
+
+func TestSeparatingSourceWindowsReservesLaterShots(t *testing.T) {
+	// A short collided window can move to 6–8. Moving it to 2–4 first
+	// would collide with the already valid 2–6 window later in the film.
+	shots := []VenusShot{
+		{Slot: 1, AssetID: "A", Beat: "a1", From: 0, To: 2, SourceDuration: 8},
+		{Slot: 2, AssetID: "A", Beat: "a2", From: 0, To: 2, SourceDuration: 8},
+		{Slot: 3, AssetID: "A", Beat: "a3", From: 2, To: 6, SourceDuration: 8},
+	}
+	byBeat := map[string]venusClip{
+		"a1": {beat: "a1", video: "A", start: 0, end: 2},
+		"a2": {beat: "a2", video: "A", start: 0, end: 4},
+		"a3": {beat: "a3", video: "A", start: 2, end: 6},
+	}
+	var in VenusFillInput
+	in.separateWindows(shots, nil, byBeat, make([]*VenusFillPicture, len(shots)))
+	if shots[1].From != 6 || shots[1].To != 8 || shots[2].From != 2 || shots[2].To != 6 {
+		t.Fatalf("the collision consumed a reserved window: %+v", shots)
+	}
+}
+
+func TestSeparatingSourceWindowsPacksFragmentedFootage(t *testing.T) {
+	shots := []VenusShot{
+		{Slot: 1, AssetID: "A", Beat: "a1", From: 1, To: 3, SourceDuration: 8},
+		{Slot: 2, AssetID: "A", Beat: "a2", From: 2, To: 6, SourceDuration: 8},
+		{Slot: 3, AssetID: "A", Beat: "a3", From: 5, To: 7, SourceDuration: 8},
+	}
+	var in VenusFillInput
+	in.separateWindows(shots, nil, nil, make([]*VenusFillPicture, len(shots)))
+	if shots[0].From != 0 || shots[1].From != 2 || shots[2].From != 6 || shots[2].To != 8 {
+		t.Fatalf("windows did not fit on the available source: %+v", shots)
+	}
+}
+
+func TestSeparatingSourceWindowsCanMoveAnExtraStarredShotToAPackedSource(t *testing.T) {
+	in := VenusFillInput{
+		Starred: []string{"A"},
+		Videos:  map[string]VenusFillVideo{"A": {Duration: 8}, "B": {Duration: 6}},
+		Music: VenusMusic{Parts: []VenusMusicPart{{Slots: []VenusMusicSlot{
+			{Start: 0, End: 6}, {Start: 6, End: 9}, {Start: 9, End: 12},
+		}}}},
+	}
+	clips := []venusClip{
+		{beat: "a1", video: "A", start: 0, end: 6},
+		{beat: "a2", video: "A", start: 6, end: 8},
+		{beat: "b1", video: "B", start: 0, end: 4},
+		{beat: "b2", video: "B", start: 4, end: 6},
+	}
+	byBeat := map[string]venusClip{}
+	for _, clip := range clips {
+		byBeat[clip.beat] = clip
+	}
+	shots := []VenusShot{in.shot(0, 0, clips[0]), in.shot(0, 1, clips[2]), in.shot(0, 2, clips[1])}
+	in.separateWindows(shots, clips, byBeat, make([]*VenusFillPicture, len(shots)))
+	if shots[0].AssetID != "A" || shots[1].From != 0 || shots[2].Beat != "b2" || shots[2].From != 3 {
+		t.Fatalf("the target source was not packed while keeping the star: %+v", shots)
+	}
+}
+
+func TestPackingCandidatesMakesRoomForAnotherDistinctChoice(t *testing.T) {
+	shot := VenusShot{AssetID: "A", From: 3, To: 7, SourceDuration: 12}
+	film := []VenusShot{{AssetID: "A", From: 8, To: 12}}
+	choices := []VenusShot{
+		{AssetID: "A", From: 1, To: 5, SourceDuration: 12},
+		{AssetID: "B", From: 1, To: 5, SourceDuration: 8},
+		{AssetID: "A", From: 4, To: 8, SourceDuration: 12},
+	}
+	added, ok := packCandidateWindows(shot, film, choices)
+	if !ok || added.From != 4 || added.To != 8 || choices[0].From != 0 || choices[1].From != 1 || choices[2].From != 2 {
+		t.Fatalf("alternate = %+v, %t; earlier choices %+v", added, ok, choices)
+	}
+}
