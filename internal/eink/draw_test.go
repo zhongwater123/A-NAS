@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,53 @@ func TestLongTitleStaysClearOfItsDeadline(t *testing.T) {
 	}
 	if _, words := f.fitLine(true, 56, 32, "交停车费", 400); words != "交停车费" {
 		t.Errorf("a short title reads %q", words)
+	}
+}
+
+// What a picture shows of its words is what Shown* say: two long titles,
+// lines or moments that differ only past the “…” are shown alike and drawn
+// alike, and short ones are shown whole.
+func TestShownWordsAreWhatThePictureShows(t *testing.T) {
+	f := fonts(t)
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.Local)
+	const head = "办理居住证续签需要带上户口本身份证原件复印件"
+	a, b := head+"和两张一寸照片", head+"和三张二寸照片"
+	cut := func(s string) bool {
+		return strings.HasSuffix(s, "…") && strings.HasPrefix(head, strings.TrimSuffix(s, "…"))
+	}
+
+	rowsA := []Row{{Text: a, When: "还有 2 天"}, {Text: "交停车费", When: "今天截止", Urgent: true}}
+	rowsB := []Row{{Text: b, When: "还有 2 天"}, rowsA[1]}
+	shownA, shownB := f.ShownRows(rowsA), f.ShownRows(rowsB)
+	if !cut(shownA[0].Text) || shownA[0] != shownB[0] || shownA[1] != rowsA[1] || rowsA[0].Text != a {
+		t.Fatalf("rows shown as %+v and %+v", shownA, shownB)
+	}
+	if !bytes.Equal(Pack(f.Board(rowsA, 0, "", "idle", "", now)), Pack(f.Board(rowsB, 0, "", "idle", "", now))) {
+		t.Error("rows shown alike are drawn differently")
+	}
+
+	pageA := MorningPage{Date: "12月3日", Weekday: "星期四", Lines: []string{a, "另有 2 件待办"}, Yesterday: "办完" + a}
+	pageB := MorningPage{Date: "12月3日", Weekday: "星期四", Lines: []string{b, "另有 2 件待办"}, Yesterday: "办完" + b}
+	morningA, morningB := f.ShownMorning(pageA), f.ShownMorning(pageB)
+	if !cut(morningA.Lines[0]) || morningA.Lines[1] != "另有 2 件待办" || !strings.HasSuffix(morningA.Yesterday, "…") ||
+		!slices.Equal(morningA.Lines, morningB.Lines) || morningA.Yesterday != morningB.Yesterday || pageA.Lines[0] != a {
+		t.Fatalf("morning pages shown as %+v and %+v", morningA, morningB)
+	}
+	if !bytes.Equal(Pack(f.Morning(pageA, "9:00 后换回待办", "idle", "", now)), Pack(f.Morning(pageB, "9:00 后换回待办", "idle", "", now))) {
+		t.Error("morning pages shown alike are drawn differently")
+	}
+
+	// The baby page is wider: its moment is cut further on.
+	babyA := BabyPage{Name: "小米", Age: "1 岁 3 个月 5 天", Next: "还有 9 天满 2 岁"}
+	babyB := babyA
+	babyA.Moment = "一年前的今天：" + head + a
+	babyB.Moment = "一年前的今天：" + head + b
+	shownBabyA, shownBabyB := f.ShownBaby(babyA), f.ShownBaby(babyB)
+	if !strings.HasSuffix(shownBabyA.Moment, "…") || shownBabyA != shownBabyB || shownBabyA.Name != "小米" || shownBabyA.Next != babyA.Next {
+		t.Fatalf("baby pages shown as %+v and %+v", shownBabyA, shownBabyB)
+	}
+	if !bytes.Equal(Pack(f.Baby(babyA, "", now)), Pack(f.Baby(babyB, "", now))) {
+		t.Error("baby pages shown alike are drawn differently")
 	}
 }
 
