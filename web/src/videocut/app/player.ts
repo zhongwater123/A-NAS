@@ -453,6 +453,7 @@ export class FilmPlayer {
   private follow() {
     const { dragging, reloads } = this.store.get();
     const started = dragging && !this.dragging;
+    const ended = !dragging && this.dragging;
     this.dragging = dragging;
     if (started) this.pause();
     if (reloads !== this.refreshes) {
@@ -461,6 +462,7 @@ export class FilmPlayer {
     }
     const t = this.store.get().playhead;
     if (Math.abs(t - this.written) > SAME) this.seek(t);
+    else if (ended) this.preparePart();
   }
 
   private seek(t: number, prepare = true) {
@@ -544,7 +546,13 @@ export class FilmPlayer {
       const previous = this.pictures[front];
       const next = film.shots[index + 1];
       const at = sourceAt(shot, t).at;
-      const turned = this.pictureFor(film.workId, shot, at, previous);
+      const prepared = this.next;
+      const usePrepared =
+        prepared?.shot === key &&
+        !prepared.failed &&
+        hasFrame(prepared) &&
+        Math.abs(prepared.element.currentTime - at) <= (jump ? SAME : DRIFT);
+      const turned = usePrepared ? prepared : this.pictureFor(film.workId, shot, at, previous);
       front = this.pictures.indexOf(turned);
       const retry = turned !== previous && turned.failed && this.proxyOf(shot) === "ready";
       if (turned.shot !== key || retry || (turned !== previous && turned !== this.next)) {
@@ -562,7 +570,7 @@ export class FilmPlayer {
       turned.used = ++this.pictureUse;
       this.showing = key;
       this.shown = index;
-      const behind = next && this.pictureFor(film.workId, next, next.from, this.next, turned);
+      const behind = next && this.pictureFor(film.workId, next, next.from, prepared, turned);
       this.next = behind;
       for (const picture of this.pictures) {
         if (picture === turned) continue;
@@ -576,7 +584,10 @@ export class FilmPlayer {
         }
       }
       if (behind && next) {
-        this.load(behind, next, { next: true });
+        // Retry an idle prefetch once when it takes the next slot. Later
+        // seeks within the current shot keep that request.
+        const retryBehind = behind !== prepared && behind.failed && this.proxyOf(next) === "ready";
+        this.load(behind, next, { next: true, again: retryBehind });
         behind.used = ++this.pictureUse;
       }
       this.setView({ front, next: behind ? this.pictures.indexOf(behind) : -1 });
@@ -591,18 +602,17 @@ export class FilmPlayer {
   }
 
   // While paused, the visible part is where the next click can land. Prepare
-  // one ready proxy at a time after current/next have a frame and are idle.
+  // one ready proxy at a time once the active requests no longer need the network.
   private preparePart() {
     const film = this.film;
     const part = film?.shots[this.shown]?.part;
     const front = this.pictures[this.view.front];
     if (!film || part === undefined || !front || this.view.playing || this.offline || this.dragging) return;
-    if (
-      !hasFrame(front) ||
-      (this.next && !hasFrame(this.next)) ||
-      this.pictures.some((picture) => this.loading(picture))
-    )
+    const nextNeedsFrame =
+      this.next && !this.next.failed && this.proxyOf(film.shots[this.shown + 1]) === "ready" && !hasFrame(this.next);
+    if (!hasFrame(front) || nextNeedsFrame || this.pictures.some((picture) => this.loading(picture))) {
       return;
+    }
     const shot = film.shots.find(
       (shot) =>
         shot.part === part &&

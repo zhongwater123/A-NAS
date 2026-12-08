@@ -92,7 +92,7 @@ function load(video: HTMLVideoElement, ok = true) {
   });
 }
 
-function previewPool(parts: number[]) {
+function previewPool(parts: number[], overrides: Partial<Timeline["shots"][number]>[] = []) {
   const store = createCutStore();
   const player = new FilmPlayer(store);
   const videos = Array.from({ length: 6 }, () => document.createElement("video"));
@@ -104,10 +104,12 @@ function previewPool(parts: number[]) {
     assetId: `asset-${i}`,
     start: i,
     end: i + 1,
+    ...overrides[i],
   }));
-  player.setProxies(shots.map(({ assetId }) => ({ ...fake.assetsOf(workId)[0], assetId, proxy: "ready" })));
+  const assets = shots.map(({ assetId }) => ({ ...fake.assetsOf(workId)[0], assetId, proxy: "ready" as const }));
+  player.setProxies(assets);
   player.setFilm({ workId, shots, duration: parts.length, songFrom: 0 });
-  return { player, videos, store, close };
+  return { player, videos, store, assets, close };
 }
 
 // openFilm opens the film page; wait is how long a shot may show no frame
@@ -568,6 +570,76 @@ describe("the player (M6-1)", () => {
     store.set({ playhead: 2 });
     expect(videos[player.getView().front]).toBe(staged);
     expect(staged.getAttribute("src")).toBe(`${url}?retry=1`);
+    close();
+  });
+
+  it("takes the prepared next picture even when the outgoing one is at the same source time", () => {
+    const { player, videos, store, close } = previewPool(
+      [1, 1],
+      [
+        { from: 0, to: 1 },
+        { assetId: "asset-0", from: 1, to: 2 },
+      ],
+    );
+    const current = videos[player.getView().front];
+    const next = videos[player.getView().next];
+    current.currentTime = next.currentTime;
+    load(current);
+    load(next);
+
+    store.set({ playhead: 1 });
+    expect(videos[player.getView().front]).toBe(next);
+    close();
+  });
+
+  it("retries a failed idle prefetch once when it becomes the next shot", () => {
+    const { player, videos, store, close } = previewPool([1, 1, 1]);
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+    const staged = found(
+      videos.find((video) => video.src.endsWith("/asset-2/proxy")),
+      "staged proxy",
+    );
+    const url = staged.getAttribute("src");
+    load(staged, false);
+
+    store.set({ playhead: 1 });
+    expect(videos[player.getView().next]).toBe(staged);
+    expect(staged.getAttribute("src")).toBe(`${url}?retry=1`);
+    load(staged, false);
+    store.set({ playhead: 1.25 });
+    expect(staged.getAttribute("src")).toBe(`${url}?retry=1`);
+    close();
+  });
+
+  it.each(["pending", "failed", "ready"] as const)(
+    "warms ready shots after the %s next proxy's failed request is idle",
+    (proxy) => {
+      const { player, videos, assets, close } = previewPool([1, 1, 1]);
+      const next = videos[player.getView().next];
+      let loading = true;
+      vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
+        return this === next && loading ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
+      });
+      player.setProxies(assets.map((asset, i) => (i === 1 ? { ...asset, proxy } : asset)));
+      load(videos[player.getView().front]);
+      expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(false);
+      loading = false;
+      load(next, false);
+      expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(true);
+      close();
+    },
+  );
+
+  it("resumes warming ready shots when the playhead is released at the same time", () => {
+    const { player, videos, store, close } = previewPool([1, 1, 1]);
+    store.set({ dragging: true });
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+    expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(false);
+
+    store.set({ dragging: false });
+    expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(true);
     close();
   });
 
