@@ -671,8 +671,24 @@ if "$real_runtime"; then
     check "root's planner claims a round for her and hands it to her planning instance" planner_said "alice: round .* handed to VNAS"
     check "her planning instance runs apart from her ordinary one" \
       test "$(systemctl show -p ActiveEnterTimestampMonotonic --value anas-assistant-plan@alice.service)" != 0
-    for _ in $(seq 1 240); do planner_said "alice: round .* ended" && break; sleep 2; done
-    check "the round ends with both 方案 handed in" planner_said "alice: round .* ended: complete"
+    completed_plan_session() {
+      # shellcheck disable=SC2016 # The field references are awk's.
+      journalctl -u anas-videocut-planner.service -o cat --no-pager |
+        awk -v job="$plan_job" '
+          $1 == "alice:" && $2 == "round" {
+            if ($4 == "of" && $5 == "job" && $6 == job && $7 == "claimed") claimed[$3] = 1
+            if (!($3 in claimed)) next
+            if ($4 == "handed" && $8 == "conversation") sessions[$3] = $9
+            if ($4 == "ended:" && $5 == "complete") completed = $3
+          }
+          END { if (completed in sessions) print completed, sessions[completed] }'
+    }
+    for _ in $(seq 1 240); do
+      plan_completed=$(completed_plan_session || true)
+      [[ -n $plan_completed ]] && break
+      sleep 2
+    done
+    check "the round ends with both 方案 handed in" test -n "$plan_completed"
     check "VideoCut took both steps of both 方案" test "$(journalctl -u anas-videocut.service -o cat --no-pager |
       grep 'planning step taken' | grep -cF "$plan_job")" = 4
     past_planning() {
@@ -693,9 +709,12 @@ if "$real_runtime"; then
       sed 's/^/INFO VideoCut planning step: /' || true
     check "a model call of more than two minutes in the round was waited out" \
       jq -e 'any(.[]; (.decision.sleep // 0) >= 120)' <<<"$plan_requests"
-    # shellcheck disable=SC2016 # $title is jq's
-    check "the planning stays in her VNAS history, titled for the project and round" jq -e --arg title "剪辑规划 · $plan_name · " \
-      'any(.sessions[]; (.title // "") | startswith($title))' <<<"$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" || true)"
+    read -r plan_round plan_session <<<"$plan_completed" || true
+    # shellcheck disable=SC2016 # $id, $round and $title are jq's.
+    check "her VNAS history stores the completed round's conversation with its exact title" jq -e \
+      --arg id "$plan_session" --arg round "${plan_round#round:}" --arg title "剪辑规划 · $plan_name · ${plan_round#round:}" \
+      '($id != "" and $round != "") and any(.sessions[]; .id == $id and .title == $title)' \
+      <<<"$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" || true)"
     check "Hermes's background review of the planning ran" \
       jq -es 'any(.[]; .plan and .review and .decision.tool == "skill_manage")' /var/log/fake-model.jsonl
     check "and wrote what it learned as a skill of hers" \
