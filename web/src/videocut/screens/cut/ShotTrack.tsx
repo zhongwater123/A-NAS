@@ -1,9 +1,11 @@
 // 镜头轨 (M6-2): the shot cards of the part showing, as wide as their slots
-// are long and no narrower than 48 px; a band over them for the beats, and
-// over that the music of the same seconds (音乐轴, M6-4: MusicTrack). One
-// orange playhead runs down the three in the column it is in, so they meet
-// at the same moment whatever the cards' widths or the row's scroll (#846
-// C5, the user's choice A of 12-06); the member drags it. A click on a
+// are long and no narrower than 48 px, and a band over them for the beats.
+// One orange playhead runs down the two in the column it is in, so they
+// meet at the same moment whatever the cards' widths or the row's scroll
+// (#846 C5, the user's choice A of 12-06); the member drags it. The music
+// of the part is no longer drawn over them (the meeting of 12-08): the
+// tool row names the part by its section, and under it the planning's
+// sentence on what the part shows (VideoCutPart.summary). A click on a
 // card selects it (the player follows the selection to its start); the
 // card again, or the blank between, takes the selection away. While the
 // film plays into another part, the player turns the track to it
@@ -22,11 +24,11 @@ import { useEditor } from "../../app/editor";
 import { useSongStructure, useTimeline } from "../../app/features";
 import { useFootageHost, useLocalFootage } from "../../app/localFootage";
 import { frameURL } from "../../app/media";
+import { partName } from "../../app/parts";
 import { shotAt } from "../../app/player";
 import { trackPick } from "../../app/track";
 import { clock, duration } from "../../lib/time";
 import { messages } from "../../ui/messages";
-import { Energy, energyArea } from "./MusicTrack";
 import { DragPartsHint, PartChips } from "./PartOverview";
 import styles from "./tracks.module.css";
 
@@ -47,15 +49,13 @@ const fractionIn = (shot: Shot, t: number, last: boolean): number | null =>
   t >= shot.start && (t < shot.end || (last && t <= shot.end)) ? (t - shot.start) / (shot.end - shot.start) : null;
 
 // The ticks on the band are the song's beats, in seconds into the film
-// (VideoCutSongStructure.beats), and the music over it its loudness
-// (energy, energyStep); while the song's structure has neither, the band
-// and the music are drawn without them.
+// (VideoCutSongStructure.beats); while the song's structure has none, the
+// band is drawn without them.
 export function ShotTrack({ workId }: { workId: string }) {
   const store = useCutStore();
   const timeline = useTimeline(workId, false).data;
   const song = useSongStructure(workId).data;
   const beats = song?.beats;
-  const area = energyArea(song?.energy, song?.energyStep);
   const activePart = useCut((state) => state.activePart);
   const selected = useCut((state) => state.selectedSlot);
   // While an edit is made, the cards cannot be clicked (M7); while the film
@@ -100,8 +100,8 @@ export function ShotTrack({ workId }: { workId: string }) {
   };
 
   // A press on the blank between the cards takes the selection away; with
-  // the keys, Esc does (app/shortcuts.ts). A press on the music, the band or
-  // the playhead drags the playhead: the film pauses, and the playhead stays
+  // the keys, Esc does (app/shortcuts.ts). A press on the band or the
+  // playhead drags the playhead: the film pauses, and the playhead stays
   // where it is let go. The selection stays.
   const press = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (exporting) return;
@@ -137,17 +137,19 @@ export function ShotTrack({ workId }: { workId: string }) {
   return (
     <section className={styles.shotTrack} aria-label={messages.shotTrack} data-exporting={exporting}>
       <div className={styles.tools}>
-        <span className={styles.partName}>{part.label}</span>
+        <span className={styles.partName}>{partName(part, timeline.parts)}</span>
         <span>{`${clock(part.start)}–${clock(part.end)}`}</span>
         <span>{messages.shotCount(shots.length)}</span>
         {/* M6-3's: the parts' names where their blocks give way, and its hint (#847). */}
         <PartChips workId={workId} />
         <DragPartsHint />
       </div>
+      {part.summary && (
+        <p className={styles.summary} aria-label={messages.partSummary}>
+          {part.summary}
+        </p>
+      )}
       <div className={styles.body}>
-        <span className={styles.musicLabel} aria-hidden>
-          {messages.musicTrack}
-        </span>
         <div ref={row} className={styles.cards} onPointerDown={press}>
           {shots.map((shot) => (
             <div
@@ -156,10 +158,6 @@ export function ShotTrack({ workId }: { workId: string }) {
               style={{ flexGrow: shot.end - shot.start }}
               data-slot={shot.slot}
             >
-              {/* The music of the shot's seconds: pressed, it moves the playhead as the band does. */}
-              <div className={styles.musicCell} data-music data-drag aria-hidden>
-                {area && <Energy area={area} from={shot.start} to={shot.end} />}
-              </div>
               <div className={styles.band} data-drag>
                 {/* The film's whole seconds, so the member can tell which second a
                     moment is (the time code under the player says it only for the playhead). */}
@@ -434,7 +432,7 @@ function useFollowPlaying(shots: readonly Shot[] | undefined) {
 }
 
 // Playhead is the orange line in the shot it is in, down the column's
-// music, band and card: only that column redraws as the film plays.
+// band and card: only that column redraws as the film plays.
 function Playhead({ shot, last }: { shot: Shot; last: boolean }) {
   const at = useCut((state) => fractionIn(shot, state.playhead, last));
   if (at === null) return null;

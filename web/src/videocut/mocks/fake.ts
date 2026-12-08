@@ -992,7 +992,8 @@ export class VenusFake {
   private makeTimeline(stored: Stored): VideoCutTimeline {
     const assets = stored.project.files.flatMap((file) => (file.selected && file.assetId ? [file.assetId] : []));
     const pool = assets.length > 0 ? assets : ["asset:none"];
-    const parts = partsOfSong();
+    // The planning's sentence on each part, as the server keeps it (VideoCutPart.summary).
+    const parts = partsOfSong().map((part) => ({ ...part, summary: `${part.label}这一段的画面` }));
     const shots: VideoCutShot[] = parts.flatMap((part) =>
       part.slots.map((span) => {
         const assetId = pool[(span.slot - 1) % pool.length];

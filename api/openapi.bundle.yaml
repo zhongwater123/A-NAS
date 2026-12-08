@@ -20362,6 +20362,10 @@ components:
             - chorus
             - outro
           description: '前奏, 主歌, 副歌, 尾奏: the song''s section the part is cut from; it stays with the place.'
+        summary:
+          type: string
+          maxLength: 500
+          description: 'The planning''s one sentence on what the part shows (the pick step''s part summary): shown when the part is opened. Absent from a song''s structure and from films planned before it was kept. After reorder_parts it goes with the shots, as label does.'
         start:
           type: number
           minimum: 0

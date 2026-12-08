@@ -22,10 +22,14 @@ export const cut = {
   // A toast: the song could not be played, and the film paused (the user's default of 12-04).
   songFailed: "音乐播放失败",
   playingShot: (part: string, slot: number) => `${part} · 镜头 ${slot}`,
-  // The shot track (M6-2) and the music track (M6-4).
+  // The shot track (M6-2).
   shotTrack: "镜头轨",
   shotCount: (n: number) => `${n} 个镜头`,
-  musicTrack: "音乐",
+  // A part is named by the song's section it is cut from, numbered where the
+  // section comes more than once (the user's ask of 12-08).
+  sections: { intro: "前奏", verse: "主歌", chorus: "副歌", outro: "尾奏" },
+  partName: (section: string, n?: number) => (n === undefined ? section : `${section} ${n}`),
+  partSummary: "段落描述",
   slow: "比预计慢，仍在处理",
   // 生成中 (M5-1): the three bars, then the estimate line's three parts,
   // joined by · as the spec and the prepare page write them (12-06).

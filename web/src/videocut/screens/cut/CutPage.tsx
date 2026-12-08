@@ -23,7 +23,6 @@ import { Assistant } from "./Assistant";
 import cut from "./cut.module.css";
 import { ExportButtons, ExportingLine, FeedbackButton } from "./Export";
 import { Making, MakingFailed } from "./Making";
-import { MusicTrack } from "./MusicTrack";
 import { PartOverview } from "./PartOverview";
 import { Player } from "./Player";
 import { SettingsReadOnly } from "./SettingsReadOnly";
@@ -330,15 +329,13 @@ function Rail({ mode, open, setOpen }: { mode: CutMode; open: boolean; setOpen: 
   );
 }
 
-// The tracks: parts, music and shots. While the film is being made the
-// parts are drawn from the song, the music shows, and the shots say they
-// come once it is made (M5-1).
+// The tracks: parts and shots. While the film is being made the parts are
+// drawn from the song, and the shots say they come once it is made (M5-1).
 function Tracks({ mode, workId }: { mode: CutMode; workId: string }) {
   const making = isMaking(mode);
   return (
     <div className={styles.tracks}>
       <PartOverview workId={workId} making={making} />
-      <MusicTrack workId={workId} making={making} />
       {making ? (
         <Slot id="M6-2">
           <p>{messages.shotsAfterGenerating}</p>

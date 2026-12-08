@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -218,6 +219,7 @@ func TestVenusReorderKeepsAnchors(t *testing.T) {
 	}
 	timeline.Blocked = make([][]string, len(timeline.Shots))
 	timeline.Blocked[13] = []string{"gone"}
+	timeline.Summarize([]string{"一", "二", "三", "四"})
 	edited := mustEdit(t, timeline, VenusEdit{Kind: VenusReorderParts, From: new(2.0), To: 4})
 	shots := edited.Timeline.Shots
 	var inFour []string
@@ -246,6 +248,9 @@ func TestVenusReorderKeepsAnchors(t *testing.T) {
 	}
 	if edited.Timeline.Parts[1].Label != "段落 4" || edited.Timeline.Parts[3].Label != "段落 2" {
 		t.Fatal("the part names did not go with the shots")
+	}
+	if edited.Timeline.Parts[1].Summary != "四" || edited.Timeline.Parts[3].Summary != "二" {
+		t.Fatal("the parts' summaries did not go with the shots")
 	}
 	if len(edited.Unfilled) != 0 || len(edited.Changed) != 15 {
 		t.Fatalf("unfilled %v, changed %v", edited.Unfilled, edited.Changed)
@@ -332,5 +337,23 @@ func TestVenusMoveShot(t *testing.T) {
 		if _, err := timeline.Edit(bad, VenusSources{}); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%+v: %v", bad, err)
 		}
+	}
+}
+
+// 段落描述 (the meeting of 12-08): each part takes the planning's sentence
+// on it in order; one too long is cut to the contract's 500, and a part the
+// planning said nothing on keeps none.
+func TestVenusSummarize(t *testing.T) {
+	timeline := editTimeline([]int{2, 2, 2}, func(int) []VenusShot { return nil })
+	long := strings.Repeat("海", venusSummaryMax+10)
+	timeline.Summarize([]string{"乡间公路", long})
+	if got := timeline.Parts[0].Summary; got != "乡间公路" {
+		t.Fatalf("part 1 = %q", got)
+	}
+	if got := []rune(timeline.Parts[1].Summary); len(got) != venusSummaryMax {
+		t.Fatalf("part 2 is %d runes", len(got))
+	}
+	if timeline.Parts[2].Summary != "" {
+		t.Fatalf("part 3 = %q", timeline.Parts[2].Summary)
 	}
 }

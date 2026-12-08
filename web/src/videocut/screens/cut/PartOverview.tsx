@@ -20,6 +20,7 @@ import { select, useCut, useCutStore } from "../../app/cutStore";
 import { useTurnWhileDragging } from "../../app/drag";
 import { useEditor } from "../../app/editor";
 import { useSongStructure, useTimeline } from "../../app/features";
+import { partName } from "../../app/parts";
 import { clock } from "../../lib/time";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
@@ -136,7 +137,7 @@ export function PartOverview({ workId, making }: { workId: string; making: boole
             type="button"
             className={styles.part}
             style={{ "--part-length": part.end - part.start } as CSSProperties}
-            aria-label={part.label}
+            aria-label={partName(part, parts)}
             aria-current={!making && part.index === activePart}
             data-dragged={dragged === part.index}
             data-over={over === part.index}
@@ -144,7 +145,7 @@ export function PartOverview({ workId, making }: { workId: string; making: boole
             onClick={() => turnTo(part)}
             {...dragHandlers(part)}
           >
-            <span className={styles.name}>{part.label}</span>
+            <span className={styles.name}>{partName(part, parts)}</span>
             <span className={styles.length}>{clock(part.end - part.start)}</span>
           </button>
         ))}
@@ -178,7 +179,7 @@ export function PartChips({ workId }: { workId: string }) {
           disabled={locked}
           onClick={() => store.set({ activePart: part.index, playhead: part.start })}
         >
-          {part.label}
+          {partName(part, parts)}
         </button>
       ))}
     </span>

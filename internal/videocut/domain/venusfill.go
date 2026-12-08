@@ -53,6 +53,8 @@ type VenusFillInput struct {
 	Videos   map[string]VenusFillVideo
 	Pictures [][]VenusFillPicture
 	Starred  []string
+	// Summaries are the planning's sentence on each part, in order.
+	Summaries []string
 }
 
 // VenusShot is a shot of the timeline (VideoCutShot).
@@ -757,4 +759,17 @@ func VenusTimelineWith(music VenusMusic, shots []VenusShot, candidates [][]Venus
 		}
 	}
 	return VenusTimeline{Revision: 1, Duration: music.Span.Seconds(), Parts: parts, Shots: shots, Candidates: kept}
+}
+
+// venusSummaryMax is the most runes of a part's summary the contract takes.
+const venusSummaryMax = 500
+
+// Summarize gives each part the planning's sentence on it (summaries, in
+// order), where it has one; a part without keeps none.
+func (t *VenusTimeline) Summarize(summaries []string) {
+	for i := range t.Parts {
+		if i < len(summaries) {
+			t.Parts[i].Summary = string([]rune(summaries[i])[:min(len([]rune(summaries[i])), venusSummaryMax)])
+		}
+	}
 }

@@ -9774,6 +9774,8 @@ export interface components {
              * @enum {string}
              */
             section: "intro" | "verse" | "chorus" | "outro";
+            /** @description The planning's one sentence on what the part shows (the pick step's part summary): shown when the part is opened. Absent from a song's structure and from films planned before it was kept. After reorder_parts it goes with the shots, as label does. */
+            summary?: string;
             /** @description Seconds into the film. */
             start: number;
             end: number;

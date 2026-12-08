@@ -1,29 +1,14 @@
-/* 镜头轨 (M6-2) and 音乐轴 (M6-4). The tracks' frame and the room between
-   them are the skeleton's (screens/layout.module.css). The music is 56
-   high, 48 up to 1023 wide, 36 in a low window whatever its width: its own
-   row while the film is made, the top of each shot's column once it is. */
-.music,
-.shotTrack {
-  --music-height: 56px;
-}
-
+/* 镜头轨 (M6-2). The tracks' frame and the room between them are the
+   skeleton's (screens/layout.module.css). The music row is gone (the
+   meeting of 12-08). */
 .shotTrack {
   display: grid;
   gap: var(--space-1);
   min-width: 0;
 }
 
-/* The label 音乐 left of the music, the columns right of it. */
 .body {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  align-items: start;
-}
-
-.body > .musicLabel {
-  display: flex;
-  align-items: center;
-  height: var(--music-height);
+  min-width: 0;
 }
 
 .tools {
@@ -40,6 +25,14 @@
   font-weight: 600;
 }
 
+/* The planning's sentence on the part showing, under the tool row. */
+.summary {
+  margin: 0;
+  color: var(--vn-text);
+  font-size: var(--vn-text-12);
+  line-height: 1.5;
+}
+
 /* The cards share the row by their slots' lengths, no card narrower than
    48 px; with more than the row holds (900–1023 wide, a long part) the row
    scrolls inside itself. */
@@ -50,25 +43,17 @@
   overflow-x: auto;
 }
 
-/* A column: the music of the shot's seconds, the band and the card, as
-   wide as one another, so the playhead down them is at one moment. */
+/* A column: the band and the card, as wide as one another, so the
+   playhead down them is at one moment. */
 .column {
   position: relative;
   display: grid;
-  grid-template-rows: var(--music-height) 12px 96px;
+  grid-template-rows: 12px 96px;
   flex-basis: 0;
   min-width: 48px;
 }
 
 /* The band over the cards: one tick a beat, and where the playhead is dragged from. */
-.musicCell {
-  position: relative;
-  overflow: hidden;
-  background: rgba(255, 255, 255, 0.03);
-  cursor: ew-resize;
-  touch-action: none;
-}
-
 .band {
   position: relative;
   cursor: ew-resize;
@@ -151,7 +136,7 @@
    as the prototype's .clip .up: the card under it can still be clicked. */
 .waiting {
   position: absolute;
-  inset: calc(var(--music-height) + 12px) 0 0;
+  inset: 12px 0 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -164,7 +149,7 @@
 
 .cancelWaiting {
   position: absolute;
-  top: calc(var(--music-height) + 14px);
+  top: 14px;
   right: 2px;
   min-width: 18px;
   min-height: 18px;
@@ -191,7 +176,7 @@
   }
 }
 
-/* The playhead: one orange line down its shot's music, band and card, dragged by its knob. */
+/* The playhead: one orange line down its shot's band and card, dragged by its knob. */
 .playhead {
   position: absolute;
   top: 0;
@@ -215,46 +200,8 @@
   content: "";
 }
 
-/* 音乐轴 while the film is made: the whole song; it cannot be clicked. */
-.music {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  align-items: center;
-  height: var(--music-height);
-}
-
-.musicLabel {
-  color: var(--vn-muted);
-  font-size: var(--vn-text-12);
-}
-
-.axis {
-  position: relative;
-  height: 100%;
-  overflow: hidden;
-  border-radius: var(--radius-xs);
-  background: rgba(255, 255, 255, 0.03);
-}
-
-.energy {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  fill: rgba(154, 161, 171, 0.35);
-}
-
-.boundary {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--vn-line);
-}
-
 /* While the film exports the whole timeline is read only (M9-2): the shot
-   track takes no pointer, so the playhead is not dragged either (the music
-   track never takes one). The skeleton greys the tracks
+   track takes no pointer, so the playhead is not dragged either. The skeleton greys the tracks
    (screens/layout.module.css). */
 .shotTrack[data-exporting="true"] {
   pointer-events: none;
@@ -264,10 +211,6 @@
    here are a 1023 wide and a 799 high window. The low window comes last, so
    it wins when both hold. */
 @container venus (max-width: 1021px) {
-  .music,
-  .shotTrack {
-    --music-height: 48px;
-  }
   /* The tool row's part name, times and count give way (the prototype's
      .toolname); M6-3's parts (data-parts) join it. */
   .tools {
@@ -279,12 +222,8 @@
 }
 
 @container venus (max-height: 748px) {
-  .music,
-  .shotTrack {
-    --music-height: 36px;
-  }
   .column {
-    grid-template-rows: var(--music-height) 12px 72px;
+    grid-template-rows: 12px 72px;
   }
 }
 

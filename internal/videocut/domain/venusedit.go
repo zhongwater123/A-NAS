@@ -577,6 +577,7 @@ func (t *VenusTimeline) reorder(edit VenusEdit) ([]int, []int, error) {
 	pour(toA, slotsA)
 	slices.Sort(unfilled)
 	t.Parts[a-1].Label, t.Parts[b-1].Label = t.Parts[b-1].Label, t.Parts[a-1].Label
+	t.Parts[a-1].Summary, t.Parts[b-1].Summary = t.Parts[b-1].Summary, t.Parts[a-1].Summary
 	var changed []int
 	for _, i := range append(slotsA, slotsB...) {
 		changed = append(changed, i+1)
