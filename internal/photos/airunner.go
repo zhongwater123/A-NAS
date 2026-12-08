@@ -776,6 +776,13 @@ ON CONFLICT(object_id, derivation) DO NOTHING`, now, now, petsDerivation, info.A
 			return err
 		}
 	}
+	// What last described the cards, read before the reader below is
+	// recorded: a record from before #952 names only the reader, and once
+	// the new reader is recorded it would say the describer had not changed.
+	lastDescriber := ""
+	if info.Describer != "" && describer != info.Describer {
+		lastDescriber = lib.workerRecord().describer()
+	}
 	if info.OCR != "" && reader != info.OCR {
 		// A reader the photo service has not seen before also tries the
 		// photos the last one failed to read.
@@ -795,7 +802,7 @@ ON CONFLICT(object_id, derivation) DO NOTHING`, now, now, petsDerivation, info.A
 		// to, the cards that failed under another release among them
 		// (staleFailure). A new describer also starts the failed jobs over.
 		record := lib.workerRecord()
-		if err := lib.queueMissingDescriptions(ctx, lib.db, info.Describer, record.describer() != info.Describer, referencedObjects); err != nil {
+		if err := lib.queueMissingDescriptions(ctx, lib.db, info.Describer, lastDescriber != info.Describer, referencedObjects); err != nil {
 			return err
 		}
 		if record.Describer != info.Describer {

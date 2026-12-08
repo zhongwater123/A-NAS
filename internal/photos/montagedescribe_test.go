@@ -789,6 +789,46 @@ func TestAFailedDescriptionJobWaitsForANewReaderNotARestart(t *testing.T) {
 	}
 }
 
+// A record of the Worker's models from before the describer was kept apart
+// (#952) names only the reader: a new reader still tries the failed
+// description jobs again, though it is recorded as the reader first.
+func TestANewReaderTriesTheFailedDescriptionsOfARecordWithoutADescriber(t *testing.T) {
+	f := newDescribeFixture(t)
+	if _, err := catalog(t, f.root).Exec("UPDATE jobs SET state = 'failed', attempts = 3, error_class = 'io' WHERE derivation = ?", describeJob); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(f.root, "ai-worker.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	if record["describer"] != "reader-1" || record["reader"] != "reader-1" {
+		t.Fatalf("ai-worker.json = %s", data)
+	}
+	delete(record, "describer")
+	if data, err = json.Marshal(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f.embedder.mu.Lock()
+	f.embedder.model = "reader-2"
+	f.embedder.mu.Unlock()
+	f.restart(t)
+	if rounds := processAI(t, f.service, f.embedder, f.gate); rounds != 2 || f.montageJobs(t) != 0 {
+		t.Fatalf("with a new reader: %d rounds, %d montage jobs left", rounds, f.montageJobs(t))
+	}
+	if stored := f.descriptions(t); len(stored) != 2 || !strings.HasPrefix(stored[0].identity, "reader-2|") {
+		t.Fatalf("stored with the new reader = %+v", stored)
+	}
+}
+
 // A description the number filter cannot read is that card's failure: the
 // video's other cards are described.
 func TestADescriptionTheNumberFilterCannotReadLeavesTheOthers(t *testing.T) {
