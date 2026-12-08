@@ -29,9 +29,9 @@ export function useThread(shareId: string, recipientId: string, visible = true) 
   const key = threadKey(shareId, recipientId);
   const thread = useQuery({
     queryKey: key,
-    // Each read asks only for what came after the last message held. With
-    // nothing new the list is equal to the last, which the query keeps, so
-    // nothing renders again.
+    // Messages are append-only. Keep the cached list on an idle poll and
+    // reuse its message objects on append, without a full history comparison.
+    structuralSharing: false,
     queryFn: async ({ signal }) => {
       const previous = queries.getQueryData<Message[]>(key) ?? noMessages;
       const collected: Message[] = [];
@@ -43,7 +43,7 @@ export function useThread(shareId: string, recipientId: string, visible = true) 
         if (page.length < 100 || !fresh.length) break;
         after = fresh[fresh.length - 1].id;
       }
-      return [...previous, ...collected];
+      return collected.length ? previous.concat(collected) : previous;
     },
     enabled: Boolean(recipientId) && visible,
     refetchInterval: pollInterval,
@@ -181,7 +181,7 @@ export function Conversation({
   const otherId = sender ? recipientId : share.sender.id;
   const otherName = sender ? nameOf(people, recipientId) : nameOf(people, share.sender.id, share.sender.username);
   const otherRead = sender ? contact?.readThrough : contact?.senderReadThrough;
-  const lastOwn = [...messages].reverse().find((message) => message.sender.id === context.userId);
+  const lastOwn = messages.findLast((message) => message.sender.id === context.userId);
   const state = sender && contact ? receipt(contact) : undefined;
   const error = thread.error || readError || sendError;
   return (
