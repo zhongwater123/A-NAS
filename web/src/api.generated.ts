@@ -15485,8 +15485,10 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspacePageSummary"];
                 };
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
     };
@@ -15689,6 +15691,7 @@ export interface operations {
             400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
         };
     };
     clearWorkspaceViewing: {
@@ -15741,8 +15744,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
     };

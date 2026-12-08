@@ -15,7 +15,6 @@ PATCH /api/v1/photos/assets/{assetId} 404 undeclared status
 PATCH /api/v1/photos/assets/{assetId} 422 undeclared status
 PATCH /api/v1/photos/directories/{directoryId} 404 undeclared status
 PATCH /api/v1/photos/directories/{directoryId} 422 undeclared status
-PATCH /api/v1/workspace/pages/{pageId} 413 undeclared status
 POST /api/v1/modules/scoring/admin/batches 413 undeclared status
 POST /api/v1/montage/projects 404 undeclared status
 POST /api/v1/music/playlists/{playlistId}/tracks 422 undeclared status
@@ -29,5 +28,3 @@ POST /api/v1/snapshots/{snapshotId}/restore 404 undeclared status
 POST /api/v1/storage/plans 404 undeclared status
 POST /api/v1/storage/plans/{planId}/confirm 404 undeclared status
 POST /api/v1/storage/plans/{planId}/execute 404 undeclared status
-PUT /api/v1/workspace/selection 400 undeclared status
-PUT /api/v1/workspace/viewing 413 undeclared status

@@ -47,8 +47,10 @@
           schema: { type: object, additionalProperties: false, required: [title], properties: { title: { type: string } } }
     responses:
       "200": { description: The renamed page, content: { application/json: { schema: { $ref: "../components/workspace.yaml#/schemas/WorkspacePageSummary" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
   delete:
     operationId: deleteWorkspacePage
@@ -146,6 +148,7 @@
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/workspace/viewing/{tab}:
   parameters: [{ name: tab, in: path, required: true, schema: { type: string }, description: The tab's name as it reported itself }]
   delete:
@@ -166,8 +169,10 @@
     requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/workspace.yaml#/schemas/WorkspaceSelection" } } } }
     responses:
       "204": { description: Recorded }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
   delete:
     operationId: clearWorkspaceSelection

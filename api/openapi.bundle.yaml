@@ -4540,9 +4540,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspacePageSummary'
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '413':
           $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
@@ -4726,6 +4730,8 @@ paths:
           $ref: '#/components/responses/ProductError'
         '404':
           $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
   /api/v1/workspace/viewing/{tab}:
     parameters:
       - name: tab
@@ -4769,9 +4775,13 @@ paths:
       responses:
         '204':
           description: Recorded
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '413':
           $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
