@@ -122,3 +122,21 @@
 - 共享测试镜像、Docker 数据和构建缓存都占热盘；不要长期保留不用的镜像/构建缓存。
 - 大任务并发会把 load 打满，影响其他人的门禁和 SSH 体验；一律走排队机制。
 - 服务器无 per-user 内存硬上限，采用预抢占（systemd-oomd / 低优先级 slice）；因此更需要主动控制大任务。
+
+## 依赖缓存共享
+
+服务器提供 `/srv/cache` 作为全员共享的依赖下载缓存（属组 `anas-devs`，setgid + 默认 ACL，所有新会话自动生效）：
+
+| 缓存 | 路径 | 说明 |
+|---|---|---|
+| Go module | `/srv/cache/go-mod` | `GOMODCACHE`，跨用户复用已下载模块 |
+| npm | `/srv/cache/npm` | `npm_config_cache`，共享 tarball 缓存 |
+| uv | `/srv/cache/uv` | `UV_CACHE_DIR` |
+| pip | `/srv/cache/pip` | `PIP_CACHE_DIR` |
+
+- `GOFLAGS` 追加 `-modcacherw`，保证多用户写入共享模块缓存。
+- **`GOCACHE` 仍按用户独立**：Go 测试缓存可能依赖用户环境，先不跨用户共享。
+- **`node_modules` 仍按 checkout 独立**：共享的是 npm tarball 缓存，不是安装树。
+- 不要删除 `/srv/cache` 下的内容；共享缓存超过约 8G 时应报告管理员清理。
+- 旧的 per-user 缓存（如 `~/go/pkg/mod`、`~/.npm`）确认共享缓存已工作后可手动清理，释放磁盘。
+- 运行 `anas-doctor` 可查看当前共享缓存大小。
