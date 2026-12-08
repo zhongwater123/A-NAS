@@ -26,3 +26,40 @@ func TestBreakRunsKeepsAVideoToThreeInARow(t *testing.T) {
 		}
 	}
 }
+
+func TestSeparatingSourceWindowsKeepsRunsAndReservesStarredFootage(t *testing.T) {
+	in := VenusFillInput{Videos: map[string]VenusFillVideo{
+		"A": {Duration: 30}, "B": {Duration: 3}, "C": {Duration: 3}, "D": {Duration: 20},
+	}, Starred: []string{"C"}}
+	var shots []VenusShot
+	var slots []VenusMusicSlot
+	var clips []venusClip
+	byBeat := map[string]venusClip{}
+	addClip := func(beat, video string, from float64) {
+		c := venusClip{beat: beat, video: video, start: from, end: from + 3, order: len(clips)}
+		clips = append(clips, c)
+		byBeat[beat] = c
+	}
+	// The third shot must move. The first alternative would produce four
+	// A shots in a row, the second would take the future star's only 3 s.
+	addClip("a-spare", "A", 12)
+	addClip("c-spare", "C", 0)
+	addClip("d-spare", "D", 3)
+	for i, video := range []string{"B", "A", "B", "A", "A", "C"} {
+		from := float64(0)
+		if video == "A" {
+			from = float64(i * 2)
+		}
+		beat := string(rune('a' + i))
+		addClip(beat, video, from)
+		start := float64(i * 3)
+		slots = append(slots, VenusMusicSlot{Start: start, End: start + 3})
+		shots = append(shots, VenusShot{Slot: i + 1, Part: 1, Start: start, End: start + 3, Beat: beat,
+			AssetID: video, From: from, To: from + 3, Speed: 1, SourceDuration: in.Videos[video].Duration})
+	}
+	in.Music.Parts = []VenusMusicPart{{Slots: slots}}
+	in.separateWindows(shots, clips, byBeat, make([]*VenusFillPicture, len(shots)))
+	if shots[2].AssetID != "D" || shots[5].AssetID != "C" || shots[5].From != 0 {
+		t.Fatalf("replacement lost run or star: %+v", shots)
+	}
+}

@@ -228,27 +228,40 @@ func VenusFill(in VenusFillInput) (VenusFilled, error) {
 // try another moment of the same beat or another suitable catalog beat.
 func (in VenusFillInput) separateWindows(shots []VenusShot, clips []venusClip, byBeat map[string]venusClip, owners []*VenusFillPicture) {
 	count := map[string]int{}
-	for _, shot := range shots {
+	order := make([]int, 0, len(shots))
+	for i, shot := range shots {
 		count[shot.Beat]++
+		if slices.Contains(in.Starred, shot.AssetID) {
+			order = append(order, i)
+		}
 	}
 	for i, shot := range shots {
-		if !overlapsFootage(shot, shots[:i]) {
+		if !slices.Contains(in.Starred, shot.AssetID) {
+			order = append(order, i)
+		}
+	}
+	var occupied []VenusShot
+	for _, i := range order {
+		shot := shots[i]
+		if !overlapsFootage(shot, occupied) {
+			occupied = append(occupied, shot)
 			continue
 		}
 		clip := byBeat[shot.Beat]
-		if moved, ok := freeWindow(shot, clip.start, clip.end, shots[:i]); ok {
+		if moved, ok := freeWindow(shot, clip.start, clip.end, occupied); ok {
 			shots[i] = moved
+			occupied = append(occupied, moved)
 			continue
 		}
 		for _, other := range in.orderOf(owners[i], clips, byBeat) {
 			if (len(clips) >= len(shots) && count[other.beat] > 0) ||
-				(slices.Contains(in.Starred, shot.AssetID) && other.video != shot.AssetID) {
+				(other.video != shot.AssetID && (slices.Contains(in.Starred, shot.AssetID) || makesLongRun(shots, i, other.video))) {
 				continue
 			}
 			next := in.shot(shot.Part-1, i, other)
-			if overlapsFootage(next, shots[:i]) {
+			if overlapsFootage(next, occupied) {
 				var ok bool
-				next, ok = freeWindow(next, other.start, other.end, shots[:i])
+				next, ok = freeWindow(next, other.start, other.end, occupied)
 				if !ok {
 					continue
 				}
@@ -260,10 +273,22 @@ func (in VenusFillInput) separateWindows(shots []VenusShot, clips []venusClip, b
 		}
 		// Short beats may need frames outside their own span. The existing
 		// whole-source fallback can still fill the slot without replay.
-		if overlapsFootage(shots[i], shots[:i]) {
-			shots[i] = apart(shot, shots[:i])
+		if overlapsFootage(shots[i], occupied) {
+			shots[i] = apart(shot, occupied)
 		}
+		occupied = append(occupied, shots[i])
 	}
+}
+
+func makesLongRun(shots []VenusShot, i int, video string) bool {
+	run := 1
+	for j := i - 1; j >= 0 && shots[j].AssetID == video; j-- {
+		run++
+	}
+	for j := i + 1; j < len(shots) && shots[j].AssetID == video; j++ {
+		run++
+	}
+	return run > venusRun
 }
 
 // owners are each slot's picture, from 0 over the film, by the slot's
