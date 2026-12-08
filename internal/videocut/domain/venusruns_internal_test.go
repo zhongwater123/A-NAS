@@ -110,6 +110,28 @@ func TestSeparatingSourceWindowsCanMoveALaterReservationToAvoidRepeats(t *testin
 	}
 }
 
+func TestRepeatedShotCountCountsBothSidesOnce(t *testing.T) {
+	chain := []VenusShot{
+		{AssetID: "A", From: 0, To: 2},
+		{AssetID: "A", From: 1, To: 3},
+		{AssetID: "A", From: 2, To: 4},
+	}
+	shared := []VenusShot{
+		{AssetID: "A", From: 0, To: 1},
+		{AssetID: "A", From: 1, To: 2},
+		{AssetID: "A", From: 2, To: 3},
+		{AssetID: "B", From: 0, To: 3},
+		{AssetID: "A", From: 3, To: 4},
+		{AssetID: "A", From: 0.5, To: 2.5},
+	}
+	if count := repeatedShotCount(chain); count != 3 {
+		t.Fatalf("overlap chain: got %d shots, want 3", count)
+	}
+	if count := repeatedShotCount(shared); count != 4 {
+		t.Fatalf("shared overlap: got %d shots, want 4", count)
+	}
+}
+
 func TestSeparatingSourceWindowsPacksFragmentedFootage(t *testing.T) {
 	shots := []VenusShot{
 		{Slot: 1, AssetID: "A", Beat: "a1", From: 1, To: 3, SourceDuration: 8},

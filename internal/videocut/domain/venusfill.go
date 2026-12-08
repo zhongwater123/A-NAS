@@ -243,7 +243,7 @@ func (in VenusFillInput) separateWindows(shots []VenusShot, clips []venusClip, b
 func repeatedShotCount(shots []VenusShot) int {
 	count := 0
 	for i, shot := range shots {
-		if overlapsFootage(shot, shots[:i]) {
+		if overlapsFootage(shot, shots[:i]) || overlapsFootage(shot, shots[i+1:]) {
 			count++
 		}
 	}
