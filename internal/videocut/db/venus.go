@@ -32,6 +32,9 @@ type VenusProjectRow struct {
 	// round of its latest job stopped short (rounds.failure) for the job's
 	// current planning epoch; "" for none. Read, never written.
 	LastRoundFailure string
+	// LegacyBusyError is the last job's error for projects saved as busy
+	// before a planning failure had its own reason.
+	LegacyBusyError string
 	// BackfillFailingSince is since when the photo library could not be
 	// asked for its old videos' content, while generating waits for it (J1).
 	BackfillFailingSince *time.Time
@@ -128,7 +131,10 @@ const venusProjectColumns = "id, owner_user_id, name, state, settings_json, repo
 	// failed (LastRoundFailure). The queries name the project p.
 	"CASE WHEN p.state = 'failed' THEN (SELECT r.failure FROM rounds r JOIN jobs j ON j.id = r.job_id " +
 	"WHERE j.id = (SELECT l.id FROM jobs l WHERE l.venus_project_id = p.id ORDER BY l.created_at DESC, l.id DESC LIMIT 1) " +
-	"AND r.epoch = j.plan_epoch ORDER BY r.claimed_at DESC, r.id DESC LIMIT 1) END"
+	"AND r.epoch = j.plan_epoch ORDER BY r.claimed_at DESC, r.id DESC LIMIT 1) END, " +
+	"CASE WHEN p.state = 'failed' AND p.failure_step = 'generate' AND p.failure_reason = 'busy' THEN " +
+	"(SELECT CASE WHEN j.state = 'failed' THEN j.error END FROM jobs j WHERE j.venus_project_id = p.id " +
+	"ORDER BY j.created_at DESC, j.id DESC LIMIT 1) END"
 
 func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, error) {
 	var row VenusProjectRow
@@ -137,12 +143,12 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	var requested, started, failed, exported sql.NullString
 	var filled, slots, estimate, estimateFirst, size sql.NullInt64
 	var duration, played sql.NullFloat64
-	var lastRound sql.NullString
+	var lastRound, legacyBusyError sql.NullString
 	dest := append([]any{&row.ID, &row.Owner, &row.Name, &row.State, &row.Settings, &reported, &created, &updated, &row.GrantID,
 		&queued, &row.FailureStep, &row.FailureReason, &row.FailureRetries, &failing, &filled, &slots, &row.FewAssets, &row.StarredLeftOut,
 		&uploadStarted, &estimate, &estimateAt, &estimateFirst, &estimateStarted, &row.Tag, &resumed,
 		&requested, &started, &row.ExportDone, &row.ExportTotal, &row.ExportFailureReason, &failed, &row.ExportFailures,
-		&exported, &size, &duration, &played, &lastRound}, extra...)
+		&exported, &size, &duration, &played, &lastRound, &legacyBusyError}, extra...)
 	if err := scan(dest...); err != nil {
 		return VenusProjectRow{}, err
 	}
@@ -166,6 +172,7 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 		row.FilledSlots, row.TotalSlots = &f, &s
 	}
 	row.LastRoundFailure = lastRound.String
+	row.LegacyBusyError = legacyBusyError.String
 	row.Reported, row.Created, row.Updated = timeOrZero(reported), timeOrZero(created), timeOrZero(updated)
 	row.QueuedAt, row.BackfillFailingSince = timeOrNil(queued), timeOrNil(failing)
 	return row, nil

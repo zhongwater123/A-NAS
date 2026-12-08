@@ -188,9 +188,9 @@ describe("生成失败 (M5-3)", () => {
     expect(bar(messages.makingBars.upload)).toHaveAttribute("aria-valuetext", "1 / 1");
     expect(fake.project(id).state).toBe("generating");
 
-    // The second failure: still no word of contacting us.
-    fake.fail(id, "generate", "service_down");
-    expect(await screen.findByText(messages.makingFailed(messages.failure.service_down))).toBeInTheDocument();
+    // Planning failure has its own reason and can still be retried.
+    fake.fail(id, "generate", "planning_failed");
+    expect(await screen.findByText(messages.makingFailed(messages.failure.planning_failed))).toBeInTheDocument();
     expect(screen.queryByText(messages.tooManyRetries)).toBeNull();
     expect(screen.queryByRole("button", { name: BACK_TO_PREPARE })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: messages.retry }));

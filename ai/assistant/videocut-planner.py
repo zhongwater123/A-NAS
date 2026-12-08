@@ -10,7 +10,7 @@ INTERVAL seconds it gives one member with a job waiting for a plan a round, one 
    X-A-NAS-Account, which the VideoCut service hears from root alone.
 3. Converse: Hermes's own login (/auth/password-login, the instance's secret as the member's password) on the socket
    of the member's planning instance (PLAN_SOCKETS/<account>.sock, which starts it), then Hermes's JSON-RPC on /api/ws:
-   client.capabilities, session.create, session.title ("剪辑规划 · <project>"), the round reported started with the
+   client.capabilities, session.create, session.title (project and round), the round reported started with the
    conversation's stored id, and prompt.submit with the fixed template (PROMPTS/<template>.md) filled with the claim's
    checked ids, token and target seconds only. The planning instance gives the model the videocut, memory and skill
    tools alone.
@@ -293,7 +293,8 @@ def prompt(claim):
                                               token=claim["attemptToken"], target=target)
     project = claim.get("project") if isinstance(claim.get("project"), str) else ""
     project = "".join(ch for ch in project if ch.isprintable()).strip()[:60] or "未命名项目"
-    return filled, TITLE + project
+    # Hermes keeps the previous rounds in history and requires unique titles.
+    return filled, f"{TITLE}{project} · {claim['roundId'].removeprefix('round:')}"
 
 
 def login(account):

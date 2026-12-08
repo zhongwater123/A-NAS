@@ -262,14 +262,38 @@ func TestTheTimeTheServiceWasStoppedIsNotWaiting(t *testing.T) {
 	}
 }
 
-// The planning's rounds ran out: the project fails as busy (决策 1).
-func TestPlanningThatFailsFailsTheProjectAsBusy(t *testing.T) {
+// The planning's rounds ran out: distinguish this from a busy service.
+func TestPlanningThatFailsFailsTheProjectAsPlanningFailed(t *testing.T) {
 	v := &vnas{state: "failed"}
 	e := newVenusJobEnvWith(t, v, &compute{})
 	project := e.generating("k", "a.mov")
 	e.sweepAfter(time.Second)
-	if failed := e.runVenus(project.ID); failed.Failure == nil || *failed.Failure != (domain.VenusFailure{Step: "generate", Reason: "busy"}) {
+	if failed := e.runVenus(project.ID); failed.Failure == nil || *failed.Failure != (domain.VenusFailure{Step: "generate", Reason: "planning_failed"}) {
 		t.Fatalf("failed: %s %+v", failed.State, failed.Failure)
+	}
+}
+
+func TestLegacyPlanningFailureUsesThePlanningReasonInListAndDetail(t *testing.T) {
+	e := newVenusJobEnvWith(t, &vnas{state: "failed"}, &compute{})
+	project := e.generating("k", "a.mov")
+	e.sweepAfter(time.Second)
+	e.runVenus(project.ID)
+	job, _ := e.venusJob(project.ID)
+	e.store.Exec(t, "UPDATE venus_projects SET failure_reason = 'busy' WHERE id = ?", project.ID)
+	for _, c := range []struct{ saved, reason string }{
+		{"规划试了 3 轮都没有完成：没有交回规划", "planning_failed"},
+		{"render service busy", "busy"},
+	} {
+		e.store.Exec(t, "UPDATE jobs SET error = ? WHERE id = ?", c.saved, job)
+		detail := e.project("user:alice", project.ID)
+		if detail.Failure == nil || detail.Failure.Reason != c.reason {
+			t.Fatalf("saved %q: detail failure %+v, want %q", c.saved, detail.Failure, c.reason)
+		}
+		list, err := e.store.VenusProjects(t.Context(), "user:alice")
+		index := slices.IndexFunc(list, func(summary domain.VenusSummary) bool { return summary.ID == project.ID })
+		if err != nil || index == -1 || list[index].Failure == nil || list[index].Failure.Reason != c.reason {
+			t.Fatalf("saved %q: list %+v, err %v, want %q", c.saved, list, err, c.reason)
+		}
 	}
 }
 

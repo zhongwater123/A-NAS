@@ -18,7 +18,7 @@ Every answer is a result, never an error (is_error stays false): Hermes counts e
 which after three in a row makes the server unreachable for a minute, and a refused answer is for the model to
 correct. Its status says what happened: accepted, rejected (with reasons), outline_first, next_plan, cancelled, round_over,
 not_found or unavailable. The server is the SDK's low-level one, as the companion's: the arguments reach the
-VideoCut as the model wrote them, and it answers a wrong one as rejected.
+VideoCut for validation. A planning job ID written without its prefix is restored before the call.
 """
 
 import contextlib
@@ -196,6 +196,9 @@ def call(tool: str, arguments: dict | None) -> CallToolResult:
         return CallToolResult(content=[TextContent(type="text", text=cut_line(data))], structured_content=data, is_error=False)
     route, _read_only, _description, properties = TOOLS[tool]
     body = {key: arguments.get(key) for key in properties if arguments.get(key) is not None}
+    job = body.get("jobId")
+    if isinstance(job, str) and re.fullmatch(r"[A-Z2-7]{26}", job):
+        body["jobId"] = f"job:{job}"
     if isinstance(body.get("answer"), str):
         # A model may write the answer as a JSON string: it is the same answer.
         with contextlib.suppress(ValueError):

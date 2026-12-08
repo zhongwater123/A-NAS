@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
@@ -218,6 +219,9 @@ func venusSummary(row db.VenusProjectRow, counts db.VenusCounts, now time.Time) 
 	// Why it failed, while it is failed (#852).
 	if summary.State == domain.VenusFailed && row.FailureReason != "" {
 		summary.Failure = &domain.VenusFailure{Step: row.FailureStep, Reason: row.FailureReason, Retries: row.FailureRetries}
+		if row.FailureReason == VenusBusy && strings.HasPrefix(row.LegacyBusyError, planFailurePrefix) {
+			summary.Failure.Reason = VenusPlanFailed
+		}
 		// Failed as service_down because DeepSeek refused VNAS's key: the
 		// page says an administrator mends it (#952 P0-9).
 		if row.FailureReason == VenusServiceDown && row.LastRoundFailure == failureKeyRefused {

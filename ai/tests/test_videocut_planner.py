@@ -74,9 +74,10 @@ class ScriptedHermes:
     """In place of the planning instance's /api/ws: answers each call, and for the prompt sends the events a turn
     would; turn(ws, message) may replace that."""
 
-    def __init__(self, test, turn=None, failing=()):
+    def __init__(self, test, turn=None, failing=(), titles=None):
         self.test, self.inbox, self.sent = test, asyncio.Queue(), []
         self.failing, self.turn = set(failing), turn or self.complete
+        self.titles = titles
         self.push({"method": "event", "params": {"type": "gateway.ready"}})
 
     def push(self, message):
@@ -105,6 +106,11 @@ class ScriptedHermes:
             return  # the client's answer to a request of the server's
         if method in self.failing:
             return self.push({"id": message["id"], "error": {"code": 4002, "message": "unknown method"}})
+        if method == "session.title" and self.titles is not None:
+            title = message["params"]["title"]
+            if title in self.titles:
+                return self.push({"id": message["id"], "error": {"code": 4022, "message": "Title is already in use"}})
+            self.titles.add(title)
         result = {"session.create": {"session_id": "s1", "stored_session_id": "20261120_120000_abcdef"}}.get(method, {})
         self.push({"id": message["id"], "result": result})
         if method == "prompt.submit":
@@ -149,12 +155,13 @@ class PlannerTests(unittest.TestCase):
         self.login_status = 200
         # Each conversation is a connection of its own, scripted with turn and failing.
         self.turn, self.failing = None, set()
+        self.titles = None
         self.hermes = ScriptedHermes(self)
         self.connected, self.said = [], []
 
         async def connect(account, token):
             self.connected.append((account, token))
-            self.hermes = ScriptedHermes(self, self.turn, self.failing)
+            self.hermes = ScriptedHermes(self, self.turn, self.failing, self.titles)
             return planner.Hermes(self.hermes)
 
         for p in (patch.object(planner, "active_account", lambda account: account != "carol"),
@@ -218,7 +225,8 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(len(logins), 1)
         self.assertEqual(self.connected, [("alice", "access-token")])
         self.assertEqual(self.hermes.calls("client.capabilities")[0]["params"], {"server_requests": True})
-        self.assertEqual(self.hermes.calls("session.title")[0]["params"], {"session_id": "s1", "title": "剪辑规划 · 海边"})
+        self.assertEqual(self.hermes.calls("session.title")[0]["params"],
+                         {"session_id": "s1", "title": "剪辑规划 · 海边 · " + "A" * 26})
         self.assertEqual(self.started, [{"runRef": "20261120_120000_abcdef"}])
         text = self.hermes.calls("prompt.submit")[0]["params"]["text"]
         self.assertIn(JOB, text)
@@ -232,6 +240,24 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(self.ended, [{"result": "complete", "outcome": "complete"}])
         self.assertEqual(self.abandoned, [])
         self.assertEqual(list(self.counts().values()), [1])
+
+    def test_retry_sends_its_prompt_with_the_failed_round_still_in_hermes_history(self):
+        self.member("alice")
+        self.instance()
+        self.titles = set()
+        self.turn = lambda ws: ws.event("message.complete", {"status": "error", "error": "no planning answer"})
+        driver = planner.Planner()
+        driver.cycle(self.now)
+        self.assertEqual(self.ended[0]["result"], "error")
+        self.assertEqual(self.titles, {"剪辑规划 · 海边 · " + "A" * 26})
+
+        self.claim["roundId"] = "round:" + "B" * 26
+        self.turn = None
+        driver.cycle(self.now)
+        self.assertEqual(self.abandoned, [])
+        self.assertEqual([round_["result"] for round_ in self.ended], ["error", "complete"])
+        self.assertIn(self.claim["roundId"], self.hermes.calls("prompt.submit")[0]["params"]["text"])
+        self.assertIn("剪辑规划 · 海边 · " + "B" * 26, self.titles)
 
     def test_without_a_marker_grant_rounds_left_secret_or_an_account_in_use_nothing_is_claimed(self):
         self.member("alice", issued=self.now - 8 * 24 * 3600)

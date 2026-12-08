@@ -95,7 +95,7 @@
 | 素材在相册被删（`asset_missing`）、进回收站（`WaitTrashed`） | 停下等成员 / 一直等 | 跳过、计数；`checkAssets` 每步开始前和运行中每 10 分钟的检查也这样处理，见[失败路径](#失败路径) |
 | 目录为空、可用片段不够（`no_usable_footage`） | 停下等成员 | 失败 `too_few_assets` |
 | 缺本地模型（`model_unavailable`）、空间不足（`storage_full`） | 停下等成员 | 失败 `service_down` |
-| 规划交回未知或不合格（`vnas_unknown`、`plan_invalid`、`plan_error`） | 停下等成员 | 按一轮没交回计，自动重来；3 轮后失败 `busy` |
+| 规划交回未知或不合格（`vnas_unknown`、`plan_invalid`、`plan_error`） | 停下等成员 | 按一轮没交回计，自动重来；3 轮后失败 `planning_failed` |
 | 歌不可用（`music_invalid`） | 停下等成员 | 见决策 2 |
 | 等 VNAS：没有规划授权（`DetailVNASOff`）、授权过期、10 分钟没人接手、连不上（按 2、4、8 分钟退避，最多隔 15 分钟） | 一直等（`WaitVNAS`，不计次，没有上限） | 照样等，但累计满 15 分钟就失败 `service_down`（决定记录 U1） |
 
@@ -111,7 +111,7 @@
 |---|---|---|
 | `queued`、`running`、`waiting` | 生成中 | — |
 | `done`（`arrange` 写完时间线） | 已完成 | — |
-| 规划 3 轮没有交回，含交回未知或不合格（`plan_failed`） | 失败 | `generate`，`busy` |
+| 规划 3 轮没有交回，含交回未知或不合格（`plan_failed`） | 失败 | `generate`，`planning_failed` |
 | 可重试故障用完（Worker 退出、超时等） | 失败 | `generate`，`busy` |
 | 等 VNAS（没授权、没人接、连不上）累计 15 分钟 | 失败 | `generate`，`service_down` |
 | 相册连不上累计 15 分钟（用户 12-05 定） | 失败 | `generate`，`service_down` |
@@ -302,7 +302,7 @@ PRD 3.1：每个卡位 6 到 8 个，不含已在片中的同一片段与黑名�
 | 计算 Worker 暂时不可用 | 任意步骤 | 首版的可重试故障，3 次后失败 `busy` |
 | 相册连不上，或回答暂不可用、成员已停用（首版的 `WaitPhotos`） | 分析步骤、`checkAssets` | 等待，不计次；和等 VNAS 一样按累计时间算（`jobs.photos_waited`、`photos_since`），累计满 15 分钟失败 `service_down`（用户 12-05 定，代码评审第 1 轮 S1）。运行中每 10 分钟的检查查不通不打断正在跑的步骤 |
 | VNAS 没开、没人接、连不上 | `pick`、`shots` | 等待，累计满 15 分钟失败 `service_down` |
-| 规划 3 轮没有交回，或交回未知、不合格 | `pick`、`shots` | 每次按一轮计，自动重来；3 轮后失败 `busy` |
+| 规划 3 轮没有交回，或交回未知、不合格 | `pick`、`shots` | 每次按一轮计，自动重来；3 轮后失败 `planning_failed` |
 | 结构自检不通过 | `arrange` | 失败 `busy`，记日志 |
 | 连续失败 3 次起 | 写失败时 | 记警告日志 |
 | 服务在两步之间重启 | 启动时 | 首版：从第一个没完成的步骤接着做 |
