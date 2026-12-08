@@ -4,6 +4,7 @@
 
 ## 索引
 
+- [2026-12-08：剪辑中心在不同节拍播放了重叠画面，用完节拍后候选全空](2026-12-08-videocut-source-windows.md)
 - [2026-12-06：向量索引的就绪脚本把启动中的 Qdrant 当成已退出](2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md)
 - [2026-12-02：伙伴的透明视频盖住毛玻璃时出现亮带](2026-12-02-companion-light-band-over-blur.md)
 - [2026-12-01：agent 开着的 MCP 监听流让共享工作区服务停止时等满 15 秒，并以失败退出](2026-12-01-workspace-stop-held-by-mcp-listen-streams.md)

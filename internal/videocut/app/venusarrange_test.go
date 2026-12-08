@@ -92,7 +92,12 @@ func TestTheTimelineKeepsEachSlotsCandidates(t *testing.T) {
 		}
 		some += len(list)
 		for _, c := range list {
-			if inFilm[c.Beat] || c.Slot != n+1 || c.Start != timeline.Shots[n].Start || c.End != timeline.Shots[n].End {
+			for _, shot := range timeline.Shots {
+				if c.AssetID == shot.AssetID && c.From < shot.To && shot.From < c.To {
+					t.Fatalf("slot %d: candidate %+v overlaps shot %+v", n+1, c, shot)
+				}
+			}
+			if c.Slot != n+1 || c.Start != timeline.Shots[n].Start || c.End != timeline.Shots[n].End {
 				t.Fatalf("slot %d: candidate %+v", n+1, c)
 			}
 		}

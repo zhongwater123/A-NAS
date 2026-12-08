@@ -133,3 +133,52 @@ func TestSearchHitsScoreTheBeatsBeneathThem(t *testing.T) {
 		t.Fatal("a mean of nothing")
 	}
 }
+
+// A film with exactly one selected beat for each of its six slots can
+// still offer unused footage from each long catalog beat. The edit API
+// must accept the very windows it offered and keep blocking overlaps as
+// edits change the saved timeline.
+func TestCandidatesFromUnusedFootageOfSelectedBeats(t *testing.T) {
+	in := fillInput(t, 40, 40, 40)
+	filled, err := domain.VenusFill(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := domain.NewVenusCandidates(in, filled.Shots, domain.VenusFound{})
+	lists := make([][]domain.VenusShot, len(filled.Shots))
+	for i := range lists {
+		lists[i] = c.For(i)
+		if len(lists[i]) != 6 {
+			t.Fatalf("slot %d: %d genuine candidates for six long selected beats", i+1, len(lists[i]))
+		}
+		for _, candidate := range lists[i] {
+			for _, played := range filled.Shots {
+				if candidate.AssetID == played.AssetID && candidate.From < played.To && played.From < candidate.To {
+					t.Fatalf("candidate %+v overlaps %+v", candidate, played)
+				}
+			}
+		}
+	}
+	timeline := domain.VenusTimelineWith(in.Music, filled.Shots, lists)
+	answer, err := timeline.CandidatesAnswer(1)
+	if err != nil || len(answer.Items) != 6 {
+		t.Fatalf("offered %+v, err %v", answer, err)
+	}
+	first := answer.Items[0]
+	for _, edit := range []domain.VenusEdit{{Kind: domain.VenusReplace, Slot: 1, Beat: first.Beat}, {Kind: domain.VenusRemove, Slot: 1}} {
+		edited, err := timeline.Edit(edit, domain.VenusSources{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		shot := edited.Timeline.Shots[0]
+		if shot.Beat != first.Beat || shot.From != first.From || shot.To != first.To {
+			t.Fatalf("offered %+v, edit played %+v", first, shot)
+		}
+		other, _ := edited.Timeline.VenusCandidates(2)
+		for _, next := range other {
+			if next.AssetID == shot.AssetID && next.From < shot.To && shot.From < next.To {
+				t.Fatalf("stale candidate %+v overlaps the edit %+v", next, shot)
+			}
+		}
+	}
+}

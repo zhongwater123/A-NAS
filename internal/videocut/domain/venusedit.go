@@ -145,7 +145,12 @@ func usable(candidates []VenusShot, film map[string]bool, blocked []string) []Ve
 			out = append(out, c)
 		}
 	}
-	slices.SortStableFunc(out, func(a, b VenusShot) int {
+	sortCandidates(out)
+	return out
+}
+
+func sortCandidates(shots []VenusShot) {
+	slices.SortStableFunc(shots, func(a, b VenusShot) int {
 		switch {
 		case a.Fitted == b.Fitted:
 			return 0
@@ -154,6 +159,20 @@ func usable(candidates []VenusShot, film map[string]bool, blocked []string) []Ve
 		}
 		return 1
 	})
+}
+
+// Candidate keys are beats, but an offered window may be a different
+// moment of a beat already used. Check against the current revision after
+// fitting it to the requested slot, including for older saved timelines.
+func (t *VenusTimeline) offered(i int) []VenusShot {
+	out := []VenusShot{}
+	for _, c := range t.Candidates[i] {
+		c = into(t.Shots[i], c)
+		if !slices.Contains(t.Blocked[i], c.Beat) && !overlapsFootage(c, t.Shots) {
+			out = append(out, c)
+		}
+	}
+	sortCandidates(out)
 	return out
 }
 
@@ -164,12 +183,8 @@ func (timeline VenusTimeline) VenusCandidates(slot int) ([]VenusShot, error) {
 	if slot < 1 || slot > len(t.Shots) {
 		return nil, ErrNotFound
 	}
-	list := usable(t.Candidates[slot-1], inFilm(t.Shots), t.Blocked[slot-1])
+	list := t.offered(slot - 1)
 	list = list[:min(len(list), VenusMaxCandidates)]
-	// Each as it would play in the slot.
-	for k := range list {
-		list[k] = into(t.Shots[slot-1], list[k])
-	}
 	return list, nil
 }
 
@@ -363,7 +378,8 @@ func (t *VenusTimeline) slotIndex(slot int) (int, error) {
 func (t *VenusTimeline) put(i int, content VenusShot) {
 	old := t.Shots[i]
 	content.Anchor = true
-	t.Candidates[i] = append([]VenusShot{asCandidate(old)}, withoutBeat(t.Candidates[i], content.Beat)...)
+	rest := slices.DeleteFunc(t.Candidates[i], func(c VenusShot) bool { return c.Beat == old.Beat || c.Beat == content.Beat })
+	t.Candidates[i] = append([]VenusShot{asCandidate(old)}, rest...)
 	t.Shots[i] = content
 }
 
@@ -376,17 +392,20 @@ func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, er
 	if edit.Beat == "" {
 		return nil, fmt.Errorf("%w: replace without a beat", ErrInvalid)
 	}
-	if inFilm(t.Shots)[edit.Beat] {
+	k := slices.IndexFunc(t.Candidates[i], func(c VenusShot) bool { return c.Beat == edit.Beat })
+	if (k < 0 || edit.At != nil) && inFilm(t.Shots)[edit.Beat] {
 		return nil, refuse(VenusBeatInFilm)
 	}
 	if slices.Contains(t.Blocked[i], edit.Beat) {
 		return nil, refuse(VenusBeatBlocked)
 	}
 	var content VenusShot
-	k := slices.IndexFunc(t.Candidates[i], func(c VenusShot) bool { return c.Beat == edit.Beat })
 	switch {
 	case k >= 0 && edit.At == nil:
 		content = into(t.Shots[i], t.Candidates[i][k])
+		if overlapsFootage(content, t.Shots) {
+			return nil, refuse(VenusBeatInFilm)
+		}
 	default:
 		source, ok := VenusSource{}, false
 		if k >= 0 {
@@ -414,7 +433,7 @@ func (t *VenusTimeline) remove(edit VenusEdit) ([]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	next := usable(t.Candidates[i], inFilm(t.Shots), t.Blocked[i])
+	next := t.offered(i)
 	if len(next) == 0 {
 		return nil, refuse(VenusNoCandidate)
 	}

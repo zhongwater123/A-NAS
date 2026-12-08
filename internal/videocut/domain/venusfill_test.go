@@ -245,3 +245,24 @@ func TestTheStructuralCheckRefusesAShotOffItsSlot(t *testing.T) {
 		t.Fatal("a shot off its slot passed")
 	}
 }
+
+func TestFillSeparatesOverlappingWindowsOfDistinctBeats(t *testing.T) {
+	in := fillInput(t, 60)
+	card := in.Cards["v1-0"]
+	card.Times = []float64{0, 1, 2, 3, 4, 5}
+	in.Cards[card.ID] = card
+	filled, err := domain.VenusFill(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips); err != nil {
+		t.Fatal(err)
+	}
+	for i, shot := range filled.Shots {
+		for _, before := range filled.Shots[:i] {
+			if before.From < shot.To && shot.From < before.To {
+				t.Fatalf("different beats play the same source frames: %+v and %+v", before, shot)
+			}
+		}
+	}
+}

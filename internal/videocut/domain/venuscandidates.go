@@ -125,22 +125,18 @@ func (c *VenusCandidates) For(n int) []VenusShot {
 	shot := c.shots[n]
 	pic := c.owners[n]
 	own, rest := c.in.tiers(pic, c.clips, c.byBeat)
-	var chosen []venusClip
+	var ranked []venusClip
 	seen := map[string]bool{}
-	add := func(clip venusClip) bool {
-		if len(chosen) == VenusCandidatesKept {
-			return false
-		}
-		if !c.inFilm[clip.beat] && !seen[clip.beat] {
+	add := func(clip venusClip) {
+		if !seen[clip.beat] {
 			seen[clip.beat] = true
-			chosen = append(chosen, clip)
+			ranked = append(ranked, clip)
 		}
-		return true
 	}
 	addBeats := func(beats []string) {
 		for _, beat := range beats {
-			if clip, ok := c.byBeat[beat]; ok && !add(clip) {
-				return
+			if clip, ok := c.byBeat[beat]; ok {
+				add(clip)
 			}
 		}
 	}
@@ -154,11 +150,32 @@ func (c *VenusCandidates) For(n int) []VenusShot {
 	for _, clip := range rest {
 		add(clip)
 	}
-	chosen = c.in.fittedLast(chosen)
-	out := make([]VenusShot, len(chosen))
-	for i, clip := range chosen {
-		out[i] = c.in.shot(shot.Part-1, n, clip)
+	out := make([]VenusShot, 0, VenusCandidatesKept)
+	occupied := slices.Clone(c.shots)
+	// Prefer unused beats. When all the beats have been selected, a long
+	// catalog beat can still contain genuinely unused footage. Keep at
+	// most one window per beat so the edit request identifies it uniquely.
+	for _, used := range []bool{false, true} {
+		for _, clip := range ranked {
+			if len(out) == VenusCandidatesKept {
+				break
+			}
+			if c.inFilm[clip.beat] != used {
+				continue
+			}
+			candidate := c.in.shot(shot.Part-1, n, clip)
+			if used || overlapsFootage(candidate, occupied) {
+				var ok bool
+				candidate, ok = freeWindow(candidate, clip.start, clip.end, occupied)
+				if !ok {
+					continue
+				}
+			}
+			out = append(out, candidate)
+			occupied = append(occupied, candidate)
+		}
 	}
+	sortCandidates(out)
 	return out
 }
 
