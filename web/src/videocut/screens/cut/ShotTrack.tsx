@@ -31,6 +31,14 @@ import styles from "./tracks.module.css";
 // A drag stops just short of the part's end, so the playhead stays in it.
 const SHORT_OF_END = 0.001;
 
+// seconds are the film's whole seconds from start up to end, the first left
+// out when it is the shot's start: the shot before labels it.
+const seconds = (start: number, end: number): number[] => {
+  const out: number[] = [];
+  for (let second = Math.ceil(start + 0.05); second < end - 0.05; second++) out.push(second);
+  return out;
+};
+
 // fractionIn is how far into shot the playhead is (0–1), or null when it is
 // in another shot; the film's end is the last shot's.
 const fractionIn = (shot: Shot, t: number, last: boolean): number | null =>
@@ -150,6 +158,17 @@ export function ShotTrack({ workId }: { workId: string }) {
                 {area && <Energy area={area} from={shot.start} to={shot.end} />}
               </div>
               <div className={styles.band} data-drag>
+                {/* The film's whole seconds, so the member can tell which second a
+                    moment is (the time code under the player says it only for the playhead). */}
+                {seconds(shot.start, shot.end).map((second) => (
+                  <span
+                    key={`s${second}`}
+                    className={styles.second}
+                    style={{ left: `${((second - shot.start) / (shot.end - shot.start)) * 100}%` }}
+                  >
+                    {clock(second)}
+                  </span>
+                ))}
                 {beats
                   ?.filter((beat) => beat >= shot.start && beat < shot.end)
                   .map((beat) => (
@@ -191,7 +210,25 @@ export function ShotTrack({ workId }: { workId: string }) {
                 // The space bar on a card plays and pauses, as anywhere on the
                 // page, and does not click it (app/shortcuts.ts; the product
                 // manager's decision of 12-04).
-                onClick={() => store.set(select(selected === shot.slot ? null : shot.slot))}
+                // A click also puts the playhead where it lands in the card, so
+                // the player shows that moment, not the shot's first frame
+                // (useFollowSelection leaves a playhead already in the shot).
+                onClick={(event) => {
+                  const box = event.currentTarget.getBoundingClientRect();
+                  const into =
+                    event.detail > 0 && box.width > 0
+                      ? Math.min(Math.max((event.clientX - box.left) / box.width, 0), 1)
+                      : 0;
+                  store.set({
+                    ...select(selected === shot.slot ? null : shot.slot),
+                    ...(into > 0
+                      ? {
+                          playhead: Math.min(shot.start + into * (shot.end - shot.start), part.end - SHORT_OF_END),
+                          placed: true,
+                        }
+                      : {}),
+                  });
+                }}
               >
                 <img className={styles.frame} src={frameURL(workId, shot.assetId, shot.from)} alt="" loading="lazy" />
                 <span className={styles.index}>{shot.slot}</span>

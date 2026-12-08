@@ -73,6 +73,19 @@
   touch-action: none;
 }
 
+/* A whole second of the film, in small print at the top of the band. */
+.second {
+  position: absolute;
+  top: 0;
+  padding-left: 2px;
+  border-left: 1px solid var(--vn-muted);
+  color: var(--vn-muted);
+  font-size: 9px;
+  line-height: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 .tick {
   position: absolute;
   bottom: 0;
