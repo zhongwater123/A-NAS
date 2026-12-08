@@ -59,6 +59,7 @@
               layout: { $ref: "../components/storage.yaml#/schemas/VolumeLayout" }
     responses:
       "201": { description: Destructive storage plan, content: { application/json: { schema: { $ref: "../components/storage.yaml#/schemas/StoragePlan" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "423": { $ref: "../components/common.yaml#/responses/ProductError" }
@@ -70,6 +71,7 @@
     requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [confirmationPhrase], properties: { confirmationPhrase: { type: string } } } } } }
     responses:
       "200": { description: Confirmed plan, content: { application/json: { schema: { $ref: "../components/storage.yaml#/schemas/StoragePlan" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "410": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/storage/plans/{planId}/execute:
   post:
@@ -85,6 +87,7 @@
     responses:
       "200": { description: Plan that ended, content: { application/json: { schema: { $ref: "../components/storage.yaml#/schemas/StoragePlan" } } } }
       "202": { description: Plan running on the Host Agent, content: { application/json: { schema: { $ref: "../components/storage.yaml#/schemas/StoragePlan" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/storage/plans/{planId}/cancel:
@@ -106,3 +109,4 @@
     parameters: [{ name: operationId, in: path, required: true, schema: { type: string } }]
     responses:
       "200": { description: Operation state, content: { application/json: { schema: { $ref: "../components/storage.yaml#/schemas/StoragePlan" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }

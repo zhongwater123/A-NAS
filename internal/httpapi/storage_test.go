@@ -56,6 +56,23 @@ func TestStoragePlansOnSeveralDisksFollowTheContract(t *testing.T) {
 	admin.do(http.MethodPost, "/api/v1/volumes/volume:other/conversion", "", nil, http.StatusNotFound)
 }
 
+func TestMissingStorageResourcesFollowTheContract(t *testing.T) {
+	for _, request := range []struct{ name, method, path, body string }{
+		{"disk", http.MethodPost, "/api/v1/storage/plans", `{"diskIds":["disk:missing"]}`},
+		{"plan to confirm", http.MethodPost, "/api/v1/storage/plans/plan:missing/confirm", `{"confirmationPhrase":"确认"}`},
+		{"plan to execute", http.MethodPost, "/api/v1/storage/plans/plan:missing/execute", "{}"},
+		{"operation status", http.MethodGet, "/api/v1/operations/plan:missing", ""},
+	} {
+		t.Run(request.name, func(t *testing.T) {
+			admin := storageAdmin(t, apiVolumeExecutor{})
+			response := admin.do(request.method, request.path, request.body, nil, http.StatusNotFound)
+			if code := answerCode(response); code != "not_found" {
+				t.Fatalf("error code = %q; want not_found", code)
+			}
+		})
+	}
+}
+
 // The Host Agent runs a plan apart from the request: execute answers 202
 // with the step, and the plan can be found again after a reload.
 func TestARunningStoragePlanFollowsTheContract(t *testing.T) {

@@ -6,11 +6,7 @@
 DELETE /api/v1/photos/assets/{assetId} 404 undeclared status
 DELETE /api/v1/photos/directories/{directoryId} 404 undeclared status
 DELETE /api/v1/photos/trash/{assetId} 404 undeclared status
-DELETE /api/v1/snapshots/{snapshotId} 404 undeclared status
 GET /api/v1/montage/notices 404 undeclared status
-GET /api/v1/operations/{operationId} 404 undeclared status
-GET /api/v1/snapshots/{snapshotId}/entries 404 undeclared status
-GET /api/v1/spaces/{spaceId}/snapshot-search 403 undeclared status
 PATCH /api/v1/photos/assets/{assetId} 404 undeclared status
 PATCH /api/v1/photos/assets/{assetId} 422 undeclared status
 PATCH /api/v1/photos/directories/{directoryId} 404 undeclared status
@@ -22,9 +18,3 @@ POST /api/v1/photos/assets/{assetId}/copies 404 undeclared status
 POST /api/v1/photos/assets/{assetId}/restore 404 undeclared status
 POST /api/v1/photos/libraries/{libraryId}/directories 404 undeclared status
 POST /api/v1/photos/libraries/{libraryId}/uploads 400 undeclared status
-POST /api/v1/snapshots/{snapshotId}/entries/{entryId}/restore 404 undeclared status
-POST /api/v1/snapshots/{snapshotId}/keep 404 undeclared status
-POST /api/v1/snapshots/{snapshotId}/restore 404 undeclared status
-POST /api/v1/storage/plans 404 undeclared status
-POST /api/v1/storage/plans/{planId}/confirm 404 undeclared status
-POST /api/v1/storage/plans/{planId}/execute 404 undeclared status

@@ -935,6 +935,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
         '422':
@@ -967,6 +969,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '410':
           $ref: '#/components/responses/ProductError'
   /api/v1/storage/plans/{planId}/execute:
@@ -990,6 +994,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
         '503':
@@ -1030,6 +1036,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/spaces:
     get:
       operationId: listSpaces
@@ -1532,6 +1540,8 @@ paths:
                   truncated:
                     type: boolean
                     description: More paths matched than were returned.
+        '403':
+          $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
   /api/v1/spaces/{spaceId}/removed-entries:
@@ -1584,6 +1594,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FileEntry'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/snapshots/{snapshotId}/entries:
@@ -1611,6 +1623,8 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/SnapshotEntry'
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/snapshots/{snapshotId}/entries/{entryId}/restore:
     post:
       operationId: restoreSnapshotEntry
@@ -1635,6 +1649,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FileEntry'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/snapshots/{snapshotId}/entries/{entryId}/content:
@@ -1677,6 +1693,8 @@ paths:
                 $ref: '#/components/schemas/Snapshot'
         '403':
           $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/snapshots/{snapshotId}:
     delete:
       operationId: deleteSnapshot
@@ -1686,6 +1704,8 @@ paths:
       responses:
         '204':
           description: Snapshot deleted
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/activity:
     get:
       operationId: listActivity

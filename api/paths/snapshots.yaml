@@ -53,6 +53,7 @@
               properties:
                 items: { type: array, items: { $ref: "../components/snapshots.yaml#/schemas/SnapshotMatch" } }
                 truncated: { type: boolean, description: More paths matched than were returned. }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/spaces/{spaceId}/removed-entries:
   get:
@@ -84,6 +85,7 @@
     requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/files.yaml#/schemas/FileDestination" } } } }
     responses:
       "201": { description: The new folder holding the snapshot's files, content: { application/json: { schema: { $ref: "../components/files.yaml#/schemas/FileEntry" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/snapshots/{snapshotId}/entries:
   get:
@@ -92,6 +94,7 @@
     parameters: [{ $ref: "../components/snapshots.yaml#/parameters/SnapshotID" }, { name: parentId, in: query, schema: { type: string } }]
     responses:
       "200": { description: Snapshot entries, content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/snapshots.yaml#/schemas/SnapshotEntry" } } } } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/snapshots/{snapshotId}/entries/{entryId}/restore:
   post:
     operationId: restoreSnapshotEntry
@@ -99,6 +102,7 @@
     requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/snapshots.yaml#/schemas/SnapshotRestore" } } } }
     responses:
       "201": { description: File or folder restored as a new entry; a folder brings everything below it, content: { application/json: { schema: { $ref: "../components/files.yaml#/schemas/FileEntry" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/snapshots/{snapshotId}/entries/{entryId}/content:
   get:
@@ -118,9 +122,11 @@
     responses:
       "200": { description: The kept snapshot, content: { application/json: { schema: { $ref: "../components/snapshots.yaml#/schemas/Snapshot" } } } }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/snapshots/{snapshotId}:
   delete:
     operationId: deleteSnapshot
     parameters: [{ $ref: "../components/snapshots.yaml#/parameters/SnapshotID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     responses:
       "204": { description: Snapshot deleted }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }

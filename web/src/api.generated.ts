@@ -11574,6 +11574,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoragePlan"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
             423: components["responses"]["ProductError"];
@@ -11607,6 +11608,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoragePlan"];
                 };
             };
+            404: components["responses"]["ProductError"];
             410: components["responses"]["ProductError"];
         };
     };
@@ -11641,6 +11643,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoragePlan"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
@@ -11691,6 +11694,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoragePlan"];
                 };
             };
+            404: components["responses"]["ProductError"];
         };
     };
     listSpaces: {
@@ -12244,6 +12248,7 @@ export interface operations {
                     };
                 };
             };
+            403: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
     };
@@ -12301,6 +12306,7 @@ export interface operations {
                     "application/json": components["schemas"]["FileEntry"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -12328,6 +12334,7 @@ export interface operations {
                     };
                 };
             };
+            404: components["responses"]["ProductError"];
         };
     };
     restoreSnapshotEntry: {
@@ -12357,6 +12364,7 @@ export interface operations {
                     "application/json": components["schemas"]["FileEntry"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -12408,6 +12416,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
         };
     };
     deleteSnapshot: {
@@ -12430,6 +12439,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: components["responses"]["ProductError"];
         };
     };
     listActivity: {
