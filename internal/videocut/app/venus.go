@@ -218,6 +218,11 @@ func venusSummary(row db.VenusProjectRow, counts db.VenusCounts, now time.Time) 
 	// Why it failed, while it is failed (#852).
 	if summary.State == domain.VenusFailed && row.FailureReason != "" {
 		summary.Failure = &domain.VenusFailure{Step: row.FailureStep, Reason: row.FailureReason, Retries: row.FailureRetries}
+		// Failed as service_down because DeepSeek refused VNAS's key: the
+		// page says an administrator mends it (#952 P0-9).
+		if row.FailureReason == VenusServiceDown && row.LastRoundFailure == failureKeyRefused {
+			summary.Failure.Cause = domain.VenusCauseKeyRefused
+		}
 	}
 	// The film the last export made, to download (#886, M9-1); before the
 	// first export, and once an edit made that one no longer the timeline's,

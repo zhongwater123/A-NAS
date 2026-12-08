@@ -96,9 +96,14 @@ const (
 // and never counts, or the planning itself failed, which counts as a round
 // tried. The planner says which; a round that timed out before it started
 // was not reached.
+//
+// failureKeyRefused: DeepSeek refused the key of VNAS's model gateway (401
+// or 403); the planner finds it before handing the round to the model, and
+// the job fails at once (planRefused, #952 P0-9).
 const (
 	failureUnreachable = "unreachable"
 	failureError       = "error"
+	failureKeyRefused  = "key_refused"
 )
 
 // RoundComplete is how a round ends that ran to the model's last answer: the
@@ -315,6 +320,24 @@ func (p *planFailed) Error() string {
 }
 func (p *planFailed) Unwrap() error { return domain.ErrPlanFailed }
 
+// DetailKeyRefused is what a job says that failed because DeepSeek refused
+// VNAS's key: only an administrator can mend it.
+const DetailKeyRefused = "VNAS 的密钥无效，请管理员在“设置 → VNAS”中检查"
+
+// planRefused: the latest round found DeepSeek refusing VNAS's key; said
+// is what the planner reported. It is ErrPlanFailed, so that a job of the
+// first release fails as one whose planning failed and is planned again
+// with one click, and ErrPlanRefused, so that a Venus project says why.
+type planRefused struct{ said string }
+
+func (p *planRefused) Error() string {
+	if p.said == "" {
+		return DetailKeyRefused
+	}
+	return DetailKeyRefused + "（" + p.said + "）"
+}
+func (p *planRefused) Unwrap() []error { return []error{domain.ErrPlanFailed, domain.ErrPlanRefused} }
+
 // awaitPlan says why the job's step has no plan yet: a round runs, VNAS has
 // not taken it, or it waits to plan again; or, once the planning was tried
 // maxPlanRounds rounds for these inputs and none finished it, that it failed.
@@ -350,8 +373,15 @@ func (s *Store) awaitPlan(ctx context.Context, jobID, pickKey string) error {
 		return err
 	}
 	if len(rounds) > 0 {
-		if latest := rounds[0]; latest.state == RoundClaimed || latest.state == RoundStarted {
+		latest := rounds[0]
+		if latest.state == RoundClaimed || latest.state == RoundStarted {
 			return unwanted(pending(DetailPlanning))
+		}
+		// DeepSeek refused the key: every round would end the same way until
+		// an administrator saves another, and the member is told so now
+		// rather than once the waits add up (#952 P0-9).
+		if latest.failure == failureKeyRefused {
+			return unwanted(&planRefused{said: latest.outcome})
 		}
 		// Only the member can change what a temporary fault or the model's
 		// mistakes did not: those are planned again on their own, a round at
@@ -538,11 +568,12 @@ func (s *Store) StartRound(ctx context.Context, owner, roundID, runRef string) e
 
 // AbandonRound records that the round stopped before its prompt reached the
 // model, and why: failure says whether what it needed could not be reached
-// (failureUnreachable, also for anything else the planner says) or the
-// planning failed (failureError). The job waits for another round
-// (retryWait).
+// (failureUnreachable, also for anything else the planner says), the
+// planning failed (failureError) or DeepSeek refused VNAS's key
+// (failureKeyRefused). The job waits for another round (retryWait), or
+// fails at once for a refused key (awaitPlan).
 func (s *Store) AbandonRound(ctx context.Context, owner, roundID, reason, failure string) error {
-	if failure != failureError {
+	if failure != failureError && failure != failureKeyRefused {
 		failure = failureUnreachable
 	}
 	err := s.db.Update(ctx, func(tx *db.Tx) error {

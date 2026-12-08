@@ -3,7 +3,8 @@
 // pastes the household's DeepSeek key once, after confirming that members' conversations and
 // what VNAS reads for them go to DeepSeek's servers, and can then replace or delete it but
 // never see it again. The Host Agent keeps it (internal/assistantkey); nothing here stores or
-// logs it.
+// logs it. DeepSeek is asked about the key when it is saved and whenever the page reads its
+// state, so that a key it refuses is told to the administrator (#952 P0-9).
 package assistantkeyapi
 
 import (
@@ -60,7 +61,7 @@ func (a *API) ready(next apiroute.Handler) apiroute.Handler {
 }
 
 func (a *API) state(w http.ResponseWriter, r *http.Request, _ accounts.Session) {
-	state, err := a.keeper.AssistantKey(r.Context())
+	state, err := a.keeper.CheckAssistantKey(r.Context())
 	a.answer(w, r, state, err)
 }
 
@@ -79,8 +80,14 @@ func (a *API) save(w http.ResponseWriter, r *http.Request, session accounts.Sess
 		return
 	}
 	state, err := a.keeper.SetAssistantKey(r.Context(), key)
+	if err == nil && state.Check == assistantkey.Refused {
+		// Not kept: the key saved before, if any, is still the one VNAS uses.
+		a.logger.InfoContext(r.Context(), "assistant key refused by DeepSeek, not saved", "by", session.User.Username)
+		httpjson.WriteError(w, http.StatusBadRequest, "key_refused", "DeepSeek refused the key; it was not saved")
+		return
+	}
 	if err == nil {
-		a.logger.InfoContext(r.Context(), "assistant key saved", "by", session.User.Username)
+		a.logger.InfoContext(r.Context(), "assistant key saved", "by", session.User.Username, "check", state.Check)
 	}
 	a.answer(w, r, state, err)
 }

@@ -46,3 +46,8 @@ f2f6bd51b5a0db09bdd73a3e992d985525f59ad4:ai/tests/test_montage_planner.py:generi
 f6c71517deb31c3b633f693bcee68e368c929d44:internal/videocut/domain/testdata/assistant/register-round.json:generic-api-key:17
 f6c71517deb31c3b633f693bcee68e368c929d44:internal/videocut/domain/assistant_test.go:generic-api-key:73
 f6c71517deb31c3b633f693bcee68e368c929d44:internal/videocut/domain/assistant_test.go:generic-api-key:142
+
+# The VNAS key API's tests (#952 P0-9): a made-up DeepSeek key, "sk-" and
+# 0123456789abcdef twice, that a stand-in keeper takes or refuses; DeepSeek
+# never sees it.
+ae9cc092c9db6663bf604d059a3401772cc8fd82:internal/assistantkeyapi/assistantkeyapi_test.go:generic-api-key:67

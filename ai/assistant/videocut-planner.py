@@ -18,7 +18,8 @@ INTERVAL seconds it gives one member with a job waiting for a plan a round, one 
    Then, the round reported, the conversation stays open until Hermes's background review of it says what it learned,
    at most REVIEW seconds: a review whose client is gone is reclaimed with its session about 20 seconds later.
 5. Report: the end with its result (complete, or the error, timeout or cut-off that stopped it); a round whose
-   conversation never got its prompt is abandoned, saying whether VNAS could not be reached or the planning failed.
+   conversation never got its prompt is abandoned, saying whether VNAS could not be reached, DeepSeek refused its key
+   (key_refused, which fails the job at once) or the planning failed.
 6. Count: a round counts on its grant from the moment its prompt goes in; it is given back when the model never
    called a videocut tool and the conversation did not complete, which planned nothing.
 
@@ -212,13 +213,18 @@ def active_account(account):
     return isinstance(user, dict) and user.get("username") == account
 
 
-def model_answers():
-    """Whether the model's gateway answers, without calling the model or spending tokens."""
+def model_check():
+    """(verdict, status) of asking the model through its gateway, without calling the model or spending tokens: "ok";
+    "refused" when DeepSeek answers 401 or 403, which only the key saved in 设置 → VNAS explains and no retry mends
+    (#952 P0-9); else "unreachable", the gateway not answering (status None) or answering 502 for a DeepSeek it cannot
+    reach."""
     try:
         status, _, _ = request(MODEL, "GET", "/v1/models", timeout=10)
     except Unreachable:
-        return False
-    return status == 200
+        return "unreachable", None
+    if status == 200:
+        return "ok", status
+    return ("refused" if status in (401, 403) else "unreachable"), status
 
 
 # --- the counts of each grant ---
@@ -459,8 +465,13 @@ def end(account, round_id, result, outcome):
 
 async def converse(account, key, round_id, text, title):
     """Hand the claimed round to the member's planning instance and see it to its end. Reports it either way."""
-    if not model_answers():
-        return abandon(account, round_id, "unreachable", "VNAS 的模型连不上：模型网关没有回应")
+    check, status = model_check()
+    if check == "refused":
+        # VideoCut fails the job at once and the film page says an administrator must check the key.
+        return abandon(account, round_id, "key_refused", f"DeepSeek answered {status} to the key")
+    if check != "ok":
+        said = "模型网关没有回应" if status is None else f"模型网关回答 {status}"
+        return abandon(account, round_id, "unreachable", f"VNAS 的模型连不上：{said}")
     try:
         token = await asyncio.to_thread(login, account)
         hermes = await connect(account, token)

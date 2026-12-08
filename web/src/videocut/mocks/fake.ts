@@ -832,11 +832,17 @@ export class VenusFake {
     return stored.project;
   }
 
-  // fail makes a project fail at a step, as the server would.
-  fail(id: string, step: VideoCutFailure["step"], reason: VideoCutFailure["reason"]): VideoCutProject {
+  // fail makes a project fail at a step, as the server would; cause says
+  // more of the reason (service_down for a key DeepSeek refused, #952).
+  fail(
+    id: string,
+    step: VideoCutFailure["step"],
+    reason: VideoCutFailure["reason"],
+    cause?: VideoCutFailure["cause"],
+  ): VideoCutProject {
     const stored = this.find(id);
     stored.project.state = "failed";
-    stored.project.failure = { step, reason, retries: stored.retries ?? 0 };
+    stored.project.failure = { step, reason, retries: stored.retries ?? 0, ...(cause && { cause }) };
     return stored.project;
   }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
+	"github.com/zhongwater123/A-NAS/internal/videocut/external"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
@@ -121,6 +124,78 @@ func TestWaitingForVNASFailsAfterFifteenMinutesInAll(t *testing.T) {
 	}
 	if n := e.store.Count(t, "SELECT CAST(vnas_waited AS INTEGER) FROM jobs WHERE id = ?", job); n != 0 {
 		t.Fatalf("waited %d s after the retry", n)
+	}
+}
+
+// venusBriefs is the compute stand-in briefing a Venus job's planning with
+// the Venus template, as the Worker does.
+type venusBriefs struct{ *compute }
+
+func (c venusBriefs) PlanBrief(ctx context.Context, request videocutcompute.PlanBriefRequest) (videocutcompute.PlanBrief, error) {
+	brief, err := c.compute.PlanBrief(ctx, request)
+	if request.Venus {
+		brief.Template = app.VenusTemplate
+	}
+	return brief, err
+}
+
+// A Venus project whose round the planner found DeepSeek refusing VNAS's
+// key for fails at once as service_down, and says it was the key, which an
+// administrator mends in 设置 → VNAS; tried again, it no longer says so
+// (#952 P0-9). Its planning is the member's VNAS, rounds and all.
+func TestAKeyDeepSeekRefusesFailsTheVenusProjectAtOnce(t *testing.T) {
+	c := &clock{at: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+	root := t.TempDir()
+	if err := app.WriteDemoCatalog(filepath.Join(root, app.CatalogDir)); err != nil {
+		t.Fatal(err)
+	}
+	markers := filepath.Join(root, "plans")
+	if err := os.Mkdir(markers, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	lib := newLibrary()
+	store, err := app.Open(t.Context(), root, app.Options{Grants: lib, JobCompute: venusBriefs{&compute{}}, Editing: &editing{},
+		Markers: external.PlanMarkers{Dir: markers}, Now: c.now, Plans: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	store.SetRoom(true)
+	store.UseMusic(music{})
+	e := &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, keys: map[string]string{}}
+
+	project := e.generating("k", "a.mov")
+	e.sweepAfter(time.Second)
+	if err := store.RegisterPlanGrant(t.Context(), "user:alice", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if !store.RunOnce(t.Context()) {
+			c.advance(time.Minute)
+		}
+	}
+	claim, err := store.ClaimRound(t.Context(), "user:alice")
+	if err != nil {
+		job, state := e.venusJob(project.ID)
+		entries, _ := os.ReadDir(markers)
+		t.Fatalf("ClaimRound() = %v; job %s %s %s, markers %v, project %+v", err, job, state,
+			store.Text(t, "SELECT wait_reason || ' ' || IFNULL(error, '') FROM jobs WHERE id = ?", job), entries, e.project("user:alice", project.ID).State)
+	}
+	if err := store.AbandonRound(t.Context(), "user:alice", claim.RoundID, "DeepSeek answered 401 to the key", "key_refused"); err != nil {
+		t.Fatal(err)
+	}
+	store.RunOnce(t.Context())
+	want := domain.VenusFailure{Step: "generate", Reason: "service_down", Cause: domain.VenusCauseKeyRefused}
+	if got := e.project("user:alice", project.ID); got.Failure == nil || *got.Failure != want {
+		t.Fatalf("right after the round: %s %+v", got.State, got.Failure)
+	}
+	if list, err := store.VenusProjects(t.Context(), "user:alice"); err != nil || len(list) == 0 || list[0].Failure == nil ||
+		list[0].Failure.Cause != domain.VenusCauseKeyRefused {
+		t.Fatalf("VenusProjects() = %+v, %v", list, err)
+	}
+	retried, err := store.RetryVenus(t.Context(), "user:alice", project.ID)
+	if err != nil || retried.Failure != nil {
+		t.Fatalf("RetryVenus() = %+v, %v", retried, err)
 	}
 }
 

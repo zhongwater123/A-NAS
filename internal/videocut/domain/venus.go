@@ -217,12 +217,19 @@ type VenusProgress struct {
 	StarredLeftOut int  `json:"starredLeftOut,omitempty"`
 }
 
-// VenusFailure is why a project failed (VideoCutFailure).
+// VenusFailure is why a project failed (VideoCutFailure). Cause says more
+// of a reason, where the member can be told what mends it.
 type VenusFailure struct {
 	Step    string `json:"step"`
 	Reason  string `json:"reason"`
 	Retries int    `json:"retries"`
+	Cause   string `json:"cause,omitempty"`
 }
+
+// VenusCauseKeyRefused is the cause of a project failed as service_down
+// because DeepSeek refused VNAS's key: an administrator saves another in
+// 设置 → VNAS (#952 P0-9).
+const VenusCauseKeyRefused = "vnas_key_refused"
 
 // Why an export failed (VideoCutExportFailureReason, M9-4): 服务繁忙, 空间不足,
 // 渲染失败.

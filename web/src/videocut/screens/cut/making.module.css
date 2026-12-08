@@ -69,6 +69,14 @@
   color: var(--vn-danger);
 }
 
+/* What mends a failure only an administrator can (VNAS's key, #952). */
+.cause {
+  margin: 0;
+  color: var(--vn-muted);
+  font-size: var(--vn-text-13);
+  text-align: center;
+}
+
 .actions {
   display: flex;
   gap: var(--space-2);
