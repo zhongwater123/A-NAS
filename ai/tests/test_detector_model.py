@@ -94,12 +94,27 @@ class RealDetectorTest(unittest.TestCase):
                 session = weakref.ref(detector._session)  # pylint: disable=protected-access
                 image.seek(0)
                 ours, theirs = socket.socketpair()
+                # The detection runs in a daemon thread that hands back what
+                # it raised: an outdated call must fail the test rather than
+                # pass join() silently, and one that never ends must fail it
+                # rather than hold the test run.
+                raised = []
+
+                def detect(conn=theirs, raised=raised):
+                    try:
+                        worker.detected(detector, image.fileno(), conn, "boxes")
+                    except BaseException as error:  # noqa: BLE001 - re-raised below
+                        raised.append(error)
+
                 with ours, theirs:
-                    thread = threading.Thread(target=worker.detected, args=(detector, image.fileno(), theirs))
-                    thread.start()
+                    detection = threading.Thread(target=detect, daemon=True)
+                    detection.start()
                     time.sleep(0.1)
                     ours.close()
-                    thread.join()
+                    detection.join(timeout=30)
+                self.assertFalse(detection.is_alive(), "the detection went on after the caller hung up")
+                if raised:
+                    raise raised[0]
                 detector.release()
                 self.assertIsNone(session())
 

@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间：2026-12-01
+更新时间：2026-12-07
 
 本页是目录：只记当前事实、阻塞、待用户决定的事与下一步，每条一两行，细节在链接的文档中。使用者可见的变化见 [CHANGELOG](../../CHANGELOG.md)，版本范围见[发布记录](../releases/README.md)，决定的经过见[决定记录](../decisions/README.md)与 [ADR](../adr/README.md)。每次部署前的本页存为同目录下按安装日期命名的快照（如 [2026-11-10](2026-11-10.md)），规则见[文档系统](../README.md#写入规则)第 8 条。
 
@@ -53,5 +53,6 @@
 8. 设备镜像：用存档密钥构建正式镜像，按[手册](../runbooks/build-device-image.md)写到真机试点；实验 NAS 改用镜像以 AI 助手 V1 验收通过为前提。
 9. 剪辑中心：allin1 版权待议；二次编辑的界面按新交互重做，先写新的 ADR 与规格（[#632](https://github.com/zhongwater123/A-NAS/issues/632)），再拆 #596 的子 issue；导出与修改稿、重剪从修改稿出发两处要先定（[ADR 0039 的修订说明](../adr/0039-edit-montage-films-as-server-side-drafts-saved-as-new-versions.md#实现与后续修订2026-11-25)）；已有的服务端见[实施方案](../architecture/montage-center.md#出片后的二次编辑)。
 10. 共享工作区：实机验收 M1（共享页面与 agent 修改），再做 M2 的批注与版本对比（[规格](../specs/shared-workspace.md)）。
-11. 墨水屏第一批（配对、客厅待办屏）：已合入（[#688](https://github.com/zhongwater123/A-NAS/pull/688)），早上的“今天”一页在 [#707](https://github.com/zhongwater123/A-NAS/pull/707) 审查中，待定项在 [ADR 0042](../adr/0042-let-eink-screens-read-their-picture-with-device-tokens-the-family-service-keeps.md)（proposed）；下一步在实验 NAS 上用真屏跑一遍（[规格](../specs/eink-screens.md)，#503，上线清单 #687）。
+11. 墨水屏：第一批与早上的“今天”一页已合入（[#688](https://github.com/zhongwater123/A-NAS/pull/688)、[#707](https://github.com/zhongwater123/A-NAS/pull/707)），第二批在 [#868](https://github.com/zhongwater123/A-NAS/pull/868) 审查中，待定项在 [ADR 0042](../adr/0042-let-eink-screens-read-their-picture-with-device-tokens-the-family-service-keeps.md)（proposed）；下一步在实验 NAS 上用真屏跑一遍（[规格](../specs/eink-screens.md)，#503，上线清单 #687）。
 12. 后续能力：外部备份（[#27](https://github.com/zhongwater123/A-NAS/issues/27)，依赖 USB 存储 [#25](https://github.com/zhongwater123/A-NAS/issues/25) 或第二块硬盘）；账号数据导出（[#26](https://github.com/zhongwater123/A-NAS/issues/26)）；运行中热插拔与自动恢复；把密码校验与会话签发移到 Host Agent（[#98](https://github.com/zhongwater123/A-NAS/issues/98) 的 E01）。
+13. 低端参考机 RK3588（[里程碑](../releases/rk3588-arm64-milestone-2026-11-18.md)）：先写多架构 ADR，再从 `main` 重做完整产品的 arm64 构建（[#712](https://github.com/zhongwater123/A-NAS/issues/712)）；板上触控、输入与联网待验收。

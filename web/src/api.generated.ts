@@ -1474,6 +1474,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/shares/unread": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count the received and sent shares with news for the signed-in member
+         * @description A received share still open and not yet opened, or messages past the member's read cursor in one of its conversations, counts once.
+         */
+        get: operations["countUnreadMemberShares"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/shares/jobs/{jobId}": {
         parameters: {
             query?: never;
@@ -2400,8 +2420,27 @@ export interface paths {
         delete: operations["removeEinkScreen"];
         options?: never;
         head?: never;
-        /** Rename a paired screen, or set how long it waits between questions during the day; the name stays unique among the screens. Administrators only */
+        /** Rename a paired screen, set what it shows or how long it waits between questions during the day; the name stays unique among the screens. A new role redraws the screen the next time it asks. Administrators only */
         patch: operations["changeEinkScreen"];
+        trace?: never;
+    };
+    "/api/v1/eink/screens/{screenId}/picture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                screenId: components["parameters"]["ScreenID"];
+            };
+            cookie?: never;
+        };
+        /** What the screen would show if it redrew now, by its role, as an 800×480 black and white PNG (docs/specs/eink-screens-second-batch.md); without the line about the NAS's health. Administrators only */
+        get: operations["getEinkScreenPicture"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/eink/next": {
@@ -7241,6 +7280,11 @@ export interface components {
             entryIds: string[];
             error?: string;
         };
+        /** @description How many received and sent shares have news for the signed-in member, over all of them. */
+        MemberShareUnread: {
+            received: number;
+            sent: number;
+        };
         MemberShareNotification: {
             id: number;
             shareId: string;
@@ -7636,6 +7680,7 @@ export interface components {
             name: string;
             /** Format: date-time */
             createdAt: string;
+            role: components["schemas"]["EinkScreenRole"];
             pollMinutes: components["schemas"]["EinkPollMinutes"];
             /**
              * Format: date-time
@@ -9207,6 +9252,11 @@ export interface components {
             assetIds: string[];
         };
         /**
+         * @description What the screen shows: todo, the shared to-dos (the default); door, what to take care of today and tomorrow by the door; baby, a baby's day.
+         * @enum {string}
+         */
+        EinkScreenRole: "todo" | "door" | "baby";
+        /**
          * @description Minutes the screen waits between questions during the day: 15 on its battery, 5, or 1 when it is always plugged in.
          * @enum {integer}
          */
@@ -9215,6 +9265,7 @@ export interface components {
         EinkScreenChange: {
             /** @description Where the screen hangs, such as 客厅; 1–6 characters after trimming spaces. */
             name?: string;
+            role?: components["schemas"]["EinkScreenRole"];
             pollMinutes?: components["schemas"]["EinkPollMinutes"];
         };
         WorkspaceAccess: {
@@ -10076,6 +10127,7 @@ export type MemberShareRecipient = components['schemas']['MemberShareRecipient']
 export type MemberShare = components['schemas']['MemberShare'];
 export type MemberShareMessage = components['schemas']['MemberShareMessage'];
 export type MemberShareJob = components['schemas']['MemberShareJob'];
+export type MemberShareUnread = components['schemas']['MemberShareUnread'];
 export type MemberShareNotification = components['schemas']['MemberShareNotification'];
 export type CreateMemberShare = components['schemas']['CreateMemberShare'];
 export type SaveMemberShare = components['schemas']['SaveMemberShare'];
@@ -10234,6 +10286,7 @@ export type SystemUpdateImage = components['schemas']['SystemUpdateImage'];
 export type FamilyReactionName = components['schemas']['FamilyReactionName'];
 export type FamilyReaction = components['schemas']['FamilyReaction'];
 export type FamilyAssetIDs = components['schemas']['FamilyAssetIDs'];
+export type EinkScreenRole = components['schemas']['EinkScreenRole'];
 export type EinkPollMinutes = components['schemas']['EinkPollMinutes'];
 export type EinkScreenChange = components['schemas']['EinkScreenChange'];
 export type WorkspaceAccess = components['schemas']['WorkspaceAccess'];
@@ -13246,6 +13299,27 @@ export interface operations {
             default: components["responses"]["ProductError"];
         };
     };
+    countUnreadMemberShares: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Count the received and sent shares with news for the signed-in member */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemberShareUnread"];
+                };
+            };
+            default: components["responses"]["ProductError"];
+        };
+    };
     getShareSaveJob: {
         parameters: {
             query?: never;
@@ -15126,6 +15200,34 @@ export interface operations {
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    getEinkScreenPicture: {
+        parameters: {
+            query?: {
+                /** @description Ignored; a page changes it to have the picture drawn again. */
+                at?: number;
+            };
+            header?: never;
+            path: {
+                screenId: components["parameters"]["ScreenID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The picture */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                };
+            };
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };

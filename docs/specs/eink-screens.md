@@ -16,7 +16,7 @@
 
 ## 非目标
 
-- 玄关、宝宝这几种屏幕岗位，NAS 健康一行，VNAS 调屏：按 [#687](https://github.com/zhongwater123/A-NAS/issues/687) 的清单放进第二批。第一批只有“待办”一种岗位。
+- 玄关、宝宝这几种屏幕岗位，NAS 健康一行，VNAS 调屏：按 [#687](https://github.com/zhongwater123/A-NAS/issues/687) 的清单放进[第二批](eink-screens-second-batch.md)。第一批只有“待办”一种岗位。
 - 原型里屏自己的数据：纸条（全家留言）、购物清单（全家清单）、垃圾日（家里的固定日程）。先在 [#687](https://github.com/zhongwater123/A-NAS/issues/687) 决定 NAS 要不要这些能力；要的话先做成 NAS 的功能，屏只是出口之一。
 - 温湿度、屏自己的一句话调屏（由 VNAS 代替）、访客模式、局部刷新：先不上。
 - 屏上的操作：除了短按电源键（立刻刷新），屏上没有别的操作；屏不显示个人的事，也不能处理待办。
@@ -155,7 +155,7 @@
 
 ## 关联
 
-- 定位与上线清单：[#687](https://github.com/zhongwater123/A-NAS/issues/687)
+- 定位与上线清单：[#687](https://github.com/zhongwater123/A-NAS/issues/687)；第二批：[墨水屏第二批](eink-screens-second-batch.md)
 - 决定：[墨水屏第一批怎么接入 A-NAS](../decisions/2026-11-27-eink-screens-first-batch.md)、[家庭局域网版先做](../decisions/2026-11-09-home-network-first.md)
 - ADR：[0042](../adr/0042-let-eink-screens-read-their-picture-with-device-tokens-the-family-service-keeps.md)（设备令牌、device 姿态、出图）、[0012](../adr/0012-serve-the-web-desktop-on-the-lan-over-http-through-caddy.md)（局域网明文 HTTP）、[0029](../adr/0029-keep-the-baby-as-a-profile-and-channel-photos-in-the-shared-library.md)（家庭服务持有家庭待办）、[0040](../adr/0040-let-members-agents-edit-shared-pages-through-agent-tokens.md)（不是会话的令牌、拒绝 `Origin`）
 - 规格：[家庭待办](family-todos.md)、[虚拟伙伴](virtual-companion.md)、[设置](settings.md)、[本地控制台屏幕保护程序](local-console-screensaver.md)

@@ -2078,6 +2078,23 @@ failed_starts=$(journalctl -u anas-vectors@a-nas-photos.service --after-cursor "
 echo "INFO starts that failed on the damaged index: $failed_starts"
 check "after two failed starts in a row" test "$failed_starts" -eq 2 -a ! -e "$vectors_state/storage/collections/damaged"
 check "failed starts leave the vector index socket listening" systemctl is-active --quiet anas-vectors-proxy@a-nas-photos.socket
+# A new Qdrant runs as root until systemd has switched it to the instance's
+# user, and the readiness script may not signal it until then: it is starting,
+# not gone (docs/investigations/2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md).
+# ExecStart=+ keeps the main process root throughout; it opens the gRPC port a
+# second after it starts.
+cat > /usr/local/lib/anas-vectors-late.py <<'PY'
+import socket, time
+time.sleep(1)
+server = socket.create_server(("127.0.0.1", 6334))
+while True:
+    server.accept()[0].close()
+PY
+sed -e 's|^ExecStart=.*|ExecStart=+/usr/bin/python3 /usr/local/lib/anas-vectors-late.py|' -e '/^StopWhenUnneeded=/d' \
+  "/usr/lib/systemd/system/anas-vectors@.service" > "/etc/systemd/system/anas-vectors-late@.service"
+systemctl daemon-reload
+check "the readiness check waits for a vector index it may not signal yet" systemctl start anas-vectors-late@probe.service
+systemctl stop anas-vectors-late@probe.service
 # A probe in the vector index's own unit, in place of Qdrant.
 cat > /usr/local/lib/anas-vectors-probe.py <<'PY'
 import os, socket, sys

@@ -14,31 +14,13 @@ import {
 
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_TEXT } from "./api";
 import { captureDesktop } from "./capture";
+import type { AddedImage, Draft } from "./draft";
 import styles from "./feedback.module.css";
-
-// An image picked, pasted, dropped or captured but not yet sent; url is an
-// object URL for its preview.
-export interface AddedImage {
-  key: string;
-  blob: Blob;
-  url: string;
-  label: string;
-}
-export interface Draft {
-  text: string;
-  added: AddedImage[];
-}
-export const emptyDraft: Draft = { text: "", added: [] };
 
 let sequence = 0;
 function addedImage(blob: Blob, label: string): AddedImage {
   sequence += 1;
   return { key: `added-${sequence}`, blob, url: URL.createObjectURL(blob), label };
-}
-
-// releaseDraft frees the previews of a draft that is sent or thrown away.
-export function releaseDraft(draft: Draft) {
-  for (const image of draft.added) URL.revokeObjectURL(image.url);
 }
 
 export interface AttachedImage {
