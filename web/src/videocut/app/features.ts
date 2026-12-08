@@ -431,26 +431,57 @@ export function useAssistantLeave(workId: string) {
   );
 }
 
-// WARM_AGAIN is how soon the page reaches the member's model ahead again: the
-// server keeps the connection about two and a half minutes after.
-export const WARM_AGAIN = 60_000;
+// WARM_AGAIN is how soon the page reaches the member's model ahead again.
+export const WARM_AGAIN = 30_000;
+// KEEP_WARM is how often the film page reaches it while shown: well within
+// the two and a half minutes the server keeps the connection after, so the
+// model, which stops once nothing is connected, keeps running.
+export const KEEP_WARM = 60_000;
 
-/**
- * The member's model is started on demand, which took most of a sentence's
- * time on the 12-08 demo: the assistant reaches it ahead when it shows, and
- * again when the box is focused (at most once a minute), so that the
- * sentence finds it running. A warmed opening is left as one asked.
- */
-export function useAssistantWarm(workId: string) {
+// useWarm reaches the member's model ahead for this opening, at most once in
+// WARM_AGAIN.
+function useWarm(workId: string) {
   const store = useCutStore();
-  const warm = useCallback(() => {
+  return useCallback(() => {
     const now = Date.now();
     if (now - store.get().warmedAt < WARM_AGAIN) return;
     store.set({ warmedAt: now });
     warmConversation(workId, store.get().opening).catch(() => undefined);
   }, [store, workId]);
+}
+
+/**
+ * The member's model is started on demand, which took more than a
+ * sentence's 20 seconds on the 12-08 demo: the assistant reaches it ahead
+ * when it shows and when the box is focused, so that the sentence finds it
+ * running. A warmed opening is left as one asked.
+ */
+export function useAssistantWarm(workId: string) {
+  const warm = useWarm(workId);
   useEffect(() => warm(), [warm]);
   return warm;
+}
+
+/**
+ * While the made film's page is shown, it keeps the member's model running
+ * (the user's choice of 12-08): reached once a minute, and at once when the
+ * tab is shown again; nothing while the tab is hidden, so the model may stop.
+ */
+export function useKeepAssistantWarm(workId: string, enabled: boolean) {
+  const warm = useWarm(workId);
+  useEffect(() => {
+    if (!enabled) return;
+    const tick = () => {
+      if (document.visibilityState === "visible") warm();
+    };
+    tick();
+    const timer = setInterval(tick, KEEP_WARM);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [enabled, warm]);
 }
 
 // ASSISTANT_TIMEOUT is how long the page waits for a reply (M8-1): then the

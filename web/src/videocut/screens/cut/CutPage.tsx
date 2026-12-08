@@ -6,7 +6,7 @@ import type { Project } from "../../api/client";
 import { CutProvider, createCutStore, type InspectorTab, select, useCut, useCutStore } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
 import { useExportFailure } from "../../app/events";
-import { useAssistantLeave, useRefresh, useTimeline } from "../../app/features";
+import { useAssistantLeave, useKeepAssistantWarm, useRefresh, useTimeline } from "../../app/features";
 import { useNav } from "../../app/nav";
 import { useOffline } from "../../app/network";
 import { useFollowSelection, usePlayer } from "../../app/player";
@@ -58,6 +58,8 @@ function Film({ work }: { work: Project }) {
   useTracking(work);
   // The assistant's conversation of this opening goes with the page (决策 9).
   useAssistantLeave(work.id);
+  // The assistant's model kept running while the made film is shown.
+  useKeepAssistantWarm(work.id, !isMaking(mode));
   const offline = useOffline(work.id);
   const { refresh } = useRefresh(work.id);
   const [inspectorOpen, setInspectorOpen] = useState(false);
