@@ -891,21 +891,13 @@ func TestRenamingAVideoRenamesItsFilesAndKeepsItsProgress(t *testing.T) {
 		}
 	}
 
-	// The scan reads the title from the new name; the video keeps its ID,
-	// progress and subtitle.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		video, err := env.media.Video(env.ctx, env.alice, id)
-		if err == nil && video.Title.Title == "超凡蜘蛛侠2" && video.Year == 2014 {
-			if video.Progress == nil || video.Progress.Position != 600 || len(video.Subtitles) != 1 {
-				t.Fatalf("renamed video = %+v", video)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the title did not follow the new name: %+v, %v", video, err)
-		}
-		time.Sleep(20 * time.Millisecond)
+	// RenameVideo queues its scan before returning. After that scan, the
+	// video keeps its ID, progress and subtitle under the new title.
+	env.media.background.Wait()
+	renamedVideo, err := env.media.Video(env.ctx, env.alice, id)
+	if err != nil || renamedVideo.Title.Title != "超凡蜘蛛侠2" || renamedVideo.Year != 2014 ||
+		renamedVideo.Progress == nil || renamedVideo.Progress.Position != 600 || len(renamedVideo.Subtitles) != 1 {
+		t.Fatalf("renamed video = %+v, %v", renamedVideo, err)
 	}
 
 	private := env.private[env.admin.ID]
@@ -1001,21 +993,14 @@ func TestRenamingAShowOntoAnotherIsAConflictEvenBeforeTheScanCatchesUp(t *testin
 	env.write(t, shared, "剧集/繁花 第01集.mkv", "video")
 	env.write(t, shared, "剧集/漫长的季节 (2023)/Season 1/漫长的季节 S01E01.mp4", "video")
 	env.library(t, env.admin, shared, LibraryMixed, "剧集")
-	var blossoms Title
-	deadline := time.Now().Add(5 * time.Second)
-	for blossoms.ID == "" {
-		shows, _ := env.media.Titles(env.ctx, env.admin, TitleQuery{Category: "show"})
-		titles := map[string]Title{}
-		for _, show := range shows.Items {
-			titles[show.Title] = show
-		}
-		if titles["漫长的季节"].Episodes > 0 && titles["繁花"].Episodes > 0 {
-			blossoms = titles["繁花"]
-		} else if time.Now().After(deadline) {
-			t.Fatalf("shows = %+v", shows.Items)
-		} else {
-			time.Sleep(20 * time.Millisecond)
-		}
+	shows, err := env.media.Titles(env.ctx, env.admin, TitleQuery{Category: "show"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	titles := titlesOf(shows)
+	blossoms := titles["繁花"]
+	if blossoms.ID == "" || blossoms.Episodes == 0 || titles["漫长的季节"].Episodes == 0 {
+		t.Fatalf("shows = %+v", shows.Items)
 	}
 	// The episode's file entry is gone, as it is for a moment after a rename
 	// gives the file a new entry, and no scan has seen it yet.
@@ -1023,12 +1008,18 @@ func TestRenamingAShowOntoAnotherIsAConflictEvenBeforeTheScanCatchesUp(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	epID := ""
 	for _, entry := range entries {
 		if entry.Name == "繁花 第01集.mkv" {
-			if _, err := env.files.DeleteByID(env.ctx, env.admin, entry.ID); err != nil {
-				t.Fatal(err)
-			}
+			epID = entry.ID
+			break
 		}
+	}
+	if epID == "" {
+		t.Fatal("expected the file listed by the stale media catalog")
+	}
+	if _, err := env.files.DeleteByID(env.ctx, env.admin, epID); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := env.media.RenameShow(env.ctx, env.admin, blossoms.ID, "漫长的季节"); !errors.Is(err, ErrShowTitleTaken) || !errors.Is(err, files.ErrConflict) {
 		t.Fatalf("RenameShow() error = %v, want ErrShowTitleTaken", err)
@@ -1050,30 +1041,19 @@ func TestRenamingAShowRenamesItsFolderAndEpisodesAndKeepsItsID(t *testing.T) {
 	// nor its title in its file names.
 	env.write(t, shared, "影视/S01E03.mp4", "video")
 	env.library(t, env.admin, shared, LibraryMixed, "影视")
-	showNamed := func(title string) (Title, bool) {
-		shows, _ := env.media.Titles(env.ctx, env.admin, TitleQuery{Category: "show"})
-		for _, show := range shows.Items {
-			if show.Title == title {
-				return show, true
-			}
-		}
-		return Title{}, false
-	}
-	waitForShow := func(title string) Title {
+	showNamed := func(title string) Title {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			if show, ok := showNamed(title); ok && show.Episodes > 0 {
-				return show
-			}
-			if time.Now().After(deadline) {
-				shows, _ := env.media.Titles(env.ctx, env.admin, TitleQuery{Category: "show"})
-				t.Fatalf("no show %q: %+v", title, shows.Items)
-			}
-			time.Sleep(20 * time.Millisecond)
+		shows, err := env.media.Titles(env.ctx, env.admin, TitleQuery{Category: "show"})
+		if err != nil {
+			t.Fatal(err)
 		}
+		show := titlesOf(shows)[title]
+		if show.ID == "" || show.Episodes == 0 {
+			t.Fatalf("no show %q with episodes: %+v", title, shows.Items)
+		}
+		return show
 	}
-	season2023 := waitForShow("漫长的季节")
+	season2023 := showNamed("漫长的季节")
 	detail, err := env.media.Show(env.ctx, env.admin, season2023.ID)
 	if err != nil || detail.Folder != "漫长的季节 (2023)" || detail.SeasonList[0].Episodes[0].File != "漫长的季节 S01E01.mp4" {
 		t.Fatalf("Show() = folder %q, %+v, %v", detail.Folder, detail.SeasonList, err)
@@ -1103,8 +1083,10 @@ func TestRenamingAShowRenamesItsFolderAndEpisodesAndKeepsItsID(t *testing.T) {
 			t.Errorf("%s exists = %v, want %v", name, err == nil, want)
 		}
 	}
-	// After the scan the show keeps its ID, favorite and progress.
-	long := waitForShow("The Long Season")
+	// RenameShow queues its scan before returning. After it, the show
+	// keeps its ID, favorite and progress.
+	env.media.background.Wait()
+	long := showNamed("The Long Season")
 	if long.ID != season2023.ID || !long.Favorite || long.Year != 2023 {
 		t.Fatalf("renamed show = %+v", long)
 	}
@@ -1113,7 +1095,7 @@ func TestRenamingAShowRenamesItsFolderAndEpisodesAndKeepsItsID(t *testing.T) {
 	}
 
 	// A show without a folder of its own keeps the folders it shares.
-	blossoms := waitForShow("繁花")
+	blossoms := showNamed("繁花")
 	if detail, _ := env.media.Show(env.ctx, env.admin, blossoms.ID); detail.Folder != "" {
 		t.Fatalf("繁花 has its own folder %q", detail.Folder)
 	}
@@ -1125,13 +1107,15 @@ func TestRenamingAShowRenamesItsFolderAndEpisodesAndKeepsItsID(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if waitForShow("Blossoms").ID != blossoms.ID {
+	env.media.background.Wait()
+	if showNamed("Blossoms").ID != blossoms.ID {
 		t.Fatal("繁花 lost its ID")
 	}
 	if _, err := env.media.RenameShow(env.ctx, env.admin, blossoms.ID, "The Long Season"); !errors.Is(err, ErrShowTitleTaken) {
 		t.Fatalf("renaming onto another show: %v, want ErrShowTitleTaken", err)
 	}
-	loose := waitForShow("影视")
+	env.media.background.Wait()
+	loose := showNamed("影视")
 	if _, err := env.media.RenameShow(env.ctx, env.admin, loose.ID, "某部剧"); !errors.Is(err, ErrShowWithoutFolder) {
 		t.Fatalf("renaming a show with nothing to rename: %v, want ErrShowWithoutFolder", err)
 	}
