@@ -27,6 +27,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/accountid"
 	"github.com/zhongwater123/A-NAS/internal/assistantkey"
+	"github.com/zhongwater123/A-NAS/internal/atomicfile"
 )
 
 // The AI assistant (ADR 0024) is on while the administrator's DeepSeek key is saved
@@ -280,10 +281,18 @@ func (e *Executor) SetAssistantKey(ctx context.Context, key string) (assistantke
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return assistantkey.State{}, fmt.Errorf("prepare the credential store: %w", err)
 	}
-	// The key saved before, encrypted, to put back if DeepSeek refuses this one.
-	previous, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return assistantkey.State{}, fmt.Errorf("read the assistant's key: %w", err)
+	// The key saved before, to put back if DeepSeek refuses this one: a second name for its
+	// file, which takes no room on disk, and which a rename puts back in place even on a full
+	// disk (restoreAssistantKey). A copy that a save stopped halfway left is removed first.
+	backup := path + assistantKeyBefore
+	if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return assistantkey.State{}, fmt.Errorf("clear the assistant's key before: %w", err)
+	}
+	hadKey := true
+	if err := os.Link(path, backup); errors.Is(err, os.ErrNotExist) {
+		hadKey = false
+	} else if err != nil {
+		return assistantkey.State{}, fmt.Errorf("keep the assistant's key before: %w", err)
 	}
 	// The key reaches systemd-creds on its standard input, never on a command line, and the
 	// credential comes back on its standard output. The machine's own credential key
@@ -299,6 +308,7 @@ func (e *Executor) SetAssistantKey(ctx context.Context, key string) (assistantke
 	}
 	// Whole on disk before the gateway restarts with it, also across a power cut.
 	if err := writeAtomic(path, encrypted, 0o600); err != nil {
+		_ = os.Remove(backup)
 		return assistantkey.State{}, fmt.Errorf("save the assistant's key: %w", err)
 	}
 	// The gateway reads the key as it starts: the restart is waited for, so that what answers
@@ -312,12 +322,16 @@ func (e *Executor) SetAssistantKey(ctx context.Context, key string) (assistantke
 		check = e.checkAssistantGateway(ctx)
 	}
 	if check == assistantkey.Refused {
-		if err := e.restoreAssistantKey(ctx, path, previous); err != nil {
+		if err := e.restoreAssistantKey(ctx, path, backup, hadKey); err != nil {
+			e.logger.Error("DeepSeek refused the assistant's new key, and the key before is not fully back", "error", err)
 			return assistantkey.State{}, err
 		}
 		state, err := e.AssistantKey(ctx)
 		state.Check = check
 		return state, err
+	}
+	if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+		failures = append(failures, fmt.Errorf("delete the assistant's key before: %w", err))
 	}
 	for _, command := range [][]string{{"start", "--no-block", assistantWakerUnit}, {"start", "--no-block", assistantPlannerUnit}} {
 		if output, err := e.runner.Run(ctx, "systemctl", command, ""); err != nil {
@@ -337,24 +351,43 @@ func (e *Executor) SetAssistantKey(ctx context.Context, key string) (assistantke
 	return state, err
 }
 
-// restoreAssistantKey puts back the key saved before a refused one, encrypted (previous),
+// assistantKeyBefore names, after the key's file, the key saved before while a new one is
+// asked about (SetAssistantKey).
+const assistantKeyBefore = ".before"
+
+// restoreAssistantKey puts back the key saved before a refused one (backup, when hadKey)
 // and restarts the gateway with it; with none, the refused key is deleted and the gateway
-// stopped, which nothing else had started for it.
-func (e *Executor) restoreAssistantKey(ctx context.Context, path string, previous []byte) error {
-	if previous == nil {
+// stopped, which nothing else had started for it. The refused key's file never stays: when
+// the key before cannot be put back, it is deleted and the gateway stopped, and the error
+// says so. A gateway that does not restart may still hold the refused key, which the
+// page's check then shows.
+func (e *Executor) restoreAssistantKey(ctx context.Context, path, backup string, hadKey bool) error {
+	if hadKey {
+		err := os.Rename(backup, path)
+		if err == nil {
+			// Back on disk also across a power cut, before the gateway restarts with it.
+			if err := atomicfile.SyncDir(filepath.Dir(path)); err != nil {
+				return fmt.Errorf("put back the assistant's key before: %w", err)
+			}
+			if output, err := e.runner.Run(ctx, "systemctl", []string{"restart", "--no-block", assistantGatewayUnit}, ""); err != nil {
+				return commandError("restart "+assistantGatewayUnit+" with the key before", err, output)
+			}
+			return nil
+		}
+		failures := []error{fmt.Errorf("put back the assistant's key before: %w", err)}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("delete the refused assistant key: %w", err)
+			failures = append(failures, fmt.Errorf("delete the refused assistant key: %w", err))
 		}
 		if output, err := e.systemctlWithoutKey(ctx, "stop", assistantGatewayUnit); err != nil {
-			return commandError("stop the model gateway", err, output)
+			failures = append(failures, commandError("stop the model gateway", err, output))
 		}
-		return nil
+		return errors.Join(failures...)
 	}
-	if err := writeAtomic(path, previous, 0o600); err != nil {
-		return fmt.Errorf("put back the assistant's key: %w", err)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("delete the refused assistant key: %w", err)
 	}
-	if output, err := e.runner.Run(ctx, "systemctl", []string{"restart", "--no-block", assistantGatewayUnit}, ""); err != nil {
-		return commandError("restart "+assistantGatewayUnit, err, output)
+	if output, err := e.systemctlWithoutKey(ctx, "stop", assistantGatewayUnit); err != nil {
+		return commandError("stop the model gateway", err, output)
 	}
 	return nil
 }
@@ -365,8 +398,10 @@ func (e *Executor) restoreAssistantKey(ctx context.Context, path string, previou
 func (e *Executor) DeleteAssistantKey(ctx context.Context) (assistantkey.State, error) {
 	e.assistantMu.Lock()
 	defer e.assistantMu.Unlock()
-	if err := os.Remove(e.assistantCredentialPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return assistantkey.State{}, fmt.Errorf("delete the assistant's key: %w", err)
+	for _, path := range []string{e.assistantCredentialPath() + assistantKeyBefore, e.assistantCredentialPath()} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return assistantkey.State{}, fmt.Errorf("delete the assistant's key: %w", err)
+		}
 	}
 	var failures []error
 	if output, err := e.systemctlWithoutKey(ctx, "stop", assistantWakerUnit, assistantPlannerUnit, assistantGatewayUnit); err != nil {

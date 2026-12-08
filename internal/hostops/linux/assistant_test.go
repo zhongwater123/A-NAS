@@ -423,6 +423,9 @@ func TestAKeyDeepSeekRefusesIsNotKept(t *testing.T) {
 	if state, err := executor.SetAssistantKey(ctx, first); err != nil || !state.Configured || state.Check != assistantkey.Accepted {
 		t.Fatalf("SetAssistantKey(accepted) = %+v, %v", state, err)
 	}
+	if _, err := os.Stat(credential + ".before"); !os.IsNotExist(err) {
+		t.Fatalf("the key before is left beside an accepted one: %v", err)
+	}
 	gateway.status.Store(http.StatusForbidden)
 	host.commands = nil
 	state, err = executor.SetAssistantKey(ctx, second)
@@ -434,6 +437,9 @@ func TestAKeyDeepSeekRefusesIsNotKept(t *testing.T) {
 	}
 	if !host.ran("systemctl restart --no-block anas-assistant-gateway.service") {
 		t.Errorf("the gateway was not restarted with the key before:\n%s", strings.Join(host.commands, "\n"))
+	}
+	if _, err := os.Stat(credential + ".before"); !os.IsNotExist(err) {
+		t.Fatalf("the key before is left beside itself: %v", err)
 	}
 
 	// The page's state asks again: the key saved is refused now.
@@ -448,6 +454,53 @@ func TestAKeyDeepSeekRefusesIsNotKept(t *testing.T) {
 	}
 	if contents, _ := os.ReadFile(credential); string(contents) != "encrypted:"+second {
 		t.Fatalf("credential %q: the unverified key is not kept", contents)
+	}
+}
+
+// A refused key whose gateway does not restart with the key before still leaves that key on
+// disk, and says what failed (#952 P0-9).
+func TestARefusedKeyIsTakenBackWhenTheGatewayDoesNotRestart(t *testing.T) {
+	root := installedAssistant(t)
+	host := credsHost{newFakeHost(), map[string]int{}}
+	gateway := newModelGateway(t, http.StatusOK)
+	executor := linux.NewExecutor(nil, host, linux.Options{SystemRoot: root, MountPoint: filepath.Join(t.TempDir(), "data"),
+		AssistantGateway: gateway.socket})
+	ctx := context.Background()
+	credential := filepath.Join(root, "etc", "credstore.encrypted", "a-nas-assistant-deepseek")
+	first, second := "sk-0123456789abcdef0123456789abcdef", "sk-fedcba9876543210fedcba9876543210"
+	if _, err := executor.SetAssistantKey(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	gateway.status.Store(http.StatusUnauthorized)
+	host.cancelled["systemctl restart --no-block anas-assistant-gateway.service"] = 1
+	if _, err := executor.SetAssistantKey(ctx, second); err == nil || !strings.Contains(err.Error(), "with the key before") {
+		t.Fatalf("SetAssistantKey(refused, no restart) = %v; want the failed restart said", err)
+	}
+	if contents, err := os.ReadFile(credential); err != nil || string(contents) != "encrypted:"+first {
+		t.Fatalf("credential %q, %v: the key before is not back", contents, err)
+	}
+	if _, err := os.Stat(credential + ".before"); !os.IsNotExist(err) {
+		t.Fatalf("the key before is left beside itself: %v", err)
+	}
+	// A save that stopped halfway left its copy: the next save and deleting the key clear it.
+	if err := os.WriteFile(credential+".before", []byte("encrypted:old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gateway.status.Store(http.StatusOK)
+	if state, err := executor.SetAssistantKey(ctx, second); err != nil || state.Check != assistantkey.Accepted {
+		t.Fatalf("SetAssistantKey(accepted) = %+v, %v", state, err)
+	}
+	if _, err := os.Stat(credential + ".before"); !os.IsNotExist(err) {
+		t.Fatalf("a save left the copy before it: %v", err)
+	}
+	if err := os.WriteFile(credential+".before", []byte("encrypted:old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executor.DeleteAssistantKey(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(credential + ".before"); !os.IsNotExist(err) {
+		t.Fatalf("deleting the key left a copy of one: %v", err)
 	}
 }
 
