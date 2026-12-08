@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -146,13 +146,14 @@ describe("the film page's shared state", () => {
     await vi.waitFor(() => expect(fake.left).toHaveLength(2));
   });
 
-  it("reaches the model ahead once a minute at most, and leaves a warmed opening though nothing was asked", async () => {
+  it("reaches the model ahead once a half minute at most, and leaves a warmed opening though nothing was asked", async () => {
     const workId = fake.made("k6", [
       { name: "f.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
     ]).id;
     const store = createCutStore({ mode: "ready" });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={client}>
         <CutProvider store={store}>{children}</CutProvider>
       </QueryClientProvider>
     );
@@ -164,10 +165,37 @@ describe("the film page's shared state", () => {
       { wrapper },
     );
     await vi.waitFor(() => expect(fake.warmed).toEqual([store.get().opening]));
+    // The box focused within the half minute: answered already.
     act(() => page.result.current());
+    await new Promise((settled) => setTimeout(settled, 20));
     expect(fake.warmed).toHaveLength(1);
     page.unmount();
     await vi.waitFor(() => expect(fake.left).toEqual([store.get().opening]));
+  });
+
+  it("tries the warm-up again when the box is focused after one failed (#963 review)", async () => {
+    const workId = fake.made("k8", [
+      { name: "h.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
+    ]).id;
+    let refused = 1;
+    server.use(
+      http.put("/api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}", ({ response }) =>
+        refused-- > 0 ? response(503).json({ error: { code: "videocut_unavailable", message: "x" } }) : undefined,
+      ),
+    );
+    const store = createCutStore({ mode: "ready" });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>
+        <CutProvider store={store}>{children}</CutProvider>
+      </QueryClientProvider>
+    );
+    const page = renderHook(() => useAssistantWarm(workId), { wrapper });
+    await vi.waitFor(() => expect(refused).toBe(0));
+    expect(fake.warmed).toEqual([]);
+    act(() => page.result.current());
+    await vi.waitFor(() => expect(fake.warmed).toEqual([store.get().opening]));
+    page.unmount();
   });
 
   it("keeps the model warm while the film page is shown, and not before the film is made", async () => {
@@ -187,11 +215,15 @@ describe("the film page's shared state", () => {
     expect(fake.warmed).toEqual([]);
     page.rerender({ made: true });
     await vi.waitFor(() => expect(fake.warmed).toHaveLength(1));
-    // The tab shown again past the wait reaches it again.
+    // The tab shown again past the half minute reaches it again.
     const later = Date.now() + WARM_AGAIN + 1;
     vi.spyOn(Date, "now").mockReturnValue(later);
-    document.dispatchEvent(new Event("visibilitychange"));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
     await vi.waitFor(() => expect(fake.warmed).toHaveLength(2));
+    focusManager.setFocused(undefined);
     page.unmount();
   });
 

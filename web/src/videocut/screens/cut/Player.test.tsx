@@ -654,6 +654,38 @@ describe("the player (M6-1)", () => {
     );
     expect(card(first)).toHaveAttribute("aria-pressed", "false");
   });
+
+  it("drops a card drag the track goes or locks under, moving nothing (#963 review)", async () => {
+    const client = new QueryClient();
+    client.setQueryData(keys.timeline(workId), fake.timeline(workId));
+    client.setQueryData(keys.song(workId), fake.songStructure(workId));
+    const cutStore = createCutStore({ mode: "ready" });
+    const before = fake.timeline(workId).revision;
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <ToastProvider>
+          <CutProvider store={cutStore}>
+            <ShotTrack workId={workId} />
+          </CutProvider>
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+    // The film starts exporting under a drag: the card drops back.
+    fireEvent.pointerDown(card(1), { clientX: 10, pointerId: 8, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 300, pointerId: 8 });
+    expect(card(1)).toHaveAttribute("data-lifted");
+    act(() => cutStore.set({ mode: "exporting" }));
+    expect(card(1)).not.toHaveAttribute("data-lifted");
+    fireEvent.pointerUp(window, { clientX: 300, pointerId: 8 });
+    act(() => cutStore.set({ mode: "ready" }));
+    // The member leaves the page holding a card, and lets go after.
+    fireEvent.pointerDown(card(1), { clientX: 10, pointerId: 9, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 300, pointerId: 9 });
+    unmount();
+    fireEvent.pointerUp(window, { clientX: 300, pointerId: 9 });
+    await new Promise((settled) => setTimeout(settled, 50));
+    expect(fake.timeline(workId).revision).toBe(before);
+  });
 });
 
 // The server makes each video's proxy ahead of time, which takes minutes:

@@ -492,6 +492,60 @@ func TestConnectingAheadServesTheFirstSentence(t *testing.T) {
 	}
 }
 
+// Warm-ups are bounded per member (#963 security review): CutWarmMost under
+// way, one an opening, none begun for a new opening past cutWarmOpenings
+// held, and one that cannot connect lets its opening go.
+func TestWarmUpsAreBoundedPerMember(t *testing.T) {
+	p := newPlanServe(t, "text")
+	asker := newTestCutAsker(p)
+	ctx := t.Context()
+	var begun []*cutConversation
+	for i := range CutWarmMost {
+		conv, ok := asker.beginWarm(ctx, "alice", "sample", fmt.Sprintf("opening-%d", i))
+		if !ok {
+			t.Fatalf("warm-up %d not begun", i)
+		}
+		begun = append(begun, conv)
+	}
+	if _, ok := asker.beginWarm(ctx, "alice", "sample", "opening-more"); ok {
+		t.Fatal("a warm-up past CutWarmMost was begun")
+	}
+	if _, ok := asker.beginWarm(ctx, "dave", "sample", "opening-0"); !ok {
+		t.Fatal("another member's warm-up was held back")
+	}
+	asker.endWarm("alice", begun[0])
+	if _, ok := asker.beginWarm(ctx, "alice", "sample", "opening-1"); ok {
+		t.Fatal("an opening warming was warmed again")
+	}
+	if _, ok := asker.beginWarm(ctx, "alice", "sample", "opening-0"); !ok {
+		t.Fatal("a warm-up over still holds its place")
+	}
+
+	for i := range cutWarmOpenings {
+		asker.conversation(ctx, "carol", "sample", fmt.Sprintf("held-%d", i))
+	}
+	if _, ok := asker.beginWarm(ctx, "carol", "sample", "held-new"); ok {
+		t.Fatal("a new opening was warmed past cutWarmOpenings")
+	}
+	if _, ok := asker.beginWarm(ctx, "carol", "sample", "held-0"); !ok {
+		t.Fatal("an opening held was not warmed")
+	}
+
+	// bob's instance cannot be reached: the opening is not kept.
+	asker.Warm(ctx, "bob", "sample", planOpening)
+	asker.Wait()
+	asker.mu.Lock()
+	defer asker.mu.Unlock()
+	for _, conv := range asker.conversations {
+		if conv.account == "bob" {
+			t.Fatalf("bob's opening kept: %+v", conv.name)
+		}
+	}
+	if asker.warming["bob"] != 0 {
+		t.Fatalf("bob's warm-ups under way: %d", asker.warming["bob"])
+	}
+}
+
 // An opening the page never said it left is removed once unused for CutIdle.
 func TestAnIdleConversationIsRemoved(t *testing.T) {
 	p := newPlanServe(t, "text")

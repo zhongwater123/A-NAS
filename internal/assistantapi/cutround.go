@@ -148,6 +148,8 @@ type CutAsker struct {
 
 	mu            sync.Mutex
 	conversations map[string]*cutConversation
+	// warming is how many warm-ups each account has under way (Warm).
+	warming map[string]int
 	// forgetting is the work in the background: removals, and notes of
 	// conversations used.
 	forgetting sync.WaitGroup
@@ -210,6 +212,8 @@ type cutConversation struct {
 	generation int
 	// stop cancels the sentence under way, for the page's leaving.
 	stop context.CancelFunc
+	// warming says a warm-up of it is under way: another is not begun.
+	warming bool
 	// left is closed when the page left the opening: the sentences waiting
 	// for their turn end without asking (take).
 	left chan struct{}
@@ -225,7 +229,7 @@ func NewCutAsker(connector Connector, records CutRecords, logger *slog.Logger) *
 	}
 	return &CutAsker{connector: connector, records: records, most: CutMost, logger: logger, timeout: CutTimeout, grace: CutGrace,
 		call: cutCallTimeout, idle: CutIdle, linger: cutLinger, settle: cutSettle, busyRetry: cutBusyRetry,
-		now: time.Now, forgetBetween: cutForgetBetween, conversations: map[string]*cutConversation{}}
+		now: time.Now, forgetBetween: cutForgetBetween, conversations: map[string]*cutConversation{}, warming: map[string]int{}}
 }
 
 func cutKey(account, project, conversation string) string {
@@ -326,21 +330,39 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 // instance is started on demand, which took 16 s on the 12-08 demo.
 const CutWarmTimeout = 60 * time.Second
 
+// CutWarmMost is how many warm-ups a member has under way at once, and
+// cutWarmOpenings how many openings of theirs this run may hold for a
+// warm-up to begin a new one: a page naming a new opening for every warm-up
+// cannot pile goroutines, connections or conversations up (#963 security
+// review). A member's own pages warm one opening each.
+const (
+	CutWarmMost     = 2
+	cutWarmOpenings = 2 * CutMost
+)
+
 // Warm connects, in the background, to the planning instance of account and
 // takes up the conversation of project's film page opening conversation, as
 // its first sentence would, without asking anything: so that the sentence
 // does not spend its CutTimeout starting the instance (12-08 demo: 10–17 s of
 // the 20 s). The connection stays as after a sentence (cutLinger); a sentence
 // that comes meanwhile waits for it as for the one under way, and the page's
-// leaving stops it.
+// leaving stops it. A warm-up of an opening already warming, past
+// CutWarmMost under way, or of a new opening past cutWarmOpenings is not
+// begun; one that fails before a conversation was begun lets the opening go.
 func (c *CutAsker) Warm(ctx context.Context, account, project, conversation string) {
 	if conversation == "" {
+		return
+	}
+	key := cutKey(account, project, conversation)
+	conv, ok := c.beginWarm(ctx, account, project, conversation)
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), CutWarmTimeout)
 	c.forgetting.Go(func() {
 		defer cancel()
-		conv, ok := c.take(ctx, c.conversation(ctx, account, project, conversation), account, project, conversation)
+		defer c.endWarm(account, conv)
+		conv, ok := c.take(ctx, conv, account, project, conversation)
 		if !ok {
 			return
 		}
@@ -365,12 +387,62 @@ func (c *CutAsker) Warm(ctx context.Context, account, project, conversation stri
 		generation := c.touch(conv)
 		c.mu.Lock()
 		conv.stop = nil
+		if err != nil && conv.stored == "" && conv.gateway == nil {
+			// Nothing begun: the opening goes, and a sentence waiting for it
+			// takes the opening anew (take).
+			if c.conversations[key] == conv {
+				delete(c.conversations, key)
+			}
+			conv.gone = true
+		}
 		c.mu.Unlock()
 		<-conv.turn
 		if err == nil {
 			time.AfterFunc(c.linger, func() { c.letGo(conv, generation) })
 		}
 	})
+}
+
+// beginWarm is the opening's conversation, noted as warming, unless a
+// warm-up is not to begin (Warm).
+func (c *CutAsker) beginWarm(ctx context.Context, account, project, conversation string) (*cutConversation, bool) {
+	c.mu.Lock()
+	if c.warming[account] >= CutWarmMost {
+		c.mu.Unlock()
+		return nil, false
+	}
+	if _, held := c.conversations[cutKey(account, project, conversation)]; !held {
+		openings := 0
+		for _, conv := range c.conversations {
+			if conv.account == account {
+				openings++
+			}
+		}
+		if openings >= cutWarmOpenings {
+			c.mu.Unlock()
+			return nil, false
+		}
+	}
+	c.mu.Unlock()
+	conv := c.conversation(ctx, account, project, conversation)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if conv.warming || c.warming[account] >= CutWarmMost {
+		return nil, false
+	}
+	conv.warming = true
+	c.warming[account]++
+	return conv, true
+}
+
+// endWarm notes conv's warm-up over.
+func (c *CutAsker) endWarm(account string, conv *cutConversation) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	conv.warming = false
+	if c.warming[account]--; c.warming[account] <= 0 {
+		delete(c.warming, account)
+	}
 }
 
 // warmIn opens conv's connection and takes up its conversation, holding its

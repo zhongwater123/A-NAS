@@ -34,7 +34,7 @@ import { megabytes } from "../lib/size";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { heldUpload, photoAlbum } from "./album";
-import { awaitingReply, type ChatEntry, noHistory, useCutStore, useLocked } from "./cutStore";
+import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
 import { type LocalImport, localImport, missingFiles, noneHere, useEntryOf } from "./localImport";
 import { downloadFilm } from "./media";
 import { useNav } from "./nav";
@@ -422,66 +422,70 @@ export function useProjectFiles(work: Project) {
  */
 export function useAssistantLeave(workId: string) {
   const store = useCutStore();
+  const client = useQueryClient();
   usePageLeave(
     () => {
-      if (store.get().chat.length === 0 && store.get().warmedAt === 0) return;
-      leaveConversation(workId, store.get().opening).catch(() => undefined);
+      const { chat, opening } = store.get();
+      if (chat.length === 0 && !warmTried(client, workId, opening)) return;
+      leaveConversation(workId, opening).catch(() => undefined);
     },
-    () => store.set({ opening: requestKey(), warmedAt: 0 }),
+    () => store.set({ opening: requestKey() }),
   );
 }
 
-// WARM_AGAIN is how soon the page reaches the member's model ahead again.
+// WARM_AGAIN is how long a warm-up the server answered holds: the page
+// reaches the member's model ahead again only after it.
 export const WARM_AGAIN = 30_000;
 // KEEP_WARM is how often the film page reaches it while shown: well within
 // the two and a half minutes the server keeps the connection after, so the
 // model, which stops once nothing is connected, keeps running.
 export const KEEP_WARM = 60_000;
 
-// useWarm reaches the member's model ahead for this opening, at most once in
-// WARM_AGAIN.
-function useWarm(workId: string) {
-  const store = useCutStore();
-  return useCallback(() => {
-    const now = Date.now();
-    if (now - store.get().warmedAt < WARM_AGAIN) return;
-    store.set({ warmedAt: now });
-    warmConversation(workId, store.get().opening).catch(() => undefined);
-  }, [store, workId]);
+// A warm-up is a query of the opening (#963 review): TanStack Query keeps
+// one going at a time, holds one answered for WARM_AGAIN, and tries again on
+// the next ask after one that failed. Another opening is another query.
+// Not under the work's key: refreshing the work does not reach the model.
+const warmKey = (workId: string, opening: string) => ["videocut", "warm", workId, opening] as const;
+const warmOf = (workId: string, opening: string) => ({
+  queryKey: warmKey(workId, opening),
+  queryFn: () => warmConversation(workId, opening).then(() => true),
+  staleTime: WARM_AGAIN,
+});
+
+// warmTried is whether this opening reached for the model: a warmed opening
+// is left as one asked, even when the answer did not come.
+function warmTried(client: QueryClient, workId: string, opening: string): boolean {
+  const state = client.getQueryState(warmKey(workId, opening));
+  return !!state && (state.dataUpdateCount > 0 || state.errorUpdateCount > 0 || state.fetchStatus === "fetching");
 }
 
 /**
  * The member's model is started on demand, which took more than a
  * sentence's 20 seconds on the 12-08 demo: the assistant reaches it ahead
- * when it shows and when the box is focused, so that the sentence finds it
- * running. A warmed opening is left as one asked.
+ * when it shows and when the box is focused (the function answered), so
+ * that the sentence finds it running.
  */
 export function useAssistantWarm(workId: string) {
-  const warm = useWarm(workId);
-  useEffect(() => warm(), [warm]);
-  return warm;
+  const client = useQueryClient();
+  const opening = useCut((state) => state.opening);
+  useQuery(warmOf(workId, opening));
+  return useCallback(() => void client.prefetchQuery(warmOf(workId, opening)), [client, workId, opening]);
 }
 
 /**
  * While the made film's page is shown, it keeps the member's model running
- * (the user's choice of 12-08): reached once a minute, and at once when the
- * tab is shown again; nothing while the tab is hidden, so the model may stop.
+ * (the user's choice of 12-08): reached once a minute, and when the tab is
+ * shown again; nothing while the tab is hidden, so the model may stop.
  */
 export function useKeepAssistantWarm(workId: string, enabled: boolean) {
-  const warm = useWarm(workId);
-  useEffect(() => {
-    if (!enabled) return;
-    const tick = () => {
-      if (document.visibilityState === "visible") warm();
-    };
-    tick();
-    const timer = setInterval(tick, KEEP_WARM);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-    };
-  }, [enabled, warm]);
+  const opening = useCut((state) => state.opening);
+  useQuery({
+    ...warmOf(workId, opening),
+    enabled,
+    refetchInterval: KEEP_WARM,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+  });
 }
 
 // ASSISTANT_TIMEOUT is how long the page waits for a reply (M8-1): then the

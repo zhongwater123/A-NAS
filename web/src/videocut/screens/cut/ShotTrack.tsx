@@ -329,7 +329,9 @@ const shiftOf = (drag: CardDrag, slot: number): number => {
 // shot (move_shot, the user's ask of 12-08). The cards between slide aside
 // with a spring as it passes them; let go, it springs into its new place,
 // and the timeline the edit answers takes over where the cards then stand.
-// An edit refused springs it all back.
+// An edit refused springs it all back. A drag going on when the track goes
+// (the member left the page) or the track locks (the film exports) is
+// dropped: its listeners go and no edit is made (#963 review).
 function useCardDrag(
   row: RefObject<HTMLDivElement | null>,
   locked: boolean,
@@ -337,6 +339,12 @@ function useCardDrag(
 ) {
   const [drag, setDrag] = useState<CardDrag | null>(null);
   const swallow = useRef(false);
+  // drop ends the drag going on without moving anything; null when none is.
+  const drop = useRef<(() => void) | null>(null);
+  useEffect(() => () => drop.current?.(), []);
+  useEffect(() => {
+    if (locked) drop.current?.();
+  }, [locked]);
 
   const press = (event: ReactPointerEvent<HTMLButtonElement>, slot: number) => {
     if (locked || drag || event.button !== 0) return;
@@ -345,6 +353,7 @@ function useCardDrag(
     const pointer = event.pointerId;
     let current: CardDrag | null = null;
     function stop() {
+      drop.current = null;
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
@@ -382,6 +391,11 @@ function useCardDrag(
         setTimeout(() => setDrag(null), 450);
       });
     }
+    drop.current = () => {
+      stop();
+      if (current) setDrag(null);
+      current = null;
+    };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);

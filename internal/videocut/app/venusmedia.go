@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"math"
@@ -129,8 +130,10 @@ func readKeptFrame(root, projectID, name string) ([]byte, error) {
 	return dir.ReadFile(filepath.Join(framesDir, name))
 }
 
-// keepFrame keeps frame as name of project projectID: written beside, then
-// renamed, so that a reader never sees part of one.
+// keepFrame keeps frame as name of project projectID: written beside, under
+// a name of this writer's alone, then renamed, so that a reader never sees
+// part of one, and two requests keeping the same instant at once never
+// write the same file (#963 review).
 func keepFrame(root, projectID, name string, frame []byte) error {
 	if err := os.MkdirAll(filepath.Join(proxyDir(root, projectID), framesDir), 0o750); err != nil {
 		return err
@@ -140,11 +143,22 @@ func keepFrame(root, projectID, name string, frame []byte) error {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	partial := filepath.Join(framesDir, "."+name+".part")
-	if err := dir.WriteFile(partial, frame, 0o640); err != nil {
+	partial := filepath.Join(framesDir, "."+name+"."+rand.Text()+".part")
+	file, err := dir.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	if err != nil {
 		return err
 	}
-	return dir.Rename(partial, filepath.Join(framesDir, name))
+	_, err = file.Write(frame)
+	if closed := file.Close(); err == nil {
+		err = closed
+	}
+	if err == nil {
+		err = dir.Rename(partial, filepath.Join(framesDir, name))
+	}
+	if err != nil {
+		_ = dir.Remove(partial)
+	}
+	return err
 }
 
 // VenusProxy opens the preview proxy of owner's project id's video assetID
