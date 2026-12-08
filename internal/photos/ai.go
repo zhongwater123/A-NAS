@@ -55,6 +55,14 @@ type EmbedderInfo struct {
 	// are released, so this is not added to MemoryBytes
 	// (docs/architecture/photo-ocr.md#资源策略).
 	OCRMemoryBytes uint64
+	// Describer names what describes montage cards (CardDescriber), and
+	// DescriberMemoryBytes is what the Worker holds while it does, its own
+	// start included. Both are the text reader's, unless the Worker sends
+	// the cards to an endpoint off the device for the internal test (#648):
+	// that loads nothing in the Worker, and needs no text reader (#952
+	// P0-8). A Worker that does not say describes with its text reader.
+	Describer            string
+	DescriberMemoryBytes uint64
 }
 
 // Detector is the AI Worker's object detector
@@ -82,10 +90,11 @@ type TextReader interface {
 // CardDescriber is the AI Worker's text reader describing a montage card
 // from its key frames (docs/architecture/photo-ai.md, 剪辑中心的分析). An
 // Embedder that is also a CardDescriber describes the cards of the videos a
-// montage grant asked for while its Info names a text reader.
+// montage grant asked for while its Info names a describer
+// (EmbedderInfo.Describer).
 type CardDescriber interface {
 	// DescribeFrames describes one card from its key frames, in order, as
-	// card lays them out. It returns the reader's model, the prompt's
+	// card lays them out. It returns the describer's model, the prompt's
 	// template and the description, JSON the template's schema allows. Each
 	// beat's "frames" there are the first and last of its key frames,
 	// counted from 1 among frames; the Worker describes a card with more

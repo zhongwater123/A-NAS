@@ -28,11 +28,11 @@ type aiRunner struct {
 	ahead detectionAhead
 
 	mu sync.Mutex
-	// model, detector, faces, animals and reader are the Worker's models
-	// whose stale results have already been queued again; empty until a
-	// round asks. windows is the identity of the window vectors that model
-	// makes.
-	model, detector, faces, animals, reader, windows string
+	// model, detector, faces, animals, reader and describer are the
+	// Worker's models whose stale results have already been queued again;
+	// empty until a round asks. windows is the identity of the window
+	// vectors that model makes.
+	model, detector, faces, animals, reader, describer, windows string
 	// generation counts the times they were forgotten, so that a requeue
 	// running meanwhile does not record them again.
 	generation int
@@ -59,13 +59,36 @@ func newAIRunner(lib *Service) *aiRunner {
 //     release's need is not taken: its models may take less, and a need
 //     too high would keep the gate shut without ever asking the Worker again;
 //   - its text reader. A new one tries again the photos the last one failed
-//     to read, which are not retried on every start (RecoverJobs).
+//     to read, which are not retried on every start (RecoverJobs);
+//   - what describes its montage cards, which a new one likewise tries
+//     again the failed descriptions for.
 const workerFile = "ai-worker.json"
 
 type workerRecord struct {
 	Release     string `json:"release"`
 	MemoryBytes uint64 `json:"memoryBytes"`
 	Reader      string `json:"reader,omitempty"`
+	Describer   string `json:"describer,omitempty"`
+	// DescriberMemoryBytes is what the Worker holds while Describer
+	// describes, which a round weighs before asking the Worker when its
+	// cards go off the device (offTheDevice).
+	DescriberMemoryBytes uint64 `json:"describerMemoryBytes,omitempty"`
+}
+
+// offTheDevice reports whether the cards were last described off the device
+// (#648): by another model than the text reader, which loads none of the
+// Worker's models.
+func (r workerRecord) offTheDevice() bool {
+	return r.Describer != "" && r.Describer != r.Reader
+}
+
+// describer is what last described the cards: a record from before the
+// describer was kept apart (#952) has only the reader, which did.
+func (r workerRecord) describer() string {
+	if r.Describer != "" {
+		return r.Describer
+	}
+	return r.Reader
 }
 
 // workerRecord is what workerFile keeps, or nothing before the Worker first
@@ -192,6 +215,86 @@ func pausedByPressure(reason string) bool {
 	return reason == "cpu_pressure" || reason == "io_pressure"
 }
 
+// usableInfo is the Worker's info with only the models embedder can use.
+func usableInfo(info EmbedderInfo, embedder Embedder) EmbedderInfo {
+	if _, ok := embedder.(Detector); !ok {
+		info.Detector = ""
+	}
+	if _, ok := embedder.(FaceDetector); !ok {
+		info.Faces = ""
+	}
+	if _, ok := embedder.(AnimalEmbedder); !ok {
+		info.Animals = ""
+	}
+	if _, ok := embedder.(TextReader); !ok {
+		info.OCR = ""
+	}
+	// A Worker that does not name its card describer describes with its
+	// text reader.
+	if info.Describer == "" {
+		info.Describer, info.DescriberMemoryBytes = info.OCR, info.OCRMemoryBytes
+	}
+	if _, describes := embedder.(CardDescriber); !describes {
+		info.Describer = ""
+	}
+	return info
+}
+
+// describeOffTheDevice is a round the gate holds the Worker's models back
+// from, while its cards go to an endpoint off the device for the internal
+// test (#648), which loads none of them: a card due is described alone,
+// weighed only by what the Worker holds for it (#952 P0-8, the #953 review).
+// info is the Worker's answer, or nil before the round asked: then the
+// record of the last answer says whether the cards go off the device and
+// what they need, so that the Worker is not started for less.
+func (r *aiRunner) describeOffTheDevice(ctx context.Context, embedder Embedder, gate Gate, info *EmbedderInfo) (bool, error) {
+	if _, ok := embedder.(CardDescriber); !ok {
+		return false, nil
+	}
+	if due, err := r.lib.describeDue(ctx); err != nil || !due {
+		return false, err
+	}
+	asked := false
+	if info == nil {
+		record := r.lib.workerRecord()
+		if !record.offTheDevice() {
+			return false, nil
+		}
+		if open, _ := gate.Open(ctx, record.DescriberMemoryBytes); !open {
+			return false, nil
+		}
+		answer, err := embedder.Info(ctx)
+		if errors.Is(err, ErrAIUnavailable) {
+			r.progress.set(AIUnavailable, "", "")
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		info, asked = &answer, true
+	}
+	usable := usableInfo(*info, embedder)
+	if usable.Describer == "" || usable.Describer == usable.OCR {
+		if asked {
+			// The record was stale, such as after the endpoint was turned
+			// off: the answer is recorded, so that the next round does not
+			// start the Worker again for nothing, and the Worker this call
+			// may have started goes, as the models' gate would have it.
+			if err := r.requeueStale(ctx, usable); err != nil {
+				return false, err
+			}
+			detector, _ := embedder.(Detector)
+			r.endWorker(ctx, detector)
+		}
+		return false, nil
+	}
+	if err := r.requeueStale(ctx, usable); err != nil {
+		return false, err
+	}
+	_, described, err := r.montageDescribe(ctx, embedder, gate, usable)
+	return described, err
+}
+
 // round is Service.ProcessAIJob.
 func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (processed bool, err error) {
 	detector, _ := embedder.(Detector)
@@ -223,6 +326,9 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 			}
 		}
 		if !montageOnly {
+			if described, err := r.describeOffTheDevice(ctx, embedder, montage, nil); described || err != nil {
+				return described, err
+			}
 			r.progress.set(AIPaused, reason, "")
 			r.releaseModels(ctx, detector, reason)
 			return false, nil
@@ -273,6 +379,9 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 			weighed = montage
 		}
 		if open, reason := weighed.Open(ctx, info.MemoryBytes); !open {
+			if described, err := r.describeOffTheDevice(ctx, embedder, montage, &info); described || err != nil {
+				return described, err
+			}
 			r.progress.set(AIPaused, reason, "")
 			if reason == "memory_for_models" || reason == "memory_low" || reason == "memory_pressure" {
 				// This round's call may have started the Worker, which would
@@ -284,18 +393,7 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 			return false, nil
 		}
 	}
-	if detector == nil {
-		info.Detector = ""
-	}
-	if faceDetector == nil {
-		info.Faces = ""
-	}
-	if animals == nil {
-		info.Animals = ""
-	}
-	if reader == nil {
-		info.OCR = ""
-	}
+	info = usableInfo(info, embedder)
 	if err := r.requeueStale(ctx, info); err != nil {
 		return false, err
 	}
@@ -710,7 +808,7 @@ func (r *aiRunner) markDetectorLoaded() {
 // asks again. Queueing twice is harmless: a job already queued stays.
 func (r *aiRunner) requeueStale(ctx context.Context, info EmbedderInfo) error {
 	r.mu.Lock()
-	model, detector, faces, animals, reader, generation := r.model, r.detector, r.faces, r.animals, r.reader, r.generation
+	model, detector, faces, animals, reader, describer, generation := r.model, r.detector, r.faces, r.animals, r.reader, r.describer, r.generation
 	r.mu.Unlock()
 	lib := r.lib
 	now := formatTime(lib.now())
@@ -756,17 +854,18 @@ ON CONFLICT(object_id, derivation) DO NOTHING`, now, now, petsDerivation, info.A
 			return err
 		}
 	}
+	// What last described the cards, read before the reader below is
+	// recorded: a record from before #952 names only the reader, and once
+	// the new reader is recorded it would say the describer had not changed.
+	lastDescriber := ""
+	if info.Describer != "" && describer != info.Describer {
+		lastDescriber = lib.workerRecord().describer()
+	}
 	if info.OCR != "" && reader != info.OCR {
 		// A reader the photo service has not seen before also tries the
 		// photos the last one failed to read.
 		record := lib.workerRecord()
 		if err := lib.requeueStaleTexts(ctx, info.OCR, record.Reader != info.OCR); err != nil {
-			return err
-		}
-		// The montage center's descriptions: only those a grant still refers
-		// to, the cards that failed under another release among them
-		// (staleFailure). A new reader also starts the failed jobs over.
-		if err := lib.queueMissingDescriptions(ctx, lib.db, info.OCR, record.Reader != info.OCR, referencedObjects); err != nil {
 			return err
 		}
 		if record.Reader != info.OCR {
@@ -776,10 +875,26 @@ ON CONFLICT(object_id, derivation) DO NOTHING`, now, now, petsDerivation, info.A
 			}
 		}
 	}
+	if info.Describer != "" && describer != info.Describer {
+		// The montage center's descriptions: only those a grant still refers
+		// to, the cards that failed under another release among them
+		// (staleFailure). A new describer also starts the failed jobs over.
+		record := lib.workerRecord()
+		if err := lib.queueMissingDescriptions(ctx, lib.db, info.Describer, lastDescriber != info.Describer, referencedObjects); err != nil {
+			return err
+		}
+		if record.Describer != info.Describer || record.DescriberMemoryBytes != info.DescriberMemoryBytes {
+			record.Describer, record.DescriberMemoryBytes = info.Describer, info.DescriberMemoryBytes
+			if err := lib.storeWorkerRecord(record); err != nil {
+				return err
+			}
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.generation == generation {
 		r.model, r.detector, r.faces, r.animals, r.reader = info.Model, info.Detector, info.Faces, info.Animals, info.OCR
+		r.describer = info.Describer
 		r.windows = windowsIdentity(info.Model, info.Dimensions)
 	}
 	return nil
@@ -789,7 +904,7 @@ ON CONFLICT(object_id, derivation) DO NOTHING`, now, now, petsDerivation, info.A
 func (r *aiRunner) forgetModels() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.model, r.detector, r.faces, r.animals, r.reader, r.windows = "", "", "", "", "", ""
+	r.model, r.detector, r.faces, r.animals, r.reader, r.describer, r.windows = "", "", "", "", "", "", ""
 	r.generation++
 }
 
@@ -850,7 +965,7 @@ func (r *aiRunner) workWaiting(ctx context.Context, model string) (bool, error) 
 	detector, faces, animals := r.workerModels()
 	detecting, facing, petting := detector != "", faces != "", animals != ""
 	r.mu.Lock()
-	reading := r.reader != ""
+	reading, describing := r.reader != "", r.describer != ""
 	r.mu.Unlock()
 	now := formatTime(lib.now())
 	if due, err := lib.montageWorkWaiting(ctx); due || err != nil {
@@ -862,7 +977,7 @@ SELECT EXISTS (SELECT 1 FROM jobs j WHERE (derivation = ? OR (? AND derivation =
     OR (? AND derivation = ?) OR (? AND derivation = ? AND `+describeReady+`))
   AND ((state = 'pending' AND not_before <= ?) OR (state = 'running' AND lease_until <= ?)))`,
 		embeddingDerivation, detecting, detectionDerivation, facing, facesDerivation, petting, petsDerivation,
-		reading, textDerivation, reading, describeDerivation, now, now).Scan(&due)
+		reading, textDerivation, describing, describeDerivation, now, now).Scan(&due)
 	return due, err
 }
 
