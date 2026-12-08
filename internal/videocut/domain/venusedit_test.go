@@ -144,7 +144,9 @@ func TestVenusCandidatesLeaveOut(t *testing.T) {
 		}
 		fitted := cand("f#1", "vf")
 		fitted.Fitted = true
-		return []VenusShot{fitted, cand("c2#1", "v2"), cand("k#1", "vk"), cand("m#1", "vm")}
+		alreadyPlaying := cand("c2#1", "v2")
+		alreadyPlaying.From, alreadyPlaying.To = 5, 7
+		return []VenusShot{fitted, alreadyPlaying, cand("k#1", "vk"), cand("m#1", "vm")}
 	})
 	timeline.Blocked = [][]string{{"k#1"}}
 	list, err := timeline.VenusCandidates(1)

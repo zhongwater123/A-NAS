@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -191,19 +192,14 @@ func VenusFill(in VenusFillInput) (VenusFilled, error) {
 		}
 		for g, group := range groups {
 			order := in.orderOf(pics[g], clips, byBeat)
-			type pick struct {
-				clip  venusClip
-				again bool
-			}
-			var chosen []pick
+			var chosen []venusClip
 			for range group {
 				before := shotVideos(shots)
 				for _, c := range chosen {
-					before = append(before, c.clip.video)
+					before = append(before, c.video)
 				}
 				clip, ok := in.pick(order, used, before)
-				again := !ok
-				if again {
+				if !ok {
 					// More slots than clips: another moment of a video used.
 					if len(order) == 0 {
 						return VenusFilled{}, fmt.Errorf("%w: no clip for a slot", ErrVenusTooFew)
@@ -211,24 +207,195 @@ func VenusFill(in VenusFillInput) (VenusFilled, error) {
 					clip = order[(len(shots)+len(chosen))%len(order)]
 				}
 				used[clip.beat] = true
-				chosen = append(chosen, pick{clip, again})
+				chosen = append(chosen, clip)
 			}
 			// A picture's shots in shooting order, as long as no more than
 			// venusRun in a row come from one video (#837 review, Codex P2).
-			slices.SortStableFunc(chosen, func(a, b pick) int { return in.when(a.clip).Compare(in.when(b.clip)) })
-			breakRuns(chosen, shotVideos(shots), func(c pick) string { return c.clip.video })
+			slices.SortStableFunc(chosen, func(a, b venusClip) int { return in.when(a).Compare(in.when(b)) })
+			breakRuns(chosen, shotVideos(shots), func(c venusClip) string { return c.video })
 			for i, slotNumber := range group {
-				shot := in.shot(p, slotNumber, chosen[i].clip)
-				if chosen[i].again {
-					shot = apart(shot, shots)
-				}
-				shots = append(shots, shot)
+				shots = append(shots, in.shot(p, slotNumber, chosen[i]))
 			}
 		}
 	}
 	filled.Shots = shots
 	filled.StarredLeftOut = in.placeStars(filled.Shots, clips, used)
+	in.separateWindows(shots, clips, byBeat, owners)
 	return filled, nil
+}
+
+// Only after shooting-order sorting and star placement do the final slot
+// lengths and source videos exist. Keep the planned moment when free, then
+// try another moment of the same beat or another suitable catalog beat.
+func (in VenusFillInput) separateWindows(shots []VenusShot, clips []venusClip, byBeat map[string]venusClip, owners []*VenusFillPicture) {
+	original := slices.Clone(shots)
+	in.placeWindows(shots, clips, byBeat, owners, true)
+	if repeats := repeatedShotCount(shots); repeats > 0 {
+		// A later reservation can leave a long shot without a feasible
+		// window even though the later shot could move to another source.
+		in.placeWindows(original, clips, byBeat, owners, false)
+		if repeatedShotCount(original) < repeats {
+			copy(shots, original)
+		}
+	}
+}
+
+func repeatedShotCount(shots []VenusShot) int {
+	count := 0
+	for i, shot := range shots {
+		if overlapsFootage(shot, shots[:i]) || overlapsFootage(shot, shots[i+1:]) {
+			count++
+		}
+	}
+	return count
+}
+
+func (in VenusFillInput) placeWindows(shots []VenusShot, clips []venusClip, byBeat map[string]venusClip, owners []*VenusFillPicture, reserveLater bool) {
+	count := map[string]int{}
+	order := make([]int, 0, len(shots))
+	for i, shot := range shots {
+		count[shot.Beat]++
+		if slices.Contains(in.Starred, shot.AssetID) {
+			order = append(order, i)
+		}
+	}
+	for i, shot := range shots {
+		if !slices.Contains(in.Starred, shot.AssetID) {
+			order = append(order, i)
+		}
+	}
+	// Reserve every original window that is already compatible, including
+	// later shots. Repairing an early collision must not consume their space.
+	var occupied []VenusShot
+	pending := order
+	if reserveLater {
+		pending = nil
+		for _, i := range order {
+			if overlapsFootage(shots[i], occupied) {
+				pending = append(pending, i)
+			} else {
+				occupied = append(occupied, shots[i])
+			}
+		}
+	}
+	for _, i := range pending {
+		shot := shots[i]
+		if !overlapsFootage(shot, occupied) {
+			occupied = append(occupied, shot)
+			continue
+		}
+		clip := byBeat[shot.Beat]
+		if moved, ok := freeWindow(shot, clip.start, clip.end, occupied); ok {
+			shots[i] = moved
+			occupied = append(occupied, moved)
+			continue
+		}
+		if moved, ok := freeWindow(shot, 0, shot.SourceDuration, occupied); ok {
+			shots[i] = moved
+			occupied = append(occupied, moved)
+			continue
+		}
+		ranked := in.orderOf(owners[i], clips, byBeat)
+		keepStar := slices.Contains(in.Starred, shot.AssetID) &&
+			!slices.ContainsFunc(occupied, func(other VenusShot) bool { return other.AssetID == shot.AssetID })
+		ranked = slices.DeleteFunc(ranked, func(other venusClip) bool {
+			return (other.video != shot.AssetID && (keepStar || makesLongRun(shots, i, other.video))) ||
+				(len(clips) >= len(shots) && count[other.beat] > 0 && other.beat != shot.Beat)
+		})
+		var next VenusShot
+		found := false
+		for _, wholeSource := range []bool{false, true} {
+			for _, other := range ranked {
+				candidate := in.shot(shot.Part-1, i, other)
+				if !overlapsFootage(candidate, occupied) {
+					next, found = candidate, true
+					break
+				}
+				start, end := other.start, other.end
+				if wholeSource {
+					start, end = 0, candidate.SourceDuration
+				}
+				if next, found = freeWindow(candidate, start, end, occupied); found {
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			packed, packedOK := packSourceWindows(shot, occupied)
+			for _, other := range ranked {
+				if packedOK {
+					break
+				}
+				if other.video != shot.AssetID {
+					packed, packedOK = packSourceWindows(in.shot(shot.Part-1, i, other), occupied)
+				}
+			}
+			if packedOK {
+				for _, moved := range packed {
+					shots[moved.Slot-1] = moved
+				}
+				for j, old := range occupied {
+					occupied[j] = shots[old.Slot-1]
+				}
+				next, found = shots[i], true
+			}
+		}
+		if found {
+			count[shot.Beat]--
+			count[next.Beat]++
+			shots[i] = next
+		} else {
+			// The existing best-effort playback for footage that cannot
+			// fill the remaining slots with the current source assignments.
+			shots[i] = apart(shot, occupied)
+		}
+		occupied = append(occupied, shots[i])
+	}
+}
+
+// packSourceWindows resolves gaps split into pieces too short for shot by
+// moving existing windows on that source. Keep their order and stay as
+// close to each in point as the remaining space permits.
+func packSourceWindows(shot VenusShot, occupied []VenusShot) ([]VenusShot, bool) {
+	group := []VenusShot{shot}
+	for _, existing := range occupied {
+		if existing.AssetID == shot.AssetID {
+			group = append(group, existing)
+		}
+	}
+	slices.SortStableFunc(group, func(a, b VenusShot) int { return cmp.Compare(a.From, b.From) })
+	ms := func(t float64) int { return int(math.Round(t * 1000)) }
+	lengths := make([]int, len(group))
+	spare := ms(shot.SourceDuration)
+	for i, take := range group {
+		lengths[i] = ms(take.To) - ms(take.From)
+		spare -= lengths[i]
+	}
+	if spare < 0 {
+		return nil, false
+	}
+	cursor := 0
+	for i, take := range group {
+		start := min(max(ms(take.From), cursor), cursor+spare)
+		spare -= start - cursor
+		cursor = start + lengths[i]
+		group[i].From, group[i].To = float64(start)/1000, float64(cursor)/1000
+	}
+	return group, true
+}
+
+func makesLongRun(shots []VenusShot, i int, video string) bool {
+	run := 1
+	for j := i - 1; j >= 0 && shots[j].AssetID == video; j-- {
+		run++
+	}
+	for j := i + 1; j < len(shots) && shots[j].AssetID == video; j++ {
+		run++
+	}
+	return run > venusRun
 }
 
 // owners are each slot's picture, from 0 over the film, by the slot's
@@ -302,33 +469,10 @@ func shotVideos(shots []VenusShot) []string {
 	return out
 }
 
-// apart moves a shot taken again from a video already used to the first
-// moment of the whole video, in steps of half the shot, that no shot before
-// takes (卡位多于片段时允许同一原片的不同时刻); it stays where it is when the
-// video has no such moment.
+// apart moves to the nearest unplayed gap of the whole video when possible.
 func apart(shot VenusShot, before []VenusShot) VenusShot {
-	length := shot.To - shot.From
-	if shot.Speed < 1 || length <= 0 {
-		return shot
-	}
-	free := func(from float64) bool {
-		for _, s := range before {
-			if s.AssetID == shot.AssetID && from < s.To && s.From < from+length {
-				return false
-			}
-		}
-		return true
-	}
-	if free(shot.From) {
-		return shot
-	}
-	for from := 0.0; from+length <= shot.SourceDuration+0.0005; from += length / 2 {
-		if free(from) {
-			shot.From, shot.To = venusRound3(from), venusRound3(from+length)
-			return shot
-		}
-	}
-	return shot
+	moved, _ := freeWindow(shot, 0, shot.SourceDuration, before)
+	return moved
 }
 
 // when is when a clip was shot, for ordering: its video's time and its
@@ -416,10 +560,11 @@ func (in VenusFillInput) fittedLast(order []venusClip) []venusClip {
 	return order
 }
 
-// pick is the first clip of order not used that keeps its video to at most
-// venusRun shots in a row after before; failing that, the first not used.
+// pick prefers a different source for adjacent slots of the same
+// orientation. Other orientations can still break a run of three.
 func (in VenusFillInput) pick(order []venusClip, used map[string]bool, before []string) (venusClip, bool) {
 	var first *venusClip
+	var preferred *venusClip
 	for i := range order {
 		c := order[i]
 		if used[c.beat] {
@@ -432,9 +577,18 @@ func (in VenusFillInput) pick(order []venusClip, used map[string]bool, before []
 		for k := len(before) - 1; k >= 0 && before[k] == c.video; k-- {
 			run++
 		}
-		if run < venusRun {
+		if run < venusRun && preferred == nil {
+			preferred = &order[i]
+		}
+		if run == 0 {
+			if preferred != nil && in.fitted(preferred.video) != in.fitted(c.video) {
+				return *preferred, true
+			}
 			return c, true
 		}
+	}
+	if preferred != nil {
+		return *preferred, true
 	}
 	if first != nil {
 		return *first, true
