@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 )
 
 // SnapshotOrigin tells manual snapshots, which only people delete, from
@@ -550,30 +551,11 @@ LIMIT ?`, spaceID, "%"+likeEscaper.Replace(query)+"%", snapshotSearchRows+1)
 		}
 		versions.add(&matches[position], row)
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, false, err
 	}
-	_ = rows.Close()
-	for index := range matches {
-		match := &matches[index]
-		var liveKind EntryKind
-		var liveSize int64
-		var liveModified string
-		err := s.store.db.QueryRowContext(ctx,
-			"SELECT kind, size_bytes, modified_at FROM entries WHERE space_id = ? AND relative_path = ? AND trashed = 0", spaceID, match.Path,
-		).Scan(&liveKind, &liveSize, &liveModified)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, false, err
-		}
-		match.InSpace = true
-		for version := range match.Versions {
-			current := &match.Versions[version]
-			current.Current = match.Kind == EntryKindFile && liveKind == EntryKindFile && current.SizeBytes == liveSize &&
-				formatOptionalTime(current.ModifiedAt) == liveModified
-		}
+	if err := s.markLiveSnapshotMatches(ctx, spaceID, matches, byPath); err != nil {
+		return nil, false, err
 	}
 	// Exact names first; otherwise the order of their paths.
 	folded := strings.ToLower(query)
@@ -581,6 +563,43 @@ LIMIT ?`, spaceID, "%"+likeEscaper.Replace(query)+"%", snapshotSearchRows+1)
 		return strings.ToLower(matches[left].Name) == folded && strings.ToLower(matches[right].Name) != folded
 	})
 	return matches, truncated, nil
+}
+
+// markLiveSnapshotMatches reads only the bounded set of paths actually
+// returned, using the catalog's (space_id, relative_path) index.
+func (s *Service) markLiveSnapshotMatches(ctx context.Context, spaceID string, matches []SnapshotMatch, byPath map[string]int) error {
+	if len(matches) == 0 {
+		return nil
+	}
+	args := make([]any, 1, len(matches)+1)
+	args[0] = spaceID
+	for _, match := range matches {
+		args = append(args, match.Path)
+	}
+	rows, err := s.store.db.QueryContext(ctx, `
+SELECT relative_path, kind, size_bytes, modified_at
+FROM entries WHERE space_id = ? AND trashed = 0 AND relative_path IN (`+sqlitedb.Placeholders(len(matches))+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var path, liveModified string
+		var liveKind EntryKind
+		var liveSize int64
+		if err := rows.Scan(&path, &liveKind, &liveSize, &liveModified); err != nil {
+			return err
+		}
+		match := &matches[byPath[path]]
+		match.InSpace = true
+		if match.Kind == EntryKindFile && liveKind == EntryKindFile {
+			for i := range match.Versions {
+				version := &match.Versions[i]
+				version.Current = version.SizeBytes == liveSize && formatOptionalTime(version.ModifiedAt) == liveModified
+			}
+		}
+	}
+	return rows.Err()
 }
 
 func (s *Service) DeleteSnapshot(ctx context.Context, actor accounts.User, snapshotID string) error {
