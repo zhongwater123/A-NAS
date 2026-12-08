@@ -18,7 +18,7 @@ import (
 
 // madeFilm generates a film of four videos and gives each slot n
 // candidates of its own, beats no catalog has (#852 G5 makes the real ones):
-// x<slot>/<k>, of a video of 20 seconds, 4 to 6.
+// x<slot>/<k>, each from its own video of 20 seconds, 4 to 6.
 func madeFilm(t *testing.T, e *uploadEnv, n int) (string, domain.VenusTimeline) {
 	t.Helper()
 	project := e.generating("k1", "a.mov", "b.mov", "c.mov", "d.mov")
@@ -33,7 +33,8 @@ func madeFilm(t *testing.T, e *uploadEnv, n int) (string, domain.VenusTimeline) 
 	for i := range kept.Candidates {
 		kept.Candidates[i] = nil
 		for k := 1; k <= n; k++ {
-			kept.Candidates[i] = append(kept.Candidates[i], domain.VenusShot{Beat: fmt.Sprintf("x%d/%d", i+1, k), AssetID: "asset:x",
+			beat := fmt.Sprintf("x%d/%d", i+1, k)
+			kept.Candidates[i] = append(kept.Candidates[i], domain.VenusShot{Beat: beat, AssetID: "asset:" + beat,
 				SourceDuration: 20, From: 4, To: 6, Speed: 1})
 		}
 	}
