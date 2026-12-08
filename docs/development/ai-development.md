@@ -122,6 +122,17 @@ $DET -m eval.hybrid_search --vectors "/datasets/cache/<模型 ID>-e512" --detect
 ```
 
 
+## 照片重要性小头
+
+[重要性小头](../research/photo-importance-head.md)在 CUFED 的照片向量上训练。CUFED 从 Hugging Face 镜像 `Shawn-Huang/CUFED-AlbumBench` 下载到 `$ANAS_DATASETS/cufed-albumbench/`（`images/` 与 `image_importance.json`），先算向量，再交叉拟合评估并导出权重：
+
+```bash
+$AI -m eval.embed --model /models/embeddinggemma-2-740m.litertlm --weight-cache /xnnpack --tokens 70 --sets cufed --no-texts
+$AI -m eval.importance_head --vectors "/datasets/cache/<模型 ID>-e512" --report /datasets/runs/importance-head.json --export /datasets/runs/importance-head.npz
+```
+
+`--prefix` 指定缓存文件名的前缀，默认是 `eval.embed` 写的 `images`。
+
 ## 关联
 
 - [开发环境入口](LOCAL_ENVIRONMENT.md)

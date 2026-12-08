@@ -10,6 +10,7 @@
 - [应用目录扩充评审（2026-10）](app-catalog-review-2026-10.md)（完成；入选应用待实机安装验证）
 - [Hermes Agent 作为 AI 助手运行时的可行性](hermes-agent-runtime.md)（按主题整理的当前结论，2026-10-14 至 10-21 的按日记录见其中的“历史”；实验 NAS 实测待做）
 - [备份中心 C 端功能评审（2026-10）](backup-center-review-2026-10.md)（完成；快照侧缺口已补齐，外部备份待 #27 决定）
+- [相册照片重要性小头](photo-importance-head.md)（开发机完成；CUFED 上训练的线性模型，挑照片看“重要”而不是“好看”；未接入相册服务，权重进产品前要先过模型许可规则）
 - [相册人物与宠物的模型评估](photo-people-evaluation.md)（已冻结；人脸 YuNet + AuraFace，宠物个体 DINOv2-small）
 - [相册证件与票据 OCR 模型评估](photo-ocr-model-evaluation.md)（完成；2026-10-30 定为 Qwen3.5-4B 的 Q4_K_M，需核对层；2026-11-09 补测 Xiaomi-OCR-0 不替换，并与业内做法对照；11-10 试过的几种额外核对都没有帮助；真实证件与银行回单未测）
 - [相册文字识别的分流评估](photo-ocr-routing.md)（完成；用照片已有的向量判断哪些照片要读文字，PP-OCRv6 检测更差不用；目标召回 99%）
