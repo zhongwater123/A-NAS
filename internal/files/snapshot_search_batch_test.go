@@ -129,3 +129,76 @@ func BenchmarkSearchSnapshots(b *testing.B) {
 		})
 	}
 }
+
+func (f searchFixture) below(snapshot, parent, name, kind, stamp string, size int) {
+	f.t.Helper()
+	p := parent + "/" + name
+	f.version(snapshot, p, kind, stamp, size)
+	f.exec("UPDATE snapshot_entries SET parent_id = ? WHERE id = ?", snapshot+":"+parent, snapshot+":"+p)
+}
+
+func TestSnapshotFolderChangesUseOnlyTheirOwnDescendants(t *testing.T) {
+	const stamp = "2026-01-02T00:00:00.000000000Z"
+	const other = "2026-01-03T00:00:00.000000000Z"
+	s := newSearchFixture(t, func(f searchFixture) {
+		for _, folder := range []string{"A", "B", "B-old", "C", "D"} {
+			f.version("new", folder, "directory", stamp, 0)
+		}
+		f.live(snapshotSearchSpace, "A", "directory", stamp, 0, 1, false)
+		f.below("new", "A", "sub", "directory", stamp, 0)
+		f.live(snapshotSearchSpace, "A/sub", "directory", stamp, 0, 2, false)
+		f.below("new", "A/sub", "deleted.txt", "file", stamp, 3)
+		// Another space has the same path, but this folder still lost the file.
+		f.live("different-space", "A/sub/deleted.txt", "file", stamp, 3, 1, false)
+		f.live(snapshotSearchSpace, "B", "directory", other, 0, 3, false)
+		f.below("new", "B", "unknown-mtime.txt", "file", "", 4)
+		f.live(snapshotSearchSpace, "B/unknown-mtime.txt", "file", other, 4, 4, false)
+		f.below("new", "B-old", "gone.txt", "file", stamp, 4)
+		f.live(snapshotSearchSpace, "C", "file", stamp, 8, 5, false)
+		f.live(snapshotSearchSpace, "D", "directory", stamp, 0, 6, false)
+		f.below("new", "D", "type", "directory", stamp, 0)
+		f.live(snapshotSearchSpace, "D/type", "file", stamp, 8, 7, false)
+		f.version("new", "file.txt", "file", stamp, 3)
+		f.live(snapshotSearchSpace, "file.txt", "file", other, 3, 8, false)
+	})
+	entries, err := s.annotateChanges(t.Context(), Snapshot{ID: "new", SpaceID: snapshotSearchSpace}, "")
+	want := []SnapshotChange{ChangeInside, "", ChangeRemoved, ChangeRemoved, ChangeInside, ChangeModified}
+	if err != nil || len(entries) != len(want) {
+		t.Fatalf("entries = %+v, %v", entries, err)
+	}
+	for i, name := range []string{"A", "B", "B-old", "C", "D", "file.txt"} {
+		if got := entries[i]; got.Name != name || got.Change != want[i] {
+			t.Errorf("entry %d = %q (%q), want %q (%q)", i, got.Name, got.Change, name, want[i])
+		}
+	}
+}
+
+func BenchmarkAnnotateSnapshotFolders(b *testing.B) {
+	for _, count := range []int{1, 100, 500} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			const stamp = "2026-01-02T00:00:00.000000000Z"
+			s := newSearchFixture(b, func(f searchFixture) {
+				for i := range count {
+					parent := fmt.Sprintf("目录-%04d", i)
+					f.version("new", parent, "directory", stamp, 0)
+					f.live(snapshotSearchSpace, parent, "directory", stamp, 0, 4*i+1, false)
+					for j := range 3 {
+						name := fmt.Sprintf("%d.txt", j)
+						f.below("new", parent, name, "file", stamp, 8)
+						if i%4 != 0 || j > 0 {
+							f.live(snapshotSearchSpace, parent+"/"+name, "file", stamp, 8, 4*i+j+2, false)
+						}
+					}
+				}
+			})
+			snapshot := Snapshot{ID: "new", SpaceID: snapshotSearchSpace}
+			b.ReportAllocs()
+			for b.Loop() {
+				entries, err := s.annotateChanges(b.Context(), snapshot, "")
+				if err != nil || len(entries) != count || entries[0].Change != ChangeInside {
+					b.Fatalf("listing returned %d, err=%v", len(entries), err)
+				}
+			}
+		})
+	}
+}
