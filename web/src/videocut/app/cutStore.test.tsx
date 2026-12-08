@@ -203,8 +203,10 @@ describe("the film page's shared state", () => {
       { name: "g.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
     ]).id;
     const store = createCutStore({ mode: "ready" });
+    // One client for the page: the wrapper renders again with the hook.
+    const client = new QueryClient();
     const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={client}>
         <CutProvider store={store}>{children}</CutProvider>
       </QueryClientProvider>
     );
