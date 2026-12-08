@@ -1303,6 +1303,14 @@ export class VenusFake {
     this.left.push(conversation);
   }
 
+  // warm is the page reaching the member's model ahead for an opening; warmed
+  // lists them, for the tests.
+  warmed: string[] = [];
+  warm(id: string, conversation: string) {
+    this.find(id);
+    this.warmed.push(conversation);
+  }
+
   // rate keeps a reply's latest rating (M8-7); a reply it never gave is not_found.
   rate(id: string, messageId: string, rating: VideoCutAssistantRating) {
     const stored = this.find(id);

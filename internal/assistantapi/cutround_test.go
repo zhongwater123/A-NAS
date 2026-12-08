@@ -457,6 +457,41 @@ func TestASentenceWithNothingToCutBackIsAskedAsItIs(t *testing.T) {
 	asker.Wait()
 }
 
+// Connecting ahead (Warm) starts the instance and takes up the opening's
+// conversation without asking anything: the opening's first sentence then
+// uses that connection and conversation, and the page's leaving removes it.
+func TestConnectingAheadServesTheFirstSentence(t *testing.T) {
+	p := newPlanServe(t, "text")
+	asker := newTestCutAsker(p)
+	asker.Warm(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	methods, _, _, submitted := p.seen()
+	if countOf(methods, "client.capabilities") != 1 || countOf(methods, "session.create") != 1 || len(submitted) != 0 {
+		t.Fatalf("warmed: methods %v, submitted %v", methods, submitted)
+	}
+	if turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "找大海", always(false)); !turn.Finished {
+		t.Fatalf("asked: %+v", turn)
+	}
+	methods, _, _, submitted = p.seen()
+	if countOf(methods, "client.capabilities") != 1 || countOf(methods, "session.create") != 1 || len(submitted) != 1 || submitted[0]["truncate_before_row_id"] != nil {
+		t.Fatalf("asked: methods %v, submitted %v", methods, submitted)
+	}
+	// Warming an opening already connected asks nothing more.
+	asker.Warm(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	if methods, _, _, _ = p.seen(); countOf(methods, "client.capabilities") != 1 || countOf(methods, "session.create") != 1 {
+		t.Fatalf("warmed again: %v", methods)
+	}
+	// An instance it cannot reach is no failure of the page's.
+	asker.Warm(t.Context(), "bob", "sample", planOpening)
+	asker.Wait()
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	if _, _, deleted, _ := p.seen(); countOf(deleted, planStored) < 1 {
+		t.Fatalf("left: deleted %v", deleted)
+	}
+}
+
 // An opening the page never said it left is removed once unused for CutIdle.
 func TestAnIdleConversationIsRemoved(t *testing.T) {
 	p := newPlanServe(t, "text")

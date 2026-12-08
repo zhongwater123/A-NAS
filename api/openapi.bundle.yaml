@@ -5759,6 +5759,27 @@ paths:
         '503':
           $ref: '#/components/responses/ProductError'
   /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}:
+    put:
+      operationId: warmVideoCutAssistantConversation
+      description: 'The page opened the film page, or is about to ask: the member''s model is reached ahead for that opening, its conversation begun or resumed, so that the opening''s first sentence does not spend its time starting the model (it is started on demand, which takes seconds). Answered at once, the connecting going on in the background; a sentence that comes meanwhile waits for it as for one under way. Nothing is asked of the model. The connection stays a while as after a sentence, then goes; sending it again reaches the model again. An opening warmed is left as one asked (deleteVideoCutAssistantConversation). 404 is only VideoCut being off (getVideoCut).'
+      parameters:
+        - $ref: '#/components/parameters/VideoCutProjectID'
+        - name: conversationId
+          in: path
+          required: true
+          description: The opening, as its sentences name it.
+          schema:
+            $ref: '#/components/schemas/VideoCutAssistantConversationId'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Reaching the model ahead, in the background.
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
     delete:
       operationId: deleteVideoCutAssistantConversation
       description: 'The page left the film page: the assistant''s conversation of that opening is removed from the member''s model, a sentence of the opening still under way stopped first. One already removed, never begun, or of a project no longer there answers the same: the conversation is the caller''s, not the project''s. The page sends it as it leaves, so it may outlive the page. 404 is only VideoCut being off (getVideoCut).'

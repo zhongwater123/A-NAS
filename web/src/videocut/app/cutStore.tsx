@@ -43,6 +43,7 @@ export interface CutState {
   sample: boolean; // the sample every member has: it plays, and nothing changes it
   waitingSlots: number[]; // slots waiting for a video from this computer (M7-4)
   chat: ChatEntry[]; // the conversation with the assistant, oldest first (useAssistant writes it)
+  warmedAt: number; // when this opening last reached the member's model ahead (useAssistantWarm), 0 never
   opening: string; // a random id per opening of the page (requestKey), its assistant conversation's (the contract's VideoCutAssistantConversationId, #887 12e)
   history: History; // what this opening of the page may undo and redo (useEditor writes it)
   reloads: number; // how many times 刷新 was asked for (useRefresh writes); the player loads its pictures anew on each
@@ -84,6 +85,7 @@ export function createCutStore(initial: Partial<CutState> = {}): CutStore {
     sample: false,
     waitingSlots: [],
     chat: [],
+    warmedAt: 0,
     opening: requestKey(),
     history: noHistory,
     reloads: 0,

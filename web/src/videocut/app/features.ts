@@ -28,6 +28,7 @@ import {
   type SettingsChange,
   updateSelection,
   updateSettings,
+  warmConversation,
 } from "../api/client";
 import { megabytes } from "../lib/size";
 import { messages } from "../ui/messages";
@@ -423,11 +424,33 @@ export function useAssistantLeave(workId: string) {
   const store = useCutStore();
   usePageLeave(
     () => {
-      if (store.get().chat.length === 0) return;
+      if (store.get().chat.length === 0 && store.get().warmedAt === 0) return;
       leaveConversation(workId, store.get().opening).catch(() => undefined);
     },
-    () => store.set({ opening: requestKey() }),
+    () => store.set({ opening: requestKey(), warmedAt: 0 }),
   );
+}
+
+// WARM_AGAIN is how soon the page reaches the member's model ahead again: the
+// server keeps the connection about two and a half minutes after.
+export const WARM_AGAIN = 60_000;
+
+/**
+ * The member's model is started on demand, which took most of a sentence's
+ * time on the 12-08 demo: the assistant reaches it ahead when it shows, and
+ * again when the box is focused (at most once a minute), so that the
+ * sentence finds it running. A warmed opening is left as one asked.
+ */
+export function useAssistantWarm(workId: string) {
+  const store = useCutStore();
+  const warm = useCallback(() => {
+    const now = Date.now();
+    if (now - store.get().warmedAt < WARM_AGAIN) return;
+    store.set({ warmedAt: now });
+    warmConversation(workId, store.get().opening).catch(() => undefined);
+  }, [store, workId]);
+  useEffect(() => warm(), [warm]);
+  return warm;
 }
 
 // ASSISTANT_TIMEOUT is how long the page waits for a reply (M8-1): then the

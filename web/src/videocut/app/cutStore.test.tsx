@@ -8,7 +8,7 @@ import { VenusFake } from "../mocks/fake";
 import { videocutHandlers } from "../mocks/handlers";
 import { messages } from "../ui/messages";
 import { CutProvider, createCutStore, select } from "./cutStore";
-import { useAssistant, useAssistantLeave } from "./features";
+import { useAssistant, useAssistantLeave, useAssistantWarm } from "./features";
 
 let fake: VenusFake;
 beforeEach(() => {
@@ -144,6 +144,30 @@ describe("the film page's shared state", () => {
     // Leaving after it says so again, which the server takes as the same.
     page.unmount();
     await vi.waitFor(() => expect(fake.left).toHaveLength(2));
+  });
+
+  it("reaches the model ahead once a minute at most, and leaves a warmed opening though nothing was asked", async () => {
+    const workId = fake.made("k6", [
+      { name: "f.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
+    ]).id;
+    const store = createCutStore({ mode: "ready" });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <CutProvider store={store}>{children}</CutProvider>
+      </QueryClientProvider>
+    );
+    const page = renderHook(
+      () => {
+        useAssistantLeave(workId);
+        return useAssistantWarm(workId);
+      },
+      { wrapper },
+    );
+    await vi.waitFor(() => expect(fake.warmed).toEqual([store.get().opening]));
+    act(() => page.result.current());
+    expect(fake.warmed).toHaveLength(1);
+    page.unmount();
+    await vi.waitFor(() => expect(fake.left).toEqual([store.get().opening]));
   });
 
   it("names the opening anew when the browser shows a page it kept, so its next sentence begins another conversation", async () => {

@@ -322,6 +322,76 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 	return turn
 }
 
+// CutWarmTimeout bounds connecting ahead (Warm): the member's planning
+// instance is started on demand, which took 16 s on the 12-08 demo.
+const CutWarmTimeout = 60 * time.Second
+
+// Warm connects, in the background, to the planning instance of account and
+// takes up the conversation of project's film page opening conversation, as
+// its first sentence would, without asking anything: so that the sentence
+// does not spend its CutTimeout starting the instance (12-08 demo: 10–17 s of
+// the 20 s). The connection stays as after a sentence (cutLinger); a sentence
+// that comes meanwhile waits for it as for the one under way, and the page's
+// leaving stops it.
+func (c *CutAsker) Warm(ctx context.Context, account, project, conversation string) {
+	if conversation == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), CutWarmTimeout)
+	c.forgetting.Go(func() {
+		defer cancel()
+		conv, ok := c.take(ctx, c.conversation(ctx, account, project, conversation), account, project, conversation)
+		if !ok {
+			return
+		}
+		c.mu.Lock()
+		conv.stop = cancel
+		gone := false
+		select {
+		case <-conv.left:
+			gone = true
+		default:
+		}
+		c.mu.Unlock()
+		if gone {
+			<-conv.turn
+			return
+		}
+		c.lookUp(ctx, conv)
+		err := c.warmIn(ctx, conv)
+		if err != nil {
+			c.logger.Warn("the film page's assistant could not connect ahead", "account", account, "error", err)
+		}
+		generation := c.touch(conv)
+		c.mu.Lock()
+		conv.stop = nil
+		c.mu.Unlock()
+		<-conv.turn
+		if err == nil {
+			time.AfterFunc(c.linger, func() { c.letGo(conv, generation) })
+		}
+	})
+}
+
+// warmIn opens conv's connection and takes up its conversation, holding its
+// turn.
+func (c *CutAsker) warmIn(ctx context.Context, conv *cutConversation) error {
+	if conv.gateway == nil || conv.gateway.isClosed() {
+		gateway, err := c.open(ctx, conv.account)
+		if err != nil {
+			return err
+		}
+		conv.gateway, conv.session = gateway, ""
+	}
+	if conv.session == "" {
+		if err := c.attach(ctx, ctx, conv); err != nil {
+			c.drop(conv)
+			return err
+		}
+	}
+	return nil
+}
+
 // afterTurn runs done, which lets go of conv's turn, once the turn is over:
 // now, or for a turn still running, in the background once it ends or is
 // interrupted at the round's limit or the page's leaving (finish).

@@ -95,6 +95,8 @@ export const served = new Set([
   "POST /api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating",
   // 12e: the page leaving an opening of the film page (决策 9).
   "DELETE /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}",
+  // 12-08: reaching the member's model ahead for an opening.
+  "PUT /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}",
 ]);
 
 // operationOf is a handler's operation as "METHOD path", the contract's way.
@@ -235,6 +237,12 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
           fake.leave(params.projectId, params.conversationId);
           return response(204).empty();
         }),
+    ),
+    http.put("/api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}", ({ params, response }) =>
+      answer(() => {
+        fake.warm(params.projectId, params.conversationId);
+        return response(204).empty();
+      }),
     ),
     http.post("/api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating", ({ params, request, response }) =>
       answer(async () => {

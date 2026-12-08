@@ -45,11 +45,35 @@ type AssistantTurn struct {
 // conversation of its own), and waits for its model: until its turn ends or
 // settled reports the round has its reply.
 //
-// Leave removes the conversation of the opening, when the page leaves the
-// film page.
+// Warm connects to the member's instance ahead, in the background, for the
+// opening's sentences to come; Leave removes the conversation of the
+// opening, when the page leaves the film page.
 type AssistantAsker interface {
 	Ask(ctx context.Context, account, project, conversation, token, text string, settled func(context.Context) (bool, error)) AssistantTurn
+	Warm(ctx context.Context, account, project, conversation string)
 	Leave(ctx context.Context, account, project, conversation string)
+}
+
+// WarmRoute is the page opening the film page, or about to ask
+// (warmVideoCutAssistantConversation), which anas-api answers itself when it
+// keeps the openings' conversations.
+var WarmRoute = apiroute.Endpoint{Method: http.MethodPut, Pattern: PathPrefix + "/projects/{projectID}/assistant/conversations/{conversationID}"}
+
+// WarmAssistant connects to the member's planning instance ahead for the
+// opening, once VideoCut, on next, has checked the name: answered at once,
+// the connecting going on in the background.
+func WarmAssistant(asker AssistantAsker, next http.Handler) apiroute.Handler {
+	return func(w http.ResponseWriter, r *http.Request, session accounts.Session) {
+		ctx := accounts.WithUser(r.Context(), session.User)
+		answer := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
+		next.ServeHTTP(answer, r.WithContext(ctx))
+		if answer.status == http.StatusNoContent {
+			asker.Warm(ctx, session.User.Username, r.PathValue("projectID"), r.PathValue("conversationID"))
+		}
+		maps.Copy(w.Header(), answer.header)
+		w.WriteHeader(answer.status)
+		_, _ = w.Write(answer.body.Bytes())
+	}
 }
 
 // LeaveRoute is the page leaving the film page
