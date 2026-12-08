@@ -3222,9 +3222,26 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description One sentence to the assistant (M8), sorted into one kind (M8-6): a search of the project's videos, answered with a group of beats, a question about a shot, answered with its facts, or a fixed reply. slot is the shot selected, or the one under the playhead when none is (M8-5). Nothing changes until the page makes an edit. Searching that does not work now is still 200, of kind search_unavailable; 503 is VideoCut, or the assistant's model, being out of reach for now (assistant_unavailable when it is the model). */
+        /** @description One sentence to the assistant (M8), sorted into one kind (M8-6): a search of the project's videos, answered with a group of beats, a question about a shot, answered with its facts, or a fixed reply. slot is the shot selected, or the one under the playhead when none is (M8-5). Nothing changes until the page makes an edit. Searching that does not work now is still 200, of kind search_unavailable; 503 is VideoCut, or the assistant's model, being out of reach for now (assistant_unavailable when it is the model). conversationId names this opening of the film page: the page makes it when the page opens and sends it with each sentence of the opening. It is opaque, scoped to the caller and the project: the server keeps a conversation of the member's model for each, never using the value itself as one, and the same value on another project is another opening. The opening's sentences are turns of that conversation, each asked alone. Two sentences of one opening are answered one after the other: the second waits for the first within its own time, and answers 503 when that runs out. The conversation is removed when the page leaves (deleteVideoCutAssistantConversation). One left unused for two hours may be removed from then on: not at a set time, but while the caller is signed in, or with the first sentence of their next opening; so is the least recently used of a caller's openings past eight. Without it, the sentence is a conversation of its own. */
         post: operations["askVideoCutAssistant"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description The page left the film page: the assistant's conversation of that opening is removed from the member's model, a sentence of the opening still under way stopped first. One already removed, never begun, or of a project no longer there answers the same: the conversation is the caller's, not the project's. The page sends it as it leaves, so it may outlive the page. 404 is only VideoCut being off (getVideoCut). */
+        delete: operations["deleteVideoCutAssistantConversation"];
         options?: never;
         head?: never;
         patch?: never;
@@ -9890,6 +9907,8 @@ export interface components {
             /** @description Whether searching the member's videos works now. While it does not, the box stays on: searches answer search_unavailable, questions as ever. */
             search: boolean;
         };
+        /** @description One opening of the film page, named by the page when it opens (a UUID will do): opaque, scoped to the caller and the project. */
+        VideoCutAssistantConversationId: string;
         /**
          * @description What the reply is (M8-1, M8-6); the page writes its sentence from the fixed ones (PRD appendix A.3), never the server. results: a group of beats found (M8-2). answer: the facts of a shot (M8-5). unsupported: understood, not in this version, by category. guide: done by hand on the page, by category. fallback: not understood, or not sure. none_found: a search found nothing. search_unavailable: searching does not work now; questions still do.
          * @enum {string}
@@ -10541,6 +10560,7 @@ export type VideoCutEdit = components['schemas']['VideoCutEdit'];
 export type VideoCutCandidate = components['schemas']['VideoCutCandidate'];
 export type VideoCutCandidates = components['schemas']['VideoCutCandidates'];
 export type VideoCutAssistantStatus = components['schemas']['VideoCutAssistantStatus'];
+export type VideoCutAssistantConversationId = components['schemas']['VideoCutAssistantConversationId'];
 export type VideoCutAssistantReplyKind = components['schemas']['VideoCutAssistantReplyKind'];
 export type VideoCutAssistantAnswer = components['schemas']['VideoCutAssistantAnswer'];
 export type VideoCutAssistantUnsupported = components['schemas']['VideoCutAssistantUnsupported'];
@@ -17069,6 +17089,7 @@ export interface operations {
                 "application/json": {
                     text: string;
                     slot?: number;
+                    conversationId?: components["schemas"]["VideoCutAssistantConversationId"];
                 };
             };
         };
@@ -17085,6 +17106,33 @@ export interface operations {
             400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    deleteVideoCutAssistantConversation: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+                /** @description The opening, as its sentences named it. */
+                conversationId: components["schemas"]["VideoCutAssistantConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed, or nothing to remove. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };

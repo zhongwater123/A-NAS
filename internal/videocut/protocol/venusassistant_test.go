@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"maps"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/apiroute"
@@ -194,7 +196,12 @@ func TestEndingARoundAnswersAsTheSharedSampleSays(t *testing.T) {
 				Status int `json:"status"`
 				Body   any `json:"body"`
 			} `json:"response"`
-			Archive map[string]string `json:"archive"`
+			Archive struct {
+				Intent      string           `json:"intent"`
+				Error       string           `json:"error"`
+				Unavailable string           `json:"unavailable"`
+				Timings     map[string]int64 `json:"timings"`
+			} `json:"archive"`
 		} `json:"cases"`
 		Refusals []struct {
 			Why     string         `json:"why"`
@@ -227,20 +234,33 @@ func TestEndingARoundAnswersAsTheSharedSampleSays(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		got := sendAs(t, api, "user:alice", method, path, encode(t, replace(c.Request, round.Token, round.MessageID)))
+		request := atRegistration(t, database, round.MessageID, replace(c.Request, round.Token, round.MessageID))
+		got := sendAs(t, api, "user:alice", method, path, encode(t, request))
 		var body any
 		if got.Code != c.Response.Status || json.Unmarshal(got.Body.Bytes(), &body) != nil ||
 			encode(t, body) != encode(t, replace(c.Response.Body, round.Token, round.MessageID)) {
 			t.Errorf("%s: %d %s, want %d %v", c.Why, got.Code, got.Body, c.Response.Status, c.Response.Body)
 			continue
 		}
-		var intent, problem, unavailable string
-		if err := database.QueryRowContext(t.Context(), "SELECT intent, error, unavailable_reason FROM assistant_messages WHERE id = ?", round.MessageID).
-			Scan(&intent, &problem, &unavailable); err != nil {
+		var intent, problem, unavailable, timings string
+		if err := database.QueryRowContext(t.Context(), "SELECT intent, error, unavailable_reason, timings_json FROM assistant_messages WHERE id = ?", round.MessageID).
+			Scan(&intent, &problem, &unavailable, &timings); err != nil {
 			t.Fatal(err)
 		}
-		if intent != c.Archive["intent"] || problem != c.Archive["error"] || unavailable != c.Archive["unavailable"] {
-			t.Errorf("%s: kept %q %q %q, want %v", c.Why, intent, problem, unavailable, c.Archive)
+		if intent != c.Archive.Intent || problem != c.Archive.Error || unavailable != c.Archive.Unavailable {
+			t.Errorf("%s: kept %q %q %q, want %+v", c.Why, intent, problem, unavailable, c.Archive)
+		}
+		var kept map[string]int64
+		if err := json.Unmarshal([]byte(timings), &kept); err != nil {
+			t.Fatal(err)
+		}
+		if _, ended := kept["ended"]; !ended {
+			t.Errorf("%s: timings %s without the end", c.Why, timings)
+		}
+		for key, want := range c.Archive.Timings {
+			if got, ok := kept[key]; !ok || got != want {
+				t.Errorf("%s: timings %s, want %s %d", c.Why, timings, key, want)
+			}
 		}
 	}
 	for _, reason := range sample.Reasons {
@@ -251,7 +271,8 @@ func TestEndingARoundAnswersAsTheSharedSampleSays(t *testing.T) {
 	}
 	round := register()
 	for _, refusal := range sample.Refusals {
-		got := sendAs(t, api, "user:alice", method, path, encode(t, replace(refusal.Request, round.Token, round.MessageID)))
+		request := atRegistration(t, database, round.MessageID, replace(refusal.Request, round.Token, round.MessageID))
+		got := sendAs(t, api, "user:alice", method, path, encode(t, request))
 		if got.Code != refusal.Status || errorCode(t, got) != refusal.Code {
 			t.Errorf("%s: %d %s, want %d %s", refusal.Why, got.Code, got.Body, refusal.Status, refusal.Code)
 		}
@@ -259,6 +280,99 @@ func TestEndingARoundAnswersAsTheSharedSampleSays(t *testing.T) {
 	// Another member's round is not theirs to end.
 	if got := sendAs(t, api, "user:bob", method, path, encode(t, map[string]any{"token": round.Token, "outcome": "finished"})); got.Code != http.StatusNotFound {
 		t.Fatalf("bob ending alice's round = %d", got.Code)
+	}
+}
+
+// atRegistration puts, for the samples' "$registered+<duration>", the
+// moment round messageID was registered plus that long, RFC 3339.
+func atRegistration(t *testing.T, database *sql.DB, messageID string, value any) any {
+	t.Helper()
+	switch v := value.(type) {
+	case string:
+		after, ok := strings.CutPrefix(v, "$registered+")
+		if !ok {
+			return v
+		}
+		var created string
+		if err := database.QueryRowContext(t.Context(), "SELECT created_at FROM assistant_messages WHERE id = ?", messageID).Scan(&created); err != nil {
+			t.Fatal(err)
+		}
+		at, err := time.Parse(time.RFC3339Nano, created)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := time.ParseDuration(after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at.Add(d).Format(time.RFC3339Nano)
+	case map[string]any:
+		out := map[string]any{}
+		for key, inner := range v {
+			out[key] = atRegistration(t, database, messageID, inner)
+		}
+		return out
+	}
+	return value
+}
+
+// Reading a round as it stands answers as the sample anas-api's tests read
+// says (domain/testdata/assistant/round-reply.json), and changes nothing.
+func TestReadingARoundAnswersAsTheSharedSampleSays(t *testing.T) {
+	var sample struct {
+		Path  string `json:"path"`
+		Cases []struct {
+			Why   string `json:"why"`
+			Calls []struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			} `json:"calls"`
+			Request  map[string]any `json:"request"`
+			Response struct {
+				Status int `json:"status"`
+				Body   any `json:"body"`
+			} `json:"response"`
+		} `json:"cases"`
+		Refusals []struct {
+			Why     string         `json:"why"`
+			Request map[string]any `json:"request"`
+			Status  int            `json:"status"`
+			Code    string         `json:"code"`
+		} `json:"refusals"`
+	}
+	readAssistantSample(t, "round-reply.json", &sample)
+	store, api, _ := newAssistantAPI(t)
+	method, path, _ := strings.Cut(sample.Path, " ")
+	for _, c := range sample.Cases {
+		got := sendAs(t, api, "user:alice", http.MethodPost, InternalPrefix+"/assistant/rounds", `{"projectId":"sample","text":"撤销"}`)
+		var round app.AssistantRound
+		if got.Code != http.StatusCreated || json.Unmarshal(got.Body.Bytes(), &round) != nil {
+			t.Fatalf("registering = %d %s", got.Code, got.Body)
+		}
+		for _, call := range c.Calls {
+			arguments := encode(t, replace(call.Arguments, round.Token, round.MessageID))
+			if _, err := store.CallAssistantTool(t.Context(), "user:alice", call.Name, json.RawMessage(arguments)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := encode(t, replace(c.Response.Body, round.Token, round.MessageID))
+		for range 2 {
+			got := sendAs(t, api, "user:alice", method, path, encode(t, replace(c.Request, round.Token, round.MessageID)))
+			var body any
+			if got.Code != c.Response.Status || json.Unmarshal(got.Body.Bytes(), &body) != nil || encode(t, body) != want {
+				t.Errorf("%s: %d %s, want %d %s", c.Why, got.Code, got.Body, c.Response.Status, want)
+			}
+		}
+		// Another member's round is not theirs to read.
+		if got := sendAs(t, api, "user:bob", method, path, encode(t, map[string]any{"token": round.Token})); got.Code != http.StatusNotFound {
+			t.Errorf("%s: bob reading alice's round = %d", c.Why, got.Code)
+		}
+	}
+	for _, refusal := range sample.Refusals {
+		got := sendAs(t, api, "user:alice", method, path, encode(t, refusal.Request))
+		if got.Code != refusal.Status || errorCode(t, got) != refusal.Code {
+			t.Errorf("%s: %d %s, want %d %s", refusal.Why, got.Code, got.Body, refusal.Status, refusal.Code)
+		}
 	}
 }
 

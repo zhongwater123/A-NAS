@@ -64,6 +64,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/transfersapi"
 	"github.com/zhongwater123/A-NAS/internal/vectorindex"
 	"github.com/zhongwater123/A-NAS/internal/videocut"
+	videocutdomain "github.com/zhongwater123/A-NAS/internal/videocut/domain"
 	"github.com/zhongwater123/A-NAS/internal/videocut/protocol"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 	"github.com/zhongwater123/A-NAS/internal/webentry"
@@ -429,6 +430,8 @@ func run(logger *slog.Logger) error {
 		Feedback:     feedbackapi.New(feedbackStore, logger),
 		Transfers:    transferAPI,
 		Assistant:    assistant,
+		// The film page's sentences go to the member's planning instance (#887 12e).
+		VideoCutAssistant: filmPageAssistant(background, config, broker, videoCutAPI, logger),
 		// Signing in keeps the member's assistant running (ADR 0024).
 		AssistantKeeper: assistant,
 		AssistantKey:    assistantkeyapi.New(assistantKey, logger),
@@ -986,6 +989,82 @@ type gatedAssistant struct{ broker *filebroker.Client }
 
 func (g gatedAssistant) Connect(ctx context.Context, account string, fresh bool) (net.Conn, string, error) {
 	conn, err := g.broker.ConnectAssistant(ctx, fresh)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, "", assistantapi.ErrNoAssistant
+	case errors.Is(err, files.ErrForbidden):
+		return nil, "", assistantapi.ErrSessionRejected
+	case err != nil:
+		return nil, "", err
+	}
+	if conn.Username != account {
+		_ = conn.Close()
+		return nil, "", assistantapi.ErrSessionRejected
+	}
+	return conn, conn.Token, nil
+}
+
+// filmPageAssistant asks members' planning instances the film page's
+// sentences through the File Broker's session gate (#887 12e), where there
+// is one and VNAS and VideoCut are on; nil leaves them to VideoCut, which
+// answers assistant_unavailable. The conversations left unused are removed
+// until background ends.
+func filmPageAssistant(background context.Context, config Config, broker *filebroker.Client, videoCut http.Handler, logger *slog.Logger) protocol.AssistantAsker {
+	if broker == nil || config.Assistant.SocketDir == "" || !config.VideoCutEnabled {
+		return nil
+	}
+	// The prompt is VideoCut's template, installed beside the planning's
+	// (ai/anas_videocut/prompts); without it the sentences go to VideoCut,
+	// which answers assistant_unavailable.
+	template, err := os.ReadFile(filepath.Join(config.Assistant.VideoCutPrompts, videocutdomain.AssistantPromptVersion+".md"))
+	if err != nil {
+		logger.Warn("the film page's assistant is off: its prompt is not installed", "error", err)
+		return nil
+	}
+	asker := assistantapi.NewCutAsker(gatedPlan{broker}, cutRecords{protocol.ConversationRecords{VideoCut: videoCut}}, logger)
+	go asker.Run(background)
+	return cutAssistant{asker: asker, template: string(template)}
+}
+
+// cutAssistant is the CutAsker as the VideoCut API asks it, with the prompt's
+// template.
+type cutAssistant struct {
+	asker    *assistantapi.CutAsker
+	template string
+}
+
+func (c cutAssistant) Ask(ctx context.Context, account, project, conversation, token, text string, settled func(context.Context) (bool, error)) protocol.AssistantTurn {
+	prompt := videocutdomain.FillAssistantPrompt(c.template, token, text)
+	return protocol.AssistantTurn(c.asker.Ask(ctx, account, project, conversation, prompt, settled))
+}
+
+func (c cutAssistant) Leave(ctx context.Context, account, project, conversation string) {
+	c.asker.Leave(ctx, account, project, conversation)
+}
+
+// cutRecords are VideoCut's records of the openings' conversations, as the
+// CutAsker keeps them.
+type cutRecords struct{ protocol.ConversationRecords }
+
+func (r cutRecords) List(ctx context.Context) ([]assistantapi.CutRecord, error) {
+	items, err := r.ConversationRecords.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]assistantapi.CutRecord, 0, len(items))
+	for _, item := range items {
+		records = append(records, assistantapi.CutRecord{Project: item.ProjectID, Conversation: item.ConversationID, Stored: item.StoredSessionID, Used: item.UsedAt,
+			Left: !item.LeftAt.IsZero()})
+	}
+	return records, nil
+}
+
+// gatedPlan reaches a member's planning instance through the File Broker,
+// as gatedAssistant their VNAS.
+type gatedPlan struct{ broker *filebroker.Client }
+
+func (g gatedPlan) Connect(ctx context.Context, account string, fresh bool) (net.Conn, string, error) {
+	conn, err := g.broker.ConnectAssistantPlan(ctx, fresh)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, "", assistantapi.ErrNoAssistant

@@ -155,6 +155,27 @@ def plan(messages, tools, prompt):
     return {"text": "规划停下：" + said[:300]}
 
 
+# The start of the film page assistant's prompt (ai/anas_videocut/prompts/cut-assistant-v*.md).
+CUT_PROMPT = "这是剪辑中心成片页的助手"
+
+
+def cut_page(messages):
+    """The film page's prompt of a sentence's conversation, or ""."""
+    return next((said for said in (text_of(m.get("content")) for m in messages if m.get("role") == "user")
+                 if CUT_PROMPT in said), "")
+
+
+def cut(messages, tools, prompt):
+    """The film page's model: 撤销 is 指路 (reply guide/undo), with the round's token; then nothing more."""
+    token = re.search(r"这一轮的 token 是 ([0-9a-f]+)", prompt)
+    reply = next((t for t in tools if t.endswith("videocut__reply")), "")
+    if not token or not reply:
+        return {"text": "提示词里没有 token，或没有成片页的工具"}
+    if any(m.get("role") == "tool" for m in messages):
+        return {"text": "[SILENT]"}
+    return {"tool": reply, "args": json.dumps({"token": token.group(1), "kind": "guide", "category": "undo"})}
+
+
 def review_of_plan(messages):
     """Hermes's background review of a planning conversation: a skill, then done."""
     asked = max(n for n, m in enumerate(messages) if m.get("role") == "user")
@@ -175,6 +196,9 @@ def decide(messages, tools=()):
     if prompt and tools:
         # A request without tools is Hermes asking for a title.
         return plan(messages, tools, prompt)
+    sentence = cut_page(messages)
+    if sentence and tools and not said.startswith("Review the conversation above"):
+        return cut(messages, tools, sentence)
     last = messages[-1] if messages else {}
     if last.get("role") == "tool":
         return {"text": "TOOL_RESULT: " + text_of(last.get("content"))[:600]}
@@ -252,7 +276,7 @@ class Handler(BaseHTTPRequestHandler):
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(json.dumps({"t": time.time(), "path": self.path, "stream": bool(body.get("stream")),
                                   "tools": tools, "messages": len(messages), "decision": choice, "review": review,
-                                  "plan": bool(planning(messages)),
+                                  "plan": bool(planning(messages)), "cut": bool(cut_page(messages)),
                                   # What a planning step answered to: the last messages, cut short.
                                   "tail": [{"role": m.get("role"), "text": text_of(m.get("content"))[:300],
                                             "calls": [c.get("function", {}).get("name") for c in m.get("tool_calls") or []]}

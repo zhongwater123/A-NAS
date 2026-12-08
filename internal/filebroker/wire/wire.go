@@ -99,7 +99,15 @@ type Request struct {
 	Fresh bool `json:"fresh,omitempty"`
 	// Task is the scheduled task assistant_run asks to run now.
 	Task string `json:"task,omitempty"`
+	// Channel names which of the member's instances assistant connects
+	// to: empty for their VNAS, AssistantPlanChannel for their planning
+	// instance, which the film page's assistant asks (#887 12e).
+	Channel string `json:"channel,omitempty"`
 }
+
+// AssistantPlanChannel is the member's planning instance
+// (anas-assistant-plan@, docs/architecture/videocut-planning-session.md).
+const AssistantPlanChannel = "plan"
 
 type ChangeRequest struct {
 	ID        string `json:"id,omitempty"`

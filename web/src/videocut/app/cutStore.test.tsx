@@ -1,14 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../test/server";
 import { VenusFake } from "../mocks/fake";
 import { videocutHandlers } from "../mocks/handlers";
 import { messages } from "../ui/messages";
 import { CutProvider, createCutStore, select } from "./cutStore";
-import { useAssistant } from "./features";
+import { useAssistant, useAssistantLeave } from "./features";
 
 let fake: VenusFake;
 beforeEach(() => {
@@ -84,5 +84,100 @@ describe("the film page's shared state", () => {
       { from: "member", text: "找一段海" },
       { from: "assistant", failed: messages.chat.failed },
     ]);
+  });
+
+  it("asks every sentence of one opening of the page as one conversation, and says when the page leaves it", async () => {
+    const workId = fake.made("k3", [
+      { name: "c.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
+    ]).id;
+    const named: unknown[] = [];
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/assistant", async ({ params, request, response }) => {
+        const body = await request.json();
+        named.push(body.conversationId);
+        return response(200).json(fake.ask(params.projectId, body.text, body.slot));
+      }),
+    );
+    const store = createCutStore({ mode: "ready" });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <CutProvider store={store}>{children}</CutProvider>
+      </QueryClientProvider>
+    );
+    const page = renderHook(
+      () => {
+        useAssistantLeave(workId);
+        return useAssistant(workId);
+      },
+      { wrapper },
+    );
+    await act(() => page.result.current.send({ text: "撤销" }));
+    await act(() => page.result.current.send({ text: "找一段海" }));
+    expect(named).toEqual([store.get().opening, store.get().opening]);
+    expect(fake.left).toEqual([]);
+    page.unmount();
+    await vi.waitFor(() => expect(fake.left).toEqual([store.get().opening]));
+  });
+
+  it("says nothing on leaving when no sentence was sent, and says it when the tab closes", async () => {
+    const workId = fake.made("k4", [
+      { name: "d.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
+    ]).id;
+    const store = createCutStore({ mode: "ready" });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <CutProvider store={store}>{children}</CutProvider>
+      </QueryClientProvider>
+    );
+    const quiet = renderHook(() => useAssistantLeave(workId), { wrapper });
+    quiet.unmount();
+    const page = renderHook(
+      () => {
+        useAssistantLeave(workId);
+        return useAssistant(workId);
+      },
+      { wrapper },
+    );
+    await act(() => page.result.current.send({ text: "撤销" }));
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(fake.left).toEqual([store.get().opening]));
+    // Leaving after it says so again, which the server takes as the same.
+    page.unmount();
+    await vi.waitFor(() => expect(fake.left).toHaveLength(2));
+  });
+
+  it("names the opening anew when the browser shows a page it kept, so its next sentence begins another conversation", async () => {
+    const workId = fake.made("k5", [
+      { name: "e.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
+    ]).id;
+    const named: unknown[] = [];
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/assistant", async ({ params, request, response }) => {
+        const body = await request.json();
+        named.push(body.conversationId);
+        return response(200).json(fake.ask(params.projectId, body.text, body.slot));
+      }),
+    );
+    const store = createCutStore({ mode: "ready" });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <CutProvider store={store}>{children}</CutProvider>
+      </QueryClientProvider>
+    );
+    const page = renderHook(
+      () => {
+        useAssistantLeave(workId);
+        return useAssistant(workId);
+      },
+      { wrapper },
+    );
+    await act(() => page.result.current.send({ text: "撤销" }));
+    const first = store.get().opening;
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    await vi.waitFor(() => expect(fake.left).toEqual([first]));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    expect(store.get().opening).not.toBe(first);
+    await act(() => page.result.current.send({ text: "找一段海" }));
+    expect(named).toEqual([first, store.get().opening]);
   });
 });

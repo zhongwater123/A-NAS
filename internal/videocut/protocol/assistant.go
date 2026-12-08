@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -53,6 +54,11 @@ func Assistant(store *app.Store, logger *slog.Logger) http.Handler {
 		"POST /tools/outline":            h.tool(app.StepOutline, true),
 		"POST /tools/shots-brief":        h.tool(app.StepShots, false),
 		"POST /tools/shots":              h.tool(app.StepShots, true),
+		// The film page's assistant (#887 12e, docs/architecture/venus-assistant.md
+		// 决策 2): the table of its tools, and a call of one of them, which
+		// carries the round's token.
+		"GET /cut-tools":         h.cutTools,
+		"POST /cut-tools/{name}": h.cutTool,
 	}
 	for pattern, serve := range routes {
 		h.mux.HandleFunc(prefixed(pattern), h.withMember(serve))
@@ -101,6 +107,8 @@ func (h *assistantHandler) fail(w http.ResponseWriter, r *http.Request, err erro
 		httpjson.WriteError(w, http.StatusConflict, "round_over", "this round is over")
 	case errors.Is(err, domain.ErrInvalid):
 		httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")
+	case errors.Is(err, domain.ErrAssistantUnavailable):
+		httpjson.WriteError(w, http.StatusServiceUnavailable, "assistant_unavailable", "the film page's assistant is not available")
 	default:
 		httpjson.WriteInternal(w, r, h.logger, err)
 	}
@@ -163,6 +171,50 @@ func (h *assistantHandler) end(w http.ResponseWriter, r *http.Request, owner str
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// cutToolsAnswer is the table of the film page's tools as the MCP server
+// lists them.
+type cutToolsAnswer struct {
+	Version string        `json:"version"`
+	Tools   []cutToolList `json:"tools"`
+}
+
+type cutToolList struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
+	ReadOnly    bool            `json:"readOnly"`
+}
+
+func (h *assistantHandler) cutTools(w http.ResponseWriter, r *http.Request, _ string) {
+	table, err := h.store.AssistantToolTable()
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	answer := cutToolsAnswer{Version: table.Version, Tools: make([]cutToolList, 0, len(table.Tools))}
+	for _, tool := range table.Tools {
+		answer.Tools = append(answer.Tools, cutToolList{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema, ReadOnly: tool.ReadOnly})
+	}
+	httpjson.Write(w, http.StatusOK, answer)
+}
+
+// cutTool runs a call of the film page's tool name with the arguments the
+// model wrote, the request's body. Whatever the model wrote is answered
+// with a result (决策 2, 10); an error is VideoCut's own failure.
+func (h *assistantHandler) cutTool(w http.ResponseWriter, r *http.Request, owner string) {
+	arguments, err := io.ReadAll(r.Body)
+	if err != nil {
+		httpjson.WriteError(w, http.StatusRequestEntityTooLarge, "too_large", "the request is too large")
+		return
+	}
+	result, err := h.store.CallAssistantTool(r.Context(), owner, r.PathValue("name"), arguments)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, result)
 }
 
 type toolRequest struct {

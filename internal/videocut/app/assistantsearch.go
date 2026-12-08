@@ -5,10 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
+
+// assistantSearchTimeout is how long 找片段 waits for the photo library's
+// search before it answers search_unavailable: well within the 20 s
+// anas-api waits for a round, and never tried again.
+var assistantSearchTimeout = 8 * time.Second
 
 // findShots is 找片段 (决策 3, 12c): the model's words, checked as the photo
 // library takes them, searched for in the project's footage with the
@@ -20,7 +26,15 @@ func findShots(ctx context.Context, s *Store, round db.AssistantRoundRow, argume
 	if !searchable(query) {
 		return assistantOutcome{status: domain.ToolStatusRejected, reasons: []string{"query 是空的或太长：取出画面内容，短一点"}}
 	}
-	found, problem, err := s.searchVenus(ctx, round, query)
+	// A search the library is slow to answer is not waited for (#887 12e,
+	// C1 measured): the model's call holds the planning instance's VideoCut
+	// tools, and anas-api gives up on the round at 20 s.
+	searching, cancel := context.WithTimeout(ctx, assistantSearchTimeout)
+	found, problem, err := s.searchVenus(searching, round, query)
+	cancel()
+	if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("%w: no answer in %s", domain.ErrSearchUnavailable, assistantSearchTimeout)
+	}
 	if err != nil {
 		if !errors.Is(err, domain.ErrSearchUnavailable) && !errors.Is(err, domain.ErrSearchModel) {
 			s.logger.WarnContext(ctx, "the assistant could not search", "project", round.ProjectID, "error", err)

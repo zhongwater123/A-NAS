@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -149,6 +150,19 @@ func (t AssistantTools) Names() []string {
 
 // Final reports whether a result of status settles the round.
 func (t AssistantTools) Final(status string) bool { return slices.Contains(t.FinalStatuses, status) }
+
+// AssistantPromptVersion is the prompt a round is asked with: the template
+// ai/anas_videocut/prompts/<version>.md, installed beside the planning's
+// (assistant/videocut-prompts), which its record keeps; a changed prompt is
+// a new version (决策 7: the evaluation is run again).
+const AssistantPromptVersion = "cut-assistant-v2"
+
+// FillAssistantPrompt is what the model is given of a round: the template
+// with the round's token and the member's sentence (决策 2). The sentence is
+// put in last, so nothing in it is taken for a placeholder.
+func FillAssistantPrompt(template, token, text string) string {
+	return strings.NewReplacer("$token", token, "$text", text).Replace(template)
+}
 
 // AssistantStatus is what works now (VideoCutAssistantStatus).
 type AssistantStatus struct {

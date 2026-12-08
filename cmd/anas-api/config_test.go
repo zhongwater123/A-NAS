@@ -40,6 +40,7 @@ func TestConfigResolvesEachModesAdaptersAndRefusesDevelopmentOnesOnANAS(t *testi
 				Media:      MediaConfig{Socket: "/run/a-nas-ffmpeg/ffmpeg.sock", Slots: "/run/a-nas-ffmpeg/slots"},
 				Containers: containersDisabled, Terminal: "disabled", ScreensaverDirectory: "/var/lib/a-nas/screensavers/current",
 				CompanionDirectory: "/var/lib/a-nas/companion/current",
+				Assistant:          AssistantConfig{VideoCutPrompts: "/usr/lib/a-nas/assistant/videocut-prompts"},
 			}
 			if c != want {
 				t.Fatalf("config = %+v\nwant     %+v", c, want)
@@ -143,7 +144,8 @@ func TestConfigResolvesEachModesAdaptersAndRefusesDevelopmentOnesOnANAS(t *testi
 		{name: "assistant dialled directly on a NAS", environment: with(agent, "ANAS_ASSISTANT_SOCKET_DIR", "/run/a-nas-assistant", "ANAS_ASSISTANT_TOKEN_DIR", "/etc/a-nas-assistant/tokens"), wantError: []string{"ANAS_ASSISTANT_TOKEN_DIR is for development only"}},
 		{name: "spike change broker on a NAS", environment: with(agent, "ANAS_ASSISTANT_SPIKE_BROKER_SOCKET", "/run/anas-spike-broker/broker.sock"), wantError: []string{"ANAS_ASSISTANT_SPIKE_BROKER_SOCKET is for development only"}},
 		{name: "assistant in development", environment: with(fake, "ANAS_ASSISTANT_SOCKET_DIR", "/run/a-nas-assistant", "ANAS_ASSISTANT_TOKEN_DIR", "/tmp/tokens", "ANAS_ASSISTANT_SPIKE_BROKER_SOCKET", "/run/anas-spike-broker/broker.sock"), check: func(t *testing.T, c Config) {
-			want := AssistantConfig{SocketDir: "/run/a-nas-assistant", TokenDir: "/tmp/tokens", SpikeBrokerSocket: "/run/anas-spike-broker/broker.sock"}
+			want := AssistantConfig{SocketDir: "/run/a-nas-assistant", TokenDir: "/tmp/tokens", SpikeBrokerSocket: "/run/anas-spike-broker/broker.sock",
+				VideoCutPrompts: "/usr/lib/a-nas/assistant/videocut-prompts"}
 			if c.Assistant != want {
 				t.Fatalf("assistant = %+v", c.Assistant)
 			}

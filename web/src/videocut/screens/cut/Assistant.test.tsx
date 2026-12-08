@@ -192,7 +192,12 @@ describe("AI 助手 (M8-1)", () => {
     expect(reply).toHaveTextContent(
       /^第 1 镜：11 月 20 日 \d\d:32 拍，源素材 12 秒，1080p 横屏，画面是海边沙滩上的两个人$/,
     );
-    expect(asked[0]).toEqual({ text: "这段是哪天拍的", slot: 1 });
+    // Each sentence names this opening of the page (决策 9).
+    expect(asked[0]).toEqual({
+      text: "这段是哪天拍的",
+      slot: 1,
+      conversationId: expect.stringMatching(/^[A-Za-z0-9_-]{16,64}$/),
+    });
   });
 
   it("gives a square video's resolution without 横 or 竖", async () => {

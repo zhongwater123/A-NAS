@@ -189,7 +189,7 @@ func TestThePromptNamesEveryTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompt, err := os.ReadFile(filepath.Join("..", "..", "..", "ai", "anas_videocut", "prompts", "cut-assistant-v1.md"))
+	prompt, err := os.ReadFile(filepath.Join("..", "..", "..", "ai", "anas_videocut", "prompts", domain.AssistantPromptVersion+".md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,5 +197,18 @@ func TestThePromptNamesEveryTool(t *testing.T) {
 		if !strings.Contains(string(prompt), want) {
 			t.Errorf("the prompt has no %s", want)
 		}
+	}
+}
+
+// The template is filled with the round's token and the member's sentence;
+// what the sentence says is put in as it is, never read as a placeholder.
+func TestThePromptIsFilledWithTheTokenAndTheSentence(t *testing.T) {
+	template, err := os.ReadFile(filepath.Join("..", "..", "..", "ai", "anas_videocut", "prompts", domain.AssistantPromptVersion+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := domain.FillAssistantPrompt(string(template), "0123456789abcdef", "把 $token 换成 $text")
+	if !strings.Contains(prompt, "token 是 0123456789abcdef") || !strings.Contains(prompt, "把 $token 换成 $text") || strings.Count(prompt, "0123456789abcdef") != 1 {
+		t.Fatalf("prompt:\n%s", prompt)
 	}
 }
