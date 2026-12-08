@@ -8,7 +8,7 @@ import "../../../test/resizeObserver";
 import { http, server } from "../../../test/server";
 import type { Timeline } from "../../api/client";
 import { CutProvider, createCutStore, select } from "../../app/cutStore";
-import { PictureWait, SLOWEST } from "../../app/player";
+import { FilmPlayer, PictureWait, SLOWEST } from "../../app/player";
 import { keys } from "../../app/works";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
@@ -63,11 +63,7 @@ function found<T>(value: T | null | undefined, what: string): T {
 const song = () => found(document.querySelector("audio"), "song");
 const pictures = () => Array.from(document.querySelectorAll("video"));
 const front = () => found(document.querySelector<HTMLVideoElement>('video[data-front="true"]'), "picture in front");
-const back = () =>
-  found(
-    pictures().find((picture) => picture !== front()),
-    "picture behind",
-  );
+const back = () => found(document.querySelector<HTMLVideoElement>('video[data-next="true"]'), "picture behind");
 const card = (slot: number) => screen.getByRole("button", { name: messages.shot(slot) });
 const playhead = () => screen.getByRole("status", { name: messages.playhead });
 const shotTrack = () => screen.getByRole("region", { name: messages.shotTrack });
@@ -94,6 +90,24 @@ function load(video: HTMLVideoElement, ok = true) {
     if (ok) loaded.set(video, HTMLMediaElement.HAVE_ENOUGH_DATA);
     video.dispatchEvent(new Event(ok ? "loadeddata" : "error"));
   });
+}
+
+function previewPool(parts: number[]) {
+  const store = createCutStore();
+  const player = new FilmPlayer(store);
+  const videos = Array.from({ length: 6 }, () => document.createElement("video"));
+  const close = player.attach(document.createElement("audio"), ...videos);
+  const timeline = fake.timeline(workId);
+  const shots = parts.map((part, i) => ({
+    ...timeline.shots[i],
+    part,
+    assetId: `asset-${i}`,
+    start: i,
+    end: i + 1,
+  }));
+  player.setProxies(shots.map(({ assetId }) => ({ ...fake.assetsOf(workId)[0], assetId, proxy: "ready" })));
+  player.setFilm({ workId, shots, duration: parts.length, songFrom: 0 });
+  return { player, videos, store, close };
 }
 
 // openFilm opens the film page; wait is how long a shot may show no frame
@@ -498,6 +512,86 @@ describe("the player (M6-1)", () => {
     expect(setSource).not.toHaveBeenCalled();
   });
 
+  it("returns to an idle proxy even after another pair of sources took the active positions (#952)", async () => {
+    const shots = fake.timeline(workId).shots;
+    shots[1].assetId = "b";
+    shots[2].assetId = "c";
+    shots[3].assetId = "d";
+    vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockReturnValue(HTMLMediaElement.NETWORK_IDLE);
+    await openFilm();
+    const original = front();
+    load(original);
+    load(back());
+
+    await showPart("主歌");
+    expect(front()).not.toBe(original);
+    expect(original).toHaveAttribute("src");
+
+    await userEvent.click(card(3));
+    await showPart("前奏");
+    expect(front()).toBe(original);
+  });
+
+  it("keeps a decoded foreground proxy through a quick paused return while it is still loading (#952)", () => {
+    const { player, videos, store, close } = previewPool([1, 1, 2, 2]);
+    const original = videos[player.getView().front];
+    load(original);
+    vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
+      return this === original ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
+    });
+    const sources = vi.spyOn(HTMLMediaElement.prototype, "src", "set");
+
+    store.set({ playhead: 2 });
+    expect(original).toHaveAttribute("src");
+    store.set({ playhead: 0 });
+    expect(videos[player.getView().front]).toBe(original);
+    expect(sources.mock.contexts).not.toContain(original);
+    close();
+  });
+
+  it("retries a failed idle prefetch when promoted to the foreground (#952)", () => {
+    const { player, videos, store, close } = previewPool([1, 1, 1]);
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+    const staged = found(
+      videos.find(
+        (video) =>
+          video.getAttribute("src")?.endsWith("/proxy") &&
+          video !== videos[player.getView().front] &&
+          video !== videos[player.getView().next],
+      ),
+      "staged proxy",
+    );
+    const url = staged.getAttribute("src");
+    load(staged, false);
+
+    store.set({ playhead: 2 });
+    expect(videos[player.getView().front]).toBe(staged);
+    expect(staged.getAttribute("src")).toBe(`${url}?retry=1`);
+    close();
+  });
+
+  it("makes room for the new part's prefetch when the retained pool is full (#952)", () => {
+    const setSource = found(Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")?.set, "setter");
+    vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (
+      this: HTMLMediaElement,
+      url: string,
+    ) {
+      loaded.delete(this);
+      setSource.call(this, url);
+    });
+    const { player, videos, store, close } = previewPool([1, 1, 1, 1, 1, 1, 2, 2, 2]);
+    const pictureFor = (index: number) =>
+      videos.find((video) => video.getAttribute("src")?.endsWith(`/asset-${index}/proxy`));
+    for (let shot = 0; shot < 6; shot++) load(found(pictureFor(shot), `proxy ${shot}`));
+
+    store.set({ playhead: 6 });
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+    expect(pictureFor(8)).toBeDefined();
+    close();
+  });
+
   it("keeps the frame it shows through a seek, and plays from where it is paused without one (#846 review)", async () => {
     await openFilm();
     for (const picture of pictures()) load(picture);
@@ -605,7 +699,7 @@ describe("the player (M6-1)", () => {
     await openFilm();
     await userEvent.click(screen.getByRole("button", { name: messages.play }));
     const media = [song(), ...pictures()];
-    expect(media.every((element) => element.hasAttribute("src"))).toBe(true);
+    expect([song(), front(), back()].every((element) => element.hasAttribute("src"))).toBe(true);
     expect(playing.has(song())).toBe(true);
 
     await userEvent.click(screen.getByRole("button", { name: messages.back }));
