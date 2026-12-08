@@ -512,6 +512,47 @@ func TestCardsDescribedOffTheDeviceGetPastTheModelsGate(t *testing.T) {
 	}
 }
 
+// The #953 review: a record that still says the cards go off the device,
+// after the endpoint was turned off, has the Worker asked once, not every
+// paused round, which would keep it from ever exiting.
+func TestAStaleRecordOfCardsOffTheDeviceAsksTheWorkerOnce(t *testing.T) {
+	f := newDescribeFixtureDescribedBy(t, "reader-1", "remote:m@describer.example")
+	f.embedder.dmu.Lock()
+	f.embedder.memory = 2 << 30
+	f.embedder.dmu.Unlock()
+	f.restart(t)
+	gate := &roomGate{room: 1 << 20}
+	if rounds := processAI(t, f.service, f.embedder, gate); rounds != 2 {
+		t.Fatalf("%d rounds off the device", rounds)
+	}
+	f.embedder.dmu.Lock()
+	f.embedder.describer = ""
+	f.embedder.dmu.Unlock()
+	f.cards(t, []standInCard{
+		{start: 0, end: 30000, keyframes: []float64{2, 12, 25}, reasons: "[]"},
+		{start: 30000, end: 70000, keyframes: []float64{35, 50, 65}, reasons: "[]"},
+	})
+	f.restart(t)
+	f.embedder.dmu.Lock()
+	before := f.embedder.infos
+	f.embedder.dmu.Unlock()
+	described := f.embedder.calls()
+	for range 5 {
+		if ok, err := f.service.ProcessAIJob(t.Context(), f.embedder, gate); ok || err != nil {
+			t.Fatalf("ProcessAIJob() = %v, %v; want the round paused", ok, err)
+		}
+	}
+	f.embedder.dmu.Lock()
+	asked := f.embedder.infos - before
+	f.embedder.dmu.Unlock()
+	if asked > 1 {
+		t.Fatalf("the Worker was asked %d times in 5 paused rounds, want once at most", asked)
+	}
+	if calls := f.embedder.calls(); calls != described {
+		t.Fatalf("%d descriptions, %d before; the reader that does not fit described", calls, described)
+	}
+}
+
 func TestCardsAreDescribedOffTheDeviceWithoutAReader(t *testing.T) {
 	// #952 P0-8: the endpoint needs no text reader; there is none to wait for.
 	f := newDescribeFixtureDescribedBy(t, "", "remote:m@describer.example")

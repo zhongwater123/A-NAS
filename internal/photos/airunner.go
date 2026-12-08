@@ -254,6 +254,7 @@ func (r *aiRunner) describeOffTheDevice(ctx context.Context, embedder Embedder, 
 	if due, err := r.lib.describeDue(ctx); err != nil || !due {
 		return false, err
 	}
+	asked := false
 	if info == nil {
 		record := r.lib.workerRecord()
 		if !record.offTheDevice() {
@@ -270,10 +271,21 @@ func (r *aiRunner) describeOffTheDevice(ctx context.Context, embedder Embedder, 
 		if err != nil {
 			return false, err
 		}
-		info = &answer
+		info, asked = &answer, true
 	}
 	usable := usableInfo(*info, embedder)
 	if usable.Describer == "" || usable.Describer == usable.OCR {
+		if asked {
+			// The record was stale, such as after the endpoint was turned
+			// off: the answer is recorded, so that the next round does not
+			// start the Worker again for nothing, and the Worker this call
+			// may have started goes, as the models' gate would have it.
+			if err := r.requeueStale(ctx, usable); err != nil {
+				return false, err
+			}
+			detector, _ := embedder.(Detector)
+			r.endWorker(ctx, detector)
+		}
 		return false, nil
 	}
 	if err := r.requeueStale(ctx, usable); err != nil {
