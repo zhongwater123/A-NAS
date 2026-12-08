@@ -266,12 +266,22 @@ func (s *Service) check(ctx context.Context, state *State, takePush bool) error 
 		}
 		return nil
 	}
+	if problem := s.offerCandidate(ctx, state, candidate); problem != nil {
+		s.checkFailed(state, problem)
+	} else {
+		state.LastCheckProblem = nil
+	}
+	return nil
+}
+
+// offerCandidate re-evaluates the download from apt's existing package lists
+// and the packages currently installed. It does not fetch or install anything.
+func (s *Service) offerCandidate(ctx context.Context, state *State, candidate string) *Problem {
 	files, err := s.downloads(ctx, s.releaseArguments(ctx, candidate))
 	if err != nil {
-		s.checkFailed(state, &Problem{Code: ProblemInstall, Detail: err.Error()})
-		return nil
+		return &Problem{Code: ProblemInstall, Detail: err.Error()}
 	}
-	state.Candidate, state.Problem, state.LastCheckProblem = candidate, nil, nil
+	state.Candidate, state.Problem = candidate, nil
 	state.DownloadBytes, state.DownloadedBytes = downloadTotal(files), 0
 	if state.DownloadBytes == 0 {
 		state.Phase = PhaseReady
@@ -817,8 +827,22 @@ func (s *Service) reverting(ctx context.Context, state *State) error {
 	}
 	state.Reject(state.From)
 	state.Record(Record{At: s.now(), Kind: RecordReverted, Version: state.Target, From: state.From, By: state.By})
+	candidate, from := state.Candidate, state.From
 	state.Current, state.Previous, state.InstalledAt, state.Phase = state.Target, "", s.now(), PhaseUpToDate
 	state.Reverting, state.Target, state.From, state.By, state.DpkgBefore = false, "", "", "", ""
+	state.Candidate, state.DownloadBytes, state.DownloadedBytes = "", 0, 0
+	// Keep a newer release visible, but don't reuse the download plan from
+	// before reverting: apt may now need different packages.
+	if candidate != "" && !slices.Contains(state.Rejected, candidate) && s.newer(ctx, candidate, from) {
+		// Commit the successful revert before asking apt for a plan. A cut
+		// during the plan must not replay the already completed revert.
+		if err := s.Store.Save(*state); err != nil {
+			return err
+		}
+		if problem := s.offerCandidate(ctx, state, candidate); problem != nil {
+			s.checkFailed(state, problem)
+		}
+	}
 	return nil
 }
 
