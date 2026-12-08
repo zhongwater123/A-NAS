@@ -159,6 +159,104 @@ func gone(t *testing.T, name string) {
 	}
 }
 
+func TestPackageTickRecoversWhenNoNewVersionIsAvailable(t *testing.T) {
+	host := newFakeHost()
+	host.versions = []string{"1"}
+	host.updateErr = errExit
+	s, now := newService(t, host)
+	before := run(t, s, RequestCheck)
+	if before.Phase != PhaseCheckFailed || before.Problem == nil || before.Problem.Code != ProblemUnreachable {
+		t.Fatalf("failed check = %+v", before)
+	}
+
+	host.updateErr = nil
+	*now = now.Add(time.Hour)
+	assertCheckRecovered(t, run(t, s, RequestTick), *now, "1")
+}
+
+func TestImageTickRecoversWhenNoNewVersionIsAvailable(t *testing.T) {
+	s, host := newImageService(t)
+	s.FreeBytes = func(string) (int64, error) { return 1 << 40, nil }
+	now := s.Now()
+	s.Now = func() time.Time { return now }
+	publish(t, s.Staging, "1001", "1.0.1", "1001", nil)
+	host.badSignature = true
+	before := runImage(t, s, RequestCheck, "owner")
+	if before.Phase != PhaseCheckFailed || before.Problem == nil || before.Problem.Code != ProblemSignature {
+		t.Fatalf("failed check = %+v", before)
+	}
+
+	host.badSignature = false
+	now = now.Add(time.Hour)
+	// The push was copied during the failed check. With no new files and
+	// less than a day elapsed, only the recorded failure can prompt a retry.
+	assertCheckRecovered(t, runImage(t, s, RequestTick, ""), now, "1.0.1")
+}
+
+func assertCheckRecovered(t *testing.T, state State, now time.Time, current string) {
+	t.Helper()
+	if state.Phase != PhaseUpToDate || state.Current != current || state.Candidate != "" ||
+		state.Problem != nil || state.LastCheckProblem != nil || !state.CheckedAt.Equal(now) {
+		t.Fatalf("recovered check = %+v, want up to date at %v with no current problem", state, now)
+	}
+	if len(state.Records) != 1 || state.Records[0].Kind != RecordCheckFailed {
+		t.Fatalf("earlier failure was not kept in the history: %+v", state.Records)
+	}
+}
+
+func TestImageTickChecksAfterADayAndHonorsAutomaticDownload(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		auto bool
+	}{
+		{name: "download on", auto: true},
+		{name: "download off", auto: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newImageService(t)
+			s.FreeBytes = func(string) (int64, error) { return 1 << 40, nil }
+			checked := s.Now()
+			now := checked
+			s.Now = func() time.Time { return now }
+			settings := DefaultSettings()
+			settings.AutoDownload = tc.auto
+			if err := s.Store.SaveSettings(settings); err != nil {
+				t.Fatal(err)
+			}
+			published := t.TempDir()
+			publish(t, published, "1001", "1.0.1", "1001", nil)
+			requests := fromNetwork(t, s, published)
+			if state := runImage(t, s, RequestCheck, "owner"); state.Phase != PhaseUpToDate || !state.CheckedAt.Equal(checked) {
+				t.Fatalf("initial check = %+v", state)
+			}
+
+			publish(t, published, "1002", "1.0.2", "1001", nil)
+			n := len(requests())
+			now = checked.Add(23 * time.Hour)
+			if state := runImage(t, s, RequestTick, ""); !state.CheckedAt.Equal(checked) || len(requests()) != n {
+				t.Fatalf("checked again within a day: state %+v, requests %v", state, requests()[n:])
+			}
+			now = checked.Add(24 * time.Hour)
+			state := runImage(t, s, RequestTick, "")
+			if !state.CheckedAt.Equal(now) || state.Candidate != "1.0.2" {
+				t.Fatalf("daily check did not find the new version: %+v", state)
+			}
+			product := filepath.Join(s.Updates, "product", productFile("1002"))
+			if tc.auto {
+				got, err := os.ReadFile(product)
+				if state.Phase != PhaseReady || state.DownloadedBytes == 0 || string(got) != "product 1002" || err != nil {
+					t.Fatalf("automatic download: state %+v, product %q, error %v", state, got, err)
+				}
+			} else {
+				if state.Phase != PhaseAvailable || state.DownloadedBytes != 0 {
+					t.Fatalf("download disabled but candidate was not left available: %+v", state)
+				}
+				gone(t, product)
+			}
+		})
+	}
+}
+
 // --- The image device.
 
 func TestImagePushTheSystemDiskHasNoRoomForIsNotTaken(t *testing.T) {
