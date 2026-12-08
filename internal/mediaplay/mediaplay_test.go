@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
@@ -157,41 +158,61 @@ func TestStreamsStartWithinTheVideo(t *testing.T) {
 }
 
 func TestConversionsWaitBrieflyForAFreeSlot(t *testing.T) {
-	ctx := context.Background()
-	full := func(wait time.Duration) (*mediaplay.Slots, func()) {
+	const wait = time.Minute
+	full := func(t *testing.T) (*mediaplay.Slots, func()) {
 		t.Helper()
 		slots := mediaplay.NewSlots(2, wait)
-		first, err := slots.Take(ctx)
+		first, err := slots.Take(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := slots.Take(ctx); err != nil {
+		if _, err := slots.Take(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		return slots, first
 	}
 
-	busy, _ := full(50 * time.Millisecond)
-	began := time.Now()
-	if _, err := busy.Take(ctx); !errors.Is(err, mediaplay.ErrBusy) {
-		t.Fatalf("a third conversion: %v, want ErrBusy", err)
-	}
-	if waited := time.Since(began); waited < 40*time.Millisecond {
-		t.Fatalf("a full device answered busy after %v, without waiting", waited)
-	}
+	t.Run("timeout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			slots, _ := full(t)
+			began := time.Now()
+			if _, err := slots.Take(t.Context()); !errors.Is(err, mediaplay.ErrBusy) {
+				t.Fatalf("a third conversion: %v, want ErrBusy", err)
+			}
+			if waited := time.Since(began); waited != wait {
+				t.Fatalf("a full device answered busy after %v, want %v", waited, wait)
+			}
+		})
+	})
 
-	// A seek's stream gets the slot of the stream it replaces as it closes,
-	// however late the closing stream is scheduled within the wait.
-	seeking, first := full(time.Minute)
-	go func() { time.Sleep(5 * time.Millisecond); first(); first() }()
-	if _, err := seeking.Take(ctx); err != nil {
-		t.Fatalf("a seek replacing a stream did not get its slot: %v", err)
-	}
-	waiting, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := seeking.Take(waiting); !errors.Is(err, context.Canceled) {
-		t.Fatalf("releasing twice freed two slots: %v", err)
-	}
+	t.Run("release while waiting", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			slots, first := full(t)
+			result := make(chan error, 1)
+			go func() {
+				_, err := slots.Take(t.Context())
+				result <- err
+			}()
+			synctest.Wait()
+			select {
+			case err := <-result:
+				t.Fatalf("a third conversion returned before a slot was released: %v", err)
+			default:
+			}
+
+			first()
+			first()
+			if err := <-result; err != nil {
+				t.Fatalf("a seek replacing a stream did not get its slot: %v", err)
+			}
+
+			waiting, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := slots.Take(waiting); !errors.Is(err, context.Canceled) {
+				t.Fatalf("a canceled conversion after releasing the same slot twice: %v, want context.Canceled", err)
+			}
+		})
+	})
 }
 
 func TestTheQualityListIsNotTheCallersToChange(t *testing.T) {

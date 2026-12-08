@@ -948,8 +948,12 @@ func TestAFailedOriginalStreamsAsAFullConversion(t *testing.T) {
 	}
 }
 
-func TestASeekWaitsForTheStreamItReplaces(t *testing.T) {
-	env := newTestEnv(t, &fakeProcessor{})
+func TestClosingAStreamFreesItsConversionSlot(t *testing.T) {
+	processor := &fakeProcessor{}
+	env := newTestEnv(t, processor)
+	// mediaplay tests the wait policy. Here only test slot ownership and
+	// the media service's translation of the busy error.
+	env.media.streams = mediaplay.NewSlots(2, 0)
 	env.write(t, env.shared, "电影/Heat (1995).mkv", video("matroska,webm", "h264", "ac3", 1080, 10200))
 	env.library(t, env.admin, env.shared, LibraryMovies, "电影")
 	env.media.processPending(withSessions(t, env))
@@ -969,22 +973,21 @@ func TestASeekWaitsForTheStreamItReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Both slots are taken; the seek's stream gets the first one as soon as
-	// the stream it replaces closes.
-	go func() { time.Sleep(50 * time.Millisecond); _ = first.Close() }()
+	defer second.Close()
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
 	third, err := open(300)
 	if err != nil {
-		t.Fatalf("a seek while the old stream closes: %v", err)
+		t.Fatalf("a seek after closing the old stream: %v", err)
 	}
-	began := time.Now()
+	defer third.Close()
 	if _, err := open(600); !errors.Is(err, ErrBusy) {
 		t.Fatalf("a stream past every slot: %v, want ErrBusy", err)
 	}
-	if waited := time.Since(began); waited < 150*time.Millisecond {
-		t.Fatalf("a full device answered busy after %v, without waiting", waited)
+	if got := processor.streams; len(got) != 3 || got[2].Start != 300 {
+		t.Fatalf("stream requests = %+v; want three with the last starting at 300", got)
 	}
-	_ = second.Close()
-	_ = third.Close()
 }
 
 // A name another show holds is a conflict before anything else: right after
