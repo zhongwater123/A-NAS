@@ -1,7 +1,7 @@
 # 内测期间把卡片描述交给外部接口
 
 状态：draft；只用于实验 NAS 上的剪辑中心内测（[#648](https://github.com/zhongwater123/A-NAS/issues/648)），待执行
-更新时间：2026-12-07
+更新时间：2026-12-08
 
 ## 目的
 
@@ -73,11 +73,14 @@
    systemctl show anas-ai.service -p PrivateNetwork -p RestrictAddressFamilies
    ```
    - 预期：`PrivateNetwork=no`，`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`。
-4. **root：让 AI Worker 带着新设置重启**：
+4. **root：让 AI Worker 带着新设置重启，并让相册重新问它**：
    ```bash
    systemctl stop anas-ai.service
+   systemctl restart anas-photos.service
+   systemctl is-active anas-ai.socket anas-photos.service
    ```
-   - 预期：`anas-ai.socket` 仍是 `active`，下一次相册请求时 AI Worker 自动启动。
+   - 预期：两行都是 `active`，下一次相册请求时 AI Worker 自动启动。
+   - 相册记着上次是谁写的描述，没有新任务时不再问 AI Worker；只停 AI Worker 的话，相册察觉不到写描述的换了（[#953](https://github.com/zhongwater123/A-NAS/pull/953) 评审）。重启相册会断开正在用相册的连接，挑没人用的时候做。
 5. **看 AI Worker 用了哪种方式**：在剪辑中心用一段新视频建项目，等相册开始写描述后：
    ```bash
    journalctl -u anas-ai.service --since '-30 min' -o cat | grep -E 'cards are described|card describer'
@@ -99,10 +102,11 @@
 rm /etc/systemd/system/anas-ai.service.d/describe-remote.conf /etc/a-nas/describe-remote.env
 systemctl daemon-reload
 systemctl stop anas-ai.service
+systemctl restart anas-photos.service
 systemctl show anas-ai.service -p PrivateNetwork
 ```
 
-- 预期：`PrivateNetwork=yes`；之后的卡片描述回到本机，接口写过的描述由本机读文字模型重写。
+- 预期：`PrivateNetwork=yes`；之后的卡片描述回到本机，接口写过的描述由本机读文字模型重写。不重启相册的话，它察觉不到写描述的换了，这些描述会一直留在接口名下。
 - 请接口方删除内测期间的请求记录。
 
 ## 关联

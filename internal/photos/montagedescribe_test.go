@@ -43,14 +43,20 @@ type describingEmbedder struct {
 	// describerMemory as its memory: an endpoint off the device (#952 P0-8).
 	describer       string
 	describerMemory uint64
+	// memory, when set, is what the Worker's models take together
+	// (EmbedderInfo.MemoryBytes).
+	memory uint64
 }
 
 func (d *describingEmbedder) Info(ctx context.Context) (photos.EmbedderInfo, error) {
 	d.dmu.Lock()
 	d.infos++
-	embedding, describer, describerMemory := d.embedding, d.describer, d.describerMemory
+	embedding, describer, describerMemory, memory := d.embedding, d.describer, d.describerMemory, d.memory
 	d.dmu.Unlock()
 	info, err := d.readingEmbedder.Info(ctx)
+	if memory != 0 {
+		info.MemoryBytes = memory
+	}
 	if embedding != "" {
 		info.Model = embedding
 	}
@@ -475,6 +481,34 @@ func TestCardsDescribedOffTheDeviceWeighOnlyTheWorker(t *testing.T) {
 	}
 	if stored := f.descriptions(t); !strings.HasPrefix(stored[1].identity, "reader-1|") {
 		t.Fatalf("identity after the endpoint went = %q", stored[1].identity)
+	}
+}
+
+func TestCardsDescribedOffTheDeviceGetPastTheModelsGate(t *testing.T) {
+	// The #953 review: the Worker's models take 2 GiB together, which does
+	// not fit, but cards described off the device need only the Worker's
+	// own memory. The first round learns it from the Worker's answer; the
+	// next weighs the record of it before asking the Worker.
+	f := newDescribeFixtureDescribedBy(t, "reader-1", "remote:m@describer.example")
+	f.embedder.dmu.Lock()
+	f.embedder.memory = 2 << 30
+	f.embedder.dmu.Unlock()
+	f.restart(t)
+	gate := &roomGate{room: 1 << 20}
+	if rounds := processAI(t, f.service, f.embedder, gate); rounds != 2 || f.embedder.calls() != 2 {
+		t.Fatalf("%d rounds, %d descriptions; the models' memory held them back", rounds, f.embedder.calls())
+	}
+	if stored := f.descriptions(t); len(stored) != 2 || !strings.HasPrefix(stored[1].identity, "remote:m@describer.example|") {
+		t.Fatalf("stored descriptions = %+v", stored)
+	}
+	// The cards described here again wait for the models' memory, though
+	// the record still says the endpoint described them last.
+	f.embedder.dmu.Lock()
+	f.embedder.describer = ""
+	f.embedder.dmu.Unlock()
+	f.restart(t)
+	if rounds := processAI(t, f.service, f.embedder, gate); rounds != 0 || f.embedder.calls() != 2 {
+		t.Fatalf("the reader that does not fit described: %d rounds, %d descriptions", rounds, f.embedder.calls())
 	}
 }
 

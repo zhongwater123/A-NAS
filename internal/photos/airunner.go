@@ -69,6 +69,17 @@ type workerRecord struct {
 	MemoryBytes uint64 `json:"memoryBytes"`
 	Reader      string `json:"reader,omitempty"`
 	Describer   string `json:"describer,omitempty"`
+	// DescriberMemoryBytes is what the Worker holds while Describer
+	// describes, which a round weighs before asking the Worker when its
+	// cards go off the device (offTheDevice).
+	DescriberMemoryBytes uint64 `json:"describerMemoryBytes,omitempty"`
+}
+
+// offTheDevice reports whether the cards were last described off the device
+// (#648): by another model than the text reader, which loads none of the
+// Worker's models.
+func (r workerRecord) offTheDevice() bool {
+	return r.Describer != "" && r.Describer != r.Reader
 }
 
 // describer is what last described the cards: a record from before the
@@ -204,6 +215,74 @@ func pausedByPressure(reason string) bool {
 	return reason == "cpu_pressure" || reason == "io_pressure"
 }
 
+// usableInfo is the Worker's info with only the models embedder can use.
+func usableInfo(info EmbedderInfo, embedder Embedder) EmbedderInfo {
+	if _, ok := embedder.(Detector); !ok {
+		info.Detector = ""
+	}
+	if _, ok := embedder.(FaceDetector); !ok {
+		info.Faces = ""
+	}
+	if _, ok := embedder.(AnimalEmbedder); !ok {
+		info.Animals = ""
+	}
+	if _, ok := embedder.(TextReader); !ok {
+		info.OCR = ""
+	}
+	// A Worker that does not name its card describer describes with its
+	// text reader.
+	if info.Describer == "" {
+		info.Describer, info.DescriberMemoryBytes = info.OCR, info.OCRMemoryBytes
+	}
+	if _, describes := embedder.(CardDescriber); !describes {
+		info.Describer = ""
+	}
+	return info
+}
+
+// describeOffTheDevice is a round the gate holds the Worker's models back
+// from, while its cards go to an endpoint off the device for the internal
+// test (#648), which loads none of them: a card due is described alone,
+// weighed only by what the Worker holds for it (#952 P0-8, the #953 review).
+// info is the Worker's answer, or nil before the round asked: then the
+// record of the last answer says whether the cards go off the device and
+// what they need, so that the Worker is not started for less.
+func (r *aiRunner) describeOffTheDevice(ctx context.Context, embedder Embedder, gate Gate, info *EmbedderInfo) (bool, error) {
+	if _, ok := embedder.(CardDescriber); !ok {
+		return false, nil
+	}
+	if due, err := r.lib.describeDue(ctx); err != nil || !due {
+		return false, err
+	}
+	if info == nil {
+		record := r.lib.workerRecord()
+		if !record.offTheDevice() {
+			return false, nil
+		}
+		if open, _ := gate.Open(ctx, record.DescriberMemoryBytes); !open {
+			return false, nil
+		}
+		answer, err := embedder.Info(ctx)
+		if errors.Is(err, ErrAIUnavailable) {
+			r.progress.set(AIUnavailable, "", "")
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		info = &answer
+	}
+	usable := usableInfo(*info, embedder)
+	if usable.Describer == "" || usable.Describer == usable.OCR {
+		return false, nil
+	}
+	if err := r.requeueStale(ctx, usable); err != nil {
+		return false, err
+	}
+	_, described, err := r.montageDescribe(ctx, embedder, gate, usable)
+	return described, err
+}
+
 // round is Service.ProcessAIJob.
 func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (processed bool, err error) {
 	detector, _ := embedder.(Detector)
@@ -235,6 +314,9 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 			}
 		}
 		if !montageOnly {
+			if described, err := r.describeOffTheDevice(ctx, embedder, montage, nil); described || err != nil {
+				return described, err
+			}
 			r.progress.set(AIPaused, reason, "")
 			r.releaseModels(ctx, detector, reason)
 			return false, nil
@@ -285,6 +367,9 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 			weighed = montage
 		}
 		if open, reason := weighed.Open(ctx, info.MemoryBytes); !open {
+			if described, err := r.describeOffTheDevice(ctx, embedder, montage, &info); described || err != nil {
+				return described, err
+			}
 			r.progress.set(AIPaused, reason, "")
 			if reason == "memory_for_models" || reason == "memory_low" || reason == "memory_pressure" {
 				// This round's call may have started the Worker, which would
@@ -296,26 +381,7 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 			return false, nil
 		}
 	}
-	if detector == nil {
-		info.Detector = ""
-	}
-	if faceDetector == nil {
-		info.Faces = ""
-	}
-	if animals == nil {
-		info.Animals = ""
-	}
-	if reader == nil {
-		info.OCR = ""
-	}
-	// A Worker that does not name its card describer describes with its
-	// text reader.
-	if info.Describer == "" {
-		info.Describer, info.DescriberMemoryBytes = info.OCR, info.OCRMemoryBytes
-	}
-	if _, describes := embedder.(CardDescriber); !describes {
-		info.Describer = ""
-	}
+	info = usableInfo(info, embedder)
 	if err := r.requeueStale(ctx, info); err != nil {
 		return false, err
 	}
@@ -805,8 +871,8 @@ ON CONFLICT(object_id, derivation) DO NOTHING`, now, now, petsDerivation, info.A
 		if err := lib.queueMissingDescriptions(ctx, lib.db, info.Describer, lastDescriber != info.Describer, referencedObjects); err != nil {
 			return err
 		}
-		if record.Describer != info.Describer {
-			record.Describer = info.Describer
+		if record.Describer != info.Describer || record.DescriberMemoryBytes != info.DescriberMemoryBytes {
+			record.Describer, record.DescriberMemoryBytes = info.Describer, info.DescriberMemoryBytes
 			if err := lib.storeWorkerRecord(record); err != nil {
 				return err
 			}
