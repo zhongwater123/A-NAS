@@ -119,7 +119,7 @@ func BenchmarkFolderBrowse(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			defer stmt.Close()
+			defer func() { _ = stmt.Close() }()
 			for i := range cfg.subfolders {
 				for j := range cfg.perFolder {
 					id := fmt.Sprintf("%d-%d", i, j)
