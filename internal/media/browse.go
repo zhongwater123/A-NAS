@@ -207,31 +207,53 @@ func (s *Service) Home(ctx context.Context, actor accounts.User) (Home, error) {
 		home.Scanning = home.Scanning || s.scanning[id]
 	}
 	s.mu.Unlock()
-	var movies, shows, others []Title
+	var movieCount, showCount, otherCount int
 	for _, video := range c.order {
 		switch video.Kind {
 		case TypeMovie:
-			movies = append(movies, c.videoTitle(video))
+			movieCount++
 		case TypeOther:
-			others = append(others, c.videoTitle(video))
+			otherCount++
 		}
 	}
 	for _, show := range c.shows {
 		if len(show.episodes) > 0 {
-			shows = append(shows, c.showTitle(show))
+			showCount++
 		}
 	}
-	sorter := newSorter()
-	sorter.sort(movies, "added")
-	sorter.sort(shows, "added")
-	sorter.sort(others, "added")
-	recent := append(append(append([]Title{}, movies...), shows...), others...)
-	sorter.sort(recent, "added")
+	recent := make([]Title, 0, movieCount+showCount+otherCount)
+	for _, video := range c.order {
+		if video.Kind == TypeMovie || video.Kind == TypeOther {
+			recent = append(recent, c.videoTitle(video))
+		}
+	}
+	for _, show := range c.shows {
+		if len(show.episodes) > 0 {
+			recent = append(recent, c.showTitle(show))
+		}
+	}
+	newSorter().sort(recent, "added")
 	home.Continue = limit(c.continueWatching(), homeRow)
 	home.Recent = limit(recent, homeRow)
-	home.Movies = limit(movies, homeRow)
-	home.Shows = limit(shows, homeRow)
-	home.Others = limit(others, homeRow)
+	home.Movies = make([]Title, 0, min(movieCount, homeRow))
+	home.Shows = make([]Title, 0, min(showCount, homeRow))
+	home.Others = make([]Title, 0, min(otherCount, homeRow))
+	for _, title := range recent {
+		switch title.Type {
+		case TypeMovie:
+			if len(home.Movies) < homeRow {
+				home.Movies = append(home.Movies, title)
+			}
+		case TypeShow:
+			if len(home.Shows) < homeRow {
+				home.Shows = append(home.Shows, title)
+			}
+		case TypeOther:
+			if len(home.Others) < homeRow {
+				home.Others = append(home.Others, title)
+			}
+		}
+	}
 	var favorites []Title
 	for id := range c.favorites {
 		if title, ok := c.titleOf(id); ok {
@@ -247,11 +269,14 @@ func (s *Service) Home(ctx context.Context, actor accounts.User) (Home, error) {
 	home.Featured = []Title{}
 	feature := func(candidates []Title, others bool) {
 		for _, title := range candidates {
+			if len(home.Featured) == homeFeature {
+				break
+			}
 			key := title.ID
 			if title.ShowID != "" {
 				key = title.ShowID
 			}
-			if len(home.Featured) == homeFeature || seen[key] || !title.Artwork.Backdrop || (title.Type == TypeOther) != others {
+			if seen[key] || !title.Artwork.Backdrop || (title.Type == TypeOther) != others {
 				continue
 			}
 			seen[key] = true
