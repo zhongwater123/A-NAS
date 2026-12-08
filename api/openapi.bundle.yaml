@@ -7346,6 +7346,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PhotoAsset'
+        '400':
+          $ref: '#/components/responses/ProductError'
         '404':
           $ref: '#/components/responses/ProductError'
         '413':
@@ -7557,6 +7559,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PhotoDirectory'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
         '422':
@@ -7632,7 +7636,11 @@ paths:
                 $ref: '#/components/schemas/PhotoDirectory'
         '403':
           $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
     delete:
       operationId: deletePhotoDirectory
@@ -7642,6 +7650,8 @@ paths:
       responses:
         '204':
           description: Empty virtual directory removed
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/assets/{assetId}:
@@ -7688,7 +7698,11 @@ paths:
                 $ref: '#/components/schemas/PhotoAsset'
         '403':
           $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
     delete:
       operationId: trashPhotoAsset
@@ -7703,6 +7717,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/PhotoAsset'
         '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/libraries/{libraryId}/live-photos:
     post:
@@ -8324,6 +8340,8 @@ paths:
                 $ref: '#/components/schemas/PhotoAsset'
         '403':
           $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/assets/{assetId}/restore:
@@ -8339,6 +8357,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PhotoAsset'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/trash/{assetId}:
@@ -8350,6 +8370,8 @@ paths:
       responses:
         '204':
           description: Photo asset permanently deleted
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/media/libraries:

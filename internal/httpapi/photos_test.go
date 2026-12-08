@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -235,6 +236,95 @@ func TestLibraryViewingThroughTheProductAPI(t *testing.T) {
 	admin.call(http.MethodGet, timeline, nil, http.StatusNotFound, nil)
 	admin.call(http.MethodPost, "/api/v1/users/"+alice.ID+"/viewing",
 		map[string]string{"password": "correct horse battery staple", "reason": "x", "scope": "everything"}, http.StatusBadRequest, nil)
+}
+
+func TestPhotoWriteErrorsFollowTheContract(t *testing.T) {
+	controlDB := filepath.Join(t.TempDir(), "control.db")
+	store, err := accounts.OpenSQLite(controlDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	service, err := photos.Open(filepath.Join(t.TempDir(), "photos"), photos.Options{DisableCapacityReserve: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	owner := &apiClient{t: t, handler: checkedProduct(t, httpapi.ProductDependencies{
+		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated,
+		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{}),
+		Photos:   localPhotos(t, service, sessionDirectory(t, controlDB)),
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})}
+	var session struct {
+		User accounts.User `json:"user"`
+	}
+	owner.call(http.MethodPost, "/api/v1/setup/admin", map[string]string{"username": "owner", "password": "correct horse battery staple"}, http.StatusCreated, &session)
+	var libraries struct {
+		Items []photos.Library `json:"items"`
+	}
+	owner.call(http.MethodGet, "/api/v1/photos/libraries", nil, http.StatusOK, &libraries)
+	var libraryID string
+	for _, library := range libraries.Items {
+		if library.Kind == photos.LibraryKindPrivate {
+			libraryID = library.ID
+			break
+		}
+	}
+	if libraryID == "" {
+		t.Fatal("owner's private library was not provisioned")
+	}
+	libraryURL := "/api/v1/photos/libraries/" + libraryID
+	var directory photos.Directory
+	owner.call(http.MethodPost, libraryURL+"/directories", map[string]string{"name": "Trips"}, http.StatusCreated, &directory)
+	asset, err := service.Import(t.Context(), photos.Principal{UserID: session.User.ID, Username: "owner"}, photos.ImportRequest{
+		LibraryID: libraryID, Name: "sample.png", Content: bytes.NewReader(tinyPNG(t)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const missingAsset = "/api/v1/photos/assets/does-not-exist"
+	const missingDirectory = "/api/v1/photos/directories/does-not-exist"
+	normalName := map[string]string{"name": "Renamed"}
+	invalidName := map[string]string{"name": "not/a/name"}
+	for _, tc := range []struct {
+		name, method, path string
+		body               any
+		status             int
+	}{
+		{"trash missing asset", http.MethodDelete, missingAsset, nil, http.StatusNotFound},
+		{"delete missing directory", http.MethodDelete, missingDirectory, nil, http.StatusNotFound},
+		{"purge missing trash entry", http.MethodDelete, "/api/v1/photos/trash/does-not-exist", nil, http.StatusNotFound},
+		{"rename missing asset", http.MethodPatch, missingAsset, normalName, http.StatusNotFound},
+		{"reject invalid asset name", http.MethodPatch, "/api/v1/photos/assets/" + asset.ID, invalidName, http.StatusUnprocessableEntity},
+		{"rename missing directory", http.MethodPatch, missingDirectory, normalName, http.StatusNotFound},
+		{"reject invalid directory name", http.MethodPatch, "/api/v1/photos/directories/" + directory.ID, invalidName, http.StatusUnprocessableEntity},
+		{"copy missing asset", http.MethodPost, missingAsset + "/copies", map[string]string{"libraryId": libraryID}, http.StatusNotFound},
+		{"restore missing asset", http.MethodPost, missingAsset + "/restore", nil, http.StatusNotFound},
+		{"create directory in missing library", http.MethodPost, "/api/v1/photos/libraries/does-not-exist/directories", normalName, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := *owner
+			client.t = t
+			client.call(tc.method, tc.path, tc.body, tc.status, nil)
+		})
+	}
+
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, libraryURL+"/uploads", &body)
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	request.Header.Set("X-CSRF-Token", owner.csrf)
+	request.AddCookie(owner.cookie)
+	response := httptest.NewRecorder()
+	owner.handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || answerCode(response) != "file_required" {
+		t.Fatalf("upload without a file = %d %s", response.Code, response.Body.String())
+	}
 }
 
 func tinyPNG(t *testing.T) []byte {

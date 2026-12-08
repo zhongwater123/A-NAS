@@ -18605,6 +18605,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoAsset"];
                 };
             };
+            400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             413: components["responses"]["ProductError"];
             415: components["responses"]["ProductError"];
@@ -18826,6 +18827,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoDirectory"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
@@ -18900,6 +18902,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -18934,7 +18937,9 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
         };
     };
     getPhotoAsset: {
@@ -18983,6 +18988,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
         };
     };
     changePhotoAsset: {
@@ -19016,7 +19022,9 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
         };
     };
     uploadLivePhoto: {
@@ -19692,6 +19700,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -19717,6 +19726,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoAsset"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -19740,6 +19750,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };

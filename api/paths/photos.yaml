@@ -365,6 +365,7 @@
     responses:
       "200": { description: The Live Photos a MOV completed; no asset was created, content: { application/json: { schema: { type: object, additionalProperties: false, required: [completed], properties: { completed: { type: array, items: { $ref: "../components/photos.yaml#/schemas/PhotoAsset" } } } } } } }
       "201": { description: Photo asset created, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoAsset" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "413": { $ref: "../components/common.yaml#/responses/ProductError" }
       "415": { $ref: "../components/common.yaml#/responses/ProductError" }
@@ -404,6 +405,7 @@
     requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [name], properties: { parentId: { type: string }, name: { type: string, minLength: 1 } } } } } }
     responses:
       "201": { description: Virtual directory created, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoDirectory" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/libraries/{libraryId}/trash:
@@ -427,12 +429,15 @@
     responses:
       "200": { description: Virtual directory changed, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoDirectory" } } } }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
   delete:
     operationId: deletePhotoDirectory
     parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoDirectoryID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     responses:
       "204": { description: Empty virtual directory removed }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/assets/{assetId}:
   get:
@@ -449,13 +454,16 @@
     responses:
       "200": { description: Photo asset changed, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoAsset" } } } }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
   delete:
     operationId: trashPhotoAsset
     parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoAssetID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     responses:
       "200": { description: Photo asset moved to trash, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoAsset" } } } }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/libraries/{libraryId}/live-photos:
   post:
     operationId: uploadLivePhoto
@@ -727,6 +735,7 @@
     responses:
       "201": { description: Photo asset copied, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoAsset" } } } }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/assets/{assetId}/restore:
   post:
@@ -734,6 +743,7 @@
     parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoAssetID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     responses:
       "200": { description: Photo asset restored, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoAsset" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/trash/{assetId}:
   delete:
@@ -741,6 +751,7 @@
     parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoAssetID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     responses:
       "204": { description: Photo asset permanently deleted }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/uploads:
   post:

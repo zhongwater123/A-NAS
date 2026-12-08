@@ -3,18 +3,7 @@
 # way. The list only gets shorter: a new one is put right in the contract or
 # in the answer, not added here, and one put right comes off
 # (docs/development/api-contract.md, 服务端的契约测试).
-DELETE /api/v1/photos/assets/{assetId} 404 undeclared status
-DELETE /api/v1/photos/directories/{directoryId} 404 undeclared status
-DELETE /api/v1/photos/trash/{assetId} 404 undeclared status
 GET /api/v1/montage/notices 404 undeclared status
-PATCH /api/v1/photos/assets/{assetId} 404 undeclared status
-PATCH /api/v1/photos/assets/{assetId} 422 undeclared status
-PATCH /api/v1/photos/directories/{directoryId} 404 undeclared status
-PATCH /api/v1/photos/directories/{directoryId} 422 undeclared status
 POST /api/v1/modules/scoring/admin/batches 413 undeclared status
 POST /api/v1/montage/projects 404 undeclared status
 POST /api/v1/music/playlists/{playlistId}/tracks 422 undeclared status
-POST /api/v1/photos/assets/{assetId}/copies 404 undeclared status
-POST /api/v1/photos/assets/{assetId}/restore 404 undeclared status
-POST /api/v1/photos/libraries/{libraryId}/directories 404 undeclared status
-POST /api/v1/photos/libraries/{libraryId}/uploads 400 undeclared status
