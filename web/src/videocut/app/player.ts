@@ -102,6 +102,7 @@ interface Film {
 
 interface Picture {
   element: HTMLVideoElement;
+  proxy?: string; // project's proxy address, independent of the shot and request options
   shot?: string; // the shot it is loaded for (keyOf)
   failed: boolean; // its video could not be loaded
   retried?: number; // the new address 重试, or its proxy made at last, gave that shot: kept while it stays loaded here
@@ -241,7 +242,10 @@ export class FilmPlayer {
     this.failures.clear();
     this.failedShot = undefined;
     this.stopWaiting();
-    for (const picture of this.pictures) picture.shot = undefined;
+    for (const picture of this.pictures) {
+      picture.shot = undefined;
+      picture.proxy = undefined;
+    }
     this.showing = undefined;
     this.show(this.written, true);
   }
@@ -338,6 +342,9 @@ export class FilmPlayer {
     this.film = film;
     this.showing = undefined;
     // A new song, or the film starting elsewhere in it, moves the song too.
+    if (before && before.workId !== film.workId) {
+      for (const picture of this.pictures) picture.shot = undefined;
+    }
     if (!before || before.workId !== film.workId || before.songFrom !== film.songFrom) {
       this.seek(this.store.get().playhead);
     } else {
@@ -516,9 +523,11 @@ export class FilmPlayer {
         if (this.pictures[back].shot === key) front = back;
         else {
           // Not the one waiting (a short shot passed between two timeupdates,
-          // as in a tab in the background): loaded now, it is put where the
-          // song is rather than at its in point.
-          this.load(this.pictures[front], shot);
+          // or a click). Reuse the element holding this proxy even if it
+          // was at a different shot, leaving the other source in place.
+          const proxy = proxyURL(film.workId, shot.assetId);
+          if (this.pictures[front].proxy !== proxy && this.pictures[back].proxy === proxy) front = back;
+          this.load(this.pictures[front], shot, { at: sourceAt(shot, t).at });
           exact = true;
         }
       }
@@ -548,7 +557,7 @@ export class FilmPlayer {
   // browser loads it anew. The next shot's is asked for as a prefetch while
   // its proxy is not known to be made; made, it takes the address the shot
   // watched would, and the browser keeps one copy of the video.
-  private load(picture: Picture, shot: Shot, { again = false, next = false } = {}) {
+  private load(picture: Picture, shot: Shot, { again = false, next = false, at = shot.from } = {}) {
     const film = this.film;
     if (!film) return;
     const element = picture.element;
@@ -557,9 +566,13 @@ export class FilmPlayer {
     // its address, as prefetch or not and with the number 重试 gave it:
     // another would cut the load short.
     const same = picture.shot === key;
-    const prefetch = again || !same ? next && this.proxies.get(shot.assetId) !== "ready" : picture.prefetched;
-    if (again) picture.retried = ++this.reloads;
-    else if (!same) picture.retried = undefined;
+    const proxy = proxyURL(film.workId, shot.assetId);
+    // A successful request (including one first made as a prefetch) can
+    // serve another shot of this proxy without changing src and aborting
+    // its range request. A failed/pending prefetch still gets promoted.
+    const reuse = !again && picture.proxy === proxy && (same || loadedWell(picture));
+    const prefetch = reuse ? picture.prefetched : next && this.proxies.get(shot.assetId) !== "ready";
+    if (!reuse) picture.retried = again ? ++this.reloads : undefined;
     // 刷新 makes every other address new (reloadAll forgets the shots laid,
     // and with them any 重试 address).
     const url = proxyURL(
@@ -570,6 +583,7 @@ export class FilmPlayer {
         : { prefetch, refresh: this.refreshes > 0 ? this.refreshes : undefined },
     );
     picture.prefetched = prefetch;
+    picture.proxy = proxy;
     const moved = element.getAttribute("src") !== url;
     if (moved) {
       picture.failed = false;
@@ -578,11 +592,11 @@ export class FilmPlayer {
     if (moved || picture.shot !== key) picture.framed = false;
     // Waiting for this shot at its in point already (the next shot behind,
     // laid again on a jump within this one): no seek.
-    const waiting = !moved && picture.shot === key && Math.abs(element.currentTime - shot.from) <= SAME;
+    const waiting = !moved && picture.shot === key && Math.abs(element.currentTime - at) <= SAME;
     picture.shot = key;
     element.defaultPlaybackRate = rateOf(shot);
     element.playbackRate = rateOf(shot);
-    if (!waiting) element.currentTime = shot.from;
+    if (!waiting) element.currentTime = at;
   }
 
   // inPlace is whether the picture in front is the shot playing at t and
@@ -603,13 +617,14 @@ export class FilmPlayer {
     const element = picture.element;
     const { at, held } = sourceAt(shot, t);
     const playing = this.view.playing;
+    const delta = Math.abs(element.currentTime - at);
     if (held) {
       halt(element);
-      if (jump || Math.abs(element.currentTime - at) > SAME) element.currentTime = at;
+      if (delta > SAME) element.currentTime = at;
       return;
     }
     const drifted = element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !element.seeking;
-    if (jump || (playing && drifted && Math.abs(element.currentTime - at) > DRIFT)) element.currentTime = at;
+    if ((jump && delta > SAME) || (playing && drifted && delta > DRIFT)) element.currentTime = at;
     if (element.playbackRate !== rateOf(shot)) element.playbackRate = rateOf(shot);
     const moving = playing && !this.buffering;
     if (moving && element.paused) begin(element);

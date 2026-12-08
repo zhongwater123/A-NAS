@@ -27,8 +27,22 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
     <section className={styles.player} aria-label={messages.player}>
       <div className={styles.stage}>
         <div ref={screen} className={styles.screen}>
-          <video ref={first} className={styles.picture} data-front={view.front === 0} muted playsInline />
-          <video ref={second} className={styles.picture} data-front={view.front === 1} muted playsInline />
+          <video
+            ref={first}
+            className={styles.picture}
+            data-front={view.front === 0}
+            muted
+            playsInline
+            preload="auto"
+          />
+          <video
+            ref={second}
+            className={styles.picture}
+            data-front={view.front === 1}
+            muted
+            playsInline
+            preload="auto"
+          />
           {!view.picture &&
             (view.failed ? (
               // Ten seconds without a frame (M6-1), or a proxy that could not be

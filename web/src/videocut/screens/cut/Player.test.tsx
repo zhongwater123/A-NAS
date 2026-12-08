@@ -136,6 +136,7 @@ describe("the player (M6-1)", () => {
     // list said its proxy is made.
     const [first, second] = pictures();
     expect(front()).toBe(first);
+    for (const picture of [first, second]) expect(picture.preload).toBe("auto");
     expect(first.getAttribute("src")).toMatch(/\/proxy$/);
     expect(second.getAttribute("src")).toMatch(/\/proxy(\?prefetch=1)?$/);
 
@@ -464,6 +465,37 @@ describe("the player (M6-1)", () => {
     // jsdom's picture does not move on: half a second in, it is more than 0.3 s behind the song.
     songAt(2.5);
     expect(seeks(next)).toEqual([from + 0.5]);
+  });
+
+  it("clicks a prepared shot without seeking away its decoded frame (#952 P0-2)", async () => {
+    await openFilm();
+    const next = back();
+    load(next);
+    const seeks = watchTimes();
+    await userEvent.click(card(2));
+    expect(front()).toBe(next);
+    expect(seeks(next)).toEqual([]);
+  });
+
+  it("keeps both proxy sources on a jump to another moment of the video behind (#952)", async () => {
+    const shots = fake.timeline(workId).shots;
+    // A, B, B, A: jump from shot 1 to 3. Both needed videos are already here.
+    shots[1].assetId = "b";
+    shots[2].assetId = "b";
+    shots[2].from = 12;
+    shots[2].to = 14;
+    await openFilm();
+    const a = front();
+    const b = back();
+    load(a);
+    load(b);
+    const setSource = vi.spyOn(HTMLMediaElement.prototype, "src", "set");
+    const seeks = watchTimes();
+    await showPart("主歌");
+    expect(front()).toBe(b);
+    expect(back()).toBe(a);
+    expect(seeks(b)).toEqual([12]);
+    expect(setSource).not.toHaveBeenCalled();
   });
 
   it("keeps the frame it shows through a seek, and plays from where it is paused without one (#846 review)", async () => {
