@@ -229,32 +229,23 @@ func TestIdleConnectionCloses(t *testing.T) {
 	}
 }
 
-// Prepare starts the instance without asking it anything, and keeps an open
-// connection from idling, so that the next search finds the instance running.
-func TestPrepareKeepsTheInstanceRunning(t *testing.T) {
+// Cold Prepare reaches the real Qdrant through the Unix proxy before any
+// search. Repeated Prepare and the idle timer are covered in warmth_test.go.
+func TestColdPrepareConnectsToQdrant(t *testing.T) {
 	instance := vectorindextest.Start(t)
-	ctx := context.Background()
-	client := vectorindex.New(instance.Socket, vectorindex.Options{IdleTimeout: 400 * time.Millisecond})
+	client := vectorindex.New(instance.Socket, vectorindex.Options{})
 	defer func() { _ = client.Close() }()
 
-	if err := client.Prepare(ctx); err != nil {
+	if client.Warm() || instance.Connections() != 0 {
+		t.Fatal("the new client connected before Prepare")
+	}
+	if err := client.Prepare(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if instance.Connections() == 0 {
-		t.Fatal("no connection after Prepare")
+	if instance.Connections() != 1 {
+		t.Fatalf("open connections after Prepare = %d, want 1", instance.Connections())
 	}
 	waitForWarm(t, client)
-	// Preparing again and again for longer than the idle timeout keeps the
-	// connection open.
-	for range 6 {
-		time.Sleep(150 * time.Millisecond)
-		if err := client.Prepare(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if instance.Connections() == 0 {
-		t.Fatal("the connection closed while it was being prepared")
-	}
 }
 
 // gRPC publishes its ready picker before its connectivity state. A successful
