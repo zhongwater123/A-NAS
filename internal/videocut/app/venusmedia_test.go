@@ -113,6 +113,45 @@ func TestAFrameIsTakenFromTheProjectsVideoAsItWasGiven(t *testing.T) {
 	}
 }
 
+// A frame is taken from the video's proxy once it is made, else from the
+// original, and kept: the same frame again, from any browser, takes nothing
+// (12-08 demo: 1.9 s a 4K original's frame, 0.2 s its proxy's).
+func TestAFrameIsTakenFromTheProxyAndKept(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "proxy.mp4"), []byte("mp4"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shelf := &proxyShelf{dir: dir, states: map[string]error{"asset:k1:b.mov": domain.ErrProxyNotReady}}
+	e, frames := newMediaEnv(t, shelf)
+	project := e.uploadingAs("k1", "a.mov", "b.mov")
+	for i := range 2 {
+		if _, err := e.give(project, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	for range 2 {
+		if jpeg, err := e.store.VenusFrame(ctx, "user:alice", project.ID, "asset:k1:a.mov", 1500); err != nil || string(jpeg) != "\xff\xd8jpeg" {
+			t.Fatalf("VenusFrame = %q, %v", jpeg, err)
+		}
+	}
+	if len(frames.asked) != 1 || len(shelf.asked) != 1 {
+		t.Fatalf("taken %d times, proxies asked %v", len(frames.asked), shelf.asked)
+	}
+	// Another instant is another frame; a video whose proxy is not made yet
+	// is taken from the original all the same.
+	if _, err := e.store.VenusFrame(ctx, "user:alice", project.ID, "asset:k1:a.mov", 0); err != nil || len(frames.asked) != 2 {
+		t.Fatalf("another instant: %v, taken %d times", err, len(frames.asked))
+	}
+	if _, err := e.store.VenusFrame(ctx, "user:alice", project.ID, "asset:k1:b.mov", 0); err != nil || len(frames.asked) != 3 {
+		t.Fatalf("no proxy yet: %v, taken %d times", err, len(frames.asked))
+	}
+	// Kept frames are the project's alone.
+	if _, err := e.store.VenusFrame(ctx, "user:bob", project.ID, "asset:k1:a.mov", 1500); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("another member's: %v", err)
+	}
+}
+
 func TestAFrameNeedsTheFFmpegWorker(t *testing.T) {
 	e := newUploadEnv(t)
 	project := e.uploadingAs("k1", "a.mov")

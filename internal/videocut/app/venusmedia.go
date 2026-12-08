@@ -61,11 +61,15 @@ func (s *Store) venusVideo(ctx context.Context, owner, id, assetID string) (gran
 }
 
 // VenusFrame is a frame of owner's project id's video assetID at ms
-// milliseconds, as Thumbnail takes it: a JPEG 320 on its longer side, from
-// the original in the photo library. Any state once the video arrived: the
-// start page's cover is one too. A video gone from the library, or no longer
-// the content the project was given, is ErrNotFound; a grant revoked with
-// the project too.
+// milliseconds, as Thumbnail takes it: a JPEG 320 on its longer side. Any
+// state once the video arrived: the start page's cover is one too. It is
+// taken from the video's preview proxy once that is made, else from the
+// original in the photo library, and kept in the project's proxy directory
+// (frames/), so that each is taken once for every browser (12-08 demo: a 4K
+// HEVC original took 1.9 s a frame, its proxy 0.2 s, and a colleague's
+// browser waited for every cover anew). A video gone from the library, or no
+// longer the content the project was given, is ErrNotFound; a grant revoked
+// with the project too.
 func (s *Store) VenusFrame(ctx context.Context, owner, id, assetID string, ms int64) ([]byte, error) {
 	if ms < 0 || ms > math.MaxInt32 {
 		return nil, domain.ErrInvalid
@@ -77,11 +81,70 @@ func (s *Store) VenusFrame(ctx context.Context, owner, id, assetID string, ms in
 	if err != nil {
 		return nil, err
 	}
-	frame, err := s.frameOf(ctx, grantID, assetID, object, ms)
+	name := frameName(assetID, ms)
+	if frame, err := readKeptFrame(s.root, id, name); err == nil {
+		return frame, nil
+	}
+	var frame []byte
+	if proxy, perr := s.proxies.Open(ctx, id, assetID, object); perr == nil {
+		// A frame the proxy cannot give, as past its last, the original does.
+		frame, _ = s.frameFrom(ctx, proxy, ms)
+		_ = proxy.Close()
+	}
+	if frame == nil {
+		frame, err = s.frameOf(ctx, grantID, assetID, object, ms)
+	}
 	if errors.Is(err, domain.ErrGrantRevoked) {
 		return nil, domain.ErrNotFound
 	}
-	return frame, err
+	if err != nil {
+		return nil, err
+	}
+	if err := keepFrame(s.root, id, name, frame); err != nil {
+		s.logger.Warn("a Venus frame could not be kept", "project", id, "asset", assetID, "error", err)
+	}
+	return frame, nil
+}
+
+// framesDir holds the frames taken of a project's videos, in its proxy
+// directory: removed with it (removeProxies), and kept by the sweep of
+// proxies left over, which removes only the incoming ones of a project there.
+const framesDir = "frames"
+
+// frameName is the name the frame of video assetID at ms is kept under. A
+// video given to a project keeps its content, so the same instant is the
+// same frame.
+func frameName(assetID string, ms int64) string {
+	return fmt.Sprintf("%s@%d.jpg", assetID, ms)
+}
+
+// readKeptFrame reads the frame kept as name of project projectID, through an
+// os.Root on its proxy directory, which keeps the name inside it.
+func readKeptFrame(root, projectID, name string) ([]byte, error) {
+	dir, err := os.OpenRoot(proxyDir(root, projectID))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.ReadFile(filepath.Join(framesDir, name))
+}
+
+// keepFrame keeps frame as name of project projectID: written beside, then
+// renamed, so that a reader never sees part of one.
+func keepFrame(root, projectID, name string, frame []byte) error {
+	if err := os.MkdirAll(filepath.Join(proxyDir(root, projectID), framesDir), 0o750); err != nil {
+		return err
+	}
+	dir, err := os.OpenRoot(proxyDir(root, projectID))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	partial := filepath.Join(framesDir, "."+name+".part")
+	if err := dir.WriteFile(partial, frame, 0o640); err != nil {
+		return err
+	}
+	return dir.Rename(partial, filepath.Join(framesDir, name))
 }
 
 // VenusProxy opens the preview proxy of owner's project id's video assetID
@@ -154,12 +217,6 @@ func (p proxyFiles) Open(ctx context.Context, projectID, assetID, objectID strin
 // another one is ErrNotFound, and "" takes the one there. A grant revoked is
 // ErrGrantRevoked, as GrantError says.
 func (s *Store) frameOf(ctx context.Context, grantID, assetID, object string, ms int64) ([]byte, error) {
-	select {
-	case s.thumbnails <- struct{}{}:
-		defer func() { <-s.thumbnails }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 	file, opened, err := s.grants.Open(ctx, grantID, assetID)
 	if assetGone(err) {
 		return nil, domain.ErrNotFound // there is no frame of it
@@ -171,10 +228,23 @@ func (s *Store) frameOf(ctx context.Context, grantID, assetID, object string, ms
 	if object != "" && opened != object {
 		return nil, domain.ErrNotFound // the video is not the one the project holds
 	}
+	return s.frameFrom(ctx, file, ms)
+}
+
+// frameFrom is a frame of the video in file at ms milliseconds, a JPEG whose
+// longer side is thumbnailEdge, taken by the FFmpeg Worker while the member
+// waits: MaxThumbnails at once.
+func (s *Store) frameFrom(ctx context.Context, file *os.File, ms int64) ([]byte, error) {
+	select {
+	case s.thumbnails <- struct{}{}:
+		defer func() { <-s.thumbnails }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	var frame []byte
 	request := ffmpegworker.FramesRequest{Times: []float64{float64(ms) / 1000}, Format: ffmpegworker.FormatJPEG,
 		LongEdge: thumbnailEdge, Quality: thumbnailQuality}
-	_, err = s.editing.Frames(ffmpegworker.WithPriority(ctx, ffmpegworker.Interactive), file, request, func(jpeg []byte) error {
+	_, err := s.editing.Frames(ffmpegworker.WithPriority(ctx, ffmpegworker.Interactive), file, request, func(jpeg []byte) error {
 		if frame != nil {
 			return errors.New("more than one frame")
 		}
