@@ -264,6 +264,8 @@ docker run --rm --privileged -e CGO_ENABLED=1 \
 - 这类接缝的样例（请求、回答、编号与 token 的格式）只放一处，两边的测试都读它；或者一边的测试从另一边的实现读出格式，例如 [`planner_ids_test.go`](../../internal/montage/planner_ids_test.go) 从规划发起方读出它认的编号，用剪辑中心真实生成的编号核对。
 - 能生成就生成：接缝两边有一边能导出 JSON Schema 时，另一边按它校验，不再手写一份。
 - 剪辑中心的领取、简报、答案、填槽请求与选段还没有共用的样例（[规划会话的“测试”](../architecture/montage-planning-session.md#测试)）。
+- 恢复类测试走到恢复后的下一次操作。比如[家庭恢复](../../internal/family/family_test.go)：用 Go 建库，运行真实 Python 导入工具，再用 Go 兑换恢复码，核对原宝宝 ID、家长权限和审计时间格式；另测恢复后的最后一位家长退出，仍需要新的恢复码。只看导入工具的退出码，不能证明这些行为。
+- 对客户端承诺的准确边界，从客户端断言，不把正常波动时的容差带到边界。[SMB 系统测试](../../scripts/system-test.sh)在临时小卷低于保留线时用 `smbclient du` 断言可用空间恰为零。它证明客户端看到的数值，不证明服务端拒绝越线写入。
 
 ## 系统测试
 
