@@ -20667,6 +20667,22 @@ components:
             assetId:
               type: string
               minLength: 1
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - slot
+            - to
+          description: 'Move the slot''s shot to the slot to of the same part (the shot cards dragged): the shots between move up one; each takes the slot it lands in, cut to its length as a replace is, its candidates and blacklist going with it. Slots of two parts are refused (400).'
+          properties:
+            kind:
+              const: move_shot
+            slot:
+              type: integer
+              minimum: 1
+            to:
+              type: integer
+              minimum: 1
     VideoCutCandidate:
       type: object
       additionalProperties: false

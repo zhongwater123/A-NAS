@@ -287,3 +287,16 @@
     grid-template-rows: var(--music-height) 12px 72px;
   }
 }
+
+/* A card being dragged to another slot (useCardDrag): lifted over the
+   others, which slide aside with a spring. */
+.card[data-lifted] {
+  cursor: grabbing;
+  box-shadow: 0 10px 24px rgb(0 0 0 / 45%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    transition: none !important;
+  }
+}

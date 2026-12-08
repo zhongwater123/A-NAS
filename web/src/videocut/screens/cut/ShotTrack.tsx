@@ -9,9 +9,11 @@
 // film plays into another part, the player turns the track to it
 // (app/player.ts), and the current shot's card is kept in sight
 // (useFollowPlaying). 1023 wide and less, the tool row's part name, times
-// and count give way (the prototype).
-import type { PointerEvent as ReactPointerEvent } from "react";
-import { useEffect, useRef } from "react";
+// and count give way (the prototype). A card pressed and dragged sideways
+// moves its shot to another slot of the part (useCardDrag): the cards it
+// passes slide aside with a spring, and it springs into place when let go.
+import type { CSSProperties, PointerEvent as ReactPointerEvent, RefObject } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { Shot } from "../../api/client";
 import { select, useCut, useCutStore } from "../../app/cutStore";
@@ -68,6 +70,7 @@ export function ShotTrack({ workId }: { workId: string }) {
   useFootageHost(workId);
   const footage = useLocalFootage();
   const row = useFollowPlaying(timeline?.shots);
+  const cardDrag = useCardDrag(row, locked, (slot, to) => editor.moveShot(slot, to));
   // The drag going on, ended when the track goes (the film made again) or the
   // film starts exporting under it: neither lets go of the pointer, and
   // dragging left true would keep the next drag from pausing the film.
@@ -207,6 +210,9 @@ export function ShotTrack({ workId }: { workId: string }) {
                 aria-label={messages.shot(shot.slot)}
                 aria-pressed={selected === shot.slot}
                 disabled={locked}
+                data-lifted={cardDrag.lifted === shot.slot || undefined}
+                style={cardDrag.styleOf(shot.slot)}
+                onPointerDown={(event) => cardDrag.press(event, shot.slot)}
                 // The space bar on a card plays and pauses, as anywhere on the
                 // page, and does not click it (app/shortcuts.ts; the product
                 // manager's decision of 12-04).
@@ -214,6 +220,7 @@ export function ShotTrack({ workId }: { workId: string }) {
                 // the player shows that moment, not the shot's first frame
                 // (useFollowSelection leaves a playhead already in the shot).
                 onClick={(event) => {
+                  if (cardDrag.swallowClick()) return;
                   const box = event.currentTarget.getBoundingClientRect();
                   const into =
                     event.detail > 0 && box.width > 0
@@ -230,7 +237,13 @@ export function ShotTrack({ workId }: { workId: string }) {
                   });
                 }}
               >
-                <img className={styles.frame} src={frameURL(workId, shot.assetId, shot.from)} alt="" loading="lazy" />
+                <img
+                  className={styles.frame}
+                  src={frameURL(workId, shot.assetId, shot.from)}
+                  alt=""
+                  loading="lazy"
+                  draggable={false}
+                />
                 <span className={styles.index}>{shot.slot}</span>
                 <span className={styles.length}>{duration(shot.end - shot.start)}</span>
               </button>
@@ -260,6 +273,143 @@ export function ShotTrack({ workId }: { workId: string }) {
       </div>
     </section>
   );
+}
+
+// DRAG_START is how far a pressed card must go sideways before it is dragged:
+// less is a click.
+const DRAG_START = 6;
+// SPRING is the cards' springy settle: it overshoots a little and comes back.
+const SPRING = "transform 420ms cubic-bezier(0.34, 1.56, 0.64, 1)";
+
+// CardDrag is a card being dragged to another slot of the part: its slot,
+// how far it went, the slot it would land in, and the columns' places when
+// it was picked up.
+type CardDrag = {
+  slot: number;
+  dx: number;
+  target: number;
+  boxes: { slot: number; left: number; width: number }[];
+  // settling: let go, the card springs to its new place while the edit is made.
+  settling: boolean;
+};
+
+// landing is the slot a card dragged dx lands in: the last column whose
+// middle its own middle passed.
+const landing = (drag: Omit<CardDrag, "target" | "settling">): number => {
+  const i = drag.boxes.findIndex((b) => b.slot === drag.slot);
+  const me = drag.boxes[i];
+  const middle = me.left + me.width / 2 + drag.dx;
+  let target = drag.slot;
+  for (const [k, box] of drag.boxes.entries()) {
+    const theirs = box.left + box.width / 2;
+    if ((k > i && middle > theirs) || (k < i && middle < theirs && target === drag.slot)) target = box.slot;
+  }
+  return target;
+};
+
+// shiftOf is how far a card moves while drag is on: the dragged one with the
+// pointer (to its new place once let go), those it passed one card's room
+// the other way.
+const shiftOf = (drag: CardDrag, slot: number): number => {
+  const i = drag.boxes.findIndex((b) => b.slot === drag.slot);
+  const j = drag.boxes.findIndex((b) => b.slot === drag.target);
+  const k = drag.boxes.findIndex((b) => b.slot === slot);
+  const room = (from: number, to: number) => drag.boxes[to].left - drag.boxes[from].left;
+  if (slot === drag.slot) {
+    if (!drag.settling) return drag.dx;
+    // Its left edge where the last card it passed ends, less its own width.
+    return j > i ? room(i, j) + drag.boxes[j].width - drag.boxes[i].width : room(i, j);
+  }
+  const gap = (i + 1 < drag.boxes.length ? room(i, i + 1) : drag.boxes[i].width) - drag.boxes[i].width;
+  const step = drag.boxes[i].width + gap;
+  if (j > i && k > i && k <= j) return -step;
+  if (j < i && k >= j && k < i) return step;
+  return 0;
+};
+
+// useCardDrag lets the member drag a shot card along its part to move the
+// shot (move_shot, the user's ask of 12-08). The cards between slide aside
+// with a spring as it passes them; let go, it springs into its new place,
+// and the timeline the edit answers takes over where the cards then stand.
+// An edit refused springs it all back.
+function useCardDrag(
+  row: RefObject<HTMLDivElement | null>,
+  locked: boolean,
+  move: (slot: number, to: number) => Promise<boolean>,
+) {
+  const [drag, setDrag] = useState<CardDrag | null>(null);
+  const swallow = useRef(false);
+
+  const press = (event: ReactPointerEvent<HTMLButtonElement>, slot: number) => {
+    if (locked || drag || event.button !== 0) return;
+    const card = event.currentTarget;
+    const x0 = event.clientX;
+    const pointer = event.pointerId;
+    let current: CardDrag | null = null;
+    function stop() {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    }
+    function onMove(moved: PointerEvent) {
+      if (moved.pointerId !== pointer) return;
+      const dx = moved.clientX - x0;
+      if (!current && Math.abs(dx) < DRAG_START) return;
+      let boxes = current?.boxes;
+      if (!boxes) {
+        boxes = Array.from(row.current?.querySelectorAll<HTMLElement>("[data-slot]") ?? []).map((column) => {
+          const box = column.getBoundingClientRect();
+          return { slot: Number(column.dataset.slot), left: box.left, width: box.width };
+        });
+        if (boxes.length < 2) return stop();
+        card.setPointerCapture(pointer);
+      }
+      const base = { slot, dx, boxes };
+      current = { ...base, target: landing(base), settling: false };
+      setDrag(current);
+    }
+    function onUp(ended: PointerEvent) {
+      if (ended.pointerId !== pointer) return;
+      stop();
+      if (!current) return;
+      swallow.current = true;
+      const released = current;
+      if (released.target === released.slot) return setDrag(null);
+      setDrag({ ...released, settling: true });
+      void move(released.slot, released.target).then((made) => {
+        // Made: the timeline now holds the shots where the cards stand, so the
+        // cards drop their shifts at once; refused, they spring back.
+        if (made) return setDrag(null);
+        setDrag({ ...released, dx: 0, target: released.slot, settling: true });
+        setTimeout(() => setDrag(null), 450);
+      });
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  const styleOf = (slot: number): CSSProperties | undefined => {
+    if (!drag) return undefined;
+    const lifted = slot === drag.slot && !drag.settling;
+    return {
+      transform: `translateX(${shiftOf(drag, slot)}px)${lifted ? " scale(1.06)" : ""}`,
+      transition: lifted ? "none" : SPRING,
+      zIndex: slot === drag.slot ? 3 : undefined,
+    };
+  };
+
+  return {
+    press,
+    styleOf,
+    lifted: drag && !drag.settling ? drag.slot : undefined,
+    // A drag ends in a click on the card it started on: that click is not one.
+    swallowClick: () => {
+      const was = swallow.current;
+      swallow.current = false;
+      return was;
+    },
+  };
 }
 
 // useFollowPlaying keeps the current shot's card in sight (PRD v0.2 M6-2):

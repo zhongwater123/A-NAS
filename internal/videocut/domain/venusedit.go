@@ -56,10 +56,12 @@ const (
 	VenusSetInPoint   = "set_in_point"
 	VenusReorderParts = "reorder_parts"
 	VenusPlace        = "place"
+	VenusMoveShot     = "move_shot"
 )
 
 // VenusEdit is one edit of the timeline (VideoCutEdit). From is set_in_point's
-// seconds into the video and reorder_parts' part, To reorder_parts' other part.
+// seconds into the video and reorder_parts' part, To reorder_parts' other part
+// and the slot move_shot moves Slot's shot to.
 type VenusEdit struct {
 	Kind    string   `json:"kind"`
 	Slot    int      `json:"slot,omitempty"`
@@ -356,6 +358,8 @@ func (timeline VenusTimeline) Edit(edit VenusEdit, sources VenusSources) (VenusE
 		changed, err = t.place(edit, sources)
 	case VenusReorderParts:
 		changed, unfilled, err = t.reorder(edit)
+	case VenusMoveShot:
+		changed, err = t.moveShot(edit)
 	default:
 		err = fmt.Errorf("%w: edit kind %q", ErrInvalid, edit.Kind)
 	}
@@ -579,6 +583,38 @@ func (t *VenusTimeline) reorder(edit VenusEdit) ([]int, []int, error) {
 	}
 	slices.Sort(changed)
 	return changed, unfilled, nil
+}
+
+// moveShot moves the shot of edit's slot to the slot To of the same part,
+// the shots between moving up one (镜头卡拖动换序, the user's ask of 12-08):
+// each takes the slot it lands in, cut to its length as a replace is, its
+// candidates and blacklist going with it.
+func (t *VenusTimeline) moveShot(edit VenusEdit) ([]int, error) {
+	from, err := t.slotIndex(edit.Slot)
+	if err != nil {
+		return nil, err
+	}
+	to, err := t.slotIndex(edit.To)
+	if err != nil {
+		return nil, err
+	}
+	if from == to || t.Shots[from].Part != t.Shots[to].Part {
+		return nil, fmt.Errorf("%w: move shot %d to %d", ErrInvalid, edit.Slot, edit.To)
+	}
+	lo, hi := min(from, to), max(from, to)
+	carried := make([]venusCarried, 0, hi-lo+1)
+	for i := lo; i <= hi; i++ {
+		carried = append(carried, venusCarried{shot: t.Shots[i], candidates: t.Candidates[i], blocked: t.Blocked[i]})
+	}
+	moved := carried[from-lo]
+	carried = slices.Insert(slices.Delete(carried, from-lo, from-lo+1), to-lo, moved)
+	changed := make([]int, 0, len(carried))
+	for k, c := range carried {
+		i := lo + k
+		t.Shots[i], t.Candidates[i], t.Blocked[i] = into(t.Shots[i], c.shot), c.candidates, c.blocked
+		changed = append(changed, i+1)
+	}
+	return changed, nil
 }
 
 // fit keeps at most n of set: dropped from the end, shots not anchors first

@@ -629,6 +629,31 @@ describe("the player (M6-1)", () => {
     expect(playhead()).toHaveTextContent(/^0:06\.0$/);
     expect(playing.has(song())).toBe(true);
   });
+
+  it("moves a shot dragged along its part to the card it is let go on, and takes no click from the drag", async () => {
+    await openFilm();
+    await showPart("主歌");
+    const before = fake.timeline(workId);
+    const part = before.parts.find((p) => p.label === "主歌");
+    const slots = before.shots.filter((shot) => shot.part === part?.index).map((shot) => shot.slot);
+    const [first, last] = [slots[0], slots[slots.length - 1]];
+    const moved = before.shots.find((shot) => shot.slot === first)?.beat;
+    // jsdom lays every card at 0: a drag rightwards passes them all.
+    fireEvent.pointerDown(card(first), { clientX: 10, pointerId: 7, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 14, pointerId: 7 });
+    expect(card(first)).not.toHaveAttribute("data-lifted");
+    fireEvent.pointerMove(window, { clientX: 300, pointerId: 7 });
+    expect(card(first)).toHaveAttribute("data-lifted");
+    fireEvent.pointerUp(window, { clientX: 300, pointerId: 7 });
+    fireEvent.click(card(first));
+    expect(await screen.findByText(messages.done.move_shot(last))).toBeInTheDocument();
+    const after = fake.timeline(workId).shots;
+    expect(after.find((shot) => shot.slot === last)?.beat).toBe(moved);
+    expect(after.find((shot) => shot.slot === first)?.beat).toBe(
+      before.shots.find((shot) => shot.slot === slots[1])?.beat,
+    );
+    expect(card(first)).toHaveAttribute("aria-pressed", "false");
+  });
 });
 
 // The server makes each video's proxy ahead of time, which takes minutes:

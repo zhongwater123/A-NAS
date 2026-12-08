@@ -302,3 +302,35 @@ func TestVenusChanged(t *testing.T) {
 		t.Fatalf("changed = %v", got)
 	}
 }
+
+// A shot dragged to another card of its part takes that slot, the shots
+// between moving up one, each with its candidates and blacklist (12-08).
+func TestVenusMoveShot(t *testing.T) {
+	timeline := editTimeline([]int{4, 2}, func(slot int) []VenusShot {
+		return []VenusShot{cand(fmt.Sprintf("x%d#1", slot), fmt.Sprintf("vx%d", slot))}
+	})
+	timeline.Blocked = [][]string{nil, {"b2"}}
+	edited := mustEdit(t, timeline, VenusEdit{Kind: VenusMoveShot, Slot: 1, To: 3})
+	var beats []string
+	for _, shot := range edited.Timeline.Shots {
+		beats = append(beats, shot.Beat)
+	}
+	if !slices.Equal(beats, []string{"c2#1", "c3#1", "c1#1", "c4#1", "c5#1", "c6#1"}) || !slices.Equal(edited.Changed, []int{1, 2, 3}) {
+		t.Fatalf("beats %v, changed %v", beats, edited.Changed)
+	}
+	if s := edited.Timeline.Shots[2]; s.Slot != 3 || s.Start != 4 || s.End != 6 || s.From != 5 || s.To != 7 || s.Part != 1 {
+		t.Fatalf("moved = %+v", s)
+	}
+	if c := edited.Timeline.Candidates[0]; len(c) != 1 || c[0].Beat != "x2#1" || !slices.Equal(edited.Timeline.Blocked[0], []string{"b2"}) {
+		t.Fatalf("slot 1 carries %+v, %v", c, edited.Timeline.Blocked[0])
+	}
+	back := mustEdit(t, edited.Timeline, VenusEdit{Kind: VenusMoveShot, Slot: 3, To: 1})
+	if back.Timeline.Shots[0].Beat != "c1#1" || back.Timeline.Shots[2].Beat != "c3#1" {
+		t.Fatalf("back = %+v", back.Timeline.Shots[:3])
+	}
+	for _, bad := range []VenusEdit{{Kind: VenusMoveShot, Slot: 1, To: 5}, {Kind: VenusMoveShot, Slot: 2, To: 2}, {Kind: VenusMoveShot, Slot: 1, To: 9}} {
+		if _, err := timeline.Edit(bad, VenusSources{}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%+v: %v", bad, err)
+		}
+	}
+}

@@ -9884,6 +9884,11 @@ export interface components {
             kind: "place";
             slot: number;
             assetId: string;
+        } | {
+            /** @constant */
+            kind: "move_shot";
+            slot: number;
+            to: number;
         };
         VideoCutCandidate: {
             beat: string;

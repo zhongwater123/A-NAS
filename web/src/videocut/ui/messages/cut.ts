@@ -238,6 +238,7 @@ export const cut = {
   done: {
     replace: (slot: number) => `已替换镜头 ${slot}`,
     remove: () => "已删除，补入下一候选",
+    move_shot: (slot: number) => `已把镜头移到第 ${slot} 镜`,
     reorder_parts: () => "已调整段落顺序，镜头按新段落的卡位重排",
     place: (slot: number) => `新素材已放进镜头 ${slot}`,
   },

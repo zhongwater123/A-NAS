@@ -1139,6 +1139,33 @@ export class VenusFake {
         changed = [edit.slot];
         break;
       }
+      case "move_shot": {
+        // The dragged card's shot takes the slot it is let go on, the shots
+        // between moving up one; each keeps its content, the slot its times.
+        const from = at(edit.slot);
+        const to = at(edit.to);
+        if (from.slot === to.slot || from.part !== to.part) throw new FakeError(400, "validation_failed");
+        const lo = Math.min(from.slot, to.slot);
+        const hi = Math.max(from.slot, to.slot);
+        const range = shots.filter((s) => s.slot >= lo && s.slot <= hi);
+        const contents = range.map(({ beat, assetId, sourceDuration, from, to, speed, anchor, fitted }) => ({
+          beat,
+          assetId,
+          sourceDuration,
+          from,
+          to,
+          speed,
+          anchor,
+          fitted,
+        }));
+        const [moved] = contents.splice(edit.slot - lo, 1);
+        contents.splice(edit.to - lo, 0, moved);
+        range.forEach((shot, k) => Object.assign(shot, contents[k]));
+        changed = range.map((s) => s.slot);
+        stored.replaced = undefined;
+        stored.blacklist = undefined;
+        break;
+      }
       case "reorder_parts": {
         const swapped = swap(before.parts, shots, edit.from, edit.to);
         changed = swapped.changed;
