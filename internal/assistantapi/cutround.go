@@ -590,6 +590,19 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 	for {
 		gateway.drain()
 		_, err = gateway.call(tail, "prompt.submit", params)
+		if isCutBackRefused(err) && params["truncate_before_row_id"] != nil {
+			// The running conversation holds no sentence to cut back to,
+			// though its stored history does: as after a first turn
+			// interrupted at the limit before Hermes took it (12-08 demo).
+			// Every later sentence of the opening would fail the same, so
+			// this one is asked as it is.
+			c.logger.Warn("the film page's conversation had nothing to cut back; the sentence is asked as it is",
+				"account", conv.account, "error", err)
+			for _, key := range []string{"truncate_before_row_id", "confirm_truncate", "confirm_empty_truncate", "confirm_deep_truncate"} {
+				delete(params, key)
+			}
+			continue
+		}
 		if err == nil || !isSessionBusy(err) {
 			break
 		}
@@ -1122,6 +1135,16 @@ const cutSessionBusy = 4009
 func isSessionBusy(err error) bool {
 	failure, ok := errors.AsType[*cutRPCError](err)
 	return ok && failure.code == cutSessionBusy
+}
+
+// cutBackRefused is Hermes's code for a prompt whose truncation names a
+// sentence the running conversation does not hold ("target user message is
+// no longer in session history"): refused before the turn begins.
+const cutBackRefused = 4018
+
+func isCutBackRefused(err error) bool {
+	failure, ok := errors.AsType[*cutRPCError](err)
+	return ok && failure.code == cutBackRefused
 }
 
 // close drops the connection at once: a closing handshake could keep a

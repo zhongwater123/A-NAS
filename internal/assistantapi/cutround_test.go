@@ -52,6 +52,9 @@ type planServe struct {
 	// unresumable makes session.resume answer an error, the conversation
 	// still stored all the same.
 	unresumable bool
+	// noCutBack refuses a prompt that cuts the conversation back, as Hermes
+	// does when the running conversation holds no sentence (4018).
+	noCutBack bool
 
 	mu        sync.Mutex
 	titles    []string
@@ -163,6 +166,10 @@ func (p *planServe) gateway(w http.ResponseWriter, r *http.Request) {
 		}
 		if refuse {
 			send(map[string]any{"jsonrpc": "2.0", "id": message.ID, "error": map[string]any{"code": 4009, "message": "session busy"}})
+			continue
+		}
+		if message.Method == "prompt.submit" && p.noCutBack && message.Params["truncate_before_row_id"] != nil {
+			send(map[string]any{"jsonrpc": "2.0", "id": message.ID, "error": map[string]any{"code": 4018, "message": "target user message is no longer in session history"}})
 			continue
 		}
 		if message.Method == "session.resume" && p.unresumable {
@@ -426,6 +433,27 @@ func TestOneOpeningIsOneConversationCutBackEachTurn(t *testing.T) {
 	}
 	// Leaving an opening that is not there is nothing.
 	asker.Leave(t.Context(), "alice", "sample", "page-unknown0000000000")
+	asker.Wait()
+}
+
+// A conversation whose running turns hold no sentence to cut back to, as
+// after a first turn interrupted before Hermes took it, still takes the
+// opening's next sentences: asked as they are, not failed one after another
+// (12-08 demo).
+func TestASentenceWithNothingToCutBackIsAskedAsItIs(t *testing.T) {
+	p := newPlanServe(t, "text")
+	p.noCutBack = true
+	asker := newTestCutAsker(p)
+	for _, said := range []string{"你好", "找大海", "找雪山"} {
+		if turn := asker.Ask(t.Context(), "alice", "sample", planOpening, said, always(false)); !turn.Finished {
+			t.Fatalf("%s: %+v", said, turn)
+		}
+	}
+	methods, _, _, submitted := p.seen()
+	if countOf(methods, "client.capabilities") != 1 || len(submitted) != 5 || submitted[4]["truncate_before_row_id"] != nil {
+		t.Fatalf("methods %v, submitted %v", methods, submitted)
+	}
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
 	asker.Wait()
 }
 
