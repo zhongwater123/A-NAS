@@ -156,5 +156,11 @@ func (s *Store) VenusSongStructure(ctx context.Context, owner, id string) (domai
 	if !ok {
 		return domain.VenusSongStructure{}, domain.ErrSongNotReady
 	}
-	return domain.VenusStructureOf(song, music), nil
+	answer := domain.VenusStructureOf(song, music)
+	if song.Source == domain.VenusSongBuiltin {
+		if found, ok := s.catalog.Song(song.ID); ok {
+			answer.Energy, answer.EnergyStep = domain.VenusEnergyOf(found.Loudness, found.LoudnessStep, music.Span)
+		}
+	}
+	return answer, nil
 }

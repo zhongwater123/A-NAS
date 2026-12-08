@@ -65,6 +65,8 @@
   position: relative;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.03);
+  cursor: ew-resize;
+  touch-action: none;
 }
 
 .band {

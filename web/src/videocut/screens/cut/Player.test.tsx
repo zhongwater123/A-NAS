@@ -1092,11 +1092,14 @@ describe("the shot track (M6-2)", () => {
     expect(getComputedStyle(heads[0]).top).toBe("0px");
     expect(getComputedStyle(heads[0]).bottom).toBe("0px");
 
-    // The music cannot be clicked: a press on it keeps the selection and the playhead.
+    // A press on the music moves the playhead as the band does; the selection stays.
     act(() => cutStore.set(select(2)));
-    fireEvent.pointerDown(found(column(2).querySelector("[data-music]"), "music"), { clientX: 10, pointerId: 4 });
+    const musicCell = found(column(2).querySelector("[data-music]"), "music");
+    fireEvent.pointerDown(musicCell, { clientX: 10, pointerId: 4 });
     expect(card(2)).toHaveAttribute("aria-pressed", "true");
-    expect(cutStore.get().playhead).toBe(2.25);
+    expect(cutStore.get().dragging).toBe(true);
+    expect(cutStore.get().playhead).not.toBe(2.25);
+    fireEvent.pointerUp(musicCell.closest("[data-slot]")?.parentElement ?? musicCell, { pointerId: 4 });
     expect(cutStore.get().dragging).toBe(false);
   });
 });

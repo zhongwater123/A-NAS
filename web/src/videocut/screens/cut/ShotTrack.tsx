@@ -97,8 +97,8 @@ export function ShotTrack({ workId }: { workId: string }) {
   };
 
   // A press on the blank between the cards takes the selection away; with
-  // the keys, Esc does (app/shortcuts.ts). A press on the band or the
-  // playhead drags the playhead: the film pauses, and the playhead stays
+  // the keys, Esc does (app/shortcuts.ts). A press on the music, the band or
+  // the playhead drags the playhead: the film pauses, and the playhead stays
   // where it is let go. The selection stays.
   const press = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (exporting) return;
@@ -153,8 +153,8 @@ export function ShotTrack({ workId }: { workId: string }) {
               style={{ flexGrow: shot.end - shot.start }}
               data-slot={shot.slot}
             >
-              {/* The music of the shot's seconds: it cannot be clicked. */}
-              <div className={styles.musicCell} data-music aria-hidden>
+              {/* The music of the shot's seconds: pressed, it moves the playhead as the band does. */}
+              <div className={styles.musicCell} data-music data-drag aria-hidden>
                 {area && <Energy area={area} from={shot.start} to={shot.end} />}
               </div>
               <div className={styles.band} data-drag>
