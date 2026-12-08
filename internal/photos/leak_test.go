@@ -51,6 +51,14 @@ func TestAnotherMembersPrivateLibraryIsIndistinguishableFromNothing(t *testing.T
 			_, err := service.Similar(ctx, namedBob, a, photos.SimilarRequest{})
 			return err
 		},
+		"match assets in batch": func(l, _, _ string) error {
+			keys := make([]photos.FileKey, 5)
+			for i := range keys {
+				keys[i] = photos.FileKey{Name: "secret.png", Size: int64(len(encodePNG(40))), ModifiedMS: modified}
+			}
+			_, err := service.MatchAssets(ctx, namedBob, l, keys)
+			return err
+		},
 		"timeline":    func(l, _, _ string) error { _, err := service.Timeline(ctx, namedBob, l, "", 10); return err },
 		"entries":     func(l, d, _ string) error { _, err := service.ListDirectory(ctx, namedBob, l, d, "", 0); return err },
 		"trash":       func(l, _, _ string) error { _, err := service.ListTrash(ctx, namedBob, l); return err },
@@ -490,4 +498,35 @@ func decodeFloats(encoded []byte) []float32 {
 		vector[i] = math.Float32frombits(binary.LittleEndian.Uint32(encoded[4*i:]))
 	}
 	return vector
+}
+
+func TestMatchAssetBatchOmitsVideoForAssistant(t *testing.T) {
+	ctx := t.Context()
+	service, _, _ := videoService(t, phoneVideo())
+	_, shared := libraries(t, service, namedAlice)
+	clip, still := mp4Bytes(3), encodePNG(43)
+	create := func(name string, content []byte) photos.Asset {
+		t.Helper()
+		asset, err := service.Import(ctx, namedAlice, photos.ImportRequest{
+			LibraryID: shared.ID, Name: name, ModifiedMS: modified, Content: bytes.NewReader(content),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return asset
+	}
+	video, image := create("video.mp4", clip), create("still.png", still)
+	videoKey := photos.FileKey{Name: "video.mp4", Size: int64(len(clip)), ModifiedMS: modified}
+	imageKey := photos.FileKey{Name: "still.png", Size: int64(len(still)), ModifiedMS: modified}
+	keys := []photos.FileKey{videoKey, imageKey, videoKey, imageKey, videoKey}
+	userMatches, err := service.MatchAssets(ctx, namedAlice, shared.ID, keys)
+	if err != nil || !slices.Equal(userMatches, []string{video.ID, image.ID, video.ID, image.ID, video.ID}) {
+		t.Fatalf("member's matches = %q, %v", userMatches, err)
+	}
+	assistant := namedAlice
+	assistant.Assistant = true
+	assistantMatches, err := service.MatchAssets(ctx, assistant, shared.ID, keys)
+	if err != nil || !slices.Equal(assistantMatches, []string{"", image.ID, "", image.ID, ""}) {
+		t.Fatalf("assistant's matches = %q, %v", assistantMatches, err)
+	}
 }
