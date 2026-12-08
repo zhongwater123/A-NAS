@@ -1,3 +1,4 @@
+import { Check, LoaderCircle } from "lucide-react";
 import { useEffect } from "react";
 
 import type { Project } from "../../api/client";
@@ -16,15 +17,62 @@ import { SongReplaced } from "./SongReplaced";
 // minutesLeft is 约 N 分钟's N: rounded up, and at least 1 (PRD M5-1).
 const minutesLeft = (seconds: number) => Math.max(1, Math.ceil(seconds / 60));
 
+// Stage is how far a bar's step is: not begun, under way (a spinner, the
+// track shimmering) or done (a tick). Analysis runs while the upload goes on,
+// a video at a time, so two steps may be under way at once (the user's ask
+// of 12-08: 对应步骤加一个转圈的动画).
+type Stage = "waiting" | "running" | "done";
+
+// stagesOf reads the steps' stages from the counts the server tells.
+export function stagesOf({
+  files,
+  uploaded,
+  analysed,
+  percent,
+}: Project["progress"]): Record<"upload" | "analysis" | "generate", Stage> {
+  const uploadDone = files > 0 && uploaded >= files;
+  const analysisDone = uploadDone && analysed >= files;
+  return {
+    upload: uploadDone ? "done" : "running",
+    analysis: analysisDone ? "done" : uploaded > analysed ? "running" : "waiting",
+    generate: percent !== undefined && percent >= 100 ? "done" : analysisDone ? "running" : "waiting",
+  };
+}
+
+// nowDoing is the line that says what is happening now: the furthest step under way.
+function nowDoing(progress: Project["progress"]): string | undefined {
+  const stages = stagesOf(progress);
+  if (stages.generate === "running")
+    return progress.percent === undefined ? messages.makingNow.planning : messages.makingNow.arranging;
+  if (stages.upload === "running" && progress.files > 0)
+    return messages.makingNow.uploading(Math.min(progress.uploaded + 1, progress.files), progress.files);
+  if (stages.analysis === "running") return messages.makingNow.analysing;
+  return undefined;
+}
+
 /** 生成中 (M5-1): three bars and the estimate line, with what goes under it. */
 export function Making({ work }: { work: Project }) {
   const { files, uploaded, analysed, percent } = work.progress;
+  const stages = stagesOf(work.progress);
+  const queued = work.state === "queued";
+  const now = queued ? undefined : nowDoing(work.progress);
   return (
     <div className={styles.making}>
-      <Bar label={messages.makingBars.upload} done={uploaded} of={files} />
+      <Bar label={messages.makingBars.upload} done={uploaded} of={files} stage={stages.upload} />
       {/* Analysis counts of what was uploaded (docs/specs/venus-cut.md, M5-1). */}
-      <Bar label={messages.makingBars.analysis} done={analysed} of={uploaded} />
-      <Bar label={messages.makingBars.generate} done={percent} of={100} percent />
+      <Bar label={messages.makingBars.analysis} done={analysed} of={uploaded} stage={stages.analysis} />
+      <Bar
+        label={messages.makingBars.generate}
+        done={percent}
+        of={100}
+        percent
+        stage={queued ? "waiting" : stages.generate}
+      />
+      {now && (
+        <p className={styles.now} aria-live="polite">
+          {now}
+        </p>
+      )}
       <Estimate work={work} />
       <SongReplaced work={work} />
     </div>
@@ -33,7 +81,19 @@ export function Making({ work }: { work: Project }) {
 
 // Bar is one of the three: its name, the line, and N / M or the percent;
 // a bar with nothing to count yet (the generate bar before arranging) says —.
-function Bar({ label, done, of, percent }: { label: string; done?: number; of: number; percent?: boolean }) {
+function Bar({
+  label,
+  done,
+  of,
+  percent,
+  stage,
+}: {
+  label: string;
+  done?: number;
+  of: number;
+  percent?: boolean;
+  stage: Stage;
+}) {
   const known = done !== undefined;
   const shown = known
     ? percent
@@ -42,7 +102,11 @@ function Bar({ label, done, of, percent }: { label: string; done?: number; of: n
     : messages.makingNotYet;
   const width = known && of > 0 ? Math.min(100, (done / of) * 100) : 0;
   return (
-    <div className={styles.bar}>
+    <div className={styles.bar} data-stage={stage}>
+      <span className={styles.stageIcon} aria-hidden>
+        {stage === "running" && <LoaderCircle size={14} className={styles.spin} />}
+        {stage === "done" && <Check size={14} />}
+      </span>
       <span className={styles.barLabel}>{label}</span>
       <div
         className={styles.track}

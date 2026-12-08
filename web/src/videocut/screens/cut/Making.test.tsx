@@ -296,3 +296,32 @@ describe("生成设置 (M5-2)", () => {
     await waitFor(() => expect(row(messages.makingSettings.style)).toHaveTextContent("智能推荐"));
   });
 });
+
+// Each step says how far it is (the user's ask of 12-08): a spinner while it
+// runs, analysis alongside the upload, and the line under the bars says
+// what is happening now.
+describe("the steps' stages", () => {
+  const progress = (files: number, uploaded: number, analysed: number, percent?: number) => ({
+    files,
+    uploaded,
+    analysed,
+    skipped: 0,
+    slow: false,
+    ...(percent === undefined ? {} : { percent }),
+  });
+
+  it("runs the upload and the analysis together, then planning, then arranging", async () => {
+    const { stagesOf } = await import("./Making");
+    expect(stagesOf(progress(3, 1, 0))).toEqual({ upload: "running", analysis: "running", generate: "waiting" });
+    expect(stagesOf(progress(3, 1, 1))).toEqual({ upload: "running", analysis: "waiting", generate: "waiting" });
+    expect(stagesOf(progress(3, 3, 2))).toEqual({ upload: "done", analysis: "running", generate: "waiting" });
+    expect(stagesOf(progress(3, 3, 3))).toEqual({ upload: "done", analysis: "done", generate: "running" });
+    expect(stagesOf(progress(3, 3, 3, 100))).toEqual({ upload: "done", analysis: "done", generate: "done" });
+  });
+
+  it("says which file is uploading on the page", async () => {
+    const id = generating("now");
+    await open(id);
+    expect(await screen.findByText(messages.makingNow.uploading(1, 1))).toBeInTheDocument();
+  });
+});

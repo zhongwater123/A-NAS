@@ -34,6 +34,13 @@ export const cut = {
   makingPercent: (percent: number) => `${percent}%`,
   // The generate bar before arranging starts (the contract's percent absent).
   makingNotYet: "—",
+  // What is happening now, under the bars (the user's ask of 12-08).
+  makingNow: {
+    uploading: (n: number, of: number) => `正在上传第 ${n} 段，共 ${of} 段`,
+    analysing: "正在识别画面内容",
+    planning: "正在挑选镜头、对齐音乐节拍",
+    arranging: "正在拼接成片",
+  },
   makingMinutes: (minutes: number) => `约${minutes}分钟`,
   makingThen: "上传完成后自动分析和生成",
   makingKeepOpen: "上传期间请勿关闭页面",
