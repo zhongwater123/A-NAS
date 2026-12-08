@@ -287,8 +287,6 @@ function present(status: SystemUpdateStatus, restarting: boolean): Presentation 
         progress: null,
       };
     case "rolled-back": {
-      // The rollback's record; failed checks since then may be newer.
-      const record = status.records.find((record) => record.kind === "rolled-back" || record.kind === "failed");
       if (problem?.code === "rollback")
         return {
           tone: "danger",
@@ -299,6 +297,8 @@ function present(status: SystemUpdateStatus, restarting: boolean): Presentation 
           // A check that passes after the repair is what takes this away.
           action: check,
         };
+      // A later failed check or unsuccessful manual revert is not the rollback.
+      const record = status.records.find((record) => record.kind === "rolled-back");
       return {
         tone: "warning",
         icon: TriangleAlert,

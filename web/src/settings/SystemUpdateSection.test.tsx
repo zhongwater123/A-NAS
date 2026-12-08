@@ -140,6 +140,15 @@ describe("Settings → 系统更新", () => {
             by: "automatic",
             problem: { code: "unreachable" },
           },
+          // A later manual revert can fail without changing the installed version.
+          {
+            at: new Date().toISOString(),
+            kind: "failed",
+            version: "1.0.1~rc.6+dev20261111.78+g0123456789ab",
+            from: currentVersion,
+            by: "owner",
+            problem: { code: "install", detail: "apt could not acquire its lock" },
+          },
           {
             at: new Date().toISOString(),
             kind: "rolled-back",

@@ -795,6 +795,7 @@ func (s *Service) revert(ctx context.Context, state *State, by string) error {
 		state.Previous = ""
 		return nil
 	}
+	state.RevertBefore = &RevertDisplay{Phase: state.Phase, Problem: state.Problem}
 	state.Phase, state.Reverting, state.Target, state.From, state.By = PhaseRollingBack, true, state.Previous, state.Current, by
 	state.StartedAt, state.Problem, state.DpkgBefore = s.now(), nil, s.dpkgDigest(ctx)
 	if err := s.Store.Save(*state); err != nil {
@@ -822,13 +823,14 @@ func (s *Service) reverting(ctx context.Context, state *State) error {
 			}
 			return s.restoreAfterRevert(ctx, state)
 		}
-		s.finishFailedRevert(state, nil)
+		s.finishFailedRevert(state, nil, true)
 		return nil
 	}
 	state.Reject(state.From)
 	state.Record(Record{At: s.now(), Kind: RecordReverted, Version: state.Target, From: state.From, By: state.By})
 	candidate, from := state.Candidate, state.From
 	state.Current, state.Previous, state.InstalledAt, state.Phase = state.Target, "", s.now(), PhaseUpToDate
+	state.RevertBefore = nil
 	state.Reverting, state.Target, state.From, state.By, state.DpkgBefore = false, "", "", "", ""
 	state.Candidate, state.DownloadBytes, state.DownloadedBytes = "", 0, 0
 	// Keep a newer release visible, but don't reuse the download plan from
@@ -852,17 +854,26 @@ func (s *Service) restoreAfterRevert(ctx context.Context, state *State) error {
 	if failure == nil {
 		failure = s.checkInstalled(ctx)
 	}
-	s.finishFailedRevert(state, failure)
+	s.finishFailedRevert(state, failure, false)
 	return nil
 }
 
-func (s *Service) finishFailedRevert(state *State, failure *Problem) {
+func (s *Service) finishFailedRevert(state *State, failure *Problem, untouched bool) {
 	state.Phase = PhaseUpToDate
 	if failure != nil {
 		state.Problem = &Problem{Code: ProblemRollback, Detail: state.Problem.Detail + "\n" + failure.Detail}
 		state.Phase = PhaseRolledBack
 	}
 	state.Record(Record{At: s.now(), Kind: RecordFailed, Version: state.Target, From: state.From, By: state.By, Problem: state.Problem})
+	if untouched && state.RevertBefore != nil {
+		state.Phase = state.RevertBefore.Phase
+		// Keep a previously shown problem. Otherwise the failed revert can
+		// still explain itself beside the unchanged status, as before.
+		if state.RevertBefore.Problem != nil {
+			state.Problem = state.RevertBefore.Problem
+		}
+	}
+	state.RevertBefore = nil
 	state.Reverting, state.Target, state.From, state.By, state.DpkgBefore = false, "", "", "", ""
 }
 

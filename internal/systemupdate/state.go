@@ -166,6 +166,13 @@ const ByAutomatic = "automatic"
 // keptRecords is how many records the page shows.
 const keptRecords = 10
 
+// RevertDisplay holds the status a package revert interrupted. If dpkg stays
+// unchanged, a failed attempt does not replace the prior update or warning.
+type RevertDisplay struct {
+	Phase   Phase    `json:"phase"`
+	Problem *Problem `json:"problem,omitempty"`
+}
+
 // State is what the service leaves in its state directory.
 type State struct {
 	Phase Phase `json:"phase"`
@@ -199,6 +206,9 @@ type State struct {
 	// run that a power cut stops in it finishes going to Target. If Problem
 	// is set, that attempt failed and the run restores From instead.
 	Reverting bool `json:"reverting,omitempty"`
+	// Saved before an apt package revert so a restarted updater can restore
+	// the old display if the attempt fails without changing a package.
+	RevertBefore *RevertDisplay `json:"revertBefore,omitempty"`
 	// DpkgBefore sums what dpkg recorded of every package before the install
 	// or revert in progress: one that fails or is cut with dpkg recording
 	// the same changed nothing, and is not undone.
