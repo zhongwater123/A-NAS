@@ -213,9 +213,40 @@ func (c *VenusCandidates) For(n int) []VenusShot {
 	return out
 }
 
-// Use the earliest possible starts so centered windows do not waste space.
-// Repack only this source and keep the earlier choices if adding fails.
+// Try the free starts between earlier choices before moving any of them.
+func spacedCandidateWindow(shot VenusShot, film, candidates []VenusShot) (VenusShot, bool) {
+	var starts []float64
+	for _, candidate := range candidates {
+		if candidate.AssetID == shot.AssetID {
+			starts = append(starts, candidate.From)
+		}
+	}
+	slices.Sort(starts)
+	length := venusRound3(shot.To - shot.From)
+	spacing := max(0.001, venusRound3(length/2))
+	start, distance := 0.0, math.Inf(1)
+	best := shot
+	try := func(end float64) {
+		if moved, ok := freeWindow(shot, start, end, film); ok {
+			if d := math.Abs(moved.From - shot.From); d < distance {
+				best, distance = moved, d
+			}
+		}
+	}
+	for _, taken := range starts {
+		try(venusRound3(taken - spacing + length))
+		start = max(start, venusRound3(taken+spacing))
+	}
+	try(shot.SourceDuration)
+	return best, !math.IsInf(distance, 1)
+}
+
+// If the free starts are too fragmented, repack only this source. Keep the
+// earlier choices if adding fails.
 func packCandidateWindows(shot VenusShot, film, candidates []VenusShot) (VenusShot, bool) {
+	if moved, ok := spacedCandidateWindow(shot, film, candidates); ok {
+		return moved, true
+	}
 	start := 0.0
 	place := func(candidate VenusShot) (VenusShot, bool) {
 		length := venusRound3(candidate.To - candidate.From)

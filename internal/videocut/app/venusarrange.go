@@ -23,7 +23,7 @@ const StepArrange = "arrange"
 
 // venusFillVersion is the version of how arrange fills the slots; a new one
 // arranges again.
-const venusFillVersion = "venus-fill/v5"
+const venusFillVersion = "venus-fill/v6"
 
 // venusArranged is what the arrange step keeps.
 type venusArranged struct {

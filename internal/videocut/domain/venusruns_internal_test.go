@@ -84,6 +84,32 @@ func TestSeparatingSourceWindowsReservesLaterShots(t *testing.T) {
 	}
 }
 
+func TestSeparatingSourceWindowsCanMoveALaterReservationToAvoidRepeats(t *testing.T) {
+	in := VenusFillInput{
+		Videos: map[string]VenusFillVideo{"A": {Duration: 10}, "B": {Duration: 8}},
+		Music: VenusMusic{Parts: []VenusMusicPart{{Slots: []VenusMusicSlot{
+			{Start: 0, End: 3}, {Start: 3, End: 8}, {Start: 8, End: 11}, {Start: 11, End: 15},
+		}}}},
+	}
+	clips := []venusClip{
+		{beat: "a1", video: "A", start: 0, end: 3},
+		{beat: "a2", video: "A", start: 2, end: 8},
+		{beat: "a3", video: "A", start: 7, end: 10},
+		{beat: "b1", video: "B", start: 0, end: 4},
+		{beat: "b2", video: "B", start: 4, end: 8},
+	}
+	byBeat := map[string]venusClip{}
+	for _, clip := range clips {
+		byBeat[clip.beat] = clip
+	}
+	shots := []VenusShot{in.shot(0, 0, clips[0]), in.shot(0, 1, clips[1]), in.shot(0, 2, clips[2]), in.shot(0, 3, clips[4])}
+	shots[1].From, shots[1].To = 2, 7
+	in.separateWindows(shots, clips, byBeat, make([]*VenusFillPicture, len(shots)))
+	if repeatedShotCount(shots) != 0 || shots[1].From != 3 || shots[1].To != 8 || shots[2].AssetID != "B" {
+		t.Fatalf("the later reservation prevented a clean assignment: %+v", shots)
+	}
+}
+
 func TestSeparatingSourceWindowsPacksFragmentedFootage(t *testing.T) {
 	shots := []VenusShot{
 		{Slot: 1, AssetID: "A", Beat: "a1", From: 1, To: 3, SourceDuration: 8},
@@ -132,6 +158,18 @@ func TestPackingCandidatesMakesRoomForAnotherDistinctChoice(t *testing.T) {
 	}
 	added, ok := packCandidateWindows(shot, film, choices)
 	if !ok || added.From != 4 || added.To != 8 || choices[0].From != 0 || choices[1].From != 1 || choices[2].From != 2 {
+		t.Fatalf("alternate = %+v, %t; earlier choices %+v", added, ok, choices)
+	}
+}
+
+func TestPackingCandidatesKeepsExistingStartsWhenAnotherFits(t *testing.T) {
+	shot := VenusShot{AssetID: "A", From: 3, To: 7, SourceDuration: 10}
+	choices := []VenusShot{
+		{AssetID: "A", From: 1, To: 5, SourceDuration: 10},
+		{AssetID: "A", From: 6, To: 10, SourceDuration: 10},
+	}
+	added, ok := packCandidateWindows(shot, nil, choices)
+	if !ok || added.From != 3 || added.To != 7 || choices[0].From != 1 || choices[1].From != 6 {
 		t.Fatalf("alternate = %+v, %t; earlier choices %+v", added, ok, choices)
 	}
 }

@@ -228,6 +228,29 @@ func VenusFill(in VenusFillInput) (VenusFilled, error) {
 // lengths and source videos exist. Keep the planned moment when free, then
 // try another moment of the same beat or another suitable catalog beat.
 func (in VenusFillInput) separateWindows(shots []VenusShot, clips []venusClip, byBeat map[string]venusClip, owners []*VenusFillPicture) {
+	original := slices.Clone(shots)
+	in.placeWindows(shots, clips, byBeat, owners, true)
+	if repeats := repeatedShotCount(shots); repeats > 0 {
+		// A later reservation can leave a long shot without a feasible
+		// window even though the later shot could move to another source.
+		in.placeWindows(original, clips, byBeat, owners, false)
+		if repeatedShotCount(original) < repeats {
+			copy(shots, original)
+		}
+	}
+}
+
+func repeatedShotCount(shots []VenusShot) int {
+	count := 0
+	for i, shot := range shots {
+		if overlapsFootage(shot, shots[:i]) {
+			count++
+		}
+	}
+	return count
+}
+
+func (in VenusFillInput) placeWindows(shots []VenusShot, clips []venusClip, byBeat map[string]venusClip, owners []*VenusFillPicture, reserveLater bool) {
 	count := map[string]int{}
 	order := make([]int, 0, len(shots))
 	for i, shot := range shots {
@@ -244,16 +267,23 @@ func (in VenusFillInput) separateWindows(shots []VenusShot, clips []venusClip, b
 	// Reserve every original window that is already compatible, including
 	// later shots. Repairing an early collision must not consume their space.
 	var occupied []VenusShot
-	var collisions []int
-	for _, i := range order {
-		if overlapsFootage(shots[i], occupied) {
-			collisions = append(collisions, i)
-		} else {
-			occupied = append(occupied, shots[i])
+	pending := order
+	if reserveLater {
+		pending = nil
+		for _, i := range order {
+			if overlapsFootage(shots[i], occupied) {
+				pending = append(pending, i)
+			} else {
+				occupied = append(occupied, shots[i])
+			}
 		}
 	}
-	for _, i := range collisions {
+	for _, i := range pending {
 		shot := shots[i]
+		if !overlapsFootage(shot, occupied) {
+			occupied = append(occupied, shot)
+			continue
+		}
 		clip := byBeat[shot.Beat]
 		if moved, ok := freeWindow(shot, clip.start, clip.end, occupied); ok {
 			shots[i] = moved
