@@ -112,10 +112,10 @@ describe("file listing request lifetime", () => {
       void afterOperation();
     });
     await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(3));
-    expect(api.listEntries).toHaveBeenLastCalledWith("space:a", "folder:b");
+    expect(api.listEntries).toHaveBeenLastCalledWith("space:a", "folder:b", expect.any(AbortSignal));
   });
 
-  it("keeps the newest refresh of the same folder", async () => {
+  it("cancels the old refresh and keeps the newest result for the same folder", async () => {
     const old = pendingList();
     const current = pendingList();
     const { result } = renderHook(() => useFileListing(), { wrapper: StrictMode });
@@ -123,6 +123,10 @@ describe("file listing request lifetime", () => {
     act(() => {
       void result.current.reload();
     });
+    const first = vi.mocked(api.listEntries).mock.calls[0][2];
+    const latest = vi.mocked(api.listEntries).mock.calls[1][2];
+    expect(first?.aborted).toBe(true);
+    expect(latest?.aborted).toBe(false);
     await act(async () => current.resolve([entry("refreshed")]));
     await act(async () => old.resolve([entry("obsolete")]));
     expect(result.current.entries.map((item) => item.id)).toEqual(["refreshed"]);

@@ -180,18 +180,16 @@ function FolderPicker({ onPick, onCancel }: { onPick: (item: Chosen) => void; on
   }
   useEffect(() => {
     if (!space) return;
-    let live = true;
-    listEntries(space.id, parent?.id ?? "").then(
+    const request = new AbortController();
+    listEntries(space.id, parent?.id ?? "", request.signal).then(
       (items) => {
-        if (live) setEntries(items.filter((item) => item.kind === "directory"));
+        if (!request.signal.aborted) setEntries(items.filter((item) => item.kind === "directory"));
       },
       () => {
-        if (live) setError("无法读取文件夹");
+        if (!request.signal.aborted) setError("无法读取文件夹");
       },
     );
-    return () => {
-      live = false;
-    };
+    return () => request.abort();
   }, [space, parent]);
   const path = trail.map((entry) => entry.name).join("/");
   return (

@@ -226,21 +226,20 @@ export function UploadDialog({
   }
   useEffect(() => {
     if (!browsing || !spaceId || !parentId) return;
-    let live = true;
-    listEntries(spaceId, parentId).then(
+    const request = new AbortController();
+    listEntries(spaceId, parentId, request.signal).then(
       (items) => {
-        if (live) setFolders(items.filter((item) => item.kind === "directory" && !item.name.startsWith(".")));
+        if (!request.signal.aborted)
+          setFolders(items.filter((item) => item.kind === "directory" && !item.name.startsWith(".")));
       },
       (caught) => {
-        if (live) {
+        if (!request.signal.aborted) {
           setFolders([]);
           setError(messageOf(caught));
         }
       },
     );
-    return () => {
-      live = false;
-    };
+    return () => request.abort();
   }, [browsing, spaceId, parentId]);
 
   const items = uploads.items;

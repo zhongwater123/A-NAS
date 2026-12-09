@@ -24,7 +24,7 @@ function serve(options: FilesOptions) {
 
 // renderFiles renders the file manager as the desktop does, inside the share provider.
 function renderFiles() {
-  render(
+  return render(
     <SharesProvider userId="user:owner" active={false} onOpen={() => undefined}>
       <FilePanel
         userID="user:owner"
@@ -42,6 +42,38 @@ beforeEach(() => localStorage.clear());
 afterEach(() => transferStore.reset());
 
 describe("file operations across navigation", () => {
+  it("cancels folder reads when leaving a folder or closing the window", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const reads: AbortSignal[] = [];
+    serve({ spaces: [space] });
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", async ({ query, request, response }) => {
+        if (query.get("parentId") !== directory.id) return response(200).json({ items: [directory] });
+        reads.push(request.signal);
+        await pending;
+        return response(200).json({ items: [file] });
+      }),
+    );
+    const user = userEvent.setup();
+    const view = renderFiles();
+    try {
+      await user.dblClick(await screen.findByRole("row", { name: /B.*文件夹/ }));
+      await waitFor(() => expect(reads).toHaveLength(1));
+      expect(reads[0].aborted).toBe(false);
+      const path = screen.getByRole("navigation", { name: "当前路径" });
+      await user.click(within(path).getAllByRole("button")[0]);
+      expect(reads[0].aborted).toBe(true);
+      await user.dblClick(await screen.findByRole("row", { name: /B.*文件夹/ }));
+      await waitFor(() => expect(reads).toHaveLength(2));
+      expect(reads[1].aborted).toBe(false);
+      view.unmount();
+      expect(reads[1].aborted).toBe(true);
+    } finally {
+      release();
+    }
+  });
+
   it("keeps the current folder visible when a paste in the previous folder finishes", async () => {
     let finishCopy!: () => void;
     const copied = new Promise<void>((resolve) => {

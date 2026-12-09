@@ -70,22 +70,20 @@ export function SaveDialog({
   }, []);
   useEffect(() => {
     if (!spaceId) return;
-    let stopped = false;
-    void listEntries(spaceId, parentId)
+    const request = new AbortController();
+    void listEntries(spaceId, parentId, request.signal)
       .then((items) => {
-        if (stopped) return;
+        if (request.signal.aborted) return;
         setFolders(items.filter((entry) => entry.kind === "directory"));
         setError("");
       })
       .catch((error) => {
-        if (!stopped) setError(errorText(error));
+        if (!request.signal.aborted) setError(errorText(error));
       })
       .finally(() => {
-        if (!stopped) setLoading(false);
+        if (!request.signal.aborted) setLoading(false);
       });
-    return () => {
-      stopped = true;
-    };
+    return () => request.abort();
   }, [spaceId, parentId]);
   useEffect(() => {
     layer.current?.querySelector<HTMLElement>(`.${styles.shSaveSpaces} button`)?.focus();

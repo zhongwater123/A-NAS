@@ -55,23 +55,21 @@ export function useFileListing() {
   }
   useEffect(() => {
     if (!spaceID) return;
-    let live = true;
-    void listEntries(spaceID, parentID)
+    const request = new AbortController();
+    void listEntries(spaceID, parentID, request.signal)
       .then((items) => {
-        if (live) {
+        if (!request.signal.aborted) {
           setEntries(items);
           setError("");
         }
       })
       .catch((caught: unknown) => {
-        if (live) setError(messageOf(caught));
+        if (!request.signal.aborted) setError(messageOf(caught));
       })
       .finally(() => {
-        if (live) setLoading(false);
+        if (!request.signal.aborted) setLoading(false);
       });
-    return () => {
-      live = false;
-    };
+    return () => request.abort();
   }, [spaceID, parentID, revision]);
   // Files uploaded into this space show up without a manual refresh.
   const uploadedHere = useEffectEvent((spaceId: string) => spaceId === spaceID);
