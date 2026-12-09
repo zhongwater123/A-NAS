@@ -30,6 +30,7 @@ export const cut = {
   sections: { intro: "前奏", verse: "主歌", chorus: "副歌", outro: "尾奏" },
   partName: (section: string, n?: number) => (n === undefined ? section : `${section} ${n}`),
   partSummary: "段落描述",
+  fewAssets: "素材较少，成片可能重复",
   slow: "比预计慢，仍在处理",
   // 生成中 (M5-1): the three bars, then the estimate line's three parts,
   // joined by · as the spec and the prepare page write them (12-06).
@@ -48,13 +49,17 @@ export const cut = {
   makingMinutes: (minutes: number) => `约${minutes}分钟`,
   makingThen: "上传完成后自动分析和生成",
   makingKeepOpen: "上传期间请勿关闭页面",
+  makingStage: {
+    waiting_vnas: "正在等待 VNAS",
+    planning: "VNAS 正在规划",
+    arranging: "正在拼接成片",
+  },
   // 生成失败 (M5-3), as the prototype's #wait-fail: the reason after it.
   makingFailed: (reason: string) => `生成失败 · ${reason}`,
   // What else 服务中断 says when DeepSeek refused VNAS's key: only an
   // administrator mends it (#952 P0-9; not in PRD 附录 A).
   failureCause: { vnas_key_refused: "VNAS 的密钥无效，请管理员在“设置 → VNAS”中检查后重试" },
-  // 素材不足 in its place, with no 重试 (the user's decision P1 of 12-04, #852).
-  tooFewAssets: "素材不足，可以新建一个作品，多选一些素材",
+  backToPrepare: "回准备页",
   // 生成设置 (M5-2), the prototype's five rows and the grey line under them.
   makingSettings: {
     song: "配乐",

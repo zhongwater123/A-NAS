@@ -83,8 +83,7 @@ func (s *Store) venusJobFor(ctx context.Context, tx *db.Tx, projectID string) er
 	case state == JobFailed:
 		// Tried again: the same job goes on, the steps done with the same
 		// input not done again, its planning counted from none (决策 6). This
-		// round the videos cannot change after uploading starts (J5 is later),
-		// so a failed job always holds the project's snapshot.
+		// prepare page discards a failed job if generation inputs change.
 		if _, err := tx.ReopenVenusJob(ctx, jobID, s.now()); err != nil {
 			return err
 		}
@@ -346,57 +345,28 @@ func venusNeedsFailure(reason string) (step, failure string) {
 // RetryVenus is 重试 (POST .../retry, 决策 6): owner's failed project goes
 // back to generating, or queued while another is, and its job goes on from
 // where it stopped. Failed in the analysis, the videos skipped are analysed
-// again. Too few videos cannot be tried again until the prepare page can add
-// some (J5; the interim way): ErrProjectState. A retry is the member's own
+// again. A retry is the member's own
 // change, so it changes updatedAt and counts as a 报到.
 func (s *Store) RetryVenus(ctx context.Context, owner, id string) (domain.VenusProject, error) {
 	if id == VenusSampleID {
 		return domain.VenusProject{}, domain.ErrSampleReadOnly
 	}
-	retryable := func(project *venusProject) error {
-		if err := project.in(domain.VenusFailed); err != nil {
-			return err
-		}
-		if project.row.FailureReason == VenusTooFewAssets {
-			return domain.ErrProjectState
-		}
-		return nil
-	}
 	project, err := s.liveVenus(ctx, s.db, owner, id)
 	if err != nil {
 		return domain.VenusProject{}, err
 	}
-	if err := retryable(project); err != nil {
+	if err := project.in(domain.VenusFailed); err != nil {
 		return domain.VenusProject{}, err
 	}
-	again := func(file db.VenusFileRow) bool {
-		return file.Selected && file.AssetID != "" && file.ObjectID != "" && file.Analysis == venusAnalysisSkipped
-	}
-	if project.row.FailureStep == VenusStepAnalysis {
-		// Asked before the transaction: no request waits inside one.
-		var ids []string
-		for _, file := range project.files {
-			if again(file) {
-				ids = append(ids, file.AssetID)
-			}
-		}
-		if len(ids) > 0 {
-			if err := s.analyzeAssets(ctx, project.row.GrantID, ids, true); err != nil {
-				return domain.VenusProject{}, domain.GrantError(err)
-			}
-		}
+	reanalysing, err := s.requestVenusReanalysis(ctx, project)
+	if err != nil {
+		return domain.VenusProject{}, err
 	}
 	answer, err := s.changeVenusThen(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
-		if err := retryable(project); err != nil {
+		if err := project.in(domain.VenusFailed); err != nil {
 			return err
 		}
-		if project.row.FailureStep == VenusStepAnalysis {
-			for i := range project.files {
-				if file := &project.files[i]; again(*file) {
-					file.Analysis, file.Analysed, file.AnalysisRetried = venusAnalysisRunning, time.Time{}, false
-				}
-			}
-		}
+		project.markReanalysing(reanalysing)
 		busy, err := tx.VenusGenerating(ctx, id)
 		if err != nil {
 			return err
@@ -408,7 +378,7 @@ func (s *Store) RetryVenus(ctx context.Context, owner, id string) (domain.VenusP
 		}
 		return nil
 	}, func(tx *db.Tx, project *venusProject) error {
-		if err := tx.CountVenusRetry(ctx, id); err != nil {
+		if err := resetVenusGeneration(ctx, tx, project, true); err != nil {
 			return err
 		}
 		if project.state() != domain.VenusGenerating {
@@ -421,6 +391,92 @@ func (s *Store) RetryVenus(ctx context.Context, owner, id string) (domain.VenusP
 		s.wakeJobs()
 	}
 	return answer, err
+}
+
+// Revisit only selected failures after an analysis failure. Ask the photo
+// service before the write transaction, as for the ordinary retry.
+func (s *Store) requestVenusReanalysis(ctx context.Context, project *venusProject) ([]string, error) {
+	ids := project.unanalysedRetryAssets()
+	if len(ids) > 0 {
+		if err := s.analyzeAssets(ctx, project.row.GrantID, ids, true); err != nil {
+			return nil, domain.GrantError(err)
+		}
+	}
+	return ids, nil
+}
+
+func (p *venusProject) unanalysedRetryAssets() []string {
+	if p.row.FailureStep != VenusStepAnalysis {
+		return nil
+	}
+	var ids []string
+	for _, file := range p.files {
+		if file.Selected && file.AssetID != "" && file.ObjectID != "" && file.Analysis == venusAnalysisSkipped &&
+			!slices.Contains(ids, file.AssetID) {
+			ids = append(ids, file.AssetID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (p *venusProject) markReanalysing(ids []string) {
+	if p.row.FailureStep != VenusStepAnalysis {
+		return
+	}
+	for i := range p.files {
+		file := &p.files[i]
+		if file.Selected && file.Analysis == venusAnalysisSkipped && slices.Contains(ids, file.AssetID) {
+			file.Analysis, file.Analysed, file.AnalysisRetried = venusAnalysisRunning, time.Time{}, false
+		}
+	}
+}
+
+// PrepareVenus takes a failed project back to editable preparation. The
+// failed job stays available for the same inputs until another start.
+func (s *Store) PrepareVenus(ctx context.Context, owner, id string) (domain.VenusProject, error) {
+	return s.changeVenus(ctx, owner, id, true, func(_ *db.Tx, project *venusProject) error {
+		if project.state() == domain.VenusPending && project.recovery != "" {
+			return errVenusUnchanged
+		}
+		if err := project.in(domain.VenusFailed); err != nil {
+			return err
+		}
+		project.recovery = project.generationInputs()
+		project.row.State = string(domain.VenusPending)
+		return nil
+	})
+}
+
+// generationInputs identifies the selected files and user settings. Status
+// and metadata from song or file analysis may change without a user edit.
+func (p *venusProject) generationInputs() string {
+	settings := p.settings
+	source, song := "", ""
+	if settings.Song != nil {
+		source, song = settings.Song.Source, settings.Song.ID
+	}
+	parts := []string{source, song, p.before, settings.Aspect, settings.AspectMode, settings.Style, settings.StyleText}
+	for _, file := range p.files {
+		if file.Selected && file.Read && !file.ReadFailed {
+			parts = append(parts, file.ID, fmt.Sprint(file.Starred))
+		}
+	}
+	return digest(parts...)
+}
+
+func resetVenusGeneration(ctx context.Context, tx *db.Tx, project *venusProject, retried bool) error {
+	if err := tx.ResetVenusGeneration(ctx, project.row.ID, retried); err != nil {
+		return err
+	}
+	if retried {
+		project.row.FailureRetries++
+	} else {
+		project.row.FailureRetries = 0
+	}
+	project.row.FailureStep, project.row.FailureReason = "", ""
+	project.row.FilledSlots, project.row.TotalSlots, project.row.Estimate = nil, nil, nil
+	return nil
 }
 
 // buildMissedVenusJobs builds the job of every project generating without

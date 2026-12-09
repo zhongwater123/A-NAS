@@ -58,7 +58,6 @@ export function VideoCutPanel({ poll = 5_000 }: { poll?: number }) {
                     <div className={layout.content}>
                       {route.page === "start" ? <StartPage /> : <WorkRoute key={route.workId} workId={route.workId} />}
                     </div>
-                    <div className={layout.tooSmall}>{messages.windowTooSmall}</div>
                   </BannerProvider>
                 </ToastProvider>
               </WindowRoot.Provider>

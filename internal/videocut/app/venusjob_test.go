@@ -261,10 +261,137 @@ func TestEachYieldStartsTheQueuedProjectWithItsJob(t *testing.T) {
 	if _, state := e.venusJob(fourth.ID); fourth.State != domain.VenusGenerating || state != app.JobQueued || !fourth.Updated.Equal(updated) {
 		t.Fatalf("fourth after the third failed: %s, job %s, updated %v was %v", fourth.State, state, fourth.Updated, updated)
 	}
-	// Too few videos cannot be tried again this round (J5's interim way).
-	if _, err := e.store.RetryVenus(t.Context(), "user:alice", third.ID); !errors.Is(err, domain.ErrProjectState) {
-		t.Fatalf("retrying too few videos: %v", err)
+	// Retrying too few videos keeps the saved job and waits its turn.
+	oldJob, _ := e.venusJob(third.ID)
+	retried, err := e.store.RetryVenus(t.Context(), "user:alice", third.ID)
+	if job, _ := e.venusJob(third.ID); err != nil || retried.State != domain.VenusQueued || job != oldJob {
+		t.Fatalf("retry: state %s, job %q want %q, err %v", retried.State, job, oldJob, err)
 	}
+}
+
+func TestVenusBackToPrepareUsesChangedInputsAndKeepsUploadedAssets(t *testing.T) {
+	const owner = "user:alice"
+	for _, change := range []string{"none", "aspect", "file"} {
+		t.Run(change, func(t *testing.T) {
+			e := newVenusJobEnv(t)
+			project := e.generating("recover", "a.mov")
+			oldJob, _ := e.venusJob(project.ID)
+			e.store.Exec(t, "UPDATE jobs SET state = 'failed' WHERE id = ?", oldJob)
+			e.store.Exec(t, "UPDATE venus_projects SET state = 'failed', failure_step = 'generate', failure_reason = 'too_few_assets' WHERE id = ?", project.ID)
+			for range 2 {
+				pending, err := e.store.PrepareVenus(t.Context(), owner, project.ID)
+				if err != nil || pending.State != domain.VenusPending || pending.Failure != nil || pending.Files[0].AssetID != "asset:recover:a.mov" {
+					t.Fatalf("prepare: %+v, %v", pending, err)
+				}
+			}
+			if change == "aspect" {
+				aspect := domain.VenusPortrait
+				if _, err := e.store.SetVenusSettings(t.Context(), owner, project.ID, app.VenusSettingsChange{Aspect: &aspect}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if change == "file" {
+				e.lib.add("asset:recover:b.mov", owner, "object:b.mov", 2)
+				e.add(owner, project.ID, localFile("b.mov", 2))
+			}
+			making, err := e.store.GenerateVenus(t.Context(), owner, project.ID, "recover:again")
+			if err != nil || making.Progress.Uploaded != 1 {
+				t.Fatalf("start again: %+v, %v", making, err)
+			}
+			if change == "file" {
+				if making.State != domain.VenusUploading {
+					t.Fatalf("missing new upload: %s", making.State)
+				}
+				if _, err := e.give(making, 1); err != nil {
+					t.Fatal(err)
+				}
+			} else if making.State != domain.VenusGenerating {
+				t.Fatalf("the existing upload should be reused: %s", making.State)
+			}
+			next, state := e.venusJob(project.ID)
+			if state != app.JobQueued || (next == oldJob) != (change == "none") {
+				t.Fatalf("job %q (%s), previous %q", next, state, oldJob)
+			}
+			want := "asset:recover:a.mov=object:a.mov"
+			if change == "file" {
+				want += " asset:recover:b.mov=object:b.mov"
+			}
+			if got := e.jobAssets(next); got != want {
+				t.Fatalf("snapshot %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestVenusPrepareAfterAnalysisFailureRetriesOnlySelectedSkippedAssets(t *testing.T) {
+	const owner = "user:alice"
+	e := newVenusJobEnv(t)
+	project := e.generating("again", "a.mov", "b.mov")
+	oldJob, _ := e.venusJob(project.ID)
+	e.store.Exec(t, "UPDATE jobs SET state = 'failed' WHERE id = ?", oldJob)
+	e.store.Exec(t, "UPDATE venus_projects SET state = 'failed', failure_step = 'analysis', failure_reason = 'corrupt_file' WHERE id = ?", project.ID)
+	e.store.Exec(t, "UPDATE venus_files SET analysis = 'skipped' WHERE project_id = ? AND asset_id = 'asset:again:a.mov'", project.ID)
+	e.store.Exec(t, "UPDATE venus_files SET analysis = 'done' WHERE project_id = ? AND asset_id = 'asset:again:b.mov'", project.ID)
+	e.lib.set(func() {
+		e.lib.states["asset:again:a.mov"] = photos.AnalysisFailed
+		e.lib.states["asset:again:b.mov"] = photos.AnalysisDone
+	})
+	if _, err := e.store.PrepareVenus(t.Context(), owner, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	aspect := domain.VenusPortrait
+	if _, err := e.store.SetVenusSettings(t.Context(), owner, project.ID, app.VenusSettingsChange{Aspect: &aspect}); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := e.store.GenerateVenus(t.Context(), owner, project.ID, "analysis-again")
+	if err != nil || retried.State != domain.VenusGenerating || retried.Progress.Uploaded != 2 {
+		t.Fatalf("regenerate: %+v, %v", retried, err)
+	}
+	if got := analyses(retried); got[0] != "running" || got[1] != "done" {
+		t.Fatalf("analysis after restart: %v", got)
+	}
+	if len(e.lib.retried) != 1 || e.lib.retried[0] != "asset:again:a.mov" {
+		t.Fatalf("forced analyses: %v", e.lib.retried)
+	}
+}
+
+func TestVenusProgressFollowsJobAndVNASRound(t *testing.T) {
+	const owner = "user:alice"
+	e := newVenusJobEnv(t)
+	project := e.generating("stages", "a.mov")
+	job, _ := e.venusJob(project.ID)
+	check := func(want string, percent *int) {
+		t.Helper()
+		got := e.project(owner, project.ID).Progress
+		if got.Stage != want || (got.Percent == nil) != (percent == nil) || percent != nil && *got.Percent != *percent {
+			t.Fatalf("stage %q and percent %v, want %q and %v", got.Stage, got.Percent, want, percent)
+		}
+	}
+	check("", nil)
+	e.store.Exec(t, "UPDATE jobs SET step = 'pick', state = 'waiting', wait_reason = 'vnas' WHERE id = ?", job)
+	check("waiting_vnas", nil)
+	e.store.Exec(t, `INSERT INTO steps(job_id, name, input_key, state, started_at)
+		SELECT id, 'pick', 'current-key', 'running', created_at FROM jobs WHERE id = ?`, job)
+	e.store.Exec(t, `INSERT INTO rounds(id, job_id, owner_user_id, attempt_token, state, claimed_at, epoch, input_key)
+		SELECT 'round:test', id, owner_user_id, 'attempt:test', 'started', created_at, plan_epoch, 'old-key' FROM jobs WHERE id = ?`, job)
+	check("waiting_vnas", nil)
+	e.store.Exec(t, "UPDATE rounds SET input_key = 'current-key' WHERE job_id = ?", job)
+	check("planning", nil)
+	e.store.Exec(t, "UPDATE jobs SET wait_reason = 'photos' WHERE id = ?", job)
+	check("", nil)
+	e.store.Exec(t, "UPDATE rounds SET state = 'ended' WHERE job_id = ?", job)
+	e.store.Exec(t, "UPDATE jobs SET wait_reason = 'vnas' WHERE id = ?", job)
+	e.store.Exec(t, "UPDATE venus_projects SET filled_slots = 1, total_slots = 2 WHERE id = ?", project.ID)
+	check("waiting_vnas", nil)
+	e.store.Exec(t, "UPDATE jobs SET step = 'arrange', wait_reason = 'analysis' WHERE id = ?", job)
+	check("", nil)
+	e.store.Exec(t, "UPDATE jobs SET state = 'running' WHERE id = ?", job)
+	check("", nil)
+	e.store.Exec(t, "UPDATE jobs SET wait_reason = '' WHERE id = ?", job)
+	e.store.Exec(t, "UPDATE venus_projects SET filled_slots = NULL, total_slots = NULL WHERE id = ?", project.ID)
+	check("arranging", nil)
+	e.store.Exec(t, "UPDATE venus_projects SET filled_slots = 1, total_slots = 2 WHERE id = ?", project.ID)
+	check("arranging", new(50))
 }
 
 // Every selected video's analysis failed twice: the project fails in the

@@ -202,10 +202,11 @@ func VenusAspect(sides [][2]int) string {
 
 // VenusProgress is the three bars of 生成中 (VideoCutProgress).
 type VenusProgress struct {
-	Files    int `json:"files"`
-	Uploaded int `json:"uploaded"`
-	Analysed int `json:"analysed"`
-	Skipped  int `json:"skipped"`
+	Stage    string `json:"stage,omitempty"`
+	Files    int    `json:"files"`
+	Uploaded int    `json:"uploaded"`
+	Analysed int    `json:"analysed"`
+	Skipped  int    `json:"skipped"`
 	// Percent is how far arranging the film is, nil until it starts: the
 	// page shows — then (M5-1).
 	Percent          *int `json:"percent,omitempty"`

@@ -83,6 +83,7 @@ export function useEditor(workId: string) {
         // swap only, not again when it is redone.
         const unfilled = timeline.unfilledSlots?.length ?? 0;
         if (swapped && unfilled > 0) toast(messages.unfilled(unfilled));
+        if (swapped && timeline.droppedAnchors) toast(messages.anchorsLeftOut(timeline.droppedAnchors));
         freshCandidates();
         trackShot(workId, op, timeline.changedSlots);
       },

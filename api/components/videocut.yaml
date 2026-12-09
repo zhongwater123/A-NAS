@@ -73,6 +73,7 @@ schemas:
       percent: { type: integer, minimum: 0, maximum: 100, description: "How far arranging the film is; absent until arranging starts, and the page shows — then (M5-1)." }
       remainingSeconds: { type: integer, minimum: 0, description: "The estimate, renewed every 30 seconds and never growing; absent while there is none." }
       slow: { type: boolean, description: "Past the estimate by half: 比预计慢，仍在处理." }
+      stage: { type: string, enum: [waiting_vnas, planning, arranging], description: "Current generation stage when known. Absent during upload, analysis, and after generation." }
       fewAssets: { type: boolean, description: "Once the film is made: its clips were fewer than half its slots, so some videos show more than once (素材较少，成片可能重复, PRD 3.1). Absent before." }
       starredLeftOut: { type: integer, minimum: 0, maximum: 5, description: "Once the film is made: the starred files it could not use, analysis failed, gone or unreadable (N段星标素材无法使用, PRD M3-3). Absent before, and when none." }
   VideoCutLocalFile:
@@ -368,6 +369,7 @@ schemas:
       canRedo: { type: boolean, description: "Whether the server has the step the last undo took back, to redo. An upper bound, as canUndo." }
       changedSlots: { type: array, description: "The slots the last edit, undo or redo changed: the preview plays again from the first.", items: { type: integer, minimum: 1 } }
       unfilledSlots: { type: array, description: "After reorder_parts, the slots filled from another part of a video already in them, for want of a candidate: the page says so.", items: { type: integer, minimum: 1 } }
+      droppedAnchors: { type: integer, minimum: 1, description: "After reorder_parts, the number of edited shots that could not fit in the destination part. Absent when all fit." }
   VideoCutCandidate:
     type: object
     additionalProperties: false

@@ -130,12 +130,20 @@ func (tx *Tx) FailVenus(ctx context.Context, id, step, reason string) (retries i
 	return retries, err == nil, err
 }
 
-// CountVenusRetry counts one more retry of Venus project id and forgets why
-// it failed: it no longer is. Its estimate starts afresh (G8).
-func (tx *Tx) CountVenusRetry(ctx context.Context, id string) error {
-	_, err := tx.tx.ExecContext(ctx, `UPDATE venus_projects SET failure_retries = failure_retries + 1, failure_step = '', failure_reason = '',
+// DiscardFailedVenusJobs drops saved steps and rounds from inputs that the
+// member changed in preparation.
+func (tx *Tx) DiscardFailedVenusJobs(ctx context.Context, id string) error {
+	_, err := tx.tx.ExecContext(ctx, "DELETE FROM jobs WHERE venus_project_id = ? AND kind = 'venus' AND state = 'failed'", id)
+	return err
+}
+
+// ResetVenusGeneration clears the previous failure and estimate. Retrying
+// the same inputs counts as another attempt, changed inputs start afresh.
+func (tx *Tx) ResetVenusGeneration(ctx context.Context, id string, retried bool) error {
+	_, err := tx.tx.ExecContext(ctx, `UPDATE venus_projects SET failure_retries = CASE WHEN ? THEN failure_retries + 1 ELSE 0 END,
+		failure_step = '', failure_reason = '', backfill_failing_since = NULL, resumed_at = NULL,
 		filled_slots = NULL, total_slots = NULL, estimate_seconds = NULL, estimate_at = NULL, estimate_first = NULL, estimate_started_at = NULL
-		WHERE id = ?`, id)
+		WHERE id = ?`, retried, id)
 	return err
 }
 
@@ -196,6 +204,14 @@ func (c *conn) SkipVenusFile(ctx context.Context, projectID, fileID string, at t
 // has filled, in a write of its own (决策 4, arrange's first part).
 func (c *conn) SetVenusFilled(ctx context.Context, id string, filled, total int) error {
 	_, err := c.q.ExecContext(ctx, "UPDATE venus_projects SET filled_slots = ?, total_slots = ? WHERE id = ?", filled, total, id)
+	return err
+}
+
+// ClearVenusFillProgress keeps a restarted arrange from showing older counts
+// until the new fill initializes its own slots.
+func (tx *Tx) ClearVenusFillProgress(ctx context.Context, jobID string) error {
+	_, err := tx.tx.ExecContext(ctx, `UPDATE venus_projects SET filled_slots = NULL, total_slots = NULL
+		WHERE id = (SELECT venus_project_id FROM jobs WHERE id = ?)`, jobID)
 	return err
 }
 

@@ -74,6 +74,8 @@ type venusProject struct {
 	// before is the catalog's song chosen before the song was imported,
 	// "" while the song is not imported (replaceUnusable).
 	before string
+	// recovery is the input fingerprint when a failed work returned to prepare.
+	recovery string
 	// exportQueued says its export waits for another project's to render
 	// (#886, 排队中); read is when it was read, which the export's estimate
 	// counts from.
@@ -85,7 +87,8 @@ type venusProject struct {
 // before, which the page is not told.
 type venusSettingsKept struct {
 	domain.VenusSettings
-	Before string `json:"before,omitempty"`
+	Before   string `json:"before,omitempty"`
+	Recovery string `json:"recovery,omitempty"`
 }
 
 func (p *venusProject) state() domain.VenusState { return domain.VenusState(p.row.State) }
@@ -202,7 +205,19 @@ func venusSummary(row db.VenusProjectRow, counts db.VenusCounts, now time.Time) 
 		Progress: domain.VenusProgress{Files: counts.Selected, Uploaded: counts.Uploaded, Analysed: counts.Analysed, Skipped: counts.Skipped},
 	}
 	// How far arranging is, once it started (#852, 决策 7).
-	if summary.State == domain.VenusGenerating && row.FilledSlots != nil && row.TotalSlots != nil && *row.TotalSlots > 0 {
+	if summary.State == domain.VenusGenerating {
+		switch {
+		case row.GeneratingRound == RoundStarted &&
+			(row.GeneratingStep == StepOutline || row.GeneratingStep == StepShots) &&
+			(row.GeneratingWait == "" || row.GeneratingWait == WaitVNAS):
+			summary.Progress.Stage = "planning"
+		case row.GeneratingWait == WaitVNAS:
+			summary.Progress.Stage = "waiting_vnas"
+		case row.GeneratingStep == StepArrange && row.GeneratingWait == "":
+			summary.Progress.Stage = "arranging"
+		}
+	}
+	if summary.Progress.Stage == "arranging" && row.FilledSlots != nil && row.TotalSlots != nil && *row.TotalSlots > 0 {
 		percent := min(*row.FilledSlots*100 / *row.TotalSlots, 100)
 		summary.Progress.Percent = &percent
 	}
@@ -346,7 +361,7 @@ func (s *Store) readVenus(ctx context.Context, q venusQueryer, owner, id string)
 	if err := json.Unmarshal([]byte(row.Settings), &kept); err != nil {
 		return nil, fmt.Errorf("project %s settings: %w", id, err)
 	}
-	project.settings, project.before = kept.VenusSettings, kept.Before
+	project.settings, project.before, project.recovery = kept.VenusSettings, kept.Before, kept.Recovery
 	// An imported song is read as its analysis stands now, a song of the
 	// catalog as the catalog installed now has it.
 	if err := s.importedSong(ctx, q, project); err != nil {
@@ -455,7 +470,7 @@ func (s *Store) keepVenus(ctx context.Context, tx *db.Tx, project *venusProject)
 			project.settings.Aspect = domain.VenusAspect(sides)
 		}
 	}
-	settings, err := json.Marshal(venusSettingsKept{VenusSettings: project.settings, Before: project.before})
+	settings, err := json.Marshal(venusSettingsKept{VenusSettings: project.settings, Before: project.before, Recovery: project.recovery})
 	if err != nil {
 		return err
 	}
@@ -665,7 +680,7 @@ func (s *Store) RemoveVenusFile(ctx context.Context, owner, id, fileID string) (
 // errVenusDropped then. Only an importing or pending project can be left
 // so, and it has no photo grant yet.
 func dropIfEmpty(ctx context.Context, tx *db.Tx, project *venusProject) error {
-	if len(project.files) > 0 {
+	if len(project.files) > 0 || project.recovery != "" {
 		return nil
 	}
 	if err := tx.DeleteVenusProject(ctx, project.row.ID); err != nil {
@@ -761,8 +776,29 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 	if !printable(requestKey, MaxRequestKey) {
 		return domain.VenusProject{}, domain.ErrInvalid
 	}
+	if id == VenusSampleID {
+		return domain.VenusProject{}, domain.ErrSampleReadOnly
+	}
 	request := "generate:" + id
-	return s.changeVenus(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
+	initial, err := s.liveVenus(ctx, s.db, owner, id)
+	if err != nil {
+		return domain.VenusProject{}, err
+	}
+	var reanalysing []string
+	if initial.state() == domain.VenusPending && initial.recovery != "" && initial.row.FailureStep == VenusStepAnalysis &&
+		initial.allRead() && (initial.settings.Song == nil || initial.settings.Song.Status != domain.VenusSongUnusable) {
+		made, err := requestMade(ctx, s.db, owner, requestKey, request)
+		if err != nil {
+			return domain.VenusProject{}, err
+		}
+		if made == "" {
+			reanalysing, err = s.requestVenusReanalysis(ctx, initial)
+			if err != nil {
+				return domain.VenusProject{}, err
+			}
+		}
+	}
+	answer, err := s.changeVenusThen(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
 		// The request names the project: made again, it answers it as it is.
 		if made, err := requestMade(ctx, tx, owner, requestKey, request); err != nil {
 			return err
@@ -789,13 +825,43 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 		if song := project.settings.Song; song != nil && song.Status == domain.VenusSongUnusable {
 			return domain.ErrVenusSongUnusable
 		}
+		if project.recovery != "" {
+			// Another tab may have changed the selection while the photo
+			// service was asked. Let it settle before taking a snapshot.
+			if !slices.Equal(project.unanalysedRetryAssets(), reanalysing) {
+				return domain.ErrProjectState
+			}
+			sameInputs := project.recovery == project.generationInputs()
+			if !sameInputs {
+				if err := tx.DiscardFailedVenusJobs(ctx, id); err != nil {
+					return err
+				}
+			}
+			project.markReanalysing(reanalysing)
+			if err := resetVenusGeneration(ctx, tx, project, sameInputs); err != nil {
+				return err
+			}
+			project.recovery = ""
+		}
 		project.row.State = string(domain.VenusUploading)
 		// Uploading begins: what the estimate's upload speed counts from (G8).
 		if err := tx.SetVenusUploadStarted(ctx, id, s.now()); err != nil {
 			return err
 		}
-		return tx.AddVenusRequest(ctx, owner, requestKey, request, id)
+		if err := tx.AddVenusRequest(ctx, owner, requestKey, request, id); err != nil {
+			return err
+		}
+		return s.arrived(ctx, tx, project)
+	}, func(tx *db.Tx, project *venusProject) error {
+		if project.state() != domain.VenusGenerating {
+			return nil
+		}
+		return s.venusJobFor(ctx, tx, id)
 	})
+	if err == nil {
+		s.wakeJobs()
+	}
+	return answer, err
 }
 
 // DeleteVenusProject deletes owner's project id (M1-2): its work stops, and

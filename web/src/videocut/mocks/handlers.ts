@@ -86,6 +86,7 @@ export const served = new Set([
   // #852: the song's parts and slots while generating, and retrying a failed project.
   "GET /api/v1/videocut/projects/{projectId}/song",
   "POST /api/v1/videocut/projects/{projectId}/retry",
+  "POST /api/v1/videocut/projects/{projectId}/prepare",
   // #877: the film page's events.
   "POST /api/v1/videocut/projects/{projectId}/events",
   // The assistant (#887): a sentence answers 503 assistant_unavailable
@@ -183,6 +184,9 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     ),
     http.post("/api/v1/videocut/projects/{projectId}/retry", ({ params, response }) =>
       answer(() => response(200).json(fake.retry(params.projectId))),
+    ),
+    http.post("/api/v1/videocut/projects/{projectId}/prepare", ({ params, response }) =>
+      answer(() => response(200).json(fake.prepareFailed(params.projectId))),
     ),
     http.get("/api/v1/videocut/projects/{projectId}/assets", ({ params, response }) =>
       answer(() => response(200).json({ items: fake.assetsOf(params.projectId) })),

@@ -124,6 +124,9 @@ export const addFootage = (projectId: string, assetId: string, key: string) =>
 export const retry = (projectId: string) =>
   call(client.POST("/api/v1/videocut/projects/{projectId}/retry", project(projectId)));
 
+export const prepareFailed = (projectId: string) =>
+  call(client.POST("/api/v1/videocut/projects/{projectId}/prepare", project(projectId)));
+
 export const getSongStructure = (projectId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/videocut/projects/{projectId}/song", { ...project(projectId), signal }));
 

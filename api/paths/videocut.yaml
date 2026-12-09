@@ -271,8 +271,9 @@
   post:
     operationId: generateVideoCutFilm
     description: >-
-      开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files; the project is
-      uploading, and its name is fixed. Only while pending (project_state, 409), with every file of the list read
+      开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected
+      video already arrived, as after a failed project returned to preparation, it goes straight on to queued or
+      generating. Only while pending (project_state, 409), with every file of the list read
       (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable,
       422); a song still being analysed does not wait. An imported song found unusable after is replaced by the
       server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey
@@ -327,6 +328,19 @@
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/videocut/projects/{projectId}/prepare:
+  post:
+    operationId: prepareFailedVideoCutProject
+    summary: "Return a failed project to editable preparation, keeping its received files and analysis"
+    description: >-
+      Repeating this request while the failed project is already back in preparation returns it as it is.
+      After the member changes files or settings, the next generate request uses the updated inputs.
+    parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    responses:
+      "200": { description: The pending project, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutProject" } } } }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "409": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/assets:
   get:
     operationId: listVideoCutProjectAssets

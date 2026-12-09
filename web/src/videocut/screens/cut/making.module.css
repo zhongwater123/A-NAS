@@ -97,7 +97,23 @@
   color: #fff;
 }
 
-.primary:disabled {
+.secondary {
+  min-height: 28px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--vn-line);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--vn-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.secondary:hover:not(:disabled) {
+  background: var(--vn-raised);
+}
+
+.primary:disabled,
+.secondary:disabled {
   opacity: 0.4;
   cursor: default;
 }

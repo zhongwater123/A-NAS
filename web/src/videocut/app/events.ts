@@ -32,6 +32,7 @@ export function useWorkEvents(work: Project | undefined) {
     before.current = work;
 
     if (last && making.has(last.state) && work.state === "ready") toast(messages.generated);
+    if (hasFilm(work.state) && work.progress.fewAssets && tell(`fewAssets:${work.id}`)) toast(messages.fewAssets);
     if (work.progress.skipped > 0 && hasFilm(work.state)) {
       if (tell(`skipped:${work.id}:${work.progress.skipped}`)) toast(messages.skipped(work.progress.skipped));
     }
