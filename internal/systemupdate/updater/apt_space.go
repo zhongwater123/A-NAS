@@ -24,6 +24,15 @@ type aptEstimate struct {
 	incomplete bool
 }
 
+func aptMetadataKey(name, version, arch string) string {
+	return name + ":" + arch + "=" + version
+}
+
+type installedSize struct {
+	kib   int64
+	known bool
+}
+
 func (s *Service) aptUnpackEstimate(ctx context.Context, packages []string, reinstall bool) (aptEstimate, error) {
 	flags := []string{"--simulate"}
 	if reinstall {
@@ -35,6 +44,7 @@ func (s *Service) aptUnpackEstimate(ctx context.Context, packages []string, rein
 	}
 	var estimate aptEstimate
 	var planErr error
+	var keys []string
 	lines := bufio.NewScanner(bytes.NewReader(output))
 	for lines.Scan() {
 		line := lines.Text()
@@ -46,61 +56,94 @@ func (s *Service) aptUnpackEstimate(ctx context.Context, packages []string, rein
 			planErr = errors.Join(planErr, fmt.Errorf("could not read apt unpack plan: %q", line))
 			continue
 		}
-		kib, known, err := s.aptInstalledKiB(ctx, fields[1], fields[2], fields[3])
-		if err != nil {
-			planErr = errors.Join(planErr, err)
-			continue
+		keys = append(keys, aptMetadataKey(fields[1], fields[2], fields[3]))
+	}
+
+	// Batch the usual case to avoid reopening the apt indexes for each
+	// selected package. If any exact record is missing, ambiguous or bad,
+	// retry separately so a known shortage still wins over an unrelated
+	// metadata error, just as it does when only one package is needed.
+	var sizes map[string]installedSize
+	if len(keys) > 1 {
+		sizes, _ = s.aptInstalledSizes(ctx, keys)
+	}
+	for _, key := range keys {
+		size, ok := sizes[key]
+		if !ok {
+			one, err := s.aptInstalledSizes(ctx, []string{key})
+			if err != nil {
+				planErr = errors.Join(planErr, err)
+				continue
+			}
+			size = one[key]
 		}
-		if !known {
+		if !size.known {
 			estimate.incomplete = true
 			continue
 		}
-		if kib > (math.MaxInt64-estimate.knownBytes)/1024 {
+		if size.kib > (math.MaxInt64-estimate.knownBytes)/1024 {
 			return aptEstimate{}, fmt.Errorf("apt unpack estimate exceeds supported size")
 		}
-		estimate.knownBytes += kib * 1024
+		estimate.knownBytes += size.kib * 1024
 	}
 	return estimate, errors.Join(planErr, lines.Err())
 }
 
-func (s *Service) aptInstalledKiB(ctx context.Context, name, version, arch string) (int64, bool, error) {
-	key := name + ":" + arch + "=" + version
-	output, err := s.Commands.Run(ctx, "apt-cache", "--no-all-versions", "show", key)
+func (s *Service) aptInstalledSizes(ctx context.Context, keys []string) (map[string]installedSize, error) {
+	output, err := s.Commands.Run(ctx, "apt-cache", append([]string{"--no-all-versions", "show"}, keys...)...)
 	if err != nil {
-		return 0, false, fmt.Errorf("cannot read apt metadata for %s: %s", key, lastLines(string(output), 3))
+		return nil, fmt.Errorf("cannot read apt metadata for %s: %s", strings.Join(keys, ", "), lastLines(string(output), 3))
 	}
-	// apt-cache show emits a Debian control stanza. Reuse the standard
+	// apt-cache show emits Debian control stanzas. Reuse the standard
 	// RFC822-style header reader for case-insensitive fields, horizontal
 	// whitespace, continuation lines, and duplicate field detection.
-	reader := bufio.NewReader(io.MultiReader(bytes.NewReader(output), strings.NewReader("\n\n")))
-	fields, err := textproto.NewReader(reader).ReadMIMEHeader()
-	if err != nil {
-		return 0, false, fmt.Errorf("invalid apt metadata for %s: %w", key, err)
+	in := bufio.NewReader(io.MultiReader(bytes.NewReader(output), strings.NewReader("\n\n")))
+	reader := textproto.NewReader(in)
+	want := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		want[key] = struct{}{}
 	}
-	remainder, err := io.ReadAll(reader)
-	if err != nil {
-		return 0, false, err
+	results := make(map[string]installedSize, len(want))
+	for {
+		fields, err := reader.ReadMIMEHeader()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("invalid apt metadata: %w", err)
+		}
+		if len(fields) == 0 {
+			continue
+		}
+		key := aptMetadataKey(fields.Get("Package"), fields.Get("Version"), fields.Get("Architecture"))
+		if _, ok := want[key]; !ok {
+			return nil, fmt.Errorf("apt returned unexpected package metadata for %s", key)
+		}
+		if _, exists := results[key]; exists {
+			return nil, fmt.Errorf("multiple apt metadata records for %s", key)
+		}
+		for _, field := range []string{"Package", "Version", "Architecture", "Installed-Size"} {
+			if len(fields.Values(field)) > 1 {
+				return nil, fmt.Errorf("duplicate apt metadata field %s for %s", field, key)
+			}
+		}
+		sizes := fields.Values("Installed-Size")
+		if len(sizes) == 0 {
+			results[key] = installedSize{} // valid legacy package; the field is optional
+			continue
+		}
+		size, err := strconv.ParseUint(sizes[0], 10, 63)
+		if err != nil {
+			return nil, fmt.Errorf("invalid Installed-Size for %s", key)
+		}
+		results[key] = installedSize{kib: int64(size), known: true}
 	}
-	if len(bytes.TrimSpace(remainder)) != 0 {
-		return 0, false, fmt.Errorf("multiple apt metadata records for %s", key)
-	}
-	for _, field := range []string{"Package", "Version", "Architecture", "Installed-Size"} {
-		if len(fields.Values(field)) > 1 {
-			return 0, false, fmt.Errorf("duplicate apt metadata field %s for %s", field, key)
+	for _, key := range keys {
+		if _, ok := results[key]; !ok {
+			return nil, fmt.Errorf("apt did not return matching metadata for %s", key)
 		}
 	}
-	if fields.Get("Package") != name || fields.Get("Version") != version || fields.Get("Architecture") != arch {
-		return 0, false, fmt.Errorf("apt did not return matching metadata for %s", key)
-	}
-	sizes := fields.Values("Installed-Size")
-	if len(sizes) == 0 {
-		return 0, false, nil // valid legacy package; the field is optional
-	}
-	size, err := strconv.ParseUint(sizes[0], 10, 63)
-	if err != nil {
-		return 0, false, fmt.Errorf("invalid Installed-Size for %s", key)
-	}
-	return int64(size), true, nil
+	return results, nil
 }
 
 func (s *Service) aptEnoughSpace(ctx context.Context, state *State, packages []string, files []download, reinstall bool, problemCode string) bool {

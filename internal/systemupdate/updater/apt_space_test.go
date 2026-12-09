@@ -2,10 +2,12 @@ package updater
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -88,9 +90,10 @@ const legacyForCapacityProbe = "a-nas-legacy-space-fixture"
 
 type aptMixedCapacityHost struct {
 	*fakeHost
-	modelKiB    int64
-	legacyKnown bool
-	simulations [][]string
+	modelKiB        int64
+	legacyKnown     bool
+	simulations     [][]string
+	metadataQueries [][]string
 }
 
 func (h *aptMixedCapacityHost) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -99,16 +102,23 @@ func (h *aptMixedCapacityHost) Run(ctx context.Context, name string, args ...str
 		return []byte("Inst " + legacyForCapacityProbe + " (1 test [all])\nInst " + modelForCapacityProbe + " (1 test [all])\n"), nil
 	}
 	if name == "apt-cache" && args[0] == "--no-all-versions" && args[1] == "show" {
-		switch args[2] {
-		case legacyForCapacityProbe + ":all=1":
-			control := "Package: " + legacyForCapacityProbe + "\nVersion: 1\nArchitecture: all\n"
-			if h.legacyKnown {
-				control += "Installed-Size: 1\n"
+		h.metadataQueries = append(h.metadataQueries, slices.Clone(args[2:]))
+		var records []string
+		for _, key := range args[2:] {
+			switch key {
+			case legacyForCapacityProbe + ":all=1":
+				control := "Package: " + legacyForCapacityProbe + "\nVersion: 1\nArchitecture: all\n"
+				if h.legacyKnown {
+					control += "Installed-Size: 1\n"
+				}
+				records = append(records, control)
+			case modelForCapacityProbe + ":all=1":
+				records = append(records, fmt.Sprintf("Package: %s\nVersion: 1\nArchitecture: all\nInstalled-Size:\t%d\n", modelForCapacityProbe, h.modelKiB))
+			default:
+				return nil, fmt.Errorf("unexpected package selection %q", key)
 			}
-			return []byte(control), nil
-		case modelForCapacityProbe + ":all=1":
-			return fmt.Appendf(nil, "Package: %s\nVersion: 1\nArchitecture: all\nInstalled-Size:\t%d\n", modelForCapacityProbe, h.modelKiB), nil
 		}
+		return []byte(strings.Join(records, "\n")), nil
 	}
 	return h.fakeHost.Run(ctx, name, args...)
 }
@@ -141,6 +151,9 @@ func TestAptCapacityKnownShortageSurvivesMissingOldMetadata(t *testing.T) {
 			}
 			if len(host.simulations) != 2 || !slices.Contains(host.simulations[1], "--reinstall") {
 				t.Fatalf("wrong install simulation: %q", host.simulations)
+			}
+			if len(host.metadataQueries) != 2 || len(host.metadataQueries[0]) != 2 || len(host.metadataQueries[1]) != 2 {
+				t.Fatalf("metadata queries = %q; want one two-package batch per estimate", host.metadataQueries)
 			}
 		})
 	}
@@ -234,9 +247,53 @@ func TestAptSizeMetadataOnlyAnOmittedSizeIsCompatible(t *testing.T) {
 			s := &Service{Commands: answering{Commands: newFakeHost(), answers: map[string]answer{
 				query: {c.output, nil},
 			}}}
-			kib, known, err := s.aptInstalledKiB(t.Context(), "candidate", "1", "all")
-			if kib != c.wantKiB || known != c.wantKnown || (err != nil) != c.wantError {
-				t.Fatalf("size=%d, known=%t, err=%v; want size=%d, known=%t, error=%t", kib, known, err, c.wantKiB, c.wantKnown, c.wantError)
+			key := "candidate:all=1"
+			sizes, err := s.aptInstalledSizes(t.Context(), []string{key})
+			got := sizes[key]
+			if got.kib != c.wantKiB || got.known != c.wantKnown || (err != nil) != c.wantError {
+				t.Fatalf("size=%+v, err=%v; want size=%d, known=%t, error=%t", got, err, c.wantKiB, c.wantKnown, c.wantError)
+			}
+		})
+	}
+}
+
+func TestAptCapacityFallsBackWithoutLosingKnownShortage(t *testing.T) {
+	sim := "apt-get " + strings.Join(aptInstall([]string{"a-nas=2"}, "--simulate", "--reinstall"), " ")
+	const prefix = "apt-cache --no-all-versions show "
+	const native = "model:amd64=1"
+	const foreign = "model:i386=1"
+	const local = "Package: model\nVersion: 1\nArchitecture: amd64\nInstalled-Size: 8192\n"
+	for _, c := range []struct {
+		name  string
+		batch answer
+	}{
+		{"one exact result silently omitted", answer{local, nil}},
+		{"duplicate result", answer{local + "\n" + local, nil}},
+		{"apt returned an error", answer{"E: no package found", errors.New("exit status 100")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var queries []string
+			s := &Service{
+				FreeBytes: func(string) (int64, error) { return spaceMargin, nil },
+				Commands: answering{
+					Commands: newFakeHost(),
+					answers: map[string]answer{
+						sim:                             {"Inst model (1 test [amd64])\nInst model:i386 (1 test [i386])\n", nil},
+						prefix + native + " " + foreign: c.batch,
+						prefix + native:                 {local, nil},
+						prefix + foreign:                {"E: no package found", errors.New("exit status 100")},
+					},
+					seen: func(line string) { queries = append(queries, line) },
+				},
+			}
+			state := State{}
+			if s.aptEnoughSpace(t.Context(), &state, []string{"a-nas=2"}, nil, true, ProblemInstall) ||
+				state.SpaceEstimateIncomplete || state.Problem == nil || state.Problem.Code != ProblemDiskSpace ||
+				state.Problem.Detail != strconv.Itoa(8192*1024) {
+				t.Fatalf("problem = %+v; want shortage from the known architecture", state.Problem)
+			}
+			if want := []string{sim, prefix + native + " " + foreign, prefix + native, prefix + foreign}; !slices.Equal(queries, want) {
+				t.Fatalf("queries = %q; want failed batch followed by exact one-package reads %q", queries, want)
 			}
 		})
 	}

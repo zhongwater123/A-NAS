@@ -98,7 +98,7 @@ type execCommands struct{}
 
 func (execCommands) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	if name == "apt-cache" && len(args) == 3 && args[0] == "--no-all-versions" && args[1] == "show" {
+	if name == "apt-cache" && len(args) >= 3 && args[0] == "--no-all-versions" && args[1] == "show" {
 		return metadataCommandOutput(cmd)
 	}
 	return cmd.CombinedOutput()
