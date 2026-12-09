@@ -4,6 +4,7 @@
 
 ## 索引
 
+- [2026-12-07：墨水屏走实验 NAS 的手机直连热点时，约两成醒来问不到 NAS](2026-12-07-eink-screen-misses-the-nas-over-the-hotspot.md)
 - [2026-12-06：向量索引的就绪脚本把启动中的 Qdrant 当成已退出](2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md)
 - [2026-12-02：伙伴的透明视频盖住毛玻璃时出现亮带](2026-12-02-companion-light-band-over-blur.md)
 - [2026-12-01：agent 开着的 MCP 监听流让共享工作区服务停止时等满 15 秒，并以失败退出](2026-12-01-workspace-stop-held-by-mcp-listen-streams.md)

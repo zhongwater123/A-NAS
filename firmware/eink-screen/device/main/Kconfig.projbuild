@@ -1,0 +1,66 @@
+menu "墨水屏"
+
+    config EINK_USB_BENCH
+        bool "开发台：USB 常在线，串口按需触发刷新"
+        depends on ESP_CONSOLE_USB_SERIAL_JTAG
+        default n
+        help
+            连接 USB 时保持唤醒，通过原生 USB 串口按需联网和刷新。
+            断开 USB 供电后正常关机。电池和 RTC 验收请使用正式版。
+
+    config EINK_DEBUG_USB_AWAKE
+        bool "调试：插着 USB 时不关机，改用深睡定时醒"
+        default n
+        help
+            打开后，插着 USB 时每次醒来做完不整机关电，而是让 ESP32 深睡、到点自己醒（按 PWR 也能叫醒），
+            深睡期间 USB 串口会断开。时钟芯片的闹钟这时关掉，免得它拉住 PWR 线被电源芯片当成长按关机。
+            正式用的固件不要打开：深睡时板上其他芯片还通着电，费电。没插 USB 时不受影响。
+
+    config EINK_PARTIAL
+        bool "局刷（阶段 4，真机还没测）"
+        default n
+        help
+            打开后问服务端时报 partial=1。服务端答 partial 时，用驱动的局刷整屏换成新图，不闪；
+            服务端局刷 5 次后会答 full，照旧全刷一次清残影。贴底条（连不上满 60 分钟、按住收起）时只局刷底条那一块。
+            局刷要先知道屏上现在是哪张图：图槽里那张读不出来、编号不对，或者屏上贴过底条（dirty=1），就退回全刷。
+            关着时和正式版完全一样。局刷测试版用 tools/idf.ps1 device-partial build 编（版本号另起）。
+
+    config EINK_LOW_BAT_PCT
+        int "低电量：电量不超过这个百分比就贴底条、关机"
+        range 0 100
+        default 8
+        help
+            阶段 4：电量不超过这个数（或下面的电压更低），贴上底条、不设闹钟、整机关电，按一下 PWR 才再醒。
+            插着 USB 时不算低电量。要高于电源芯片自己关机的 5%，才来得及贴。8% 是推断，按实测调；
+            验收时临时调到 90% 来测。
+
+    config EINK_LOW_BAT_MV
+        int "低电量：电池电压低于这么多毫伏也算"
+        range 0 5000
+        default 3500
+        help
+            醒来时量一次、连上 Wi-Fi 后（带着负载）再量一次。Wi-Fi 发射时峰值电流约 340mA，电量低时电压会掉，
+            容易掉电重启。3.5V 是推断，按实测调。
+
+    config EINK_STATIC_IP_ON
+        bool "用固定 IP（默认用 DHCP）"
+        default n
+        help
+            固定 IP 能省掉 DHCP 的约 1 秒。要先在路由器上给这块屏保留下面这个地址，免得和别的设备撞。
+
+    config EINK_STATIC_IP
+        string "固定 IP 地址"
+        depends on EINK_STATIC_IP_ON
+        default ""
+
+    config EINK_STATIC_GW
+        string "网关（路由器）地址，也当 DNS 用"
+        depends on EINK_STATIC_IP_ON
+        default ""
+
+    config EINK_STATIC_NETMASK
+        string "子网掩码"
+        depends on EINK_STATIC_IP_ON
+        default "255.255.255.0"
+
+endmenu
