@@ -76,17 +76,22 @@ func (s *Service) Run(ctx context.Context, request Request) error {
 	if err != nil {
 		return err
 	}
+	previousCurrent, previousCandidate := state.Current, state.Candidate
 	if request.By == "" {
 		request.By = ByAutomatic
 	}
 	if state.Phase.Busy() && request.Kind != RequestBoot {
 		err = s.boot(ctx, &state)
+		if err == nil {
+			s.refreshSpacePreviewIfChanged(ctx, &state, previousCurrent, previousCandidate)
+		}
 		if saveErr := s.Store.Save(state); err == nil {
 			err = saveErr
 		}
 		if err != nil {
 			return err
 		}
+		previousCurrent, previousCandidate = state.Current, state.Candidate
 	}
 	switch request.Kind {
 	case RequestTick:
@@ -105,6 +110,9 @@ func (s *Service) Run(ctx context.Context, request Request) error {
 		// apt installs without a restart.
 	default:
 		return fmt.Errorf("no such update request: %q", request.Kind)
+	}
+	if err == nil && (request.Kind == RequestRevert || request.Kind == RequestBoot) {
+		s.refreshSpacePreviewIfChanged(ctx, &state, previousCurrent, previousCandidate)
 	}
 	if saveErr := s.Store.Save(state); err == nil {
 		err = saveErr
@@ -227,10 +235,8 @@ func (s *Service) check(ctx context.Context, state *State, takePush bool) error 
 	if err := s.checkSource(ctx, state, takePush); err != nil {
 		return err
 	}
-	if s.FreeBytes != nil && state.LastCheckProblem == nil && state.Candidate != "" &&
-		(state.Phase == PhaseAvailable || state.Phase == PhaseReady) {
-		estimate, _ := s.aptUnpackEstimate(ctx, s.releaseArguments(ctx, state.Candidate), true)
-		state.SpaceEstimateIncomplete = estimate.incomplete
+	if state.LastCheckProblem == nil {
+		s.previewCandidateSpace(ctx, state)
 	}
 	return nil
 }

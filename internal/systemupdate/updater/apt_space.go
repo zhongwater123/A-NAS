@@ -146,6 +146,25 @@ func (s *Service) aptInstalledSizes(ctx context.Context, keys []string) (map[str
 	return results, nil
 }
 
+// previewCandidateSpace is advisory; download and install still calculate
+// their own plan right before performing the requested action.
+func (s *Service) previewCandidateSpace(ctx context.Context, state *State) {
+	state.SpaceEstimateIncomplete = false
+	if s.FreeBytes != nil && state.Candidate != "" && (state.Phase == PhaseAvailable || state.Phase == PhaseReady) {
+		estimate, _ := s.aptUnpackEstimate(ctx, s.releaseArguments(ctx, state.Candidate), true)
+		state.SpaceEstimateIncomplete = estimate.incomplete
+	}
+}
+
+// A successful revert or a resumed operation can change what the candidate
+// needs without fetching a new source index. An untouched failure still
+// shows the same candidate and its previous preview.
+func (s *Service) refreshSpacePreviewIfChanged(ctx context.Context, state *State, previousCurrent, previousCandidate string) {
+	if previousCurrent != state.Current || previousCandidate != state.Candidate {
+		s.previewCandidateSpace(ctx, state)
+	}
+}
+
 func (s *Service) aptEnoughSpace(ctx context.Context, state *State, packages []string, files []download, reinstall bool, problemCode string) bool {
 	if s.FreeBytes == nil {
 		return true

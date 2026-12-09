@@ -317,3 +317,32 @@ func TestMetadataCommandOutputSeparatesSuccessfulWarnings(t *testing.T) {
 		})
 	}
 }
+
+func TestAptCapacityDoesNotReusePreviewAfterManualRevert(t *testing.T) {
+	for _, legacyKnown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("new plan has the legacy size=%t", legacyKnown), func(t *testing.T) {
+			host := &aptMixedCapacityHost{fakeHost: newFakeHost(), modelKiB: 1024, legacyKnown: !legacyKnown}
+			host.versions = []string{"1", "2", "3"}
+			host.installed["a-nas"] = "2"
+			service, _ := newService(t, host.fakeHost)
+			service.Commands = host
+			service.FreeBytes = func(string) (int64, error) { return 8 << 30, nil }
+			before := State{Phase: PhaseReady, Current: "2", Previous: "1", Candidate: "3", SpaceEstimateIncomplete: legacyKnown}
+			if err := service.Store.Save(before); err != nil {
+				t.Fatal(err)
+			}
+			host.onInstall = func(version string) {
+				if version == "1" {
+					host.legacyKnown = legacyKnown
+				}
+			}
+			got := run(t, service, RequestRevert)
+			offered := got.Phase == PhaseAvailable || got.Phase == PhaseReady
+			if got.Current != "1" || host.installed["a-nas"] != "1" || host.ran("apt-get update") ||
+				got.SpaceEstimateIncomplete != (offered && !legacyKnown) ||
+				(offered && (got.Candidate != "3" || len(host.simulations) != 1)) {
+				t.Fatalf("after revert = %+v, plan simulations = %v; want a fresh warning only for an offered candidate", got, host.simulations)
+			}
+		})
+	}
+}
