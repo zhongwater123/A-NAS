@@ -1,0 +1,56 @@
+import unittest
+from datetime import datetime, timedelta
+
+import numpy as np
+from PIL import Image
+
+from eval import memories_layout as layout, memories_select as select
+from eval.memories_types import Photo
+
+
+def scene(shift=0, flip=False, seed=0):
+    """A 128 x 96 picture: a bright block on a gradient, moved `shift` pixels, or mirrored."""
+    rng = np.random.default_rng(seed)
+    a = np.tile(np.linspace(40, 200, 128), (96, 1))
+    a[20:60, 30 + shift:70 + shift] = 250
+    a += rng.normal(0, 3, a.shape)
+    if flip:
+        a = a[:, ::-1]
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).convert("RGB")
+
+
+class PhashTest(unittest.TestCase):
+    def test_same_composition_is_close_and_a_different_one_is_not(self):
+        base = layout.phash(scene())
+        self.assertLessEqual(layout.distance(base, layout.phash(scene(shift=2, seed=1))), layout.PHASH_BITS)
+        self.assertGreater(layout.distance(base, layout.phash(scene(flip=True))), layout.PHASH_BITS)
+        self.assertLess(base, 1 << layout.BITS)
+
+    def test_dct_matrix_is_orthonormal(self):
+        m = layout.dct_matrix(8)
+        self.assertTrue(np.allclose(m @ m.T, np.eye(8)))
+
+
+A = int("10" * 31 + "1", 2)  # 63 bits; the other hashes differ from it and each other in 31+ bits
+FULL = (1 << 63) - 1
+
+
+class CompositionLineTest(unittest.TestCase):
+    def test_pick_drops_a_composition_copy_the_cosine_line_lets_through(self):
+        when = datetime(2024, 5, 1, 10)
+        vectors = np.eye(4)
+        vectors[1] = [0.94, 0.34, 0, 0]  # cosine 0.94 to photo 0: under the 0.95 line
+        photos = [Photo(f"u/{i}", "u", when + timedelta(minutes=i), vector=v / np.linalg.norm(v), phash=h)
+                  for i, (v, h) in enumerate(zip(vectors, (A, A, A ^ FULL, FULL - (1 << 31)), strict=False))]
+        scores = [1.0, 0.9, 0.5, 0.4]
+        self.assertEqual(select.pick(photos, scores, count=4, max_cos=0.95), [0, 1, 2, 3])
+        self.assertEqual(select.pick(photos, scores, count=4, max_cos=0.95, phash_bits=layout.PHASH_BITS), [0, 2, 3])
+        # photos without a hash are never copies by it
+        for p in photos:
+            p.phash = None
+        self.assertEqual(select.pick(photos, scores, count=4, max_cos=0.95, phash_bits=layout.PHASH_BITS),
+                         [0, 1, 2, 3])
+
+
+if __name__ == "__main__":
+    unittest.main()

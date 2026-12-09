@@ -21,7 +21,7 @@ report gives, out of fold:
   against the ratings, beside random picks (20 draws per album);
 - a bootstrap interval over albums for head minus random.
 
-    python -m eval.importance_head --vectors <cache directory> [--report <json>] [--export <npz>]
+    python -m eval.importance_head --vectors <cache directory> [--report <json>] [--export <npz>] [--scores <csv>]
 
 <cache directory> is eval.embed's cache for the model and edge, after
 `eval.embed --sets cufed`; the CUFED images and image_importance.json come from
@@ -32,6 +32,7 @@ predict apply it to any L2-normalised image vector.
 """
 
 import argparse
+import csv
 import hashlib
 import json
 import math
@@ -220,6 +221,8 @@ def main():
     parser.add_argument("--prefix", default="images", help="cache files to read: <prefix>*.npz (eval.embed writes images)")
     parser.add_argument("--report", help="write the per-album results and the summary here (.json)")
     parser.add_argument("--export", help="also train on every album and save the head here (.npz)")
+    parser.add_argument("--scores", help="write the out-of-fold predictions as key,learned (.csv), "
+                        "for memories_cufed --scores and memories_cufed_map")
     args = parser.parse_args()
     vectors = {k: v for k, v in embed.load_vectors(args.vectors, args.prefix).items() if k.startswith("cufed:")}
     rows = album_rows(load_albums(), vectors)
@@ -232,6 +235,11 @@ def main():
     if args.report:
         with open(args.report, "w", encoding="utf-8") as file:
             json.dump({"summary": result, "albums": albums}, file, ensure_ascii=False, indent=1)
+    if args.scores:
+        with open(args.scores, "w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(["key", "learned"])
+            writer.writerows(sorted(predictions.items()))
     if args.export:
         print("exported head, alpha", export(rows, args.export))
 
