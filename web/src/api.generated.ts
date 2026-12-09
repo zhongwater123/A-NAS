@@ -2538,7 +2538,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** A page with all its versions, newest first, and who has it open. The page's tab reads it every 3 seconds while it can be seen, to follow new versions and who is there */
+        /** A page, its version history, and who has it open. The page's tab reads it every 3 seconds while it can be seen */
         get: operations["getWorkspacePage"];
         put?: never;
         post?: never;
@@ -9340,8 +9340,10 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
             latest: components["schemas"]["WorkspaceVersion"];
-            /** @description Newest first */
+            /** @description Newest first. Empty only when the client sent the current history key. */
             versions: components["schemas"]["WorkspaceVersion"][];
+            /** @description An opaque key for the complete version list. Supplied only when requested. */
+            historyKey?: string;
             presence: components["schemas"]["WorkspacePresence"];
         };
         WorkspacePageChanged: {
@@ -15411,7 +15413,10 @@ export interface operations {
     };
     getWorkspacePage: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Opt in to history reuse. Send an empty value the first time, and then the key returned with a full version list. An unchanged key returns an empty versions list but fresh summary and presence. Without this parameter the response always has all versions and no key. */
+                historyKey?: string;
+            };
             header?: never;
             path: {
                 pageId: components["parameters"]["WorkspacePageID"];

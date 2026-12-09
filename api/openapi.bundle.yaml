@@ -4504,7 +4504,14 @@ paths:
       - $ref: '#/components/parameters/WorkspacePageID'
     get:
       operationId: getWorkspacePage
-      summary: A page with all its versions, newest first, and who has it open. The page's tab reads it every 3 seconds while it can be seen, to follow new versions and who is there
+      summary: A page, its version history, and who has it open. The page's tab reads it every 3 seconds while it can be seen
+      parameters:
+        - name: historyKey
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Opt in to history reuse. Send an empty value the first time, and then the key returned with a full version list. An unchanged key returns an empty versions list but fresh summary and presence. Without this parameter the response always has all versions and no key.
       responses:
         '200':
           description: The page
@@ -19396,7 +19403,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/WorkspaceVersion'
-          description: Newest first
+          description: Newest first. Empty only when the client sent the current history key.
+        historyKey:
+          type: string
+          description: An opaque key for the complete version list. Supplied only when requested.
         presence:
           $ref: '#/components/schemas/WorkspacePresence'
     WorkspacePageChanged:

@@ -282,7 +282,8 @@ type presentSummary struct {
 
 type presentPage struct {
 	workspace.Page
-	Presence workspace.Presence `json:"presence"`
+	Presence   workspace.Presence `json:"presence"`
+	HistoryKey string             `json:"historyKey,omitempty"`
 }
 
 func presenceOf(all map[string]workspace.Presence, pageID string) workspace.Presence {
@@ -330,16 +331,20 @@ func (h *handler) createPage(w http.ResponseWriter, r *http.Request, caller work
 		h.fail(w, r, err)
 		return
 	}
-	httpjson.Write(w, http.StatusCreated, presentPage{page, presenceOf(nil, page.ID)})
+	httpjson.Write(w, http.StatusCreated, presentPage{Page: page, Presence: presenceOf(nil, page.ID)})
 }
 
 func (h *handler) page(w http.ResponseWriter, r *http.Request, _ workspace.Caller) {
-	page, err := h.store.Page(r.Context(), r.PathValue("pageID"))
+	query := r.URL.Query()
+	page, historyKey, err := h.store.PageWithHistory(r.Context(), r.PathValue("pageID"), query.Get("historyKey"))
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	httpjson.Write(w, http.StatusOK, presentPage{page, presenceOf(h.store.Presence(), page.ID)})
+	if !query.Has("historyKey") {
+		historyKey = ""
+	}
+	httpjson.Write(w, http.StatusOK, presentPage{Page: page, Presence: presenceOf(h.store.Presence(), page.ID), HistoryKey: historyKey})
 }
 
 func (h *handler) renamePage(w http.ResponseWriter, r *http.Request, caller workspace.Caller) {

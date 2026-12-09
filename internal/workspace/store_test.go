@@ -560,3 +560,41 @@ func TestADeletedAccountLeavesItsPagesUnderItsName(t *testing.T) {
 		t.Fatalf("the page = %+v, %v", kept, err)
 	}
 }
+
+func TestWorkspaceHistoryKeysDoNotMatchAnotherPageOrReopenedStore(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	open := func() *workspace.Store {
+		t.Helper()
+		s, err := workspace.Open(dir, workspace.Options{Admits: func(string, int64) (bool, error) { return true, nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+	store := open()
+	actor := workspace.Actor{AccountID: "user:owner", Name: "Owner"}
+	create := func(name string) string {
+		t.Helper()
+		page, err := store.CreatePage(ctx, actor, name, []byte("<p>synthetic"), workspace.Web, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page.ID
+	}
+	first, second := create("first.html"), create("second.html")
+	_, key, err := store.PageWithHistory(ctx, first, "")
+	if err != nil || key == "" {
+		t.Fatalf("first key = %q, %v", key, err)
+	}
+	if page, next, err := store.PageWithHistory(ctx, second, key); err != nil || next == key || len(page.Versions) != 1 {
+		t.Fatalf("another page at the same version = %+v, %q, %v", page, next, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if page, next, err := open().PageWithHistory(ctx, first, key); err != nil || next == key || len(page.Versions) != 1 {
+		t.Fatalf("reopened store at the same version = %+v, %q, %v", page, next, err)
+	}
+}

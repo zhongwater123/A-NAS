@@ -62,7 +62,8 @@ schemas:
       createdBy: { $ref: "#/schemas/WorkspacePerson" }
       createdAt: { type: string, format: date-time }
       latest: { $ref: "#/schemas/WorkspaceVersion" }
-      versions: { type: array, items: { $ref: "#/schemas/WorkspaceVersion" }, description: Newest first }
+      versions: { type: array, items: { $ref: "#/schemas/WorkspaceVersion" }, description: Newest first. Empty only when the client sent the current history key. }
+      historyKey: { type: string, description: An opaque key for the complete version list. Supplied only when requested. }
       presence: { $ref: "#/schemas/WorkspacePresence" }
   WorkspacePageList:
     type: object

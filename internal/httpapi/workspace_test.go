@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -463,4 +464,69 @@ func (b bearerTransport) RoundTrip(request *http.Request) (*http.Response, error
 	request = request.Clone(request.Context())
 	request.Header.Set("Authorization", "Bearer "+b.token)
 	return http.DefaultTransport.RoundTrip(request)
+}
+
+func TestWorkspacePollKeepsTheSummaryFreshWithoutResendingUnchangedHistory(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	created := sendPage(f.owner, http.MethodPost, "/api/v1/workspace/pages?name=synthetic.html", []byte("<title>Initial title</title>"))
+	var page workspace.Page
+	if err := json.Unmarshal(created.Body.Bytes(), &page); created.Code != http.StatusCreated || err != nil || page.ID == "" {
+		t.Fatalf("create = %d %s (%v)", created.Code, created.Body.String(), err)
+	}
+	path := "/api/v1/workspace/pages/" + page.ID
+	read := func(suffix string) (result struct {
+		workspace.Page
+		HistoryKey string             `json:"historyKey"`
+		Presence   workspace.Presence `json:"presence"`
+	}) {
+		t.Helper()
+		got := f.owner.call(t, http.MethodGet, path+suffix, "")
+		if err := json.Unmarshal(got.Body.Bytes(), &result); got.Code != http.StatusOK || err != nil {
+			t.Fatalf("GET = %d %s (%v)", got.Code, got.Body.String(), err)
+		}
+		return result
+	}
+	full := read("?historyKey=")
+	if full.HistoryKey == "" || len(full.Versions) != 1 || full.Latest.Version != 1 {
+		t.Fatalf("initial history = %+v", full)
+	}
+	poll := "?historyKey=" + url.QueryEscape(full.HistoryKey)
+	if res := f.member.call(t, http.MethodGet, path+poll, ""); res.Code != http.StatusForbidden {
+		t.Fatalf("known key skipped membership = %d %s", res.Code, res.Body.String())
+	}
+	if res := f.owner.call(t, http.MethodPut, "/api/v1/workspace/viewing", fmt.Sprintf(`{"pageId":%q,"version":1,"tab":"owner-tab","focused":true,"seq":1}`, page.ID)); res.Code != http.StatusNoContent {
+		t.Fatalf("report view = %d %s", res.Code, res.Body.String())
+	}
+	if res := f.owner.call(t, http.MethodPatch, path, `{"title":"Renamed"}`); res.Code != http.StatusOK {
+		t.Fatalf("rename = %d %s", res.Code, res.Body.String())
+	}
+	again := read(poll)
+	if again.HistoryKey != full.HistoryKey || again.Versions == nil || len(again.Versions) != 0 ||
+		again.Title != "Renamed" || again.Latest.Version != 1 || len(again.Presence.Viewers) != 1 {
+		t.Fatalf("unchanged history, fresh metadata = %+v", again)
+	}
+	if res := sendPage(f.owner, http.MethodPost, path+"/versions?baseVersion=1", []byte("<p>Version 2")); res.Code != http.StatusCreated {
+		t.Fatalf("save = %d %s", res.Code, res.Body.String())
+	}
+	updated := read(poll)
+	if updated.HistoryKey == full.HistoryKey || updated.HistoryKey == "" || updated.Latest.Version != 2 ||
+		len(updated.Versions) != 2 || updated.Versions[0].Version != 2 || updated.Versions[1].Version != 1 {
+		t.Fatalf("fresh history = %+v", updated)
+	}
+	if legacy := read(""); legacy.HistoryKey != "" || len(legacy.Versions) != 2 {
+		t.Fatalf("original response = %+v", legacy)
+	}
+	if res := f.owner.call(t, http.MethodDelete, path, ""); res.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d %s", res.Code, res.Body.String())
+	}
+	poll = "?historyKey=" + url.QueryEscape(updated.HistoryKey)
+	if res := f.owner.call(t, http.MethodGet, path+poll, ""); res.Code != http.StatusNotFound {
+		t.Fatalf("deleted page with matching key = %d %s", res.Code, res.Body.String())
+	}
+	if res := f.owner.call(t, http.MethodPost, "/api/v1/workspace/trash/"+page.ID+"/restore", ""); res.Code != http.StatusOK {
+		t.Fatalf("restore = %d %s", res.Code, res.Body.String())
+	}
+	if restored := read("?historyKey="); len(restored.Versions) != 2 || restored.Latest.Version != 2 {
+		t.Fatalf("restored history = %+v", restored)
+	}
 }

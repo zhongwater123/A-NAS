@@ -150,6 +150,49 @@ describe("共享页面的标签页", () => {
     expect(screen.queryByRole("img", { name: /正在看/ })).toBeNull();
   });
 
+  it("reuses unchanged history while showing current presence and a newly saved version", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const requests: Array<string | null> = [];
+    server.use(
+      http.get("/api/v1/workspace/pages/{pageId}", ({ query, response }) => {
+        const known = query.get("historyKey");
+        requests.push(known);
+        const page = store.pages[0];
+        const historyKey = `fixture:${page.latest.version}`;
+        return response(200).json({
+          ...page,
+          historyKey,
+          versions: known === historyKey ? [] : page.versions,
+        });
+      }),
+    );
+    render(<PageTab pageId="page_prd" />);
+    await frame();
+    expect(requests).toEqual([""]);
+    store.pages[0].title = "新标题";
+    store.pages[0].presence = {
+      viewers: [{ member: other, version: 1, since: "2026-11-26T08:01:00Z" }],
+      agents: [],
+    };
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(await screen.findByRole("heading", { name: "新标题" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "正在看：bob（v1）" })).toBeTruthy();
+    expect(requests).toEqual(["", "fixture:2"]);
+    // An unchanged poll still lets the reader open an old version.
+    await user.click(screen.getByRole("button", { name: "版本：v2" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^v1/ }));
+    const shown = await frame();
+    expect(shown.getAttribute("src")).toContain("/versions/1/view");
+    addVersion(store, "page_prd", { note: "加一版" });
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    await waitFor(async () => expect((await frame()).getAttribute("src")).toContain("/versions/3/view"));
+    expect(requests).toEqual(["", "fixture:2", "fixture:2"]);
+    // The next poll uses the history key for the newly saved version.
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    await waitFor(() => expect(requests.at(-1)).toBe("fixture:3"));
+  });
+
   it("shows the reader's own new version at once and points at what changed", async () => {
     render(<PageTab pageId="page_prd" />);
     await frame();
