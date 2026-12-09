@@ -127,13 +127,13 @@ def timing(kind, anchor, today, floor=None, window=None):
     return 0.5
 
 
-def build_story(kind, key, members, photos, scores, anchor, max_cos=None, phash_bits=None):
+def build_story(kind, key, members, photos, scores, anchor, max_cos=None, phash_bits=None, burst=None):
     """A story dict from member indexes (already filtered and stacked), or None when
     the near-copy line (`max_cos`) leaves fewer than MIN_SHOWN_PICKS picks."""
     members = sorted(members, key=lambda i: (photos[i].taken_at, photos[i].key))
     sub = [photos[i] for i in members]
     sub_scores = [scores[i] for i in members]
-    picks_local = select.pick(sub, sub_scores, max_cos=max_cos, phash_bits=phash_bits)
+    picks_local = select.pick(sub, sub_scores, max_cos=max_cos, phash_bits=phash_bits, burst=burst)
     if max_cos is not None and len(picks_local) < MIN_SHOWN_PICKS:
         return None
     picks = [members[i] for i in picks_local]
@@ -246,7 +246,7 @@ def drop_s3(photos, doc_line=S3_DOC_LINE):
     return kept, reasons
 
 
-def library_stories(photos, scores, keep, trips=(), max_cos=None, phash_bits=None):
+def library_stories(photos, scores, keep, trips=(), max_cos=None, phash_bits=None, burst=None):
     """Every candidate story of one library that does not depend on today: R1
     events and R5 trips (memories_trips output for this library). R6 rule 5: an
     event wholly inside a trip's start and end is not a story of its own."""
@@ -261,14 +261,14 @@ def library_stories(photos, scores, keep, trips=(), max_cos=None, phash_bits=Non
         members = [by_key[k] for k in trip["photos"] if k in kept_keys and photos[by_key[k]].taken_at]
         if members:
             stories.append(build_story("trip", trip["key"], members, photos, scores, recall.story_day(start),
-                                       max_cos, phash_bits))
+                                       max_cos, phash_bits, burst))
     for event in recall.events(kept):
         if len(event) < MIN_EVENT_PHOTOS:
             continue
         if any(start <= event[0].taken_at and event[-1].taken_at <= end for start, end in spans):
             continue
         stories.append(build_story("event", recall.event_key(event), [by_key[p.key] for p in event], photos, scores,
-                                   recall.story_day(event[0].taken_at), max_cos, phash_bits))
+                                   recall.story_day(event[0].taken_at), max_cos, phash_bits, burst))
     return [story for story in stories if story is not None]
 
 
@@ -287,13 +287,13 @@ def add_rarity(photos):
             p.signals["rarity"] = value
 
 
-def prepare(photos, weights, stacks, trips=(), max_cos=None, phash_bits=None):
+def prepare(photos, weights, stacks, trips=(), max_cos=None, phash_bits=None, burst=None):
     """(K1 scores, indexes kept after S2, every standing story) of one library."""
     if weights.get("rarity"):
         add_rarity(photos)
     scores = select.photo_scores(photos, weights)
     keep = keep_best_of_stacks(photos, scores, stacks)
-    return scores, keep, library_stories(photos, scores, keep, trips, max_cos, phash_bits)
+    return scores, keep, library_stories(photos, scores, keep, trips, max_cos, phash_bits, burst)
 
 
 def anniversary(anchor, year):
@@ -304,12 +304,12 @@ def anniversary(anchor, year):
         return anchor.replace(year=year, day=28)
 
 
-def standing_entries(photos, weights, stacks, trips, start, kinds=("trip",), max_cos=None, phash_bits=None):
+def standing_entries(photos, weights, stacks, trips, start, kinds=("trip",), max_cos=None, phash_bits=None, burst=None):
     """Every standing story of the kinds, with its picks, as the daily log writes a
     shown one; "day" is its anniversary in start's year, the day the run would
     first show it. No daily limit, cooldown or quality line applies, so a test of
     the titles sees every trip (below_quality says which ones the line would drop)."""
-    _scores, _keep, standing = prepare(photos, weights, stacks, trips, max_cos, phash_bits)
+    _scores, _keep, standing = prepare(photos, weights, stacks, trips, max_cos, phash_bits, burst)
     return [{"day": anniversary(story["anchor"], start.year).isoformat(), "kind": story["kind"], "key": story["key"],
              "score": None, "content": round(story["content"], 4), "below_quality": story["content"] < QUALITY_LINE,
              "candidates": story["candidates"], "picks": story["picks"], "cover": story["cover"]}
@@ -317,7 +317,7 @@ def standing_entries(photos, weights, stacks, trips, start, kinds=("trip",), max
 
 
 def run_user(photos, weights, stacks, start, days, floor=None, window=None, cross_day=True, trips=(), exit=None,
-             after_day=None, max_cos=None, scene_gap=None, scene_content=None, phash_bits=None):
+             after_day=None, max_cos=None, scene_gap=None, scene_content=None, phash_bits=None, burst=None):
     """One library, `days` days from `start`. With `cross_day`, R6 also compares a
     candidate with every story shown in the last STORY_COOLDOWN days: one that
     shares half its picks with a shown story counts as already shown.
@@ -330,8 +330,9 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
     near-copy line; with `scene_gap` (hours), on this day keeps one scene of the day;
     `scene_content` (short, rank, long) splits the scenes by time and content
     instead (ContentCut, against this library's change_scale). `phash_bits` adds
-    V1's composition check to the near-copy line (photos need their pHash)."""
-    scores, keep, standing = prepare(photos, weights, stacks, trips, max_cos, phash_bits)
+    V1's composition check to the near-copy line (photos need their pHash), `burst`
+    (seconds, cosine) its burst check (select.near_copies)."""
+    scores, keep, standing = prepare(photos, weights, stacks, trips, max_cos, phash_bits, burst)
     kept = [photos[i] for i in keep]
     by_key = {p.key: i for i, p in enumerate(photos)}
     cut = ContentCut(change_scale(photos), *scene_content) if scene_content is not None else None
@@ -348,7 +349,7 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
                     if len(indexes) < MIN_ON_THIS_DAY:
                         continue
                 story = build_story("on_this_day", recall.on_this_day_key(today, year), indexes, photos, scores,
-                                    today, max_cos, phash_bits)
+                                    today, max_cos, phash_bits, burst)
                 if story is not None:
                     candidates.append(story)
         # Events and trips wait a year.
@@ -447,6 +448,9 @@ def main():
     parser.add_argument("--phash", metavar="FILE",
                         help=f"memories_layout's pHash table: with --max-cos, two picks whose hashes differ in at "
                              f"most {layout.PHASH_BITS} bits are near copies too")
+    parser.add_argument("--burst", action="store_true",
+                        help=f"with --max-cos, two picks taken at most {select.BURST_SECONDS} s apart whose cosine "
+                             f"is above {select.BURST_COS} are near copies too")
     parser.add_argument("--s3", type=float, nargs="?", const=S3_DOC_LINE, default=None, metavar="DOC_LINE",
                         help=f"S3: leave out PNGs, screenshot names and document scores at or above the line "
                              f"(bare flag: {S3_DOC_LINE})")
@@ -466,6 +470,9 @@ def main():
         with open(args.phash, encoding="utf-8") as file:
             hashes = {key: int(value, 16) for key, value in json.load(file).items()}
     phash_bits = layout.PHASH_BITS if args.phash else None
+    if args.burst and args.max_cos is None:
+        parser.error("--burst is part of V1's hard line: pass --max-cos with it")
+    burst = (select.BURST_SECONDS, select.BURST_COS) if args.burst else None
     table = signals.read_table(args.signals)
     vectors = memories_data.cached_vectors(args.model_dir, args.set)
     stacks_by_user = read_stacks(args.stacks)
@@ -481,7 +488,7 @@ def main():
     head = importance_head.load_head(args.head) if args.head else None
     report, all_logs = {"weights": weights, "timing_floor": args.timing_floor, "window": args.window,
                         "cross_day": args.cross_day, "max_cos": args.max_cos, "scene_gap": args.scene_gap,
-                        "scene_content": args.scene_content, "phash_bits": phash_bits,
+                        "scene_content": args.scene_content, "phash_bits": phash_bits, "burst": burst,
                         "s3": args.s3,
                         "users": {}}, []
     for user, photos in sorted(load_photos(table, vectors).items()):
@@ -498,18 +505,19 @@ def main():
         if args.standing:
             all_logs.extend(dict(entry, user=user) for entry in standing_entries(
                 photos, weights, stacks_by_user.get(user, []), trips_by_user.get(user, []), start,
-                max_cos=args.max_cos, phash_bits=phash_bits))
+                max_cos=args.max_cos, phash_bits=phash_bits, burst=burst))
             continue
         summary, log = run_user(photos, weights, stacks_by_user.get(user, []), start, 365, args.timing_floor,
                                 args.window, args.cross_day, trips_by_user.get(user, []),
                                 max_cos=args.max_cos, scene_gap=args.scene_gap,
-                                scene_content=args.scene_content, phash_bits=phash_bits)
+                                scene_content=args.scene_content, phash_bits=phash_bits, burst=burst)
         report["users"][user] = summary
         all_logs.extend(dict(entry, user=user) for entry in log)
     os.makedirs(RUNS, exist_ok=True)
     rules = (f"-s3doc{args.s3:g}" if args.s3 is not None else "") + (
         f"-cos{args.max_cos:g}" if args.max_cos is not None else "") + (
         f"-ph{phash_bits}" if phash_bits is not None else "") + (
+        f"-burst{burst[0]}s{burst[1]:g}" if burst is not None else "") + (
         f"-gap{args.scene_gap:g}" if args.scene_gap is not None else "") + (
         "-scene{:g},{:g},{:g}".format(*args.scene_content) if args.scene_content is not None else "")
     prefix = "" if args.set == "camroll" else f"{args.set}-"

@@ -52,5 +52,20 @@ class CompositionLineTest(unittest.TestCase):
                          [0, 1, 2, 3])
 
 
+class BurstLineTest(unittest.TestCase):
+    def test_pick_drops_a_burst_copy_and_keeps_the_same_look_minutes_apart(self):
+        when = datetime(2024, 5, 1, 22)
+        vectors = np.eye(4)
+        vectors[1] = [0.94, 0.34, 0, 0]  # cosine 0.94 to photo 0: under 0.95, over BURST_COS
+        vectors[2] = [0.94, 0, 0.34, 0]  # as close to photo 0, but taken 20 min later
+        gaps = (0, 7, 1200, 3600)  # seconds after the first photo
+        photos = [Photo(f"u/{i}", "u", when + timedelta(seconds=s), vector=v / np.linalg.norm(v))
+                  for i, (v, s) in enumerate(zip(vectors, gaps, strict=True))]
+        scores = [1.0, 0.9, 0.5, 0.4]
+        burst = (select.BURST_SECONDS, select.BURST_COS)
+        self.assertEqual(select.pick(photos, scores, count=4, max_cos=0.95), [0, 1, 2, 3])
+        self.assertEqual(select.pick(photos, scores, count=4, max_cos=0.95, burst=burst), [0, 2, 3])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -50,6 +50,13 @@ def min_face_px(photo):
     long_side = max(photo.width, photo.height)
     return MIN_FACE_PX if not long_side else MIN_FACE_PX * long_side / ANALYSED_LONG_SIDE
 LAMBDA = 0.7
+# Burst check of V1's hard line: two photos taken this close in time are near copies at a
+# lower cosine. On the S2 pairs (neighbouring camroll photos marked same moment or
+# not), at most 10 s apart and cosine above 0.93 holds 67 pairs, 58 the same moment
+# (precision 0.866), against 0.854 for cosine above 0.95 at any gap; it catches two
+# night-ride photos 7 s apart at 0.947 an owner marked 照片重复 (2026-12-09).
+BURST_SECONDS = 10
+BURST_COS = 0.93
 MIN_PICKS, MAX_PICKS = 6, 20
 
 
@@ -198,11 +205,22 @@ def vector_matrix(photos):
     return np.stack([p.vector if p.vector is not None else np.zeros(dims) for p in photos]).astype(np.float64)
 
 
-def near_copies(photos, vectors, max_cos, phash_bits=None):
+def near_copies(photos, vectors, max_cos, phash_bits=None, burst=None):
     """V1's hard line as a boolean matrix: two photos are near copies when their vector
     cosine is above `max_cos`, or, with `phash_bits`, when their pHashes differ in at
-    most that many bits (memories_layout; a photo without a hash is never a copy by it)."""
-    near = vectors @ vectors.T > max_cos
+    most that many bits (memories_layout; a photo without a hash is never a copy by it),
+    or, with `burst` = (seconds, cosine), when they were taken at most that many seconds
+    apart and their cosine is above that lower line (BURST_SECONDS, BURST_COS)."""
+    similarity = vectors @ vectors.T
+    near = similarity > max_cos
+    if burst is not None:
+        seconds, line = burst
+        for i, a in enumerate(photos):
+            for j in range(i + 1, len(photos)):
+                b = photos[j]
+                if (a.taken_at and b.taken_at and similarity[i, j] > line
+                        and abs((a.taken_at - b.taken_at).total_seconds()) <= seconds):
+                    near[i, j] = near[j, i] = True
     if phash_bits is not None:
         hashes = [p.phash for p in photos]
         for i, a in enumerate(hashes):
@@ -215,10 +233,10 @@ def near_copies(photos, vectors, max_cos, phash_bits=None):
     return near
 
 
-def pick(photos, scores, count=None, lam=LAMBDA, buckets=None, max_cos=None, phash_bits=None):
+def pick(photos, scores, count=None, lam=LAMBDA, buckets=None, max_cos=None, phash_bits=None, burst=None):
     """V1: indexes of the picked photos (photos sorted by capture time), in capture order.
     With `max_cos`, no two picks are near copies (near_copies; `phash_bits` adds the
-    composition check): the time buckets' seeds are kept best score first and a seed
+    composition check, `burst` the burst check): the time buckets' seeds are kept best score first and a seed
     too close to a kept one is left out."""
     count = count or pick_count(len(photos))
     if len(photos) <= count and max_cos is None:
@@ -229,7 +247,7 @@ def pick(photos, scores, count=None, lam=LAMBDA, buckets=None, max_cos=None, pha
     vectors = vector_matrix(photos)
     near = None
     if max_cos is not None:
-        near = near_copies(photos, vectors, max_cos, phash_bits)
+        near = near_copies(photos, vectors, max_cos, phash_bits, burst)
         kept = []
         for i in sorted(seed, key=lambda i: -scores[i]):
             if not any(near[i, j] for j in kept):
