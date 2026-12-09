@@ -209,6 +209,9 @@ type State struct {
 	// Saved before an apt package revert so a restarted updater can restore
 	// the old display if the attempt fails without changing a package.
 	RevertBefore *RevertDisplay `json:"revertBefore,omitempty"`
+	// RevertReplan is a known newer package release whose download plan was
+	// invalidated by a completed revert. It is not offered until re-planned.
+	RevertReplan string `json:"revertReplan,omitempty"`
 	// DpkgBefore sums what dpkg recorded of every package before the install
 	// or revert in progress: one that fails or is cut with dpkg recording
 	// the same changed nothing, and is not undone.

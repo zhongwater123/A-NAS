@@ -1,0 +1,104 @@
+package updater
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRevertCandidatePlanResumesAfterInterruption(t *testing.T) {
+	for _, tc := range []struct {
+		name, request      string
+		cutAgain, failPlan bool
+	}{
+		{name: "boot completes the local plan", request: RequestBoot},
+		{name: "timer completes it without reboot", request: RequestTick},
+		{name: "two process cuts still leave one revert", request: RequestBoot, cutAgain: true},
+		{name: "missing local package is a failed check", request: RequestBoot, failPlan: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newFakeHost()
+			service, now := newService(t, host)
+			run(t, service, RequestCheck)
+			run(t, service, RequestInstall)
+			host.versions = append(host.versions, "3")
+			before := run(t, service, RequestCheck)
+			if before.Phase != PhaseReady || before.Current != "2" || before.Candidate != "3" {
+				t.Fatalf("want newer candidate on version 2: %+v", before)
+			}
+			settings := before.Settings
+			settings.AutoDownload = false
+			if err := service.Store.SaveSettings(settings); err != nil {
+				t.Fatal(err)
+			}
+			host.uris = "'https://example.invalid/a-nas_3_amd64.deb' a-nas_3_amd64.deb 100 SHA256:00\n"
+			cutRevertPlan(t, service, host, RequestRevert)
+			interrupted := load(t, service)
+			if interrupted.Current != "1" || interrupted.Phase.Busy() || interrupted.Reverting ||
+				len(interrupted.Records) != len(before.Records)+1 || interrupted.Records[0].Kind != RecordReverted ||
+				!slices.Contains(interrupted.Rejected, "2") || interrupted.Candidate != "" || interrupted.DownloadBytes != 0 {
+				t.Fatalf("successful revert must be saved before planning without showing the old plan: %+v", interrupted)
+			}
+
+			restarted, _ := newService(t, host)
+			restarted.Store = service.Store
+			restarted.Now = func() time.Time { return now.Add(time.Minute) }
+			if tc.cutAgain {
+				cutRevertPlan(t, restarted, host, tc.request)
+			}
+			host.calls = nil
+			if tc.failPlan {
+				host.urisErr = errors.New("version 3 disappeared from the local package lists")
+			}
+			after := run(t, restarted, tc.request)
+			if host.installed["a-nas"] != "1" || after.Current != "1" || !slices.Equal(after.Rejected, interrupted.Rejected) || after.RevertReplan != "" {
+				t.Fatalf("resumption changed the completed revert or left pending work: %+v", after)
+			}
+			planningCalls := 0
+			for _, call := range host.calls {
+				if strings.Contains(call, "--print-uris") {
+					planningCalls++
+					if !strings.Contains(call, "a-nas=3") {
+						t.Fatalf("unexpected candidate planned: %s", call)
+					}
+				} else if strings.HasPrefix(call, "apt-get ") || strings.HasPrefix(call, "dpkg --configure") {
+					t.Fatalf("resumption must only read the local plan, not replay or fetch: %s", call)
+				}
+			}
+			if planningCalls != 1 {
+				t.Fatalf("want exactly one resumed plan, got %d calls: %v", planningCalls, host.calls)
+			}
+			if tc.failPlan {
+				if after.Phase != PhaseCheckFailed || after.Candidate != "" || after.DownloadBytes != 0 || len(after.Records) != len(interrupted.Records)+1 ||
+					after.Records[0].Kind != RecordCheckFailed || after.Records[1].Kind != RecordReverted {
+					t.Fatalf("bad plan must not erase the successful revert or show a stale candidate: %+v", after)
+				}
+				host.urisErr = nil
+				after = run(t, restarted, RequestTick)
+			} else if !slices.EqualFunc(after.Records, interrupted.Records, func(a, b Record) bool {
+				return a.Kind == b.Kind && a.Version == b.Version && a.From == b.From && a.At.Equal(b.At)
+			}) {
+				t.Fatalf("resumption rewrote or added operation records: %+v", after.Records)
+			}
+			if after.Phase != PhaseAvailable || after.Candidate != "3" || after.DownloadBytes != 100 || after.DownloadedBytes != 0 {
+				t.Fatalf("candidate must reflect the re-planned download from version 1, not the old plan: %+v", after)
+			}
+		})
+	}
+}
+
+func cutRevertPlan(t *testing.T, service *Service, host *fakeHost, request string) {
+	t.Helper()
+	cut := errors.New("test stopped during read-only package planning")
+	host.onPlan = func() { panic(cut) }
+	defer func() {
+		host.onPlan = nil
+		got := recover()
+		if err, ok := got.(error); !ok || !errors.Is(err, cut) {
+			t.Fatalf("expected to cut during apt planning; got %v", got)
+		}
+	}()
+	run(t, service, request)
+}

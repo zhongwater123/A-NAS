@@ -79,7 +79,7 @@ func (s *Service) Run(ctx context.Context, request Request) error {
 	if request.By == "" {
 		request.By = ByAutomatic
 	}
-	if state.Phase.Busy() && request.Kind != RequestBoot {
+	if (state.Phase.Busy() || state.RevertReplan != "") && request.Kind != RequestBoot {
 		err = s.boot(ctx, &state)
 		if saveErr := s.Store.Save(state); err == nil {
 			err = saveErr
@@ -836,14 +836,13 @@ func (s *Service) reverting(ctx context.Context, state *State) error {
 	// Keep a newer release visible, but don't reuse the download plan from
 	// before reverting: apt may now need different packages.
 	if candidate != "" && !slices.Contains(state.Rejected, candidate) && s.newer(ctx, candidate, from) {
-		// Commit the successful revert before asking apt for a plan. A cut
-		// during the plan must not replay the already completed revert.
+		// Commit the successful revert and the pending local plan together.
+		// A cut can repeat planning without replaying the completed revert.
+		state.RevertReplan = candidate
 		if err := s.Store.Save(*state); err != nil {
 			return err
 		}
-		if problem := s.offerCandidate(ctx, state, candidate); problem != nil {
-			s.checkFailed(state, problem)
-		}
+		s.replanAfterRevert(ctx, state)
 	}
 	return nil
 }
@@ -877,11 +876,25 @@ func (s *Service) finishFailedRevert(state *State, failure *Problem, untouched b
 	state.Reverting, state.Target, state.From, state.By, state.DpkgBefore = false, "", "", "", ""
 }
 
-// boot finishes an install, rollback or revert that a power cut or reboot
-// stopped: dpkg completes what it had unpacked; an install that landed whole
+// replanAfterRevert completes the read-only half of a package revert.
+func (s *Service) replanAfterRevert(ctx context.Context, state *State) {
+	candidate := state.RevertReplan
+	state.RevertReplan = ""
+	if problem := s.offerCandidate(ctx, state, candidate); problem != nil {
+		s.checkFailed(state, problem)
+	}
+}
+
+// boot finishes interrupted update work. After a completed package revert
+// only the pending candidate plan is read. For a package operation that was
+// in progress dpkg completes what it had unpacked; an install that landed whole
 // is checked as after any install, one after which dpkg records every
 // package as before is offered again, and any other goes back.
 func (s *Service) boot(ctx context.Context, state *State) error {
+	if state.RevertReplan != "" {
+		s.replanAfterRevert(ctx, state)
+		return nil
+	}
 	if !state.Phase.Busy() || state.Phase == PhaseDownloading {
 		if state.Phase == PhaseDownloading {
 			state.Phase = PhaseAvailable
