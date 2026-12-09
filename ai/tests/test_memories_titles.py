@@ -235,18 +235,51 @@ class ValidateTest(unittest.TestCase):
                          ["副标题“风筝、长椅与喷泉旁的悠闲午后”把几张照片里的东西逐个列出来了；围绕主线写这组照片的整体"])
         self.assertEqual(len(titles.list_problems("青石展会日", "排队取票、展厅参观、合影留念", {"青石"})), 1)
         self.assertEqual(len(titles.list_problems("云溪湖畔时光", "从湖边散步到午餐再到划船", {"云溪"})), 1)
+        self.assertEqual(len(titles.list_problems("云溪秋日", "从码头看船到街边散步，再到书店里坐坐", {"云溪"})), 1)
+        # One clause a photo, joined by commas: a list without 、. Two clauses stay.
+        self.assertEqual(len(titles.list_problems("云溪秋日", "海边落日，街角小店，桌上一碗面", {"云溪"})), 1)
+        self.assertEqual(titles.list_problems("云溪秋日", "一年前的今天，在湖边放风筝", {"云溪"}), [])
+
+    def test_a_subtitle_that_says_the_title_again_is_left_out(self):
+        for title, subtitle in (("云溪湖畔落日", "云溪湖畔落日时光"), ("白鹭秋日漫步", "青石湾畔白鹭的秋日漫步"),
+                                ("松岭两日的山路与湖景", "松岭的山路与湖景瞬间")):
+            self.assertTrue(titles.same_as_title(title, subtitle), subtitle)
+            fixed, notes = titles.fix_repeated_subtitle({"title": title, "subtitle": subtitle, "segments": []})
+            self.assertEqual((fixed["subtitle"], notes), ("", [f"去掉重复标题的副标题：{subtitle}"]))
+        for title, subtitle in (("云溪夜行记", "云溪夜晚的桥与灯火"), ("云溪雨夜", "小馆里的一锅热汤")):
+            self.assertFalse(titles.same_as_title(title, subtitle), subtitle)
+        # A theme that is the title in other words does not replace a listed subtitle either.
+        plan = {"theme": "云溪的湖畔野餐", "title": "云溪湖畔野餐", "subtitle": "阳光下的湖边散步、野餐与划船", "segments": []}
+        self.assertEqual(titles.fix_listed_subtitle(plan, {"云溪"})[0]["subtitle"], "")
+
+    def test_no_made_up_before_and_after(self):
+        self.assertEqual(titles.sequence_words("码头边的最后一顿，告别小城"), ["告别", "最后一顿"])
+        self.assertEqual(titles.sequence_words("站台上的一顿午饭"), [])
+        plan = good_plan()
+        plan["subtitle"] = "临别前的野餐"
+        self.assertIn("“临别”是编的：照片看不出先后和原因，只写看得见的人、动作和东西", self.check(plan))
+
+    def test_a_theme_of_random_shots_is_no_theme(self):
+        self.assertTrue(titles.theme_fields("青石一日随拍", "一段行程")["no_theme"])
+        self.assertFalse(titles.theme_fields("青石湾畔的一顿晚饭", "一件事")["no_theme"])
         self.assertEqual(titles.list_problems("松岭傍晚漫步", "从热闹街市到安静书店的独处时光", {"松岭"}), [])
         for subtitle in ("汉堡、汉诺威与不来梅的旅行记忆",  # a trip's destinations
                          "咖啡、报纸相伴", "黑猫作伴，窗边的慢时光"):
             self.assertEqual(titles.list_problems("标题", subtitle, {"汉堡", "汉诺威", "不来梅"}), [], subtitle)
 
     def test_a_listed_subtitle_gives_way_to_the_main_thread(self):
-        plan = {"theme": "云溪湖畔午后与野餐", "title": "云溪湖畔野餐", "subtitle": "阳光下的湖边散步、野餐与划船", "segments": []}
+        plan = {"theme": "云溪湖畔午后与野餐", "title": "云溪的周末", "subtitle": "阳光下的湖边散步、野餐与划船", "segments": []}
         fixed, notes = titles.fix_listed_subtitle(plan, {"云溪"})
         self.assertEqual(fixed["subtitle"], "云溪湖畔午后与野餐")
         self.assertEqual(notes, ["罗列的副标题换成主线：阳光下的湖边散步、野餐与划船"])
-        for theme in ("无", "云溪湖畔野餐", "湖边、野餐与小船"):  # none, the title again, a list itself
-            self.assertEqual(titles.fix_listed_subtitle({**plan, "theme": theme}, {"云溪"})[1], [], theme)
+        # No usable theme (none, the title again, a list itself): the listed subtitle is left out.
+        for theme in ("无", "云溪的周末", "湖边、野餐与小船"):
+            fixed, notes = titles.fix_listed_subtitle({**plan, "theme": theme}, {"云溪"})
+            self.assertEqual((fixed["subtitle"], notes), ("", ["去掉罗列的副标题：阳光下的湖边散步、野餐与划船"]), theme)
+            # Not on the first try: asked again, the model often writes one that does not list.
+            self.assertEqual(titles.fix_listed_subtitle({**plan, "theme": theme}, {"云溪"}, last=False)[1], [], theme)
+        # A subtitle that does not list is kept as it is.
+        self.assertEqual(titles.fix_listed_subtitle({**plan, "subtitle": "湖边的一个下午"}, {"云溪"})[1], [])
 
     def test_a_count_of_dishes_must_add_up(self):
         self.assertEqual(titles.dish_count_problems("三道菜与一壶茶", ["桌上摆着一笼笼点心", "几碟小菜", "一壶茶"]),

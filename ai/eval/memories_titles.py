@@ -321,6 +321,9 @@ NO_THEME = ("无", "没有", "无主线", "没有主线")
 # ("城市里的平常一天" for a bowl of noodles, a key ring and a bike rack, the story the user meant
 # by 讲不出故事; trial of 12).
 MAINLINES = ("一件事", "一段行程", "一种氛围", "说不出")
+# The enum did not help: in the full run the model never chose 说不出, not even for a dinner, a
+# toy box and a bar stool, and called them a day of random shots (随拍). Such a theme counts as none.
+NO_THEME_WORDS = ("随拍", "随手拍")
 
 PLAN_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["mainline", "theme", "title", "subtitle", "segments"],
@@ -759,17 +762,27 @@ LIST_JOINS = re.compile(r"[与和及、]")
 
 
 # Without 、 the model chained them instead: "从湖边散步到午餐再到划船" (first stories of the
-# full run). 从 A 到 B alone, a way or a change, stays.
-CHAINED = re.compile(r"到[^，。；]{1,12}(?:再到|又到|最后到)")
+# full run). 从 A 到 B alone, a way or a change, stays. A comma before 再到 is still a chain
+# ("从码头看船到街边散步，再到书店里坐坐", replay of the same run).
+CHAINED = re.compile(r"到[^，。；]{1,12}[，,]?(?:再到|又到|最后到)")
 
 
 def list_problems(title, subtitle, places):
     problems = []
     for field, text in (("标题", title), ("副标题", subtitle)):
-        for clause in re.split(r"[，。；：！？,;:]", text if isinstance(text, str) else ""):
-            if CHAINED.search(clause):
-                problems.append(f"{field}“{clause}”把几张照片里的东西逐个列出来了；围绕主线写这组照片的整体")
-                continue
+        text = text if isinstance(text, str) else ""
+        chain = CHAINED.search(text)
+        if chain:
+            problems.append(f"{field}“{text}”把几张照片里的东西逐个列出来了；围绕主线写这组照片的整体")
+        clauses = [c for c in re.split(r"[，,]", text) if c.strip()]
+        if not chain and field == "副标题" and len(clauses) >= 3:
+            # One clause a photo, joined by commas ("海边落日，街角小店，桌上一碗面"): 7 of the
+            # main-thread run's subtitles listed this way, with no 、 for the check below.
+            problems.append(f"{field}“{text}”把几张照片里的东西逐个列出来了；围绕主线写这组照片的整体")
+            continue
+        for clause in re.split(r"[，。；：！？,;:]", text):
+            if chain:
+                break
             if "、" not in clause:
                 continue
             first, _, rest = clause.partition("、")
@@ -943,16 +956,47 @@ def fix_clock_words(plan, key_photos):
     return each_text(plan, fix, "按拍摄时间改正{field}里的时段或餐名")
 
 
-def fix_listed_subtitle(plan, places):
+SAME_FILLER = re.compile(r"[的之与和在了，。、：！？\s]|[一二两三四五六七八九十\d]+\s*年前(?:的今天)?")
+
+
+def same_as_title(title, subtitle):
+    """Whether a subtitle only says the title again ("湖边落日 | 湖边落日时光", "云溪秋日漫步 |
+    云溪的秋日漫步"): one holds the other, or they share most of their characters."""
+    a, b = (SAME_FILLER.sub("", t) if isinstance(t, str) else "" for t in (title, subtitle))
+    if not a or not b:
+        return False
+    if a in b or b in a:
+        return True
+    return len(set(a) & set(b)) >= 0.75 * min(len(set(a)), len(set(b))) and min(len(a), len(b)) >= 4
+
+
+def fix_repeated_subtitle(plan):
+    """A subtitle that says the title again is left out. In the main-thread run 16 of 121 model
+    texts did, counted by hand (the model wrote its theme as the title and again as the subtitle, or the listed
+    subtitle was swapped for a theme that was the title in other words)."""
+    if not isinstance(plan, dict) or not plan.get("subtitle") or not same_as_title(plan.get("title"), plan.get("subtitle")):
+        return plan, []
+    return {**plan, "subtitle": ""}, [f"去掉重复标题的副标题：{plan['subtitle']}"]
+
+
+def fix_listed_subtitle(plan, places, last=True):
     """A subtitle that lists each photo's thing ("阳光下的湖边散步、野餐与划船") is replaced
     by the model's own main thread, which the checks then judge like any subtitle. Asked again,
-    the model listed again (both tries, one of the first stories of the main-thread run)."""
+    the model listed again (both tries, one of the first stories of the main-thread run).
+    When the theme is no use (the title already says it, it lists too, or there is none) the
+    subtitle is left out, on the last try only: in the full run the model put its theme into the
+    title and listed in the subtitle on both tries, and 15 of the 24 stories it lost to the
+    template went that way; asked again, 11 others wrote a subtitle that did not list."""
     if not isinstance(plan, dict):
         return plan, []
     theme, subtitle = plan.get("theme"), plan.get("subtitle")
-    if not isinstance(theme, str) or not isinstance(subtitle, str) or theme.strip() in NO_THEME \
-            or theme == plan.get("title") or not list_problems("", subtitle, places) or list_problems("", theme, places):
+    if not isinstance(subtitle, str) or not list_problems("", subtitle, places):
         return plan, []
+    if not isinstance(theme, str) or theme.strip(" 。，“”\"") in NO_THEME or not theme.strip() \
+            or same_as_title(plan.get("title"), theme) or list_problems("", theme, places):
+        if not last:
+            return plan, []
+        return {**plan, "subtitle": ""}, [f"去掉罗列的副标题：{subtitle}"]
     return {**plan, "subtitle": theme}, [f"罗列的副标题换成主线：{subtitle}"]
 
 
@@ -1191,6 +1235,15 @@ def guessed_words(text):
     return sorted({m.group() for m in GUESSED.finditer(text or "")})
 
 
+# A before-and-after the photos cannot show: a farewell and a "last meal" read into a meal, a
+# platform and a ticket (main-thread run, though the prompt names both as not to be written).
+SEQUENCE = re.compile(r"告别|送别|临别|离别|道别|最后一顿|最后一餐|最后的晚餐")
+
+
+def sequence_words(text):
+    return sorted({m.group() for m in SEQUENCE.finditer(text or "")})
+
+
 # The visible-only prompt now and then adds what is not there ("没有人物和动作").
 NOTHING_THERE = re.compile(r"[，,]?\s*(?:画面中|图中|照片中)?(?:没有|无)(?:人物|人)(?:和动作|或动作)?(?=[。.]?$)")
 
@@ -1406,6 +1459,9 @@ def validate(plan, facts, key_photos, library_names, place_names):
     guessed = guessed_words(text)
     if guessed:
         problems.append(f"“{'”“'.join(guessed)}”是看图猜的：照片看不出人在想什么、为了什么，只写看得见的人、动作和东西")
+    sequence = sequence_words(text)
+    if sequence:
+        problems.append(f"“{'”“'.join(sequence)}”是编的：照片看不出先后和原因，只写看得见的人、动作和东西")
     return problems
 
 
@@ -1600,7 +1656,7 @@ def write_story(facts, key_photos, ask, library_names=(), place_names=(), look=N
     schema = plan_schema(refs)
     attempts, answers, theme, mainline = [], [], None, None
 
-    def finish(answer):
+    def finish(answer, last):
         nonlocal theme, mainline
         parsed = tidy(parse(answer))
         if isinstance(parsed, dict) and isinstance(parsed.get("theme"), str):
@@ -1611,8 +1667,9 @@ def write_story(facts, key_photos, ask, library_names=(), place_names=(), look=N
         plan, clocked = fix_clock_words(plan, key_photos)
         plan, inputs = fix_input_words(plan, key_photos)
         plan, areas = fix_areas(plan, facts, key_photos)
-        plan, listed = fix_listed_subtitle(plan, card_places(facts, key_photos) | set(facts.destinations))
-        areas += listed
+        plan, listed = fix_listed_subtitle(plan, card_places(facts, key_photos) | set(facts.destinations), last)
+        plan, repeated = fix_repeated_subtitle(plan)
+        areas += listed + repeated
         plan, repaired = repair(plan, refs)
         problems = validate(plan, facts, key_photos, set(library_names), set(place_names))
         return plan, worded + named + aged + clocked + inputs + areas + repaired, problems
@@ -1635,7 +1692,7 @@ def write_story(facts, key_photos, ask, library_names=(), place_names=(), look=N
         answer = ask_for(plan_prompt(text, attempts[-1] if attempts else ()))
         if answer is None:
             break
-        plan, repaired, problems = finish(answer)
+        plan, repaired, problems = finish(answer, _round == 1)
         if problems:
             attempts.append(problems)
             continue
@@ -1651,7 +1708,7 @@ def write_story(facts, key_photos, ask, library_names=(), place_names=(), look=N
             answer = ask_for(rewrite_prompt(text, plan, doubts, attempts[-1] if attempt else ()))
             if answer is None:
                 break
-            plan2, repaired2, problems = finish(answer)
+            plan2, repaired2, problems = finish(answer, attempt == 1)
             if not problems:
                 return written(plan2, repaired + repaired2, checked=checks, rewritten=True, before_rewrite=before)
             attempts.append(problems)
@@ -1744,7 +1801,8 @@ def theme_fields(theme, mainline=None):
     if theme is None:
         return {}
     return {"mainline": mainline, "theme": theme,
-            "no_theme": mainline == "说不出" or theme.strip(" 。，“”\"") in NO_THEME or not theme.strip()}
+            "no_theme": mainline == "说不出" or theme.strip(" 。，“”\"") in NO_THEME or not theme.strip()
+            or any(word in theme for word in NO_THEME_WORDS)}
 
 
 # --- blind review (stage 5 hands it to stage 6) ------------------------------
