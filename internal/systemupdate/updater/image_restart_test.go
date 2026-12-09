@@ -1,6 +1,8 @@
 package updater
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -183,5 +185,67 @@ func TestImageRevertDoesNotRetireAnotherBaseWithTheSamePrefix(t *testing.T) {
 	}
 	if got, err := os.ReadFile(other); err != nil || string(got) != "other base" || host.ran("systemctl reboot") {
 		t.Fatalf("unrelated base changed or a restart was requested: file %q, %v, calls %v", got, err, host.calls)
+	}
+}
+
+func TestImageRebootKeepsOnlyCurrentAndRollbackProductLinks(t *testing.T) {
+	s, host := newImageService(t)
+	installBase(t, s, host, "owner")
+	host.boot("1003")
+	if first := runImage(t, s, RequestBoot, ""); first.Current != "1.0.3" || first.Previous != "1.0.1" {
+		t.Fatalf("first installed image = %+v", first)
+	}
+
+	previousContent := filepath.Join(s.Extensions, contentFile("model", "1001"))
+	before, err := os.ReadFile(previousContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host.versions["1005"] = "1.0.5"
+	publish(t, s.Staging, "1005", "1.0.5", "1005", map[string]string{"model": "1005"})
+	runImage(t, s, RequestCheck, "owner")
+	if pending := runImage(t, s, RequestInstall, "owner"); pending.Phase != PhaseRestartPending || pending.Current != "1.0.3" {
+		t.Fatalf("second install before reboot = %+v", pending)
+	}
+	host.boot("1005")
+	host.checking = true
+	if checking := runImage(t, s, RequestBoot, ""); checking.Phase != PhaseRestartPending || checking.Current != "1.0.3" {
+		t.Fatalf("second install before boot health check completes = %+v", checking)
+	}
+	host.checking = false
+	state := runImage(t, s, RequestBoot, "")
+	if state.Phase != PhaseUpToDate || state.Current != "1.0.5" || state.Previous != "1.0.3" ||
+		state.Image.Base != "1005" || state.Image.PreviousBase != "1003" {
+		t.Fatalf("second installed image = %+v, image = %+v", state, state.Image)
+	}
+
+	for _, base := range []string{"1005", "1003"} {
+		from := filepath.Join(s.Products, base)
+		if got := linked(t, from); got != productFile(base) {
+			t.Fatalf("base %s links to %s", base, got)
+		}
+		if got, err := os.ReadFile(from); err != nil || string(got) != "product "+base {
+			t.Fatalf("base %s link contents = %q, %v", base, got, err)
+		}
+	}
+	// Lstat matters: a link to a removed product would be dangling, not gone.
+	if _, err := os.Lstat(filepath.Join(s.Products, "1001")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("obsolete base link was not removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Sysext, productFile("1001"))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("obsolete product was not removed: %v", err)
+	}
+	if got, err := os.ReadFile(previousContent); err != nil || !bytes.Equal(got, before) {
+		t.Fatalf("content shared by the previous release was not retained: %q, %v", got, err)
+	}
+
+	if reverting := runImage(t, s, RequestRevert, "owner"); reverting.Phase != PhaseRestartPending || reverting.Target != "1.0.3" {
+		t.Fatalf("manual rollback did not select the retained release: %+v", reverting)
+	}
+	host.boot("1003")
+	if reverted := runImage(t, s, RequestBoot, ""); reverted.Current != "1.0.3" || reverted.Image.Product != "1003" ||
+		len(reverted.Records) == 0 || reverted.Records[0].Kind != RecordReverted {
+		t.Fatalf("retained release did not boot after rollback: %+v", reverted)
 	}
 }
