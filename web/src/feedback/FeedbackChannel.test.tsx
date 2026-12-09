@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -91,6 +91,70 @@ async function openPanel(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("问题反馈", () => {
+  it.each(["create", "delete"] as const)("keeps a confirmed %s when an older list read arrives", async (action) => {
+    const created = feedbackItem("feedback:new", { text: "提交后不能消失" });
+    const other = feedbackItem("feedback:other", { text: "后续刷新也能读到其他反馈" });
+    let items = [heic];
+    let reads = 0;
+    let oldSignal: AbortSignal | undefined;
+    let release = () => {};
+    const old = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("/api/v1/feedback", async ({ request, response }) => {
+        const snapshot = items;
+        if (++reads === 2) {
+          oldSignal = request.signal;
+          await old;
+        }
+        return response(200).json({ items: snapshot });
+      }),
+      http.post("/api/v1/feedback", ({ response }) => {
+        items = [created, heic];
+        return response(201).json(created);
+      }),
+      http.delete("/api/v1/feedback/{feedbackId}", ({ response }) => {
+        items = [];
+        return response(204).empty();
+      }),
+    );
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    try {
+      await screen.findByRole("button", { name: "问题反馈，1 条待处理" });
+      let panel = await openPanel(user);
+      await waitFor(() => expect(oldSignal).toBeDefined());
+      await user.click(within(panel).getByRole("button", { name: "关闭问题反馈" }));
+      panel = await openPanel(user);
+      expect(reads).toBe(2);
+      expect(oldSignal?.aborted).toBe(false);
+
+      if (action === "create") {
+        await user.type(within(panel).getByLabelText("新反馈内容"), created.text);
+        await user.click(within(panel).getByRole("button", { name: "提交" }));
+        expect(await within(panel).findByText(created.text, shown)).toBeTruthy();
+      } else {
+        const row = within(panel).getByText(heic.text, shown).closest("li") as HTMLElement;
+        await user.click(within(row).getByRole("button", { name: "删除反馈" }));
+        await user.click(within(row).getByRole("button", { name: "删除" }));
+        await waitFor(() => expect(within(panel).queryByText(heic.text, shown)).toBeNull());
+      }
+
+      expect(oldSignal?.aborted).toBe(true);
+      await act(async () => release());
+      if (action === "create") expect(within(panel).getByText(created.text, shown)).toBeTruthy();
+      else expect(within(panel).queryByText(heic.text, shown)).toBeNull();
+
+      items = [...items, other];
+      await user.click(within(panel).getByRole("button", { name: "关闭问题反馈" }));
+      const reopened = await openPanel(user);
+      expect(await within(reopened).findByText(other.text, shown)).toBeTruthy();
+    } finally {
+      release();
+    }
+  });
+
   it("hides its button behind a window on a phone, not on a computer", async () => {
     server.use(...feedbackHandlers(() => []));
     const { rerender } = render(
