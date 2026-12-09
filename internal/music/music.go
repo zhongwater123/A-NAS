@@ -448,8 +448,12 @@ func (s *Service) Sources(ctx context.Context, actor accounts.User) (Sources, er
 	if err != nil {
 		return Sources{}, err
 	}
+	return sourcesInOwnedSpaces(ctx, s.store.db, actor, byID, own)
+}
+
+func sourcesInOwnedSpaces(ctx context.Context, db musicReader, actor accounts.User, byID map[string]accounts.Space, own []accounts.Space) (Sources, error) {
 	var custom bool
-	err = s.store.db.QueryRowContext(ctx, "SELECT custom_sources FROM settings WHERE user_id = ?", actor.ID).Scan(&custom)
+	err := db.QueryRowContext(ctx, "SELECT custom_sources FROM settings WHERE user_id = ?", actor.ID).Scan(&custom)
 	if err != nil && !errors.Is(err, errNoRows) {
 		return Sources{}, err
 	}
@@ -460,7 +464,7 @@ func (s *Service) Sources(ctx context.Context, actor accounts.User) (Sources, er
 		}
 		return result, nil
 	}
-	rows, err := s.store.db.QueryContext(ctx, "SELECT space_id, folder_id, path FROM sources WHERE user_id = ? ORDER BY position", actor.ID)
+	rows, err := db.QueryContext(ctx, "SELECT space_id, folder_id, path FROM sources WHERE user_id = ? ORDER BY position", actor.ID)
 	if err != nil {
 		return Sources{}, err
 	}
@@ -487,11 +491,15 @@ func (s *Service) scopes(ctx context.Context, actor accounts.User) ([]scope, err
 	if err != nil {
 		return nil, err
 	}
+	return scopesFromSources(sources), nil
+}
+
+func scopesFromSources(sources Sources) []scope {
 	var scopes []scope
 	for _, source := range sources.Items {
 		scopes = append(scopes, scope{SpaceID: source.SpaceID, Path: source.Path})
 	}
-	return normalizeScopes(scopes), nil
+	return normalizeScopes(scopes)
 }
 
 func normalizeScopes(scopes []scope) []scope {
@@ -677,8 +685,9 @@ type Playlist struct {
 }
 
 const (
-	maxPlaylistName   = 80
-	maxPlaylistTracks = 5000
+	maxPlaylistName        = 80
+	maxPlaylistTracks      = 5000
+	playlistTrackBatchSize = 250
 )
 
 func (s *Service) Playlists(ctx context.Context, actor accounts.User) ([]Playlist, error) {
@@ -710,12 +719,7 @@ WHERE p.user_id = ? ORDER BY p.created_at, p.id, t.position`, actor.ID)
 	return items, rows.Err()
 }
 
-type playlistReader interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func requirePlaylist(ctx context.Context, db playlistReader, actor accounts.User, id string) error {
+func requirePlaylist(ctx context.Context, db musicReader, actor accounts.User, id string) error {
 	var present bool
 	if err := db.QueryRowContext(ctx, "SELECT 1 FROM playlists WHERE id = ? AND user_id = ?", id, actor.ID).Scan(&present); errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
@@ -724,7 +728,7 @@ func requirePlaylist(ctx context.Context, db playlistReader, actor accounts.User
 	}
 }
 
-func readPlaylist(ctx context.Context, db playlistReader, actor accounts.User, id string) (Playlist, error) {
+func readPlaylist(ctx context.Context, db musicReader, actor accounts.User, id string) (Playlist, error) {
 	var item Playlist
 	var created, updated string
 	err := db.QueryRowContext(ctx, "SELECT id, name, created_at, updated_at FROM playlists WHERE id = ? AND user_id = ?", id, actor.ID).
@@ -852,7 +856,7 @@ func (s *Service) UpdatePlaylist(ctx context.Context, actor accounts.User, id st
 }
 
 // playlistTail reads the size and last position of an owned playlist.
-func playlistTail(ctx context.Context, db playlistReader, actor accounts.User, id string) (count, last int, err error) {
+func playlistTail(ctx context.Context, db musicReader, actor accounts.User, id string) (count, last int, err error) {
 	err = db.QueryRowContext(ctx, `
 SELECT COUNT(t.position), COALESCE(MAX(t.position), -1)
 FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist_id = p.id
@@ -872,10 +876,11 @@ func (s *Service) AddToPlaylist(ctx context.Context, actor accounts.User, id str
 	if len(trackIDs) == 0 || len(trackIDs) > maxPlaylistTracks-count || !validTrackIDs(trackIDs) {
 		return Playlist{}, ErrInvalid
 	}
-	for _, trackID := range trackIDs {
-		if _, err := s.visibleTrack(ctx, actor, trackID); err != nil {
-			return Playlist{}, err
-		}
+	// Account spaces use another store. Read them before opening the music
+	// transaction, then read its configured sources and indexed tracks together.
+	byID, own, err := s.ownSpaces(ctx, actor)
+	if err != nil {
+		return Playlist{}, err
 	}
 	tx, err := s.store.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -883,13 +888,20 @@ func (s *Service) AddToPlaylist(ctx context.Context, actor accounts.User, id str
 	}
 	defer tx.Rollback()
 	// Recheck ownership and derive the append position and capacity inside
-	// the write transaction. The library checks above can overlap another edit.
+	// the write transaction. Listing account spaces can overlap another edit.
 	count, last, err := playlistTail(ctx, tx, actor, id)
 	if err != nil {
 		return Playlist{}, err
 	}
 	if len(trackIDs) > maxPlaylistTracks-count {
 		return Playlist{}, ErrInvalid
+	}
+	sources, err := sourcesInOwnedSpaces(ctx, tx, actor, byID, own)
+	if err != nil {
+		return Playlist{}, err
+	}
+	if err := requireTracksInScopes(ctx, tx, scopesFromSources(sources), trackIDs); err != nil {
+		return Playlist{}, err
 	}
 	if err := insertPlaylistTracks(ctx, tx, id, last+1, trackIDs); err != nil {
 		return Playlist{}, err
@@ -903,12 +915,11 @@ func (s *Service) AddToPlaylist(ctx context.Context, actor accounts.User, id str
 func insertPlaylistTracks(ctx context.Context, tx execer, id string, start int, trackIDs []string) error {
 	// Stay below SQLite's historical 999 bound parameters, even with
 	// the three values per track. The caller's transaction is all-or-nothing.
-	const batchSize = 250
 	if len(trackIDs) == 0 {
 		return nil
 	}
-	args := make([]any, 0, min(len(trackIDs), batchSize)*3)
-	for batch := range slices.Chunk(trackIDs, batchSize) {
+	args := make([]any, 0, min(len(trackIDs), playlistTrackBatchSize)*3)
+	for batch := range slices.Chunk(trackIDs, playlistTrackBatchSize) {
 		args = args[:0]
 		for i, trackID := range batch {
 			args = append(args, id, start+i, trackID)

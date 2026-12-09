@@ -168,3 +168,96 @@ WHEN NEW.track_id = 'synthetic:reject' BEGIN SELECT RAISE(ABORT, 'fixture failur
 		t.Fatalf("partially saved playlist = %+v, err=%v", saved, err)
 	}
 }
+
+func seedPlaylistLibrary(t testing.TB, s *Service, spaceID, dir string, count int) []string {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	ids := make([]string, count)
+	for i := range ids {
+		id := fmt.Sprintf("%s:%s:%04d", spaceID, dir, i)
+		ids[i] = id
+		if err := s.store.upsert(ctx, tx, row{ID: id, SpaceID: spaceID, Dir: dir, Name: id + ".mp3", DurationState: "done"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+func TestPlaylistAppendKeepsScopeAndChecksTheWholeBatch(t *testing.T) {
+	s := newPlaylistTestService(t, playlistTestSpaces(func(context.Context, accounts.User) ([]accounts.Space, error) {
+		return []accounts.Space{
+			{ID: "shared-folder", Kind: accounts.SpaceKindShared},
+			{ID: "viewed-private", Kind: accounts.SpaceKindPrivate, Viewing: &accounts.ViewingAccess{}},
+		}, nil
+	}))
+	ctx := t.Context()
+	actor := accounts.User{ID: "synthetic-owner"}
+	within := seedPlaylistLibrary(t, s, "shared-folder", "Music/Live", 520)
+	neighbor := seedPlaylistLibrary(t, s, "shared-folder", "Music-static", 1)[0]
+	viewed := seedPlaylistLibrary(t, s, "viewed-private", "Music", 1)[0]
+	for _, sql := range []string{
+		"INSERT INTO settings(user_id, custom_sources) VALUES('synthetic-owner',1)",
+		"INSERT INTO sources(user_id, position, space_id, folder_id, path) VALUES('synthetic-owner',0,'shared-folder','fixture','Music')",
+		"INSERT INTO sources(user_id, position, space_id, folder_id, path) VALUES('synthetic-owner',1,'viewed-private','fixture','Music')",
+	} {
+		if _, err := s.store.db.ExecContext(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := s.CreatePlaylist(ctx, actor, "Scopes", []string{"existing-track"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, blocked := range []string{neighbor, viewed, "missing-track"} {
+		input := append(slices.Clone(within), blocked)
+		if _, err := s.AddToPlaylist(ctx, actor, p.ID, input); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("unexpected result for out-of-scope track: %v", err)
+		}
+		after, err := readPlaylist(ctx, s.store.db, actor, p.ID)
+		if err != nil || !slices.Equal(after.TrackIDs, p.TrackIDs) || !after.UpdatedAt.Equal(p.UpdatedAt) {
+			t.Fatalf("partially appended playlist: tracks=%d, err=%v", len(after.TrackIDs), err)
+		}
+	}
+	input := append(slices.Clone(within), within[0], within[300], within[0])
+	got, err := s.AddToPlaylist(ctx, actor, p.ID, input)
+	if err != nil || !slices.Equal(got.TrackIDs, append(slices.Clone(p.TrackIDs), input...)) {
+		t.Fatalf("append changed order or lost a repeated track: tracks=%d, err=%v", len(got.TrackIDs), err)
+	}
+}
+
+func BenchmarkAppendTracksToPlaylist(b *testing.B) {
+	for _, n := range []int{1, 50, 500} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			s := newPlaylistTestService(b, playlistTestSpaces(func(context.Context, accounts.User) ([]accounts.Space, error) {
+				return []accounts.Space{{ID: "shared", Kind: accounts.SpaceKindShared}}, nil
+			}))
+			ids := seedPlaylistLibrary(b, s, "shared", "Music", n)
+			actor := accounts.User{ID: "synthetic-owner"}
+			p, err := s.CreatePlaylist(b.Context(), actor, "Library", nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				result, err := s.AddToPlaylist(b.Context(), actor, p.ID, ids)
+				if err != nil || !slices.Equal(result.TrackIDs, ids) {
+					b.Fatalf("appended %d tracks, err=%v", len(result.TrackIDs), err)
+				}
+				b.StopTimer()
+				empty := []string{}
+				if _, err := s.UpdatePlaylist(b.Context(), actor, p.ID, PlaylistChange{TrackIDs: &empty}); err != nil {
+					b.Fatal(err)
+				}
+				b.StartTimer()
+			}
+		})
+	}
+}
