@@ -1183,6 +1183,16 @@ def meal_count_problems(text, key_photos):
     return problems
 
 
+def fix_meal_count(plan, key_photos):
+    """"一日三餐" / "三餐" that the photos cannot count becomes "美食" (the owner: "写成美食就行");
+    the model wrote it again on both tries. A count with a noun after it ("两顿好饭") is left to validate."""
+    def fix(text):
+        if not meal_count_problems(text, key_photos):
+            return text
+        return re.sub(r"一日三餐|[两二三四五六2-6]\s*餐(?![厅馆桌具盘巾食])", "美食", text)
+    return each_text(plan, fix, "{field}里数不出来的几顿饭换成“美食”")
+
+
 # Owner review 2026-12-09: a plane crossing the sky became the story's own flight; the owner only
 # photographed the sky. Flying or sailing is the photographer's only when a description puts
 # someone on board.
@@ -1830,7 +1840,8 @@ def write_story(facts, key_photos, ask, library_names=(), place_names=(), look=N
         plan, utensils = fix_utensils(plan)
         plan, christmas = fix_bare_christmas(plan, facts, key_photos)
         plan, lines = fix_repeated_lines(plan)
-        areas += listed + repeated + utensils + christmas + lines
+        plan, meals = fix_meal_count(plan, key_photos)
+        areas += listed + repeated + utensils + christmas + lines + meals
         plan, repaired = repair(plan, refs)
         problems = validate(plan, facts, key_photos, set(library_names), set(place_names))
         return plan, worded + named + aged + clocked + inputs + areas + repaired, problems
