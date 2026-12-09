@@ -29,6 +29,7 @@ import argparse
 import base64
 import csv
 import dataclasses
+import difflib
 import hashlib
 import json
 import math
@@ -377,7 +378,8 @@ PLAN_RULES = (f"为下面这组照片的回忆写标题和故事线。只输出 
               "人在想什么、为了什么做事，照片里看不出来，不要写；只写看得见的动作和东西（坐在电脑前、倚着栏杆）。"
               "每段的 line 只写一张照片里看得到的内容，不要把不同照片里的人和景拼进同一句。"
               "地名和画面写在一起时，用那张照片自己的地点，不要把一张照片的地点安到另一张照片的内容上。"
-              "节日名（圣诞、春节、中秋……）只在卡片日期就是那个节日时才写，照片里有节日装饰不等于那天过节。"
+              "节日名（圣诞、春节、中秋……）只在卡片日期就是那个节日时才写，照片里有节日装饰不等于那天过节，写看得见的装饰（圣诞树、花环）。"
+              "写吃的就写是什么食物（面、火锅、蛋糕），不写勺子、筷子这些餐具。"
               "标题和副标题都不写几月几日，日期会单独显示；国家只能用卡片里写的。")
 
 
@@ -389,6 +391,14 @@ def card(facts, key_photos, template):
         lines.append(f"距今：{facts.today.year - facts.start.year} 年")
     place = place_phrase(facts)
     if place:
+        # Owner review 2026-12-09: most photos in one district, all key photos in another;
+        # the card's one place over descriptions all naming the other read as a mismatch.
+        elsewhere = [name for name in dict.fromkeys(
+            found.group(1) for found in (PHOTO_PLACE.match(photo.caption or "") for photo in key_photos) if found)
+            if name != place]
+        if elsewhere and not any(PHOTO_PLACE.match(photo.caption or "") and PHOTO_PLACE.match(photo.caption).group(1) == place
+                                 for photo in key_photos):
+            place = "、".join([place, *elsewhere])
         lines.append(f"地点：{place}")
     if facts.destinations:
         if len(facts.destination_days) == len(facts.destinations):
@@ -979,6 +989,71 @@ def fix_repeated_subtitle(plan):
     return {**plan, "subtitle": ""}, [f"去掉重复标题的副标题：{plan['subtitle']}"]
 
 
+# Owner review of 2026-12-09: a bowl of noodles "with a spoon" twice in one person's stories;
+# what was eaten is the point, not the spoon. The descriptions name the spoon, the model copies it.
+UTENSIL = r"(?:勺子|汤勺|汤匙|调羹|筷子|叉子|刀叉|餐具|碗筷)"
+UTENSILS = re.compile(UTENSIL)
+UTENSIL_TAIL = re.compile(r"[，,、]?(?:配有|配着|配上|配|摆着|放着|附带|附|带着|带|加上|加|和|与|及)"
+                          r"(?:[一两几]?[把双副只个套])?" + UTENSIL)
+UTENSIL_HEAD = re.compile(UTENSIL + r"(?:和|与|及|、)")
+
+
+def fix_utensils(plan):
+    """"一碗馄饨配勺子" becomes "一碗馄饨"; a utensil left anywhere else is a problem for validate."""
+    return each_text(plan, lambda text: UTENSIL_HEAD.sub("", UTENSIL_TAIL.sub("", text)), "去掉{field}里的餐具")
+
+
+def utensil_problems(text):
+    return [f"“{word}”是餐具；写吃的是什么（面、火锅），不写勺子筷子这些餐具"
+            for word in sorted(set(UTENSILS.findall(text)))]
+
+
+# Christmas trees in late November: the model wrote "<town>街头圣诞" on both tries and the
+# story fell back to the template (owner review, 2026-12-09). A bare 圣诞 outside the
+# Christmas window, when a description shows the decoration, becomes the decoration.
+BARE_CHRISTMAS = re.compile(r"圣诞(?!树|灯|帽|袜|老人|装饰|布置|橱窗|市集|集市|小镇|氛围|气氛|元素|主题|花环|礼物|雪人"
+                            r"|节|夜|日|前夜|前夕|假期|当天)")
+CHRISTMAS_DECORATIONS = ("圣诞树", "圣诞装饰", "圣诞灯")
+
+
+def fix_bare_christmas(plan, facts, key_photos):
+    seen = " ".join(photo.caption or "" for photo in key_photos)
+    decoration = next((word for word in CHRISTMAS_DECORATIONS if word in seen), None)
+    if not decoration or not holiday_problems("圣诞", facts.start, facts.end):
+        return plan, []
+    return each_text(plan, lambda text: BARE_CHRISTMAS.sub(decoration, text), "{field}里的“圣诞”换成看得见的装饰")
+
+
+REPEAT_FILLER = re.compile(r"继续|仍然|依然|还在|又|再|也|还|仍")
+
+
+def same_line(before, line):
+    """Near-identical once 继续/又 are taken out: one holds the other, or difflib's ratio is
+    at least 0.85 ("湖边看日落" / "湖边看日出" is 0.8 and stays)."""
+    a, b = (SAME_FILLER.sub("", REPEAT_FILLER.sub("", t)) for t in (before, line))
+    if not a or not b:
+        return False
+    return a in b or b in a or difflib.SequenceMatcher(None, a, b).ratio() >= 0.85
+
+
+def fix_repeated_lines(plan):
+    """A line that says the line before it again ("骑着单车穿过湖边小路" / "骑着单车继续穿过
+    湖边小路"; owner review 2026-12-09: two near-identical photos in a row) is left empty;
+    the photo still plays."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("segments"), list):
+        return plan, []
+    notes, segments, before = [], [], None
+    for segment in plan["segments"]:
+        line = segment.get("line") if isinstance(segment, dict) else None
+        if isinstance(line, str) and line and before and same_line(before, line):
+            notes.append(f"去掉和上一段重复的一句：{line}")
+            segment = {**segment, "line": ""}
+        else:
+            before = line if isinstance(line, str) and line else before
+        segments.append(segment)
+    return {**plan, "segments": segments}, notes
+
+
 def fix_listed_subtitle(plan, places, last=True):
     """A subtitle that lists each photo's thing ("阳光下的湖边散步、野餐与划船") is replaced
     by the model's own main thread, which the checks then judge like any subtitle. Asked again,
@@ -1173,7 +1248,7 @@ def holiday_problems(text, start, end):
     for pattern, windows in HOLIDAYS:
         match = pattern.search(text)
         if match and not any(in_window((d.month, d.day), w) for d in days for w in windows):
-            problems.append(f"“{match.group()}”和日期对不上；节日名只在那天就是那个节日时才写")
+            problems.append(f"“{match.group()}”和日期对不上；节日名只在那天就是那个节日时才写，只是装饰就写看得见的装饰（圣诞树、花环）")
     return problems
 
 
@@ -1414,6 +1489,7 @@ def validate(plan, facts, key_photos, library_names, place_names):
     problems += animal_count_problems(text, [photo.caption for photo in key_photos if photo.caption])
     problems += background_problems(text, [photo.caption for photo in key_photos if photo.caption])
     problems += dish_count_problems(text, [photo.caption for photo in key_photos if photo.caption])
+    problems += utensil_problems(text)
     problems += list_problems(title, subtitle, card_places(facts, key_photos) | set(facts.destinations))
     problems += shop_name_problems(text, [photo.caption for photo in key_photos if photo.caption])
     problems += time_problems(text, [photo.caption for photo in key_photos if photo.caption], clock_times(key_photos))
@@ -1669,7 +1745,10 @@ def write_story(facts, key_photos, ask, library_names=(), place_names=(), look=N
         plan, areas = fix_areas(plan, facts, key_photos)
         plan, listed = fix_listed_subtitle(plan, card_places(facts, key_photos) | set(facts.destinations), last)
         plan, repeated = fix_repeated_subtitle(plan)
-        areas += listed + repeated
+        plan, utensils = fix_utensils(plan)
+        plan, christmas = fix_bare_christmas(plan, facts, key_photos)
+        plan, lines = fix_repeated_lines(plan)
+        areas += listed + repeated + utensils + christmas + lines
         plan, repaired = repair(plan, refs)
         problems = validate(plan, facts, key_photos, set(library_names), set(place_names))
         return plan, worded + named + aged + clocked + inputs + areas + repaired, problems

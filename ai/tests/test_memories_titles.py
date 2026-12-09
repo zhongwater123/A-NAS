@@ -151,6 +151,14 @@ class CardTest(unittest.TestCase):
         dated = titles.card(story, KEYS, ("2023 年 5 月 3 日", "10 张"))
         self.assertNotIn("参考标题", dated)
 
+    def test_the_card_names_where_the_key_photos_are(self):
+        # Owner review 2026-12-09: most photos in one district, the key photos in another.
+        story = facts(cities=[("松岭", 6), ("云溪", 3)], located=9)
+        below = [KeyPhoto(f"p{n}", f"k{n}", datetime(2023, 5, 3, 19), None, caption=f"5 月 3 日，云溪；街头的灯火 {n}") for n in (1, 2)]
+        self.assertIn("地点：松岭、云溪\n", titles.card(story, below, titles.template_title(story)))
+        mixed = below + [KeyPhoto("p3", "k3", datetime(2023, 5, 3, 20), None, caption="5 月 3 日，松岭；高处看夜景")]
+        self.assertIn("地点：松岭\n", titles.card(story, mixed, titles.template_title(story)))
+
     def test_card_withholds_offensive_words_from_the_photo(self):
         # Stage 6: the description quoted a magazine cover, and the story copied it.
         story = facts(cities=[("波特兰", 6)], located=6)
@@ -259,6 +267,47 @@ class ValidateTest(unittest.TestCase):
         plan["subtitle"] = "临别前的野餐"
         self.assertIn("“临别”是编的：照片看不出先后和原因，只写看得见的人、动作和东西", self.check(plan))
 
+    def test_food_not_the_spoon(self):
+        # Owner review 2026-12-09: what was eaten is the point, not the spoon or the chopsticks.
+        plan = {"title": "云溪小馆", "subtitle": "", "segments": [
+            {"photos": ["p1"], "line": "桌上一碗馄饨配勺子", "weight": 3},
+            {"photos": ["p2"], "line": "筷子和一锅热汤", "weight": 3},
+            {"photos": ["p3"], "line": "桌上一盘饺子，配着一双筷子", "weight": 3}]}
+        fixed, notes = titles.fix_utensils(plan)
+        self.assertEqual([s["line"] for s in fixed["segments"]], ["桌上一碗馄饨", "一锅热汤", "桌上一盘饺子"])
+        self.assertEqual(len(notes), 3)
+        self.assertEqual(titles.utensil_problems("勺子里的汤"), ["“勺子”是餐具；写吃的是什么（面、火锅），不写勺子筷子这些餐具"])
+        self.assertEqual(titles.utensil_problems("一碗面"), [])
+        plan = good_plan()
+        plan["title"] = "小明的筷子"
+        self.assertIn("“筷子”是餐具；写吃的是什么（面、火锅），不写勺子筷子这些餐具", self.check(plan))
+
+    def test_a_christmas_tree_in_november_is_a_tree(self):
+        story = facts(start=datetime(2023, 11, 20, 19), end=datetime(2023, 11, 20, 21))
+        photos = [KeyPhoto("p1", "k1", datetime(2023, 11, 20, 19), None, caption="11 月 20 日，云溪；广场中央立着一棵挂满铃铛的圣诞树")]
+        plan = {"title": "云溪广场的圣诞", "subtitle": "圣诞氛围里的夜晚", "segments": [{"photos": ["p1"], "line": "圣诞节的广场", "weight": 5}]}
+        fixed, notes = titles.fix_bare_christmas(plan, story, photos)
+        self.assertEqual(fixed["title"], "云溪广场的圣诞树")
+        self.assertEqual(fixed["subtitle"], "圣诞氛围里的夜晚")
+        self.assertEqual(fixed["segments"][0]["line"], "圣诞节的广场")  # the day itself: left to validate
+        self.assertEqual(len(notes), 1)
+        # In the Christmas window, or with no tree in the descriptions, nothing changes.
+        december = facts(start=datetime(2023, 12, 24, 19), end=datetime(2023, 12, 24, 21))
+        self.assertEqual(titles.fix_bare_christmas(plan, december, photos), (plan, []))
+        bare = [KeyPhoto("p1", "k1", datetime(2023, 11, 20, 19), None, caption="广场上人来人往")]
+        self.assertEqual(titles.fix_bare_christmas(plan, story, bare), (plan, []))
+
+    def test_a_line_that_says_the_line_before_again_is_left_empty(self):
+        plan = {"title": "白鹭夜骑", "subtitle": "", "segments": [
+            {"photos": ["p1"], "line": "骑着单车穿过湖边小路", "weight": 5},
+            {"photos": ["p2"], "line": "骑着单车继续穿过湖边小路", "weight": 4},
+            {"photos": ["p3"], "line": "湖边看日落", "weight": 4},
+            {"photos": ["p4"], "line": "湖边看日出", "weight": 4}]}
+        fixed, notes = titles.fix_repeated_lines(plan)
+        self.assertEqual([s["line"] for s in fixed["segments"]], ["骑着单车穿过湖边小路", "", "湖边看日落", "湖边看日出"])
+        self.assertEqual(notes, ["去掉和上一段重复的一句：骑着单车继续穿过湖边小路"])
+        self.assertEqual([s["photos"] for s in fixed["segments"]], [["p1"], ["p2"], ["p3"], ["p4"]])  # every photo still plays
+
     def test_a_theme_of_random_shots_is_no_theme(self):
         self.assertTrue(titles.theme_fields("青石一日随拍", "一段行程")["no_theme"])
         self.assertFalse(titles.theme_fields("青石湾畔的一顿晚饭", "一件事")["no_theme"])
@@ -334,7 +383,7 @@ class ValidateTest(unittest.TestCase):
     def test_a_holiday_only_on_its_dates(self):
         plan = good_plan()
         plan["title"] = "那年冬天的圣诞夜"  # the story is 2023-05-03
-        self.assertIn("“圣诞夜”和日期对不上；节日名只在那天就是那个节日时才写", self.check(plan))
+        self.assertIn("“圣诞夜”和日期对不上；节日名只在那天就是那个节日时才写，只是装饰就写看得见的装饰（圣诞树、花环）", self.check(plan))
         plan["title"] = "圣诞树下的五一"  # a Christmas tree is no Christmas; 5 月 3 日 is in 五一
         self.assertEqual(self.check(plan), [])
         christmas = facts(start=datetime(2022, 12, 24, 20), end=datetime(2022, 12, 25, 1))
