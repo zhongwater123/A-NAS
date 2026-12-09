@@ -285,16 +285,33 @@ func (s *Service) visibleVideo(ctx context.Context, actor accounts.User, id stri
 // Video describes one film, episode or other video for its detail page and
 // the player.
 func (s *Service) Video(ctx context.Context, actor accounts.User, id string) (VideoDetail, error) {
-	if _, _, err := s.visibleVideo(ctx, actor, id); err != nil {
+	selected, _, err := s.visibleVideo(ctx, actor, id)
+	if err != nil {
 		return VideoDetail{}, err
 	}
-	c, err := s.loadCatalog(ctx, actor)
+	scope := catalogSelection{videoID: id}
+	if selected.Kind == TypeEpisode {
+		scope.showID = selected.ShowID
+	}
+	c, err := s.loadCatalogSelection(ctx, actor, scope)
 	if err != nil {
 		return VideoDetail{}, err
 	}
 	video, ok := c.videos[id]
 	if !ok {
 		return VideoDetail{}, ErrNotFound
+	}
+	// A concurrent scan can reclassify the selected video after we chose
+	// which show to load. Use the catalog of all visible titles in that case.
+	if video.Kind == TypeEpisode && video.ShowID != scope.showID {
+		c, err = s.loadCatalog(ctx, actor)
+		if err != nil {
+			return VideoDetail{}, err
+		}
+		video, ok = c.videos[id]
+		if !ok {
+			return VideoDetail{}, ErrNotFound
+		}
 	}
 	detail := VideoDetail{
 		Title: c.videoTitle(video), Plot: video.Plot, ProbeState: video.ProbeState, Collection: video.Collection,
@@ -499,7 +516,7 @@ func containerLabel(format, name string) string {
 
 // Show describes a show with its seasons and episodes.
 func (s *Service) Show(ctx context.Context, actor accounts.User, id string) (ShowDetail, error) {
-	c, err := s.loadCatalog(ctx, actor)
+	c, err := s.loadCatalogSelection(ctx, actor, catalogSelection{showID: id})
 	if err != nil {
 		return ShowDetail{}, err
 	}
