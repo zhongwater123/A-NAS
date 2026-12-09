@@ -644,8 +644,9 @@ static wl_secs_t cycle(const cfg_t *c)
         bool part = wl_use_partial(PARTIAL_ON, reply.partial, old != NULL, s_st.dirty);
         if (old && !part) ESP_LOGW(TAG, "屏上贴过东西（dirty=1），改全刷");
         done = part ? "part" : "full";
-        /* 刷之前先记脏，新图存进图槽才清零：中途断电或存图失败，下次服务端全刷，不拿错的旧图去局刷（只有局刷版要） */
-        if (PARTIAL_ON) s_st.dirty = true;
+        /* 刷之前先记脏，新图存进图槽才清零：中途断电或存图失败，下次带 dirty=1 去问，服务端让它全刷，
+         * 不会因为编号没变就把刷了一半的屏留着，局刷版也不会拿错的旧图去局刷 */
+        s_st.dirty = true;
         save_state();   /* 两版都存一次：刷屏时被切电，hist 里这次就停在 draw */
         if (draw(part ? old : NULL, s_img, WL_FULL_RECT)) {
             s_st.bar = false;   /* 整屏重画过，底条没了，不管下面存图成不成 */
@@ -797,7 +798,7 @@ void app_main(void)
     step("nvs");
     if (nvs_flash_init() != ESP_OK) {
         /* 不自动擦：擦了配置就没了。重新运行 provision.py 会整块重写 nvs。 */
-        give_up("nvs 打不开：重新运行 firmware/tools/provision.py 写配置");
+        give_up("nvs 打不开：重新运行 provision.py 写配置");
     }
     load_state();
     if (crash[0]) strlcpy(s_st.fail, crash, sizeof(s_st.fail));
@@ -812,7 +813,7 @@ void app_main(void)
 
     static cfg_t cfg;
     if (!load_cfg(&cfg)) {
-        give_up("还没有设备配置：运行 firmware/tools/provision.py 写入 Wi-Fi、服务端地址和令牌");
+        give_up("还没有设备配置：运行 provision.py 写入 Wi-Fi、服务端地址和令牌");
     }
     s_img = heap_caps_malloc(WL_EPD_BYTES, MALLOC_CAP_8BIT);
     s_bar = heap_caps_malloc(WL_BAR_BYTES, MALLOC_CAP_8BIT);

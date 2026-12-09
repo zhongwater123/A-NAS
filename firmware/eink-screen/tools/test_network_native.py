@@ -37,6 +37,14 @@ with tempfile.TemporaryDirectory(prefix='eink-wake-native-') as d:
   str(NATIVE/'wake_test.c'),str(MAIN/'wake_logic.c'),str(MAIN/'slot_store.c'),'-o',str(exe)],check=True)
  subprocess.run([str(exe)],check=True)
 
+# 两个手写二进制解码（nvs 小状态、Flash 图槽）的 fuzz 测试：固定种子，带 AddressSanitizer 查越界读写
+with tempfile.TemporaryDirectory(prefix='eink-fuzz-native-') as d:
+ exe=Path(d)/'decoder-fuzz'
+ subprocess.run([CC,'-std=c11','-g','-O1','-Wall','-Werror',*STRICT,'-fsanitize=address,undefined','-fno-sanitize-recover=all',
+  '-fno-omit-frame-pointer','-I'+str(MAIN),
+  str(NATIVE/'decoder_fuzz.c'),str(MAIN/'wake_logic.c'),str(MAIN/'slot_store.c'),'-o',str(exe)],check=True)
+ subprocess.run([str(exe)],check=True)
+
 # 与家庭服务共用的设备接口样例（internal/eink/testdata/device/）：固件和 Go 两边读同一份
 with tempfile.TemporaryDirectory(prefix='eink-contract-native-') as d:
  exe=Path(d)/'contract-tests'
