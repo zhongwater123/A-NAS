@@ -228,6 +228,59 @@ describe("TrashPanel", () => {
     expect(await screen.findByText("已永久删除“旧方案”")).toBeTruthy();
   });
 
+  it("shows a shared page trashed again in a refresh started after restoration", async () => {
+    serve([plan]);
+    const store = workspaceStore();
+    const page = workspacePage("page_1", "需求文档", [version(1)]);
+    const trashed = { page, deletedBy: reader, deletedAt: at(-day) };
+    store.trash = [trashed];
+    server.use(...workspaceHandlers(store));
+    let signalRead = () => {};
+    let releaseRead = () => {};
+    const started = new Promise<void>((resolve) => (signalRead = resolve));
+    const held = new Promise<void>((resolve) => (releaseRead = resolve));
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/workspace/trash", async ({ response }) => {
+        const items = store.trash.map(({ page, deletedBy, deletedAt }) => ({
+          id: page.id,
+          title: page.title,
+          createdBy: page.createdBy,
+          deletedBy,
+          deletedAt,
+          purgeAt: at(29 * day),
+          versions: page.latest.version,
+          sizeBytes: page.versions[0].size,
+        }));
+        if (++reads === 2) {
+          signalRead();
+          await held;
+        }
+        return response(200).json({ items });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<Bin workspace />);
+    const restore = await screen.findByRole("button", { name: "恢复 需求文档" });
+    const refresh = screen.getByRole("button", { name: "刷新" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    try {
+      await user.click(refresh);
+      await started;
+      await user.click(restore);
+      expect(await screen.findByText("已恢复“需求文档”到 共享工作区")).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole("button", { name: "恢复 需求文档" })).toBeNull());
+    } finally {
+      releaseRead();
+    }
+    await waitFor(() => expect(refresh).toBeEnabled());
+    expect(screen.queryByRole("button", { name: "恢复 需求文档" })).toBeNull();
+
+    store.trash = [trashed];
+    await user.click(refresh);
+    expect(await screen.findByRole("button", { name: "恢复 需求文档" })).toBeTruthy();
+  });
+
   it("lists the files when the shared pages cannot be read", async () => {
     serve([plan]);
     server.use(
@@ -421,6 +474,53 @@ describe("TrashPanel", () => {
     );
     // A folder that is gone cannot be opened.
     expect(within(row("笔记.txt")).queryByRole("button", { name: /在文件管理中打开/ })).toBeNull();
+  });
+
+  it("does not put a restored item back when an earlier refresh arrives late", async () => {
+    let current = [plan, photos];
+    const { restores } = serve(
+      () => current,
+      (id, body) => {
+        current = current.filter((entry) => entry.id !== id);
+        return restoredAs(plan, body.name);
+      },
+    );
+    let signalRead = () => {};
+    let releaseRead = () => {};
+    const started = new Promise<void>((resolve) => (signalRead = resolve));
+    const held = new Promise<void>((resolve) => (releaseRead = resolve));
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/trash", async ({ response }) => {
+        reads += 1;
+        if (reads !== 2) return response(200).json({ items: current });
+        current = [...current, orphan];
+        const snapshot = current;
+        signalRead();
+        await held;
+        return response(200).json({ items: snapshot });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<Bin />);
+    const restore = await screen.findByRole("button", { name: "恢复 计划.docx" });
+    const refresh = screen.getByRole("button", { name: "刷新" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    try {
+      await user.click(refresh);
+      await started;
+      await user.click(restore);
+      expect(await screen.findByText("已恢复“计划.docx”到 个人空间 / 文档 / 项目")).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole("button", { name: "恢复 计划.docx" })).toBeNull());
+    } finally {
+      releaseRead();
+    }
+
+    // The rest of the refresh is useful: it brings in the other new item.
+    await screen.findByRole("button", { name: "恢复 笔记.txt" });
+    expect(screen.queryByRole("button", { name: "恢复 计划.docx" })).toBeNull();
+    expect(restores).toHaveLength(1);
+    expect(reads).toBe(2);
   });
 
   it("says beforehand that an item whose folder is gone goes to the space root", async () => {
