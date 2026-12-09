@@ -77,3 +77,33 @@ func TestUnreadCountsTheSharesWithNewsForEachMember(t *testing.T) {
 	want(carol, 0, 0)
 	want(sender, 0, 1)
 }
+
+func TestUnreadCountsOnlyTheCallersConversation(t *testing.T) {
+	s, clock := setup(t, &testBackend{})
+	ctx := context.Background()
+	v := publish(t, s)
+
+	// Bob has opened the share and read the note. Carol's reply should
+	// count for the sender, not change Bob's unread count.
+	if _, err := s.Get(ctx, bob, v.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkRead(ctx, bob, v.ID, bob.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SendMessage(ctx, carol, v.ID, carol.ID, "reply-other", "收到"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(u User, want UnreadCounts) {
+		t.Helper()
+		if got, err := s.Unread(ctx, u); err != nil || got != want {
+			t.Fatalf("%s: unread = %+v, %v; want %+v", u.ID, got, err, want)
+		}
+	}
+	check(bob, UnreadCounts{})
+	check(sender, UnreadCounts{Sent: 1})
+	// Expiry ends the share's availability but does not read the reply.
+	clock.Advance(v.ExpiresAt.Sub(clock.Now()))
+	check(bob, UnreadCounts{})
+	check(sender, UnreadCounts{Sent: 1})
+}
