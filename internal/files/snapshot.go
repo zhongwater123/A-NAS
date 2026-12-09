@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -517,12 +516,14 @@ func (s *Service) SearchSnapshots(ctx context.Context, actor accounts.User, spac
 	if query == "" || utf8.RuneCountInString(query) > 100 {
 		return nil, false, ErrInvalidQuery
 	}
+	// Rank exact names before applying the history and path limits, so
+	// a full filename is not displaced by earlier partial matches.
 	rows, err := s.store.db.QueryContext(ctx, `
 SELECT e.id, e.name, e.kind, e.size_bytes, e.modified_at, e.backend_key, s.id, s.name, s.origin, s.created_at
 FROM snapshot_entries e JOIN snapshots s ON s.id = e.snapshot_id
 WHERE s.space_id = ? AND e.name LIKE ? ESCAPE '\'
-ORDER BY e.backend_key, s.created_at DESC
-LIMIT ?`, spaceID, "%"+likeEscaper.Replace(query)+"%", snapshotSearchRows+1)
+ORDER BY (e.name = ? COLLATE NOCASE) DESC, e.backend_key, s.created_at DESC
+LIMIT ?`, spaceID, "%"+likeEscaper.Replace(query)+"%", query, snapshotSearchRows+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -559,11 +560,6 @@ LIMIT ?`, spaceID, "%"+likeEscaper.Replace(query)+"%", snapshotSearchRows+1)
 	if err := s.markLiveSnapshotMatches(ctx, spaceID, matches, byPath); err != nil {
 		return nil, false, err
 	}
-	// Exact names first; otherwise the order of their paths.
-	folded := strings.ToLower(query)
-	sort.SliceStable(matches, func(left, right int) bool {
-		return strings.ToLower(matches[left].Name) == folded && strings.ToLower(matches[right].Name) != folded
-	})
 	return matches, truncated, nil
 }
 
