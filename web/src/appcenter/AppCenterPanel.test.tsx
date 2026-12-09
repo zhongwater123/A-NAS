@@ -65,7 +65,7 @@ function catalog(memos: Partial<CatalogApp> = {}): CatalogApp[] {
 // The panel polls; a visibility change asks it to read the list right away.
 async function refresh() {
   await act(async () => {
-    document.dispatchEvent(new Event("visibilitychange"));
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
   });
 }
 
@@ -80,6 +80,143 @@ afterEach(() => {
 });
 
 describe("AppCenterPanel", () => {
+  it("lets a slow install status read finish across multiple poll intervals", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reads: AbortSignal[] = [];
+    server.use(
+      http.get("/api/v1/apps", async ({ request, response }) => {
+        reads.push(request.signal);
+        if (reads.length === 1)
+          return response(200).json({
+            dataSource: "simulated",
+            apps: [app("memos", { state: "installing", job: job() })],
+          });
+        await slow;
+        return response(200).json({
+          dataSource: "simulated",
+          apps: [app("memos", { state: "installed", total: 1, running: 1 })],
+        });
+      }),
+    );
+    const { unmount } = render(<AppCenterPanel />);
+    try {
+      await screen.findByLabelText("有任务进行中");
+      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      await waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+      // A real container agent can need longer than the busy cadence.
+      await act(async () => vi.advanceTimersByTimeAsync(4_500));
+      await refresh();
+      expect(reads).toHaveLength(2);
+      expect(reads[1].aborted).toBe(false);
+      release();
+      expect(await screen.findByRole("button", { name: "Memos，已安装" })).toBeTruthy();
+      expect(screen.queryByLabelText("有任务进行中")).toBeNull();
+    } finally {
+      release();
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("pauses hidden polling, recovers on return, and stops reads when closed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let visible = true;
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => (visible ? "visible" : "hidden"));
+    const hidden = Object.getOwnPropertyDescriptor(document, "hidden")!;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => !visible });
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reads: AbortSignal[] = [];
+    server.use(
+      http.get("/api/v1/apps", async ({ request, response }) => {
+        reads.push(request.signal);
+        if (reads.length === 2) return response(503).json(apiError("apps_unavailable"));
+        if (reads.length === 4) await slow;
+        return response(200).json({ dataSource: "simulated", apps: catalog() });
+      }),
+    );
+    const { unmount } = render(<AppCenterPanel />);
+    try {
+      await screen.findByRole("button", { name: "Memos，可安装" });
+      visible = false;
+      await refresh();
+      await act(async () => vi.advanceTimersByTimeAsync(25_000));
+      expect(reads).toHaveLength(1);
+      visible = true;
+      await refresh();
+      expect(await screen.findByText("连接中断，正在显示上次读取的应用状态")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Memos，可安装" })).toBeTruthy();
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      await waitFor(() => expect(screen.queryByText("连接中断，正在显示上次读取的应用状态")).toBeNull());
+      expect(reads).toHaveLength(3);
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      await waitFor(() => expect(reads).toHaveLength(4));
+      unmount();
+      expect(reads[3].aborted).toBe(true);
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(reads).toHaveLength(4);
+    } finally {
+      release();
+      unmount();
+      visibility.mockRestore();
+      Object.defineProperty(document, "hidden", hidden);
+      vi.useRealTimers();
+    }
+  });
+
+  it("replaces a pre-install read after the server accepts the install", async () => {
+    let memos = app("memos");
+    const started = job();
+    const posts = serve(
+      () => [memos],
+      () => {
+        memos = { ...memos, state: "installing", job: started };
+        return started;
+      },
+    );
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    let oldSignal: AbortSignal | undefined;
+    server.use(
+      http.get("/api/v1/apps", async ({ request, response }) => {
+        const current = memos;
+        if (++reads === 2) {
+          oldSignal = request.signal;
+          await slow;
+        }
+        return response(200).json({ dataSource: "simulated", apps: [current] });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<AppCenterPanel />);
+    try {
+      await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+      const confirm = await screen.findByRole("button", { name: "确认安装" });
+      await refresh();
+      await waitFor(() => expect(oldSignal).toBeDefined());
+      expect(oldSignal?.aborted).toBe(false);
+      await user.click(confirm);
+      const progress = await screen.findByRole("dialog", { name: "安装进度" });
+      expect(await within(progress).findByText(/Memos/)).toBeTruthy();
+      await waitFor(() => expect(oldSignal?.aborted).toBe(true));
+      expect(posts).toEqual(["/api/v1/apps/memos/install"]);
+      expect(screen.getByLabelText("有任务进行中")).toBeTruthy();
+    } finally {
+      release();
+    }
+  });
+
   it("browses A-NAS categories and ranks search matches by where they match", async () => {
     serve(() => [
       app("memos", { tagline: "轻量笔记", description: "也能同步到手机" }),
