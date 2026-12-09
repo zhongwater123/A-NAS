@@ -66,6 +66,8 @@ for package in a-nas a-nas-host a-nas-console a-nas-assistant-trial a-nas-montag
 done
 # shellcheck source=lib/content.sh
 . "$repo/scripts/lib/content.sh"
+# shellcheck source=lib/deb-metadata.sh
+. "$repo/scripts/lib/deb-metadata.sh"
 # shellcheck source=lib/assistant-units.sh
 . "$repo/scripts/lib/assistant-units.sh"
 
@@ -89,6 +91,7 @@ build() {
   arch=$(sed -n 's/^Architecture: //p' "$root/DEBIAN/control")
   deb=$out/${package}_${version}_$arch.deb
   find "$root" -type d -exec chmod 0755 {} +
+  deb_add_installed_size "$root"
   dpkg-deb --root-owner-group -Zxz --build "$root" "$deb" >/dev/null
   echo "$package $version"
 }

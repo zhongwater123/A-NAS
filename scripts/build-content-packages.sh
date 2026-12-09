@@ -57,6 +57,8 @@ content=$(cd "$2" && pwd)
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=lib/content.sh
 . "$repo/scripts/lib/content.sh"
+# shellcheck source=lib/deb-metadata.sh
+. "$repo/scripts/lib/deb-metadata.sh"
 
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct 2>/dev/null || echo 0)}
 export SOURCE_DATE_EPOCH
@@ -89,6 +91,7 @@ package() {
   find "$root" -type d -exec chmod 0755 {} +
   chmod 0644 "$root/DEBIAN/control" "$root/usr/share/doc/$name/copyright"
   [[ -z "$scripts" ]] || install -m 0755 "$scripts"/* "$root/DEBIAN/"
+  deb_add_installed_size "$root"
   # Models and runtimes are mostly compressed already; zstd at its default
   # level costs little time for what it saves.
   dpkg-deb --root-owner-group -Zzstd --build "$root" "$deb.partial" >/dev/null

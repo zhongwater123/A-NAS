@@ -44,6 +44,8 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=lib/signing.sh
 . "$repo_root/scripts/lib/signing.sh"
+# shellcheck source=lib/deb-metadata.sh
+. "$repo_root/scripts/lib/deb-metadata.sh"
 
 # fingerprint GNUPGHOME: the primary key's fingerprint; fails without one.
 fingerprint() {
@@ -96,6 +98,7 @@ case "${1:-}" in
       >"$root/usr/share/doc/a-nas-archive-keyring/copyright"
     chmod 0644 "$root/DEBIAN/control" "$root/usr/share/keyrings/a-nas-archive-keyring.pgp" \
       "$root/usr/share/doc/a-nas-archive-keyring"/*
+    deb_add_installed_size "$root"
     SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$repo_root" log -1 --format=%ct 2>/dev/null || echo 0)} \
       dpkg-deb --root-owner-group -Zxz --build "$root" "$out/a-nas-archive-keyring_${version}_all.deb" >/dev/null
     echo "a-nas-archive-keyring $version"
