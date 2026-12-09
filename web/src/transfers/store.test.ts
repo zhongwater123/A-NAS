@@ -65,6 +65,7 @@ const file = (name: string, size = 10, lastModified = 1_760_000_000_000) =>
 let listed: Transfer[];
 let calls: Array<{ path: string; method: string }>;
 let store: TransferStore;
+let attachRefresh: Promise<void>;
 
 beforeEach(() => {
   // The clock stands still unless a test moves it, so speeds come out exact.
@@ -77,7 +78,10 @@ beforeEach(() => {
   calls = transfers.sent;
   server.use(...transfers.handlers);
   store = new TransferStore();
+  const refresh = vi.spyOn(store, "refresh");
   store.attach("user:alice");
+  attachRefresh = refresh.mock.results[0].value;
+  refresh.mockRestore();
 });
 
 afterEach(() => {
@@ -481,16 +485,22 @@ describe("the upload queue", () => {
       createdAt: "2026-10-13T08:00:00Z",
       updatedAt: "2026-10-13T08:00:00Z",
     });
+    // The attach request must not see the next sample at the initial time.
+    await attachRefresh;
     listed = [download(0, "pending")];
     await store.refresh();
-    listed = [download(30_000_000, "running")];
-    await vi.advanceTimersByTimeAsync(1500);
-    await store.refresh();
+
+    const polls = vi.spyOn(store, "refresh");
+    const nextSample = async (item: Transfer, call: number) => {
+      listed = [item];
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(polls).toHaveBeenCalledTimes(call);
+      await polls.mock.results[call - 1].value;
+    };
+    await nextSample(download(30_000_000, "running"), 1);
     expect(store.getSnapshot().rates.download).toBe(20_000_000);
     // A download finishing between two polls still counts.
-    listed = [download(100_000_000, "completed")];
-    await vi.advanceTimersByTimeAsync(1500);
-    await store.refresh();
+    await nextSample(download(100_000_000, "completed"), 2);
     expect(store.getSnapshot().rates.download).toBeGreaterThan(30_000_000);
   });
 
