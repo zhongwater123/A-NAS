@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 )
 
 // scope is the part of a space one reconciliation pass covers (#167):
@@ -216,6 +217,10 @@ func below(relative string) (from, to string) {
 // where a later pass keeps its ID; a shallow pass moves the rows below an
 // unplaced folder along with it, since it does not cover them.
 func dropMissing(ctx context.Context, q queryer, spaceID string, sc scope, known map[uint64]knownRow, seen map[uint64]struct{}) (bool, error) {
+	if sc.whole() {
+		return deleteMissing(ctx, q, known, seen)
+	}
+
 	var missing []knownRow
 	for inode, row := range known {
 		if _, ok := seen[inode]; !ok {
@@ -225,24 +230,52 @@ func dropMissing(ctx context.Context, q queryer, spaceID string, sc scope, known
 	sort.Slice(missing, func(i, j int) bool { return missing[i].relativePath < missing[j].relativePath })
 	wrote := false
 	for _, row := range missing {
-		switch {
-		case sc.whole():
-			if _, err := q.ExecContext(ctx, "DELETE FROM entries WHERE id = ?", row.id); err != nil {
-				return wrote, err
-			}
-		case strings.HasPrefix(row.relativePath, unplacedPrefix):
+		if strings.HasPrefix(row.relativePath, unplacedPrefix) {
 			continue
-		default:
-			if _, err := q.ExecContext(ctx, "UPDATE entries SET relative_path = ? WHERE id = ?", unplacedPath(row.id), row.id); err != nil {
+		}
+		if _, err := q.ExecContext(ctx, "UPDATE entries SET relative_path = ? WHERE id = ?", unplacedPath(row.id), row.id); err != nil {
+			return wrote, err
+		}
+		if sc.shallow && row.kind == EntryKindDirectory {
+			if err := movePrefix(ctx, q, spaceID, row.relativePath, unplacedPath(row.id)); err != nil {
 				return wrote, err
-			}
-			if sc.shallow && row.kind == EntryKindDirectory {
-				if err := movePrefix(ctx, q, spaceID, row.relativePath, unplacedPath(row.id)); err != nil {
-					return wrote, err
-				}
 			}
 		}
 		wrote = true
+	}
+	return wrote, nil
+}
+
+// Only a whole-space pass can prove entries are gone. Its deletes are by
+// ID and independent of path order; partial passes still unplace parents
+// and descendants in order. All batches use the same scan transaction.
+func deleteMissing(ctx context.Context, q queryer, known map[uint64]knownRow, seen map[uint64]struct{}) (bool, error) {
+	const batchSize = 256
+	var ids []any
+	wrote := false
+	flush := func() error {
+		_, err := q.ExecContext(ctx, "DELETE FROM entries WHERE id IN ("+sqlitedb.Placeholders(len(ids))+")", ids...)
+		if err == nil {
+			wrote = true
+			ids = ids[:0]
+		}
+		return err
+	}
+	for inode, row := range known {
+		if _, ok := seen[inode]; ok {
+			continue
+		}
+		ids = append(ids, row.id)
+		if len(ids) == batchSize {
+			if err := flush(); err != nil {
+				return wrote, err
+			}
+		}
+	}
+	if len(ids) > 0 {
+		if err := flush(); err != nil {
+			return wrote, err
+		}
 	}
 	return wrote, nil
 }
