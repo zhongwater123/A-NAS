@@ -97,7 +97,25 @@ func takeRequest(store Store, notBefore time.Time) (Request, bool, error) {
 type execCommands struct{}
 
 func (execCommands) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, name, args...)
+	if name == "apt-cache" && len(args) == 3 && args[0] == "--no-all-versions" && args[1] == "show" {
+		return metadataCommandOutput(cmd)
+	}
+	return cmd.CombinedOutput()
+}
+
+// A successful metadata query can still emit warnings on stderr. They
+// are diagnostic messages, not part of the control stanza on stdout.
+func metadataCommandOutput(cmd *exec.Cmd) ([]byte, error) {
+	out, err := cmd.Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+		if len(out) > 0 && out[len(out)-1] != '\n' {
+			out = append(out, '\n')
+		}
+		out = append(out, exitErr.Stderr...)
+	}
+	return out, err
 }
 
 func freeBytes(path string) (int64, error) {

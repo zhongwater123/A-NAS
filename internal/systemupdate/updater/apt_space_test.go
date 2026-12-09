@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"slices"
 	"strconv"
 	"testing"
@@ -106,7 +107,7 @@ func (h *aptMixedCapacityHost) Run(ctx context.Context, name string, args ...str
 			}
 			return []byte(control), nil
 		case modelForCapacityProbe + ":all=1":
-			return fmt.Appendf(nil, "Package: %s\nVersion: 1\nArchitecture: all\nInstalled-Size: %d\n", modelForCapacityProbe, h.modelKiB), nil
+			return fmt.Appendf(nil, "Package: %s\nVersion: 1\nArchitecture: all\nInstalled-Size:\t%d\n", modelForCapacityProbe, h.modelKiB), nil
 		}
 	}
 	return h.fakeHost.Run(ctx, name, args...)
@@ -214,21 +215,47 @@ func TestAptSizeMetadataOnlyAnOmittedSizeIsCompatible(t *testing.T) {
 	const query = "apt-cache --no-all-versions show candidate:all=1"
 	for _, c := range []struct {
 		name, output         string
+		wantKiB              int64
 		wantKnown, wantError bool
 	}{
-		{"old package omits estimate", identity, false, false},
-		{"real zero", identity + "Installed-Size: 0\n", true, false},
-		{"broken metadata", identity + "Installed-Size: -1\n", false, true},
-		{"wrong package or arch", "Package: candidate\nVersion: 1\nArchitecture: i386\n", false, true},
-		{"mixed records", identity + "\n" + identity, false, true},
+		{"old package omits estimate", identity, 0, false, false},
+		{"real zero", identity + "Installed-Size: 0\n", 0, true, false},
+		{"lowercase, tabs and leading/trailing whitespace", "package:candidate\r\nversion:\t1\r\narchitecture: all \r\ninstalled-size:\t 3145728 \t\r\n", 3145728, true, false},
+		{"folded description is not a size", identity + "Description: a model\n Installed-Size: would-be description text\n", 0, false, false},
+		{"empty size is not missing", identity + "Installed-Size:\t\n", 0, false, true},
+		{"broken metadata", identity + "Installed-Size: -1\n", 0, false, true},
+		{"duplicate size with different case", identity + "Installed-Size: 1\ninstalled-size: 2\n", 0, false, true},
+		{"overflow", identity + "Installed-Size: 9223372036854775808\n", 0, false, true},
+		{"wrong package or arch", "Package: candidate\nVersion: 1\nArchitecture: i386\n", 0, false, true},
+		{"mixed records", identity + "\n" + identity, 0, false, true},
+		{"size outside its stanza", identity + "\nInstalled-Size: 1\n", 0, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := &Service{Commands: answering{Commands: newFakeHost(), answers: map[string]answer{
 				query: {c.output, nil},
 			}}}
-			_, known, err := s.aptInstalledKiB(t.Context(), "candidate", "1", "all")
-			if known != c.wantKnown || (err != nil) != c.wantError {
-				t.Fatalf("known=%t, err=%v; want known=%t, error=%t", known, err, c.wantKnown, c.wantError)
+			kib, known, err := s.aptInstalledKiB(t.Context(), "candidate", "1", "all")
+			if kib != c.wantKiB || known != c.wantKnown || (err != nil) != c.wantError {
+				t.Fatalf("size=%d, known=%t, err=%v; want size=%d, known=%t, error=%t", kib, known, err, c.wantKiB, c.wantKnown, c.wantError)
+			}
+		})
+	}
+}
+
+func TestMetadataCommandOutputSeparatesSuccessfulWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name, exit, want string
+		wantError        bool
+	}{
+		{"success", "0", "Package: fixture", false},
+		{"failure", "1", "Package: fixture\nW: diagnostic", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "sh", "-c",
+				`printf 'Package: fixture'; printf 'W: diagnostic' >&2; exit "$1"`, "apt-fixture", tc.exit)
+			got, err := metadataCommandOutput(cmd)
+			if string(got) != tc.want || (err != nil) != tc.wantError {
+				t.Fatalf("output = %q, err = %v; want %q, error=%t", got, err, tc.want, tc.wantError)
 			}
 		})
 	}

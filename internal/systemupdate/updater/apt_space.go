@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net/textproto"
 	"regexp"
 	"strconv"
 	"strings"
@@ -67,34 +69,38 @@ func (s *Service) aptInstalledKiB(ctx context.Context, name, version, arch strin
 	if err != nil {
 		return 0, false, fmt.Errorf("cannot read apt metadata for %s: %s", key, lastLines(string(output), 3))
 	}
-	var fields = map[string]string{}
-	lines := bufio.NewScanner(bytes.NewReader(output))
-	for lines.Scan() {
-		if field, value, ok := strings.Cut(lines.Text(), ": "); ok {
-			switch field {
-			case "Package", "Version", "Architecture", "Installed-Size":
-				if _, exists := fields[field]; exists {
-					return 0, false, fmt.Errorf("multiple apt metadata records for %s", key)
-				}
-				fields[field] = value
-			}
-		}
+	// apt-cache show emits a Debian control stanza. Reuse the standard
+	// RFC822-style header reader for case-insensitive fields, horizontal
+	// whitespace, continuation lines, and duplicate field detection.
+	reader := bufio.NewReader(io.MultiReader(bytes.NewReader(output), strings.NewReader("\n\n")))
+	fields, err := textproto.NewReader(reader).ReadMIMEHeader()
+	if err != nil {
+		return 0, false, fmt.Errorf("invalid apt metadata for %s: %w", key, err)
 	}
-	if err := lines.Err(); err != nil {
+	remainder, err := io.ReadAll(reader)
+	if err != nil {
 		return 0, false, err
 	}
-	if fields["Package"] != name || fields["Version"] != version || fields["Architecture"] != arch {
+	if len(bytes.TrimSpace(remainder)) != 0 {
+		return 0, false, fmt.Errorf("multiple apt metadata records for %s", key)
+	}
+	for _, field := range []string{"Package", "Version", "Architecture", "Installed-Size"} {
+		if len(fields.Values(field)) > 1 {
+			return 0, false, fmt.Errorf("duplicate apt metadata field %s for %s", field, key)
+		}
+	}
+	if fields.Get("Package") != name || fields.Get("Version") != version || fields.Get("Architecture") != arch {
 		return 0, false, fmt.Errorf("apt did not return matching metadata for %s", key)
 	}
-	raw, ok := fields["Installed-Size"]
-	if !ok {
+	sizes := fields.Values("Installed-Size")
+	if len(sizes) == 0 {
 		return 0, false, nil // valid legacy package; the field is optional
 	}
-	size, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || size < 0 {
+	size, err := strconv.ParseUint(sizes[0], 10, 63)
+	if err != nil {
 		return 0, false, fmt.Errorf("invalid Installed-Size for %s", key)
 	}
-	return size, true, nil
+	return int64(size), true, nil
 }
 
 func (s *Service) aptEnoughSpace(ctx context.Context, state *State, packages []string, files []download, reinstall bool, problemCode string) bool {
