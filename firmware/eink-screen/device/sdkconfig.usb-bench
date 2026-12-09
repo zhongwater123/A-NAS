@@ -1,0 +1,2 @@
+# USB 常在线调试版，另用编译目录（见 CMakeLists.txt）。
+CONFIG_EINK_USB_BENCH=y

@@ -21,7 +21,7 @@
 - 温湿度、屏自己的一句话调屏（由 VNAS 代替）、访客模式、局部刷新：先不上。
 - 屏上的操作：除了短按电源键（立刻刷新），屏上没有别的操作；屏不显示个人的事，也不能处理待办。
 - 单据、邮件来的待办：[#503](https://github.com/zhongwater123/A-NAS/issues/503) 的后续步骤。
-- 屏的固件、硬件与供电：在仓库外（原型的 `firmware/`，ESP32-S3 加 7.5 寸 800×480 黑白屏）；这里只定 NAS 与屏之间的接口。
+- 屏的硬件与供电：这里只定 NAS 与屏之间的接口。屏是 ESP32-S3 加 3.97 寸 800×480 黑白屏，固件、烧写与联网的前提见[墨水屏固件](../../firmware/eink-screen/README.md)。
 - HTTPS：局域网仍是明文 HTTP（[ADR 0012](../adr/0012-serve-the-web-desktop-on-the-lan-over-http-through-caddy.md)），家庭局域网版有 HTTPS 以后再换（[决定](../decisions/2026-11-09-home-network-first.md)）。
 - 设置页的样子在实现的 PR 里给出，先按下面的行为验收。
 
@@ -150,7 +150,7 @@
   - “今天”一页：第一行与件数、昨天的说法（一件写名字、多件或医疗只写件数、忽略的不算、今早重新打开的仍算昨天办完）、节气表每年 24 个且顺序对、7:00–9:00 放这一页并在 9:00 整换回；
   - 设备令牌：只存哈希、只显示一次、移除即 `401`、只能调三条接口、带 `Origin` 拒绝。
 - 画面基准：几组固定输入画出的 1 位图编号固定，改版式时一起更新。
-- 跨进程接缝：屏的固件与设备接口两边读同一份[样例](../../internal/eink/testdata/device/README.md)（固件 0.2.5 的查询串、两种回答的 JSON、整屏与底条的字节格式），见[跨进程契约](../development/testing.md#跨进程契约)。NAS 这边由出图、设备接口与接口契约的测试读；固件在仓库外，原型的 `firmware/tests/native/contract_test.c` 读同一份。
+- 跨进程接缝：屏的固件与设备接口两边读同一份[样例](../../internal/eink/testdata/device/README.md)（固件 0.2.5 的查询串、两种回答的 JSON、整屏与底条的字节格式），见[跨进程契约](../development/testing.md#跨进程契约)。NAS 这边由出图、设备接口与接口契约的测试读；固件一侧由 [`firmware/eink-screen/tests/native/contract_test.c`](../../firmware/eink-screen/tests/native/contract_test.c) 读同一份。
 - 实机：在实验 NAS 上配对一块真屏，按验收手册走一遍：待办上屏、夜里不刷、短按刷新、移除后贴底条。
 
 ## 关联

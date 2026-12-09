@@ -44,3 +44,8 @@ web/src/*.generated.ts text eol=lf linguist-generated=true
 *.pdf binary
 # Shared with the e-ink firmware byte for byte (internal/eink/testdata/device/README.md).
 internal/eink/testdata/device/** -text
+
+# Firmware images flashed to the e-ink screens (firmware/eink-screen/release/).
+*.bin binary
+# Upstream driver sources copied byte for byte; VENDOR.md records their SHA-256.
+firmware/eink-screen/device/components/*/upstream/** -text

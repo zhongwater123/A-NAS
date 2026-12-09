@@ -1,0 +1,23 @@
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# 日志走芯片自带的 USB（插上就是 COM5），和出厂程序一样
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# 屏幕驱动里有大量 1ms 的等待；默认 100Hz 的节拍下 vTaskDelay(1ms) 等于不等
+CONFIG_FREERTOS_HZ=1000
+# 主任务里要做 HTTP 请求和 JSON 解析，默认 3584 字节的栈不够宽裕
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+# 阶段 3：任务看门狗盯住主任务，单步卡住 30 秒就重启（重启原因和卡在哪一步下次上报）。
+# 0.2.11：原来是 12 秒。热点时通时断时，一次 HTTPS 请求会超过 12 秒（TLS 握手每等一次数据最多 10 秒，要等好几次），
+# 看门狗重启后下一次还要歇一个周期（12-07 实测两次）。现在比整次醒来的 27 秒上限（main.c 的 guard）长：
+# 网络卡住由 guard 按普通失败收尾；看门狗只兜底 guard 管不了的，比如全刷时屏幕 BUSY 卡死。
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
+CONFIG_ESP_TASK_WDT_PANIC=y
+# 0.2.6：服务端地址可以是 https://（A-NAS 的手机直连热点只给 HTTPS）。用 ESP-IDF 自带的公共根证书包（完整包）校验服务端证书；
+# 这几项本来就是默认值，写明是为了不被改掉。绝不打开 ESP_TLS_INSECURE / SKIP_SERVER_CERT_VERIFY：令牌在请求头里。
+CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
+# 不查证书有效期：醒来时时钟芯片的时间可能不对（没校准时是 2000 年），要等问完服务端才按 server_time 校准
+# CONFIG_MBEDTLS_HAVE_TIME_DATE is not set

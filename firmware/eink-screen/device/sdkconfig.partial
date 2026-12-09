@@ -1,0 +1,2 @@
+# 局刷测试版在 sdkconfig.defaults 之外多读的这一份（见 CMakeLists.txt）
+CONFIG_EINK_PARTIAL=y
