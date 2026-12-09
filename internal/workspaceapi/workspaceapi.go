@@ -344,7 +344,7 @@ func (h *handler) page(w http.ResponseWriter, r *http.Request, _ workspace.Calle
 	if !query.Has("historyKey") {
 		historyKey = ""
 	}
-	httpjson.Write(w, http.StatusOK, presentPage{Page: page, Presence: presenceOf(h.store.Presence(), page.ID), HistoryKey: historyKey})
+	httpjson.Write(w, http.StatusOK, presentPage{Page: page, Presence: h.store.PresenceForPage(page.ID), HistoryKey: historyKey})
 }
 
 func (h *handler) renamePage(w http.ResponseWriter, r *http.Request, caller workspace.Caller) {
@@ -359,7 +359,7 @@ func (h *handler) renamePage(w http.ResponseWriter, r *http.Request, caller work
 		h.fail(w, r, err)
 		return
 	}
-	httpjson.Write(w, http.StatusOK, presentSummary{page, presenceOf(h.store.Presence(), page.ID)})
+	httpjson.Write(w, http.StatusOK, presentSummary{page, h.store.PresenceForPage(page.ID)})
 }
 
 func (h *handler) deletePage(w http.ResponseWriter, r *http.Request, caller workspace.Caller) {
@@ -385,7 +385,7 @@ func (h *handler) restorePage(w http.ResponseWriter, r *http.Request, caller wor
 		h.fail(w, r, err)
 		return
 	}
-	httpjson.Write(w, http.StatusOK, presentSummary{page, presenceOf(h.store.Presence(), page.ID)})
+	httpjson.Write(w, http.StatusOK, presentSummary{page, h.store.PresenceForPage(page.ID)})
 }
 
 func (h *handler) purgePage(w http.ResponseWriter, r *http.Request, caller workspace.Caller) {

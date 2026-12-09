@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -516,6 +517,53 @@ func TestPresenceShowsWhoHasAPageOpenAndWhoseAgentIsAtWork(t *testing.T) {
 	}
 	if gone, ok := f.store.Presence()[page.ID]; ok {
 		t.Fatalf("a deleted page is still open: %+v", gone)
+	}
+}
+
+func TestPagePresenceKeepsOnlyThatPagesViewersAndAgents(t *testing.T) {
+	f := newFixture(t)
+	const target, other = "page_target", "page_other"
+	opened := *f.now
+	f.open(f.alice, "first", target, 1, true)
+	*f.now = f.now.Add(time.Second)
+	f.open(f.bob, "phone", target, 2, true)
+	*f.now = f.now.Add(time.Second)
+	f.open(f.alice, "latest", target, 3, true)
+	f.open(f.alice, "separate", other, 4, true)
+	stale := workspace.Caller{Actor: f.admin, Via: claude("agent:old")}
+	f.store.AgentWorking(stale, target, 1, workspace.AgentRead)
+	// Approach tab expiry and refresh the tabs still in use without
+	// discarding the oldest active opening time.
+	*f.now = f.now.Add(workspace.ViewingLife - 3*time.Second)
+	f.open(f.alice, "first", target, 1, false)
+	f.open(f.alice, "latest", target, 3, false)
+	f.open(f.alice, "separate", other, 4, false)
+	f.closeTab(f.bob.AccountID, "phone")
+	*f.now = f.now.Add(time.Second)
+	f.store.AgentWorking(workspace.Caller{Actor: f.alice, Via: claude("agent:other")}, other, 4, workspace.AgentRead)
+	f.store.AgentWorking(workspace.Caller{Actor: f.bob, Via: claude("agent:here")}, target, 3, workspace.AgentDownload)
+
+	got := f.store.PresenceForPage(target)
+	all := f.store.Presence()
+	if !reflect.DeepEqual(got, all[target]) {
+		t.Fatalf("page presence = %+v, want %+v", got, all[target])
+	}
+	if len(got.Viewers) != 1 || got.Viewers[0].Member.ID != f.alice.AccountID ||
+		got.Viewers[0].Version != 3 || !got.Viewers[0].Since.Equal(opened) {
+		t.Fatalf("the last focused version and first remaining opening must agree: %+v", got.Viewers)
+	}
+	if len(got.Agents) != 2 || got.Agents[0].Member.ID != f.bob.AccountID ||
+		got.Agents[0].Action != workspace.AgentDownload || len(all[other].Agents) != 1 {
+		t.Fatalf("target agents = %+v, other = %+v", got.Agents, all[other].Agents)
+	}
+
+	*f.now = f.now.Add(workspace.AgentLife)
+	expired := f.store.PresenceForPage(target)
+	if expired.Viewers == nil || len(expired.Viewers) != 0 || expired.Agents == nil || len(expired.Agents) != 0 {
+		t.Fatalf("expired presence must still encode empty arrays: %+v", expired)
+	}
+	if after := f.store.Presence(); len(after) != 0 {
+		t.Fatalf("the all-pages list still has expired records: %+v", after)
 	}
 }
 
