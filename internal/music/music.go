@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -709,29 +710,26 @@ WHERE p.user_id = ? ORDER BY p.created_at, p.id, t.position`, actor.ID)
 	return items, rows.Err()
 }
 
-func (s *Service) playlistTracks(ctx context.Context, id string) ([]string, error) {
-	rows, err := s.store.db.QueryContext(ctx, "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position", id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ids := []string{}
-	for rows.Next() {
-		var trackID string
-		if err := rows.Scan(&trackID); err != nil {
-			return nil, err
-		}
-		ids = append(ids, trackID)
-	}
-	return ids, rows.Err()
+type playlistReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func (s *Service) playlist(ctx context.Context, actor accounts.User, id string) (Playlist, error) {
+func requirePlaylist(ctx context.Context, db playlistReader, actor accounts.User, id string) error {
+	var present bool
+	if err := db.QueryRowContext(ctx, "SELECT 1 FROM playlists WHERE id = ? AND user_id = ?", id, actor.ID).Scan(&present); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else {
+		return err
+	}
+}
+
+func readPlaylist(ctx context.Context, db playlistReader, actor accounts.User, id string) (Playlist, error) {
 	var item Playlist
 	var created, updated string
-	err := s.store.db.QueryRowContext(ctx, "SELECT id, name, created_at, updated_at FROM playlists WHERE id = ? AND user_id = ?", id, actor.ID).
+	err := db.QueryRowContext(ctx, "SELECT id, name, created_at, updated_at FROM playlists WHERE id = ? AND user_id = ?", id, actor.ID).
 		Scan(&item.ID, &item.Name, &created, &updated)
-	if errors.Is(err, errNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Playlist{}, ErrNotFound
 	}
 	if err != nil {
@@ -739,8 +737,36 @@ func (s *Service) playlist(ctx context.Context, actor accounts.User, id string) 
 	}
 	item.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
 	item.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
-	item.TrackIDs, err = s.playlistTracks(ctx, id)
-	return item, err
+	rows, err := db.QueryContext(ctx, "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position", id)
+	if err != nil {
+		return Playlist{}, err
+	}
+	defer rows.Close()
+	item.TrackIDs = []string{}
+	for rows.Next() {
+		var trackID string
+		if err := rows.Scan(&trackID); err != nil {
+			return Playlist{}, err
+		}
+		item.TrackIDs = append(item.TrackIDs, trackID)
+	}
+	if err := rows.Err(); err != nil {
+		return Playlist{}, err
+	}
+	return item, nil
+}
+
+// finishPlaylist reads this transaction's result, not a later edit that
+// might commit as soon as this one releases the connection.
+func finishPlaylist(ctx context.Context, tx *sql.Tx, actor accounts.User, id string) (Playlist, error) {
+	item, err := readPlaylist(ctx, tx, actor, id)
+	if err != nil {
+		return Playlist{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Playlist{}, err
+	}
+	return item, nil
 }
 
 func playlistName(name string) (string, error) {
@@ -781,10 +807,7 @@ func (s *Service) CreatePlaylist(ctx context.Context, actor accounts.User, name 
 	if err := insertPlaylistTracks(ctx, tx, id, 0, trackIDs); err != nil {
 		return Playlist{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return Playlist{}, err
-	}
-	return s.playlist(ctx, actor, id)
+	return finishPlaylist(ctx, tx, actor, id)
 }
 
 // PlaylistChange renames a playlist and/or replaces its tracks.
@@ -794,14 +817,14 @@ type PlaylistChange struct {
 }
 
 func (s *Service) UpdatePlaylist(ctx context.Context, actor accounts.User, id string, change PlaylistChange) (Playlist, error) {
-	if _, err := s.playlist(ctx, actor, id); err != nil {
-		return Playlist{}, err
-	}
 	tx, err := s.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Playlist{}, err
 	}
 	defer tx.Rollback()
+	if err := requirePlaylist(ctx, tx, actor, id); err != nil {
+		return Playlist{}, err
+	}
 	if change.Name != nil {
 		name, err := playlistName(*change.Name)
 		if err != nil {
@@ -825,19 +848,28 @@ func (s *Service) UpdatePlaylist(ctx context.Context, actor accounts.User, id st
 	if _, err := tx.ExecContext(ctx, "UPDATE playlists SET updated_at = ? WHERE id = ?", formatTime(s.now()), id); err != nil {
 		return Playlist{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return Playlist{}, err
+	return finishPlaylist(ctx, tx, actor, id)
+}
+
+// playlistTail reads the size and last position of an owned playlist.
+func playlistTail(ctx context.Context, db playlistReader, actor accounts.User, id string) (count, last int, err error) {
+	err = db.QueryRowContext(ctx, `
+SELECT COUNT(t.position), COALESCE(MAX(t.position), -1)
+FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist_id = p.id
+WHERE p.id = ? AND p.user_id = ? GROUP BY p.id`, id, actor.ID).Scan(&count, &last)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
 	}
-	return s.playlist(ctx, actor, id)
+	return count, last, err
 }
 
 // AddToPlaylist appends tracks of the member's library to a playlist.
 func (s *Service) AddToPlaylist(ctx context.Context, actor accounts.User, id string, trackIDs []string) (Playlist, error) {
-	current, err := s.playlist(ctx, actor, id)
+	count, _, err := playlistTail(ctx, s.store.db, actor, id)
 	if err != nil {
 		return Playlist{}, err
 	}
-	if len(trackIDs) == 0 || !validTrackIDs(append(current.TrackIDs, trackIDs...)) {
+	if len(trackIDs) == 0 || len(trackIDs) > maxPlaylistTracks-count || !validTrackIDs(trackIDs) {
 		return Playlist{}, ErrInvalid
 	}
 	for _, trackID := range trackIDs {
@@ -850,23 +882,43 @@ func (s *Service) AddToPlaylist(ctx context.Context, actor accounts.User, id str
 		return Playlist{}, err
 	}
 	defer tx.Rollback()
-	if err := insertPlaylistTracks(ctx, tx, id, len(current.TrackIDs), trackIDs); err != nil {
+	// Recheck ownership and derive the append position and capacity inside
+	// the write transaction. The library checks above can overlap another edit.
+	count, last, err := playlistTail(ctx, tx, actor, id)
+	if err != nil {
+		return Playlist{}, err
+	}
+	if len(trackIDs) > maxPlaylistTracks-count {
+		return Playlist{}, ErrInvalid
+	}
+	if err := insertPlaylistTracks(ctx, tx, id, last+1, trackIDs); err != nil {
 		return Playlist{}, err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE playlists SET updated_at = ? WHERE id = ?", formatTime(s.now()), id); err != nil {
 		return Playlist{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return Playlist{}, err
-	}
-	return s.playlist(ctx, actor, id)
+	return finishPlaylist(ctx, tx, actor, id)
 }
 
 func insertPlaylistTracks(ctx context.Context, tx execer, id string, start int, trackIDs []string) error {
-	for offset, trackID := range trackIDs {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO playlist_tracks(playlist_id, position, track_id) VALUES(?,?,?)", id, start+offset, trackID); err != nil {
+	// Stay below SQLite's historical 999 bound parameters, even with
+	// the three values per track. The caller's transaction is all-or-nothing.
+	const batchSize = 250
+	if len(trackIDs) == 0 {
+		return nil
+	}
+	args := make([]any, 0, min(len(trackIDs), batchSize)*3)
+	for batch := range slices.Chunk(trackIDs, batchSize) {
+		args = args[:0]
+		for i, trackID := range batch {
+			args = append(args, id, start+i, trackID)
+		}
+		query := "INSERT INTO playlist_tracks(playlist_id, position, track_id) VALUES" +
+			strings.Repeat("(?,?,?),", len(batch)-1) + "(?,?,?)"
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return err
 		}
+		start += len(batch)
 	}
 	return nil
 }
