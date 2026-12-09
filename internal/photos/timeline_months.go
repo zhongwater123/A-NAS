@@ -26,9 +26,13 @@ func (s *Service) prefersTimelineMonthRanges(ctx context.Context, p Principal, l
 	return enough, err
 }
 
+// Bound the number of count and seek pairs while the read transaction
+// holds the catalog connection. Beyond this budget, use the one-pass scan.
+const maxTimelineMonthRanges = 160
+
 // timelineMonthsByRange counts visible assets in indexed time intervals
 // without transferring a timestamp for each asset to Go. The bool is false
-// when an interval cannot be represented as a catalog time range.
+// when the range budget is exhausted or a catalog date needs the scan path.
 func (s *Service) timelineMonthsByRange(ctx context.Context, p Principal, libraryID string) ([]TimelineMonth, bool, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -67,7 +71,7 @@ func (s *Service) timelineMonthsByRange(ctx context.Context, p Principal, librar
 	}
 	defer func() { _ = nextStmt.Close() }()
 	months := []TimelineMonth{}
-	for {
+	for range maxTimelineMonthRanges {
 		if clockType != "text" {
 			return nil, false, nil
 		}
@@ -118,4 +122,7 @@ func (s *Service) timelineMonthsByRange(ctx context.Context, p Principal, librar
 			return nil, false, err
 		}
 	}
+	// Do not return a partial summary. The deferred rollback releases the
+	// connection before the caller starts the original scan.
+	return nil, false, nil
 }

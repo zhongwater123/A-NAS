@@ -25,7 +25,7 @@ func TestTimelineMonthRangesAgreeWithScan(t *testing.T) {
 			for i := range 300 {
 				// Spread captures over multiple years. Some dates sit right at
 				// the local monthly edge despite a fractional UTC offset.
-				at := first.AddDate(0, i/2, i%2-1).Add(time.Duration(i%24)*time.Hour + time.Duration(i%60)*time.Minute)
+				at := first.AddDate(0, i/6, i%6-3).Add(time.Duration(i%24)*time.Hour + time.Duration(i%60)*time.Minute)
 				seedMonthAsset(t, s, lib.id, member.UserID, fmt.Sprintf("own-%03d", i),
 					at, i%9 == 0, i%13 == 0, i%3 == 0)
 			}
@@ -176,5 +176,27 @@ func TestTimelineMonthRangesFallBackForBlobCatalogClock(t *testing.T) {
 	if got, err := s.TimelineMonths(t.Context(), member, lib.id); err != nil ||
 		!slices.Equal(got, []TimelineMonth{{Month: "2026-04", Photos: 2}}) {
 		t.Fatalf("fallback months = %v, %v", got, err)
+	}
+}
+
+func TestTimelineMonthRangesRespectBudgetWithoutReturningPartialMonths(t *testing.T) {
+	s, member, lib := newMonthRangeFixture(t, time.UTC)
+	day := time.Date(2010, 1, 12, 12, 0, 0, 0, time.UTC)
+	for i := range maxTimelineMonthRanges {
+		seedMonthAsset(t, s, lib.id, member.UserID, fmt.Sprintf("month-%03d", i), day.AddDate(0, i, 0), false, false, true)
+	}
+	ctx := t.Context()
+	if got, handled, err := s.timelineMonthsByRange(ctx, member, lib.id); err != nil || !handled || len(got) != maxTimelineMonthRanges {
+		t.Fatalf("at budget: %d months, handled=%t, err=%v", len(got), handled, err)
+	}
+
+	seedMonthAsset(t, s, lib.id, member.UserID, "later-month", day.AddDate(0, maxTimelineMonthRanges, 0), true, false, true)
+	if got, handled, err := s.timelineMonthsByRange(ctx, member, lib.id); err != nil || handled || got != nil {
+		t.Fatalf("past budget: %d months, handled=%t, err=%v", len(got), handled, err)
+	}
+	// A normal catalog read is still possible after using all the ranges.
+	got, err := s.timelineMonthsByScan(ctx, member, lib.id)
+	if err != nil || len(got) != maxTimelineMonthRanges+1 || got[0].Photos != 1 || got[0].Videos != 1 {
+		t.Fatalf("scan after fallback: %d months, err=%v", len(got), err)
 	}
 }
