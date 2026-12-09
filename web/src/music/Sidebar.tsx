@@ -26,6 +26,7 @@ interface Props {
   query: string;
   searchRef: RefObject<HTMLInputElement | null>;
   status?: MusicStatus;
+  scanStartFailed: boolean;
   counts: { tracks: number; albums: number; artists: number; genres: number; favorites: number };
   onPlace: (place: Place) => void;
   onQuery: (query: string) => void;
@@ -41,6 +42,7 @@ export function Sidebar({
   query,
   searchRef,
   status,
+  scanStartFailed,
   counts,
   onPlace,
   onQuery,
@@ -163,7 +165,7 @@ export function Sidebar({
         </div>
       </div>
 
-      <LibraryCard status={status} onRescan={onRescan} onSources={onSources} />
+      <LibraryCard status={status} scanStartFailed={scanStartFailed} onRescan={onRescan} onSources={onSources} />
     </nav>
   );
 }
@@ -214,28 +216,35 @@ const phaseLabels = { listing: "正在查找音乐文件", reading: "正在读�
 
 function LibraryCard({
   status,
+  scanStartFailed,
   onRescan,
   onSources,
 }: {
   status?: MusicStatus;
+  scanStartFailed: boolean;
   onRescan: () => void;
   onSources: () => void;
 }) {
   const scanning = status?.scan.state === "scanning";
   const scan = status?.scan;
   const share = scan && scan.total ? scan.done / scan.total : 0;
-  let title = status ? `${status.tracks.toLocaleString("zh-CN")} 首歌曲` : "正在打开音乐库";
-  let detail = "音乐库已是最新";
+  let title = status
+    ? `${status.tracks.toLocaleString("zh-CN")} 首歌曲`
+    : scanStartFailed
+      ? "音乐库"
+      : "正在打开音乐库";
+  let detail = status ? "音乐库已是最新" : "等待扫描";
   if (scanning) {
     title = phaseLabels[scan!.phase ?? "listing"];
     detail = scan!.total
       ? `${scan!.done.toLocaleString("zh-CN")} / ${scan!.total.toLocaleString("zh-CN")}`
       : `已有 ${status!.tracks.toLocaleString("zh-CN")} 首`;
-  } else if (scan?.error === "volume_unavailable") detail = errorCodeText("volume_unavailable")!;
+  } else if (scanStartFailed) detail = "未能开始扫描";
+  else if (scan?.error === "volume_unavailable") detail = errorCodeText("volume_unavailable")!;
   else if (scan?.error) detail = "上次整理没有完成";
   return (
     <div
-      className={`${styles.muLibraryCard}${scanning ? ` ${styles.scanning}` : ""}${scan?.error ? ` ${styles.problem}` : ""}`}
+      className={`${styles.muLibraryCard}${scanning ? ` ${styles.scanning}` : ""}${scan?.error || scanStartFailed ? ` ${styles.problem}` : ""}`}
       role="status"
       aria-label="音乐库状态"
     >

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
@@ -95,6 +96,83 @@ describe("MusicPanel", () => {
     const console = screen.getByRole("contentinfo", { name: "播放控制" });
     expect(within(console).getByText("晴天")).toBeTruthy();
     expect(within(console).getByRole("button", { name: "播放队列" }).textContent).toBe("3");
+  });
+
+  it("retries the initial library read inside the music window", async () => {
+    const user = userEvent.setup();
+    let reads = 0;
+    let scans = 0;
+    let sourceReads = 0;
+    let sourceSignal: AbortSignal | undefined;
+    let reportSourceRead!: () => void;
+    const sourceRead = new Promise<void>((resolve) => {
+      reportSourceRead = resolve;
+    });
+    server.use(...musicHandlers({ tracks: library }));
+    server.use(
+      http.get("/api/v1/music/tracks", async ({ response }) => {
+        reads++;
+        if (reads === 1) {
+          await sourceRead;
+          return HttpResponse.error();
+        }
+        return response(200).json({ version: 1, items: library });
+      }),
+      http.get("/api/v1/music/sources", async ({ request, response }) => {
+        if (++sourceReads === 1) {
+          const { signal } = request;
+          sourceSignal = signal;
+          reportSourceRead();
+          if (!signal.aborted) {
+            await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+          }
+        }
+        return response(200).json({ custom: false, items: [] });
+      }),
+      http.post("/api/v1/music/library/scan", ({ response }) => {
+        scans++;
+        return response(202).json(musicStatus(library.length));
+      }),
+    );
+    render(<MusicPanel userId="user:u1" />);
+    expect(await screen.findByRole("heading", { name: "音乐库暂时打不开" })).toBeTruthy();
+    expect(scans).toBe(0);
+    expect(sourceSignal?.aborted).toBe(true);
+    await user.click(screen.getByRole("button", { name: "重新载入" }));
+    expect(await screen.findByText("以父之名")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "音乐库暂时打不开" })).toBeNull();
+    await waitFor(() => expect(scans).toBe(1));
+    expect(reads).toBe(2);
+  });
+
+  it("keeps indexed songs playable when starting the background scan fails", async () => {
+    const user = userEvent.setup();
+    let scans = 0;
+    server.use(...musicHandlers({ tracks: library }));
+    server.use(
+      http.post("/api/v1/music/library/scan", ({ response }) => {
+        scans++;
+        return scans === 1 ? HttpResponse.error() : response(202).json(musicStatus(library.length));
+      }),
+    );
+    render(<MusicPanel userId="user:u1" />);
+    expect(await screen.findByText("未能开始扫描")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "音乐库暂时打不开" })).toBeNull();
+    fireEvent.doubleClick(rowOf("晴天"));
+    await waitFor(() => expect(played.at(-1)).toContain("/api/v1/music/tracks/file%3Aa1/stream"));
+    await user.click(screen.getByRole("button", { name: "重新扫描音乐库" }));
+    expect(await screen.findByText("音乐库已是最新")).toBeTruthy();
+    expect(scans).toBe(2);
+    expect(rowOf("晴天")).toBeTruthy();
+  });
+
+  it("does not show endless scanning when the library is empty and the scan never started", async () => {
+    server.use(...musicHandlers({ tracks: [] }));
+    server.use(http.post("/api/v1/music/library/scan", () => HttpResponse.error()));
+    render(<MusicPanel userId="user:u1" />);
+    expect(await screen.findByRole("button", { name: "重新扫描" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "正在整理你的音乐" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "音乐库暂时打不开" })).toBeNull();
   });
 
   it("says the lyrics are loading until they arrive", async () => {

@@ -22,16 +22,13 @@ import {
   deletePlaylist,
   type Favorite,
   getMusicStatus,
-  listFavorites,
-  listPlaylists,
-  listRecent,
-  listSources,
   listTracks,
   type MusicLibrary,
   type MusicSources,
   type MusicStatus,
   type Playlist,
   type Play as PlayRecord,
+  readMusicWindow,
   recordPlay,
   scanMusic,
   setFavorite,
@@ -136,7 +133,9 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const [recent, setRecent] = useState<PlayRecord[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [sources, setSourcesState] = useState<MusicSources>();
-  const [failure, setFailure] = useState("");
+  const [loadFailure, setLoadFailure] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [scanStartFailed, setScanStartFailed] = useState(false);
   const [history, setHistory] = useState<Place[]>([{ kind: "songs" }]);
   const place = history[history.length - 1];
   const [query, setQuery] = useState("");
@@ -161,34 +160,48 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const searchRef = useRef<HTMLInputElement>(null);
   const index = useMemo(() => buildIndex(library?.items ?? []), [library]);
 
-  // Load everything once, then bring the library up to date in the background.
+  const startScan = useCallback(
+    (signal?: AbortSignal) => {
+      void scanMusic().then(
+        (started) => {
+          if (signal?.aborted) return;
+          setScanStartFailed(false);
+          setStatus(started);
+        },
+        (caught: unknown) => {
+          if (signal?.aborted) return;
+          setScanStartFailed(true);
+          toast({ tone: "error", text: messageOf(caught) });
+        },
+      );
+    },
+    [toast],
+  );
+  const rescan = useCallback(() => startScan(), [startScan]);
+
+  // Reading the indexed library and starting a background scan are separate:
+  // a scan that did not start must not hide songs we can already play.
   useEffect(() => {
-    let live = true;
-    (async () => {
-      try {
-        const [tracks, favoriteItems, plays, lists, folders] = await Promise.all([
-          listTracks(),
-          listFavorites(),
-          listRecent(),
-          listPlaylists(),
-          listSources(),
-        ]);
-        if (!live) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void readMusicWindow(signal).then(
+      ([tracks, favoriteItems, plays, lists, folders]) => {
+        if (signal.aborted) return;
         setLibrary(tracks);
         setFavorites(favoriteItems);
         setRecent(plays);
         setPlaylists(lists);
         setSourcesState(folders);
-        const started = await scanMusic();
-        if (live) setStatus(started);
-      } catch (caught) {
-        if (live) setFailure(messageOf(caught));
-      }
-    })();
-    return () => {
-      live = false;
-    };
-  }, []);
+        startScan(signal);
+      },
+      (caught: unknown) => {
+        if (signal.aborted) return;
+        controller.abort();
+        setLoadFailure(messageOf(caught));
+      },
+    );
+    return () => controller.abort();
+  }, [loadAttempt, startScan]);
 
   const scanning = status?.scan.state === "scanning";
   useEffect(() => {
@@ -217,10 +230,6 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     }, wait);
     return () => window.clearTimeout(timer);
   }, [status, library, scanning]);
-
-  const rescan = useCallback(() => {
-    scanMusic().then(setStatus, (caught: unknown) => toast({ tone: "error", text: messageOf(caught) }));
-  }, [toast]);
 
   const onPlayed = useCallback((trackId: string) => {
     setRecent((current) => [
@@ -480,16 +489,23 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   };
 
   let content;
-  if (failure) {
+  if (loadFailure) {
     content = (
       <div className={`${styles.muView} ${styles.muWelcome}`}>
         <span className={`${styles.muWelcomeArt} ${styles.offline}`}>
           <CircleAlert />
         </span>
         <h1>音乐库暂时打不开</h1>
-        <p>{failure}</p>
+        <p role="alert">{loadFailure}</p>
         <div className={styles.muHeroActions}>
-          <button type="button" className={styles.muPrimary} onClick={() => window.location.reload()}>
+          <button
+            type="button"
+            className={styles.muPrimary}
+            onClick={() => {
+              setLoadFailure("");
+              setLoadAttempt((attempt) => attempt + 1);
+            }}
+          >
             重新载入
           </button>
         </div>
@@ -508,7 +524,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     const progress = status?.scan.total ? `（${status.scan.done} / ${status.scan.total}）` : "";
     content = (
       <LibraryEmpty
-        scanning={scanning || !status}
+        scanning={scanning || (!status && !scanStartFailed)}
         progress={progress}
         volumeOffline={status?.scan.error === "volume_unavailable"}
         onOpenFiles={onOpenFiles}
@@ -593,6 +609,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           query={query}
           searchRef={searchRef}
           status={status}
+          scanStartFailed={scanStartFailed}
           counts={counts}
           onPlace={open}
           onQuery={setQuery}
