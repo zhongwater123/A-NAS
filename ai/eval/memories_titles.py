@@ -1326,6 +1326,41 @@ def sequence_words(text):
     return sorted({m.group() for m in SEQUENCE.finditer(text or "")})
 
 
+# A's review of 2026-12-09: a subtitle like "羊肉锅与次日小巷骑行" put the evening's ride on the next day, whose
+# only photo showed two people beside parked bikes. What follows 次日 / 当晚 has to be seen in
+# a description of that day's (or that night's) photos: one two-character piece is enough.
+DAY_PHRASE = re.compile(r"(次日|第二天|翌日|隔天|当晚)([^，,、。；与和及\n]{2,10})")
+NIGHT_WORDS = re.compile(r"夜|晚|灯火|霓虹")
+
+
+def day_phrase_problems(text, key_photos, start):
+    problems = []
+    for found in DAY_PHRASE.finditer(text or ""):
+        word, rest = found.groups()
+        rest = re.sub(r"^的", "", rest)
+        if word == "当晚":
+            seen = [p.caption for p in key_photos if p.caption and NIGHT_WORDS.search(p.caption)]
+        else:
+            seen = [p.caption for p in key_photos if p.caption and p.taken_at and p.taken_at.date() > start.date()]
+        pieces = {rest[i:i + 2] for i in range(len(rest) - 1)}
+        if not any(piece in caption for piece in pieces for caption in seen):
+            problems.append(f"“{found.group()}”对不上{'夜里' if word == '当晚' else '后一天'}照片的描述；"
+                            "那天的照片里是什么就写什么，不要把一天的事安到另一天")
+    return problems
+
+
+# An event that runs past midnight is still one event: "<city>两日行" read as a trip (A's review,
+# 2026-12-09). "一日行" for one day stays: the owner judged such titles right.
+DAYS_TRIP = re.compile(r"(?:[二两三四五六七八九十]|[2-9]|\d{2,})\s*[日天](?:行|游|之旅|旅程|旅行)")
+
+
+def event_trip_problems(field, text, kind):
+    if kind == "trip" or not isinstance(text, str):
+        return []
+    found = DAYS_TRIP.search(text)
+    return [f"{field}里的“{found.group()}”像一段行程；这是一件事，不写几日行，写这件事本身"] if found else []
+
+
 # The visible-only prompt now and then adds what is not there ("没有人物和动作").
 NOTHING_THERE = re.compile(r"[，,]?\s*(?:画面中|图中|照片中)?(?:没有|无)(?:人物|人)(?:和动作|或动作)?(?=[。.]?$)")
 
@@ -1497,6 +1532,7 @@ def validate(plan, facts, key_photos, library_names, place_names):
     problems += background_problems(text, [photo.caption for photo in key_photos if photo.caption])
     problems += dish_count_problems(text, [photo.caption for photo in key_photos if photo.caption])
     problems += utensil_problems(text)
+    problems += day_phrase_problems(text, key_photos, facts.start)
     problems += list_problems(title, subtitle, card_places(facts, key_photos) | set(facts.destinations))
     problems += shop_name_problems(text, [photo.caption for photo in key_photos if photo.caption])
     problems += time_problems(text, [photo.caption for photo in key_photos if photo.caption], clock_times(key_photos))
@@ -1509,6 +1545,7 @@ def validate(plan, facts, key_photos, library_names, place_names):
             problems += title_date_problems(field, text_of, facts.start, facts.end)
         if isinstance(text_of, str):
             problems += count_problems(text_of, facts)
+        problems += event_trip_problems(field, text_of, facts.kind)
     ago = facts.today.year - facts.start.year
     for match in YEARS_AGO.finditer(text):
         if count_value(match.group(1)) != ago:

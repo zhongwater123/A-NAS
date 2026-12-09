@@ -310,6 +310,28 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(notes, ["去掉和上一段重复的一句：骑着单车继续穿过湖边小路"])
         self.assertEqual([s["photos"] for s in fixed["segments"]], [["p1"], ["p2"], ["p3"], ["p4"]])  # every photo still plays
 
+    def test_the_next_day_holds_what_its_photos_show(self):
+        # A's review 2026-12-09: the evening's ride was put on the next day, whose photo showed parked bikes.
+        photos = [KeyPhoto("p1", "k1", datetime(2023, 5, 3, 20), None, caption="5 月 3 日，白鹭；几个人围着一锅羊肉"),
+                  KeyPhoto("p2", "k2", datetime(2023, 5, 3, 22), None, caption="5 月 3 日，白鹭；夜里有人骑着单车穿过小巷"),
+                  KeyPhoto("p3", "k3", datetime(2023, 5, 4, 9), None, caption="5 月 4 日；路边停着一排单车")]
+        start = datetime(2023, 5, 3, 20)
+        self.assertEqual(titles.day_phrase_problems("羊肉锅与次日小巷骑行", photos, start),
+                         ["“次日小巷骑行”对不上后一天照片的描述；那天的照片里是什么就写什么，不要把一天的事安到另一天"])
+        self.assertEqual(titles.day_phrase_problems("羊肉锅与第二天的单车", photos, start), [])
+        self.assertEqual(titles.day_phrase_problems("当晚骑着单车穿过小巷", photos, start), [])
+        self.assertEqual(len(titles.day_phrase_problems("当晚围着羊肉锅", photos, start)), 1)
+
+    def test_an_event_is_not_a_trip_of_days(self):
+        self.assertEqual(titles.event_trip_problems("标题", "白鹭两日行", "event"),
+                         ["标题里的“两日行”像一段行程；这是一件事，不写几日行，写这件事本身"])
+        self.assertEqual(titles.event_trip_problems("标题", "白鹭两日行", "trip"), [])
+        self.assertEqual(titles.event_trip_problems("标题", "白鹭的一天", "event"), [])
+        self.assertEqual(titles.event_trip_problems("标题", "白鹭一日游", "event"), [])  # one day: the owner judged these right
+        plan = good_plan()
+        plan["title"] = "小明的三天游"
+        self.assertIn("标题里的“三天游”像一段行程；这是一件事，不写几日行，写这件事本身", self.check(plan))
+
     def test_a_theme_of_random_shots_is_no_theme(self):
         self.assertTrue(titles.theme_fields("青石一日随拍", "一段行程")["no_theme"])
         self.assertFalse(titles.theme_fields("青石湾畔的一顿晚饭", "一件事")["no_theme"])
