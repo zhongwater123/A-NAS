@@ -153,7 +153,7 @@ describe("问题反馈", () => {
     const user = userEvent.setup();
     render(<FeedbackChannel />);
     const panel = await openPanel(user);
-    await user.click(within(panel).getByRole("tab", { name: "已处理1" }));
+    await user.click(within(panel).getByRole("tab", { name: "已处理 1" }));
     const card = (await within(panel).findByText(old.text)).closest("li") as HTMLElement;
     expect(within(card).getByText("lin")).toBeTruthy();
     expect(within(card).getByText(/lin 已处理/)).toBeTruthy();
@@ -172,7 +172,7 @@ describe("问题反馈", () => {
     await waitFor(() => expect(document.activeElement).toBe(within(panel).getByLabelText("新反馈内容")));
     expect(focus).toHaveBeenCalledWith({ preventScroll: true });
     focus.mockRestore();
-    expect(within(panel).getByRole("tab", { name: "待处理2" }).getAttribute("aria-selected")).toBe("true");
+    expect(within(panel).getByRole("tab", { name: "待处理 2" }).getAttribute("aria-selected")).toBe("true");
     const list = await within(panel).findByRole("list", { name: "反馈清单" });
     expect(
       within(list)
@@ -183,12 +183,12 @@ describe("问题反馈", () => {
       "/api/v1/feedback/feedback%3Aupload/images/feedback-image%3Ashot",
     );
 
-    await user.click(within(panel).getByRole("tab", { name: "已处理1" }));
+    await user.click(within(panel).getByRole("tab", { name: "已处理 1" }));
     const handled = within(panel).getByText("全屏字幕偏小");
     expect(struck(handled)).toBe(true);
     expect(within(handled.closest("li")!).getByText("（已处理）")).toBeTruthy();
     expect(within(panel).getByText("lin 已处理")).toBeTruthy();
-    await user.click(within(panel).getByRole("tab", { name: "全部3" }));
+    await user.click(within(panel).getByRole("tab", { name: "全部 3" }));
     expect(
       within(panel)
         .getAllByRole("checkbox")
@@ -270,10 +270,10 @@ describe("问题反馈", () => {
     expect(within(item).getByRole("checkbox", { name: "标记为待处理" }).getAttribute("aria-checked")).toBe("true");
     expect(await within(item).findByText("owner 已处理")).toBeTruthy();
     expect(patches).toEqual([{ id: heic.id, body: { resolved: true } }]);
-    expect(within(panel).getByRole("tab", { name: "待处理1" })).toBeTruthy();
+    expect(within(panel).getByRole("tab", { name: "待处理 1" })).toBeTruthy();
 
-    await user.click(within(panel).getByRole("tab", { name: "已处理1" }));
-    await user.click(within(panel).getByRole("tab", { name: "待处理1" }));
+    await user.click(within(panel).getByRole("tab", { name: "已处理 1" }));
+    await user.click(within(panel).getByRole("tab", { name: "待处理 1" }));
     expect(within(panel).queryByText("希望相册支持 HEIC")).toBeNull();
   });
 
@@ -343,7 +343,7 @@ describe("问题反馈", () => {
     await user.click(within(item).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(within(panel).queryByText("希望相册支持 HEIC")).toBeNull());
     expect(deleted).toEqual([heic.id]);
-    expect(within(panel).getByRole("tab", { name: "待处理1" })).toBeTruthy();
+    expect(within(panel).getByRole("tab", { name: "待处理 1" })).toBeTruthy();
   });
 
   it("opens attached images in a viewer that Escape closes without closing the panel", async () => {
@@ -384,7 +384,7 @@ describe("问题反馈的评论", () => {
     const user = userEvent.setup();
     render(<FeedbackChannel />);
     const panel = await openPanel(user);
-    await user.click(within(panel).getByRole("tab", { name: "全部2" }));
+    await user.click(within(panel).getByRole("tab", { name: "全部 2" }));
 
     // An item with comments shows their count; its thread opens on demand.
     const handled = within(panel).getByText("全屏字幕偏小").closest("li")!;
@@ -464,7 +464,7 @@ describe("问题反馈的评论", () => {
     const user = userEvent.setup();
     render(<FeedbackChannel />);
     const panel = await openPanel(user);
-    await user.click(within(panel).getByRole("tab", { name: "已处理1" }));
+    await user.click(within(panel).getByRole("tab", { name: "已处理 1" }));
     const item = within(panel).getByText("全屏字幕偏小").closest("li")!;
     await user.click(within(item).getByRole("button", { name: "1 条评论" }));
 

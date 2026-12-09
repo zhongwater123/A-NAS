@@ -466,7 +466,9 @@ function Card({
   const pausedRef = useRef(paused);
   // Behind a phone's window the companion is transparent (companion.module.css), and inert as well: out of
   // the Tab order and of what a screen reader reads, its hit area and its spoken lines included, so a key
-  // that leaves the window does not land on it unseen and ask it something, or put it to sleep.
+  // that leaves the window does not land on it unseen and ask it something, or put it to sleep. The card holds
+  // still there (its still prop): nothing of its own, so that it is where it was when the window goes, while
+  // what VNAS asks for plays as ever.
   const hidden = useBehindWindow();
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   /**
@@ -1089,6 +1091,7 @@ function Card({
         say={say}
         arena={arena}
         paused={paused}
+        still={hidden}
         playbackSettled={playbackSettled}
         onPlace={place}
       />
