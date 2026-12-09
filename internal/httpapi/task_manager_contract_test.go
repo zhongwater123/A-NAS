@@ -23,7 +23,7 @@ func TestTaskManagerAuthenticatedResponseContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	service := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	service := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	admin, err := service.SetupAdministrator(ctx, "owner", "owner password for testing")
 	if err != nil {
 		t.Fatal(err)

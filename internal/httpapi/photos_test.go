@@ -37,7 +37,7 @@ func TestPhotoAPIUsesTheSessionUserAndRequiresCSRFForWrites(t *testing.T) {
 	t.Cleanup(func() { _ = photoService.Close() })
 	handler := checkedProduct(t, httpapi.ProductDependencies{
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated,
-		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{}),
+		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost}),
 		Photos:   localPhotos(t, photoService, sessionDirectory(t, controlDB)),
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -166,7 +166,7 @@ func TestLibraryViewingThroughTheProductAPI(t *testing.T) {
 	t.Cleanup(func() { _ = photoService.Close() })
 	handler := checkedProduct(t, httpapi.ProductDependencies{
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated,
-		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{}),
+		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost}),
 		Photos:   localPhotos(t, photoService, sessionDirectory(t, controlDB)),
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -296,7 +296,7 @@ func TestResumablePhotoUploadThroughTheProductAPI(t *testing.T) {
 	t.Cleanup(func() { _ = photoService.Close() })
 	handler := checkedProduct(t, httpapi.ProductDependencies{
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated,
-		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{}),
+		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost}),
 		Photos:   localPhotos(t, photoService, sessionDirectory(t, controlDB)),
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})

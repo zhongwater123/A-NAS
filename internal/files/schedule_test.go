@@ -61,7 +61,7 @@ func newSnapshotFixture(t *testing.T) *snapshotFixture {
 		t.Fatalf("open account store: %v", err)
 	}
 	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	admin, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatalf("setup administrator: %v", err)

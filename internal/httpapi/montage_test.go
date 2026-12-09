@@ -66,7 +66,7 @@ func TestMontageCenterKeepsToTheContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	users := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	users := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	photoService, err := photos.Open(filepath.Join(dir, "photos"), photos.Options{DisableCapacityReserve: true, Media: shortVideos{}})
 	if err != nil {

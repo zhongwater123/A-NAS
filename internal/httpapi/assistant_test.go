@@ -137,7 +137,7 @@ func TestSigningInKeepsTheMembersAssistantRunningUntilSigningOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	assistant := assistantapi.New(assistantapi.Options{
 		Connector: assistantapi.NewSocketConnector(dir, dir), SocketDir: dir, Logger: logger,
@@ -200,7 +200,7 @@ func TestAssistantAPIReachesOnlyTheMembersOwnInstanceAndFollowsTheContract(t *te
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	assistant := assistantapi.New(assistantapi.Options{
 		Connector: assistantapi.NewSocketConnector(dir, dir), SocketDir: dir, Logger: logger,
