@@ -51,12 +51,14 @@ def min_face_px(photo):
     return MIN_FACE_PX if not long_side else MIN_FACE_PX * long_side / ANALYSED_LONG_SIDE
 LAMBDA = 0.7
 # Burst check of V1's hard line: two photos taken this close in time are near copies at a
-# lower cosine. On the S2 pairs (neighbouring camroll photos marked same moment or
-# not), at most 10 s apart and cosine above 0.93 holds 67 pairs, 58 the same moment
-# (precision 0.866), against 0.854 for cosine above 0.95 at any gap; it catches two
-# night-ride photos 7 s apart at 0.947 an owner marked 照片重复 (2026-12-09).
-BURST_SECONDS = 10
-BURST_COS = 0.93
+# lower cosine. Every pair owners marked 照片重复 (8, team library to 2026-12-09) was
+# taken 1-13 s apart at cosine 0.920-0.966. 10 s / 0.93 (S2 precision 0.866) caught
+# 7; the 8th, 13 s at 0.920, an owner marked on 2026-12-09. At 15 s / 0.91 all 8 are
+# caught; on the S2 pairs (neighbouring camroll photos marked same moment or not) the
+# line holds 100 pairs, 81 the same moment (precision 0.81), and it reaches 18 of the
+# 100 owner-rated stories nobody marked (12 at 10 s / 0.93): it drops a photo there.
+BURST_SECONDS = 15
+BURST_COS = 0.91
 MIN_PICKS, MAX_PICKS = 6, 20
 
 
