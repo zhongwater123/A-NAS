@@ -202,3 +202,40 @@ func BenchmarkAnnotateSnapshotFolders(b *testing.B) {
 		})
 	}
 }
+
+func TestSnapshotSearchRetainsAllVersionsOfTheLastIncludedPath(t *testing.T) {
+	const newest = "2026-01-02T00:00:00.000000000Z"
+	const middle = "2026-01-01T12:00:00.000000000Z"
+	for _, morePaths := range []bool{false, true} {
+		t.Run(fmt.Sprintf("morePaths=%t", morePaths), func(t *testing.T) {
+			s := newSearchFixture(t, func(f searchFixture) {
+				f.exec("INSERT INTO snapshots(id,space_id,name,created_by,created_at) VALUES ('mid',?,'mid','member',?)", snapshotSearchSpace, middle)
+				for p := range snapshotSearchPaths {
+					path := fmt.Sprintf("docs/budget-%03d.txt", p)
+					f.version("new", path, "file", newest, 8)
+					f.version("old", path, "file", newest, 8)
+				}
+				f.version("mid", "docs/budget-099.txt", "file", "", 8)
+				if morePaths {
+					f.version("new", "docs/budget-100.txt", "file", newest, 8)
+					f.version("old", "docs/budget-100.txt", "file", newest, 4)
+				}
+				f.live(snapshotSearchSpace, "docs/budget-099.txt", "file", newest, 8, 1, false)
+			})
+			got, truncated, err := s.SearchSnapshots(t.Context(), accounts.User{}, snapshotSearchSpace, "budget")
+			if err != nil || truncated != morePaths || len(got) != snapshotSearchPaths {
+				t.Fatalf("matches=%d, truncated=%v, err=%v", len(got), truncated, err)
+			}
+			last := got[len(got)-1]
+			if last.Path != "docs/budget-099.txt" || !last.InSpace || len(last.Versions) != 2 {
+				t.Fatalf("last match = %+v", last)
+			}
+			first, second := last.Versions[0], last.Versions[1]
+			if first.SnapshotID != "new" || first.Snapshots != 2 || !first.Current ||
+				first.OldestAt.Format("2006-01-02") != "2026-01-01" ||
+				second.SnapshotID != "mid" || second.Snapshots != 1 || !second.ModifiedAt.IsZero() || second.Current {
+				t.Fatalf("last versions = %+v and %+v", first, second)
+			}
+		})
+	}
+}

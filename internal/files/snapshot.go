@@ -543,7 +543,9 @@ LIMIT ?`, spaceID, "%"+likeEscaper.Replace(query)+"%", snapshotSearchRows+1)
 		if !ok {
 			if len(matches) == snapshotSearchPaths {
 				truncated = true
-				continue
+				// The query groups rows by path, so every version of
+				// the retained paths has already been read.
+				break
 			}
 			position = len(matches)
 			byPath[row.path] = position

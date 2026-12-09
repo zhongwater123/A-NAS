@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"path"
 	"strings"
 	"time"
@@ -287,13 +286,18 @@ func scanVersionRow(rows *sql.Rows) (versionRow, error) {
 		&row.version.SnapshotID, &row.version.SnapshotName, &row.version.Origin, &createdAt); err != nil {
 		return versionRow{}, err
 	}
-	row.version.ModifiedAt = parseOptionalTime(row.modifiedAt)
 	row.version.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
 	return row, nil
 }
 
 // versionGroups merges the snapshots holding the same version of a path.
-type versionGroups map[string]int
+type versionGroups map[versionGroupKey]int
+
+type versionGroupKey struct {
+	path, modifiedAt, snapshotID string
+	size                         int64
+	directory                    bool
+}
 
 func newVersionGroups() versionGroups { return versionGroups{} }
 
@@ -301,7 +305,16 @@ func newVersionGroups() versionGroups { return versionGroups{} }
 // first, so the first row of a version names its newest snapshot and the
 // last one its oldest.
 func (g versionGroups) add(match *SnapshotMatch, row versionRow) {
-	key := row.path + "\x00" + snapshotVersionKey(row.kind, row.version, row.modifiedAt)
+	key := versionGroupKey{path: row.path}
+	switch {
+	case row.kind == EntryKindDirectory:
+		key.directory = true
+	case row.modifiedAt == "":
+		// Historical files without modification time are distinct in each snapshot.
+		key.snapshotID = row.version.SnapshotID
+	default:
+		key.size, key.modifiedAt = row.version.SizeBytes, row.modifiedAt
+	}
 	if index, ok := g[key]; ok {
 		match.Versions[index].Snapshots++
 		match.Versions[index].OldestAt = row.version.CreatedAt
@@ -309,22 +322,9 @@ func (g versionGroups) add(match *SnapshotMatch, row versionRow) {
 	}
 	g[key] = len(match.Versions)
 	version := row.version
+	version.ModifiedAt = parseOptionalTime(row.modifiedAt)
 	version.Snapshots, version.OldestAt = 1, version.CreatedAt
 	match.Versions = append(match.Versions, version)
-}
-
-// snapshotVersionKey groups the snapshots holding the same version of a path:
-// a folder is one version, a file is its size and modification time. Files
-// recorded without a modification time are not grouped.
-func snapshotVersionKey(kind EntryKind, version SnapshotVersion, modifiedAt string) string {
-	switch {
-	case kind == EntryKindDirectory:
-		return "directory"
-	case modifiedAt == "":
-		return "snapshot:" + version.SnapshotID
-	default:
-		return fmt.Sprintf("%d|%s", version.SizeBytes, modifiedAt)
-	}
 }
 
 func formatOptionalTime(value time.Time) string {
