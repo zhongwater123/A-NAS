@@ -83,6 +83,25 @@ describe("VenusFake behind the stand-ins", () => {
     server.use(...videocutHandlers(new VenusFake(), http));
   });
 
+  it("repeats prepare only while the failed project remains in preparation", async () => {
+    const fake = new VenusFake();
+    server.use(...videocutHandlers(fake, http));
+    const { project } = fake.create("prepare", [file("a.mp4")]);
+    const path = `/projects/${project.id}/prepare`;
+    const wrongState = { status: 409, body: { error: { code: "project_state" } } };
+
+    expect(await send("POST", path)).toMatchObject(wrongState);
+    fake.generate(project.id, "first");
+    fake.fail(project.id, "generate", "too_few_assets");
+
+    const prepared = await send("POST", path);
+    expect(prepared).toMatchObject({ status: 200, body: { state: "pending" } });
+    expect(await send("POST", path)).toEqual(prepared);
+
+    fake.generate(project.id, "again");
+    expect(await send("POST", path)).toMatchObject(wrongState);
+  });
+
   it("goes from the files the browser read to a film, and exports it", async () => {
     const files = [file("a.mp4"), file("b.mp4", false)];
     const made = await send("POST", "/projects", { requestKey: "k1", files });

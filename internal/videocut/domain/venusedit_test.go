@@ -257,6 +257,34 @@ func TestVenusReorderKeepsAnchors(t *testing.T) {
 	}
 }
 
+func TestVenusReorderShiftsCarriedFootageInLongerSlots(t *testing.T) {
+	timeline := editTimeline([]int{2, 2}, nil)
+	timeline.Shots[0].AssetID = "x"
+	timeline.Shots[1].AssetID, timeline.Shots[1].From, timeline.Shots[1].To = "x", 7, 9
+	timeline.Shots[2].End = 8
+	timeline.Shots[3].Start, timeline.Shots[3].End = 8, 12
+	timeline.Parts[1].Slots[0].End = 8
+	timeline.Parts[1].Slots[1].Start, timeline.Parts[1].Slots[1].End = 8, 12
+	timeline.Parts[1].End, timeline.Duration = 12, 12
+
+	edit := mustEdit(t, timeline, VenusEdit{Kind: VenusReorderParts, From: new(1.0), To: 2})
+	shots := edit.Timeline.Shots
+	if got := [4]float64{shots[2].From, shots[2].To, shots[3].From, shots[3].To}; got != [4]float64{4, 8, 8, 12} {
+		t.Fatalf("carried windows = %v, want [4 8 8 12]", got)
+	}
+	if edit.Timeline.Duration != timeline.Duration {
+		t.Fatal("duration changed")
+	}
+	for i, shot := range shots {
+		if before := timeline.Shots[i]; shot.Start != before.Start || shot.End != before.End {
+			t.Fatalf("slot %d changed time", i+1)
+		}
+		if overlapsFootage(shot, shots[:i]) {
+			t.Fatalf("repeated footage at slot %d: %+v", i+1, shot)
+		}
+	}
+}
+
 func TestVenusReorderFitsThreeIntoSixWithoutOverlappingFootage(t *testing.T) {
 	timeline := editTimeline([]int{3, 6}, func(slot int) []VenusShot {
 		switch slot {

@@ -542,9 +542,12 @@ func (t *VenusTimeline) reorder(edit VenusEdit) (VenusEdited, error) {
 	keep := func(set []venusCarried, slots []int) {
 		for k, c := range set {
 			i := slots[k]
-			t.Shots[i] = into(t.Shots[i], c.shot)
-			t.Candidates[i], t.Blocked[i] = c.candidates, c.blocked
-			occupied = append(occupied, t.Shots[i])
+			shot := into(t.Shots[i], c.shot)
+			if overlapsFootage(shot, occupied) {
+				shot = apart(shot, occupied)
+			}
+			t.Shots[i], t.Candidates[i], t.Blocked[i] = shot, c.candidates, c.blocked
+			occupied = append(occupied, shot)
 		}
 	}
 	keep(toB, slotsB)
