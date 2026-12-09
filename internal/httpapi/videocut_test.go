@@ -239,6 +239,26 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	}
 	owner.do(http.MethodGet, "/api/v1/videocut/projects/sample", "", nil, http.StatusOK)
 
+	// The prepare action is available after a failure and does not ask for
+	// a VNAS grant. The same project can then begin generation again.
+	database, err := sqlitedb.Open(filepath.Join(dir, "videocut", videocutdb.DatabaseName), sqlitedb.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = database.ExecContext(t.Context(), "UPDATE venus_projects SET state = 'failed', failure_step = 'generate', failure_reason = 'too_few_assets' WHERE id = ?", project.ID)
+	if closeErr := database.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob.do(http.MethodPost, path+"/prepare", "", nil, http.StatusNotFound)
+	decode(t, owner.do(http.MethodPost, path+"/prepare", "", nil, http.StatusOK).Body, &project)
+	if project.State != "pending" {
+		t.Fatalf("returned to prepare: %+v", project)
+	}
+	owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g-recovered"}`, nil, http.StatusOK)
+
 	// The film page's timeline (#883): none while the film is not made; once
 	// it is, the one generating wrote, with nothing to undo yet. No job runs
 	// here, so the project is finished as generating finishes it. The

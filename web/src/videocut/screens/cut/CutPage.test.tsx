@@ -367,17 +367,17 @@ function displayAt(className: string, width: number): string | undefined {
   return display;
 }
 
-describe("the window's least width (M6-6)", () => {
-  it("shows only 请放大窗口 at 899 wide, on every page, and the page from 900", async () => {
+describe("the narrow window (M6-6)", () => {
+  it("keeps the pages visible and uses the compact controls below 900", async () => {
     render(<VideoCutPanel poll={30} />);
     // The start page; the film and prepare pages are under the same root.
     await screen.findByRole("button", { name: fake.project(workId).name });
-    expect(screen.getByText(messages.windowTooSmall)).toHaveClass(layout.tooSmall);
-    expect(displayAt(layout.content, 899)).toBe("none");
-    expect(displayAt(layout.tooSmall, 899)).toBe("grid");
-    expect(displayAt(layout.content, 900)).toBeUndefined();
-    expect(displayAt(layout.tooSmall, 900)).toBe("none");
-    // 900–1023 keeps the page, compact.
+    for (const width of [719, 850, 899, 900, 950]) {
+      expect(displayAt(layout.content, width)).not.toBe("none");
+      expect(displayAt(layout.wideOnly, width)).toBe("none");
+    }
+    await userEvent.click(screen.getByRole("button", { name: fake.project(workId).name }));
+    expect(await screen.findByRole("button", { name: messages.shot(1) })).toBeInTheDocument();
     expect(displayAt(layout.wideOnly, 1023)).toBe("none");
     expect(displayAt(layout.wideOnly, 1024)).toBeUndefined();
     // Under 1200 the inspector folds into the rail: its icons instead of the tabs.

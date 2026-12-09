@@ -209,7 +209,7 @@ func TestVenusReorderKeepsAnchors(t *testing.T) {
 	parts := []int{2, 9, 2, 6}
 	timeline := editTimeline(parts, func(slot int) []VenusShot {
 		if slot >= 14 { // part 4: slots 14–19
-			return []VenusShot{cand(fmt.Sprintf("p%d-a", slot), "pa"), cand(fmt.Sprintf("p%d-b", slot), "pb")}
+			return []VenusShot{cand(fmt.Sprintf("p%d-a", slot), fmt.Sprintf("pa%d", slot)), cand(fmt.Sprintf("p%d-b", slot), fmt.Sprintf("pb%d", slot))}
 		}
 		return nil
 	})
@@ -257,6 +257,100 @@ func TestVenusReorderKeepsAnchors(t *testing.T) {
 	}
 }
 
+func TestVenusReorderShiftsCarriedFootageInLongerSlots(t *testing.T) {
+	timeline := editTimeline([]int{2, 2}, nil)
+	timeline.Shots[0].AssetID = "x"
+	timeline.Shots[1].AssetID, timeline.Shots[1].From, timeline.Shots[1].To = "x", 7, 9
+	timeline.Shots[2].End = 8
+	timeline.Shots[3].Start, timeline.Shots[3].End = 8, 12
+	timeline.Parts[1].Slots[0].End = 8
+	timeline.Parts[1].Slots[1].Start, timeline.Parts[1].Slots[1].End = 8, 12
+	timeline.Parts[1].End, timeline.Duration = 12, 12
+
+	edit := mustEdit(t, timeline, VenusEdit{Kind: VenusReorderParts, From: new(1.0), To: 2})
+	shots := edit.Timeline.Shots
+	if got := [4]float64{shots[2].From, shots[2].To, shots[3].From, shots[3].To}; got != [4]float64{4, 8, 8, 12} {
+		t.Fatalf("carried windows = %v, want [4 8 8 12]", got)
+	}
+	if edit.Timeline.Duration != timeline.Duration {
+		t.Fatal("duration changed")
+	}
+	for i, shot := range shots {
+		if before := timeline.Shots[i]; shot.Start != before.Start || shot.End != before.End {
+			t.Fatalf("slot %d changed time", i+1)
+		}
+		if overlapsFootage(shot, shots[:i]) {
+			t.Fatalf("repeated footage at slot %d: %+v", i+1, shot)
+		}
+	}
+}
+
+func TestVenusReorderFitsThreeIntoSixWithoutOverlappingFootage(t *testing.T) {
+	timeline := editTimeline([]int{3, 6}, func(slot int) []VenusShot {
+		switch slot {
+		case 1:
+			// Its own 3–5 fits beside the kept 5–7, but a longer
+			// destination will extend it into the kept shot.
+			overlap := cand("different-beat", "v1")
+			overlap.From, overlap.To = 3, 5
+			return []VenusShot{overlap, cand("c1#1", "v1")}
+		case 2:
+			// The original slot 9 goes away, so its window is free.
+			return []VenusShot{timelineCandidate("free-2", "v9", 5, 7)}
+		case 3:
+			return []VenusShot{cand("free-3", "new-3")}
+		}
+		return nil
+	})
+	timeline.Shots[6].End++
+	timeline.Shots[7].Start++
+	for i := 3; i < 8; i++ {
+		timeline.Shots[i].Anchor = true
+	}
+	edit := mustEdit(t, timeline, VenusEdit{Kind: VenusReorderParts, From: new(1.0), To: 2})
+	if edit.DroppedAnchors != 2 || len(edit.Unfilled) != 0 {
+		t.Fatalf("dropped %d anchors, unfilled %v", edit.DroppedAnchors, edit.Unfilled)
+	}
+	if edit.Timeline.Duration != timeline.Duration {
+		t.Fatal("duration changed")
+	}
+	for i, shot := range edit.Timeline.Shots {
+		if old := timeline.Shots[i]; shot.Start != old.Start || shot.End != old.End {
+			t.Fatalf("slot %d changed time", i+1)
+		}
+		if overlapsFootage(shot, edit.Timeline.Shots[:i]) {
+			t.Fatalf("repeated footage at slot %d: %+v", i+1, shot)
+		}
+	}
+	for i, beat := range []string{"c1#1", "free-2", "free-3"} {
+		if got := edit.Timeline.Shots[6+i].Beat; got != beat {
+			t.Fatalf("slot %d took %q, want %q", 7+i, got, beat)
+		}
+	}
+}
+
+func TestVenusReorderReservesCandidatesBeforeFallback(t *testing.T) {
+	timeline := editTimeline([]int{1, 3}, func(slot int) []VenusShot {
+		if slot == 1 {
+			return []VenusShot{timelineCandidate("short", "v1", 3, 5)}
+		}
+		return nil
+	})
+	timeline.Shots[2].End, timeline.Shots[3].Start, timeline.Shots[3].End = 8, 8, 10
+	timeline.Parts[1].Slots[1].End, timeline.Parts[1].Slots[2].Start, timeline.Parts[1].Slots[2].End = 8, 8, 10
+	timeline.Duration, timeline.Parts[1].End = 10, 10
+	edit := mustEdit(t, timeline, VenusEdit{Kind: VenusReorderParts, From: new(1.0), To: 2})
+	if !slices.Equal(edit.Unfilled, []int{3}) || edit.Timeline.Shots[3].Beat != "short" {
+		t.Fatalf("fallback slots %v, short slot %+v", edit.Unfilled, edit.Timeline.Shots[3])
+	}
+}
+
+func timelineCandidate(beat, asset string, from, to float64) VenusShot {
+	shot := cand(beat, asset)
+	shot.From, shot.To = from, to
+	return shot
+}
+
 // 换序后候选不够补满 (M6-3): part 4's two shots have one usable candidate
 // between them; onto five slots, two are another moment of their videos,
 // without candidates, and named unfilled.
@@ -264,7 +358,7 @@ func TestVenusReorderUnfilled(t *testing.T) {
 	timeline := editTimeline([]int{1, 5, 1, 2}, func(slot int) []VenusShot {
 		switch slot {
 		case 8:
-			return []VenusShot{cand("c1#1", "v1"), cand("free", "vfree")}
+			return []VenusShot{timelineCandidate("c1#1", "v1", 5, 7), cand("free", "vfree")}
 		case 9:
 			return []VenusShot{cand("blocked", "vb")}
 		}

@@ -7,7 +7,6 @@ import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
 import { VideoCutPanel } from "../../VideoCutPanel";
-import { anchorsLeftOut } from "./PartOverview";
 
 // 段落总览与换序 (M6-3) on the stand-ins: the blocks, a click turning the shot
 // track, and a block dragged onto another swapping their shots.
@@ -123,6 +122,7 @@ describe("段落总览 (M6-3)", () => {
     const [intro, , chorus] = within(parts).getAllByRole("button");
     drag(chorus, intro).drop();
     expect(await screen.findByText(messages.anchorsLeftOut(4))).toBeInTheDocument();
+    expect(screen.getAllByText(messages.anchorsLeftOut(4))).toHaveLength(1);
   });
 
   it("says how many slots got no new beat when a smaller part's shots fill a larger one", async () => {
@@ -167,17 +167,5 @@ describe("段落总览 (M6-3)", () => {
     expect(blocks[1]).toBeEnabled();
     expect(blocks[1]).toHaveAttribute("draggable", "false");
     expect(screen.queryByText(messages.dragPartsHint)).toBeNull();
-  });
-});
-
-describe("anchorsLeftOut", () => {
-  const timeline = () => fake.timeline(workId);
-  it("counts only the anchors beyond the slots they are poured into, both ways", () => {
-    const shots = timeline().shots.map((s) => ({ ...s, anchor: s.part === 3 || s.part === 1 }));
-    // 副歌's six anchors into 前奏's two slots: four; 前奏's two into six: none.
-    expect(anchorsLeftOut(timeline().parts, shots, 3, 1)).toBe(4);
-    expect(anchorsLeftOut(timeline().parts, shots, 1, 3)).toBe(4);
-    expect(anchorsLeftOut(timeline().parts, shots, 3, 2)).toBe(1);
-    expect(anchorsLeftOut(timeline().parts, shots, 2, 4)).toBe(0);
   });
 });
