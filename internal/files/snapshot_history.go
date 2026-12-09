@@ -199,9 +199,11 @@ func (s *Service) RemovedEntries(ctx context.Context, actor accounts.User, space
 	items = []RemovedEntry{}
 	seen := map[string]bool{}
 	compared := int64(0)
+scan:
 	for index, snapshot := range snapshots {
 		if compared >= removedEntriesRows || len(items) >= removedEntriesLimit {
-			return items, true, nil
+			truncated = true
+			break
 		}
 		// file_count leaves out folders; it is close enough as a budget.
 		compared += snapshot.FileCount
@@ -218,12 +220,16 @@ func (s *Service) RemovedEntries(ctx context.Context, actor accounts.User, space
 				item.GoneBy = snapshots[index-1].CreatedAt
 			}
 			if len(items) == removedEntriesLimit {
-				return items, true, nil
+				truncated = true
+				break scan
 			}
 			items = append(items, item)
 		}
 	}
-	return items, false, nil
+	if err := s.annotateRemoved(ctx, spaceID, items); err != nil {
+		return nil, false, err
+	}
+	return items, truncated, nil
 }
 
 // removedIn finds the topmost entries of one snapshot that the space no
@@ -254,18 +260,20 @@ ORDER BY e.backend_key`, snapshot.ID, snapshot.SpaceID, snapshot.SpaceID)
 		}
 		items = append(items, item)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	_ = rows.Close()
+	return items, rows.Err()
+}
+
+// annotateRemoved checks live trash and counts descendants only for the
+// returned entries, not for candidates skipped by the result cap or dedup.
+func (s *Service) annotateRemoved(ctx context.Context, spaceID string, items []RemovedEntry) error {
 	for index := range items {
 		item := &items[index]
 		folder, name := path.Split(item.Path)
 		if err := s.store.db.QueryRowContext(ctx,
 			"SELECT EXISTS (SELECT 1 FROM trash WHERE space_id = ? AND original_path = ? AND original_name = ?)",
-			snapshot.SpaceID, strings.TrimSuffix(folder, "/"), name,
+			spaceID, strings.TrimSuffix(folder, "/"), name,
 		).Scan(&item.InTrash); err != nil {
-			return nil, err
+			return err
 		}
 		if item.Kind != EntryKindDirectory {
 			continue
@@ -273,12 +281,12 @@ ORDER BY e.backend_key`, snapshot.ID, snapshot.SpaceID, snapshot.SpaceID)
 		low, high := descendantRange(item.Path)
 		if err := s.store.db.QueryRowContext(ctx, `
 SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM snapshot_entries
-WHERE snapshot_id = ? AND kind = 'file' AND backend_key > ? AND backend_key < ?`, snapshot.ID, low, high,
+WHERE snapshot_id = ? AND kind = 'file' AND backend_key > ? AND backend_key < ?`, item.SnapshotID, low, high,
 		).Scan(&items[index].FileCount, &items[index].SizeBytes); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return items, nil
+	return nil
 }
 
 // versionRow is one snapshot entry read for version grouping.
