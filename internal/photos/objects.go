@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -120,33 +121,18 @@ func (s *Service) stageContent(content io.Reader, clip bool) (staged stagedObjec
 			s.discardStaging(name)
 		}
 	}()
-	staged.name = name
-	hash := sha256.New()
-	header := make([]byte, 0, sniffHeader)
+	check := s.newStageCheck(clip)
 	buffer := make([]byte, 1<<20)
-	limit := s.maxImportBytes
 	for {
 		n, readErr := content.Read(buffer)
 		if n > 0 {
 			chunk := buffer[:n]
-			if staged.mediaType == "" {
-				header = append(header, chunk[:min(n, cap(header)-len(header))]...)
-				if len(header) == cap(header) {
-					if staged.mediaType, err = classify(header, clip); err != nil {
-						return stagedObject{}, err
-					}
-					if isVideoType(staged.mediaType) && !clip {
-						limit = s.maxVideoBytes
-					}
-				}
-			}
-			if staged.size += int64(n); staged.size > limit {
-				return stagedObject{}, ErrTooLarge
+			if err := check.add(chunk); err != nil {
+				return stagedObject{}, err
 			}
 			if err := s.ensureCapacity(int64(n)); err != nil {
 				return stagedObject{}, err
 			}
-			hash.Write(chunk)
 			if _, err := file.Write(chunk); err != nil {
 				return stagedObject{}, err
 			}
@@ -158,25 +144,106 @@ func (s *Service) stageContent(content io.Reader, clip bool) (staged stagedObjec
 			return stagedObject{}, readErr
 		}
 	}
-	if staged.mediaType == "" {
-		// Shorter than the header formats are told apart by.
-		if staged.mediaType, err = classify(header, clip); err != nil {
-			return stagedObject{}, err
-		}
-	}
 	if err := file.Sync(); err != nil {
 		return stagedObject{}, err
 	}
 	if err := file.Close(); err != nil {
 		return stagedObject{}, err
 	}
-	if !isVideoType(staged.mediaType) {
-		staged.metadata, err = s.readMetadata(staged)
-	}
+	return s.finishStaging(name, check)
+}
+
+// stageReceived checks an original that arrived in parts and was moved to
+// staging file name, which the caller registered in s.staging, as
+// stageContent checks one while it streams in. On failure the file is
+// discarded.
+func (s *Service) stageReceived(name string) (staged stagedObject, err error) {
+	defer func() {
+		if err != nil {
+			s.discardStaging(name)
+		}
+	}()
+	file, err := s.root.Open(name)
 	if err != nil {
 		return stagedObject{}, err
 	}
-	staged.id = hex.EncodeToString(hash.Sum(nil))
+	defer func() { _ = file.Close() }()
+	check := s.newStageCheck(false)
+	buffer := make([]byte, 1<<20)
+	for {
+		n, readErr := file.Read(buffer)
+		if n > 0 {
+			if err := check.add(buffer[:n]); err != nil {
+				return stagedObject{}, err
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return stagedObject{}, readErr
+		}
+	}
+	return s.finishStaging(name, check)
+}
+
+// stageCheck hashes an original as it is staged and enforces the size
+// limits and supported formats.
+type stageCheck struct {
+	clip      bool
+	hash      hash.Hash
+	header    []byte
+	limit     int64
+	videoMax  int64
+	size      int64
+	mediaType string
+}
+
+func (s *Service) newStageCheck(clip bool) *stageCheck {
+	return &stageCheck{
+		clip: clip, hash: sha256.New(), header: make([]byte, 0, sniffHeader),
+		limit: s.maxImportBytes, videoMax: s.maxVideoBytes,
+	}
+}
+
+func (c *stageCheck) add(chunk []byte) error {
+	if c.mediaType == "" {
+		c.header = append(c.header, chunk[:min(len(chunk), cap(c.header)-len(c.header))]...)
+		if len(c.header) == cap(c.header) {
+			var err error
+			if c.mediaType, err = classify(c.header, c.clip); err != nil {
+				return err
+			}
+			if isVideoType(c.mediaType) && !c.clip {
+				c.limit = c.videoMax
+			}
+		}
+	}
+	if c.size += int64(len(chunk)); c.size > c.limit {
+		return ErrTooLarge
+	}
+	c.hash.Write(chunk)
+	return nil
+}
+
+// finishStaging names the staged original by its hash and reads a photo's
+// metadata.
+func (s *Service) finishStaging(name string, check *stageCheck) (stagedObject, error) {
+	staged := stagedObject{name: name, size: check.size, mediaType: check.mediaType}
+	if staged.mediaType == "" {
+		// Shorter than the header formats are told apart by.
+		var err error
+		if staged.mediaType, err = classify(check.header, check.clip); err != nil {
+			return stagedObject{}, err
+		}
+	}
+	if !isVideoType(staged.mediaType) {
+		var err error
+		if staged.metadata, err = s.readMetadata(staged); err != nil {
+			return stagedObject{}, err
+		}
+	}
+	staged.id = hex.EncodeToString(check.hash.Sum(nil))
 	return staged, nil
 }
 

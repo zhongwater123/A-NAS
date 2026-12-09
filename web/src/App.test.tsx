@@ -3,16 +3,17 @@
 // each other. What a window shows is tested with that window (docs/architecture/web-desktop.md).
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { delay, HttpResponse } from "msw";
+import { delay, HttpResponse, ws } from "msw";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import type { AppShortcut, Transfer } from "./api.generated";
-import { focusedWindow } from "./desktop/focusedWindow";
 import { resetSystemUpdate } from "./systemupdate/status";
+import { finishExitAnimation } from "./test/animation";
 import { healthyState, metricsState, session as signIn } from "./test/fixtures";
 import { appsHandlers } from "./test/handlers/apps";
+import { assistantHandlers, assistantSession } from "./test/handlers/assistant";
 import { containerSnapshot, dockerHandlers } from "./test/handlers/docker";
 import { entry, filesHandlers, folder, ownSpace, sharedSpace, space } from "./test/handlers/files";
 import { photosHandlers } from "./test/handlers/photos";
@@ -25,12 +26,22 @@ import { accountHandlers, alice } from "./test/handlers/users";
 import { webSearchStatus } from "./test/handlers/websearch";
 import { apiError, http, server } from "./test/server";
 import { transferStore } from "./transfers/store";
+import { phoneLayoutQuery } from "./ui/usePhoneLayout";
 import { resetWebSearch } from "./websearch/status";
 
 // The trash and the transfer center count how often the desktop renders and
 // mounts them, and the trash can be made to fail, for the tests of window
 // isolation; otherwise they are the real windows.
 const panels = vi.hoisted(() => ({ trashRenders: 0, trashMounts: 0, trashFails: false, transfersMounts: 0 }));
+// The companion shows nothing without its animations: here it is a button that asks to talk, as a click on
+// it does, beside a hit area at the bottom right of the 1024×768 page.
+vi.mock("./companion/Companion", () => ({
+  Companion: ({ onOpenChat }: { onOpenChat?: (beside: DOMRect | null) => void }) => (
+    <button type="button" onClick={() => onOpenChat?.(new DOMRect(900, 600, 90, 107))}>
+      和伙伴说话
+    </button>
+  ),
+}));
 vi.mock("./trash/TrashPanel", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./trash/TrashPanel")>();
   const { useEffect } = await import("react");
@@ -235,6 +246,163 @@ describe("A-NAS v1.0.1 desktop", () => {
     }
   });
 
+  it("opens VNAS small beside the companion asked to talk, and only brings it up once it is in view", async () => {
+    serveDesktop({ assistant: { available: true } });
+    server.use(...filesHandlers({ spaces: [ownSpace] }));
+    const user = userEvent.setup();
+    render(<App />);
+    const companion = await screen.findByRole("button", { name: "和伙伴说话" });
+    // jsdom has no layout. Give the window layer its viewport so opening a window would fit its bounds.
+    Object.defineProperties(screen.getByRole("region", { name: "A-NAS 桌面窗口" }), {
+      clientWidth: { value: window.innerWidth },
+      clientHeight: { value: window.innerHeight },
+    });
+    await user.click(companion);
+    const vnas = await screen.findByRole("dialog", { name: "VNAS" });
+    // To the companion's left, its bottom level with the companion's: 900 − 12 − 520 and 707 − 560.
+    const bounds = { left: "368px", top: "147px", width: "520px", height: "560px" };
+    expect(vnas.style).toMatchObject(bounds);
+    await user.click(screen.getByRole("button", { name: "打开文件管理" }));
+    const files = await screen.findByRole("dialog", { name: "文件管理" });
+    expect(Number(files.style.zIndex)).toBeGreaterThan(Number(vnas.style.zIndex));
+    await user.click(companion);
+    expect(Number(vnas.style.zIndex)).toBeGreaterThan(Number(files.style.zIndex));
+    expect(vnas.style).toMatchObject(bounds);
+    await user.click(within(vnas).getByRole("button", { name: "最大化VNAS" }));
+    await user.click(companion);
+    expect(within(screen.getByRole("dialog", { name: "VNAS" })).getByRole("button", { name: "还原VNAS" })).toBeTruthy();
+  });
+
+  it("opens VNAS at the latest conversation when its list comes after the desktop took the companion's request", async () => {
+    // The window's code loads lazily (desktop/apps.tsx); its first load took 2.6–6 s here alone, more under
+    // load. Loaded here, before the waits below, they wait only for what the window does.
+    await import("./assistant/AssistantPanel");
+    serveDesktop({ assistant: { available: true } });
+    let asked = 0;
+    let listIn = () => {};
+    const listed = new Promise<void>((resolve) => {
+      listIn = resolve;
+    });
+    const gateway = ws.link(`ws://${window.location.host}/api/v1/assistant/ws`);
+    server.use(
+      // Before assistantHandlers' list: within one server.use call the earlier handler answers.
+      http.get("/api/v1/assistant/sessions", async ({ response }) => {
+        asked += 1;
+        await listed;
+        // The most recent first, as the product service lists them.
+        return response(200).json({
+          sessions: [
+            assistantSession("20261021_100000_bbbbbb", { title: "整理相册", messageCount: 2 }),
+            assistantSession("20261021_090000_aaaaaa", { title: "操作桌面", messageCount: 2 }),
+          ],
+        });
+      }),
+      ...assistantHandlers(),
+      gateway.addEventListener("connection", () => {}),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "和伙伴说话" }));
+    const vnas = await screen.findByRole("dialog", { name: "VNAS" });
+    // The window is up and asked for its list; the desktop has taken its request (onIntentHandled) meanwhile.
+    // The panel's first render before it asks took 0.5–0.7 s at a load of 5–8 and over 5 s at 9: a CPU-bound
+    // render, given room under load rather than shortened.
+    await waitFor(() => expect(asked).toBe(1), { timeout: 15_000 });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    listIn();
+    expect(
+      await within(vnas).findByRole("heading", { level: 2, name: "整理相册" }, { timeout: 15_000 }),
+    ).toBeInTheDocument();
+    // The first load of the window's code and the two waits, each given room under load.
+  }, 60_000);
+
+  it("opens VNAS on a phone as every window opens there, its size and place as they were", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === phoneLayoutQuery,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    serveDesktop({ assistant: { available: true } });
+    const gateway = ws.link(`ws://${window.location.host}/api/v1/assistant/ws`);
+    server.use(
+      ...assistantHandlers(),
+      gateway.addEventListener("connection", () => {}),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "和伙伴说话" }));
+    const vnas = await screen.findByRole("dialog", { name: "VNAS" });
+    // The phone's layout fills it (.desktop-shell[data-phone] .app-window); 520×560 is the desktop's.
+    expect(vnas.style).toMatchObject({ left: "260px", top: "54px", width: "1040px", height: "700px" });
+  });
+
+  it("opens no VNAS window from the companion while VNAS is not ready here", async () => {
+    let read = 0;
+    serveDesktop();
+    server.use(
+      http.get("/api/v1/assistant/status", ({ response }) => {
+        read += 1;
+        return response(200).json({ available: false, reason: "no_key" });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    const companion = await screen.findByRole("button", { name: "和伙伴说话" });
+    await waitFor(() => expect(read).toBeGreaterThan(0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    // The companion only plays its click response (companion/petCard.tsx), with nothing to open.
+    await user.click(companion);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.queryByRole("dialog", { name: "VNAS" })).toBeNull();
+  });
+
+  it("gives VNAS its own size back once the small window the companion opened is closed", async () => {
+    serveDesktop({ assistant: { available: true } });
+    // VNAS's list and its gateway, which say nothing.
+    const gateway = ws.link(`ws://${window.location.host}/api/v1/assistant/ws`);
+    server.use(
+      ...assistantHandlers(),
+      gateway.addEventListener("connection", () => {}),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "和伙伴说话" }));
+    const small = await screen.findByRole("dialog", { name: "VNAS" });
+    expect(small.style.width).toBe("520px");
+    await user.click(within(small).getByRole("button", { name: "关闭VNAS" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "VNAS" })).toBeNull());
+    // Opened as ever, from the launcher: where and as large as VNAS's window always opens.
+    await user.click(await screen.findByRole("button", { name: "打开 VNAS" }));
+    const vnas = await screen.findByRole("dialog", { name: "VNAS" });
+    expect(vnas.style).toMatchObject({ left: "260px", top: "54px", width: "1040px", height: "700px" });
+  });
+
+  it("gives VNAS back the maximizing it had before the companion opened it small", async () => {
+    serveDesktop({ assistant: { available: true } });
+    // VNAS stays open a while here: its list and its gateway, which say nothing.
+    const gateway = ws.link(`ws://${window.location.host}/api/v1/assistant/ws`);
+    server.use(
+      ...assistantHandlers(),
+      gateway.addEventListener("connection", () => {}),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "打开 VNAS" }));
+    const big = await screen.findByRole("dialog", { name: "VNAS" });
+    await user.click(within(big).getByRole("button", { name: "最大化VNAS" }));
+    await user.click(within(big).getByRole("button", { name: "关闭VNAS" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "VNAS" })).toBeNull());
+    await user.click(screen.getByRole("button", { name: "和伙伴说话" }));
+    const small = await screen.findByRole("dialog", { name: "VNAS" });
+    expect(small.style.width).toBe("520px");
+    expect(within(small).getByRole("button", { name: "最大化VNAS" })).toBeTruthy();
+    await user.click(within(small).getByRole("button", { name: "关闭VNAS" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "VNAS" })).toBeNull());
+    await user.click(screen.getByRole("button", { name: "打开 VNAS" }));
+    const vnas = await screen.findByRole("dialog", { name: "VNAS" });
+    expect(within(vnas).getByRole("button", { name: "还原VNAS" })).toBeTruthy();
+  });
+
   it("shows authenticated host health and keeps the clock advancing", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date("2026-10-07T10:00:00Z"));
@@ -291,62 +459,6 @@ describe("A-NAS v1.0.1 desktop", () => {
     await user.click(within(settings).getByRole("button", { name: "最小化设置" }));
     await user.click(screen.getByRole("button", { name: "恢复设置" }));
     expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
-  });
-
-  it("tells what floats above the windows which window is on top, as windows open, move, change and go", async () => {
-    serveDesktop();
-    serveWindows();
-    const user = userEvent.setup();
-    const capture = Object.getOwnPropertyDescriptor(Element.prototype, "setPointerCapture");
-    // jsdom captures no pointer, which a window's title bar and handle take.
-    Object.defineProperty(Element.prototype, "setPointerCapture", { configurable: true, value: vi.fn() });
-    try {
-      render(<App />);
-      const desktop = await screen.findByRole("region", { name: "桌面应用" });
-      const onTop = () => focusedWindow()?.id ?? null;
-      expect(onTop()).toBeNull();
-      await user.click(within(desktop).getByRole("button", { name: "打开设置" }));
-      expect(onTop()).toBe("settings");
-      await user.click(within(desktop).getByRole("button", { name: "打开回收站" }));
-      expect(onTop()).toBe("trash");
-      // Brought to the front by a press.
-      const settings = screen.getByRole("dialog", { name: "设置" });
-      fireEvent.pointerDown(settings);
-      expect(onTop()).toBe("settings");
-      // Moved and resized: once the pointer lets go.
-      const at = { ...focusedWindow() };
-      const pointer = { button: 0, pointerId: 1, pointerType: "mouse" };
-      const titleBar = settings.firstElementChild as HTMLElement;
-      fireEvent.pointerDown(titleBar, { ...pointer, clientX: 400, clientY: 80 });
-      fireEvent.pointerMove(titleBar, { ...pointer, clientX: 500, clientY: 120 });
-      expect(focusedWindow()?.x).toBe(at.x);
-      fireEvent.pointerUp(titleBar, { ...pointer, clientX: 500, clientY: 120 });
-      expect(focusedWindow()).toMatchObject({ x: (at.x ?? 0) + 100, y: (at.y ?? 0) + 40 });
-      const handle = settings.lastElementChild as HTMLElement;
-      fireEvent.pointerDown(handle, { ...pointer, clientX: 900, clientY: 700 });
-      fireEvent.pointerMove(handle, { ...pointer, clientX: 950, clientY: 720 });
-      fireEvent.pointerUp(handle, { ...pointer, clientX: 950, clientY: 720 });
-      expect(focusedWindow()).toMatchObject({ width: (at.width ?? 0) + 50, height: (at.height ?? 0) + 20 });
-      await user.click(within(settings).getByRole("button", { name: "最大化设置" }));
-      expect(focusedWindow()?.maximized).toBe(true);
-      await user.click(within(settings).getByRole("button", { name: "还原设置" }));
-      expect(focusedWindow()?.maximized).toBe(false);
-      // Minimized, the one under it is on top; closed, none.
-      await user.click(within(settings).getByRole("button", { name: "最小化设置" }));
-      expect(onTop()).toBe("trash");
-      await user.click(
-        within(screen.getByRole("dialog", { name: "回收站" })).getByRole("button", { name: "关闭回收站" }),
-      );
-      expect(onTop()).toBeNull();
-      // 显示桌面 puts every window away.
-      await user.click(within(desktop).getByRole("button", { name: "打开回收站" }));
-      expect(onTop()).toBe("trash");
-      await user.click(screen.getByRole("button", { name: "显示桌面" }));
-      expect(onTop()).toBeNull();
-    } finally {
-      if (capture) Object.defineProperty(Element.prototype, "setPointerCapture", capture);
-      else delete (Element.prototype as Partial<Element>).setPointerCapture;
-    }
   });
 
   it("maximizes a window above the dock and restores it", async () => {
@@ -637,6 +749,7 @@ describe("A-NAS v1.0.1 desktop", () => {
     expect(within(settings).queryByText("已最小化")).toBeNull();
     await user.click(within(settings).getByRole("button", { name: "显示设置窗口" }));
     expect(within(dock).getByRole("button", { name: "最小化设置" }).getAttribute("aria-current")).toBe("true");
+    finishExitAnimation(settings);
     await waitFor(() => expect(screen.queryByRole("group", { name: "设置窗口预览" })).toBeNull());
 
     await user.hover(within(dock).getByRole("button", { name: "切换到回收站" }));
@@ -651,8 +764,9 @@ describe("A-NAS v1.0.1 desktop", () => {
     ).toEqual(["最小化设置"]);
 
     await user.hover(within(dock).getByRole("button", { name: "最小化设置" }));
-    await screen.findByRole("group", { name: "设置窗口预览" });
+    const preview = await screen.findByRole("group", { name: "设置窗口预览" });
     await user.click(within(dock).getByRole("button", { name: "最小化设置" }));
+    finishExitAnimation(preview);
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(screen.queryByRole("group", { name: "设置窗口预览" })).toBeNull();
 

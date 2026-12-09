@@ -8,6 +8,7 @@ import { Suspense, useEffect, useState } from "react";
 
 import type { AssistantTaskNotice } from "../desktop/api";
 import { lazyCode } from "../ui/lazyCode";
+import { useGlassUnderCompanion } from "./glassUnder";
 import type { DeviceTrouble } from "./health";
 import { useCompanionMode } from "./quiet";
 
@@ -51,6 +52,12 @@ export interface CompanionOpeners {
   onOpenVnas?: (atCards?: { conversation: string }) => void;
   onOpenTaskRun?: (run: AssistantTaskNotice) => void;
   onOpenHealth?: () => void;
+  /**
+   * Opens VNAS to talk to it: its window, small, beside the companion (whose box on the page is given), at
+   * the latest conversation; a VNAS window already in view only comes to the front. Left out while VNAS is
+   * not ready on this device for this account: a click then only plays the click response.
+   */
+  onOpenChat?: (beside: DOMRect | null) => void;
 }
 
 /**
@@ -87,6 +94,7 @@ export function Companion({ trouble, ...openers }: { trouble?: DeviceTrouble } &
       window.clearTimeout(retry);
     };
   }, [hidden]);
+  useGlassUnderCompanion(!hidden && manifest !== undefined);
   if (hidden || !manifest) return null;
   return (
     <Suspense fallback={null}>

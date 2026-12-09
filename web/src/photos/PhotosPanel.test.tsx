@@ -3,6 +3,34 @@ import userEvent from "@testing-library/user-event";
 import type { HttpHandler } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// tus-js-client resolves to its Node build here (test/forms.ts); FakeTus
+// stands in for it and sends each file whole at once.
+const tus = vi.hoisted(() => {
+  class FakeTus {
+    static sent: FakeTus[] = [];
+    url: string | null = null;
+    constructor(
+      readonly file: File,
+      readonly options: Record<string, any>,
+    ) {}
+    start() {
+      FakeTus.sent.push(this);
+      const id = `up-${FakeTus.sent.length}`;
+      queueMicrotask(() => {
+        this.url = `${this.options.endpoint}/${id}`;
+        this.options.onUploadUrlAvailable?.();
+        this.options.onProgress?.(this.file.size, this.file.size);
+        this.options.onSuccess?.();
+      });
+    }
+    abort() {
+      return Promise.resolve();
+    }
+  }
+  return { FakeTus };
+});
+vi.mock("tus-js-client", () => ({ Upload: tus.FakeTus }));
+
 import { setSession } from "../api/client";
 import type { PhotoAsset, PhotoLibrary, PhotoSearchResults, PhotoText, PhotoTextChange } from "../api.generated";
 import { installTouchInput } from "../lib/touch";
@@ -18,8 +46,10 @@ import {
   privateLibrary,
   sharedLibrary,
 } from "../test/handlers/photos";
+import { transfersHandlers } from "../test/handlers/transfers";
 import { scrolls, sizedScrollers } from "../test/layout";
 import { apiError, formOf, http, pathOf, server } from "../test/server";
+import { transferStore } from "../transfers/store";
 import { phoneLayoutQuery } from "../ui/usePhoneLayout";
 import { PhotosPanel } from "./PhotosPanel";
 
@@ -43,6 +73,33 @@ const trip = album("album:trip", "旅行", { coverId: "photo:a" });
 function serve(options: PhotosOptions, ...handlers: HttpHandler[]) {
   server.use(...photosHandlers(options));
   server.use(...handlers);
+}
+// queueUploads attaches the transfer center's queue, as the desktop does,
+// and answers what each file sent through it became: a photo or video, or
+// the Live Photos a MOV completed.
+function queueUploads(imported: (file: File) => PhotoAsset | { completed: PhotoAsset[] }) {
+  server.use(
+    ...transfersHandlers().handlers,
+    http.get("/api/v1/photos/uploads/{uploadId}", ({ params, response }) => {
+      const sent = tus.FakeTus.sent[Number(params.uploadId.replace("up-", "")) - 1];
+      const result = imported(sent.file);
+      const size = sent.file.size;
+      return response(200).json(
+        "completed" in result
+          ? { id: params.uploadId, state: "done", offset: size, size, reused: false, completed: result.completed }
+          : {
+              id: params.uploadId,
+              state: "done",
+              offset: size,
+              size,
+              reused: false,
+              assetId: result.id,
+              asset: result,
+            },
+      );
+    }),
+  );
+  transferStore.attach("user:alice");
 }
 // mine holds photos in alice's own library.
 const mine = (photos: () => PhotoAsset[]) => ({ [privateLibrary.id]: photos });
@@ -103,6 +160,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   window.localStorage.clear();
   FakeUpload.sent = [];
+  tus.FakeTus.sent = [];
+  transferStore.reset();
   setSession();
 });
 
@@ -176,19 +235,17 @@ describe("PhotosPanel timeline", () => {
     }
   });
 
-  it("uploads dropped photos, shows them at once and reloads the timeline", async () => {
-    vi.stubGlobal("XMLHttpRequest", FakeUpload);
+  it("uploads dropped photos resumably, shows them at once and reloads the timeline", async () => {
     vi.stubGlobal(
       "URL",
       Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => undefined }),
     );
     let uploaded = false;
-    FakeUpload.respond = (upload) => {
-      const file = upload.body?.get("file") as File;
-      uploaded = true;
-      return { status: 201, body: asset("photo:new", { name: file.name }) };
-    };
     serve({ timelines: mine(() => (uploaded ? [asset("photo:new", { name: "cat.jpg" })] : [])) });
+    queueUploads((file) => {
+      uploaded = true;
+      return asset("photo:new", { name: file.name });
+    });
     render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
     expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
 
@@ -202,9 +259,19 @@ describe("PhotosPanel timeline", () => {
 
     expect(await screen.findByRole("button", { name: "查看 cat.jpg" })).toBeTruthy();
     expect(await screen.findByText("照片已保存到我的图库")).toBeTruthy();
-    expect(FakeUpload.sent).toHaveLength(1);
-    expect(FakeUpload.sent[0].url).toBe("/api/v1/photos/libraries/library%3Amine/uploads");
-    expect(FakeUpload.sent[0].headers["X-CSRF-Token"]).toBe("csrf-photo");
+    // It went through the transfer center's queue to the library's tus endpoint.
+    expect(tus.FakeTus.sent).toHaveLength(1);
+    expect(tus.FakeTus.sent[0].options.endpoint).toBe("/api/v1/photos/uploads");
+    expect(tus.FakeTus.sent[0].options.metadata).toMatchObject({
+      filename: "cat.jpg",
+      libraryId: "library:mine",
+      directoryId: "",
+      reuse: "false",
+    });
+    expect(FakeUpload.sent).toHaveLength(0);
+    expect(transferStore.getSnapshot().uploads.map((upload) => [upload.name, upload.target.label])).toEqual([
+      ["cat.jpg", "相册 · 我的图库"],
+    ]);
     // The text file never left the browser; the queue says why.
     expect(screen.getByText("1 张未能上传")).toBeTruthy();
     // It never appears in the grid either.
@@ -214,28 +281,152 @@ describe("PhotosPanel timeline", () => {
   });
 });
 
+describe("PhotosPanel uploads the library refuses", () => {
+  it("says why an import failed, offers no retry that would fail again, and warns on closing until it is known", async () => {
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => undefined }),
+    );
+    serve({ timelines: mine(() => []) });
+    let answer: "importing" | "failed" = "importing";
+    server.use(
+      ...transfersHandlers().handlers,
+      http.get("/api/v1/photos/uploads/{uploadId}", ({ params, response }) =>
+        response(200).json(
+          answer === "importing"
+            ? { id: params.uploadId, state: "importing", offset: 3, size: 3, reused: false }
+            : {
+                id: params.uploadId,
+                state: "failed",
+                offset: 3,
+                size: 3,
+                reused: false,
+                error: { code: "unreadable_media", message: "video unreadable" },
+              },
+        ),
+      ),
+    );
+    transferStore.attach("user:alice");
+    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
+    const files = [new File(["mp4"], "clip.mp4", { type: "video/mp4" })];
+    fireEvent.dragEnter(dropArea(), { dataTransfer: { types: ["Files"], files } });
+    fireEvent.drop(dropArea(), { dataTransfer: { types: ["Files"], files } });
+
+    // Sent, but not imported yet: closing the page would lose the follow-up.
+    await waitFor(() => expect(transferStore.getSnapshot().uploads[0]?.phase).toBe("completed"));
+    expect(transferStore.unfinished()).toBe(1);
+    answer = "failed";
+    await userEvent.setup().click(await screen.findByRole("button", { name: "展开上传队列" }));
+    // In the timeline's preview and in the queue.
+    expect(await screen.findAllByText("视频无法读取，请选择未修改的原件", {}, { timeout: 3000 })).toHaveLength(2);
+    expect(transferStore.unfinished()).toBe(0);
+    expect(screen.queryByRole("button", { name: "重试上传 clip.mp4" })).toBeNull();
+    // The transfer center shows it failed for the same reason, with no retry.
+    expect(transferStore.getSnapshot().uploads[0]).toMatchObject({
+      phase: "failed",
+      refused: { text: "视频无法读取，请选择未修改的原件", lasting: true },
+    });
+  });
+
+  it("sends a file the library could not import again from the start, and imports it then", async () => {
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => undefined }),
+    );
+    serve({ timelines: mine(() => []) });
+    const asked: string[] = [];
+    server.use(
+      ...transfersHandlers().handlers,
+      http.get("/api/v1/photos/uploads/{uploadId}", ({ params, response }) => {
+        const id = String(params.uploadId);
+        if (!asked.includes(id)) asked.push(id);
+        return response(200).json(
+          id === asked[0]
+            ? {
+                id,
+                state: "failed",
+                offset: 3,
+                size: 3,
+                reused: false,
+                error: { code: "internal_error", message: "the upload could not be imported" },
+              }
+            : { id, state: "done", offset: 3, size: 3, reused: false, assetId: "photo:clip" },
+        );
+      }),
+    );
+    transferStore.attach("user:alice");
+    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
+    const files = [new File(["mp4"], "clip.mp4", { type: "video/mp4" })];
+    fireEvent.dragEnter(dropArea(), { dataTransfer: { types: ["Files"], files } });
+    fireEvent.drop(dropArea(), { dataTransfer: { types: ["Files"], files } });
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "展开上传队列" }));
+    await waitFor(() => expect(transferStore.getSnapshot().uploads[0]?.phase).toBe("failed"), { timeout: 3000 });
+    expect(transferStore.getSnapshot().uploads[0].refused).toEqual({ text: "相册没能导入这个文件", lasting: false });
+    // Retried from the photo window: the same queue entry is sent anew.
+    await user.click((await screen.findAllByRole("button", { name: "重试上传 clip.mp4" }))[0]);
+    await waitFor(() => expect(asked).toHaveLength(2), { timeout: 3000 });
+    await waitFor(() => expect(transferStore.getSnapshot().uploads[0]).toMatchObject({ phase: "completed" }));
+    expect(transferStore.getSnapshot().uploads).toHaveLength(1);
+    expect(transferStore.getSnapshot().uploads[0].refused).toBeUndefined();
+    await waitFor(() => expect(transferStore.unfinished()).toBe(0));
+  });
+
+  it("stops asking about an import once the member signs out", async () => {
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => undefined }),
+    );
+    serve({ timelines: mine(() => []) });
+    let asked = 0;
+    server.use(
+      ...transfersHandlers().handlers,
+      http.get("/api/v1/photos/uploads/{uploadId}", ({ params, response }) => {
+        asked += 1;
+        return response(200).json({ id: params.uploadId, state: "importing", offset: 3, size: 3, reused: false });
+      }),
+    );
+    transferStore.attach("user:alice");
+    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
+    const files = [new File(["mp4"], "clip.mp4", { type: "video/mp4" })];
+    fireEvent.dragEnter(dropArea(), { dataTransfer: { types: ["Files"], files } });
+    fireEvent.drop(dropArea(), { dataTransfer: { types: ["Files"], files } });
+    await waitFor(() => expect(asked).toBeGreaterThan(0));
+    expect(transferStore.unfinished()).toBe(1);
+
+    transferStore.reset();
+    expect(transferStore.unfinished()).toBe(0);
+    const before = asked;
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    expect(asked).toBe(before);
+  });
+});
+
 describe("PhotosPanel Live Photos", () => {
   it("says when a Live Photo arrived without its video and completes it with the MOV later", async () => {
-    vi.stubGlobal("XMLHttpRequest", FakeUpload);
     vi.stubGlobal(
       "URL",
       Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => undefined }),
     );
     let stored: PhotoAsset[] = [];
-    FakeUpload.respond = (upload) => {
-      if ((upload.body?.get("file") as File | null)?.name.endsWith(".MOV")) {
+    serve({ timelines: mine(() => stored) });
+    queueUploads((file) => {
+      if (file.name.endsWith(".MOV")) {
         stored = stored.map((photo) => ({
           ...photo,
           liveVideoMissing: undefined,
           motion: { kind: "live-photo", duration: 2.5 },
         }));
-        return { status: 200, body: { completed: stored } };
+        return { completed: stored };
       }
       const still = asset("photo:live", { name: "IMG_1.HEIC", mediaType: "image/heic", liveVideoMissing: true });
       stored = [still];
-      return { status: 201, body: still };
-    };
-    serve({ timelines: mine(() => stored) });
+      return still;
+    });
     const user = userEvent.setup();
     render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
     expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
@@ -257,7 +448,7 @@ describe("PhotosPanel Live Photos", () => {
     // The MOV on its own is uploaded like any file and completes it.
     drop(new File(["mov"], "IMG_1.MOV", { type: "video/quicktime" }));
     expect(await screen.findByText("已为 1 张照片补上实况视频")).toBeTruthy();
-    expect(FakeUpload.sent.at(-1)?.url).toBe("/api/v1/photos/libraries/library%3Amine/uploads");
+    expect(tus.FakeTus.sent.at(-1)?.options.metadata.filename).toBe("IMG_1.MOV");
     expect(tileOf("IMG_1.HEIC").contains(await screen.findByText("动态照片"))).toBe(true);
   });
 
@@ -300,7 +491,6 @@ describe("PhotosPanel videos", () => {
     });
 
   it("uploads a video, shows it in the grid with its length and plays it in the viewer", async () => {
-    vi.stubGlobal("XMLHttpRequest", FakeUpload);
     vi.stubGlobal(
       "URL",
       Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => undefined }),
@@ -313,10 +503,10 @@ describe("PhotosPanel videos", () => {
       this.dispatchEvent(new Event("pause"));
     });
     let stored: PhotoAsset[] = [];
-    FakeUpload.respond = () => {
+    queueUploads(() => {
       stored = [clip("photo:beach")];
-      return { status: 201, body: stored[0] };
-    };
+      return stored[0];
+    });
     const playback: string[] = [];
     serve(
       { timelines: mine(() => stored) },
@@ -333,7 +523,7 @@ describe("PhotosPanel videos", () => {
     fireEvent.drop(dropArea(), { dataTransfer: { types: ["Files"], files } });
 
     expect(await screen.findByText("视频已保存到我的图库")).toBeTruthy();
-    expect(FakeUpload.sent[0].url).toBe("/api/v1/photos/libraries/library%3Amine/uploads");
+    expect(tus.FakeTus.sent[0].options.endpoint).toBe("/api/v1/photos/uploads");
     expect((await screen.findByTitle("视频 · 1:23")).textContent).toBe("1:23");
 
     await openPhoto(user, "photo:beach.mp4");

@@ -92,6 +92,8 @@ agent（产品服务的 `agent` 姿态）：`POST|GET|DELETE /api/v1/workspace/m
 
 请求体：JSON 最多 1 MiB（选中带一张截图）；上传的 HTML 最多 20 MiB；MCP 最多 4 MiB。
 
+Claude Code（MCP 协议 2026-07-28）的每个会话都在 `POST /api/v1/workspace/mcp` 上一直开着一个 `subscriptions/listen` 流，等工具列表变化的通知。服务停止或数据卷撤下存储时，`storeservice` 交给 API 的上下文结束，MCP 端点用 SDK 的接收中间件只结束监听：SDK 先回监听的结果，流随即正常收尾，不让停止等满宽限期，也不让撤下存储一直等下去；工具调用与上传下载照旧做完（[调查](../investigations/2026-12-01-workspace-stop-held-by-mcp-listen-streams.md)）。
+
 ## agent 姿态
 
 产品服务的 `guard` 对 `apiroute.Agent` 路由：
@@ -185,7 +187,7 @@ agent（产品服务的 `agent` 姿态）：`POST|GET|DELETE /api/v1/workspace/m
 | 桌面 ↔ 共享工作区服务 | `api/paths/workspace.yaml` | 生成的类型与校验；`internal/httpapi` 契约测试 |
 | 产品服务 ↔ 共享工作区服务 | `serviceproxy` 的请求头；`storeservice` 的认证钩子 | 经产品服务的 agent 姿态到真实认证钩子的 Go 测试 |
 | 共享工作区服务 ↔ Host Agent | `internal/sessionlookup` | 同一份 `sessiondir` 测试数据库 |
-| agent ↔ MCP | Go SDK 从结构体生成的工具 Schema | SDK 客户端经 HTTP 调用的 Go 测试 |
+| agent ↔ MCP | Go SDK 从结构体生成的工具 Schema | SDK 客户端经 HTTP 调用的 Go 测试；SDK 客户端开着 `subscriptions/listen` 时停止服务，流先送出监听的结果再结束 |
 | 连接提示词的试连 ↔ MCP | `internal/workspacemcp/testdata/connection-check.json` | 链路测试经产品服务发这个请求，令牌随即记为用过；Vitest 核对提示词里 `curl` 与 `Invoke-RestMethod` 两行用的正是它 |
 | 页面上限：窗口发送前的检查（`web/src/workspace/parts.tsx`）↔ 服务的 `MaxPageBytes` 与 `checkContent` | `internal/workspace/testdata/page-limit.json` | Go 测试核对样例与 `MaxPageBytes`；Vitest 核对网页的上限与“页面不能超过 20 MB”这句文案 |
 

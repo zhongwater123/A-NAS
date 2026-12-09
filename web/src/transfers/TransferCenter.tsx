@@ -695,7 +695,7 @@ function RowActions({ item }: { item: TransferItem }) {
             <Play />
           </IconButton>
         )}
-        {item.status === "failed" && (
+        {item.status === "failed" && !local.refused?.lasting && (
           <IconButton label="重试" onClick={() => transferStore.resume(local.key)}>
             <RotateCcw />
           </IconButton>

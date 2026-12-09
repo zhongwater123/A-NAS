@@ -5145,3 +5145,30 @@ button.set-row-command:disabled:hover {
   margin: 2px 0 0;
   accent-color: var(--set-accent);
 }
+
+/* Settings → 墨水屏: a device token shown once, whole and wrapped. */
+.set-eink-picture {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--set-line-strong);
+  background: #fff;
+  image-rendering: pixelated;
+}
+
+.set-eink-token {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--set-line-strong);
+  border-radius: var(--radius-md);
+  color: var(--set-text);
+  background: #fff;
+  font:
+    14px / 1.5 ui-monospace,
+    "SF Mono",
+    Consolas,
+    monospace;
+  letter-spacing: 0.02em;
+  word-break: break-all;
+  resize: none;
+}

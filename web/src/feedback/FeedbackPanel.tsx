@@ -25,7 +25,8 @@ import {
   resolveFeedback,
 } from "./api";
 import { FEEDBACK_UI } from "./capture";
-import { Draft, emptyDraft, FeedbackEditor, releaseDraft } from "./FeedbackEditor";
+import { Draft, emptyDraft, releaseDraft, type useFeedbackDraft } from "./draft";
+import { FeedbackEditor } from "./FeedbackEditor";
 import { FeedbackThread } from "./FeedbackThread";
 import styles from "./feedback.module.css";
 import { Lightbox } from "./Lightbox";
@@ -42,6 +43,7 @@ export interface FeedbackPanelProps {
   // The list and what reading it last failed with; FeedbackChannel keeps
   // them, for the count on its button.
   items?: FeedbackItem[];
+  composer: ReturnType<typeof useFeedbackDraft>;
   loadError: string;
   onItems: Dispatch<SetStateAction<FeedbackItem[] | undefined>>;
   onRefresh: () => Promise<FeedbackItem[] | undefined>;
@@ -52,20 +54,24 @@ export interface FeedbackPanelProps {
 // flash. Its code and styles load the first time the panel opens; it then
 // stays mounted while the desktop does, showing the panel only while open, so
 // the draft and the chosen view outlive closing it (FeedbackChannel.tsx).
-export function FeedbackPanel({ id, open, items, loadError, onItems, onRefresh, onClose }: FeedbackPanelProps) {
+export function FeedbackPanel({
+  id,
+  open,
+  items,
+  composer,
+  loadError,
+  onItems,
+  onRefresh,
+  onClose,
+}: FeedbackPanelProps) {
   const [filter, setFilter] = useState<Filter>("open");
   // Items ticked off or reopened stay in the current view until it changes,
   // so they do not vanish under the pointer.
   const [lingering, setLingering] = useState<string[]>([]);
-  const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState("");
+  const { draft } = composer;
   const [preview, setPreview] = useState<Preview>();
   const [flash, setFlash] = useState(0);
-
-  // A draft outlives closing the panel, but not leaving the desktop.
-  const releaseOnLeave = useEffectEvent(() => releaseDraft(draft));
-  useEffect(() => () => releaseOnLeave(), []);
 
   const close = () => {
     onClose();
@@ -80,18 +86,17 @@ export function FeedbackPanel({ id, open, items, loadError, onItems, onRefresh, 
 
   const send = async () => {
     setSending(true);
-    setSendError("");
+    composer.setError("");
     try {
       const item = await createFeedback(
         draft.text,
         draft.added.map((image) => image.blob),
       );
-      releaseDraft(draft);
-      setDraft(emptyDraft);
+      composer.sent(draft);
       onItems((list) => [item, ...(list ?? []).filter((existing) => existing.id !== item.id)]);
       if (filter === "resolved") setFilter("open");
     } catch (error) {
-      setSendError(describeFeedbackError(error));
+      composer.setError(describeFeedbackError(error));
     } finally {
       setSending(false);
     }
@@ -135,14 +140,11 @@ export function FeedbackPanel({ id, open, items, loadError, onItems, onRefresh, 
           <FeedbackEditor
             label="新反馈"
             draft={draft}
-            onChange={(next) => {
-              setDraft(next);
-              setSendError("");
-            }}
+            onChange={composer.change}
             placeholder={"遇到了什么问题，或有什么建议？\n可以直接粘贴截图，或把图片拖进来"}
             submitLabel="提交"
             busy={sending}
-            error={sendError}
+            error={composer.error}
             autoFocus
             onSubmit={() => void send()}
             onPreview={(urls, index) => setPreview({ urls, index })}

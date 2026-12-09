@@ -1,10 +1,49 @@
 package workspacemcp
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// Once the store is no longer served, an agent's subscriptions/listen ends,
+// and a tool call in progress goes on to finish: its changes would roll back
+// otherwise. The chain test stops a real service with a listen open.
+func TestNoLongerServingEndsListensOnly(t *testing.T) {
+	serving, end := context.WithCancel(context.Background())
+	end()
+	s := &server{options: Options{Serving: serving}}
+	for _, test := range []struct {
+		method  string
+		request mcp.Request
+		ends    bool
+	}{
+		{"subscriptions/listen", &mcp.SubscriptionsListenRequest{}, true},
+		{"tools/call", &mcp.CallToolRequest{}, false},
+	} {
+		// A listen ends at once, on a loaded machine within seconds; a tool
+		// call is given a moment to show that it does not.
+		wait := 100 * time.Millisecond
+		if test.ends {
+			wait = 5 * time.Second
+		}
+		ended := false
+		_, _ = s.endListens(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
+			select {
+			case <-ctx.Done():
+				ended = true
+			case <-time.After(wait):
+			}
+			return nil, nil
+		})(context.Background(), test.method, test.request)
+		if ended != test.ends {
+			t.Errorf("%s ended = %v, want %v", test.method, ended, test.ends)
+		}
+	}
+}
 
 // A member who picked an element says "移除这个" to their agent, often after
 // talking about something else: the instructions send the agent to their

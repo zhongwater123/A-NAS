@@ -90,7 +90,6 @@ GET /api/v1/photos/assets/{assetId}/video/original
 GET /api/v1/photos/assets/{assetId}/video/playback
 GET /api/v1/photos/assets/{assetId}/video/stream
 GET /api/v1/photos/assets/{assetId}/view
-PATCH /api/v1/photos/directories/{directoryId}
 DELETE /api/v1/photos/directories/{directoryId}
 POST /api/v1/photos/image-searches
 GET /api/v1/photos/image-searches/{searchId}/assets

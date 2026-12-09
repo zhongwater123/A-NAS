@@ -5,6 +5,7 @@ parameters:
   PhotoAlbumID: { name: albumId, in: path, required: true, schema: { type: string } }
   PhotoPersonID: { name: personId, in: path, required: true, schema: { type: string } }
   PhotoOccurrenceID: { name: occurrenceId, in: path, required: true, schema: { type: string } }
+  PhotoUploadID: { name: uploadId, in: path, required: true, schema: { type: string } }
   PhotoTextField: { name: field, in: path, required: true, description: "A field of the photo's document type, such as 合计", schema: { type: string } }
   PhotoTextHandle: { name: handle, in: path, required: true, description: "The letters after the dot of a handle, such as 6d48a8", schema: { type: string, pattern: "^[0-9a-f]{6}$" } }
 schemas:
@@ -316,6 +317,40 @@ schemas:
       items: { type: array, items: { $ref: "#/schemas/PhotoAsset" } }
       next: { type: string }
       ready: { type: boolean, description: "False while local AI has not organised the photo yet; there are no results then." }
+  PhotoFileKey:
+    type: object
+    additionalProperties: false
+    required: [name, size, lastModified]
+    properties:
+      name: { type: string }
+      size: { type: integer, minimum: 0 }
+      lastModified: { type: integer, description: "The file's modification time in Unix milliseconds" }
+  PhotoAssetMatch:
+    type: object
+    additionalProperties: false
+    properties:
+      assetId: { type: string, description: "The available photo or video with the file's name, size and modification time; absent when there is none." }
+  PhotoUploadStatus:
+    type: object
+    additionalProperties: false
+    required: [id, state, offset, size, reused]
+    properties:
+      id: { type: string }
+      state: { type: string, enum: [receiving, importing, done, failed], description: "receiving: parts may follow; importing: the last part arrived and the photo library is adding the original; done and failed keep the result." }
+      offset: { type: integer, minimum: 0, description: "Bytes received; the full size once past receiving." }
+      size: { type: integer, minimum: 0 }
+      assetId: { type: string, description: "When done: the photo or video the upload became, or with reuse the one with the same bytes it returned. Absent for a Live Photo's MOV that completed stills." }
+      reused: { type: boolean, description: "assetId was already in the library with the same bytes." }
+      asset: { $ref: "#/schemas/PhotoAsset", description: "assetId's photo while the caller still sees it." }
+      completed: { type: array, items: { $ref: "#/schemas/PhotoAsset" }, description: "The Live Photos a MOV completed that the caller still sees." }
+      error:
+        type: object
+        additionalProperties: false
+        required: [code, message]
+        description: "When failed: the code a single-request upload answers, such as unsupported_media_type, too_large, insufficient_storage, unreadable_media, media_unavailable, or interrupted when the photo service stopped while importing."
+        properties:
+          code: { type: string }
+          message: { type: string }
   PhotoImageSearch:
     type: object
     additionalProperties: false

@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -195,6 +195,124 @@ describe("the VNAS window", () => {
     await emit("anas.approval", card("req-3", "approved", "rm -rf 缓存"));
     expect(screen.queryByText("rm -rf 缓存")).toBeNull();
     expect(screen.queryByRole("region", { name: "本对话中等你确认或回答的事" })).toBeNull();
+  });
+
+  it("opens the latest conversation when the companion asks to talk, and a new one from its header", async () => {
+    const OTHER = "20261021_100000_bbbbbb";
+    server.use(
+      ...assistantHandlers({
+        // The most recent first, as the product service lists them.
+        sessions: [
+          assistantSession(OTHER, { title: "整理相册", messageCount: 2 }),
+          assistantSession(STORED, { title: "操作桌面", messageCount: 2 }),
+        ],
+        messages: history,
+      }),
+    );
+    render(<AssistantPanel username="admin" intent={{ latest: true }} />);
+    expect(await screen.findByRole("heading", { level: 2, name: "整理相册" })).toBeInTheDocument();
+    // The header's own: shown only in a narrow window, which drops the sidebar (a container query jsdom does
+    // not apply, so here it is hidden).
+    const head = screen.getByRole("heading", { level: 2, name: "整理相册" }).parentElement as HTMLElement;
+    fireEvent.click(within(head).getByText("新对话"));
+    expect(screen.queryByRole("heading", { level: 2, name: "整理相册" })).toBeNull();
+    // A new conversation has no header button of its own: the composer is where it starts.
+    expect(within(head).queryByText("新对话")).toBeNull();
+  });
+
+  it("leads back to the conversation from the tasks in a narrow window, which has no conversation list", async () => {
+    server.use(
+      ...assistantHandlers({
+        sessions: [assistantSession(STORED, { title: "操作桌面", messageCount: 2 })],
+        messages: history,
+      }),
+      ...tasksHandlers([]),
+      ...noticesHandlers().handlers,
+    );
+    const user = userEvent.setup();
+    render(<AssistantPanel username="admin" />);
+    await user.click(await screen.findByText("操作桌面"));
+    await user.click(screen.getByRole("button", { name: /定时任务/ }));
+    const head = screen.getByRole("heading", { level: 2, name: "定时任务" }).parentElement as HTMLElement;
+    // The header's own: shown only in a narrow window (a container query jsdom does not apply, so here it is
+    // hidden).
+    fireEvent.click(within(head).getByText("回到对话"));
+    expect(screen.getByRole("heading", { level: 2, name: "操作桌面" })).toBeInTheDocument();
+    expect(within(head).queryByText("回到对话")).toBeNull();
+  });
+
+  it("keeps a conversation asked for before the list is in over the latest one", async () => {
+    const OTHER = "20261021_100000_bbbbbb";
+    let listIn = () => {};
+    const listed = new Promise<void>((resolve) => {
+      listIn = resolve;
+    });
+    server.use(
+      // Before assistantHandlers' list: within one server.use call the earlier handler answers.
+      http.get("/api/v1/assistant/sessions", async ({ response }) => {
+        await listed;
+        return response(200).json({
+          sessions: [
+            assistantSession(OTHER, { title: "整理相册", messageCount: 2 }),
+            assistantSession(STORED, { title: "操作桌面", messageCount: 2 }),
+          ],
+        });
+      }),
+      ...assistantHandlers({ messages: history }),
+    );
+    const view = render(<AssistantPanel username="admin" intent={{ latest: true }} />);
+    // The companion's card, in a conversation that is not the latest, while the list is still on its way.
+    view.rerender(<AssistantPanel username="admin" intent={{ conversationId: STORED }} />);
+    listIn();
+    expect(await screen.findByRole("heading", { level: 2, name: "操作桌面" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 2, name: "整理相册" })).toBeNull();
+  });
+
+  it("keeps a prompt sent before the list is in where it was sent, though its conversation is made after", async () => {
+    const OTHER = "20261021_100000_bbbbbb";
+    const MADE = "20261021_110000_cccccc";
+    let listIn = () => {};
+    const listed = new Promise<void>((resolve) => {
+      listIn = resolve;
+    });
+    let made: (session: unknown) => void = () => {};
+    const making = new Promise<unknown>((resolve) => {
+      made = resolve;
+    });
+    const before = client.request.getMockImplementation();
+    client.request.mockImplementation(async (method: string) => {
+      if (method === "session.create") return making;
+      return before?.(method);
+    });
+    try {
+      server.use(
+        // Before assistantHandlers' list: within one server.use call the earlier handler answers.
+        http.get("/api/v1/assistant/sessions", async ({ response }) => {
+          await listed;
+          return response(200).json({
+            sessions: [
+              assistantSession(OTHER, { title: "整理相册", messageCount: 2 }),
+              assistantSession(STORED, { title: "操作桌面", messageCount: 2 }),
+            ],
+          });
+        }),
+        ...assistantHandlers({ messages: history }),
+      );
+      render(<AssistantPanel username="admin" intent={{ latest: true }} />);
+      const user = userEvent.setup();
+      await user.type(screen.getByRole("textbox"), "整理下载目录");
+      await user.click(screen.getByRole("button", { name: "发送" }));
+      await waitFor(() => expect(client.request).toHaveBeenCalledWith("session.create", expect.anything()));
+      // The list comes before the gateway has made the prompt's conversation: the window stays with the prompt.
+      listIn();
+      expect(await screen.findByText("整理相册")).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { level: 2, name: "整理相册" })).toBeNull();
+      await act(async () => made({ session_id: "live0002", stored_session_id: MADE }));
+      expect(screen.queryByRole("heading", { level: 2, name: "整理相册" })).toBeNull();
+      expect(screen.getByText("整理下载目录")).toBeInTheDocument();
+    } finally {
+      client.request.mockImplementation(before!);
+    }
   });
 
   it("opens the conversation whose card waits, at its cards, from another conversation, the memory or the tasks", async () => {

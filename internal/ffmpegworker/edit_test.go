@@ -199,8 +199,8 @@ func TestEditingCommandsAreBuiltFromNumbers(t *testing.T) {
 		request SegmentRequest
 		want    string
 	}{
-		{SegmentRequest{Frames: 30, Cropped: true}, "-vf scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,format=yuv420p,fps=30,"},
-		{SegmentRequest{Frames: 30, Portrait: true, Cropped: true, Turned: true}, "-vf hflip,vflip,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,format=yuv420p,fps=30,"},
+		{SegmentRequest{Frames: 30, Cropped: true}, "-vf crop='max(1,min(iw,ih*1920/1080))':'max(1,min(ih,iw*1080/1920))':exact=1,scale=1920:1080,setsar=1,format=yuv420p,fps=30,"},
+		{SegmentRequest{Frames: 30, Portrait: true, Cropped: true, Turned: true}, "-vf hflip,vflip,crop='max(1,min(iw,ih*1080/1920))':'max(1,min(ih,iw*1920/1080))':exact=1,scale=1080:1920,setsar=1,format=yuv420p,fps=30,"},
 		{SegmentRequest{Frames: 30, Portrait: true}, "-vf scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,fps=30,"},
 	} {
 		if joined := strings.Join(args0(tools.segmentCommand(test.request)), " "); !strings.Contains(joined, test.want) {

@@ -189,6 +189,9 @@ func Run(parent context.Context, config Config) error {
 		Handler:           routes,
 		ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20,
 	}
+	// Every socket above is made, with its mode, before any is served: the
+	// tests' start takes an answer on the main socket as the sign that the
+	// grant and assistant sockets are ready too.
 	// One place for each server's result, so that none blocks once Run has
 	// returned.
 	serveError := make(chan error, 3)
@@ -516,6 +519,9 @@ func maintain(ctx context.Context, service *photos.Service, logger *slog.Logger)
 	for {
 		if _, err := service.ExpireTrash(ctx); err != nil && ctx.Err() == nil {
 			logger.ErrorContext(ctx, "photo trash expiry failed", "error", err)
+		}
+		if _, err := service.ExpireUploads(ctx); err != nil && ctx.Err() == nil {
+			logger.ErrorContext(ctx, "photo upload expiry failed", "error", err)
 		}
 		// The montage center's analyses no grant has referred to for a week.
 		if removed, err := service.PruneMontageAnalysis(ctx); err != nil && ctx.Err() == nil {

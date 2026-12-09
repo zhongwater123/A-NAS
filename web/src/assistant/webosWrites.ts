@@ -59,9 +59,10 @@ const RULES: Rule[] = [
   route("PATCH", `files/${ID}`, MOVES),
   route("POST", `(trash/${ID}|photos/assets/${ID}|snapshots/${ID}(/entries/${ID})?)/restore`, RESTORES),
   route("[A-Z]+", "feedback(/.*)?", FEEDBACK),
+  route("DELETE", `eink/screens/${ID}`, DELETES),
   route(
     "[A-Z]+",
-    "(session|users|viewing|storage|volumes|wallpaper|local-display|apps|containers|snapshots)(/.*)?",
+    "(session|users|viewing|storage|volumes|wallpaper|local-display|apps|containers|snapshots|eink)(/.*)?",
     SYSTEM,
   ),
   route("[A-Z]+", `spaces/${ID}/(snapshots|snapshot-schedule)`, SYSTEM),
@@ -72,7 +73,13 @@ const RULES: Rule[] = [
 // what VNAS is told. VNAS does not use web search (docs/specs/web-search.md,
 // #359): a search sends its text to outside engines and brings their pages'
 // text back into the conversation.
-const REFUSED: Rule[] = [route("POST", "web-search/query", "网页搜索不给 VNAS 使用：搜索会把文字发给外部搜索引擎")];
+// Nor does VNAS add an e-ink screen: its device token is shown once, for the
+// administrator to write into the screen, and never enters a conversation
+// (docs/specs/eink-screens-second-batch.md, “VNAS 调屏”).
+const REFUSED: Rule[] = [
+  route("POST", "web-search/query", "网页搜索不给 VNAS 使用：搜索会把文字发给外部搜索引擎"),
+  route("POST", "eink/screens", "添加墨水屏要管理员自己来：令牌只给人看，不进对话"),
+];
 
 /** Why a step of VNAS may never cause the write, or undefined when the member may allow it. */
 export function writeRefusal(method: string, path: string): string | undefined {

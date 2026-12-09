@@ -98,6 +98,18 @@ HEIC、动态照片和普通视频经 `photos.Options.Media` 使用隔离 FFmpeg
 
 对象路径不是资源身份。备份和恢复必须同时覆盖对象、目录以及二者的校验清单。实现见 [`internal/photos`](../../internal/photos/photos.go)。
 
+### 断点续传
+
+行为见[规格](../specs/photo-library.md#断点续传)。
+
+- **接口**：`photosapi` 用 tusd 的 `pkg/handler` 接 `/api/v1/photos/uploads`，与传输中心的 `/api/v1/uploads` 共用 [`internal/tusupload`](../../internal/tusupload/tusupload.go) 的协议设置与错误形状（[ADR 0019](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)）。相册服务在产品服务的套接字代理后面，看不到浏览器用的主机名和协议，所以上传地址（`Location`）只给路径，tus-js-client 按创建地址补全。
+- **分片在哪**：`photos` 子卷的 `uploads/<id>.part`，不放 `staging/`：对账与重启会清掉不在写入中的 staging 文件，而等网络的上传要留着。已收到多少就是这个文件的长度，不另存偏移。
+- **导入**：最后一个分片到达后，先把分片文件刷到磁盘（分片写入时不逐个刷新），再改名进 `staging/`，读一遍算 SHA-256、判格式、查大小上限（与流式写入共用一套检查），视频再经 FFmpeg Worker 读取，然后走单请求上传的同一条路径（实况 MOV 配对、导入资产）。新建的资产在建它的同一个事务里把上传记为 `done`，单独上传的实况 MOV 也在补全静态画面的同一个事务里记 `done` 与补全的照片，所以导入之后的步骤（重复提示）出错或服务恰好停止，都不会把已经改了图库的上传记成失败或 `interrupted`，网页也就不会让成员重传出一份重复（重发的 MOV 会成为一个独立视频）；只有复用已有资产这种不改图库的结果在导入之后单独记录；失败只改仍在 `importing` 的上传，记成 `internal_error` 时写一条带上传 ID 与原始错误的日志。收齐字节却仍在 `receiving` 的上传，在 `UploadStatus`（tus 的 HEAD 与网页的 GET 都经过它）里补调一次幂等的 `FinishUpload`：tusd 对偏移等于大小的上传不会再调它。目标图库或目录在导入前已不在时，删掉分片再记失败。导入在后台运行，全机同时最多 2 个（每个都要把原图再读一遍），`Close` 等它结束；途中停止的上传在下次打开 Catalog 时记为 `interrupted`，因为它的 staging 文件已被对账删除。字节收齐的上传在内存里排队等导入槽位（`importQueue`），排队时在 Catalog 里仍是 `receiving`：它照旧算进成员“64 个未完成上传”的上限，所以队列和它占着的分片文件与接收中的上传一样有界；排队不占 goroutine，槽位空出后按先后开始，排队时取消或过期的跳过。停服时队列丢掉，这些上传仍是收齐的 `receiving`，被询问时重新排队。
+- **Catalog**：第 24 次迁移加 `uploads` 表（状态、结果资产、失败原因，按发起成员查）与 `assets.modified_ms`（原文件修改时间，Unix 毫秒），以及按图库、名称、修改时间查未删除资产的部分索引，带回滚。早期 #785 测试版把上传记为第 23 步；打开这种 Catalog 时按库内保存的回滚 SQL 识别，保留上传记录，在同一事务中补上节拍列并将两步的回滚编号对齐。`ExpireUploads` 随每小时的维护运行，删除过期的上传与不属于接收中或导入中上传的分片文件（导入中的上传在改名进 `staging/` 之前仍拥有它的分片）。有字节写入就刷新上传的活动时间，连接中途断开也算。开始上传时用一条语句同时数接收中的上传与插入新行，并发请求不会一起越过每人 64 个的上限。
+- **网页**：相册窗口的跟进不随一次失败结束：传输中心重试后（`transferStore.reopened`）接着等它传完，再问导入结果、加入相册；问结果与加入相册的这段算作页面上未完成的工作（`transferStore.followUp`），关页面时提示；成员退出登录时中止，不再询问，也不再算作未完成。问结果用的模块级 `QueryClient` 调了 `mount()`：页面隐藏或离线时暂停的重试，要靠已挂载的 client 听到页面回来才会继续。创建上传时的 507 按“这个文件放不下”让这一个文件失败，分片时的 507 才让整个队列等空间。相册回答导入失败时，相册窗口调 `transferStore.refuse`，把队列里已完成的这一项改成失败并带上原因，清掉上传 ID，重试从头创建；重传也不会成功的原因（`lasting`）不给重试。导入成功、只是问结果或加入相册失败时，`refuse` 带一个 `redo`：队列里这一项同样记为失败，但字节算已送达，在传输中心或相册窗口重试都只运行 `redo`，让跟进用第一次拿到的结果（资产 ID）再加一次相册，不再创建上传。一起选中的实况照片对同理，重试只补加入相册。
+- **查上传**：tus 的 HEAD 与 PATCH 先查上传。只有上传不存在或不是本人的才回答 404，tus-js-client 收到 404 会丢掉断点从头再传；读分片文件或 Catalog 的其他错误回答 500，客户端照常重试，故障恢复后沿用原上传 ID 与偏移。
+- **复用**：带 `reuse` 的上传在提交锁内、发布对象之前按对象 ID 找图库里成员看得到的未删除资产，有就返回它；查找与建资产在同一把锁里，两段相同的内容同时传完也只建一个资产。
+
 ## 后台任务与资源隔离
 
 `anas-photos` 的所有进程内完整图片解码共用一个可取消的槽位（已有依赖 `golang.org/x/sync/semaphore`），从解码前持有到缩放、裁剪、编码完成，覆盖缩略图、AI 预取、助手视图、图库外图片搜索和人脸/宠物头像。每次重新读取文件头检查[预算](../specs/photo-library.md)，因此历史原图也不能绕过。FFmpeg Worker 调用在槽位外进行，只在处理其返回的 JPEG 时进入槽位，避免等待外部 Worker 时阻塞本机解码。
@@ -253,4 +265,5 @@ USB 存储识别与挂载、账号删除和备份目前都不是已有产品能�
 - [本地照片 AI 模型与 Runtime 研究](../research/photo-ai-model-runtime-selection.md)
 - [领域语言](../../CONTEXT.md)
 - 代码：[`internal/photos`](../../internal/photos/photos.go)；Policy 见 [`policy.go`](../../internal/photos/policy.go)，缩略图任务见 [`jobs.go`](../../internal/photos/jobs.go)，崩溃对账见 [`reconcile.go`](../../internal/photos/reconcile.go)；接口见 [`internal/photosapi`](../../internal/photosapi/handler.go) 与 [`api/openapi.yaml`](../../api/openapi.yaml)
+- 断点续传：[`uploads.go`](../../internal/photos/uploads.go)、[`photosapi/uploads.go`](../../internal/photosapi/uploads.go)、[`internal/tusupload`](../../internal/tusupload/tusupload.go)、网页的[上传队列](../../web/src/transfers/store.ts)与[相册上传](../../web/src/photos/uploads.tsx)；测试 [`uploads_test.go`](../../internal/photos/uploads_test.go)、[`photosapi/uploads_test.go`](../../internal/photosapi/uploads_test.go)
 - 测试：[权限矩阵](../../internal/photos/policy_test.go)、[生命周期](../../internal/photos/service_test.go)、[缩略图与 EXIF](../../internal/photos/media_test.go)、[迁移](../../internal/photos/migrate_test.go)、[崩溃对账](../../internal/photos/reconcile_test.go)、[跨成员泄漏与重复提示](../../internal/photos/leak_test.go)、[API](../../internal/photosapi/handler_test.go)、[端到端冒烟](../../scripts/smoke-photo-service.sh)

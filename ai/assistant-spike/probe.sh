@@ -150,3 +150,12 @@ elif out=$(/opt/a-nas/assistant-runtimes/spike/venv/bin/python /spike/toolsets-c
 else
   bad "every Hermes toolset allowed or disabled" "$(tr '\n' ';' <<<"$out")"
 fi
+# The gateway's address is set once, in the unit; the auxiliary calls made outside a turn read
+# the variable, not model.base_url, so a Hermes upgrade that changes either fails here.
+if [ ! -x /opt/a-nas/assistant-runtimes/spike/venv/bin/hermes ]; then
+  echo "INFO route check skipped: no Hermes runtime"
+elif out=$(/opt/a-nas/assistant-runtimes/spike/venv/bin/python /spike/route-check.py 2>&1); then
+  ok "conversation and auxiliary calls outside a turn go to the gateway ($(tail -n 1 <<<"$out"))"
+else
+  bad "conversation and auxiliary calls outside a turn go to the gateway" "$(tr '\n' ';' <<<"$out")"
+fi

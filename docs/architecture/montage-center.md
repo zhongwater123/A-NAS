@@ -288,7 +288,7 @@ montage/
 | 表 | 主要列 |
 |---|---|
 | `video_windows` | object_id、idx、start_ms、end_ms、flat、vector（BLOB，768 个 float32）、identity |
-| `video_cards` | object_id、card、start_ms、end_ms、keyframes（JSON：关键帧时刻）、identity |
+| `video_cards` | object_id、card、start_ms、end_ms、keyframes（JSON：关键帧时刻）、beats（JSON：每张关键帧的节拍，Catalog 第 23 步）、identity |
 | `video_card_quality` | object_id、card、result（JSON）、identity |
 | `video_card_descriptions` | object_id、card、result（JSON）、identity |
 | `montage_grants` | id、owner_user_id、project_id、created_at、revoked_at |
@@ -413,7 +413,7 @@ montage/
 - 按帧数而不是秒数传参：`fill` 已经算出了整数帧，按秒舍入会让 45 段累积出超过 0.1 秒的误差。
 - 12 秒指输出时长。输入时长 = 输出帧数 ÷ 30 ÷ 放慢倍数，所以放慢只会让输入变短。
 - 放慢用 `setpts` 拉长时间戳，不定格：成片的每一帧取当时的源帧；源片帧率高于 30 × 放慢倍数时，`fps=30` 会丢掉多出的源帧。倍数不设上限：大到 10 万倍时 12 秒成片只读 120 微秒的源片，任何相机都不到一帧，再大画面也不变，所以命令里最多用 10 万，免得时间戳乘积溢出。读的那一小段里没有源帧时（每秒 1 帧的素材、画面静止时不出帧的录屏），只要其后还有帧，FFmpeg 就把其后的第一帧送进来，这一段照常出片（6.1 与 7.1 实测，`TestRealFFmpegSparseSourcesSlowed`）。例外是起点落在原片最后一帧之后、时长之内：起点之后一帧都没有，FFmpeg 输出为空，这一段报 `unreadable`。不放慢也是这样，是放慢不设上限之前就有的问题，见 [#863](https://github.com/zhongwater123/A-NAS/issues/863)。
-- 竖屏、居中裁切都是可选字段（[#844](https://github.com/zhongwater123/A-NAS/issues/844)）：不填时与原来一样出横屏 1920×1080，`blurred` 照旧垫模糊背景，首版的出片不受影响。模糊背景与居中裁切不能同时要。
+- 竖屏、居中裁切都是可选字段（[#844](https://github.com/zhongwater123/A-NAS/issues/844)）：不填时与原来一样出横屏 1920×1080，`blurred` 照旧垫模糊背景，首版的出片不受影响。模糊背景与居中裁切不能同时要。同一部成片的各段必须同为横屏或竖屏，由调用方保证。
 - 最长的一段是最长的音乐槽；配乐分析保证最长的槽不超过 12 秒。
 - 每段带 `-output_ts_offset`（这段在时间线上的起点），剪辑中心把各段按顺序首尾相接写进一个文件，时间戳是连续的。
   - 第八版的做法是逐段输出 MKV 再用 concat 解复用器拼接，但那要一次读多个文件。
@@ -841,7 +841,7 @@ ADR 0038 的“未选择”列出了身份与归属层面的替代方案。实�
 - **一次 `filter_complex` 渲染整条成片**：FFmpeg 只运行一次，但要几十个输入描述符；内存和时间随镜头数增长；失败了要整条重来。逐段渲染每次只有一个输入，单段失败只重做那一段，第八版也是这样做的。
 - **预先按整张卡片算好镜头的无遮挡区间，填槽时不再取帧**：`picture.clear` 往前扫描时以 `lo` 为采样起点，提前算出的区间截取后与第八版不一致。
 - **`fill` 在同一个连接上一问一答地要帧**：第八版的计算同样不用改，但计算 Worker 是单实例，一次填槽要几十到上百次取帧，期间相册的 `cards`、`quality` 都得排队。
-- **上传改用 tus 断点续传**：业内传几 GB 的文件通常用 tus，主线的传输中心也在用；但相册的上传是 multipart，改它超出本次范围。首版接受单文件 4 GiB、断了要重传。
+- **上传改用 tus 断点续传**：业内传几 GB 的文件通常用 tus，主线的传输中心也在用；但相册的上传当时是 multipart，改它超出首版范围。首版接受单文件 4 GiB、断了要重传。相册后来加了断点续传（[#779](https://github.com/zhongwater123/A-NAS/issues/779)，[相册规格 · 断点续传](../specs/photo-library.md#断点续传)），Venus 的上传改用它（[#780](https://github.com/zhongwater123/A-NAS/issues/780)）。
 - **首版就出三版让用户挑**：原型是这么做的，但三版的耗时和费用都是三倍，还要处理部分失败。#514 要求默认出一条。
 
 ## 风险
@@ -865,7 +865,7 @@ ADR 0038 的“未选择”列出了身份与归属层面的替代方案。实�
 | 剪辑渲染与剪辑分析同时占着全机仅有的 2 个后台 FFmpeg 槽位 | 缩略图、影视与音乐扫描变慢 | 各自同一时刻只发 1 个；跟着 FFmpeg 槽位的决定调整 | 实施中验证 |
 | 黄金比对的样本来自真人素材，不能进公开仓库 | 新会话无法在仓库里复现比对 | 样本留在开发机，测试按环境变量读取、没有样本时跳过；PR 写明位置与摘要 | 不处理 |
 | 第八版代码在 PR #454 的分支上（2026-11-17） | 来源不稳定 | 固定从 `19f2d6db` 复制，PR 描述写明来源 | 不处理 |
-| 单文件 4 GiB、不能断点续传 | 大文件上传失败要重传 | 上传队列逐个重试；续传另开 issue | 不处理 |
+| 单文件 4 GiB、不能断点续传 | 大文件上传失败要重传 | 上传队列逐个重试。相册已有断点续传（[#779](https://github.com/zhongwater123/A-NAS/issues/779)），Venus 的上传在 [#780](https://github.com/zhongwater123/A-NAS/issues/780) 改用它；首版剪辑中心的上传不再改 | 不处理 |
 
 ## 验证
 

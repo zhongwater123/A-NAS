@@ -23,6 +23,15 @@ Group=%i
 SupplementaryGroups=a-nas-users
 Environment=HOME=/nas/助手 HERMES_HOME=/var/lib/hermes-home HERMES_MANAGED_DIR=/usr/lib/a-nas/assistant/managed
 Environment=HERMES_WRITE_SAFE_ROOT=/nas/助手 PYTHONDONTWRITEBYTECODE=1
+# Not a key: the model gateway outside the sandbox adds the administrator's. Hermes's deepseek
+# provider (managed config) only starts with something in this variable.
+Environment=DEEPSEEK_API_KEY=not-a-secret
+# The model gateway, the one place its address is set: the managed config's model.base_url
+# is ${DEEPSEEK_BASE_URL}, and Hermes's auxiliary calls made outside a turn (no live main
+# runtime bound) read this variable, not model.base_url; without it they would go to
+# api.deepseek.com, which the sandbox cannot reach. The probe checks both
+# (ai/assistant-spike/route-check.py).
+Environment=DEEPSEEK_BASE_URL=http://127.0.0.1:18001/v1
 # `hermes serve` with Hermes's own login (assistant-start.sh): the instance's secret, in the
 # Host Agent's root-only /var/lib/a-nas-host/assistant/tokens, is the member's password there,
 # and only its scrypt hash is in the sandbox (the member's config.yaml). The Host Agent logs in

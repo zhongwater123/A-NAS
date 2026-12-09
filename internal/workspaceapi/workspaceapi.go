@@ -101,6 +101,10 @@ type Options struct {
 	Directory Directory
 	// FrameScript is the helper's address; FrameScript when empty.
 	FrameScript string
+	// Serving ends when the store is no longer served: as the service stops
+	// or the store is taken out of service. Agents' MCP subscriptions/listen
+	// streams end with it. Nil never ends.
+	Serving context.Context
 }
 
 type handler struct {
@@ -122,7 +126,7 @@ func New(store *workspace.Store, options Options) http.Handler {
 	}
 	h := &handler{store: store, options: options, mux: apiroute.NewMux()}
 	if store != nil {
-		h.mcp = workspacemcp.New(store, workspacemcp.Options{Logger: options.Logger, TransferPath: TransfersPrefix})
+		h.mcp = workspacemcp.New(store, workspacemcp.Options{Logger: options.Logger, TransferPath: TransfersPrefix, Serving: options.Serving})
 	}
 	members := map[string]route{
 		"GET ":                          h.access,

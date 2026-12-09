@@ -85,7 +85,7 @@ jobs:
       # key though they compile differently (-race, -trimpath), so one of
       # them compiled everything on every run. The day goes into the key.
       - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: .go-version
           cache: false
@@ -144,6 +144,16 @@ jobs:
           if ! command -v ffprobe >/dev/null || ! command -v file >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends ffmpeg file
+          fi
+
+      # E-ink screens draw with Noto Sans CJK, which the a-nas-host package
+      # depends on; internal/eink's tests fail without it.
+      - name: Install the e-ink screens' font
+        if: ${{ needs.scope.outputs.docs-only != 'true' }}
+        run: |
+          if [ ! -f /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
           fi
 
       # No npm cache: with none, npm ci in web/ took 6–9 seconds against 6
@@ -215,6 +225,7 @@ jobs:
         if: ${{ needs.scope.outputs.docs-only != 'true' }}
         env:
           ANAS_QDRANT_REQUIRED: "1"
+          ANAS_EINK_FONTS_REQUIRED: "1"
           ANAS_MONTAGE_PYTHON: python3
           GH_TOKEN: ${{ github.token }}
         run: make check CHECK_FLAGS=
@@ -244,7 +255,7 @@ jobs:
 
       # The caches of this job alone, as in Project checks above.
       - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: .go-version
           cache: false
@@ -284,11 +295,19 @@ jobs:
       - name: Fetch the pinned Qdrant server
         run: scripts/fetch-qdrant.sh
 
+      - name: Install the e-ink screens' font
+        run: |
+          if [ ! -f /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fi
+
       # No Node.js: make race-test leaves out internal/webui, the one package
       # that needs the built Web assets.
       - name: Run the Go tests with the race detector
         env:
           ANAS_QDRANT_REQUIRED: "1"
+          ANAS_EINK_FONTS_REQUIRED: "1"
           ANAS_MONTAGE_PYTHON: python3
         run: make race-test
 
@@ -316,7 +335,7 @@ jobs:
 
       # The caches of this job alone, as in Project checks above.
       - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: .go-version
           cache: false
@@ -347,7 +366,7 @@ jobs:
       # week every run tests against the same packages.
       - name: Name the cached Debian 13 systemd image
         id: image
-        run: echo "key=system-test-image-$(date -u +%G-W%V)-${{ hashFiles('scripts/build-system-test-image.sh', 'deploy/debian/a-nas-host/DEBIAN/control', 'deploy/debian/a-nas-docker-policy/DEBIAN/control', 'deploy/upstream/packages.json') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=system-test-image-$(scripts/system-test-image-key.sh)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Debian 13 systemd image
         id: image-cache

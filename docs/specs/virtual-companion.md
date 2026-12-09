@@ -1,17 +1,17 @@
 # 虚拟伙伴（大肥鱼）
 
-状态：draft（V1 实现中，[#404](https://github.com/zhongwater123/A-NAS/issues/404)；VNAS 的控制见 [#412](https://github.com/zhongwater123/A-NAS/pull/412)、[#414](../decisions/2026-11-06-companion-v1.md)）
-更新时间：2026-11-16
+状态：draft（V1 实现中，[#404](https://github.com/zhongwater123/A-NAS/issues/404)；VNAS 的控制见 [#412](https://github.com/zhongwater123/A-NAS/pull/412)、[#414](../decisions/2026-11-06-companion-v1.md)）；停在原处、点它说话与自己的菜单见[决定记录](../decisions/2026-11-26-companion-stays-and-talks.md)
+更新时间：2026-12-03
 
 ## 目标
 
-已登录的 Web 桌面右下角常驻一个虚拟伙伴“大肥鱼”，就是 dsh-pet 的宠物卡片：渲染、动画链、走动、拖动、抛出、气泡、睡觉与锁都用 dsh-pet 的代码。它随这台设备上发起的 VNAS 回合与待确认卡片切换动作，定时任务出了新结果时挥手，设备出了严重问题时脚边亮一个红点。
+已登录的 Web 桌面右下角常驻一个虚拟伙伴“大肥鱼”，就是 dsh-pet 的宠物卡片：渲染、动画链、走动、拖动、抛出、气泡、睡觉与锁都用 dsh-pet 的代码。它随这台设备上发起的 VNAS 回合与待确认卡片切换动作，没别的事时点它就能和 VNAS 说话（VNAS 窗口小小地开在它旁边），定时任务出了新结果时挥手，设备出了严重问题时脚边亮一个红点。
 
 VNAS 能控制它（[#414](../decisions/2026-11-06-companion-v1.md) 记录的 2026-11-06 决定）：播放动作、说话气泡、移动与抛出、睡觉与叫醒，只在发起这段对话的设备上。所以在控制它的设备上，伙伴可以说出这段对话的内容；别处来的内容，例如定时任务的提示，在全家共用的宿主机屏幕（本地控制台）上仍只显示状态。
 
 ## 非目标
 
-- V1 不做电脑端桌宠（Electron）、聊天、主动邀请，也不带 dsh-pet 的余额、语音、菜单与得分弹窗；这些属于 V2 或 VNAS（[#404](https://github.com/zhongwater123/A-NAS/issues/404) 第 3、4 节）。待办与专注计时待定，见[决定记录](../decisions/2026-11-06-companion-v1-no-todo-focus.md)。
+- V1 不做电脑端桌宠（Electron）、伙伴自己的聊天界面（和 VNAS 说话就在 VNAS 窗口里，见“点击与拖动”）、主动邀请，也不带 dsh-pet 的余额、语音、菜单与得分弹窗（伙伴自己的小菜单见“伙伴自己的菜单”）；这些属于 V2 或 VNAS（[#404](https://github.com/zhongwater123/A-NAS/issues/404) 第 3、4 节）。待办与专注计时待定，见[决定记录](../decisions/2026-11-06-companion-v1-no-todo-focus.md)。
 - 伙伴没有自己的数据、数据库或公开接口：VNAS 的命令经产品服务已有的 VNAS 窗口连接送达。伙伴不连接成员的 Hermes 实例，也不因自己而启动实例。
 - 定时任务、委派的子任务与 Hermes 自己开启的回合不能让伙伴做动作或说话。
 - 不提交动画素材，也不把素材嵌入产品二进制。
@@ -30,7 +30,7 @@ VNAS 能控制它（[#414](../decisions/2026-11-06-companion-v1.md) 记录的 20
 
 - Given：动画已按[安装伙伴动画](../runbooks/install-companion-animations.md)装好。
 - When：桌面首屏绘制完成、浏览器空闲（最迟 3 秒）。
-- Then：页面读取动画清单（已安装的动画与池 ID），再加载伙伴代码；伙伴代码不计入首屏 JS。大肥鱼出现在右下角 Dock 上方，或成员上次在这台设备上放下的位置（记住的位置按点击区收回页面的可用区域内，不留在页面外或侧栏下）；位于窗口与状态栏之上、侧栏与通知之下。伙伴的层级（`--dsh-pet-z` 为 76）高于窗口（72）与状态栏（70），打开或拖动窗口都不会盖住它；侧栏与通知（80）、菜单等弹出层和屏保仍在它之上。伙伴在窗口之上，但会让开当前窗口（最上层的那个）：它的点击区和这个窗口重叠时，移到窗口外最近的空位，离窗口 12 像素，在窗口左边、右边（同一高度）和上方里选移动最少的；都放不下（如窗口最大化）时退到可用区域的一角，先选盖住窗口最少的，一样少时选离它近的，且不盖住窗口右下角 220×130 像素（VNAS 的发送与停止按钮在这一片）。可用区域离页面四边 8 像素，且不含侧栏（在伙伴之上）：宽屏时离左边 88 像素以内不去，620 像素以下的窄屏不去底部 75 像素。窗口的位置从页面上量，和样式在各种屏宽下的排布一致。窗口打开、换到最上、移动或缩放结束，伙伴被放下、走完、被 VNAS 移动或抛出后落地，以及页面尺寸变化（停 200 毫秒后）时检查。VNAS 的移动途中不检查，等它到达目标，最多等这次移动的时长再加 1.5 秒；抛出等它停住，最多 10 秒；页面缩放带来的重排不算到达；等不到时到点检查一次。让开本身也这样等，没到位的 1.5 秒后再发，最多再发两次。锁开始（之前没有锁，或上一把已经到期）或成员在伙伴上松开指针后，伙伴静止 150 毫秒就再检查一次，飞行中的不打断。拖着伙伴放到窗口上，松手后它也会让开。让开走 VNAS 移动伙伴的同一条路，不换动画，停下、睡着、被锁时也照样让开，先在原地定位再弹过去，减少动态效果时直接到位，位置照样记在本设备。随机走路可能走到当前窗口上时不走；当前窗口出现时正在走、可能走到窗口上的，停在原地。已知现象：随机走路的落点只按页面边界算，不按可用区域算，朝左走到底时可能走进侧栏下面，下一次检查不会把它挪出来。
+- Then：页面读取动画清单（已安装的动画与池 ID），再加载伙伴代码；伙伴代码不计入首屏 JS。大肥鱼出现在右下角 Dock 上方，或成员上次在这台设备上放下的位置（记住的位置按点击区收回页面的可用区域内，不留在页面外或侧栏下）；位于窗口与状态栏之上、侧栏与通知之下。伙伴的层级（`--dsh-pet-z` 为 76）高于窗口（72）与状态栏（70），打开或拖动窗口都不会盖住它；侧栏与通知（80）、菜单等弹出层和屏保仍在它之上。伙伴停在成员放的地方，不为窗口让开：它在窗口之上，窗口挡不住它，它也只用身体那一块（点击区）接收点击，身体以外透明的地方点下去就是下面的窗口；它挡住了窗口里要点的地方时，成员把它拖开。它被放下、走完、被 VNAS 移动或抛出后落地的地方都记在本设备。页面变小后，记住的位置在下次载入时回到可用区域（载入后页面再变小，由 dsh-pet 按视口比例跟着缩）：离页面四边 8 像素，且不含侧栏（在伙伴之上），宽屏时离左边 88 像素以内不去，手机布局（页面宽不超过 620 像素或高不超过 520 像素，侧栏在底部）时不去底部 75 像素。随机走路不看窗口，可能走到窗口上。已知现象：随机走路的落点只按页面边界算，朝左走到底时可能走进侧栏下面。手机布局下有窗口时伙伴隐藏，见[手机上有窗口时](#手机上有窗口时)。
 
 ### 空闲时随机动作
 
@@ -84,7 +84,7 @@ VNAS 能控制它（[#414](../decisions/2026-11-06-companion-v1.md) 记录的 20
 
 - Given：成员在这台设备的 VNAS 窗口里说“让大肥鱼挥挥手”“让它把刚才的结论说一遍”，这个窗口发出了这一回合的提示。
 - When：VNAS 调用伙伴工具：`anim`（播放一段已安装的动画）、`broadcast` 与 `bubble_clear`（说话气泡、收起气泡）、`position` 与 `throw`（移动、抛出）、`sleep` 与 `wake`、`lock` 与 `lock_release`。
-- Then：不出确认卡片，命令只送到这个窗口，由这台设备上的伙伴照 dsh-pet 的规则执行；VNAS 得到如实的结果：`anim` 等动画播完才回答，其余写入后立即回答。`position` 的目标会让伙伴盖住当前窗口时，伙伴直接去让开后的位置，回答这个位置并带 `stepped_aside`；`throw` 落地后如果盖住当前窗口，伙伴自己让开。工具说明里写明这两点。`anim` 从收到命令起最多等 11.5 秒：先等伙伴开始播放，最多 4 秒，给动画本身至少留 7.5 秒（素材池里最长的动画 10.04 秒，伙伴以 1.5 倍速播放约 6.7 秒）；开始播放后等到 11.5 秒用完为止，加载快时动画的余量更大；任一段等不到时回答 `failed`（`timeout`）。气泡可以是这段对话的内容，以纯文本显示；在宿主机上进行的对话，内容就显示在宿主机屏幕上。
+- Then：不出确认卡片，命令只送到这个窗口，由这台设备上的伙伴照 dsh-pet 的规则执行；VNAS 得到如实的结果：`anim` 等动画播完才回答，其余写入后立即回答。`position` 去要求的位置，窗口上也去，回答这个位置；`throw` 落在哪里就停在哪里。`anim` 从收到命令起最多等 11.5 秒：先等伙伴开始播放，最多 4 秒，给动画本身至少留 7.5 秒（素材池里最长的动画 10.04 秒，伙伴以 1.5 倍速播放约 6.7 秒）；开始播放后等到 11.5 秒用完为止，加载快时动画的余量更大；任一段等不到时回答 `failed`（`timeout`）。气泡可以是这段对话的内容，以纯文本显示；在宿主机上进行的对话，内容就显示在宿主机屏幕上。
 - 宿主机屏幕上的伙伴只由在宿主机上进行的 VNAS 对话控制；成员在别的设备上打开同一段对话，不能让宿主机屏幕上的伙伴动或说话，反之亦然。
 
 ### 定时任务不能让伙伴做事
@@ -113,7 +113,7 @@ VNAS 能控制它（[#414](../decisions/2026-11-06-companion-v1.md) 记录的 20
 
 ### 成员让伙伴安静
 
-- Given：伙伴在每台设备上有三种状态，记在这台设备的浏览器里（`localStorage` 的 `a-nas.companion.mode`），别的设备与本地控制台各有各的：正常；安静，即睡着、只有成员叫得醒；隐藏，即不加载伙伴，连动画清单也不读。成员在设置 → 概览最下方的“这台设备上的伙伴”里选。
+- Given：伙伴在每台设备上有三种状态，记在这台设备的浏览器里（`localStorage` 的 `a-nas.companion.mode`），别的设备与本地控制台各有各的：正常；安静，即睡着、只有成员叫得醒；隐藏，即不加载伙伴，连动画清单也不读。成员在设置 → 概览最下方的“这台设备上的伙伴”里选，或用伙伴自己的菜单（见“伙伴自己的菜单”）。
 - When：成员选“安静”，或焦点在伙伴上时按 Esc。
 - Then：伙伴打个哈欠入睡（dsh-pet 的入睡、睡眠动画）。刷新页面或重新登录后它仍睡着，直接从睡眠循环开始，不先播待机，也不再打哈欠。睡着时不随机动作、不走动、不跟随工作阶段，定时任务的新结果也不挥手；VNAS 在忙（思考、工作、整理、等成员确认）时头旁只有一个不动的小点，回合结束后小点消失，不显示对勾或叉。
 - 成员点一下伙伴、在它上面按 Enter 或空格，或在设置里选回“正常”，它醒来（“起来”动画），状态回到正常；“起来”播完（或取不到，最多等 12 秒）后，按“成员回来时交代一件事”交代睡着时发生的一件事，不盖住“起来”。刷新后头几秒（第一遍睡眠循环播完之前）点它，dsh-pet 按入睡过渡被打断处理：不播“起来”，播一段点击回应，状态照样回到正常。
@@ -134,15 +134,28 @@ VNAS 能控制它（[#414](../decisions/2026-11-06-companion-v1.md) 记录的 20
 - Then：伙伴停在当前帧，不再解码视频，随机动作、走路与飞行也停下，不留逐帧循环；走到一半就停在原处并记住位置，飞到一半就悬在原处。本地控制台的屏保（180 秒）出现前伙伴已停下。下一次输入或页面重新可见时恢复，飞行从停下的位置按原速度继续。屏保自己拦下撤下它的那一下输入（`pointerdown`、`pointermove`、`keydown`、`wheel`、`touchstart`），同时通知伙伴，所以伙伴随屏保撤下一起恢复，滚轮和移动鼠标这类没有“松开”的输入也一样。
 - VNAS 的工作阶段变化不唤醒闲置停下的伙伴：阶段照常记下，成员回来时伙伴直接显示当时的阶段；回合在这期间结束的，按“成员回来时交代一件事”处理。VNAS 的命令会唤醒它，并算作一次输入，因为成员可能正在读这一回合的回答；页面隐藏时不唤醒，屏保盖住时动作、说话、移动与抛出不唤醒，睡觉、叫醒与锁的例外见上一场景。
 
+### 手机上有窗口时
+
+- Given：桌面是手机布局（`<main>` 标着 `data-phone`），并且有窗口显示（`data-window-shown`）。窗口铺满屏幕，伙伴停在原处就会盖住窗口的内容。
+- Then：
+  - 伙伴变透明，不接收点按，气泡也一样。不用 `visibility: hidden`：WebKit 会把它当作看不见，iOS 可能暂停里面静音的视频，VNAS 要的动画就等不到开始。
+  - 伙伴的图层设为 `inert`：键盘的 Tab 走不到它，读屏（如 VoiceOver）读不到它的按钮和它说的话。否则焦点会落到看不见的伙伴上，按 Enter 会问她、按 Esc 会让她睡着。
+  - 如果伙伴菜单正开着，伙伴被窗口盖住时菜单随即关闭。伙伴重新出现后，成员可以再次打开菜单。
+  - 成员算作不在：这期间结束的回合和来的新结果按“成员回来时交代一件事”留着，有点按输入也不交代；成员停止回合时伙伴不行礼。
+  - 伙伴自己不动，成员在窗口里一直操作也一样：随机动作、转向与走路都停下，走到一半就停在原处并记住位置；正在播的动画停在当前帧（VNAS 用命令要的那段照常播完），播完的停在最后一帧，不再抽下一段，VNAS 要的动画播完后也不补待机动画。所以窗口盖着时，除了 VNAS 要播的和盖上那一刻正在加载的一段，看不见的视频不再解码。闲置停下（上一场景）后在窗口里有输入，伙伴同样不动（[补丁 0040](../../web/src/companion/dsh-pet-patches/0040-a-pet-no-one-sees-does-nothing-of-its-own.patch)）。
+  - VNAS 的命令照常执行、照常回答，只是看不见：它要的动画、说话时的动作、工作阶段与入睡或醒来的过渡照常播放。盖上窗口时已经开始的也能播完；关掉窗口时，正在加载的指令动画继续等首帧，按实际播放结果回执。所以这里不像上一场景那样把整张卡片停住，否则 VNAS 要的动画等不到开始。
+- When：窗口都关掉或最小化，或开着窗口时页面变宽、离开手机布局。
+- Then：算作成员回来。伙伴出现在原处：停在当前帧的动画接着播，停在最后一帧的接着抽下一段；交代留着的事。反过来，开着窗口时页面变窄、进入手机布局，伙伴就算被窗口挡住。两种都按 `<main>` 的这两个标记判断（页面缩放时显示的窗口没变，只有 `data-phone` 变）。
+
 ### 定时任务出了新结果时挥手
 
 - When：成员的 `assistant_task` 通知列表中出现新的通知编号（同一个任务的下一次结果换一个编号，所以按编号判断，不按条数），且伙伴空闲：没有工作阶段、没睡、没被锁。
-- Then：伙伴挥手一次（没装挥手动画时播一段点击回应）；结果的内容只在 VNAS 中查看。页面第一次读到的通知列表只作基准，不挥手。伙伴停着时（60 秒无输入、页面隐藏、屏保）来的新结果先记下，成员回来时再交代（下一场景）。
+- Then：伙伴挥手一次（没装挥手动画时播一段点击回应）；结果的内容只在 VNAS 中查看。页面第一次读到的通知列表只作基准，不挥手。伙伴停着时（60 秒无输入、页面隐藏、屏保）或手机上有窗口盖着时来的新结果先记下，成员回来时再交代（下一场景）。
 
 ### 成员回来时交代一件事
 
-- Given：成员不在时（伙伴停着：60 秒无输入、页面隐藏；或屏保盖着，即使伙伴因 VNAS 的命令还没停下；或成员让它安静），这台设备上的 VNAS 回合结束了，或定时任务有了新结果。回合结束时伙伴不演给空屏幕看：不放烟花、不叹气、不说话，对勾或叉也不开始计时。
-- When：成员回来：停下后的第一下输入、页面重新可见、屏保撤下，或叫醒安静的伙伴。
+- Given：成员不在时（伙伴停着：60 秒无输入、页面隐藏；或屏保盖着，即使伙伴因 VNAS 的命令还没停下；或手机上有窗口盖着；或成员让它安静），这台设备上的 VNAS 回合结束了，或定时任务有了新结果。回合结束时伙伴不演给空屏幕看：不放烟花、不叹气、不说话，对勾或叉也不开始计时。
+- When：成员回来：停下后的第一下输入、页面重新可见、屏保撤下、手机上的窗口都关掉或最小化，或叫醒安静的伙伴。
 - Then：伙伴只交代最要紧的一件事，只做一个动作、说一句话，按“等成员确认 > 出错 > 新结果 > 完成”取：VNAS 在等成员确认时，照常显示等待的阶段，不另外演；回合出错时叹气、说一句，叉显示 10 秒；有还没读的新结果时挥手，说“〈任务名〉有新结果”；回合完成时只亮对勾 10 秒，不重放烟花。同一件事只交代一次；回来时先重新读一次通知列表，在别处已经读过的新结果不再挥手；同一时间只读一次，读的期间再有输入不另读，读了 15 秒还没回来时下一次输入重新读，先前那次晚到也不算；列表读回来时，按那时的情况重新判断：成员又离开了、这个窗口开始了新回合（从发出提示算起，VNAS 还没开始思考也算），或伙伴睡着、被锁，这次不交代，要交代的留着，下次回来或回合结束时再交代；交代出去才算交代过；这期间成员把伙伴设为隐藏的，要交代的随伙伴一起放下，结果仍可以点伙伴或在 VNAS 里打开；交代后 10 秒内列出的新结果不另挥手。几段对话先后结束时，出错不会被后来的完成盖掉。回合的结束最多留 12 小时，或留到这个窗口发起下一个回合，先到为准；新结果与回合无关，下一个回合开始时不清，只受 12 小时限制；回合进行中回来（从这个窗口发出提示算起）先不交代，留到回合结束时交代：那时成员在场，就按同样的规则只交代一件，有新结果就挥手、不放这一回合的烟花，出错仍然优先；伙伴睡着或被锁时回来不交代，要交代的留到下次回来。本地控制台上只说“有新结果”，不带任务名与对象。已知现象：同一个账号开着几个窗口时，每个窗口回来时各交代一次。
 
 ### 宿主机屏幕上别处来的内容只显示状态
@@ -170,14 +183,24 @@ VNAS 能控制它（[#414](../decisions/2026-11-06-companion-v1.md) 记录的 20
   4. 这个窗口的回合正在进行：不换动作，气泡说这一步的台词，下一行“第 N 步 · 已用 M 分 SS 秒”（不到一分钟说“已用 S 秒”；N 是 VNAS 这一轮调用工具的次数，伙伴自己的工具不算，还没调用时算第 1 步）。共用屏幕上台词不带对象。
   5. 刚出错、叉还在：VNAS 窗口调到最上，气泡“这一轮出错了，打开 VNAS 看看”。
   6. 红点还亮着（问题已经说过）：再说一遍原因，打开设置的“概览”到系统健康，同第 1 项。
-  7. 都没有：播一段点击回应（“点击回应-”开头的几段里随机一段）。分类动作只在随机动作里出现，点击不再播。
+  7. 都没有：是想和 VNAS 说话。VNAS 窗口开在伙伴旁边，小小的（520×560 像素，窗口最窄就是 520，放在伙伴左边、底边与伙伴对齐，左边放不下时放右边，都在可用区域内），打开最近的一段对话（对话列表按最近排在第一的那段；一段都没有时是新对话；列表读回来之前，成员、新的提问、通知或伙伴的“等你确认”已经打开了别的对话时，留在那段对话；新的提问在它的对话建好之前就算数）；窄窗口没有对话列表，标题栏右边有“新对话”，在记忆或定时任务里时有“回到对话”，要大窗口就点最大化。520×560 与最大化只用于桌面布局：手机布局里窗口照常铺满（`.desktop-shell[data-phone] .app-window`，没有最大化按钮），只打开最近的对话，窗口的大小与位置不动。VNAS 在这台设备上对这个账号不可用时（没有管理员的密钥，或账号没有 VNAS），不开窗口，只播点击回应，与启动台只在可用时给入口一致。伙伴同时播一段点击回应（“点击回应-”开头的几段里随机一段）。VNAS 窗口已经开着、没有最小化时，只把它调到最上，大小、位置和对话都不变。这样开的小窗口关掉后，VNAS 窗口回到开小之前的大小、位置和最大化与否（在小窗口里点过最大化也一样），下次从启动台打开照旧。本地控制台上不开对话：共用屏幕上谁的对话都不显示，只播点击回应。分类动作只在随机动作里出现，点击不再播。和 VNAS 说话用的就是 VNAS 窗口，同一条连接：确认卡片、伙伴命令、读写桌面都照常由它接。
 
   伙伴睡着或被锁时，点击照旧是 dsh-pet 的叫醒或收回锁，红点亮着也一样；醒来后再点才打开设置。点击照常算一次输入，60 秒停下的计时重新开始。拖动时播放拖拽动画；慢慢松手时松手处即新位置，带着速度松手（或双击后拉开再放的弹弓）时按 dsh-pet 的物理飞出去，碰到页面四边反弹，落地时 Q 弹一下，在空中可以再抓住接着甩。手机倾斜与摇晃不让伙伴动。停下的位置按视口比例记在本设备，下次登录沿用；浏览器窗口变小时伙伴回到可及范围。只有一个伙伴，不做伙伴之间的碰撞。
+
+### 伙伴自己的菜单
+
+- When：成员在伙伴身上点右键，在触屏上长按它（dsh-pet 长按时发出同样的右键事件），或焦点在伙伴上时按菜单键。
+- Then：伙伴旁边弹出一个小菜单，两项：“让她安静”（已经安静时是“叫醒她”）和“隐藏伙伴”，下面一行小字“隐藏后在 设置 → 概览 里打开”。它们就是“这台设备上的伙伴”的三种状态，和设置里选的是同一个，只记在这台设备上。它用桌面其他菜单的同一个 Radix 菜单（`src/ui/Menu.tsx` 的 `MenuAt`），键盘行为也一样：用菜单键打开时焦点在第一项上，用鼠标打开时焦点在菜单上，方向键在各项间移动，Tab 不离开打开着的菜单；伙伴换动作、说话时焦点不跳。选一项、按 Esc、在别处按下或焦点移到别处时关上；选一项或按 Esc 关上时焦点回到伙伴（这个 Esc 只关菜单，不让她安静；选“隐藏伙伴”后她已不在页面上，焦点落在页面本身），在别处按下或焦点移走时焦点留在那里，那边的 Esc 归那边。焦点落到伙伴身上时菜单不关：触屏长按时菜单在手指还按着时就打开，抬手时浏览器会把焦点给伙伴。长按打开菜单后抬手，浏览器补发的那一下点击不算点她，不开对话。菜单和桌面其他菜单一样在所有窗口之上。浏览器自己的右键菜单不出现。
 
 ### Safari 播放 HEVC 版本
 
 - Given：浏览器不支持 VP9 透明通道（iPhone、iPad 上的所有浏览器，以及 Mac 的 Safari）。
 - Then：伙伴播放 dsh-pet 另行发布的 `.mov`（HEVC 透明）版本，透明背景与其他浏览器一致。当前动画池没有某段的 `.mov` 时不播放那一段；连待机动画都没有时不显示伙伴，而不是显示黑底视频。
+
+### 盖住毛玻璃时，那一块不用毛玻璃
+
+- Given：有的显卡驱动（Windows 上用 Direct3D 11 的 Chromium，Intel 显卡）在伙伴的透明视频盖住毛玻璃窗口时，会把盖住的那几列画成一条从窗口顶通到底的亮带，时有时无（实验 NAS 上见过，原因是推测，见[调查记录](../investigations/2026-12-02-companion-light-band-over-blur.md)）。
+- Then：伙伴的框（放视频的那一块，与视频一样大，含透明的部分和脚下垫高的那一截）和窗口重叠时，这个窗口不做模糊，背后换成默认壁纸色调的实心底，看起来与平时几乎一样；窗口里面自己带模糊的层（例如设置里对话框后面那层、工作区紧凑模式的成员头像、剪辑中心首页的按钮）也不模糊，不论它们自己的样式写得多具体。窗口里固定定位的层（例如文件管理上传菜单后面那层）仍只盖住这个窗口，点窗口外照常生效。窗口外带毛玻璃、层级在她之下的状态栏和它下面展开的传输进度也一样不模糊，只是没有实心底。不再重叠、伙伴隐藏时恢复。她走动、窗口或状态栏移动、开关、变宽、从 Dock 还原（等窗口自己的动画放完）或页面缩放时重新判断，同一帧里的变化只判断一次；窗口里面的内容变化（回答流进来、进度条走动）不判断。在她之上的侧栏、Dock、各种通知、问题反馈按钮、菜单与对话框不在此列：她的视频在它们下面。代价：换了浅色壁纸时，被盖住的窗口比平时深一些；被盖住的状态栏比平时更透。
 
 ### 换了动画池，已打开的页面不混用
 
@@ -215,7 +238,8 @@ VNAS 能控制它（[#414](../decisions/2026-11-06-companion-v1.md) 记录的 20
 
 ## 验收证据
 
-- 页面：卡片的渲染、跟随本窗口的回合与头旁的标记、动作只跟真事走（工具返回不换动画、小活只亮对勾、每一步至少 1.5 秒且只演最新一步、回合结束不等、步骤动画停在收尾站姿 8 秒后重演）、断线回到空闲、闲置停下与命令唤醒、按通知编号挥手、回来时交代一件事（停着时来的新结果回来后挥手一次、别处读过的不挥手、回来时重新读列表、本地控制台不带任务名、离开时完成回来后对勾 10 秒且不放烟花、出错与新结果同时只交代出错、出错不被另一段对话的完成盖掉、屏保盖着而伙伴没停时也记下、同一回合的下一步不清、回合进行中回来留到回合结束交代（新结果挥手不放烟花、出错优先）、12 小时上限、下一回合开始时清掉回合的结束而保留新结果、列表读回来晚时成员又离开则留到下次、读回来前开始了新回合（含发出提示到开始思考之间）则不打断并在回合结束时交代、读的期间有输入不另读、读了 15 秒还没回来时重新读且只挥手一次、读回来前被隐藏则不交代）、卸载时取消进行中的动画、清单读不到时重试、撤下屏保的那一下让伙伴继续、点击与拖动、点击是问她（等确认时打开 VNAS 中卡片所在的对话且焦点留在伙伴身上、有新结果时打开结果并读掉、共用屏幕只说有新结果、回合中说第几步用了多久且不换动作、出错时打开 VNAS、没事时只播点击回应、说的话交给读屏）、设备出事的红点（严重时亮、睡着也亮、好了就灭、原因是伙伴按钮的说明且亮起时读出、点击先于等确认、没读的结果与进行中的回合打开设置的概览、说过之后让等确认、结果、回合与出错先来而没别的事时再说一遍、同一句话再说时读屏再读一遍、换了问题或灭了再亮时再先说、睡着时点击照旧叫醒）、安静（按 Esc 入睡并记在本设备、刷新后直接从睡眠循环开始、设置选回正常时醒来、VNAS 在忙只显示小点、点醒后等“起来”播完再交代回合的结束、隐藏时不读清单也不显示、安静后隐藏再选回正常时醒着出现、VNAS 让它睡的觉隐藏前后不变）、让开当前窗口（打开窗口、放下、减少动态效果、被点或上锁打断后再查、等 VNAS 的移动落地、页面缩放、不往窗口上走）（[`Companion.test.tsx`](../../web/src/companion/Companion.test.tsx)）；动画取不到、解码失败或 `play()` 被拒时重试与往下走、冻结期间不重试，命令与动画链的回答（[`animationChain.test.ts`](../../web/src/companion/animationChain.test.ts)、[`cardAnimation.test.tsx`](../../web/src/companion/cardAnimation.test.tsx)）；Safari 的 HEVC（[`Companion.safari.test.tsx`](../../web/src/companion/Companion.safari.test.tsx)）；工作阶段的汇总与 60 秒清理、大活的判定、确认卡片之后保持等待动画、每一步的动画与短话、共用屏幕不说对象（[`workStatus.test.ts`](../../web/src/companion/workStatus.test.ts)、[`behaviors.test.ts`](../../web/src/companion/behaviors.test.ts)）；红点的原因：只认严重、取第一项严重原因、按原因与磁盘认同一个问题、不认识的严重原因、未知与连接中断时没有，以及读到严重即亮、连续两次不严重才灭、界限上下浮动时不闪、紧挨着的读取只算一次、连接中断保持 2 分钟后灭、2 分钟内恢复则不灭（[`health.test.ts`](../../web/src/companion/health.test.ts)）；让开时去哪里（[`stepAside.test.ts`](../../web/src/companion/stepAside.test.ts)）；桌面在窗口打开、换到最上、移动、缩放、最大化与还原、最小化、关闭和显示桌面时告诉伙伴当前窗口（[`App.test.tsx`](../../web/src/App.test.tsx)）；`position` 让开后的回答（[`commands.test.ts`](../../web/src/companion/commands.test.ts)）；随机动作与点击的动画池（点击只有点击回应，[`animations.test.ts`](../../web/src/companion/animations.test.ts)）；命令的执行与回答、`anim` 的两段等待、锁、睡觉、成员让它安静时不能 `wake` 与 `lock`、暂停、频率与参数上限（[`commands.test.ts`](../../web/src/companion/commands.test.ts)）；窗口转交命令、关闭时释放锁、提示没发出去时撤回这一轮、从别的对话、记忆或定时任务打开卡片所在的对话并滚到卡片（[`AssistantPanel.test.tsx`](../../web/src/assistant/AssistantPanel.test.tsx)）；屏保盖住的标记与撤下屏保的那一下输入的通知（[`LocalConsoleScreenSaver.test.tsx`](../../web/src/desktop/LocalConsoleScreenSaver.test.tsx)）；共用屏幕上的提示（[`tasks.test.tsx`](../../web/src/assistant/tasks.test.tsx)）；设置里的署名与这台设备上的伙伴、按桌面的请求把系统健康滚到可见处（[`SettingsPanel.test.tsx`](../../web/src/settings/SettingsPanel.test.tsx)）。
+- 页面：卡片的渲染、跟随本窗口的回合与头旁的标记、动作只跟真事走（工具返回不换动画、小活只亮对勾、每一步至少 1.5 秒且只演最新一步、回合结束不等、步骤动画停在收尾站姿 8 秒后重演）、断线回到空闲、闲置停下与命令唤醒、按通知编号挥手、回来时交代一件事（停着时来的新结果回来后挥手一次、别处读过的不挥手、回来时重新读列表、本地控制台不带任务名、离开时完成回来后对勾 10 秒且不放烟花、出错与新结果同时只交代出错、出错不被另一段对话的完成盖掉、屏保盖着而伙伴没停时也记下、同一回合的下一步不清、回合进行中回来留到回合结束交代（新结果挥手不放烟花、出错优先）、12 小时上限、下一回合开始时清掉回合的结束而保留新结果、列表读回来晚时成员又离开则留到下次、读回来前开始了新回合（含发出提示到开始思考之间）则不打断并在回合结束时交代、读的期间有输入不另读、读了 15 秒还没回来时重新读且只挥手一次、读回来前被隐藏则不交代）、卸载时取消进行中的动画、清单读不到时重试、撤下屏保的那一下让伙伴继续、点击与拖动、点击是问她（等确认时打开 VNAS 中卡片所在的对话且焦点留在伙伴身上、有新结果时打开结果并读掉、共用屏幕只说有新结果、回合中说第几步用了多久且不换动作、出错时打开 VNAS、没事时只播点击回应、说的话交给读屏、没别的事时开 VNAS 小窗口说话而有事时先说事、共用屏幕上不开对话）、伙伴自己的菜单（右键打开、让她安静与叫醒、隐藏、Esc 或别处按下关上、方向键移动与 Tab 不离开、选一项后焦点回到伙伴、焦点移到别处时关上且那边的 Esc 不被拿走、焦点落到伙伴身上时不关且这时的 Esc 不让她安静、伙伴变化时焦点不跳、Esc 后焦点回到伙伴且不安静、长按打开菜单后抬手不开对话）、设备出事的红点（严重时亮、睡着也亮、好了就灭、原因是伙伴按钮的说明且亮起时读出、点击先于等确认、没读的结果与进行中的回合打开设置的概览、说过之后让等确认、结果、回合与出错先来而没别的事时再说一遍、同一句话再说时读屏再读一遍、换了问题或灭了再亮时再先说、睡着时点击照旧叫醒）、安静（按 Esc 入睡并记在本设备、刷新后直接从睡眠循环开始、设置选回正常时醒来、VNAS 在忙只显示小点、点醒后等“起来”播完再交代回合的结束、隐藏时不读清单也不显示、安静后隐藏再选回正常时醒着出现、VNAS 让它睡的觉隐藏前后不变）、停在成员放的地方（放到窗口上、VNAS 移到窗口上都不让开）、手机上有窗口时（透明且不接收点按、键盘与读屏也够不到、电脑布局照常显示、自己不动（走路停在原处、不抽动作、自己的动画停在当前帧、闲置停下后有输入也不动）而 VNAS 的动画照常开始且播完不补待机动画、关掉窗口后从原处接着动、来的新结果和结束的回合留到关掉窗口时交代、期间的点按不交代、开着窗口时页面变窄或变宽也按标记算）（[`Companion.test.tsx`](../../web/src/companion/Companion.test.tsx)）；动画取不到、解码失败或 `play()` 被拒时重试与往下走、冻结期间不重试，命令与动画链的回答（[`animationChain.test.ts`](../../web/src/companion/animationChain.test.ts)、[`cardAnimation.test.tsx`](../../web/src/companion/cardAnimation.test.tsx)）；Safari 的 HEVC（[`Companion.safari.test.tsx`](../../web/src/companion/Companion.safari.test.tsx)）；工作阶段的汇总与 60 秒清理、大活的判定、确认卡片之后保持等待动画、每一步的动画与短话、共用屏幕不说对象（[`workStatus.test.ts`](../../web/src/companion/workStatus.test.ts)、[`behaviors.test.ts`](../../web/src/companion/behaviors.test.ts)）；红点的原因：只认严重、取第一项严重原因、按原因与磁盘认同一个问题、不认识的严重原因、未知与连接中断时没有，以及读到严重即亮、连续两次不严重才灭、界限上下浮动时不闪、紧挨着的读取只算一次、连接中断保持 2 分钟后灭、2 分钟内恢复则不灭（[`health.test.ts`](../../web/src/companion/health.test.ts)）；记住的位置收回可用区域（[`placement.test.ts`](../../web/src/companion/placement.test.ts)）；桌面把 VNAS 窗口小小地开在伙伴旁边、已开着时只调到最上、关掉后回到原来的大小与最大化、桌面已收下请求而列表晚到时仍打开最近的对话、手机布局只打开不改大小、VNAS 不可用时不开（[`App.test.tsx`](../../web/src/App.test.tsx)）；VNAS 窗口打开最近一段对话（列表读回来前打开了别的对话时留在那段、新的提问在对话建好之前发出时留在它那里）、窄窗口标题栏的新对话与从定时任务回到对话（[`AssistantPanel.test.tsx`](../../web/src/assistant/AssistantPanel.test.tsx)）；`position` 移到窗口上的回答（[`commands.test.ts`](../../web/src/companion/commands.test.ts)）；随机动作与点击的动画池（点击只有点击回应，[`animations.test.ts`](../../web/src/companion/animations.test.ts)）；命令的执行与回答、`anim` 的两段等待、锁、睡觉、成员让它安静时不能 `wake` 与 `lock`、暂停、频率与参数上限（[`commands.test.ts`](../../web/src/companion/commands.test.ts)）；窗口转交命令、关闭时释放锁、提示没发出去时撤回这一轮、从别的对话、记忆或定时任务打开卡片所在的对话并滚到卡片（[`AssistantPanel.test.tsx`](../../web/src/assistant/AssistantPanel.test.tsx)）；屏保盖住的标记与撤下屏保的那一下输入的通知（[`LocalConsoleScreenSaver.test.tsx`](../../web/src/desktop/LocalConsoleScreenSaver.test.tsx)）；共用屏幕上的提示（[`tasks.test.tsx`](../../web/src/assistant/tasks.test.tsx)）；设置里的署名与这台设备上的伙伴、按桌面的请求把系统健康滚到可见处（[`SettingsPanel.test.tsx`](../../web/src/settings/SettingsPanel.test.tsx)）。
+- 盖住的窗口与浮层的标记与解除（量的是放视频的那一块而不是她的根节点、框没有大小时不算盖住、窗口打开的动画放完后再判断、窗口里面的变化不测量而同一帧的变化只测一次、状态栏变宽伸到她下面时标记、她走开、隐藏、卸载时都不留标记，[`glassUnder.test.ts`](../../web/src/companion/glassUnder.test.ts)）。
 - 产品服务：配对、只发给发起本回合的窗口、频率、超时、回合结束与窗口离开的结算、锁的释放、参数的规范化与拒绝、停止回合与实例退出后的配对、晚到的子任务事件（[`companion_test.go`](../../internal/assistantapi/companion_test.go)）；每个 UID 的连接数、请求头大小、读取与空闲时限（[`companion_socket_test.go`](../../internal/assistantapi/companion_socket_test.go)）；动画清单、按池取动画与缓存（[`handler_test.go`](../../internal/webui/handler_test.go)）。
 - 伙伴服务器：结果从不是错误、参数原样转给产品服务、编不成 UTF-8 的参数回答 `bad-request`、没有套接字时回答 `no_desktop`（[`test_companion_mcp.py`](../../ai/tests/test_companion_mcp.py)）。`make ai-sdk-test` 在 `make check-steps` 中，所以 CI 也运行：它在 `build/companion-mcp-sdk` 里按 [`companion-mcp-sdk.txt`](../../ai/assistant/companion-mcp-sdk.txt) 装 Hermes 锁定的 MCP SDK（带哈希，首次运行从 PyPI 下载）后运行这组测试，设 `ANAS_COMPANION_MCP_SDK=required`，缺 SDK 即失败；Hermes 升级时按这个文件头的命令重新生成。带运行环境的系统测试另用运行环境自带的 SDK 运行同一组测试。
 - 沙箱与审批：系统测试（[`system-test.sh`](../../ai/assistant-spike/system-test.sh)，由 [`scripts/system-test.sh`](../../scripts/system-test.sh) 调用）断言伙伴套接字 `/run/a-nas-companion-assistant/assistant.sock` 只绑进 `anas-assistant@<成员>`，不绑进 `anas-assistant-cron@` 与 `anas-assistant-curator@`，成员在沙箱外连不上；带运行环境时还断言托管配置里 `mcp_servers.anas.trust` 为 `untrusted`、`mcp_servers.companion.trust` 为 `full`，伙伴工具不经审批运行，没有 VNAS 窗口时回答没有在用的桌面。[`approvals-managed.sh`](../../ai/assistant-spike/approvals-managed.sh) 是 spike 的手动检查，不在门禁里：装好的审批时限是一天（86400 秒），要用 `SPIKE_APPROVAL_TIMEOUT=20 ai/assistant-spike/run.sh sandbox` 建沙箱后运行。
@@ -223,11 +247,12 @@ VNAS 能控制它（[#414](../decisions/2026-11-06-companion-v1.md) 记录的 20
 
 ## 关联
 
+- 调查：[伙伴透明视频盖住毛玻璃时的亮带](../investigations/2026-12-02-companion-light-band-over-blur.md)。
 - 决定：[#414](../decisions/2026-11-06-companion-v1.md)（形象、实现方式与 VNAS 的控制）、[V1 是否不含待办与专注计时](../decisions/2026-11-06-companion-v1-no-todo-focus.md)
-- 页面：[`Companion.tsx`](../../web/src/companion/Companion.tsx)、[`petCard.tsx`](../../web/src/companion/petCard.tsx)、[`health.ts`](../../web/src/companion/health.ts)、[`animations.ts`](../../web/src/companion/animations.ts)、[`behaviors.ts`](../../web/src/companion/behaviors.ts)、[`workStatus.ts`](../../web/src/companion/workStatus.ts)、[`toolLabels.ts`](../../web/src/assistant/toolLabels.ts)、[`commands.ts`](../../web/src/companion/commands.ts)、[`host.ts`](../../web/src/companion/host.ts)、[`AssistantPanel.tsx`](../../web/src/assistant/AssistantPanel.tsx)、[`TaskToasts.tsx`](../../web/src/assistant/TaskToasts.tsx)、[`taskNotices.ts`](../../web/src/assistant/taskNotices.ts)、[`localConsole.ts`](../../web/src/lib/localConsole.ts)
+- 页面：[`Companion.tsx`](../../web/src/companion/Companion.tsx)、[`petCard.tsx`](../../web/src/companion/petCard.tsx)、[`health.ts`](../../web/src/companion/health.ts)、[`glassUnder.ts`](../../web/src/companion/glassUnder.ts) 与 [`desktop.module.css`](../../web/src/desktop/desktop.module.css) 中 `data-under-companion` 的规则、[`animations.ts`](../../web/src/companion/animations.ts)、[`behaviors.ts`](../../web/src/companion/behaviors.ts)、[`workStatus.ts`](../../web/src/companion/workStatus.ts)、[`toolLabels.ts`](../../web/src/assistant/toolLabels.ts)、[`commands.ts`](../../web/src/companion/commands.ts)、[`host.ts`](../../web/src/companion/host.ts)、[`AssistantPanel.tsx`](../../web/src/assistant/AssistantPanel.tsx)、[`TaskToasts.tsx`](../../web/src/assistant/TaskToasts.tsx)、[`taskNotices.ts`](../../web/src/assistant/taskNotices.ts)、[`localConsole.ts`](../../web/src/lib/localConsole.ts)
 - 产品服务：[`companion.go`](../../internal/assistantapi/companion.go)、[`gateway.go`](../../internal/assistantapi/gateway.go)、[`approvals.go`](../../internal/assistantapi/approvals.go)、[`handler.go`](../../internal/webui/handler.go)；白名单见[研究](../research/hermes-agent-runtime.md#产品服务的转发)
 - 伙伴服务器：[`anas_companion_mcp.py`](../../ai/assistant/anas_companion_mcp.py)、[`managed-config.yaml`](../../ai/assistant/managed-config.yaml)、[`anas-companion-assistant.socket`](../../deploy/systemd/system/anas-companion-assistant.socket)、[`assistant-install.sh`](../../ai/assistant-spike/assistant-install.sh)
-- 上游代码与许可：[`dsh-pet/README.md`](../../web/src/companion/dsh-pet/README.md)，复制脚本 [`vendor-dsh-pet.py`](../../scripts/vendor-dsh-pet.py)，补丁在 `web/src/companion/dsh-pet-patches/` 中（其中纯文本气泡 [0023](../../web/src/companion/dsh-pet-patches/0023-the-bubble-is-text-only.patch)、不按地址播放 [0022](../../web/src/companion/dsh-pet-patches/0022-the-host-plays-no-animation-from-an-address.patch)、开发构建才打日志 [0024](../../web/src/companion/dsh-pet-patches/0024-trace-lines-only-in-a-development-build.patch)、每一步的动画 [0028](../../web/src/companion/dsh-pet-patches/0028-a-stage-plays-the-clip-its-step-asks-for.patch)、动画没播出来时往下走 [0031](../../web/src/companion/dsh-pet-patches/0031-a-clip-that-does-not-play-moves-the-chain-on.patch)），门禁检查 [`check-dsh-pet-vendor.sh`](../../scripts/check-dsh-pet-vendor.sh)
+- 上游代码与许可：[`dsh-pet/README.md`](../../web/src/companion/dsh-pet/README.md)，复制脚本 [`vendor-dsh-pet.py`](../../scripts/vendor-dsh-pet.py)，补丁在 `web/src/companion/dsh-pet-patches/` 中（其中纯文本气泡 [0023](../../web/src/companion/dsh-pet-patches/0023-the-bubble-is-text-only.patch)、不按地址播放 [0022](../../web/src/companion/dsh-pet-patches/0022-the-host-plays-no-animation-from-an-address.patch)、开发构建才打日志 [0024](../../web/src/companion/dsh-pet-patches/0024-trace-lines-only-in-a-development-build.patch)、每一步的动画 [0028](../../web/src/companion/dsh-pet-patches/0028-a-stage-plays-the-clip-its-step-asks-for.patch)、动画没播出来时往下走 [0031](../../web/src/companion/dsh-pet-patches/0031-a-clip-that-does-not-play-moves-the-chain-on.patch)、看不见时自己不动 [0040](../../web/src/companion/dsh-pet-patches/0040-a-pet-no-one-sees-does-nothing-of-its-own.patch)），门禁检查 [`check-dsh-pet-vendor.sh`](../../scripts/check-dsh-pet-vendor.sh)
 - 规格：[AI 助手](ai-assistant.md)、[本地控制台屏幕保护程序](local-console-screensaver.md)、[系统健康](system-health.md)
 - 运行手册：[安装伙伴动画](../runbooks/install-companion-animations.md)
 - ADR：[0014](../adr/0014-keep-screensaver-videos-as-system-disk-media-outside-releases.md)、[0024](../adr/0024-run-a-sandboxed-hermes-agent-per-member.md)

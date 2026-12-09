@@ -362,13 +362,16 @@ func (r SegmentRequest) size() (int, int) {
 
 // picture makes the source's picture the film's: fitted inside it on black
 // or on a dimmed, blurred copy of itself (the prototype's render), or
-// scaled to cover it and cut about the centre.
+// cut about the centre and scaled to fill it.
 func (r SegmentRequest) picture() string {
 	width, height := r.size()
 	size := strconv.Itoa(width) + ":" + strconv.Itoa(height)
 	switch {
 	case r.Cropped:
-		return "scale=" + size + ":force_original_aspect_ratio=increase,crop=" + size + ",setsar=1,format=yuv420p"
+		// Crop at source size so unusually wide or tall inputs do not create
+		// oversized frames before cropping. Keep even a one-pixel crop valid.
+		crop := fmt.Sprintf("crop='max(1,min(iw,ih*%d/%d))':'max(1,min(ih,iw*%d/%d))':exact=1", width, height, height, width)
+		return crop + ",scale=" + size + ",setsar=1,format=yuv420p"
 	case r.Blurred:
 		back := strconv.Itoa(width/4) + ":" + strconv.Itoa(height/4)
 		return "split[back][front];[back]scale=" + back + ":force_original_aspect_ratio=increase,crop=" + back + ",gblur=sigma=12,scale=" + size + ",eq=brightness=-0.08[behind];" +

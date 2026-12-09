@@ -3,7 +3,7 @@ openapi: 3.1.0
 info:
   title: A-NAS Product API
   version: 1.0.1-rc.1
-  description: 'Local-only authenticated product API for A-NAS storage, files, accounts, recycle bin, manual and scheduled snapshots, the managed photo library, the media center, the in-place music library, the shared feedback list, family to-dos, resumable uploads and followed downloads (the transfer center), an opt-in administrator terminal, container lifecycle actions that go through the separate container agent, and each member''s AI assistant (ADR 0024). Every operation that takes a JSON body bounds it and answers 413 request_too_large above the bound: 1 MiB for most, 256 KiB for shares, the family center and family to-dos, 64 KiB for the montage center, 65 KiB for assistant requests, and 1 KiB for small fixed requests such as container actions, app installs and marking feedback resolved. The shared workspace (ADR 0040) takes pages of up to 20 MiB as text/html and MCP requests of up to 4 MiB from members'' agents.'
+  description: 'Local-only authenticated product API for A-NAS storage, files, accounts, recycle bin, manual and scheduled snapshots, the managed photo library, the media center, the in-place music library, the shared feedback list, family to-dos, e-ink screens, resumable uploads and followed downloads (the transfer center), an opt-in administrator terminal, container lifecycle actions that go through the separate container agent, and each member''s AI assistant (ADR 0024). Every operation that takes a JSON body bounds it and answers 413 request_too_large above the bound: 1 MiB for most, 256 KiB for shares, the family center and family to-dos, 64 KiB for the montage center, 65 KiB for assistant requests, and 1 KiB for small fixed requests such as container actions, app installs and marking feedback resolved. The shared workspace (ADR 0040) takes pages of up to 20 MiB as text/html and MCP requests of up to 4 MiB from members'' agents.'
 jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
 servers:
   - url: http://127.0.0.1:8080
@@ -2548,6 +2548,20 @@ paths:
             type: integer
             minimum: 1
             maximum: 100
+  /api/v1/shares/unread:
+    get:
+      operationId: countUnreadMemberShares
+      summary: Count the received and sent shares with news for the signed-in member
+      description: A received share still open and not yet opened, or messages past the member's read cursor in one of its conversations, counts once.
+      responses:
+        '200':
+          description: Count the received and sent shares with news for the signed-in member
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberShareUnread'
+        default:
+          $ref: '#/components/responses/ProductError'
   /api/v1/shares/jobs/{jobId}:
     parameters:
       - name: jobId
@@ -4117,6 +4131,308 @@ paths:
         '409':
           $ref: '#/components/responses/ProductError'
         '422':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/eink/screens:
+    get:
+      operationId: listEinkScreens
+      summary: The paired e-ink screens, oldest first, with what each last reported. Administrators only
+      x-anas-posture: admin
+      responses:
+        '200':
+          description: The screens
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/EinkScreen'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+    post:
+      operationId: pairEinkScreen
+      summary: Pair a screen under a name of 1–6 characters, unique among the screens. The answer carries the screen's device token this once; the NAS keeps only its SHA-256. Administrators only
+      x-anas-posture: admin
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EinkScreenName'
+      responses:
+        '201':
+          description: The screen and its token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EinkPairedScreen'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '409':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/eink/screens/{screenId}:
+    parameters:
+      - $ref: '#/components/parameters/ScreenID'
+    patch:
+      operationId: changeEinkScreen
+      summary: Rename a paired screen, set what it shows or how long it waits between questions during the day; the name stays unique among the screens. A new role redraws the screen the next time it asks. Administrators only
+      x-anas-posture: admin
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EinkScreenChange'
+      responses:
+        '200':
+          description: The screen
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EinkScreen'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '409':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+    delete:
+      operationId: removeEinkScreen
+      summary: Unpair a screen; its device token stops working at once. Administrators only
+      x-anas-posture: admin
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Removed
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/eink/screens/{screenId}/picture:
+    parameters:
+      - $ref: '#/components/parameters/ScreenID'
+    get:
+      operationId: getEinkScreenPicture
+      parameters:
+        - name: at
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Ignored; a page changes it to have the picture drawn again.
+      summary: What the screen would show if it redrew now, by its role, as an 800×480 black and white PNG (docs/specs/eink-screens-second-batch.md); without the line about the NAS's health. Administrators only
+      x-anas-posture: admin
+      responses:
+        '200':
+          description: The picture
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/eink/next:
+    get:
+      operationId: askEinkNext
+      summary: A paired screen asks whether to redraw (docs/specs/eink-screens.md). It takes the screen's device token as a bearer token and never a session cookie; a request carrying Origin (a browser's) or reaching the internet entry is 403 forbidden, a missing, wrong or revoked token, or one of a screen away for more than 90 days, 401. A client whose tokens were refused 5 times in a row waits before each further try, from 30 seconds doubling up to 15 minutes, and gets 429 too_many_attempts with Retry-After meanwhile; these refusals count apart from sign-ins. The answer's names are the firmware's and fixed; times are the NAS's local time to the second, without a zone. Malformed report fields are ignored
+      security:
+        - deviceAuth: []
+      x-anas-posture: device
+      parameters:
+        - name: shown
+          in: query
+          schema:
+            type: string
+          description: Key of the picture the screen shows; empty after power-on
+        - name: dirty
+          in: query
+          schema:
+            type: string
+            enum:
+              - '0'
+              - '1'
+          description: 1 when the screen pasted its own offline bar
+        - name: partial
+          in: query
+          schema:
+            type: string
+            enum:
+              - '0'
+              - '1'
+          description: 'Ignored: the first batch always redraws in full'
+        - name: force
+          in: query
+          schema:
+            type: string
+          description: 手动 when someone pressed the power key
+        - name: bat
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 100
+        - name: mv
+          in: query
+          schema:
+            type: integer
+        - name: chg
+          in: query
+          schema:
+            type: string
+            enum:
+              - '0'
+              - '1'
+        - name: usb
+          in: query
+          schema:
+            type: string
+            enum:
+              - '0'
+              - '1'
+        - name: fw
+          in: query
+          schema:
+            type: string
+            maxLength: 31
+        - name: rssi
+          in: query
+          schema:
+            type: integer
+        - name: awake_ms
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: wake
+          in: query
+          schema:
+            type: string
+        - name: reset
+          in: query
+          schema:
+            type: string
+        - name: fail
+          in: query
+          schema:
+            type: string
+            maxLength: 23
+        - name: hist
+          in: query
+          schema:
+            type: string
+            maxLength: 127
+        - name: tc
+          in: query
+          schema:
+            type: integer
+          description: Ignored in the first batch
+        - name: rh
+          in: query
+          schema:
+            type: integer
+          description: Ignored in the first batch
+      responses:
+        '200':
+          description: What to do
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EinkAnswer'
+        '401':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '429':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/eink/screen.bin:
+    get:
+      operationId: getEinkPicture
+      summary: 'The screen''s picture: 800×480 at one bit a pixel, rows top to bottom, pixels left to right, the high bit first, 1 white and 0 black; 48000 bytes, with its key in X-Content-Hash. 503 eink_unavailable when the NAS cannot draw (Noto Sans CJK missing). Device token as for askEinkNext'
+      security:
+        - deviceAuth: []
+      x-anas-posture: device
+      parameters:
+        - name: h
+          in: query
+          schema:
+            type: string
+          description: The key askEinkNext gave; only for logs
+      responses:
+        '200':
+          description: The picture
+          headers:
+            X-Content-Hash:
+              schema:
+                type: string
+              description: The picture's key, without :bw
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '429':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/eink/screen-bar.bin:
+    get:
+      operationId: getEinkBar
+      summary: 'The bar a screen pastes bottom left when it cannot reach the NAS: 592×80 in the picture''s format, 5920 bytes, reading 停止更新 · 画面停在 M月D日 HH:MM. 503 eink_unavailable when the NAS cannot draw. Device token as for askEinkNext'
+      security:
+        - deviceAuth: []
+      x-anas-posture: device
+      responses:
+        '200':
+          description: The bar
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '429':
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
@@ -7011,6 +7327,177 @@ paths:
         '503':
           $ref: '#/components/responses/ProductError'
         '507':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/photos/libraries/{libraryId}/asset-matches:
+    post:
+      operationId: matchPhotoAssets
+      summary: Find the files about to be uploaded that the library already holds
+      description: 'Matches each file by name, size and modification time against the available photos and videos of the library the caller sees; only resumable uploads (uploads) record the modification time. At most 200 files per request. items follows the order of files; an item without assetId has no match. Two different files with the same three may match each other: the montage center accepts that to save uploading again (docs/specs/photo-library.md#断点续传).'
+      parameters:
+        - $ref: '#/components/parameters/PhotoLibraryID'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - files
+              properties:
+                files:
+                  type: array
+                  maxItems: 200
+                  items:
+                    $ref: '#/components/schemas/PhotoFileKey'
+      responses:
+        '200':
+          description: One item per file, in order
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PhotoAssetMatch'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/photos/uploads:
+    post:
+      operationId: createPhotoUpload
+      summary: 'tus 1.0 creation (ADR 0019): open a resumable upload of one photo or video original'
+      description: 'Upload-Metadata carries base64 values: filename, libraryId, directoryId (empty for the library root), lastModified (the file''s modification time in milliseconds) and reuse (true returns a photo or video of the library with the same bytes instead of adding a duplicate, for the montage center). The caller must be able to add to the library, the length must be within the video limit (4 GiB) and fit in the volume reserve. The last part starts the same import as uploads does; ask GET /api/v1/photos/uploads/{uploadId} what it became. A member may have 64 uploads receiving parts at once (429 too_many_uploads) and keeps the newest 1000 results. A Live Photo''s still and MOV chosen together still go through live-photos.'
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/TusResumable'
+        - name: Upload-Length
+          in: header
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+        - name: Upload-Metadata
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '201':
+          description: Created; Location is the upload's path
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '429':
+          $ref: '#/components/responses/ProductError'
+        '507':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/photos/uploads/{uploadId}:
+    parameters:
+      - $ref: '#/components/parameters/PhotoUploadID'
+    get:
+      operationId: getPhotoUpload
+      summary: Where a resumable upload stands and which photo or video it became
+      description: 'Polled after the last part: state is importing until the photo library has checked, deduplicated and added the original. Kept for a week after it is done or failed; an upload no part arrived for in a day is dropped. Only the member who uploaded sees it.'
+      responses:
+        '200':
+          description: The upload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhotoUploadStatus'
+        '404':
+          $ref: '#/components/responses/ProductError'
+    head:
+      operationId: getPhotoUploadOffset
+      summary: 'tus offset: where to resume an upload. One past receiving reports its full length, so a browser that missed the final response does not send it again; a lost one answers 404 and starts over.'
+      parameters:
+        - $ref: '#/components/parameters/TusResumable'
+      responses:
+        '200':
+          description: The upload's offset and length
+          headers:
+            Upload-Offset:
+              required: true
+              schema:
+                type: integer
+                minimum: 0
+            Upload-Length:
+              required: true
+              schema:
+                type: integer
+                minimum: 0
+        '404':
+          description: The upload is unknown, canceled or expired
+    patch:
+      operationId: appendPhotoUpload
+      summary: 'tus append: write a part at Upload-Offset. The last part starts the import.'
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/TusResumable'
+        - name: Upload-Offset
+          in: header
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/offset+octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: Written; Upload-Offset is the new offset
+          headers:
+            Upload-Offset:
+              required: true
+              schema:
+                type: integer
+                minimum: 0
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '409':
+          $ref: '#/components/responses/ProductError'
+        '507':
+          $ref: '#/components/responses/ProductError'
+    delete:
+      operationId: terminatePhotoUpload
+      summary: 'tus termination: cancel an upload still receiving and discard its bytes, or forget a finished one''s result'
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/TusResumable'
+      responses:
+        '204':
+          description: Canceled
+        '404':
+          description: The upload is unknown
+        '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/libraries/{libraryId}/directories:
     post:
@@ -10319,6 +10806,10 @@ components:
       type: http
       scheme: bearer
       description: A member's agent token (ADR 0040), only on operations marked x-anas-posture agent.
+    deviceAuth:
+      type: http
+      scheme: bearer
+      description: An e-ink screen's device token (docs/specs/eink-screens.md), only on operations marked x-anas-posture device.
   parameters:
     CSRFToken:
       name: X-CSRF-Token
@@ -10531,6 +11022,13 @@ components:
       schema:
         type: string
         minLength: 1
+    ScreenID:
+      name: screenId
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
     ScoringBatchID:
       name: batchId
       in: path
@@ -10646,6 +11144,12 @@ components:
       schema:
         type: string
         minLength: 1
+    PhotoUploadID:
+      name: uploadId
+      in: path
+      required: true
+      schema:
+        type: string
   responses:
     ProductError:
       description: Product operation error.
@@ -13757,6 +14261,20 @@ components:
         - bytesTotal
         - completedIds
         - entryIds
+    MemberShareUnread:
+      description: How many received and sent shares have news for the signed-in member, over all of them.
+      type: object
+      additionalProperties: false
+      properties:
+        received:
+          type: integer
+          minimum: 0
+        sent:
+          type: integer
+          minimum: 0
+      required:
+        - received
+        - sent
     MemberShareNotification:
       type: object
       additionalProperties: false
@@ -14705,6 +15223,127 @@ components:
         - contract
         - other
       description: What kind of matter it is; pages name the action from it, such as paying a bill. Shared screens show only the category of a medical one.
+    EinkScreenName:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 6
+          description: Where the screen hangs, such as 客厅; 1–6 characters after trimming spaces.
+    EinkScreenReport:
+      type: object
+      additionalProperties: false
+      description: What the screen said about itself when it last asked; a field it did not send, or sent malformed, is absent.
+      properties:
+        battery:
+          type: integer
+          minimum: 0
+          maximum: 100
+        millivolt:
+          type: integer
+        charging:
+          type: boolean
+        usb:
+          type: boolean
+        firmware:
+          type: string
+        rssi:
+          type: integer
+        awakeMs:
+          type: integer
+          minimum: 0
+        wake:
+          type: string
+        reset:
+          type: string
+        fail:
+          type: string
+          description: Why the screen's previous wake failed, such as wifi or lowbat.
+        history:
+          type: string
+          description: The screen's last few wakes as the firmware writes them, such as 0715k-wifi-11.
+    EinkScreen:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - createdAt
+        - role
+        - pollMinutes
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        role:
+          $ref: '#/components/schemas/EinkScreenRole'
+        pollMinutes:
+          $ref: '#/components/schemas/EinkPollMinutes'
+        seenAt:
+          type: string
+          format: date-time
+          description: When the screen last asked; absent before its first question.
+        nextAt:
+          type: string
+          format: date-time
+          description: When the screen was told to ask again.
+        report:
+          $ref: '#/components/schemas/EinkScreenReport'
+    EinkPairedScreen:
+      type: object
+      additionalProperties: false
+      required:
+        - screen
+        - token
+      properties:
+        screen:
+          $ref: '#/components/schemas/EinkScreen'
+        token:
+          type: string
+          description: The device token, shown this once; write it into the screen.
+    EinkAnswer:
+      type: object
+      additionalProperties: false
+      required:
+        - action
+        - reason
+        - key
+        - bar
+        - server_time
+        - next_at
+      properties:
+        action:
+          type: string
+          enum:
+            - none
+            - full
+        reason:
+          type: string
+          description: Why, for the screen's log, such as 开机 or 内容没变.
+        key:
+          type: string
+          pattern: ^[0-9a-f]{16}:bw$
+          description: The key of the picture the screen should show.
+        bin:
+          type: string
+          description: Where to fetch the picture; only when action is full.
+        bar:
+          type: string
+          description: Where to fetch the offline bar.
+        server_time:
+          type: string
+          description: The NAS's local time, YYYY-MM-DDTHH:MM:SS.
+        next_at:
+          type: string
+          description: When to ask again, YYYY-MM-DDTHH:MM:SS local time; 07:00:00 at night.
     TodoScope:
       type: string
       enum:
@@ -16039,6 +16678,82 @@ components:
         id:
           type: string
           description: Lists the results under image-searches/{id}/assets.
+    PhotoFileKey:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - size
+        - lastModified
+      properties:
+        name:
+          type: string
+        size:
+          type: integer
+          minimum: 0
+        lastModified:
+          type: integer
+          description: The file's modification time in Unix milliseconds
+    PhotoAssetMatch:
+      type: object
+      additionalProperties: false
+      properties:
+        assetId:
+          type: string
+          description: The available photo or video with the file's name, size and modification time; absent when there is none.
+    PhotoUploadStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - state
+        - offset
+        - size
+        - reused
+      properties:
+        id:
+          type: string
+        state:
+          type: string
+          enum:
+            - receiving
+            - importing
+            - done
+            - failed
+          description: 'receiving: parts may follow; importing: the last part arrived and the photo library is adding the original; done and failed keep the result.'
+        offset:
+          type: integer
+          minimum: 0
+          description: Bytes received; the full size once past receiving.
+        size:
+          type: integer
+          minimum: 0
+        assetId:
+          type: string
+          description: 'When done: the photo or video the upload became, or with reuse the one with the same bytes it returned. Absent for a Live Photo''s MOV that completed stills.'
+        reused:
+          type: boolean
+          description: assetId was already in the library with the same bytes.
+        asset:
+          $ref: '#/components/schemas/PhotoAsset'
+          description: assetId's photo while the caller still sees it.
+        completed:
+          type: array
+          items:
+            $ref: '#/components/schemas/PhotoAsset'
+          description: The Live Photos a MOV completed that the caller still sees.
+        error:
+          type: object
+          additionalProperties: false
+          required:
+            - code
+            - message
+          description: 'When failed: the code a single-request upload answers, such as unsupported_media_type, too_large, insufficient_storage, unreadable_media, media_unavailable, or interrupted when the photo service stopped while importing.'
+          properties:
+            code:
+              type: string
+            message:
+              type: string
     PhotoAIStatus:
       type: object
       additionalProperties: false
@@ -18459,6 +19174,35 @@ components:
           maxItems: 500
           items:
             type: string
+    EinkScreenRole:
+      type: string
+      enum:
+        - todo
+        - door
+        - baby
+      description: 'What the screen shows: todo, the shared to-dos (the default); door, what to take care of today and tomorrow by the door; baby, a baby''s day.'
+    EinkPollMinutes:
+      type: integer
+      enum:
+        - 15
+        - 5
+        - 1
+      description: 'Minutes the screen waits between questions during the day: 15 on its battery, 5, or 1 when it is always plugged in.'
+    EinkScreenChange:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: What to change; a field left out stays as it is.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 6
+          description: Where the screen hangs, such as 客厅; 1–6 characters after trimming spaces.
+        role:
+          $ref: '#/components/schemas/EinkScreenRole'
+        pollMinutes:
+          $ref: '#/components/schemas/EinkPollMinutes'
     WorkspaceAccess:
       type: object
       additionalProperties: false

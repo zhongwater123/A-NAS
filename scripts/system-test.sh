@@ -43,6 +43,9 @@ set -euo pipefail
 if [[ "${1:-}" != --inside ]]; then
   image=${1:-anas-systemd:trixie}
   repo=$(cd "$(dirname "$0")/.." && pwd)
+  # The image and the assistant runtime must match this checkout, or the test
+  # would run in an environment nobody built for it (scripts/check-system-test-env.sh).
+  bash "$repo/scripts/check-system-test-env.sh" --image "$image" || exit 2
   shopt -s nullglob
   products=("$repo"/build/packages/a-nas_*.deb)
   ((${#products[@]} == 1)) || { echo "build/packages needs exactly one a-nas package: run make packages" >&2; exit 2; }
@@ -639,6 +642,8 @@ check "systemd accepts every installed A-NAS unit" \
 check "the Host Agent writes its Samba configuration once it serves" \
   journal_wait 60 "$installed_at" 'data volume reconciled' -u anas-host-agent
 check "smbd then listens only on the loopback and SMB interface's addresses" smbd_listens_only_on_its_interfaces
+check "Samba disables SMB3 directory leases for changes made through Web files (#9)" \
+  test "$(testparm -s --parameter-name='smb3 directory leases' /etc/samba/smb.conf 2>/dev/null)" = No
 
 # --- Every service runs under its production unit (issue #38).
 # One unit per check: systemctl is-active A B succeeds when any of them is (#423).
@@ -2073,6 +2078,23 @@ failed_starts=$(journalctl -u anas-vectors@a-nas-photos.service --after-cursor "
 echo "INFO starts that failed on the damaged index: $failed_starts"
 check "after two failed starts in a row" test "$failed_starts" -eq 2 -a ! -e "$vectors_state/storage/collections/damaged"
 check "failed starts leave the vector index socket listening" systemctl is-active --quiet anas-vectors-proxy@a-nas-photos.socket
+# A new Qdrant runs as root until systemd has switched it to the instance's
+# user, and the readiness script may not signal it until then: it is starting,
+# not gone (docs/investigations/2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md).
+# ExecStart=+ keeps the main process root throughout; it opens the gRPC port a
+# second after it starts.
+cat > /usr/local/lib/anas-vectors-late.py <<'PY'
+import socket, time
+time.sleep(1)
+server = socket.create_server(("127.0.0.1", 6334))
+while True:
+    server.accept()[0].close()
+PY
+sed -e 's|^ExecStart=.*|ExecStart=+/usr/bin/python3 /usr/local/lib/anas-vectors-late.py|' -e '/^StopWhenUnneeded=/d' \
+  "/usr/lib/systemd/system/anas-vectors@.service" > "/etc/systemd/system/anas-vectors-late@.service"
+systemctl daemon-reload
+check "the readiness check waits for a vector index it may not signal yet" systemctl start anas-vectors-late@probe.service
+systemctl stop anas-vectors-late@probe.service
 # A probe in the vector index's own unit, in place of Qdrant.
 cat > /usr/local/lib/anas-vectors-probe.py <<'PY'
 import os, socket, sys

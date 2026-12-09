@@ -4,7 +4,7 @@ Architecture: all
 Maintainer: A-NAS <zhongwater123@users.noreply.github.com>
 Section: admin
 Priority: optional
-Depends: acl, btrfs-progs, parted, smartmontools, samba, iproute2, udev, systemd, python3, ffmpeg, heif-thumbnailer, libheif-plugin-libde265, libegl1, libgles2, libgomp1, libssl3t64, @UPSTREAM@, nftables, wireguard-tools, socat, ripgrep, tini, a-nas-archive-keyring (>= @VERSION@), a-nas-docker-policy (>= @VERSION@)
+Depends: acl, btrfs-progs, parted, smartmontools, samba, iproute2, udev, systemd, python3, fonts-noto-cjk, ffmpeg, heif-thumbnailer, libheif-plugin-libde265, libegl1, libgles2, libgomp1, libssl3t64, @UPSTREAM@, nftables, wireguard-tools, socat, ripgrep, tini, a-nas-archive-keyring (>= @VERSION@), a-nas-docker-policy (>= @VERSION@)
 Description: what an A-NAS device needs from Debian and upstream
  The Host Agent, the Product Service and their workers run these commands
  and link these libraries. The a-nas package requires this package at the
@@ -16,5 +16,7 @@ Description: what an A-NAS device needs from Debian and upstream
  internet entry and the App Center stay off until their runbooks turn them
  on. The AI assistant's sandboxes (docs/adr/0024) run tini as their first
  process, socat as the bridge to the model and ripgrep for Hermes's searches.
+ The family service draws the e-ink screens' pictures with Noto Sans CJK
+ from fonts-noto-cjk.
  Each release brings the keyring it was signed for, so a revoked or added
  subkey of the archive key reaches the device with the next upgrade.

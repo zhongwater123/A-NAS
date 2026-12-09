@@ -52,3 +52,50 @@ func (s *Service) QueueWindows(ctx context.Context, object string) error {
 func (s *Service) QueueDescribe(ctx context.Context, object string) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error { return s.queueDescribe(ctx, tx, object) })
 }
+
+// WaitUploads waits for the imports of resumable uploads already started.
+func (s *Service) WaitUploads() { s.uploadWork.Wait() }
+
+// SetUploadState puts an upload in state, as a stop during its import
+// leaves it.
+func (s *Service) SetUploadState(ctx context.Context, id, state string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE uploads SET state = ? WHERE id = ?", state, id)
+	return err
+}
+
+// SetMaxUploadResults lowers how many finished upload results a member
+// keeps, and returns a function that restores it.
+func SetMaxUploadResults(n int) func() {
+	previous := maxUploadResults
+	maxUploadResults = n
+	return func() { maxUploadResults = previous }
+}
+
+// HoldImports takes every import slot, as long imports would, and returns a
+// function that frees them.
+func (s *Service) HoldImports() (release func()) {
+	s.imports.mu.Lock()
+	s.imports.running += importSlots
+	s.imports.mu.Unlock()
+	return func() {
+		s.imports.mu.Lock()
+		s.imports.running -= importSlots
+		s.imports.mu.Unlock()
+		s.startImports()
+	}
+}
+
+// ImportsInLine reports how many uploads wait for an import slot and how many
+// hold one.
+func (s *Service) ImportsInLine() (waiting, running int) {
+	s.imports.mu.Lock()
+	defer s.imports.mu.Unlock()
+	return len(s.imports.waiting), s.imports.running
+}
+
+// SetAfterUploadImport runs f once each import returns, before its result is
+// recorded, and returns a function that removes it.
+func SetAfterUploadImport(f func(uploadID string)) func() {
+	afterUploadImport = f
+	return func() { afterUploadImport = nil }
+}

@@ -47,8 +47,9 @@ vi.mock("../api/client", async (original) => ({
 
 import { APIError } from "../api/client";
 import { transfersHandlers } from "../test/handlers/transfers";
-import { server } from "../test/server";
+import { http, server } from "../test/server";
 import type { Transfer } from "./api";
+import { transferItems } from "./model";
 import { classifyUploadError, TransferStore, type UploadTarget } from "./store";
 
 const target: UploadTarget = {
@@ -201,6 +202,192 @@ describe("the upload queue", () => {
     // The folder went away while b was being sent.
     tus.uploads[2].fail("PATCH", 404, "not_found");
     expect(phases().slice(1)).toEqual(["failed", "running", "running", "failed"]);
+  });
+
+  it("sends files to another destination resumably, apart from the NAS's transfer list", async () => {
+    const terminated: string[] = [];
+    server.use(
+      http.delete("/api/v1/photos/uploads/{uploadId}", ({ params, response }) => {
+        terminated.push(params.uploadId);
+        return response(204).empty();
+      }),
+    );
+    const photos: UploadTarget = {
+      spaceId: "",
+      spaceKind: "private",
+      folders: [],
+      parentId: "",
+      label: "相册 · 我的图库",
+      destination: { endpoint: "/api/v1/photos/uploads", metadata: { libraryId: "library:mine", reuse: "true" } },
+    };
+    store.enqueue([{ file: file("a.mp4") }, { file: file("b.mp4") }], photos);
+    const [a, b] = store.getSnapshot().uploads;
+    expect(tus.uploads[0].options).toMatchObject({ endpoint: "/api/v1/photos/uploads", uploadUrl: null });
+    expect(tus.uploads[0].options.metadata).toEqual({
+      filename: "a.mp4",
+      lastModified: "1760000000000",
+      libraryId: "library:mine",
+      reuse: "true",
+    });
+    tus.uploads[0].created("up-a");
+    tus.uploads[1].created("up-b");
+    // Offline, it waits and resumes at the destination's address.
+    tus.uploads[0].fail("PATCH", 0);
+    window.dispatchEvent(new Event("online"));
+    expect(tus.uploads[2].options).toMatchObject({ endpoint: null, uploadUrl: "/api/v1/photos/uploads/up-a" });
+    const settled = store.settled(a.key);
+    tus.uploads[2].options.onSuccess();
+    expect(await settled).toMatchObject({ phase: "completed", transferId: "up-a" });
+    // Pausing and canceling ask the destination, never the transfer list.
+    store.pause(b.key);
+    store.cancel(b.key);
+    await vi.waitFor(() => expect(terminated).toEqual(["up-b"]));
+    expect(await store.settled(b.key)).toMatchObject({ phase: "canceled" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
+  });
+
+  it("fails a sent file its destination refused, and sends it again from the start unless that cannot help", async () => {
+    const photos: UploadTarget = {
+      spaceId: "",
+      spaceKind: "private",
+      folders: [],
+      parentId: "",
+      label: "相册 · 我的图库",
+      destination: { endpoint: "/api/v1/photos/uploads", metadata: { libraryId: "library:mine", directoryId: "" } },
+    };
+    store.enqueue([{ file: file("a.mp4") }, { file: file("b.mp4") }], photos);
+    const [a, b] = store.getSnapshot().uploads;
+    tus.uploads[0].created("up-a");
+    tus.uploads[1].created("up-b");
+    tus.uploads[0].options.onSuccess();
+    tus.uploads[1].options.onSuccess();
+    expect(phases()).toEqual(["completed", "completed"]);
+
+    // The library could not import a: the transfer center shows why.
+    store.refuse(
+      a.key,
+      { code: "internal_error", message: "the upload could not be imported" },
+      "相册没能导入这个文件",
+      false,
+    );
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "failed", transferId: undefined, transferred: 0 });
+    expect(transferItems(store.getSnapshot()).find((item) => item.name === "a.mp4")).toMatchObject({
+      status: "failed",
+      failure: "相册没能导入这个文件",
+    });
+    // Sending it again starts over: the library kept nothing of it.
+    store.resume(a.key);
+    expect(tus.uploads[2].options).toMatchObject({ endpoint: "/api/v1/photos/uploads", uploadUrl: null });
+    expect(store.getSnapshot().uploads[0].refused).toBeUndefined();
+
+    // b cannot be read at all: sending it again would fail the same way.
+    store.refuse(b.key, { code: "unreadable_media", message: "video unreadable" }, "视频无法读取", true);
+    store.resume(b.key);
+    store.resumeBatch(b.batch);
+    expect(store.getSnapshot().uploads[1]).toMatchObject({ phase: "failed", refused: { lasting: true } });
+    expect(tus.uploads).toHaveLength(3);
+  });
+
+  it("retries only what followed a file its destination took, never sending it again", () => {
+    const photos: UploadTarget = {
+      spaceId: "",
+      spaceKind: "private",
+      folders: [],
+      parentId: "",
+      label: "相册 · 我的图库",
+      destination: { endpoint: "/api/v1/photos/uploads", metadata: { libraryId: "library:mine", directoryId: "" } },
+    };
+    store.enqueue([{ file: file("a.jpg") }], photos);
+    const [a] = store.getSnapshot().uploads;
+    tus.uploads[0].created("up-a");
+    tus.uploads[0].options.onSuccess();
+    // The library took it; adding it to its album failed.
+    const redo = vi.fn();
+    store.refuse(a.key, { code: "photos_unavailable", message: "" }, "相册服务暂时不可用", false, redo);
+    expect(store.getSnapshot().uploads[0]).toMatchObject({
+      phase: "failed",
+      transferId: undefined,
+      transferred: a.size,
+      refused: { text: "相册服务暂时不可用", lasting: false },
+    });
+    store.retry(a.key);
+    expect(redo).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "completed", refused: undefined });
+    expect(tus.uploads).toHaveLength(1);
+    // Failing again asks for another redo; a cancel forgets it.
+    store.refuse(a.key, { code: "photos_unavailable", message: "" }, "相册服务暂时不可用", false, redo);
+    store.cancel(a.key);
+    store.retry(a.key);
+    expect(redo).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells destinations apart by metadata and fails only the file that does not fit", () => {
+    const library = (libraryId: string): UploadTarget => ({
+      spaceId: "",
+      spaceKind: "private",
+      folders: [],
+      parentId: "",
+      label: `相册 · ${libraryId}`,
+      destination: { endpoint: "/api/v1/photos/uploads", metadata: { libraryId, directoryId: "" } },
+    });
+    // Three run; one waits for each library.
+    store.enqueue([{ file: file("a.mp4") }, { file: file("b.mp4") }, { file: file("c.mp4") }], library("library:mine"));
+    store.enqueue([{ file: file("d.mp4") }], library("library:mine"));
+    store.enqueue([{ file: file("e.mp4") }], library("library:shared"));
+    // The first library is gone: its queued upload fails with it, the other
+    // library's does not.
+    tus.uploads[0].fail("POST", 404, "not_found");
+    expect(phases()).toEqual(["failed", "running", "running", "failed", "running"]);
+    // 507 on creating an upload there is this file not fitting: the others
+    // go on.
+    tus.uploads[1].fail("POST", 507, "insufficient_storage");
+    expect(store.getSnapshot().holds).toEqual([]);
+    expect(store.getSnapshot().uploads[1]).toMatchObject({ phase: "failed", error: { code: "file_too_large" } });
+    expect(phases()).toEqual(["failed", "failed", "running", "failed", "running"]);
+    // 507 on a part is the volume filling up: the queue waits for space.
+    tus.uploads[2].fail("PATCH", 507, "insufficient_storage");
+    expect(store.getSnapshot().holds).toEqual(["space"]);
+  });
+
+  it("tells a follower when a failed upload is sent again, and counts work left after sending", async () => {
+    store.enqueue([{ file: file("a.jpg") }], target);
+    const key = store.getSnapshot().uploads[0].key;
+    tus.uploads[0].fail("POST", 422, "validation_failed");
+    expect(phases()).toEqual(["failed"]);
+    const reopened = store.reopened(key);
+    store.retry(key);
+    expect(await reopened).toBe(true);
+    // Gone from the list, it is not sent again.
+    store.cancel(key);
+    const gone = store.reopened(key);
+    store.reset();
+    expect(await gone).toBe(false);
+
+    let finish = () => undefined as void;
+    const following = store.followUp(() => new Promise<void>((resolve) => (finish = resolve)));
+    expect(store.unfinished()).toBe(1);
+    finish();
+    await following;
+    expect(store.unfinished()).toBe(0);
+
+    // Signing out aborts what is left and stops counting it, even before
+    // the work notices.
+    let seen: AbortSignal | undefined;
+    let end = () => undefined as void;
+    const left = store.followUp((signal) => {
+      seen = signal;
+      return new Promise<void>((resolve) => (end = resolve));
+    });
+    expect(store.unfinished()).toBe(1);
+    store.reset();
+    expect(seen?.aborted).toBe(true);
+    expect(store.unfinished()).toBe(0);
+    end();
+    await left;
+    expect(store.unfinished()).toBe(0);
+    const next = store.followUp(async (signal) => signal.aborted);
+    expect(await next).toBe(false);
   });
 
   it("pauses, resumes and cancels on the NAS as well", async () => {

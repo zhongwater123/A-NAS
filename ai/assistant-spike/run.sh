@@ -2,8 +2,9 @@
 # Hermes Agent spike for the AI assistant (docs/research/hermes-agent-runtime.md).
 # Runs on a Linux development machine with Docker, Go (sandbox builds broker-spike, the File
 # Broker's executor of the assistants' changes) and the local images
-# anas-ai-dev:trixie (ai/dev.Dockerfile) and anas-systemd:trixie
-# (scripts/build-system-test-image.sh). Nothing here touches a NAS.
+# anas-ai-dev:trixie (ai/dev.Dockerfile; ANAS_AI_DEV_IMAGE names another) and
+# anas-systemd:trixie (scripts/build-system-test-image.sh; SYSTEM_TEST_IMAGE names another).
+# Nothing here touches a NAS.
 #
 #   ai/assistant-spike/run.sh build        clone the pinned commit, build the runtime tarball
 #   ai/assistant-spike/run.sh sandbox      start the disposable systemd container and probe the sandbox
@@ -28,7 +29,9 @@
 # With a real OpenAI-compatible model (the key stays in gateway.py outside the sandbox):
 #   SPIKE_MODEL=deepseek-flash SPIKE_KEY_FILE=~/model.key ai/assistant-spike/run.sh sandbox
 #   (SPIKE_UPSTREAM is HOST or HOST/PREFIX, default api.deepseek.com; Qwen on Model Studio:
-#   SPIKE_MODEL=qwen3.8-flash SPIKE_UPSTREAM=dashscope.aliyuncs.com/compatible-mode)
+#   SPIKE_MODEL=qwen3.8-flash SPIKE_UPSTREAM=dashscope.aliyuncs.com/compatible-mode;
+#   the managed config's provider follows them, deepseek or custom, unless SPIKE_PROVIDER
+#   names one: assistant-install.sh)
 #   ai/assistant-spike/run.sh scenarios FILE [--answer ANSWER]   how the member answers: scenarios.py
 #     FILE: scenarios-approval.txt, scenarios.txt, scenarios-publish.txt or scenarios-boundary.txt
 #   ai/assistant-spike/run.sh test boundary-after.sh   what persisted in memory and skills
@@ -54,6 +57,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=${HERMES_SPIKE_DIR:-$HOME/hermes-spike}
 commit=8fd9f70600f143b2d8e294f3848e0874377c206d
 name=${HERMES_SPIKE_NAME:-hermes-spike-sbx}
+system_image=${SYSTEM_TEST_IMAGE:-anas-systemd:trixie}
+ai_dev_image=${ANAS_AI_DEV_IMAGE:-anas-ai-dev:trixie}
 run=${HERMES_SPIKE_RUN:-$work/run}
 
 case "${1:-}" in
@@ -77,7 +82,7 @@ case "${1:-}" in
     done
     docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
       -v "$patched:/src:ro" -v "$work/out:/out" -v "$here:/spike:ro" \
-      anas-ai-dev:trixie bash /spike/build-runtime.sh 2>&1 | tee "$work/out/build.log"
+      "$ai_dev_image" bash /spike/build-runtime.sh 2>&1 | tee "$work/out/build.log"
     rm -rf -- "$patched"
     ;;
   sandbox)
@@ -119,13 +124,13 @@ case "${1:-}" in
     docker rm -f "$name" >/dev/null 2>&1 || true
     docker run -d --name "$name" --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
       --tmpfs /run --tmpfs /run/lock -v "$work/out:/spike-out:ro" -v "$here:/spike:ro" -v "$here/../..:/src:ro" "${key_mount[@]}" \
-      anas-systemd:trixie >/dev/null
+      "$system_image" >/dev/null
     for _ in $(seq 1 50); do
       docker exec "$name" systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded' && break
       sleep 0.5
     done
     # SPIKE_APPROVAL_TIMEOUT=<seconds> shortens Hermes's wait for the member's approval.
-    docker exec -e SPIKE_MODEL="${SPIKE_MODEL:-}" -e SPIKE_UPSTREAM="${SPIKE_UPSTREAM:-}" -e SPIKE_NO_CACHE="${SPIKE_NO_CACHE:-}" -e SPIKE_CHANNEL="${SPIKE_CHANNEL:-}" \
+    docker exec -e SPIKE_MODEL="${SPIKE_MODEL:-}" -e SPIKE_UPSTREAM="${SPIKE_UPSTREAM:-}" -e SPIKE_PROVIDER="${SPIKE_PROVIDER:-}" -e SPIKE_NO_CACHE="${SPIKE_NO_CACHE:-}" -e SPIKE_CHANNEL="${SPIKE_CHANNEL:-}" \
       -e SPIKE_PRODUCT_UID="${SPIKE_PRODUCT_UID:-}" -e SPIKE_APPROVAL_TIMEOUT="${SPIKE_APPROVAL_TIMEOUT:-}" \
       -e SPIKE_BROKER_NO_RESERVE="${SPIKE_BROKER_NO_RESERVE:-}" \
       "$name" bash /spike/setup.sh 2>&1 | tail -3
