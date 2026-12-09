@@ -176,7 +176,7 @@
   gap: var(--space-3);
 }
 
-@container venus (max-width: 898px) {
+@container venus (max-width: 897px) {
   .grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

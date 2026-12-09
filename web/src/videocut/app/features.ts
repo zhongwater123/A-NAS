@@ -22,6 +22,7 @@ import {
   listCandidates,
   listImported,
   type Project,
+  prepareFailed,
   rateReply,
   resumeUpload,
   retry,
@@ -101,11 +102,13 @@ function useWorkMutation<T = void>(call: (input: T) => Promise<Project>, scope?:
 const settingsScope = (workId: string) => ({ id: `settings:${workId}` });
 const songScope = (workId: string) => ({ id: `song:${workId}` });
 
-// songSettled resolves once no change of workId's song is on its way.
-function songSettled(client: QueryClient, workId: string) {
+// preparationSettled waits for a pending song upload or selection edit
+// before the server snapshots the inputs. Settings share the start's scope.
+function preparationSettled(client: QueryClient, workId: string) {
   const cache = client.getMutationCache();
+  const scopes = [songScope(workId).id, selectionKey(workId).join("/")];
   const busy = () =>
-    cache.getAll().some((m) => m.options.scope?.id === songScope(workId).id && m.state.status === "pending");
+    cache.getAll().some((m) => m.state.status === "pending" && scopes.some((id) => id === m.options.scope?.id));
   if (!busy()) return Promise.resolve();
   return new Promise<void>((resolve) => {
     const unsubscribe = cache.subscribe(() => {
@@ -212,18 +215,20 @@ export function useGenerate(workId: string) {
   const client = useQueryClient();
   const start = useWorkMutation(
     () =>
-      songSettled(client, workId)
+      preparationSettled(client, workId)
         .then(() => generate(workId))
         .then(uploadAfter),
     settingsScope(workId),
   );
   // A failure in the upload step is retried by uploading again (失败 · 上传).
   const again = useWorkMutation(() => retry(workId).then(uploadAfter));
+  const prepare = useWorkMutation(() => prepareFailed(workId));
   // The page fires these and forgets them.
   return {
     start: () => say(start.mutateAsync()).then(() => undefined),
     retry: () => say(again.mutateAsync()).then(() => undefined),
-    starting: start.isPending || again.isPending,
+    prepare: () => say(prepare.mutateAsync()).then(() => undefined),
+    starting: start.isPending || again.isPending || prepare.isPending,
   };
 }
 

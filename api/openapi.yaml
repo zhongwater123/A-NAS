@@ -188,6 +188,7 @@ paths:
   /api/v1/videocut/projects/{projectId}/generate: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1generate" }
   /api/v1/videocut/projects/{projectId}/resume: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1resume" }
   /api/v1/videocut/projects/{projectId}/retry: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1retry" }
+  /api/v1/videocut/projects/{projectId}/prepare: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1prepare" }
   /api/v1/videocut/projects/{projectId}/assets: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1assets" }
   /api/v1/videocut/projects/{projectId}/assets/{assetId}/proxy: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1assets~1{assetId}~1proxy" }
   /api/v1/videocut/projects/{projectId}/assets/{assetId}/frame: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1assets~1{assetId}~1frame" }

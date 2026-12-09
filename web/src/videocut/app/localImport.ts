@@ -605,7 +605,7 @@ export function missingFiles(project: Project, entries: readonly LocalEntry[]) {
  */
 export function noneHere(project: Project, entries: readonly LocalEntry[]) {
   const here = new Set(entries.filter((e) => e.projectId === project.id).map((e) => e.key));
-  const wanted = project.files.filter((file) => file.selected && !file.readFailed);
+  const wanted = project.files.filter((file) => file.selected && !file.readFailed && !file.assetId);
   return wanted.length > 0 && !wanted.some((file) => here.has(projectFileKey(file)));
 }
 

@@ -215,6 +215,9 @@ func (s *Store) claim(ctx context.Context) (claimed, bool, error) {
 			if err := s.closeVenusWaits(ctx, tx, job.id, now); err != nil {
 				return err
 			}
+			if err := tx.ClearVenusFillProgress(ctx, job.id); err != nil {
+				return err
+			}
 		}
 		return tx.RunJob(ctx, job.id, now.Add(jobLease), now)
 	})

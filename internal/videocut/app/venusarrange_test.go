@@ -301,6 +301,7 @@ func TestThePercentShowsOnceArrangingStarts(t *testing.T) {
 	if got := e.project("user:alice", project.ID); got.Progress.Percent != nil {
 		t.Fatalf("before arranging: %d", *got.Progress.Percent)
 	}
+	e.store.Exec(t, "UPDATE jobs SET step = 'arrange', state = 'running' WHERE venus_project_id = ?", project.ID)
 	e.store.Exec(t, "UPDATE venus_projects SET filled_slots = 3, total_slots = 9 WHERE id = ?", project.ID)
 	if got := e.project("user:alice", project.ID); got.Progress.Percent == nil || *got.Progress.Percent != 33 {
 		t.Fatalf("3 of 9 slots: %v", got.Progress.Percent)

@@ -3002,7 +3002,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files; the project is uploading, and its name is fixed. Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200). */
+        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200). */
         post: operations["generateVideoCutFilm"];
         delete?: never;
         options?: never;
@@ -3044,6 +3044,26 @@ export interface paths {
          * @description Like .../resume it counts as a 报到: the last one was before the project failed.
          */
         post: operations["retryVideoCutProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/videocut/projects/{projectId}/prepare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Return a failed project to editable preparation, keeping its received files and analysis
+         * @description Repeating this request while the failed project is already back in preparation returns it as it is. After the member changes files or settings, the next generate request uses the updated inputs.
+         */
+        post: operations["prepareFailedVideoCutProject"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9546,6 +9566,11 @@ export interface components {
             remainingSeconds?: number;
             /** @description Past the estimate by half: 比预计慢，仍在处理. */
             slow: boolean;
+            /**
+             * @description Current generation stage when known. Absent during upload, analysis, and after generation.
+             * @enum {string}
+             */
+            stage?: "waiting_vnas" | "planning" | "arranging";
             /** @description Once the film is made: its clips were fewer than half its slots, so some videos show more than once (素材较少，成片可能重复, PRD 3.1). Absent before. */
             fewAssets?: boolean;
             /** @description Once the film is made: the starred files it could not use, analysis failed, gone or unreadable (N段星标素材无法使用, PRD M3-3). Absent before, and when none. */
@@ -9855,6 +9880,8 @@ export interface components {
             changedSlots?: number[];
             /** @description After reorder_parts, the slots filled from another part of a video already in them, for want of a candidate: the page says so. */
             unfilledSlots?: number[];
+            /** @description After reorder_parts, the number of edited shots that could not fit in the destination part. Absent when all fit. */
+            droppedAnchors?: number;
         };
         /** @description One edit of the timeline, by music slot (docs/specs/venus.md#镜头操作). */
         VideoCutEdit: {
@@ -16757,6 +16784,33 @@ export interface operations {
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
+        };
+    };
+    prepareFailedVideoCutProject: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pending project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoCutProject"];
+                };
+            };
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
         };
     };
     listVideoCutProjectAssets: {

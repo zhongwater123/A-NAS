@@ -805,7 +805,13 @@ export class VenusFake {
     if (stored.project.settings.song?.status === "unusable") throw new FakeError(422, "song_unusable");
     stored.requestKeys.set(requestKey, request);
     stored.project.state = "uploading";
-    stored.project.progress = { files: chosen, uploaded: 0, analysed: 0, skipped: 0, slow: false };
+    const received = stored.project.files.filter((file) => file.selected && file.upload === "done");
+    const skipped = received.filter((file) => file.analysis === "skipped").length;
+    const analysed = received.filter((file) => file.analysis === "done").length + skipped;
+    stored.project.progress = { files: chosen, uploaded: received.length, analysed, skipped, slow: false };
+    if (stored.project.files.every((file) => !file.selected || file.readFailed || file.upload === "done")) {
+      this.startMaking(stored);
+    }
     this.report(stored);
     this.touch(stored);
     return stored.project;
@@ -843,6 +849,16 @@ export class VenusFake {
     const stored = this.find(id);
     stored.project.state = "failed";
     stored.project.failure = { step, reason, retries: stored.retries ?? 0, ...(cause && { cause }) };
+    return stored.project;
+  }
+
+  prepareFailed(id: string): VideoCutProject {
+    const stored = this.writable(id);
+    this.inState(stored, "failed");
+    stored.project.state = "pending";
+    stored.project.failure = undefined;
+    this.report(stored);
+    this.touch(stored);
     return stored.project;
   }
 
@@ -1059,6 +1075,7 @@ export class VenusFake {
     let changed: number[];
     let parts = before.parts;
     let unfilled: number[] = [];
+    let droppedAnchors = 0;
     switch (edit.kind) {
       case "replace": {
         const shot = at(edit.slot);
@@ -1144,6 +1161,7 @@ export class VenusFake {
         changed = swapped.changed;
         parts = swapped.parts;
         unfilled = swapped.unfilled;
+        droppedAnchors = swapped.droppedAnchors;
         // The shots moved to other slots. The server moves their candidates and
         // blacklists with them; the fake keeps none across a swap.
         stored.replaced = undefined;
@@ -1165,6 +1183,8 @@ export class VenusFake {
     };
     if (unfilled.length > 0) stored.timeline.unfilledSlots = unfilled;
     else delete stored.timeline.unfilledSlots;
+    if (droppedAnchors > 0) stored.timeline.droppedAnchors = droppedAnchors;
+    else delete stored.timeline.droppedAnchors;
     if (stored.project.state === "exported") stored.project.state = "ready";
     this.touch(stored);
     return stored.timeline;
@@ -1198,6 +1218,7 @@ export class VenusFake {
     // unfilledSlots tells of the swap just made: an undo answers none, even
     // back to a timeline a swap made.
     if (back) delete stored.timeline.unfilledSlots;
+    delete stored.timeline.droppedAnchors;
     stored.replaced = step.replaced;
     stored.blacklist = step.blacklist;
     if (back) {
@@ -1371,7 +1392,7 @@ function swap(
   shots: VideoCutShot[],
   from: number,
   to: number,
-): { parts: VideoCutPart[]; changed: number[]; unfilled: number[] } {
+): { parts: VideoCutPart[]; changed: number[]; unfilled: number[]; droppedAnchors: number } {
   const a = parts.find((p) => p.index === from);
   const b = parts.find((p) => p.index === to);
   if (from === to || !a || !b) throw new FakeError(422, "edit_refused");
@@ -1380,12 +1401,17 @@ function swap(
   const [intoB, intoA] = [contentOf(a), contentOf(b)];
   const changed: number[] = [];
   const unfilled: number[] = [];
+  let droppedAnchors = 0;
   const pour = (part: VideoCutPart, incoming: VideoCutShot[]) => {
     // Fewer slots: drop from the end, keeping anchors as long as can be.
     while (incoming.length > part.slots.length) {
       let drop = incoming.length - 1;
       while (drop > 0 && incoming[drop].anchor) drop--;
-      incoming.splice(incoming[drop].anchor ? incoming.length - 1 : drop, 1);
+      if (incoming[drop].anchor) {
+        drop = incoming.length - 1;
+        droppedAnchors++;
+      }
+      incoming.splice(drop, 1);
     }
     part.slots.forEach((span, k) => {
       const shot = shots.find((s) => s.slot === span.slot);
@@ -1421,7 +1447,12 @@ function swap(
     if (part.index === b.index) return { ...part, label: a.label };
     return part;
   });
-  return { parts: named, changed: changed.sort((x, y) => x - y), unfilled: unfilled.sort((x, y) => x - y) };
+  return {
+    parts: named,
+    changed: changed.sort((x, y) => x - y),
+    unfilled: unfilled.sort((x, y) => x - y),
+    droppedAnchors,
+  };
 }
 
 function summaryOf(project: VideoCutProject): VideoCutProjectSummary {
