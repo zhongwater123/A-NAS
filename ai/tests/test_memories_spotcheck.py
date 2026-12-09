@@ -1,0 +1,40 @@
+"""Stage 1's spot check: sampling the tails and reading the judgments back."""
+
+import unittest
+
+from eval import memories_spotcheck as spot
+
+
+def table(n=100):
+    return {f"camroll:u/{i}": {"sharpness_tiles": float(i), "clipped_high": i / 200, "clipped_low": 0.0,
+                               "document": i / 100, "nudity": None, "injury": 0.5} for i in range(n)}
+
+
+class SpotcheckTest(unittest.TestCase):
+    def test_bands_come_from_the_right_end(self):
+        found = spot.sample(table(), "blur", tail=40, bands=4, per_band=3)
+        self.assertEqual(len(found), 12)
+        self.assertEqual(sorted({band for _k, _s, band in found}), [0, 1, 2, 3])
+        self.assertTrue(all(score < 40 for _k, score, _b in found))  # the blurriest 40
+        self.assertTrue(all(score < 10 for _k, score, band in found if band == 0))
+        high = spot.sample(table(), "document", tail=40, bands=4, per_band=3)
+        self.assertTrue(all(score >= 0.6 for _k, score, _b in high))
+        self.assertEqual(spot.sample(table(), "nudity"), [])  # no scores: nothing to judge
+        self.assertEqual(found, spot.sample(table(), "blur", tail=40, bands=4, per_band=3))
+
+    def test_score_counts_bands_and_sets_a_line(self):
+        judged = []
+        for i in range(80):
+            key = f"camroll:u/{i}"
+            judged.append({"signal": "document", "key": key, "score": 1 - i / 100, "band": i // 20,
+                           "answer": "yes" if i < 40 else ("unsure" if i == 50 else "no")})
+        result = spot.score(judged)["document"]
+        self.assertEqual(result["judged"], 79)
+        self.assertEqual(result["bands"]["0"], {"yes": 20, "judged": 20, "share": 1.0})
+        self.assertEqual(result["bands"]["3"]["yes"], 0)
+        self.assertIsNotNone(result["line"]["line"])
+        self.assertGreaterEqual(result["line"]["line"], 0.6)  # nothing below the clean bands
+
+
+if __name__ == "__main__":
+    unittest.main()

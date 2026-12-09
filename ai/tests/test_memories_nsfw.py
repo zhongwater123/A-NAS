@@ -1,0 +1,59 @@
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from eval import memories_nsfw as nsfw
+
+
+class ReportTest(unittest.TestCase):
+    def test_auc_counts_ties_as_half(self):
+        self.assertEqual(nsfw.auc([0.9, 0.8], [0.1, 0.2]), 1.0)
+        self.assertEqual(nsfw.auc([0.5], [0.5]), 0.5)
+        self.assertIsNone(nsfw.auc([], [0.1]))
+
+    def test_report_counts_the_library_and_the_judged(self):
+        items = [{"signal": "nudity", "key": "a", "answer": "yes"}, {"signal": "nudity", "key": "b", "answer": "no"},
+                 {"signal": "nudity", "key": "c", "answer": "unsure"}, {"signal": "blur", "key": "d", "answer": "yes"}]
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "s1.json")
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump({"items": items}, file)
+            self.assertEqual(nsfw.judged_nudity(path), {"a": 1, "b": 0})
+            table = {"a": {"nudity": 0.70}, "b": {"nudity": 0.68}, "c": {"nudity": 0.50}, "d": {"nudity": None}}
+            scores = {"a": 0.96, "b": 0.40, "c": 0.92, "d": 0.01}
+            with mock.patch.object(nsfw, "read_scores", return_value=scores):
+                out = nsfw.report(["marqo"], path, table)
+        self.assertEqual(out["vector_tail"], 2)
+        model = out["models"]["marqo"]
+        self.assertEqual(model["auc_on_judged"], 1.0)
+        at_09 = next(line for line in model["thresholds"] if line["threshold"] == 0.9)
+        # a (judged yes, inside the vector tail) and c (unjudged, outside it).
+        self.assertEqual((at_09["library_flagged"], at_09["inside_vector_tail"], at_09["outside_vector_tail"]), (2, 1, 1))
+        self.assertEqual((at_09["judged"], at_09["judged_yes"], at_09["judged_recall"]), (1, 1, 1.0))
+
+
+class RuleTest(unittest.TestCase):
+    def test_any_signal_blocks_and_every_reason_is_kept(self):
+        signals = {"vector": {"a": 0.70, "b": 0.60, "c": None}, "marqo": {"a": 0.9, "b": 0.49, "c": 0.5},
+                   "falconsai": {"a": 0.1, "b": 0.6, "c": 0.0}}
+        self.assertEqual(nsfw.s7_blocked(signals), {"a": ["vector", "marqo"], "b": ["falconsai"], "c": ["marqo"]})
+
+
+class DrawTest(unittest.TestCase):
+    def test_a_hashed_prefix_reuses_answers_and_withholds_possible_children(self):
+        union = [f"k{i}" for i in range(20)]
+        order = nsfw.sample_order(union)
+        labels = {order[0]: 1}
+        shares = dict.fromkeys(union, 0.0) | {order[1]: 0.5}
+        del shares[order[2]]  # unreadable: treated as a possible child
+        picked = nsfw.draw(union, labels, shares, size=3)
+        self.assertEqual(picked["sampled"], order[:6])
+        self.assertEqual(picked["reused"], [order[0]])
+        self.assertEqual(picked["withheld"], [order[1], order[2]])
+        self.assertEqual(picked["shown"], order[3:6])
+
+
+if __name__ == "__main__":
+    unittest.main()
