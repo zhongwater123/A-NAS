@@ -260,18 +260,26 @@ func (s *Service) check(ctx context.Context, state *State, takePush bool) error 
 	keepWarning := keepRollbackWarning(ctx, state, newer, s.checkInstalled)
 	if !newer || keepWarning {
 		state.LastCheckProblem = nil
-		state.Candidate, state.DownloadBytes, state.DownloadedBytes = "", 0, 0
+		state.Candidate, state.DownloadBytes, state.DownloadedBytes, state.SpaceEstimateIncomplete = "", 0, 0, false
 		if !keepWarning {
 			state.Phase, state.Problem = PhaseUpToDate, nil
 		}
 		return nil
 	}
-	files, err := s.downloads(ctx, s.releaseArguments(ctx, candidate))
+	packages := s.releaseArguments(ctx, candidate)
+	files, err := s.downloads(ctx, packages)
 	if err != nil {
 		s.checkFailed(state, &Problem{Code: ProblemInstall, Detail: err.Error()})
 		return nil
 	}
 	state.Candidate, state.Problem, state.LastCheckProblem = candidate, nil, nil
+	state.SpaceEstimateIncomplete = false
+	if s.FreeBytes != nil {
+		// Give administrators the non-blocking warning before they install
+		// a local candidate. The action always checks the fresh plan itself.
+		estimate, _ := s.aptUnpackEstimate(ctx, packages, true)
+		state.SpaceEstimateIncomplete = estimate.incomplete
+	}
 	state.DownloadBytes, state.DownloadedBytes = downloadTotal(files), 0
 	if state.DownloadBytes == 0 {
 		state.Phase = PhaseReady
@@ -500,7 +508,15 @@ type download struct {
 // downloads lists what installing the packages has to fetch over the
 // network; a file: source has nothing to fetch.
 func (s *Service) downloads(ctx context.Context, packages []string) ([]download, error) {
-	output, err := s.Commands.Run(ctx, "apt-get", aptInstall(packages, "--print-uris", "-qq")...)
+	return s.aptDownloads(ctx, packages, false)
+}
+
+func (s *Service) aptDownloads(ctx context.Context, packages []string, reinstall bool) ([]download, error) {
+	flags := []string{"--print-uris", "-qq"}
+	if reinstall {
+		flags = append(flags, "--reinstall")
+	}
+	output, err := s.Commands.Run(ctx, "apt-get", aptInstall(packages, flags...)...)
 	if err != nil {
 		return nil, fmt.Errorf("apt cannot install %s: %s", strings.Join(packages, " "), lastLines(string(output), 3))
 	}
@@ -531,13 +547,16 @@ func (s *Service) download(ctx context.Context, state *State) error {
 	if state.Phase != PhaseAvailable || state.Candidate == "" {
 		return nil
 	}
-	if !s.enoughSpace(state, state.DownloadBytes) {
+	if !s.enoughSpace(state, 0) {
 		return nil
 	}
 	packages := s.releaseArguments(ctx, state.Candidate)
 	files, err := s.downloads(ctx, packages)
 	if err != nil {
 		state.Problem = &Problem{Code: ProblemDownload, Detail: err.Error()}
+		return nil
+	}
+	if !s.aptEnoughSpace(ctx, state, packages, files, false, ProblemDownload) {
 		return nil
 	}
 	state.Phase, state.StartedAt = PhaseDownloading, s.now()
@@ -638,13 +657,24 @@ func (s *Service) install(ctx context.Context, state *State, by string) error {
 	if !s.enoughSpace(state, 0) {
 		return nil
 	}
+	packages := s.releaseArguments(ctx, state.Candidate)
+	if s.FreeBytes != nil {
+		files, err := s.aptDownloads(ctx, packages, true)
+		if err != nil {
+			state.Problem = &Problem{Code: ProblemInstall, Detail: err.Error()}
+			return nil
+		}
+		if !s.aptEnoughSpace(ctx, state, packages, files, true, ProblemInstall) {
+			return nil
+		}
+	}
 	state.Phase, state.Target, state.From, state.By = PhaseInstalling, state.Candidate, state.Current, by
 	state.StartedAt, state.Problem, state.BackupName = s.now(), nil, ""
 	state.DpkgBefore = s.dpkgDigest(ctx)
 	if err := s.Store.Save(*state); err != nil {
 		return err
 	}
-	if problem := s.installVersion(ctx, state.Target); problem != nil {
+	if problem := s.installPackages(ctx, packages); problem != nil {
 		if s.untouched(ctx, state) {
 			s.notInstalled(state, problem)
 			return nil
@@ -668,7 +698,11 @@ func (s *Service) notInstalled(state *State, problem *Problem) {
 // installed at the version dpkg still records, which apt takes for installed
 // when the way back asks for that version.
 func (s *Service) installVersion(ctx context.Context, version string) *Problem {
-	output, err := s.Commands.Run(ctx, "apt-get", aptInstall(s.releaseArguments(ctx, version), "--reinstall")...)
+	return s.installPackages(ctx, s.releaseArguments(ctx, version))
+}
+
+func (s *Service) installPackages(ctx context.Context, packages []string) *Problem {
+	output, err := s.Commands.Run(ctx, "apt-get", aptInstall(packages, "--reinstall")...)
 	if err != nil {
 		// A package left half done must not stop the next apt command.
 		_, _ = s.Commands.Run(ctx, "dpkg", "--configure", "-a")
@@ -687,7 +721,7 @@ func (s *Service) verify(ctx context.Context, state *State) error {
 	s.keepContent(ctx, state.Target, state.From)
 	state.Record(Record{At: s.now(), Kind: RecordUpdated, Version: state.Target, From: state.From, By: state.By})
 	state.Previous, state.Current, state.InstalledAt = state.From, state.Target, s.now()
-	state.Phase, state.Candidate, state.DownloadBytes, state.DownloadedBytes = PhaseUpToDate, "", 0, 0
+	state.Phase, state.Candidate, state.DownloadBytes, state.DownloadedBytes, state.SpaceEstimateIncomplete = PhaseUpToDate, "", 0, 0, false
 	state.Target, state.From, state.By, state.BackupName, state.DpkgBefore = "", "", "", "", ""
 	return nil
 }

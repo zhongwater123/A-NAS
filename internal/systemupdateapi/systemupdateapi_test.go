@@ -139,3 +139,23 @@ func TestOutcomesAreRecordedAtTheTimeTheyHappened(t *testing.T) {
 		t.Fatalf("event = %+v, want the rollback at %s", event, at)
 	}
 }
+
+func TestMissingAptSizeNoticeIsSeparateFromTheInstallProblem(t *testing.T) {
+	api := New(nil, nil, nil, slog.New(slog.DiscardHandler))
+	state := systemupdate.State{
+		Phase: systemupdate.PhaseReady, Current: "1", Candidate: "2", SpaceEstimateIncomplete: true,
+		Problem: &systemupdate.Problem{Code: systemupdate.ProblemDiskSpace, Detail: "100"},
+	}
+	got := api.document(t.Context(), systemupdate.Status{State: state})
+	if !got.SpaceEstimateIncomplete || got.Problem != state.Problem {
+		t.Fatalf("apt candidate = %+v; want both the notice and the distinct problem", got)
+	}
+	state.Image = &systemupdate.Image{Base: "1001"}
+	if got = api.document(t.Context(), systemupdate.Status{State: state}); got.SpaceEstimateIncomplete {
+		t.Fatalf("image candidate surfaced an apt notice: %+v", got)
+	}
+	state.Image, state.Candidate = nil, ""
+	if got = api.document(t.Context(), systemupdate.Status{State: state}); got.SpaceEstimateIncomplete {
+		t.Fatalf("no candidate surfaced an apt notice: %+v", got)
+	}
+}

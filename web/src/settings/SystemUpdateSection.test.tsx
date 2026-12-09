@@ -60,6 +60,27 @@ describe("Settings → 系统更新", () => {
     expect(screen.getByRole("button", { name: `回到上一版本 ${current}` })).toBeTruthy();
   });
 
+  it("shows the incomplete apt size warning without disabling install", async () => {
+    const sent = serve({
+      status: systemUpdateStatus({
+        phase: "ready",
+        candidate: nextVersion,
+        downloadBytes: 0,
+        spaceEstimateIncomplete: true,
+      }),
+    });
+    const user = userEvent.setup();
+    renderPage();
+    expect(await screen.findByText(/软件包未提供安装大小/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "安装" }));
+    const dialog = screen.getByRole("dialog", { name: `安装 A-NAS ${next}？` });
+    await user.click(within(dialog).getByRole("button", { name: "安装" }));
+    expect(await screen.findByRole("heading", { name: "已是最新版本" })).toBeTruthy();
+    expect(sent.actions).toEqual(["install"]);
+    expect(screen.queryByText(/软件包未提供安装大小/)).toBeNull();
+  });
+
   it("goes back to the version before once the administrator confirms", async () => {
     const sent = serve({ status: systemUpdateStatus({ current: nextVersion, previous: currentVersion }) });
     const user = userEvent.setup();
