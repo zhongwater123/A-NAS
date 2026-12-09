@@ -34,6 +34,7 @@ export const shared = {
   unknownDay: "未知日期",
   dayCount: (n: number) => `${n}天`,
   dayRange: (first: string, last: string) => `${first}至${last}`,
+  dayList: (days: readonly string[]) => days.join("、"),
   // Why making the film failed (M5-3), and why an export did (M9-4).
   failure: {
     busy: "服务繁忙",

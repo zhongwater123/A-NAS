@@ -136,7 +136,7 @@ export function DayOverview({ work }: { work: Project }) {
                   }
                   onSkip={() =>
                     void files.skip(file.id, files.entryOf(file)?.key).then((done) => {
-                      if (done) toast(messages.skippedFiles(1));
+                      if (done === "skipped") toast(messages.skippedFiles(1));
                     })
                   }
                 />

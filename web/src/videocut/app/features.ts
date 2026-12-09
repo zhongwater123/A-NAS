@@ -402,12 +402,16 @@ export function useProjectFiles(work: Project) {
     add: (files: File[]) => said(localImport.addToProject(work.id, files, work.fileCount)),
     // Whether it read; asked again while it reads, it answers the same.
     retry: (key: string) => localImport.retry(key, work.id),
-    // Whether the file was taken out. Skipping the last file deleted the
-    // project (useAfterSkip).
+    // Whether the file was taken out: "deleted" when it was the last and
+    // the project went with it (useAfterSkip), so that the page says
+    // nothing of skipping (#952); false when refused.
     skip: (fileId: string, key = "") =>
-      said(localImport.skip(work.id, fileId, key).then((left) => (afterSkip(left), true))).then(
-        (done) => done === true,
-      ),
+      said(
+        localImport.skip(work.id, fileId, key).then((left) => {
+          afterSkip(left);
+          return left ? ("skipped" as const) : ("deleted" as const);
+        }),
+      ).then((done) => done ?? false),
     rechoose: (files: File[]) => localImport.rechoose(work, files),
   };
 }

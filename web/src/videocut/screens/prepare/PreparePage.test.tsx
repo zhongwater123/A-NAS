@@ -261,6 +261,23 @@ describe("the prepare page's files", () => {
     expect(await screen.findByText("已添加2段，归入 11-02、11-03")).toBeInTheDocument();
   });
 
+  // #952: 添加素材 again before the first files are read says both at once
+  // (decided with product).
+  it("says the files of two 添加素材 together when the second comes before the first are read", async () => {
+    reading.held.add("b.mov");
+    await prepare(["a.mov"]);
+    picked.files = [video("b.mov")];
+    await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
+    await screen.findByRole("checkbox", { name: "勾选 b.mov" });
+    picked.files = [video("c2.mov")];
+    await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
+    await waitFor(() => expect(box("c2.mov")).toBeChecked());
+    expect(screen.queryByText(/已添加/)).toBeNull();
+    for (const go of reading.waiting.splice(0)) go();
+    expect(await screen.findByText("已添加2段，归入 11-02、11-03")).toBeInTheDocument();
+    expect(screen.queryByText(/已添加1段/)).toBeNull();
+  });
+
   it("marks files not found after a reload, and takes one out on 跳过", async () => {
     reading.held.add("new.mov");
     const project = await prepare(["a.mov"]);
@@ -321,6 +338,17 @@ describe("the prepare page's files", () => {
     await userEvent.click(within(line).getByRole("button", { name: "跳过失败的段" }));
     expect(await screen.findByText("已跳过2段，不进入成片")).toBeInTheDocument();
     expect(fake.project(project.id).fileCount).toBe(1);
+  });
+
+  // #952: skipping every file deletes the project (空作品), and the start
+  // page says nothing of skipping.
+  it("says nothing of 跳过 when it took the project's last file", async () => {
+    reading.broken.add("bad-1.mov");
+    await prepare(["bad-1.mov"]);
+    const line = (await screen.findByText("1段导入失败")).parentElement as HTMLElement;
+    await userEvent.click(within(line).getByRole("button", { name: "跳过失败的段" }));
+    expect(await screen.findByText("还没有作品。拖入视频，几分钟后这里就有第一条")).toBeInTheDocument();
+    expect(screen.queryByText(/已跳过/)).toBeNull();
   });
 
   it("says why 跳过 left the failed files, once", async () => {

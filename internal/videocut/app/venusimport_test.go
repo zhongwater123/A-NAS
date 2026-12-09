@@ -362,6 +362,12 @@ func TestAnImportedSongFoundUnusableAfterGeneratingGivesWayToTheSongBefore(t *te
 		t.Fatal(err)
 	}
 	wantReplaced(t, e.project("user:alice", generated.ID), generated, "demo-slow", "mine")
+	// One that gave way before #952 P2-9 kept the file's name: it is read without it.
+	e.store.Exec(t, `UPDATE venus_projects SET settings_json = replace(settings_json, '"replaced":{"title":"mine"}', '"replaced":{"title":"mine.mp3"}') WHERE id = ?`, generated.ID)
+	if kept := e.store.Text(t, `SELECT settings_json FROM venus_projects WHERE id = ?`, generated.ID); !strings.Contains(kept, `"title":"mine.mp3"`) {
+		t.Fatalf("settings = %s, want the file's name kept", kept)
+	}
+	wantReplaced(t, e.project("user:alice", generated.ID), generated, "demo-slow", "mine")
 	// Nothing uses the imported song any more: its copy goes.
 	if n := e.copies(); n != 0 {
 		t.Fatalf("copies = %d, want the imported song gone", n)

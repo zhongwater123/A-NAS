@@ -1,7 +1,8 @@
 // 添加素材 (M3-4): a button that stays at the overview's bottom right and
 // opens the system's file picker; the files chosen are read as on the start
 // page, go to their days and are selected once read, and then the page says
-// how many went to which days (已添加N段，归入 日期). A project takes 200
+// how many went to which days (已添加N段，归入 日期); 添加素材 again before
+// those are read joins them, and one toast says both. A project takes 200
 // files at most; it is not offered once generating was asked for.
 import { useEffect, useRef, useState } from "react";
 
@@ -9,7 +10,7 @@ import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
 import { useProjectFiles } from "../../app/features";
 import { projectFileKey } from "../../app/localImport";
-import { dayOf } from "../../lib/days";
+import { daysList } from "../../lib/days";
 import { ACCEPT } from "../../lib/localRead";
 import { editable } from "../../lib/pages";
 import { messages } from "../../ui/messages";
@@ -19,7 +20,8 @@ import styles from "./prepare.module.css";
 export function AddFiles({ work }: { work: Project }) {
   const files = useProjectFiles(work);
   const toast = useToast();
-  // The files the last 添加素材 took, by key, until all are read; seen are
+  // The files 添加素材 took, by key, until all are read: those of every
+  // 添加素材 since the last toast (decided with product for #952). seen are
   // those the project's list showed, so that one skipped meanwhile counts
   // as gone rather than not there yet.
   const adding = useRef<{ keys: string[]; seen: Set<string> }>(undefined);
@@ -36,10 +38,7 @@ export function AddFiles({ work }: { work: Project }) {
     adding.current = undefined;
     const read = listed.filter((file) => file && !file.readFailed) as Project["files"];
     if (read.length === 0) return;
-    const days = [...new Set(read.map((file) => dayOf(file.takenAt)))]
-      .sort((a, b) => (a === undefined ? 1 : b === undefined ? -1 : a.localeCompare(b)))
-      .map((day) => (day ? day.slice(5) : messages.unknownDay));
-    toast(messages.addedTo(read.length, days.join("、")));
+    toast(messages.addedTo(read.length, daysList(read.map((file) => file.takenAt))));
   }, [work.files, toast, turn]);
   if (!editable(work.state)) return null;
   // A refusal is said by useProjectFiles.
@@ -49,7 +48,10 @@ export function AddFiles({ work }: { work: Project }) {
       if (added?.tooLarge) toast(messages.skippedLarge(added.tooLarge));
       if (added?.overLimit) toast(messages.reachedLimit(added.overLimit));
       if (!added?.keys.length) return;
-      adding.current = { keys: added.keys, seen: new Set() };
+      const before = adding.current;
+      adding.current = before
+        ? { keys: [...before.keys, ...added.keys], seen: before.seen }
+        : { keys: added.keys, seen: new Set() };
       setTurn((n) => n + 1);
     });
   return (
