@@ -2339,7 +2339,7 @@ movies_dir=$(curl -fsS -b /tmp/owner.jar -H "X-CSRF-Token: $owner_csrf" -H 'Cont
   -d '{"parentId":"","name":"Movies"}' "$api/api/v1/spaces/$shared/directories" | jq -r .id || true)
 ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=640x360:rate=25:duration=6 -f lavfi -i sine=duration=6 \
   -c:v libx264 -pix_fmt yuv420p -c:a ac3 /tmp/heat.mkv
-check "the isolated FFmpeg worker takes frames and assembles a faststart film" python3 - <<'PY'
+check "the isolated FFmpeg worker takes frames, assembles a faststart film and makes a preview proxy" python3 - <<'PY'
 import json
 import shutil
 import socket
@@ -2376,6 +2376,15 @@ def request(op, paths, **params):
             assert ack.get("accepted"), ack
             response = json.loads(message(stream))
             assert response.get("ok"), response
+            if op == "proxy":
+                assert abs(response["duration"] - 6) < 0.1, response
+                pieces = []
+                while piece := message(stream):
+                    pieces.append(piece)
+                data = b"".join(pieces)
+                trailer = json.loads(message(stream))
+                assert trailer.get("ok") and trailer["bytes"] == len(data), (trailer, len(data))
+                return data
             if op != "frames":
                 return read_exact(stream, response["size"])
             for _ in params["times"]:
@@ -2401,6 +2410,16 @@ with TemporaryDirectory() as temporary:
         "-of", "csv=p=0", str(film),
     ])
     assert probe.strip() == b"30", probe
+    # The proxy: fragmented H.264 without sound, 640×360 kept as it is.
+    proxy = work / "proxy.mp4"
+    proxy.write_bytes(request("proxy", [source]))
+    streams = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-count_frames", "-show_entries",
+        "stream=codec_type,codec_name,width,height,pix_fmt,nb_read_frames", "-of", "json", str(proxy),
+    ]))["streams"]
+    assert [(s["codec_type"], s["codec_name"], s["width"], s["height"], s["pix_fmt"], s["nb_read_frames"]) for s in streams] == [
+        ("video", "h264", 640, 360, "yuv420p", "150")], streams
+    assert 0 < proxy.read_bytes().index(b"moof"), "the proxy is not fragmented"
 PY
 curl -fsS -o /dev/null -b /tmp/owner.jar -H "X-CSRF-Token: $owner_csrf" -F "parentId=$movies_dir" \
   -F "file=@/tmp/heat.mkv;filename=Heat (1995).mkv" "$api/api/v1/spaces/$shared/uploads" || true

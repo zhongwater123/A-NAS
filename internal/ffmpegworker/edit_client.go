@@ -32,17 +32,11 @@ func frames(ctx context.Context, dial dialer, file *os.File, request FramesReque
 		return FramesResult{}, err
 	}
 	defer func() { _ = response.Close() }()
-	lost := func(err error) error {
-		if response.ctx.Err() != nil {
-			return response.ctx.Err()
-		}
-		return fmt.Errorf("%w: %v", ErrInterrupted, err)
-	}
 	for {
 		frame, extra, err := unixmsg.ReadBody(response.UnixConn, maxFrameBytes)
 		unixmsg.CloseFile(extra)
 		if err != nil {
-			return FramesResult{}, lost(err)
+			return FramesResult{}, response.lost(err)
 		}
 		if len(frame) == 0 {
 			break
@@ -51,19 +45,37 @@ func frames(ctx context.Context, dial dialer, file *os.File, request FramesReque
 			return FramesResult{}, err
 		}
 	}
-	data, extra, err := unixmsg.ReadBody(response.UnixConn, maxFrame)
-	unixmsg.CloseFile(extra)
-	if err != nil {
-		return FramesResult{}, lost(err)
-	}
 	var trailer framesTrailer
-	if err := json.Unmarshal(data, &trailer); err != nil {
-		return FramesResult{}, fmt.Errorf("%w: frames trailer: %v", ErrInterrupted, err)
+	if err := response.readTrailer("frames", &trailer); err != nil {
+		return FramesResult{}, err
 	}
 	if !trailer.OK {
 		return FramesResult{}, responseError(trailer.Response)
 	}
 	return trailer.FramesResult, nil
+}
+
+// lost is the error of a body that ended early: why the request's context
+// ended, or else ErrInterrupted.
+func (b body) lost(err error) error {
+	if b.ctx.Err() != nil {
+		return b.ctx.Err()
+	}
+	return fmt.Errorf("%w: %v", ErrInterrupted, err)
+}
+
+// readTrailer reads the trailer that follows a run of messages (frames,
+// proxy) into trailer; name says which in the error of one that is not JSON.
+func (b body) readTrailer(name string, trailer any) error {
+	data, extra, err := unixmsg.ReadBody(b.UnixConn, maxFrame)
+	unixmsg.CloseFile(extra)
+	if err != nil {
+		return b.lost(err)
+	}
+	if err := json.Unmarshal(data, trailer); err != nil {
+		return fmt.Errorf("%w: %s trailer: %v", ErrInterrupted, name, err)
+	}
+	return nil
 }
 
 // sized is a body whose length the response announced: one that ends early

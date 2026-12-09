@@ -122,11 +122,21 @@ func (l Local) dial(ctx context.Context, op string) (*net.UnixConn, func(), erro
 }
 
 func (l Local) connect(ctx context.Context) (*net.UnixConn, error) {
-	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	conns, err := unixPair()
 	if err != nil {
 		return nil, err
 	}
-	conns := make([]*net.UnixConn, 2)
+	go func() { _ = Serve(context.WithoutCancel(ctx), conns[1], l.Tools) }()
+	return conns[0], nil
+}
+
+// unixPair is a connected pair of Unix stream sockets.
+func unixPair() ([2]*net.UnixConn, error) {
+	var conns [2]*net.UnixConn
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return conns, err
+	}
 	for i, descriptor := range pair {
 		file := os.NewFile(uintptr(descriptor), "ffmpeg-worker")
 		conn, err := net.FileConn(file)
@@ -138,12 +148,11 @@ func (l Local) connect(ctx context.Context) (*net.UnixConn, error) {
 			if i == 0 {
 				_ = unix.Close(pair[1])
 			}
-			return nil, err
+			return [2]*net.UnixConn{}, err
 		}
 		conns[i] = conn.(*net.UnixConn)
 	}
-	go func() { _ = Serve(context.WithoutCancel(ctx), conns[1], l.Tools) }()
-	return conns[0], nil
+	return conns, nil
 }
 
 // body is a response body; closing it closes the connection and frees its
