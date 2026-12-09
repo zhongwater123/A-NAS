@@ -220,8 +220,23 @@ func keepRollbackWarning(ctx context.Context, state *State, newer bool, health f
 	return !newer
 }
 
-// check reads the source's signed index and finds the candidate.
+// check previews legacy metadata for the candidate after reading the signed
+// source. It does not require the preview to be complete, and every action
+// still checks its own fresh plan.
 func (s *Service) check(ctx context.Context, state *State, takePush bool) error {
+	if err := s.checkSource(ctx, state, takePush); err != nil {
+		return err
+	}
+	if s.FreeBytes != nil && state.LastCheckProblem == nil && state.Candidate != "" &&
+		(state.Phase == PhaseAvailable || state.Phase == PhaseReady) {
+		estimate, _ := s.aptUnpackEstimate(ctx, s.releaseArguments(ctx, state.Candidate), true)
+		state.SpaceEstimateIncomplete = estimate.incomplete
+	}
+	return nil
+}
+
+// checkSource reads the source's signed index and finds the candidate.
+func (s *Service) checkSource(ctx context.Context, state *State, takePush bool) error {
 	if state.Phase.Busy() {
 		return nil
 	}
@@ -266,20 +281,12 @@ func (s *Service) check(ctx context.Context, state *State, takePush bool) error 
 		}
 		return nil
 	}
-	packages := s.releaseArguments(ctx, candidate)
-	files, err := s.downloads(ctx, packages)
+	files, err := s.downloads(ctx, s.releaseArguments(ctx, candidate))
 	if err != nil {
 		s.checkFailed(state, &Problem{Code: ProblemInstall, Detail: err.Error()})
 		return nil
 	}
 	state.Candidate, state.Problem, state.LastCheckProblem = candidate, nil, nil
-	state.SpaceEstimateIncomplete = false
-	if s.FreeBytes != nil {
-		// Give administrators the non-blocking warning before they install
-		// a local candidate. The action always checks the fresh plan itself.
-		estimate, _ := s.aptUnpackEstimate(ctx, packages, true)
-		state.SpaceEstimateIncomplete = estimate.incomplete
-	}
 	state.DownloadBytes, state.DownloadedBytes = downloadTotal(files), 0
 	if state.DownloadBytes == 0 {
 		state.Phase = PhaseReady
