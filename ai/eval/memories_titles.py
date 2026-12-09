@@ -1163,6 +1163,41 @@ def meal_problems(text, key_photos):
     return problems
 
 
+# Owner review 2026-12-09: three photos of one dinner became "一日三餐". A number of meals has
+# to be counted in the key photos: food photos in different parts of the day (by the phone's
+# clock), or meals the descriptions name.
+MEAL_COUNT = re.compile(r"一日三餐|([两二三四五六2-6])\s*(?:顿|餐)(?!厅|馆|桌|具|盘|巾|食)")
+FOOD = re.compile(r"饭|面|菜|汤|锅|肉|虾|鱼|粥|饼|包|餐|吃|食|咖啡|茶|甜点|蛋糕|小吃|烧烤|串|豆浆|油条|饺|馄饨|米粉")
+NAMED_MEALS = (("早餐", "早饭", "早点"), ("午餐", "午饭"), ("晚餐", "晚饭"), ("夜宵", "宵夜"), ("下午茶",))
+
+
+def meal_count_problems(text, key_photos):
+    problems = []
+    for found in MEAL_COUNT.finditer(text or ""):
+        wanted = 3 if found.group() == "一日三餐" else count_value(found.group(1)) or 0
+        slots = {slot for p in key_photos if p.caption and FOOD.search(p.caption) and p.taken_at and p.utc_offset is not None
+                 for start, end, slot in MEAL_HOURS if start <= p.taken_at.hour < end}
+        named = {names for names in NAMED_MEALS for p in key_photos if p.caption and any(n in p.caption for n in names)}
+        if max(len(slots), len(named)) < wanted:
+            problems.append(f"“{found.group()}”数不出来：照片里看不出是几顿饭，写吃了什么就行")
+    return problems
+
+
+# Owner review 2026-12-09: a plane crossing the sky became the story's own flight; the owner only
+# photographed the sky. Flying or sailing is the photographer's only when a description puts
+# someone on board.
+OWN_TRAVEL = re.compile(r"飞行|航行|翱翔")
+ON_BOARD = re.compile(r"乘坐|乘客|舷窗|机舱|机上|登机|机翼|船上|甲板|坐船|乘船|船舱")
+
+
+def own_travel_problems(title, subtitle, captions):
+    text = " ".join(t for t in (title, subtitle) if isinstance(t, str))
+    found = OWN_TRAVEL.search(text)
+    if not found or any(ON_BOARD.search(c) for c in captions):
+        return []
+    return [f"“{found.group()}”是画面里的东西在动，不是拍照的人；写看到了什么（天上的飞机、江上的船）"]
+
+
 # A season named with a mark of its own (春日, 初秋, 盛夏): 春节, 秋千 and 夏威夷 are not seasons.
 SEASON = re.compile(r"[初早暮仲晚盛深金寒隆炎残]([春夏秋冬])|([春夏秋冬])(?=[日天季光色意末初夜晨])")
 NORTH_SEASONS = "冬冬春春春夏夏夏秋秋秋冬"  # by month, January first
@@ -1534,6 +1569,8 @@ def validate(plan, facts, key_photos, library_names, place_names):
     problems += dish_count_problems(text, [photo.caption for photo in key_photos if photo.caption])
     problems += utensil_problems(text)
     problems += day_phrase_problems(text, key_photos, facts.start)
+    problems += meal_count_problems(text, key_photos)
+    problems += own_travel_problems(title, subtitle, [photo.caption for photo in key_photos if photo.caption])
     problems += list_problems(title, subtitle, card_places(facts, key_photos) | set(facts.destinations))
     problems += shop_name_problems(text, [photo.caption for photo in key_photos if photo.caption])
     problems += time_problems(text, [photo.caption for photo in key_photos if photo.caption], clock_times(key_photos))

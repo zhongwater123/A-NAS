@@ -322,6 +322,26 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(titles.day_phrase_problems("当晚骑着单车穿过小巷", photos, start), [])
         self.assertEqual(len(titles.day_phrase_problems("当晚围着羊肉锅", photos, start)), 1)
 
+    def test_a_number_of_meals_is_counted_in_the_photos(self):
+        # Owner review 2026-12-09: three photos of one dinner were called three meals a day.
+        def photo(ref, hour, caption):
+            return KeyPhoto(ref, ref, datetime(2023, 5, 3, hour), None, caption=caption, utc_offset=480)
+        dinner = [photo("p1", 19, "桌上一盘炒年糕"), photo("p2", 19, "一碗牛肉汤"), photo("p3", 20, "有人夹起一块烤鱼")]
+        self.assertEqual(titles.meal_count_problems("松岭一日三餐", dinner),
+                         ["“一日三餐”数不出来：照片里看不出是几顿饭，写吃了什么就行"])
+        self.assertEqual(len(titles.meal_count_problems("两顿好饭", dinner)), 1)
+        self.assertEqual(titles.meal_count_problems("松岭的晚饭", dinner), [])
+        self.assertEqual(titles.meal_count_problems("三餐厅", dinner), [])  # a room, not meals
+        day = [photo("p1", 8, "一碗豆浆和油条"), photo("p2", 12, "一碗牛肉面"), photo("p3", 19, "一锅鸡汤")]
+        self.assertEqual(titles.meal_count_problems("松岭一日三餐", day), [])
+
+    def test_the_photographer_does_not_fly_with_the_plane(self):
+        # Owner review 2026-12-09: a plane in the sky became the owner's own flight.
+        self.assertEqual(titles.own_travel_problems("云溪黄昏飞行", "", ["天上有一架客机拖着白色尾迹"]),
+                         ["“飞行”是画面里的东西在动，不是拍照的人；写看到了什么（天上的飞机、江上的船）"])
+        self.assertEqual(titles.own_travel_problems("云溪黄昏飞行", "", ["乘客从舷窗看云层"]), [])
+        self.assertEqual(titles.own_travel_problems("晚霞里的飞机", "", ["天上有一架客机拖着白色尾迹"]), [])
+
     def test_an_event_is_not_a_trip_of_days(self):
         self.assertEqual(titles.event_trip_problems("标题", "白鹭两日行", "event"),
                          ["标题里的“两日行”像一段行程；这是一件事，不写几日行，写这件事本身"])
