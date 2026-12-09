@@ -156,9 +156,9 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects/{projectId}/song/import", ({ params, query, response }) =>
       answer(() => {
         const name = query.get("name") ?? "导入的歌";
-        return response(200).json(
-          fake.chooseSong(params.projectId, { source: "imported", id: `song:${name}`, title: name }),
-        );
+        // The server names the song by its file without the extension (#952 P2-9).
+        const title = name.replace(/\.(mp3|m4a|wav|flac)$/i, "") || name;
+        return response(200).json(fake.chooseSong(params.projectId, { source: "imported", id: `song:${name}`, title }));
       }),
     ),
     http.get("/api/v1/videocut/projects/{projectId}/song/audio", ({ params }) =>

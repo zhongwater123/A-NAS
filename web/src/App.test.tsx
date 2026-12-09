@@ -930,7 +930,7 @@ describe("A-NAS v1.0.1 desktop", () => {
     const { unmount } = render(<App />);
     const icons = await screen.findAllByRole("button", { name: "打开剪辑中心" });
     await user.click(icons[0]);
-    expect(await screen.findByText("还没有作品")).toBeInTheDocument();
+    expect(await screen.findByText("还没有作品。拖入视频，几分钟后这里就有第一条")).toBeInTheDocument();
     unmount();
 
     serveDesktop({ videocut: false });

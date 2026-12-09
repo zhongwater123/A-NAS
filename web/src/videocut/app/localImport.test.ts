@@ -76,7 +76,7 @@ describe("reading files in the browser", () => {
   it("reads the files dropped and sends nothing until 下一步, and no video at all (导入时不上传)", async () => {
     const { store } = tab();
     const files = Array.from({ length: 24 }, (_, i) => video(`${i}.mov`));
-    expect(await store.addToPanel(files)).toEqual({ taken: 24, format: 0, tooLarge: 0, overLimit: 0 });
+    expect(await store.addToPanel(files)).toMatchObject({ taken: 24, format: 0, tooLarge: 0, overLimit: 0 });
     await settled(store);
     expect(store.getSnapshot().entries.every((e) => e.metadata?.duration === 8 && e.frame)).toBe(true);
     expect(requests).toEqual([]);
@@ -85,6 +85,20 @@ describe("reading files in the browser", () => {
     expect(project.files.every((file) => file.read && file.duration === 8)).toBe(true);
     expect(requests).toEqual(["POST /api/v1/videocut/projects"]);
     expect(fake.assetsOf(project.id)).toEqual([]);
+  });
+
+  it("keeps in the console why a file was not read, or has no first frame (#952)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const reader = fakeReader();
+    const unframed = new Error("no frame in time");
+    reader.frame = () => Promise.reject(unframed);
+    const { store } = tab(reader);
+    await store.addToPanel([video("bad.mov"), video("good.mov")]);
+    await settled(store);
+    expect(store.getSnapshot().entries.map((e) => e.state)).toEqual(["failed", "read"]);
+    expect(warn).toHaveBeenCalledWith("Venus could not read bad.mov", new Error("not a video"));
+    expect(warn).toHaveBeenCalledWith("Venus has no first frame of good.mov", unframed);
+    warn.mockRestore();
   });
 
   it("makes one project when 下一步 is asked again before the first answers", async () => {
@@ -118,7 +132,7 @@ describe("reading files in the browser", () => {
     const huge = video("huge.mp4");
     Object.defineProperty(huge, "size", { value: 4 * 1024 ** 3 + 1 });
     const many = Array.from({ length: 201 }, (_, i) => video(`${i}.mp4`));
-    expect(await store.addToPanel([video("a.mkv"), huge, ...many, many[0]])).toEqual({
+    expect(await store.addToPanel([video("a.mkv"), huge, ...many, many[0]])).toMatchObject({
       taken: 200,
       format: 1,
       tooLarge: 1,

@@ -16562,7 +16562,7 @@ export interface operations {
     importVideoCutSong: {
         parameters: {
             query: {
-                /** @description The file's name, for the song's title. */
+                /** @description The file's name; the song's title is the name without its extension (.mp3, .m4a, .wav or .flac). */
                 name: string;
             };
             header: {

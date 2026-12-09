@@ -249,7 +249,7 @@ describe("the start page", () => {
     Object.defineProperty(huge, "size", { value: 5 * 1024 ** 3 });
     const many = Array.from({ length: 204 }, (_, i) => video(`${i}.mp4`));
     drop([...many.slice(0, 100), huge, video("x.mkv"), video("y.mkv"), ...many.slice(100)]);
-    expect(await screen.findByText("跳过1个超过4GiB的文件")).toBeInTheDocument();
+    expect(await screen.findByText("跳过1个超过4 GB的文件")).toBeInTheDocument();
     expect(screen.getByText("跳过2个不支持的文件")).toBeInTheDocument();
     expect(screen.getByText("已取前200段")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "导入" })).getByText("200段")).toBeInTheDocument();

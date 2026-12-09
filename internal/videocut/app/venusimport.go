@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
@@ -50,7 +51,7 @@ func (s *Store) ImportVenusSong(ctx context.Context, owner, id, name string, bod
 	if err != nil {
 		return domain.VenusProject{}, errors.Join(err, os.Remove(file.Name()))
 	}
-	title := SongTitle(name)
+	title := venusSongTitle(name)
 	contentType := audioType(name)
 	if contentType == "application/octet-stream" {
 		// Sent as FLAC, decoded, as the first version sends songs it
@@ -116,6 +117,23 @@ func (s *Store) ImportVenusSong(ctx context.Context, owner, id, name string, bod
 	return answer, nil
 }
 
+// venusSongTitle is the title of a song imported from the file name: the
+// name without the extension of a song VideoCut can play (symphony.mp3 is
+// symphony, #952 P2-9), or the whole name when nothing is left without it.
+// The content type is taken from the name before (audioType), so dropping
+// only the extensions it knows never leaves a song it cannot name.
+func venusSongTitle(name string) string {
+	title := SongTitle(name)
+	ext := filepath.Ext(title)
+	if audioType(ext) == "application/octet-stream" {
+		return title
+	}
+	if stem := SongTitle(strings.TrimSuffix(title, ext)); stem != "" {
+		return stem
+	}
+	return title
+}
+
 // importedSong brings an imported song's status, and the film's length with
 // it, up to its analysis: ready once allin1 found a verse and chorus to cut
 // to, unusable when it found no downbeats or the song could not be
@@ -125,6 +143,8 @@ func (s *Store) importedSong(ctx context.Context, q venusQueryer, project *venus
 	if song == nil || song.Source != domain.VenusSongImported {
 		return nil
 	}
+	// Projects imported before #952 P2-9 kept the file's name.
+	song.Title = venusSongTitle(song.Title)
 	kept, err := q.Song(ctx, song.ID)
 	if errors.Is(err, db.ErrNotFound) {
 		song.Status, project.settings.FilmDuration = domain.VenusSongUnusable, nil

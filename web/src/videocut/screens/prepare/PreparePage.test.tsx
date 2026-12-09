@@ -113,18 +113,44 @@ describe("the prepare page's files", () => {
     await userEvent.click(
       within(screen.getByText("2段导入失败").parentElement as HTMLElement).getByRole("button", { name: "重试" }),
     );
-    expect(await screen.findByText("「bad-2.mov」无法读取，已取消勾选")).toBeInTheDocument();
+    // One toast for the files read again in vain (PRD A.3, #952 P2-2).
+    expect(await screen.findByText("重试失败的1段")).toBeInTheDocument();
     await waitFor(() => expect(box("bad-1.mov")).toBeChecked());
     expect(box("bad-2.mov")).not.toBeChecked();
+    expect(screen.queryByText(/无法读取/)).toBeNull();
   });
 
   it("says to select one file when every selected one failed (勾选的段全部读取失败)", async () => {
     reading.broken.add("bad-1.mov");
-    await prepare(["a.mov", "bad-1.mov"]);
+    await prepare(["bad-1.mov"]);
     await screen.findByText("1段导入失败");
-    await userEvent.click(box("a.mov"));
     expect(await screen.findByText("至少勾选1段")).toBeInTheDocument();
     expect(start()).toBeDisabled();
+  });
+
+  // #952 P2-3: the last file selected cannot be left out, alone or with its day.
+  it("keeps the last file selected, and says 至少保留1段 (PRD A.3)", async () => {
+    const project = await prepare(["a.mov", "b.mov"]);
+    await waitFor(() => expect(box("b.mov")).toBeChecked());
+    await userEvent.click(box("a.mov"));
+    await waitFor(() => expect(fake.project(project.id).files[0].selected).toBe(false));
+    await userEvent.click(box("b.mov"));
+    expect(await screen.findByText("至少保留1段")).toBeInTheDocument();
+    expect(box("b.mov")).toBeChecked();
+    expect(fake.project(project.id).files[1].selected).toBe(true);
+    expect(start()).toBeEnabled();
+  });
+
+  it("keeps the last day selected, and says 至少保留1段 (PRD A.3)", async () => {
+    const project = await prepare(["a.mov", "b.mov"]);
+    await waitFor(() => expect(box("b.mov")).toBeChecked());
+    // Both are of 11-02: the whole day is every file selected.
+    await userEvent.click(screen.getByRole("checkbox", { name: /^勾选 11-02/ }));
+    expect(await screen.findByText("至少保留1段")).toBeInTheDocument();
+    expect(box("a.mov")).toBeChecked();
+    expect(box("b.mov")).toBeChecked();
+    expect(fake.project(project.id).files.every((file) => file.selected)).toBe(true);
+    expect(start()).toBeEnabled();
   });
 
   it("selects a file it stars, and refuses a sixth star (星标自动勾选与上限)", async () => {
@@ -143,6 +169,19 @@ describe("the prepare page's files", () => {
     await userEvent.click(star("f.mov"));
     expect(await screen.findByText("最多星标5段")).toBeInTheDocument();
     expect(star("f.mov")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  // #952 P2-1.
+  it("says what a star does, and when it goes (PRD A.3)", async () => {
+    await prepare(["a.mov", "b.mov"]);
+    await waitFor(() => expect(box("a.mov")).toBeChecked());
+    await userEvent.click(star("a.mov"));
+    expect(await screen.findByText("已星标，生成时一定保留（1/5）")).toBeInTheDocument();
+    await userEvent.click(star("b.mov"));
+    expect(await screen.findByText("已星标，生成时一定保留（2/5）")).toBeInTheDocument();
+    await userEvent.click(star("a.mov"));
+    expect(await screen.findByText("已取消星标")).toBeInTheDocument();
+    expect(star("a.mov")).toHaveAttribute("aria-pressed", "false");
   });
 
   it("unstars a starred file left out", async () => {
@@ -198,11 +237,28 @@ describe("the prepare page's files", () => {
     expect(box("b2.mov")).toBeChecked();
     expect(screen.getByText("已排除·2段")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "竖拍1" }));
+    // #952 P2-1.
+    expect(await screen.findByText("竖拍已排到每天前面，另一类压暗")).toBeInTheDocument();
     const day = dayBox.closest("div")?.parentElement as HTMLElement;
     const order = within(day)
       .getAllByRole("checkbox", { name: /^勾选 .*\.mov$/ })
       .map((input) => input.getAttribute("aria-label"));
     expect(order).toEqual(["勾选 v-a.mov", "勾选 a.mov"]);
+    await userEvent.click(screen.getByRole("button", { name: "横拍2" }));
+    expect(await screen.findByText("横拍已排到每天前面，另一类压暗")).toBeInTheDocument();
+  });
+
+  // #952 P2-1: once read, the files 添加素材 took are said with their days.
+  it("says how many files 添加素材 added and to which days (PRD A.3)", async () => {
+    reading.held.add("c2.mov");
+    await prepare(["a.mov"]);
+    picked.files = [video("b.mov"), video("c2.mov"), video("a.mov")];
+    await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
+    await waitFor(() => expect(box("b.mov")).toBeChecked());
+    // Not said until every file it took is read.
+    expect(screen.queryByText(/已添加/)).toBeNull();
+    for (const go of reading.waiting.splice(0)) go();
+    expect(await screen.findByText("已添加2段，归入 11-02、11-03")).toBeInTheDocument();
   });
 
   it("marks files not found after a reload, and takes one out on 跳过", async () => {
@@ -227,6 +283,7 @@ describe("the prepare page's files", () => {
     await userEvent.click(
       within(screen.getByText("1段没找到文件").parentElement as HTMLElement).getByRole("button", { name: "跳过" }),
     );
+    expect(await screen.findByText("已跳过1段，不进入成片")).toBeInTheDocument();
     await waitFor(() => expect(fake.project(project.id).fileCount).toBe(1));
     await waitFor(() => expect(start()).toBeEnabled());
   });
@@ -253,7 +310,17 @@ describe("the prepare page's files", () => {
     expect(within(line).queryByRole("button", { name: "重新选择文件" })).toBeNull();
     for (const go of reading.waiting.splice(0)) go();
     await waitFor(() => expect(box("bad-1.mov")).toBeChecked());
-    expect(screen.queryByText("「bad-1.mov」无法读取，已取消勾选")).toBeNull();
+    expect(screen.queryByText(/重试失败/)).toBeNull();
+  });
+
+  it("says how many failed files 跳过 left out (PRD A.3)", async () => {
+    reading.broken.add("bad-1.mov");
+    reading.broken.add("bad-2.mov");
+    const project = await prepare(["a.mov", "bad-1.mov", "bad-2.mov"]);
+    const line = (await screen.findByText("2段导入失败")).parentElement as HTMLElement;
+    await userEvent.click(within(line).getByRole("button", { name: "跳过失败的段" }));
+    expect(await screen.findByText("已跳过2段，不进入成片")).toBeInTheDocument();
+    expect(fake.project(project.id).fileCount).toBe(1);
   });
 
   it("says why 跳过 left the failed files, once", async () => {

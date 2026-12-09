@@ -1,8 +1,9 @@
 // 按天概览 (M3-3): the files by the day they were shot, each day's first
 // frames side by side. A file or a whole day is selected or not (去掉的段不上传),
-// at most five are starred (a star selects its file), and 横拍 or 竖拍 puts
-// that kind first in each day. Every change is saved as it is made
-// (useSelection). Hovering a frame half a second plays the file, muted.
+// one at least (至少保留1段), at most five are starred (a star selects its
+// file), and 横拍 or 竖拍 puts that kind first in each day. Every change is
+// saved as it is made (useSelection). Hovering a frame half a second plays
+// the file, muted.
 import { useEffect, useRef, useState } from "react";
 
 import type { Project } from "../../api/client";
@@ -60,14 +61,28 @@ export function DayOverview({ work }: { work: Project }) {
     if (orientation) counts[orientation] += 1;
   }
   const stars = work.files.filter((file) => file.starred).length;
+  const selected = work.files.filter((file) => file.selected).length;
 
   const save = (changes: SelectionChange[]) => selection.change(changes);
+  // Leaving out the last files selected is refused (PRD A.3): the page
+  // says 至少保留1段 and nothing changes.
+  const leaveOut = (list: ProjectFile[]) => {
+    const out = list.filter((file) => file.selected);
+    if (out.length > 0 && out.length >= selected) return toast(messages.keepOne);
+    void save(out.map((file) => ({ fileId: file.id, selected: false })));
+  };
   const star = (file: ProjectFile) => {
     if (!file.starred && stars >= MAX_STARS) return toast(messages.tooManyStars);
+    const starring = !file.starred;
     // The server selects a file it stars, and unstars one left out (星标自动勾选).
-    void save([{ fileId: file.id, starred: !file.starred }]);
+    void save([{ fileId: file.id, starred: starring }]).then((saved) => {
+      if (saved) toast(starring ? messages.starred(stars + 1) : messages.unstarred);
+    });
   };
-  const toggle = (orientation: Orientation) => setFirst((now) => (now === orientation ? undefined : orientation));
+  const toggle = (orientation: Orientation) => {
+    if (first !== orientation) toast(messages.firstInEachDay[orientation]);
+    setFirst(first === orientation ? undefined : orientation);
+  };
 
   return (
     <section className={styles.overview} aria-label={messages.overviewLabel}>
@@ -94,7 +109,9 @@ export function DayOverview({ work }: { work: Project }) {
                 checked={chosen > 0 && chosen === choosable.length}
                 mixed={chosen > 0 && chosen < choosable.length}
                 disabled={!editable || choosable.length === 0}
-                onChange={(on) => void save(choosable.map((file) => ({ fileId: file.id, selected: on })))}
+                onChange={(on) =>
+                  on ? void save(choosable.map((file) => ({ fileId: file.id, selected: true }))) : leaveOut(choosable)
+                }
               />
               <span>{dayLabel(day)}</span>
               <span className={styles.muted}>
@@ -110,14 +127,18 @@ export function DayOverview({ work }: { work: Project }) {
                   missing={notHere.has(file)}
                   dimmed={first !== undefined && orientationOf(file) !== first}
                   editable={editable}
-                  onSelect={() => void save([{ fileId: file.id, selected: !file.selected }])}
+                  onSelect={() => (file.selected ? leaveOut([file]) : void save([{ fileId: file.id, selected: true }]))}
                   onStar={() => star(file)}
                   onRetry={(key) =>
                     void files.retry(key).then((ok) => {
-                      if (!ok) toast(messages.unreadable(file.name));
+                      if (!ok) toast(messages.retryStillFailed(1));
                     })
                   }
-                  onSkip={() => void files.skip(file.id, files.entryOf(file)?.key)}
+                  onSkip={() =>
+                    void files.skip(file.id, files.entryOf(file)?.key).then((done) => {
+                      if (done) toast(messages.skippedFiles(1));
+                    })
+                  }
                 />
               ))}
             </div>
