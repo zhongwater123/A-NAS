@@ -447,7 +447,7 @@ class ValidateTest(unittest.TestCase):
                          ["“七城”和卡片对不上：卡片上目的地是 3 个；这趟共 7 天，写天数用“天”或“日”"])
         plan["title"] = "德国三城七日行"
         self.assertEqual(check(), [])
-        plan["title"] = "德国四地三日行"
+        plan["title"] = "德国四城三天游"
         self.assertEqual(len([p for p in check() if "对不上" in p]), 2)
         plan["title"] = "德国两国七天"
         self.assertTrue(any("国家" in p for p in check()))
@@ -537,7 +537,7 @@ class ValidateTest(unittest.TestCase):
         aug = (datetime(2026, 8, 18), datetime(2026, 8, 18))
         for text in ("那年八月去看海", "八月初的海边", "七日游"):
             self.assertEqual(titles.title_date_problems("标题", text, *aug), [], text)
-        for text in ("海澄十一月十九日", "八月十九的晚上", "2026 年 8 月 18 日", "19 日的海"):
+        for text in ("海澄的十二月三日", "八月十九的晚上", "2026 年 8 月 18 日", "19 日的海"):
             self.assertEqual(titles.title_date_problems("标题", text, *aug), ["标题不要写几月几日，日期会单独显示"], text)
         self.assertEqual(titles.title_date_problems("标题", "三月的雪", *aug), ["“三月”和日期对不上"])
         self.assertEqual(titles.title_date_problems("标题", "十月一家人", *aug), ["“十月”和日期对不上"])

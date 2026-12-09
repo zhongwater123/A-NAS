@@ -1290,7 +1290,7 @@ SHOP = re.compile(r"(?<!一)((?:(?![的在是和与着了个从向把被一])[�
                   r"(茶餐厅|餐厅|饭店|酒楼|酒家|饭馆|面馆|餐馆|咖啡馆|咖啡店|酒吧|超市|专卖店|(?<!酒)店)")
 # A place told only from what is behind the people: "一人举着相机，背景是机场航站楼" for a hall
 # that was no airport (the user, 2026-12-08). The clause goes from the card when it names a venue,
-# though the owner judged one such right (一人端着托盘…背景是书店): a vaguer true line costs less than a wrong one.
+# though the owner judged one such right (服务员托着餐盘…背景是书店): a vaguer true line costs less than a wrong one.
 BACKGROUND = re.compile(r"[，,]?\s*(?:背景|远处|身后|后方|窗外)(?:是|为|有|里有|中有|中是|可见|里是)([^，。；]{1,16})")
 VENUES = ("机场", "车站", "火车站", "高铁站", "地铁站", "码头", "港口", "酒店", "宾馆", "餐厅", "商场", "超市", "学校",
           "医院", "教堂", "寺", "庙", "会议室", "办公室", "网吧", "面包店", "书店", "体育馆", "博物馆", "剧院", "游乐园")
