@@ -31,7 +31,7 @@ export function daysName(takenAt: readonly (string | undefined)[]): string {
 /** Each day apart: 11-02、11-03, with years where the days cross one, 未知日期 last (已添加N段，归入 日期). */
 export function daysList(takenAt: readonly (string | undefined)[]): string {
   const days = knownDays(takenAt);
-  const named = days.length === 0 ? [] : days.map(shortDay(days));
+  const named = days.map(shortDay(days));
   if (takenAt.some((at) => dayOf(at) === undefined)) named.push(messages.unknownDay);
   return messages.dayList(named);
 }

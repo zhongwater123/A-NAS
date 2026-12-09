@@ -124,12 +124,10 @@ func (s *Store) ImportVenusSong(ctx context.Context, owner, id, name string, bod
 // only the extensions it knows never leaves a song it cannot name.
 func venusSongTitle(name string) string {
 	title := SongTitle(name)
-	ext := filepath.Ext(title)
-	if audioType(ext) == "application/octet-stream" {
-		return title
-	}
-	if stem := SongTitle(strings.TrimSuffix(title, ext)); stem != "" {
-		return stem
+	if audioType(title) != "application/octet-stream" {
+		if stem := SongTitle(strings.TrimSuffix(title, filepath.Ext(title))); stem != "" {
+			return stem
+		}
 	}
 	return title
 }

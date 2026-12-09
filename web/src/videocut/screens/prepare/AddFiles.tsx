@@ -31,12 +31,16 @@ export function AddFiles({ work }: { work: Project }) {
     const now = adding.current;
     if (!now) return;
     const byKey = new Map(work.files.map((file) => [projectFileKey(file), file]));
-    const listed = now.keys.map((key) => byKey.get(key));
-    for (const [i, file] of listed.entries()) if (file) now.seen.add(now.keys[i]);
-    const waiting = listed.some((file, i) => (file ? !file.read : !now.seen.has(now.keys[i])));
+    const read: Project["files"] = [];
+    let waiting = false;
+    for (const key of now.keys) {
+      const file = byKey.get(key);
+      if (file) now.seen.add(key);
+      if (file ? !file.read : !now.seen.has(key)) waiting = true;
+      else if (file && !file.readFailed) read.push(file);
+    }
     if (waiting) return;
     adding.current = undefined;
-    const read = listed.filter((file) => file && !file.readFailed) as Project["files"];
     if (read.length === 0) return;
     toast(messages.addedTo(read.length, daysList(read.map((file) => file.takenAt))));
   }, [work.files, toast, turn]);

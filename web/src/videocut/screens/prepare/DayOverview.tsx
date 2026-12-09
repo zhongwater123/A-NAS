@@ -64,24 +64,27 @@ export function DayOverview({ work }: { work: Project }) {
   const selected = work.files.filter((file) => file.selected).length;
 
   const save = (changes: SelectionChange[]) => selection.change(changes);
-  // Leaving out the last files selected is refused (PRD A.3): the page
-  // says 至少保留1段 and nothing changes.
-  const leaveOut = (list: ProjectFile[]) => {
-    const out = list.filter((file) => file.selected);
-    if (out.length > 0 && out.length >= selected) return toast(messages.keepOne);
-    void save(out.map((file) => ({ fileId: file.id, selected: false })));
+  // A file or a day selected or left out. Leaving out the last files
+  // selected is refused (PRD A.3): the page says 至少保留1段 and nothing
+  // changes.
+  const setSelected = (list: ProjectFile[], on: boolean) => {
+    const changing = list.filter((file) => file.selected !== on);
+    if (changing.length === 0) return;
+    if (!on && changing.length >= selected) return toast(messages.keepOne);
+    void save(changing.map((file) => ({ fileId: file.id, selected: on })));
   };
   const star = (file: ProjectFile) => {
-    if (!file.starred && stars >= MAX_STARS) return toast(messages.tooManyStars);
     const starring = !file.starred;
+    if (starring && stars >= MAX_STARS) return toast(messages.tooManyStars);
     // The server selects a file it stars, and unstars one left out (星标自动勾选).
     void save([{ fileId: file.id, starred: starring }]).then((saved) => {
       if (saved) toast(starring ? messages.starred(stars + 1) : messages.unstarred);
     });
   };
   const toggle = (orientation: Orientation) => {
-    if (first !== orientation) toast(messages.firstInEachDay[orientation]);
-    setFirst(first === orientation ? undefined : orientation);
+    const next = first === orientation ? undefined : orientation;
+    if (next) toast(messages.firstInEachDay[next]);
+    setFirst(next);
   };
 
   return (
@@ -109,9 +112,7 @@ export function DayOverview({ work }: { work: Project }) {
                 checked={chosen > 0 && chosen === choosable.length}
                 mixed={chosen > 0 && chosen < choosable.length}
                 disabled={!editable || choosable.length === 0}
-                onChange={(on) =>
-                  on ? void save(choosable.map((file) => ({ fileId: file.id, selected: true }))) : leaveOut(choosable)
-                }
+                onChange={(on) => setSelected(choosable, on)}
               />
               <span>{dayLabel(day)}</span>
               <span className={styles.muted}>
@@ -127,7 +128,7 @@ export function DayOverview({ work }: { work: Project }) {
                   missing={notHere.has(file)}
                   dimmed={first !== undefined && orientationOf(file) !== first}
                   editable={editable}
-                  onSelect={() => (file.selected ? leaveOut([file]) : void save([{ fileId: file.id, selected: true }]))}
+                  onSelect={() => setSelected([file], !file.selected)}
                   onStar={() => star(file)}
                   onRetry={(key) =>
                     void files.retry(key).then((ok) => {
