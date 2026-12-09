@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -691,30 +692,33 @@ const (
 )
 
 func (s *Service) Playlists(ctx context.Context, actor accounts.User) ([]Playlist, error) {
+	// One row per playlist avoids repeating its name and timestamps for
+	// every track. The aggregate runs inside the same read snapshot and
+	// retains duplicate and missing track IDs in position order.
 	rows, err := s.store.db.QueryContext(ctx, `
-SELECT p.id, p.name, p.created_at, p.updated_at, t.track_id
-FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist_id = p.id
-WHERE p.user_id = ? ORDER BY p.created_at, p.id, t.position`, actor.ID)
+SELECT p.id, p.name, p.created_at, p.updated_at,
+       (SELECT json_group_array(t.track_id ORDER BY t.position)
+        FROM playlist_tracks t WHERE t.playlist_id = p.id)
+FROM playlists p
+WHERE p.user_id = ? ORDER BY p.created_at, p.id`, actor.ID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []Playlist{}
 	for rows.Next() {
-		var id, name, created, updated string
-		var trackID sql.NullString
-		if err := rows.Scan(&id, &name, &created, &updated, &trackID); err != nil {
+		var item Playlist
+		var created, updated string
+		var tracks []byte
+		if err := rows.Scan(&item.ID, &item.Name, &created, &updated, &tracks); err != nil {
 			return nil, err
 		}
-		if len(items) == 0 || items[len(items)-1].ID != id {
-			createdAt, _ := time.Parse(time.RFC3339Nano, created)
-			updatedAt, _ := time.Parse(time.RFC3339Nano, updated)
-			items = append(items, Playlist{ID: id, Name: name, CreatedAt: createdAt, UpdatedAt: updatedAt, TrackIDs: []string{}})
+		item.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+		item.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+		if err := json.Unmarshal(tracks, &item.TrackIDs); err != nil {
+			return nil, fmt.Errorf("decode playlist %q track IDs: %w", item.ID, err)
 		}
-		if trackID.Valid {
-			last := &items[len(items)-1]
-			last.TrackIDs = append(last.TrackIDs, trackID.String)
-		}
+		items = append(items, item)
 	}
 	return items, rows.Err()
 }
