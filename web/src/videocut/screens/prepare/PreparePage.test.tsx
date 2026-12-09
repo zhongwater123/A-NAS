@@ -341,13 +341,15 @@ describe("the prepare page's files", () => {
   });
 
   // #952: skipping every file deletes the project (空作品), and the start
-  // page says nothing of skipping.
+  // page says nothing of skipping. The start page still lists the sample.
   it("says nothing of 跳过 when it took the project's last file", async () => {
     reading.broken.add("bad-1.mov");
-    await prepare(["bad-1.mov"]);
+    const project = await prepare(["bad-1.mov"]);
     const line = (await screen.findByText("1段导入失败")).parentElement as HTMLElement;
     await userEvent.click(within(line).getByRole("button", { name: "跳过失败的段" }));
-    expect(await screen.findByText("还没有作品。拖入视频，几分钟后这里就有第一条")).toBeInTheDocument();
+    const works = await screen.findByRole("region", { name: "作品" });
+    expect(within(works).getByRole("button", { name: "示例" })).toBeInTheDocument();
+    await waitFor(() => expect(within(works).queryByRole("button", { name: project.name })).toBeNull());
     expect(screen.queryByText(/已跳过/)).toBeNull();
   });
 
