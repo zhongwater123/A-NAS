@@ -217,3 +217,12 @@ class OwnerReviewRulesTest(unittest.TestCase):
         self.assertEqual(len(log), 1)
         hours = {next(p for p in photos if p.key == k).taken_at.hour for k in log[0]["picks"]}
         self.assertEqual(len(hours), 1)
+
+
+class SharedPhotoTest(unittest.TestCase):
+    def test_a_story_sharing_a_photo_with_one_shown_this_week_waits(self):
+        today = date(2024, 3, 10)
+        shown = [(date(2024, 3, 4), ["u/1", "u/2", "u/3"])]
+        self.assertTrue(pipeline.shares_photo(["u/3", "u/8", "u/9"], shown, today, 7))
+        self.assertFalse(pipeline.shares_photo(["u/7", "u/8", "u/9"], shown, today, 7))
+        self.assertFalse(pipeline.shares_photo(["u/3", "u/8", "u/9"], shown, date(2024, 3, 11), 7))  # a week on

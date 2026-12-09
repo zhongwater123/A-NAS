@@ -61,7 +61,10 @@ MIN_ON_THIS_DAY = 3
 # Owner review, round 1 (2026-12-07, B's analysis; the user handed the fixes to A).
 # None keeps a rule off, so earlier runs reproduce; the team-library runs pass them.
 MAX_COS = 0.95  # V1 hard line: no two picks closer than this (near copies were marked 照片重复)
-SCENE_GAP_HOURS = 3.0  # R2: a gap this long splits a day into scenes (照片不该放在一起)
+# R2: a gap this long splits a day into scenes (照片不该放在一起). 3 h until 2026-12-09;
+# an owner's recheck of the 1.5 h stories of her library (the library with most
+# 照片不该放在一起 marks) found 31 of 34 right, against 25 of 30 known at 3 h.
+SCENE_GAP_HOURS = 1.5
 # R2 by time and content (2026-12-07): a gap of SCENE_SHORT hours or more splits
 # when the photos change more than SCENE_RANK of the library's own within-day
 # changes do; a gap of SCENE_LONG hours or more always splits. On the stage-2
@@ -73,6 +76,10 @@ SCENE_K = 3  # photos each side whose mean vectors are compared (memories_bounda
 SCENE_MIN_GAP = 1 / 3  # hours: the within-day gaps stage 2 asked about, and the scale's sample
 S3_DOC_LINE = 0.72  # S3: document score at or above this leaves the photo out
 MIN_SHOWN_PICKS = 3  # under the hard line a story with fewer picks is not shown
+# R6 by shared photos: a story sharing any picked photo with one shown in the last
+# SHARED_DAYS days (that day included) waits. An owner marked an event and the same
+# day's on this day, sharing one photo, as the same memory twice (2026-12-09).
+SHARED_DAYS = 7
 RUNS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "runs", "memories")
 
 
@@ -317,7 +324,8 @@ def standing_entries(photos, weights, stacks, trips, start, kinds=("trip",), max
 
 
 def run_user(photos, weights, stacks, start, days, floor=None, window=None, cross_day=True, trips=(), exit=None,
-             after_day=None, max_cos=None, scene_gap=None, scene_content=None, phash_bits=None, burst=None):
+             after_day=None, max_cos=None, scene_gap=None, scene_content=None, phash_bits=None, burst=None,
+             shared_days=None):
     """One library, `days` days from `start`. With `cross_day`, R6 also compares a
     candidate with every story shown in the last STORY_COOLDOWN days: one that
     shares half its picks with a shown story counts as already shown.
@@ -331,7 +339,9 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
     `scene_content` (short, rank, long) splits the scenes by time and content
     instead (ContentCut, against this library's change_scale). `phash_bits` adds
     V1's composition check to the near-copy line (photos need their pHash), `burst`
-    (seconds, cosine) its burst check (select.near_copies)."""
+    (seconds, cosine) its burst check (select.near_copies). With `shared_days`, a
+    story that shares a picked photo with one shown that day or in the days before
+    it (fewer than `shared_days` days ago) is not shown that day."""
     scores, keep, standing = prepare(photos, weights, stacks, trips, max_cos, phash_bits, burst)
     kept = [photos[i] for i in keep]
     by_key = {p.key: i for i, p in enumerate(photos)}
@@ -360,6 +370,8 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
             fresh = 0.0 if last is not None and (today - last).days < STORY_COOLDOWN else 1.0
             if cross_day and fresh and recall.shown_recently(story["picks"], recent, today, STORY_COOLDOWN):
                 fresh = 0.0
+            if shared_days and fresh and shares_photo(story["picks"], recent, today, shared_days):
+                fresh = 0.0
             value = story["content"] * timing(story["kind"], story["anchor"], today, floor, window) * fresh
             if story["content"] < QUALITY_LINE:
                 below[story["kind"]].add(story["key"])
@@ -376,6 +388,9 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
             if kind in kinds_today or len(chosen) >= DAILY_LIMIT:
                 continue
             if kind in last_kind and (today - last_kind[kind]).days < KIND_COOLDOWN[kind]:
+                continue
+            if shared_days and shares_photo(story["picks"], [(today, other["picks"]) for other in chosen], today,
+                                            shared_days):
                 continue
             chosen.append(story)
             kinds_today.add(kind)
@@ -398,6 +413,13 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
             "events": sum(s["kind"] == "event" for s in standing), "trips": sum(s["kind"] == "trip" for s in standing),
             "days": days, "days_with_story": shown_days, "shown_by_kind": dict(produced),
             "below_quality_by_kind": {kind: len(keys) for kind, keys in below.items()}}, log
+
+
+def shares_photo(picks, shown, today, days):
+    """Whether a story shares a picked photo with one of `shown` ([(day, picks)])
+    shown fewer than `days` days before `today`."""
+    picks = set(picks)
+    return any((today - day).days < days and picks & set(other) for day, other in shown)
 
 
 def read_blocked(path):
@@ -451,6 +473,9 @@ def main():
     parser.add_argument("--burst", action="store_true",
                         help=f"with --max-cos, two picks taken at most {select.BURST_SECONDS} s apart whose cosine "
                              f"is above {select.BURST_COS} are near copies too")
+    parser.add_argument("--shared", type=int, nargs="?", const=SHARED_DAYS, default=None, metavar="DAYS",
+                        help=f"R6 by shared photos: a story sharing a picked photo with one shown in the last "
+                             f"DAYS days waits (bare flag: {SHARED_DAYS})")
     parser.add_argument("--s3", type=float, nargs="?", const=S3_DOC_LINE, default=None, metavar="DOC_LINE",
                         help=f"S3: leave out PNGs, screenshot names and document scores at or above the line "
                              f"(bare flag: {S3_DOC_LINE})")
@@ -488,7 +513,7 @@ def main():
     head = importance_head.load_head(args.head) if args.head else None
     report, all_logs = {"weights": weights, "timing_floor": args.timing_floor, "window": args.window,
                         "cross_day": args.cross_day, "max_cos": args.max_cos, "scene_gap": args.scene_gap,
-                        "scene_content": args.scene_content, "phash_bits": phash_bits, "burst": burst,
+                        "scene_content": args.scene_content, "phash_bits": phash_bits, "burst": burst, "shared_days": args.shared,
                         "s3": args.s3,
                         "users": {}}, []
     for user, photos in sorted(load_photos(table, vectors).items()):
@@ -510,7 +535,8 @@ def main():
         summary, log = run_user(photos, weights, stacks_by_user.get(user, []), start, 365, args.timing_floor,
                                 args.window, args.cross_day, trips_by_user.get(user, []),
                                 max_cos=args.max_cos, scene_gap=args.scene_gap,
-                                scene_content=args.scene_content, phash_bits=phash_bits, burst=burst)
+                                scene_content=args.scene_content, phash_bits=phash_bits, burst=burst,
+                                shared_days=args.shared)
         report["users"][user] = summary
         all_logs.extend(dict(entry, user=user) for entry in log)
     os.makedirs(RUNS, exist_ok=True)
@@ -518,6 +544,7 @@ def main():
         f"-cos{args.max_cos:g}" if args.max_cos is not None else "") + (
         f"-ph{phash_bits}" if phash_bits is not None else "") + (
         f"-burst{burst[0]}s{burst[1]:g}" if burst is not None else "") + (
+        f"-share{args.shared}" if args.shared else "") + (
         f"-gap{args.scene_gap:g}" if args.scene_gap is not None else "") + (
         "-scene{:g},{:g},{:g}".format(*args.scene_content) if args.scene_content is not None else "")
     prefix = "" if args.set == "camroll" else f"{args.set}-"
