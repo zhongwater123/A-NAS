@@ -80,6 +80,12 @@ type Share struct {
 	PreparedBytes int64       `json:"preparedBytes"`
 }
 
+// SharePage is one page in a member's sent or received shares.
+type SharePage struct {
+	Items      []Share `json:"items"`
+	NextOffset int     `json:"nextOffset,omitempty"`
+}
+
 // UnreadCounts is how many received and sent shares have news for a member.
 type UnreadCounts struct {
 	Received int `json:"received"`

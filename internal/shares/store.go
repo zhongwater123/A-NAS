@@ -13,7 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -640,31 +640,56 @@ func (s *Store) Get(ctx context.Context, u User, id string, markViewed bool) (Sh
 	return s.view(r, u), nil
 }
 func (s *Store) List(ctx context.Context, u User, direction string) ([]Share, error) {
+	page, err := s.listPage(ctx, u, direction, 0, 0)
+	return page.Items, err
+}
+
+// ListPage returns one page of visible shares. Account checks still run for
+// the complete history, but only the returned page copies files and recipients.
+func (s *Store) ListPage(ctx context.Context, u User, direction string, offset int64, limit int) (SharePage, error) {
+	if offset < 0 || limit < 1 || limit > MaxPage {
+		return SharePage{}, ErrInvalid
+	}
+	return s.listPage(ctx, u, direction, offset, limit)
+}
+
+// A zero limit means all records, for callers of List.
+func (s *Store) listPage(ctx context.Context, u User, direction string, offset int64, limit int) (SharePage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lookup, err := s.activeAccounts(ctx)
 	if err != nil {
-		return nil, err
+		return SharePage{}, err
 	}
 	if err := s.authorizeUsing(ctx, u, lookup); err != nil {
-		return nil, err
+		return SharePage{}, err
 	}
 	if direction != "sent" && direction != "received" {
-		return nil, ErrInvalid
+		return SharePage{}, ErrInvalid
 	}
-	out := []Share{}
+	var records []*record
 	if err := s.visitListed(ctx, u, direction, lookup, func(r *record) {
-		out = append(out, s.view(r, u))
+		records = append(records, r)
 	}); err != nil {
-		return nil, err
+		return SharePage{}, err
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].ID < out[j].ID
+	slices.SortFunc(records, func(a, b *record) int {
+		if order := b.Share.CreatedAt.Compare(a.Share.CreatedAt); order != 0 {
+			return order
 		}
-		return out[i].CreatedAt.After(out[j].CreatedAt)
+		return strings.Compare(a.Share.ID, b.Share.ID)
 	})
-	return out, nil
+	start, end := int(min(offset, int64(len(records)))), len(records)
+	next := 0
+	if limit > 0 && limit < end-start {
+		end = start + limit
+		next = end
+	}
+	items := make([]Share, 0, end-start)
+	for _, r := range records[start:end] {
+		items = append(items, s.view(r, u))
+	}
+	return SharePage{Items: items, NextOffset: next}, nil
 }
 
 // visitListed visits the shares u can see in the direction, in no order.
