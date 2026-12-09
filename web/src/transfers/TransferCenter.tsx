@@ -747,7 +747,9 @@ function HistoryList({
     (left, right) => (right.finishedAt ?? right.createdAt) - (left.finishedAt ?? left.createdAt),
   )) {
     const label = dayLabel(group.finishedAt ?? group.createdAt);
-    days.set(label, [...(days.get(label) ?? []), group]);
+    const entries = days.get(label);
+    if (entries) entries.push(group);
+    else days.set(label, [group]);
   }
   return (
     <div className={styles.tcHistory}>

@@ -1,5 +1,6 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const tus = vi.hoisted(() => {
@@ -39,7 +40,7 @@ vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
 
 import { transfer, transfersHandlers } from "../test/handlers/transfers";
 import { server } from "../test/server";
-import { fixToday } from "../test/today";
+import { fixToday, TODAY } from "../test/today";
 import type { Transfer } from "./api";
 import { transferStore, type UploadTarget } from "./store";
 import { TransferCenter } from "./TransferCenter";
@@ -73,6 +74,40 @@ const open = () => {
 };
 
 describe("传输中心", () => {
+  it("keeps an unchanged history quiet across polls and still displays a changed record", async () => {
+    listed = Array.from({ length: 80 }, (_, index) => transfer({ id: `download-${index}`, name: `片段-${index}.mp4` }));
+    transferStore.attach("user:alice");
+    const onRender = vi.fn();
+    const { unmount } = render(
+      <Profiler id="transfer-center" onRender={onRender}>
+        <TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />
+      </Profiler>,
+    );
+    try {
+      await userEvent.setup().click(await screen.findByRole("button", { name: /传输记录/ }));
+      await screen.findByText("片段-0.mp4");
+      expect(screen.getByText("片段-79.mp4")).toBeTruthy();
+      onRender.mockClear();
+      // Separate updates: React must not hide five unnecessary renders by batching them.
+      for (let poll = 0; poll < 5; poll++) await act(() => transferStore.refresh());
+      expect(onRender).not.toHaveBeenCalled();
+
+      listed = [{ ...listed[0], name: "更正后的片段.mp4" }, ...listed.slice(1)];
+      await act(() => transferStore.refresh());
+      expect(screen.getByText("更正后的片段.mp4")).toBeTruthy();
+      expect(screen.queryByText("片段-0.mp4")).toBeNull();
+      expect(screen.getByText("片段-79.mp4")).toBeTruthy();
+
+      expect(screen.getByRole("region", { name: "今天" })).toBeTruthy();
+      vi.setSystemTime(new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate() + 1));
+      await act(() => transferStore.refresh());
+      expect(screen.getByRole("region", { name: "昨天" })).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "今天" })).toBeNull();
+    } finally {
+      unmount();
+    }
+  });
+
   it("shows an upload batch with its progress and answers name conflicts from the card", async () => {
     transferStore.attach("user:alice");
     transferStore.enqueue([{ file: new File(["12345678"], "a.jpg") }, { file: new File(["1234"], "b.jpg") }], target);
