@@ -235,13 +235,49 @@ func newStore(t *testing.T, docker *fakeDocker, runner *fakeRunner) (*engine.Sto
 	return newStoreIn(t, state, docker, runner), state
 }
 
-// newStoreIn starts an agent on an existing state directory, as a restart does.
-func newStoreIn(t *testing.T, state string, docker *fakeDocker, runner *fakeRunner) *engine.Store {
+// Load the same vendored manifests once, but give each test Store its own
+// byte slices so a fixture cannot change the Compose or icon of another.
+var loadFixtureCatalog = sync.OnceValues(appstore.Catalog)
+
+func fixtureCatalog(t *testing.T) []appstore.Entry {
 	t.Helper()
-	entries, err := appstore.Catalog()
+	source, err := loadFixtureCatalog()
 	if err != nil {
 		t.Fatal(err)
 	}
+	entries := slices.Clone(source)
+	for i := range entries {
+		entries[i].Compose = slices.Clone(entries[i].Compose)
+		entries[i].Icon = slices.Clone(entries[i].Icon)
+	}
+	return entries
+}
+
+func TestFixtureCatalogCopiesMutableEntries(t *testing.T) {
+	entries := fixtureCatalog(t)
+	for i, entry := range entries {
+		if len(entry.Compose) == 0 || len(entry.Icon) == 0 {
+			continue
+		}
+		originalCompose, originalIcon := entry.Compose[0], entry.Icon[0]
+		entry.Compose[0] ^= 0xff
+		entry.Icon[0] ^= 0xff
+		other := fixtureCatalog(t)
+		composeShared := other[i].Compose[0] != originalCompose
+		iconShared := other[i].Icon[0] != originalIcon
+		entry.Compose[0], entry.Icon[0] = originalCompose, originalIcon
+		if composeShared || iconShared {
+			t.Fatalf("fixture catalog shared bytes: Compose=%v, icon=%v", composeShared, iconShared)
+		}
+		return
+	}
+	t.Fatal("no vendored manifest with a Compose file and icon")
+}
+
+// newStoreIn starts an agent on an existing state directory, as a restart does.
+func newStoreIn(t *testing.T, state string, docker *fakeDocker, runner *fakeRunner) *engine.Store {
+	t.Helper()
+	entries := fixtureCatalog(t)
 	policy := appstore.Policy{AppDataRoot: "/srv/a-nas/data/apps", DataRoot: "/srv/a-nas/data/spaces/shared", TZ: "UTC", ReservedPorts: []uint16{8080}}
 	store := engine.New(entries, policy, state, docker, runner)
 	store.SetStartupCheck(30*time.Millisecond, 10*time.Millisecond)
