@@ -295,6 +295,11 @@ EARTH_KM = 6371.0088
 # division within this distance: stories and trips work at city level.
 ROLL_UP_KM = 30.0
 DISTRICT = "PPLX"
+# GeoNames entries filed in the wrong country, corrected on load: {geonameid: country}.
+# Four of Macao's parishes carry CN, a Guangdong admin1, and the admin2 of the
+# neighbouring prefecture, so a trip there was called "Macao and <that city>" (owner
+# review, 2026-12-09). Their admin codes are cleared: Macao has no CN province.
+COUNTRY_FIXES = {13527308: "MO", 13527315: "MO", 13527316: "MO", 13527318: "MO"}
 NAMED_CITY = 100_000  # a place this large can lend its name to its arrondissements
 
 
@@ -333,14 +338,18 @@ def geonames_lines(path):
 def load_places(path):
     """GeoNames cities*.txt or .zip (readme: geonameid, name, asciiname,
     alternatenames, latitude, longitude, feature class, feature code, country
-    code, cc2, admin1 code, admin2 code, admin3, admin4, population, ...)."""
+    code, cc2, admin1 code, admin2 code, admin3, admin4, population, ...), with
+    the countries of COUNTRY_FIXES corrected."""
     places = []
     for line in geonames_lines(path):
         cols = line.rstrip("\n").split("\t")
         if len(cols) < 12:
             continue
         population = int(cols[14]) if len(cols) > 14 and cols[14].isdigit() else 0
-        places.append(Place(int(cols[0]), cols[1], float(cols[4]), float(cols[5]), cols[8], cols[10], cols[11],
+        geonameid, country, admin1, admin2 = int(cols[0]), cols[8], cols[10], cols[11]
+        if COUNTRY_FIXES.get(geonameid, country) != country:
+            country, admin1, admin2 = COUNTRY_FIXES[geonameid], "", ""
+        places.append(Place(geonameid, cols[1], float(cols[4]), float(cols[5]), country, admin1, admin2,
                             cols[7], population))
     return places
 

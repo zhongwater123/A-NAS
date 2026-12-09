@@ -200,6 +200,18 @@ class PlaceTest(unittest.TestCase):
         self.assertEqual(signals.load_places(cities[:-4] + ".zip"), [place])
         self.assertEqual(signals.load_chinese_names(alternates[:-4] + ".zip"), {9990001: "青石"})
 
+    def test_corrects_places_filed_in_the_wrong_country(self):
+        # A Macao entry GeoNames files under a Guangdong prefecture loads as Macao,
+        # without the CN codes; other places keep theirs.
+        directory = tempfile.mkdtemp()
+        cities = os.path.join(directory, "cities1000.txt")
+        with open(cities, "w", encoding="utf-8") as file:
+            file.write("13527318\tParish\tParish\t\t20.18851\t140.53488\tP\tPPLA2\tCN\t\t30\t9901\t\t\t0\n"
+                       "9990001\tQingshi\tQingshi\t\t20.22222\t140.45806\tP\tPPLA\tCN\t\t23\t2301\t\t\t0\n")
+        fixed, kept = signals.load_places(cities)
+        self.assertEqual((fixed.country, fixed.admin1, fixed.admin2), ("MO", "", ""))
+        self.assertEqual((kept.country, kept.admin1, kept.admin2), ("CN", "23", "2301"))
+
     def test_simplified_names_come_first(self):
         # Simplified tags beat plain zh (often traditional in GeoNames), which beats
         # traditional tags even when those are marked preferred.
