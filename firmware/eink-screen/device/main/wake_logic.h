@@ -129,7 +129,7 @@ uint32_t wl_crc32(uint32_t crc, const void *data, size_t len);   /* 第一次传
 
 /* ---- 存在 nvs 里的小状态 ---- */
 typedef struct {
-    bool dirty;             /* 屏上不一定是图槽里那张（贴了底条，或局刷版上次刷屏没收尾），下次要带 dirty=1、全刷 */
+    bool dirty;             /* 屏上不一定是图槽里那张（贴了底条，或上次刷屏没收尾），下次要带 dirty=1、全刷 */
     bool bar;               /* 屏上贴着底条（失败期间只贴一次）；整屏重画后清零 */
     bool failing;           /* 正在失败退避 */
     wl_secs_t first_fail;   /* 第一次失败的时刻 */

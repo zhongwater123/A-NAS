@@ -17,20 +17,20 @@
 | 路径 | 内容 |
 |---|---|
 | `device/` | ESP-IDF 工程：`main/` 是醒来流程与联网，`components/` 是屏幕、电源芯片、时钟芯片与温湿度的驱动（上游代码与许可见各自的 `VENDOR.md`） |
-| `tests/native/` | 在电脑上跑的单元测试：协议、HTTP、Wi-Fi 快连、醒来判断、图槽，以及与 NAS 共用的样例 |
+| `tests/native/` | 在电脑上跑的单元测试：协议、HTTP、Wi-Fi 快连、醒来判断、图槽，以及与 NAS 共用的样例；`decoder_fuzz.c` 是 nvs 小状态和图槽两个二进制解码的 fuzz 测试 |
 | `tools/` | `provision.py` 写配置，`serial_log.py` 抓串口日志，`idf.ps1` Windows 上编译，`png2bin.py` 把图转成屏的字节格式，`test_*.py` 测试 |
 | `release/<版本>/` | 编译好的烧写文件和 `SHA256SUMS` |
 
-## 当前版本：0.2.12-s3
+## 当前版本：0.2.13-s3
 
 | 文件 | 烧到 | SHA-256 |
 |---|---|---|
-| `release/0.2.12-s3/bootloader.bin` | `0x0` | `ad8405ce562feffd42628146085455dfaced7998a18539714dcfb140152c6419` |
-| `release/0.2.12-s3/partition-table.bin` | `0x8000` | `b7af52e8767ce0aefe647772cb470d291b52c47a738653d40654ce126465444b` |
-| `release/0.2.12-s3/ota_data_initial.bin` | `0xf000` | `7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f` |
-| `release/0.2.12-s3/eink_device.bin` | `0x20000` | `e2bc3811d9672b9f6e2ad762a48ced61af42b6946cb3d9356171d95da4aafa36` |
+| `release/0.2.13-s3/bootloader.bin` | `0x0` | `ad8405ce562feffd42628146085455dfaced7998a18539714dcfb140152c6419` |
+| `release/0.2.13-s3/partition-table.bin` | `0x8000` | `b7af52e8767ce0aefe647772cb470d291b52c47a738653d40654ce126465444b` |
+| `release/0.2.13-s3/ota_data_initial.bin` | `0xf000` | `7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f` |
+| `release/0.2.13-s3/eink_device.bin` | `0x20000` | `cc616aa652d688d85c85335caae9fadc0686fad58bd0ba135d4c3bec2c940eed` |
 
-由本目录的源码用 ESP-IDF v5.4.4 编出（`idf.py build`，默认配置）。源码里两处日志文字（`main.c` 的“运行 firmware/tools/provision.py”）还是原型仓库的路径，为了让源码和这份烧写文件一字不差，下次改版时一起改。
+由本目录的源码用 ESP-IDF v5.4.4 编出（`idf.py build`，默认配置），重编得到的 `eink_device.bin` 和这里一字不差。
 
 各版本做了什么：
 
@@ -39,6 +39,7 @@
 - 0.2.10：连上 Wi-Fi 后先 ping 热点，时通时断就等到通了再问，最多等到这次醒来的第 12 秒左右（[调查](../../docs/investigations/2026-12-07-eink-screen-misses-the-nas-over-the-hotspot.md)）。
 - 0.2.11：任务看门狗从 12 秒放宽到 30 秒，慢的 HTTPS 请求不再被看门狗重启。
 - 0.2.12：问 NAS、拉图、拉底条连不上或超时，就换一个新连接再问一次（时间够才问：第一次只给 6 秒，至少留 3.5 秒给第二次）。
+- 0.2.13：刷屏前先记“屏上不确定”（dirty=1），新图存好才清掉。刷到一半断电时，下次带 dirty=1 去问，NAS 让它全刷，不会因为编号没变把刷坏的屏留着。以前只有局刷版这样做。
 
 ## 醒来做什么
 
@@ -60,7 +61,7 @@
 - **新板子，或者换了分区表**：四个文件一起烧。
 
   ```bash
-  cd firmware/eink-screen/release/0.2.12-s3 && sha256sum -c SHA256SUMS
+  cd firmware/eink-screen/release/0.2.13-s3 && sha256sum -c SHA256SUMS
   python -m esptool --chip esp32s3 -p <串口> --after no_reset write_flash --flash_mode dio --flash_size 16MB --flash_freq 80m \
     0x0 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin 0x20000 eink_device.bin
   ```
@@ -150,3 +151,11 @@ python3 -I firmware/eink-screen/tools/test_serial_capture.py
 ```
 
 `test_network_native.py` 也读 NAS 一侧的共用样例（`internal/eink/testdata/device/`）：改了设备接口的样例，两边的测试都要跑。
+
+nvs 小状态（`wl_state_unpack`）和 Flash 图槽（`ss_load`）是手写的二进制解码，`tests/native/decoder_fuzz.c` 给它们做 fuzz 测试：按输入里的开关位把版本、标记、长度、校验码改对，让变异过的数据过得了校验、走到读字段那一步，每份输入都和一个独立写的判断对照。`test_network_native.py` 用固定种子跑 34 万份，带 AddressSanitizer 和 UBSan。同一个文件也是 libFuzzer 入口，想跑久一点（要 clang）：
+
+```bash
+cd firmware/eink-screen
+clang -DEINK_LIBFUZZER -fsanitize=fuzzer,address,undefined -Idevice/main   tests/native/decoder_fuzz.c device/main/wake_logic.c device/main/slot_store.c -o /tmp/decoder-fuzz
+/tmp/decoder-fuzz -max_total_time=600
+```
