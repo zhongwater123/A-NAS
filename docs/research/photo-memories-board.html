@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>相册回忆进度看板</title>
+<meta name="claude:search" content="相册 回忆 精选 技术路线 贡献 本周收敛 推得对 标题 近似重复 构图哈希 那年今日 下一步 依据">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Condensed:wght@700;800&family=Instrument+Sans:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&display=swap">
+<style>
+/* VOICE: 给没参与过项目的同事看的一页汇报：客观陈述，结论先说，用大白话，不用内部代号，每个计划都写依据。
+   IDEA: 五个问题依次回答：做什么、怎么做、我们做了什么、这周怎么一步步收敛、下一步做什么以及为什么。
+   PICTURE: 顶部一句结论加四个数字；技术路线是一排六步；本周收敛是一条带门槛线的时间线。
+   COLOUR and TYPE: 白底黑字，朱红 #ff4a1c 只标结论数字、门槛线和卡点；数字 Sofia Sans Condensed，正文 Noto Sans SC。
+   LAYOUT: 单列，最宽 980px；手机上六步两两一行，时间线和计划依次往下。 */
+:root {
+  --bg: #ffffff; --ink: #111111; --muted: #5c5c5c; --line: #e3e3e3; --soft: #f5f5f3;
+  --accent: #ff4a1c; --accent-soft: #fff0ea; --ok: #1d7a4a; --ok-soft: #e6f3ec;
+  --font-num: "Sofia Sans Condensed", "Instrument Sans", system-ui, sans-serif;
+  --font-body: "Noto Sans SC", "Instrument Sans", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121212; --ink: #f0f0f0; --muted: #a6a6a6; --line: #2e2e2e; --soft: #1c1c1c;
+    --accent: #ff6a43; --accent-soft: #34170f; --ok: #5cc48c; --ok-soft: #13291d; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121212; --ink: #f0f0f0; --muted: #a6a6a6; --line: #2e2e2e; --soft: #1c1c1c;
+  --accent: #ff6a43; --accent-soft: #34170f; --ok: #5cc48c; --ok-soft: #13291d; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 16px; line-height: 1.7; }
+main { max-width: 980px; margin: 0 auto; padding: 40px max(20px, env(safe-area-inset-left, 0px)) 64px; display: flex; flex-direction: column; gap: 44px; }
+h1, h2, h3, p { margin: 0; }
+a { color: inherit; text-underline-offset: 3px; }
+b { font-weight: 700; }
+.muted { color: var(--muted); }
+
+header .meta { color: var(--muted); font-size: .85rem; letter-spacing: .03em; }
+header h1 { font-size: clamp(1.5rem, 3.6vw, 2.2rem); line-height: 1.35; font-weight: 700; margin-top: 8px; text-wrap: balance; }
+header .sub { margin-top: 12px; max-width: 48em; }
+header .sub + .sub { margin-top: 6px; color: var(--muted); }
+
+.figures { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 3px solid var(--ink); }
+.fig { padding: 14px 16px 4px 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fig + .fig { padding-left: 16px; border-left: 1px solid var(--line); }
+.fig .k { font-size: .82rem; color: var(--muted); }
+.fig .v { font-family: var(--font-num); font-weight: 800; font-size: clamp(2.2rem, 5vw, 3rem); line-height: 1.05; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fig .v small { font-size: .45em; font-weight: 700; color: var(--muted); margin-left: 2px; }
+.fig.hot .v { color: var(--accent); }
+.fig .d { font-size: .8rem; color: var(--muted); line-height: 1.5; }
+
+section h2 { font-size: 1.25rem; display: flex; align-items: baseline; gap: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--ink); margin-bottom: 4px; }
+section h2 .n { font-family: var(--font-num); font-weight: 800; color: var(--accent); font-size: 1.5rem; }
+section h2 .hint { font-size: .82rem; font-weight: 400; color: var(--muted); margin-left: auto; }
+section > .lead { margin: 12px 0 4px; max-width: 50em; }
+ol, ul { list-style: none; margin: 0; padding: 0; }
+
+/* technical route: six steps in reading order */
+.route { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-top: 14px; counter-reset: step; }
+.route li { background: var(--soft); border-top: 3px solid var(--ink); padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 4px; min-width: 0; position: relative; }
+.route li::before { counter-increment: step; content: counter(step); font-family: var(--font-num); font-weight: 800; font-size: 1.1rem; color: var(--muted); }
+.route b { font-size: .98rem; }
+.route span { font-size: .82rem; color: var(--muted); line-height: 1.55; }
+.route li.hot { border-top-color: var(--accent); }
+.constraints { margin-top: 12px; font-size: .88rem; color: var(--muted); display: grid; gap: 4px; }
+.constraints b { color: var(--ink); font-weight: 500; }
+
+/* generic rows */
+.item { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.item p { grid-column: 1 / -1; color: var(--muted); font-size: .9rem; line-height: 1.7; }
+.item p strong { color: var(--ink); font-weight: 500; }
+.tag { font-size: .76rem; font-weight: 500; padding: 1px 10px; border-radius: 999px; white-space: nowrap; align-self: start; background: var(--soft); color: var(--muted); }
+.tag.ok { background: var(--ok-soft); color: var(--ok); }
+.tag.hot { background: var(--accent-soft); color: var(--accent); }
+.num { font-family: var(--font-num); font-weight: 800; font-size: 1.15em; font-variant-numeric: tabular-nums; }
+
+/* contributions: evidence number on the right */
+.contrib .item { grid-template-columns: 1fr 9.5em; }
+.contrib .ev { text-align: right; font-family: var(--font-num); font-weight: 800; font-size: 1.5rem; line-height: 1.15; }
+.contrib .ev small { display: block; font-family: var(--font-body); font-weight: 400; font-size: .72rem; color: var(--muted); line-height: 1.4; }
+
+/* convergence timeline: each step carries the E2 lower bound range on a 0.6–1.0 scale */
+.steps { margin-top: 10px; }
+.step { display: grid; grid-template-columns: 3.2em 1fr 13em; gap: 4px 16px; padding: 14px 0; border-bottom: 1px solid var(--line); align-items: start; }
+.step .no { font-family: var(--font-num); font-weight: 800; font-size: 1.4rem; color: var(--muted); line-height: 1.3; }
+.step .what b { display: block; }
+.step .what p { color: var(--muted); font-size: .9rem; line-height: 1.7; margin-top: 2px; }
+.scale { display: flex; flex-direction: column; gap: 4px; padding-top: 4px; }
+.scale .lbl { font-family: var(--font-num); font-weight: 800; font-size: 1.25rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.scale .lbl small { font-family: var(--font-body); font-weight: 400; font-size: .72rem; color: var(--muted); margin-left: 4px; }
+.track { position: relative; height: 10px; background: var(--soft); border-radius: 2px; }
+.track .rng { position: absolute; top: 0; bottom: 0; background: var(--ink); border-radius: 2px; min-width: 4px; }
+.track .gate { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--accent); }
+.step.pass .lbl { color: var(--ok); }
+.step.pass .track .rng { background: var(--ok); }
+.step.fail .lbl { color: var(--accent); }
+.step.fail .track .rng { background: var(--accent); }
+.scale .ticks { display: flex; justify-content: space-between; font-size: .68rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fx { display: grid; grid-template-columns: 3em 1fr; gap: 3px 8px; margin-top: 6px; font-size: .9rem; line-height: 1.7; color: var(--muted); }
+.fx dt { color: var(--ink); font-weight: 500; }
+.fx dd { margin: 0; }
+.fx dd strong { color: var(--ink); font-weight: 500; }
+.mini { border-collapse: collapse; margin-top: 6px; font-size: .84rem; width: 100%; max-width: 34em; }
+.mini th, .mini td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); font-weight: 400; }
+.mini th { color: var(--muted); font-size: .78rem; }
+.mini td.r, .mini th.r { text-align: right; font-variant-numeric: tabular-nums; }
+.mini tr.pick td { color: var(--ink); font-weight: 700; }
+.basis { margin-top: 12px; font-size: .88rem; color: var(--muted); max-width: 52em; }
+.takeaway { margin-top: 14px; background: var(--soft); padding: 12px 16px; font-size: .92rem; border-left: 3px solid var(--ink); }
+
+/* blockers */
+.blockers .item > b::before { content: ""; display: inline-block; width: 8px; height: 8px; background: var(--accent); margin-right: 10px; vertical-align: middle; }
+
+/* plan: what + why */
+.plan .item { grid-template-columns: 2.2em 1fr auto; }
+.plan .stepno { font-family: var(--font-num); font-weight: 800; font-size: 1.3rem; line-height: 1.4; color: var(--muted); }
+.plan .item.now .stepno { color: var(--accent); }
+.plan .item p { grid-column: 2 / -1; }
+.plan .why { display: block; margin-top: 4px; padding-left: 10px; border-left: 2px solid var(--line); }
+.plan .why::before { content: "依据："; color: var(--ink); font-weight: 500; }
+
+
+footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--line); padding-top: 14px; line-height: 1.7; }
+
+@media (max-width: 760px) {
+  .fx { grid-template-columns: 1fr; }
+  .fx dt { margin-top: 4px; }
+  .route { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .step { grid-template-columns: 2.4em 1fr; }
+  .step .scale { grid-column: 2; }
+}
+@media (max-width: 680px) {
+  main { padding-top: 28px; gap: 36px; }
+  .figures { grid-template-columns: 1fr 1fr; }
+  .fig .v { font-size: 2.1rem; }
+  .fig:nth-child(3) { padding-left: 0; border-left: 0; }
+  .fig:nth-child(n+3) { border-top: 1px solid var(--line); }
+  section h2 .hint { display: none; }
+  .contrib .item { grid-template-columns: 1fr; }
+  .contrib .ev { text-align: left; }
+}
+@media (max-width: 480px) {
+  .fig .v { font-size: 1.75rem; }
+}
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <p class="meta">相册「回忆 / 精选」· 离线实验进度 · 更新于 2026-12-08</p>
+  <h1>这周把“推得对”从 0.66 修到 0.83 以上，过了 0.80 的门槛；剩下的错主要出在看图模型认错东西</h1>
+  <p class="sub"><b>项目在做什么：</b>相册每天从家里的照片中挑 1–3 段值得回看的“故事”（比如往年今天、一次出游、一个周末的聚会），配好照片、封面和一句标题，推给用户。全部在家里的 NAS 上运行，照片不出家门。</p>
+  <p class="sub">现在处在“离线实验”阶段：先用公开数据和同事自愿上传的照片把整条流程调好、量好，再提交到产品仓库。</p>
+</header>
+
+<div class="figures" role="list" aria-label="关键数字">
+  <div class="fig hot" role="listitem"><span class="k">推得对的比例（保守估计）</span><span class="v">0.83<small>–0.87</small></span><span class="d">12-07（周一）是 0.66；门槛 0.80</span></div>
+  <div class="fig" role="listitem"><span class="k">已复看的照片库</span><span class="v">21<small>/23</small></span><span class="d">改完后重新评审，23 个故事 21 个没问题</span></div>
+  <div class="fig" role="listitem"><span class="k">喜欢程度</span><span class="v">4.87<small>/5</small></span><span class="d">同一个照片库 23 个故事的平均打分</span></div>
+  <div class="fig" role="listitem"><span class="k">离线实验</span><span class="v">6<small>/8 阶段</small></span><span class="d">还差：评审收尾、真机测开销</span></div>
+</div>
+
+<section aria-labelledby="h-route">
+  <h2 id="h-route"><span class="n">01</span>技术路线<span class="hint">把“回忆”当推荐系统来做</span></h2>
+  <p class="lead">每天对每个用户跑一遍下面六步。和电商推荐的区别是：候选不是商品，是“一段照片”；推得对不对，只有拍照的人自己能判断。</p>
+  <ol class="route">
+    <li><b>找候选</b><span>按时间（往年今天、某天的活动）、地点（出游）、人物、主题找出可能成为故事的照片段</span></li>
+    <li><b>过滤</b><span>去掉截图、文档、敏感照片；连拍只留最好的一张</span></li>
+    <li><b>打分</b><span>每张照片算“在这次活动里有多重要”，再算整段故事值不值得推</span></li>
+    <li class="hot"><b>挑照片</b><span>每个故事挑 6–20 张：分高、彼此不重复、覆盖整段时间</span></li>
+    <li class="hot"><b>写标题</b><span>先让小模型描述照片，再根据描述写标题，最后核对有没有写照片里没有的东西</span></li>
+    <li class="hot"><b>评估</b><span>请拍照的人判断“推得对不对、喜不喜欢”；同时量每天运行的耗时和内存</span></li>
+  </ol>
+  <div class="constraints">
+    <p><b>硬约束：</b>NAS 只有 4 核 CPU、8 GB 内存；每天这一遍要在 5 分钟内跑完，载入模型后还要留 1 GB 以上内存给别的服务。</p>
+    <p><b>所以尽量复用：</b>照片的特征直接用相册“以图搜图”已经算好的图像向量；写标题用文字识别已经在用的小模型（Qwen3.5-4B）。不为回忆单独再加大模型。</p>
+    <p class="muted">本周的改动集中在红线标出的后三步。</p>
+  </div>
+</section>
+
+<section class="contrib" aria-labelledby="h-contrib">
+  <h2 id="h-contrib"><span class="n">02</span>我们的贡献<span class="hint">每条都有实验数字</span></h2>
+  <ul>
+    <li class="item"><div><b>挑照片看“重要”，不看“好看”</b><p>在已有的图像向量上训了一个很小的模型，预测一张照片在这次活动里有多重要。比较了 12 个现成的美学、画质模型，都不如它，叠加上去也不再涨分。上线只多一个 7.5 KB 的权重文件。</p></div>
+      <span class="ev">0.69 <small>与人工挑选的一致度；现成美学分 0.56，随机 0.51</small></span></li>
+    <li class="item"><div><b>一年里同一批照片不会推两次</b><p>把“今天”拨到一年的每一天跑完整流程，才发现很多活动先在平常某天推过，周年又以“往年今天”的形式带着同样的照片回来。加了跨天去重。</p></div>
+      <span class="ev">35% → 0 <small>“往年今天”重复早先照片的比例</small></span></li>
+    <li class="item"><div><b>标题先看图再写，再核对</b><p>只给日期和地点，模型大多会编。先描述照片再写，再规定“全家”“夜里”这类词只能来自照片描述，属实率过了门槛。</p></div>
+      <span class="ev">87/90 <small>新抽 90 个故事的标题属实</small></span></li>
+    <li class="item"><div><b>评审从严，数字往低处报</b><p>评审时点了“对”、却又指出了具体问题（比如照片重复）的，也算错。样本只有几十到一百个，所以每个比例都报“有 95% 把握不低于多少”的那个数，而不是直接相除。这样问题暴露得更早。</p></div>
+      <span class="ev">104 → 78 <small>同一批 106 个故事：只看点选 vs 算上指出的问题</small></span></li>
+    <li class="item"><div><b>NAS 跑得动，不靠向量库每天重算</b><p>每张照片入库时把分数算好存下来，每天只读数字和当天几百张候选。和“每天让向量库对全库重算”比，结果一样，快几十倍。</p></div>
+      <span class="ev">4 秒 <small>4.7 万张照片每天这一遍（不含模型），门槛 5 分钟</small></span></li>
+  </ul>
+</section>
+
+<section aria-labelledby="h-week">
+  <h2 id="h-week"><span class="n">03</span>这周怎么一步步收敛的<span class="hint">右侧刻度：“推得对”的比例，红线是 0.80 门槛</span></h2>
+  <p class="lead">起点是一轮正式评审：7 个照片库共推出 106 个故事，每个照片库由拍照的人自己评“推得对不对、喜不喜欢”，门槛只看前者。之后每一步只改一类问题，改完用已有评审结果重算，不再组织新一轮多人评审。</p>
+  <p class="basis">比例都往低处报：样本只有一百个左右，直接相除可能只是运气好，所以报“有 95% 把握不低于多少”。给区间时，低的一头只算确定修好的，高的一头加上大概率修好的。</p>
+  <ol class="steps">
+    <li class="step fail"><span class="no">1</span>
+      <div class="what"><b>算上评审指出的问题，没过</b>
+        <dl class="fx">
+          <dt>发现</dt><dd>106 个里点“对”的有 104 个，但很多人点了“对”又勾了具体问题（混进截图、照片重复、写错字）。用户能忍，不代表产品该这样，所以这些都算错，真正没问题的是 78 个。</dd>
+          <dt>做法</dt><dd>先不改，把 28 个错分类：<strong>一天里不同场景拼在一起 11 个、标题写错 7 个、照片近似重复 6 个、照片质量差 4 个</strong>。只按“能不能用规则稳定修掉”排优先级：前三类能；质量差的几张，美学分和清晰度都区分不出来，先放下。</dd>
+        </dl></div>
+      <div class="scale"><span class="lbl">0.66<small>12-07</small></span><div class="track"><span class="rng" style="left:15%;width:1%"></span><span class="gate" style="left:50%"></span></div></div></li>
+    <li class="step pass"><span class="no">2</span>
+      <div class="what"><b>三条规则对三类错，加上新标题</b>
+        <dl class="fx">
+          <dt>做法</dt><dd><strong>场景拼凑：</strong>“往年今天”原来把一整天的照片放在一起，上班、吃饭、聚会会混成一个故事。改成按 3 小时间隔切段，只留最好的一段，不足 3 张就不推、也不从别的段凑。按画面内容切也试过，没有明显更好、规则更复杂，只留作备选。<br><strong>截图：</strong>PNG 一律当截图，文档类照片过线就拦；会误拦一些，代价只是故事少一张。<br><strong>重复：</strong>同一故事里任意两张相似度不超过 0.95。同时改了一轮标题规则。</dd>
+          <dt>结果</dt><dd>一个照片库的 23 个故事重新评审，22 个没问题。其余 6 个照片库按原评审推算：照片没变的沿用原判断，不再推的移出分母，照片变了的看当时指出的问题是否已被去掉。第一次越过门槛。</dd>
+        </dl></div>
+      <div class="scale"><span class="lbl">0.84–0.88<small>上午</small></span><div class="track"><span class="rng" style="left:59.75%;width:10.25%"></span><span class="gate" style="left:50%"></span></div></div></li>
+    <li class="step pass"><span class="no">3</span>
+      <div class="what"><b>发现估算在“自己考自己”，主动往下修</b>
+        <dl class="fx">
+          <dt>发现</dt><dd>推算“重复修好了没有”时，用的正是修复用的那条 0.95 线，等于自己出题、自己判卷，永远判自己对。</dd>
+          <dt>做法</dt><dd>换成独立的检查：几种不同度量里，任何一种认为是近似重复的照片对，修复后都必须拆开。</dd>
+          <dt>结果</dt><dd>有 2 个重复其实还在，两对照片相似度 0.945 和 0.949，刚好卡在线下。数字往下修。检查用的尺子不能和修的尺子是同一把。</dd>
+        </dl></div>
+      <div class="scale"><span class="lbl">0.83–0.87<small>改正后</small></span><div class="track"><span class="rng" style="left:56.5%;width:10%"></span><span class="gate" style="left:50%"></span></div></div></li>
+    <li class="step pass"><span class="no">4</span>
+      <div class="what"><b>重复按构图判断：对比模型和构图方法，选了构图哈希</b>
+        <dl class="fx">
+          <dt>发现</dt><dd>现有图像向量衡量的是“内容像不像”，评审说的重复是“同一个镜头拍了两张”，即构图一样，两者不是一回事。</dd>
+          <dt>做法</dt><dd>对比 3 个开源模型和 2 种不用模型的构图度量，看两件事：评审标过的 7 个重复抓到几个，顺带改动几个本来没问题的故事。
+            <table class="mini"><thead><tr><th>方法</th><th class="r">7 个重复抓到</th><th class="r">误动其他故事</th></tr></thead><tbody>
+              <tr><td>现有图像向量</td><td class="r">4</td><td class="r">10</td></tr>
+              <tr><td>DINOv2 / SSCD / LPIPS（开源模型）</td><td class="r">7</td><td class="r">15–22</td></tr>
+              <tr><td>明暗布局对比（不用模型）</td><td class="r">7</td><td class="r">14</td></tr>
+              <tr class="pick"><td>构图哈希（不用模型）</td><td class="r">7</td><td class="r">7</td></tr>
+            </tbody></table>
+            构图哈希把照片缩成 8×8 的明暗轮廓再比较，对构图一样很敏感；分数线用之前人工标好的连拍照片对来定，没有照着这次评审调。</dd>
+          <dt>结果</dt><dd>接进流程。公开数据一年模拟里“往年今天”只从 675 个变成 671 个，几乎没有副作用；换了照片的 6 个故事重新评审，全部没问题。</dd>
+        </dl></div>
+      <div class="scale"><span class="lbl">0.85–0.90<small>中午</small></span><div class="track"><span class="rng" style="left:63.25%;width:10.5%"></span><span class="gate" style="left:50%"></span></div></div></li>
+    <li class="step pass"><span class="no">5</span>
+      <div class="what"><b>标题逐条直接修，又发现 2 个新错</b>
+        <dl class="fx">
+          <dt>做法</dt><dd>原来模型标题没通过核对就退回固定模板（只有日期和地点），不会错但没内容，打分最低的 3 个故事都是模板标题。改成发现问题直接修，模板标题从 11 个降到 4 个。</dd>
+          <dt>发现</dt><dd>复看改过的 4 个，有 2 个错：照片背景被认成机场，店招上的“干锅”被认成“千锅”。标题流程是“模型先描述照片 → 按描述写标题 → 核对标题有没有超出描述”，描述本身错了，核对发现不了。</dd>
+        </dl></div>
+      <div class="scale"><span class="lbl">0.83–0.87<small>下午，当前</small></span><div class="track"><span class="rng" style="left:56.5%;width:10%"></span><span class="gate" style="left:50%"></span></div>
+        <div class="ticks"><span>0.6</span><span>0.8</span><span>1.0</span></div></div></li>
+  </ol>
+  <p class="takeaway"><b>结论：</b>数字两次往下走，一次是纠正自己的估算，一次是复看发现新错，报出来的数宁可低也要真。照片层面的三类错（场景拼凑、截图、重复）已经能用规则稳定去掉；剩下的错集中在标题，源头是看图模型，继续加文字规则收效有限，所以下一步换思路（见 05）。代价：一年模拟里“往年今天”的故事从 844 个降到 675 个（约 −20%），全部故事少约 13%，换来更少的错。</p>
+</section>
+
+<section class="blockers" aria-labelledby="h-block">
+  <h2 id="h-block"><span class="n">04</span>卡点<span class="hint">规则修不动、要换办法的</span></h2>
+  <ul>
+    <li class="item"><b>看图模型认错，标题跟着错</b><span class="tag hot">主要卡点</span>
+      <p>标题是根据照片描述写的。描述本身错了（认错地方、认错字），后面的核对环节发现不了。标题里写的具体东西越多，越容易踩中。</p></li>
+    <li class="item"><b>模板标题没人喜欢</b><span class="tag hot">体验</span>
+      <p>模型写的标题没通过核对，就退回“某年某月的周末”这类固定句式。越安全越无聊。评审反馈也反复指出：标题在罗列细节，缺一条主线。</p></li>
+    <li class="item"><b>同事库里的数字只有估算</b><span class="tag">已接受</span>
+      <p>不再组织新一轮多人评审，所以只有一个照片库的 23 个故事是重新评过的，另外 70 个是按原评审结果推算的。最终报告会把实测和推算分开写。</p></li>
+    <li class="item"><b>照片质量差还没有能用的信号</b><span class="tag">暂放</span>
+      <p>评审标了 4 次“照片质量差”。美学分、清晰度都区分不出这几张，先不设硬性门槛，交给排序往后放。</p></li>
+  </ul>
+</section>
+
+<section class="plan" aria-labelledby="h-plan">
+  <h2 id="h-plan"><span class="n">05</span>接下来做什么，为什么<span class="hint">按顺序</span></h2>
+  <ol>
+    <li class="item now"><span class="stepno">1</span><b>标题改成“先定主线，再写一句话”</b><span class="tag hot">进行中</span>
+      <p>先从照片描述里归纳出这个故事的一条主线（比如“周末和朋友聚餐”），再围绕它写标题，少写店名、地标这类模型拿不准的细节。验收看两个数：标题属实的个数、退回模板的个数。
+      <span class="why">剩下的 2 个错都出在具体细节上；打分最低的 3 个故事都是模板标题；评审反复要求“要有主线”。一个改动同时对着这三点。</span></p></li>
+    <li class="item"><span class="stepno">2</span><b>只复看标题变了的故事，然后出最终数</b><span class="tag">等新标题</span>
+      <p>不重看全部，只看这一轮标题有变化的几个；看完重算“推得对”，写进验收报告，实测和推算分开列。
+      <span class="why">门槛要用实测说话；能重新评审的只有一个照片库；只看变了的，工作量最小。</span></p></li>
+    <li class="item"><span class="stepno">3</span><b>在实验 NAS 上实测每天的开销</b><span class="tag">等机器</span>
+      <p>实验 NAS 是和产品同款的 4 核 8 GB 测试机。量每天这一遍的耗时，以及载入模型后还剩多少内存。测量办法要另定：评测数据和缓存不能拷到 NAS 上。
+      <span class="why">耗时只在开发机上测过（4.7 万张约 4 秒，看量级没问题）；“载入模型后剩 1 GB”这条门槛只能在真机上量，是离线实验 8 个阶段里最后一个没做的。</span></p></li>
+    <li class="item"><span class="stepno">4</span><b>之后：补上“空白天”和产品默认值</b><span class="tag">待排</span>
+      <p>一是“往年今天”支持多个年份，并加上每周、每月、每季度的回顾；二是用不标版本的对比评审，决定出游识别换不换新版；三是确认推送的默认设置（推送时段、每周几条、公共屏不出人脸等）。
+      <span class="why">一年模拟里，一个用户中位数有 309 天没有任何故事，周期回顾能补上这些天；出游识别新旧两版的取舍、推送默认值，都要先评审或确认才能定。</span></p></li>
+  </ol>
+</section>
+
+
+<footer>方法和完整数据见<a href="photo-memories-offline-experiment.md">离线实验报告</a>和<a href="../specs/photo-memories.md">方案文档</a>。代码在 ai/eval/memories_*.py，只在开发机上跑，不进产品。同事的照片只在本地使用，本页不含任何人名、地点或照片。</footer>
+
+</main>
+</body>
+</html>
