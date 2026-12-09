@@ -8,6 +8,7 @@ import { listUsers } from "../settings/api";
 import { Modal } from "../ui/modal";
 import { addMember, listMembers, removeMember, type WorkspaceMemberAccount } from "./api";
 import type { Kit } from "./kit";
+import { Failed } from "./parts";
 import styles from "./workspace.module.css";
 
 const membersKey = ["workspace", "members"] as const;
@@ -30,7 +31,7 @@ export function Members({
   const queries = useQueryClient();
   const members = useQuery({ queryKey: membersKey, queryFn: ({ signal }) => listMembers(signal) });
   // Roles come from the accounts list, which administrators read.
-  const users = useQuery({ queryKey: ["workspace", "users"], queryFn: listUsers });
+  const users = useQuery({ queryKey: ["workspace", "users"], queryFn: ({ signal }) => listUsers(signal) });
   const admins = new Set(users.data?.filter((user) => user.role === "admin").map((user) => user.id));
   const change = useMutation({
     mutationFn: ({ account, member }: { account: WorkspaceMemberAccount; member: boolean }) =>
@@ -45,11 +46,16 @@ export function Members({
   });
   return (
     <Modal title="成员" container={container} onClose={onClose}>
-      {members.isError ? (
-        <p className={styles.wsError} role="alert">
-          {errorText(members.error, "workspace")}
-        </p>
-      ) : !members.data ? (
+      {members.isError || users.isError ? (
+        <Failed
+          error={members.isError ? members.error : users.error}
+          retrying={(members.isError && members.isFetching) || (users.isError && users.isFetching)}
+          onRetry={() => {
+            if (members.isError) void members.refetch();
+            if (users.isError) void users.refetch();
+          }}
+        />
+      ) : !members.data || !users.data ? (
         <span className="loader" role="status" aria-label="正在读取成员" />
       ) : (
         <ul className={styles.wsMembers} aria-label="可以使用共享工作区的成员">
