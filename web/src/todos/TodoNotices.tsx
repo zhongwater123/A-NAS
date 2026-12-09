@@ -65,7 +65,7 @@ export function TodoNotices({
       more={more > 0 ? `另有 ${more} 件` : undefined}
       action={
         shown.length > 0
-          ? // A refusal puts the reminders back when they are read again; the notice says nothing more.
+          ? // A refusal puts the reminders back so they can be acknowledged again.
             { label: "知道了", onClick: () => acknowledge.mutate(shown.map((line) => line.key)) }
           : undefined
       }
