@@ -272,10 +272,12 @@ class ValidateTest(unittest.TestCase):
         plan = {"title": "云溪小馆", "subtitle": "", "segments": [
             {"photos": ["p1"], "line": "桌上一碗馄饨配勺子", "weight": 3},
             {"photos": ["p2"], "line": "筷子和一锅热汤", "weight": 3},
-            {"photos": ["p3"], "line": "桌上一盘饺子，配着一双筷子", "weight": 3}]}
+            {"photos": ["p3"], "line": "桌上一盘饺子，配着一双筷子", "weight": 3},
+            {"photos": ["p4"], "line": "有人用勺子舀起一碗粥", "weight": 3},
+            {"photos": ["p5"], "line": "筷子夹着青菜", "weight": 3}]}
         fixed, notes = titles.fix_utensils(plan)
-        self.assertEqual([s["line"] for s in fixed["segments"]], ["桌上一碗馄饨", "一锅热汤", "桌上一盘饺子"])
-        self.assertEqual(len(notes), 3)
+        self.assertEqual([s["line"] for s in fixed["segments"]], ["桌上一碗馄饨", "一锅热汤", "桌上一盘饺子", "有人舀起一碗粥", "青菜"])
+        self.assertEqual(len(notes), 5)
         self.assertEqual(titles.utensil_problems("勺子里的汤"), ["“勺子”是餐具；写吃的是什么（面、火锅），不写勺子筷子这些餐具"])
         self.assertEqual(titles.utensil_problems("一碗面"), [])
         plan = good_plan()

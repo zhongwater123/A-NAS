@@ -996,11 +996,18 @@ UTENSILS = re.compile(UTENSIL)
 UTENSIL_TAIL = re.compile(r"[，,、]?(?:配有|配着|配上|配|摆着|放着|附带|附|带着|带|加上|加|和|与|及)"
                           r"(?:[一两几]?[把双副只个套])?" + UTENSIL)
 UTENSIL_HEAD = re.compile(UTENSIL + r"(?:和|与|及|、)")
+# "用筷子夹起一块饼" / "筷子夹着菜": the food stays ("夹起一块饼", "菜").
+UTENSIL_HELD = re.compile(r"(?:用|拿着|握着|手持|手拿)(?:[一两]?[把双副只])?" + UTENSIL)
+UTENSIL_ACT = re.compile(r"^" + UTENSIL + r"(?:夹着|夹起|盛着|舀起|舀着|挑起)")
 
 
 def fix_utensils(plan):
     """"一碗馄饨配勺子" becomes "一碗馄饨"; a utensil left anywhere else is a problem for validate."""
-    return each_text(plan, lambda text: UTENSIL_HEAD.sub("", UTENSIL_TAIL.sub("", text)), "去掉{field}里的餐具")
+    def fix(text):
+        for pattern in (UTENSIL_TAIL, UTENSIL_HEAD, UTENSIL_HELD, UTENSIL_ACT):
+            text = pattern.sub("", text)
+        return text
+    return each_text(plan, fix, "去掉{field}里的餐具")
 
 
 def utensil_problems(text):
