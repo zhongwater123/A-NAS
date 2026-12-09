@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -150,7 +151,7 @@ func TestShareListPagesKeepOrderAndRecipientViews(t *testing.T) {
 			{2, 2, 4, "4"},
 			{4, 4, 5, ""},
 			{5, 5, 5, ""},
-			{1 << 62, 5, 5, ""},
+			{math.MaxInt64, 5, 5, ""},
 		} {
 			w := request(h, user, "GET", fmt.Sprintf("%s?direction=%s&offset=%d&limit=2", PathPrefix, direction, tc.offset), "")
 			var page struct {

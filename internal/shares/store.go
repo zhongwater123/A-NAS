@@ -679,10 +679,12 @@ func (s *Store) listPage(ctx context.Context, u User, direction string, offset i
 		}
 		return strings.Compare(a.Share.ID, b.Share.ID)
 	})
-	start, end := int(min(offset, int64(len(records)))), len(records)
-	next := 0
-	if limit > 0 && limit < end-start {
-		end = start + limit
+	// Keep offsets as int64, including on builds where int is narrower.
+	end := int64(len(records))
+	start := min(offset, end)
+	next := int64(0)
+	if limit > 0 && int64(limit) < end-start {
+		end = start + int64(limit)
 		next = end
 	}
 	items := make([]Share, 0, end-start)
