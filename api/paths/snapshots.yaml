@@ -4,6 +4,7 @@
     parameters: [{ $ref: "../components/files.yaml#/parameters/SpaceID" }]
     responses:
       "200": { description: Snapshots, content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/snapshots.yaml#/schemas/Snapshot" } } } } } } }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
   post:
     operationId: createSnapshot
     parameters: [{ $ref: "../components/files.yaml#/parameters/SpaceID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
@@ -11,6 +12,7 @@
     responses:
       "201": { description: Snapshot created, content: { application/json: { schema: { $ref: "../components/snapshots.yaml#/schemas/Snapshot" } } } }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/spaces/{spaceId}/snapshot-schedule:
   get:
     operationId: getSnapshotSchedule

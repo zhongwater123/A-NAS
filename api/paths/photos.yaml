@@ -490,6 +490,7 @@
       "415": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "507": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/libraries/{libraryId}/live-videos:
   post:
     operationId: attachLivePhotoVideo

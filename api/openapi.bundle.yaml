@@ -1442,6 +1442,8 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Snapshot'
+        '403':
+          $ref: '#/components/responses/ProductError'
     post:
       operationId: createSnapshot
       parameters:
@@ -1467,6 +1469,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Snapshot'
         '403':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
   /api/v1/spaces/{spaceId}/snapshot-schedule:
     get:
@@ -5026,6 +5030,7 @@ paths:
     post:
       operationId: createMontageProject
       summary: Make a project of videos the caller can see, registering the photo library's grant for them. The same requestKey again returns the same project (200), waiting for that request while it runs; the key of another request is a conflict. No videos is refused, never all of them (validation_failed); more than 500 is too_many_assets. A video that is missing, hidden, in the trash or not a video answers assets_unavailable alike
+      description: Answers 404 while the montage center is switched off.
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
       requestBody:
@@ -5063,6 +5068,8 @@ paths:
         '400':
           $ref: '#/components/responses/ProductError'
         '401':
+          $ref: '#/components/responses/ProductError'
+        '404':
           $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
@@ -5348,6 +5355,7 @@ paths:
     get:
       operationId: listMontageNotices
       summary: 'The desktop''s notices of the caller''s jobs: waiting for VNAS to plan them (with why, when there is a reason), being planned by a round of VNAS, needing the member, and films saved or jobs failed in the last day'
+      description: Answers 404 while the montage center is switched off.
       responses:
         '200':
           description: The notices, newest first
@@ -5355,6 +5363,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MontageNotices'
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/montage/projects/{projectId}/song:
     put:
       operationId: putMontageSong
@@ -6191,6 +6201,7 @@ paths:
     post:
       operationId: createScoringBatch
       summary: Start importing a folder as a new batch
+      description: The JSON request body is limited to 64 KiB.
       x-anas-posture: admin
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
@@ -6210,6 +6221,8 @@ paths:
         '400':
           $ref: '#/components/responses/ProductError'
         '403':
+          $ref: '#/components/responses/ProductError'
+        '413':
           $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
@@ -7766,6 +7779,8 @@ paths:
         '422':
           $ref: '#/components/responses/ProductError'
         '503':
+          $ref: '#/components/responses/ProductError'
+        '507':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/libraries/{libraryId}/live-videos:
     post:
@@ -9606,6 +9621,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/MusicPlaylist'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
   /api/v1/apps:
     get:

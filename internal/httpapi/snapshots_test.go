@@ -89,6 +89,8 @@ func TestBackupCenterAPIManagesSchedulesSearchesAndRestoresFolders(t *testing.T)
 		admin.call(request.method, request.path, request.body, http.StatusNotFound, nil)
 	}
 	member.call(http.MethodGet, "/api/v1/spaces/"+private.ID+"/snapshot-search?q=plan", nil, http.StatusForbidden, nil)
+	member.call(http.MethodGet, "/api/v1/spaces/"+private.ID+"/snapshots", nil, http.StatusForbidden, nil)
+	admin.call(http.MethodPost, "/api/v1/spaces/"+private.ID+"/snapshots", map[string]string{"name": " "}, http.StatusUnprocessableEntity, nil)
 
 	folder, err := fileService.CreateDirectory(ctx, adminSession.User, private.ID, "", "Docs")
 	if err != nil {

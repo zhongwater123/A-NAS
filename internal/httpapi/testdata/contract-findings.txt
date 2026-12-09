@@ -3,7 +3,3 @@
 # way. The list only gets shorter: a new one is put right in the contract or
 # in the answer, not added here, and one put right comes off
 # (docs/development/api-contract.md, 服务端的契约测试).
-GET /api/v1/montage/notices 404 undeclared status
-POST /api/v1/modules/scoring/admin/batches 413 undeclared status
-POST /api/v1/montage/projects 404 undeclared status
-POST /api/v1/music/playlists/{playlistId}/tracks 422 undeclared status

@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -247,15 +246,20 @@ func TestMontageCenterKeepsToTheContract(t *testing.T) {
 	off := checkedProduct(t, httpapi.ProductDependencies{
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: users, Logger: logger,
 	})
-	for _, path := range []string{"/api/v1/montage", "/api/v1/montage/projects"} {
-		request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+path, nil)
-		request.AddCookie(owner.cookie)
-		request.Header.Set("X-Forwarded-For", owner.forwardedFor)
-		recorder := httptest.NewRecorder()
-		off.ServeHTTP(recorder, request)
-		if recorder.Code != http.StatusNotFound {
-			t.Fatalf("switched off, %s: %d %s", path, recorder.Code, recorder.Body)
-		}
+	for _, call := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/v1/montage", ""},
+		{http.MethodGet, "/api/v1/montage/projects", ""},
+		{http.MethodGet, "/api/v1/montage/notices", ""},
+		{http.MethodPost, "/api/v1/montage/projects", `{"requestKey":"disabled","assetIds":["` + videos[0] + `"]}`},
+	} {
+		t.Run("disabled "+call.method+" "+call.path, func(t *testing.T) {
+			offClient := *owner
+			offClient.t, offClient.handler = t, off
+			got := offClient.do(call.method, call.path, call.body, nil, http.StatusNotFound)
+			if code := answerCode(got); code != "not_found" {
+				t.Errorf("switched off, %s %s: code = %q", call.method, call.path, code)
+			}
+		})
 	}
 }
 
