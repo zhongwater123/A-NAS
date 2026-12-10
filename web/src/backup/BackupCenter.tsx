@@ -152,6 +152,7 @@ export function BackupCenter({
   const [spaceId, setSpaceId] = useState("");
   const [focus, setFocus] = useState<string>();
   const [data, setData] = useState<Record<string, SpaceData>>({});
+  const scheduleWrites = useRef(new Map<string, number>());
   const [creating, setCreating] = useState<Space>();
   const [restores, setRestores] = useState<RestoreJob[]>([]);
   const [restored, setRestored] = useState(0);
@@ -192,13 +193,20 @@ export function BackupCenter({
   }, [spaceAttempt]);
 
   const loadSpace = useCallback(async (id: string) => {
+    const before = scheduleWrites.current.get(id);
     const [snapshots, schedule] = await Promise.allSettled([listSnapshots(id), getSchedule(id)]);
+    // A confirmed schedule save makes an earlier read's value or error
+    // stale for this space, but the separate snapshot list still applies.
+    const scheduleIsCurrent = scheduleWrites.current.get(id) === before;
     setData((current) => ({
       ...current,
       [id]: {
+        ...current[id],
         snapshots: snapshots.status === "fulfilled" ? snapshots.value : current[id]?.snapshots,
-        schedule: schedule.status === "fulfilled" ? schedule.value : current[id]?.schedule,
-        scheduleError: schedule.status === "rejected" ? messageOf(schedule.reason) : undefined,
+        ...(scheduleIsCurrent && {
+          schedule: schedule.status === "fulfilled" ? schedule.value : current[id]?.schedule,
+          scheduleError: schedule.status === "rejected" ? messageOf(schedule.reason) : undefined,
+        }),
         error: snapshots.status === "rejected" ? messageOf(snapshots.reason) : undefined,
         offline: snapshots.status === "rejected" && isVolumeOffline(snapshots.reason),
       },
@@ -235,6 +243,7 @@ export function BackupCenter({
     [data, isAdmin, userId],
   );
   const setSchedule = useCallback((schedule: SnapshotSchedule) => {
+    scheduleWrites.current.set(schedule.spaceId, (scheduleWrites.current.get(schedule.spaceId) ?? 0) + 1);
     setData((current) => ({
       ...current,
       [schedule.spaceId]: { ...current[schedule.spaceId], schedule, scheduleError: undefined },

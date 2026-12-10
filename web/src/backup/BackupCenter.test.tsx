@@ -559,6 +559,123 @@ describe("BackupCenter", () => {
     expect(within(sharedCard).getByText(/管理员尚未为共享空间开启定时快照/)).toBeTruthy();
   });
 
+  it.each([
+    { outcome: "saved enable, earlier value", enabled: true, readFailed: false, saveFailed: false },
+    { outcome: "saved disable, earlier read error", enabled: false, readFailed: true, saveFailed: false },
+    { outcome: "refused disable, earlier valid value", enabled: false, readFailed: false, saveFailed: true },
+  ])(
+    "keeps the authoritative schedule and accepts the other reads: $outcome",
+    async ({ enabled, readFailed, saveFailed }) => {
+      const initial = schedule(personal, { enabled: !enabled });
+      const earlier = saveFailed ? { ...initial, time: "04:00" } : initial;
+      const later = schedule(personal, { enabled: !enabled, time: "07:00" });
+      const earlierSnapshot = { ...manual, id: "snapshot:earlier-list", name: "之前刷新返回的新快照条目" };
+      const laterSnapshot = { ...manual, id: "snapshot:later-list", name: "保存后刷新返回的快照条目" };
+      let phase: "initial" | "earlier" | "later" = "initial";
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const earlierScheduleReads: string[] = [];
+      const earlierSnapshotReads: string[] = [];
+      const writes: Array<[string, boolean]> = [];
+      serve({ schedules: [initial, schedule(shared)] });
+      server.use(
+        http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ params, response }) => {
+          if (phase === "initial") return;
+          if (phase === "later") return response(200).json(later);
+          earlierScheduleReads.push(params.spaceId);
+          if (params.spaceId === shared.id) {
+            return response(200).json(schedule(shared, { enabled: true, time: "06:00" }));
+          }
+          if (readFailed) {
+            await pending;
+            return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
+          }
+          return response(200).json(earlier);
+        }),
+        http.get("/api/v1/spaces/{spaceId}/snapshots", async ({ params, response }) => {
+          if (phase === "initial") return;
+          if (phase === "later") return response(200).json({ items: [laterSnapshot] });
+          earlierSnapshotReads.push(params.spaceId);
+          // A quick schedule read may still wait for its paired snapshot list.
+          await pending;
+          return response(200).json({ items: [params.spaceId === personal.id ? earlierSnapshot : familyShot] });
+        }),
+        http.put("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ params, request, response }) => {
+          const settings = await request.json();
+          writes.push([params.spaceId, settings.enabled]);
+          if (saveFailed) return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
+          return response(200).json({ ...initial, ...settings, tiers: settings.tiers ?? initial.tiers });
+        }),
+      );
+      const user = userEvent.setup();
+      render(<BackupCenter userId={owner} isAdmin />);
+      try {
+        const initialSharedCard = await screen.findByRole("region", { name: "共享空间" });
+        expect(await within(initialSharedCard).findByText("未开启定时快照")).toBeVisible();
+        const nav = await screen.findByRole("navigation", { name: "备份中心导航" });
+        const navigate = (page: string) => user.click(within(nav).getByRole("button", { name: page }));
+        await navigate("快照");
+        const pickSpace = (name: string) => user.click(screen.getByRole("radio", { name }));
+        const refresh = () => user.click(screen.getByRole("button", { name: "刷新快照" }));
+        const list = () => screen.getByRole("listbox", { name: "快照列表" });
+        await within(list()).findByText(manual.name);
+
+        phase = "earlier";
+        await refresh();
+        await pickSpace("共享空间");
+        await refresh();
+        await waitFor(() => {
+          expect(earlierScheduleReads).toEqual([personal.id, shared.id]);
+          expect(earlierSnapshotReads).toEqual([personal.id, shared.id]);
+        });
+
+        await navigate("定时快照");
+        const card = await screen.findByRole("region", { name: "个人空间的定时快照" });
+        const toggle = within(card).getByRole("switch");
+        expect(toggle).toHaveAttribute("aria-checked", String(!enabled));
+        await user.click(toggle);
+        await user.click(within(card).getByRole("button", { name: "保存" }));
+        const successMessage = enabled ? "个人空间将每天 03:00拍摄快照" : "已关闭个人空间的定时快照";
+        await waitFor(() => expect(writes).toEqual([[personal.id, enabled]]));
+        if (saveFailed) {
+          await waitFor(() => expect(within(card).getByRole("button", { name: "保存" })).toBeEnabled());
+          expect(screen.queryByText(successMessage)).toBeNull();
+        } else {
+          expect(await screen.findByText(successMessage)).toBeVisible();
+        }
+
+        await navigate("快照");
+        await pickSpace("个人空间");
+        await act(async () => release());
+        expect(await within(list()).findByText(earlierSnapshot.name)).toBeVisible();
+        await navigate("概览");
+        const personalCard = await screen.findByRole("region", { name: "个人空间" });
+        const sharedCard = await screen.findByRole("region", { name: "共享空间" });
+        expect(await within(sharedCard).findByText("定时 · 每天 06:00")).toBeVisible();
+        expect(within(personalCard).queryByText(/无法读取定时快照设置/)).toBeNull();
+        expect(
+          within(personalCard).getByText(
+            saveFailed ? "定时 · 每天 04:00" : enabled ? "定时 · 每天 03:00" : "未开启定时快照",
+          ),
+        ).toBeVisible();
+
+        phase = "later";
+        await navigate("快照");
+        await refresh();
+        expect(await within(list()).findByText(laterSnapshot.name)).toBeVisible();
+        await navigate("定时快照");
+        expect(
+          within(await screen.findByRole("region", { name: "个人空间的定时快照" })).getByRole("switch"),
+        ).toHaveAttribute("aria-checked", String(!enabled));
+        expect(writes).toEqual([[personal.id, enabled]]);
+      } finally {
+        release();
+      }
+    },
+  );
+
   it("reaches far back with tiered retention, keeping fewer snapshots the older they are", async () => {
     const saved = serveSchedules([schedule(personal, { enabled: true }), schedule(shared)]);
     const user = userEvent.setup();
