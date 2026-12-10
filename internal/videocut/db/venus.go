@@ -501,12 +501,17 @@ type VenusAnalysingFile struct {
 // queued or generating, or added on the film page of one made (M7-4, #880),
 // whose analysis has not ended, project by project.
 func (c *conn) VenusAnalysing(ctx context.Context) ([]VenusAnalysingFile, error) {
+	return c.VenusProjectAnalysing(ctx, "")
+}
+
+// VenusProjectAnalysing narrows running analysis to projectID when supplied.
+func (c *conn) VenusProjectAnalysing(ctx context.Context, projectID string) ([]VenusAnalysingFile, error) {
 	rows, err := c.q.QueryContext(ctx, `SELECT p.id, p.grant_id, f.id, f.asset_id, f.object_id, f.analysis_retried, f.added_on_cut, COALESCE(NULLIF(f.analysis_started_at, ''), f.asset_added_at)
 		FROM venus_files f JOIN venus_projects p ON p.id = f.project_id
 		WHERE (p.state IN ('uploading', 'upload_interrupted', 'queued', 'generating')
 				OR f.added_on_cut AND p.state IN ('ready', 'exporting', 'exported')) AND p.grant_id <> ''
-			AND f.analysis = 'running' AND f.asset_id <> ''
-		ORDER BY p.id, f.position`)
+			AND f.analysis = 'running' AND f.asset_id <> '' AND (? = '' OR p.id = ?)
+		ORDER BY p.id, f.position`, projectID, projectID)
 	if err != nil {
 		return nil, err
 	}

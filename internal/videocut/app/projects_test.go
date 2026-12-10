@@ -58,6 +58,7 @@ type library struct {
 	// (#886); any other opens an empty file.
 	paths    map[string]string
 	measured func(string, time.Time) *photos.MontageAnalysisMetrics
+	windows  func(string, []photos.DescriptionWindow) *photos.MontageAnalysisMetrics
 	transfer map[string]*photos.GrantedTransfer
 }
 
@@ -88,6 +89,14 @@ func (l *library) LookupMeasured(ctx context.Context, grantID, assetID string, s
 		found[0].AnalysisMetrics = l.measured(assetID, since)
 	}
 	return found, nil
+}
+
+func (l *library) LookupDescriptionWindows(ctx context.Context, grantID, assetID string, windows []photos.DescriptionWindow) ([]photos.GrantedAsset, error) {
+	found, err := l.Lookup(ctx, grantID, []string{assetID})
+	if err == nil && len(found) == 1 && l.windows != nil {
+		found[0].AnalysisMetrics = l.windows(assetID, windows)
+	}
+	return found, err
 }
 
 func (l *library) LookupTransfer(_ context.Context, _, assetID string, _ photos.FileKey) (*photos.GrantedTransfer, error) {

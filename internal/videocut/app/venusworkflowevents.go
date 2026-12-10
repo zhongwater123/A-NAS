@@ -218,8 +218,14 @@ func (s *Store) recordUploadFile(ctx context.Context, tx *db.Tx, project *venusP
 			} else {
 				fields["transferSource"], fields["bytes"], fields["receiptId"] = "tus", *transfer.Bytes, transfer.ReceiptID
 			}
-		} else if !transfer.ImportedAt.IsZero() && transfer.ImportedAt.Before(project.row.Created) {
-			fields["transferSource"] = "album"
+		} else if transfer.CoverageFrom != nil && !transfer.ImportedAt.IsZero() {
+			first, err := tx.FirstVenusUploadStart(ctx, project.row.ID)
+			if err != nil {
+				return err
+			}
+			if !first.IsZero() && !first.Before(*transfer.CoverageFrom) && transfer.ImportedAt.Before(first) {
+				fields["transferSource"] = "album"
+			}
 		}
 	}
 	return writeWorkflowEvent(ctx, tx, project.row, "upload.file", fields, s.now())

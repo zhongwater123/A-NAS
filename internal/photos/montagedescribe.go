@@ -465,6 +465,24 @@ func (s *Service) measureDescriptionCalls(ctx context.Context, object, identity 
 	return metrics, nil
 }
 
+func (s *Service) measureDescriptionWindows(ctx context.Context, object string, windows []DescriptionWindow) (MontageAnalysisMetrics, error) {
+	var result MontageAnalysisMetrics
+	bounds := make([][2]string, len(windows))
+	for i, w := range windows {
+		bounds[i] = [2]string{formatTime(w.Start), formatTime(w.End)}
+	}
+	encoded, err := json.Marshal(bounds)
+	if err != nil {
+		return result, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(retry), 0), COALESCE(SUM(millis), 0)
+        FROM video_card_description_calls c WHERE c.object_id = ? AND EXISTS (
+            SELECT 1 FROM json_each(?) AS w WHERE c.started_at >= json_extract(w.value, '$[0]')
+              AND c.ended_at <= json_extract(w.value, '$[1]'))`, object, string(encoded)).Scan(
+		&result.DescriptionCalls, &result.DescriptionRetries, &result.DescriptionMillis)
+	return result, err
+}
+
 // pauseDescribe puts a stopped description job back in its place; a gate
 // that closed frees the models as it does for other work.
 func (r *aiRunner) pauseDescribe(ctx context.Context, job claimedJob, detector Detector, reason string) error {

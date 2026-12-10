@@ -207,6 +207,8 @@ func (g *grantServer) handleWith(ctx context.Context, request photosapi.GrantReq
 		case photosapi.GrantLookup:
 			if request.TransferFile != nil && len(request.AssetIDs) == 1 {
 				response.Transfer, err = service.LookupGrantedTransfer(ctx, owner, request.GrantID, request.AssetIDs[0], *request.TransferFile)
+			} else if len(request.AnalysisWindows) > 0 && len(request.AssetIDs) == 1 {
+				response.Assets, err = service.LookupDescriptionWindows(ctx, owner, request.GrantID, request.AssetIDs[0], request.AnalysisWindows)
 			} else if request.AnalysisSince != nil && len(request.AssetIDs) == 1 {
 				response.Assets, err = service.LookupMeasuredGrant(ctx, owner, request.GrantID, request.AssetIDs[0], *request.AnalysisSince)
 			} else {

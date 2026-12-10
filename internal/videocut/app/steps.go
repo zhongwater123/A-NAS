@@ -59,9 +59,10 @@ type jobRun struct {
 	assets        []db.JobAsset
 	keys          map[string]string
 	// The steps' results.
-	analysis analysisResult
-	catalog  catalogResult
-	excerpt  domain.Excerpt
+	analysis             analysisResult
+	analysisMeasurements map[string]*photos.MontageAnalysisMetrics
+	catalog              catalogResult
+	excerpt              domain.Excerpt
 	// plan is the 方案 whose steps run, from 1 (0 before the first):
 	// picked to render are its own.
 	plan     int

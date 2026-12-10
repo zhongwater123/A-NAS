@@ -701,6 +701,20 @@ func TestRetryStartsOnlyTheFailedCardOver(t *testing.T) {
 	if retry := measure(retryAt); retry == nil || retry.DescriptionCalls != 1 || retry.DescriptionRetries != 1 || retry.DescriptionMillis != 25 {
 		t.Fatalf("only the measurement from the new retry: %+v", retry)
 	}
+	beforeRetry := retryAt.Add(-time.Millisecond)
+	windows := []photos.DescriptionWindow{
+		{End: beforeRetry},
+		{Start: retryAt, End: f.clock.Now()},
+		{Start: retryAt, End: f.clock.Now()}, // a second file refers to this original
+	}
+	found, err := f.service.LookupDescriptionWindows(t.Context(), granting(namedAlice), f.grant.ID, f.video.ID, windows)
+	if err != nil || len(found) != 1 {
+		t.Fatalf("usage across aliases: %v %v", found, err)
+	}
+	merged := found[0].AnalysisMetrics
+	if merged == nil || !merged.MeasuredWindows || merged.DescriptionCalls != 5 || merged.DescriptionRetries != 3 || merged.DescriptionMillis != 125 {
+		t.Fatalf("union of analysis windows: %+v", merged)
+	}
 }
 
 func TestDescriptionsGoWithTheirObject(t *testing.T) {

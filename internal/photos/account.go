@@ -94,6 +94,7 @@ func (s *Service) RemoveAccount(ctx context.Context, removal AccountRemoval) (st
 func (s *Service) forgetAccount(ctx context.Context, tx *sql.Tx, userID string) error {
 	for _, statement := range []string{
 		"DELETE FROM text_handles WHERE account = ?",
+		"DELETE FROM venus_upload_receipts WHERE user_id = ?",
 		"DELETE FROM montage_grants WHERE owner_user_id = ?",
 		"DELETE FROM audit_events WHERE actor_user_id = ?",
 	} {

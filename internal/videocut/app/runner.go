@@ -360,6 +360,9 @@ func (s *Store) settleJob(ctx context.Context, job claimed, err error, stopping 
 				}
 				// The project fails in the same transaction, and leaves its
 				// place to the one queued longest.
+				if failure, ok := errors.AsType[*venusFailure](err); ok {
+					return s.failVenus(ctx, tx, job.venusProjectID, job.id, end.failStep, end.failReason, failure.analysisMeasurements)
+				}
 				return s.failVenus(ctx, tx, job.venusProjectID, job.id, end.failStep, end.failReason)
 			}
 		case errors.As(err, &wait):

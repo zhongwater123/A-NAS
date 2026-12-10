@@ -98,6 +98,14 @@ describe("reading files in the browser", () => {
     expect(store.getSnapshot().panel).toBe(first.id);
   });
 
+  it("treats a different import draft as a different request in the fake", () => {
+    const files = [{ name: "a.mov", size: 10, modifiedAt: new Date(modified).toISOString(), read: false }];
+    const draft = "import:a";
+    const first = fake.create("same", files, draft);
+    expect(fake.create("same", files, draft).project.id).toBe(first.project.id);
+    expect(() => fake.create("same", files, "import:b")).toThrow("conflict");
+  });
+
   it("retries a lost create response with the original draft request even after local metadata arrives", async () => {
     const reader = fakeReader();
     reader.held.add("a.mov");

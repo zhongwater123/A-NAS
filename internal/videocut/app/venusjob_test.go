@@ -409,6 +409,12 @@ func TestEveryAnalysisFailingFailsAsACorruptFileAndARetryAnalysesAgain(t *testin
 	e.lib.measured = func(_ string, since time.Time) *photos.MontageAnalysisMetrics {
 		return &photos.MontageAnalysisMetrics{Cards: 3, DescriptionCalls: 4, DescriptionRetries: 1, DescriptionMillis: 80, MeasuredSince: &since}
 	}
+	e.lib.windows = func(_ string, windows []photos.DescriptionWindow) *photos.MontageAnalysisMetrics {
+		if len(windows) != 2 {
+			t.Fatalf("work lost a file's attempt window: %v", windows)
+		}
+		return &photos.MontageAnalysisMetrics{MeasuredWindows: true, Cards: 3, DescriptionCalls: 6, DescriptionRetries: 2, DescriptionMillis: 120}
+	}
 	fail := func() {
 		e.lib.set(func() {
 			e.lib.states["asset:k:a.mov"] = photos.AnalysisFailed
@@ -460,8 +466,8 @@ func TestEveryAnalysisFailingFailsAsACorruptFileAndARetryAnalysesAgain(t *testin
 				checked["skipped after retry"]++
 			}
 		case "analysis.done":
-			if row["data.skippedFiles"] == "2" && row["data.cards"] == "3" && row["data.apiMillis"] == "80" &&
-				row["data.apiCalls"] == "4" && row["data.apiRetries"] == "1" {
+			if row["data.skippedFiles"] == "2" && row["data.cards"] == "3" && row["data.apiMillis"] == "120" &&
+				row["data.apiCalls"] == "6" && row["data.apiRetries"] == "2" {
 				checked["analysis failed"]++
 			}
 		case "generate.fail":

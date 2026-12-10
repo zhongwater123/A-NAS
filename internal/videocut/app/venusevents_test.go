@@ -472,9 +472,16 @@ func TestVenusWorkflowCSVReportsCommittedTransitions(t *testing.T) {
 		files = append(files, localFile(name, 2))
 	}
 	project := e.create(owner, "it", files...)
+	e.lib.measured = func(_ string, since time.Time) *photos.MontageAnalysisMetrics {
+		// The last API call was still running when this analysis began.
+		return &photos.MontageAnalysisMetrics{MeasuredSince: &since, LastCall: new(since.Add(time.Millisecond))}
+	}
+	e.clock.advance(time.Minute)
+	preexisting := e.clock.now()
+	e.clock.advance(time.Minute)
 	e.lib.transfer = map[string]*photos.GrantedTransfer{
 		"asset:it:a.mov": {Bytes: new(files[0].Size), ReceiptID: "receipt-a"},
-		"asset:it:b.mov": {ImportedAt: e.clock.now().Add(-time.Hour)},
+		"asset:it:b.mov": {ImportedAt: preexisting, CoverageFrom: new(preexisting.Add(-time.Hour))},
 		"asset:it:c.mov": {},
 		"asset:it:d.mov": {Bytes: new(files[3].Size), ReceiptID: "receipt-d"},
 	}
@@ -509,7 +516,7 @@ func TestVenusWorkflowCSVReportsCommittedTransitions(t *testing.T) {
 	give(1, "album")
 	give(2, "")
 	give(3, "album") // a prior tus finished before its first attachment reached VideoCut
-	e.sweepAfter(time.Second)
+	// No sweep here. The generation job commits any terminal analysis it sees.
 	if got := e.runVenus(project.ID); got.State != domain.VenusReady {
 		t.Fatalf("made: %s %+v", got.State, got.Failure)
 	}
@@ -529,6 +536,9 @@ func TestVenusWorkflowCSVReportsCommittedTransitions(t *testing.T) {
 	rows := eventsCSV(t, e.root)
 	group := map[string][]map[string]string{}
 	for _, row := range rows {
+		if row["name"] == "analysis.file" && row["data.reused"] == "true" {
+			t.Fatalf("in-flight call marked as cached: %v", row)
+		}
 		group[row["name"]] = append(group[row["name"]], row)
 		for _, cell := range row {
 			if cell == text || cell == names[0] {

@@ -231,3 +231,15 @@ func (tx *Tx) VenusUploadReceiptSeen(ctx context.Context, project, receipt strin
         AND json_extract(data_json, '$.receiptId') = ?)`, project, receipt).Scan(&found)
 	return found, err
 }
+
+// FirstVenusUploadStart is when the work first asked to collect selected
+// originals, including originals the album could already give it.
+func (tx *Tx) FirstVenusUploadStart(ctx context.Context, project string) (time.Time, error) {
+	var at string
+	err := queryRow(ctx, tx.tx, `SELECT at FROM venus_events WHERE project_id = ? AND name = 'upload.start'
+        AND json_extract(data_json, '$.pendingFiles') > 0 ORDER BY rowid LIMIT 1`, project).Scan(&at)
+	if errors.Is(err, ErrNotFound) {
+		return time.Time{}, nil
+	}
+	return timeOrZero(at), err
+}

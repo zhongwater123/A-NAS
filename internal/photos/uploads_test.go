@@ -741,6 +741,7 @@ func TestALivePhotoMOVUploadIsRecordedWithItsPairing(t *testing.T) {
 }
 
 func TestAVenusUploadReceiptSurvivesBeforeTheWorkAttachesIt(t *testing.T) {
+	defer photos.SetMaxUploadResults(1)()
 	ctx := t.Context()
 	service, decoder, root := videoService(t, motionProbe())
 	private, _ := libraries(t, service, alice)
@@ -752,6 +753,10 @@ func TestAVenusUploadReceiptSurvivesBeforeTheWorkAttachesIt(t *testing.T) {
 	}, original, 1<<20)
 	if upload.State != photos.UploadDone || upload.AssetID == "" {
 		t.Fatalf("uploaded: %+v", upload)
+	}
+	sendUpload(t, service, alice, photos.UploadRequest{LibraryID: private.ID, Name: "later.mov"}, original, 1<<20)
+	if _, err := service.UploadStatus(ctx, alice, upload.ID); !errors.Is(err, photos.ErrNotFound) {
+		t.Fatalf("ordinary upload status was not pruned: %v", err)
 	}
 
 	if err := service.Close(); err != nil {

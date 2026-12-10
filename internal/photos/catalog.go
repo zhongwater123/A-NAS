@@ -668,6 +668,23 @@ CREATE INDEX video_card_description_calls_scope
 CREATE INDEX video_card_description_calls_card
     ON video_card_description_calls(object_id, identity, card);
 `, Down: "DROP TABLE video_card_description_calls; DROP INDEX uploads_venus_receipt; ALTER TABLE uploads DROP COLUMN venus_project_id"},
+	// 26: a work can resume after its ordinary tus results have been pruned.
+	{Up: `
+CREATE TABLE venus_upload_receipts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    filename_sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    modified_ms INTEGER NOT NULL,
+    completed_at TEXT NOT NULL
+);
+CREATE INDEX venus_upload_receipts_match ON venus_upload_receipts(user_id, project_id, asset_id, filename_sha256, size_bytes, modified_ms);
+CREATE INDEX venus_upload_receipts_age ON venus_upload_receipts(completed_at);
+CREATE TABLE venus_upload_receipt_epoch (created_at TEXT NOT NULL);
+INSERT INTO venus_upload_receipt_epoch VALUES (strftime('%Y-%m-%dT%H:%M:%f', 'now') || '000000Z');
+`, Down: "DROP TABLE venus_upload_receipts; DROP TABLE venus_upload_receipt_epoch"},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had

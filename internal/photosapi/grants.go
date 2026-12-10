@@ -84,15 +84,16 @@ func NewGrantPrincipal(userID, username string) photos.Principal {
 // session token, on register only: it is used for that request and not kept.
 // After, on list, is the Next of the page before.
 type GrantRequest struct {
-	Op            string          `json:"op"`
-	Session       string          `json:"session,omitempty"`
-	ProjectID     string          `json:"projectId,omitempty"`
-	GrantID       string          `json:"grantId,omitempty"`
-	AssetIDs      []string        `json:"assetIds,omitempty"`
-	AssetID       string          `json:"assetId,omitempty"`
-	After         string          `json:"after,omitempty"`
-	AnalysisSince *time.Time      `json:"analysisSince,omitempty"`
-	TransferFile  *photos.FileKey `json:"transferFile,omitempty"`
+	Op              string                     `json:"op"`
+	Session         string                     `json:"session,omitempty"`
+	ProjectID       string                     `json:"projectId,omitempty"`
+	GrantID         string                     `json:"grantId,omitempty"`
+	AssetIDs        []string                   `json:"assetIds,omitempty"`
+	AssetID         string                     `json:"assetId,omitempty"`
+	After           string                     `json:"after,omitempty"`
+	AnalysisSince   *time.Time                 `json:"analysisSince,omitempty"`
+	AnalysisWindows []photos.DescriptionWindow `json:"analysisWindows,omitempty"`
+	TransferFile    *photos.FileKey            `json:"transferFile,omitempty"`
 	// Retry, on analyze, starts a failed analysis over.
 	Retry bool `json:"retry,omitempty"`
 	// VersionKey and Name, on saveFilm.
@@ -217,6 +218,12 @@ func (g Grants) Lookup(ctx context.Context, grantID string, assetIDs []string) (
 // LookupMeasured narrows description-call counters to this work's attempt.
 func (g Grants) LookupMeasured(ctx context.Context, grantID, assetID string, since time.Time) ([]photos.GrantedAsset, error) {
 	response, err := g.plain(ctx, GrantRequest{Op: GrantLookup, GrantID: grantID, AssetIDs: []string{assetID}, AnalysisSince: &since})
+	return response.Assets, err
+}
+
+// LookupDescriptionWindows measures joined attempt windows for a shared object.
+func (g Grants) LookupDescriptionWindows(ctx context.Context, grantID, assetID string, windows []photos.DescriptionWindow) ([]photos.GrantedAsset, error) {
+	response, err := g.plain(ctx, GrantRequest{Op: GrantLookup, GrantID: grantID, AssetIDs: []string{assetID}, AnalysisWindows: windows})
 	return response.Assets, err
 }
 

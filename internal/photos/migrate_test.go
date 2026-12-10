@@ -158,6 +158,8 @@ var undoMontageGrants = []string{
 	"DELETE FROM schema_downgrades WHERE version = 22",
 	"DROP TABLE montage_films",
 	"DELETE FROM schema_downgrades WHERE version = 21",
+	"DROP TABLE venus_upload_receipts",
+	"DROP TABLE venus_upload_receipt_epoch",
 	"DROP TABLE video_card_description_calls",
 	"DROP TABLE video_card_descriptions",
 	"DELETE FROM schema_downgrades WHERE version = 20",

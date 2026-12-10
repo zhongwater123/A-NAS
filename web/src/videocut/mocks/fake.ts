@@ -521,7 +521,7 @@ export class VenusFake {
     files: VideoCutLocalFile[],
     importDraftId?: string,
   ): { project: VideoCutProject; created: boolean } {
-    const request = createRequest(files);
+    const request = JSON.stringify([createRequest(files), importDraftId]);
     const made = this.taken(requestKey, request);
     if (made) return { project: made.project, created: false };
     if (importDraftId && this.importDrafts.get(importDraftId)?.projectId) throw new FakeError(409, "conflict");

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/photos"
@@ -66,34 +67,21 @@ func (s *Store) advanceProjectAnalysis(ctx context.Context, files []db.VenusAnal
 	if err != nil {
 		return err
 	}
+	if err := s.finishKnownVenusAnalysis(ctx, files, about, measured); err != nil {
+		return err
+	}
 	var again []db.VenusAnalysingFile
 	var unasked []string
 	for _, file := range files {
-		asset, ok := about[file.AssetID]
-		ending := ""
-		switch {
-		case !ok || !asset.Available || file.ObjectID != "" && asset.ObjectID != file.ObjectID:
-			ending = venusAnalysisSkipped
-		case asset.Done:
-			ending = venusAnalysisDone
-		case asset.Unavailable && file.AddedOnCut:
-			ending = venusAnalysisSkipped
-		case asset.Failed && file.Retried:
-			ending = venusAnalysisSkipped
-		case asset.Failed:
-			again = append(again, file)
-		case asset.Unasked:
-			unasked = append(unasked, file.AssetID)
-		}
-		if ending == "" {
+		found, ok := about[file.AssetID]
+		if !ok || !found.Available || file.ObjectID != "" && file.ObjectID != found.ObjectID {
 			continue
 		}
-		var metrics *photos.MontageAnalysisMetrics
-		if ok && asset.Available && (file.ObjectID == "" || asset.ObjectID == file.ObjectID) {
-			metrics = s.venusFileMeasurements(ctx, file, measured[file.AssetID].AnalysisMetrics)
+		if found.Failed && !file.Retried {
+			again = append(again, file)
 		}
-		if err := s.endMeasuredVenusAnalysis(ctx, file, ending, metrics); err != nil {
-			return err
+		if found.Unasked {
+			unasked = append(unasked, file.AssetID)
 		}
 	}
 	var errs []error
@@ -116,6 +104,105 @@ func (s *Store) advanceProjectAnalysis(ctx context.Context, files []db.VenusAnal
 		errs = append(errs, s.analyzeAssets(ctx, grantID, unasked, false))
 	}
 	return errors.Join(errs...)
+}
+
+// finishKnownVenusAnalysis is shared by the sweeper and a job preparing to
+// summarize. Both paths commit the file result and its event together.
+func (s *Store) finishKnownVenusAnalysis(ctx context.Context, files []db.VenusAnalysingFile, about map[string]assetState, measured map[string]photos.GrantedAsset) error {
+	for _, file := range files {
+		asset, ok := about[file.AssetID]
+		ending := ""
+		switch {
+		case !ok || !asset.Available || file.ObjectID != "" && asset.ObjectID != file.ObjectID:
+			ending = venusAnalysisSkipped
+		case asset.Done:
+			ending = venusAnalysisDone
+		case asset.Unavailable && file.AddedOnCut:
+			ending = venusAnalysisSkipped
+		case asset.Failed && file.Retried:
+			ending = venusAnalysisSkipped
+		}
+		if ending == "" {
+			continue
+		}
+		var metrics *photos.MontageAnalysisMetrics
+		if ok && asset.Available && (file.ObjectID == "" || asset.ObjectID == file.ObjectID) {
+			metrics = s.venusFileMeasurements(ctx, file, measured[file.AssetID].AnalysisMetrics)
+		}
+		if err := s.endMeasuredVenusAnalysis(ctx, file, ending, metrics); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type venusWindowMeasurements interface {
+	LookupDescriptionWindows(ctx context.Context, grantID, assetID string, windows []photos.DescriptionWindow) ([]photos.GrantedAsset, error)
+}
+
+func (s *Store) venusAnalysisMeasurements(ctx context.Context, job claimed, grantID string) map[string]*photos.MontageAnalysisMetrics {
+	port, ok := s.grants.(venusWindowMeasurements)
+	if !ok {
+		return nil
+	}
+	_, files, err := s.db.VenusProject(ctx, job.owner, job.venusProjectID)
+	if err != nil {
+		return nil
+	}
+	attempt, _, err := s.db.LatestVenusEvent(ctx, job.venusProjectID, "generate.start")
+	if err != nil {
+		return nil
+	}
+	if attempt != "" {
+		kept, err := s.db.VenusEventsKept(ctx, job.owner, job.venusProjectID, "workflow-analysis:"+attempt)
+		if err != nil || kept {
+			return nil
+		}
+	}
+	_, previous, err := s.db.LatestVenusEvent(ctx, job.venusProjectID, "analysis.done")
+	if err != nil {
+		return nil
+	}
+	type object struct {
+		assets  []string
+		windows []photos.DescriptionWindow
+	}
+	objects := map[string]*object{}
+	for _, file := range files {
+		if !file.Selected || file.ReadFailed || file.ObjectID == "" {
+			continue
+		}
+		start, end := venusAnalysisStart(file), file.Analysed
+		if start.IsZero() || end.IsZero() || end.Before(previous) {
+			continue
+		}
+		if previous.After(start) {
+			start = previous
+		}
+		o := objects[file.ObjectID]
+		if o == nil {
+			o = &object{}
+			objects[file.ObjectID] = o
+		}
+		if !slices.Contains(o.assets, file.AssetID) {
+			o.assets = append(o.assets, file.AssetID)
+		}
+		o.windows = append(o.windows, photos.DescriptionWindow{Start: start, End: end})
+	}
+	out := map[string]*photos.MontageAnalysisMetrics{}
+	for id, o := range objects {
+		for _, assetID := range o.assets {
+			found, err := port.LookupDescriptionWindows(ctx, grantID, assetID, o.windows)
+			if err != nil || len(found) != 1 || found[0].ObjectID != id {
+				continue
+			}
+			if metrics := found[0].AnalysisMetrics; metrics != nil && metrics.MeasuredWindows {
+				out[id] = metrics
+				break
+			}
+		}
+	}
+	return out
 }
 
 type venusMeasuredGrant interface {
@@ -185,7 +272,7 @@ func recordVenusAnalysisFile(ctx context.Context, tx *db.Tx, projectID, fileID s
 			if metrics.MeasuredSince != nil && metrics.MeasuredSince.Equal(started) {
 				if metrics.DescriptionCalls > 0 {
 					fields["apiCalls"], fields["apiRetries"], fields["apiMillis"] = metrics.DescriptionCalls, metrics.DescriptionRetries, metrics.DescriptionMillis
-				} else if metrics.LastCall != nil {
+				} else if metrics.LastCall != nil && metrics.LastCall.Before(started) {
 					fields["reused"] = true
 				}
 			}
@@ -232,7 +319,8 @@ func (s *Store) recordVenusAnalysisSummary(ctx context.Context, tx *db.Tx, run *
 		APIMillis  int64 `json:"apiMillis"`
 	}
 	type measured struct {
-		started time.Time
+		started, ended  time.Time
+		separateWindows bool
 		counts
 	}
 	objects := map[string]measured{}
@@ -270,18 +358,41 @@ func (s *Store) recordVenusAnalysisSummary(ctx context.Context, tx *db.Tx, run *
 				current.Cards = got.Cards
 			}
 			if (previous.IsZero() || event.At.After(previous)) && !event.At.Before(started) {
+				current.ended = event.At
 				current.APICalls, current.APIRetries, current.APIMillis = got.APICalls, got.APIRetries, got.APIMillis
 			}
 		}
 		seen, ok := objects[identity]
-		if !ok || (seen.Cards == nil && current.Cards != nil) ||
-			current.APICalls > 0 && (seen.APICalls == 0 || current.started.Before(seen.started)) {
+		if !ok {
 			objects[identity] = current
+			continue
 		}
+		if seen.Cards == nil {
+			seen.Cards = current.Cards
+		}
+		if current.APICalls > 0 {
+			if seen.APICalls == 0 {
+				current.Cards = seen.Cards
+				seen = current
+			} else if !current.started.Equal(seen.started) || !current.ended.Equal(seen.ended) {
+				seen.separateWindows = true
+			}
+		}
+		objects[identity] = seen
 	}
 	cards, apiKnown, calls, retries := 0, 0, 0, 0
 	var apiMillis int64
-	for _, object := range objects {
+	for id, object := range objects {
+		if exact := run.analysisMeasurements[id]; exact != nil {
+			object.APICalls, object.APIRetries, object.APIMillis = exact.DescriptionCalls, exact.DescriptionRetries, exact.DescriptionMillis
+			if exact.Cards > 0 || object.Cards == nil {
+				object.Cards = &exact.Cards
+			}
+		} else if object.separateWindows {
+			// Old or unavailable photo services cannot prove which calls
+			// overlapped, so omit this object's API totals.
+			object.APICalls = 0
+		}
 		if object.Cards != nil {
 			cards += *object.Cards
 		}
