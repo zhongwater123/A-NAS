@@ -652,6 +652,116 @@ describe("PhotosPanel viewer", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it.each(["missing", "loads", "fails"] as const)(
+    "shows the current preview failure and retries only on demand (%s thumbnail)",
+    async (fallback) => {
+      const first = asset("photo:preview-failure", {
+        name: "合成预览.heic",
+        mediaType: "image/heic",
+        thumbnail: fallback === "missing" ? "failed" : "ready",
+      });
+      serve(
+        { timelines: mine(() => [first]) },
+        photoDetails(() => [first]),
+      );
+      const user = userEvent.setup();
+      render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+      await openPhoto(user, first.name);
+      const viewer = screen.getByRole("dialog", { name: `查看 ${first.name}` });
+      const view = within(viewer);
+      const photo = () => view.getByRole("img", { name: first.name });
+      const original = photo();
+      const src = `/api/v1/photos/assets/photo%3Apreview-failure/preview`;
+      expect(original.getAttribute("src")).toBe(src);
+      const low = () => photo().parentElement?.querySelector('img[src$="/thumbnail"]');
+      const thumbnail = low();
+      expect(Boolean(thumbnail)).toBe(fallback !== "missing");
+      if (thumbnail && fallback === "loads") fireEvent.load(thumbnail);
+      if (thumbnail && fallback === "fails") fireEvent.error(thumbnail);
+
+      const loadingClass = original.className;
+      fireEvent.error(original);
+      expect(await view.findByText("无法显示清晰预览。")).toHaveAttribute("role", "status");
+      expect(view.getByRole("button", { name: "下载原图" })).toBeVisible();
+      expect(photo()).toBe(original);
+      expect(photo().className).toBe(loadingClass);
+      expect(low()).toBe(thumbnail);
+      const retryButton = view.getByRole("button", { name: "重试预览" });
+      // Two rapid activations of the same button must not schedule two attempts.
+      await act(async () => {
+        fireEvent.click(retryButton);
+        fireEvent.click(retryButton);
+      });
+      const retry = photo();
+      expect(retry).not.toBe(original);
+      expect(retry.getAttribute("src")).toBe(src);
+      expect(document.activeElement).toBe(viewer);
+      expect(view.getByText("正在重新加载预览…")).toHaveAttribute("role", "status");
+      expect(view.queryByRole("button", { name: "重试预览" })).toBeNull();
+      expect(low()).toBe(thumbnail);
+      fireEvent.error(original);
+      fireEvent.load(original);
+      expect(view.getByText("正在重新加载预览…")).toBeVisible();
+      expect(retry.className).toBe(loadingClass);
+
+      fireEvent.error(retry);
+      expect(await view.findByText("无法显示清晰预览。")).toBeVisible();
+      expect(photo()).toBe(retry);
+      const keyboardRetry = view.getByRole("button", { name: "重试预览" });
+      keyboardRetry.focus();
+      await user.keyboard(" ");
+      const recovered = photo();
+      expect(recovered).not.toBe(retry);
+      expect(recovered.getAttribute("src")).toBe(src);
+      fireEvent.load(recovered);
+      fireEvent.error(retry);
+      expect(recovered.className).not.toBe(loadingClass);
+      expect(view.queryByText(/无法显示清晰预览|正在重新加载预览/)).toBeNull();
+      expect(low()).toBeNull();
+    },
+  );
+
+  it("keeps preview attempts scoped to the selected photo when stepping away and back", async () => {
+    const first = asset("photo:preview-first", { name: "合成一.jpg", takenAt: "2026-05-03T07:00:00Z" });
+    const second = asset("photo:preview-second", { name: "合成二.jpg", takenAt: "2026-05-02T07:00:00Z" });
+    serve(
+      { timelines: mine(() => [first, second]) },
+      photoDetails(() => [first, second]),
+    );
+    const user = userEvent.setup();
+    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    await openPhoto(user, first.name);
+    const view = () => within(screen.getByRole("dialog"));
+    const original = view().getByRole("img", { name: first.name });
+    expect(original.getAttribute("src")).toBe("/api/v1/photos/assets/photo%3Apreview-first/original");
+    fireEvent.error(original);
+    await user.click(await view().findByRole("button", { name: "重试预览" }));
+    const oldRetry = view().getByRole("img", { name: first.name });
+
+    await user.keyboard("{ArrowRight}");
+    const next = view().getByRole("img", { name: second.name });
+    expect(next.getAttribute("src")).toBe("/api/v1/photos/assets/photo%3Apreview-second/original");
+    const loadingClass = next.className;
+    fireEvent.error(oldRetry);
+    fireEvent.load(original);
+    expect(next.className).toBe(loadingClass);
+    expect(view().queryByText(/无法显示清晰预览|正在重新加载预览/)).toBeNull();
+    fireEvent.load(next);
+    expect(next.className).not.toBe(loadingClass);
+
+    await user.keyboard("{ArrowLeft}");
+    const reopened = view().getByRole("img", { name: first.name });
+    expect(reopened).not.toBe(oldRetry);
+    expect(reopened).not.toBe(original);
+    fireEvent.error(oldRetry);
+    expect(reopened.className).toBe(loadingClass);
+    expect(view().queryByText(/无法显示清晰预览|正在重新加载预览/)).toBeNull();
+    fireEvent.load(reopened);
+    expect(reopened.className).not.toBe(loadingClass);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("shows a photo another window asks for, such as one the assistant named", async () => {
     serve(
       { timelines: mine(() => [asset("photo:a")]) },
