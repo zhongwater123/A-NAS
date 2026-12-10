@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,7 +140,20 @@ func (s *Store) projectBuiltinSong(project *venusProject, id string) (domain.Ven
 		return s.catalog.Song(id)
 	}
 	kept, ok := s.retainedSongs[id]
-	return kept.song, ok
+	if !ok {
+		return domain.VenusBuiltinSong{}, false
+	}
+	// Older installations could replace an ID in place before archiving
+	// existed. Refuse an archive if its timing contradicts the saved work.
+	settings := project.settings
+	if durationMismatch(settings.Song.Duration, kept.song.Duration) || durationMismatch(settings.FilmDuration, kept.song.Span.Seconds()) {
+		return domain.VenusBuiltinSong{}, false
+	}
+	return kept.song, true
+}
+
+func durationMismatch(saved *float64, retained float64) bool {
+	return saved != nil && math.Abs(*saved-retained) > 1e-6
 }
 
 // audioType is the media type of a song's file by its extension.

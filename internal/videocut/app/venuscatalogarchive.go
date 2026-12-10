@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/zhongwater123/A-NAS/internal/atomicfile"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
@@ -21,10 +22,12 @@ import (
 // the same audio and analysis, including across catalog replacements.
 const catalogArchiveDir = "catalog-archive"
 const archivedSongFile = "song.json"
+const catalogBatchPrefix = "batch-"
 
 type archivedCatalogSong struct {
-	Entry domain.VenusCatalogEntry `json:"song"`
-	SHA   string                   `json:"sha256"`
+	Entry     domain.VenusCatalogEntry `json:"song"`
+	SHA       string                   `json:"sha256"`
+	TimingSHA string                   `json:"timingSha256"`
 }
 
 type retainedCatalogSong struct {
@@ -41,16 +44,32 @@ func (s *Store) loadCatalogs(ctx context.Context) {
 		s.logger.ErrorContext(ctx, "the song catalog is not served", "error", err)
 		return
 	}
-	for _, entry := range archive {
-		if !entry.IsDir() || atomicfile.IsTemporary(entry.Name()) {
+	occupied := make(map[string]bool)
+	for _, batch := range archive {
+		if !batch.IsDir() || !strings.HasPrefix(batch.Name(), catalogBatchPrefix) {
 			continue
 		}
-		song, err := readArchivedCatalogSong(dir, entry.Name())
+		folder := filepath.Join(dir, batch.Name())
+		entries, err := os.ReadDir(folder)
 		if err != nil {
-			s.logger.ErrorContext(ctx, "a retained catalog song is unavailable", "song", entry.Name(), "error", err)
-			continue
+			s.logger.ErrorContext(ctx, "the song catalog is not served", "archive", batch.Name(), "error", err)
+			return
 		}
-		s.retainedSongs[entry.Name()] = song
+		for _, entry := range entries {
+			id := entry.Name()
+			if occupied[id] {
+				delete(s.retainedSongs, id)
+				s.logger.ErrorContext(ctx, "duplicate id in the song archive", "song", id)
+				continue
+			}
+			occupied[id] = true
+			song, err := readArchivedCatalogSong(folder, id)
+			if err != nil {
+				s.logger.ErrorContext(ctx, "a retained catalog song is unavailable", "song", id, "error", err)
+				continue
+			}
+			s.retainedSongs[id] = song
+		}
 	}
 
 	catalogDir := filepath.Join(s.root, CatalogDir)
@@ -61,7 +80,7 @@ func (s *Store) loadCatalogs(ctx context.Context) {
 	case catalog == nil:
 		s.logger.InfoContext(ctx, "no song catalog is installed", "dir", catalogDir)
 	default:
-		if err := s.retainCatalog(dir, catalogDir, installed); err != nil {
+		if err := s.retainCatalog(dir, catalogDir, installed, occupied); err != nil {
 			s.logger.ErrorContext(ctx, "the song catalog is not served", "error", err)
 			return
 		}
@@ -78,6 +97,9 @@ func readArchivedCatalogSong(dir, id string) (retainedCatalogSong, error) {
 	song, err := domain.NewVenusBuiltinSong(kept.Entry)
 	if err != nil {
 		return retainedCatalogSong{}, err
+	}
+	if kept.TimingSHA != catalogTimingHash(kept.Entry) {
+		return retainedCatalogSong{}, fmt.Errorf("%w: retained timing for %q does not match its checksum", domain.ErrVenusCatalog, id)
 	}
 	path := filepath.Join(folder, song.File)
 	hash, err := hex.DecodeString(kept.SHA)
@@ -99,13 +121,16 @@ func readArchivedCatalogSong(dir, id string) (retainedCatalogSong, error) {
 
 // retainCatalog checks all existing IDs before saving any new ones. Only
 // a catalog whose entries were all retained is offered to new projects.
-func (s *Store) retainCatalog(dir, source string, installed domain.VenusCatalogFile) error {
+func (s *Store) retainCatalog(dir, source string, installed domain.VenusCatalogFile, occupied map[string]bool) error {
 	var fresh []archivedCatalogSong
 	for _, song := range installed.Songs {
 		path := filepath.Join(source, song.File)
 		hash, err := catalogAudioHash(path)
 		if err != nil {
 			return fmt.Errorf("song %q: %w", song.ID, err)
+		}
+		if song.SHA256 != "" && song.SHA256 != hash {
+			return fmt.Errorf("%w: installed audio for %q does not match its source checksum", domain.ErrVenusCatalog, song.ID)
 		}
 		if kept, ok := s.retainedSongs[song.ID]; ok {
 			if hash != kept.sha || song.Duration != kept.song.Duration ||
@@ -114,10 +139,10 @@ func (s *Store) retainCatalog(dir, source string, installed domain.VenusCatalogF
 			}
 			continue
 		}
-		if err := catalogSlotFree(dir, song.ID); err != nil {
-			return err
+		if occupied[song.ID] {
+			return fmt.Errorf("%w: retained entry for %q already exists; restore the original", domain.ErrVenusCatalog, song.ID)
 		}
-		fresh = append(fresh, archivedCatalogSong{Entry: song, SHA: hash})
+		fresh = append(fresh, archivedCatalogSong{Entry: song, SHA: hash, TimingSHA: catalogTimingHash(song)})
 	}
 	if len(fresh) == 0 {
 		return nil
@@ -128,12 +153,46 @@ func (s *Store) retainCatalog(dir, source string, installed domain.VenusCatalogF
 	if err := atomicfile.SyncDir(s.root); err != nil {
 		return err
 	}
-	for _, item := range fresh {
-		retained, err := keepCatalogSong(dir, filepath.Join(source, item.Entry.File), item)
-		if err != nil {
-			return fmt.Errorf("retain catalog song %q: %w", item.Entry.ID, err)
+	return s.publishCatalogBatch(dir, source, fresh)
+}
+
+func catalogTimingHash(entry domain.VenusCatalogEntry) string {
+	return digest(digestJSON(entry.Duration), digestJSON(entry.Structure))
+}
+
+// Publish the additions with one rename after every file is safely staged.
+// A failure partway through installation must not reserve unused song IDs.
+func (s *Store) publishCatalogBatch(dir, source string, songs []archivedCatalogSong) error {
+	stage, err := os.MkdirTemp(dir, "."+catalogBatchPrefix)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	kept := make(map[string]retainedCatalogSong, len(songs))
+	for _, item := range songs {
+		id := item.Entry.ID
+		if err := stageCatalogSong(stage, filepath.Join(source, item.Entry.File), item); err != nil {
+			return fmt.Errorf("retain catalog song %q: %w", id, err)
 		}
-		s.retainedSongs[item.Entry.ID] = retained
+		song, err := readArchivedCatalogSong(stage, id)
+		if err != nil {
+			return fmt.Errorf("verify catalog song %q: %w", id, err)
+		}
+		kept[id] = song
+	}
+	if err := atomicfile.SyncDir(stage); err != nil {
+		return err
+	}
+	batch := filepath.Join(dir, strings.TrimPrefix(filepath.Base(stage), "."))
+	if err := os.Rename(stage, batch); err != nil {
+		return err
+	}
+	if err := atomicfile.SyncDir(dir); err != nil {
+		return err
+	}
+	for id, song := range kept {
+		song.path = filepath.Join(batch, id, song.song.File)
+		s.retainedSongs[id] = song
 	}
 	return nil
 }
@@ -155,53 +214,30 @@ func catalogAudioHash(path string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func catalogSlotFree(dir, id string) error {
-	_, err := os.Lstat(filepath.Join(dir, id))
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	case err != nil:
+func stageCatalogSong(dir, source string, item archivedCatalogSong) error {
+	folder := filepath.Join(dir, item.Entry.ID)
+	if err := os.Mkdir(folder, 0o700); err != nil {
 		return err
-	default:
-		return fmt.Errorf("%w: retained entry for %q already exists; restore the original", domain.ErrVenusCatalog, id)
 	}
-}
-
-func keepCatalogSong(dir, source string, item archivedCatalogSong) (retainedCatalogSong, error) {
-	if err := catalogSlotFree(dir, item.Entry.ID); err != nil {
-		return retainedCatalogSong{}, err
-	}
-	target := filepath.Join(dir, item.Entry.ID)
-	stage, err := os.MkdirTemp(dir, ".song-")
-	if err != nil {
-		return retainedCatalogSong{}, err
-	}
-	defer func() { _ = os.RemoveAll(stage) }()
 	file, err := os.Open(source)
 	if err != nil {
-		return retainedCatalogSong{}, err
+		return err
 	}
 	defer func() { _ = file.Close() }()
 	hash := sha256.New()
 	body := io.TeeReader(io.LimitReader(file, domain.VenusMaxSongBytes+1), hash)
-	if err := writeFile(filepath.Join(stage, item.Entry.File), body); err != nil {
-		return retainedCatalogSong{}, err
+	if err := writeFile(filepath.Join(folder, item.Entry.File), body); err != nil {
+		return err
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != item.SHA {
-		return retainedCatalogSong{}, fmt.Errorf("%w: the song changed during installation", domain.ErrVenusCatalog)
+		return fmt.Errorf("%w: the song changed during installation", domain.ErrVenusCatalog)
 	}
 	metadata, err := json.Marshal(item)
 	if err != nil {
-		return retainedCatalogSong{}, err
+		return err
 	}
-	if err := atomicfile.Write(filepath.Join(stage, archivedSongFile), metadata, 0o600); err != nil {
-		return retainedCatalogSong{}, err
+	if err := atomicfile.Write(filepath.Join(folder, archivedSongFile), metadata, 0o600); err != nil {
+		return err
 	}
-	if err := os.Rename(stage, target); err != nil {
-		return retainedCatalogSong{}, err
-	}
-	if err := atomicfile.SyncDir(dir); err != nil {
-		return retainedCatalogSong{}, err
-	}
-	return readArchivedCatalogSong(dir, item.Entry.ID)
+	return atomicfile.SyncDir(folder)
 }

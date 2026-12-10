@@ -19,6 +19,7 @@ opens the catalog (internal/videocut/domain/venuscatalog.go).
 Usage: scripts/videocut-catalog.py SONGS LIST OUT
 """
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -48,11 +49,14 @@ def song(songs: Path, out: Path, entry: dict) -> dict:
     structure = json.loads(structures[0].read_text(encoding="utf-8"))
     structure.pop("song", None)
     file = entry["id"] + audio[0].suffix.lower()
+    with audio[0].open("rb") as source:
+        sha256 = hashlib.file_digest(source, "sha256").hexdigest()
     shutil.copyfile(audio[0], out / file)
     built = {
         "id": entry["id"],
         "title": entry["title"],
         "file": file,
+        "sha256": sha256,
         "duration": duration(audio[0]),
         "mood": entry["mood"],
         "pinned": bool(entry.get("pinned", False)),

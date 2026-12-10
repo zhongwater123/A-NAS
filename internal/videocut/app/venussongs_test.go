@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -206,6 +207,46 @@ func TestASongTheCatalogNoLongerHasIsUnusable(t *testing.T) {
 	}
 }
 
+func TestLegacyStartedWorkRejectsAnIncompatibleArchivedDuration(t *testing.T) {
+	e, root := catalogEnvAt(t)
+	const owner = "user:alice"
+	project := e.create(owner, "k", localFile("a.mov", 2))
+	if _, err := e.store.GenerateVenus(t.Context(), owner, project.ID, "g"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a version that replaced the ID before archives existed.
+	replaceCatalog(t, e, root, func(catalog string) string {
+		archive := filepath.Join(root, "catalog-archive")
+		if err := os.Rename(archive, archive+"-previous"); err != nil {
+			t.Fatal(err)
+		}
+		var installed domain.VenusCatalogFile
+		if err := json.Unmarshal([]byte(catalog), &installed); err != nil {
+			t.Fatal(err)
+		}
+		for i := range installed.Songs {
+			if installed.Songs[i].ID == project.Settings.Song.ID {
+				installed.Songs[i].Duration++
+			}
+		}
+		data, err := json.Marshal(installed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	})
+	settings := e.project(owner, project.ID).Settings
+	if settings.Song.Status != domain.VenusSongUnusable || !reflect.DeepEqual(settings.FilmDuration, project.Settings.FilmDuration) {
+		t.Fatalf("saved settings after incompatible archive: %+v", settings)
+	}
+	if _, err := e.store.OpenVenusSong(t.Context(), owner, project.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("the incompatible song was played: %v", err)
+	}
+	if _, err := e.store.VenusSongStructure(t.Context(), owner, project.ID); !errors.Is(err, domain.ErrSongNotReady) {
+		t.Fatalf("the incompatible song was used to generate: %v", err)
+	}
+}
+
 func TestCatalogCannotReplaceAudioOrAnalysisUnderTheSameID(t *testing.T) {
 	for _, change := range []string{"audio", "analysis"} {
 		t.Run(change, func(t *testing.T) {
@@ -271,7 +312,11 @@ func TestADamagedRetainedTrackDoesNotYieldItsID(t *testing.T) {
 	}
 	dir := filepath.Join(root, app.CatalogDir)
 	active := filepath.Join(dir, "demo-fast.wav")
-	retained := filepath.Join(root, "catalog-archive", "demo-fast", "demo-fast.wav")
+	retainedPaths, err := filepath.Glob(filepath.Join(root, "catalog-archive", "batch-*", "demo-fast", "demo-fast.wav"))
+	if err != nil || len(retainedPaths) != 1 {
+		t.Fatalf("retained song location: %v %v", retainedPaths, err)
+	}
+	retained := retainedPaths[0]
 	original, err := os.ReadFile(active)
 	if err != nil {
 		t.Fatal(err)

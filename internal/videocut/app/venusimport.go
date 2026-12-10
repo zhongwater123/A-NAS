@@ -172,7 +172,10 @@ func (s *Store) catalogSong(project *venusProject) {
 	}
 	found, ok := s.projectBuiltinSong(project, song.ID)
 	if !ok {
-		song.Status, song.HighlightStart, project.settings.FilmDuration = domain.VenusSongUnusable, nil, nil
+		song.Status, song.HighlightStart = domain.VenusSongUnusable, nil
+		if draft {
+			project.settings.FilmDuration = nil
+		}
 		return
 	}
 	if draft || song.Status != domain.VenusSongReady || project.settings.FilmDuration == nil {

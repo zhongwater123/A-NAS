@@ -59,6 +59,8 @@ type VenusCatalogEntry struct {
 	Duration float64 `json:"duration"`
 	Mood     string  `json:"mood"`
 	Pinned   bool    `json:"pinned"`
+	// SHA256 is the audio checksum from the source pack; old catalogs omit it.
+	SHA256 string `json:"sha256,omitempty"`
 	// Tempo is fast, medium or slow: one each among the pinned songs.
 	Tempo string `json:"tempo,omitempty"`
 	// HighlightStart, when given, is the highlight a person checked
