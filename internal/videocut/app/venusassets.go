@@ -330,7 +330,7 @@ func (s *Store) ResumeVenusRequest(ctx context.Context, owner, id string, reques
 			return err
 		}
 		if requestKey != "" {
-			return tx.AddVenusRequest(ctx, owner, requestKey, prefix+strconv.FormatInt(project.row.UploadAttempt, 10), id)
+			return tx.AddVenusRequest(ctx, owner, requestKey, admission(prefix, project.row.UploadAttempt), id)
 		}
 		return nil
 	}, func(tx *db.Tx, project *venusProject) error {
@@ -359,6 +359,17 @@ func resumeAdmissionPrefix(id string, request VenusResumeRequest) (string, error
 	return fmt.Sprintf("resume:%s:%x:", id, sha256.Sum256(content)), nil
 }
 
+// admission is the request record of an upload admitted as attempt.
+func admission(prefix string, attempt int64) string {
+	return prefix + strconv.FormatInt(attempt, 10)
+}
+
+// legacyGenerate is whether made is a generate record kept before records
+// bound an upload attempt.
+func legacyGenerate(made, prefix string) bool {
+	return strings.HasPrefix(prefix, "generate:") && made == strings.TrimSuffix(prefix, ":")
+}
+
 // uploadAdmissionMade recovers a recorded admission only while its attempt
 // is still the project's current one, without replaying an upload mutation.
 func uploadAdmissionMade(ctx context.Context, q venusRequests, project *venusProject, key, prefix string) (bool, error) {
@@ -373,9 +384,9 @@ func uploadAdmissionMade(ctx context.Context, q venusRequests, project *venusPro
 		return false, err
 	case id != project.row.ID:
 		return false, domain.ErrConflict
-	case made == prefix+strconv.FormatInt(project.row.UploadAttempt, 10):
+	case made == admission(prefix, project.row.UploadAttempt):
 		return true, nil
-	case strings.HasPrefix(prefix, "generate:") && made == strings.TrimSuffix(prefix, ":"):
+	case legacyGenerate(made, prefix):
 		// Old records did not bind an upload attempt. They may replay
 		// the film state, but cannot prove ownership of a live upload.
 		if project.state() != domain.VenusUploading {
@@ -422,7 +433,7 @@ func (s *Store) replayVenusUpload(ctx context.Context, owner, id, key, prefix st
 		return domain.VenusProject{}, false, nil
 	case err != nil:
 		return domain.VenusProject{}, false, err
-	case strings.HasPrefix(prefix, "generate:") && made == strings.TrimSuffix(prefix, ":"):
+	case legacyGenerate(made, prefix):
 		return domain.VenusProject{}, false, nil
 	}
 	project, err := s.changeVenus(ctx, owner, id, false, func(tx *db.Tx, project *venusProject) error {

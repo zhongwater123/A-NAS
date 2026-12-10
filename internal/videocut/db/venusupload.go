@@ -26,11 +26,11 @@ func (tx *Tx) ExpireVenusUploads(ctx context.Context, cutoff time.Time) ([]strin
 }
 
 // ReportVenusUpload acts only on the identified attempt before its deadline.
-// Interrupted is true only when this notice actually stopped the attempt.
-func (tx *Tx) ReportVenusUpload(ctx context.Context, owner, id string, attempt int64, leaving bool, at, cutoff time.Time) (interrupted bool, err error) {
+func (tx *Tx) ReportVenusUpload(ctx context.Context, owner, id string, attempt int64, leaving bool, at, cutoff time.Time) error {
 	stillCurrent := "WHERE id = ? AND owner_user_id = ? AND state = 'uploading' AND upload_attempt = ? AND reported_at > ?"
 	before := sqlitedb.FormatTime(cutoff)
 	var result sql.Result
+	var err error
 	if leaving {
 		result, err = tx.tx.ExecContext(ctx, "UPDATE venus_projects SET state = 'upload_interrupted' "+stillCurrent, id, owner, attempt, before)
 	} else {
@@ -38,24 +38,24 @@ func (tx *Tx) ReportVenusUpload(ctx context.Context, owner, id string, attempt i
 			sqlitedb.FormatTime(at), id, owner, attempt, before)
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	if changed, err := result.RowsAffected(); err != nil {
-		return false, err
+		return err
 	} else if changed != 0 {
-		return leaving, nil
+		return nil
 	}
 	// A stale departure is harmless, but a heartbeat must confirm admission.
 	var exists bool
 	if err := queryRow(ctx, tx.tx, "SELECT EXISTS(SELECT 1 FROM venus_projects WHERE id = ? AND owner_user_id = ?)",
 		id, owner).Scan(&exists); err != nil {
-		return false, err
+		return err
 	}
 	if !exists {
-		return false, ErrNotFound
+		return ErrNotFound
 	}
 	if !leaving {
-		return false, domain.ErrVenusUploadInactive
+		return domain.ErrVenusUploadInactive
 	}
-	return false, nil
+	return nil
 }

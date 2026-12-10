@@ -760,8 +760,9 @@ export class TransferStore {
         task.file.size,
         task.file.lastModified,
       ]);
+    const live = () => this.running.get(task.key) === upload;
     const checkAdmission = () => {
-      if (this.running.get(task.key) !== upload) throw new Error("upload was stopped");
+      if (!live()) throw new Error("upload was stopped");
       if (destination?.mayStart?.() !== false) return;
       this.stop(task.key);
       this.update(task.key, { phase: "queued", speed: 0 });
@@ -803,19 +804,19 @@ export class TransferStore {
         }
       },
       onUploadUrlAvailable: () => {
-        if (this.running.get(task.key) !== upload) return;
+        if (!live()) return;
         const id = upload.url ? decodeURIComponent(upload.url.slice(upload.url.lastIndexOf("/") + 1)) : "";
         if (id && id !== this.find(task.key)?.transferId) this.update(task.key, { transferId: id });
       },
       onProgress: (sent) => {
-        if (this.running.get(task.key) === upload) this.progress(task.key, sent);
+        if (live()) this.progress(task.key, sent);
       },
       onShouldRetry: (error) => retryable(classifyUploadError(error)),
       onError: (error) => {
-        if (this.running.get(task.key) === upload) this.failed(task.key, error);
+        if (live()) this.failed(task.key, error);
       },
       onSuccess: () => {
-        if (this.running.get(task.key) !== upload) return;
+        if (!live()) return;
         const address = upload.url;
         const forgetResume =
           fingerprint && destination?.retainResumeUntilProcessed && address
@@ -837,12 +838,12 @@ export class TransferStore {
       return;
     }
     const start = () => {
-      if (this.running.get(task.key) === upload) upload.start();
+      if (live()) upload.start();
     };
     void upload
       .findPreviousUploads()
       .then((previous) => {
-        if (this.running.get(task.key) !== upload) return;
+        if (!live()) return;
         for (const entry of previous.toReversed()) {
           const id = savedUploadID(destination.endpoint, entry.uploadUrl);
           if (!id) continue;

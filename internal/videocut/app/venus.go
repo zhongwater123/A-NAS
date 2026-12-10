@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -803,8 +802,7 @@ func (s *Store) ReportVenus(ctx context.Context, owner, id string) error {
 func (s *Store) ReportVenusUpload(ctx context.Context, owner, id string, attempt int64, leaving bool) error {
 	err := s.db.Update(ctx, func(tx *db.Tx) error {
 		now := s.now()
-		_, err := tx.ReportVenusUpload(ctx, owner, id, attempt, leaving, now, now.Add(-VenusUploadTimeout))
-		return err
+		return tx.ReportVenusUpload(ctx, owner, id, attempt, leaving, now, now.Add(-VenusUploadTimeout))
 	})
 	if errors.Is(err, db.ErrNotFound) {
 		return domain.ErrNotFound
@@ -893,7 +891,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 		if err := s.startVenusUpload(ctx, tx, project); err != nil {
 			return err
 		}
-		return tx.AddVenusRequest(ctx, owner, requestKey, prefix+strconv.FormatInt(project.row.UploadAttempt, 10), id)
+		return tx.AddVenusRequest(ctx, owner, requestKey, admission(prefix, project.row.UploadAttempt), id)
 	}, func(tx *db.Tx, project *venusProject) error {
 		if project.state() != domain.VenusGenerating {
 			return nil

@@ -14,7 +14,7 @@
 import { APIError } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
 import { getProject, giveVideo, isPastImport, isUploadBusy, type Project, report, resumeUpload } from "../api/client";
-import { isUnsent } from "../lib/pages";
+import { isUnsent, waitsForUploadSlot } from "../lib/pages";
 import { type LocalEntry, localFileOf, localImport } from "./localImport";
 
 const REPORT_EVERY = 15_000;
@@ -110,7 +110,6 @@ interface Job {
   running: boolean;
   checking?: Promise<void>;
   manualRevision: number;
-  suspended: boolean;
   confirmedAt?: number;
   resumeKey?: string;
   leaving?: Promise<unknown>;
@@ -173,7 +172,6 @@ export function createVenusUpload({
   const canRun = (job: Job) =>
     current(job) &&
     !away &&
-    !job.suspended &&
     job.project.state === "uploading" &&
     navigator.onLine &&
     job.confirmedAt !== undefined &&
@@ -181,7 +179,6 @@ export function createVenusUpload({
     Date.now() - job.confirmedAt < CONFIRMED_FOR;
 
   const pause = (job: Job) => {
-    job.suspended = true;
     job.confirmedAt = undefined;
     album?.pause?.([...job.left.values()], job.project.id);
   };
@@ -309,7 +306,7 @@ export function createVenusUpload({
           abandon(job);
           return;
         }
-        if (project.uploadBlocked && !otherAttempt) return;
+        if (waitsForUploadSlot(project) && !otherAttempt) return;
       }
       job.resumeKey ??= requestKey();
       try {
@@ -345,7 +342,6 @@ export function createVenusUpload({
     }
     if (!active() || Date.now() - requestedAt >= CONFIRMED_FOR) return;
     job.confirmedAt = requestedAt;
-    job.suspended = false;
     album?.resume?.([...job.left.values()], project.id);
     if (job.left.size === 0) {
       finish(job);
@@ -484,7 +480,6 @@ export function createVenusUpload({
         sending,
         running: false,
         manualRevision: 0,
-        suspended: true,
         leaving: sameAttempt ? before?.leaving : undefined,
         departedAttempt: sameAttempt ? before?.departedAttempt : undefined,
         state: { files: left.size, given: 0, missing: wanted.length - left.size },

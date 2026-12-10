@@ -5,7 +5,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -107,9 +106,7 @@ func serveUploadReplay(w http.ResponseWriter, r *http.Request, next http.Handler
 	if answer.status == http.StatusPreconditionRequired {
 		return false
 	}
-	maps.Copy(w.Header(), answer.header)
-	w.WriteHeader(answer.status)
-	_, _ = w.Write(answer.body.Bytes())
+	answer.writeTo(w)
 	return true
 }
 

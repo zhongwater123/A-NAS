@@ -22,6 +22,7 @@ import {
   updateSelection,
 } from "../api/client";
 import { type Metadata, readFirstFrame, readMetadata, refusal } from "../lib/localRead";
+import { isUnsent } from "../lib/pages";
 import { importPool } from "./resources";
 
 export const MAX_FILES = 200;
@@ -557,8 +558,7 @@ export function createLocalImport({
 
     /** Reconcile reselected files and locally read extras with the same resume request. */
     async resumeWithFiles(project: Project, chosen: File[], resume: (files: ResumeFiles) => Promise<Project>) {
-      const selected = project.files.filter((file) => file.selected && !file.readFailed);
-      const waiting = selected.filter((file) => file.upload !== "done");
+      const waiting = project.files.filter(isUnsent);
       const previouslyRead = project.files.filter((file) => file.read && !file.readFailed && !file.missingOnResume);
       this.rechoose({ ...project, files: previouslyRead }, chosen);
       const availableFileIds: string[] = [];

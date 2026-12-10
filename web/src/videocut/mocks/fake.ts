@@ -347,6 +347,21 @@ export class VenusFake {
     return undefined;
   }
 
+  // admission is the request record of an upload admitted as its current
+  // attempt, as the server keeps it.
+  private admission(stored: Stored, prefix: string) {
+    return `${prefix}${stored.uploadAttempt ?? 0}`;
+  }
+
+  // replayed is whether requestKey already admitted this request on stored;
+  // one that admitted an earlier attempt is refused (409).
+  private replayed(stored: Stored, requestKey: string, prefix: string) {
+    const made = stored.requestKeys.get(requestKey);
+    if (!made?.startsWith(prefix)) return false;
+    if (made !== this.admission(stored, prefix)) throw new FakeError(409, "project_state");
+    return true;
+  }
+
   private inState(stored: Stored, ...states: VideoCutProject["state"][]) {
     if (!states.includes(stored.project.state)) throw new FakeError(409, "project_state");
   }
@@ -832,11 +847,7 @@ export class VenusFake {
   generate(id: string, requestKey: string): VideoCutProject {
     const stored = this.writable(id);
     const prefix = `generate:${id}:`;
-    const made = stored.requestKeys.get(requestKey);
-    if (made?.startsWith(prefix)) {
-      if (made !== `${prefix}${stored.uploadAttempt ?? 0}`) throw new FakeError(409, "project_state");
-      return stored.project;
-    }
+    if (this.replayed(stored, requestKey, prefix)) return stored.project;
     this.taken(requestKey, prefix);
     this.inState(stored, "pending");
     // Files added while pending: generating waits until they are read.
@@ -848,7 +859,7 @@ export class VenusFake {
     stored.recovering = false;
     if (this.hasUploadsLeft(stored.project)) this.beginUpload(stored);
     else stored.project.state = "uploading";
-    stored.requestKeys.set(requestKey, `${prefix}${stored.uploadAttempt ?? 0}`);
+    stored.requestKeys.set(requestKey, this.admission(stored, prefix));
     const received = stored.project.files.filter((file) => file.selected && file.upload === "done");
     const skipped = received.filter((file) => file.analysis === "skipped").length;
     const analysed = received.filter((file) => file.analysis === "done").length + skipped;
@@ -874,12 +885,8 @@ export class VenusFake {
     const stored = this.writable(id);
     const prefix = `resume:${id}:${JSON.stringify({ uploadAttempt, selection })}:`;
     if (requestKey) {
-      const made = stored.requestKeys.get(requestKey);
-      if (made?.startsWith(prefix)) {
-        if (made !== `${prefix}${stored.uploadAttempt ?? 0}`) throw new FakeError(409, "project_state");
-        return stored.project;
-      }
-      this.taken(requestKey, `${prefix}${stored.uploadAttempt ?? 0}`);
+      if (this.replayed(stored, requestKey, prefix)) return stored.project;
+      this.taken(requestKey, this.admission(stored, prefix));
     }
     this.inState(stored, "upload_interrupted");
     if (uploadAttempt !== undefined && uploadAttempt !== (stored.uploadAttempt ?? 0))
@@ -893,7 +900,7 @@ export class VenusFake {
     } else {
       this.startMaking(stored);
     }
-    if (requestKey) stored.requestKeys.set(requestKey, `${prefix}${stored.uploadAttempt ?? 0}`);
+    if (requestKey) stored.requestKeys.set(requestKey, this.admission(stored, prefix));
     this.report(stored);
     this.touch(stored);
     return stored.project;
