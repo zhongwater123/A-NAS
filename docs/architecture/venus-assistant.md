@@ -114,7 +114,7 @@ PRD M8-6 写“意图识别第一版规则 + 小模型兜底（开发定）”�
 
 T0–T5 是决策 6 记的时间点。
 
-- **哪个作品、哪一轮、哪一镜**（M2，2026-12-05 用户定，照规划的做法）：规划的工具按 `jobId` 与 token 认（[规划会话](videocut-planning-session.md)），这里同样由模型把这一轮的 token 作为每个工具的参数传，剪辑服务按 token 查作品、这一轮和登记时的 slot。镜头号仍不让模型填。token 只在这一轮有效，结束或到时限后作废；对不上的回 `rejected`。同一个成员在两个标签页各开一个成片页时，两边的 token 不同，答案不会串到别的作品。
+- **哪个作品、哪一轮、哪一镜**（M2，2026-12-05 用户定，照规划的做法）：规划的工具按 `jobId` 与 token 认（[规划会话](videocut-planning-session.md)），这里同样由模型把这一轮的 token 作为每个工具的参数传，剪辑服务按 token 查作品、这一轮和登记时的 slot。镜头号仍不让模型填：页面发的 slot 先取这句话点名的镜头（“第 3 个镜头”“第三镜”，在成片的镜头数以内），没点名才用选中的、再用播放头下的（#952 c：问“第 3 个镜头”答的是选中的第 1 镜；`web/src/videocut/screens/cut/Assistant.tsx` 的 `namedShot`）。token 只在这一轮有效，结束或到时限后作废；对不上的回 `rejected`。同一个成员在两个标签页各开一个成片页时，两边的 token 不同，答案不会串到别的作品。
 - **跨进程两边读同一份样例**：anas-api、MCP 服务器（Python）、剪辑服务（Go）之间的消息（登记一轮、工具的请求和回答、取回复、结束一轮）各有一批样例文件，两边的测试读同一份（AGENTS.md“跨进程契约”）。
 - **复用规划进程**：成片页的三个工具加进规划进程的 MCP 服务器 `ai/assistant/anas_videocut_mcp.py`（现在只有 4 个规划工具，写死在 `TOOLS` 里），照规划工具的做法每次带这一轮的 token。规划进程本来就在成员的沙箱里、经模型桥用模型网关，工具在进程级固定（`hermes serve` 不能按单次对话收窄工具），成员平时的 VNAS 看不到这些工具，成片页助手也拿不到终端、文件、相册。规划进程的入口现在只有 root 能连、只给后台规划发起方用；文件代理的会话闸门现在只认 `/run/a-nas-assistant/<账号>.sock`（ADR 0024 决定 10，`internal/filebroker/rootbroker/assistant.go`），要放行规划进程的入口，anas-api 加转发。
 - 公共代码的文件、拆分范围和主干 PR 期限统一记在 [#944](https://github.com/zhongwater123/A-NAS/issues/944)。合入剪辑集成分支前先取得维护者书面同意，再按[剪辑中心分支规则](../development/videocut-center-branch.md)提出独立主干 PR。
