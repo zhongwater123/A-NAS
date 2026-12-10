@@ -274,6 +274,43 @@ describe("the desktop's Venus upload", () => {
     expect(calls.resume).not.toHaveBeenCalled();
   });
 
+  it("rechecks the same job immediately after manual reselection fails and the previous check settles", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const firstAttempt = project.uploadAttempt ?? 0;
+    const calls = api();
+    const album = fakeAlbum();
+    album.held = true;
+    const upload = venus(entries, calls);
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+
+    const ongoing = blockedResponse();
+    const beforeInterrupt = { ...project };
+    calls.get.mockImplementationOnce(async () => {
+      await ongoing.promise;
+      return beforeInterrupt;
+    });
+    window.dispatchEvent(new Event("online"));
+    await vi.waitFor(() => expect(calls.get).toHaveBeenCalledTimes(2));
+    fake.interrupt(project.id);
+
+    const reading = blockedResponse();
+    const admitting = upload.withManualResume(project.id, async () => {
+      await reading.promise;
+      throw new APIError(422, "nothing_selected");
+    });
+    window.dispatchEvent(new Event("online"));
+    reading.release();
+    await expect(admitting).rejects.toMatchObject({ code: "nothing_selected" });
+    expect(calls.resume).not.toHaveBeenCalled();
+
+    ongoing.release();
+    await vi.waitFor(() => expect(fake.project(project.id).uploadAttempt).toBe(firstAttempt + 1));
+    expect(calls.get).toHaveBeenCalledTimes(3);
+    expect(calls.resume).toHaveBeenCalledTimes(1);
+  });
+
   it("retains the tus batch when a manual resume supersedes the current attempt", async () => {
     const { project, entries } = uploading(["a1.mov"]);
     const album = fakeAlbum();

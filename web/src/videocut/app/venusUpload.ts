@@ -128,7 +128,7 @@ export function createVenusUpload({
 } = {}) {
   let album: Album | undefined;
   const jobs = new Map<string, Job>();
-  const manualResumes = new Map<string, number>();
+  const manualResumes = new Map<string, { pending: number; succeeded: boolean; job?: Job }>();
   // Repeat a transfer within its project. The same File may also be
   // selected for another project with its own upload slot and tus offset.
   const send = (to: Album, job: Job) => {
@@ -409,16 +409,28 @@ export function createVenusUpload({
     /** Hold automatic reconnect while the member is applying a file selection. */
     async withManualResume<T>(id: string, resume: () => Promise<T>): Promise<T> {
       listen();
-      const count = manualResumes.get(id) ?? 0;
-      manualResumes.set(id, count + 1);
-      const job = jobs.get(id);
-      if (count === 0 && job && current(job)) pause(job);
+      const hold = manualResumes.get(id) ?? { pending: 0, succeeded: false, job: jobs.get(id) };
+      const { job } = hold;
+      if (hold.pending === 0 && job && current(job)) pause(job);
+      hold.pending += 1;
+      manualResumes.set(id, hold);
       try {
-        return await resume();
+        const project = await resume();
+        hold.succeeded = true;
+        return project;
       } finally {
-        const remaining = (manualResumes.get(id) ?? 1) - 1;
-        if (remaining) manualResumes.set(id, remaining);
-        else manualResumes.delete(id);
+        hold.pending -= 1;
+        if (hold.pending === 0 && manualResumes.get(id) === hold) {
+          manualResumes.delete(id);
+          if (!hold.succeeded && job && current(job)) {
+            // An online event may have arrived while the member was choosing.
+            const recheck = () => {
+              if (!manualResumes.has(id)) void tick(job);
+            };
+            if (job.checking) void job.checking.then(recheck, recheck);
+            else recheck();
+          }
+        }
       }
     },
     /** The files of a project this tab still has to give it, shot first first. */
