@@ -93,7 +93,7 @@ func scanVideo(row interface{ Scan(...any) error }) (*videoRow, error) {
 }
 
 type catalogSelection struct {
-	videoID, showID string
+	libraryID, videoID, showID string
 }
 
 func (s *Service) loadCatalog(ctx context.Context, actor accounts.User) (*catalog, error) {
@@ -101,8 +101,8 @@ func (s *Service) loadCatalog(ctx context.Context, actor accounts.User) (*catalo
 }
 
 // loadCatalogSelection keeps the normal library visibility and catalog
-// projections, but on a detail page reads only the selected title and the
-// episodes needed for navigation or artwork.
+// projections, limiting title rows to a selected library or to the title
+// and related episodes needed by a detail page.
 func (s *Service) loadCatalogSelection(ctx context.Context, actor accounts.User, selected catalogSelection) (*catalog, error) {
 	libraries, err := s.visibleLibraries(ctx, actor)
 	if err != nil {
@@ -112,13 +112,16 @@ func (s *Service) loadCatalogSelection(ctx context.Context, actor accounts.User,
 		libraries: map[string]libraryRow{}, videos: map[string]*videoRow{}, shows: map[string]*showRow{},
 		progress: map[string]progressRow{}, favorites: map[string]time.Time{},
 	}
-	if len(libraries) == 0 {
-		return c, nil
-	}
 	ids := make([]any, 0, len(libraries))
 	for _, library := range libraries {
+		if selected.libraryID != "" && library.ID != selected.libraryID {
+			continue
+		}
 		c.libraries[library.ID] = library
 		ids = append(ids, library.ID)
+	}
+	if len(ids) == 0 {
+		return c, nil
 	}
 	in := sqlitedb.Placeholders(len(ids))
 	showQuery := `SELECT id, library_id, title, original_title, year, plot, genres, rating, poster_entry, backdrop_entry, added_at

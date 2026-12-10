@@ -75,7 +75,13 @@ func (s *Service) Titles(ctx context.Context, actor accounts.User, query TitleQu
 	default:
 		return TitleResults{}, ErrInvalid
 	}
-	c, err := s.loadCatalog(ctx, actor)
+	var selected catalogSelection
+	// A show card can depend on the first episode among otherwise tied
+	// sources. Keep the full-catalog read for views that can include shows.
+	if query.LibraryID != "" && (query.Category == "movie" || query.Category == "other") {
+		selected.libraryID = query.LibraryID
+	}
+	c, err := s.loadCatalogSelection(ctx, actor, selected)
 	if err != nil {
 		return TitleResults{}, err
 	}
