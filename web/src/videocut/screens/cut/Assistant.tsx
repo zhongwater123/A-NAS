@@ -9,7 +9,7 @@ import { ArrowUp, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { awaitingReply, type ChatEntry, select, useCut, useCutStore } from "../../app/cutStore";
-import { useAssistant, useTimeline } from "../../app/features";
+import { useAssistant, useAssistantWarm, useTimeline } from "../../app/features";
 import { shotAt } from "../../app/player";
 import { messages } from "../../ui/messages";
 import styles from "./cut.module.css";
@@ -27,6 +27,7 @@ export function Assistant({ workId, tag = messages.chat.defaultTag }: { workId: 
   const exporting = useCut((state) => state.mode === "exporting");
   const shots = useTimeline(workId, false).data?.shots;
   const { send } = useAssistant(workId);
+  const warm = useAssistantWarm(workId);
   const [text, setText] = useState("");
   const closed = exporting || editing || awaiting;
 
@@ -100,6 +101,7 @@ export function Assistant({ workId, tag = messages.chat.defaultTag }: { workId: 
           value={text}
           disabled={closed}
           onChange={(event) => setText(event.target.value)}
+          onFocus={warm}
         />
         <button
           type="submit"

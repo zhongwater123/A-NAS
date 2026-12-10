@@ -29,16 +29,18 @@ import {
   type SettingsChange,
   updateSelection,
   updateSettings,
+  warmConversation,
 } from "../api/client";
 import { megabytes } from "../lib/size";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { heldUpload, photoAlbum } from "./album";
-import { awaitingReply, type ChatEntry, noHistory, useCutStore, useLocked } from "./cutStore";
+import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
 import { type LocalImport, localImport, missingFiles, noneHere, useEntryOf } from "./localImport";
 import { downloadFilm } from "./media";
 import { useNav } from "./nav";
 import { usePageLeave } from "./resources";
+import { useShown } from "./shown";
 import { exportEnded, exportStarted, trackSearch, trackShot } from "./track";
 import { venusUpload } from "./venusUpload";
 import { keys, type SelectionChange, selected, selectionKey, useSetWork } from "./works";
@@ -426,13 +428,72 @@ export function useProjectFiles(work: Project) {
  */
 export function useAssistantLeave(workId: string) {
   const store = useCutStore();
+  const client = useQueryClient();
   usePageLeave(
     () => {
-      if (store.get().chat.length === 0) return;
-      leaveConversation(workId, store.get().opening).catch(() => undefined);
+      const { chat, opening } = store.get();
+      if (chat.length === 0 && !warmTried(client, workId, opening)) return;
+      leaveConversation(workId, opening).catch(() => undefined);
     },
     () => store.set({ opening: requestKey() }),
   );
+}
+
+// WARM_AGAIN is how long a warm-up the server answered holds: the page
+// reaches the member's model ahead again only after it.
+export const WARM_AGAIN = 30_000;
+// KEEP_WARM is how often the film page reaches it while shown: well within
+// the two and a half minutes the server keeps the connection after, so the
+// model, which stops once nothing is connected, keeps running.
+export const KEEP_WARM = 60_000;
+
+// A warm-up is a query of the opening (#963 review): TanStack Query keeps
+// one going at a time, holds one answered for WARM_AGAIN, and tries again on
+// the next ask after one that failed. Another opening is another query.
+// Not under the work's key: refreshing the work does not reach the model.
+const warmKey = (workId: string, opening: string) => ["videocut", "warm", workId, opening] as const;
+const warmOf = (workId: string, opening: string) => ({
+  queryKey: warmKey(workId, opening),
+  queryFn: () => warmConversation(workId, opening).then(() => true),
+  staleTime: WARM_AGAIN,
+});
+
+// warmTried is whether this opening reached for the model: a warmed opening
+// is left as one asked, even when the answer did not come.
+function warmTried(client: QueryClient, workId: string, opening: string): boolean {
+  const state = client.getQueryState(warmKey(workId, opening));
+  return !!state && (state.dataUpdateCount > 0 || state.errorUpdateCount > 0 || state.fetchStatus === "fetching");
+}
+
+/**
+ * The member's model is started on demand, which took more than a
+ * sentence's 20 seconds on the 12-08 demo: the assistant reaches it ahead
+ * when it shows and when the box is focused (the function answered), so
+ * that the sentence finds it running.
+ */
+export function useAssistantWarm(workId: string) {
+  const client = useQueryClient();
+  const opening = useCut((state) => state.opening);
+  useQuery(warmOf(workId, opening));
+  return useCallback(() => void client.prefetchQuery(warmOf(workId, opening)), [client, workId, opening]);
+}
+
+/**
+ * While the made film's page is shown, it keeps the member's model running
+ * (the user's choice of 12-08): reached once a minute, and when the tab is
+ * shown again; nothing while the tab is hidden or the 剪辑中心 window
+ * minimized (#963 review), so the model may stop.
+ */
+export function useKeepAssistantWarm(workId: string, enabled: boolean) {
+  const opening = useCut((state) => state.opening);
+  const shown = useShown();
+  useQuery({
+    ...warmOf(workId, opening),
+    enabled: enabled && shown,
+    refetchInterval: KEEP_WARM,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+  });
 }
 
 // ASSISTANT_TIMEOUT is how long the page waits for a reply (M8-1): then the

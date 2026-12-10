@@ -569,6 +569,24 @@
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}:
+  put:
+    operationId: warmVideoCutAssistantConversation
+    description: >-
+      The page opened the film page, or is about to ask: the member's model is reached ahead for that opening, its
+      conversation begun or resumed, so that the opening's first sentence does not spend its time starting the model
+      (it is started on demand, which takes seconds). Answered at once, the connecting going on in the background; a
+      sentence that comes meanwhile waits for it as for one under way. Nothing is asked of the model. The connection
+      stays a while as after a sentence, then goes; sending it again reaches the model again. An opening warmed is left
+      as one asked (deleteVideoCutAssistantConversation). 404 is only VideoCut being off (getVideoCut).
+    parameters:
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
+      - { name: conversationId, in: path, required: true, description: "The opening, as its sentences name it.", schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutAssistantConversationId" } }
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+    responses:
+      "204": { description: "Reaching the model ahead, in the background." }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
   delete:
     operationId: deleteVideoCutAssistantConversation
     description: >-

@@ -9,6 +9,7 @@ import { type RefObject, useRef, useSyncExternalStore } from "react";
 
 import { useCut } from "../../app/cutStore";
 import { useTimeline } from "../../app/features";
+import { partName } from "../../app/parts";
 import { shotAt, usePlayer, usePlayerMedia, usePlayerView } from "../../app/player";
 import { clock, timecode } from "../../lib/time";
 import { messages } from "../../ui/messages";
@@ -79,7 +80,8 @@ function PlayingShot({ workId }: { workId: string }) {
   const shot = useCut((state) => shotAt(timeline?.shots, state.playhead));
   if (!shot) return null;
   const part = timeline?.parts.find((p) => p.index === shot.part);
-  return <span className={styles.playingShot}>{messages.playingShot(part?.label ?? "", shot.slot)}</span>;
+  const name = part && timeline ? partName(part, timeline.parts) : "";
+  return <span className={styles.playingShot}>{messages.playingShot(name, shot.slot)}</span>;
 }
 
 const onFullScreenChange = (changed: () => void) => {

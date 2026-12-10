@@ -66,7 +66,8 @@ func venusFillInput(run *jobRun) (domain.VenusFillInput, error) {
 	}
 	var picked struct {
 		Parts []struct {
-			Scenes []struct {
+			Summary string `json:"summary"`
+			Scenes  []struct {
 				Cards []string `json:"cards"`
 				Query string   `json:"query"`
 			} `json:"scenes"`
@@ -74,6 +75,9 @@ func venusFillInput(run *jobRun) (domain.VenusFillInput, error) {
 	}
 	if err := json.Unmarshal(run.picked, &picked); err != nil {
 		return in, err
+	}
+	for _, part := range picked.Parts {
+		in.Summaries = append(in.Summaries, strings.TrimSpace(part.Summary))
 	}
 	for p, slots := range planned.Slots {
 		var pictures []domain.VenusFillPicture
@@ -149,7 +153,9 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 		"slots", total, "slotsWithSix", offered, "searched", len(found.Searched) > 0, "vectors", len(found.Means) > 0)
 	// The parts' names and {标签}, once (G6).
 	labels, tag := s.venusNames(ctx, run, in, filled.Shots)
-	timeline, err := json.Marshal(domain.VenusTimelineWith(in.Music, filled.Shots, kept, labels...))
+	film := domain.VenusTimelineWith(in.Music, filled.Shots, kept, labels...)
+	film.Summarize(in.Summaries)
+	timeline, err := json.Marshal(film)
 	if err != nil {
 		return nil, err
 	}

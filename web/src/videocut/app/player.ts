@@ -760,7 +760,9 @@ export function useFollowSelection(workId: string) {
   const shots = useTimeline(workId, false).data?.shots;
   // Only a new selection moves it: an edit changes the shots, and the
   // editor has put the playhead where the film plays again from.
+  // A click on the card that put the playhead where it landed keeps it there.
   const follow = useEffectEvent((slot: number | null) => {
+    if (store.get().placed) return store.set({ placed: false });
     const start = startOf(shots, slot);
     if (start !== undefined) store.set({ playhead: start });
   });

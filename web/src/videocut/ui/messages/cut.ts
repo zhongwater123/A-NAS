@@ -22,11 +22,15 @@ export const cut = {
   // A toast: the song could not be played, and the film paused (the user's default of 12-04).
   songFailed: "音乐播放失败",
   playingShot: (part: string, slot: number) => `${part} · 镜头 ${slot}`,
-  // The shot track (M6-2) and the music track (M6-4).
+  // The shot track (M6-2).
   shotTrack: "镜头轨",
   shotCount: (n: number) => `${n} 个镜头`,
+  // A part is named by the song's section it is cut from, numbered where the
+  // section comes more than once (the user's ask of 12-08).
+  sections: { intro: "前奏", verse: "主歌", chorus: "副歌", outro: "尾奏" },
+  partName: (section: string, n?: number) => (n === undefined ? section : `${section} ${n}`),
+  partSummary: "段落描述",
   fewAssets: "素材较少，成片可能重复",
-  musicTrack: "音乐",
   slow: "比预计慢，仍在处理",
   // 生成中 (M5-1): the three bars, then the estimate line's three parts,
   // joined by · as the spec and the prepare page write them (12-06).
@@ -35,6 +39,13 @@ export const cut = {
   makingPercent: (percent: number) => `${percent}%`,
   // The generate bar before arranging starts (the contract's percent absent).
   makingNotYet: "—",
+  // What is happening now, under the bars (the user's ask of 12-08).
+  makingNow: {
+    uploading: (n: number, of: number) => `正在上传第 ${n} 段，共 ${of} 段`,
+    analysing: "正在识别画面内容",
+    planning: "正在挑选镜头、对齐音乐节拍",
+    arranging: "正在拼接成片",
+  },
   makingMinutes: (minutes: number) => `约${minutes}分钟`,
   makingThen: "上传完成后自动分析和生成",
   makingKeepOpen: "上传期间请勿关闭页面",
@@ -243,6 +254,7 @@ export const cut = {
   done: {
     replace: (slot: number) => `已替换镜头 ${slot}`,
     remove: () => "已删除，补入下一候选",
+    move_shot: (slot: number) => `已把镜头移到第 ${slot} 镜`,
     reorder_parts: () => "已调整段落顺序，镜头按新段落的卡位重排",
     place: (slot: number) => `新素材已放进镜头 ${slot}`,
   },
