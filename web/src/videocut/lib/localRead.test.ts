@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
-import { metadataOf, readMetadata, refusal, takenAt } from "./localRead";
+import { metadataOf, readFirstFrame, readMetadata, refusal, takenAt } from "./localRead";
 import { inLocalOffset } from "./time";
 
 // In the browser the build gives the WebAssembly an address; under Node the
@@ -85,4 +85,53 @@ describe("reading a video with mediainfo.js", () => {
   it("rejects a file that is no video", async () => {
     await expect(readMetadata(new File([new Uint8Array(64)], "zeros.mp4"))).rejects.toThrow("not a video");
   });
+});
+
+it("shrinks a decoded portrait frame if quality alone cannot bring it below 128 KiB", async () => {
+  vi.stubGlobal(
+    "URL",
+    Object.assign(class extends URL {}, { createObjectURL: () => "blob:video", revokeObjectURL: vi.fn() }),
+  );
+  vi.spyOn(HTMLVideoElement.prototype, "videoWidth", "get").mockReturnValue(2160);
+  vi.spyOn(HTMLVideoElement.prototype, "videoHeight", "get").mockReturnValue(3840);
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  const draw = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage: draw,
+  } as unknown as CanvasRenderingContext2D);
+  const attempts: Array<{ width: number; height: number; quality?: number }> = [];
+  const fitting = new Blob([new Uint8Array(100 << 10)], { type: "image/jpeg" });
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(function (
+    this: HTMLCanvasElement,
+    callback,
+    type,
+    quality,
+  ) {
+    attempts.push({ width: this.width, height: this.height, quality });
+    callback(this.height > 240 ? new Blob([new Uint8Array(129 << 10)], { type }) : fitting);
+  });
+  try {
+    const result = readFirstFrame(new File(["video"], "portrait.mp4"));
+    const video = document.querySelector("video");
+    expect(video).not.toBeNull();
+    video?.dispatchEvent(new Event("loadeddata"));
+    await expect(result).resolves.toBe(fitting);
+    expect(attempts).toEqual([
+      { width: 270, height: 480, quality: 0.8 },
+      { width: 270, height: 480, quality: 0.6 },
+      { width: 203, height: 360, quality: 0.6 },
+      { width: 135, height: 240, quality: 0.6 },
+    ]);
+    expect(draw.mock.calls).toEqual([
+      [video, 0, 0, 270, 480],
+      [video, 0, 0, 203, 360],
+      [video, 0, 0, 135, 240],
+    ]);
+    expect(document.querySelector("video")).toBeNull();
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 });
