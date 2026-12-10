@@ -83,28 +83,36 @@ export function useVolumes(planState?: string): VolumesView {
 
 // useUnfinishedPlan finds a plan that ran on the device while this page was
 // away: a running one is shown at once, one that stopped is offered.
-function useUnfinishedPlan(isAdmin: boolean, flow: StoragePlanFlow): StoragePlan | undefined {
-  const [stopped, setStopped] = useState<StoragePlan>();
-  const showing = Boolean(flow.plan);
+function useUnfinishedPlan(isAdmin: boolean, flow: StoragePlanFlow) {
+  const [result, setResult] = useState<StoragePlan | "failed">();
+  const [attempt, setAttempt] = useState(0);
+  // A list read must not take over a plan the desktop already shows or is changing.
+  const canRead = isAdmin && !flow.plan && !flow.busy;
   const { resume } = flow;
   useEffect(() => {
-    if (!isAdmin || showing) return;
+    if (!canRead) return;
     let current = true;
     listUnfinishedStoragePlans()
       .then((items) => {
         if (!current) return;
         const running = items.find((plan) => plan.state === "running");
         if (running) resume(running);
-        setStopped(running ? undefined : items[0]);
+        setResult(running ? undefined : items[0]);
       })
       .catch(() => {
-        if (current) setStopped(undefined);
+        if (current) setResult("failed");
       });
     return () => {
       current = false;
     };
-  }, [isAdmin, showing, resume]);
-  return showing ? undefined : stopped;
+  }, [canRead, resume, attempt]);
+  return {
+    stopped: canRead && result !== "failed" ? result : undefined,
+    failed: canRead && result === "failed",
+    refresh: () => {
+      if (canRead) setAttempt((last) => last + 1);
+    },
+  };
 }
 
 export function StorageSection({
@@ -121,7 +129,7 @@ export function StorageSection({
   const { snapshot, refresh: refreshHost } = host;
   // The wizard the administrator opened, until a plan takes its place.
   const [wizardOpen, setWizardOpen] = useState<WizardMode>();
-  const stopped = useUnfinishedPlan(isAdmin, flow);
+  const { stopped, failed: planReadFailed, refresh: refreshPlan } = useUnfinishedPlan(isAdmin, flow);
   const planState = flow.plan?.state;
   useEffect(() => {
     if (planState === "succeeded") void refreshHost();
@@ -164,11 +172,13 @@ export function StorageSection({
             onClick={() => {
               void volumes.refresh();
               void refreshHost();
+              refreshPlan();
             }}
           />
         }
       />
       {volumes.error && <Banner tone="error">{volumes.error}</Banner>}
+      {planReadFailed && <Banner tone="error">无法读取未完成的存储操作。点“刷新存储状态”重试。</Banner>}
       {!showWizard && stopped && <StoppedPlan plan={stopped} onOpen={() => flow.resume(stopped)} />}
       {showWizard ? (
         <VolumeWizard
