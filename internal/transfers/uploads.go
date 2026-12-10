@@ -68,8 +68,9 @@ func (s *Service) BeginUpload(ctx context.Context, owner accounts.User, request 
 
 // UploadStatus reports an upload for resuming it: how far a live one is,
 // or that a finished one completed, so a browser that missed the final
-// response learns the file was saved instead of sending it again. Any other
-// upload is ErrNotFound and must start over.
+// response learns the file was saved instead of sending it again. An upload
+// that cannot be resumed is ErrNotFound; errors reading the receipt are not
+// evidence that it is gone.
 func (s *Service) UploadStatus(ctx context.Context, owner accounts.User, id string) (Transfer, error) {
 	if live := s.liveUpload(owner, id); live != nil {
 		s.mu.Lock()
@@ -82,7 +83,10 @@ func (s *Service) UploadStatus(ctx context.Context, owner accounts.User, id stri
 		return t, nil
 	}
 	t, err := s.store.get(ctx, owner.ID, id)
-	if err != nil || t.Direction != Upload || t.State != StateCompleted {
+	if err != nil {
+		return Transfer{}, err
+	}
+	if t.Direction != Upload || t.State != StateCompleted {
 		return Transfer{}, ErrNotFound
 	}
 	return t, nil

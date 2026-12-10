@@ -109,6 +109,7 @@
           Upload-Offset: { required: true, schema: { type: integer, minimum: 0 } }
           Upload-Length: { required: true, schema: { type: integer, minimum: 0 } }
       "404": { description: "The upload is unknown, canceled, failed or lost in a restart" }
+      "500": { description: "The upload receipt could not be read; retry with the same upload ID" }
   patch:
     operationId: appendUpload
     summary: "tus append: write a part at Upload-Offset. The last part saves the file in its folder."
