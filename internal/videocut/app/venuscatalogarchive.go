@@ -45,6 +45,7 @@ func (s *Store) loadCatalogs(ctx context.Context) {
 		return
 	}
 	occupied := make(map[string]bool)
+	incomplete := false
 	for _, batch := range archive {
 		if !batch.IsDir() || !strings.HasPrefix(batch.Name(), catalogBatchPrefix) {
 			continue
@@ -53,7 +54,8 @@ func (s *Store) loadCatalogs(ctx context.Context) {
 		entries, err := os.ReadDir(folder)
 		if err != nil {
 			s.logger.ErrorContext(ctx, "the song catalog is not served", "archive", batch.Name(), "error", err)
-			return
+			incomplete = true
+			continue
 		}
 		for _, entry := range entries {
 			id := entry.Name()
@@ -70,6 +72,9 @@ func (s *Store) loadCatalogs(ctx context.Context) {
 			}
 			s.retainedSongs[id] = song
 		}
+	}
+	if incomplete {
+		return
 	}
 
 	catalogDir := filepath.Join(s.root, CatalogDir)
@@ -188,7 +193,12 @@ func (s *Store) publishCatalogBatch(dir, source string, songs []archivedCatalogS
 		return err
 	}
 	if err := atomicfile.SyncDir(dir); err != nil {
-		return err
+		// Hide the rejected batch before returning so a later start does not
+		// treat its IDs as installed. Deferred cleanup removes the staging tree.
+		if rollback := os.Rename(batch, stage); rollback != nil {
+			return errors.Join(err, fmt.Errorf("hide rejected catalog batch: %w", rollback))
+		}
+		return errors.Join(err, atomicfile.SyncDir(dir))
 	}
 	for id, song := range kept {
 		song.path = filepath.Join(batch, id, song.song.File)

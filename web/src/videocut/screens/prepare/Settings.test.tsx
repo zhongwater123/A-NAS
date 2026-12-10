@@ -216,6 +216,26 @@ describe("生成设置", () => {
     await waitFor(() => expect(fake.project(workId).settings.song?.title).toBe("回家"));
   });
 
+  it("keeps the unavailable recovery song distinct from a replacement with the same ID", async () => {
+    fake.generate(workId, "g");
+    fake.fail(workId, "generate", "too_few_assets");
+    fake.prepareFailed(workId).settings.song = {
+      source: "builtin",
+      id: "builtin:summer",
+      title: "旧版夏日",
+      duration: 90,
+      status: "unusable",
+    };
+    const music = within(await open());
+    expect(await music.findByRole("radio", { name: "旧版夏日" })).toHaveAttribute("aria-checked", "true");
+    expect(music.getByText("不可用")).toBeInTheDocument();
+    const current = music.getByRole("radio", { name: "夏日" });
+    expect(current).toHaveAttribute("aria-checked", "false");
+    await userEvent.click(current);
+    await waitFor(() => expect(current).toHaveAttribute("aria-checked", "true"));
+    expect(fake.project(workId).settings.song?.title).toBe("夏日");
+  });
+
   it("tries the catalog's default again when choosing it failed", async () => {
     const settings = fake.project(workId).settings;
     settings.song = { source: "builtin", id: "builtin:gone", title: "旧歌", duration: 90, status: "unusable" };

@@ -167,9 +167,6 @@ func (s *Store) catalogSong(project *venusProject) {
 		return
 	}
 	draft := project.usesCurrentVenusCatalog()
-	if draft && s.catalog == nil {
-		return
-	}
 	found, ok := s.projectBuiltinSong(project, song.ID)
 	if !ok {
 		song.Status, song.HighlightStart = domain.VenusSongUnusable, nil

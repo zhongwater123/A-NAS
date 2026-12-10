@@ -142,7 +142,8 @@ export function MusicPicker({ work }: { work: Project }) {
   }, [work.id, work.preparingAfterFailure, song?.id, song?.source, song?.status, before, catalog, toast, set, retry]);
 
   const pinned = catalog?.songs.filter((s) => s.pinned) ?? [];
-  const chosenBuiltin = song?.source === "builtin" ? catalog?.songs.find((s) => s.id === song.id) : undefined;
+  const chosenBuiltin =
+    song?.source === "builtin" && song.status === "ready" ? catalog?.songs.find((s) => s.id === song.id) : undefined;
   // A recovering work can keep its original song even after it leaves the catalog.
   const projectSong =
     song?.source === "imported" ||
@@ -173,7 +174,7 @@ export function MusicPicker({ work }: { work: Project }) {
       title={item.title}
       tag={item.mood}
       length={clock(item.duration)}
-      chosen={song?.source === "builtin" && song.id === item.id}
+      chosen={chosenBuiltin?.id === item.id}
       disabled={!before}
       listen={listen}
       onChoose={() => choose(item)}

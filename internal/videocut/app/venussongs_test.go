@@ -207,6 +207,26 @@ func TestASongTheCatalogNoLongerHasIsUnusable(t *testing.T) {
 	}
 }
 
+func TestMissingActiveCatalogDoesNotStartDraftWithArchivedMusic(t *testing.T) {
+	e, root := catalogEnvAt(t)
+	const owner = "user:alice"
+	draft := e.create(owner, "draft", localFile("a.mov", 2))
+	active := filepath.Join(root, app.CatalogDir)
+	if err := os.Rename(active, active+"-previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e.store = openStore(t, root, newLibrary(), e.clock.now)
+	if settings := e.project(owner, draft.ID).Settings; settings.Song.Status != domain.VenusSongUnusable {
+		t.Fatalf("draft settings without active catalog: %+v", settings.Song)
+	}
+	if _, err := e.store.GenerateVenus(t.Context(), owner, draft.ID, "g"); !errors.Is(err, domain.ErrVenusSongUnusable) {
+		t.Fatalf("generating with archived track in an ordinary draft: %v", err)
+	}
+}
+
 func TestLegacyStartedWorkRejectsAnIncompatibleArchivedDuration(t *testing.T) {
 	e, root := catalogEnvAt(t)
 	const owner = "user:alice"
