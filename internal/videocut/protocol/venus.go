@@ -253,6 +253,15 @@ func (h *handler) resumeVenus(w http.ResponseWriter, r *http.Request, user accou
 	if !h.notePlanGrant(w, r, user) {
 		return
 	}
-	project, err := h.store.ResumeVenusWithFiles(r.Context(), user.ID, r.PathValue("projectID"), selection)
+	command := app.VenusResumeRequest{Key: r.URL.Query().Get("requestKey"), Selection: selection}
+	if values := r.URL.Query(); values.Has("uploadAttempt") {
+		attempt, err := strconv.ParseInt(values.Get("uploadAttempt"), 10, 64)
+		if err != nil || attempt < 0 {
+			h.fail(w, r, domain.ErrInvalid)
+			return
+		}
+		command.ExpectedAttempt = &attempt
+	}
+	project, err := h.store.ResumeVenusRequest(r.Context(), user.ID, r.PathValue("projectID"), command)
 	h.answerVenus(w, r, project, err)
 }

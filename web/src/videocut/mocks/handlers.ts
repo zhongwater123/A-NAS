@@ -188,8 +188,18 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     ),
     http.post("/api/v1/videocut/projects/{projectId}/resume", ({ params, request, response }) =>
       answer(async () => {
+        const query = new URL(request.url).searchParams;
+        const requestKey = query.get("requestKey") ?? undefined;
+        if (requestKey && (requestKey.length > 128 || /\p{Cc}/u.test(requestKey)))
+          throw new FakeError(400, "validation_failed");
+        const rawAttempt = query.get("uploadAttempt");
+        const attempt = rawAttempt === null ? undefined : Number(rawAttempt);
+        if (attempt !== undefined && (!/^\d+$/.test(rawAttempt ?? "") || !Number.isSafeInteger(attempt)))
+          throw new FakeError(400, "validation_failed");
         const body = await request.text();
-        return response(200).json(fake.resume(params.projectId, body ? JSON.parse(body) : undefined));
+        return response(200).json(
+          fake.resume(params.projectId, requestKey, attempt, body ? JSON.parse(body) : undefined),
+        );
       }),
     ),
     http.post("/api/v1/videocut/projects/{projectId}/retry", ({ params, response }) =>

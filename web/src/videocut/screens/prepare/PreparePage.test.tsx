@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
 import type { Project } from "../../api/client";
+import { photoAlbum } from "../../app/album";
 import { localImport } from "../../app/localImport";
 import { venusUpload } from "../../app/venusUpload";
 import { VenusFake } from "../../mocks/fake";
@@ -48,6 +50,7 @@ vi.mock("../../app/album", () => ({
     known: async (files: File[]) => files.map(() => undefined),
     upload: (files: File[]) => files.map(() => new Promise<string>(() => undefined)),
     cancel: () => undefined,
+    detach: () => undefined,
   },
   heldUpload: () => undefined,
 }));
@@ -59,10 +62,11 @@ let fake: VenusFake;
 beforeEach(() => {
   fake = new VenusFake({ advanceOnRead: false });
   server.use(...videocutHandlers(fake, http));
+  venusUpload.setAlbum(photoAlbum);
 });
 
 afterEach(() => {
-  for (const projectId of Object.keys(venusUpload.getSnapshot())) venusUpload.stop(projectId);
+  venusUpload.clear();
   vi.restoreAllMocks();
   localImport.clear();
   reading.broken.clear();
@@ -500,6 +504,42 @@ describe("the prepare page's files", () => {
     fake.interrupt(project.id);
     expect(await screen.findByText("未找到")).toBeInTheDocument();
     expect(box("c.mov")).toBeDisabled();
+  });
+
+  it("recovers a lost resume response with the same selection and retains the added file", async () => {
+    const project = await prepare(["a.mov", "b.mov"]);
+    const firstAttempt = fake.generate(project.id, "g").uploadAttempt ?? 0;
+    fake.interrupt(project.id);
+    localImport.clear();
+
+    const received: { key: string; body: unknown }[] = [];
+    let allowReply!: () => void;
+    const reply = new Promise<void>((resolve) => {
+      allowReply = resolve;
+    });
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/resume", async ({ params, request, response }) => {
+        const key = new URL(request.url).searchParams.get("requestKey") ?? "";
+        const body = await request.json();
+        received.push({ key, body });
+        const accepted = fake.resume(params.projectId, key, undefined, body);
+        if (received.length === 1) return HttpResponse.error();
+        await reply;
+        return response(200).json(accepted);
+      }),
+    );
+    picked.files = [video("a.mov"), video("extra.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
+    await waitFor(() => expect(received).toHaveLength(2), { timeout: 2000 });
+    expect(received[0].key).toBeTruthy();
+    expect(received[1]).toEqual(received[0]);
+    expect(localImport.getSnapshot().entries.map((entry) => entry.file.name)).toContain("extra.mov");
+    expect(venusUpload.getSnapshot()[project.id]).toBeUndefined();
+
+    allowReply();
+    expect(await screen.findByText("1 段没找到，已跳过")).toBeInTheDocument();
+    await waitFor(() => expect(venusUpload.left(project.id).map((file) => file.name)).toContain("extra.mov"));
+    expect(fake.project(project.id)).toMatchObject({ fileCount: 3, uploadAttempt: firstAttempt + 1 });
   });
 
   it("lets the NAS count an original that arrived after choosing to resume", async () => {

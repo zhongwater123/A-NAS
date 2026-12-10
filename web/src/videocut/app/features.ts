@@ -25,6 +25,7 @@ import {
   listImported,
   type Project,
   prepareFailed,
+  type ResumeFiles,
   rateReply,
   resumeUpload,
   retry,
@@ -294,10 +295,32 @@ export function useUploadStall(workId: string): string | undefined {
   return useSyncExternalStore(subscribeUploads, () => {
     const state = venusUpload.getSnapshot()[workId];
     if (!state || state.stopped) return undefined;
-    const held = heldUpload(venusUpload.left(workId));
+    const held = heldUpload(venusUpload.left(workId), workId);
     if (held) return messages.uploadHeld[held];
     return state.failure ? messages.uploadRetrying(state.failure) : undefined;
   });
+}
+
+async function resumeWithSelection(workId: string, files: ResumeFiles) {
+  const key = requestKey();
+  let delay = 500;
+  let awaitingOutcome = false;
+  for (;;) {
+    try {
+      return await resumeUpload(workId, key, undefined, files);
+    } catch (error) {
+      // The selection may already be committed. Keep its file handles and
+      // repeat the same request until the server can establish the outcome.
+      const uncertain =
+        error instanceof APIError &&
+        (error.code !== "assistant_unavailable" || awaitingOutcome) &&
+        (error.status === 0 || error.status === 408 || error.status >= 500);
+      if (!uncertain) throw error;
+      awaitingOutcome = true;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 5000);
+    }
+  }
 }
 
 /**
@@ -313,8 +336,10 @@ export function useUpload(work: Project) {
   const setWork = useSetWork();
   const resume = useMutation({
     mutationFn: (chosen: File[]) =>
-      localImport.resumeWithFiles(work, chosen, (files) =>
-        observeUploadSlot(client, work.id, resumeUpload(work.id, files)),
+      venusUpload.withManualResume(work.id, () =>
+        localImport.resumeWithFiles(work, chosen, (files) =>
+          observeUploadSlot(client, work.id, resumeWithSelection(work.id, files)),
+        ),
       ),
     onError(error) {
       toast(

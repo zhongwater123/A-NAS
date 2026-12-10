@@ -2,7 +2,12 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
@@ -271,24 +276,69 @@ func (p *venusProject) video(assetID string) *db.VenusFileRow {
 // on to queued or generating when every selected file's video arrived
 // meanwhile. It counts as a 报到.
 func (s *Store) ResumeVenus(ctx context.Context, owner, id string) (domain.VenusProject, error) {
-	return s.ResumeVenusWithFiles(ctx, owner, id, nil)
+	return s.ResumeVenusRequest(ctx, owner, id, VenusResumeRequest{})
 }
 
-// ResumeVenusWithFiles reconciles explicitly reselected files in the same
-// transaction as acquiring the upload slot. A nil selection is a resume by
-// a tab that kept the upload job, or an older client.
+// ResumeVenusWithKey is the bodyless resume used by older callers.
+func (s *Store) ResumeVenusWithKey(ctx context.Context, owner, id, requestKey string) (domain.VenusProject, error) {
+	return s.ResumeVenusRequest(ctx, owner, id, VenusResumeRequest{Key: requestKey})
+}
+
+// ResumeVenusWithFiles reconciles explicitly reselected files.
 func (s *Store) ResumeVenusWithFiles(ctx context.Context, owner, id string, selection *domain.VenusResumeFiles) (domain.VenusProject, error) {
+	return s.ResumeVenusRequest(ctx, owner, id, VenusResumeRequest{Selection: selection})
+}
+
+type VenusResumeRequest struct {
+	Key             string
+	ExpectedAttempt *int64
+	Selection       *domain.VenusResumeFiles
+}
+
+// ResumeVenusRequest checks an optional old attempt and applies an optional
+// selection atomically with claiming the slot. Replays of a request key
+// answer only that admission, with no renewal or new changes.
+func (s *Store) ResumeVenusRequest(ctx context.Context, owner, id string, request VenusResumeRequest) (domain.VenusProject, error) {
+	requestKey := request.Key
+	if requestKey != "" && !printable(requestKey, MaxRequestKey) {
+		return domain.VenusProject{}, domain.ErrInvalid
+	}
+	prefix := "resume:" + id + ":"
+	if requestKey != "" {
+		content, err := json.Marshal(request)
+		if err != nil {
+			return domain.VenusProject{}, domain.ErrInvalid
+		}
+		prefix = fmt.Sprintf("%s%x:", prefix, sha256.Sum256(content))
+	}
 	// The job is built once the project is kept, so that its snapshot reads
 	// every video, those given while it was interrupted too (#852).
 	answer, err := s.changeVenusThen(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
+		if requestKey != "" {
+			made, projectID, err := tx.VenusRequest(ctx, owner, requestKey)
+			switch {
+			case errors.Is(err, db.ErrNotFound):
+			case err != nil:
+				return err
+			case projectID != id || !strings.HasPrefix(made, prefix):
+				return domain.ErrConflict
+			case made == prefix+strconv.FormatInt(project.row.UploadAttempt, 10):
+				return errVenusUnchanged
+			default:
+				return domain.ErrProjectState
+			}
+		}
 		if venusUploadExpired(project.row, s.now()) {
 			project.row.State = string(domain.VenusUploadInterrupted)
 		}
 		if err := project.in(domain.VenusUploadInterrupted); err != nil {
 			return err
 		}
-		if selection != nil {
-			if err := project.applyResumeFiles(*selection); err != nil {
+		if request.ExpectedAttempt != nil && *request.ExpectedAttempt != project.row.UploadAttempt {
+			return domain.ErrProjectState
+		}
+		if request.Selection != nil {
+			if err := project.applyResumeFiles(*request.Selection); err != nil {
 				return err
 			}
 		}
@@ -296,7 +346,13 @@ func (s *Store) ResumeVenusWithFiles(ctx context.Context, owner, id string, sele
 		if err := s.arrived(ctx, tx, project); err != nil {
 			return err
 		}
-		return s.claimVenusUpload(ctx, tx, project)
+		if err := s.claimVenusUpload(ctx, tx, project); err != nil {
+			return err
+		}
+		if requestKey != "" {
+			return tx.AddVenusRequest(ctx, owner, requestKey, prefix+strconv.FormatInt(project.row.UploadAttempt, 10), id)
+		}
+		return nil
 	}, func(tx *db.Tx, project *venusProject) error {
 		if project.state() != domain.VenusGenerating {
 			return nil

@@ -229,8 +229,19 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	if project.State != "upload_interrupted" {
 		t.Fatalf("after leaving: %+v", project)
 	}
+	owner.do(http.MethodPost, path+"/heartbeat?uploadAttempt="+strconv.FormatInt(project.UploadAttempt, 10), "", nil, http.StatusConflict)
 	owner.do(http.MethodPatch, path+"/settings", `{"builtinSong":"demo-slow","aspect":"16:9","style":"smart"}`, nil, http.StatusConflict)
-	owner.do(http.MethodPost, path+"/resume", "", nil, http.StatusOK)
+	oldAttempt := project.UploadAttempt
+	keyed := path + "/resume?requestKey=resume-from-tab-a&uploadAttempt=" + strconv.FormatInt(oldAttempt, 10)
+	decode(t, owner.do(http.MethodPost, keyed, "", nil, http.StatusOK).Body, &project)
+	if project.UploadAttempt != oldAttempt+1 {
+		t.Fatalf("resume changed attempt from %d to %d", oldAttempt, project.UploadAttempt)
+	}
+	decode(t, owner.do(http.MethodPost, keyed, "", nil, http.StatusOK).Body, &project)
+	if project.UploadAttempt != oldAttempt+1 {
+		t.Fatalf("resume replay changed attempt to %d", project.UploadAttempt)
+	}
+	owner.do(http.MethodPost, path+"/heartbeat?uploadAttempt="+strconv.FormatInt(project.UploadAttempt, 10), "", nil, http.StatusNoContent)
 	owner.do(http.MethodPost, leaving, "", nil, http.StatusNoContent)
 	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &project)
 	if project.State != "uploading" {
@@ -238,8 +249,12 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	}
 	attempt := strconv.FormatInt(project.UploadAttempt, 10)
 	owner.do(http.MethodPost, path+"/heartbeat?leaving=true&uploadAttempt="+attempt, "", nil, http.StatusNoContent)
+	stale := path + "/resume?requestKey=never-admitted&uploadAttempt=" + strconv.FormatInt(oldAttempt, 10)
+	owner.do(http.MethodPost, stale, "", nil, http.StatusConflict)
 	reselected := `{"uploadAttempt":` + attempt + `,"availableFileIds":["` + project.Files[0].ID + `"],"missingFileIds":[]}`
-	owner.do(http.MethodPost, path+"/resume", reselected, nil, http.StatusOK)
+	manual := path + "/resume?requestKey=resume-with-files"
+	owner.do(http.MethodPost, manual, reselected, nil, http.StatusOK)
+	owner.do(http.MethodPost, manual, reselected, nil, http.StatusOK)
 	var list struct {
 		Items []struct {
 			ID     string `json:"id"`
