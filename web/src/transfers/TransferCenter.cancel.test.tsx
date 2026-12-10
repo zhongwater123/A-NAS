@@ -1,0 +1,374 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const tus = vi.hoisted(() => {
+  class FakeUpload {
+    url: string | null = null;
+    constructor(
+      readonly file: File,
+      readonly options: {
+        onUploadUrlAvailable: () => void;
+        onProgress: (sent: number, total: number) => void;
+        onSuccess: () => void;
+      },
+    ) {
+      uploads.push(this);
+    }
+    start() {}
+    abort() {
+      return Promise.resolve();
+    }
+    created(id: string) {
+      this.url = `http://nas/api/v1/uploads/${id}`;
+      this.options.onUploadUrlAvailable();
+    }
+  }
+  const uploads: FakeUpload[] = [];
+  return { FakeUpload, uploads };
+});
+vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
+
+import type { FileEntry } from "../api.generated";
+import { FilePanel } from "../files/FilePanel";
+import { SharesProvider } from "../shares/SharesProvider";
+import { entry, filesHandlers, folder, sharedSpace } from "../test/handlers/files";
+import { transfer, transfersHandlers } from "../test/handlers/transfers";
+import { http, server } from "../test/server";
+import { fixToday } from "../test/today";
+import type { Transfer, TransferLocation } from "./api";
+import { transferItems } from "./model";
+import { transferStore } from "./store";
+import { TransferCenter } from "./TransferCenter";
+
+fixToday();
+
+const folderEntry = folder("资料");
+const originalName = "计划.bin";
+const savedName = "计划 (1).bin";
+const uploadID = "upload:report";
+const target: TransferLocation = {
+  spaceId: sharedSpace.id,
+  spaceKind: "shared",
+  folders: [{ id: folderEntry.id, name: folderEntry.name }],
+};
+const saved = entry(savedName, { id: "file:written", parentId: folderEntry.id, sizeBytes: 8 });
+const interrupted = () =>
+  transfer({
+    id: uploadID,
+    direction: "upload",
+    name: originalName,
+    location: target,
+    totalBytes: 8,
+    transferredBytes: 4,
+    state: "interrupted",
+    contentUrl: undefined,
+    finishedAt: undefined,
+  });
+const completed = () =>
+  transfer({
+    ...interrupted(),
+    state: "completed",
+    transferredBytes: 8,
+    savedName,
+    entryId: saved.id,
+    finishedAt: new Date().toISOString(),
+  });
+
+function gate() {
+  let open!: () => void;
+  const wait = new Promise<void>((resolve) => (open = resolve));
+  return { wait, open };
+}
+
+function setup() {
+  const entries: FileEntry[] = [folderEntry];
+  let listed: Transfer = interrupted();
+  const reads: string[] = [];
+  const reports = vi.fn();
+  const unsubscribe = transferStore.onUploaded(reports);
+  const transfers = transfersHandlers(() => [listed]);
+  server.use(
+    ...filesHandlers({ spaces: [sharedSpace], entries, onList: (_, parentId) => reads.push(parentId) }),
+    ...transfers.handlers,
+    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
+    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+  );
+  return {
+    onList: (result: Transfer) => (listed = result),
+    storeFile: () => entries.push(saved),
+    targetReads: () => reads.filter((parentId) => parentId === folderEntry.id).length,
+    reports,
+    unsubscribe,
+    sent: transfers.sent,
+  };
+}
+
+async function openAndUpload() {
+  // Attach only one signed-in account; no real files or external network.
+  transferStore.attach("user:alice");
+  const noop = () => undefined;
+  render(
+    <SharesProvider userId="user:alice" active={false} onOpen={noop}>
+      <FilePanel
+        userID="user:alice"
+        intent={target}
+        onIntentHandled={noop}
+        onOpenTransfers={noop}
+        onOpenPhotos={noop}
+        onOpenMedia={noop}
+        onOpenMusic={noop}
+      />
+      <TransferCenter onOpenFiles={noop} onOpenLocation={noop} />
+    </SharesProvider>,
+  );
+  const user = userEvent.setup();
+  const files = await screen.findByRole("region", { name: "文件浏览器" });
+  const input = files.querySelector<HTMLInputElement>('input[type="file"]');
+  expect(input).toBeTruthy();
+  await user.upload(input!, new File(["12345678"], originalName));
+  expect(tus.uploads).toHaveLength(1);
+  act(() => {
+    tus.uploads[0].created(uploadID);
+    tus.uploads[0].options.onProgress(4, 8);
+  });
+  const row = () => screen.getByRole("article", { name: `上传 ${originalName}` });
+  return {
+    files,
+    row,
+    user,
+    cancel: () => user.click(within(row()).getByRole("button", { name: "取消" })),
+    openHistory: () => user.click(screen.getByRole("button", { name: /传输记录/ })),
+  };
+}
+
+beforeEach(() => {
+  tus.uploads.length = 0;
+  localStorage.clear();
+});
+afterEach(() => transferStore.reset());
+
+describe("canceling a file manager upload", () => {
+  it("keeps a completed NAS receipt, actual name and exactly one target refresh even after an older poll arrives", async () => {
+    const fixture = setup();
+    const requested: string[] = [];
+    const latePoll = gate();
+    const gotPoll = gate();
+    try {
+      server.use(
+        http.post("/api/v1/transfers/{transferId}/cancel", ({ params, response }) => {
+          requested.push(params.transferId);
+          fixture.onList(completed());
+          return response(200).json(completed());
+        }),
+      );
+      const ui = await openAndUpload();
+      await waitFor(() => expect(fixture.targetReads()).toBe(1));
+      // The last part has committed, but the browser never received onSuccess.
+      fixture.storeFile();
+      server.use(
+        http.get("/api/v1/transfers", async ({ response }) => {
+          gotPoll.open();
+          await latePoll.wait;
+          return response(200).json({ items: [interrupted()] });
+        }),
+      );
+      const older = transferStore.refresh();
+      await gotPoll.wait;
+      await ui.cancel();
+      await waitFor(() => expect(requested).toEqual([uploadID]));
+      await ui.openHistory();
+      const history = await screen.findByRole("region", { name: "今天" });
+      expect(await within(history).findByText(`已保存为“${savedName}”`)).toBeInTheDocument();
+      expect(within(history).queryByText("已取消")).toBeNull();
+      await within(ui.files).findByRole("row", { name: /计划 \(1\)\.bin/ });
+      expect(transferItems(transferStore.getSnapshot())[0]).toMatchObject({
+        status: "completed",
+        total: 8,
+        transferred: 8,
+        savedName,
+      });
+
+      await act(async () => {
+        latePoll.open();
+        await older;
+        tus.uploads[0].options.onSuccess(); // A stopped tus callback must not publish arrival twice.
+      });
+      expect(transferItems(transferStore.getSnapshot())[0]).toMatchObject({
+        status: "completed",
+        transferred: 8,
+        savedName,
+      });
+      expect(fixture.targetReads()).toBe(2);
+      expect(fixture.reports).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ ...target, parentId: folderEntry.id }),
+      );
+      expect(tus.uploads).toHaveLength(1);
+      expect(fixture.sent).toEqual([]);
+    } finally {
+      latePoll.open();
+      fixture.unsubscribe();
+    }
+  });
+
+  it("waits for a real canceled receipt and does not refresh the file list", async () => {
+    const fixture = setup();
+    const waitReply = gate();
+    try {
+      const asked = vi.fn();
+      server.use(
+        http.post("/api/v1/transfers/{transferId}/cancel", async ({ params, response }) => {
+          asked(params.transferId);
+          await waitReply.wait;
+          const canceled: Transfer = { ...interrupted(), state: "canceled", finishedAt: new Date().toISOString() };
+          fixture.onList(canceled);
+          return response(200).json(canceled);
+        }),
+      );
+      const ui = await openAndUpload();
+      await waitFor(() => expect(fixture.targetReads()).toBe(1));
+      await ui.cancel();
+      await waitFor(() => expect(asked).toHaveBeenCalledExactlyOnceWith(uploadID));
+      expect(within(ui.row()).getByText("正在确认取消")).toBeInTheDocument();
+      expect(screen.queryByText("已取消")).toBeNull();
+
+      await act(async () => waitReply.open());
+      await ui.openHistory();
+      expect(await screen.findByText("已取消")).toBeInTheDocument();
+      act(() => tus.uploads[0].options.onSuccess());
+      expect(screen.getByText("已取消")).toBeInTheDocument();
+      expect(fixture.reports).not.toHaveBeenCalled();
+      expect(fixture.targetReads()).toBe(1);
+      expect(tus.uploads).toHaveLength(1);
+    } finally {
+      waitReply.open();
+      fixture.unsubscribe();
+    }
+  });
+
+  it("preserves the only NAS completion receipt until it is confirmed, then lets history be cleared", async () => {
+    const fixture = setup();
+    const older = transfer({ id: "old-download", name: "更早完成的下载.mp4" });
+    const canList = gate();
+    const cleared = vi.fn();
+    let stored = [interrupted(), older];
+    let holdPolls = false;
+    server.use(
+      http.get("/api/v1/transfers", async ({ response }) => {
+        if (holdPolls) await canList.wait;
+        return response(200).json({ items: stored });
+      }),
+      http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) => response.untyped(HttpResponse.error())),
+      http.delete("/api/v1/transfers", ({ response }) => {
+        cleared();
+        stored = stored.filter((item) => !item.finishedAt);
+        return response(204).empty();
+      }),
+    );
+    try {
+      const ui = await openAndUpload();
+      await waitFor(() => expect(transferStore.getSnapshot().server).toContainEqual(older));
+      fixture.storeFile();
+      holdPolls = true;
+      stored = [completed(), older];
+      await ui.cancel();
+      expect(await screen.findByText("取消结果未确认")).toBeInTheDocument();
+      await ui.openHistory();
+      expect(await screen.findByText(older.name)).toBeInTheDocument();
+      const clear = screen.getByRole("button", { name: "清除记录" });
+      const disabledWhilePending = clear.hasAttribute("disabled");
+      const hint = screen.queryByText(/还有上传的取消结果未确认/);
+      await ui.user.click(clear);
+      // On the buggy build wait until the real DELETE has removed the receipt.
+      if (!disabledWhilePending) await waitFor(() => expect(cleared).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        holdPolls = false;
+        canList.open();
+        await transferStore.refresh();
+      });
+      expect(stored.some((item) => item.id === uploadID)).toBe(true);
+      expect(disabledWhilePending).toBe(true);
+      expect(hint).not.toBeNull();
+      expect(cleared).not.toHaveBeenCalled();
+      expect(await screen.findByText(`已保存为“${savedName}”`)).toBeInTheDocument();
+      await within(ui.files).findByRole("row", { name: /计划 \(1\)\.bin/ });
+      expect(fixture.reports).toHaveBeenCalledTimes(1);
+
+      expect(clear).toBeEnabled();
+      expect(screen.queryByText(/还有上传的取消结果未确认/)).toBeNull();
+      await ui.user.click(clear);
+      await waitFor(() => expect(cleared).toHaveBeenCalledTimes(1));
+      expect(stored).toEqual([]);
+    } finally {
+      canList.open();
+      fixture.unsubscribe();
+    }
+  });
+
+  it("guards direct history deletion calls, not the deletion of another transfer", async () => {
+    const fixture = setup();
+    const older = transfer({ id: "other-download" });
+    const history = transfersHandlers(() => [interrupted(), older]);
+    server.use(
+      http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) => response.untyped(HttpResponse.error())),
+      ...history.handlers,
+    );
+    try {
+      const ui = await openAndUpload();
+      await waitFor(() => expect(transferStore.getSnapshot().server).toContainEqual(older));
+      await ui.cancel();
+      expect(await screen.findByText("取消结果未确认")).toBeInTheDocument();
+      const key = transferStore.getSnapshot().uploads[0].key;
+      await act(async () => {
+        await transferStore.clearFinished();
+        transferStore.dismiss(key);
+        transferStore.dismiss(uploadID);
+      });
+      expect(transferStore.getSnapshot().uploads[0]).toMatchObject({ key, transferId: uploadID, phase: "canceling" });
+      expect(history.sent).toEqual([]);
+
+      act(() => transferStore.dismiss(older.id));
+      await waitFor(() => expect(history.sent).toEqual([{ method: "DELETE", path: `/api/v1/transfers/${older.id}` }]));
+    } finally {
+      fixture.unsubscribe();
+    }
+  });
+
+  it("does not call an interrupted upload canceled when cancel loses its reply; a current poll resolves it", async () => {
+    const fixture = setup();
+    try {
+      const asked = vi.fn();
+      server.use(
+        http.post("/api/v1/transfers/{transferId}/cancel", ({ params, response }) => {
+          asked(params.transferId);
+          return response.untyped(HttpResponse.error());
+        }),
+      );
+      const ui = await openAndUpload();
+      await waitFor(() => expect(fixture.targetReads()).toBe(1));
+      await ui.cancel();
+      expect(await screen.findByText(/取消结果未确认/)).toBeInTheDocument();
+      await act(() => transferStore.refresh());
+      expect(within(ui.row()).getByText(/取消结果未确认/)).toBeInTheDocument();
+      expect(screen.queryByText("已取消")).toBeNull();
+      expect(within(ui.row()).queryByRole("button", { name: /继续|^重试$|从列表移除/ })).toBeNull();
+      expect(within(ui.row()).getByRole("button", { name: "重新请求取消" })).toBeInTheDocument();
+
+      fixture.storeFile();
+      fixture.onList(completed());
+      await act(() => transferStore.refresh());
+      await ui.openHistory();
+      expect(await screen.findByText(`已保存为“${savedName}”`)).toBeInTheDocument();
+      await within(ui.files).findByRole("row", { name: /计划 \(1\)\.bin/ });
+      expect(fixture.reports).toHaveBeenCalledTimes(1);
+      expect(fixture.targetReads()).toBe(2);
+      expect(asked).toHaveBeenCalledExactlyOnceWith(uploadID);
+      expect(tus.uploads).toHaveLength(1);
+      expect(fixture.sent).toEqual([]);
+    } finally {
+      fixture.unsubscribe();
+    }
+  });
+});
