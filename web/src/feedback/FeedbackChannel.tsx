@@ -134,10 +134,14 @@ function useFeedbackList(open: boolean) {
     },
     client,
   );
+  const confirmedWrites = useRef(0);
   const refresh = useCallback(
     async (cancelRefetch = true) => {
+      const before = confirmedWrites.current;
       const result = await refetch({ cancelRefetch });
-      return result.isSuccess ? result.data : undefined;
+      // TanStack can return successful cached data when a confirmed write
+      // canceled this read. It is not a new snapshot for conflict checks.
+      return result.isSuccess && confirmedWrites.current === before ? result.data : undefined;
     },
     [refetch],
   );
@@ -145,6 +149,7 @@ function useFeedbackList(open: boolean) {
     (update) => {
       // A GET already in flight might predate this confirmed write. Cancel
       // it before applying the result to the shared list and count.
+      confirmedWrites.current += 1;
       void client.cancelQueries({ queryKey: feedbackKey, exact: true });
       client.setQueryData(feedbackKey, update);
     },

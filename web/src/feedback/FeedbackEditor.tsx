@@ -38,6 +38,7 @@ interface FeedbackEditorProps {
   placeholder: string;
   submitLabel: string;
   busy: boolean;
+  submitDisabled?: boolean;
   error?: string;
   notice?: ReactNode;
   autoFocus?: boolean;
@@ -63,6 +64,7 @@ export function FeedbackEditor({
   placeholder,
   submitLabel,
   busy,
+  submitDisabled = false,
   error,
   notice,
   autoFocus,
@@ -104,6 +106,7 @@ export function FeedbackEditor({
   const full = count >= maxImages;
   const empty = !draft.text.trim() && count === 0;
   const tooLong = draft.text.length > maxText;
+  const cannotSubmit = busy || submitDisabled || empty || tooLong;
 
   const add = (images: Array<{ blob: Blob; label: string }>) => {
     const current = latest.current;
@@ -166,7 +169,7 @@ export function FeedbackEditor({
 
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
-    if (busy || empty || tooLong) return;
+    if (cannotSubmit) return;
     onSubmit();
   };
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -309,7 +312,7 @@ export function FeedbackEditor({
               取消
             </button>
           )}
-          <button type="submit" className={styles.fbPrimary} disabled={busy || empty || tooLong} title="Ctrl + Enter">
+          <button type="submit" className={styles.fbPrimary} disabled={cannotSubmit} title="Ctrl + Enter">
             {busy && <LoaderCircle className={styles.fbSpin} />}
             {submitLabel}
           </button>
