@@ -277,6 +277,8 @@ func scanErrorMessage(err error) string {
 		return "数据卷暂时不可用"
 	case errors.Is(err, files.ErrForbidden):
 		return "没有读取这些文件夹的权限"
+	case files.IsLocationUnresolved(err):
+		return "有文件夹的位置暂未确认，稍后会自动重试"
 	default:
 		return "扫描失败，稍后会自动重试"
 	}
@@ -310,6 +312,12 @@ func (s *Service) scanLocked(ctx context.Context, actor accounts.User, library l
 	for i := range folders {
 		folder := &folders[i]
 		tree, err := s.files.Tree(ctx, actor, library.SpaceID, folder.entryID)
+		// A missing location is not a confirmed missing folder. Roots can
+		// overlap after a move, so their previous video assignments do not
+		// tell us which indexed videos it is safe to remove.
+		if files.IsLocationUnresolved(err) {
+			return err
+		}
 		if errors.Is(err, files.ErrNotFound) {
 			folder.missing = true
 			continue
