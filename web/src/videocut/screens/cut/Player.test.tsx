@@ -96,7 +96,8 @@ function previewPool(parts: number[], overrides: Partial<Timeline["shots"][numbe
   const store = createCutStore();
   const player = new FilmPlayer(store);
   const videos = Array.from({ length: 6 }, () => document.createElement("video"));
-  const close = player.attach(document.createElement("audio"), ...videos);
+  const audio = document.createElement("audio");
+  const close = player.attach(audio, ...videos);
   const timeline = fake.timeline(workId);
   const shots = parts.map((part, i) => ({
     ...timeline.shots[i],
@@ -109,7 +110,7 @@ function previewPool(parts: number[], overrides: Partial<Timeline["shots"][numbe
   const assets = shots.map(({ assetId }) => ({ ...fake.assetsOf(workId)[0], assetId, proxy: "ready" as const }));
   player.setProxies(assets);
   player.setFilm({ workId, shots, duration: parts.length, songFrom: 0 });
-  return { player, videos, store, assets, close };
+  return { player, videos, audio, store, assets, close };
 }
 
 // openFilm opens the film page; wait is how long a shot may show no frame
@@ -630,6 +631,37 @@ describe("the player (M6-1)", () => {
       close();
     },
   );
+
+  it("warms another ready shot in the current part as soon as playback is paused (#955)", () => {
+    const { player, videos, close } = previewPool([1, 1, 1]);
+    const hasThirdProxy = () => videos.some((video) => video.src.endsWith("/asset-2/proxy"));
+
+    player.play();
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+    expect(player.getView().playing).toBe(true);
+    expect(hasThirdProxy()).toBe(false);
+
+    player.pause();
+
+    expect(hasThirdProxy()).toBe(true);
+    close();
+  });
+
+  it("does not warm the previous part when the song crosses a part boundary before pausing (#955)", () => {
+    const { player, videos, audio, store, close } = previewPool([1, 1, 1, 2]);
+
+    player.play();
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+    // The clock advanced without a timeupdate or animation frame yet.
+    audio.currentTime = 3;
+    player.pause();
+
+    expect(store.get().activePart).toBe(2);
+    expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(false);
+    close();
+  });
 
   it("resumes warming ready shots when the playhead is released at the same time", () => {
     const { player, videos, store, close } = previewPool([1, 1, 1]);

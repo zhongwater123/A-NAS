@@ -207,7 +207,7 @@ export class FilmPlayer {
 
   // songFailed pauses, and tells it.
   private songFailed() {
-    this.pause();
+    this.pause(false);
     this.tell("song");
   }
 
@@ -253,7 +253,7 @@ export class FilmPlayer {
   // loaded again from a new address, as each will be from now on, and the
   // failures counted so far start again.
   private reloadAll() {
-    this.pause();
+    this.pause(false);
     this.failures.clear();
     this.failedShot = undefined;
     this.stopWaiting();
@@ -333,7 +333,7 @@ export class FilmPlayer {
     this.dragging = this.store.get().dragging;
     this.refreshes = this.store.get().reloads;
     return () => {
-      this.pause();
+      this.pause(false);
       for (const undo of off) undo();
       releaseMedia(audio);
       for (const picture of this.pictures) this.unload(picture);
@@ -419,7 +419,7 @@ export class FilmPlayer {
     this.setView({ playing: true });
     begin(audio, (error) => {
       if (attempt !== this.attempt) return;
-      if (aborted(error)) this.pause();
+      if (aborted(error)) this.pause(false);
       else this.songFailed();
     });
     // A picture paused where the song is plays on from there: a seek would
@@ -432,7 +432,7 @@ export class FilmPlayer {
     this.frame = requestAnimationFrame(loop);
   };
 
-  readonly pause = () => {
+  readonly pause = (prepare = true) => {
     this.attempt++;
     this.buffering = false;
     cancelAnimationFrame(this.frame);
@@ -443,7 +443,11 @@ export class FilmPlayer {
     if (audio) halt(audio);
     for (const picture of this.pictures) halt(picture.element);
     // Where the song got to since the last frame.
-    if (played && audio && film) this.write(Math.min(Math.max(audio.currentTime - film.songFrom, 0), film.duration));
+    if (played && audio && film) {
+      this.write(Math.min(Math.max(audio.currentTime - film.songFrom, 0), film.duration));
+      // The song can cross a part boundary before the picture updates.
+      if (prepare && film.shots[this.shown]?.part === this.part) this.preparePart();
+    }
   };
 
   readonly toggle = () => (this.view.playing ? this.pause() : this.play());
