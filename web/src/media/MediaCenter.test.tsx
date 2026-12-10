@@ -1129,3 +1129,244 @@ describe("MediaCenter", () => {
     expect(sources).toEqual([`${stream}&start=640.000`]);
   });
 });
+
+async function openWithExitProgress(mode: "direct" | "remux", start = 600) {
+  const stream = `/api/v1/media/videos/video%3Adune/stream?mode=${mode}`;
+  const writes: Array<{ id: string; position: number; duration: number }> = [];
+  let position = start;
+  let acknowledgeQuality!: () => void;
+  const qualityRequested = new Promise<void>((resolve) => {
+    acknowledgeQuality = resolve;
+  });
+  let releaseQuality!: () => void;
+  const waitForQuality = new Promise<void>((resolve) => {
+    releaseQuality = resolve;
+  });
+  serve([library], { videos: [detail(resuming), detail(film)] });
+  server.use(
+    http.get("/api/v1/media/videos/{videoId}/playback", async ({ params, request, response }) => {
+      if (params.videoId !== resuming.id) return response(200).json(playback("/second.mp4"));
+      if (new URL(request.url).searchParams.get("quality") === "720p") {
+        acknowledgeQuality();
+        await waitForQuality;
+        return response(200).json(
+          playback("/api/v1/media/videos/video%3Adune/stream?mode=transcode&quality=720p", {
+            mode: "transcode",
+            duration: 9300,
+            quality: "720p",
+            qualities: ["original", "720p"],
+          }),
+        );
+      }
+      return response(200).json(playback(stream, { mode, duration: 9300, qualities: ["original", "720p"] }));
+    }),
+    http.get("/api/v1/media/videos/{videoId}", ({ params, response }) =>
+      response(200).json(
+        params.videoId === resuming.id
+          ? detail(resuming, { progress: { position, duration: 9300, watched: false } })
+          : detail(film),
+      ),
+    ),
+    http.put("/api/v1/media/videos/{videoId}/progress", async ({ params, request, response }) => {
+      const { position: sentPosition, duration = 0 } = await request.json();
+      writes.push({ id: params.videoId, position: sentPosition, duration });
+      // The production service also stores 0 below the resume floor.
+      const watched = duration > 0 && sentPosition >= 0.9 * duration;
+      position = sentPosition >= 30 && !watched ? sentPosition : 0;
+      return response(200).json({ position, duration, watched });
+    }),
+  );
+  const user = userEvent.setup();
+  const window = render(<MediaCenter userId="user:admin" isAdmin />);
+  const open = async () => {
+    const hero = await screen.findByRole("region", { name: "精选" });
+    await user.click(within(hero).getByRole("button", { name: /继续播放/ }));
+    const player = await screen.findByRole("dialog", { name: "播放 沙丘" });
+    const video = player.querySelector("video")!;
+    await waitFor(() => expect(video.getAttribute("src")).toContain(stream));
+    return { player, video };
+  };
+  const { player, video } = await open();
+  const close = async (mode: "button" | "escape" | "window" = "button") => {
+    if (mode === "escape") fireEvent.keyDown(player, { key: "Escape" });
+    else if (mode === "window") window.unmount();
+    else await user.click(within(player).getByRole("button", { name: "退出播放" }));
+    expect(screen.queryByRole("dialog", { name: "播放 沙丘" })).toBeNull();
+  };
+  return {
+    user,
+    player,
+    video,
+    writes,
+    close,
+    qualityRequested,
+    releaseQuality,
+    savedPosition: () => position,
+  };
+}
+
+it.each(["button", "escape", "window"] as const)(
+  "exit progress: direct playback %s saves an actual video sample with no pause",
+  async (mode) => {
+    const s = await openWithExitProgress("direct");
+    fireEvent.playing(s.video);
+    s.video.currentTime = 638;
+    expect(s.writes).toHaveLength(0);
+    await s.close(mode);
+    await waitFor(() => expect(s.writes).toHaveLength(1));
+    expect(s.writes).toEqual([{ id: "video:dune", position: 638, duration: 9300 }]);
+  },
+);
+it("exit progress: remux keeps source offset plus elapsed time after periodic write", async () => {
+  const s = await openWithExitProgress("remux");
+  fireEvent.playing(s.video);
+  Object.defineProperty(s.video, "paused", { configurable: true, get: () => false });
+  s.video.currentTime = 32;
+  fireEvent.timeUpdate(s.video);
+  await waitFor(() => expect(s.writes.map((entry) => entry.position)).toEqual([632]));
+  s.video.currentTime = 37;
+  await s.close("escape");
+  await waitFor(() => expect(s.writes).toHaveLength(2));
+  expect(s.writes.map((entry) => entry.position)).toEqual([632, 637]);
+});
+it("exit progress: explicit start over can save zero", async () => {
+  const s = await openWithExitProgress("direct");
+  fireEvent.playing(s.video);
+  s.video.currentTime = 632;
+  await s.user.click(within(s.player).getByRole("button", { name: "从头播放" }));
+  expect(s.video.currentTime).toBe(0);
+  await s.close();
+  await waitFor(() => expect(s.writes.map((entry) => entry.position)).toEqual([0]));
+});
+it("exit progress: ended write stays watched and is not replayed on exit", async () => {
+  const s = await openWithExitProgress("direct");
+  fireEvent.playing(s.video);
+  s.video.currentTime = 9300;
+  fireEvent.ended(s.video);
+  await waitFor(() => expect(s.writes.map((entry) => entry.position)).toEqual([9300]));
+  await s.close();
+  expect(s.writes.map((entry) => entry.position)).toEqual([9300]);
+});
+it("exit progress: never-played video doesn't create an exit write", async () => {
+  const s = await openWithExitProgress("direct");
+  await s.close();
+  expect(s.writes).toHaveLength(0);
+});
+
+it.each([false, true])("exit progress: keeps A and B separate when B played: %s", async (played) => {
+  const { user, player, video, writes, close } = await openWithExitProgress("remux");
+  fireEvent.playing(video);
+  video.currentTime = 37;
+  expect(writes).toEqual([]);
+
+  await user.click(within(player).getByRole("button", { name: "片库" }));
+  const titles = await within(player).findByRole("list", { name: "影片" });
+  await user.click(within(titles).getByRole("button", { name: /盗火线/ }));
+  const second = await screen.findByRole("dialog", { name: "播放 盗火线" });
+  const secondVideo = second.querySelector("video")!;
+  expect(secondVideo.getAttribute("src")).toBe("/second.mp4");
+  if (played) {
+    secondVideo.currentTime = 0;
+    fireEvent.playing(secondVideo);
+    secondVideo.currentTime = 64;
+  }
+  await close("window");
+
+  const expected = [{ id: "video:dune", position: 637, duration: 9300 }];
+  if (played) expected.push({ id: "video:heat", position: 64, duration: 10200 });
+  await waitFor(() => expect(writes).toHaveLength(expected.length));
+  expect(writes).toEqual(expected);
+});
+
+it.each([
+  { transition: "playing", position: 641 },
+  { transition: "loading", position: 640 },
+  { transition: "metadata", position: 640 },
+  { transition: "metadata at the resume floor", position: 33 },
+  { transition: "paused", position: 641 },
+] as const)(
+  "exit progress: samples the correct clock after a quality switch ($transition)",
+  async ({ transition, position }) => {
+    const nearResumeFloor = transition === "metadata at the resume floor";
+    const startedAt = nearResumeFloor ? 0 : 600;
+    const atSelection = nearResumeFloor ? 29 : 37;
+    const atSwap = nearResumeFloor ? 33 : 40;
+    const { user, player, video, writes, close, qualityRequested, releaseQuality, savedPosition } =
+      await openWithExitProgress("remux", startedAt);
+    const oldURL = video.src;
+    Object.defineProperty(video, "currentSrc", { configurable: true, value: oldURL });
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    fireEvent.playing(video);
+    video.currentTime = atSelection; // no timeupdate or pause before swapping the source
+    await user.click(within(player).getByRole("button", { name: "播放设置" }));
+    await user.click(within(player).getByRole("menuitem", { name: /画质/ }));
+    await user.click(within(player).getByRole("menuitemradio", { name: /720p/ }));
+    await qualityRequested;
+    video.currentTime = atSwap; // the old source kept playing while the request was pending
+    releaseQuality();
+    const variantStart = (startedAt + atSelection).toFixed(3);
+    await waitFor(() => expect(video.getAttribute("src")).toContain(`quality=720p&start=${variantStart}`));
+    expect(writes).toEqual([]);
+
+    if (transition !== "loading") {
+      Object.defineProperty(video, "currentSrc", { configurable: true, value: video.src });
+      const playing = transition === "playing" || transition === "paused";
+      video.currentTime = playing ? 4 : 0;
+      fireEvent.loadedMetadata(video);
+      if (playing) fireEvent.playing(video);
+    } else {
+      // New src has committed but a new clock is not yet available; jsdom (and
+      // a retiring source) can still report its previous local time of 40.
+      expect(video.currentSrc).toBe(oldURL);
+      expect(video.currentTime).toBe(40);
+    }
+    if (transition === "paused") {
+      Object.defineProperty(video, "paused", { configurable: true, value: true });
+      fireEvent.pause(video);
+    } else await close("window");
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes).toEqual([{ id: "video:dune", position, duration: 9300 }]);
+    expect(savedPosition()).toBe(position);
+  },
+);
+
+it("exit progress: preserves an explicit converted restart at zero before the new stream plays", async () => {
+  const { user, player, video, writes, close } = await openWithExitProgress("remux");
+  fireEvent.playing(video);
+  video.currentTime = 37;
+  await user.click(within(player).getByRole("button", { name: "从头播放" }));
+  await waitFor(() => expect(video.getAttribute("src")).toContain("start=0.000"));
+  expect(writes).toEqual([]);
+  await close("window");
+
+  await waitFor(() => expect(writes.map((entry) => entry.position)).toEqual([0]));
+});
+
+it("exit progress: keeps explicit direct zero after only metadata on the replacement", async () => {
+  const { user, player, video, writes, close, qualityRequested, releaseQuality } = await openWithExitProgress("direct");
+  Object.defineProperty(video, "currentSrc", { configurable: true, get: () => video.src });
+  Object.defineProperty(video, "paused", { configurable: true, value: false });
+  fireEvent.playing(video);
+  video.currentTime = 637;
+  for (const quality of [/720p/, /原画/]) {
+    await user.click(within(player).getByRole("button", { name: "播放设置" }));
+    await user.click(within(player).getByRole("menuitem", { name: /画质/ }));
+    await user.click(within(player).getByRole("menuitemradio", { name: quality }));
+    if (quality.source === "720p") {
+      await qualityRequested;
+      releaseQuality();
+      await waitFor(() => expect(video.getAttribute("src")).toContain("quality=720p&start=637.000"));
+      video.currentTime = 2;
+      fireEvent.playing(video);
+    }
+  }
+  await waitFor(() => expect(video.getAttribute("src")).toContain("mode=direct"));
+  video.currentTime = 0;
+  fireEvent.loadedMetadata(video);
+  expect(video.currentTime).toBe(639);
+  await user.click(within(player).getByRole("button", { name: "从头播放" }));
+  expect(video.currentTime).toBe(0);
+  await close("window");
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes).toEqual([{ id: "video:dune", position: 0, duration: 9300 }]);
+});
