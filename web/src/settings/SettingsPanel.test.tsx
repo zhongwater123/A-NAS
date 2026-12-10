@@ -1619,3 +1619,555 @@ function rowOf(menu: HTMLElement): HTMLElement {
   for (let row = menu.parentElement; row; row = row.parentElement) if (row.querySelector("img")) return row;
   throw new Error("the menu is not in a row with an avatar");
 }
+
+describe("Settings confirmed member receipts", () => {
+  const disabled = { ...alice, status: "disabled" as const };
+  const pending = {
+    ...disabled,
+    deletion: {
+      dueAt: "2026-12-16T10:00:00Z",
+      personalSpace: "transfer" as const,
+      library: "delete" as const,
+      started: false,
+    },
+  };
+  const carol = { ...alice, id: "user:new", username: "carol" };
+  const unrelated = { ...alice, id: "user:bob", username: "bob" };
+  const networkError = "网络连接中断，请检查网络后重试";
+  const pendingLabel = /待删除 · .*删除/;
+  const deletedToast = "已撤销删除 alice，账号仍为禁用。";
+  const createdToast = "已添加成员 carol。";
+  const rowMenu = (name: string) => screen.getByRole("button", { name: `${name} 的更多操作` });
+
+  function hold() {
+    let release!: () => void;
+    const untilReleased = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { untilReleased, release };
+  }
+
+  async function addCarol(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole("button", { name: "添加成员" }));
+    const form = screen.getByRole("form", { name: "添加成员" });
+    await user.type(within(form).getByLabelText("账号"), "carol");
+    await user.type(within(form).getByLabelText("初始密码"), "only synthetic fixture");
+    await user.click(within(form).getByRole("button", { name: "创建成员" }));
+  }
+
+  async function keepAlice(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(rowMenu("alice"));
+    expect(screen.queryByRole("menuitem", { name: "重新启用…" })).toBeNull();
+    await user.click(screen.getByRole("menuitem", { name: "撤销删除…" }));
+    await user.click(
+      within(screen.getByRole("form", { name: "撤销删除 alice" })).getByRole("button", { name: "撤销删除" }),
+    );
+  }
+
+  it.each(["failed", "healthy"] as const)(
+    "shows the next step after a confirmed cancellation (%s readback)",
+    async (mode) => {
+      serve();
+      const members = membersHandlers([owner.user, pending]);
+      server.use(...members.handlers);
+      server.use(
+        http.untyped.get("/api/v1/users", () => {
+          const cancelled = members.sent.cancelled.length > 0;
+          if (cancelled && mode === "failed") return HttpResponse.error();
+          return HttpResponse.json({ items: [owner.user, cancelled ? disabled : pending] });
+        }),
+      );
+      const user = userEvent.setup();
+      renderSettings();
+      await openSection(user, "用户与权限");
+      expect(await screen.findByText(pendingLabel)).toBeVisible();
+      await keepAlice(user);
+      expect(await screen.findByText(deletedToast)).toBeVisible();
+      expect(members.sent.cancelled).toEqual(["/api/v1/users/user%3Aalice/deletion"]);
+      if (mode === "failed") await screen.findByText(networkError);
+      else await waitFor(() => expect(screen.queryByText(pendingLabel)).toBeNull());
+
+      await user.click(rowMenu("alice"));
+      expect(screen.getByRole("menuitem", { name: "重新启用…" })).toBeVisible();
+      expect(screen.queryByRole("menuitem", { name: "撤销删除…" })).toBeNull();
+      expect(screen.getByText("已禁用")).toBeVisible();
+      expect(members.sent.enabled).toHaveLength(0);
+    },
+  );
+
+  it.each(["failed", "healthy"] as const)("shows the returned newly created member (%s readback)", async (mode) => {
+    serve();
+    const members = membersHandlers([owner.user, alice]);
+    server.use(...members.handlers);
+    server.use(
+      http.untyped.get("/api/v1/users", () => {
+        const created = members.sent.created.length > 0;
+        if (created && mode === "failed") return HttpResponse.error();
+        return HttpResponse.json({
+          items: created ? [owner.user, alice, { ...carol, nickname: "清单新昵称" }] : [owner.user, alice],
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    await openSection(user, "用户与权限");
+    expect(await screen.findByRole("button", { name: "alice 的更多操作" })).toBeVisible();
+    await addCarol(user);
+    expect(await screen.findByText(createdToast)).toBeVisible();
+    expect(members.sent.created).toHaveLength(1);
+    if (mode === "failed") {
+      await screen.findByText(networkError);
+      expect(rowMenu("carol")).toBeVisible();
+    } else {
+      // A new complete list may update the receipt's fields.
+      expect(await screen.findByText("清单新昵称")).toBeVisible();
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
+    expect(rowMenu("alice")).toBeVisible();
+  });
+
+  it.each(["cancel then create", "create then cancel"] as const)(
+    "keeps both receipts across an older read (%s)",
+    async (order) => {
+      serve();
+      const initial = [owner.user, pending, unrelated];
+      const members = membersHandlers(initial);
+      const earlier = hold();
+      let earlierSignal: AbortSignal | undefined;
+      let earlierReturned = false;
+      let reads = 0;
+      server.use(...members.handlers);
+      server.use(
+        http.untyped.get("/api/v1/users", async ({ request }) => {
+          if (++reads === 1) return HttpResponse.json({ items: initial });
+          if (reads === 2) {
+            earlierSignal = request.signal;
+            await earlier.untilReleased;
+            earlierReturned = true;
+            return HttpResponse.json({ items: initial });
+          }
+          return HttpResponse.error();
+        }),
+      );
+      const user = userEvent.setup();
+      renderSettings();
+      await openSection(user, "用户与权限");
+      await screen.findByText(pendingLabel);
+      try {
+        if (order === "cancel then create") await keepAlice(user);
+        else await addCarol(user);
+        await screen.findByText(order === "cancel then create" ? deletedToast : createdToast);
+        await waitFor(() => expect(reads).toBe(2));
+        if (order === "cancel then create") await addCarol(user);
+        else await keepAlice(user);
+        await screen.findByText(order === "cancel then create" ? createdToast : deletedToast);
+        await screen.findByText(networkError);
+        await act(async () => earlier.release());
+        await waitFor(() => expect(earlierReturned).toBe(true));
+
+        expect(reads).toBe(3);
+        expect(members.sent.created).toHaveLength(1);
+        expect(members.sent.cancelled).toHaveLength(1);
+        expect(rowMenu("carol")).toBeVisible();
+        expect(rowMenu("bob")).toBeVisible();
+        expect(screen.queryByText(pendingLabel)).toBeNull();
+        expect(earlierSignal?.aborted).toBe(true);
+        expect(screen.getByText(networkError)).toBeVisible();
+        await user.click(rowMenu("alice"));
+        expect(screen.getByRole("menuitem", { name: "重新启用…" })).toBeVisible();
+        expect(members.sent.enabled).toHaveLength(0);
+      } finally {
+        earlier.release();
+      }
+    },
+  );
+
+  it("keeps the account disabled until a separate enable is confirmed and read back", async () => {
+    serve();
+    const members = membersHandlers([owner.user, pending]);
+    let reads = 0;
+    server.use(...members.handlers);
+    server.use(
+      http.untyped.get("/api/v1/users", () => {
+        reads++;
+        if (members.sent.enabled.length) return HttpResponse.json({ items: [owner.user, alice] });
+        if (members.sent.cancelled.length) return HttpResponse.error();
+        return HttpResponse.json({ items: [owner.user, pending] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    await openSection(user, "用户与权限");
+    await screen.findByText(pendingLabel);
+    await keepAlice(user);
+    await screen.findByText(deletedToast);
+    await screen.findByText(networkError);
+    expect(screen.getByText("已禁用")).toBeVisible();
+    expect(members.sent.enabled).toHaveLength(0);
+
+    await user.click(rowMenu("alice"));
+    await user.click(screen.getByRole("menuitem", { name: "重新启用…" }));
+    const form = screen.getByRole("form", { name: "重新启用 alice" });
+    expect(members.sent.enabled).toHaveLength(0);
+    await user.click(within(form).getByRole("button", { name: "重新启用" }));
+    expect(await screen.findByText("已重新启用 alice。")).toBeVisible();
+    await waitFor(() => expect(screen.queryByText("已禁用")).toBeNull());
+    expect(screen.queryByText(networkError)).toBeNull();
+    expect(members.sent.cancelled).toHaveLength(1);
+    expect(members.sent.enabled).toHaveLength(1);
+    expect(reads).toBe(3);
+  });
+
+  it("does not overwrite an existing ID returned by a newer list with a late create receipt", async () => {
+    serve();
+    const initial = [owner.user, pending];
+    const members = membersHandlers(initial);
+    const readback = hold();
+    const receipt = hold();
+    const latestCarol = { ...carol, status: "disabled" as const, nickname: "已更新昵称" };
+    let reads = 0;
+    let created = false;
+    server.use(...members.handlers);
+    server.use(
+      http.untyped.get("/api/v1/users", async () => {
+        if (++reads === 1) return HttpResponse.json({ items: initial });
+        if (reads === 2) {
+          await readback.untilReleased;
+          return HttpResponse.json({ items: [owner.user, disabled, latestCarol] });
+        }
+        return HttpResponse.error();
+      }),
+      http.untyped.post("/api/v1/users", async () => {
+        created = true;
+        await receipt.untilReleased;
+        return HttpResponse.json(carol, { status: 201 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    await openSection(user, "用户与权限");
+    await screen.findByText(pendingLabel);
+    try {
+      await keepAlice(user);
+      await screen.findByText(deletedToast);
+      await waitFor(() => expect(reads).toBe(2));
+      await addCarol(user);
+      await waitFor(() => expect(created).toBe(true));
+      await act(async () => readback.release());
+      expect(await screen.findByText("已更新昵称")).toBeVisible();
+      await act(async () => receipt.release());
+      await screen.findByText(createdToast);
+      await screen.findByText(networkError);
+
+      expect(screen.getAllByText("已更新昵称")).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: "carol 的更多操作" })).toBeNull();
+      const label = "已更新昵称（carol） 的更多操作";
+      await user.click(screen.getByRole("button", { name: label }));
+      expect(
+        within(screen.getByRole("menu", { name: label })).getByRole("menuitem", { name: "重新启用…" }),
+      ).toBeVisible();
+      expect(members.sent.enabled).toHaveLength(0);
+      expect(reads).toBe(3);
+    } finally {
+      readback.release();
+      receipt.release();
+    }
+  });
+
+  it("does not clear a different deletion that the most recent list shows", async () => {
+    serve();
+    const initial = [owner.user, pending];
+    const members = membersHandlers(initial);
+    const readback = hold();
+    const receipt = hold();
+    const rescheduled = { ...pending, deletion: { ...pending.deletion, dueAt: "2027-01-20T10:00:00Z" } };
+    let reads = 0;
+    let cancelled = false;
+    server.use(...members.handlers);
+    server.use(
+      http.untyped.get("/api/v1/users", async () => {
+        if (++reads === 1) return HttpResponse.json({ items: initial });
+        if (reads === 2) {
+          await readback.untilReleased;
+          return HttpResponse.json({ items: [owner.user, rescheduled, carol] });
+        }
+        return HttpResponse.error();
+      }),
+      http.untyped.delete("/api/v1/users/:userId/deletion", async () => {
+        cancelled = true;
+        await receipt.untilReleased;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    await openSection(user, "用户与权限");
+    const oldLabel = (await screen.findByText(pendingLabel)).textContent;
+    try {
+      await addCarol(user);
+      await screen.findByText(createdToast);
+      await waitFor(() => expect(reads).toBe(2));
+      await keepAlice(user);
+      await waitFor(() => expect(cancelled).toBe(true));
+      // The later list already knows about a new deletion planned after the one cancelled.
+      await act(async () => readback.release());
+      await waitFor(() => expect(screen.getByText(pendingLabel).textContent).not.toBe(oldLabel));
+      const newLabel = screen.getByText(pendingLabel).textContent;
+      await act(async () => receipt.release());
+      await screen.findByText(deletedToast);
+      await screen.findByText(networkError);
+      expect(screen.getByText(pendingLabel).textContent).toBe(newLabel);
+      expect(reads).toBe(3);
+    } finally {
+      readback.release();
+      receipt.release();
+    }
+  });
+
+  it.each([
+    ["create", "network error"],
+    ["cancel", "network error"],
+    ["create", "unexpected status"],
+    ["cancel", "unexpected status"],
+  ] as const)("does not update the list or refresh on an unconfirmed %s (%s)", async (operation, failure) => {
+    serve();
+    let reads = 0;
+    let writes = 0;
+    const reject = () => {
+      writes++;
+      return failure === "network error" ? HttpResponse.error() : HttpResponse.json(carol, { status: 202 });
+    };
+    server.use(
+      http.untyped.get("/api/v1/users", () => {
+        reads++;
+        return HttpResponse.json({ items: [owner.user, pending] });
+      }),
+      http.untyped.post("/api/v1/users", reject),
+      http.untyped.delete("/api/v1/users/:userId/deletion", reject),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    await openSection(user, "用户与权限");
+    await screen.findByText(pendingLabel);
+    if (operation === "create") await addCarol(user);
+    else await keepAlice(user);
+    const form = screen.getByRole("form", { name: operation === "create" ? "添加成员" : "撤销删除 alice" });
+    const error = failure === "network error" ? networkError : "服务返回的内容不完整，请稍后重试";
+    expect(await within(form).findByText(error)).toBeVisible();
+    expect(writes).toBe(1);
+    expect(reads).toBe(1);
+    expect(screen.queryByText(createdToast)).toBeNull();
+    expect(screen.queryByText(deletedToast)).toBeNull();
+    expect(screen.queryByRole("button", { name: "carol 的更多操作" })).toBeNull();
+    expect(screen.getByText(pendingLabel)).toBeVisible();
+  });
+
+  it.each(["missing fields", "only username", "wrong role", "unexpected deletion"] as const)(
+    "does not project an incomplete member confirmation (%s)",
+    async (body) => {
+      serve();
+      const held = hold();
+      let reads = 0;
+      let writes = 0;
+      const received = {
+        "missing fields": {},
+        "only username": { username: "carol" },
+        "wrong role": { ...carol, role: "admin" },
+        "unexpected deletion": { ...carol, deletion: pending.deletion },
+      }[body];
+      server.use(
+        http.untyped.get("/api/v1/users", async () => {
+          if (++reads === 1) return HttpResponse.json({ items: [owner.user, alice] });
+          await held.untilReleased;
+          return HttpResponse.json({ items: [owner.user, alice, carol] });
+        }),
+        http.untyped.post("/api/v1/users", () => {
+          writes++;
+          return HttpResponse.json(received, { status: 201 });
+        }),
+      );
+      const user = userEvent.setup();
+      renderSettings();
+      await openSection(user, "用户与权限");
+      await screen.findByRole("button", { name: "alice 的更多操作" });
+      try {
+        await addCarol(user);
+        expect(await screen.findByText("服务确认已创建成员，但未返回完整详情。正在重新读取账号清单。")).toBeVisible();
+        await waitFor(() => expect(reads).toBe(2));
+        expect(screen.queryByRole("form", { name: "添加成员" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "carol 的更多操作" })).toBeNull();
+        expect(screen.queryByText(/undefined/)).toBeNull();
+        expect(screen.getByText("2 个")).toBeVisible();
+        expect(writes).toBe(1);
+        await act(async () => held.release());
+        expect(await screen.findByRole("button", { name: "carol 的更多操作" })).toBeVisible();
+        expect(screen.getByText("3 个")).toBeVisible();
+        expect(writes).toBe(1);
+      } finally {
+        held.release();
+      }
+    },
+  );
+
+  it("keeps a renderable deletion snapshot when account status was read before the deletion", async () => {
+    serve();
+    let reads = 0;
+    server.use(
+      http.untyped.get("/api/v1/users", () => {
+        reads++;
+        return HttpResponse.json({ items: [owner.user, { ...pending, status: "active" }] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    await openSection(user, "用户与权限");
+    expect(await screen.findByText(pendingLabel)).toBeVisible();
+    expect(screen.getByText("2 个")).toBeVisible();
+    expect(screen.queryByText("服务返回的内容不完整，请稍后重试")).toBeNull();
+    await user.click(rowMenu("alice"));
+    expect(screen.getByRole("menuitem", { name: "撤销删除…" })).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "重新启用…" })).toBeNull();
+    expect(reads).toBe(1);
+  });
+
+  it("keeps the last read error visible until the new authoritative list succeeds", async () => {
+    serve();
+    const members = membersHandlers([owner.user, pending]);
+    const held = hold();
+    let reads = 0;
+    server.use(...members.handlers);
+    server.use(
+      http.untyped.get("/api/v1/users", async () => {
+        if (++reads === 1) return HttpResponse.json({ items: [owner.user, pending] });
+        if (reads === 2) return HttpResponse.error();
+        await held.untilReleased;
+        return HttpResponse.json({ items: [owner.user, disabled, carol] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    await openSection(user, "用户与权限");
+    await screen.findByText(pendingLabel);
+    try {
+      await keepAlice(user);
+      await screen.findByText(deletedToast);
+      expect(await screen.findByText(networkError)).toBeVisible();
+      await addCarol(user);
+      await screen.findByText(createdToast);
+      await waitFor(() => expect(reads).toBe(3));
+      expect(await screen.findByRole("button", { name: "carol 的更多操作" })).toBeVisible();
+      expect(screen.getByText(networkError)).toBeVisible();
+      await act(async () => held.release());
+      await waitFor(() => expect(screen.queryByText(networkError)).toBeNull());
+    } finally {
+      held.release();
+    }
+  });
+
+  it.each(["missing items", "invalid row", "null", "duplicate ID"] as const)(
+    "keeps the confirmed and previously read rows after a malformed authoritative list (%s)",
+    async (body) => {
+      serve();
+      const members = membersHandlers([owner.user, alice]);
+      const invalid = {
+        "missing items": {},
+        "invalid row": { items: [owner.user, { ...alice, status: 3 }] },
+        null: null,
+        "duplicate ID": { items: [owner.user, alice, { ...alice, username: "another" }] },
+      }[body];
+      let reads = 0;
+      server.use(...members.handlers);
+      server.use(
+        http.untyped.get("/api/v1/users", () => {
+          if (++reads === 1) return HttpResponse.json({ items: [owner.user, alice] });
+          return HttpResponse.json(invalid);
+        }),
+      );
+      const user = userEvent.setup();
+      renderSettings();
+      await openSection(user, "用户与权限");
+      await screen.findByRole("button", { name: "alice 的更多操作" });
+      await addCarol(user);
+      await screen.findByText(createdToast);
+      expect(await screen.findByText("服务返回的内容不完整，请稍后重试")).toBeVisible();
+      expect(rowMenu("alice")).toBeVisible();
+      expect(rowMenu("carol")).toBeVisible();
+      expect(screen.getByText("3 个")).toBeVisible();
+      expect(reads).toBe(2);
+      expect(members.sent.created).toHaveLength(1);
+    },
+  );
+
+  it("shows only the confirmed member until the first complete list can be retrieved", async () => {
+    serve();
+    const members = membersHandlers([owner.user, alice]);
+    let reads = 0;
+    server.use(...members.handlers);
+    server.use(
+      http.untyped.get("/api/v1/users", () => {
+        if (++reads < 3) return HttpResponse.error();
+        return HttpResponse.json({ items: [owner.user, alice, carol] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    await openSection(user, "用户与权限");
+    await screen.findByText(networkError);
+    await addCarol(user);
+    expect(await screen.findByText(createdToast)).toBeVisible();
+    expect(await screen.findByText("carol", { exact: true })).toBeVisible();
+    expect(screen.getByText("仅显示已确认添加的成员，完整账号清单尚未读取。")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "carol 的更多操作" })).toBeNull();
+    expect(screen.queryByText(/^\d+ 个$/)).toBeNull();
+    await waitFor(() => expect(reads).toBe(2));
+    await screen.findByText(networkError);
+    const retry = screen.getByRole("button", { name: "重新读取账号" });
+    await waitFor(() => expect(retry).toBeEnabled());
+    await user.click(retry);
+    expect(await screen.findByRole("button", { name: "carol 的更多操作" })).toBeVisible();
+    expect(rowMenu("alice")).toBeVisible();
+    expect(screen.getByText("3 个")).toBeVisible();
+    expect(screen.queryByText(networkError)).toBeNull();
+    expect(reads).toBe(3);
+    expect(members.sent.created).toHaveLength(1);
+  });
+
+  it("does not refresh or put a late receipt into a reopened settings window", async () => {
+    serve();
+    const late = hold();
+    let reads = 0;
+    let sent = 0;
+    let returned = false;
+    server.use(
+      http.untyped.get("/api/v1/users", () => {
+        reads++;
+        return HttpResponse.json({ items: [owner.user, alice] });
+      }),
+      http.untyped.post("/api/v1/users", async () => {
+        sent++;
+        await late.untilReleased;
+        returned = true;
+        return HttpResponse.json(carol, { status: 201 });
+      }),
+    );
+    const user = userEvent.setup();
+    const settings = renderSettings();
+    await openSection(user, "用户与权限");
+    await screen.findByRole("button", { name: "alice 的更多操作" });
+    try {
+      await addCarol(user);
+      await waitFor(() => expect(sent).toBe(1));
+      settings.close();
+      settings.reopen();
+      await screen.findByRole("button", { name: "alice 的更多操作" });
+      expect(reads).toBe(2);
+      await act(async () => late.release());
+      await waitFor(() => expect(returned).toBe(true));
+      expect(screen.queryByText(createdToast)).toBeNull();
+      expect(screen.queryByRole("button", { name: "carol 的更多操作" })).toBeNull();
+      expect(reads).toBe(2);
+    } finally {
+      late.release();
+    }
+  });
+});

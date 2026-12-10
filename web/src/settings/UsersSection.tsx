@@ -1,6 +1,8 @@
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderLock, Images, KeyRound, type LucideIcon, Trash2, Undo2, UserCheck, UserPlus, UserX } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 
+import { APIError } from "../api/client";
 import type { DeletionChoice, User } from "../api.generated";
 import {
   keepCanonicalUsername,
@@ -54,39 +56,107 @@ type UserDialog =
 // is removed (docs/specs/account-enable-and-delete.md).
 const deletionDays = 30;
 
-// UsersSection is Settings → 用户与权限, shown to administrators only: the
-// household's accounts and what an administrator may do to each
-// (docs/specs/unified-identity-and-file-acl.md).
-export function UsersSection({
-  currentUser,
-  onChangeOwnPassword,
-}: {
-  currentUser: User;
-  onChangeOwnPassword: () => void;
-}) {
-  const { toast } = useSettingsKit();
-  const [users, setUsers] = useState<User[]>();
-  const [error, setError] = useState("");
-  const [dialog, setDialog] = useState<UserDialog>();
-  const refresh = useCallback(
-    () =>
-      listUsers()
-        .then((items) => {
-          setUsers(items);
-          setError("");
-        })
-        .catch((caught: unknown) => {
-          setError(messageOf(caught));
-        }),
-    [],
+const userListKey = ["settings", "users"] as const;
+
+type UserList = { items: User[]; complete: boolean };
+type Receipt = { kind: "created"; user?: User } | { kind: "cancelledDeletion"; user: User };
+type Outcome = { text: string; receipt?: Receipt };
+
+function applyReceipt(list: UserList | undefined, receipt: Receipt): UserList | undefined {
+  if (receipt.kind === "created") {
+    // A live list may already have this ID with more recent fields.
+    const added = receipt.user;
+    if (!added || list?.items.some((user) => user.id === added.id)) return list;
+    return { complete: list?.complete ?? false, items: [...(list?.items ?? []), added] };
+  }
+  const before = receipt.user.deletion;
+  if (!list || !before) return list;
+  return {
+    ...list,
+    items: list.items.map((user) => {
+      const pending = user.deletion;
+      // A 204 removes this pending deletion, not the disabled status or any
+      // other fields. A different observed deletion needs a fresh read.
+      if (
+        user.id !== receipt.user.id ||
+        user.status !== "disabled" ||
+        !pending ||
+        pending.started ||
+        pending.dueAt !== before.dueAt ||
+        pending.personalSpace !== before.personalSpace ||
+        pending.library !== before.library
+      )
+        return user;
+      return { ...user, deletion: undefined };
+    }),
+  };
+}
+
+type Props = { currentUser: User; onChangeOwnPassword: () => void };
+
+// UsersSection is Settings → 用户与权限, shown to administrators only.
+export function UsersSection(props: Props) {
+  return <UsersScope key={props.currentUser.id} {...props} />;
+}
+
+function UsersScope(props: Props) {
+  // Like other settings queries, the list belongs to this visit, not the desktop.
+  const [client] = useState(() => new QueryClient());
+  return (
+    <QueryClientProvider client={client}>
+      <UsersPage {...props} />
+    </QueryClientProvider>
   );
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-  const finish = async (text: string) => {
+}
+
+function UsersPage({ currentUser, onChangeOwnPassword }: Props) {
+  const { toast } = useSettingsKit();
+  const cache = useQueryClient();
+  const [dialog, setDialog] = useState<UserDialog>();
+  // A confirmed write can change rows, but only a completed read repairs a
+  // failed refresh. TanStack's setQueryData would otherwise clear its error.
+  const [readError, setReadError] = useState("");
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const members = useQuery({
+    queryKey: userListKey,
+    queryFn: async ({ signal }): Promise<UserList> => {
+      try {
+        const items = await listUsers(signal);
+        if (new Set(items.map((user) => user.id)).size !== items.length) {
+          throw new APIError(200, "malformed_response");
+        }
+        if (active.current && !signal.aborted) setReadError("");
+        return { items, complete: true };
+      } catch (caught) {
+        if (active.current && !signal.aborted) setReadError(messageOf(caught));
+        throw caught;
+      }
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    networkMode: "always",
+    gcTime: 0,
+  });
+  const directory = members.data;
+  const finish = async ({ text, receipt }: Outcome) => {
+    if (!active.current) return;
     setDialog(undefined);
     toast({ text });
-    await refresh();
+    if (receipt) {
+      // Stop a read that preceded the confirmed write before merging it into
+      // the latest list. The next server list is still authoritative.
+      await cache.cancelQueries({ queryKey: userListKey, exact: true });
+      if (!active.current) return;
+      if (receipt.user) cache.setQueryData<UserList>(userListKey, (current) => applyReceipt(current, receipt));
+    }
+    await cache.invalidateQueries({ queryKey: userListKey, exact: true });
   };
   return (
     <>
@@ -103,18 +173,31 @@ export function UsersSection({
           </button>
         }
       />
-      {error && <Banner tone="error">{error}</Banner>}
+      {readError && <Banner tone="error">{readError}</Banner>}
+      {directory && !directory.complete && (
+        <Banner tone="warning">
+          仅显示已确认添加的成员，完整账号清单尚未读取。{" "}
+          <button
+            type="button"
+            className={styles.setBtn}
+            disabled={members.isFetching}
+            onClick={() => void members.refetch()}
+          >
+            重新读取账号
+          </button>
+        </Banner>
+      )}
       {/* Administrators do not see members' personal spaces or private
           galleries. Read-only access from a member's menu needs a reason, is
           audited, notifies the member and ends after 24 hours; its dialog says so. */}
-      <Group title="账号" aside={users ? `${users.length} 个` : undefined} anchor="members">
-        {users === undefined ? (
+      <Group title="账号" aside={directory?.complete ? `${directory.items.length} 个` : undefined} anchor="members">
+        {directory === undefined ? (
           <div className={`${styles.setState} ${styles.compact}`}>
             <span className="loader" />
             <p>正在读取账号…</p>
           </div>
         ) : (
-          sortUsers(users, currentUser.id).map((user) => {
+          sortUsers(directory.items, currentUser.id).map((user) => {
             const self = user.id === currentUser.id;
             return (
               <div className={`${styles.setRow} ${styles.userRow}`} key={user.id}>
@@ -141,13 +224,14 @@ export function UsersSection({
                   </small>
                 </div>
                 <div className={styles.setRowEnd}>
-                  {self ? (
-                    <button className={styles.setBtn} onClick={onChangeOwnPassword}>
-                      修改我的密码
-                    </button>
-                  ) : (
-                    <RowMenu label={`${fullName(user)} 的更多操作`} items={menuOf(user, setDialog)} />
-                  )}
+                  {directory.complete &&
+                    (self ? (
+                      <button className={styles.setBtn} onClick={onChangeOwnPassword}>
+                        修改我的密码
+                      </button>
+                    ) : (
+                      <RowMenu label={`${fullName(user)} 的更多操作`} items={menuOf(user, setDialog)} />
+                    ))}
                 </div>
               </div>
             );
@@ -157,8 +241,9 @@ export function UsersSection({
       {dialog && (
         <UserDialogView
           dialog={dialog}
+          currentUserId={currentUser.id}
           onClose={() => setDialog(undefined)}
-          onDone={(message) => void finish(message)}
+          onDone={(outcome) => void finish(outcome)}
         />
       )}
     </>
@@ -211,23 +296,26 @@ const deletionChoices = [
 
 function UserDialogView({
   dialog,
+  currentUserId,
   onClose,
   onDone,
 }: {
   dialog: UserDialog;
+  currentUserId: string;
   onClose: () => void;
-  onDone: (message: string) => void;
+  onDone: (outcome: Outcome) => void;
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [personalSpace, setPersonalSpace] = useState<DeletionChoice>("transfer");
   const [library, setLibrary] = useState<DeletionChoice>("transfer");
   const [dueAt] = useState(() => Date.now() + deletionDays * 86_400_000);
-  const run = async (action: () => Promise<string>) => {
+  const run = async (action: () => Promise<string | Outcome>) => {
     setBusy(true);
     setError("");
     try {
-      onDone(await action());
+      const result = await action();
+      onDone(typeof result === "string" ? { text: result } : result);
     } catch (caught) {
       setError(messageOf(caught));
       setBusy(false);
@@ -249,8 +337,30 @@ function UserDialogView({
     }
     if (dialog.kind === "create") {
       void run(async () => {
-        const member = await createMember(value("username"), value("password"));
-        return `已添加成员 ${member.username}。`;
+        const username = value("username");
+        const member = await createMember(username, value("password")).catch((caught: unknown) => {
+          // The generated check still knows the server sent 201 even if its
+          // body did not provide a confirmed account row.
+          if (caught instanceof APIError && caught.status === 201 && caught.code === "malformed_response") {
+            return undefined;
+          }
+          throw caught;
+        });
+        if (
+          !member ||
+          !member.id.trim() ||
+          member.id === currentUserId ||
+          member.username !== username.trim().toLowerCase() ||
+          member.role !== "member" ||
+          member.status !== "active" ||
+          member.deletion !== undefined
+        ) {
+          return {
+            text: "服务确认已创建成员，但未返回完整详情。正在重新读取账号清单。",
+            receipt: { kind: "created" },
+          };
+        }
+        return { text: `已添加成员 ${member.username}。`, receipt: { kind: "created", user: member } };
       });
     } else if (dialog.kind === "reset") {
       void run(async () => {
@@ -279,7 +389,10 @@ function UserDialogView({
     } else if (dialog.kind === "cancelDeletion") {
       void run(async () => {
         await cancelDeletion(dialog.user.id);
-        return `已撤销删除 ${fullName(dialog.user)}，账号仍为禁用。`;
+        return {
+          text: `已撤销删除 ${fullName(dialog.user)}，账号仍为禁用。`,
+          receipt: { kind: "cancelledDeletion", user: dialog.user },
+        };
       });
     } else {
       void run(async () => {

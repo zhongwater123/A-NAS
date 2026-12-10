@@ -30,7 +30,7 @@ export function Members({
   const queries = useQueryClient();
   const members = useQuery({ queryKey: membersKey, queryFn: ({ signal }) => listMembers(signal) });
   // Roles come from the accounts list, which administrators read.
-  const users = useQuery({ queryKey: ["workspace", "users"], queryFn: listUsers });
+  const users = useQuery({ queryKey: ["workspace", "users"], queryFn: ({ signal }) => listUsers(signal) });
   const admins = new Set(users.data?.filter((user) => user.role === "admin").map((user) => user.id));
   const change = useMutation({
     mutationFn: ({ account, member }: { account: WorkspaceMemberAccount; member: boolean }) =>
