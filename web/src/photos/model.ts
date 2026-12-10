@@ -169,6 +169,8 @@ export function daysLeft(until: string, now = Date.now()) {
 export const liveVideoHint =
   "在 Mac 的“照片”App 中选中这张照片，用“文件 → 导出 → 导出未修改的原件”得到同名 MOV，上传后就会补上动态效果。";
 
+export const locationRemovedHint = "这份文件没有可用的拍摄坐标。如需保留位置，可将带有位置的手机原件复制到电脑后上传。";
+
 export function messageOf(error: unknown): string {
   return errorText(error, "photos");
 }

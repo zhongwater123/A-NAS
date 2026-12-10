@@ -90,13 +90,18 @@ func TestEditingRequestsAreBoundedBeforeFFmpegRuns(t *testing.T) {
 
 	for _, request := range []SegmentRequest{
 		{Frames: 360, Offset: 0}, {Start: 12.5, Frames: 45, Slow: 2.5, Turned: true, Blurred: true, FadeFrames: 30, Offset: 4455},
+		// Slowing has no upper bound; a portrait film is fitted, blurred or
+		// cropped.
+		{Frames: 30, Slow: 3}, {Frames: 30, Slow: 40, Portrait: true, Cropped: true}, {Frames: 360, Slow: 1e9, Portrait: true, Blurred: true},
+		{Frames: 30, Cropped: true},
 	} {
 		if err := request.validate(); err != nil {
 			t.Errorf("validate(%+v) = %v", request, err)
 		}
 	}
 	for _, request := range []SegmentRequest{
-		{Frames: 0}, {Frames: 361}, {Start: -1, Frames: 30}, {Frames: 30, Slow: 0.5}, {Frames: 30, Slow: 3},
+		{Frames: 0}, {Frames: 361}, {Start: -1, Frames: 30}, {Frames: 30, Slow: 0.5}, {Frames: 30, Slow: math.Inf(1)}, {Frames: 30, Slow: math.NaN()},
+		{Frames: 30, Blurred: true, Cropped: true},
 		{Frames: 30, FadeFrames: 31}, {Frames: 30, Offset: -1}, {Frames: 30, Offset: 4471}, {Frames: 30, Offset: math.MaxInt},
 	} {
 		if err := request.validate(); err == nil {
@@ -113,6 +118,49 @@ func TestEditingRequestsAreBoundedBeforeFFmpegRuns(t *testing.T) {
 		if _, err := request.validate(); err == nil {
 			t.Errorf("validate(%+v) accepted the request", request)
 		}
+	}
+}
+
+func args0(_ string, args []string) []string { return args }
+
+// TestSegmentsWithoutTheNewFieldsAreRenderedAsBefore pins the command for a
+// request that sets neither Portrait nor Cropped to the one the worker built
+// before they existed (9973e6e2): the first montage render
+// (internal/montage/render.go) sends such requests and checks for 1920×1080.
+func TestSegmentsWithoutTheNewFieldsAreRenderedAsBefore(t *testing.T) {
+	tools := Tools{FFmpeg: "/usr/bin/ffmpeg"}
+	const (
+		fitted  = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p"
+		blurred = "split[back][front];[back]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,gblur=sigma=12,scale=1920:1080,eq=brightness=-0.08[behind];" +
+			"[front]scale=1920:1080:force_original_aspect_ratio=decrease[shown];[behind][shown]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p"
+	)
+	for _, test := range []struct {
+		request SegmentRequest
+		want    []string
+	}{
+		{SegmentRequest{Start: 3, Frames: 75, Slow: 2.5, Blurred: true, FadeFrames: 30, Offset: 150}, []string{
+			"-nostdin", "-hide_banner", "-v", "error", "-filter_threads", "4", "-threads", "4",
+			"-ss", "3.000", "-t", "1.066667", "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn",
+			"-vf", blurred + ",setpts=2.5*PTS,fps=30,tpad=stop_mode=clone:stop=-1,setpts=PTS-STARTPTS,trim=end_frame=75,fade=t=out:start_frame=45:nb_frames=30",
+			"-frames:v", "75", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "16M", "-bufsize", "16M", "-pix_fmt", "yuv420p",
+			"-r", "30", "-threads", "4", "-avoid_negative_ts", "disabled", "-output_ts_offset", "5.000000", "-f", "mpegts", "pipe:1",
+		}},
+		{SegmentRequest{Frames: 30, Turned: true}, []string{
+			"-nostdin", "-hide_banner", "-v", "error", "-filter_threads", "4", "-threads", "4",
+			"-t", "1.066667", "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn",
+			"-vf", "hflip,vflip," + fitted + ",fps=30,tpad=stop_mode=clone:stop=-1,setpts=PTS-STARTPTS,trim=end_frame=30",
+			"-frames:v", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "16M", "-bufsize", "16M", "-pix_fmt", "yuv420p",
+			"-r", "30", "-threads", "4", "-avoid_negative_ts", "disabled", "-output_ts_offset", "0.000000", "-f", "mpegts", "pipe:1",
+		}},
+	} {
+		if program, args := tools.segmentCommand(test.request); program != tools.FFmpeg || !slices.Equal(args, test.want) {
+			t.Errorf("segment command for %+v =\n%q\nwant\n%q", test.request, args, test.want)
+		}
+	}
+	// The new fields are left out of the request on the wire when unset.
+	body, err := json.Marshal(SegmentRequest{Frames: 30, Slow: 2, Blurred: true})
+	if err != nil || string(body) != `{"start":0,"frames":30,"slow":2,"blurred":true,"offset":0}` {
+		t.Errorf("legacy segment request on the wire = %s, %v", body, err)
 	}
 }
 
@@ -137,6 +185,42 @@ func TestEditingCommandsAreBuiltFromNumbers(t *testing.T) {
 		"-output_ts_offset 5.000000 -f mpegts pipe:1"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("segment command lacks %q: %s", want, joined)
+		}
+	}
+	// A portrait film is 1080×1920 and its blurred background a quarter of
+	// that; a cropped picture covers the film and is cut about the centre.
+	_, args = tools.segmentCommand(SegmentRequest{Frames: 30, Portrait: true, Blurred: true})
+	if joined := strings.Join(args, " "); !strings.Contains(joined, "[back]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=12,scale=1080:1920,") ||
+		!strings.Contains(joined, "[front]scale=1080:1920:force_original_aspect_ratio=decrease[shown]") {
+		t.Errorf("portrait blurred segment command = %s", joined)
+	}
+	for _, test := range []struct {
+		request SegmentRequest
+		want    string
+	}{
+		{SegmentRequest{Frames: 30, Cropped: true}, "-vf crop='max(1,min(iw,ih*1920/1080))':'max(1,min(ih,iw*1080/1920))':exact=1,scale=1920:1080,setsar=1,format=yuv420p,fps=30,"},
+		{SegmentRequest{Frames: 30, Portrait: true, Cropped: true, Turned: true}, "-vf hflip,vflip,crop='max(1,min(iw,ih*1080/1920))':'max(1,min(ih,iw*1920/1080))':exact=1,scale=1080:1920,setsar=1,format=yuv420p,fps=30,"},
+		{SegmentRequest{Frames: 30, Portrait: true}, "-vf scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,fps=30,"},
+	} {
+		if joined := strings.Join(args0(tools.segmentCommand(test.request)), " "); !strings.Contains(joined, test.want) {
+			t.Errorf("segment command for %+v lacks %q: %s", test.request, test.want, joined)
+		}
+	}
+	// Slowing past 2.5 stretches the source the same way and reads less of
+	// it; past stillSlow only the first frame shows, and the command stays
+	// there.
+	for _, test := range []struct {
+		slow float64
+		want []string
+	}{
+		{40, []string{"-t 0.141667 -i fd:", ",setpts=40*PTS,fps=30,"}},
+		{1e9, []string{"-t 0.066697 -i fd:", ",setpts=100000*PTS,fps=30,"}},
+	} {
+		joined := strings.Join(args0(tools.segmentCommand(SegmentRequest{Frames: 90, Slow: test.slow})), " ")
+		for _, want := range test.want {
+			if !strings.Contains(joined, want) {
+				t.Errorf("segment command slowed %v lacks %q: %s", test.slow, want, joined)
+			}
 		}
 	}
 	_, args = tools.assembleCommand(AssembleRequest{SongStart: 63.7, Frames: 2700}, time.Date(2026, 8, 4, 10, 30, 0, 0, time.UTC))
@@ -621,7 +705,14 @@ func TestRealFFmpegFilm(t *testing.T) {
 		_ = body.Close()
 		offset += piece.request.Frames
 	}
-	film, err := local.Assemble(ctx, joined, song, AssembleRequest{SongStart: 3, Frames: offset, Created: "2026-08-04T18:30:00+08:00"})
+	// The worker takes only read-only inputs, so the segments go to it
+	// through a descriptor of their own.
+	video, err := os.Open(joined.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = video.Close() }()
+	film, err := local.Assemble(ctx, video, song, AssembleRequest{SongStart: 3, Frames: offset, Created: "2026-08-04T18:30:00+08:00"})
 	if err != nil {
 		t.Fatalf("Assemble() error = %v", err)
 	}
@@ -635,7 +726,7 @@ func TestRealFFmpegFilm(t *testing.T) {
 		{SongStart: 3, Frames: offset + 30, Created: "2026-08-04T18:30:00Z"},
 		{SongStart: 29, Frames: offset, Created: "2026-08-04T18:30:00Z"},
 	} {
-		body, err := local.Assemble(ctx, joined, song, request)
+		body, err := local.Assemble(ctx, video, song, request)
 		if body != nil {
 			_ = body.Close()
 		}
@@ -702,6 +793,175 @@ func TestRealFFmpegFilm(t *testing.T) {
 			t.Fatalf("frame %d at %.4f s follows %.4f s", i, at, previous)
 		}
 		previous = at
+	}
+}
+
+// TestRealFFmpegPortraitFilm renders a portrait film with FFmpeg when it is
+// installed: a wide picture cropped about its centre, fitted on black and
+// on its blurred self, and a shot slowed far past 2.5 times.
+func TestRealFFmpegPortraitFilm(t *testing.T) {
+	tools, ok := LocalTools()
+	if !ok {
+		t.Skip("FFmpeg is not installed")
+	}
+	// White in the middle 440 columns of 1280, black at the sides: cut about
+	// the centre to 9:16 (the middle 405 columns) it is white edge to edge.
+	stripe := realSample(t, tools, "stripe.mp4", "-f lavfi -i color=c=black:size=1280x720:rate=30:duration=3 -vf drawbox=x=420:y=0:w=440:h=720:color=white:t=fill -c:v libx264 -pix_fmt yuv420p")
+	moving := realSample(t, tools, "moving.mp4", "-f lavfi -i testsrc2=size=1280x720:rate=30:duration=3 -c:v libx264 -pix_fmt yuv420p")
+	song := realSample(t, tools, "song.mp3", "-f lavfi -i sine=frequency=440:duration=30 -ac 2 -c:a libmp3lame")
+	local := Local{Tools: tools}
+	ctx := context.Background()
+	joined, err := os.Create(filepath.Join(t.TempDir(), "joined.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = joined.Close() }()
+	offset := 0
+	for _, piece := range []struct {
+		file    *os.File
+		request SegmentRequest
+	}{
+		{stripe, SegmentRequest{Start: 0.5, Frames: 30, Portrait: true, Cropped: true}}, // frames 0–29
+		{stripe, SegmentRequest{Start: 0.5, Frames: 30, Portrait: true}},                // 30–59
+		{stripe, SegmentRequest{Start: 0.5, Frames: 30, Portrait: true, Blurred: true}}, // 60–89
+		// Ten times slower: 90 frames read 0.3 s of source, nine frames of it.
+		{moving, SegmentRequest{Start: 1, Frames: 90, Portrait: true, Cropped: true, Slow: 10}}, // 90–179
+		// Past stillSlow: the first frame throughout.
+		{moving, SegmentRequest{Start: 1, Frames: 30, Portrait: true, Cropped: true, Slow: 1e9}}, // 180–209
+	} {
+		piece.request.Offset = offset
+		body, err := local.Segment(ctx, piece.file, piece.request)
+		if err != nil {
+			t.Fatalf("Segment(%+v) error = %v", piece.request, err)
+		}
+		if _, err := io.Copy(joined, body); err != nil {
+			t.Fatal(err)
+		}
+		_ = body.Close()
+		offset += piece.request.Frames
+	}
+	// Read-only, as the worker takes its inputs (ADR 0017).
+	video, err := os.Open(joined.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = video.Close() }()
+	film, err := local.Assemble(ctx, video, song, AssembleRequest{Frames: offset, Created: "2026-08-04T18:30:00+08:00"})
+	if err != nil {
+		t.Fatalf("Assemble() error = %v", err)
+	}
+	data, err := io.ReadAll(film)
+	_ = film.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "film.mp4")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := probeJSON(t, tools, path, "-count_frames", "-show_entries", "stream=codec_type,width,height,nb_read_frames,r_frame_rate")
+	for _, entry := range info["streams"].([]any) {
+		if stream := entry.(map[string]any); stream["codec_type"] == "video" &&
+			(stream["width"] != float64(FilmHeight) || stream["height"] != float64(FilmWidth) || stream["r_frame_rate"] != "30/1" || stream["nb_read_frames"] != strconv.Itoa(offset)) {
+			t.Errorf("video stream = %v, want 1080×1920 and %d frames", stream, offset)
+		}
+	}
+	// frame is frame n of the film, cut to the region and shrunk to 16×16
+	// gray pixels.
+	frame := func(n int, region string) []byte {
+		t.Helper()
+		pixels, err := exec.Command(tools.FFmpeg, "-v", "error", "-i", path, "-vf", "select=eq(n\\,"+strconv.Itoa(n)+"),crop="+region+",format=gray,scale=16:16",
+			"-frames:v", "1", "-f", "rawvideo", "-").Output()
+		if err != nil || len(pixels) != 256 {
+			t.Fatalf("frame %d (%s): %d bytes, %v", n, region, len(pixels), err)
+		}
+		return pixels
+	}
+	brightness := func(pixels []byte) int {
+		total := 0
+		for _, pixel := range pixels {
+			total += int(pixel)
+		}
+		return total / len(pixels)
+	}
+	// Cropped about the centre: white in every corner. Fitted: black bars
+	// above and below. Blurred: neither black bars nor the white stripe's
+	// full brightness above it.
+	for _, corner := range []string{"40:40:0:0", "40:40:iw-40:0", "40:40:0:ih-40", "40:40:iw-40:ih-40"} {
+		if value := brightness(frame(15, corner)); value < 200 {
+			t.Errorf("cropped frame's corner %s is %d, want white", corner, value)
+		}
+	}
+	if top, middle := brightness(frame(45, "1080:200:0:0")), brightness(frame(45, "200:200:440:860")); top > 8 || middle < 200 {
+		t.Errorf("fitted frame: top %d, middle %d; want black bars around white", top, middle)
+	}
+	if top := brightness(frame(75, "1080:200:0:0")); top < 24 {
+		t.Errorf("blurred frame's top is %d, want the blurred picture rather than black", top)
+	}
+	// Slowed ten times the picture still moves: a source frame every ten
+	// frames of the film, no freeze. Past stillSlow it shows one frame, as
+	// near as the encoder keeps it.
+	difference := func(a, b int) int {
+		first, second := frame(a, "iw:ih:0:0"), frame(b, "iw:ih:0:0")
+		most := 0
+		for i := range first {
+			most = max(most, int(first[i])-int(second[i]), int(second[i])-int(first[i]))
+		}
+		return most
+	}
+	if moved := difference(90, 179); moved < 32 {
+		t.Errorf("the shot slowed ten times barely changes: %d", moved)
+	}
+	if moved := difference(180, 209); moved > 8 {
+		t.Errorf("the shot slowed past stillSlow changes by %d", moved)
+	}
+}
+
+// TestRealFFmpegSparseSourcesSlowed slows sources with no frame in the
+// little of them a slowed segment reads: one frame a second, and a phone
+// recording that sends no frames while the screen stands still. When a frame
+// follows that span, FFmpeg (6.1 and 7.1) passes it on, so the segment has
+// every frame rather than none. A span after the source's last frame still
+// gives nothing, slowed or not: that is older than slowing without a bound and
+// is not tested here.
+func TestRealFFmpegSparseSourcesSlowed(t *testing.T) {
+	tools, ok := LocalTools()
+	if !ok {
+		t.Skip("FFmpeg is not installed")
+	}
+	sparse := realSample(t, tools, "sparse.mp4", "-f lavfi -i testsrc2=size=640x360:rate=1:duration=6 -c:v libx264 -pix_fmt yuv420p")
+	// No frames from 1 s to 5 s.
+	still := realSample(t, tools, "still.mp4", "-f lavfi -i testsrc2=size=640x360:rate=30:duration=7 -vf select=not(between(t\\,1\\,4.99)) -fps_mode vfr -c:v libx264 -pix_fmt yuv420p")
+	local := Local{Tools: tools}
+	for _, test := range []struct {
+		name    string
+		file    *os.File
+		request SegmentRequest
+	}{
+		// 2.5 s lies halfway between the frames at 2 s and 3 s.
+		{"one a second, 100 times slower", sparse, SegmentRequest{Start: 2.5, Frames: 30, Slow: 100}},
+		{"one a second, past stillSlow", sparse, SegmentRequest{Start: 2.5, Frames: 30, Slow: 1e9, Portrait: true, Cropped: true}},
+		{"standing still, 100 times slower", still, SegmentRequest{Start: 3, Frames: 30, Slow: 100}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body, err := local.Segment(context.Background(), test.file, test.request)
+			if err != nil {
+				t.Fatalf("Segment(%+v) error = %v", test.request, err)
+			}
+			data, err := io.ReadAll(body)
+			_ = body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "segment.ts")
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			info := probeJSON(t, tools, path, "-count_frames", "-show_entries", "stream=nb_read_frames")
+			if streams := info["streams"].([]any); len(streams) != 1 || streams[0].(map[string]any)["nb_read_frames"] != strconv.Itoa(test.request.Frames) {
+				t.Errorf("segment streams = %v, want %d frames", streams, test.request.Frames)
+			}
+		})
 	}
 }
 
