@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -822,7 +823,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 	if id == VenusSampleID {
 		return domain.VenusProject{}, domain.ErrSampleReadOnly
 	}
-	request := "generate:" + id
+	prefix := "generate:" + id + ":"
 	initial, err := s.liveVenus(ctx, s.db, owner, id)
 	if err != nil {
 		return domain.VenusProject{}, err
@@ -830,11 +831,11 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 	var reanalysing []string
 	if initial.state() == domain.VenusPending && initial.recovery != "" && initial.row.FailureStep == VenusStepAnalysis &&
 		initial.allRead() && (initial.settings.Song == nil || initial.settings.Song.Status != domain.VenusSongUnusable) {
-		made, err := requestMade(ctx, s.db, owner, requestKey, request)
+		replay, err := uploadAdmissionMade(ctx, s.db, initial, requestKey, prefix)
 		if err != nil {
 			return domain.VenusProject{}, err
 		}
-		if made == "" {
+		if !replay {
 			reanalysing, err = s.requestVenusReanalysis(ctx, initial)
 			if err != nil {
 				return domain.VenusProject{}, err
@@ -842,10 +843,9 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 		}
 	}
 	answer, err := s.changeVenusThen(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
-		// The request names the project: made again, it answers it as it is.
-		if made, err := requestMade(ctx, tx, owner, requestKey, request); err != nil {
+		if replay, err := uploadAdmissionMade(ctx, tx, project, requestKey, prefix); err != nil {
 			return err
-		} else if made != "" {
+		} else if replay {
 			return errVenusUnchanged
 		}
 		if err := project.in(domain.VenusPending); err != nil {
@@ -897,7 +897,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 		if err := s.claimVenusUpload(ctx, tx, project); err != nil {
 			return err
 		}
-		return tx.AddVenusRequest(ctx, owner, requestKey, request, id)
+		return tx.AddVenusRequest(ctx, owner, requestKey, prefix+strconv.FormatInt(project.row.UploadAttempt, 10), id)
 	}, func(tx *db.Tx, project *venusProject) error {
 		if project.state() != domain.VenusGenerating {
 			return nil

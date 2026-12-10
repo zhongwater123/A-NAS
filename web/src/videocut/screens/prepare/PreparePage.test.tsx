@@ -435,8 +435,7 @@ describe("the prepare page's files", () => {
 
   it("stays on the film page, unsaid, when an upload this tab goes on with is interrupted", async () => {
     const project = await prepare(["a.mov", "b.mov"]);
-    fake.generate(project.id, "g");
-    // Read as uploading, this tab uploads the files it has.
+    await userEvent.click(start());
     await waitFor(() => expect(venusUpload.getSnapshot()[project.id]).toBeDefined());
     expect(await screen.findByText("生成中")).toBeInTheDocument();
     fake.interrupt(project.id);
@@ -504,6 +503,51 @@ describe("the prepare page's files", () => {
     fake.interrupt(project.id);
     expect(await screen.findByText("未找到")).toBeInTheDocument();
     expect(box("c.mov")).toBeDisabled();
+  });
+
+  it("does not adopt the winning attempt when another tab wins the same manual resume", async () => {
+    const project = await prepare(["a.mov", "b.mov"]);
+    fake.generate(project.id, "g");
+    fake.interrupt(project.id);
+    localImport.clear();
+    const heartbeat = vi.spyOn(fake, "heartbeat");
+
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/resume", async ({ params, request, response }) => {
+        const body = await request.json();
+        fake.resume(params.projectId, "winning-tab", undefined, body);
+        return response(409).json({ error: { code: "project_state", message: "another tab won" } });
+      }),
+    );
+    picked.files = [video("a.mov"), video("b.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
+    expect(await screen.findByText("作品的状态已经变化，页面已刷新")).toBeInTheDocument();
+    expect(await screen.findByText("生成中")).toBeInTheDocument();
+    expect(localImport.getSnapshot().entries.map((entry) => entry.file.name)).toContain("a.mov");
+
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    expect(venusUpload.getSnapshot()[project.id]).toBeUndefined();
+    expect(heartbeat.mock.calls.filter(([, attempt]) => attempt !== undefined)).toEqual([]);
+    expect(fake.project(project.id).state).toBe("uploading");
+  });
+
+  it("recovers its own generate admission when the first response is lost", async () => {
+    const project = await prepare(["a.mov"]);
+    const keys: string[] = [];
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/generate", async ({ params, request, response }) => {
+        const { requestKey } = await request.json();
+        keys.push(requestKey);
+        const started = fake.generate(params.projectId, requestKey);
+        return keys.length === 1 ? HttpResponse.error() : response(200).json(started);
+      }),
+    );
+    await userEvent.click(start());
+    await waitFor(() => expect(venusUpload.getSnapshot()[project.id]).toBeDefined(), { timeout: 2000 });
+    expect(keys).toEqual([keys[0], keys[0]]);
+    expect(fake.project(project.id).uploadAttempt).toBe(1);
   });
 
   it("recovers a lost resume response with the same selection and retains the added file", async () => {

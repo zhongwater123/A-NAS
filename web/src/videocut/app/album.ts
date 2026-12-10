@@ -93,7 +93,11 @@ export const photoAlbum: Album = {
           folders: [],
           parentId: "",
           label: messages.uploadLabel,
-          destination: { ...photoDestination(libraryId, { reuse: true }), ...scope },
+          destination: {
+            ...photoDestination(libraryId, { reuse: true }),
+            ...scope,
+            retainResumeUntilProcessed: true,
+          },
         },
       );
       const keys = new Map(
@@ -117,6 +121,8 @@ export const photoAlbum: Album = {
             sent?.phase === "canceled" || entry.withdrawn ? messages.uploadCanceled : messages.uploadFailed,
           );
         const status = await waitForPhotoUpload(sent.transferId);
+        // A terminal album result no longer needs the bytes' resumable URL.
+        void sent.forgetResume?.().catch(() => undefined);
         if (status.state !== "done" || !status.assetId)
           throw new UploadStopped(status.error?.message || messages.uploadFailed);
         return status.assetId;

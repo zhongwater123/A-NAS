@@ -66,6 +66,50 @@ describe("Venus's photo library", () => {
     }
   });
 
+  it("releases its retained tus URL after the album returns the asset", async () => {
+    let queried = false;
+    let returnAsset!: () => void;
+    const result = new Promise<void>((resolve) => {
+      returnAsset = resolve;
+    });
+    server.use(
+      http.get("/api/v1/photos/libraries", ({ response }) =>
+        response(200).json({ items: [{ id: "library:alice", kind: "private", createdAt: at }] }),
+      ),
+      http.get("/api/v1/photos/uploads/{uploadId}", async ({ params, response }) => {
+        queried = true;
+        await result;
+        return response(200).json({
+          id: params.uploadId,
+          state: "done",
+          offset: 1,
+          size: 1,
+          reused: false,
+          assetId: "photo:done",
+        });
+      }),
+    );
+    const file = new File(["a"], "a.mov", { lastModified: 1 });
+    const forgetResume = vi.fn().mockResolvedValue(undefined);
+    const upload = { key: "u-done", batch: "b-done", file, phase: "completed", transferId: "uploaded", forgetResume };
+    const real = transferStore.getSnapshot();
+    const enqueue = vi.spyOn(transferStore, "enqueue").mockReturnValue(upload.batch);
+    vi.spyOn(transferStore, "settled").mockResolvedValue(upload as never);
+    vi.spyOn(transferStore, "getSnapshot").mockImplementation(() => ({ ...real, uploads: [upload] }) as never);
+    try {
+      const [sent] = photoAlbum.upload([file], { resumeKey: "work:test", mayStart: () => true });
+      await vi.waitFor(() => expect(queried).toBe(true));
+      expect(enqueue.mock.calls[0][1].destination?.retainResumeUntilProcessed).toBe(true);
+      expect(forgetResume).not.toHaveBeenCalled();
+      returnAsset();
+      await expect(sent).resolves.toBe("photo:done");
+      expect(forgetResume).toHaveBeenCalledTimes(1);
+    } finally {
+      returnAsset();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("does not queue a file canceled while the library is asked for", async () => {
     server.use(
       http.get("/api/v1/photos/libraries", ({ response }) =>

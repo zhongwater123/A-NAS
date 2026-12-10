@@ -250,9 +250,6 @@ func (h *handler) resumeVenus(w http.ResponseWriter, r *http.Request, user accou
 			return
 		}
 	}
-	if !h.notePlanGrant(w, r, user) {
-		return
-	}
 	command := app.VenusResumeRequest{Key: r.URL.Query().Get("requestKey"), Selection: selection}
 	if values := r.URL.Query(); values.Has("uploadAttempt") {
 		attempt, err := strconv.ParseInt(values.Get("uploadAttempt"), 10, 64)
@@ -262,6 +259,18 @@ func (h *handler) resumeVenus(w http.ResponseWriter, r *http.Request, user accou
 		}
 		command.ExpectedAttempt = &attempt
 	}
-	project, err := h.store.ResumeVenusRequest(r.Context(), user.ID, r.PathValue("projectID"), command)
+	id := r.PathValue("projectID")
+	if project, replay, err := h.store.ReplayVenusResume(r.Context(), user.ID, id, command); err != nil || replay {
+		h.answerVenus(w, r, project, err)
+		return
+	}
+	if r.Header.Get(AssistantHeader) == assistantReplayOnly {
+		w.WriteHeader(http.StatusPreconditionRequired)
+		return
+	}
+	if !h.notePlanGrant(w, r, user) {
+		return
+	}
+	project, err := h.store.ResumeVenusRequest(r.Context(), user.ID, id, command)
 	h.answerVenus(w, r, project, err)
 }

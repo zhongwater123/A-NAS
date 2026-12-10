@@ -237,10 +237,21 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	if project.UploadAttempt != oldAttempt+1 {
 		t.Fatalf("resume changed attempt from %d to %d", oldAttempt, project.UploadAttempt)
 	}
+	grants.err = errors.New("the File Broker restarted after admission")
+	registrations := grants.attempted
 	decode(t, owner.do(http.MethodPost, keyed, "", nil, http.StatusOK).Body, &project)
+	if grants.attempted != registrations {
+		t.Fatal("resuming an admitted request consulted the broker")
+	}
 	if project.UploadAttempt != oldAttempt+1 {
 		t.Fatalf("resume replay changed attempt to %d", project.UploadAttempt)
 	}
+	owner.do(http.MethodPost, path+"/resume?requestKey=not-admitted", "", nil, http.StatusServiceUnavailable)
+	if grants.attempted != registrations+1 {
+		t.Fatal("a new resume skipped the planning registrar")
+	}
+	grants.err = nil
+	owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g1"}`, nil, http.StatusConflict)
 	owner.do(http.MethodPost, path+"/heartbeat?uploadAttempt="+strconv.FormatInt(project.UploadAttempt, 10), "", nil, http.StatusNoContent)
 	owner.do(http.MethodPost, leaving, "", nil, http.StatusNoContent)
 	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &project)
@@ -615,9 +626,11 @@ type planGrants struct {
 	plan       string
 	err        error
 	registered int
+	attempted  int
 }
 
 func (g *planGrants) RegisterAssistantPlan(ctx context.Context) (string, error) {
+	g.attempted++
 	if accounts.SessionToken(ctx) == "" {
 		return "", errors.New("no session for the planning grant")
 	}

@@ -11,6 +11,12 @@ const tus = vi.hoisted(() => {
       readonly options: Record<string, any>,
     ) {
       this.url = options.uploadUrl ?? null;
+      options.urlStorage = {
+        removeUpload: async (key: string) => {
+          const index = previousUploads.findIndex((entry) => entry.urlStorageKey === key);
+          if (index >= 0) previousUploads.splice(index, 1);
+        },
+      };
       uploads.push(this);
     }
     start() {
@@ -21,6 +27,12 @@ const tus = vi.hoisted(() => {
     }
     resumeFromPreviousUpload(previous: { uploadUrl: string }) {
       this.url = previous.uploadUrl;
+    }
+    async complete() {
+      const saved = previousUploads.find((entry) => entry.uploadUrl === this.url);
+      if (this.options.removeFingerprintOnSuccess && saved?.urlStorageKey)
+        await this.options.urlStorage.removeUpload(saved.urlStorageKey);
+      this.options.onSuccess();
     }
     abort() {
       this.aborted += 1;
@@ -47,7 +59,7 @@ const tus = vi.hoisted(() => {
   }
   const uploads: FakeUpload[] = [];
   const terminated: { url: string; headers: Record<string, string> }[] = [];
-  const previousUploads: { uploadUrl: string }[] = [];
+  const previousUploads: { uploadUrl: string; urlStorageKey?: string }[] = [];
   return { FakeUpload, uploads, terminated, previousUploads };
 });
 vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
@@ -121,6 +133,42 @@ describe("the upload queue", () => {
     expect(upload.options.endpoint).toBeNull();
     expect(upload.url).toBe(`${endpoint}/kept`);
     expect(upload.started).toBe(1);
+  });
+
+  it("recovers the completed tus URL after reload while the album is still creating the asset", async () => {
+    const endpoint = "/api/v1/photos/uploads";
+    const url = `${endpoint}/kept`;
+    const destination = {
+      endpoint,
+      metadata: { libraryId: "mine" },
+      resumeKey: "work:a",
+      retainResumeUntilProcessed: true,
+    };
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination });
+    const [first] = tus.uploads;
+    await vi.waitFor(() => expect(first.started).toBe(1));
+    first.url = url;
+    first.options.onUploadUrlAvailable();
+    tus.previousUploads.push({ uploadUrl: url, urlStorageKey: "venus:kept" });
+    await first.complete();
+    expect(tus.previousUploads).toHaveLength(1);
+
+    // The browser closed after the bytes but before the album's final status.
+    store.reset();
+    store = new TransferStore();
+    store.attach("user:alice");
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination });
+    const [, reopened] = tus.uploads;
+    await vi.waitFor(() => expect(reopened.started).toBe(1));
+    expect(reopened.options.endpoint).toBeNull();
+    expect(reopened.url).toBe(url);
+    await reopened.complete();
+    const [task] = store.getSnapshot().uploads;
+    const sent = await store.settled(task.key);
+    expect(sent?.transferId).toBe("kept");
+    expect(tus.previousUploads).toHaveLength(1);
+    await sent?.forgetResume?.(); // The album has now acknowledged the asset.
+    expect(tus.previousUploads).toEqual([]);
   });
 
   it("keeps a saved photo upload after an inconclusive HEAD and restarts only when it is missing", async () => {

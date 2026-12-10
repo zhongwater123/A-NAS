@@ -128,7 +128,6 @@ export function createVenusUpload({
 } = {}) {
   let album: Album | undefined;
   const jobs = new Map<string, Job>();
-  const manualResumes = new Map<string, number>();
   // Repeat a transfer within its project. The same File may also be
   // selected for another project with its own upload slot and tus offset.
   const send = (to: Album, job: Job) => {
@@ -191,23 +190,18 @@ export function createVenusUpload({
     job.leaving = api.report(id, uploadAttempt, true).catch(() => undefined);
   };
 
-  // The projects whose upload this tab ended: ensure leaves them be, so a
-  // read from before the last give does not start it over.
-  const ended = new Map<string, number>();
-
-  const finish = (job: Job, observedAttempt = job.project.uploadAttempt ?? 0) => {
+  const finish = (job: Job) => {
     clearInterval(job.timer);
     if (jobs.get(job.project.id) === job) jobs.delete(job.project.id);
-    ended.set(job.project.id, Math.max(observedAttempt, job.project.uploadAttempt ?? 0));
     changed();
   };
 
   // Drop this tab's transfers if the work advanced elsewhere. Its upload
   // URLs may still be used by the tab that resumed the project.
-  const abandon = (job: Job, cancel = false, observedAttempt?: number) => {
+  const abandon = (job: Job, cancel = false) => {
     const files = [...job.sending.keys()];
     job.sending.clear();
-    finish(job, observedAttempt);
+    finish(job);
     if (!files.length) return;
     if (cancel) album?.cancel(files, job.project.id);
     else album?.detach(files, job.project.id);
@@ -291,8 +285,7 @@ export function createVenusUpload({
   // without a response. A project read alone never confirms the lease.
   async function check(job: Job, epoch: number) {
     await job.leaving;
-    const active = () =>
-      current(job) && !away && navigator.onLine && epoch === pauseEpoch && !manualResumes.has(job.project.id);
+    const active = () => current(job) && !away && navigator.onLine && epoch === pauseEpoch;
     if (!active()) return;
     const project = await api.get(job.project.id);
     if (!active()) return;
@@ -302,7 +295,7 @@ export function createVenusUpload({
     }
     const otherAttempt = project.uploadAttempt !== job.project.uploadAttempt;
     if (otherAttempt && !job.resumeKey) {
-      abandon(job, false, project.uploadAttempt);
+      abandon(job);
       return;
     }
     if (project.state === "upload_interrupted" || job.resumeKey) {
@@ -328,7 +321,7 @@ export function createVenusUpload({
         if (isUploadBusy(error)) return;
         if (!isPastImport(error)) throw error;
         job.resumeKey = undefined;
-        if (active() && otherAttempt) abandon(job, false, project.uploadAttempt);
+        if (active() && otherAttempt) abandon(job);
         return;
       }
     } else {
@@ -409,6 +402,8 @@ export function createVenusUpload({
 
   return {
     getSnapshot: () => snapshot,
+    // Watch departures even before the first admission response gets back.
+    watchAdmission: listen,
     /** The files of a project this tab still has to give it, shot first first. */
     left: (projectId: string): File[] => [...(jobs.get(projectId)?.left.values() ?? [])],
     subscribe(listener: () => void) {
@@ -429,13 +424,13 @@ export function createVenusUpload({
      */
     start(project: Project) {
       const before = jobs.get(project.id);
+      if ((before?.project.uploadAttempt ?? 0) > (project.uploadAttempt ?? 0)) return;
       const sameAttempt = before?.project.uploadAttempt === project.uploadAttempt;
       if (before && !before.state.stopped && sameAttempt) return;
       if (before) {
         pause(before);
         finish(before);
       }
-      ended.delete(project.id);
       const here = entries();
       const wanted = project.files
         .filter((file) => file.selected && !file.readFailed && file.upload !== "done")
@@ -469,34 +464,6 @@ export function createVenusUpload({
       if (away && !keepingPage) leaveAttempt(job);
       else void tick(job);
     },
-    /** Keep the page's poll from starting a manual admission before its keyed answer is recovered. */
-    async withManualResume<T>(projectId: string, resume: () => Promise<T>): Promise<T> {
-      listen();
-      manualResumes.set(projectId, (manualResumes.get(projectId) ?? 0) + 1);
-      try {
-        return await resume();
-      } finally {
-        const remaining = (manualResumes.get(projectId) ?? 1) - 1;
-        if (remaining) manualResumes.set(projectId, remaining);
-        else manualResumes.delete(projectId);
-      }
-    },
-    /**
-     * Starts the upload of a project read as uploading that this tab has
-     * files of and no upload for, as when the answer to 开始生成 was lost
-     * or another tab asked for it. One this tab ran or stopped is left as
-     * it is: start (resume) takes it on again.
-     */
-    ensure(project: Project) {
-      if (
-        project.state !== "uploading" ||
-        jobs.has(project.id) ||
-        manualResumes.has(project.id) ||
-        (ended.get(project.id) ?? -1) >= (project.uploadAttempt ?? 0)
-      )
-        return;
-      this.start(project);
-    },
     /**
      * Stops a project's upload once it is deleted (its work stops): the
      * uploads of its files still on their way are canceled.
@@ -508,8 +475,6 @@ export function createVenusUpload({
     /** Stops everything; for the tests. */
     clear() {
       for (const job of jobs.values()) finish(job);
-      ended.clear();
-      manualResumes.clear();
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("pagehide", onPageHide);

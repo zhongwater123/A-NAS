@@ -299,34 +299,18 @@ type VenusResumeRequest struct {
 // selection atomically with claiming the slot. Replays of a request key
 // answer only that admission, with no renewal or new changes.
 func (s *Store) ResumeVenusRequest(ctx context.Context, owner, id string, request VenusResumeRequest) (domain.VenusProject, error) {
+	prefix, err := resumeAdmissionPrefix(id, request)
+	if err != nil {
+		return domain.VenusProject{}, err
+	}
 	requestKey := request.Key
-	if requestKey != "" && !printable(requestKey, MaxRequestKey) {
-		return domain.VenusProject{}, domain.ErrInvalid
-	}
-	prefix := "resume:" + id + ":"
-	if requestKey != "" {
-		content, err := json.Marshal(request)
-		if err != nil {
-			return domain.VenusProject{}, domain.ErrInvalid
-		}
-		prefix = fmt.Sprintf("%s%x:", prefix, sha256.Sum256(content))
-	}
 	// The job is built once the project is kept, so that its snapshot reads
 	// every video, those given while it was interrupted too (#852).
 	answer, err := s.changeVenusThen(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
-		if requestKey != "" {
-			made, projectID, err := tx.VenusRequest(ctx, owner, requestKey)
-			switch {
-			case errors.Is(err, db.ErrNotFound):
-			case err != nil:
-				return err
-			case projectID != id || !strings.HasPrefix(made, prefix):
-				return domain.ErrConflict
-			case made == prefix+strconv.FormatInt(project.row.UploadAttempt, 10):
-				return errVenusUnchanged
-			default:
-				return domain.ErrProjectState
-			}
+		if replay, err := uploadAdmissionMade(ctx, tx, project, requestKey, prefix); err != nil {
+			return err
+		} else if replay {
+			return errVenusUnchanged
 		}
 		if venusUploadExpired(project.row, s.now()) {
 			project.row.State = string(domain.VenusUploadInterrupted)
@@ -363,6 +347,79 @@ func (s *Store) ResumeVenusRequest(ctx context.Context, owner, id string, reques
 		s.wakeJobs()
 	}
 	return answer, err
+}
+
+func resumeAdmissionPrefix(id string, request VenusResumeRequest) (string, error) {
+	if request.Key == "" {
+		return "", nil
+	}
+	if !printable(request.Key, MaxRequestKey) {
+		return "", domain.ErrInvalid
+	}
+	content, err := json.Marshal(request)
+	if err != nil {
+		return "", domain.ErrInvalid
+	}
+	return fmt.Sprintf("resume:%s:%x:", id, sha256.Sum256(content)), nil
+}
+
+// uploadAdmissionMade recovers a recorded admission only while its attempt
+// is still the project's current one, without replaying an upload mutation.
+func uploadAdmissionMade(ctx context.Context, q venusRequests, project *venusProject, key, prefix string) (bool, error) {
+	if key == "" {
+		return false, nil
+	}
+	made, id, err := q.VenusRequest(ctx, project.row.Owner, key)
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	case id != project.row.ID:
+		return false, domain.ErrConflict
+	case made == prefix+strconv.FormatInt(project.row.UploadAttempt, 10):
+		return true, nil
+	case strings.HasPrefix(prefix, "generate:") && made == strings.TrimSuffix(prefix, ":"):
+		// Old records did not bind an upload attempt. They may replay
+		// the film state, but cannot prove ownership of a live upload.
+		if project.state() != domain.VenusUploading {
+			return true, nil
+		}
+		return false, domain.ErrProjectState
+	case strings.HasPrefix(made, prefix):
+		return false, domain.ErrProjectState
+	default:
+		return false, domain.ErrConflict
+	}
+}
+
+var errNoResumeAdmission = errors.New("resume request has not been admitted")
+
+// ReplayVenusResume reads a known admission before planning grant registration.
+// A missing key or an unrecorded request does not change anything.
+func (s *Store) ReplayVenusResume(ctx context.Context, owner, id string, request VenusResumeRequest) (domain.VenusProject, bool, error) {
+	if request.Key == "" {
+		return domain.VenusProject{}, false, nil
+	}
+	prefix, err := resumeAdmissionPrefix(id, request)
+	if err != nil {
+		return domain.VenusProject{}, false, err
+	}
+	project, err := s.changeVenus(ctx, owner, id, false, func(tx *db.Tx, project *venusProject) error {
+		replayed, err := uploadAdmissionMade(ctx, tx, project, request.Key, prefix)
+		switch {
+		case err != nil:
+			return err
+		case replayed:
+			return errVenusUnchanged
+		default:
+			return errNoResumeAdmission
+		}
+	})
+	if errors.Is(err, errNoResumeAdmission) {
+		return domain.VenusProject{}, false, nil
+	}
+	return project, err == nil, err
 }
 
 // applyResumeFiles takes a complete account of the outstanding selection.

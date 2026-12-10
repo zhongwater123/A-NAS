@@ -30,7 +30,6 @@ beforeEach(() => {
   server.use(...videocutHandlers(fake, http));
   // The desktop's upload is venusUpload's, tested there; the fake's files arrive by themselves.
   vi.spyOn(venusUpload, "start").mockImplementation(() => undefined);
-  vi.spyOn(venusUpload, "ensure").mockImplementation(() => undefined);
 });
 
 afterEach(() => vi.restoreAllMocks());

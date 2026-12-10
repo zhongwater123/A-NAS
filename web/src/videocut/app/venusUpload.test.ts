@@ -245,9 +245,11 @@ describe("the desktop's Venus upload", () => {
     const album = fakeAlbum();
     album.held = true;
     const calls = api();
+    const oldAnswer = { ...project };
     // The member's 继续上传 resumed it just before this tab's own check did.
     calls.resume.mockImplementationOnce(async (id: string) => {
       upload.start(await resumeUpload(id));
+      upload.start(oldAnswer); // The earlier response cannot retire the current job.
       throw new APIError(409, "project_state");
     });
     const upload = venus(entries, calls, 20);
@@ -259,22 +261,6 @@ describe("the desktop's Venus upload", () => {
     album.letGo();
     await vi.waitFor(() => expect(allGiven(fake, project.id)).toBe(true));
     expect(album.canceled).toEqual([]);
-  });
-
-  it("ensure starts an upload this tab has files for once, and not again after it ended", async () => {
-    const { project, entries } = uploading(["a1.mov"]);
-    const album = fakeAlbum();
-    const calls = api();
-    const upload = venus(entries, calls);
-    upload.setAlbum(album);
-    // Read as uploading, though no answer to 开始生成 came to this tab.
-    upload.ensure(project);
-    await vi.waitFor(() => expect(allGiven(fake, project.id)).toBe(true));
-    await vi.waitFor(() => expect(upload.getSnapshot()[project.id]).toBeUndefined());
-    // A read from before the last give does not start it over.
-    upload.ensure(project);
-    expect(upload.getSnapshot()[project.id]).toBeUndefined();
-    expect(album.tries).toBe(1);
   });
 
   it("stop cancels the uploads of a project deleted here", async () => {
@@ -439,7 +425,7 @@ describe("the desktop's Venus upload", () => {
     expect(album.tries).toBe(1);
   });
 
-  it("requires a numbered heartbeat before a project read can start tus", async () => {
+  it("requires a numbered heartbeat before a confirmed admission can start tus", async () => {
     const { project, entries } = uploading(["a1.mov"]);
     const album = fakeAlbum();
     const calls = api();
@@ -447,7 +433,7 @@ describe("the desktop's Venus upload", () => {
     calls.report.mockReturnValueOnce(confirmation.promise);
     const upload = venus(entries, calls);
     upload.setAlbum(album);
-    upload.ensure(project);
+    upload.start(project);
     await vi.waitFor(() => expect(calls.report).toHaveBeenCalledWith(project.id, project.uploadAttempt));
     expect(album.tries).toBe(0);
     const date = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 71_000);
@@ -601,8 +587,6 @@ describe("the desktop's Venus upload", () => {
     fake.interrupt(project.id);
     fake.resume(project.id, "other-tab");
     await vi.waitFor(() => expect(album.detach).toHaveBeenCalledTimes(1));
-    upload.ensure(fake.project(project.id));
-    upload.ensure(project);
     expect(upload.getSnapshot()[project.id]).toBeUndefined();
     expect(album.tries).toBe(1);
   });

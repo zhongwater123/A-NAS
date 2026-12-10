@@ -830,8 +830,13 @@ export class VenusFake {
 
   generate(id: string, requestKey: string): VideoCutProject {
     const stored = this.writable(id);
-    const request = `generate:${id}`;
-    if (this.taken(requestKey, request)) return stored.project;
+    const prefix = `generate:${id}:`;
+    const made = stored.requestKeys.get(requestKey);
+    if (made?.startsWith(prefix)) {
+      if (made !== `${prefix}${stored.uploadAttempt ?? 0}`) throw new FakeError(409, "project_state");
+      return stored.project;
+    }
+    this.taken(requestKey, prefix);
     this.inState(stored, "pending");
     // Files added while pending: generating waits until they are read.
     if (!isRead(stored.project.files)) throw new FakeError(409, "files_unread");
@@ -839,9 +844,10 @@ export class VenusFake {
     if (chosen === 0) throw new FakeError(422, "nothing_selected");
     if (stored.project.settings.song?.status === "unusable") throw new FakeError(422, "song_unusable");
     if (this.hasUploadsLeft(stored.project) && this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
-    stored.requestKeys.set(requestKey, request);
     stored.recovering = false;
-    this.beginUpload(stored);
+    if (this.hasUploadsLeft(stored.project)) this.beginUpload(stored);
+    else stored.project.state = "uploading";
+    stored.requestKeys.set(requestKey, `${prefix}${stored.uploadAttempt ?? 0}`);
     const received = stored.project.files.filter((file) => file.selected && file.upload === "done");
     const skipped = received.filter((file) => file.analysis === "skipped").length;
     const analysed = received.filter((file) => file.analysis === "done").length + skipped;

@@ -53,6 +53,8 @@ export interface UploadDestination {
   metadata: Record<string, string>;
   /** An app-specific scope for finding its resumable uploads after reload. */
   resumeKey?: string;
+  /** Keep the saved tus address until the app finishes processing the bytes. */
+  retainResumeUntilProcessed?: boolean;
   /** Let the app hold a queued upload until it reacquires its server slot. */
   mayStart?: () => boolean;
 }
@@ -74,6 +76,8 @@ export interface LocalUpload {
   error?: TransferFailure;
   hold?: Hold;
   savedName?: string;
+  /** Clear this completed upload's saved address after downstream processing. */
+  forgetResume?: () => Promise<void>;
   replaced?: boolean;
   // restarted is set when the NAS lost the upload and it began again;
   // superseded holds the transfers it replaced, which belong to it.
@@ -745,6 +749,17 @@ export class TransferStore {
     // reports a lost upload instead of quietly starting a second one.
     const resuming = Boolean(task.transferId);
     const destination = task.target.destination;
+    const fingerprint =
+      destination?.resumeKey &&
+      JSON.stringify([
+        this.userID,
+        destination.endpoint,
+        destination.metadata,
+        destination.resumeKey,
+        task.file.name,
+        task.file.size,
+        task.file.lastModified,
+      ]);
     const checkAdmission = () => {
       if (this.running.get(task.key) !== upload) throw new Error("upload was stopped");
       if (destination?.mayStart?.() !== false) return;
@@ -763,19 +778,8 @@ export class TransferStore {
       chunkSize,
       retryDelays,
       storeFingerprintForResuming: Boolean(destination?.resumeKey),
-      removeFingerprintOnSuccess: true,
-      ...(destination?.resumeKey && {
-        fingerprint: async () =>
-          JSON.stringify([
-            this.userID,
-            destination.endpoint,
-            destination.metadata,
-            destination.resumeKey,
-            task.file.name,
-            task.file.size,
-            task.file.lastModified,
-          ]),
-      }),
+      removeFingerprintOnSuccess: !destination?.retainResumeUntilProcessed,
+      ...(fingerprint && { fingerprint: async () => fingerprint }),
       metadata: destination
         ? { filename: task.name, lastModified: String(task.file.lastModified || 0), ...destination.metadata }
         : {
@@ -811,7 +815,20 @@ export class TransferStore {
         if (this.running.get(task.key) === upload) this.failed(task.key, error);
       },
       onSuccess: () => {
-        if (this.running.get(task.key) === upload) this.succeeded(task.key);
+        if (this.running.get(task.key) !== upload) return;
+        const address = upload.url;
+        const forgetResume =
+          fingerprint && destination?.retainResumeUntilProcessed && address
+            ? async () => {
+                const id = savedUploadID(destination.endpoint, address);
+                const saved = await upload.findPreviousUploads();
+                for (const entry of saved) {
+                  if (id && savedUploadID(destination.endpoint, entry.uploadUrl) === id)
+                    await upload.options.urlStorage?.removeUpload(entry.urlStorageKey);
+                }
+              }
+            : undefined;
+        this.succeeded(task.key, forgetResume);
       },
     });
     this.running.set(task.key, upload);
@@ -961,14 +978,14 @@ export class TransferStore {
     }
   }
 
-  private succeeded(key: string) {
+  private succeeded(key: string, forgetResume?: LocalUpload["forgetResume"]) {
     this.running.delete(key);
     const upload = this.find(key);
     if (!upload) return;
     // The last part may finish without a progress report.
     this.count(key, upload.batch, upload.size);
     this.meters.items.delete(key);
-    this.update(key, { phase: "completed", transferred: upload.size, speed: 0, finishedAt: Date.now() });
+    this.update(key, { phase: "completed", transferred: upload.size, speed: 0, finishedAt: Date.now(), forgetResume });
     for (const listener of this.uploadedListeners) listener(upload.target);
     const listed = listedId(upload);
     if (listed) {

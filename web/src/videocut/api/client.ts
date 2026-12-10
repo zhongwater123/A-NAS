@@ -96,11 +96,11 @@ export const report = (projectId: string, uploadAttempt?: number, leaving = fals
     }),
   );
 
-export const generate = (projectId: string) =>
+export const generate = (projectId: string, key = requestKey()) =>
   call(
     client.POST("/api/v1/videocut/projects/{projectId}/generate", {
       ...project(projectId),
-      body: { requestKey: requestKey() },
+      body: { requestKey: key },
     }),
   );
 

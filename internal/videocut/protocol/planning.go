@@ -1,10 +1,14 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/apiroute"
@@ -24,6 +28,9 @@ import (
 // proxy to the VideoCut service drops every X-A-NAS- header a browser sent
 // and adds this one from the request's context (serviceproxy).
 const AssistantHeader = "X-A-NAS-Assistant"
+
+// A keyed resume can look up an admission without registering a grant.
+const assistantReplayOnly = "resume-replay"
 
 // PlanningRoutes are the requests that register a planning grant.
 var PlanningRoutes = []apiroute.Endpoint{
@@ -55,6 +62,12 @@ func RegisterPlan(registrar PlanRegistrar, next http.Handler, logger *slog.Logge
 		logger = slog.Default()
 	}
 	return func(w http.ResponseWriter, r *http.Request, session accounts.Session) {
+		ctx := accounts.WithUser(r.Context(), session.User)
+		r = r.WithContext(ctx)
+		if r.URL.Query().Get("requestKey") != "" && strings.HasSuffix(r.URL.Path, "/resume") &&
+			serveResumeReplay(w, r, next) {
+			return
+		}
 		on := "off"
 		if registrar != nil {
 			// The route puts the session's token on the request's context;
@@ -62,14 +75,43 @@ func RegisterPlan(registrar PlanRegistrar, next http.Handler, logger *slog.Logge
 			plan, err := registrar.RegisterAssistantPlan(r.Context())
 			if err != nil {
 				logger.WarnContext(r.Context(), "planning grant not registered", "error", err)
-				httpjson.WriteError(w, http.StatusServiceUnavailable, "assistant_unavailable", "VNAS cannot take the plan right now; try again later")
+				writePlanUnavailable(w)
 				return
 			}
 			if plan == wire.PlanRegistered {
 				on = "on"
 			}
 		}
-		ctx := serviceproxy.WithInternalHeader(accounts.WithUser(r.Context(), session.User), AssistantHeader, on)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r.WithContext(serviceproxy.WithInternalHeader(ctx, AssistantHeader, on)))
 	}
+}
+
+// Serve an admitted key without consulting the broker. VideoCut signals an
+// unrecorded key with an internal precondition response, allowing the same
+// request to proceed through the normal planning grant registration.
+func serveResumeReplay(w http.ResponseWriter, r *http.Request, next http.Handler) bool {
+	probe := r.WithContext(serviceproxy.WithInternalHeader(r.Context(), AssistantHeader, assistantReplayOnly))
+	if r.Body != nil && r.Body != http.NoBody {
+		defer r.Body.Close()
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxVenusListBytes))
+		if err != nil {
+			httpjson.WriteDecodeError(w, httpjson.BodyError(err), "invalid_request", "request body is invalid")
+			return true
+		}
+		probe.Body = io.NopCloser(bytes.NewReader(body))
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	answer := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
+	next.ServeHTTP(answer, probe)
+	if answer.status == http.StatusPreconditionRequired {
+		return false
+	}
+	maps.Copy(w.Header(), answer.header)
+	w.WriteHeader(answer.status)
+	_, _ = w.Write(answer.body.Bytes())
+	return true
+}
+
+func writePlanUnavailable(w http.ResponseWriter) {
+	httpjson.WriteError(w, http.StatusServiceUnavailable, "assistant_unavailable", "VNAS cannot take the plan right now; try again later")
 }

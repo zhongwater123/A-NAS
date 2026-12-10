@@ -222,7 +222,7 @@ export function useGenerate(workId: string) {
         client,
         workId,
         preparationSettled(client, workId)
-          .then(() => generate(workId))
+          .then(() => repeatUploadAdmission((key) => generate(workId, key)))
           .then(uploadAfter),
       ),
     settingsScope(workId),
@@ -301,19 +301,20 @@ export function useUploadStall(workId: string): string | undefined {
   });
 }
 
-async function resumeWithSelection(workId: string, files: ResumeFiles) {
+async function repeatUploadAdmission(admit: (key: string) => Promise<Project>) {
+  venusUpload.watchAdmission();
   const key = requestKey();
   let delay = 500;
   let awaitingOutcome = false;
   for (;;) {
     try {
-      return await resumeUpload(workId, key, undefined, files);
+      return await admit(key);
     } catch (error) {
       // The selection may already be committed. Keep its file handles and
       // repeat the same request until the server can establish the outcome.
       const uncertain =
         error instanceof APIError &&
-        (error.code !== "assistant_unavailable" || awaitingOutcome) &&
+        (!["assistant_unavailable", "videocut_unavailable"].includes(error.code) || awaitingOutcome) &&
         (error.status === 0 || error.status === 408 || error.status >= 500);
       if (!uncertain) throw error;
       awaitingOutcome = true;
@@ -336,9 +337,11 @@ export function useUpload(work: Project) {
   const setWork = useSetWork();
   const resume = useMutation({
     mutationFn: (chosen: File[]) =>
-      venusUpload.withManualResume(work.id, () =>
-        localImport.resumeWithFiles(work, chosen, (files) =>
-          observeUploadSlot(client, work.id, resumeWithSelection(work.id, files)),
+      localImport.resumeWithFiles(work, chosen, (files: ResumeFiles) =>
+        observeUploadSlot(
+          client,
+          work.id,
+          repeatUploadAdmission((key) => resumeUpload(work.id, key, undefined, files)),
         ),
       ),
     onError(error) {
