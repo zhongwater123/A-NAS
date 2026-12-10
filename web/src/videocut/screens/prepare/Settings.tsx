@@ -125,6 +125,7 @@ export function MusicPicker({ work }: { work: Project }) {
     if (tried.current === attempt) return;
     tried.current = attempt;
     const gone = song.source === "builtin";
+    if (gone && work.preparingAfterFailure) return;
     if (told.current !== song.id) {
       told.current = song.id;
       const fallback = catalog.songs.find((s) => s.id === catalog.defaults.song);
@@ -138,11 +139,17 @@ export function MusicPicker({ work }: { work: Project }) {
       clearTimeout(retryTimer.current);
       retryTimer.current = setTimeout(() => setRetry((n) => n + 1), RETRY_AFTER);
     });
-  }, [work.id, song?.id, song?.source, song?.status, before, catalog, toast, set, retry]);
+  }, [work.id, work.preparingAfterFailure, song?.id, song?.source, song?.status, before, catalog, toast, set, retry]);
 
-  if (!catalog) return <section className={styles.setting} aria-label={messages.music} />;
-  const pinned = catalog.songs.filter((s) => s.pinned);
-  const chosenBuiltin = song?.source === "builtin" ? catalog.songs.find((s) => s.id === song.id) : undefined;
+  const pinned = catalog?.songs.filter((s) => s.pinned) ?? [];
+  const chosenBuiltin = song?.source === "builtin" ? catalog?.songs.find((s) => s.id === song.id) : undefined;
+  // A recovering work can keep its original song even after it leaves the catalog.
+  const projectSong =
+    song?.source === "imported" ||
+    (song?.source === "builtin" && !chosenBuiltin && (!before || work.preparingAfterFailure))
+      ? song
+      : undefined;
+  if (!catalog && !projectSong) return <section className={styles.setting} aria-label={messages.music} />;
   const extra = chosenBuiltin && !chosenBuiltin.pinned ? chosenBuiltin : undefined;
   const choose = (chosen: Song) => {
     setLibrary(false);
@@ -182,31 +189,35 @@ export function MusicPicker({ work }: { work: Project }) {
       <div role="radiogroup" aria-label={messages.music} className={styles.songs}>
         {pinned.map((item) => row(item))}
         {extra && row(extra)}
-        {song?.source === "imported" && (
+        {projectSong && (
           <SongRow
-            // 试听 once its highlight is known, as allin1 finds it.
+            // The work's retained song plays from the same endpoint as an imported song.
             song={
-              song.highlightStart === undefined
+              projectSong.highlightStart === undefined
                 ? undefined
-                : { id: `imported:${song.id}`, url: projectSongURL(work.id), highlightStart: song.highlightStart }
+                : {
+                    id: `${projectSong.source}:${projectSong.id}`,
+                    url: projectSongURL(work.id),
+                    highlightStart: projectSong.highlightStart,
+                  }
             }
-            title={song.title}
-            tag={messages.importedSong}
+            title={projectSong.title}
+            tag={projectSong.source === "imported" ? messages.importedSong : undefined}
             note={
-              song.status === "analysing"
+              projectSong.status === "analysing"
                 ? messages.analysingBeats
-                : song.status === "unusable"
+                : projectSong.status === "unusable"
                   ? messages.unusableSong
                   : undefined
             }
-            length={clock(song.duration ?? 0)}
+            length={clock(projectSong.duration ?? 0)}
             chosen
-            disabled={!before}
+            disabled={!before || projectSong.source === "builtin"}
             listen={listen}
           />
         )}
       </div>
-      {before && (
+      {before && catalog && (
         <div className={styles.settingActions}>
           <button type="button" className={styles.link} onClick={() => setLibrary(true)}>
             {messages.library}
@@ -216,7 +227,7 @@ export function MusicPicker({ work }: { work: Project }) {
           </button>
         </div>
       )}
-      {library && (
+      {library && catalog && (
         <Library songs={catalog.songs} onClose={() => setLibrary(false)}>
           {(item) => row(item)}
         </Library>
@@ -241,7 +252,7 @@ function SongRow({
 }: {
   song: Listenable | undefined;
   title: string;
-  tag: string;
+  tag?: string;
   note?: string;
   length: string;
   chosen: boolean;
@@ -274,7 +285,7 @@ function SongRow({
       >
         {title}
       </button>
-      <span className={styles.tag}>{tag}</span>
+      {tag && <span className={styles.tag}>{tag}</span>}
       <span className={styles.listening}>
         {note && <span className={styles.muted}>{note}</span>}
         {mode === "highlight" && <span className={styles.muted}>{messages.listening}</span>}

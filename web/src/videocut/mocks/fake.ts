@@ -174,7 +174,6 @@ interface Stored {
   // Retries made since the project last failed, kept once the failure clears.
   retries?: number;
   // The failed project is back in preparation until it starts again.
-  recovering?: boolean;
   // Exports failed in a row, for the next exportFailure.
   exportFailures?: number;
   // The assistant's replies, by id, and the latest rating of each (M8-7).
@@ -806,7 +805,7 @@ export class VenusFake {
     if (chosen === 0) throw new FakeError(422, "nothing_selected");
     if (stored.project.settings.song?.status === "unusable") throw new FakeError(422, "song_unusable");
     stored.requestKeys.set(requestKey, request);
-    stored.recovering = false;
+    delete stored.project.preparingAfterFailure;
     stored.project.state = "uploading";
     const received = stored.project.files.filter((file) => file.selected && file.upload === "done");
     const skipped = received.filter((file) => file.analysis === "skipped").length;
@@ -857,9 +856,9 @@ export class VenusFake {
 
   prepareFailed(id: string): VideoCutProject {
     const stored = this.writable(id);
-    if (stored.project.state === "pending" && stored.recovering) return stored.project;
+    if (stored.project.state === "pending" && stored.project.preparingAfterFailure) return stored.project;
     this.inState(stored, "failed");
-    stored.recovering = true;
+    stored.project.preparingAfterFailure = true;
     stored.project.state = "pending";
     stored.project.failure = undefined;
     this.report(stored);

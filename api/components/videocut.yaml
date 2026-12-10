@@ -235,7 +235,8 @@ schemas:
       film: { $ref: "#/schemas/VideoCutFilm" }
       coverAssetId: { type: string }
       coverAt: { type: number, minimum: 0 }
-      settings: { $ref: "#/schemas/VideoCutSettings", description: "From uploading on, the snapshot taken when generating was asked for: the member changes it no more, and the server only puts the song before in place of an imported song found unusable (song.replaced)." }
+      settings: { $ref: "#/schemas/VideoCutSettings", description: "The snapshot taken when generating was asked for. The member can edit it in preparation, including after a failure. Otherwise the server only puts the song before in place of an imported song found unusable (song.replaced)." }
+      preparingAfterFailure: { type: boolean, description: "True while a failed work is back in preparation and its saved inputs can still be edited or reused." }
       files: { type: array, maxItems: 200, items: { $ref: "#/schemas/VideoCutProjectFile" } }
   VideoCutCatalogItem:
     type: object

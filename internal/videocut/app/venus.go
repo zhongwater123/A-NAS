@@ -93,6 +93,10 @@ type venusSettingsKept struct {
 
 func (p *venusProject) state() domain.VenusState { return domain.VenusState(p.row.State) }
 
+func (p *venusProject) preparingAfterFailure() bool {
+	return p.state() == domain.VenusPending && p.recovery != ""
+}
+
 func (p *venusProject) in(states ...domain.VenusState) error {
 	for _, state := range states {
 		if p.state() == state {
@@ -141,6 +145,7 @@ func (p *venusProject) answer() domain.VenusProject {
 		answer.Tag = p.row.Tag
 	}
 	answer.ExportProgress, answer.ExportFailure = p.exportProgress(), p.exportFailure()
+	answer.PreparingAfterFailure = p.preparingAfterFailure()
 	return answer
 }
 

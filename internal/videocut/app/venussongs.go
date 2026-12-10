@@ -130,8 +130,12 @@ func (s *Store) openRetainedSong(id string) (CatalogAudio, error) {
 	return CatalogAudio{File: file, ContentType: audioType(kept.path), Tag: "catalog-" + id}, nil
 }
 
+func (p *venusProject) usesCurrentVenusCatalog() bool {
+	return !p.preparingAfterFailure() && p.in(domain.VenusImporting, domain.VenusPending) == nil
+}
+
 func (s *Store) projectBuiltinSong(project *venusProject, id string) (domain.VenusBuiltinSong, bool) {
-	if project.in(domain.VenusImporting, domain.VenusPending) == nil {
+	if project.usesCurrentVenusCatalog() {
 		return s.catalog.Song(id)
 	}
 	kept, ok := s.retainedSongs[id]

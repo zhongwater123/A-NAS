@@ -436,7 +436,7 @@ func (p *venusProject) markReanalysing(ids []string) {
 // failed job stays available for the same inputs until another start.
 func (s *Store) PrepareVenus(ctx context.Context, owner, id string) (domain.VenusProject, error) {
 	return s.changeVenus(ctx, owner, id, true, func(_ *db.Tx, project *venusProject) error {
-		if project.state() == domain.VenusPending && project.recovery != "" {
+		if project.preparingAfterFailure() {
 			return errVenusUnchanged
 		}
 		if err := project.in(domain.VenusFailed); err != nil {

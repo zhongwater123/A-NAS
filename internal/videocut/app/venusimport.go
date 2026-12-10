@@ -166,7 +166,7 @@ func (s *Store) catalogSong(project *venusProject) {
 	if song == nil || song.Source != domain.VenusSongBuiltin {
 		return
 	}
-	draft := project.in(domain.VenusImporting, domain.VenusPending) == nil
+	draft := project.usesCurrentVenusCatalog()
 	if draft && s.catalog == nil {
 		return
 	}

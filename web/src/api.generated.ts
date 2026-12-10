@@ -9778,8 +9778,10 @@ export interface components {
             film?: components["schemas"]["VideoCutFilm"];
             coverAssetId?: string;
             coverAt?: number;
-            /** @description From uploading on, the snapshot taken when generating was asked for: the member changes it no more, and the server only puts the song before in place of an imported song found unusable (song.replaced). */
+            /** @description The snapshot taken when generating was asked for. The member can edit it in preparation, including after a failure. Otherwise the server only puts the song before in place of an imported song found unusable (song.replaced). */
             settings: components["schemas"]["VideoCutSettings"];
+            /** @description True while a failed work is back in preparation and its saved inputs can still be edited or reused. */
+            preparingAfterFailure?: boolean;
             files: components["schemas"]["VideoCutProjectFile"][];
         };
         VideoCutSlotSpan: {

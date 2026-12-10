@@ -299,11 +299,12 @@ type VenusProject struct {
 	VenusSummary
 	// Tag is {标签} of the assistant's sentences (M8-1), once the film is
 	// made (#852, G6).
-	Tag            string               `json:"tag,omitempty"`
-	ExportFailure  *VenusExportFailure  `json:"exportFailure,omitempty"`
-	ExportProgress *VenusExportProgress `json:"exportProgress,omitempty"`
-	Settings       VenusSettings        `json:"settings"`
-	Files          []VenusFile          `json:"files"`
+	Tag                   string               `json:"tag,omitempty"`
+	ExportFailure         *VenusExportFailure  `json:"exportFailure,omitempty"`
+	ExportProgress        *VenusExportProgress `json:"exportProgress,omitempty"`
+	Settings              VenusSettings        `json:"settings"`
+	Files                 []VenusFile          `json:"files"`
+	PreparingAfterFailure bool                 `json:"preparingAfterFailure,omitempty"`
 }
 
 // VenusName is a project's name by its files' days (docs/specs/venus-start-prepare.md,

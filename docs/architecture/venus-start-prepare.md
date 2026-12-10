@@ -88,7 +88,7 @@
   - 清单不合格（少于 1 首或多于 20 首、文件不在旁边、固定显示不是三首等）时不提供曲库，`GET /catalog` 回答 `catalog_unavailable`（503），新作品不带默认配乐；剪辑服务照常启动。
   - 开发模式下没有清单时，剪辑服务自己写一套“演示曲库”（程序生成的节拍声，[`democatalog.go`](../../internal/videocut/app/democatalog.go)），Fake 预览和测试都用它。
   - 试听沿用 `GET /songs/{id}/audio`，仅开放当前歌单中的曲目，支持 Range。网页按 `highlightStart` 播放 15 秒。浏览器按 ETag 重新验证。
-  - 剪辑服务在当前歌单对外可用前，把它的音频及分析按 ID 保留在数据卷的 `catalog-archive/` 中。单首音频和清单一起写入临时目录，落盘后发布；音频、时长或分析发生变化必须用新 ID。整版当前歌单校验成功后才对外提供。未开始生成的作品按当前歌单核对；已开始的项目使用保留的原曲，预览、规划和重新导出共用这个查找逻辑。操作与恢复见[安装手册](../runbooks/install-videocut-catalog.md)。
+  - 剪辑服务在当前歌单对外可用前，把它的音频及分析按 ID 保留在数据卷的 `catalog-archive/` 中。单首音频和清单一起写入临时目录，落盘后发布；音频、时长或分析发生变化必须用新 ID。整版当前歌单校验成功后才对外提供。未开始生成的作品按当前歌单核对；已开始的项目使用保留的原曲，预览、规划和重新导出共用这个查找逻辑。服务启动时核对保留音频的 SHA-256。失败回准备页的作品通过 `preparingAfterFailure` 继续显示所选的旧内置歌，仍可手动另选当前歌单的歌。操作与恢复见[安装手册](../runbooks/install-videocut-catalog.md)。
 - **导入的歌**（[`app/venusimport.go`](../../internal/videocut/app/venusimport.go)）：`POST /song/import` 沿用首版的收存（按内容去重存进 `songs/`，FFmpeg 核对是音频、时长 30 秒到 8 分钟、不超过 100 MiB），再交给首版的 allin1 后台分析。
   - Venus 只用 allin1 的结构：找到能剪的主歌加副歌区间（同上面的规则）就是 `ready`，成片长度随之算出；没有强拍、解不出或分析多次失败是 `unusable`；之前是 `analysing`。首版成片要的计算 Worker 选段与 Venus 无关，不等它。
   - 作品读出时按歌的分析结果刷新状态，所以分析完成不用另外通知作品。`ready` 时按与曲库相同的规则算出 `highlightStart`，网页用 `GET /projects/{id}/song/audio` 试听。

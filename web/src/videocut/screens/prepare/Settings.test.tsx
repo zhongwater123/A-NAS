@@ -190,6 +190,32 @@ describe("生成设置", () => {
     await waitFor(() => expect(fake.project(workId).settings.song?.id).toBe("builtin:summer"));
   });
 
+  it.each(["ready", "unusable"] as const)("keeps a recovery's retired song when it is %s", async (status) => {
+    fake.generate(workId, "g");
+    fake.fail(workId, "generate", "too_few_assets");
+    const work = fake.prepareFailed(workId);
+    work.settings.song = {
+      source: "builtin",
+      id: "builtin:retired",
+      title: "旧歌",
+      duration: 90,
+      status,
+      ...(status === "ready" && { highlightStart: 20 }),
+    };
+    const music = await open();
+    expect(await within(music).findByRole("radio", { name: "旧歌" })).toHaveAttribute("aria-checked", "true");
+    if (status === "ready") {
+      await userEvent.click(within(music).getByRole("button", { name: "试听 旧歌" }));
+      expect(music.querySelector("audio")?.src).toContain("/song/audio");
+    } else {
+      expect(within(music).getByText("不可用")).toBeInTheDocument();
+      expect(within(music).queryByRole("button", { name: "试听 旧歌" })).toBeNull();
+    }
+    expect(fake.project(workId).settings.song?.id).toBe("builtin:retired");
+    await userEvent.click(within(music).getByRole("radio", { name: "回家" }));
+    await waitFor(() => expect(fake.project(workId).settings.song?.title).toBe("回家"));
+  });
+
   it("tries the catalog's default again when choosing it failed", async () => {
     const settings = fake.project(workId).settings;
     settings.song = { source: "builtin", id: "builtin:gone", title: "旧歌", duration: 90, status: "unusable" };

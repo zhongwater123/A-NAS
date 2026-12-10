@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -315,6 +316,37 @@ func TestARetiredSongStillPlaysAndExportsWithTheOriginalTiming(t *testing.T) {
 	if e.editing.songSHA != sha256.Sum256(original) || e.editing.assembled != assembled ||
 		!reflect.DeepEqual(e.timeline(made.ID), before) {
 		t.Fatal("re-export changed the soundtrack bytes, assembly timing or kept timeline")
+	}
+}
+
+func TestRecoveryKeepsTheRetiredOriginalSongAndJob(t *testing.T) {
+	e := newExportEnv(t)
+	const owner = "user:alice"
+	project := e.generating("recover", "a.mov")
+	oldJob, _ := e.venusJob(project.ID)
+	e.store.Exec(t, "UPDATE jobs SET state = 'failed' WHERE id = ?", oldJob)
+	e.store.Exec(t, "UPDATE venus_projects SET state = 'failed', failure_step = 'generate', failure_reason = 'too_few_assets' WHERE id = ?", project.ID)
+	if _, err := e.store.PrepareVenus(t.Context(), owner, project.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	replaceCatalog(t, e.venusEnv, e.root, func(catalog string) string {
+		return strings.ReplaceAll(catalog, "\"demo-fast\"", "\"demo-quick\"")
+	})
+	prepared := e.project(owner, project.ID)
+	if !prepared.PreparingAfterFailure || prepared.Settings.Song.ID != "demo-fast" || prepared.Settings.Song.Status != domain.VenusSongReady {
+		t.Fatalf("recovery did not keep the retired original: %+v", prepared)
+	}
+	audio, err := e.store.OpenVenusSong(t.Context(), owner, project.ID)
+	if err != nil || audio.Tag != "catalog-demo-fast" {
+		t.Fatalf("original recovery audio: %s, %v", audio.Tag, err)
+	}
+	_ = audio.File.Close()
+	resumed, err := e.store.GenerateVenus(t.Context(), owner, project.ID, "again")
+	job, _ := e.venusJob(project.ID)
+	if err != nil || resumed.State != domain.VenusGenerating || resumed.PreparingAfterFailure ||
+		resumed.Settings.Song.ID != "demo-fast" || oldJob != job {
+		t.Fatalf("same inputs did not resume the existing job: %+v, job %q want %q, err %v", resumed, job, oldJob, err)
 	}
 }
 
