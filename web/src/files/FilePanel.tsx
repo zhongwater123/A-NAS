@@ -138,6 +138,8 @@ export function FilePanel({
     if (intent) {
       setSpaceID(intent.spaceId);
       setTrail(intent.folders.map((folder) => ({ id: folder.id, name: folder.name })));
+      // Another window may have changed the contents of the open directory.
+      reload();
       setQuery("");
       setSelectedItemID("");
       setSelectedItemIDs([]);
