@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SharesProvider } from "../shares/SharesProvider";
@@ -40,6 +41,110 @@ function renderFiles() {
 
 beforeEach(() => localStorage.clear());
 afterEach(() => transferStore.reset());
+
+describe("file listing recovery", () => {
+  it("does not mistake a failed space read for no spaces and can retry in place", async () => {
+    let available = false;
+    let requests = 0;
+    serve({ spaces: [space], entries: [file] });
+    server.use(
+      http.get("/api/v1/spaces", ({ response }) => {
+        requests++;
+        return available ? response(200).json({ items: [space] }) : HttpResponse.error();
+      }),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByText("网络连接中断，请检查网络后重试");
+    expect(screen.queryByText("还没有可用空间")).toBeNull();
+
+    available = true;
+    await user.click(screen.getByRole("button", { name: "重试读取空间" }));
+    await screen.findByRole("row", { name: /A.bin/ });
+    expect(requests).toBe(2);
+    expect(screen.queryByRole("button", { name: "重试读取空间" })).toBeNull();
+  });
+
+  it("shows empty spaces only after the space read succeeds", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    serve({ spaces: [] });
+    server.use(
+      http.get("/api/v1/spaces", async ({ response }) => {
+        await pending;
+        return response(200).json({ items: [] });
+      }),
+    );
+    renderFiles();
+    try {
+      expect(screen.queryByText("还没有可用空间")).toBeNull();
+      expect(screen.getByText("正在读取空间…")).toBeTruthy();
+    } finally {
+      await act(async () => finish());
+    }
+    await screen.findByText("还没有可用空间");
+  });
+
+  it("retains the last successful listing when refreshing the same folder fails", async () => {
+    let unavailable = false;
+    serve({ spaces: [space] });
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", ({ response }) =>
+        unavailable
+          ? response(423).json(apiError("volume_unavailable", "data volume is offline"))
+          : response(200).json({ items: [file] }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByRole("row", { name: /A.bin/ });
+    unavailable = true;
+    await user.click(screen.getByRole("button", { name: "刷新文件列表" }));
+    await screen.findByRole("alert");
+    expect(screen.getByRole("row", { name: /A.bin/ })).toBeTruthy();
+
+    unavailable = false;
+    await user.click(screen.getByRole("button", { name: "重试读取目录" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(await screen.findByRole("row", { name: /A.bin/ })).toBeTruthy();
+  });
+
+  it("retries the current folder without claiming it is empty or rediscovering spaces", async () => {
+    const child = entry("B.bin", { ...file, id: "file:b", parentId: directory.id, name: "B.bin" });
+    let available = false;
+    let spaceReads = 0;
+    const paths: string[] = [];
+    serve({ spaces: [space] });
+    server.use(
+      http.get("/api/v1/spaces", ({ response }) => {
+        spaceReads++;
+        return response(200).json({ items: [space] });
+      }),
+      http.get("/api/v1/spaces/{spaceId}/entries", ({ request, response }) => {
+        const parent = new URL(request.url).searchParams.get("parentId") ?? "";
+        paths.push(parent);
+        if (!parent) return response(200).json({ items: [directory] });
+        return available
+          ? response(200).json({ items: [child] })
+          : response(423).json(apiError("volume_unavailable", "data volume is offline"));
+      }),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await user.dblClick(await screen.findByRole("row", { name: /B.*文件夹/ }));
+    await screen.findByText("数据卷当前不可用，请检查存储状态后重试");
+    expect(screen.queryByText("这个文件夹是空的")).toBeNull();
+
+    available = true;
+    await user.click(screen.getByRole("button", { name: "重试读取目录" }));
+    await screen.findByRole("row", { name: /B.bin/ });
+    expect(paths).toEqual(["", directory.id, directory.id]);
+    expect(spaceReads).toBe(1);
+    expect(screen.queryByRole("button", { name: "重试读取目录" })).toBeNull();
+  });
+});
 
 describe("file operations across navigation", () => {
   it("cancels folder reads when leaving a folder or closing the window", async () => {

@@ -1,7 +1,7 @@
 import { APIError, call, client } from "../api/client";
 import { compareEntries } from "../lib/fileNames";
 
-export const listSpaces = async () => (await call(client.GET("/api/v1/spaces"))).items;
+export const listSpaces = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/spaces", { signal }))).items;
 // listEntries lists a folder in 文件管理's order. The server sorts names by
 // code point, which put 文档 before 旅行照片 in every folder picker.
 export const listEntries = async (spaceId: string, parentId = "", signal?: AbortSignal) =>

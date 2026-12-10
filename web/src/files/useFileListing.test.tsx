@@ -52,7 +52,7 @@ describe("file listing request lifetime", () => {
     await act(async () => old.resolve([entry("obsolete")]));
     expect(result.current.entries.map((item) => item.id)).toEqual(["current"]);
     expect(result.current.loading).toBe(false);
-    expect(result.current.error).toBe("");
+    expect(result.current.listingError).toBe("");
   });
 
   it.each(["success", "failure"])("keeps the current request loading when an old %s arrives", async (outcome) => {
@@ -66,10 +66,10 @@ describe("file listing request lifetime", () => {
       else old.reject(new Error("obsolete failure"));
     });
     expect(result.current.entries).toEqual([]);
-    expect(result.current.error).toBe("");
+    expect(result.current.listingError).toBe("");
     expect(result.current.loading).toBe(true);
     await act(async () => current.reject(new Error("current failure")));
-    expect(result.current.error).toBe("请求失败，请稍后重试");
+    expect(result.current.listingError).toBe("请求失败，请稍后重试");
     expect(result.current.loading).toBe(false);
   });
 
@@ -99,7 +99,7 @@ describe("file listing request lifetime", () => {
     await act(async () => b.reject(new Error("old-b")));
     await act(async () => firstA.resolve([entry("old-a")]));
     expect(result.current.entries.map((item) => item.id)).toEqual(["new-a"]);
-    expect(result.current.error).toBe("");
+    expect(result.current.listingError).toBe("");
   });
 
   it("refreshes the open folder even through a callback retained by an earlier operation", async () => {
