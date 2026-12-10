@@ -243,9 +243,16 @@ func (h *handler) prepareFailedVenus(w http.ResponseWriter, r *http.Request, use
 }
 
 func (h *handler) resumeVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var selection *domain.VenusResumeFiles
+	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+		selection = new(domain.VenusResumeFiles)
+		if !httpjson.Read(w, r, maxVenusListBytes, selection) {
+			return
+		}
+	}
 	if !h.notePlanGrant(w, r, user) {
 		return
 	}
-	project, err := h.store.ResumeVenus(r.Context(), user.ID, r.PathValue("projectID"))
+	project, err := h.store.ResumeVenusWithFiles(r.Context(), user.ID, r.PathValue("projectID"), selection)
 	h.answerVenus(w, r, project, err)
 }

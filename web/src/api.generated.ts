@@ -3021,7 +3021,7 @@ export interface paths {
         put?: never;
         /**
          * Go on uploading an upload_interrupted project; it is uploading again. Other states are project_state (409)
-         * @description Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was.
+         * @description Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was. If the request includes a file selection, it is applied atomically with resume. It must account for every still outstanding selected file, and at least one selected original must be available locally or already uploaded (nothing_selected, 422). Without a body the previous selection is kept.
          */
         post: operations["resumeVideoCutUpload"];
         delete?: never;
@@ -9751,6 +9751,8 @@ export interface components {
             assetId?: string;
             /** @enum {string} */
             analysis: "none" | "running" | "done" | "skipped";
+            /** @description 未找到: skipped because the original file was unavailable on resume. Its earlier read succeeded. */
+            missingOnResume?: boolean;
         };
         VideoCutProject: {
             id: string;
@@ -9820,6 +9822,16 @@ export interface components {
             energyStep?: number;
             /** @description The song's beats from from to to, in seconds into the film (not the song), ascending: the ticks over the shot track (M6-2). */
             beats?: number[];
+        };
+        VideoCutResumeFiles: {
+            /** @description The interrupted attempt from the project, or zero if absent. */
+            uploadAttempt: number;
+            /** @description Selected files awaiting upload whose original browser files are available. */
+            availableFileIds: string[];
+            /** @description Other selected files awaiting upload. Files already handed in are kept even if listed here. */
+            missingFileIds: string[];
+            /** @description Newly selected files whose metadata the browser read successfully. */
+            additionalFiles?: components["schemas"]["VideoCutLocalFile"][];
         };
         VideoCutProjectAsset: {
             assetId: string;
@@ -10583,6 +10595,7 @@ export type VideoCutProject = components['schemas']['VideoCutProject'];
 export type VideoCutSlotSpan = components['schemas']['VideoCutSlotSpan'];
 export type VideoCutPart = components['schemas']['VideoCutPart'];
 export type VideoCutSongStructure = components['schemas']['VideoCutSongStructure'];
+export type VideoCutResumeFiles = components['schemas']['VideoCutResumeFiles'];
 export type VideoCutProjectAsset = components['schemas']['VideoCutProjectAsset'];
 export type VideoCutProjectAssets = components['schemas']['VideoCutProjectAssets'];
 export type VideoCutShot = components['schemas']['VideoCutShot'];
@@ -16751,7 +16764,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["VideoCutResumeFiles"];
+            };
+        };
         responses: {
             /** @description The project */
             200: {
@@ -16762,9 +16779,12 @@ export interface operations {
                     "application/json": components["schemas"]["VideoCutProject"];
                 };
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };

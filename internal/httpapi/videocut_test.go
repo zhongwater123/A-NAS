@@ -135,7 +135,11 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	before := served
 	for _, action := range []string{"generate", "resume", "retry"} {
 		route := "/api/v1/videocut/projects/project:x/" + action
-		response := owner.do(http.MethodPost, route, `{"requestKey":"g1"}`, nil, http.StatusServiceUnavailable)
+		body := ""
+		if action == "generate" {
+			body = `{"requestKey":"g1"}`
+		}
+		response := owner.do(http.MethodPost, route, body, nil, http.StatusServiceUnavailable)
 		if !strings.Contains(response.Body.String(), `"assistant_unavailable"`) {
 			t.Fatalf("%s without a planning grant: %s", route, response.Body.String())
 		}
@@ -232,6 +236,10 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	if project.State != "uploading" {
 		t.Fatalf("after stale leaving: %+v", project)
 	}
+	attempt := strconv.FormatInt(project.UploadAttempt, 10)
+	owner.do(http.MethodPost, path+"/heartbeat?leaving=true&uploadAttempt="+attempt, "", nil, http.StatusNoContent)
+	reselected := `{"uploadAttempt":` + attempt + `,"availableFileIds":["` + project.Files[0].ID + `"],"missingFileIds":[]}`
+	owner.do(http.MethodPost, path+"/resume", reselected, nil, http.StatusOK)
 	var list struct {
 		Items []struct {
 			ID     string `json:"id"`

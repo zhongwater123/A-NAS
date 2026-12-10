@@ -318,13 +318,22 @@
       slot (upload_busy, 409). Generating follows once the files
       have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than
       the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and
-      the project stays as it was.
+      the project stays as it was. If the request includes a file selection, it is applied atomically with resume.
+      It must account for every still outstanding selected file, and at least one selected original must be available
+      locally or already uploaded (nothing_selected, 422). Without a body the previous selection is kept.
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody:
+      content:
+        application/json:
+          schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutResumeFiles" }
     responses:
       "200": { description: The project, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutProject" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/retry:
   post:

@@ -305,14 +305,34 @@ export function useUploadStall(workId: string): string | undefined {
  * nothing for the project. resume goes on after an interruption (继续上传,
  * 重新选择文件继续), and the upload with it, with the files this tab has.
  */
-export function useUpload(workId: string) {
+export function useUpload(work: Project) {
   const say = useSay();
+  const toast = useToast();
   const uploads = useSyncExternalStore(venusUpload.subscribe, venusUpload.getSnapshot);
   const client = useQueryClient();
-  const resume = useWorkMutation(() => observeUploadSlot(client, workId, resumeUpload(workId).then(uploadAfter)));
+  const setWork = useSetWork();
+  const resume = useMutation({
+    mutationFn: (chosen: File[]) =>
+      localImport.resumeWithFiles(work, chosen, (files) =>
+        observeUploadSlot(client, work.id, resumeUpload(work.id, files)),
+      ),
+    onSuccess(result) {
+      if (!result) {
+        toast(messages.resumeNeedsOriginal);
+        return;
+      }
+      const { project, added, failed, skipped } = result;
+      if (added.format) toast(messages.skippedFormat(added.format));
+      if (added.tooLarge) toast(messages.skippedLarge(added.tooLarge));
+      if (added.overLimit) toast(messages.reachedLimit(added.overLimit));
+      if (failed) toast(messages.resumeExtraUnreadable(failed));
+      if (skipped) toast(messages.resumeSkipped(skipped));
+      setWork(uploadAfter(project));
+    },
+  });
   return {
-    state: uploads[workId],
-    resume: () => say(resume.mutateAsync()).then(() => undefined),
+    state: uploads[work.id],
+    resume: (chosen: File[] = []) => say(resume.mutateAsync(chosen)),
     resuming: resume.isPending,
   };
 }

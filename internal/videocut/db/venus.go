@@ -108,6 +108,8 @@ type VenusFileRow struct {
 	// AddedOnCut says the video was added on the film page (M7-4, #880),
 	// not imported: never selected, nor shown in the list.
 	AddedOnCut bool
+	// MissingOnResume is a selected file that could not be found on resume.
+	MissingOnResume bool
 }
 
 // VenusCounts are what the list shows of a project's files.
@@ -209,7 +211,7 @@ func (c *conn) VenusProjectByID(ctx context.Context, id string) (VenusProjectRow
 
 func (c *conn) venusFiles(ctx context.Context, projectID string) ([]VenusFileRow, error) {
 	rows, err := c.q.QueryContext(ctx, `SELECT id, name, size, modified_at, read, read_failed, duration, width, height,
-			taken_at, selected, starred, asset_id, analysis, asset_added_at, object_id, analysed_at, analysis_retried, added_on_cut
+			taken_at, selected, starred, asset_id, analysis, asset_added_at, object_id, analysed_at, analysis_retried, added_on_cut, missing_on_resume
 			FROM venus_files WHERE project_id = ? ORDER BY position`, projectID)
 	if err != nil {
 		return nil, err
@@ -221,7 +223,7 @@ func (c *conn) venusFiles(ctx context.Context, projectID string) ([]VenusFileRow
 		var modified, added, analysed string
 		if err := rows.Scan(&file.ID, &file.Name, &file.Size, &modified, &file.Read, &file.ReadFailed, &file.Duration,
 			&file.Width, &file.Height, &file.TakenAt, &file.Selected, &file.Starred, &file.AssetID, &file.Analysis, &added,
-			&file.ObjectID, &analysed, &file.AnalysisRetried, &file.AddedOnCut); err != nil {
+			&file.ObjectID, &analysed, &file.AnalysisRetried, &file.AddedOnCut, &file.MissingOnResume); err != nil {
 			return nil, err
 		}
 		file.AssetAdded, file.Analysed = timeOrZero(added), timeOrZero(analysed)
@@ -323,16 +325,17 @@ func (tx *Tx) PutVenusProject(ctx context.Context, row VenusProjectRow, kept, fi
 			continue
 		}
 		_, err := tx.tx.ExecContext(ctx, `INSERT INTO venus_files(project_id, id, position, name, size, modified_at, read, read_failed,
-				duration, width, height, taken_at, selected, starred, asset_id, analysis, asset_added_at, object_id, analysed_at, analysis_retried, added_on_cut)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				duration, width, height, taken_at, selected, starred, asset_id, analysis, asset_added_at, object_id, analysed_at, analysis_retried, added_on_cut, missing_on_resume)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(project_id, id) DO UPDATE SET position = excluded.position, read = excluded.read,
 				read_failed = excluded.read_failed, duration = excluded.duration, width = excluded.width, height = excluded.height,
 				taken_at = excluded.taken_at, selected = excluded.selected, starred = excluded.starred, asset_id = excluded.asset_id,
 				analysis = excluded.analysis, asset_added_at = excluded.asset_added_at, object_id = excluded.object_id,
-				analysed_at = excluded.analysed_at, analysis_retried = excluded.analysis_retried`,
+				analysed_at = excluded.analysed_at, analysis_retried = excluded.analysis_retried,
+				missing_on_resume = excluded.missing_on_resume`,
 			row.ID, file.ID, i, file.Name, file.Size, sqlitedb.FormatTime(file.ModifiedAt), file.Read, file.ReadFailed,
 			file.Duration, file.Width, file.Height, file.TakenAt, file.Selected, file.Starred, file.AssetID, file.Analysis, addedAt(file.AssetAdded),
-			file.ObjectID, addedAt(file.Analysed), file.AnalysisRetried, file.AddedOnCut)
+			file.ObjectID, addedAt(file.Analysed), file.AnalysisRetried, file.AddedOnCut, file.MissingOnResume)
 		if err != nil {
 			return err
 		}

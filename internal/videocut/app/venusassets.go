@@ -271,6 +271,13 @@ func (p *venusProject) video(assetID string) *db.VenusFileRow {
 // on to queued or generating when every selected file's video arrived
 // meanwhile. It counts as a 报到.
 func (s *Store) ResumeVenus(ctx context.Context, owner, id string) (domain.VenusProject, error) {
+	return s.ResumeVenusWithFiles(ctx, owner, id, nil)
+}
+
+// ResumeVenusWithFiles reconciles explicitly reselected files in the same
+// transaction as acquiring the upload slot. A nil selection is a resume by
+// a tab that kept the upload job, or an older client.
+func (s *Store) ResumeVenusWithFiles(ctx context.Context, owner, id string, selection *domain.VenusResumeFiles) (domain.VenusProject, error) {
 	// The job is built once the project is kept, so that its snapshot reads
 	// every video, those given while it was interrupted too (#852).
 	answer, err := s.changeVenusThen(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
@@ -279,6 +286,11 @@ func (s *Store) ResumeVenus(ctx context.Context, owner, id string) (domain.Venus
 		}
 		if err := project.in(domain.VenusUploadInterrupted); err != nil {
 			return err
+		}
+		if selection != nil {
+			if err := project.applyResumeFiles(*selection); err != nil {
+				return err
+			}
 		}
 		project.row.State = string(domain.VenusUploading)
 		if err := s.arrived(ctx, tx, project); err != nil {
@@ -295,6 +307,79 @@ func (s *Store) ResumeVenus(ctx context.Context, owner, id string) (domain.Venus
 		s.wakeJobs()
 	}
 	return answer, err
+}
+
+// applyResumeFiles takes a complete account of the outstanding selection.
+// An original handed in while the chooser was open still counts and is
+// always kept. An incomplete or stale account leaves the list untouched.
+func (p *venusProject) applyResumeFiles(selection domain.VenusResumeFiles) error {
+	if selection.UploadAttempt != p.row.UploadAttempt {
+		return domain.ErrProjectState
+	}
+	if selection.AvailableFileIDs == nil || selection.MissingFileIDs == nil ||
+		len(selection.AvailableFileIDs)+len(selection.MissingFileIDs) > domain.MaxVenusFiles ||
+		len(selection.AdditionalFiles) > domain.MaxVenusFiles {
+		return domain.ErrInvalid
+	}
+	missing := make(map[string]bool, len(selection.AvailableFileIDs)+len(selection.MissingFileIDs))
+	for _, id := range selection.AvailableFileIDs {
+		if _, duplicate := missing[id]; duplicate {
+			return domain.ErrInvalid
+		}
+		missing[id] = false
+	}
+	for _, id := range selection.MissingFileIDs {
+		if _, duplicate := missing[id]; duplicate {
+			return domain.ErrInvalid
+		}
+		missing[id] = true
+	}
+	kept := 0
+	for i := range p.files {
+		file := &p.files[i]
+		if !file.Selected || file.ReadFailed {
+			continue
+		}
+		skip, reported := missing[file.ID]
+		delete(missing, file.ID)
+		switch {
+		case file.AssetID != "":
+			kept++
+		case !reported:
+			return domain.ErrProjectState
+		case skip:
+			file.MissingOnResume = true
+			file.Selected, file.Starred = false, false
+		default:
+			kept++
+		}
+	}
+	if len(missing) > 0 {
+		return domain.ErrProjectState
+	}
+	if kept == 0 {
+		return domain.ErrNothingSelected
+	}
+	if len(selection.AdditionalFiles) == 0 {
+		return nil
+	}
+	if err := checkVenusFiles(selection.AdditionalFiles); err != nil {
+		return err
+	}
+	for _, local := range selection.AdditionalFiles {
+		if !local.Read || local.ReadFailed {
+			return domain.ErrInvalid
+		}
+		for _, file := range p.files {
+			if local.Same(file.Name, file.Size, file.ModifiedAt) {
+				return domain.ErrInvalid
+			}
+		}
+		if err := p.put([]domain.VenusLocalFile{local}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // claimVenusUpload guards the change to uploading in the same write

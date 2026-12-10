@@ -10,6 +10,7 @@ export type VideoCutNotice = Schemas["VideoCutNotice"];
 export type Project = Schemas["VideoCutProject"];
 export type ProjectSummary = Schemas["VideoCutProjectSummary"];
 export type LocalFile = Schemas["VideoCutLocalFile"];
+export type ResumeFiles = Schemas["VideoCutResumeFiles"];
 export type Timeline = Schemas["VideoCutTimeline"];
 export type Shot = Schemas["VideoCutShot"];
 export type Edit = Schemas["VideoCutEdit"];
@@ -103,8 +104,8 @@ export const generate = (projectId: string) =>
     }),
   );
 
-export const resumeUpload = (projectId: string) =>
-  call(client.POST("/api/v1/videocut/projects/{projectId}/resume", project(projectId)));
+export const resumeUpload = (projectId: string, body?: ResumeFiles) =>
+  call(client.POST("/api/v1/videocut/projects/{projectId}/resume", { ...project(projectId), body }));
 
 // giveVideo gives the project the video uploaded from its file fileId
 // (POST .../assets with fileId); key repeats the request when sent again.

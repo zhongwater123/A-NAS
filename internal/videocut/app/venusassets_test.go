@@ -310,6 +310,151 @@ func TestResumeGoesBackToUploadingWhileVideosAreMissing(t *testing.T) {
 	}
 }
 
+func TestResumeVenusReconcilesReselectedFilesWithTheSlot(t *testing.T) {
+	e := newUploadEnv(t)
+	ctx := t.Context()
+	const owner = "user:alice"
+	project := e.create(owner, "source", localFile("a.mov", 2), localFile("b.mov", 2), localFile("c.mov", 2))
+	for _, name := range []string{"a.mov", "b.mov", "c.mov"} {
+		e.lib.add("asset:source:"+name, owner, "object:"+name, 2)
+	}
+	e.keys[project.ID] = "source"
+	a, b, c := project.Files[0].ID, project.Files[1].ID, project.Files[2].ID
+	if _, err := e.store.SelectVenusFiles(ctx, owner, project.ID, []app.VenusSelection{choose(b, nil, yes()), choose(c, nil, yes())}); err != nil {
+		t.Fatal(err)
+	}
+	project, err := e.store.GenerateVenus(ctx, owner, project.ID, "generate:source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.give(project, 0); err != nil {
+		t.Fatal(err)
+	}
+	e.sweepAfter(app.VenusUploadTimeout + time.Second)
+	bob := e.create("user:bob", "bob", localFile("slot.mov", 2))
+	if _, err := e.store.GenerateVenus(ctx, "user:bob", bob.ID, "generate:bob"); err != nil {
+		t.Fatal(err)
+	}
+	selection := &domain.VenusResumeFiles{
+		UploadAttempt: project.UploadAttempt, AvailableFileIDs: []string{b}, MissingFileIDs: []string{c},
+		AdditionalFiles: []domain.VenusLocalFile{localFile("extra.mov", 3)},
+	}
+	if _, err := e.store.ResumeVenusWithFiles(ctx, owner, project.ID, selection); !errors.Is(err, domain.ErrVenusUploadBusy) {
+		t.Fatalf("occupied slot: %v", err)
+	}
+	untouched := e.project(owner, project.ID)
+	if untouched.FileCount != 3 || !untouched.Files[2].Starred || untouched.Files[2].MissingOnResume {
+		t.Fatalf("busy request changed the file list: %+v", untouched.Files)
+	}
+	if err := e.store.DeleteVenusProject(ctx, "user:bob", bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.store.ResumeVenusWithFiles(ctx, owner, project.ID, selection)
+	if err != nil || got.State != domain.VenusUploading || got.Progress.Files != 3 || got.Progress.Uploaded != 1 || got.FileCount != 4 {
+		t.Fatalf("resume: %+v %v", got, err)
+	}
+	got = e.project(owner, project.ID)
+	if file := got.Files[0]; file.ID != a || file.Upload != "done" || !file.Selected || file.MissingOnResume {
+		t.Fatalf("uploaded original changed: %+v", file)
+	}
+	if file := got.Files[1]; file.ID != b || !file.Selected || !file.Starred || file.MissingOnResume {
+		t.Fatalf("reselected original changed: %+v", file)
+	}
+	if file := got.Files[2]; file.ID != c || file.Selected || file.Starred || !file.MissingOnResume || !file.Read || file.ReadFailed {
+		t.Fatalf("missing original: %+v", file)
+	}
+	if file := got.Files[3]; file.Name != "extra.mov" || !file.Selected || file.Upload != "none" || file.MissingOnResume {
+		t.Fatalf("additional footage: %+v", file)
+	}
+}
+
+func TestResumeVenusWithOnlyUnrelatedFilesKeepsTheOriginals(t *testing.T) {
+	e := newUploadEnv(t)
+	project := e.uploadingAs("source", "a.mov", "b.mov")
+	e.sweepAfter(app.VenusUploadTimeout + time.Second)
+	selection := &domain.VenusResumeFiles{
+		UploadAttempt: project.UploadAttempt, AvailableFileIDs: []string{},
+		MissingFileIDs:  []string{project.Files[0].ID, project.Files[1].ID},
+		AdditionalFiles: []domain.VenusLocalFile{localFile("extra.mov", 3)},
+	}
+	if _, err := e.store.ResumeVenusWithFiles(t.Context(), "user:alice", project.ID, selection); !errors.Is(err, domain.ErrNothingSelected) {
+		t.Fatalf("wrong original files: %v", err)
+	}
+	got := e.project("user:alice", project.ID)
+	if got.State != domain.VenusUploadInterrupted || !slices.Equal(fileStates(project), fileStates(got)) {
+		t.Fatalf("original selection was changed: %+v", got)
+	}
+}
+
+func TestResumeVenusKeepsLateUploadAndSkipsOnlyFilesStillMissing(t *testing.T) {
+	e := newUploadEnv(t)
+	project := e.uploadingAs("source", "a.mov", "b.mov", "c.mov")
+	if _, err := e.give(project, 0); err != nil {
+		t.Fatal(err)
+	}
+	e.sweepAfter(app.VenusUploadTimeout + time.Second)
+	selection := &domain.VenusResumeFiles{
+		UploadAttempt: project.UploadAttempt, AvailableFileIDs: []string{},
+		MissingFileIDs: []string{project.Files[1].ID, project.Files[2].ID},
+	}
+	if _, err := e.give(project, 1); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.store.ResumeVenusWithFiles(t.Context(), "user:alice", project.ID, selection)
+	if err != nil || got.State != domain.VenusGenerating || got.Progress.Uploaded != 2 {
+		t.Fatalf("resume with a late upload: %+v %v", got, err)
+	}
+	if got.Files[1].MissingOnResume || !got.Files[1].Selected || got.Files[1].Upload != "done" || !got.Files[2].MissingOnResume {
+		t.Fatalf("late result rolled back or unrelated file kept: %+v", got.Files)
+	}
+}
+
+func TestOnlyOneTabCanApplyItsVenusResumeSelection(t *testing.T) {
+	e := newUploadEnv(t)
+	ctx := t.Context()
+	const owner = "user:alice"
+	project := e.uploadingAs("source", "a.mov", "b.mov")
+	e.sweepAfter(app.VenusUploadTimeout + time.Second)
+	type result struct {
+		selection domain.VenusResumeFiles
+		err       error
+	}
+	ready := make(chan struct{})
+	results := make(chan result, 2)
+	for i, file := range project.Files {
+		selection := domain.VenusResumeFiles{
+			UploadAttempt: project.UploadAttempt, AvailableFileIDs: []string{file.ID},
+			MissingFileIDs: []string{project.Files[1-i].ID},
+		}
+		go func() {
+			<-ready
+			_, err := e.store.ResumeVenusWithFiles(ctx, owner, project.ID, &selection)
+			results <- result{selection: selection, err: err}
+		}()
+	}
+	close(ready)
+	winner, loser := <-results, <-results
+	if winner.err != nil {
+		winner, loser = loser, winner
+	}
+	if winner.err != nil || !errors.Is(loser.err, domain.ErrProjectState) {
+		t.Fatalf("concurrent resume: winner=%+v loser=%+v", winner, loser)
+	}
+	got := e.project(owner, project.ID)
+	for _, file := range got.Files {
+		kept := file.ID == winner.selection.AvailableFileIDs[0]
+		if file.Selected != kept || file.MissingOnResume == kept {
+			t.Fatalf("file differs from winning selection: %+v", file)
+		}
+	}
+	if err := e.store.ReportVenusUpload(ctx, owner, project.ID, got.UploadAttempt, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.ResumeVenusWithFiles(ctx, owner, project.ID, &winner.selection); !errors.Is(err, domain.ErrProjectState) {
+		t.Fatalf("stale selection after another interruption: %v", err)
+	}
+}
+
 func TestAVideoIsGivenOnlyToAnUploadingProjectsSelectedFile(t *testing.T) {
 	e := newUploadEnv(t)
 	pending := e.create("user:alice", "p", localFile("p.mov", 2))

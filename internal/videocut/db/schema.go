@@ -861,5 +861,12 @@ ALTER TABLE venus_projects ADD COLUMN upload_attempt INTEGER NOT NULL DEFAULT 0;
 `, Down: `
 ALTER TABLE venus_projects DROP COLUMN upload_attempt;
 `},
+		// A file skipped at resume remains in the list, distinct from a
+		// file whose metadata the browser could not read.
+		{Up: `
+ALTER TABLE venus_files ADD COLUMN missing_on_resume INTEGER NOT NULL DEFAULT 0 CHECK (missing_on_resume IN (0, 1));
+`, Down: `
+ALTER TABLE venus_files DROP COLUMN missing_on_resume;
+`},
 	},
 }

@@ -94,6 +94,29 @@ schemas:
       width: { type: integer, minimum: 1, description: "As shown, after rotation." }
       height: { type: integer, minimum: 1 }
       takenAt: { type: string, format: date-time, description: "When it was shot; the modification time where the file does not say." }
+  VideoCutResumeFiles:
+    type: object
+    additionalProperties: false
+    required: [uploadAttempt, availableFileIds, missingFileIds]
+    properties:
+      uploadAttempt: { type: integer, minimum: 0, description: "The interrupted attempt from the project, or zero if absent." }
+      availableFileIds:
+        type: array
+        maxItems: 200
+        uniqueItems: true
+        items: { type: string, minLength: 1 }
+        description: "Selected files awaiting upload whose original browser files are available."
+      missingFileIds:
+        type: array
+        maxItems: 200
+        uniqueItems: true
+        items: { type: string, minLength: 1 }
+        description: "Other selected files awaiting upload. Files already handed in are kept even if listed here."
+      additionalFiles:
+        type: array
+        maxItems: 200
+        items: { $ref: "#/schemas/VideoCutLocalFile" }
+        description: "Newly selected files whose metadata the browser read successfully."
   VideoCutProjectFile:
     type: object
     additionalProperties: false
@@ -114,6 +137,7 @@ schemas:
       upload: { type: string, enum: [none, done], description: "done once its video is in the photo library and the project has it." }
       assetId: { type: string, description: "The photo library's video, once uploaded." }
       analysis: { type: string, enum: [none, running, done, skipped] }
+      missingOnResume: { type: boolean, description: "未找到: skipped because the original file was unavailable on resume. Its earlier read succeeded." }
   VideoCutSongSource: { type: string, enum: [builtin, imported], description: "One of the catalog's songs, or a song imported to this project." }
   VideoCutSongRef:
     type: object

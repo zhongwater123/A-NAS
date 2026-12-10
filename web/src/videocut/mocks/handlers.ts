@@ -186,8 +186,11 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects/{projectId}/generate", ({ params, request, response }) =>
       answer(async () => response(200).json(fake.generate(params.projectId, (await request.json()).requestKey))),
     ),
-    http.post("/api/v1/videocut/projects/{projectId}/resume", ({ params, response }) =>
-      answer(() => response(200).json(fake.resume(params.projectId))),
+    http.post("/api/v1/videocut/projects/{projectId}/resume", ({ params, request, response }) =>
+      answer(async () => {
+        const body = await request.text();
+        return response(200).json(fake.resume(params.projectId, body ? JSON.parse(body) : undefined));
+      }),
     ),
     http.post("/api/v1/videocut/projects/{projectId}/retry", ({ params, response }) =>
       answer(() => response(200).json(fake.retry(params.projectId))),

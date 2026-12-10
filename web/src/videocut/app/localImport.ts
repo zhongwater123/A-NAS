@@ -16,6 +16,7 @@ import {
   isPastImport,
   type LocalFile,
   type Project,
+  type ResumeFiles,
   removeFile,
   report,
   updateSelection,
@@ -350,7 +351,7 @@ export function createLocalImport({
 
   // take adds files to the entries of projectId (undefined: the start
   // page's list), at most room of them, and starts reading them.
-  function take(files: File[], projectId: string | undefined, room: number): { added: Added; taken: Entry[] } {
+  function take(files: File[], projectId: string | undefined, room: number, hold = false) {
     const added: Added = { taken: 0, format: 0, tooLarge: 0, overLimit: 0 };
     const taken: Entry[] = [];
     for (const file of files) {
@@ -367,10 +368,10 @@ export function createLocalImport({
       taken.push({ id: ++ids, key, file, state: "waiting", projectId, told: false, retried: false });
     }
     added.taken = taken.length;
+    if (hold) for (const entry of taken) holding.add(entry.id);
     entries = [...entries, ...taken];
     changed();
-    for (const entry of taken) void read(entry.id);
-    return { added, taken };
+    return { added, taken, reading: taken.map((entry) => read(entry.id)) };
   }
 
   // makeProject makes the project of the start page's list (下一步).
@@ -436,9 +437,8 @@ export function createLocalImport({
       // The estimate before: files the server did not take leave it as it was.
       const before = reading.get(projectId);
       const kept = before && { ...before };
-      const { added, taken } = take(files, projectId, Math.max(0, MAX_FILES - used));
+      const { added, taken } = take(files, projectId, Math.max(0, MAX_FILES - used), true);
       if (taken.length === 0) return added;
-      for (const entry of taken) holding.add(entry.id);
       sending.set(projectId, (sending.get(projectId) ?? 0) + taken.length);
       try {
         answered(
@@ -553,6 +553,50 @@ export function createLocalImport({
       // Read already, the frame is what is wanted here; the server needs nothing.
       for (const { id, known } of matched) void read(id, known);
       return { matched: matched.length, left };
+    },
+
+    /** Reconcile reselected files and locally read extras with the same resume request. */
+    async resumeWithFiles(project: Project, chosen: File[], resume: (files: ResumeFiles) => Promise<Project>) {
+      const selected = project.files.filter((file) => file.selected && !file.readFailed);
+      const waiting = selected.filter((file) => file.upload !== "done");
+      const previouslyRead = project.files.filter((file) => file.read && !file.readFailed && !file.missingOnResume);
+      this.rechoose({ ...project, files: previouslyRead }, chosen);
+      const availableFileIds: string[] = [];
+      const missingFileIds: string[] = [];
+      for (const file of waiting) {
+        const entry = find(projectFileKey(file), project.id);
+        (entry && entry.state !== "failed" ? availableFileIds : missingFileIds).push(file.id);
+      }
+      const originalKeys = new Set(project.files.map(projectFileKey));
+      const extras = chosen.filter((file) => !originalKeys.has(fileKey(file)));
+      // An unrelated selection must not start a film from scratch.
+      if (availableFileIds.length === 0 && waiting.length === selected.length) return undefined;
+
+      const { added, taken, reading } = take(extras, project.id, Math.max(0, MAX_FILES - project.fileCount), true);
+      const staged = new Set(taken.map((entry) => entry.id));
+      try {
+        await Promise.all(reading);
+        const ready = entries.filter((entry) => staged.has(entry.id) && entry.state === "read");
+        const resumed = await resume({
+          uploadAttempt: project.uploadAttempt ?? 0,
+          availableFileIds,
+          missingFileIds,
+          additionalFiles: ready.map(local),
+        });
+        const addedKeys = new Set(resumed.files.map(projectFileKey));
+        const kept = new Set(ready.filter((entry) => addedKeys.has(entry.key)).map((entry) => entry.id));
+        for (const id of kept) update(id, { told: true });
+        return {
+          project: resumed,
+          added,
+          failed: taken.length - ready.length,
+          skipped: resumed.files.filter((file) => file.missingOnResume && missingFileIds.includes(file.id)).length,
+        };
+      } finally {
+        for (const id of staged) holding.delete(id);
+        entries = entries.filter((entry) => !staged.has(entry.id) || entry.told);
+        changed();
+      }
     },
 
     /** Forgets every file, as a reload does. */

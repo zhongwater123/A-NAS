@@ -46,7 +46,7 @@ vi.mock("../../../lib/pickedFiles", async (actual) => ({
 vi.mock("../../app/album", () => ({
   photoAlbum: {
     known: async (files: File[]) => files.map(() => undefined),
-    upload: () => new Promise<string>(() => undefined),
+    upload: (files: File[]) => files.map(() => new Promise<string>(() => undefined)),
     cancel: () => undefined,
   },
   heldUpload: () => undefined,
@@ -62,6 +62,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const projectId of Object.keys(venusUpload.getSnapshot())) venusUpload.stop(projectId);
   vi.restoreAllMocks();
   localImport.clear();
   reading.broken.clear();
@@ -458,6 +459,73 @@ describe("the prepare page's files", () => {
     picked.files = [video("a.mov"), video("b.mov")];
     await userEvent.click(within(line).getByRole("button", { name: "选择文件" }));
     await waitFor(() => expect(fake.project(project.id).state).toBe("uploading"));
+  });
+
+  it("continues with uploaded, reselected and new files, marking only the missing original", async () => {
+    const project = await prepare(["a.mov", "b.mov", "c.mov", "unselected.mov"]);
+    await userEvent.click(star("b.mov"));
+    await waitFor(() => expect(star("b.mov")).toHaveAttribute("aria-pressed", "true"));
+    await userEvent.click(star("c.mov"));
+    await waitFor(() => expect(star("c.mov")).toHaveAttribute("aria-pressed", "true"));
+    await userEvent.click(box("unselected.mov"));
+    await waitFor(() => expect(box("unselected.mov")).not.toBeChecked());
+    fake.generate(project.id, "g");
+    fake.addVideo(project.id, "give:a", "asset:a", project.files[0].id);
+    fake.interrupt(project.id);
+    localImport.clear();
+
+    reading.broken.add("broken.mov");
+    picked.files = [video("b.mov"), video("extra.mov"), video("broken.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
+    expect(await screen.findByText("1 段没找到，已跳过")).toBeInTheDocument();
+    expect(screen.getByText("1 段新素材无法读取，未加入")).toBeInTheDocument();
+    const resumed = fake.project(project.id);
+    expect(resumed.state).toBe("uploading");
+    expect(resumed.progress).toMatchObject({ files: 3, uploaded: 1 });
+    expect(resumed.files).toEqual([
+      expect.objectContaining({ name: "a.mov", selected: true, upload: "done", assetId: "asset:a" }),
+      expect.objectContaining({ name: "b.mov", selected: true, starred: true, upload: "none" }),
+      expect.objectContaining({
+        name: "c.mov",
+        selected: false,
+        starred: false,
+        readFailed: false,
+        missingOnResume: true,
+      }),
+      expect.objectContaining({ name: "unselected.mov", selected: false }),
+      expect.objectContaining({ name: "extra.mov", selected: true, read: true, upload: "none" }),
+    ]);
+
+    venusUpload.stop(project.id);
+    fake.interrupt(project.id);
+    expect(await screen.findByText("未找到")).toBeInTheDocument();
+    expect(box("c.mov")).toBeDisabled();
+  });
+
+  it("keeps the original list when neither a matching nor an uploaded original is available", async () => {
+    const project = await prepare(["a.mov", "b.mov"]);
+    fake.generate(project.id, "g");
+    fake.interrupt(project.id);
+    localImport.clear();
+
+    const wrongSize = new File([new Uint8Array(11)], "a.mov", { lastModified: modified });
+    const wrongTime = new File([new Uint8Array(10)], "b.mov", { lastModified: modified + 1 });
+    picked.files = [wrongSize, wrongTime, video("completely-new.mov")];
+    const choose = await screen.findByRole("button", { name: "选择文件" });
+    await userEvent.click(choose);
+    expect(await screen.findByText("没找到要上传的原素材，请重新选择文件")).toBeInTheDocument();
+    expect(fake.project(project.id).state).toBe("upload_interrupted");
+    expect(fake.project(project.id).files).toEqual([
+      expect.objectContaining({ name: "a.mov", selected: true }),
+      expect.objectContaining({ name: "b.mov", selected: true }),
+    ]);
+    expect(localImport.getSnapshot().entries).toHaveLength(0);
+
+    picked.files = [video("b.mov")];
+    await userEvent.click(choose);
+    expect(await screen.findByText("1 段没找到，已跳过")).toBeInTheDocument();
+    expect(fake.project(project.id).state).toBe("uploading");
+    venusUpload.stop(project.id);
   });
 
   it("goes on with the files this tab has, or asks for the rest, after an upload was interrupted", async () => {

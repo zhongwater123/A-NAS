@@ -283,7 +283,7 @@ func venusFile(file db.VenusFileRow) domain.VenusFile {
 		ID: file.ID, Name: file.Name, Size: file.Size, ModifiedAt: file.ModifiedAt, Read: file.Read, ReadFailed: file.ReadFailed,
 		Duration: file.Duration, Width: file.Width, Height: file.Height,
 		TakenAt: file.TakenAt, Selected: file.Selected, Starred: file.Starred, Upload: venusUploadNone, AssetID: file.AssetID,
-		Analysis: file.Analysis,
+		Analysis: file.Analysis, MissingOnResume: file.MissingOnResume,
 	}
 	if file.AssetID != "" {
 		out.Upload = venusUploadDone
@@ -662,6 +662,9 @@ func (p *venusProject) put(files []domain.VenusLocalFile) error {
 		} else if known.Read && !read {
 			continue
 		}
+		if known.MissingOnResume && read {
+			known.MissingOnResume, known.Selected = false, !local.ReadFailed
+		}
 		known.Read, known.ReadFailed = read, local.ReadFailed
 		known.Duration, known.Width, known.Height, known.TakenAt = local.Duration, local.Width, local.Height, local.TakenAt
 		if local.ReadFailed {
@@ -748,7 +751,7 @@ func (s *Store) SelectVenusFiles(ctx context.Context, owner, id string, changes 
 				return err
 			}
 			chosen := change.Selected != nil && *change.Selected || change.Starred != nil && *change.Starred
-			if file.ReadFailed && chosen {
+			if (file.ReadFailed || file.MissingOnResume) && chosen {
 				return domain.ErrInvalid
 			}
 			if change.Selected != nil {

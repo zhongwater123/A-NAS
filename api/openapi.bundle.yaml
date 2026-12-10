@@ -5393,10 +5393,15 @@ paths:
     post:
       operationId: resumeVideoCutUpload
       summary: Go on uploading an upload_interrupted project; it is uploading again. Other states are project_state (409)
-      description: 'Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS''s upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was.'
+      description: 'Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS''s upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was. If the request includes a file selection, it is applied atomically with resume. It must account for every still outstanding selected file, and at least one selected original must be available locally or already uploaded (nothing_selected, 422). Without a body the previous selection is kept.'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VideoCutResumeFiles'
       responses:
         '200':
           description: The project
@@ -5404,11 +5409,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VideoCutProject'
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
           $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
@@ -20267,6 +20278,9 @@ components:
             - running
             - done
             - skipped
+        missingOnResume:
+          type: boolean
+          description: '未找到: skipped because the original file was unavailable on resume. Its earlier read succeeded.'
     VideoCutProject:
       type: object
       additionalProperties: false
@@ -20444,6 +20458,40 @@ components:
           items:
             type: number
             minimum: 0
+    VideoCutResumeFiles:
+      type: object
+      additionalProperties: false
+      required:
+        - uploadAttempt
+        - availableFileIds
+        - missingFileIds
+      properties:
+        uploadAttempt:
+          type: integer
+          minimum: 0
+          description: The interrupted attempt from the project, or zero if absent.
+        availableFileIds:
+          type: array
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+          description: Selected files awaiting upload whose original browser files are available.
+        missingFileIds:
+          type: array
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+          description: Other selected files awaiting upload. Files already handed in are kept even if listed here.
+        additionalFiles:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/VideoCutLocalFile'
+          description: Newly selected files whose metadata the browser read successfully.
     VideoCutProjectAsset:
       type: object
       additionalProperties: false
