@@ -45,6 +45,8 @@ const (
 	// A failed run is retried after scheduleRetryDelay until the next run is due.
 	scheduleRetryDelay = 15 * time.Minute
 	scheduleTick       = time.Minute
+	// scheduleReceiptTimeout gives the final catalog write a short deadline.
+	scheduleReceiptTimeout = 2 * time.Second
 	// snapshotSweepInterval separates sweeps after the first one ran.
 	snapshotSweepInterval = time.Hour
 	// systemActor records scheduled snapshots and their expiry in the audit log.
@@ -478,17 +480,31 @@ func (s *Service) runSchedule(ctx context.Context, spaces SpaceLookup, schedule 
 		run.Status, run.Error = ScheduleRunFailed, scheduleErrorCode(err)
 		logger.WarnContext(ctx, "scheduled snapshot failed", "space_id", schedule.SpaceID, "error", err)
 	}
-	if _, err := s.store.db.ExecContext(ctx,
-		"UPDATE snapshot_schedules SET last_run_at = ?, last_status = ?, last_error = ?, last_snapshot_id = ? WHERE space_id = ?",
-		formatTime(run.At), run.Status, run.Error, run.SnapshotID, schedule.SpaceID); err != nil {
-		return err
+	writeErr := s.recordScheduleRun(ctx, schedule.SpaceID, run)
+	if canceled := ctx.Err(); err == nil && errors.Is(canceled, context.Canceled) && errors.Is(writeErr, canceled) {
+		// The snapshot is already in the catalog. Losing only its receipt
+		// can take another one in this slot and expire older restore points.
+		// Retry the same receipt once, never the capture or its retention.
+		receiptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scheduleReceiptTimeout)
+		writeErr = s.recordScheduleRun(receiptCtx, schedule.SpaceID, run)
+		cancel()
 	}
-	if err == nil {
+	if writeErr != nil {
+		return writeErr
+	}
+	if err == nil && ctx.Err() == nil {
 		if err := s.expireScheduledSnapshots(ctx, schedule.SpaceID); err != nil {
 			logger.ErrorContext(ctx, "expiring scheduled snapshots failed", "space_id", schedule.SpaceID, "error", err)
 		}
 	}
 	return nil
+}
+
+func (s *Service) recordScheduleRun(ctx context.Context, spaceID string, run ScheduleRun) error {
+	_, err := s.store.db.ExecContext(ctx,
+		"UPDATE snapshot_schedules SET last_run_at = ?, last_status = ?, last_error = ?, last_snapshot_id = ? WHERE space_id = ?",
+		formatTime(run.At), run.Status, run.Error, run.SnapshotID, spaceID)
+	return err
 }
 
 func (s *Service) takeScheduledSnapshot(ctx context.Context, spaces SpaceLookup, spaceID string, now time.Time) (Snapshot, error) {
