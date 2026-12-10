@@ -98,8 +98,11 @@ interface Snapshot {
   // one, and never growing while they are read.
   minutesLeft: Readonly<Record<string, number>>;
   // The project the start page's list became (下一步): 继续选择 adds to it
-  // until it is generated.
+  // until its list is closed or the project starts generating.
   panel?: string;
+  // This list keeps its identity through 下一步. A new list must not receive
+  // a picker or directory scan started for the previous one.
+  panelVersion: number;
 }
 
 export function createLocalImport({
@@ -120,7 +123,8 @@ export function createLocalImport({
 } = {}) {
   let entries: Entry[] = [];
   let panel: string | undefined;
-  let snapshot: Snapshot = { entries, minutesLeft: {} };
+  let panelVersion = 0;
+  let snapshot: Snapshot = { entries, panelVersion, minutesLeft: {} };
   // When this tab started reading each project's waiting files, how many
   // it had read then, and how many files it had: more (添加素材) start it again.
   const reading = new Map<string, { since: number; from: number; files: number; minutes?: number }>();
@@ -182,7 +186,7 @@ export function createLocalImport({
     return minutesLeft;
   };
   const changed = () => {
-    snapshot = { entries, panel, minutesLeft: estimate() };
+    snapshot = { entries, panel, panelVersion, minutesLeft: estimate() };
     for (const listener of listeners) listener();
     keepReporting();
   };
@@ -197,12 +201,16 @@ export function createLocalImport({
     for (const listener of projectListeners) listener(project);
     return project;
   };
+  const resetPanel = () => {
+    panel = undefined;
+    panelVersion++;
+  };
   // lost forgets a project that is gone: deleted in another tab, or dropped
   // by the server.
   const lost = (projectId: string) => {
     entries = entries.filter((e) => e.projectId !== projectId);
     dropping = dropping.filter((d) => d.projectId !== projectId);
-    if (panel === projectId) panel = undefined;
+    if (panel === projectId) resetPanel();
     changed();
   };
 
@@ -375,20 +383,22 @@ export function createLocalImport({
 
   // makeProject makes the project of the start page's list (下一步).
   async function makeProject(): Promise<Project> {
+    const makingVersion = panelVersion;
     const draft = entries.filter((e) => !e.projectId);
     if (draft.length === 0) throw new Error("no files to make a project of");
     // A file read while the project is being made was sent unread: it is
     // told after.
     const sentRead = new Set(draft.filter((e) => !unread(e)).map((e) => e.key));
-    const project = answered(await api.create(draft.map(local)));
+    const project = await api.create(draft.map(local));
     const kept = new Set(entries.filter((e) => !e.projectId).map((e) => e.key));
-    if (kept.size === 0) {
+    if (makingVersion !== panelVersion || kept.size === 0) {
       // Every file was taken off (×) meanwhile: no project is wanted. One
       // left behind is dropped two minutes later, or shows on the start
       // page to be deleted.
       await api.delete(project.id).catch(() => undefined);
       throw new ListEmptied();
     }
+    answered(project);
     for (const file of project.files)
       if (!kept.has(projectFileKey(file))) dropping.push({ projectId: project.id, fileId: file.id });
     entries = entries.map((e) => (e.projectId ? e : { ...e, projectId: project.id, told: sentRead.has(e.key) }));
@@ -473,16 +483,18 @@ export function createLocalImport({
       return creating;
     },
 
-    /** The start page's list is empty again once its project is generated. */
+    /** Frees the start page's list when it is closed or its project starts generating. */
     leavePanel(projectId: string) {
       if (panel !== projectId) return;
-      panel = undefined;
+      resetPanel();
       changed();
     },
 
     /** Takes a file off the start page's list before 下一步. */
     forget(key: string) {
+      const before = entries.length;
       entries = entries.filter((e) => e.projectId || e.key !== key);
+      if (entries.length !== before && !entries.some((entry) => !entry.projectId)) resetPanel();
       changed();
     },
 
@@ -559,7 +571,7 @@ export function createLocalImport({
     clear() {
       entries = [];
       dropping = [];
-      panel = undefined;
+      resetPanel();
       changed();
     },
 

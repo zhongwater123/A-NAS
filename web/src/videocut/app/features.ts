@@ -317,7 +317,7 @@ export function useLocalAnswers(store: LocalImport = localImport) {
  * made, the list's files are its own, and 继续选择 adds to it.
  */
 export function useLocalImport() {
-  const { entries, panel } = useLocalFiles();
+  const { entries, panel, panelVersion } = useLocalFiles();
   const toast = useToast();
   const setWork = useSetWork();
   const client = useQueryClient();
@@ -332,11 +332,14 @@ export function useLocalImport() {
     project: panel,
     add: async (more: File[]) => {
       // A picker or directory scan can finish after its list was closed.
-      if (localImport.getSnapshot().panel !== panel) return;
+      const current = localImport.getSnapshot();
+      if (current.panelVersion !== panelVersion) return;
+      // 下一步 may have bound this list to a project during the scan.
+      const projectId = current.panel;
       // The project's count as last read: another tab may have added to it.
       return localImport.addToPanel(
         more,
-        panel ? client.getQueryData<Project>(keys.work(panel))?.fileCount : undefined,
+        projectId ? client.getQueryData<Project>(keys.work(projectId))?.fileCount : undefined,
       );
     },
     create: make.mutateAsync,

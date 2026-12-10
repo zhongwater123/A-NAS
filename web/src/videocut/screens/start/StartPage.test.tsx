@@ -33,6 +33,23 @@ function drop(files: File[], items: Pick<DataTransferItem, "kind" | "webkitGetAs
   });
 }
 
+function dropSlowFolder(filename: string) {
+  let finishScan: FileSystemEntriesCallback = () => {};
+  const readEntries = vi
+    .fn((done: FileSystemEntriesCallback) => done([]))
+    .mockImplementationOnce((done) => {
+      finishScan = done;
+    });
+  const folder = { isDirectory: true, name: "folder", createReader: () => ({ readEntries }) };
+  drop([], [{ kind: "file", webkitGetAsEntry: () => folder as unknown as FileSystemDirectoryEntry }]);
+  expect(readEntries).toHaveBeenCalledOnce();
+  return async () => {
+    const file = video(filename);
+    const entry = { isFile: true, name: file.name, file: (done: FileCallback) => done(file) };
+    await act(async () => finishScan([entry as unknown as FileSystemFileEntry]));
+  };
+}
+
 let fake: VenusFake;
 let startUpload: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
@@ -120,22 +137,46 @@ describe("the start page", () => {
     await screen.findByRole("region", { name: "按天概览" });
     await userEvent.click(screen.getByRole("button", { name: "返回" }));
 
-    let finishScan: FileSystemEntriesCallback = () => {};
-    const readEntries = vi
-      .fn((done: FileSystemEntriesCallback) => done([]))
-      .mockImplementationOnce((done) => {
-        finishScan = done;
-      });
-    const folder = { isDirectory: true, name: "folder", createReader: () => ({ readEntries }) };
-    drop([], [{ kind: "file", webkitGetAsEntry: () => folder as unknown as FileSystemDirectoryEntry }]);
-    expect(readEntries).toHaveBeenCalledOnce();
+    const finishScan = dropSlowFolder("late.mov");
     await userEvent.click(screen.getByRole("button", { name: "关闭" }));
     drop([video("b.mov")]);
     await screen.findByText("b.mov");
+    await finishScan();
+    const panel = within(screen.getByRole("region", { name: "导入" }));
+    expect(panel.getByText("1段")).toBeInTheDocument();
+    expect(panel.queryByText("late.mov")).not.toBeInTheDocument();
+  });
 
-    const late = video("late.mov");
-    const entry = { isFile: true, name: late.name, file: (done: FileCallback) => done(late) };
-    await act(async () => finishScan([entry as unknown as FileSystemFileEntry]));
+  it("adds a folder to the same list after 下一步 binds it to a project (M2-2)", async () => {
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    drop([video("a.mov")]);
+    const next = await screen.findByRole("button", { name: "下一步" });
+    await waitFor(() => expect(next).toBeEnabled());
+    const finishScan = dropSlowFolder("late.mov");
+    await userEvent.click(next);
+    await screen.findByRole("region", { name: "按天概览" });
+    const [made] = fake.list().items;
+
+    await finishScan();
+    await waitFor(() => expect(fake.project(made.id).files.map(({ name }) => name)).toEqual(["a.mov", "late.mov"]));
+  });
+
+  it("discards a folder scanned for the original draft even after another unbound draft opens (M2-2)", async () => {
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    drop([video("a.mov")]);
+    const next = await screen.findByRole("button", { name: "下一步" });
+    await waitFor(() => expect(next).toBeEnabled());
+    const finishScan = dropSlowFolder("late.mov");
+    await userEvent.click(next);
+    await screen.findByRole("region", { name: "按天概览" });
+    await userEvent.click(screen.getByRole("button", { name: "返回" }));
+    await userEvent.click(await screen.findByRole("button", { name: "关闭" }));
+    drop([video("b.mov")]);
+    await screen.findByText("b.mov");
+
+    await finishScan();
     const panel = within(screen.getByRole("region", { name: "导入" }));
     expect(panel.getByText("1段")).toBeInTheDocument();
     expect(panel.queryByText("late.mov")).not.toBeInTheDocument();

@@ -436,15 +436,17 @@ describe("reading files in the browser", () => {
     expect(store.getSnapshot().entries.map((e) => e.file.name)).toEqual(["a.mov"]);
   });
 
-  it("makes no project when every file is taken off while 下一步 makes it", async () => {
+  it("keeps a new draft separate when every file is taken off while 下一步 makes the old one", async () => {
     const { store } = tab();
     await store.addToPanel([video("a.mov"), video("b.mov")]);
     await settled(store);
     const making = store.create();
     for (const { key } of store.getSnapshot().entries) store.forget(key);
+    await store.addToPanel([video("new.mov")]);
     await expect(making).rejects.toBeInstanceOf(ListEmptied);
     expect(fake.list().items.filter((item) => item.id !== SAMPLE_ID)).toEqual([]);
-    expect(store.getSnapshot()).toMatchObject({ entries: [], panel: undefined });
+    expect(store.getSnapshot().panel).toBeUndefined();
+    expect(store.getSnapshot().entries.map((entry) => entry.file.name)).toEqual(["new.mov"]);
   });
 
   it("reports a project only while it has files waiting to be read here", async () => {
