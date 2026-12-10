@@ -152,8 +152,12 @@ async function encodeFirstFrame(video: HTMLVideoElement): Promise<Blob | undefin
   if (!context || videoWidth < 2 || videoHeight < 1) return undefined;
   const sourceSide = Math.max(videoWidth, videoHeight);
   let drawnSide = 0;
+  let triedQuality = 0;
   for (const [limit, quality] of FRAME_ENCODINGS) {
     const side = Math.min(sourceSide, limit);
+    // A small source reaches its own size early: the same encoding again cannot fit.
+    if (side === drawnSide && quality === triedQuality) continue;
+    triedQuality = quality;
     if (side !== drawnSide) {
       const scale = side / sourceSide;
       canvas.width = Math.max(1, Math.round(videoWidth * scale));

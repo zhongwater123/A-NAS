@@ -262,14 +262,11 @@ function Preview({ entry, frame, name }: { entry?: LocalEntry; frame?: string; n
     setPlaying(false);
     setShare(0);
   };
+  const blank = <span className={styles.blank}>{name}</span>;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: hovering only previews; the frame stays as it was without it
     <span className={styles.preview} onMouseEnter={enter} onMouseLeave={leave}>
-      {frame ? (
-        <RetryImage key={frame} src={frame} loading="lazy" fallback={<span className={styles.blank}>{name}</span>} />
-      ) : (
-        <span className={styles.blank}>{name}</span>
-      )}
+      {frame ? <RetryImage key={frame} src={frame} loading="lazy" fallback={blank} /> : blank}
       {playing && source && (
         <video
           ref={video}

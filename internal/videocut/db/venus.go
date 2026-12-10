@@ -128,9 +128,10 @@ type VenusSummaryRow struct {
 
 // The earliest selected file, with undated files last and list order
 // breaking ties. julianday compares timestamps across time-zone offsets.
-const venusCoverFile = `(SELECT f.id FROM venus_files f
+// Each use selects a column of that file f.
+const venusCoverFile = ` FROM venus_files f
 	WHERE f.project_id = p.id AND f.selected AND NOT f.read_failed AND NOT f.added_on_cut
-	ORDER BY julianday(f.taken_at) IS NULL, julianday(f.taken_at), f.position LIMIT 1)`
+	ORDER BY julianday(f.taken_at) IS NULL, julianday(f.taken_at), f.position LIMIT 1`
 
 const venusProjectColumns = "id, owner_user_id, name, state, settings_json, reported_at, created_at, updated_at, grant_id, queued_at, " +
 	"failure_step, failure_reason, failure_retries, backfill_failing_since, filled_slots, total_slots, few_assets, starred_left_out, " +
@@ -144,9 +145,10 @@ const venusProjectColumns = "id, owner_user_id, name, state, settings_json, repo
 	// A legacy file with no browser thumbnail may already have an uploaded
 	// asset. Use that same file's first frame as the draft cover fallback.
 	"COALESCE((SELECT json_extract(timeline_json, '$.shots[0].assetId') FROM venus_timelines WHERE project_id = id), " +
-	"(SELECT f.asset_id FROM venus_files f WHERE f.project_id = p.id AND f.id = " + venusCoverFile + ")), " +
+	"(SELECT f.asset_id" + venusCoverFile + ")), " +
 	"(SELECT json_extract(timeline_json, '$.shots[0].from') FROM venus_timelines WHERE project_id = id), " +
-	"(SELECT t.file_id FROM venus_file_thumbnails t WHERE t.project_id = p.id AND t.file_id = " + venusCoverFile + "), " +
+	"(SELECT CASE WHEN EXISTS (SELECT 1 FROM venus_file_thumbnails t WHERE t.project_id = f.project_id AND t.file_id = f.id) " +
+	"THEN f.id END" + venusCoverFile + "), " +
 	// Why the latest round of its latest job stopped short, while it is
 	// failed (LastRoundFailure). The queries name the project p.
 	"CASE WHEN p.state = 'failed' THEN (SELECT r.failure FROM rounds r JOIN jobs j ON j.id = r.job_id " +

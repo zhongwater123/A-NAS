@@ -97,11 +97,12 @@ function Card({ work, onDelete }: { work: ProjectSummary; onDelete: () => void }
   );
 }
 
-// The server picks the cover, so another tab sees the same selection.
+// The server picks the cover, so another tab sees the same selection; it
+// names a saved thumbnail (coverFileId) only before the film is made.
 function Cover({ work }: { work: ProjectSummary }) {
-  const asset = work.coverAssetId && frameURL(work.id, work.coverAssetId, work.coverAt ?? 0);
-  const saved = !work.film && work.coverFileId && fileThumbnailURL(work.id, work.coverFileId);
-  const src = saved || asset;
+  const src =
+    (work.coverFileId && fileThumbnailURL(work.id, work.coverFileId)) ||
+    (work.coverAssetId && frameURL(work.id, work.coverAssetId, work.coverAt ?? 0));
   const placeholder = <span className={styles.cover} />;
   return src ? <RetryImage key={src} src={src} className={styles.cover} fallback={placeholder} /> : placeholder;
 }

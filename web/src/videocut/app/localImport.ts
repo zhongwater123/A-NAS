@@ -160,8 +160,10 @@ export function createLocalImport({
   const holding = new Set<number>();
 
   const unread = (entry: Entry) => entry.state === "waiting" || entry.state === "reading";
-  const hasThumbnailToSave = (entry: Entry) =>
-    entry.told && entry.frame?.type === "image/jpeg" && entry.fileId && !entry.thumbnailSent;
+  const hasThumbnailToSave = (entry: Entry): entry is Entry & { projectId: string; fileId: string; frame: Blob } =>
+    Boolean(
+      entry.projectId && entry.told && entry.frame?.type === "image/jpeg" && entry.fileId && !entry.thumbnailSent,
+    );
   const estimate = () => {
     const minutesLeft: Record<string, number> = {};
     const projects = new Set(entries.map((e) => e.projectId));
@@ -238,9 +240,8 @@ export function createLocalImport({
     const active = savingThumbnails.get(id);
     if (active) return active;
     const entry = byId(id);
-    if (!entry?.projectId || !hasThumbnailToSave(entry)) return Promise.resolve();
+    if (!entry || !hasThumbnailToSave(entry)) return Promise.resolve();
     const { projectId, fileId, frame } = entry;
-    if (!fileId || !frame) return Promise.resolve();
     const saving = runThumbnail(async () => {
       if (!byId(id)) return;
       try {
@@ -276,22 +277,16 @@ export function createLocalImport({
     if (!entry || !projectId || entry.told || unread(entry) || holding.has(id)) return;
     // What was told is the entry as it was: one changed meanwhile is told
     // again as it is now.
-    const toldAs = (file: Project["files"][number] | undefined, thumbnailsClosed = false) => {
-      if (byId(id) === entry) {
-        update(id, {
-          told: true,
-          retried: false,
-          fileId: file?.id ?? entry.fileId,
-          thumbnailSent: thumbnailsClosed || file?.hasThumbnail || entry.thumbnailSent,
-        });
-      }
+    const toldAs = (patch: Pick<Entry, "fileId" | "thumbnailSent">) => {
+      if (byId(id) === entry) update(id, { told: true, retried: false, ...patch });
     };
     let project: Project;
     try {
       project = answered(await api.add(projectId, [local(entry)]));
     } catch (error) {
       if (isGone(error)) lost(projectId);
-      else if (isPastImport(error)) toldAs(undefined, true);
+      // Past import, no thumbnail can be saved any more.
+      else if (isPastImport(error)) toldAs({ fileId: entry.fileId, thumbnailSent: true });
       return;
     }
     const file = project.files.find((f) => projectFileKey(f) === entry.key);
@@ -303,7 +298,7 @@ export function createLocalImport({
         if (!isGone(error) && !isPastImport(error)) return;
       }
     }
-    toldAs(file);
+    toldAs({ fileId: file?.id ?? entry.fileId, thumbnailSent: file?.hasThumbnail || entry.thumbnailSent });
     void saveThumbnail(id);
   }
 

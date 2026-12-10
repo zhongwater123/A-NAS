@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -20,11 +19,7 @@ func (h *handler) putVenusThumbnail(w http.ResponseWriter, r *http.Request, user
 	}
 	image, err := io.ReadAll(http.MaxBytesReader(w, r.Body, app.MaxVenusThumbnailBytes))
 	if err != nil {
-		if errors.Is(httpjson.BodyError(err), httpjson.ErrTooLarge) {
-			httpjson.WriteError(w, http.StatusRequestEntityTooLarge, "body_too_large", "thumbnail exceeds 128 KiB")
-			return
-		}
-		h.fail(w, r, domain.ErrInvalid)
+		httpjson.WriteDecodeError(w, httpjson.BodyError(err), "validation_failed", "the request is not valid")
 		return
 	}
 	if err := h.store.SaveVenusThumbnail(r.Context(), user.ID, r.PathValue("projectID"), r.PathValue("fileID"), image); err != nil {
