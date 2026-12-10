@@ -358,8 +358,9 @@ export function useLocalImport() {
       if (!panel) return localImport.forget(key);
       if (!fileId) return;
       try {
-        afterSkip(await localImport.skip(panel, fileId, key));
+        afterSkip(await localImport.skip(panel, fileId, key), false);
       } catch (error) {
+        if (localImport.getSnapshot().panelVersion !== panelVersion) return;
         if (!isPastImport(error)) return toast(messages.removeFailed);
         toast(messages.removeTooLate);
         await client.invalidateQueries({ queryKey: keys.work(panel) });
@@ -381,9 +382,9 @@ function useAfterSkip() {
   const client = useQueryClient();
   const { toStart } = useNav();
   return useCallback(
-    (work: Project | undefined) => {
+    (work: Project | undefined, backToStart = true) => {
       if (work) return void setWork(work);
-      toStart();
+      if (backToStart) toStart();
       void client.invalidateQueries({ queryKey: keys.works });
     },
     [setWork, client, toStart],

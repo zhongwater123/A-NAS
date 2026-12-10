@@ -359,6 +359,73 @@ describe("the start page", () => {
     expect(panel.getByText("new.mov")).toBeInTheDocument();
   });
 
+  it("can still close the original project after removing the only clip held in this tab (M2-2)", async () => {
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    drop([video("a.mov")]);
+    const next = await screen.findByRole("button", { name: "下一步" });
+    await waitFor(() => expect(next).toBeEnabled());
+    await userEvent.click(next);
+    await screen.findByRole("checkbox", { name: "勾选 a.mov" });
+    const [old] = fake.list().items.filter(({ id }) => id !== SAMPLE_ID);
+    fake.addFiles(old.id, [
+      {
+        name: "other-tab.mov",
+        size: 10,
+        modifiedAt: new Date(modified).toISOString(),
+        read: true,
+        duration: 8,
+        width: 1920,
+        height: 1080,
+        takenAt: "2026-11-02T20:00:00+08:00",
+      },
+    ]);
+    await userEvent.click(screen.getByRole("button", { name: "返回" }));
+    await userEvent.click(await screen.findByRole("button", { name: "去掉 a.mov" }));
+    const panel = within(screen.getByRole("region", { name: "导入" }));
+    await waitFor(() => expect(panel.queryByText("a.mov")).not.toBeInTheDocument());
+    expect(panel.getByText(old.name)).toBeInTheDocument();
+    await userEvent.click(panel.getByRole("button", { name: "关闭" }));
+    expect(await panel.findByText("把这趟旅行的视频拖到这里")).toBeInTheDocument();
+    expect(fake.project(old.id).files.map(({ name }) => name)).toEqual(["other-tab.mov"]);
+  });
+
+  it("finishes removals from a closed project without leaving the new project's prepare page (M2-2)", async () => {
+    const removing = heldRequest();
+    let removalSent = false;
+    server.use(
+      http.delete("/api/v1/videocut/projects/{projectId}/files/{fileId}", async ({ params, response }) => {
+        removalSent = true;
+        await removing.promise;
+        const left = fake.removeFile(params.projectId, params.fileId);
+        return left ? response(200).json(left) : response(204).empty();
+      }),
+    );
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    drop([video("old.mov")]);
+    const next = await screen.findByRole("button", { name: "下一步" });
+    await waitFor(() => expect(next).toBeEnabled());
+    await userEvent.click(next);
+    await screen.findByRole("checkbox", { name: "勾选 old.mov" });
+    const [old] = fake.list().items.filter(({ id }) => id !== SAMPLE_ID);
+    try {
+      await userEvent.click(screen.getByRole("button", { name: "返回" }));
+      await userEvent.click(await screen.findByRole("button", { name: "去掉 old.mov" }));
+      await waitFor(() => expect(removalSent).toBe(true));
+      await userEvent.click(screen.getByRole("button", { name: "关闭" }));
+      drop([video("new.mov")]);
+      const newNext = await screen.findByRole("button", { name: "下一步" });
+      await waitFor(() => expect(newNext).toBeEnabled());
+      await userEvent.click(newNext);
+      expect(await screen.findByRole("checkbox", { name: "勾选 new.mov" })).toBeChecked();
+    } finally {
+      await act(async () => removing.resolve());
+    }
+    await waitFor(() => expect(fake.list().items.some(({ id }) => id === old.id)).toBe(false));
+    expect(screen.getByRole("checkbox", { name: "勾选 new.mov" })).toBeChecked();
+  });
+
   it("takes files off the list with ×, out of the project after 下一步, and adds more to it (M2-1, M2-2)", async () => {
     render(<VideoCutPanel poll={30} />);
     await screen.findByText("把这趟旅行的视频拖到这里");

@@ -138,6 +138,8 @@ export function createLocalImport({
   let ids = 0;
   // Repeated 下一步 shares a server request only while it is for the same list.
   const creating = new Map<number, Promise<Project>>();
+  // Once bound, a draft stays saved even if the panel is closed before Next returns.
+  const unboundCreations = new Set<number>();
   // Files taken off the start page's list (×) while 下一步 was making its
   // project: the server has them, unread, and they are taken out of its
   // list again until it answers, or the project would wait for them and be
@@ -402,6 +404,7 @@ export function createLocalImport({
       throw new ListEmptied();
     }
     answered(project);
+    unboundCreations.delete(makingVersion);
     for (const file of project.files)
       if (!kept.has(projectFileKey(file))) dropping.push({ projectId: project.id, fileId: file.id });
     entries = entries.map((e) => (e.projectId ? e : { ...e, projectId: project.id, told: sentRead.has(e.key) }));
@@ -483,7 +486,8 @@ export function createLocalImport({
       const version = panelVersion;
       const pending = creating.get(version);
       if (pending) return pending;
-      const abandoned = [...creating.values()];
+      const abandoned = [...creating].filter(([list]) => unboundCreations.has(list)).map(([, pending]) => pending);
+      unboundCreations.add(version);
       const project = makeProject()
         .catch(async (error: unknown) => {
           if (!(error instanceof APIError) || error.code !== "too_many_projects" || abandoned.length === 0) throw error;
@@ -494,6 +498,7 @@ export function createLocalImport({
         })
         .finally(() => {
           creating.delete(version);
+          unboundCreations.delete(version);
           changed();
         });
       creating.set(version, project);

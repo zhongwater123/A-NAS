@@ -69,15 +69,15 @@ export function ImportPanel() {
       <p className={styles.subhead}>{messages.subhead}</p>
       {/* Files may be dropped anywhere on the list or the empty panel. */}
       <div className={styles.dropTarget} onDragOver={dragOver} onDragLeave={dragLeave} onDrop={drop}>
-        {local.entries.length === 0 ? (
+        {local.project ? (
+          <ProjectList workId={local.project} entries={local.entries} onChoose={choose} />
+        ) : local.entries.length === 0 ? (
           // The whole empty panel opens the picker, as its button does.
           <button type="button" className={styles.dropZone} onClick={choose}>
             <strong>{messages.dropHere}</strong>
             <small>{messages.dropHint}</small>
             <span className={styles.primary}>{messages.chooseVideos}</span>
           </button>
-        ) : local.project ? (
-          <ProjectList workId={local.project} entries={local.entries} onChoose={choose} />
         ) : (
           <FileList entries={local.entries} onChoose={choose} />
         )}
@@ -128,6 +128,7 @@ function FileList({
   // Each entry's file in the project, by its key: one map, not a search a row.
   const fileIds = useMemo(() => new Map(project?.files.map((file) => [projectFileKey(file), file.id])), [project]);
   const fileIdOf = (key: string) => fileIds.get(key);
+  const percent = entries.length === 0 ? 0 : (read / entries.length) * 100;
   const next = () => {
     if (local.project) return nav.openWork(local.project);
     local.create().then(
@@ -143,7 +144,7 @@ function FileList({
   };
   return (
     <div className={styles.list}>
-      <div className={styles.total} style={{ width: `${(read / entries.length) * 100}%` }} />
+      <div className={styles.total} style={{ width: `${percent}%` }} />
       <header className={styles.listHead}>
         {project && (
           <span className={styles.projectName} title={project.name}>
