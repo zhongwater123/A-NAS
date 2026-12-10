@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
@@ -8,6 +9,7 @@ import { forgetPeople, rememberPerson } from "../people/people";
 import { session } from "../test/fixtures";
 import { reminder, todo, todosHandlers } from "../test/handlers/todos";
 import { apiError, http, server } from "../test/server";
+import type { Todo, TodoFields } from "./api";
 import { forgetTodos, todoClient } from "./queries";
 import { TodosPanel } from "./TodosPanel";
 
@@ -279,5 +281,203 @@ describe("TodosPanel", () => {
     // Only the window's own heading; how the to-dos work is in the spec, not under the title.
     expect(screen.getByRole("heading", { name: "待办" }).nextElementSibling?.tagName).toBe("BUTTON");
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+  });
+});
+
+// The real endpoint returns the row found by the same create key, including
+// any later family edit. A transport error can arrive after that row is stored.
+async function openCreateWithLostReceipt({ committed = true, lost = 1 } = {}) {
+  const defaults = todosHandlers({ todos: [] });
+  const rows = new Map<string, Todo>();
+  const posted: TodoFields[] = [];
+  const patched: { id: string; version: number }[] = [];
+  server.use(
+    http.get("/api/v1/todos", ({ response }) => response(200).json({ items: [...rows.values()] })),
+    http.post("/api/v1/todos", async ({ request, response }) => {
+      const body = await request.json();
+      posted.push(body);
+      const { requestKey, ...fields } = body;
+      if (!requestKey) return response(422).json(apiError("validation_failed"));
+      if (posted.length === 1 && !committed) return HttpResponse.error();
+      const item = rows.get(requestKey) ?? todo({ id: `todo_${rows.size + 1}`, ...fields });
+      rows.set(requestKey, item);
+      return posted.length <= lost ? HttpResponse.error() : response(201).json(item);
+    }),
+    http.patch("/api/v1/todos/{todoId}", async ({ params, request, response }) => {
+      const { version, ...fields } = await request.json();
+      patched.push({ id: params.todoId, version });
+      const row = [...rows].find(([, item]) => item.id === params.todoId);
+      if (!row || row[1].version !== version) return response(409).json(apiError("changed"));
+      const saved = todo({ id: row[1].id, ...fields, version: version + 1 });
+      rows.set(row[0], saved);
+      return response(200).json(saved);
+    }),
+    ...defaults.handlers,
+  );
+  const user = userEvent.setup();
+  render(<TodosPanel userId="user:mom" />);
+  await user.click(await screen.findByRole("button", { name: "新建" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "新建待办" }));
+  await user.type(dialog.getByRole("textbox", { name: "什么事" }), "交物业费");
+  const date = dialog.getByLabelText("截止日");
+  const amount = dialog.getByRole("textbox", { name: "金额（元）" });
+  const earlier = daysFromToday(5);
+  fireEvent.change(date, { target: { value: earlier } });
+  const save = async () => {
+    await user.click(dialog.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /正在保存/ })).toBeNull());
+  };
+  await save();
+  await dialog.findByText(/连接中断/);
+  expect(posted).toHaveLength(1);
+  const current = () => {
+    expect(rows.size).toBe(1);
+    return [...rows.values()][0];
+  };
+  const changeOnServer = (change: Partial<Todo>) => {
+    rows.set(posted[0].requestKey!, { ...current(), ...change });
+  };
+  const expectSameCreate = (count: number) => {
+    expect(posted).toHaveLength(count);
+    expect(posted.map((body) => body.requestKey)).toEqual(Array.from({ length: count }, () => posted[0].requestKey));
+    expect(posted[0].requestKey).toEqual(expect.any(String));
+  };
+  return { user, dialog, date, amount, earlier, save, posted, patched, current, changeOnServer, expectSameCreate };
+}
+
+describe("to-do create receipts", () => {
+  it("keeps corrected dates and does not send an update before explicit editing and saving", async () => {
+    const flow = await openCreateWithLostReceipt();
+    const corrected = daysFromToday(9);
+    fireEvent.change(flow.date, { target: { value: corrected } });
+    await flow.save();
+
+    flow.expectSameCreate(2);
+    expect(flow.current().due).toBe(flow.earlier);
+    expect(flow.posted[1]).toMatchObject({ due: corrected });
+    expect(flow.patched).toEqual([]);
+    expect(screen.getByRole("dialog", { name: "新建待办" })).toBeTruthy();
+    expect(flow.dialog.getByRole("alert")).toHaveTextContent("待办已存在");
+    expect(screen.queryByText("已新建“交物业费”")).toBeNull();
+    expect(flow.date).toHaveValue(corrected);
+    expect(flow.dialog.queryByRole("button", { name: "保存" })).toBeNull();
+    const form = flow.date.closest("form");
+    expect(form).not.toBeNull();
+    fireEvent.submit(form!); // Enter must not try another POST or switch to PATCH.
+    flow.expectSameCreate(2);
+    expect(flow.patched).toEqual([]);
+
+    await flow.user.click(flow.dialog.getByRole("button", { name: "编辑已存在待办" }));
+    const edit = within(await screen.findByRole("dialog", { name: "编辑待办" }));
+    expect(edit.getByLabelText("截止日")).toHaveValue(corrected);
+    expect(edit.getByRole("textbox", { name: "什么事" })).toHaveFocus();
+    expect(flow.patched).toEqual([]);
+    await flow.user.click(edit.getByRole("button", { name: "保存" }));
+
+    expect(await screen.findByText("已保存")).toBeTruthy();
+    expect(flow.patched).toEqual([{ id: "todo_1", version: 1 }]);
+    expect(flow.current().due).toBe(corrected);
+    flow.expectSameCreate(2);
+  });
+
+  it("does not equate zero with an omitted amount on the current returned version", async () => {
+    const flow = await openCreateWithLostReceipt();
+    // Another account can edit a row to identical fields and increment its version.
+    flow.changeOnServer({ version: 2 });
+    fireEvent.change(flow.amount, { target: { value: "0" } });
+    await flow.save();
+
+    expect(flow.current().amountCents).toBeUndefined();
+    expect(flow.posted[1]).toMatchObject({ amountCents: 0 });
+    expect(await flow.dialog.findByRole("alert")).toHaveTextContent("待办已存在");
+    expect(flow.dialog.getByText(/重试时查到的内容/)).toHaveTextContent("未填金额");
+    expect(flow.amount).toHaveValue("0");
+    await flow.user.click(flow.dialog.getByRole("button", { name: "编辑已存在待办" }));
+    expect(flow.patched).toEqual([]);
+    await flow.save();
+    expect(await screen.findByText("已保存")).toBeTruthy();
+    expect(flow.patched).toEqual([{ id: "todo_1", version: 2 }]);
+    expect(flow.current()).toMatchObject({ version: 3, amountCents: 0 });
+    flow.expectSameCreate(2);
+  });
+
+  it("lets the user cancel with the confirmed current row in the list", async () => {
+    const flow = await openCreateWithLostReceipt();
+    flow.changeOnServer({ title: "本月物业费", version: 2 });
+    fireEvent.change(flow.amount, { target: { value: "20" } });
+    await flow.save();
+
+    expect(await flow.dialog.findByRole("alert")).toHaveTextContent("待办已存在");
+    expect(flow.dialog.getByText(/重试时查到的内容/)).toHaveTextContent("本月物业费");
+    expect(flow.dialog.getByRole("textbox", { name: "什么事" })).toHaveValue("交物业费");
+    await flow.user.click(flow.dialog.getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await within(screen.getByRole("region", { name: "待处理" })).findByText("本月物业费")).toBeTruthy();
+    expect(flow.patched).toEqual([]);
+    flow.expectSameCreate(2);
+  });
+
+  it("keeps the existing conflict behavior if the row changes after the receipt", async () => {
+    const flow = await openCreateWithLostReceipt();
+    flow.changeOnServer({ title: "本月物业费", version: 2 });
+    fireEvent.change(flow.amount, { target: { value: "0" } });
+    await flow.save();
+    await flow.user.click(await flow.dialog.findByRole("button", { name: "编辑已存在待办" }));
+    flow.changeOnServer({ title: "新的物业费", version: 3 });
+    await flow.save();
+
+    expect(await screen.findByText(/别人刚改过这件事/)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await screen.findByText("新的物业费")).toBeTruthy();
+    expect(flow.current()).toMatchObject({ title: "新的物业费", version: 3 });
+    expect(flow.patched).toEqual([{ id: "todo_1", version: 2 }]);
+    flow.expectSameCreate(2);
+  });
+
+  it("checks a repeated edited submission even when its last unconfirmed body was identical", async () => {
+    const flow = await openCreateWithLostReceipt({ lost: 2 });
+    fireEvent.change(flow.amount, { target: { value: "30" } });
+    await flow.save();
+    await flow.dialog.findByText(/连接中断/);
+    await flow.save();
+
+    flow.expectSameCreate(3);
+    expect(flow.posted[1]).toEqual(flow.posted[2]);
+    expect(flow.current().amountCents).toBeUndefined();
+    expect(await flow.dialog.findByRole("alert")).toHaveTextContent("待办已存在");
+    expect(flow.patched).toEqual([]);
+  });
+
+  it.each([true, false])("still closes a matching retry (first attempt saved: %s)", async (committed) => {
+    const flow = await openCreateWithLostReceipt({ committed });
+    if (!committed) {
+      fireEvent.change(flow.date, { target: { value: "" } });
+      fireEvent.change(flow.amount, { target: { value: "0" } });
+    }
+    await flow.save();
+    flow.expectSameCreate(2);
+    expect(flow.current().due).toBe(committed ? flow.earlier : undefined);
+    expect(flow.current().amountCents).toBe(committed ? undefined : 0);
+    expect(flow.posted[1]).not.toHaveProperty("ownerId");
+    expect(flow.patched).toEqual([]);
+    expect(await screen.findByText("已新建“交物业费”")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("still accepts normalization and a zero amount on the first save", async () => {
+    const served = todosHandlers({ todos: [] });
+    server.use(...served.handlers);
+    const user = userEvent.setup();
+    render(<TodosPanel userId="user:mom" />);
+    await user.click(await screen.findByRole("button", { name: "新建" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "新建待办" }));
+    await user.type(dialog.getByRole("textbox", { name: "什么事" }), "  交物业费  ");
+    await user.type(dialog.getByRole("textbox", { name: "金额（元）" }), "0.00");
+    await user.click(dialog.getByRole("button", { name: "保存" }));
+    expect(await screen.findByText("已新建“交物业费”")).toBeTruthy();
+    expect(served.sent.added).toEqual([
+      { requestKey: expect.any(String), title: "交物业费", category: "other", amountCents: 0 },
+    ]);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
