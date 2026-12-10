@@ -56,4 +56,6 @@ export interface CardHub {
   sleeping(): boolean;
   /** 此刻是否被占用锁冻结：锁的语义是「把控制权交给第三方」，睡觉闸门对它让路。 */
   locked(): boolean;
+  /** A-NAS: whether nothing the card shows is seen now (props.still): its own chain waits. */
+  still(): boolean;
 }
