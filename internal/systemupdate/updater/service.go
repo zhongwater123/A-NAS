@@ -251,7 +251,8 @@ func (s *Service) check(ctx context.Context, state *State, takePush bool) error 
 	}
 	candidate, err := s.candidate(ctx)
 	if err != nil {
-		return err
+		s.checkFailed(state, &Problem{Code: ProblemInstall, Detail: err.Error()})
+		return nil
 	}
 	newer := false
 	if candidate != "" && !slices.Contains(state.Rejected, candidate) {
