@@ -148,7 +148,11 @@ func (d *DB) Update(ctx context.Context, apply func(*Tx) error) error {
 // WithVenusCatalogArchive serializes catalog installation and staging cleanup
 // across Store instances on the same data volume.
 func (d *DB) WithVenusCatalogArchive(ctx context.Context, load func()) error {
-	return d.Update(ctx, func(tx *Tx) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A canceled caller must not release the lock while files are being copied.
+	return d.Update(context.WithoutCancel(ctx), func(tx *Tx) error {
 		// Start the SQLite write transaction before touching the filesystem.
 		if _, err := tx.tx.ExecContext(ctx, `UPDATE venus_requests SET project_id = project_id WHERE 0`); err != nil {
 			return err
