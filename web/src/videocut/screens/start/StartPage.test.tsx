@@ -415,7 +415,7 @@ describe("the start page", () => {
       await waitFor(() => expect(removalSent).toBe(true));
       await userEvent.click(screen.getByRole("button", { name: "关闭" }));
       if (opened === "deleted") {
-        await userEvent.click(screen.getByRole("button", { name: old.name }));
+        await userEvent.click(await screen.findByRole("button", { name: old.name }));
         expect(await screen.findByRole("checkbox", { name: "勾选 old.mov" })).toBeChecked();
       } else {
         drop([video("new.mov")]);
