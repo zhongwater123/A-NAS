@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
-import type { MediaLibraryInput } from "../api.generated";
+import type { MediaLibraryInput, MediaPlayback } from "../api.generated";
 import { session } from "../test/fixtures";
 import { entry, filesHandlers, folder, sharedSpace, space } from "../test/handlers/files";
 import { type MediaOptions, mediaHandlers, mediaHome, mediaLibrary, playback } from "../test/handlers/media";
@@ -1072,6 +1072,202 @@ describe("MediaCenter", () => {
     await user.click(within(choices).getByRole("option", { name: "全部媒体库" }));
     await waitFor(() => expect(lastList()?.has("library")).toBe(false));
     expect(within(player).getByRole("button", { name: "媒体库：全部媒体库，切换到家庭影院" })).toBeTruthy();
+  });
+
+  it.each(["late old source", "late old error", "current episode error"] as const)(
+    "keeps the selected episode when a variant returns out of order (%s)",
+    async (outcome) => {
+      const chapter = (number: number): Episode => ({
+        id: "video:blossoms-" + number,
+        season: 1,
+        episode: number,
+        title: "第 " + number + " 集",
+        addedAt: film.addedAt,
+        artwork: art,
+        duration: 2700,
+      });
+      const first = chapter(1);
+      const second = chapter(2);
+      const videoDetail = (episode: Episode, overrides: Partial<VideoDetail> = {}) =>
+        detail({ ...film, ...episode, type: "episode", showId: show.id, showTitle: show.title }, overrides);
+      const showDetail: ShowDetail = {
+        ...show,
+        collections: [],
+        next: first,
+        seasonList: [{ number: 1, episodes: [first, second] }],
+      };
+      const a = "/api/v1/media/videos/video%3Ablossoms-1";
+      const b = "/api/v1/media/videos/video%3Ablossoms-2";
+      const qualities: MediaPlayback["qualities"] = ["original", "720p", "480p"];
+      const playbackReads = vi.spyOn(await import("./api"), "getPlayback");
+      const variant = vi.fn();
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      serve([library], {
+        videos: [
+          videoDetail(first, {
+            nextId: second.id,
+            audio: [
+              { index: 0, label: "英语", codec: "AAC", default: true },
+              { index: 1, label: "国语", codec: "AAC", default: false },
+            ],
+          }),
+          videoDetail(second),
+        ],
+        shows: [showDetail],
+      });
+      server.use(
+        http.get("/api/v1/media/videos/{videoId}/playback", async ({ params, query, response }) => {
+          if (params.videoId === second.id) {
+            if (outcome === "current episode error") return response(423).json(apiError("media_busy"));
+            return response(200).json(playback(b + "/file"));
+          }
+          const quality = query.get("quality");
+          const audio = query.get("audio");
+          if (quality === "original" && audio === "-1") {
+            return response(200).json(playback(a + "/file", { qualities }));
+          }
+          variant(params.videoId, quality, audio);
+          await held;
+          if (outcome === "late old error") return response(404).json(apiError("not_found"));
+          return response(200).json(
+            playback(a + "/stream?mode=transcode&audio=0&quality=720p", {
+              mode: "transcode",
+              quality: "720p",
+              qualities,
+            }),
+          );
+        }),
+      );
+      const user = userEvent.setup();
+      render(<MediaCenter userId="user:admin" isAdmin />);
+      try {
+        await user.click(
+          within(await screen.findByRole("region", { name: "最近添加" })).getByRole("button", { name: "打开繁花" }),
+        );
+        await user.click(await screen.findByRole("button", { name: "播放 S1 · E1" }));
+        const player = await screen.findByRole("dialog", { name: "播放 繁花" });
+        const media = player.querySelector("video")!;
+        expect(media.getAttribute("src")).toBe(a + "/file");
+        await user.click(within(player).getByRole("button", { name: "播放设置" }));
+        if (outcome === "late old error") {
+          await user.click(within(player).getByRole("menuitem", { name: /音轨/ }));
+          await user.click(within(player).getByRole("menuitemradio", { name: "国语" }));
+          await waitFor(() => expect(variant).toHaveBeenCalledExactlyOnceWith(first.id, "original", "1"));
+        } else {
+          await user.click(within(player).getByRole("menuitem", { name: /画质/ }));
+          await user.click(within(player).getByRole("menuitemradio", { name: /720p/ }));
+          await waitFor(() => expect(variant).toHaveBeenCalledExactlyOnceWith(first.id, "720p", "0"));
+        }
+
+        await user.click(within(player).getByRole("button", { name: "下一集" }));
+        const currentError = "设备正在为其他人转码，请稍后再试。";
+        if (outcome === "current episode error") {
+          expect(await within(player).findByRole("alert")).toHaveTextContent(currentError);
+        } else {
+          expect(await within(player).findByText("S1 · E2")).toBeVisible();
+          expect(media.getAttribute("src")).toBe(b + "/file");
+        }
+        const acceptedSource = media.getAttribute("src");
+        await act(async () => {
+          release();
+          await playbackReads.mock.results[1]?.value.catch(() => undefined);
+        });
+
+        if (outcome === "current episode error") {
+          expect(within(player).getByRole("alert")).toHaveTextContent(currentError);
+        } else {
+          expect(within(player).getByText("S1 · E2")).toBeVisible();
+          expect(within(player).queryByRole("alert")).toBeNull();
+        }
+        expect(media.getAttribute("src")).toBe(acceptedSource);
+        expect(playbackReads.mock.calls.map(([id]) => id)).toEqual([first.id, first.id, second.id]);
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it.each(["accepted", "rejected"] as const)("keeps the latest same-episode variant when it is %s", async (outcome) => {
+    const episode = detail(film, {
+      audio: [
+        { index: 0, label: "英语", codec: "AAC", default: true },
+        { index: 1, label: "国语", codec: "AAC", default: false },
+      ],
+    });
+    const source = "/api/v1/media/videos/video%3Aheat";
+    const qualities: MediaPlayback["qualities"] = ["original", "720p", "480p"];
+    const chosen = vi.fn();
+    const playbackReads = vi.spyOn(await import("./api"), "getPlayback");
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    serve([library], { videos: [episode] });
+    server.use(
+      http.get("/api/v1/media/videos/{videoId}/playback", async ({ params, query, response }) => {
+        const quality = query.get("quality");
+        if (quality === "original") return response(200).json(playback(source + "/file", { qualities, audio: 1 }));
+        chosen(params.videoId, quality, query.get("audio"));
+        if (quality === "720p") {
+          await held;
+        } else if (outcome === "rejected") {
+          return response(423).json(apiError("media_busy"));
+        }
+        const variant = quality === "720p" ? "720p" : "480p";
+        return response(200).json(
+          playback(source + "/stream?mode=transcode&audio=1&quality=" + variant, {
+            mode: "transcode",
+            quality: variant,
+            qualities,
+            audio: 1,
+          }),
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    render(<Player request={{ videoId: episode.id }} onClose={vi.fn()} onNavigate={vi.fn()} onSaved={vi.fn()} />);
+    try {
+      const player = await screen.findByRole("dialog", { name: "播放 盗火线" });
+      const media = player.querySelector("video")!;
+      media.currentTime = 95;
+      const settings = within(player).getByRole("button", { name: "播放设置" });
+      await user.click(settings);
+      await user.click(within(player).getByRole("menuitem", { name: /倍速/ }));
+      await user.click(within(player).getByRole("menuitemradio", { name: "1.5×" }));
+      for (const quality of [/720p/, /480p/]) {
+        await user.click(settings);
+        await user.click(within(player).getByRole("menuitem", { name: /画质/ }));
+        await user.click(within(player).getByRole("menuitemradio", { name: quality }));
+        await waitFor(() => expect(chosen).toHaveBeenLastCalledWith(episode.id, quality.source, "1"));
+      }
+
+      const newest = source + "/stream?mode=transcode&audio=1&quality=480p&start=95.000";
+      const currentError = "设备正在为其他人转码，请稍后再试。";
+      if (outcome === "accepted") await waitFor(() => expect(media.getAttribute("src")).toBe(newest));
+      else expect(await within(player).findByRole("alert")).toHaveTextContent(currentError);
+      await act(async () => {
+        release();
+        await playbackReads.mock.results[1]?.value;
+      });
+
+      if (outcome === "accepted") {
+        expect(media.getAttribute("src")).toBe(newest);
+        expect(media.playbackRate).toBe(1.5);
+        expect(within(player).queryByRole("alert")).toBeNull();
+      } else {
+        expect(within(player).getByRole("alert")).toHaveTextContent(currentError);
+        expect(media.getAttribute("src")).toBe(source + "/file");
+      }
+      expect(chosen.mock.calls).toEqual([
+        [episode.id, "720p", "1"],
+        [episode.id, "480p", "1"],
+      ]);
+    } finally {
+      release();
+    }
   });
 
   it("plays what a converted stream already holds and restarts it once after quick skips", async () => {
