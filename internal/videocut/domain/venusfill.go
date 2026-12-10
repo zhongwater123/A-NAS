@@ -152,6 +152,23 @@ func (in VenusFillInput) take(clip venusClip, length float64) (from, to, speed f
 
 func venusRound3(t float64) float64 { return math.Round(t*1000) / 1000 }
 
+// VenusEnough is ErrVenusTooFew where the catalog's clips last less than
+// half the film, or there are none (素材不足). It reads the music, the
+// catalog, its cards and the videos' lengths alone, none of what the
+// planning answers, so a job asks it before planning (#952 a: 素材不足 came
+// after a round of VNAS planning, some 45 seconds).
+func VenusEnough(in VenusFillInput) error {
+	clips, _ := venusClips(in)
+	total := 0.0
+	for _, clip := range clips {
+		total += clip.end - clip.start
+	}
+	if len(clips) == 0 || total < in.Music.Span.Seconds()/2 {
+		return fmt.Errorf("%w: %.1f s of clips for a film of %.1f s", ErrVenusTooFew, total, in.Music.Span.Seconds())
+	}
+	return nil
+}
+
 // VenusFill fills the film's slots (决策 4). Each picture takes, for its
 // slots, the first clips of its order not used yet that keep a video to at
 // most three shots in a row: the beats the planning listed, the other beats
@@ -164,15 +181,11 @@ func venusRound3(t float64) float64 { return math.Round(t*1000) / 1000 }
 // itself. A starred video left out takes the place of the last shot not
 // starred of the picture nearest it in shooting order (author's default).
 func VenusFill(in VenusFillInput) (VenusFilled, error) {
+	if err := VenusEnough(in); err != nil {
+		return VenusFilled{}, err
+	}
 	clips, byBeat := venusClips(in)
-	total := 0.0
-	for _, clip := range clips {
-		total += clip.end - clip.start
-	}
 	slots := in.Music.Slots()
-	if len(clips) == 0 || total < in.Music.Span.Seconds()/2 {
-		return VenusFilled{}, fmt.Errorf("%w: %.1f s of clips for a film of %.1f s", ErrVenusTooFew, total, in.Music.Span.Seconds())
-	}
 	filled := VenusFilled{FewAssets: len(clips)*2 < slots, Clips: len(clips)}
 	owners := in.owners()
 	used := map[string]bool{}

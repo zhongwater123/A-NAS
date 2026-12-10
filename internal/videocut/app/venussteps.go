@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
+	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
@@ -35,6 +36,11 @@ func (s *Store) venusSteps() []step {
 		{name: StepVenusSong, key: s.venusSongKey, do: s.venusSongStep,
 			load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.venusSong) }},
 		{name: StepOutline, plan: 1, key: func(_ context.Context, run *jobRun) (string, error) {
+			// 素材不足 is known before the planning is asked (#952 a): failed
+			// here, in the key, no round of VNAS is spent on it.
+			if err := domain.VenusEnough(venusMaterial(run)); err != nil {
+				return "", failVenusAs(VenusStepGenerate, VenusTooFewAssets, "%v", err)
+			}
 			return digest(run.keys["catalog"], run.settings.Ask, fmt.Sprint(run.settings.Chronological), run.keys[StepVenusSong],
 				venusPromptVersion), nil
 		}, do: s.pick, load: func(run *jobRun, b []byte) error { run.picked = b; return nil }},

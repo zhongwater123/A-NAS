@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
@@ -33,13 +34,38 @@ type VenusSegmenter func(text string) []VenusWord
 var venusNameStop = map[string]bool{"画面": true, "镜头": true, "视频": true, "场景": true, "背景": true, "前景": true}
 
 // venusNoun reports whether w is a noun a part may be named by: a noun or a
-// place word, with a letter in it, not a stop word.
+// place word, with a letter in it, not a stop word. Not a person's name (nr,
+// nrt, nrfg) nor a morpheme (ng): the segmenter takes 卡顿 and 卡其 for
+// names, and 色 alone for a morpheme (#952 P2-8).
 func venusNoun(w VenusWord) bool {
 	text := strings.TrimSpace(w.Text)
-	if text == "" || venusNameStop[text] || !strings.HasPrefix(w.Pos, "n") && w.Pos != "s" {
+	if text == "" || venusNameStop[text] || !strings.HasPrefix(w.Pos, "n") && w.Pos != "s" ||
+		strings.HasPrefix(w.Pos, "nr") || w.Pos == "ng" {
 		return false
 	}
 	return strings.ContainsFunc(text, unicode.IsLetter)
+}
+
+// venusNouns are the nouns of one description, in order. A noun of one
+// character right after another noun is the end of that one: the segmenter
+// cuts 门票卡 into 门票 and 卡, and a part was named 卡 (#952 P2-8).
+func venusNouns(text string, segment VenusSegmenter) []string {
+	var nouns []string
+	after := false // the word before was a noun, now the last of nouns
+	for _, w := range segment(text) {
+		if !venusNoun(w) {
+			after = false
+			continue
+		}
+		word := strings.TrimSpace(w.Text)
+		if after && utf8.RuneCountInString(word) == 1 {
+			nouns[len(nouns)-1] += word
+		} else {
+			nouns = append(nouns, word)
+		}
+		after = true
+	}
+	return nouns
 }
 
 // VenusBeatWhats are what each beat of the cards shows, by beat id, from
@@ -71,11 +97,7 @@ func venusMostNoun(texts []string, segment VenusSegmenter) (string, bool) {
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
-		for _, w := range segment(text) {
-			if !venusNoun(w) {
-				continue
-			}
-			word := strings.TrimSpace(w.Text)
+		for _, word := range venusNouns(text, segment) {
 			if counts[word] == 0 {
 				order = append(order, word)
 			}

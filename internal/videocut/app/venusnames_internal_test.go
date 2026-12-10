@@ -33,6 +33,22 @@ func TestTheSegmenterFindsTheNouns(t *testing.T) {
 	}
 }
 
+// #952 P2-8 with the real segmenter: descriptions of cards (公交卡, 门票卡,
+// 会员卡) named their part 卡, the one word they all have once cut.
+func TestTheRealSegmenterNamesNoPartByACharacter(t *testing.T) {
+	segment, err := venusSegmenter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	music := domain.VenusMusic{Parts: []domain.VenusMusicPart{{}}}
+	whats := map[string]string{"a/1": "一张公交卡放在桌上", "a/2": "手里拿着门票卡", "a/3": "钱包里的信用卡和会员卡"}
+	shots := []domain.VenusShot{{Part: 1, Beat: "a/1"}, {Part: 1, Beat: "a/2"}, {Part: 1, Beat: "a/3"}}
+	got := domain.VenusPartLabels(music, shots, whats, segment)
+	if len(got) != 1 || got[0] == "卡" {
+		t.Fatalf("labels %v", got)
+	}
+}
+
 // The worst a film's names cost: 200 videos of 20 cards of 4 beats, each
 // described in 45 characters (G6; the PR states what it measures).
 func BenchmarkNamingTheWorstFilm(b *testing.B) {

@@ -77,3 +77,37 @@ func TestPartsAreNamedByTheirMostOftenNoun(t *testing.T) {
 		t.Fatalf("tag of no descriptions %q", tag)
 	}
 }
+
+// tagged cuts "门票/n 卡/n" into words with their parts of speech.
+func tagged(text string) []domain.VenusWord {
+	var words []domain.VenusWord
+	for w := range strings.FieldsSeq(text) {
+		word, pos, _ := strings.Cut(w, "/")
+		words = append(words, domain.VenusWord{Text: word, Pos: pos})
+	}
+	return words
+}
+
+// #952 P2-8: a portrait film's first part was named 卡, the segmenter
+// cutting 门票卡 into 门票 and 卡. One character after a noun ends that
+// noun; names and morphemes name nothing.
+func TestAPartIsNotNamedByACharacterCutOffANoun(t *testing.T) {
+	in := fillInput(t, 20, 20, 20)
+	describe(t, in, "v1-0", "门票/n 卡/n 在/p 桌上/s", "手/n 拿/v 门票/n 卡/n")
+	describe(t, in, "v2-0", "卡顿/nrt 的/uj 卡其/nr 色/ng", "卡顿/nrt 色/ng")
+	whats := domain.VenusBeatWhats(in.Cards)
+	shots := []domain.VenusShot{
+		{Part: 1, Beat: "v1-0/1"}, {Part: 1, Beat: "v1-0/2"},
+		{Part: 2, Beat: "v2-0/1"}, {Part: 2, Beat: "v2-0/2"},
+	}
+	got := domain.VenusPartLabels(in.Music, shots, whats, tagged)
+	if want := []string{"门票卡", "段落 2"}; !slices.Equal(got, want) {
+		t.Fatalf("labels %v, want %v", got, want)
+	}
+	// 海 alone is still a name: it follows no noun.
+	describe(t, in, "v3-0", "人/n 在/p 海/n 里/f", "海/n")
+	shots = []domain.VenusShot{{Part: 1, Beat: "v3-0/1"}, {Part: 1, Beat: "v3-0/2"}}
+	if got := domain.VenusPartLabels(in.Music, shots, domain.VenusBeatWhats(in.Cards), tagged); got[0] != "海" {
+		t.Fatalf("labels %v, want 海 first", got)
+	}
+}
