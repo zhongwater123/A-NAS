@@ -14,7 +14,7 @@ import {
   Waypoints,
   X,
 } from "lucide-react";
-import { ReactNode, useCallback, useEffect, useEffectEvent, useState } from "react";
+import { ReactNode, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { AppJob, CatalogApp, InstallPlan, installApp, readPlan, uninstallApp } from "./api";
@@ -39,6 +39,18 @@ interface SheetProps {
   onClose: () => void;
 }
 
+// The list has a server start time, not a request ID. A same-second or
+// older record cannot establish a newer job; never compare it to this browser's clock.
+function observedInstallStage(app: CatalogApp, previousStart?: string) {
+  const job = app.job;
+  if (job?.appId !== app.id || job.action !== "install") return;
+  const start = Date.parse(job.startedAt);
+  if (!Number.isFinite(start) || (previousStart !== undefined && !(start > Date.parse(previousStart)))) return;
+  if (job.state === "running" && app.state === "installing") return "running";
+  if (job.state === "succeeded" && app.state === "installed") return "done";
+  if (job.state === "failed" && (app.state === "available" || app.state === "failed")) return "failed";
+}
+
 // Plan → confirm → progress → result, in one sheet. Once the install is
 // submitted, the stage follows the app's state from the server, so closing
 // the sheet never stops the install.
@@ -51,6 +63,8 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
   const [planning, setPlanning] = useState(app.state !== "installing");
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<string>();
+  const [missingReceipt, setMissingReceipt] = useState<{ previousStart?: string }>();
+  const mounted = useRef(false);
 
   const fetchPlan = useCallback(
     () =>
@@ -71,19 +85,36 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
   const planOnOpen = useEffectEvent(() => {
     if (!submitted) void fetchPlan();
   });
-  useEffect(() => planOnOpen(), []);
+  useEffect(() => {
+    mounted.current = true;
+    planOnOpen();
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const confirm = async () => {
-    if (!plan) return;
+    if (!plan || submitting || missingReceipt) return;
+    const previousStart = app.job?.startedAt;
     setSubmitting(true);
     setFailure(undefined);
+    let received = false;
     try {
-      setStarted(await installApp(app.id, plan.digest));
+      const job = await installApp(app.id, plan.digest);
+      received = true;
+      setStarted(job);
       setSubmitted(true);
       await onChanged();
     } catch (error) {
-      setFailure(describeError(error));
-      if (error instanceof APIError && error.code === "plan_changed") void loadPlan();
+      if (!received && error instanceof APIError && error.status === 0 && error.code === "network_error") {
+        if (mounted.current) {
+          setMissingReceipt({ previousStart });
+          void onChanged();
+        }
+      } else {
+        setFailure(describeError(error));
+        if (error instanceof APIError && error.code === "plan_changed") void loadPlan();
+      }
     } finally {
       setSubmitting(false);
     }
@@ -91,14 +122,23 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
   const retry = () => {
     setSubmitted(false);
     setStarted(undefined);
+    setMissingReceipt(undefined);
     setFailure(undefined);
     void loadPlan();
   };
 
   // One layer for every stage, so focus and the open animation carry over.
   const failed = installFailed(app) && (!started || app.job?.startedAt === started.startedAt);
-  const stage = !submitted ? "plan" : app.state === "installed" ? "done" : failed ? "failed" : "running";
-  const labels = { plan: "安装计划", running: "安装进度", done: "安装完成", failed: "安装失败" };
+  const observed = missingReceipt && observedInstallStage(app, missingReceipt.previousStart);
+  const submittedStage = app.state === "installed" ? "done" : failed ? "failed" : "running";
+  const stage = missingReceipt ? (observed ?? "unconfirmed") : submitted ? submittedStage : "plan";
+  const labels = {
+    plan: "安装计划",
+    unconfirmed: "安装状态未确认",
+    running: "安装进度",
+    done: "安装完成",
+    failed: "安装失败",
+  };
   return (
     <Layer label={labels[stage]} onDismiss={submitting ? undefined : onClose}>
       {stage === "plan" && (
@@ -116,6 +156,29 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
           }}
           onClose={onClose}
         />
+      )}
+      {stage === "unconfirmed" && (
+        <>
+          <SheetHead app={app} title={labels.unconfirmed} detail={app.title} />
+          <div className={styles.acSheetBody}>
+            <p role="alert">未收到安装回执。请刷新查看应用状态；关闭此面板不会取消已开始的安装。</p>
+          </div>
+          <footer className={styles.acSheetFoot}>
+            <button className={styles.acBtn} onClick={onClose}>
+              关闭
+            </button>
+            <button className={`${styles.acBtn} primary`} onClick={() => void onChanged()}>
+              <RotateCcw />
+              刷新安装状态
+            </button>
+          </footer>
+        </>
+      )}
+      {observed && (
+        <div className={styles.acBannerNote} role="note">
+          <CircleAlert />
+          未收到安装回执，以下是应用的当前状态。
+        </div>
       )}
       {stage === "running" && <Installing app={app} onClose={onClose} />}
       {stage === "done" && <Finished app={app} onClose={onClose} />}
