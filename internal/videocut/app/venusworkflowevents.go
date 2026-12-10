@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
@@ -183,16 +182,12 @@ func (s *Store) recordGenerationEnd(ctx context.Context, tx *db.Tx, row db.Venus
 	return writeWorkflowEvent(ctx, tx, row, name, fields, s.now())
 }
 
-type venusTransferGrant interface {
-	LookupTransfer(ctx context.Context, grantID, assetID string, file photos.FileKey) (*photos.GrantedTransfer, error)
-}
-
-func (s *Store) venusUploadReceipt(ctx context.Context, grantID, assetID string, file db.VenusFileRow) *photos.GrantedTransfer {
+func (s *Store) venusUploadReceipt(ctx context.Context, grantID, assetID string, file db.VenusFileRow) *photoTransferReceipt {
 	transfers, ok := s.grants.(venusTransferGrant)
 	if !ok {
 		return nil
 	}
-	value, err := transfers.LookupTransfer(ctx, grantID, assetID, photos.FileKey{
+	value, err := transfers.LookupTransfer(ctx, grantID, assetID, photoFileKey{
 		Name: file.Name, Size: file.Size, ModifiedMS: file.ModifiedAt.UnixMilli(),
 	})
 	if err != nil {
@@ -201,7 +196,7 @@ func (s *Store) venusUploadReceipt(ctx context.Context, grantID, assetID string,
 	return value
 }
 
-func (s *Store) recordUploadFile(ctx context.Context, tx *db.Tx, project *venusProject, transfer *photos.GrantedTransfer) error {
+func (s *Store) recordUploadFile(ctx context.Context, tx *db.Tx, project *venusProject, transfer *photoTransferReceipt) error {
 	attempt, _, err := tx.LatestVenusEvent(ctx, project.row.ID, "upload.start")
 	if err != nil {
 		return err

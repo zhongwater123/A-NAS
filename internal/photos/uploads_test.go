@@ -767,7 +767,11 @@ func TestAVenusUploadReceiptSurvivesBeforeTheWorkAttachesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer service.Close()
+	t.Cleanup(func() {
+		if err := service.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	owner := granting(alice)
 	for _, scope := range []string{project, "project:other"} {
 		grant, err := service.RegisterGrant(ctx, owner, scope, []string{upload.AssetID})

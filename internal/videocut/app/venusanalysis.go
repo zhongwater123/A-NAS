@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
@@ -108,7 +107,7 @@ func (s *Store) advanceProjectAnalysis(ctx context.Context, files []db.VenusAnal
 
 // finishKnownVenusAnalysis is shared by the sweeper and a job preparing to
 // summarize. Both paths commit the file result and its event together.
-func (s *Store) finishKnownVenusAnalysis(ctx context.Context, files []db.VenusAnalysingFile, about map[string]assetState, measured map[string]photos.GrantedAsset) error {
+func (s *Store) finishKnownVenusAnalysis(ctx context.Context, files []db.VenusAnalysingFile, about map[string]assetState, measured map[string]photoGrantedAsset) error {
 	for _, file := range files {
 		asset, ok := about[file.AssetID]
 		ending := ""
@@ -125,7 +124,7 @@ func (s *Store) finishKnownVenusAnalysis(ctx context.Context, files []db.VenusAn
 		if ending == "" {
 			continue
 		}
-		var metrics *photos.MontageAnalysisMetrics
+		var metrics *photoAnalysisMetrics
 		if ok && asset.Available && (file.ObjectID == "" || asset.ObjectID == file.ObjectID) {
 			metrics = s.venusFileMeasurements(ctx, file, measured[file.AssetID].AnalysisMetrics)
 		}
@@ -136,11 +135,7 @@ func (s *Store) finishKnownVenusAnalysis(ctx context.Context, files []db.VenusAn
 	return nil
 }
 
-type venusWindowMeasurements interface {
-	LookupDescriptionWindows(ctx context.Context, grantID, assetID string, windows []photos.DescriptionWindow) ([]photos.GrantedAsset, error)
-}
-
-func (s *Store) venusAnalysisMeasurements(ctx context.Context, job claimed, grantID string) map[string]*photos.MontageAnalysisMetrics {
+func (s *Store) venusAnalysisMeasurements(ctx context.Context, job claimed, grantID string) map[string]*photoAnalysisMetrics {
 	port, ok := s.grants.(venusWindowMeasurements)
 	if !ok {
 		return nil
@@ -165,7 +160,7 @@ func (s *Store) venusAnalysisMeasurements(ctx context.Context, job claimed, gran
 	}
 	type object struct {
 		assets  []string
-		windows []photos.DescriptionWindow
+		windows []photoDescriptionWindow
 	}
 	objects := map[string]*object{}
 	for _, file := range files {
@@ -187,9 +182,9 @@ func (s *Store) venusAnalysisMeasurements(ctx context.Context, job claimed, gran
 		if !slices.Contains(o.assets, file.AssetID) {
 			o.assets = append(o.assets, file.AssetID)
 		}
-		o.windows = append(o.windows, photos.DescriptionWindow{Start: start, End: end})
+		o.windows = append(o.windows, photoDescriptionWindow{Start: start, End: end})
 	}
-	out := map[string]*photos.MontageAnalysisMetrics{}
+	out := map[string]*photoAnalysisMetrics{}
 	for id, o := range objects {
 		for _, assetID := range o.assets {
 			found, err := port.LookupDescriptionWindows(ctx, grantID, assetID, o.windows)
@@ -205,17 +200,13 @@ func (s *Store) venusAnalysisMeasurements(ctx context.Context, job claimed, gran
 	return out
 }
 
-type venusMeasuredGrant interface {
-	LookupMeasured(ctx context.Context, grantID, assetID string, since time.Time) ([]photos.GrantedAsset, error)
-}
-
-func (s *Store) venusFileMeasurements(ctx context.Context, file db.VenusAnalysingFile, fallback *photos.MontageAnalysisMetrics) *photos.MontageAnalysisMetrics {
+func (s *Store) venusFileMeasurements(ctx context.Context, file db.VenusAnalysingFile, fallback *photoAnalysisMetrics) *photoAnalysisMetrics {
 	measured, ok := s.grants.(venusMeasuredGrant)
 	if !ok || file.Started.IsZero() {
 		return fallback
 	}
 	found, err := measured.LookupMeasured(ctx, file.GrantID, file.AssetID, file.Started)
-	if err != nil || len(found) != 1 || found[0].Status != photos.GrantAvailable || found[0].ObjectID != file.ObjectID {
+	if err != nil || len(found) != 1 || !grantAvailable(found[0]) || found[0].ObjectID != file.ObjectID {
 		return fallback
 	}
 	if metrics := found[0].AnalysisMetrics; metrics != nil && metrics.MeasuredSince != nil && metrics.MeasuredSince.Equal(file.Started) {
@@ -224,7 +215,7 @@ func (s *Store) venusFileMeasurements(ctx context.Context, file db.VenusAnalysin
 	return fallback
 }
 
-func (s *Store) endMeasuredVenusAnalysis(ctx context.Context, file db.VenusAnalysingFile, ending string, metrics *photos.MontageAnalysisMetrics) error {
+func (s *Store) endMeasuredVenusAnalysis(ctx context.Context, file db.VenusAnalysingFile, ending string, metrics *photoAnalysisMetrics) error {
 	now := s.now()
 	return s.db.Update(ctx, func(tx *db.Tx) error {
 		changed, err := tx.EndVenusAnalysis(ctx, file.ProjectID, file.FileID, ending, file.Started, now)
@@ -246,7 +237,7 @@ func (s *Store) recordSkippedVenusFile(ctx context.Context, projectID, fileID st
 	})
 }
 
-func recordVenusAnalysisFile(ctx context.Context, tx *db.Tx, projectID, fileID string, skipped, retried bool, now time.Time, metrics *photos.MontageAnalysisMetrics) error {
+func recordVenusAnalysisFile(ctx context.Context, tx *db.Tx, projectID, fileID string, skipped, retried bool, now time.Time, metrics *photoAnalysisMetrics) error {
 	row, err := tx.VenusProjectByID(ctx, projectID)
 	if err != nil {
 		return err

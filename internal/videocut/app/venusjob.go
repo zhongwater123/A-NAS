@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
@@ -50,7 +49,7 @@ const (
 // venusFailure ends a Venus job, failing its project as step and reason.
 type venusFailure struct {
 	step, reason         string
-	analysisMeasurements map[string]*photos.MontageAnalysisMetrics
+	analysisMeasurements map[string]*photoAnalysisMetrics
 	err                  error
 }
 
@@ -176,7 +175,7 @@ func (s *Store) startQueuedVenus(ctx context.Context, tx *db.Tx) error {
 // and leaves its place to the project queued longest. jobID is the job that
 // failed it, "" for none: from the third failure on its last error is logged
 // with the project (PRD M5-3, 并记日志).
-func (s *Store) failVenus(ctx context.Context, tx *db.Tx, projectID, jobID, step, reason string, measured ...map[string]*photos.MontageAnalysisMetrics) error {
+func (s *Store) failVenus(ctx context.Context, tx *db.Tx, projectID, jobID, step, reason string, measured ...map[string]*photoAnalysisMetrics) error {
 	retries, failed, err := tx.FailVenus(ctx, projectID, step, reason)
 	if err != nil {
 		return err
@@ -187,7 +186,8 @@ func (s *Store) failVenus(ctx context.Context, tx *db.Tx, projectID, jobID, step
 			return err
 		}
 		if step == VenusStepAnalysis {
-			run := &jobRun{claimed: claimed{id: jobID, owner: row.Owner, venusProjectID: row.ID}}
+			run := &jobRun{}
+			run.id, run.owner, run.venusProjectID = jobID, row.Owner, row.ID
 			if len(measured) > 0 {
 				run.analysisMeasurements = measured[0]
 			}
