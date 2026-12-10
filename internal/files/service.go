@@ -810,15 +810,27 @@ func (s *Service) reconcileSambaTrash(ctx context.Context, actor accounts.User, 
 	if err != nil {
 		return err
 	}
-	var knownDirectories []string
+	// Try the most recent directory prefixes first: a scan normally
+	// visits a directory together with its contents. Index older ones
+	// rather than walking an ever-growing list for every entry.
+	var recent [4]string
+	recentPrefixes := recent[:0]
+	olderPrefixes := make(map[string]struct{})
 	for _, item := range entries {
-		trashRelative := userRelative + "/" + item.Path
-		if slices.ContainsFunc(knownDirectories, func(prefix string) bool { return strings.HasPrefix(trashRelative, prefix) }) {
+		if hasKnownSambaTrashAncestor(recentPrefixes, olderPrefixes, item.Path) {
 			continue
 		}
+		trashRelative := userRelative + "/" + item.Path
 		if known[trashRelative] {
 			if item.Info.Kind == KindDirectory {
-				knownDirectories = append(knownDirectories, trashRelative+"/")
+				prefix := item.Path + "/"
+				if len(recentPrefixes) < cap(recentPrefixes) {
+					recentPrefixes = append(recentPrefixes, prefix)
+				} else {
+					olderPrefixes[recentPrefixes[0]] = struct{}{}
+					copy(recentPrefixes, recentPrefixes[1:])
+					recentPrefixes[len(recentPrefixes)-1] = prefix
+				}
 			}
 			continue
 		}
@@ -831,6 +843,29 @@ func (s *Service) reconcileSambaTrash(ctx context.Context, actor accounts.User, 
 		}
 	}
 	return nil
+}
+
+// hasKnownSambaTrashAncestor only tests exact slash-terminated prefixes.
+// Scan paths use '/' and their bytes are compared without normalization.
+func hasKnownSambaTrashAncestor(recent []string, older map[string]struct{}, relative string) bool {
+	for _, prefix := range slices.Backward(recent) {
+		if strings.HasPrefix(relative, prefix) {
+			return true
+		}
+	}
+	if len(older) == 0 {
+		return false
+	}
+	for {
+		slash := strings.LastIndexByte(relative, '/')
+		if slash < 0 {
+			return false
+		}
+		if _, ok := older[relative[:slash+1]]; ok {
+			return true
+		}
+		relative = relative[:slash]
+	}
 }
 
 func (s *Service) trashPaths(ctx context.Context, spaceID string) (map[string]bool, error) {
