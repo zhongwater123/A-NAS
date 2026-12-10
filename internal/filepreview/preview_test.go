@@ -324,7 +324,8 @@ func TestPersistentPreviewCorruptionAndUnavailableDiskAreMisses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Render(context.Background(), accounts.User{}, "movie", 320); err != nil {
+	original, err := service.Render(context.Background(), accounts.User{}, "movie", 320)
+	if err != nil {
 		t.Fatal(err)
 	}
 	entries, _ := os.ReadDir(dir)
@@ -343,8 +344,12 @@ func TestPersistentPreviewCorruptionAndUnavailableDiskAreMisses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := restarted.Render(context.Background(), accounts.User{}, "movie", 320); err != nil || worker.calls != 2 {
+	repaired, err := restarted.Render(context.Background(), accounts.User{}, "movie", 320)
+	if err != nil || worker.calls != 2 {
 		t.Fatalf("corrupt cache: calls=%d err=%v", worker.calls, err)
+	}
+	if original.ETag == "" || repaired.ETag != original.ETag || repaired.ContentType != original.ContentType || !bytes.Equal(repaired.Data, original.Data) {
+		t.Fatal("regenerating a corrupt disk entry changed the preview or its ETag")
 	}
 	// A cache directory removed while the service is running only loses caching.
 	if err := os.RemoveAll(dir); err != nil {
@@ -405,5 +410,33 @@ func TestHEIFOverTheLimitIsNotDecoded(t *testing.T) {
 	}
 	if !IsHEIF("IMG_0001.HEIC") || IsHEIF("IMG_0001.JPG") {
 		t.Fatal("HEIF pictures are not recognized by extension")
+	}
+}
+
+// Benchmark a memory miss backed by a real cache file on a warm filesystem.
+// Uncompressed PNGs keep fixture sizes reproducible and image creation untimed.
+func BenchmarkPersistentPreviewLookup(b *testing.B) {
+	for _, side := range []int{128, 512, 1448} {
+		b.Run(fmt.Sprintf("%dpx", side), func(b *testing.B) {
+			var data bytes.Buffer
+			encoder := png.Encoder{CompressionLevel: png.NoCompression}
+			if err := encoder.Encode(&data, image.NewNRGBA(image.Rect(0, 0, side, side))); err != nil {
+				b.Fatal(err)
+			}
+			service, err := NewWithCache(nil, nil, b.TempDir())
+			if err != nil {
+				b.Fatal(err)
+			}
+			key := fmt.Sprintf("%064x", 1)
+			service.disk.put(key, data.Bytes())
+			b.ReportAllocs()
+			b.SetBytes(int64(data.Len()))
+			for b.Loop() {
+				service.cache.Remove(key) // force the persistent path on every iteration
+				if _, ok := service.lookup(key); !ok {
+					b.Fatal("persistent preview missed")
+				}
+			}
+		})
 	}
 }
