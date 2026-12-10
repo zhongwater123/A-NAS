@@ -40,9 +40,9 @@ func (s *Store) arrangeKey(_ context.Context, run *jobRun) (string, error) {
 	return digest(run.keys[StepShots], digest(string(run.planned)), venusFillVersion, aspect, starred), nil
 }
 
-// venusFillInput is what filling reads of a run: the catalog, the videos
-// analysed, the song's music, the outline's cards and the shots planned.
-func venusFillInput(run *jobRun) (domain.VenusFillInput, error) {
+// venusMaterial is what filling reads of a run before the planning: the
+// catalog, the videos analysed and the song's music.
+func venusMaterial(run *jobRun) domain.VenusFillInput {
 	in := domain.VenusFillInput{Music: run.venusSong.Music, Cards: run.catalog.Cards, Catalog: run.catalog.Catalog,
 		Videos: map[string]domain.VenusFillVideo{}}
 	if venus := run.settings.Venus; venus != nil {
@@ -51,6 +51,13 @@ func venusFillInput(run *jobRun) (domain.VenusFillInput, error) {
 	for _, video := range run.analysis.Videos {
 		in.Videos[video.AssetID] = domain.VenusFillVideo{Duration: video.Duration, Width: video.Width, Height: video.Height, TakenAt: video.TakenAt}
 	}
+	return in
+}
+
+// venusFillInput is what filling reads of a run: venusMaterial, the
+// outline's cards and the shots planned.
+func venusFillInput(run *jobRun) (domain.VenusFillInput, error) {
+	in := venusMaterial(run)
 	var planned struct {
 		Answer struct {
 			Parts []struct {

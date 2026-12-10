@@ -3,13 +3,16 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/atomicfile"
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
@@ -83,10 +86,34 @@ func (s *Store) VenusFrame(ctx context.Context, owner, id, assetID string, ms in
 		return nil, err
 	}
 	name := frameName(assetID, ms)
-	if frame, err := readKeptFrame(s.root, id, name); err == nil {
+	if frame, err := readKeptFrame(s.root, id, name, s.now()); err == nil {
 		return frame, nil
 	}
-	var frame []byte
+	frame, kept, err := s.takeVenusFrame(ctx, id, name, grantID, assetID, object, ms)
+	if errors.Is(err, domain.ErrGrantRevoked) {
+		return nil, domain.ErrNotFound
+	}
+	if err == nil && !kept {
+		// Kept with the place given back: the next request takes a frame
+		// meanwhile (#963 review).
+		s.keepVenusFrame(ctx, id, name, frame)
+	}
+	return frame, err
+}
+
+// takeVenusFrame takes the frame VenusFrame names, holding one of the
+// places to take frames in. The place is held before any video is opened, so
+// that requests waiting for one hold no files (#963 review); one kept
+// meanwhile is read instead (kept).
+func (s *Store) takeVenusFrame(ctx context.Context, id, name, grantID, assetID, object string, ms int64) (frame []byte, kept bool, err error) {
+	release, err := s.holdThumbnail(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	if frame, err := readKeptFrame(s.root, id, name, s.now()); err == nil {
+		return frame, true, nil
+	}
 	if proxy, perr := s.proxies.Open(ctx, id, assetID, object); perr == nil {
 		// A frame the proxy cannot give, as past its last, the original does.
 		frame, _ = s.frameFrom(ctx, proxy, ms)
@@ -95,17 +122,51 @@ func (s *Store) VenusFrame(ctx context.Context, owner, id, assetID string, ms in
 	if frame == nil {
 		frame, err = s.frameOf(ctx, grantID, assetID, object, ms)
 	}
-	if errors.Is(err, domain.ErrGrantRevoked) {
-		return nil, domain.ErrNotFound
-	}
-	if err != nil {
-		return nil, err
+	return frame, false, err
+}
+
+// keepVenusFrame keeps project id's frame as name, within venusFramesBudget,
+// and lets it go again should the project have been deleted while it was
+// taken: its proxy directory was removed then, and is not to be left
+// behind (#963 review), as a proxy made meanwhile is not.
+func (s *Store) keepVenusFrame(ctx context.Context, id, name string, frame []byte) {
+	// Within the volume's reserve, as every writer: past it the frame is
+	// answered and not kept (#963 review).
+	if ok, err := s.admits(s.root, int64(len(frame))); err != nil || !ok {
+		return
 	}
 	if err := keepFrame(s.root, id, name, frame); err != nil {
-		s.logger.Warn("a Venus frame could not be kept", "project", id, "asset", assetID, "error", err)
+		s.logger.Warn("a Venus frame could not be kept", "project", id, "error", err)
+		return
 	}
-	return frame, nil
+	// Looked at past the request's own end: a page gone meanwhile still
+	// leaves no frames of a project deleted (#963 review).
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := s.db.VenusProjectByID(ctx, id); errors.Is(err, db.ErrNotFound) {
+		s.removeProxies(id)
+		return
+	}
+	if err := trimFrames(s.root, id, venusFramesBudget); err != nil {
+		s.logger.Warn("a Venus project's kept frames could not be trimmed", "project", id, "error", err)
+	}
 }
+
+// holdThumbnail waits for one of MaxThumbnails places to take a frame in,
+// answering what gives it back.
+func (s *Store) holdThumbnail(ctx context.Context) (func(), error) {
+	select {
+	case s.thumbnails <- struct{}{}:
+		return func() { <-s.thumbnails }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// venusFramesBudget is how many bytes of frames a project keeps: past it,
+// those used least recently go, down to three quarters of it (#963 review).
+// Thumbnails are some 20 KB, so some 3000 of them.
+const venusFramesBudget = 64 << 20
 
 // framesDir holds the frames taken of a project's videos, in its proxy
 // directory: removed with it (removeProxies), and kept by the sweep of
@@ -120,45 +181,81 @@ func frameName(assetID string, ms int64) string {
 }
 
 // readKeptFrame reads the frame kept as name of project projectID, through an
-// os.Root on its proxy directory, which keeps the name inside it.
-func readKeptFrame(root, projectID, name string) ([]byte, error) {
+// os.Root on its proxy directory, which keeps the name inside it, and notes
+// it used now: the frames used least recently go first (trimFrames).
+func readKeptFrame(root, projectID, name string, now time.Time) ([]byte, error) {
 	dir, err := os.OpenRoot(proxyDir(root, projectID))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = dir.Close() }()
-	return dir.ReadFile(filepath.Join(framesDir, name))
+	frame, err := dir.ReadFile(filepath.Join(framesDir, name))
+	if err == nil {
+		_ = dir.Chtimes(filepath.Join(framesDir, name), now, now)
+	}
+	return frame, err
 }
 
-// keepFrame keeps frame as name of project projectID: written beside, under
-// a name of this writer's alone, then renamed, so that a reader never sees
-// part of one, and two requests keeping the same instant at once never
-// write the same file (#963 review).
-func keepFrame(root, projectID, name string, frame []byte) error {
-	if err := os.MkdirAll(filepath.Join(proxyDir(root, projectID), framesDir), 0o750); err != nil {
-		return err
-	}
-	dir, err := os.OpenRoot(proxyDir(root, projectID))
+// trimFrames removes project projectID's kept frames used least recently
+// while they come to more than budget bytes, down to three quarters of it.
+// Frames being written (atomicfile.IsTemporary) are left be.
+func trimFrames(root, projectID string, budget int64) error {
+	dir, err := os.OpenRoot(filepath.Join(proxyDir(root, projectID), framesDir))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	partial := filepath.Join(framesDir, "."+name+"."+rand.Text()+".part")
-	file, err := dir.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(frame)
-	if closed := file.Close(); err == nil {
-		err = closed
+	type kept struct {
+		name string
+		size int64
+		used time.Time
 	}
-	if err == nil {
-		err = dir.Rename(partial, filepath.Join(framesDir, name))
+	var frames []kept
+	var total int64
+	for _, entry := range entries {
+		if atomicfile.IsTemporary(entry.Name()) || !entry.Type().IsRegular() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue // gone meanwhile
+		}
+		frames = append(frames, kept{entry.Name(), info.Size(), info.ModTime()})
+		total += info.Size()
 	}
-	if err != nil {
-		_ = dir.Remove(partial)
+	if total <= budget {
+		return nil
 	}
-	return err
+	slices.SortFunc(frames, func(a, b kept) int { return a.used.Compare(b.used) })
+	for _, frame := range frames {
+		if total <= budget*3/4 {
+			break
+		}
+		if err := dir.Remove(frame.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		total -= frame.size
+	}
+	return nil
+}
+
+// keepFrame keeps frame as name of project projectID, as a cache file
+// (atomicfile.WriteCache): written beside under a name of its own, then
+// renamed, so that a reader never sees part of one, and two requests keeping
+// the same instant at once never write the same file (#963 review).
+func keepFrame(root, projectID, name string, frame []byte) error {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name {
+		return fmt.Errorf("frame name %q: %w", name, domain.ErrInvalid)
+	}
+	dir := filepath.Join(proxyDir(root, projectID), framesDir)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	return atomicfile.WriteCache(filepath.Join(dir, name), frame, 0o640)
 }
 
 // VenusProxy opens the preview proxy of owner's project id's video assetID
@@ -247,14 +344,8 @@ func (s *Store) frameOf(ctx context.Context, grantID, assetID, object string, ms
 
 // frameFrom is a frame of the video in file at ms milliseconds, a JPEG whose
 // longer side is thumbnailEdge, taken by the FFmpeg Worker while the member
-// waits: MaxThumbnails at once.
+// waits. The caller holds a place (holdThumbnail): MaxThumbnails at once.
 func (s *Store) frameFrom(ctx context.Context, file *os.File, ms int64) ([]byte, error) {
-	select {
-	case s.thumbnails <- struct{}{}:
-		defer func() { <-s.thumbnails }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 	var frame []byte
 	request := ffmpegworker.FramesRequest{Times: []float64{float64(ms) / 1000}, Format: ffmpegworker.FormatJPEG,
 		LongEdge: thumbnailEdge, Quality: thumbnailQuality}

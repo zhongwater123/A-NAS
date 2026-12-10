@@ -1,8 +1,9 @@
 // 按天概览 (M3-3): the files by the day they were shot, each day's first
 // frames side by side. A file or a whole day is selected or not (去掉的段不上传),
-// at most five are starred (a star selects its file), and 横拍 or 竖拍 puts
-// that kind first in each day. Every change is saved as it is made
-// (useSelection). Hovering a frame half a second plays the file, muted.
+// one at least (至少保留1段), at most five are starred (a star selects its
+// file), and 横拍 or 竖拍 puts that kind first in each day. Every change is
+// saved as it is made (useSelection). Hovering a frame half a second plays
+// the file, muted.
 import { useEffect, useRef, useState } from "react";
 
 import type { Project } from "../../api/client";
@@ -62,14 +63,34 @@ export function DayOverview({ work }: { work: Project }) {
     if (orientation) counts[orientation] += 1;
   }
   const stars = work.files.filter((file) => file.starred).length;
+  const selected = work.files.filter((file) => file.selected).length;
 
   const save = (changes: SelectionChange[]) => selection.change(changes);
-  const star = (file: ProjectFile) => {
-    if (!file.starred && stars >= MAX_STARS) return toast(messages.tooManyStars);
-    // The server selects a file it stars, and unstars one left out (星标自动勾选).
-    void save([{ fileId: file.id, starred: !file.starred }]);
+  // A file or a day selected or left out. Leaving out the last files
+  // selected is refused (PRD A.3): the page says 至少保留1段 and nothing
+  // changes.
+  const setSelected = (list: ProjectFile[], on: boolean) => {
+    const changing = list.filter((file) => file.selected !== on);
+    if (changing.length === 0) return;
+    if (!on && changing.length >= selected) return toast(messages.keepOne);
+    void save(changing.map((file) => ({ fileId: file.id, selected: on })));
   };
-  const toggle = (orientation: Orientation) => setFirst((now) => (now === orientation ? undefined : orientation));
+  const star = (file: ProjectFile) => {
+    const starring = !file.starred;
+    if (starring && stars >= MAX_STARS) return toast(messages.tooManyStars);
+    // The server selects a file it stars, and unstars one left out (星标自动勾选).
+    // N is counted in the project as saved: two stars clicked before the
+    // list is read again are 1/5 and 2/5 (#980 review).
+    void save([{ fileId: file.id, starred: starring }]).then((saved) => {
+      if (!saved) return;
+      toast(starring ? messages.starred(saved.files.filter((f) => f.starred).length) : messages.unstarred);
+    });
+  };
+  const toggle = (orientation: Orientation) => {
+    const next = first === orientation ? undefined : orientation;
+    if (next) toast(messages.firstInEachDay[next]);
+    setFirst(next);
+  };
 
   return (
     <section className={styles.overview} aria-label={messages.overviewLabel}>
@@ -96,7 +117,7 @@ export function DayOverview({ work }: { work: Project }) {
                 checked={chosen > 0 && chosen === choosable.length}
                 mixed={chosen > 0 && chosen < choosable.length}
                 disabled={!editable || choosable.length === 0}
-                onChange={(on) => void save(choosable.map((file) => ({ fileId: file.id, selected: on })))}
+                onChange={(on) => setSelected(choosable, on)}
               />
               <span>{dayLabel(day)}</span>
               <span className={styles.muted}>
@@ -113,14 +134,18 @@ export function DayOverview({ work }: { work: Project }) {
                   missing={notHere.has(file)}
                   dimmed={first !== undefined && orientationOf(file) !== first}
                   editable={editable}
-                  onSelect={() => void save([{ fileId: file.id, selected: !file.selected }])}
+                  onSelect={() => setSelected([file], !file.selected)}
                   onStar={() => star(file)}
                   onRetry={(key) =>
                     void files.retry(key).then((ok) => {
-                      if (!ok) toast(messages.unreadable(file.name));
+                      if (!ok) toast(messages.retryStillFailed(1));
                     })
                   }
-                  onSkip={() => void files.skip(file.id, files.entryOf(file)?.key)}
+                  onSkip={() =>
+                    void files.skip(file.id, files.entryOf(file)?.key).then((done) => {
+                      if (done === "skipped") toast(messages.skippedFiles(1));
+                    })
+                  }
                 />
               ))}
             </div>

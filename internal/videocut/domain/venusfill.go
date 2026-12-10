@@ -154,6 +154,27 @@ func (in VenusFillInput) take(clip venusClip, length float64) (from, to, speed f
 
 func venusRound3(t float64) float64 { return math.Round(t*1000) / 1000 }
 
+// VenusEnough is ErrVenusTooFew where the catalog's clips last less than
+// half the film, or there are none (素材不足). It reads the music, the
+// catalog, its cards and the videos' lengths alone, none of what the
+// planning answers, so a job asks it before planning (#952 a: 素材不足 came
+// after a round of VNAS planning, some 45 seconds).
+func VenusEnough(in VenusFillInput) error {
+	clips, _ := venusClips(in)
+	return venusEnough(clips, in.Music)
+}
+
+func venusEnough(clips []venusClip, music VenusMusic) error {
+	total := 0.0
+	for _, clip := range clips {
+		total += clip.end - clip.start
+	}
+	if len(clips) == 0 || total < music.Span.Seconds()/2 {
+		return fmt.Errorf("%w: %.1f s of clips for a film of %.1f s", ErrVenusTooFew, total, music.Span.Seconds())
+	}
+	return nil
+}
+
 // VenusFill fills the film's slots (决策 4). Each picture takes, for its
 // slots, the first clips of its order not used yet that keep a video to at
 // most three shots in a row: the beats the planning listed, the other beats
@@ -167,14 +188,10 @@ func venusRound3(t float64) float64 { return math.Round(t*1000) / 1000 }
 // starred of the picture nearest it in shooting order (author's default).
 func VenusFill(in VenusFillInput) (VenusFilled, error) {
 	clips, byBeat := venusClips(in)
-	total := 0.0
-	for _, clip := range clips {
-		total += clip.end - clip.start
+	if err := venusEnough(clips, in.Music); err != nil {
+		return VenusFilled{}, err
 	}
 	slots := in.Music.Slots()
-	if len(clips) == 0 || total < in.Music.Span.Seconds()/2 {
-		return VenusFilled{}, fmt.Errorf("%w: %.1f s of clips for a film of %.1f s", ErrVenusTooFew, total, in.Music.Span.Seconds())
-	}
 	filled := VenusFilled{FewAssets: len(clips)*2 < slots, Clips: len(clips)}
 	owners := in.owners()
 	used := map[string]bool{}
@@ -767,9 +784,8 @@ const venusSummaryMax = 500
 // Summarize gives each part the planning's sentence on it (summaries, in
 // order), where it has one; a part without keeps none.
 func (t *VenusTimeline) Summarize(summaries []string) {
-	for i := range t.Parts {
-		if i < len(summaries) {
-			t.Parts[i].Summary = string([]rune(summaries[i])[:min(len([]rune(summaries[i])), venusSummaryMax)])
-		}
+	for i := range min(len(t.Parts), len(summaries)) {
+		runes := []rune(summaries[i])
+		t.Parts[i].Summary = string(runes[:min(len(runes), venusSummaryMax)])
 	}
 }

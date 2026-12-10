@@ -84,6 +84,7 @@
 - [2026-10-28：保存快照保留设置后，后台仍按旧策略删除快照](2026-10-28-snapshot-retention-policy-race.md)
 - [2026-10-28：本机屏幕播放屏保时占用约 1.4 个核](2026-10-28-screensaver-video-cpu.md)
 - [2026-11-30：Web 恢复回收站文件后，已连接的 Windows SMB 会话仍读到旧目录](2026-11-30-smb-directory-cache-after-web-restore.md)
+- [2026-12-08：成片页切镜时丢掉预载画面](2026-12-08-videocut-preview-seeks.md)
 
 
 ## 状态

@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../../test/resizeObserver";
 import { http, server } from "../../../test/server";
 import type { Timeline } from "../../api/client";
-import { CutProvider, createCutStore } from "../../app/cutStore";
-import { PictureWait, SLOWEST } from "../../app/player";
+import { CutProvider, createCutStore, select } from "../../app/cutStore";
+import { FilmPlayer, PictureWait, SLOWEST } from "../../app/player";
 import { keys } from "../../app/works";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
@@ -63,11 +63,7 @@ function found<T>(value: T | null | undefined, what: string): T {
 const song = () => found(document.querySelector("audio"), "song");
 const pictures = () => Array.from(document.querySelectorAll("video"));
 const front = () => found(document.querySelector<HTMLVideoElement>('video[data-front="true"]'), "picture in front");
-const back = () =>
-  found(
-    pictures().find((picture) => picture !== front()),
-    "picture behind",
-  );
+const back = () => found(document.querySelector<HTMLVideoElement>('video[data-next="true"]'), "picture behind");
 const card = (slot: number) => screen.getByRole("button", { name: messages.shot(slot) });
 const playhead = () => screen.getByRole("status", { name: messages.playhead });
 const shotTrack = () => screen.getByRole("region", { name: messages.shotTrack });
@@ -94,6 +90,27 @@ function load(video: HTMLVideoElement, ok = true) {
     if (ok) loaded.set(video, HTMLMediaElement.HAVE_ENOUGH_DATA);
     video.dispatchEvent(new Event(ok ? "loadeddata" : "error"));
   });
+}
+
+function previewPool(parts: number[], overrides: Partial<Timeline["shots"][number]>[] = []) {
+  const store = createCutStore();
+  const player = new FilmPlayer(store);
+  const videos = Array.from({ length: 6 }, () => document.createElement("video"));
+  const audio = document.createElement("audio");
+  const close = player.attach(audio, ...videos);
+  const timeline = fake.timeline(workId);
+  const shots = parts.map((part, i) => ({
+    ...timeline.shots[i],
+    part,
+    assetId: `asset-${i}`,
+    start: i,
+    end: i + 1,
+    ...overrides[i],
+  }));
+  const assets = shots.map(({ assetId }) => ({ ...fake.assetsOf(workId)[0], assetId, proxy: "ready" as const }));
+  player.setProxies(assets);
+  player.setFilm({ workId, shots, duration: parts.length, songFrom: 0 });
+  return { player, videos, audio, store, assets, close };
 }
 
 // openFilm opens the film page; wait is how long a shot may show no frame
@@ -136,6 +153,7 @@ describe("the player (M6-1)", () => {
     // list said its proxy is made.
     const [first, second] = pictures();
     expect(front()).toBe(first);
+    for (const picture of [first, second]) expect(picture.preload).toBe("auto");
     expect(first.getAttribute("src")).toMatch(/\/proxy$/);
     expect(second.getAttribute("src")).toMatch(/\/proxy(\?prefetch=1)?$/);
 
@@ -466,6 +484,250 @@ describe("the player (M6-1)", () => {
     expect(seeks(next)).toEqual([from + 0.5]);
   });
 
+  it("clicks a prepared shot without seeking away its decoded frame (#952 P0-2)", async () => {
+    await openFilm();
+    const next = back();
+    load(next);
+    const seeks = watchTimes();
+    await userEvent.click(card(2));
+    expect(front()).toBe(next);
+    expect(seeks(next)).toEqual([]);
+  });
+
+  it("keeps both proxy sources on a jump to another moment of the video behind (#952)", async () => {
+    const shots = fake.timeline(workId).shots;
+    // A, B, B, A: jump from shot 1 to 3. Both needed videos are already here.
+    shots[1].assetId = "b";
+    shots[2].assetId = "b";
+    shots[2].from = 12;
+    shots[2].to = 14;
+    await openFilm();
+    const a = front();
+    const b = back();
+    load(a);
+    load(b);
+    const setSource = vi.spyOn(HTMLMediaElement.prototype, "src", "set");
+    const seeks = watchTimes();
+    await showPart("主歌");
+    expect(front()).toBe(b);
+    expect(back()).toBe(a);
+    expect(seeks(b)).toEqual([12]);
+    expect(setSource).not.toHaveBeenCalled();
+  });
+
+  it("returns to an idle proxy even after another pair of sources took the active positions (#952)", async () => {
+    const shots = fake.timeline(workId).shots;
+    shots[1].assetId = "b";
+    shots[2].assetId = "c";
+    shots[3].assetId = "d";
+    vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockReturnValue(HTMLMediaElement.NETWORK_IDLE);
+    await openFilm();
+    const original = front();
+    load(original);
+    load(back());
+
+    await showPart("主歌");
+    expect(front()).not.toBe(original);
+    expect(original).toHaveAttribute("src");
+
+    await userEvent.click(card(3));
+    await showPart("前奏");
+    expect(front()).toBe(original);
+  });
+
+  it("does not seek a decoded frame at the same proxy time when changing shots", async () => {
+    const shots = fake.timeline(workId).shots;
+    shots[2].from = shots[0].from;
+    await openFilm();
+    const watched = front();
+    load(watched);
+    const seeks = watchTimes();
+
+    await showPart("主歌");
+    expect(front()).toBe(watched);
+    expect(seeks(watched)).toEqual([]);
+    expect(screen.queryByText(messages.pictureLoading)).toBeNull();
+  });
+
+  it("returns to the retained copy that shows the wanted frame, without a seek", () => {
+    const { player, videos, store, close } = previewPool(
+      [1, 1, 1, 1, 1],
+      [{ from: 0 }, { assetId: "asset-0", from: 0.5 }, {}, {}, { assetId: "asset-0", from: 0.5 }],
+    );
+    load(videos[player.getView().front]);
+    const ready = videos[player.getView().next];
+    load(ready);
+    store.set({ playhead: 2 });
+    const seeks = watchTimes();
+
+    store.set({ playhead: 4 });
+    expect(videos[player.getView().front]).toBe(ready);
+    expect(seeks(ready)).toEqual([]);
+    expect(player.getView().picture).toBe(true);
+    close();
+  });
+
+  it("keeps a decoded foreground proxy through a quick paused return while it is still loading (#952)", () => {
+    const { player, videos, store, close } = previewPool([1, 1, 2, 2]);
+    const original = videos[player.getView().front];
+    load(original);
+    vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
+      return this === original ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
+    });
+    const sources = vi.spyOn(HTMLMediaElement.prototype, "src", "set");
+
+    store.set({ playhead: 2 });
+    expect(original).toHaveAttribute("src");
+    store.set({ playhead: 0 });
+    expect(videos[player.getView().front]).toBe(original);
+    expect(sources.mock.contexts).not.toContain(original);
+    close();
+  });
+
+  it("retries a failed idle prefetch when promoted to the foreground (#952)", () => {
+    const { player, videos, store, close } = previewPool([1, 1, 1]);
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+    const staged = found(
+      videos.find(
+        (video) =>
+          video.getAttribute("src")?.endsWith("/proxy") &&
+          video !== videos[player.getView().front] &&
+          video !== videos[player.getView().next],
+      ),
+      "staged proxy",
+    );
+    const url = staged.getAttribute("src");
+    load(staged, false);
+
+    store.set({ playhead: 2 });
+    expect(videos[player.getView().front]).toBe(staged);
+    expect(staged.getAttribute("src")).toBe(`${url}?retry=1`);
+    close();
+  });
+
+  it("takes the prepared next picture even when the outgoing one is at the same source time", () => {
+    const { player, videos, store, close } = previewPool(
+      [1, 1],
+      [
+        { from: 0, to: 1 },
+        { assetId: "asset-0", from: 1, to: 2 },
+      ],
+    );
+    const current = videos[player.getView().front];
+    const next = videos[player.getView().next];
+    current.currentTime = next.currentTime;
+    load(current);
+    load(next);
+
+    store.set({ playhead: 1 });
+    expect(videos[player.getView().front]).toBe(next);
+    close();
+  });
+
+  it("retries a failed idle prefetch once when it becomes the next shot", () => {
+    const { player, videos, store, close } = previewPool([1, 1, 1]);
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+    const staged = found(
+      videos.find((video) => video.src.endsWith("/asset-2/proxy")),
+      "staged proxy",
+    );
+    const url = staged.getAttribute("src");
+    load(staged, false);
+
+    store.set({ playhead: 1 });
+    expect(videos[player.getView().next]).toBe(staged);
+    expect(staged.getAttribute("src")).toBe(`${url}?retry=1`);
+    load(staged, false);
+    store.set({ playhead: 1.25 });
+    expect(staged.getAttribute("src")).toBe(`${url}?retry=1`);
+    close();
+  });
+
+  it.each(["pending", "failed", "ready"] as const)(
+    "warms ready shots after the %s next proxy's failed request is idle",
+    (proxy) => {
+      const { player, videos, assets, close } = previewPool([1, 1, 1]);
+      const next = videos[player.getView().next];
+      let loading = true;
+      vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
+        return this === next && loading ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
+      });
+      player.setProxies(assets.map((asset, i) => (i === 1 ? { ...asset, proxy } : asset)));
+      load(videos[player.getView().front]);
+      expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(false);
+      loading = false;
+      load(next, false);
+      expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(true);
+      close();
+    },
+  );
+
+  it("warms another ready shot in the current part as soon as playback is paused (#955)", () => {
+    const { player, videos, close } = previewPool([1, 1, 1]);
+    const hasThirdProxy = () => videos.some((video) => video.src.endsWith("/asset-2/proxy"));
+
+    player.play();
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+    expect(player.getView().playing).toBe(true);
+    expect(hasThirdProxy()).toBe(false);
+
+    player.pause();
+
+    expect(hasThirdProxy()).toBe(true);
+    close();
+  });
+
+  it("does not warm the previous part when the song crosses a part boundary before pausing (#955)", () => {
+    const { player, videos, audio, store, close } = previewPool([1, 1, 1, 2]);
+
+    player.play();
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+    // The clock advanced without a timeupdate or animation frame yet.
+    audio.currentTime = 3;
+    player.pause();
+
+    expect(store.get().activePart).toBe(2);
+    expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(false);
+    close();
+  });
+
+  it("resumes warming ready shots when the playhead is released at the same time", () => {
+    const { player, videos, store, close } = previewPool([1, 1, 1]);
+    store.set({ dragging: true });
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+    expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(false);
+
+    store.set({ dragging: false });
+    expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(true);
+    close();
+  });
+
+  it("makes room for the new part's prefetch when the retained pool is full (#952)", () => {
+    const setSource = found(Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")?.set, "setter");
+    vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (
+      this: HTMLMediaElement,
+      url: string,
+    ) {
+      loaded.delete(this);
+      setSource.call(this, url);
+    });
+    const { player, videos, store, close } = previewPool([1, 1, 1, 1, 1, 1, 2, 2, 2]);
+    const pictureFor = (index: number) =>
+      videos.find((video) => video.getAttribute("src")?.endsWith(`/asset-${index}/proxy`));
+    for (let shot = 0; shot < 6; shot++) load(found(pictureFor(shot), `proxy ${shot}`));
+
+    store.set({ playhead: 6 });
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+    expect(pictureFor(8)).toBeDefined();
+    close();
+  });
+
   it("keeps the frame it shows through a seek, and plays from where it is paused without one (#846 review)", async () => {
     await openFilm();
     for (const picture of pictures()) load(picture);
@@ -521,6 +783,9 @@ describe("the player (M6-1)", () => {
   it("waits for another shot of the same video, and says it failed when its seek never ends (#919 review)", async () => {
     // The film's shots are all of one video (a.mp4): 主歌's first shot has
     // the address the picture in front has, at another time.
+    const shot = fake.timeline(workId).shots[2];
+    shot.from = 1.25;
+    shot.to = 3.25;
     await openFilm(400);
     for (const picture of pictures()) load(picture);
     // As Chromium does: setting currentTime drops readyState to
@@ -540,7 +805,7 @@ describe("the player (M6-1)", () => {
     // The frame on screen is the shot before's: 加载中, then after the wait it failed.
     await showPart("主歌");
     expect(front().getAttribute("src")).toBe(address);
-    expect(front().currentTime).toBe(fake.timeline(workId).shots[2].from);
+    expect(front().currentTime).toBe(shot.from);
     expect(within(player).getByText(messages.pictureLoading)).toBeInTheDocument();
     expect(await within(player).findByText(messages.pictureFailed)).toBeInTheDocument();
 
@@ -573,7 +838,7 @@ describe("the player (M6-1)", () => {
     await openFilm();
     await userEvent.click(screen.getByRole("button", { name: messages.play }));
     const media = [song(), ...pictures()];
-    expect(media.every((element) => element.hasAttribute("src"))).toBe(true);
+    expect([song(), front(), back()].every((element) => element.hasAttribute("src"))).toBe(true);
     expect(playing.has(song())).toBe(true);
 
     await userEvent.click(screen.getByRole("button", { name: messages.back }));
@@ -653,6 +918,23 @@ describe("the player (M6-1)", () => {
       before.shots.find((shot) => shot.slot === slots[1])?.beat,
     );
     expect(card(first)).toHaveAttribute("aria-pressed", "false");
+
+    // A release the card locks under has no click after it: the next press
+    // and click of the member's selects (#963 review).
+    const revision = fake.timeline(workId).revision;
+    // The first drag settled: the card is free and stands where it lies.
+    await waitFor(() => expect(card(first)).toBeEnabled());
+    await waitFor(() => expect(card(first).style.transform).toBe(""));
+    fireEvent.pointerDown(card(first), { clientX: 10, pointerId: 12, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 300, pointerId: 12 });
+    fireEvent.pointerUp(window, { clientX: 300, pointerId: 12 });
+    await waitFor(() => expect(fake.timeline(workId).revision).toBeGreaterThan(revision));
+    await waitFor(() => expect(card(first)).not.toHaveAttribute("data-lifted"));
+    await waitFor(() => expect(card(first)).toBeEnabled());
+    fireEvent.pointerDown(card(first), { clientX: 10, pointerId: 13, button: 0 });
+    fireEvent.pointerUp(window, { clientX: 10, pointerId: 13 });
+    fireEvent.click(card(first));
+    expect(card(first)).toHaveAttribute("aria-pressed", "true");
   });
 
   it("drops a card drag the track goes or locks under, moving nothing (#963 review)", async () => {
@@ -678,6 +960,28 @@ describe("the player (M6-1)", () => {
     expect(card(1)).not.toHaveAttribute("data-lifted");
     fireEvent.pointerUp(window, { clientX: 300, pointerId: 8 });
     act(() => cutStore.set({ mode: "ready" }));
+    // The browser cancels the gesture past another card: nothing moves, and
+    // the next click is the member's.
+    fireEvent.pointerDown(card(1), { clientX: 10, pointerId: 10, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 300, pointerId: 10 });
+    fireEvent.pointerCancel(window, { pointerId: 10 });
+    expect(card(1)).not.toHaveAttribute("data-lifted");
+    fireEvent.click(card(1));
+    expect(cutStore.get().selectedSlot).toBe(1);
+    act(() => cutStore.set(select(null)));
+    // The film plays into the next part under a drag: it is dropped.
+    fireEvent.pointerDown(card(1), { clientX: 10, pointerId: 11, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 300, pointerId: 11 });
+    act(() => cutStore.set({ activePart: 2 }));
+    fireEvent.pointerUp(window, { clientX: 300, pointerId: 11 });
+    act(() => cutStore.set({ activePart: 1 }));
+    // Another tab changes the film under a drag: the shots held are not the
+    // ones there now, and it is dropped.
+    fireEvent.pointerDown(card(1), { clientX: 10, pointerId: 14, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 300, pointerId: 14 });
+    act(() => client.setQueryData(keys.timeline(workId), { ...fake.timeline(workId), revision: before + 1 }));
+    await waitFor(() => expect(card(1)).not.toHaveAttribute("data-lifted"));
+    fireEvent.pointerUp(window, { clientX: 300, pointerId: 14 });
     // The member leaves the page holding a card, and lets go after.
     fireEvent.pointerDown(card(1), { clientX: 10, pointerId: 9, button: 0 });
     fireEvent.pointerMove(window, { clientX: 300, pointerId: 9 });
@@ -960,6 +1264,21 @@ describe("the shot track (M6-2)", () => {
     fireEvent.pointerDown(knob, { clientX: 260, pointerId: 2 });
     expect(playhead()).toHaveTextContent(/^0:03\.9$/);
     expect(within(shotTrack()).getByText("前奏", { ignore: "script, style, button" })).toBeInTheDocument();
+  });
+
+  it("puts the playhead where a card is clicked, and leaves it when the click takes the selection off", async () => {
+    await openFilm();
+    // jsdom lays nothing out: every card is 100 px wide from 0.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      () => ({ left: 0, right: 100, width: 100, x: 0, top: 0, bottom: 96, height: 96, y: 0 }) as DOMRect,
+    );
+    // Slot 2 is 2–4 s: its middle is 3 s.
+    fireEvent.click(card(2), { clientX: 50, detail: 1 });
+    expect(card(2)).toHaveAttribute("aria-pressed", "true");
+    expect(playhead()).toHaveTextContent(/^0:03\.0$/);
+    fireEvent.click(card(2), { clientX: 90, detail: 1 });
+    expect(card(2)).toHaveAttribute("aria-pressed", "false");
+    expect(playhead()).toHaveTextContent(/^0:03\.0$/);
   });
 
   it("keeps the current card in sight: playing, a card clicked, the playhead dragged", async () => {

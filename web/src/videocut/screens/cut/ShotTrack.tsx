@@ -70,7 +70,12 @@ export function ShotTrack({ workId }: { workId: string }) {
   useFootageHost(workId);
   const footage = useLocalFootage();
   const row = useFollowPlaying(timeline?.shots);
-  const cardDrag = useCardDrag(row, locked, (slot, to) => editor.moveShot(slot, to));
+  // A drag holds the shots it began on: a part turning, or the timeline read
+  // again (changed in another tab), drops it, so that its release never moves
+  // another shot (#963 review).
+  const cardDrag = useCardDrag(row, locked, `${activePart}@${timeline?.revision}`, (slot, to) =>
+    editor.moveShot(slot, to),
+  );
   // The drag going on, ended when the track goes (the film made again) or the
   // film starts exporting under it: neither lets go of the pointer, and
   // dragging left true would keep the next drag from pausing the film.
@@ -149,125 +154,124 @@ export function ShotTrack({ workId }: { workId: string }) {
           {part.summary}
         </p>
       )}
-      <div className={styles.body}>
-        <div ref={row} className={styles.cards} onPointerDown={press}>
-          {shots.map((shot) => (
-            <div
-              key={shot.slot}
-              className={styles.column}
-              style={{ flexGrow: shot.end - shot.start }}
-              data-slot={shot.slot}
-            >
-              <div className={styles.band} data-drag>
-                {/* The film's whole seconds, so the member can tell which second a
+      <div ref={row} className={styles.cards} onPointerDown={press}>
+        {shots.map((shot) => (
+          <div
+            key={shot.slot}
+            className={styles.column}
+            style={{ flexGrow: shot.end - shot.start }}
+            data-slot={shot.slot}
+          >
+            <div className={styles.band} data-drag>
+              {/* The film's whole seconds, so the member can tell which second a
                     moment is (the time code under the player says it only for the playhead). */}
-                {seconds(shot.start, shot.end).map((second) => (
+              {seconds(shot.start, shot.end).map((second) => (
+                <span
+                  key={`s${second}`}
+                  className={styles.second}
+                  style={{ left: `${((second - shot.start) / (shot.end - shot.start)) * 100}%` }}
+                >
+                  {clock(second)}
+                </span>
+              ))}
+              {beats
+                ?.filter((beat) => beat >= shot.start && beat < shot.end)
+                .map((beat) => (
                   <span
-                    key={`s${second}`}
-                    className={styles.second}
-                    style={{ left: `${((second - shot.start) / (shot.end - shot.start)) * 100}%` }}
-                  >
-                    {clock(second)}
-                  </span>
+                    key={beat}
+                    className={styles.tick}
+                    data-beat={beat}
+                    style={{ left: `${((beat - shot.start) / (shot.end - shot.start)) * 100}%` }}
+                  />
                 ))}
-                {beats
-                  ?.filter((beat) => beat >= shot.start && beat < shot.end)
-                  .map((beat) => (
-                    <span
-                      key={beat}
-                      className={styles.tick}
-                      data-beat={beat}
-                      style={{ left: `${((beat - shot.start) / (shot.end - shot.start)) * 100}%` }}
-                    />
-                  ))}
-              </div>
-              <button
-                type="button"
-                className={styles.card}
-                // An assistant's result dropped on the card replaces its shot
-                // (M8-2), around the frame the search hit.
-                onDragOver={(event) => {
-                  if (locked || !carriesCandidate(event.dataTransfer)) return;
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "copy";
-                }}
-                onDrop={(event) => {
-                  const dropped = droppedCandidate(event.dataTransfer);
-                  if (locked || !dropped) return;
-                  event.preventDefault();
-                  void editor
-                    .replace(shot.slot, dropped.beat, dropped.at)
-                    // Only a search result dropped is a result taken, of the reply that showed it.
-                    .then(
-                      (made) =>
-                        made &&
-                        dropped.reply !== undefined &&
-                        trackPick(workId, dropped.reply, dropped.beat, shot.slot),
-                    );
-                }}
-                aria-label={messages.shot(shot.slot)}
-                aria-pressed={selected === shot.slot}
-                disabled={locked}
-                data-lifted={cardDrag.lifted === shot.slot || undefined}
-                style={cardDrag.styleOf(shot.slot)}
-                onPointerDown={(event) => cardDrag.press(event, shot.slot)}
-                // The space bar on a card plays and pauses, as anywhere on the
-                // page, and does not click it (app/shortcuts.ts; the product
-                // manager's decision of 12-04).
-                // A click also puts the playhead where it lands in the card, so
-                // the player shows that moment, not the shot's first frame
-                // (useFollowSelection leaves a playhead already in the shot).
-                onClick={(event) => {
-                  if (cardDrag.swallowClick()) return;
-                  const box = event.currentTarget.getBoundingClientRect();
-                  const into =
-                    event.detail > 0 && box.width > 0
-                      ? Math.min(Math.max((event.clientX - box.left) / box.width, 0), 1)
-                      : 0;
-                  store.set({
-                    ...select(selected === shot.slot ? null : shot.slot),
-                    ...(into > 0
-                      ? {
-                          playhead: Math.min(shot.start + into * (shot.end - shot.start), part.end - SHORT_OF_END),
-                          placed: true,
-                        }
-                      : {}),
-                  });
-                }}
-              >
-                <img
-                  className={styles.frame}
-                  src={frameURL(workId, shot.assetId, shot.from)}
-                  alt=""
-                  loading="lazy"
-                  draggable={false}
-                />
-                <span className={styles.index}>{shot.slot}</span>
-                <span className={styles.length}>{duration(shot.end - shot.start)}</span>
-              </button>
-              {/* A video from this computer on its way to the slot (M7-4): 上传中,
+            </div>
+            <button
+              type="button"
+              className={styles.card}
+              // An assistant's result dropped on the card replaces its shot
+              // (M8-2), around the frame the search hit.
+              onDragOver={(event) => {
+                if (locked || !carriesCandidate(event.dataTransfer)) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+              }}
+              onDrop={(event) => {
+                const dropped = droppedCandidate(event.dataTransfer);
+                if (locked || !dropped) return;
+                event.preventDefault();
+                void editor
+                  .replace(shot.slot, dropped.beat, dropped.at)
+                  // Only a search result dropped is a result taken, of the reply that showed it.
+                  .then(
+                    (made) =>
+                      made && dropped.reply !== undefined && trackPick(workId, dropped.reply, dropped.beat, shot.slot),
+                  );
+              }}
+              aria-label={messages.shot(shot.slot)}
+              aria-pressed={selected === shot.slot}
+              disabled={locked}
+              data-lifted={cardDrag.lifted === shot.slot || undefined}
+              style={cardDrag.styleOf(shot.slot)}
+              onPointerDown={(event) => cardDrag.press(event, shot.slot)}
+              // The space bar on a card plays and pauses, as anywhere on the
+              // page, and does not click it (app/shortcuts.ts; the product
+              // manager's decision of 12-04).
+              // A click selecting the card also puts the playhead where it
+              // lands in the card, so the player shows that moment, not the
+              // shot's first frame (useFollowSelection leaves a playhead
+              // already in the shot; the user's ask of 12-08). One taking the
+              // selection off moves nothing.
+              onClick={(event) => {
+                if (cardDrag.swallowClick()) return;
+                const deselect = selected === shot.slot;
+                const box = event.currentTarget.getBoundingClientRect();
+                const into =
+                  !deselect && event.detail > 0 && box.width > 0
+                    ? Math.min(Math.max((event.clientX - box.left) / box.width, 0), 1)
+                    : 0;
+                store.set({
+                  ...select(deselect ? null : shot.slot),
+                  ...(into > 0
+                    ? {
+                        playhead: Math.min(shot.start + into * (shot.end - shot.start), part.end - SHORT_OF_END),
+                        placed: true,
+                      }
+                    : {}),
+                });
+              }}
+            >
+              <img
+                className={styles.frame}
+                src={frameURL(workId, shot.assetId, shot.from)}
+                alt=""
+                loading="lazy"
+                draggable={false}
+              />
+              <span className={styles.index}>{shot.slot}</span>
+              <span className={styles.length}>{duration(shot.end - shot.start)}</span>
+            </button>
+            {/* A video from this computer on its way to the slot (M7-4): 上传中,
                 then 分析中, over the shot it keeps meanwhile, and × to give up
                 (the prototype's .clip .up). */}
-              {footage.waiting[shot.slot] && (
-                <>
-                  <span className={styles.waiting}>
-                    {footage.waiting[shot.slot] === "uploading" ? messages.shotUploading : messages.shotAnalysing}
-                  </span>
-                  <button
-                    type="button"
-                    className={styles.cancelWaiting}
-                    aria-label={messages.cancelUpload(shot.slot)}
-                    title={messages.cancelUpload(shot.slot)}
-                    onClick={() => footage.cancel(shot.slot)}
-                  >
-                    ×
-                  </button>
-                </>
-              )}
-              <Playhead shot={shot} last={shot.slot === lastSlot} />
-            </div>
-          ))}
-        </div>
+            {footage.waiting[shot.slot] && (
+              <>
+                <span className={styles.waiting}>
+                  {footage.waiting[shot.slot] === "uploading" ? messages.shotUploading : messages.shotAnalysing}
+                </span>
+                <button
+                  type="button"
+                  className={styles.cancelWaiting}
+                  aria-label={messages.cancelUpload(shot.slot)}
+                  title={messages.cancelUpload(shot.slot)}
+                  onClick={() => footage.cancel(shot.slot)}
+                >
+                  ×
+                </button>
+              </>
+            )}
+            <Playhead shot={shot} last={shot.slot === lastSlot} />
+          </div>
+        ))}
       </div>
     </section>
   );
@@ -330,23 +334,28 @@ const shiftOf = (drag: CardDrag, slot: number): number => {
 // with a spring as it passes them; let go, it springs into its new place,
 // and the timeline the edit answers takes over where the cards then stand.
 // An edit refused springs it all back. A drag going on when the track goes
-// (the member left the page) or the track locks (the film exports) is
-// dropped: its listeners go and no edit is made (#963 review).
+// (the member left the page), the track locks (the film exports), the
+// track turns to another part (the film played into it) or the browser
+// cancels the gesture is dropped: its listeners go and no edit is made
+// (#963 review).
 function useCardDrag(
   row: RefObject<HTMLDivElement | null>,
   locked: boolean,
+  shots: string,
   move: (slot: number, to: number) => Promise<boolean>,
 ) {
   const [drag, setDrag] = useState<CardDrag | null>(null);
   const swallow = useRef(false);
   // drop ends the drag going on without moving anything; null when none is.
   const drop = useRef<(() => void) | null>(null);
-  useEffect(() => () => drop.current?.(), []);
-  useEffect(() => {
-    if (locked) drop.current?.();
-  }, [locked]);
+  // The shots changing, the track locking, or the track going drops it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what changes is what drops it
+  useEffect(() => () => drop.current?.(), [shots, locked]);
 
   const press = (event: ReactPointerEvent<HTMLButtonElement>, slot: number) => {
+    // A press of its own ends what the last release held back: a click the
+    // release never had (the card locked meanwhile) swallows no later one.
+    swallow.current = false;
     if (locked || drag || event.button !== 0) return;
     const card = event.currentTarget;
     const x0 = event.clientX;
@@ -356,7 +365,10 @@ function useCardDrag(
       drop.current = null;
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+    }
+    function onCancel(cancelled: PointerEvent) {
+      if (cancelled.pointerId === pointer) drop.current?.();
     }
     function onMove(moved: PointerEvent) {
       if (moved.pointerId !== pointer) return;
@@ -398,7 +410,7 @@ function useCardDrag(
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointercancel", onCancel);
   };
 
   const styleOf = (slot: number): CSSProperties | undefined => {

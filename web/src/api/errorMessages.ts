@@ -133,7 +133,7 @@ const domains = {
     assets_unavailable: "有内容不能加入作品：不是视频、在回收站，或你看不到它",
     conflict: "这次请求和上一次不同，请重试",
     song_too_large: "歌曲超过 100 MiB",
-    song_length: "歌曲时长要在 30 秒到 8 分钟之间",
+    song_length: "歌曲要在30秒到8分钟之间",
     song_not_ready: "这首歌还没分析完",
     not_audio: "这个文件不是音频",
     media_unavailable: "媒体服务暂不可用，请稍后重试",

@@ -32,7 +32,7 @@ async function answer(run: () => Response | Promise<Response>): Promise<Response
     return await run();
   } catch (error) {
     if (error instanceof FakeError) {
-      return HttpResponse.json({ error: { code: error.code, message: error.code } }, { status: error.status });
+      return HttpResponse.json({ error: { code: error.code, message: error.message } }, { status: error.status });
     }
     throw error;
   }
@@ -170,9 +170,11 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects/{projectId}/song/import", ({ params, query, response }) =>
       answer(() => {
         const name = query.get("name") ?? "导入的歌";
-        return response(200).json(
-          fake.chooseSong(params.projectId, { source: "imported", id: `song:${name}`, title: name }),
-        );
+        // The server names the song by its file without the extension, both
+        // trimmed (venusSongTitle, #952 P2-9).
+        const file = name.trim();
+        const title = file.replace(/\.(mp3|m4a|wav|flac)$/i, "").trim() || file;
+        return response(200).json(fake.chooseSong(params.projectId, { source: "imported", id: `song:${name}`, title }));
       }),
     ),
     http.get("/api/v1/videocut/projects/{projectId}/song/audio", ({ params }) =>

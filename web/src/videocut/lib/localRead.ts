@@ -100,17 +100,55 @@ function loadMediaInfo(): Promise<MediaInfo<"object">> {
   return loading;
 }
 
+/**
+ * The browser could not read the file this time (NotReadableError and the
+ * like), as opposed to a file read whole that is no video. Its cause is what
+ * the browser said: mediainfo.js turns an error whose message is not its own
+ * property, as a DOMException's is not, into "Unknown error"
+ * (unknownToError), so the read wraps it before the library sees it.
+ */
+export class UnreadableError extends Error {
+  override name = "UnreadableError";
+}
+
+// A file the browser could not read for a moment, as one being copied,
+// moved, held by another program or on a network drive, is read again after
+// these waits before it counts as 读取失败 (#952 P2-13).
+const READ_AGAIN_AFTER = [500, 2_000];
+
 /** The file's metadata; it rejects when the file is not a video the library can read. */
 export async function readMetadata(file: File): Promise<Metadata> {
   const reader = await loadMediaInfo();
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await analyze(reader, file);
+    } catch (error) {
+      const wait = READ_AGAIN_AFTER[attempt];
+      if (!(error instanceof UnreadableError) || wait === undefined) throw error;
+      // Waiting out of mediainfo's queue, so the other files' reads go on;
+      // the wait still holds this file's place among the reads of the
+      // import (localImport reads 4 at once), so 4 files unreadable at once
+      // hold the others up to 2.5 s (#980 review).
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
+async function analyze(reader: MediaInfo<"object">, file: File): Promise<Metadata> {
+  const readChunk = async (size: number, offset: number) => {
+    try {
+      return new Uint8Array(await file.slice(offset, offset + size).arrayBuffer());
+    } catch (cause) {
+      const said = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
+      throw new UnreadableError(`${file.name} could not be read: ${said}`, { cause });
+    }
+  };
   // One file at a time per instance: the queue's four readers take turns
-  // on it, each read being only the parts the library asks for.
-  const result = await queued(() =>
-    reader.analyzeData(
-      file.size,
-      async (size, offset) => new Uint8Array(await file.slice(offset, offset + size).arrayBuffer()),
-    ),
-  );
+  // on it, each read being only the parts the library asks for. Keep it so:
+  // mediainfo.js 0.3.9's analyzeData, refused while another analysis runs,
+  // clears isAnalyzing all the same, and two analyses then share one parser
+  // (#952 P2-13).
+  const result = await queued(() => reader.analyzeData(file.size, readChunk));
   const tracks = result.media?.track ?? [];
   const general = tracks.find((track) => track["@type"] === "General") as Tracks["general"] | undefined;
   const video = tracks.find((track) => track["@type"] === "Video") as Tracks["video"] | undefined;

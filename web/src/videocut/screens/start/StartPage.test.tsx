@@ -284,7 +284,7 @@ describe("the start page", () => {
     Object.defineProperty(huge, "size", { value: 5 * 1024 ** 3 });
     const many = Array.from({ length: 204 }, (_, i) => video(`${i}.mp4`));
     drop([...many.slice(0, 100), huge, video("x.mkv"), video("y.mkv"), ...many.slice(100)]);
-    expect(await screen.findByText("跳过1个超过4GiB的文件")).toBeInTheDocument();
+    expect(await screen.findByText("跳过1个超过4 GB的文件")).toBeInTheDocument();
     expect(screen.getByText("跳过2个不支持的文件")).toBeInTheDocument();
     expect(screen.getByText("已取前200段")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "导入" })).getByText("200段")).toBeInTheDocument();
@@ -343,6 +343,17 @@ describe("the start page", () => {
     expect(await screen.findByText("已删除")).toBeInTheDocument();
     await waitFor(() => expect(document.getElementById(`state-${older.id}`)).toBeNull());
     expect(fake.list().items.map((item) => item.id)).toEqual([newer.id, SAMPLE_ID]);
+  });
+
+  // #952 b: a project failed because DeepSeek refused VNAS's key says so, not 服务中断.
+  it("says a failure's cause where it has one", async () => {
+    const work = fake.create("k", [{ name: "a.mp4", size: 1, modifiedAt: "2026-11-20T08:00:00Z", read: true }]).project;
+    fake.generate(work.id, "g");
+    fake.fail(work.id, "generate", "service_down", "vnas_key_refused");
+    render(<VideoCutPanel poll={30} />);
+    const works = await screen.findByRole("region", { name: "作品" });
+    const card = await within(works).findByRole("button", { name: work.name });
+    expect(card).toHaveAccessibleDescription("失败 · VNAS 密钥无效");
   });
 
   it("deletes the sample from this member's list after asking, as any project (PRD v0.5)", async () => {

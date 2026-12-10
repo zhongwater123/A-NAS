@@ -11,6 +11,7 @@ import { fileThumbnailURL, frameURL } from "../../app/media";
 import { useNav } from "../../app/nav";
 import { useRemoveWork, useWorks } from "../../app/works";
 import { clock } from "../../lib/time";
+import { failureReason } from "../../lib/words";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { Empty } from "../../ui/Empty";
 import { messages } from "../../ui/messages";
@@ -37,7 +38,7 @@ export function stateLine(work: ProjectSummary): string {
     case "exported":
       return card.exported(length);
     case "failed":
-      return card.failed(work.failure ? messages.failure[work.failure.reason] : "");
+      return card.failed(work.failure ? failureReason(work.failure) : "");
     default:
       return card[work.state];
   }
