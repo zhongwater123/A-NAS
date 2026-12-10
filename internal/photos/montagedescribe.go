@@ -30,7 +30,7 @@ const (
 	describeDerivation = "montage-describe/v1"
 	// describeTemplate is the prompt the Worker describes with; an answer
 	// under another is a Worker that changed.
-	describeTemplate = "montage-card/v2"
+	describeTemplate = "montage-card/v3"
 	// describeIdentitySuffix is what a description is besides the reader
 	// and the cards: the template and its genre, the key frames (512 wide,
 	// FFmpeg quality 3, the prototype's stills) and the version of the

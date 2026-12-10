@@ -20,7 +20,7 @@ from unittest import mock
 from anas_ai import describe, providers
 
 # A description that fits the schema for three beats.
-ANSWER = {"camera": "地面", "beats": [{"shot_size": "远景", "what": "雪山"}, {"shot_size": "全景", "what": "走路"},
+ANSWER = {"camera": "地面", "occlusion": [], "beats": [{"shot_size": "远景", "what": "雪山"}, {"shot_size": "全景", "what": "走路"},
                                     {"shot_size": "特写", "what": "手"}],
           "process": ["走向雪山"], "summary": "两人走向雪山", "scene": "雪山下"}
 STAND_IN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_llama_server.py")
@@ -204,9 +204,10 @@ class LlamaReaderTest(unittest.TestCase):
         self.assertEqual(body["response_format"], {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}})
         self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
 
-    def described(self, count, size, beats):
+    def described(self, count, size, beats, occlusion=()):
         """The answer and the request of a card of count key frames of size, which the model answers with beats."""
-        answer = {**ANSWER, "beats": [{"shot_size": "远景", "what": f"画面 {n + 1}"} for n in range(beats)]}
+        answer = {**ANSWER, "occlusion": list(occlusion),
+                  "beats": [{"shot_size": "远景", "what": f"画面 {n + 1}"} for n in range(beats)]}
         self.environ["FAKE_LLAMA_ANSWERS"] = json.dumps([json.dumps(answer, ensure_ascii=False)])
         reader = self.reader()
         frames = [b"frame %d" % k for k in range(count)]
@@ -222,16 +223,19 @@ class LlamaReaderTest(unittest.TestCase):
 
     def test_a_card_with_more_key_frames_than_fit_is_described_from_some_of_them(self):
         # A video filmed upright: about 487 tokens a key frame beside the
-        # prompts' 680, so 11 leave the answer its 1,800 of the 8,192.
-        answer, body, parts, sent = self.described(14, (512, 910), 11)
+        # prompts' 883, so 11 leave the answer its 1,800 of the 8,192.
+        answer, body, parts, sent = self.described(14, (512, 910), 11, [{"image": 3, "occluded": "大部分", "by": "手指"}])
         kept = [0, 1, 3, 4, 5, 7, 8, 9, 10, 12, 13]
         self.assertEqual(sent, kept)
         self.assertTrue(parts[0]["text"].startswith("下面 11 张图按时间先后取自同一段视频（共 28 秒）"))
         self.assertEqual(parts[-2]["text"], "第 11 张（第 11 个节拍，第 26 秒）")
         beats = body["response_format"]["json_schema"]["schema"]["properties"]["beats"]
         self.assertEqual((beats["minItems"], beats["maxItems"], body["max_tokens"]), (11, 11, 1800))
-        # Each beat names its key frame among the card's fourteen.
+        # Each beat names its key frame among the card's fourteen, and so do
+        # the blocked frames and the frames seen.
         self.assertEqual([beat["frames"] for beat in answer["beats"]], [[k + 1, k + 1] for k in kept])
+        self.assertEqual(answer["occlusion"], [{"image": 4, "occluded": "大部分", "by": "手指"}])
+        self.assertEqual(answer["seen"], [k + 1 for k in kept])
 
     def test_a_card_whose_key_frames_fit_is_described_from_all_of_them(self):
         # 11 upright frames, or the protocol's 20 of a video filmed level, 165 tokens each.

@@ -39,7 +39,7 @@ def main(store, job, video):
     analysis = json.dumps({"videos": None}, separators=(",", ":"))
     analysis_key = digest(analysis)
     catalog = json.dumps({"cards": cards, "catalog": list(cards)}, ensure_ascii=False)
-    catalog_key = digest(analysis_key, "catalog/v1")
+    catalog_key = digest(analysis_key, "catalog/v2")
     music = {"song": "song", "seconds": 12.0, "parts": [
         {"start": 0.0, "end": 6.0, "level": "verse", "slots": [[0.0, 2.0], [2.0, 4.0], [4.0, 6.0]]},
         {"start": 6.0, "end": 12.0, "level": "chorus", "slots": [[6.0, 8.0], [8.0, 10.0], [10.0, 12.0]]}]}

@@ -22,7 +22,9 @@ Operations:
   quality       a card's quality from its parts: "moves", "blurs",
                 "blocked", "points"; answers blur, shake, blocked, points and
                 the reasons it cannot be used (algo.quality.reasons).
-  catalog       the cards that may be planned with (algo.catalog.usable).
+  catalog       the cards that may be planned with (algo.catalog.usable);
+                "blocked" the cards left out as 镜头被挡 and "occlusion" the
+                tier of the kept cards partly blocked (algo.occlusion.tier).
   clear         where nothing covers the lens around a keyframe: arrays key
                 (uint8 144 × 256), and before and after (uint8 k × 144 × 256)
                 every 0.5 s from lo to key and from key to hi.
@@ -60,6 +62,7 @@ from .algo import (
     cards as cardrules,
     catalog as catalogrules,
     fill as fillrules,
+    occlusion as occlusionrules,
     picture,
     plan as planrules,
     quality as qualityrules,
@@ -196,7 +199,14 @@ def op_catalog(request, _arrays):
                 for key, value in request.get("measures", {}).items()}
     usable = catalogrules.usable(described, measures, set(request.get("kept", [])),
                                  request.get("excluded", []), quality=request.get("quality", True))
-    return {"cards": [c["id"] for c in usable]}
+    ids = {c["id"] for c in usable}
+    # Why a card whose description was read is left out or marked, for the
+    # caller to record (docs/specs/videocut-occlusion.md): 镜头被挡 for a
+    # card blocked over half, and the tier of a kept one partly blocked.
+    tiers = {c["id"]: occlusionrules.tier(c.get("answer") or {}) for c in described}
+    return {"cards": [c["id"] for c in usable],
+            "blocked": {k: t for k, t in tiers.items() if t and k not in ids and t["tier"] == occlusionrules.SCRAP},
+            "occlusion": {k: t for k, t in tiers.items() if t and k in ids and t["tier"] != occlusionrules.NORMAL}}
 
 
 def op_clear(request, arrays):

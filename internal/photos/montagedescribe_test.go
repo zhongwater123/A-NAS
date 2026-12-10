@@ -84,7 +84,7 @@ func (d *describingEmbedder) infoCount() int {
 }
 
 func newDescribingEmbedder() *describingEmbedder {
-	return &describingEmbedder{readingEmbedder: newReadingEmbedder(), template: "montage-card/v2"}
+	return &describingEmbedder{readingEmbedder: newReadingEmbedder(), template: "montage-card/v3"}
 }
 
 // numbersAnswer holds an ID number, a card number, a mobile number and a
@@ -327,7 +327,7 @@ func TestCardsThatPassedTheQualityCheckAreDescribedWithoutTheirNumbers(t *testin
 			t.Fatalf("the stored description lacks %q: %s", label, stored[0].result)
 		}
 	}
-	if !strings.HasPrefix(stored[0].identity, "reader-1|tpl=montage-card/v2,genre=TRAVEL,") || !strings.Contains(stored[0].identity, "|quality=montage-quality/v1") {
+	if !strings.HasPrefix(stored[0].identity, "reader-1|tpl=montage-card/v3,genre=TRAVEL,") || !strings.Contains(stored[0].identity, "|quality=montage-quality/v1") {
 		t.Fatalf("identity = %q", stored[0].identity)
 	}
 	if f.montageJobs(t) != 0 {
@@ -408,6 +408,47 @@ func TestACardThatCannotBeDescribedLeavesTheOthers(t *testing.T) {
 		analysis.Descriptions[0].Description != nil || analysis.Descriptions[0].Error == "" || analysis.Descriptions[2].Description == nil {
 		t.Fatalf("AnalysisOfGrant() = %+v, %v", analysis, err)
 	}
+}
+
+// TestADescriptionWithBlockedFramesIsKeptAsTheWorkerGaveIt stores the
+// shared montage-card/v3 sample (testdata/montage-card-v3.json, which the AI
+// Worker's tests produce): the blocked frames and the frames seen reach the
+// montage center's catalog unchanged, where they are tiered.
+func TestADescriptionWithBlockedFramesIsKeptAsTheWorkerGaveIt(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("testdata", "montage-card-v3.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sample struct {
+		Description json.RawMessage `json:"description"`
+	}
+	if err := json.Unmarshal(content, &sample); err != nil {
+		t.Fatal(err)
+	}
+	f := newDescribeFixture(t)
+	f.embedder.answer = func(int, photos.CardLayout) (json.RawMessage, error) { return sample.Description, nil }
+	processAI(t, f.service, f.embedder, f.gate)
+	analysis, err := f.analysis(t)
+	if err != nil || len(analysis.Descriptions) == 0 {
+		t.Fatalf("AnalysisOfGrant() = %+v, %v", analysis, err)
+	}
+	if got, want := canonicalJSON(t, analysis.Descriptions[0].Description), canonicalJSON(t, sample.Description); got != want {
+		t.Fatalf("stored description = %s, want %s", got, want)
+	}
+}
+
+// canonicalJSON is raw with its keys sorted, to compare JSON by value.
+func canonicalJSON(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }
 
 func TestDescriptionsWaitForATextReader(t *testing.T) {

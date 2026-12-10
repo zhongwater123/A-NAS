@@ -801,7 +801,10 @@ def ocr_prompt(kind, schema):
 # montage-card/v2 (#676) asks for beats of grouped frames: its text counted
 # 51 tokens more for 3 frames and 86 more for 20 (llama-server /tokenize,
 # Qwen3.5-4B), so 60 more for the prompts and 2 more for each label.
-DESCRIBE_PROMPT_TOKENS = 680
+# montage-card/v3 asks which frames were blocked: 203 more for 3, 11 and 20
+# frames alike (the same /tokenize, llama.cpp b11655, 2026-12-07), so an
+# upright card still holds 11 key frames and a level one 20.
+DESCRIBE_PROMPT_TOKENS = 883
 DESCRIBE_LABEL_TOKENS = 23
 OCR_TOKEN_PIXELS = 32
 
@@ -1511,18 +1514,19 @@ class FakeReader:
             errors = []
             for text in answers[:len(montage_card.REPEAT_PENALTIES)]:
                 try:
-                    return montage_card.parse(text, answer_schema, spans)
+                    return montage_card.numbered(montage_card.parse(text, answer_schema, spans), list(range(len(frames))))
                 except montage_card.InvalidAnswer as error:
                     errors.append(str(error))
             raise InvalidResult("; ".join(errors))
         digest = hashlib.sha256(b"".join(frames)).hexdigest()
         number = next((data.split(FAKE_NUMBER, 1)[1][:20].decode(errors="ignore") for data in frames
                        if FAKE_NUMBER in data), "")
-        answer = {"camera": montage_card.CAMERAS[0],
+        answer = {"camera": montage_card.CAMERAS[0], "occlusion": [],
                   "beats": [{"shot_size": montage_card.SHOT_SIZES[n % 5], "what": f"画面 {n + 1} {digest[:6]}"}
                             for n in range(max(groups))],
                   "process": ["走过"], "summary": f"一段 {duration:.0f} 秒的画面 {digest[:8]}{number}", "scene": "街道"}
-        return montage_card.parse(json.dumps(answer, ensure_ascii=False), answer_schema, spans)
+        return montage_card.numbered(montage_card.parse(json.dumps(answer, ensure_ascii=False), answer_schema, spans),
+                                     list(range(len(frames))))
 
     def _wait(self, run):
         deadline = time.monotonic() + self.delay

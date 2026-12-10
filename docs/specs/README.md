@@ -53,6 +53,7 @@
 - [Venus 成片页](venus-cut.md)（draft；PRD M5–M9）
 - [Venus 开始页与准备页](venus-start-prepare.md)（draft；PRD M1–M4）
 - [Venus 预览代理片](venus-preview-proxy.md)（draft；第 10a 步，素材上传后预转 720p 代理片）
+- [卡片遮挡](videocut-occlusion.md)（draft，描述请求与分档函数已实现；卡片描述时一起判断镜头是否被意外挡住，分废片、废片段、降级、正常四档）
 - [共享工作区](shared-workspace.md)（draft；第一步：共享页面与 agent 修改）
 
 状态只表示规格的实现阶段。哪些功能已部署到 Experimental NAS、哪些实机验收未完成，统一记录在[当前状态](../status/CURRENT.md)，规格中不再重复。

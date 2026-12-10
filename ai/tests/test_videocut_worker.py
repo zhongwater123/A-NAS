@@ -91,7 +91,30 @@ class ComputationTest(unittest.TestCase):
         for blurs in ([None, 3, 1], [3, None, 1], [3, 1, None]):
             black = worker.op_quality({"blurs": blurs, "blocked": [0.0] * 3, "points": [None] * 3, "moves": []}, {})
             catalog = worker.op_catalog({"cards": cards, "measures": {"black": black, "good": good}}, {})
-            self.assertEqual(catalog, {"cards": ["good"]})
+            self.assertEqual(catalog, {"cards": ["good"], "blocked": {}, "occlusion": {}})
+
+    def test_catalog_leaves_out_cards_blocked_over_half_and_marks_the_partly_blocked(self):
+        # docs/specs/videocut-occlusion.md; the shared sample is a card partly blocked.
+        sample = json.loads((Path(__file__).resolve().parents[2] / "internal/photos/testdata/montage-card-v3.json")
+                            .read_text(encoding="utf-8"))
+
+        def card(key, *items, seen=(1, 2, 3)):
+            return {"id": key, "video": "v", "start": 0, "end": 2, "answer": {
+                "seen": list(seen), "occlusion": [{"image": i, "occluded": o, "by": "衣服"} for i, o in items]}}
+
+        good = worker.op_quality({"blurs": [2.0], "blocked": [0.0], "points": [None], "moves": None}, {})
+        cards = [card("scrap", (1, "大部分"), (2, "大部分")), card("half", (1, "大部分"), (2, "大部分"), seen=(1, 2, 3, 4)),
+                 card("edge", (3, "边缘")), card("clear"), {"id": "v2", "video": "v", "start": 0, "end": 2, "answer": {}},
+                 {**card("sample"), "answer": sample["description"]}]
+        catalog = worker.op_catalog({"cards": cards, "measures": {c["id"]: good for c in cards}}, {})
+        self.assertEqual(catalog["cards"], ["half", "edge", "clear", "v2", "sample"])
+        self.assertEqual(list(catalog["blocked"]), ["scrap"])
+        self.assertEqual(catalog["blocked"]["scrap"]["blocked"], [1, 2])
+        self.assertEqual({k: t["tier"] for k, t in catalog["occlusion"].items()}, {"half": "废片段", "edge": "降级", "sample": "废片段"})
+        self.assertEqual(catalog["occlusion"]["sample"], sample["tier"])
+        # A card kept by review, and a catalog that does not screen, keep it.
+        self.assertIn("scrap", worker.op_catalog({"cards": cards, "measures": {}, "kept": ["scrap"]}, {})["cards"])
+        self.assertIn("scrap", worker.op_catalog({"cards": cards, "measures": {}, "quality": False}, {})["cards"])
 
     def test_cards_with_no_cut_point_between_two_nonflat_ends(self):
         windows = [{"start": 2 * i, "end": 2 * i + 2} for i in range(70)]

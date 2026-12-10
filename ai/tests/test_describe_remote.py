@@ -21,7 +21,7 @@ from unittest import mock
 from anas_ai import protocol, providers, worker
 from tests.test_worker import call
 
-ANSWER = {"camera": "地面", "beats": [{"shot_size": "远景", "what": "雪山"}, {"shot_size": "全景", "what": "走路"},
+ANSWER = {"camera": "地面", "occlusion": [], "beats": [{"shot_size": "远景", "what": "雪山"}, {"shot_size": "全景", "what": "走路"},
                                     {"shot_size": "特写", "what": "手"}],
           "process": ["走向雪山"], "summary": "两人走向雪山", "scene": "雪山下"}
 STAND_IN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_llama_server.py")

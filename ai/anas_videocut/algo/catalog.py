@@ -1,5 +1,6 @@
-"""规划能用的卡片目录：去掉误拍、画质差的、（只用横拍时）竖拍的卡片；人标的精彩度怎么读。"""
+"""规划能用的卡片目录：去掉误拍、画质差的、镜头被挡住大半的、（只用横拍时）竖拍的卡片；人标的精彩度怎么读。"""
 
+from . import occlusion
 from .quality import poor
 
 MARK = {"3": "精彩", "2": "可用", "1": "平淡", "x": "有问题"}
@@ -13,11 +14,22 @@ def left_out(excluded: list[dict]) -> dict:
     return out
 
 
+def blocked(described: list[dict]) -> dict:
+    """镜头被挡住大半的卡片 {卡片: occlusion.tier 的结果}：描述（answer）里判“大部分”的关键帧超过看过的一半，
+    档为废片（docs/specs/videocut-occlusion.md）。v3 以前的描述没有遮挡，不算。"""
+    out = {}
+    for c in described:
+        found = occlusion.tier(c.get("answer") or {})
+        if found and found["tier"] == occlusion.SCRAP:
+            out[c["id"]] = found
+    return out
+
+
 def usable(described: list[dict], measures: dict, kept: set, excluded: list[dict], *, quality: bool = True,
            wide: bool = False, upright=None, videos=None) -> list[dict]:
     """能进目录的卡片，按原顺序。measures：quality-<case>.json；kept：人工复核保留的卡片；upright(card)：竖拍；
-    videos：只要这些视频的卡片（None 是全部）。"""
-    bad = poor(measures, kept) if quality else {}
+    videos：只要这些视频的卡片（None 是全部）。quality 为假时画质与镜头被挡都不筛。"""
+    bad = {**poor(measures, kept), **{k: v for k, v in blocked(described).items() if k not in kept}} if quality else {}
     out_spans = left_out(excluded)
     return [c for c in described if c["id"] not in bad
             and not any(a - 0.01 <= c["start"] < b - 0.01 for a, b in out_spans.get(c["video"], []))

@@ -386,10 +386,10 @@ class WorkerTest(unittest.TestCase):
         request, frames = self.card(4)
         response = call(path, request, images=frames)
         self.assertTrue(response["ok"], response)
-        self.assertEqual((response["model"], response["template"]), (fake.model, "montage-card/v2"))
+        self.assertEqual((response["model"], response["template"]), (fake.model, "montage-card/v3"))
         description = response["description"]
         self.assertEqual([beat["frames"] for beat in description["beats"]], [[1, 1], [2, 2], [3, 3], [4, 4]])
-        self.assertEqual(set(description), {"camera", "beats", "process", "summary", "scene"})
+        self.assertEqual(set(description), {"camera", "occlusion", "beats", "process", "summary", "scene", "seen"})
         request, frames = self.card(4)
         self.assertEqual(call(path, request, images=frames)["description"], description)
         # Frames grouped two to a beat make two beats.

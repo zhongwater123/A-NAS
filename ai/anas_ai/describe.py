@@ -4,8 +4,10 @@ The prompts, the genre and the schema are the prototype's, taken unchanged
 from commit 19f2d6db (ai/montage_v8/domain/prompts.py and describe.py) with
 one sentence added: not to copy the numbers the frames show, and since
 montage-card/v2 (#676) the beats are the caller's groups of key frames, not
-one a frame. Their version is TEMPLATE; any change to them is another
-template, and so another analysis.
+one a frame, and since montage-card/v3 the answer lists the key frames
+whose lens was blocked by accident (docs/specs/videocut-occlusion.md).
+Their version is TEMPLATE; any change to them is another template, and so
+another analysis.
 The caller sends frames, never a prompt.
 
 The reader's context holds the prompt and the answer. A card with more key
@@ -18,7 +20,7 @@ import json
 import re
 import sys
 
-TEMPLATE = "montage-card/v2"
+TEMPLATE = "montage-card/v3"
 # The genre is fixed: the analysis is shared across projects and members.
 GENRE = "TRAVEL"
 FEWEST_FRAMES, MOST_FRAMES = 3, 20
@@ -100,6 +102,29 @@ GROUPED = (
 NO_NUMBERS = "画面里的证件号、票号、车牌等号码不要转写，写成“号码”即可。"
 CARD_PROMPT = PROMPT.replace("what 要写明是字幕、文字或黑屏。\n", "what 要写明是字幕、文字或黑屏。" + NO_NUMBERS + "\n")
 assert CARD_PROMPT != PROMPT  # noqa: S101  the sentence must have found its place
+
+# --- What montage-card/v3 added: the key frames whose lens was blocked (docs/specs/videocut-occlusion.md). ---
+
+# Asked after camera and before beats: asked last, it caught 4 of the 9 cards
+# blocked over half on the development machine's 485 cards; asked here, all 9
+# (docs/research/videocut-occlusion.md). Only the blocked frames are listed:
+# nine cards in ten have none, and an item for every frame made the answer
+# twice as long. What the answer blames that is part of the scene (a window,
+# a shadow) is left to the catalog's words, not to more of this text: told
+# that shadows are no occlusion, the model still answered 影子 and lost two
+# cards it had caught.
+OCCLUDED = ["边缘", "大部分"]
+OCCLUSION_BY_CHARS = 20
+OCCLUSION = (
+    "occlusion：写完 camera 就写，在 beats 之前。逐张看图，判断照片是不是被意外挡住了镜头："
+    "拍摄者没注意时，手指、手掌、衣服、包、头发等东西贴在镜头前，通常很模糊、离镜头极近，挡住了本来想拍的东西。"
+    "下面这些是正常画面，不算遮挡：自拍时伸进画面的手臂或手、比的手势、拿着的东西；画面里人物自己的头发、帽子、身体；"
+    "透过车窗、舷窗拍摄时看到的窗框；船身、栏杆等本来就在场景里的东西；天上的云和雾；玻璃上的反光和倒影。"
+    "只把被意外挡住的图写进 occlusion，每项写 image（图的编号）、occluded 和 by；所有图都没被挡住就写 []。"
+    "occluded 只能是“边缘”“大部分”之一：边缘=遮挡物只占画面一侧或一角；大部分=遮挡物占了画面一半以上。"
+    "by 写遮挡物是什么。")
+CARD_PROMPT_V3 = CARD_PROMPT.replace("这类素材是「", OCCLUSION + "这类素材是「")
+assert CARD_PROMPT_V3.count(OCCLUSION) == 1  # noqa: S101  before the genre, as tested
 PROFILES = {"TRAVEL": TRAVEL}
 
 
@@ -107,8 +132,12 @@ class InvalidAnswer(ValueError):
     """The answer is not JSON, or does not fit the schema."""
 
 
-def schema(count, process=True):
-    """The answer's JSON Schema for count beats (the prototype's describe.schema)."""
+def schema(count, process=True, frames=None):
+    """The answer's JSON Schema for count beats of frames key frames (the prototype's describe.schema, with occlusion).
+
+    frames defaults to count, a key frame a beat.
+    """
+    frames = count if frames is None else frames
 
     def short(n):
         return {"type": "string", "minLength": 1, "maxLength": n}
@@ -117,7 +146,11 @@ def schema(count, process=True):
         "shot_size": {"type": "string", "enum": SHOT_SIZES}, "what": short(45)}, "required": ["shot_size", "what"]}}
     steps = {"process": {"type": "array", "minItems": 1, "maxItems": count,
                          "items": {"type": "string", "maxLength": 20}}} if process else {}
-    props = {"camera": {"type": "string", "enum": CAMERAS}, "beats": beats, **steps,
+    occlusion = {"type": "array", "maxItems": frames, "items": {"type": "object", "properties": {
+        "image": {"type": "integer", "minimum": 1, "maximum": frames},
+        "occluded": {"type": "string", "enum": OCCLUDED},
+        "by": {"type": "string", "maxLength": OCCLUSION_BY_CHARS}}, "required": ["image", "occluded", "by"]}}
+    props = {"camera": {"type": "string", "enum": CAMERAS}, "occlusion": occlusion, "beats": beats, **steps,
              "summary": short(SUMMARY_CHARS + 20), "scene": short(20)}
     return {"type": "object", "properties": props, "required": list(props)}
 
@@ -135,27 +168,35 @@ def request(offsets, groups, duration, process=True):
     spans = [[k for k, g in enumerate(groups, 1) if g == n] for n in range(1, count + 1)]
     layout = "；".join(f"第 {n} 个节拍：第 {s[0]}–{s[-1]} 张" if len(s) > 1 else f"第 {n} 个节拍：第 {s[0]} 张"
                       for n, s in enumerate(spans, 1))
-    text = CARD_PROMPT.format(count=len(offsets), duration=duration, process=PROCESS if process else "",
+    text = CARD_PROMPT_V3.format(count=len(offsets), duration=duration, process=PROCESS if process else "",
                               before="process" if process else "beats", chars=SUMMARY_CHARS, name=profile["name"],
                               focus=profile["focus"])
     text += "\n" + GROUPED.format(count=len(offsets), groups=count, layout=layout)
     content = [("text", text)]
     for k, seconds in enumerate(offsets, 1):
         content += [("text", f"第 {k} 张（第 {groups[k - 1]} 个节拍，第 {seconds:.0f} 秒）"), ("image", k - 1)]
-    return content, schema(count, process), spans
+    return content, schema(count, process, len(offsets)), spans
 
 
 def parse(text, answer_schema, spans):
     """The answer in text, checked against answer_schema; InvalidAnswer otherwise.
 
     As the prototype's describe.check, each beat gets "frames", the first
-    and last of its key frames, counted from 1.
+    and last of its key frames, counted from 1. An occlusion item whose image
+    is no key frame's number is dropped and the rest kept: llama-server's
+    grammar keeps to the range, a remote describer may not, and one wrong
+    number is no reason to lose the card's description.
     """
     fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL)
     try:
         answer = json.loads(fenced.group(1) if fenced else text)
     except ValueError as error:
         raise InvalidAnswer(f"not JSON: {error}") from error
+    if isinstance(answer, dict) and isinstance(answer.get("occlusion"), list):
+        most = answer_schema["properties"]["occlusion"]["items"]["properties"]["image"]["maximum"]
+        items = [item for item in answer["occlusion"]
+                 if not (isinstance(item, dict) and "image" in item and not image(item["image"], most))]
+        answer["occlusion"] = items if len(items) <= most else heaviest(items)
     check(answer, answer_schema)
     if len(answer["beats"]) != len(spans):
         raise InvalidAnswer(f"{len(answer['beats'])} beats for {len(spans)} groups")
@@ -164,8 +205,32 @@ def parse(text, answer_schema, spans):
     return answer
 
 
+def heaviest(items):
+    """items with each key frame once, its heaviest item first written kept, in order.
+
+    Only for a list longer than the frames: llama-server's grammar keeps to
+    the schema's maxItems, a remote describer that writes one frame over and
+    over may not, and the catalog would take the heavier anyway.
+    """
+    def weight(item):
+        return OCCLUDED.index(item["occluded"]) if item.get("occluded") in OCCLUDED else -1
+
+    best = {}
+    for item in items:
+        if not isinstance(item, dict) or "image" not in item:
+            return items  # the check says what is wrong with it
+        if item["image"] not in best or weight(item) > weight(best[item["image"]]):
+            best[item["image"]] = item
+    return [item for item in items if best.get(item["image"]) is item]
+
+
+def image(value, most):
+    """Whether value numbers one of most key frames, from 1."""
+    return type(value) is int and 1 <= value <= most
+
+
 def check(value, sub, where="answer"):
-    """Raises InvalidAnswer where value breaks sub: required fields, types, item counts, lengths and enums.
+    """Raises InvalidAnswer where value breaks sub: required fields, types, item counts, lengths, enums and integer ranges.
 
     The prototype checked all but the lengths; llama-server's grammar keeps
     to them too, but an answer is checked here whatever produced it.
@@ -194,6 +259,9 @@ def check(value, sub, where="answer"):
             raise InvalidAnswer(f"{where} has {len(value)} characters")
         if "enum" in sub and value not in sub["enum"]:
             raise InvalidAnswer(f"{where} is not one of {sub['enum']}")
+    elif kind == "integer":
+        if type(value) is not int or not sub.get("minimum", value) <= value <= sub.get("maximum", value):
+            raise InvalidAnswer(f"{where} is not an integer from {sub.get('minimum')} to {sub.get('maximum')}")
 
 
 def fitting(offsets, groups, most):
@@ -213,9 +281,18 @@ def fitting(offsets, groups, most):
 
 
 def numbered(answer, kept):
-    """answer with each beat's "frames" counted among the card's key frames, of which kept were asked about."""
+    """answer counted among the card's key frames, of which kept were asked about.
+
+    Each beat's "frames" and each occlusion item's "image" are renumbered,
+    and "seen" lists the key frames the model saw, from 1: whether more than
+    half of a card is blocked counts among them, not among frames it never
+    saw (docs/specs/videocut-occlusion.md).
+    """
     for beat in answer["beats"]:
         beat["frames"] = [kept[k - 1] + 1 for k in beat["frames"]]
+    for item in answer["occlusion"]:
+        item["image"] = kept[item["image"] - 1] + 1
+    answer["seen"] = [k + 1 for k in kept]
     return answer
 
 

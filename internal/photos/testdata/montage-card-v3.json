@@ -1,0 +1,261 @@
+{
+ "about": "montage-card/v3 的一张卡片：14 张关键帧只看了 11 张（describe.fitting）。answer 是模型的回答，编号按看过的 11 张数；description 是 AI Worker 交给相册、相册原样存下、出目录时交给剪辑计算 Worker 的描述，编号按卡片的 14 张数；tier 是 anas_videocut.algo.occlusion.tier 的结果。第 12 项越界被丢掉，第 3 张写了两次取较重的，车窗是过滤词。读它的测试：ai/tests/test_describe.py、ai/tests/test_videocut_occlusion.py、internal/photos/montagedescribe_test.go、internal/videocut/app/beattimes_test.go。",
+ "offsets": [
+  0.0,
+  2.0,
+  4.0,
+  6.0,
+  8.0,
+  10.0,
+  12.0,
+  14.0,
+  16.0,
+  18.0,
+  20.0,
+  22.0,
+  24.0,
+  26.0
+ ],
+ "groups": [
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14
+ ],
+ "duration": 28.0,
+ "kept": [
+  0,
+  1,
+  3,
+  4,
+  5,
+  7,
+  8,
+  9,
+  10,
+  12,
+  13
+ ],
+ "answer": {
+  "camera": "船上",
+  "occlusion": [
+   {
+    "image": 3,
+    "occluded": "大部分",
+    "by": "手指"
+   },
+   {
+    "image": 3,
+    "occluded": "边缘",
+    "by": "手指"
+   },
+   {
+    "image": 5,
+    "occluded": "边缘",
+    "by": "车窗"
+   },
+   {
+    "image": 12,
+    "occluded": "大部分",
+    "by": "衣服"
+   }
+  ],
+  "beats": [
+   {
+    "shot_size": "远景",
+    "what": "峡湾 1"
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 2"
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 3"
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 4"
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 5"
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 6"
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 7"
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 8"
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 9"
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 10"
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 11"
+   }
+  ],
+  "process": [
+   "出航"
+  ],
+  "summary": "游船驶过峡湾",
+  "scene": "峡湾"
+ },
+ "description": {
+  "camera": "船上",
+  "occlusion": [
+   {
+    "image": 4,
+    "occluded": "大部分",
+    "by": "手指"
+   },
+   {
+    "image": 4,
+    "occluded": "边缘",
+    "by": "手指"
+   },
+   {
+    "image": 6,
+    "occluded": "边缘",
+    "by": "车窗"
+   }
+  ],
+  "beats": [
+   {
+    "shot_size": "远景",
+    "what": "峡湾 1",
+    "frames": [
+     1,
+     1
+    ]
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 2",
+    "frames": [
+     2,
+     2
+    ]
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 3",
+    "frames": [
+     4,
+     4
+    ]
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 4",
+    "frames": [
+     5,
+     5
+    ]
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 5",
+    "frames": [
+     6,
+     6
+    ]
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 6",
+    "frames": [
+     8,
+     8
+    ]
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 7",
+    "frames": [
+     9,
+     9
+    ]
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 8",
+    "frames": [
+     10,
+     10
+    ]
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 9",
+    "frames": [
+     11,
+     11
+    ]
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 10",
+    "frames": [
+     13,
+     13
+    ]
+   },
+   {
+    "shot_size": "远景",
+    "what": "峡湾 11",
+    "frames": [
+     14,
+     14
+    ]
+   }
+  ],
+  "process": [
+   "出航"
+  ],
+  "summary": "游船驶过峡湾",
+  "scene": "峡湾",
+  "seen": [
+   1,
+   2,
+   4,
+   5,
+   6,
+   8,
+   9,
+   10,
+   11,
+   13,
+   14
+  ]
+ },
+ "tier": {
+  "tier": "废片段",
+  "blocked": [
+   4
+  ],
+  "edge": [],
+  "rules": "card-occlusion/v1"
+ }
+}

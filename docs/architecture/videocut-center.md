@@ -392,7 +392,7 @@ videocut/
   - 输入：一张卡片的 3–20 张关键帧，以及每张离卡片开头的秒数、分组布局、卡片时长与节拍数。
   - 关键帧放在同一条消息里，每张一个描述符，不需要偏移表，也就没有新的二进制解析。`internal/unixmsg` 与 Python 端的 `recv_fds` 改为按调用方给的上限收多个描述符（FFmpeg 2 个、AI 20 个），在 M7 补跨语言测试。
   - 体裁固定为第八版上传流程用的“旅行”（`TRAVEL`），记进分析身份。分析要跨项目、跨成员复用，所以不按项目改体裁。
-- **提示词**：不收调用方的提示词，模板固定在 Worker 里，版本记作 `montage-card/v1`（2026-11-26 按节拍分组写，升为 `montage-card/v2`，见[相册 AI](photo-ai.md)）。
+- **提示词**：不收调用方的提示词，模板固定在 Worker 里，版本记作 `montage-card/v1`（2026-11-26 按节拍分组写，升为 `montage-card/v2`；2026-12 加镜头遮挡，升为 `montage-card/v3`，见[相册 AI](photo-ai.md)与[卡片遮挡](../specs/videocut-occlusion.md)）。
   - 模板来自第八版 `domain/prompts.py` 的 `PROMPT` 与 `CAMERAS`，只加了一句：不要转写画面里的证件号、票号、车牌等号码（[决定](../decisions/2026-11-17-montage-center-first-version.md)第 11 项）。
 - **输出**：按第八版 `domain/describe.py` 的 Schema 校验，不合格记 `invalid_result`。
   - 第八版遇到重复时换重复惩罚、最多重问 3 次，这个重试放在操作内部。

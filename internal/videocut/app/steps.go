@@ -31,7 +31,7 @@ import (
 
 // Versions of what the steps compute; a new version redoes the step.
 const (
-	catalogVersion = "catalog/v1"
+	catalogVersion = "catalog/v2"
 	promptVersion  = "plan/v8"
 	fillVersion    = "fill/v10"
 	renderVersion  = "render/v1"
