@@ -38,7 +38,13 @@ export function stateLine(work: ProjectSummary): string {
     case "exported":
       return card.exported(length);
     case "failed":
-      return card.failed(work.failure ? messages.failure[work.failure.reason] : "");
+      return card.failed(
+        work.failure?.cause
+          ? messages.failureCauseReason[work.failure.cause]
+          : work.failure
+            ? messages.failure[work.failure.reason]
+            : "",
+      );
     default:
       return card[work.state];
   }

@@ -99,7 +99,8 @@ const { tell } = toldList("videocut-told");
  * has no 重试: the same files would fail the same way, so the line says to
  * make a new project with more files instead, and nothing says to contact us
  * (the user's decision P1 of 12-04, #852). A service_down because DeepSeek
- * refused VNAS's key also says that an administrator checks it (#952).
+ * refused VNAS's key says so as its reason, and that an administrator
+ * checks it (#952 P0-9, b).
  */
 export function MakingFailed({ work }: { work: Project }) {
   const toast = useToast();
@@ -114,7 +115,11 @@ export function MakingFailed({ work }: { work: Project }) {
     <div className={styles.failed}>
       {failure && (
         <p className={styles.alert}>
-          {retriable ? messages.makingFailed(messages.failure[failure.reason]) : messages.tooFewAssets}
+          {retriable
+            ? messages.makingFailed(
+                failure.cause ? messages.failureCauseReason[failure.cause] : messages.failure[failure.reason],
+              )
+            : messages.tooFewAssets}
         </p>
       )}
       {/* What mends it, where only an administrator can (#952 P0-9). */}

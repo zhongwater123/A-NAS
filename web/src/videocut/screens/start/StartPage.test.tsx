@@ -310,6 +310,17 @@ describe("the start page", () => {
     expect(fake.list().items.map((item) => item.id)).toEqual([newer.id, SAMPLE_ID]);
   });
 
+  // #952 b: a project failed because DeepSeek refused VNAS's key says so, not 服务中断.
+  it("says a failure's cause where it has one", async () => {
+    const work = fake.create("k", [{ name: "a.mp4", size: 1, modifiedAt: "2026-11-20T08:00:00Z", read: true }]).project;
+    fake.generate(work.id, "g");
+    fake.fail(work.id, "generate", "service_down", "vnas_key_refused");
+    render(<VideoCutPanel poll={30} />);
+    const works = await screen.findByRole("region", { name: "作品" });
+    const card = await within(works).findByRole("button", { name: work.name });
+    expect(card).toHaveAccessibleDescription("失败 · VNAS 密钥无效");
+  });
+
   it("deletes the sample from this member's list after asking, as any project (PRD v0.5)", async () => {
     render(<VideoCutPanel poll={30} />);
     const works = await screen.findByRole("region", { name: "作品" });

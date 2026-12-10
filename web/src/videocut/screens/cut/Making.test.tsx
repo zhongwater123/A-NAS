@@ -180,6 +180,9 @@ describe("生成失败 (M5-3)", () => {
     expect(screen.queryByRole("progressbar", { name: messages.makingBars.upload })).toBeNull();
     // The tracks stay the song's empty parts: no shot track.
     expect(screen.getByText(messages.shotsAfterGenerating)).toBeInTheDocument();
+    // Its place says no PRD number (#952 P2-6).
+    expect(screen.getByRole("region", { name: messages.shotTrack })).toHaveTextContent(messages.shotsAfterGenerating);
+    expect(screen.queryByText("M6-2")).toBeNull();
     expect(screen.queryByText(messages.tooManyRetries)).toBeNull();
 
     // 重试: back to generating, nothing uploaded again.
@@ -212,7 +215,9 @@ describe("生成失败 (M5-3)", () => {
     fake.step(id);
     fake.fail(id, "generate", "service_down", "vnas_key_refused");
     await open(id);
-    expect(await screen.findByText(messages.makingFailed(messages.failure.service_down))).toBeInTheDocument();
+    // Its reason is the key, not 服务中断 (#952 b).
+    expect(await screen.findByText(messages.makingFailed("VNAS 密钥无效"))).toBeInTheDocument();
+    expect(screen.queryByText(messages.makingFailed(messages.failure.service_down))).toBeNull();
     expect(screen.getByText(messages.failureCause.vnas_key_refused)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: messages.retry })).toBeInTheDocument();
   });
