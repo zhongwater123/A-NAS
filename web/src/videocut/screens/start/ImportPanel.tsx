@@ -131,7 +131,9 @@ function FileList({
   const next = () => {
     if (local.project) return nav.openWork(local.project);
     local.create().then(
-      (work) => nav.openWork(work.id),
+      (work) => {
+        if (local.isActive(work.id)) nav.openWork(work.id);
+      },
       // Every file was taken off while it was made: the list is empty, as
       // asked. A limit, as the projects a member keeps, is said as it is.
       (error: unknown) => {

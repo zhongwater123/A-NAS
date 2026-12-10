@@ -317,7 +317,7 @@ export function useLocalAnswers(store: LocalImport = localImport) {
  * made, the list's files are its own, and 继续选择 adds to it.
  */
 export function useLocalImport() {
-  const { entries, panel, panelVersion } = useLocalFiles();
+  const { creating, entries, panel, panelVersion } = useLocalFiles();
   const toast = useToast();
   const setWork = useSetWork();
   const client = useQueryClient();
@@ -343,7 +343,11 @@ export function useLocalImport() {
       );
     },
     create: make.mutateAsync,
-    creating: make.isPending,
+    creating,
+    isActive: (workId: string) => {
+      const current = localImport.getSnapshot();
+      return current.panelVersion === panelVersion && current.panel === workId;
+    },
     retry: (key: string) => localImport.retry(key, panel),
     // ×: off the list before 下一步, out of the project's list after (by
     // its fileId; without one there is nothing to take out yet). A refusal

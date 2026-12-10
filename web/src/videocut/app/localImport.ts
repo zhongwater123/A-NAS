@@ -103,6 +103,7 @@ interface Snapshot {
   // This list keeps its identity through 下一步. A new list must not receive
   // a picker or directory scan started for the previous one.
   panelVersion: number;
+  creating: boolean;
 }
 
 export function createLocalImport({
@@ -124,7 +125,7 @@ export function createLocalImport({
   let entries: Entry[] = [];
   let panel: string | undefined;
   let panelVersion = 0;
-  let snapshot: Snapshot = { entries, panelVersion, minutesLeft: {} };
+  let snapshot: Snapshot = { entries, panelVersion, creating: false, minutesLeft: {} };
   // When this tab started reading each project's waiting files, how many
   // it had read then, and how many files it had: more (添加素材) start it again.
   const reading = new Map<string, { since: number; from: number; files: number; minutes?: number }>();
@@ -134,10 +135,8 @@ export function createLocalImport({
   const projectListeners = new Set<(project: Project) => void>();
   let timer: ReturnType<typeof setInterval> | undefined;
   let ids = 0;
-  // The 下一步 being made: a second one while it is answers the same
-  // project instead of making another (createProject's request key is new
-  // each call).
-  let creating: Promise<Project> | undefined;
+  // Repeated 下一步 shares a server request only while it is for the same list.
+  let creating: { version: number; project: Promise<Project> } | undefined;
   // Files taken off the start page's list (×) while 下一步 was making its
   // project: the server has them, unread, and they are taken out of its
   // list again until it answers, or the project would wait for them and be
@@ -186,7 +185,7 @@ export function createLocalImport({
     return minutesLeft;
   };
   const changed = () => {
-    snapshot = { entries, panel, panelVersion, minutesLeft: estimate() };
+    snapshot = { entries, panel, panelVersion, creating: creating?.version === panelVersion, minutesLeft: estimate() };
     for (const listener of listeners) listener();
     keepReporting();
   };
@@ -477,10 +476,16 @@ export function createLocalImport({
 
     /** 下一步: the project of the start page's list, with what is read of it so far. */
     create(): Promise<Project> {
-      creating ??= makeProject().finally(() => {
+      if (creating?.version === panelVersion) return creating.project;
+      const version = panelVersion;
+      const project = makeProject().finally(() => {
+        if (creating?.version !== version) return;
         creating = undefined;
+        changed();
       });
-      return creating;
+      creating = { version, project };
+      changed();
+      return project;
     },
 
     /** Frees the start page's list when it is closed or its project starts generating. */

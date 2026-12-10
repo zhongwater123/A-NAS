@@ -50,6 +50,14 @@ function dropSlowFolder(filename: string) {
   };
 }
 
+function heldRequest() {
+  let resolve = () => {};
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 let fake: VenusFake;
 let startUpload: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
@@ -196,6 +204,95 @@ describe("the start page", () => {
     expect(fake.list().items[0]).toMatchObject({ state: "importing", filesRead: 1, fileCount: 2 });
     for (const go of reading.waiting.splice(0)) go();
     await waitFor(() => expect(fake.list().items[0]).toMatchObject({ state: "pending", filesRead: 2 }));
+  });
+
+  it("lets the new list go next while an abandoned list's creation is still pending (M2-2)", async () => {
+    const pending = heldRequest();
+    let firstAsked = false;
+    let secondAsked = false;
+    server.use(
+      http.post("/api/v1/videocut/projects", async ({ request, response }) => {
+        const { files, requestKey } = await request.json();
+        if (files.some((file) => file.name === "old.mov")) {
+          firstAsked = true;
+          await pending.promise;
+        } else {
+          secondAsked = true;
+        }
+        return response(201).json(fake.create(requestKey, files).project);
+      }),
+    );
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    drop([video("old.mov")]);
+    const next = await screen.findByRole("button", { name: "下一步" });
+    try {
+      await waitFor(() => expect(next).toBeEnabled());
+      await userEvent.click(next);
+      await waitFor(() => expect(firstAsked).toBe(true));
+      await userEvent.click(screen.getByRole("button", { name: "去掉 old.mov" }));
+      drop([video("new.mov")]);
+      const newNext = await screen.findByRole("button", { name: "下一步" });
+      await waitFor(() => expect(newNext).toBeEnabled());
+      await userEvent.click(newNext);
+      await screen.findByRole("checkbox", { name: "勾选 new.mov" });
+      expect(secondAsked).toBe(true);
+    } finally {
+      await act(async () => pending.resolve());
+    }
+    await waitFor(() => {
+      const works = fake.list().items.filter(({ id }) => id !== SAMPLE_ID);
+      expect(works).toHaveLength(1);
+      expect(fake.project(works[0].id).files.map(({ name }) => name)).toEqual(["new.mov"]);
+    });
+  });
+
+  it("does not reopen a project if its old list is closed while Next finishes a removal (M2-2)", async () => {
+    const creating = heldRequest();
+    const removing = heldRequest();
+    const create = vi.spyOn(localImport, "create");
+    let requestSent = false;
+    let removalSent = false;
+    server.use(
+      http.post("/api/v1/videocut/projects", async ({ request, response }) => {
+        const { files, requestKey } = await request.json();
+        requestSent = true;
+        await creating.promise;
+        return response(201).json(fake.create(requestKey, files).project);
+      }),
+      http.delete("/api/v1/videocut/projects/{projectId}/files/{fileId}", async ({ params, response }) => {
+        removalSent = true;
+        await removing.promise;
+        const left = fake.removeFile(params.projectId, params.fileId);
+        return left ? response(200).json(left) : response(204).empty();
+      }),
+    );
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    drop([video("keep.mov"), video("remove.mov")]);
+    const next = await screen.findByRole("button", { name: "下一步" });
+    try {
+      await waitFor(() => expect(next).toBeEnabled());
+      await userEvent.click(next);
+      await waitFor(() => expect(requestSent).toBe(true));
+      await userEvent.click(screen.getByRole("button", { name: "去掉 remove.mov" }));
+      await act(async () => creating.resolve());
+      await waitFor(() => expect(removalSent).toBe(true));
+      await userEvent.click(await screen.findByRole("button", { name: "关闭" }));
+      drop([video("new.mov")]);
+      await screen.findByText("new.mov");
+    } finally {
+      await act(async () => {
+        creating.resolve();
+        removing.resolve();
+        await create.mock.results[0]?.value;
+      });
+      create.mockRestore();
+    }
+    const [saved] = fake.list().items.filter(({ id }) => id !== SAMPLE_ID);
+    await waitFor(() => expect(fake.project(saved.id).files.map(({ name }) => name)).toEqual(["keep.mov"]));
+    const panel = within(screen.getByRole("region", { name: "导入" }));
+    expect(panel.getByText("new.mov")).toBeInTheDocument();
   });
 
   it("takes files off the list with ×, out of the project after 下一步, and adds more to it (M2-1, M2-2)", async () => {
