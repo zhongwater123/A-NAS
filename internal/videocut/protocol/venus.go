@@ -122,8 +122,8 @@ func (h *handler) reportVenus(w http.ResponseWriter, r *http.Request, user accou
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// generateVenus is 开始生成: the planning grant the Product Service
-// registered is noted first, as generating will need it.
+// generateVenus is 开始生成. A keyed lookup can recover the original
+// admission. A new request needs the planning grant registered for it.
 func (h *handler) generateVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
 	var request struct {
 		RequestKey string `json:"requestKey"`
@@ -131,10 +131,20 @@ func (h *handler) generateVenus(w http.ResponseWriter, r *http.Request, user acc
 	if !httpjson.Read(w, r, maxVenusBytes, &request) {
 		return
 	}
+	id := r.PathValue("projectID")
+	if r.Header.Get(AssistantHeader) == assistantReplayOnly {
+		project, replay, err := h.store.ReplayVenusGenerate(r.Context(), user.ID, id, request.RequestKey)
+		if err != nil || replay {
+			h.answerVenus(w, r, project, err)
+		} else {
+			w.WriteHeader(http.StatusPreconditionRequired)
+		}
+		return
+	}
 	if !h.notePlanGrant(w, r, user) {
 		return
 	}
-	project, err := h.store.GenerateVenus(r.Context(), user.ID, r.PathValue("projectID"), request.RequestKey)
+	project, err := h.store.GenerateVenus(r.Context(), user.ID, id, request.RequestKey)
 	h.answerVenus(w, r, project, err)
 }
 

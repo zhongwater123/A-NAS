@@ -337,11 +337,13 @@ export function useUpload(work: Project) {
   const setWork = useSetWork();
   const resume = useMutation({
     mutationFn: (chosen: File[]) =>
-      localImport.resumeWithFiles(work, chosen, (files: ResumeFiles) =>
-        observeUploadSlot(
-          client,
-          work.id,
-          repeatUploadAdmission((key) => resumeUpload(work.id, key, undefined, files)),
+      venusUpload.withManualResume(work.id, () =>
+        localImport.resumeWithFiles(work, chosen, (files: ResumeFiles) =>
+          observeUploadSlot(
+            client,
+            work.id,
+            repeatUploadAdmission((key) => resumeUpload(work.id, key, undefined, files)),
+          ),
         ),
       ),
     onError(error) {

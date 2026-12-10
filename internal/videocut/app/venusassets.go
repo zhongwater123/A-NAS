@@ -393,7 +393,16 @@ func uploadAdmissionMade(ctx context.Context, q venusRequests, project *venusPro
 	}
 }
 
-var errNoResumeAdmission = errors.New("resume request has not been admitted")
+var errNoUploadAdmission = errors.New("upload request has not been admitted")
+
+// ReplayVenusGenerate recovers the generating tab's own recorded admission
+// before registering any new planning grant.
+func (s *Store) ReplayVenusGenerate(ctx context.Context, owner, id, key string) (domain.VenusProject, bool, error) {
+	if !printable(key, MaxRequestKey) {
+		return domain.VenusProject{}, false, domain.ErrInvalid
+	}
+	return s.replayVenusUpload(ctx, owner, id, key, generateAdmissionPrefix(id))
+}
 
 // ReplayVenusResume reads a known admission before planning grant registration.
 // A missing key or an unrecorded request does not change anything.
@@ -405,18 +414,33 @@ func (s *Store) ReplayVenusResume(ctx context.Context, owner, id string, request
 	if err != nil {
 		return domain.VenusProject{}, false, err
 	}
+	return s.replayVenusUpload(ctx, owner, id, request.Key, prefix)
+}
+
+func (s *Store) replayVenusUpload(ctx context.Context, owner, id, key, prefix string) (domain.VenusProject, bool, error) {
+	// Unrecorded requests require a grant even if their project is gone.
+	// Historic generate requests lack a bound attempt and use the normal route.
+	made, _, err := s.db.VenusRequest(ctx, owner, key)
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		return domain.VenusProject{}, false, nil
+	case err != nil:
+		return domain.VenusProject{}, false, err
+	case strings.HasPrefix(prefix, "generate:") && made == strings.TrimSuffix(prefix, ":"):
+		return domain.VenusProject{}, false, nil
+	}
 	project, err := s.changeVenus(ctx, owner, id, false, func(tx *db.Tx, project *venusProject) error {
-		replayed, err := uploadAdmissionMade(ctx, tx, project, request.Key, prefix)
+		replayed, err := uploadAdmissionMade(ctx, tx, project, key, prefix)
 		switch {
 		case err != nil:
 			return err
 		case replayed:
 			return errVenusUnchanged
 		default:
-			return errNoResumeAdmission
+			return errNoUploadAdmission
 		}
 	})
-	if errors.Is(err, errNoResumeAdmission) {
+	if errors.Is(err, errNoUploadAdmission) {
 		return domain.VenusProject{}, false, nil
 	}
 	return project, err == nil, err

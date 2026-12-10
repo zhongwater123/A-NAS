@@ -823,7 +823,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 	if id == VenusSampleID {
 		return domain.VenusProject{}, domain.ErrSampleReadOnly
 	}
-	prefix := "generate:" + id + ":"
+	prefix := generateAdmissionPrefix(id)
 	initial, err := s.liveVenus(ctx, s.db, owner, id)
 	if err != nil {
 		return domain.VenusProject{}, err
@@ -908,6 +908,10 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 		s.wakeJobs()
 	}
 	return answer, err
+}
+
+func generateAdmissionPrefix(id string) string {
+	return "generate:" + id + ":"
 }
 
 // DeleteVenusProject deletes owner's project id (M1-2): its work stops, and

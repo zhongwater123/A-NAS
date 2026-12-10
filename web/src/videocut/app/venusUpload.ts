@@ -128,6 +128,7 @@ export function createVenusUpload({
 } = {}) {
   let album: Album | undefined;
   const jobs = new Map<string, Job>();
+  const manualResumes = new Map<string, number>();
   // Repeat a transfer within its project. The same File may also be
   // selected for another project with its own upload slot and tus offset.
   const send = (to: Album, job: Job) => {
@@ -285,7 +286,8 @@ export function createVenusUpload({
   // without a response. A project read alone never confirms the lease.
   async function check(job: Job, epoch: number) {
     await job.leaving;
-    const active = () => current(job) && !away && navigator.onLine && epoch === pauseEpoch;
+    const active = () =>
+      current(job) && !away && navigator.onLine && epoch === pauseEpoch && !manualResumes.has(job.project.id);
     if (!active()) return;
     const project = await api.get(job.project.id);
     if (!active()) return;
@@ -360,7 +362,7 @@ export function createVenusUpload({
     const epoch = pauseEpoch;
     job.checking ??= check(job, epoch)
       .catch((error: unknown) => {
-        if (!current(job) || away || epoch !== pauseEpoch) return;
+        if (!current(job) || away || epoch !== pauseEpoch || manualResumes.has(job.project.id)) return;
         pause(job);
         fail(job, error);
       })
@@ -404,6 +406,21 @@ export function createVenusUpload({
     getSnapshot: () => snapshot,
     // Watch departures even before the first admission response gets back.
     watchAdmission: listen,
+    /** Hold automatic reconnect while the member is applying a file selection. */
+    async withManualResume<T>(id: string, resume: () => Promise<T>): Promise<T> {
+      listen();
+      const count = manualResumes.get(id) ?? 0;
+      manualResumes.set(id, count + 1);
+      const job = jobs.get(id);
+      if (count === 0 && job && current(job)) pause(job);
+      try {
+        return await resume();
+      } finally {
+        const remaining = (manualResumes.get(id) ?? 1) - 1;
+        if (remaining) manualResumes.set(id, remaining);
+        else manualResumes.delete(id);
+      }
+    },
     /** The files of a project this tab still has to give it, shot first first. */
     left: (projectId: string): File[] => [...(jobs.get(projectId)?.left.values() ?? [])],
     subscribe(listener: () => void) {
@@ -475,6 +492,7 @@ export function createVenusUpload({
     /** Stops everything; for the tests. */
     clear() {
       for (const job of jobs.values()) finish(job);
+      manualResumes.clear();
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("pagehide", onPageHide);

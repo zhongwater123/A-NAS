@@ -240,6 +240,40 @@ describe("the desktop's Venus upload", () => {
     expect(album.canceled).toEqual(entries.map((entry) => entry.file.name));
   });
 
+  it("holds automatic reconnect while manual reselection waits to submit", async () => {
+    const { project, entries } = uploading(["a1.mov", "b2.mov"]);
+    const firstAttempt = project.uploadAttempt ?? 0;
+    const calls = api();
+    const album = fakeAlbum();
+    album.held = true;
+    const upload = venus(entries, calls, 20);
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(2));
+    fake.interrupt(project.id);
+
+    const reading = blockedResponse();
+    const admitting = upload.withManualResume(project.id, async () => {
+      await reading.promise;
+      return resumeUpload(project.id, "manual", undefined, {
+        uploadAttempt: firstAttempt,
+        availableFileIds: [project.files[0].id],
+        missingFileIds: [project.files[1].id],
+      });
+    });
+    window.dispatchEvent(new Event("online"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls.resume).not.toHaveBeenCalled();
+    expect(fake.project(project.id).state).toBe("upload_interrupted");
+
+    reading.release();
+    const resumed = await admitting;
+    upload.start(resumed);
+    expect(resumed.uploadAttempt).toBe(firstAttempt + 1);
+    expect(resumed.files[1]).toMatchObject({ missingOnResume: true, selected: false });
+    expect(calls.resume).not.toHaveBeenCalled();
+  });
+
   it("retains the tus batch when a manual resume supersedes the current attempt", async () => {
     const { project, entries } = uploading(["a1.mov"]);
     const album = fakeAlbum();

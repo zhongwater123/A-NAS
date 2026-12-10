@@ -289,7 +289,8 @@
       (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable,
       422); a song still being analysed does not wait. An imported song found unusable after is replaced by the
       server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey
-      again returns the project while its upload attempt is still current (200). An old key never adopts a later attempt.
+      again returns the project while its upload attempt is still current (200), without a new planning grant.
+      An old key never adopts a later attempt.
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true

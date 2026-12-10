@@ -130,7 +130,8 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	// Web answers them from its MSW stand-ins meanwhile. The requests that may
 	// lead to planning still register a grant behind the member's session
 	// first: while the broker cannot register one they answer
-	// assistant_unavailable, and VideoCut is not asked.
+	// assistant_unavailable. Generate is forwarded only to check for a
+	// previous admission before the broker is asked.
 	grants.err = errors.New("the File Broker is restarting")
 	before := served
 	for _, action := range []string{"generate", "resume", "retry"} {
@@ -144,8 +145,8 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 			t.Fatalf("%s without a planning grant: %s", route, response.Body.String())
 		}
 	}
-	if served != before || grants.registered != 0 {
-		t.Fatal("a request whose planning grant was not registered reached VideoCut")
+	if served != before+1 || grants.registered != 0 {
+		t.Fatal("more than the read-only generate lookup reached VideoCut without a grant")
 	}
 	grants.err = nil
 
@@ -213,6 +214,18 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	if project.State != "uploading" || grants.registered == 0 {
 		t.Fatalf("generated %+v, grants %d", project, grants.registered)
 	}
+	firstAttempt := project.UploadAttempt
+	generateRegistrations := grants.attempted
+	grants.err = errors.New("the File Broker restarted after generation was admitted")
+	decode(t, owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g1"}`, nil, http.StatusOK).Body, &project)
+	if project.State != "uploading" || project.UploadAttempt != firstAttempt || grants.attempted != generateRegistrations {
+		t.Fatalf("generate replay did not recover its attempt without asking the broker: %+v", project)
+	}
+	owner.do(http.MethodPost, path+"/generate", `{"requestKey":"new-key"}`, nil, http.StatusServiceUnavailable)
+	if grants.attempted != generateRegistrations+1 {
+		t.Fatal("a new generate request skipped the broker")
+	}
+	grants.err = nil
 	owner.do(http.MethodPost, path+"/files", `{"files":[`+file("c.mov", true)+`]}`, nil, http.StatusConflict)
 	// Uploading, there is nothing to resume (#780); a video the member does
 	// not have is refused.

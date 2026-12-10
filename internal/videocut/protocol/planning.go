@@ -29,8 +29,8 @@ import (
 // and adds this one from the request's context (serviceproxy).
 const AssistantHeader = "X-A-NAS-Assistant"
 
-// A keyed resume can look up an admission without registering a grant.
-const assistantReplayOnly = "resume-replay"
+// A keyed request can look up an admission without registering a grant.
+const assistantReplayOnly = "upload-replay"
 
 // PlanningRoutes are the requests that register a planning grant.
 var PlanningRoutes = []apiroute.Endpoint{
@@ -64,8 +64,9 @@ func RegisterPlan(registrar PlanRegistrar, next http.Handler, logger *slog.Logge
 	return func(w http.ResponseWriter, r *http.Request, session accounts.Session) {
 		ctx := accounts.WithUser(r.Context(), session.User)
 		r = r.WithContext(ctx)
-		if r.URL.Query().Get("requestKey") != "" && strings.HasSuffix(r.URL.Path, "/resume") &&
-			serveResumeReplay(w, r, next) {
+		mayReplay := strings.HasSuffix(r.URL.Path, "/generate") ||
+			strings.HasSuffix(r.URL.Path, "/resume") && r.URL.Query().Get("requestKey") != ""
+		if mayReplay && serveUploadReplay(w, r, next) {
 			return
 		}
 		on := "off"
@@ -89,7 +90,7 @@ func RegisterPlan(registrar PlanRegistrar, next http.Handler, logger *slog.Logge
 // Serve an admitted key without consulting the broker. VideoCut signals an
 // unrecorded key with an internal precondition response, allowing the same
 // request to proceed through the normal planning grant registration.
-func serveResumeReplay(w http.ResponseWriter, r *http.Request, next http.Handler) bool {
+func serveUploadReplay(w http.ResponseWriter, r *http.Request, next http.Handler) bool {
 	probe := r.WithContext(serviceproxy.WithInternalHeader(r.Context(), AssistantHeader, assistantReplayOnly))
 	if r.Body != nil && r.Body != http.NoBody {
 		defer r.Body.Close()
