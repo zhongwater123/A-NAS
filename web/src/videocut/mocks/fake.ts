@@ -1183,10 +1183,25 @@ export class VenusFake {
         }));
         const [moved] = contents.splice(edit.slot - lo, 1);
         contents.splice(edit.to - lo, 0, moved);
+        // Where each slot's shot came from: its candidates and blacklist go
+        // with it, as the server's do (#963 review).
+        const sources = range.map((shot) => shot.slot);
+        const [source] = sources.splice(edit.slot - lo, 1);
+        sources.splice(edit.to - lo, 0, source);
+        const carry = <T>(kept: Map<number, T> | undefined): Map<number, T> | undefined => {
+          if (!kept) return kept;
+          const next = new Map(kept);
+          for (const shot of range) next.delete(shot.slot);
+          range.forEach((shot, k) => {
+            const value = kept.get(sources[k]);
+            if (value !== undefined) next.set(shot.slot, value);
+          });
+          return next;
+        };
         range.forEach((shot, k) => Object.assign(shot, contents[k]));
         changed = range.map((s) => s.slot);
-        stored.replaced = undefined;
-        stored.blacklist = undefined;
+        stored.replaced = carry(stored.replaced);
+        stored.blacklist = carry(stored.blacklist);
         break;
       }
       case "reorder_parts": {

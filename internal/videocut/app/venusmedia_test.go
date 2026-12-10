@@ -19,10 +19,17 @@ type frameTaker struct {
 	app.Editing
 	asked []ffmpegworker.FramesRequest
 	err   error
+	// during runs while a frame is taken.
+	during func()
+	// root is the store's directory.
+	root string
 }
 
 func (f *frameTaker) Frames(_ context.Context, _ *os.File, request ffmpegworker.FramesRequest, each func([]byte) error) (ffmpegworker.FramesResult, error) {
 	f.asked = append(f.asked, request)
+	if f.during != nil {
+		f.during()
+	}
 	if f.err != nil {
 		return ffmpegworker.FramesResult{}, f.err
 	}
@@ -51,8 +58,8 @@ func newMediaEnv(t *testing.T, proxies app.Proxies) (*uploadEnv, *frameTaker) {
 	t.Helper()
 	c := &clock{at: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
 	lib := newLibrary()
-	frames := &frameTaker{}
-	store, err := app.Open(t.Context(), t.TempDir(), app.Options{Grants: lib, Now: c.now, Editing: frames, Proxies: proxies})
+	frames := &frameTaker{root: t.TempDir()}
+	store, err := app.Open(t.Context(), frames.root, app.Options{Grants: lib, Now: c.now, Editing: frames, Proxies: proxies})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +156,27 @@ func TestAFrameIsTakenFromTheProxyAndKept(t *testing.T) {
 	// Kept frames are the project's alone.
 	if _, err := e.store.VenusFrame(ctx, "user:bob", project.ID, "asset:k1:a.mov", 1500); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("another member's: %v", err)
+	}
+}
+
+// A project deleted while one of its frames is taken keeps nothing of it
+// (#963 review): its proxy directory, removed with it, is not made again.
+func TestAFrameOfAProjectDeletedMeanwhileIsNotKept(t *testing.T) {
+	e, frames := newMediaEnv(t, nil)
+	project := e.uploadingAs("k1", "a.mov")
+	if _, err := e.give(project, 0); err != nil {
+		t.Fatal(err)
+	}
+	frames.during = func() {
+		if err := e.store.DeleteVenusProject(t.Context(), "user:alice", project.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := e.store.VenusFrame(t.Context(), "user:alice", project.ID, "asset:k1:a.mov", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(frames.root, "proxies", project.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the deleted project's directory: %v", err)
 	}
 }
 

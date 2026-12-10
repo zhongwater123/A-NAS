@@ -70,7 +70,7 @@ export function ShotTrack({ workId }: { workId: string }) {
   useFootageHost(workId);
   const footage = useLocalFootage();
   const row = useFollowPlaying(timeline?.shots);
-  const cardDrag = useCardDrag(row, locked, (slot, to) => editor.moveShot(slot, to));
+  const cardDrag = useCardDrag(row, locked, activePart, (slot, to) => editor.moveShot(slot, to));
   // The drag going on, ended when the track goes (the film made again) or the
   // film starts exporting under it: neither lets go of the pointer, and
   // dragging left true would keep the next drag from pausing the film.
@@ -330,18 +330,22 @@ const shiftOf = (drag: CardDrag, slot: number): number => {
 // with a spring as it passes them; let go, it springs into its new place,
 // and the timeline the edit answers takes over where the cards then stand.
 // An edit refused springs it all back. A drag going on when the track goes
-// (the member left the page) or the track locks (the film exports) is
-// dropped: its listeners go and no edit is made (#963 review).
+// (the member left the page), the track locks (the film exports), the
+// track turns to another part (the film played into it) or the browser
+// cancels the gesture is dropped: its listeners go and no edit is made
+// (#963 review).
 function useCardDrag(
   row: RefObject<HTMLDivElement | null>,
   locked: boolean,
+  part: number,
   move: (slot: number, to: number) => Promise<boolean>,
 ) {
   const [drag, setDrag] = useState<CardDrag | null>(null);
   const swallow = useRef(false);
   // drop ends the drag going on without moving anything; null when none is.
   const drop = useRef<(() => void) | null>(null);
-  useEffect(() => () => drop.current?.(), []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the part turning, or the track going, is what drops it
+  useEffect(() => () => drop.current?.(), [part]);
   useEffect(() => {
     if (locked) drop.current?.();
   }, [locked]);
@@ -356,7 +360,10 @@ function useCardDrag(
       drop.current = null;
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+    }
+    function onCancel(cancelled: PointerEvent) {
+      if (cancelled.pointerId === pointer) drop.current?.();
     }
     function onMove(moved: PointerEvent) {
       if (moved.pointerId !== pointer) return;
@@ -398,7 +405,7 @@ function useCardDrag(
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointercancel", onCancel);
   };
 
   const styleOf = (slot: number): CSSProperties | undefined => {

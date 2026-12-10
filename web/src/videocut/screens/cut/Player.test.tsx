@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../../test/resizeObserver";
 import { http, server } from "../../../test/server";
 import type { Timeline } from "../../api/client";
-import { CutProvider, createCutStore } from "../../app/cutStore";
+import { CutProvider, createCutStore, select } from "../../app/cutStore";
 import { PictureWait, SLOWEST } from "../../app/player";
 import { keys } from "../../app/works";
 import { VenusFake } from "../../mocks/fake";
@@ -678,6 +678,21 @@ describe("the player (M6-1)", () => {
     expect(card(1)).not.toHaveAttribute("data-lifted");
     fireEvent.pointerUp(window, { clientX: 300, pointerId: 8 });
     act(() => cutStore.set({ mode: "ready" }));
+    // The browser cancels the gesture past another card: nothing moves, and
+    // the next click is the member's.
+    fireEvent.pointerDown(card(1), { clientX: 10, pointerId: 10, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 300, pointerId: 10 });
+    fireEvent.pointerCancel(window, { pointerId: 10 });
+    expect(card(1)).not.toHaveAttribute("data-lifted");
+    fireEvent.click(card(1));
+    expect(cutStore.get().selectedSlot).toBe(1);
+    act(() => cutStore.set(select(null)));
+    // The film plays into the next part under a drag: it is dropped.
+    fireEvent.pointerDown(card(1), { clientX: 10, pointerId: 11, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 300, pointerId: 11 });
+    act(() => cutStore.set({ activePart: 2 }));
+    fireEvent.pointerUp(window, { clientX: 300, pointerId: 11 });
+    act(() => cutStore.set({ activePart: 1 }));
     // The member leaves the page holding a card, and lets go after.
     fireEvent.pointerDown(card(1), { clientX: 10, pointerId: 9, button: 0 });
     fireEvent.pointerMove(window, { clientX: 300, pointerId: 9 });

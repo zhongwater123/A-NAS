@@ -510,6 +510,9 @@ func TestWarmUpsAreBoundedPerMember(t *testing.T) {
 	if _, ok := asker.beginWarm(ctx, "alice", "sample", "opening-more"); ok {
 		t.Fatal("a warm-up past CutWarmMost was begun")
 	}
+	if _, held := asker.conversations[cutKey("alice", "sample", "opening-more")]; held {
+		t.Fatal("a warm-up not begun holds an opening")
+	}
 	if _, ok := asker.beginWarm(ctx, "dave", "sample", "opening-0"); !ok {
 		t.Fatal("another member's warm-up was held back")
 	}
@@ -544,6 +547,33 @@ func TestWarmUpsAreBoundedPerMember(t *testing.T) {
 	if asker.warming["bob"] != 0 {
 		t.Fatalf("bob's warm-ups under way: %d", asker.warming["bob"])
 	}
+}
+
+// A warm-up the page sent before it left, reaching the server after the
+// leaving, does not begin the conversation again (#963 review), until
+// cutLeftHold is past.
+func TestAWarmUpAfterLeavingIsNotBegun(t *testing.T) {
+	p := newPlanServe(t, "text")
+	asker := newTestCutAsker(p)
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	asker.now = func() time.Time { return now }
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	asker.Warm(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	if methods, _, _, _ := p.seen(); countOf(methods, "session.create") != 0 {
+		t.Fatalf("warmed after leaving: %v", methods)
+	}
+	if len(asker.conversations) != 0 {
+		t.Fatalf("held %d openings", len(asker.conversations))
+	}
+	now = now.Add(cutLeftHold)
+	asker.Warm(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	if methods, _, _, _ := p.seen(); countOf(methods, "session.create") != 1 {
+		t.Fatalf("warmed past the hold: %v", methods)
+	}
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
 }
 
 // An opening the page never said it left is removed once unused for CutIdle.

@@ -6,9 +6,13 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
@@ -83,7 +87,18 @@ func (s *Store) VenusFrame(ctx context.Context, owner, id, assetID string, ms in
 		return nil, err
 	}
 	name := frameName(assetID, ms)
-	if frame, err := readKeptFrame(s.root, id, name); err == nil {
+	if frame, err := readKeptFrame(s.root, id, name, s.now()); err == nil {
+		return frame, nil
+	}
+	// A place is held before any video is opened, so that requests waiting
+	// for one hold no files (#963 review); one kept meanwhile is not taken
+	// again.
+	release, err := s.holdThumbnail(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if frame, err := readKeptFrame(s.root, id, name, s.now()); err == nil {
 		return frame, nil
 	}
 	var frame []byte
@@ -101,11 +116,43 @@ func (s *Store) VenusFrame(ctx context.Context, owner, id, assetID string, ms in
 	if err != nil {
 		return nil, err
 	}
-	if err := keepFrame(s.root, id, name, frame); err != nil {
-		s.logger.Warn("a Venus frame could not be kept", "project", id, "asset", assetID, "error", err)
-	}
+	s.keepVenusFrame(ctx, id, name, frame)
 	return frame, nil
 }
+
+// keepVenusFrame keeps project id's frame as name, within venusFramesBudget,
+// and lets it go again should the project have been deleted while it was
+// taken: its proxy directory was removed then, and is not to be left
+// behind (#963 review), as a proxy made meanwhile is not.
+func (s *Store) keepVenusFrame(ctx context.Context, id, name string, frame []byte) {
+	if err := keepFrame(s.root, id, name, frame); err != nil {
+		s.logger.Warn("a Venus frame could not be kept", "project", id, "error", err)
+		return
+	}
+	if _, err := s.db.VenusProjectByID(ctx, id); errors.Is(err, db.ErrNotFound) {
+		s.removeProxies(id)
+		return
+	}
+	if err := trimFrames(s.root, id, venusFramesBudget); err != nil {
+		s.logger.Warn("a Venus project's kept frames could not be trimmed", "project", id, "error", err)
+	}
+}
+
+// holdThumbnail waits for one of MaxThumbnails places to take a frame in,
+// answering what gives it back.
+func (s *Store) holdThumbnail(ctx context.Context) (func(), error) {
+	select {
+	case s.thumbnails <- struct{}{}:
+		return func() { <-s.thumbnails }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// venusFramesBudget is how many bytes of frames a project keeps: past it,
+// those used least recently go, down to three quarters of it (#963 review).
+// Thumbnails are some 20 KB, so some 3000 of them.
+const venusFramesBudget = 64 << 20
 
 // framesDir holds the frames taken of a project's videos, in its proxy
 // directory: removed with it (removeProxies), and kept by the sweep of
@@ -120,14 +167,66 @@ func frameName(assetID string, ms int64) string {
 }
 
 // readKeptFrame reads the frame kept as name of project projectID, through an
-// os.Root on its proxy directory, which keeps the name inside it.
-func readKeptFrame(root, projectID, name string) ([]byte, error) {
+// os.Root on its proxy directory, which keeps the name inside it, and notes
+// it used now: the frames used least recently go first (trimFrames).
+func readKeptFrame(root, projectID, name string, now time.Time) ([]byte, error) {
 	dir, err := os.OpenRoot(proxyDir(root, projectID))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = dir.Close() }()
-	return dir.ReadFile(filepath.Join(framesDir, name))
+	frame, err := dir.ReadFile(filepath.Join(framesDir, name))
+	if err == nil {
+		_ = dir.Chtimes(filepath.Join(framesDir, name), now, now)
+	}
+	return frame, err
+}
+
+// trimFrames removes project projectID's kept frames used least recently
+// while they come to more than budget bytes, down to three quarters of it.
+// Frames being written (.part) are left be.
+func trimFrames(root, projectID string, budget int64) error {
+	dir, err := os.OpenRoot(filepath.Join(proxyDir(root, projectID), framesDir))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
+		return err
+	}
+	type kept struct {
+		name string
+		size int64
+		used time.Time
+	}
+	var frames []kept
+	var total int64
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") || !entry.Type().IsRegular() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue // gone meanwhile
+		}
+		frames = append(frames, kept{entry.Name(), info.Size(), info.ModTime()})
+		total += info.Size()
+	}
+	if total <= budget {
+		return nil
+	}
+	slices.SortFunc(frames, func(a, b kept) int { return a.used.Compare(b.used) })
+	for _, frame := range frames {
+		if total <= budget*3/4 {
+			break
+		}
+		if err := dir.Remove(frame.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		total -= frame.size
+	}
+	return nil
 }
 
 // keepFrame keeps frame as name of project projectID: written beside, under
@@ -247,14 +346,8 @@ func (s *Store) frameOf(ctx context.Context, grantID, assetID, object string, ms
 
 // frameFrom is a frame of the video in file at ms milliseconds, a JPEG whose
 // longer side is thumbnailEdge, taken by the FFmpeg Worker while the member
-// waits: MaxThumbnails at once.
+// waits. The caller holds a place (holdThumbnail): MaxThumbnails at once.
 func (s *Store) frameFrom(ctx context.Context, file *os.File, ms int64) ([]byte, error) {
-	select {
-	case s.thumbnails <- struct{}{}:
-		defer func() { <-s.thumbnails }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 	var frame []byte
 	request := ffmpegworker.FramesRequest{Times: []float64{float64(ms) / 1000}, Format: ffmpegworker.FormatJPEG,
 		LongEdge: thumbnailEdge, Quality: thumbnailQuality}
