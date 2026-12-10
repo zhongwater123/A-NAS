@@ -388,7 +388,10 @@ export function createLocalImport({
     // A file read while the project is being made was sent unread: it is
     // told after.
     const sentRead = new Set(draft.filter((e) => !unread(e)).map((e) => e.key));
-    const project = await api.create(draft.map(local));
+    const project = await api.create(draft.map(local)).catch((error: unknown) => {
+      if (makingVersion !== panelVersion) throw new ListEmptied();
+      throw error;
+    });
     const kept = new Set(entries.filter((e) => !e.projectId).map((e) => e.key));
     if (makingVersion !== panelVersion || kept.size === 0) {
       // Every file was taken off (×) meanwhile: no project is wanted. One

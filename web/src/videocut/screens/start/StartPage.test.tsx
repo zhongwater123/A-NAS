@@ -219,46 +219,56 @@ describe("the start page", () => {
     expect(await screen.findByText("new.mov")).toBeInTheDocument();
   });
 
-  it("lets the new list go next while an abandoned list's creation is still pending (M2-2)", async () => {
-    const pending = heldRequest();
-    let firstAsked = false;
-    let secondAsked = false;
-    server.use(
-      http.post("/api/v1/videocut/projects", async ({ request, response }) => {
-        const { files, requestKey } = await request.json();
-        if (files.some((file) => file.name === "old.mov")) {
-          firstAsked = true;
-          await pending.promise;
-        } else {
-          secondAsked = true;
-        }
-        return response(201).json(fake.create(requestKey, files).project);
-      }),
-    );
-    render(<VideoCutPanel poll={30} />);
-    await screen.findByText("把这趟旅行的视频拖到这里");
-    drop([video("old.mov")]);
-    const next = await screen.findByRole("button", { name: "下一步" });
-    try {
-      await waitFor(() => expect(next).toBeEnabled());
-      await userEvent.click(next);
-      await waitFor(() => expect(firstAsked).toBe(true));
-      await userEvent.click(screen.getByRole("button", { name: "去掉 old.mov" }));
-      drop([video("new.mov")]);
-      const newNext = await screen.findByRole("button", { name: "下一步" });
-      await waitFor(() => expect(newNext).toBeEnabled());
-      await userEvent.click(newNext);
-      await screen.findByRole("checkbox", { name: "勾选 new.mov" });
-      expect(secondAsked).toBe(true);
-    } finally {
-      await act(async () => pending.resolve());
-    }
-    await waitFor(() => {
-      const works = fake.list().items.filter(({ id }) => id !== SAMPLE_ID);
-      expect(works).toHaveLength(1);
-      expect(fake.project(works[0].id).files.map(({ name }) => name)).toEqual(["new.mov"]);
-    });
-  });
+  it.each(["success", "failure"])(
+    "lets the new list go next before an abandoned list returns %s (M2-2)",
+    async (oldResult) => {
+      const pending = heldRequest();
+      const create = vi.spyOn(localImport, "create");
+      let firstAsked = false;
+      let secondAsked = false;
+      server.use(
+        http.post("/api/v1/videocut/projects", async ({ request, response }) => {
+          const { files, requestKey } = await request.json();
+          if (files.some((file) => file.name === "old.mov")) {
+            firstAsked = true;
+            await pending.promise;
+            if (oldResult === "failure") return response(409).json({ error: { code: "conflict", message: "x" } });
+          } else {
+            secondAsked = true;
+          }
+          return response(201).json(fake.create(requestKey, files).project);
+        }),
+      );
+      render(<VideoCutPanel poll={30} />);
+      await screen.findByText("把这趟旅行的视频拖到这里");
+      drop([video("old.mov")]);
+      const next = await screen.findByRole("button", { name: "下一步" });
+      try {
+        await waitFor(() => expect(next).toBeEnabled());
+        await userEvent.click(next);
+        await waitFor(() => expect(firstAsked).toBe(true));
+        await userEvent.click(screen.getByRole("button", { name: "去掉 old.mov" }));
+        drop([video("new.mov")]);
+        const newNext = await screen.findByRole("button", { name: "下一步" });
+        await waitFor(() => expect(newNext).toBeEnabled());
+        await userEvent.click(newNext);
+        await screen.findByRole("checkbox", { name: "勾选 new.mov" });
+        expect(secondAsked).toBe(true);
+      } finally {
+        await act(async () => {
+          pending.resolve();
+          if (create.mock.results[0]) await Promise.allSettled([create.mock.results[0].value]);
+        });
+        create.mockRestore();
+      }
+      await waitFor(() => {
+        const works = fake.list().items.filter(({ id }) => id !== SAMPLE_ID);
+        expect(works).toHaveLength(1);
+        expect(fake.project(works[0].id).files.map(({ name }) => name)).toEqual(["new.mov"]);
+      });
+      expect(screen.queryByText("没能建好作品，请重试")).not.toBeInTheDocument();
+    },
+  );
 
   it("does not reopen a project if its old list is closed while Next finishes a removal (M2-2)", async () => {
     const creating = heldRequest();
