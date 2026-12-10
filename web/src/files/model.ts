@@ -2,6 +2,7 @@ import { errorText } from "../api/errorMessages";
 import type { FileEntry, Space, Volume } from "../api.generated";
 import { fileTypeLabel, isPDFPreviewable, isPreviewableImage } from "../lib/fileTypes";
 import { spaceLabel as kindLabel } from "../lib/spaces";
+import { createDateFormatter } from "../lib/time";
 import { FileOrder, FileSort, isPinned } from "./useFileOrder";
 
 export type FileView = "list" | "icons";
@@ -181,33 +182,23 @@ export function messageOf(error: unknown): string {
   return errorText(error);
 }
 
-// A list render uses one local day and constructs only the layouts it needs.
+const fileClockOptions = { hour: "2-digit", minute: "2-digit" } as const;
+const fileThisYearOptions = { month: "2-digit", day: "2-digit", ...fileClockOptions } as const;
+const fileOtherYearOptions = { year: "numeric", ...fileThisYearOptions } as const;
+
+// All rows in this render use the same local day for choosing a layout.
 export function createFileDateFormatter() {
+  const format = createDateFormatter();
   let today: Date | undefined;
-  let clock: Intl.DateTimeFormat | undefined;
-  let thisYear: Intl.DateTimeFormat | undefined;
-  let otherYear: Intl.DateTimeFormat | undefined;
   return (value: string): string => {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return "—";
     const now = (today ??= new Date());
     const sameYear = date.getFullYear() === now.getFullYear();
     if (sameYear && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()) {
-      return (clock ??= new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" })).format(date);
+      return format(date, fileClockOptions);
     }
-    let formatter = sameYear ? thisYear : otherYear;
-    if (!formatter) {
-      formatter = new Intl.DateTimeFormat("zh-CN", {
-        year: sameYear ? undefined : "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-      if (sameYear) thisYear = formatter;
-      else otherYear = formatter;
-    }
-    return formatter.format(date);
+    return format(date, sameYear ? fileThisYearOptions : fileOtherYearOptions);
   };
 }
 

@@ -48,12 +48,14 @@ function RenderList({
   view = "list",
   loading = false,
   picked = "",
+  invalidDatesOnly = false,
 }: {
   view?: FileView;
   loading?: boolean;
   picked?: string;
+  invalidDatesOnly?: boolean;
 }) {
-  const items = files.map((file) => browserItem(file));
+  const items = (invalidDatesOnly ? files.slice(present.length) : files).map((file) => browserItem(file));
   const shellRef = useRef<HTMLDivElement>(null);
   const dragProps = useDragReorder({ items, order, scope: "date-fixture", enabled: false, save: noop });
   return (
@@ -138,13 +140,17 @@ it("uses one local day through a midnight boundary and refreshes it for the next
   expect(dateCell("old.bin")).toBe(otherYear.format(old));
 });
 
-it("does not construct date formats for icons or the loading list", () => {
+it("does not construct date formats for icons, loading, or a list without valid dates", () => {
   vi.setSystemTime(beforeMidnight);
   const { count } = watchDateFormatters();
   const view = render(<RenderList view="icons" />);
   expect(within(screen.getByRole("listbox", { name: "文件图标" })).getAllByRole("option")).toHaveLength(files.length);
   view.rerender(<RenderList loading />);
   expect(screen.getByRole("table", { name: "文件列表" })).toHaveAttribute("aria-busy", "true");
+  expect(count()).toBe(0);
+  view.rerender(<RenderList invalidDatesOnly />);
+  expect(dateCell("invalid.bin")).toBe("—");
+  expect(dateCell("missing.bin")).toBe("—");
   expect(count()).toBe(0);
 });
 
