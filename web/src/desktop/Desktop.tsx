@@ -464,6 +464,7 @@ export function Desktop({
                 id: window.id,
                 title: apps[window.id].title,
                 minimized: window.minimized,
+                opened: window.opened,
                 icon: apps[window.id].icon,
                 tone: apps[window.id].tone,
               }))}
