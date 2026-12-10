@@ -27,6 +27,7 @@ import {
 } from "react";
 
 import type { Shot } from "../../api/client";
+import { useCutStore } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
 import { clock, timecode } from "../../lib/time";
 import { useActionLock } from "../../ui/lock";
@@ -64,6 +65,7 @@ const KEY_STEPS: Record<string, number> = {
 
 export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
   const editor = useEditor(workId);
+  const store = useCutStore();
   const locked = useActionLock();
   // The in point while the window is dragged, before it is let go, or
   // where the keys left it, before it is sent; of the slot it was made on,
@@ -95,12 +97,20 @@ export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
     clearTimeout(settle.current);
     const move = pending.current;
     if (!move || sending.current) return;
+    // Another edit begun while the keys rested (删除, 撤销): the move waits
+    // for it, not to be sent on the revision it changes (#980 review).
+    if (store.get().busy) {
+      settle.current = setTimeout(() => void send(), KEY_SETTLE);
+      return;
+    }
     pending.current = null;
     sending.current = true;
     await editor.setInPoint(move.slot, move.to);
     sending.current = false;
     if (pending.current) settle.current = setTimeout(() => void send(), KEY_SETTLE);
-    else setDraft(null);
+    // The window follows the timeline again, unless another shot's is
+    // being moved by then.
+    else setKept((now) => (now?.slot === move.slot ? null : now));
   };
   const keep = (to: number) => {
     setDraft(to);

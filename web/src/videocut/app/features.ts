@@ -549,7 +549,8 @@ export function useAssistant(workId: string) {
               ? messages.chat.searchUnavailable
               : messages.chat.failed,
         });
-        searched({ failed: given.signal.aborted ? "timeout" : "error" });
+        // The page's events say a 503 apart too (#980 review).
+        searched({ failed: given.signal.aborted ? "timeout" : down ? "unavailable" : "error" });
         throw error;
       } finally {
         clearTimeout(timer);

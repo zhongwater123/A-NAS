@@ -105,3 +105,15 @@ func TestAPartIsNotNamedByACharacterCutOffANoun(t *testing.T) {
 		t.Fatalf("labels %v, want 海 first", got)
 	}
 }
+
+// #980 review: an end joins a noun proper once, not a place: 门票 卡 票 is
+// 门票卡 and 票, 桌上 卡 is 桌上 and 卡.
+func TestAnEndJoinsOneNounOnce(t *testing.T) {
+	in := fillInput(t, 20, 20, 20)
+	describe(t, in, "v4-0", "门票/n 卡/n 票/n", "桌上/s 卡/n")
+	shots := []domain.VenusShot{{Part: 1, Beat: "v4-0/1"}, {Part: 2, Beat: "v4-0/2"}}
+	got := domain.VenusPartLabels(in.Music, shots, domain.VenusBeatWhats(in.Cards), spaced)
+	if want := []string{"门票卡", "桌上"}; !slices.Equal(got, want) {
+		t.Fatalf("labels %v, want %v", got, want)
+	}
+}

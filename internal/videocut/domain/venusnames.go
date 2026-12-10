@@ -52,22 +52,25 @@ func venusNoun(w VenusWord) bool {
 // its own, not 沙滩海 (#980 review).
 const venusNounEnds = "卡票证机器站馆店厅院库单费牌"
 
-// venusNouns are the nouns of one description, in order.
+// venusNouns are the nouns of one description, in order. An end joins a
+// noun proper (n…), once: not a place (桌上 卡) nor a noun it already ended
+// (门票卡 票, #980 review).
 func venusNouns(text string, segment VenusSegmenter) []string {
 	var nouns []string
-	after := false // the word before was a noun, now the last of nouns
+	joinable := false // the word before was a noun proper, now the last of nouns
 	for _, w := range segment(text) {
 		if !venusNoun(w) {
-			after = false
+			joinable = false
 			continue
 		}
 		word := strings.TrimSpace(w.Text)
-		if after && utf8.RuneCountInString(word) == 1 && strings.Contains(venusNounEnds, word) {
+		if joinable && utf8.RuneCountInString(word) == 1 && strings.Contains(venusNounEnds, word) {
 			nouns[len(nouns)-1] += word
-		} else {
-			nouns = append(nouns, word)
+			joinable = false
+			continue
 		}
-		after = true
+		nouns = append(nouns, word)
+		joinable = strings.HasPrefix(w.Pos, "n")
 	}
 	return nouns
 }

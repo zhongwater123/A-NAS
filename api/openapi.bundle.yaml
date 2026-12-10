@@ -5264,7 +5264,7 @@ paths:
         - name: name
           in: query
           required: true
-          description: The file's name; the song's title is the name without its extension (.mp3, .m4a, .wav or .flac).
+          description: 'The file''s name; the song''s title is the name without its extension (.mp3, .m4a or .wav; .flac too, which the page does not offer until #952 D-3 is decided).'
           schema:
             type: string
             minLength: 1

@@ -9,6 +9,7 @@ import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
 import { VideoCutPanel } from "../../VideoCutPanel";
+import { KEY_SETTLE } from "./InPoint";
 
 // 调整入点 (M7-2) and 删除镜头 (M7-3) in 分镜, on the stand-ins.
 let fake: VenusFake;
@@ -117,6 +118,35 @@ describe("调整入点 (M7-2)", () => {
     // than waitFor's second on a busy machine (it failed so once in eight runs).
     await waitFor(() => expect(shotIn(2)?.from).toBe(0.2), { timeout: 3000 });
     expect(next).toHaveAttribute("aria-valuenow", String(shotIn(other)?.from));
+  });
+
+  // #980 review: an edit begun while the keys rest is answered first, and
+  // the keys' move is sent after it, on its revision.
+  it("sends the keys' move after an edit begun while they rest", async () => {
+    let release = (): void => undefined;
+    let hold = false;
+    server.use(
+      anyRequest.post(`${window.location.origin}/api/v1/videocut/projects/:projectId/timeline/undo`, async () => {
+        if (hold) await new Promise<void>((resolve) => (release = resolve));
+        return undefined;
+      }),
+    );
+    const panel = await openShot(2);
+    const slider = within(panel).getByRole("slider", { name: messages.inPoint });
+    slider.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.1), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByRole("button", { name: messages.undo })).toBeEnabled());
+    hold = true;
+    slider.focus();
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    // 撤销 before the keys rest, answered after they would have been sent.
+    await userEvent.click(screen.getByRole("button", { name: messages.undo }));
+    await new Promise((resolve) => setTimeout(resolve, KEY_SETTLE * 2));
+    hold = false;
+    release();
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.3), { timeout: 3000 });
+    expect(screen.queryByText("作品在别处改过，已刷新")).toBeNull();
   });
 
   it("keeps the window where it was let go until the server answers (review round 1)", async () => {
