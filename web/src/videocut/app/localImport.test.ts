@@ -108,6 +108,40 @@ describe("reading files in the browser", () => {
     expect(store.getSnapshot().panel).toBe(first.id);
   });
 
+  it("allows the prepare page to open while thumbnail transfers and the unload guard remain active", async () => {
+    let finish = () => {};
+    const response = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const received: AbortSignal[] = [];
+    server.use(
+      http.put(
+        "/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail",
+        async ({ request, response: answer }) => {
+          received.push(request.signal);
+          await response;
+          return answer(204).empty();
+        },
+      ),
+    );
+    const leaving = () => new Event("beforeunload", { cancelable: true });
+    const { store } = tab();
+    try {
+      await store.addToPanel(Array.from({ length: 5 }, (_, index) => video(`slow-${index}.mov`)));
+      await settled(store);
+      const project = await store.create();
+      expect(project.state).toBe("pending");
+      expect(received).toHaveLength(4);
+      expect(received.every((signal) => !signal.aborted)).toBe(true);
+      expect(window.dispatchEvent(leaving())).toBe(false);
+      finish();
+      await vi.waitFor(() => expect(received).toHaveLength(5));
+      await vi.waitFor(() => expect(window.dispatchEvent(leaving())).toBe(true));
+    } finally {
+      finish();
+    }
+  }, 12_000);
+
   it("takes a file off the project too when × is clicked while 下一步 makes it", async () => {
     const { store, reader } = tab();
     reader.held.add("b.mov");

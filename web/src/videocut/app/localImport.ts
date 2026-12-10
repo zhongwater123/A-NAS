@@ -27,7 +27,8 @@ import { importPool, pool } from "./resources";
 
 export const MAX_FILES = 200;
 const REPORT_EVERY = 30_000;
-const THUMBNAIL_BUDGET = 5_000;
+const THUMBNAIL_PAGE_WAIT = 5_000;
+const THUMBNAIL_TRANSFER_TIMEOUT = 30_000;
 // 约N分钟 waits for 3 files read, or one read after 10 seconds: a first
 // short clip says little of the rest (2026-12-02 用户决定).
 const ESTIMATE_AFTER = { files: 3, seconds: 10 };
@@ -233,7 +234,7 @@ export function createLocalImport({
 
   // A thumbnail is independent of the metadata. Limit concurrency and
   // retry transient failures while this tab still holds the small image.
-  function saveThumbnail(id: number, deadline: AbortSignal): Promise<void> {
+  function saveThumbnail(id: number): Promise<void> {
     const active = savingThumbnails.get(id);
     if (active) return active;
     const entry = byId(id);
@@ -241,9 +242,9 @@ export function createLocalImport({
     const { projectId, fileId, frame } = entry;
     if (!fileId || !frame) return Promise.resolve();
     const saving = runThumbnail(async () => {
-      if (deadline.aborted || !byId(id)) return;
+      if (!byId(id)) return;
       try {
-        await api.thumbnail(projectId, fileId, frame, deadline);
+        await api.thumbnail(projectId, fileId, frame, AbortSignal.timeout(THUMBNAIL_TRANSFER_TIMEOUT));
       } catch (error) {
         if (!(error instanceof APIError) || ![400, 403, 404, 413].includes(error.status)) return;
       }
@@ -303,7 +304,7 @@ export function createLocalImport({
       }
     }
     toldAs(file);
-    await saveThumbnail(id, AbortSignal.timeout(THUMBNAIL_BUDGET));
+    void saveThumbnail(id);
   }
 
   // drop takes out of their projects' lists the files taken off the start
@@ -355,7 +356,7 @@ export function createLocalImport({
       update(id, { state: "read", metadata, frame });
     }).then(async () => {
       if (!byId(id)?.told) await tell(id);
-      else await saveThumbnail(id, AbortSignal.timeout(THUMBNAIL_BUDGET));
+      else void saveThumbnail(id);
       return byId(id)?.state === "read";
     });
   }
@@ -373,8 +374,7 @@ export function createLocalImport({
     );
     if (dropping.length > 0) await drop();
     await Promise.all(entries.filter((e) => e.projectId && !e.told && !unread(e)).map((e) => tell(e.id)));
-    const deadline = AbortSignal.timeout(THUMBNAIL_BUDGET);
-    await Promise.all(entries.filter(hasThumbnailToSave).map((entry) => saveThumbnail(entry.id, deadline)));
+    await Promise.all(entries.filter(hasThumbnailToSave).map((entry) => saveThumbnail(entry.id)));
   }
 
   function keepReporting() {
@@ -385,10 +385,10 @@ export function createLocalImport({
       clearInterval(timer);
       timer = undefined;
     }
-    // The browser asks before a reload or close loses files being read.
-    const reading = entries.some(unread);
+    // Reloading also discards any draft JPEG that has yet to reach the NAS.
+    const unsaved = entries.some((entry) => unread(entry) || hasThumbnailToSave(entry));
     if (typeof window === "undefined") return;
-    if (reading) window.addEventListener("beforeunload", confirmLeaving);
+    if (unsaved) window.addEventListener("beforeunload", confirmLeaving);
     else window.removeEventListener("beforeunload", confirmLeaving);
   }
 
@@ -451,14 +451,19 @@ export function createLocalImport({
     changed();
     // Files that were read while the project was being made.
     for (const e of entries) if (e.projectId === project.id && !e.told && !unread(e)) void tell(e.id);
-    // Save the frames already read when 下一步 was pressed. One shared
-    // deadline keeps a slow thumbnail transfer from blocking the prepare page.
-    const deadline = AbortSignal.timeout(THUMBNAIL_BUDGET);
-    await Promise.all(
+    // Bound the page wait while letting queued saves finish in the background.
+    const saved = Promise.all(
       entries
         .filter((entry) => entry.projectId === project.id && hasThumbnailToSave(entry))
-        .map((entry) => saveThumbnail(entry.id, deadline)),
+        .map((entry) => saveThumbnail(entry.id)),
     );
+    let pageTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      saved,
+      new Promise<void>((resolve) => {
+        pageTimer = setTimeout(resolve, THUMBNAIL_PAGE_WAIT);
+      }),
+    ]).finally(() => clearTimeout(pageTimer));
     const trimmed = dropping.length > 0 ? await drop(project.id) : undefined;
     // The panel may have closed while the thumbnails were being saved.
     if (panel !== project.id) throw new ListEmptied();

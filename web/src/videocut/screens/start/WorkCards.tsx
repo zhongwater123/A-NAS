@@ -14,6 +14,7 @@ import { clock } from "../../lib/time";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { Empty } from "../../ui/Empty";
 import { messages } from "../../ui/messages";
+import { RetryImage } from "../../ui/RetryImage";
 import { useToast } from "../../ui/Toast";
 import styles from "./start.module.css";
 
@@ -98,15 +99,11 @@ function Card({ work, onDelete }: { work: ProjectSummary; onDelete: () => void }
 
 // The server picks the cover, so another tab sees the same selection.
 function Cover({ work }: { work: ProjectSummary }) {
-  const [failed, setFailed] = useState<string>();
   const asset = work.coverAssetId && frameURL(work.id, work.coverAssetId, work.coverAt ?? 0);
   const saved = !work.film && work.coverFileId && fileThumbnailURL(work.id, work.coverFileId);
   const src = saved || asset;
-  return src && src !== failed ? (
-    <img key={src} className={styles.cover} src={src} alt="" onError={() => setFailed(src)} />
-  ) : (
-    <span className={styles.cover} />
-  );
+  const placeholder = <span className={styles.cover} />;
+  return src ? <RetryImage key={src} src={src} className={styles.cover} fallback={placeholder} /> : placeholder;
 }
 
 function Delete({ work, onDone }: { work: ProjectSummary; onDone: () => void }) {

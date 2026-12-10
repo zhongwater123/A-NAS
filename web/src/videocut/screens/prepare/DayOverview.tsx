@@ -15,6 +15,7 @@ import { dayOf } from "../../lib/days";
 import { editable as isEditable } from "../../lib/pages";
 import { clock } from "../../lib/time";
 import { messages } from "../../ui/messages";
+import { RetryImage } from "../../ui/RetryImage";
 import { useToast } from "../../ui/Toast";
 import styles from "./prepare.module.css";
 
@@ -248,7 +249,6 @@ function Preview({ entry, frame, name }: { entry?: LocalEntry; frame?: string; n
   const [playing, setPlaying] = useState(false);
   const [share, setShare] = useState(0);
   const source = useObjectURL(playing ? entry?.file : undefined);
-  const [failedFrame, setFailedFrame] = useState<string>();
   useEffect(() => {
     if (playing && source && video.current) void player.play(video.current);
   }, [playing, source, player]);
@@ -265,8 +265,8 @@ function Preview({ entry, frame, name }: { entry?: LocalEntry; frame?: string; n
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: hovering only previews; the frame stays as it was without it
     <span className={styles.preview} onMouseEnter={enter} onMouseLeave={leave}>
-      {frame && frame !== failedFrame ? (
-        <img key={frame} src={frame} alt="" loading="lazy" onError={() => setFailedFrame(frame)} />
+      {frame ? (
+        <RetryImage key={frame} src={frame} loading="lazy" fallback={<span className={styles.blank}>{name}</span>} />
       ) : (
         <span className={styles.blank}>{name}</span>
       )}
