@@ -556,7 +556,7 @@ export class VenusFake {
     };
     this.putFiles(stored, files);
     this.stored.set(project.id, stored);
-    if (importDraftId && !this.importDrafts.get(importDraftId)?.projectId) {
+    if (importDraftId) {
       const draft = this.importDrafts.get(importDraftId);
       stored.events = draft?.events;
       stored.eventBatches = draft?.eventBatches;

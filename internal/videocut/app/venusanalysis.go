@@ -72,8 +72,8 @@ func (s *Store) advanceProjectAnalysis(ctx context.Context, files []db.VenusAnal
 	var again []db.VenusAnalysingFile
 	var unasked []string
 	for _, file := range files {
-		found, ok := about[file.AssetID]
-		if !ok || !found.Available || file.ObjectID != "" && file.ObjectID != found.ObjectID {
+		found := about[file.AssetID]
+		if !found.matches(file) {
 			continue
 		}
 		if found.Failed && !file.Retried {
@@ -109,10 +109,11 @@ func (s *Store) advanceProjectAnalysis(ctx context.Context, files []db.VenusAnal
 // summarize. Both paths commit the file result and its event together.
 func (s *Store) finishKnownVenusAnalysis(ctx context.Context, files []db.VenusAnalysingFile, about map[string]assetState, measured map[string]photoGrantedAsset) error {
 	for _, file := range files {
-		asset, ok := about[file.AssetID]
+		asset := about[file.AssetID]
+		matched := asset.matches(file)
 		ending := ""
 		switch {
-		case !ok || !asset.Available || file.ObjectID != "" && asset.ObjectID != file.ObjectID:
+		case !matched:
 			ending = venusAnalysisSkipped
 		case asset.Done:
 			ending = venusAnalysisDone
@@ -125,7 +126,7 @@ func (s *Store) finishKnownVenusAnalysis(ctx context.Context, files []db.VenusAn
 			continue
 		}
 		var metrics *photoAnalysisMetrics
-		if ok && asset.Available && (file.ObjectID == "" || asset.ObjectID == file.ObjectID) {
+		if matched {
 			metrics = s.venusFileMeasurements(ctx, file, measured[file.AssetID].AnalysisMetrics)
 		}
 		if err := s.endMeasuredVenusAnalysis(ctx, file, ending, metrics); err != nil {
@@ -133,6 +134,12 @@ func (s *Store) finishKnownVenusAnalysis(ctx context.Context, files []db.VenusAn
 		}
 	}
 	return nil
+}
+
+// matches reports whether the looked-up asset is still the file's video: a
+// missing asset is the zero state and never matches.
+func (a assetState) matches(file db.VenusAnalysingFile) bool {
+	return a.Available && (file.ObjectID == "" || a.ObjectID == file.ObjectID)
 }
 
 func (s *Store) venusAnalysisMeasurements(ctx context.Context, job claimed, grantID string) map[string]*photoAnalysisMetrics {
@@ -403,11 +410,7 @@ func (s *Store) recordVenusAnalysisSummary(ctx context.Context, tx *db.Tx, run *
 	if apiKnown > 0 {
 		fields["apiCalls"], fields["apiRetries"], fields["apiMillis"] = calls, retries, apiMillis
 	}
-	encoded, err := json.Marshal(fields)
-	if err != nil {
-		return err
-	}
-	return tx.AddVenusEvent(ctx, row.Owner, row.ID, key, 0, db.VenusEvent{Name: "analysis.done", At: now, Data: string(encoded)}, now)
+	return writeWorkflowEventKeyed(ctx, tx, row, key, "analysis.done", fields, now)
 }
 
 func venusAnalysisStart(file db.VenusFileRow) time.Time {

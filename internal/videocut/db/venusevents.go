@@ -182,16 +182,13 @@ func (tx *Tx) VenusImportProject(ctx context.Context, owner, draft string) (stri
 }
 
 // AttachVenusImport moves the import's already recorded events without changing
-// their browser occurrence time or idempotency key.
+// their browser occurrence time or idempotency key. The caller has checked, in
+// tx, that the draft is not yet attached to a work.
 func (tx *Tx) AttachVenusImport(ctx context.Context, owner, draft, project string) error {
-	attached, err := tx.VenusImportProject(ctx, owner, draft)
-	if err != nil || attached == project {
-		return err
-	}
 	if _, err := tx.tx.ExecContext(ctx, "INSERT INTO venus_import_drafts(owner_user_id, draft_id, project_id) VALUES (?, ?, ?)", owner, draft, project); err != nil {
 		return err
 	}
-	_, err = tx.tx.ExecContext(ctx, "UPDATE venus_events SET project_id = ? WHERE owner_user_id = ? AND project_id = ?", project, owner, draft)
+	_, err := tx.tx.ExecContext(ctx, "UPDATE venus_events SET project_id = ? WHERE owner_user_id = ? AND project_id = ?", project, owner, draft)
 	return err
 }
 

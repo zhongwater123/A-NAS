@@ -92,6 +92,9 @@ type step struct {
 	// reusable reports whether a stored result can still be used, beyond
 	// its key: the render's file must still be there.
 	reusable func(run *jobRun) bool
+	// finished, when set, records in the step's transaction what follows from
+	// its loaded result; reused tells a stored result from a new one.
+	finished func(ctx context.Context, tx *db.Tx, run *jobRun, reused bool) error
 }
 
 // planStep names a step of the plan-th 方案: the first keeps the plain
@@ -298,9 +301,9 @@ func (s *Store) runSteps(ctx context.Context, job claimed) error {
 				return err
 			}
 			if st.reusable == nil || st.reusable(run) {
-				if job.kind == KindVenus && st.name == "analysis" {
+				if st.finished != nil {
 					if err := s.db.Update(ctx, func(tx *db.Tx) error {
-						return s.recordVenusAnalysisSummary(ctx, tx, run, true)
+						return st.finished(ctx, tx, run, true)
 					}); err != nil {
 						return err
 					}
@@ -329,7 +332,7 @@ func (s *Store) runSteps(ctx context.Context, job claimed) error {
 		if err := st.load(run, encoded); err != nil {
 			return err
 		}
-		if err := s.finishStep(ctx, run, st.name, encoded); err != nil {
+		if err := s.finishStep(ctx, run, st, encoded); err != nil {
 			return err
 		}
 	}
@@ -429,15 +432,15 @@ func (s *Store) startStep(ctx context.Context, jobID string, st step, key string
 
 // finishStep stores the step's result; the next step's attempts start
 // from none.
-func (s *Store) finishStep(ctx context.Context, run *jobRun, name string, result []byte) error {
+func (s *Store) finishStep(ctx context.Context, run *jobRun, st step, result []byte) error {
 	jobID := run.id
 	at := s.now()
 	return s.db.Update(ctx, func(tx *db.Tx) error {
-		if err := tx.FinishStep(ctx, jobID, name, string(result), at); err != nil {
+		if err := tx.FinishStep(ctx, jobID, st.name, string(result), at); err != nil {
 			return err
 		}
-		if run.kind == KindVenus && name == "analysis" {
-			if err := s.recordVenusAnalysisSummary(ctx, tx, run, false); err != nil {
+		if st.finished != nil {
+			if err := st.finished(ctx, tx, run, false); err != nil {
 				return err
 			}
 		}

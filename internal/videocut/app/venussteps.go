@@ -28,7 +28,8 @@ const venusPromptVersion = "venus-plan/v1"
 func (s *Store) venusSteps() []step {
 	return []step{
 		{name: "analysis", key: s.venusAnalysisKey, do: s.analyse,
-			load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.analysis) }},
+			load:     func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.analysis) },
+			finished: s.recordVenusAnalysisSummary},
 		{name: "catalog", key: func(_ context.Context, run *jobRun) (string, error) {
 			return digest(run.keys["analysis"], catalogVersion, venusCatalogVersion), nil
 		}, do: s.venusCatalog, load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.catalog) }},

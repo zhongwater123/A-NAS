@@ -120,7 +120,7 @@ func (s *Store) venusJobFor(ctx context.Context, tx *db.Tx, projectID string) er
 		if err := s.recordGenerationStart(ctx, tx, row, false); err != nil {
 			return err
 		}
-		return s.failVenus(ctx, tx, projectID, "", VenusStepGenerate, VenusTooFewAssets)
+		return s.failVenus(ctx, tx, projectID, "", VenusStepGenerate, VenusTooFewAssets, nil)
 	}
 	for _, file := range files {
 		if file.ObjectID == "" && file.Analysis != venusAnalysisSkipped {
@@ -175,7 +175,7 @@ func (s *Store) startQueuedVenus(ctx context.Context, tx *db.Tx) error {
 // and leaves its place to the project queued longest. jobID is the job that
 // failed it, "" for none: from the third failure on its last error is logged
 // with the project (PRD M5-3, 并记日志).
-func (s *Store) failVenus(ctx context.Context, tx *db.Tx, projectID, jobID, step, reason string, measured ...map[string]*photoAnalysisMetrics) error {
+func (s *Store) failVenus(ctx context.Context, tx *db.Tx, projectID, jobID, step, reason string, measured map[string]*photoAnalysisMetrics) error {
 	retries, failed, err := tx.FailVenus(ctx, projectID, step, reason)
 	if err != nil {
 		return err
@@ -187,10 +187,7 @@ func (s *Store) failVenus(ctx context.Context, tx *db.Tx, projectID, jobID, step
 		}
 		if step == VenusStepAnalysis {
 			run := &jobRun{}
-			run.id, run.owner, run.venusProjectID = jobID, row.Owner, row.ID
-			if len(measured) > 0 {
-				run.analysisMeasurements = measured[0]
-			}
+			run.id, run.owner, run.venusProjectID, run.analysisMeasurements = jobID, row.Owner, row.ID, measured
 			if err := s.recordVenusAnalysisSummary(ctx, tx, run, false); err != nil {
 				return err
 			}
@@ -580,7 +577,7 @@ func (s *Store) backfillProject(ctx context.Context, files []db.VenusObjectless)
 			if s.now().Sub(*row.BackfillFailingSince) < venusBackfillLimit {
 				return nil
 			}
-			return s.failVenus(ctx, tx, projectID, "", VenusStepGenerate, VenusServiceDown)
+			return s.failVenus(ctx, tx, projectID, "", VenusStepGenerate, VenusServiceDown, nil)
 		})
 		s.wakeJobs()
 		return errors.Join(lookErr, err)

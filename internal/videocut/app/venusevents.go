@@ -94,15 +94,7 @@ func (s *Store) ReportVenusEvents(ctx context.Context, owner, id, requestKey str
 				return err
 			}
 		}
-		if done, err := tx.VenusEventsKept(ctx, owner, id, requestKey); err != nil || done {
-			return err
-		}
-		for position, event := range kept {
-			if err := tx.AddVenusEvent(ctx, owner, id, requestKey, position, event, received); err != nil {
-				return err
-			}
-		}
-		return nil
+		return keepVenusBatch(ctx, tx, owner, id, requestKey, kept, received)
 	})
 }
 
@@ -170,8 +162,10 @@ func venusEventValue(value json.RawMessage) bool {
 	}
 }
 
-var venusImportDraftID = regexp.MustCompile(`^import:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-var venusImportBatchID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+const uuidV4Pattern = `[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`
+
+var venusImportDraftID = regexp.MustCompile(`^import:` + uuidV4Pattern + `$`)
+var venusImportBatchID = regexp.MustCompile(`^` + uuidV4Pattern + `$`)
 
 func isImportEvent(name string) bool { return name == "import.start" || name == "import.done" }
 
@@ -240,14 +234,20 @@ func (s *Store) reportDraftImportEvents(ctx context.Context, owner, draft, reque
 				return nil
 			}
 		}
-		if done, err := tx.VenusEventsKept(ctx, owner, target, requestKey); err != nil || done {
+		return keepVenusBatch(ctx, tx, owner, target, requestKey, kept, received)
+	})
+}
+
+// keepVenusBatch adds a reported batch to project id once: a batch already
+// kept under requestKey is not added again.
+func keepVenusBatch(ctx context.Context, tx *db.Tx, owner, id, requestKey string, kept []db.VenusEvent, received time.Time) error {
+	if done, err := tx.VenusEventsKept(ctx, owner, id, requestKey); err != nil || done {
+		return err
+	}
+	for position, event := range kept {
+		if err := tx.AddVenusEvent(ctx, owner, id, requestKey, position, event, received); err != nil {
 			return err
 		}
-		for position, event := range kept {
-			if err := tx.AddVenusEvent(ctx, owner, target, requestKey, position, event, received); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }

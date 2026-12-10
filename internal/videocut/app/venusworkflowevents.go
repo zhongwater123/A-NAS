@@ -14,18 +14,28 @@ import (
 type workflowFields map[string]any
 
 func writeWorkflowEvent(ctx context.Context, tx *db.Tx, row db.VenusProjectRow, name string, data workflowFields, now time.Time) error {
+	return writeWorkflowEventKeyed(ctx, tx, row, newID("workflow"), name, data, now)
+}
+
+// writeWorkflowEventKeyed writes under a fixed key, so the same transition
+// written twice is kept once.
+func writeWorkflowEventKeyed(ctx context.Context, tx *db.Tx, row db.VenusProjectRow, key, name string, data workflowFields, now time.Time) error {
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
-	return tx.AddVenusEvent(ctx, row.Owner, row.ID, newID("workflow"), 0, db.VenusEvent{Name: name, At: now, Data: string(encoded)}, now)
+	return tx.AddVenusEvent(ctx, row.Owner, row.ID, key, 0, db.VenusEvent{Name: name, At: now, Data: string(encoded)}, now)
 }
 
 func (s *Store) recordSettingsChanges(ctx context.Context, tx *db.Tx, p *venusProject, before domain.VenusSettings) error {
 	old, next := before, p.settings
-	for _, change := range []struct{ field, old, next string }{
+	for _, change := range []struct {
+		field     string
+		old, next any
+	}{
 		{"aspect", old.Aspect, next.Aspect}, {"aspectMode", old.AspectMode, next.AspectMode},
 		{"style", old.Style, next.Style}, {"songId", workflowSongID(old.Song), workflowSongID(next.Song)},
+		{"filmDuration", optionalDurationValue(old.FilmDuration), optionalDurationValue(next.FilmDuration)},
 	} {
 		if change.old != change.next {
 			fields := workflowFields{"setting": change.field, "oldValue": change.old, "newValue": change.next, "finalValue": change.next}
@@ -34,23 +44,12 @@ func (s *Store) recordSettingsChanges(ctx context.Context, tx *db.Tx, p *venusPr
 			}
 		}
 	}
-	if !sameOptionalDuration(old.FilmDuration, next.FilmDuration) {
-		fields := workflowFields{"setting": "filmDuration", "oldValue": optionalDurationValue(old.FilmDuration),
-			"newValue": optionalDurationValue(next.FilmDuration), "finalValue": optionalDurationValue(next.FilmDuration)}
-		if err := writeWorkflowEvent(ctx, tx, p.row, "settings.change", fields, s.now()); err != nil {
-			return err
-		}
-	}
 	if old.StyleText != next.StyleText {
 		// Free text might name people or places. Store presence, never text.
 		fields := workflowFields{"setting": "customStylePresent", "oldValue": old.StyleText != "", "newValue": next.StyleText != "", "finalValue": next.StyleText != ""}
 		return writeWorkflowEvent(ctx, tx, p.row, "settings.change", fields, s.now())
 	}
 	return nil
-}
-
-func sameOptionalDuration(old, next *float64) bool {
-	return old == nil && next == nil || old != nil && next != nil && *old == *next
 }
 
 func optionalDurationValue(value *float64) any {
@@ -81,17 +80,7 @@ func (s *Store) recordVenusUploadChange(ctx context.Context, tx *db.Tx, project 
 		return nil
 	}
 	if state == domain.VenusUploading || (before == domain.VenusPending || before == domain.VenusUploadInterrupted) && isVenusAnalysisState(state) {
-		selected, pending := 0, 0
-		var expected int64
-		for _, file := range project.files {
-			if file.Selected && !file.ReadFailed {
-				selected++
-				if file.AssetID == "" {
-					pending++
-					expected += file.Size
-				}
-			}
-		}
+		selected, pending, expected := countSelectedFiles(project.files)
 		fields := workflowFields{"files": selected, "pendingFiles": pending, "expectedBytes": expected,
 			"alreadyAttachedFiles": selected - pending, "resumed": before == domain.VenusUploadInterrupted}
 		if err := writeWorkflowEvent(ctx, tx, project.row, "upload.start", fields, s.now()); err != nil {
@@ -105,6 +94,21 @@ func (s *Store) recordVenusUploadChange(ctx context.Context, tx *db.Tx, project 
 		return s.recordUploadEnd(ctx, tx, project.row, project.files, "upload.done", "")
 	}
 	return nil
+}
+
+// countSelectedFiles counts the readable selected files, and those of them
+// still without an asset, with their bytes.
+func countSelectedFiles(files []db.VenusFileRow) (selected, pending int, pendingBytes int64) {
+	for _, file := range files {
+		if file.Selected && !file.ReadFailed {
+			selected++
+			if file.AssetID == "" {
+				pending++
+				pendingBytes += file.Size
+			}
+		}
+	}
+	return selected, pending, pendingBytes
 }
 
 func isVenusAnalysisState(state domain.VenusState) bool {
@@ -138,15 +142,7 @@ func (s *Store) recordUploadEnd(ctx context.Context, tx *db.Tx, row db.VenusProj
 	if err != nil {
 		return err
 	}
-	selected, outstanding := 0, 0
-	for _, file := range files {
-		if file.Selected && !file.ReadFailed {
-			selected++
-			if file.AssetID == "" {
-				outstanding++
-			}
-		}
-	}
+	selected, outstanding, _ := countSelectedFiles(files)
 	fields := workflowFields{"files": selected, "failedFiles": outstanding, "transferredFiles": transferred,
 		"reusedFiles": reused, "unknownTransferFiles": unknown, "bytes": bytes, "interruptions": interrupted}
 	if reason != "" {
