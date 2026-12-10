@@ -449,19 +449,21 @@ func addedAt(at time.Time) string {
 // VenusUploading reports whether a different project holds the NAS's upload
 // slot. Its owner's identity does not leave the database.
 func (c *conn) VenusUploading(ctx context.Context, except string) (bool, error) {
-	var found bool
-	err := queryRow(ctx, c.q, "SELECT EXISTS(SELECT 1 FROM venus_projects WHERE id <> ? AND state = 'uploading')",
-		except).Scan(&found)
-	return found, err
+	return c.otherVenusIn(ctx, except, "uploading")
 }
 
 // VenusGenerating reports whether a project other than except is
 // generating, whoever's it is: the NAS makes one film at a time, and a
 // project whose videos have all arrived waits for it (排队中).
 func (c *conn) VenusGenerating(ctx context.Context, except string) (bool, error) {
+	return c.otherVenusIn(ctx, except, "generating")
+}
+
+// otherVenusIn reports whether a project other than except is in state.
+func (c *conn) otherVenusIn(ctx context.Context, except, state string) (bool, error) {
 	var found bool
-	err := queryRow(ctx, c.q, "SELECT EXISTS(SELECT 1 FROM venus_projects WHERE id <> ? AND state = 'generating')",
-		except).Scan(&found)
+	err := queryRow(ctx, c.q, "SELECT EXISTS(SELECT 1 FROM venus_projects WHERE id <> ? AND state = ?)",
+		except, state).Scan(&found)
 	return found, err
 }
 

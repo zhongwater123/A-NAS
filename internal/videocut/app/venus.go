@@ -605,7 +605,7 @@ func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string
 			return err
 		}
 		answer, err = project.answerWithUploadSlot(ctx, tx)
-		created = err == nil
+		created = true
 		return err
 	})
 	return answer, created, err
@@ -859,15 +859,11 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 			}
 			project.recovery = ""
 		}
-		project.row.State = string(domain.VenusUploading)
 		// Uploading begins: what the estimate's upload speed counts from (G8).
 		if err := tx.SetVenusUploadStarted(ctx, id, s.now()); err != nil {
 			return err
 		}
-		if err := s.arrived(ctx, tx, project); err != nil {
-			return err
-		}
-		if err := s.claimVenusUpload(ctx, tx, project); err != nil {
+		if err := s.startVenusUpload(ctx, tx, project); err != nil {
 			return err
 		}
 		return tx.AddVenusRequest(ctx, owner, requestKey, request, id)
