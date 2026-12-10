@@ -330,16 +330,18 @@ func (s *Service) LookupGrantedTransfer(ctx context.Context, owner Principal, gr
 		return nil, err
 	}
 	asset, ok := assets[assetID]
-	if !ok || asset.Video == nil || asset.Trash != nil || !canView(owner, asset.library, s.now()) || !seesAsset(owner, asset) {
+	now := s.now()
+	if !ok || asset.Video == nil || asset.Trash != nil || !canView(owner, asset.library, now) || !seesAsset(owner, asset) {
 		return nil, nil
 	}
 	transfer := &GrantedTransfer{ImportedAt: asset.ImportedAt}
+	oldest := now.Add(-venusUploadReceiptRetention)
 	var bytes int64
 	// The import marked the receipt done only after finishing the declared
 	// upload. The original may then have deduplicated to an existing asset.
 	err = s.db.QueryRowContext(ctx, `SELECT id, size_bytes FROM venus_upload_receipts WHERE user_id = ? AND project_id = ?
-        AND asset_id = ? AND filename_sha256 = ? AND size_bytes = ? AND modified_ms = ?
-        ORDER BY completed_at DESC LIMIT 1`, owner.UserID, grant.ProjectID, assetID, receiptFilename(file.Name), file.Size, file.ModifiedMS).Scan(&transfer.ReceiptID, &bytes)
+        AND asset_id = ? AND filename_sha256 = ? AND size_bytes = ? AND modified_ms = ? AND completed_at >= ?
+        ORDER BY completed_at DESC LIMIT 1`, owner.UserID, grant.ProjectID, assetID, receiptFilename(file.Name), file.Size, file.ModifiedMS, formatTime(oldest)).Scan(&transfer.ReceiptID, &bytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Absence proves nothing in the period before receipts were created
 		// or in an older period whose receipts are eligible for pruning.
@@ -351,7 +353,7 @@ func (s *Service) LookupGrantedTransfer(ctx context.Context, owner Principal, gr
 		if err != nil {
 			return nil, err
 		}
-		if oldest := s.now().Add(-venusUploadReceiptRetention); oldest.After(since) {
+		if oldest.After(since) {
 			since = oldest
 		}
 		transfer.CoverageFrom = &since
