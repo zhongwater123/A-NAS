@@ -181,26 +181,38 @@ export function messageOf(error: unknown): string {
   return errorText(error);
 }
 
+// A list render uses one local day and constructs only the layouts it needs.
+export function createFileDateFormatter() {
+  let today: Date | undefined;
+  let clock: Intl.DateTimeFormat | undefined;
+  let thisYear: Intl.DateTimeFormat | undefined;
+  let otherYear: Intl.DateTimeFormat | undefined;
+  return (value: string): string => {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    const now = (today ??= new Date());
+    const sameYear = date.getFullYear() === now.getFullYear();
+    if (sameYear && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()) {
+      return (clock ??= new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" })).format(date);
+    }
+    let formatter = sameYear ? thisYear : otherYear;
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat("zh-CN", {
+        year: sameYear ? undefined : "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      if (sameYear) thisYear = formatter;
+      else otherYear = formatter;
+    }
+    return formatter.format(date);
+  };
+}
+
 export function formatFileDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  const today = new Date();
-  const sameDay =
-    date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() &&
-    date.getDate() === today.getDate();
-  return new Intl.DateTimeFormat(
-    "zh-CN",
-    sameDay
-      ? { hour: "2-digit", minute: "2-digit" }
-      : {
-          year: date.getFullYear() === today.getFullYear() ? undefined : "numeric",
-          month: "2-digit",
-          day: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-        },
-  ).format(date);
+  return createFileDateFormatter()(value);
 }
 
 // isViewable says whether the file manager's viewer can show a file.
