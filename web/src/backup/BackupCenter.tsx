@@ -114,6 +114,7 @@ export function BackupCenter({
 }) {
   const [page, setPage] = useState<Page>("overview");
   const [spaces, setSpaces] = useState<Space[]>();
+  const [spaceAttempt, setSpaceAttempt] = useState(0);
   const [failure, setFailure] = useState("");
   const [spaceId, setSpaceId] = useState("");
   const [focus, setFocus] = useState<string>();
@@ -155,7 +156,7 @@ export function BackupCenter({
     return () => {
       live = false;
     };
-  }, []);
+  }, [spaceAttempt]);
 
   const loadSpace = useCallback(async (id: string) => {
     const [snapshots, schedule] = await Promise.allSettled([listSnapshots(id), getSchedule(id)]);
@@ -332,7 +333,19 @@ export function BackupCenter({
           {!spaces ? (
             <div className={styles.bkLoading}>
               {failure ? (
-                <p>{failure}</p>
+                <>
+                  <p role="alert">{failure}</p>
+                  <button
+                    type="button"
+                    className={workspaceStyles.bkSecondary}
+                    onClick={() => {
+                      setFailure("");
+                      setSpaceAttempt((attempt) => attempt + 1);
+                    }}
+                  >
+                    重试
+                  </button>
+                </>
               ) : (
                 <>
                   <Spinner />

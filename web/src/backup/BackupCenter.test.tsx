@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -124,6 +124,132 @@ function serveSchedules(schedules: SnapshotSchedule[]) {
 }
 
 describe("BackupCenter", () => {
+  it("retries the initial space list in the same window and keeps the selected page and access rules", async () => {
+    const reads = vi.fn();
+    const loadedSchedules = vi.fn();
+    let release = () => {};
+    const recovered = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    serve({ schedules: [schedule(personal), schedule(shared, { canManage: false })] });
+    server.use(
+      http.untyped.get(window.location.origin + "/api/v1/spaces", async () => {
+        reads();
+        if (reads.mock.calls.length === 1) {
+          return Response.json(apiError("request_failed"), { status: 503 });
+        }
+        await recovered;
+        return Response.json({ items: [viewed, shared, personal] });
+      }),
+      http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ params }) => {
+        loadedSchedules(params.spaceId);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin={false} />);
+    try {
+      await screen.findByText("请求失败，请稍后重试");
+      const nav = screen.getByRole("navigation", { name: "备份中心导航" });
+      await user.click(within(nav).getByRole("button", { name: "找回文件" }));
+      expect(screen.getByRole("main")).toHaveTextContent("请求失败，请稍后重试");
+      expect(reads).toHaveBeenCalledOnce();
+      expect(loadedSchedules).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("button", { name: "重试" }));
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+      expect(screen.getByRole("main")).toHaveTextContent("正在读取空间…");
+      expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+      const schedules = within(nav).getByRole("button", { name: "定时快照" });
+      await user.click(schedules);
+      expect(schedules).toHaveAttribute("aria-current", "page");
+      release();
+
+      expect(await screen.findByRole("heading", { name: "定时快照" })).toBeVisible();
+      const personalCard = await screen.findByRole("region", { name: "个人空间的定时快照" });
+      const sharedCard = await screen.findByRole("region", { name: "共享空间的定时快照" });
+      expect(await within(personalCard).findByRole("switch", { name: "开启个人空间的定时快照" })).toBeEnabled();
+      expect(await within(sharedCard).findByRole("switch")).toBeDisabled();
+      expect(screen.queryByText(/alice/)).toBeNull();
+      expect(screen.queryByText("请求失败，请稍后重试")).toBeNull();
+      await waitFor(() =>
+        expect(loadedSchedules.mock.calls.map(([id]) => id).sort()).toEqual([personal.id, shared.id]),
+      );
+      expect(reads).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+    }
+  });
+
+  it.each(["old success while the new read waits", "old failure after the new read"] as const)(
+    "ignores a retry from a closed Backup Center (%s)",
+    async (ordering) => {
+      const listSpaces = vi.spyOn(await import("../files/api"), "listSpaces");
+      const schedules = vi.fn();
+      const stale = { ...personal, id: "space:stale" };
+      let requests = 0;
+      let releaseOld = () => {};
+      let releaseCurrent = () => {};
+      const heldOld = new Promise<void>((resolve) => {
+        releaseOld = resolve;
+      });
+      const heldCurrent = new Promise<void>((resolve) => {
+        releaseCurrent = resolve;
+      });
+      serve();
+      server.use(
+        http.untyped.get(window.location.origin + "/api/v1/spaces", async () => {
+          switch (++requests) {
+            case 1:
+              return Response.json(apiError("request_failed"), { status: 503 });
+            case 2:
+              await heldOld;
+              return ordering === "old success while the new read waits"
+                ? Response.json({ items: [stale] })
+                : Response.json(apiError("request_failed"), { status: 503 });
+            default:
+              await heldCurrent;
+              return Response.json({ items: [personal, shared] });
+          }
+        }),
+        http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ params }) => {
+          schedules(params.spaceId);
+        }),
+      );
+      const user = userEvent.setup();
+      const { unmount } = render(<BackupCenter userId={owner} isAdmin />);
+      try {
+        await user.click(await screen.findByRole("button", { name: "重试" }));
+        await waitFor(() => expect(requests).toBe(2));
+        unmount();
+        render(<BackupCenter userId={owner} isAdmin />);
+        await waitFor(() => expect(requests).toBe(3));
+
+        const settleOld = () =>
+          act(async () => {
+            releaseOld();
+            await listSpaces.mock.results[1]?.value.catch(() => undefined);
+          });
+        if (ordering === "old success while the new read waits") {
+          await settleOld();
+          expect(screen.getByRole("main")).toHaveTextContent("正在读取空间…");
+          expect(schedules).not.toHaveBeenCalled();
+        }
+
+        releaseCurrent();
+        expect(await screen.findByRole("region", { name: "个人空间" })).toBeVisible();
+        expect(await screen.findByRole("region", { name: "共享空间" })).toBeVisible();
+        if (ordering === "old failure after the new read") await settleOld();
+        expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+        expect(screen.queryByText("请求失败，请稍后重试")).toBeNull();
+        await waitFor(() => expect(schedules.mock.calls.map(([id]) => id).sort()).toEqual([personal.id, shared.id]));
+        expect(requests).toBe(3);
+      } finally {
+        releaseOld();
+        releaseCurrent();
+      }
+    },
+  );
+
   it("sums up how each of the user's own spaces is protected", async () => {
     serve();
     const user = userEvent.setup();
