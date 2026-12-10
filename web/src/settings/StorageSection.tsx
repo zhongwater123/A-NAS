@@ -168,8 +168,12 @@ export function StorageSection({
         action={
           <RefreshButton
             label="刷新存储状态"
-            busy={host.refreshing}
+            busy={!flow.awaitingReceipt && host.refreshing}
             onClick={() => {
+              if (isAdmin && flow.awaitingReceipt) {
+                void flow.checkReceipt();
+                return;
+              }
               void volumes.refresh();
               void refreshHost();
               refreshPlan();
@@ -770,7 +774,7 @@ function VolumeWizard({
   onFinish: () => void;
   onCancel: () => Promise<void>;
 }) {
-  const { plan, busy } = flow;
+  const { plan, busy, awaitingReceipt } = flow;
   const replacing = mode === "replace";
   // The new disk must hold what the missing one held.
   const missing = volume?.missingDisks ?? [];
@@ -810,18 +814,26 @@ function VolumeWizard({
         ? ["选择硬盘", "冗余方式", "核对计划", "执行"]
         : ["选择硬盘", "核对计划", "执行"];
 
-  const pending = plan?.state === "planned" || plan?.state === "confirmed";
+  const pending = !awaitingReceipt && (plan?.state === "planned" || plan?.state === "confirmed");
   const minutesLeft = useMinutesLeft(plan && pending ? Date.parse(plan.expiresAt) : undefined);
   const expired = Boolean(plan && pending && minutesLeft === 0);
-  const running = busy === "execute" || plan?.state === "running";
-  const state = !plan ? stage : running ? "running" : expired ? "expired" : plan.state;
+  const running = !awaitingReceipt && (busy === "execute" || plan?.state === "running");
+  const state = !plan
+    ? stage
+    : awaitingReceipt
+      ? "unconfirmed"
+      : running
+        ? "running"
+        : expired
+          ? "expired"
+          : plan.state;
   const review = steps.indexOf("核对计划");
   const stepIndex =
     state === "disks"
       ? 0
       : state === "layout"
         ? 1
-        : state === "confirmed" || state === "running"
+        : state === "confirmed" || state === "running" || state === "unconfirmed"
           ? review + 1
           : state === "succeeded"
             ? steps.length
@@ -842,8 +854,12 @@ function VolumeWizard({
           <p>{summary}</p>
         </div>
         <span className={styles.wizHeadEnd}>
-          {plan && <Pill tone={planTone(state)}>{planStateLabel(state)}</Pill>}
-          {!running && (
+          {plan && (
+            <Pill tone={awaitingReceipt ? "warning" : planTone(state)}>
+              {awaitingReceipt ? "执行结果待确认" : planStateLabel(state)}
+            </Pill>
+          )}
+          {!running && !awaitingReceipt && (
             <button
               className={styles.setIconBtn}
               aria-label={pending && !expired ? "取消计划并关闭" : `关闭${title}`}
@@ -873,6 +889,13 @@ function VolumeWizard({
       </ol>
       <div className={styles.wizBody}>
         {flow.error && <Banner tone="error">{flow.error}</Banner>}
+        {awaitingReceipt && (
+          <Banner tone="error">
+            {flow.checkingReceipt
+              ? "网络连接中断，正在核对这项计划的执行状态。"
+              : "网络连接中断后，尚不能确认这项计划是否已执行。请点“刷新存储状态”继续核对。若一直无法确认，请先查看设备状态和操作记录，不要重复执行。"}
+          </Banner>
+        )}
         {!plan && stage === "disks" && (
           <>
             {mode === "add" && (
@@ -1107,7 +1130,7 @@ function VolumeWizard({
             完成
           </button>
         )}
-        {state === "expired" && (
+        {(state === "expired" || state === "cancelled") && (
           <button className={`${styles.setBtn} primary`} onClick={flow.dismiss}>
             重新开始
           </button>
@@ -1291,6 +1314,11 @@ function PlanReview({
           为保证硬盘身份没有变化，计划只在十分钟内有效。请重新开始。
         </Callout>
       )}
+      {state === "cancelled" && (
+        <Callout tone="warning" title="计划已取消">
+          可以重新开始。
+        </Callout>
+      )}
       {(state === "failed" || state === "needs_attention") && (
         <Callout tone="danger" title={state === "failed" ? "执行失败" : "需要人工处理"}>
           {planKinds[plan.kind]}
@@ -1444,6 +1472,7 @@ function planStateLabel(state: string): string {
     failed: "失败",
     needs_attention: "需要人工处理",
     expired: "已过期",
+    cancelled: "已取消",
   };
   return labels[state] ? `${labels[state]} · ${state}` : state;
 }
@@ -1451,7 +1480,7 @@ function planStateLabel(state: string): string {
 function planTone(state: string): Tone {
   if (state === "succeeded") return "success";
   if (state === "failed" || state === "needs_attention") return "danger";
-  if (state === "expired") return "warning";
+  if (state === "expired" || state === "cancelled") return "warning";
   return "accent";
 }
 

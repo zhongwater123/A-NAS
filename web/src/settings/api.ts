@@ -52,8 +52,8 @@ export const confirmStoragePlan = (planId: string, confirmationPhrase: string) =
 // attention; the device runs it on whether or not this page stays open.
 export const executeStoragePlan = (planId: string) =>
   call(client.POST("/api/v1/storage/plans/{planId}/execute", { params: { path: { planId } } }));
-export const getStoragePlan = (operationId: string) =>
-  call(client.GET("/api/v1/operations/{operationId}", { params: { path: { operationId } } }));
+export const getStoragePlan = (operationId: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/operations/{operationId}", { params: { path: { operationId } }, signal }));
 // listUnfinishedStoragePlans finds a plan running on the device, or one that
 // stopped, after the page was closed or reloaded.
 export const listUnfinishedStoragePlans = async () => (await call(client.GET("/api/v1/storage/plans"))).items;

@@ -1,10 +1,10 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setSession } from "../api/client";
+import { onSessionEnded, setSession } from "../api/client";
 import type { ActivityPage, Disk, FileEntry, Session, Space, Volume } from "../api.generated";
 import { companionMode, setCompanionMode } from "../companion/quiet";
 import { useHostState } from "../desktop/useHostState";
@@ -79,7 +79,7 @@ function Settings({
   const [current, setCurrent] = useState(signedIn);
   const host = useHostState(true);
   const [section, setSection] = useState<SettingsSection>("overview");
-  const storagePlan = useStoragePlan();
+  const storagePlan = useStoragePlan(current.user.role === "admin" ? current.user.id : undefined);
   if (!open) return null;
   return (
     <SettingsPanel
@@ -1610,6 +1610,380 @@ describe("Settings", () => {
     );
     expect(await screen.findByText("已撤销删除 alice，账号仍为禁用。")).toBeTruthy();
     expect(members.sent.cancelled).toEqual(["/api/v1/users/user%3Aalice/deletion"]);
+  });
+});
+
+describe("storage execution receipts", () => {
+  const plan = storagePlan("plan:receipt");
+  const operationPath = "/api/v1/operations/plan%3Areceipt";
+  const executePath = "/api/v1/storage/plans/plan%3Areceipt/execute";
+
+  async function confirmedWizard(user: ReturnType<typeof userEvent.setup>) {
+    await openSection(user, "存储");
+    await user.click(await screen.findByRole("button", { name: "初始化数据卷…" }));
+    const wizard = within(screen.getByRole("region", { name: "初始化数据卷" }));
+    await user.click(wizard.getByRole("button", { name: "生成格式化计划" }));
+    await user.type(await wizard.findByLabelText(/输入确认短语/), plan.confirmationPhrase!);
+    await user.click(wizard.getByRole("button", { name: "确认计划" }));
+    return wizard;
+  }
+
+  function expectAwaitingReceipt(wizard: ReturnType<typeof within>) {
+    expect(wizard.getByText("执行结果待确认")).toBeVisible();
+    expect(wizard.getByRole("alert")).toHaveTextContent("尚不能确认");
+    expect(wizard.queryByRole("button", { name: "清除硬盘并创建数据卷" })).toBeNull();
+    expect(wizard.queryByRole("button", { name: /取消计划|重新开始/ })).toBeNull();
+    expect(wizard.queryByText(/执行中 · running|数据卷已创建/)).toBeNull();
+  }
+
+  it.each(["received", "lost"] as const)("follows the submitted plan when its response is %s", async (mode) => {
+    serve({ plan });
+    const posts: string[] = [];
+    const reads: string[] = [];
+    const running = { ...plan, state: "running" as const, step: "format" as const };
+    server.use(
+      http.post("/api/v1/storage/plans/{planId}/execute", ({ request, response }) => {
+        posts.push(pathOf(request));
+        return mode === "received" ? response(202).json(running) : HttpResponse.error();
+      }),
+      http.get("/api/v1/operations/{operationId}", ({ request, response }) => {
+        reads.push(pathOf(request));
+        const succeeded = mode === "received" || reads.length > 1;
+        return response(200).json(succeeded ? { ...plan, state: "succeeded" } : running);
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    const wizard = await confirmedWizard(user);
+    expect(posts).toEqual([]);
+    expect(reads).toEqual([]);
+    await user.click(await wizard.findByRole("button", { name: "清除硬盘并创建数据卷" }));
+    expect(await wizard.findByText("正在格式化，固态硬盘可能要几分钟…")).toBeVisible();
+    expect(wizard.queryByRole("button", { name: "清除硬盘并创建数据卷" })).toBeNull();
+    expect(await wizard.findByText("数据卷已创建", {}, { timeout: 3000 })).toBeVisible();
+    expect(reads).toEqual(Array(mode === "lost" ? 2 : 1).fill(operationPath));
+    expect(posts).toEqual([executePath]);
+  });
+
+  it("keeps an uncertain receipt through failed, missing, empty and untrusted reads", async () => {
+    const sent = serve({ plan });
+    const posts: string[] = [];
+    const reads: string[] = [];
+    server.use(
+      http.post("/api/v1/storage/plans/{planId}/execute", ({ request }) => {
+        posts.push(pathOf(request));
+        return HttpResponse.error();
+      }),
+      http.get("/api/v1/operations/{operationId}", ({ request, response }) => {
+        reads.push(pathOf(request));
+        switch (reads.length) {
+          case 1:
+            return HttpResponse.error();
+          case 2:
+            return response.untyped(HttpResponse.json(apiError("not_found"), { status: 404 }));
+          case 3:
+            return response.untyped(HttpResponse.json(null));
+          case 4:
+            return response(200).json({ ...plan, id: "plan:unrelated", state: "succeeded" });
+          case 5:
+            return response(200).json({ ...plan, state: "confirmed", expiresAt: "2000-01-01T00:00:00Z" });
+          default:
+            return response(200).json({ ...plan, state: "succeeded" });
+        }
+      }),
+    );
+    const user = userEvent.setup();
+    const view = renderSettings();
+    let wizard = await confirmedWizard(user);
+    await user.click(await wizard.findByRole("button", { name: "清除硬盘并创建数据卷" }));
+    await waitFor(() => expectAwaitingReceipt(wizard));
+    expect(reads).toEqual([operationPath]);
+    await openSection(user, "概览");
+    expect(screen.queryByRole("region", { name: "初始化数据卷" })).toBeNull();
+    view.close();
+    view.reopen();
+    await openSection(user, "存储");
+    wizard = within(await screen.findByRole("region", { name: "初始化数据卷" }));
+    expectAwaitingReceipt(wizard);
+    expect(reads).toEqual([operationPath]);
+
+    const refresh = screen.getByRole("button", { name: "刷新存储状态" });
+    for (const count of [2, 3, 4, 5]) {
+      await waitFor(() => expect(refresh).toBeEnabled());
+      await user.click(refresh);
+      await waitFor(() => expect(reads).toHaveLength(count));
+      await waitFor(() => expectAwaitingReceipt(wizard));
+    }
+    await waitFor(() => expect(refresh).toBeEnabled());
+    await user.click(refresh);
+    expect(await wizard.findByText("数据卷已创建")).toBeVisible();
+    expect(reads).toEqual(Array(6).fill(operationPath));
+    expect(posts).toEqual([executePath]);
+    expect(sent.plans).toHaveLength(1);
+    expect(sent.requests).toEqual(["POST /api/v1/storage/plans/plan%3Areceipt/confirm"]);
+  });
+
+  it.each([
+    ["expired", "计划已过期"],
+    ["cancelled", "计划已取消"],
+  ] as const)("only offers local restart after an authoritative %s status", async (state, label) => {
+    const sent = serve({ plan });
+    const posts: string[] = [];
+    let reads = 0;
+    server.use(
+      http.post("/api/v1/storage/plans/{planId}/execute", ({ request }) => {
+        posts.push(pathOf(request));
+        return HttpResponse.error();
+      }),
+      http.get("/api/v1/operations/{operationId}", ({ response }) => {
+        reads++;
+        return response(200).json({ ...plan, state });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    const wizard = await confirmedWizard(user);
+    await user.click(await wizard.findByRole("button", { name: "清除硬盘并创建数据卷" }));
+    expect(await wizard.findByText(label)).toBeVisible();
+    await user.click(wizard.getByRole("button", { name: "重新开始" }));
+    expect(wizard.getByRole("button", { name: "生成格式化计划" })).toBeVisible();
+    expect(reads).toBe(1);
+    expect(posts).toEqual([executePath]);
+    expect(sent.plans).toHaveLength(1);
+    expect(sent.requests).toEqual(["POST /api/v1/storage/plans/plan%3Areceipt/confirm"]);
+  });
+
+  it("shows the recorded stop reason for a submitted plan without retrying it", async () => {
+    const sent = serve({ plan });
+    const posts: string[] = [];
+    const reads: string[] = [];
+    server.use(
+      http.post("/api/v1/storage/plans/{planId}/execute", ({ request }) => {
+        posts.push(pathOf(request));
+        return HttpResponse.error();
+      }),
+      http.get("/api/v1/operations/{operationId}", ({ request, response }) => {
+        reads.push(pathOf(request));
+        return response(200).json({ ...plan, state: "needs_attention", step: "mount", failure: "synthetic stop" });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    const wizard = await confirmedWizard(user);
+    await user.click(await wizard.findByRole("button", { name: "清除硬盘并创建数据卷" }));
+    expect(await wizard.findByText(/synthetic stop/)).toBeVisible();
+    expect(wizard.getByRole("button", { name: "重试" })).toBeEnabled();
+    expect(reads).toEqual([operationPath]);
+    expect(posts).toEqual([executePath]);
+    expect(sent.requests).toEqual(["POST /api/v1/storage/plans/plan%3Areceipt/confirm"]);
+  });
+
+  it.each([
+    [409, "plan_state_conflict", /另一个存储计划正在执行，或这个计划已被取消、取代/],
+    [403, "forbidden", /权限/],
+  ] as const)("keeps a clear service refusal %s on the normal handling path", async (status, code, message) => {
+    serve({ plan });
+    const posts: string[] = [];
+    let reads = 0;
+    server.use(
+      http.post("/api/v1/storage/plans/{planId}/execute", ({ request, response }) => {
+        posts.push(pathOf(request));
+        return response.untyped(HttpResponse.json(apiError(code), { status }));
+      }),
+      http.get("/api/v1/operations/{operationId}", ({ response }) => {
+        reads++;
+        return response(200).json({ ...plan, state: "succeeded" });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    const wizard = await confirmedWizard(user);
+    await user.click(await wizard.findByRole("button", { name: "清除硬盘并创建数据卷" }));
+    expect(await wizard.findByRole("alert")).toHaveTextContent(message);
+    expect(wizard.getByText("已确认 · confirmed")).toBeVisible();
+    expect(reads).toBe(0);
+    expect(posts).toEqual([executePath]);
+  });
+
+  it.each(["before read", "during read"] as const)(
+    "does not use the previous admin's plan or start late reads after an account change %s",
+    async (when) => {
+      serve({ plan });
+      setSession(owner);
+      let release = () => {};
+      const hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let posts = 0;
+      let reads = 0;
+      let postSignal: AbortSignal | undefined;
+      server.use(
+        http.post("/api/v1/storage/plans/{planId}/execute", async ({ request }) => {
+          posts++;
+          postSignal = request.signal;
+          if (when === "before read") await hold;
+          return HttpResponse.error();
+        }),
+        http.get("/api/v1/operations/{operationId}", async ({ response }) => {
+          reads++;
+          await hold;
+          return response(200).json({ ...plan, state: "succeeded" });
+        }),
+      );
+      const { result, rerender } = renderHook(({ adminID }: { adminID?: string }) => useStoragePlan(adminID), {
+        initialProps: { adminID: owner.user.id } as { adminID?: string },
+      });
+      await act(async () => result.current.generate(["disk:spare"]));
+      act(() => result.current.setPhrase(plan.confirmationPhrase!));
+      await act(async () => result.current.confirm());
+      expect(result.current.plan?.state).toBe("confirmed");
+      let old: Promise<void> | undefined;
+      act(() => {
+        old = result.current.execute();
+      });
+      try {
+        await waitFor(() => expect(posts).toBe(1));
+        if (when === "during read") await waitFor(() => expect(reads).toBe(1));
+        rerender({ adminID: when === "before read" ? undefined : "user:other-admin" });
+        expect(result.current.plan).toBeUndefined();
+        if (when === "before read") expect(postSignal?.aborted).toBe(false);
+      } finally {
+        await act(async () => {
+          release();
+          await old;
+        });
+      }
+      expect(result.current.plan).toBeUndefined();
+      expect(result.current.awaitingReceipt).toBe(false);
+      expect(result.current.busy).toBeUndefined();
+      expect(posts).toBe(1);
+      expect(reads).toBe(when === "before read" ? 0 : 1);
+    },
+  );
+  it.each(["running", "unauthorized"] as const)(
+    "replaces a held receipt read without polling, reposting or applying late %s",
+    async (lateResult) => {
+      serve({ plan });
+      let release = () => {};
+      let delivered = () => {};
+      const hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const wasDelivered = new Promise<void>((resolve) => {
+        delivered = resolve;
+      });
+      const reads: string[] = [];
+      const posts: string[] = [];
+      let oldRead: AbortSignal | undefined;
+      server.use(
+        http.post("/api/v1/storage/plans/{planId}/execute", ({ request }) => {
+          posts.push(pathOf(request));
+          return HttpResponse.error();
+        }),
+        http.get("/api/v1/operations/{operationId}", async ({ request, response }) => {
+          reads.push(pathOf(request));
+          if (reads.length !== 1) return response(200).json({ ...plan, state: "succeeded" });
+          oldRead = request.signal;
+          await hold;
+          delivered();
+          return lateResult === "running"
+            ? response(200).json({ ...plan, state: "running", step: "format" })
+            : response.untyped(HttpResponse.json(apiError("unauthenticated"), { status: 401 }));
+        }),
+      );
+      const sessionEnded = vi.fn();
+      const unlisten = onSessionEnded(sessionEnded);
+      const user = userEvent.setup();
+      try {
+        renderSettings();
+        const wizard = await confirmedWizard(user);
+        await user.click(await wizard.findByRole("button", { name: "清除硬盘并创建数据卷" }));
+        await waitFor(() => expect(reads).toEqual([operationPath]));
+        expect(await wizard.findByText("执行结果待确认")).toBeVisible();
+        const refresh = screen.getByRole("button", { name: "刷新存储状态" });
+        expect(refresh).toBeEnabled();
+        await user.click(refresh);
+        expect(await wizard.findByText("数据卷已创建")).toBeVisible();
+        expect(oldRead?.aborted).toBe(true);
+        await act(async () => {
+          release();
+          await wasDelivered;
+        });
+        expect(wizard.getByText("数据卷已创建")).toBeVisible();
+        expect(wizard.queryByText("正在格式化，固态硬盘可能要几分钟…")).toBeNull();
+        expect(sessionEnded).not.toHaveBeenCalled();
+        expect(reads).toEqual([operationPath, operationPath]);
+        expect(posts).toEqual([executePath]);
+      } finally {
+        release();
+        unlisten();
+      }
+    },
+  );
+
+  it.each(["truncated", "empty", "incomplete", "wrong plan"] as const)(
+    "reads only the same plan after an unreadable or untrusted accepted response: %s",
+    async (receipt) => {
+      const sent = serve({ plan });
+      const posts: string[] = [];
+      const reads: string[] = [];
+      server.use(
+        http.post("/api/v1/storage/plans/{planId}/execute", ({ request, response }) => {
+          posts.push(pathOf(request));
+          const headers = { "Content-Type": "application/json" };
+          if (receipt === "truncated") {
+            return response.untyped(new HttpResponse('{"id":', { status: 202, headers }));
+          }
+          if (receipt === "empty") return response.untyped(new HttpResponse(null, { status: 202, headers }));
+          if (receipt === "incomplete") {
+            return response.untyped(
+              HttpResponse.json({ id: plan.id, kind: plan.kind, state: "succeeded" }, { status: 202 }),
+            );
+          }
+          return response(202).json({ ...plan, id: "plan:unrelated", state: "running" });
+        }),
+        http.get("/api/v1/operations/{operationId}", ({ request, response }) => {
+          reads.push(pathOf(request));
+          return response(200).json({ ...plan, state: "succeeded" });
+        }),
+      );
+      const user = userEvent.setup();
+      renderSettings();
+      const wizard = await confirmedWizard(user);
+      await user.click(await wizard.findByRole("button", { name: "清除硬盘并创建数据卷" }));
+      expect(await wizard.findByText("数据卷已创建")).toBeVisible();
+      expect(wizard.queryByRole("button", { name: "清除硬盘并创建数据卷" })).toBeNull();
+      expect(posts).toEqual([executePath]);
+      expect(reads).toEqual([operationPath]);
+      expect(sent.requests).toEqual(["POST /api/v1/storage/plans/plan%3Areceipt/confirm"]);
+    },
+  );
+
+  it("does not display completion from an incomplete operation response", async () => {
+    serve({ plan });
+    let reads = 0;
+    let posts = 0;
+    server.use(
+      http.post("/api/v1/storage/plans/{planId}/execute", () => {
+        posts++;
+        return HttpResponse.error();
+      }),
+      http.get("/api/v1/operations/{operationId}", ({ response }) => {
+        reads++;
+        return reads === 1
+          ? response.untyped(HttpResponse.json({ id: plan.id, kind: plan.kind, state: "succeeded" }))
+          : response(200).json({ ...plan, state: "succeeded" });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    const wizard = await confirmedWizard(user);
+    await user.click(await wizard.findByRole("button", { name: "清除硬盘并创建数据卷" }));
+    await waitFor(() => expectAwaitingReceipt(wizard));
+    await user.click(screen.getByRole("button", { name: "刷新存储状态" }));
+    expect(await wizard.findByText("数据卷已创建")).toBeVisible();
+    expect(reads).toBe(2);
+    expect(posts).toBe(1);
   });
 });
 
