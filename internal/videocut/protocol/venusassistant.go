@@ -149,10 +149,11 @@ func (h *handler) rateAssistantReply(w http.ResponseWriter, r *http.Request, use
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// leaveAssistant is the page leaving the film page: VideoCut holds no
-// conversation of the assistant's (anas-api does, LeaveAssistant), so there
-// is nothing to remove once the name is checked. A project that is gone
-// answers the same: the conversation was the member's, not the project's.
+// leaveAssistant is the page leaving the film page, or connecting ahead for
+// it: VideoCut holds no conversation of the assistant's (anas-api does,
+// LeaveAssistant and WarmAssistant), so there is nothing to do once the name
+// is checked. A project that is gone answers the same: the conversation was
+// the member's, not the project's.
 func (h *handler) leaveAssistant(w http.ResponseWriter, r *http.Request, _ accounts.User) {
 	if !conversationPattern.MatchString(r.PathValue("conversationID")) {
 		httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")

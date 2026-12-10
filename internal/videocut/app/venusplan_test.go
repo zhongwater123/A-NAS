@@ -63,7 +63,7 @@ func (v *vnas) Pick(ctx context.Context, input domain.PlanInput) (json.RawMessag
 func TestAVenusJobPlansFromItsSongsMusic(t *testing.T) {
 	v := &vnas{}
 	e := newVenusJobEnvWith(t, v, &compute{})
-	project := e.generating("k", "a.mov")
+	project := e.generating("k", "a.mov", "b.mov")
 	e.sweepAfter(time.Second)
 	e.store.RunOnce(t.Context())
 	if e.stepResult(project.ID, app.StepOutline) == "" || e.stepResult(project.ID, app.StepShots) == "" {
@@ -90,7 +90,7 @@ func TestAVenusJobPlansFromItsSongsMusic(t *testing.T) {
 func TestWaitingForVNASFailsAfterFifteenMinutesInAll(t *testing.T) {
 	v := &vnas{state: "off"}
 	e := newVenusJobEnvWith(t, v, &compute{})
-	project := e.generating("k", "a.mov")
+	project := e.generating("k", "a.mov", "b.mov")
 	e.sweepAfter(time.Second)
 	e.store.RunOnce(t.Context())
 	job, state := e.venusJob(project.ID)
@@ -164,7 +164,7 @@ func TestAKeyDeepSeekRefusesFailsTheVenusProjectAtOnce(t *testing.T) {
 	store.UseMusic(music{})
 	e := &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, keys: map[string]string{}}
 
-	project := e.generating("k", "a.mov")
+	project := e.generating("k", "a.mov", "b.mov")
 	e.sweepAfter(time.Second)
 	if err := store.RegisterPlanGrant(t.Context(), "user:alice", "alice"); err != nil {
 		t.Fatal(err)
@@ -219,7 +219,7 @@ func TestTheTimeStepsTakeIsNotWaiting(t *testing.T) {
 	worker := slowCatalog{compute: &compute{}}
 	e := newVenusJobEnvWith(t, v, &worker)
 	worker.clock = e.clock
-	project := e.generating("k", "a.mov")
+	project := e.generating("k", "a.mov", "b.mov")
 	e.sweepAfter(time.Second)
 	e.lib.setDown(true)
 	e.store.RunOnce(t.Context()) // waits for the photo library
@@ -240,7 +240,7 @@ func TestTheTimeStepsTakeIsNotWaiting(t *testing.T) {
 func TestTheTimeTheServiceWasStoppedIsNotWaiting(t *testing.T) {
 	v := &vnas{state: "off"}
 	e := newVenusJobEnvWith(t, v, &compute{})
-	project := e.generating("k", "a.mov")
+	project := e.generating("k", "a.mov", "b.mov")
 	e.sweepAfter(time.Second)
 	e.store.RunOnce(t.Context()) // waits for VNAS
 	job, _ := e.venusJob(project.ID)
@@ -266,7 +266,7 @@ func TestTheTimeTheServiceWasStoppedIsNotWaiting(t *testing.T) {
 func TestPlanningThatFailsFailsTheProjectAsPlanningFailed(t *testing.T) {
 	v := &vnas{state: "failed"}
 	e := newVenusJobEnvWith(t, v, &compute{})
-	project := e.generating("k", "a.mov")
+	project := e.generating("k", "a.mov", "b.mov")
 	e.sweepAfter(time.Second)
 	if failed := e.runVenus(project.ID); failed.Failure == nil || *failed.Failure != (domain.VenusFailure{Step: "generate", Reason: "planning_failed"}) {
 		t.Fatalf("failed: %s %+v", failed.State, failed.Failure)
@@ -275,7 +275,7 @@ func TestPlanningThatFailsFailsTheProjectAsPlanningFailed(t *testing.T) {
 
 func TestLegacyPlanningFailureUsesThePlanningReasonInListAndDetail(t *testing.T) {
 	e := newVenusJobEnvWith(t, &vnas{state: "failed"}, &compute{})
-	project := e.generating("k", "a.mov")
+	project := e.generating("k", "a.mov", "b.mov")
 	e.sweepAfter(time.Second)
 	e.runVenus(project.ID)
 	job, _ := e.venusJob(project.ID)

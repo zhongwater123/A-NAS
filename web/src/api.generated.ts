@@ -3258,7 +3258,8 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        /** @description The page opened the film page, or is about to ask: the member's model is reached ahead for that opening, its conversation begun or resumed, so that the opening's first sentence does not spend its time starting the model (it is started on demand, which takes seconds). Answered at once, the connecting going on in the background; a sentence that comes meanwhile waits for it as for one under way. Nothing is asked of the model. The connection stays a while as after a sentence, then goes; sending it again reaches the model again. An opening warmed is left as one asked (deleteVideoCutAssistantConversation). 404 is only VideoCut being off (getVideoCut). */
+        put: operations["warmVideoCutAssistantConversation"];
         post?: never;
         /** @description The page left the film page: the assistant's conversation of that opening is removed from the member's model, a sentence of the opening still under way stopped first. One already removed, never begun, or of a project no longer there answers the same: the conversation is the caller's, not the project's. The page sends it as it leaves, so it may outlive the page. 404 is only VideoCut being off (getVideoCut). */
         delete: operations["deleteVideoCutAssistantConversation"];
@@ -9798,6 +9799,8 @@ export interface components {
              * @enum {string}
              */
             section: "intro" | "verse" | "chorus" | "outro";
+            /** @description The planning's one sentence on what the part shows (the pick step's part summary): shown when the part is opened. Absent from a song's structure and from films planned before it was kept. After reorder_parts it goes with the shots, as label does. */
+            summary?: string;
             /** @description Seconds into the film. */
             start: number;
             end: number;
@@ -9910,6 +9913,11 @@ export interface components {
             kind: "place";
             slot: number;
             assetId: string;
+        } | {
+            /** @constant */
+            kind: "move_shot";
+            slot: number;
+            to: number;
         };
         VideoCutCandidate: {
             beat: string;
@@ -16591,7 +16599,7 @@ export interface operations {
     importVideoCutSong: {
         parameters: {
             query: {
-                /** @description The file's name, for the song's title. */
+                /** @description The file's name; the song's title is the name without its extension (.mp3, .m4a or .wav; .flac too, which the page does not offer until #952 D-3 is decided). */
                 name: string;
             };
             header: {
@@ -17167,6 +17175,33 @@ export interface operations {
             400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    warmVideoCutAssistantConversation: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+                /** @description The opening, as its sentences name it. */
+                conversationId: components["schemas"]["VideoCutAssistantConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reaching the model ahead, in the background. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };

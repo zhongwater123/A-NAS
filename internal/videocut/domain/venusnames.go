@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
@@ -33,13 +34,48 @@ type VenusSegmenter func(text string) []VenusWord
 var venusNameStop = map[string]bool{"画面": true, "镜头": true, "视频": true, "场景": true, "背景": true, "前景": true}
 
 // venusNoun reports whether w is a noun a part may be named by: a noun or a
-// place word, with a letter in it, not a stop word.
+// place word, with a letter in it, not a stop word. Not a person's name (nr,
+// nrt, nrfg) nor a morpheme (ng): the segmenter takes 卡顿 and 卡其 for
+// names, and 色 alone for a morpheme (#952 P2-8).
 func venusNoun(w VenusWord) bool {
 	text := strings.TrimSpace(w.Text)
-	if text == "" || venusNameStop[text] || !strings.HasPrefix(w.Pos, "n") && w.Pos != "s" {
+	if text == "" || venusNameStop[text] || !strings.HasPrefix(w.Pos, "n") && w.Pos != "s" ||
+		strings.HasPrefix(w.Pos, "nr") || w.Pos == "ng" {
 		return false
 	}
 	return strings.ContainsFunc(text, unicode.IsLetter)
+}
+
+// venusNounEnds are the characters that, as nouns of their own right after
+// another noun, are its end: the segmenter cuts 门票卡 into 门票 and 卡, and
+// a part was named 卡 (#952 P2-8). Only these: 海 after 沙滩 is a noun of
+// its own, not 沙滩海 (#980 review).
+const venusNounEnds = "卡票证机器站馆店厅院库单费牌"
+
+// venusNouns are the nouns of one description, in order. An end joins a
+// noun proper (n…), once: not a place (桌上 卡) nor a noun it already ended
+// (门票卡 票, #980 review). One it cannot join is no noun: a part named 卡
+// is what #952 P2-8 was (#980 second review).
+func venusNouns(text string, segment VenusSegmenter) []string {
+	var nouns []string
+	joinable := false // the word before was a noun proper, now the last of nouns
+	for _, w := range segment(text) {
+		if !venusNoun(w) {
+			joinable = false
+			continue
+		}
+		word := strings.TrimSpace(w.Text)
+		if utf8.RuneCountInString(word) == 1 && strings.Contains(venusNounEnds, word) {
+			if joinable {
+				nouns[len(nouns)-1] += word
+			}
+			joinable = false
+			continue
+		}
+		nouns = append(nouns, word)
+		joinable = strings.HasPrefix(w.Pos, "n")
+	}
+	return nouns
 }
 
 // VenusBeatWhats are what each beat of the cards shows, by beat id, from
@@ -71,11 +107,7 @@ func venusMostNoun(texts []string, segment VenusSegmenter) (string, bool) {
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
-		for _, w := range segment(text) {
-			if !venusNoun(w) {
-				continue
-			}
-			word := strings.TrimSpace(w.Text)
+		for _, word := range venusNouns(text, segment) {
 			if counts[word] == 0 {
 				order = append(order, word)
 			}

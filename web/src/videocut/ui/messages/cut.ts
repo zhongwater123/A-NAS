@@ -22,11 +22,15 @@ export const cut = {
   // A toast: the song could not be played, and the film paused (the user's default of 12-04).
   songFailed: "音乐播放失败",
   playingShot: (part: string, slot: number) => `${part} · 镜头 ${slot}`,
-  // The shot track (M6-2) and the music track (M6-4).
+  // The shot track (M6-2).
   shotTrack: "镜头轨",
   shotCount: (n: number) => `${n} 个镜头`,
+  // A part is named by the song's section it is cut from, numbered where the
+  // section comes more than once (the user's ask of 12-08).
+  sections: { intro: "前奏", verse: "主歌", chorus: "副歌", outro: "尾奏" },
+  partName: (section: string, n?: number) => (n === undefined ? section : `${section} ${n}`),
+  partSummary: "段落描述",
   fewAssets: "素材较少，成片可能重复",
-  musicTrack: "音乐",
   slow: "比预计慢，仍在处理",
   // 生成中 (M5-1): the three bars, then the estimate line's three parts,
   // joined by · as the spec and the prepare page write them (12-06).
@@ -35,6 +39,13 @@ export const cut = {
   makingPercent: (percent: number) => `${percent}%`,
   // The generate bar before arranging starts (the contract's percent absent).
   makingNotYet: "—",
+  // What is happening now, under the bars (the user's ask of 12-08).
+  makingNow: {
+    uploading: (n: number, of: number) => `正在上传第 ${n} 段，共 ${of} 段`,
+    analysing: "正在识别画面内容",
+    planning: "正在挑选镜头、对齐音乐节拍",
+    arranging: "正在拼接成片",
+  },
   makingMinutes: (minutes: number) => `约${minutes}分钟`,
   makingThen: "上传完成后自动分析和生成",
   makingKeepOpen: "上传期间请勿关闭页面",
@@ -135,6 +146,10 @@ export const cut = {
   // A video whose preview proxy could not be made: listed, greyed, not put in (#848, 12-06).
   unpreviewable: "无法预览",
   footageUnpreviewable: (day: string, n: number) => `${day} 第 ${n} 段，无法预览`,
+  // A video a shot of the film already uses: listed and may be put in, marked
+  // so (#952 P2-4; the words are 待产品确认: PRD A.3 has no line).
+  footageUsed: "已在片中",
+  footageUsedItem: (day: string, n: number) => `${day} 第 ${n} 段，已在片中`,
   // A day's videos past the first five: the tile, and what a click on it shows.
   footageMoreCount: (n: number) => `+${n}`,
   footageMore: (day: string, n: number) => `${day} 还有 ${n} 段，展开`,
@@ -191,8 +206,9 @@ export const cut = {
     noneFound: "没有找到相关片段",
     searchUnavailable: "搜索暂不可用，稍后再试",
     timeout: "搜索超时，请再发一次",
-    // A request that failed: the page cannot tell a search from a question
-    // before the reply, so one sentence for both (待产品确认).
+    // A request that failed otherwise than 503 (which is searchUnavailable,
+    // #952 P2-2): the page cannot tell a search from a question before the
+    // reply, so one sentence for both (待产品确认).
     failed: "这次没查到，请再发一次",
     unsupported: {
       overall: () => "初版不支持整体调整。想改设置，回开始页新建一个作品。",
@@ -243,6 +259,7 @@ export const cut = {
   done: {
     replace: (slot: number) => `已替换镜头 ${slot}`,
     remove: () => "已删除，补入下一候选",
+    move_shot: (slot: number) => `已把镜头移到第 ${slot} 镜`,
     reorder_parts: () => "已调整段落顺序，镜头按新段落的卡位重排",
     place: (slot: number) => `新素材已放进镜头 ${slot}`,
   },

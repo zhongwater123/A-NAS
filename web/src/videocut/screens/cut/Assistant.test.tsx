@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { delay } from "msw";
+import { delay, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../../test/resizeObserver";
@@ -10,6 +10,7 @@ import { FAKE_TAG, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
 import { VideoCutPanel } from "../../VideoCutPanel";
+import { namedShot } from "./Assistant";
 
 // The assistant (M8) on the stand-ins: the spec's three scenarios (选中镜头后
 // 搜索并替换, 说不支持的话, 点踩并提交原因), and the rest of M8-1, M8-2, M8-5
@@ -200,6 +201,33 @@ describe("AI 助手 (M8-1)", () => {
     });
   });
 
+  // #952 c: 第 3 个镜头 was answered of the selected shot 1.
+  it("asks about the shot the sentence names, over the selected one", async () => {
+    const asked = sentRequests("/assistant");
+    await openFilm();
+    await selectShot(1);
+    await say("第 3 个镜头是哪天拍的");
+    expect(await within(log()).findByText(/^第 3 镜：/)).toBeInTheDocument();
+    expect(asked[0]).toMatchObject({ slot: 3 });
+    await waitFor(() => expect(box()).toBeEnabled());
+    // Past the film's shots it is the selected one.
+    await say("第九十九镜拍的什么");
+    await waitFor(() => expect(asked[1]).toMatchObject({ slot: 1 }));
+  });
+
+  it.each([
+    ["第 3 镜", 3],
+    ["第三个镜头", 3],
+    ["第十二镜", 12],
+    ["第二十镜头", 20],
+    ["第两个镜头", 2],
+    ["第 0 镜", undefined],
+    ["第 21 镜", undefined],
+    ["这段是哪天拍的", undefined],
+  ])("reads %s as shot %s of 20", (text, slot) => {
+    expect(namedShot(text, 20)).toBe(slot);
+  });
+
   it("gives a square video's resolution without 横 or 竖", async () => {
     server.use(
       http.post("/api/v1/videocut/projects/{projectId}/assistant", ({ response }) =>
@@ -308,12 +336,27 @@ describe("AI 助手 (M8-1)", () => {
     expect(within(log()).queryByRole("button", { name: chat.up })).toBeNull();
   });
 
-  it("says 这次没查到 when the request fails", async () => {
-    server.use(
-      http.post("/api/v1/videocut/projects/{projectId}/assistant", ({ response }) =>
-        response(503).json({ error: { code: "videocut_unavailable", message: "x" } }),
-      ),
-    );
+  // #952 P2-2: the assistant's model out of reach (503 assistant_unavailable)
+  // said 这次没查到; it is 搜索暂不可用, as VideoCut out of reach is.
+  it.each(["assistant_unavailable", "videocut_unavailable"])(
+    "says 搜索暂不可用 when the server answers 503 %s",
+    async (code) => {
+      server.use(
+        http.post("/api/v1/videocut/projects/{projectId}/assistant", ({ response }) =>
+          response(503).json({ error: { code, message: "x" } }),
+        ),
+      );
+      await openFilm();
+      await say("找一段有海的");
+      expect(await within(log()).findByText(chat.searchUnavailable)).toBeInTheDocument();
+      expect(within(log()).queryByText(chat.failed)).toBeNull();
+      await waitFor(() => expect(box()).toBeEnabled());
+    },
+  );
+
+  it("says 这次没查到 when the request fails otherwise", async () => {
+    // The network fails: not an answer of the server's.
+    server.use(http.post("/api/v1/videocut/projects/{projectId}/assistant", () => HttpResponse.error()));
     await openFilm();
     await say("找一段有海的");
     expect(await within(log()).findByText(chat.failed)).toBeInTheDocument();

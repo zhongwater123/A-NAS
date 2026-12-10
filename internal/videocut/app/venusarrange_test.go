@@ -283,7 +283,8 @@ func TestARetryHoursLaterNeitherShortensTheEstimateNorSkewsTheAverages(t *testin
 
 // Clips lasting less than half the film fail it as too_few_assets (PRD 3.1).
 func TestTooFewClipsFailAsTooFewAssets(t *testing.T) {
-	e := newVenusJobEnv(t)
+	plans := &planner{}
+	e := newVenusJobEnvWith(t, plans, &compute{})
 	project := e.generating("k", "a.mov")
 	e.sweepAfter(time.Second)
 	if failed := e.runVenus(project.ID); failed.Failure == nil || *failed.Failure != (domain.VenusFailure{Step: "generate", Reason: "too_few_assets"}) {
@@ -291,6 +292,10 @@ func TestTooFewClipsFailAsTooFewAssets(t *testing.T) {
 	}
 	if n := e.store.Count(t, "SELECT COUNT(*) FROM venus_timelines WHERE project_id = ?", project.ID); n != 0 {
 		t.Fatal("a timeline was written")
+	}
+	// Known before the planning: VNAS was not asked (#952 a).
+	if plans.picks != 0 || plans.shots != 0 {
+		t.Fatalf("planned %d picks, %d shots for too few clips", plans.picks, plans.shots)
 	}
 }
 

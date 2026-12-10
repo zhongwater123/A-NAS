@@ -50,16 +50,28 @@ export function ImportStatus({ work }: { work: Project }) {
       const { left } = files.rechoose(chosen);
       if (left > 0) toast(messages.notInWork(left));
     });
-  const retryAll = () =>
-    Promise.all(
-      retryable.map(async (file) => {
+  // Once every file is read again, one toast for those still failing (PRD A.3).
+  const retryAll = async () => {
+    const read = await Promise.all(
+      retryable.map((file) => {
         const entry = files.entryOf(file);
-        if (entry && !(await files.retry(entry.key))) toast(messages.unreadable(file.name));
+        return entry ? files.retry(entry.key) : true;
       }),
     );
+    const failing = read.filter((ok) => !ok).length;
+    if (failing > 0) toast(messages.retryStillFailed(failing));
+  };
   // One at a time; the first refused stops the rest, and is said once.
+  // Skipping the last file deleted the project: nothing is said of it then.
   const skipAll = async (list: Project["files"]) => {
-    for (const file of list) if (!(await files.skip(file.id, files.entryOf(file)?.key))) return;
+    let skipped = 0;
+    for (const file of list) {
+      const done = await files.skip(file.id, files.entryOf(file)?.key);
+      if (done === "deleted") return;
+      if (!done) break;
+      skipped += 1;
+    }
+    if (skipped > 0) toast(messages.skippedFiles(skipped));
   };
 
   return (

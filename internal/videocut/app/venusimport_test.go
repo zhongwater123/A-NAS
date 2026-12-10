@@ -120,7 +120,7 @@ func TestAnImportedSongIsReadyOnceAllin1FoundItsVerseAndChorus(t *testing.T) {
 		t.Fatal(err)
 	}
 	song := imported.Settings.Song
-	if song == nil || song.Source != "imported" || song.Title != "我的歌.mp3" || song.Status != "analysing" || *song.Duration != 200 ||
+	if song == nil || song.Source != "imported" || song.Title != "我的歌" || song.Status != "analysing" || *song.Duration != 200 ||
 		imported.Settings.FilmDuration != nil {
 		t.Fatalf("imported = %+v, length %v", song, imported.Settings.FilmDuration)
 	}
@@ -158,6 +158,55 @@ func TestAnImportedSongIsReadyOnceAllin1FoundItsVerseAndChorus(t *testing.T) {
 	}
 }
 
+// An imported song is named by its file without the extension (#952 P2-9).
+func TestAnImportedSongIsNamedWithoutItsExtension(t *testing.T) {
+	e := newImportEnv(t)
+	project := e.create("user:alice", "k", localFile("a.mov", 2))
+	for name, want := range map[string]string{
+		"symphony.mp3":    "symphony",
+		"Live.Take 2.M4A": "Live.Take 2",
+		" 夜曲 .wav ":       "夜曲",
+		"rain.flac":       "rain",
+		".mp3":            ".mp3",
+		"notes.ogg":       "notes.ogg",
+		"no extension":    "no extension",
+	} {
+		imported, err := e.put(project.ID, name, songBytes(200, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := imported.Settings.Song.Title; got != want {
+			t.Errorf("imported %q is titled %q, want %q", name, got, want)
+		}
+	}
+	// The extension is taken off once, as the song is imported: not again
+	// each time the project is read, nor kept so (#980 review). Projects
+	// imported before #952 P2-9 show the file's name until imported again.
+	for name, want := range map[string]string{"a.mp3.mp3": "a.mp3", "live.m4a.wav": "live.m4a"} {
+		imported, err := e.put(project.ID, name, songBytes(200, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := imported.Settings.Song.Title; got != want {
+			t.Errorf("imported %q is titled %q, want %q", name, got, want)
+		}
+		if got := e.project("user:alice", project.ID).Settings.Song.Title; got != want {
+			t.Errorf("imported %q is read as %q, want %q", name, got, want)
+		}
+	}
+	if _, err := e.put(project.ID, "symphony.mp3", songBytes(200, "symphony")); err != nil {
+		t.Fatal(err)
+	}
+	audio, err := e.store.OpenVenusSong(t.Context(), "user:alice", project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = audio.File.Close() }()
+	if audio.ContentType != "audio/mpeg" {
+		t.Fatalf("content type = %s", audio.ContentType)
+	}
+}
+
 func TestASongAllin1CannotReadIsUnusableAndTheOneBeforeGoes(t *testing.T) {
 	e := newImportEnv(t)
 	project := e.create("user:alice", "k", localFile("a.mov", 2))
@@ -173,7 +222,7 @@ func TestASongAllin1CannotReadIsUnusableAndTheOneBeforeGoes(t *testing.T) {
 	if err := e.store.AnalyzeWaiting(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if song := e.project("user:alice", project.ID).Settings.Song; song.Status != "unusable" || song.Title != "second.wav" {
+	if song := e.project("user:alice", project.ID).Settings.Song; song.Status != "unusable" || song.Title != "second" {
 		t.Fatalf("song = %+v", song)
 	}
 	// Generating does not start with it: the member changes it first.
@@ -334,7 +383,7 @@ func TestAnImportedSongFoundUnusableAfterGeneratingGivesWayToTheSongBefore(t *te
 	if err := e.store.AnalyzeWaiting(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	wantReplaced(t, e.project("user:alice", generated.ID), generated, "demo-slow", "mine.mp3")
+	wantReplaced(t, e.project("user:alice", generated.ID), generated, "demo-slow", "mine")
 	// Nothing uses the imported song any more: its copy goes.
 	if n := e.copies(); n != 0 {
 		t.Fatalf("copies = %d, want the imported song gone", n)
@@ -349,7 +398,7 @@ func TestAnImportedSongWithNoSongBeforeGivesWayToTheCatalogsFirst(t *testing.T) 
 	if err := e.store.AnalyzeWaiting(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	wantReplaced(t, e.project("user:alice", generated.ID), generated, "demo-fast", "mine.mp3")
+	wantReplaced(t, e.project("user:alice", generated.ID), generated, "demo-fast", "mine")
 }
 
 // A song imported over another imported one keeps the catalog's song
@@ -382,7 +431,7 @@ func TestTwoUnusableImportsGoBackToTheCatalogsSongBeforeBoth(t *testing.T) {
 	if err := e.store.AnalyzeWaiting(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	wantReplaced(t, e.project(owner, project.ID), generated, "demo-medium", "second.mp3")
+	wantReplaced(t, e.project(owner, project.ID), generated, "demo-medium", "second")
 }
 
 // The song chosen before is gone from the catalog installed since: the
@@ -402,7 +451,7 @@ func TestASongBeforeGoneFromTheCatalogGivesWayToTheCatalogsFirst(t *testing.T) {
 	if err := e.store.AnalyzeWaiting(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	wantReplaced(t, e.project("user:alice", generated.ID), generated, "demo-fast", "mine.mp3")
+	wantReplaced(t, e.project("user:alice", generated.ID), generated, "demo-fast", "mine")
 }
 
 // Without a catalog the unusable song stays as it is; the sweep puts the
@@ -430,7 +479,7 @@ func TestWithoutACatalogTheUnusableSongStaysUntilTheSweepFindsOne(t *testing.T) 
 	if err := e.store.SweepVenus(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	wantReplaced(t, e.project("user:alice", generated.ID), generated, "demo-slow", "mine.mp3")
+	wantReplaced(t, e.project("user:alice", generated.ID), generated, "demo-slow", "mine")
 }
 
 // An imported song found usable after generating stays.
@@ -490,7 +539,7 @@ func TestAfterGeneratingNeitherTheSettingsNorTheSongChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("once the song before took its place")
-	wantReplaced(t, e.project(owner, generated.ID), generated, "demo-slow", "mine.mp3")
+	wantReplaced(t, e.project(owner, generated.ID), generated, "demo-slow", "mine")
 	if n := e.copies(); n != 0 {
 		t.Fatalf("copies = %d, want none kept", n)
 	}

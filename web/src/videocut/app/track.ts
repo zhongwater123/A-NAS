@@ -432,7 +432,7 @@ export function trackShot(workId: string, op: Edit | "undo" | "redo" | "refresh"
 export function trackSearch(
   workId: string,
   query: string,
-): (reply: AssistantReply | { failed: "timeout" | "error" }) => void {
+): (reply: AssistantReply | { failed: "timeout" | "unavailable" | "error" }) => void {
   const opening = openings.get(workId);
   if (!opening) return () => undefined;
   opening.rewrites = opening.untaken ? opening.rewrites + 1 : 0;
