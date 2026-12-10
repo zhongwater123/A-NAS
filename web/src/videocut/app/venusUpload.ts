@@ -108,6 +108,7 @@ interface Job {
   timer?: ReturnType<typeof setInterval>;
   running: boolean;
   checking?: Promise<void>;
+  manualRevision: number;
   suspended: boolean;
   confirmedAt?: number;
   resumeKey?: string;
@@ -411,7 +412,11 @@ export function createVenusUpload({
       listen();
       const hold = manualResumes.get(id) ?? { pending: 0, succeeded: false, job: jobs.get(id) };
       const { job } = hold;
-      if (hold.pending === 0 && job && current(job)) pause(job);
+      if (hold.pending === 0 && job && current(job)) {
+        job.manualRevision += 1;
+        pause(job);
+      }
+      const revision = job?.manualRevision;
       hold.pending += 1;
       manualResumes.set(id, hold);
       try {
@@ -425,7 +430,7 @@ export function createVenusUpload({
           if (!hold.succeeded && job && current(job)) {
             // An online event may have arrived while the member was choosing.
             const recheck = () => {
-              if (!manualResumes.has(id)) void tick(job);
+              if (job.manualRevision === revision) void tick(job);
             };
             if (job.checking) void job.checking.then(recheck, recheck);
             else recheck();
@@ -482,6 +487,7 @@ export function createVenusUpload({
         keys: new Map(),
         sending,
         running: false,
+        manualRevision: 0,
         suspended: true,
         leaving: sameAttempt ? before?.leaving : undefined,
         departedAttempt: sameAttempt ? before?.departedAttempt : undefined,

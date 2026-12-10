@@ -311,6 +311,48 @@ describe("the desktop's Venus upload", () => {
     expect(calls.resume).toHaveBeenCalledTimes(1);
   });
 
+  it("invalidates a queued recheck when the next manual resume succeeds before its answer is applied", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const firstAttempt = project.uploadAttempt;
+    const calls = api();
+    const album = fakeAlbum();
+    album.held = true;
+    const upload = venus(entries, calls);
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+
+    const ongoing = blockedResponse();
+    const beforeInterrupt = { ...project };
+    calls.get.mockImplementationOnce(async () => {
+      await ongoing.promise;
+      return beforeInterrupt;
+    });
+    window.dispatchEvent(new Event("online"));
+    await vi.waitFor(() => expect(calls.get).toHaveBeenCalledTimes(2));
+    fake.interrupt(project.id);
+
+    await expect(
+      upload.withManualResume(project.id, async () => {
+        throw new APIError(422, "nothing_selected");
+      }),
+    ).rejects.toMatchObject({ code: "nothing_selected" });
+    const resumed = await upload.withManualResume(project.id, () => resumeUpload(project.id, "manual"));
+    expect(resumed.uploadAttempt).toBe((firstAttempt ?? 0) + 1);
+
+    // Let the older check settle before the successful handler applies its
+    // answer, and observe the queue through the next event loop turn.
+    calls.report.mockRejectedValueOnce(new APIError(409, "upload_inactive"));
+    ongoing.release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls.report).toHaveBeenCalledTimes(2);
+    expect(calls.get).toHaveBeenCalledTimes(2);
+    expect(calls.resume).not.toHaveBeenCalled();
+
+    upload.start(resumed);
+    await vi.waitFor(() => expect(calls.report).toHaveBeenCalledWith(project.id, resumed.uploadAttempt));
+  });
+
   it("retains the tus batch when a manual resume supersedes the current attempt", async () => {
     const { project, entries } = uploading(["a1.mov"]);
     const album = fakeAlbum();
