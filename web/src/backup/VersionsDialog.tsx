@@ -95,10 +95,22 @@ export function VersionsDialog({
         entry.name,
         true,
       );
-      setNotice({ tone: "success", text: `已还原到 ${versionTime(replacing)} 的版本，原来的文件已移到回收站。` });
+      const sameFolder = restored.spaceId === entry.spaceId && (restored.parentId ?? "") === (entry.parentId ?? "");
+      const inPlace = sameFolder && restored.name === entry.name;
+      const restoredPath = sameFolder ? `${location} / ${restored.name}` : restored.name;
+      // The receipt proves where the version landed, not whether there was a
+      // live file to trash. A numbered copy does not take over this history.
+      setNotice({
+        tone: "success",
+        text: inPlace
+          ? `已还原到 ${versionTime(replacing)} 的版本：“${restoredPath}”。`
+          : `未在原位置还原，已另存为“${restoredPath}”。`,
+      });
       setReplacing(undefined);
-      setEntry(restored);
-      setReload((count) => count + 1);
+      if (inPlace) {
+        setEntry(restored);
+        setReload((count) => count + 1);
+      }
       onChanged();
     } catch (caught) {
       setReplaceError(messageOf(caught));
