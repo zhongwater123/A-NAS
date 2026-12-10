@@ -233,35 +233,6 @@ type VenusSongStructure struct {
 	To    float64     `json:"to"`
 	Parts []VenusPart `json:"parts"`
 	Beats []float64   `json:"beats,omitempty"`
-	// Energy is the song's loudness over the film, one sample every
-	// EnergyStep seconds of it (M6-4); absent when the song has none.
-	Energy     []float64 `json:"energy,omitempty"`
-	EnergyStep float64   `json:"energyStep,omitempty"`
-}
-
-// maxVenusEnergy is the most energy samples the contract takes.
-const maxVenusEnergy = 10000
-
-// VenusEnergyOf is loudness, sampled every step seconds from the song's
-// start, over span: one sample every step seconds of the film, at least
-// as coarse as the contract's 10000 samples. Nil without loudness.
-func VenusEnergyOf(loudness []float64, step float64, span VenusSpan) ([]float64, float64) {
-	if len(loudness) == 0 || !(step > 0) || !(span.End > span.Start) {
-		return nil, 0
-	}
-	every := step
-	for span.Seconds()/every >= maxVenusEnergy {
-		every *= 2
-	}
-	// Counted, not stepped to, so that rounding never takes one sample past
-	// the contract's most (#963 review).
-	n := min(int(math.Floor(span.Seconds()/every+1e-9))+1, maxVenusEnergy)
-	energy := make([]float64, 0, n)
-	for k := range n {
-		i := min(int(math.Round((span.Start+float64(k)*every)/step)), len(loudness)-1)
-		energy = append(energy, loudness[i])
-	}
-	return energy, every
 }
 
 // VenusPartsOf are music's parts as the contract names them, the slots

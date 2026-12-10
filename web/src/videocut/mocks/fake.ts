@@ -1192,34 +1192,25 @@ export class VenusFake {
         const lo = Math.min(from.slot, to.slot);
         const hi = Math.max(from.slot, to.slot);
         const range = shots.filter((s) => s.slot >= lo && s.slot <= hi);
-        const contents = range.map(({ beat, assetId, sourceDuration, from, to, speed, anchor, fitted }) => ({
-          beat,
-          assetId,
-          sourceDuration,
-          from,
-          to,
-          speed,
-          anchor,
-          fitted,
+        // The shots in their new order; each one's candidates and blacklist
+        // go with it, as the server's do (#963 review).
+        const order = range.map(({ slot, beat, assetId, sourceDuration, from, to, speed, anchor, fitted }) => ({
+          slot,
+          content: { beat, assetId, sourceDuration, from, to, speed, anchor, fitted },
         }));
-        const [moved] = contents.splice(edit.slot - lo, 1);
-        contents.splice(edit.to - lo, 0, moved);
-        // Where each slot's shot came from: its candidates and blacklist go
-        // with it, as the server's do (#963 review).
-        const sources = range.map((shot) => shot.slot);
-        const [source] = sources.splice(edit.slot - lo, 1);
-        sources.splice(edit.to - lo, 0, source);
+        const [moved] = order.splice(edit.slot - lo, 1);
+        order.splice(edit.to - lo, 0, moved);
         const carry = <T>(kept: Map<number, T> | undefined): Map<number, T> | undefined => {
           if (!kept) return kept;
           const next = new Map(kept);
           for (const shot of range) next.delete(shot.slot);
           range.forEach((shot, k) => {
-            const value = kept.get(sources[k]);
+            const value = kept.get(order[k].slot);
             if (value !== undefined) next.set(shot.slot, value);
           });
           return next;
         };
-        range.forEach((shot, k) => Object.assign(shot, fitInto(shot, contents[k])));
+        range.forEach((shot, k) => Object.assign(shot, fitInto(shot, order[k].content)));
         changed = range.map((s) => s.slot);
         stored.replaced = carry(stored.replaced);
         stored.blacklist = carry(stored.blacklist);
@@ -1503,15 +1494,17 @@ function swap(
       }
       if (shot.beat !== source.beat) changed.push(span.slot);
       const { beat, assetId, sourceDuration, anchor, fitted, takenAt } = source;
-      const length = span.end - span.start;
+      // Cut to the slot as the server's into is (#963 review).
+      const piece = fitInto(span, { sourceDuration, from: source.from, to: source.to, speed: source.speed });
       Object.assign(shot, {
         beat,
         assetId,
         sourceDuration,
         anchor,
         fitted,
-        from: source.from,
-        to: source.from + length,
+        from: piece.from,
+        to: piece.to,
+        speed: piece.speed,
       });
       if (takenAt) shot.takenAt = takenAt;
       else delete shot.takenAt;

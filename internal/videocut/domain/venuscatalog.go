@@ -65,11 +65,6 @@ type VenusCatalogEntry struct {
 	// (高潮起点人工核对); it must be on a beat. Without it VenusHighlight.
 	HighlightStart *float64                  `json:"highlightStart,omitempty"`
 	Structure      videocutcompute.Structure `json:"structure"`
-	// Loudness is the song's loudness from its start, 0 to 1, one sample
-	// every LoudnessStep seconds: the music track's area (M6-4). Optional;
-	// kept apart from Structure, whose digest keys the planning.
-	Loudness     []float64 `json:"loudness,omitempty"`
-	LoudnessStep float64   `json:"loudnessStep,omitempty"`
 }
 
 // VenusCatalogSong is a song as the catalog shows it (VideoCutCatalogSong).
@@ -115,9 +110,6 @@ type VenusBuiltinSong struct {
 	File      string
 	Span      VenusSpan
 	Structure videocutcompute.Structure
-	// Loudness and LoudnessStep are the entry's, when it has them.
-	Loudness     []float64
-	LoudnessStep float64
 }
 
 // ProjectSong is the song as a project's settings name it.
@@ -231,18 +223,7 @@ func builtinSong(entry VenusCatalogEntry) (VenusBuiltinSong, error) {
 			return invalid("has a highlight that is not on a beat 15 seconds before its end")
 		}
 	}
-	if len(entry.Loudness) > 0 {
-		if !(entry.LoudnessStep > 0) || entry.LoudnessStep*float64(len(entry.Loudness)) < span.End-entry.LoudnessStep {
-			return invalid("has a loudness without a step, or shorter than its film's span")
-		}
-		for _, v := range entry.Loudness {
-			if !(v >= 0 && v <= 1) {
-				return invalid("has a loudness outside 0 to 1")
-			}
-		}
-	}
-	song := VenusBuiltinSong{File: entry.File, Span: span, Structure: entry.Structure, Loudness: entry.Loudness,
-		LoudnessStep: entry.LoudnessStep}
+	song := VenusBuiltinSong{File: entry.File, Span: span, Structure: entry.Structure}
 	song.ID, song.Title, song.Duration = entry.ID, strings.TrimSpace(entry.Title), entry.Duration
 	song.Mood, song.HighlightStart, song.Pinned = strings.TrimSpace(entry.Mood), highlight, entry.Pinned
 	return song, nil

@@ -767,9 +767,8 @@ const venusSummaryMax = 500
 // Summarize gives each part the planning's sentence on it (summaries, in
 // order), where it has one; a part without keeps none.
 func (t *VenusTimeline) Summarize(summaries []string) {
-	for i := range t.Parts {
-		if i < len(summaries) {
-			t.Parts[i].Summary = string([]rune(summaries[i])[:min(len([]rune(summaries[i])), venusSummaryMax)])
-		}
+	for i := range min(len(t.Parts), len(summaries)) {
+		runes := []rune(summaries[i])
+		t.Parts[i].Summary = string(runes[:min(len(runes), venusSummaryMax)])
 	}
 }

@@ -394,7 +394,7 @@ func TestStartingRemovesWhatProxiesBeingMadeLeft(t *testing.T) {
 	e, _, id := newProxyEnv(t)
 	left := filepath.Join(e.store.ProxiesDir(id), ".incoming", proxyVideo+".frag.mp4")
 	// A frame half written goes too; a kept one stays (#963 review).
-	halfFrame := filepath.Join(e.store.ProxiesDir(id), "frames", ".a@0.jpg.x.part")
+	halfFrame := filepath.Join(e.store.ProxiesDir(id), "frames", ".a@0.jpg1234567")
 	keptFrame := filepath.Join(e.store.ProxiesDir(id), "frames", "a@0.jpg")
 	for _, file := range []string{left, halfFrame, keptFrame} {
 		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {

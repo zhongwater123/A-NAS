@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
@@ -205,8 +206,9 @@ type cutConversation struct {
 	// gone says it was removed: a sentence that waited for its turn takes
 	// the opening's conversation anew (take).
 	gone bool
-	// looked says its records were looked at (lookUp).
-	looked bool
+	// looked says its records were looked at (lookUp); found, that a
+	// warm-up found its own (findStored).
+	looked, found bool
 	// Held by CutAsker.mu: when it was last used, the context of the latest
 	// sentence (the member's session, to remove it with), and which
 	// sentence's lingering may close the connection.
@@ -307,7 +309,7 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 		<-conv.turn
 		return CutTurn{Reason: CutTimedOut}
 	}
-	c.lookUp(ctx, conv, true)
+	c.lookUp(ctx, conv)
 	turn, running := c.askIn(ctx, tail, conv, prompt, settled)
 	c.afterTurn(ctx, limit, conv, running, func() {
 		generation := c.touch(conv)
@@ -398,7 +400,7 @@ func (c *CutAsker) Warm(ctx context.Context, account, project, conversation stri
 		}
 		// The member's other conversations go only when a sentence is asked
 		// (#963 review): a warm-up only finds the opening's own.
-		c.lookUp(ctx, conv, false)
+		c.findStored(ctx, conv)
 		err := c.warmIn(ctx, tail, conv)
 		if err != nil {
 			c.logger.Warn("the film page's assistant could not connect ahead", "account", account, "error", err)
@@ -517,12 +519,11 @@ func (c *CutAsker) afterTurn(ctx context.Context, limit time.Time, conv *cutConv
 // begun one, and removes the member's conversations left unused for CutIdle,
 // and the least recently used past CutMost: the member's session is here now
 // (ADR 0024 decision 10).
-func (c *CutAsker) lookUp(ctx context.Context, conv *cutConversation, evict bool) {
+func (c *CutAsker) lookUp(ctx context.Context, conv *cutConversation) {
 	if conv.looked || c.records == nil {
 		return
 	}
-	// Looked at for good only by a sentence: a warm-up removes nothing.
-	conv.looked = evict
+	conv.looked = true
 	records, err := c.records.List(ctx)
 	if err != nil {
 		c.logger.Warn("the film page's conversations could not be read", "account", conv.account, "error", err)
@@ -537,10 +538,8 @@ func (c *CutAsker) lookUp(ctx context.Context, conv *cutConversation, evict bool
 		case record.Left:
 			// The page left it and it could not be removed then: it goes now,
 			// however recently it was used; an opening named again so begins
-			// anew. A warm-up leaves it to the sentence.
-			if evict {
-				c.forgetting.Go(func() { c.forget(session, conv.account, record.Stored) })
-			}
+			// anew.
+			c.forgetting.Go(func() { c.forget(session, conv.account, record.Stored) })
 		case record.Project == conv.project && record.Conversation == conv.name:
 			if conv.stored == "" {
 				conv.stored = record.Stored
@@ -549,13 +548,30 @@ func (c *CutAsker) lookUp(ctx context.Context, conv *cutConversation, evict bool
 			others = append(others, record)
 		}
 	}
-	if !evict {
-		return
-	}
 	over := len(others) + 1 - c.most
 	for i, record := range others {
 		if i < over || c.now().Sub(record.Used) >= c.idle {
 			c.discard(conv.account, record, session)
+		}
+	}
+}
+
+// findStored, at a warm-up, holding the opening's turn, takes its stored
+// conversation from the records as lookUp does, once, and removes nothing:
+// that waits for a sentence (#963 review).
+func (c *CutAsker) findStored(ctx context.Context, conv *cutConversation) {
+	if conv.found || conv.looked || c.records == nil {
+		return
+	}
+	records, err := c.records.List(ctx)
+	if err != nil {
+		c.logger.Warn("the film page's conversations could not be read", "account", conv.account, "error", err)
+		return
+	}
+	conv.found = true
+	for _, record := range records {
+		if !record.Left && record.Project == conv.project && record.Conversation == conv.name && conv.stored == "" {
+			conv.stored = record.Stored
 		}
 	}
 }
@@ -757,6 +773,8 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 		}
 	}
 	params := map[string]any{"session_id": conv.session, "text": prompt}
+	// cutBack is what params asks of truncation, while it does.
+	var cutBack map[string]any
 	if conv.turns > 0 {
 		// The model is given this sentence alone (决策 9).
 		row, err := firstUserRow(ctx, gateway, conv.session)
@@ -764,8 +782,9 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 			c.logger.Warn("the film page's conversation could not be cut back; the sentence is asked after the earlier ones",
 				"account", conv.account, "error", err)
 		} else if row != nil {
-			params["truncate_before_row_id"] = *row
-			params["confirm_truncate"], params["confirm_empty_truncate"], params["confirm_deep_truncate"] = true, true, true
+			cutBack = map[string]any{"truncate_before_row_id": *row, "confirm_truncate": true, "confirm_empty_truncate": true,
+				"confirm_deep_truncate": true}
+			maps.Copy(params, cutBack)
 		}
 	}
 	// A call is sent whatever ctx says, its answer awaited until ctx is done:
@@ -780,7 +799,7 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 	for {
 		gateway.drain()
 		_, err = gateway.call(tail, "prompt.submit", params)
-		if isCutBackRefused(err) && params["truncate_before_row_id"] != nil {
+		if isCutBackRefused(err) && cutBack != nil {
 			// The running conversation holds no sentence to cut back to,
 			// though its stored history does: as after a first turn
 			// interrupted at the limit before Hermes took it (12-08 demo).
@@ -788,9 +807,10 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 			// this one is asked as it is.
 			c.logger.Warn("the film page's conversation had nothing to cut back; the sentence is asked as it is",
 				"account", conv.account, "error", err)
-			for _, key := range []string{"truncate_before_row_id", "confirm_truncate", "confirm_empty_truncate", "confirm_deep_truncate"} {
+			for key := range cutBack {
 				delete(params, key)
 			}
+			cutBack = nil
 			// Not asked again once the round is over or the page left: the
 			// refusal may come past the time (#963 review).
 			if ctx.Err() != nil {

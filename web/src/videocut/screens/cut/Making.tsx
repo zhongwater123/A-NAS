@@ -30,19 +30,22 @@ type Stage = "waiting" | "running" | "done";
 export function stagesOf(
   { files, uploaded, analysed, percent }: Project["progress"],
   uploadingHere = true,
+  queued = false,
 ): Record<"upload" | "analysis" | "generate", Stage> {
   const uploadDone = files > 0 && uploaded >= files;
   const analysisDone = uploadDone && analysed >= files;
   return {
     upload: uploadDone ? "done" : uploadingHere ? "running" : "waiting",
     analysis: analysisDone ? "done" : uploaded > analysed ? "running" : "waiting",
-    generate: percent !== undefined && percent >= 100 ? "done" : analysisDone ? "running" : "waiting",
+    generate: percent !== undefined && percent >= 100 ? "done" : analysisDone && !queued ? "running" : "waiting",
   };
 }
 
 // nowDoing is the line that says what is happening now: the furthest step under way.
-function nowDoing(progress: Project["progress"], uploadingHere: boolean): string | undefined {
-  const stages = stagesOf(progress, uploadingHere);
+function nowDoing(
+  progress: Project["progress"],
+  stages: Record<"upload" | "analysis" | "generate", Stage>,
+): string | undefined {
   if (stages.generate === "running") {
     // The server's stage once it gives one (#989): it knows the wait for VNAS.
     if (progress.stage) return messages.makingStage[progress.stage];
@@ -58,21 +61,15 @@ function nowDoing(progress: Project["progress"], uploadingHere: boolean): string
 export function Making({ work }: { work: Project }) {
   const { files, uploaded, analysed, percent } = work.progress;
   const uploadingHere = useUploadingHere(work.id);
-  const stages = stagesOf(work.progress, uploadingHere);
   const queued = work.state === "queued";
-  const now = queued ? undefined : nowDoing(work.progress, uploadingHere);
+  const stages = stagesOf(work.progress, uploadingHere, queued);
+  const now = queued ? undefined : nowDoing(work.progress, stages);
   return (
     <div className={styles.making}>
       <Bar label={messages.makingBars.upload} done={uploaded} of={files} stage={stages.upload} />
       {/* Analysis counts of what was uploaded (docs/specs/venus-cut.md, M5-1). */}
       <Bar label={messages.makingBars.analysis} done={analysed} of={uploaded} stage={stages.analysis} />
-      <Bar
-        label={messages.makingBars.generate}
-        done={percent}
-        of={100}
-        percent
-        stage={queued ? "waiting" : stages.generate}
-      />
+      <Bar label={messages.makingBars.generate} done={percent} of={100} percent stage={stages.generate} />
       {now && (
         <p className={styles.now} aria-live="polite">
           {now}

@@ -3,7 +3,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,9 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/atomicfile"
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
@@ -90,18 +89,31 @@ func (s *Store) VenusFrame(ctx context.Context, owner, id, assetID string, ms in
 	if frame, err := readKeptFrame(s.root, id, name, s.now()); err == nil {
 		return frame, nil
 	}
-	// A place is held before any video is opened, so that requests waiting
-	// for one hold no files (#963 review); one kept meanwhile is not taken
-	// again.
+	frame, kept, err := s.takeVenusFrame(ctx, id, name, grantID, assetID, object, ms)
+	if errors.Is(err, domain.ErrGrantRevoked) {
+		return nil, domain.ErrNotFound
+	}
+	if err == nil && !kept {
+		// Kept with the place given back: the next request takes a frame
+		// meanwhile (#963 review).
+		s.keepVenusFrame(ctx, id, name, frame)
+	}
+	return frame, err
+}
+
+// takeVenusFrame takes the frame VenusFrame names, holding one of the
+// places to take frames in. The place is held before any video is opened, so
+// that requests waiting for one hold no files (#963 review); one kept
+// meanwhile is read instead (kept).
+func (s *Store) takeVenusFrame(ctx context.Context, id, name, grantID, assetID, object string, ms int64) (frame []byte, kept bool, err error) {
 	release, err := s.holdThumbnail(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer release()
 	if frame, err := readKeptFrame(s.root, id, name, s.now()); err == nil {
-		return frame, nil
+		return frame, true, nil
 	}
-	var frame []byte
 	if proxy, perr := s.proxies.Open(ctx, id, assetID, object); perr == nil {
 		// A frame the proxy cannot give, as past its last, the original does.
 		frame, _ = s.frameFrom(ctx, proxy, ms)
@@ -110,14 +122,7 @@ func (s *Store) VenusFrame(ctx context.Context, owner, id, assetID string, ms in
 	if frame == nil {
 		frame, err = s.frameOf(ctx, grantID, assetID, object, ms)
 	}
-	if errors.Is(err, domain.ErrGrantRevoked) {
-		return nil, domain.ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	s.keepVenusFrame(ctx, id, name, frame)
-	return frame, nil
+	return frame, false, err
 }
 
 // keepVenusFrame keeps project id's frame as name, within venusFramesBudget,
@@ -193,7 +198,7 @@ func readKeptFrame(root, projectID, name string, now time.Time) ([]byte, error) 
 
 // trimFrames removes project projectID's kept frames used least recently
 // while they come to more than budget bytes, down to three quarters of it.
-// Frames being written (.part) are left be.
+// Frames being written (atomicfile.IsTemporary) are left be.
 func trimFrames(root, projectID string, budget int64) error {
 	dir, err := os.OpenRoot(filepath.Join(proxyDir(root, projectID), framesDir))
 	if err != nil {
@@ -212,7 +217,7 @@ func trimFrames(root, projectID string, budget int64) error {
 	var frames []kept
 	var total int64
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".") || !entry.Type().IsRegular() {
+		if atomicfile.IsTemporary(entry.Name()) || !entry.Type().IsRegular() {
 			continue
 		}
 		info, err := entry.Info()
@@ -238,35 +243,19 @@ func trimFrames(root, projectID string, budget int64) error {
 	return nil
 }
 
-// keepFrame keeps frame as name of project projectID: written beside, under
-// a name of this writer's alone, then renamed, so that a reader never sees
-// part of one, and two requests keeping the same instant at once never
-// write the same file (#963 review).
+// keepFrame keeps frame as name of project projectID, as a cache file
+// (atomicfile.WriteCache): written beside under a name of its own, then
+// renamed, so that a reader never sees part of one, and two requests keeping
+// the same instant at once never write the same file (#963 review).
 func keepFrame(root, projectID, name string, frame []byte) error {
-	if err := os.MkdirAll(filepath.Join(proxyDir(root, projectID), framesDir), 0o750); err != nil {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name {
+		return fmt.Errorf("frame name %q: %w", name, domain.ErrInvalid)
+	}
+	dir := filepath.Join(proxyDir(root, projectID), framesDir)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
-	dir, err := os.OpenRoot(proxyDir(root, projectID))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = dir.Close() }()
-	partial := filepath.Join(framesDir, "."+name+"."+rand.Text()+".part")
-	file, err := dir.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
-	if err != nil {
-		return err
-	}
-	_, err = file.Write(frame)
-	if closed := file.Close(); err == nil {
-		err = closed
-	}
-	if err == nil {
-		err = dir.Rename(partial, filepath.Join(framesDir, name))
-	}
-	if err != nil {
-		_ = dir.Remove(partial)
-	}
-	return err
+	return atomicfile.WriteCache(filepath.Join(dir, name), frame, 0o640)
 }
 
 // VenusProxy opens the preview proxy of owner's project id's video assetID

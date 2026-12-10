@@ -63,17 +63,7 @@ var WarmRoute = apiroute.Endpoint{Method: http.MethodPut, Pattern: PathPrefix + 
 // opening, once VideoCut, on next, has checked the name: answered at once,
 // the connecting going on in the background.
 func WarmAssistant(asker AssistantAsker, next http.Handler) apiroute.Handler {
-	return func(w http.ResponseWriter, r *http.Request, session accounts.Session) {
-		ctx := accounts.WithUser(r.Context(), session.User)
-		answer := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
-		next.ServeHTTP(answer, r.WithContext(ctx))
-		if answer.status == http.StatusNoContent {
-			asker.Warm(ctx, session.User.Username, r.PathValue("projectID"), r.PathValue("conversationID"))
-		}
-		maps.Copy(w.Header(), answer.header)
-		w.WriteHeader(answer.status)
-		_, _ = w.Write(answer.body.Bytes())
-	}
+	return afterConversationChecked(next, asker.Warm)
 }
 
 // LeaveRoute is the page leaving the film page
@@ -84,12 +74,18 @@ var LeaveRoute = apiroute.Endpoint{Method: http.MethodDelete, Pattern: PathPrefi
 // LeaveAssistant removes the conversation of the opening the page left,
 // once VideoCut, on next, has checked the project and the name.
 func LeaveAssistant(asker AssistantAsker, next http.Handler) apiroute.Handler {
+	return afterConversationChecked(next, asker.Leave)
+}
+
+// afterConversationChecked answers what VideoCut, on next, answers of an
+// opening's conversation, and does then to it once VideoCut took it (204).
+func afterConversationChecked(next http.Handler, then func(ctx context.Context, account, project, conversation string)) apiroute.Handler {
 	return func(w http.ResponseWriter, r *http.Request, session accounts.Session) {
 		ctx := accounts.WithUser(r.Context(), session.User)
 		answer := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
 		next.ServeHTTP(answer, r.WithContext(ctx))
 		if answer.status == http.StatusNoContent {
-			asker.Leave(ctx, session.User.Username, r.PathValue("projectID"), r.PathValue("conversationID"))
+			then(ctx, session.User.Username, r.PathValue("projectID"), r.PathValue("conversationID"))
 		}
 		maps.Copy(w.Header(), answer.header)
 		w.WriteHeader(answer.status)

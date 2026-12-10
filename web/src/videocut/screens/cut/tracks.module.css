@@ -7,10 +7,6 @@
   min-width: 0;
 }
 
-.body {
-  min-width: 0;
-}
-
 .tools {
   display: flex;
   min-width: 0;

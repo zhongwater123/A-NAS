@@ -117,12 +117,13 @@ func (s *Store) tidyProxies(ctx context.Context) error {
 	return nil
 }
 
-// removePartFrames removes the frames dir holds half written: .part, by
-// keepFrame.
+// removePartFrames removes the frames dir holds half written, by keepFrame.
 func removePartFrames(dir string) {
-	parts, _ := filepath.Glob(filepath.Join(dir, ".*.part"))
-	for _, part := range parts {
-		_ = os.Remove(part)
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if atomicfile.IsTemporary(entry.Name()) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
 	}
 }
 
