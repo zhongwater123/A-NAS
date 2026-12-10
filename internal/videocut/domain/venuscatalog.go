@@ -153,7 +153,7 @@ func NewVenusSongs(file VenusCatalogFile) (*VenusSongs, error) {
 	var others []VenusBuiltinSong
 	files := map[string]bool{}
 	for _, entry := range file.Songs {
-		song, err := builtinSong(entry)
+		song, err := NewVenusBuiltinSong(entry)
 		if err != nil {
 			return nil, err
 		}
@@ -193,7 +193,8 @@ func NewVenusSongs(file VenusCatalogFile) (*VenusSongs, error) {
 	return catalog, nil
 }
 
-func builtinSong(entry VenusCatalogEntry) (VenusBuiltinSong, error) {
+// NewVenusBuiltinSong checks one catalog entry, including the analysis a film uses.
+func NewVenusBuiltinSong(entry VenusCatalogEntry) (VenusBuiltinSong, error) {
 	invalid := func(why string) (VenusBuiltinSong, error) {
 		return VenusBuiltinSong{}, fmt.Errorf("%w: song %q %s", ErrVenusCatalog, entry.ID, why)
 	}

@@ -158,48 +158,48 @@ func (s *Store) importedSong(ctx context.Context, q venusQueryer, project *venus
 	return nil
 }
 
-// catalogSong brings a song of the catalog up to the catalog installed now
-// (2026-12-02 user decision). One it no longer has, as when the catalog
-// is replaced, is unusable: before generating the page chooses the
-// catalog's default instead and says so. Without a catalog the song is
-// left as it is: a catalog that failed to load says nothing of its songs.
-// A song put in place of an unusable import keeps saying so.
+// catalogSong refreshes draft settings from today's catalog. Once a
+// project starts, its settings and the original song stay together even
+// when a different catalog is installed.
 func (s *Store) catalogSong(project *venusProject) {
 	song := project.settings.Song
-	if song == nil || song.Source != domain.VenusSongBuiltin || s.catalog == nil {
+	if song == nil || song.Source != domain.VenusSongBuiltin {
 		return
 	}
-	found, ok := s.catalog.Song(song.ID)
+	draft := project.in(domain.VenusImporting, domain.VenusPending) == nil
+	if draft && s.catalog == nil {
+		return
+	}
+	found, ok := s.projectBuiltinSong(project, song.ID)
 	if !ok {
 		song.Status, song.HighlightStart, project.settings.FilmDuration = domain.VenusSongUnusable, nil, nil
 		return
 	}
-	// The same id may name another file, as when the licensed song takes
-	// the test song's place: its span, and the film's length, go with it.
-	replaced := song.Replaced
-	builtin(&project.settings, found)
-	project.settings.Song.Replaced = replaced
+	if draft || song.Status != domain.VenusSongReady || project.settings.FilmDuration == nil {
+		builtin(&project.settings, found)
+		project.settings.Song.Replaced = song.Replaced
+	}
 }
 
-// OpenVenusSong opens owner's project id's song to listen to: a song of the
-// catalog, or the one imported. The caller closes it.
+// OpenVenusSong opens owner's project id's song for preview and export.
+// The caller closes it.
 func (s *Store) OpenVenusSong(ctx context.Context, owner, id string) (CatalogAudio, error) {
-	var settings domain.VenusSettings
 	if id == VenusSampleID {
-		settings = venusSample().Settings
-	} else {
-		project, err := s.liveVenus(ctx, s.db, owner, id)
-		if err != nil {
-			return CatalogAudio{}, err
-		}
-		settings = project.settings
+		return CatalogAudio{}, domain.ErrNoSong
 	}
-	song := settings.Song
+	project, err := s.liveVenus(ctx, s.db, owner, id)
+	if err != nil {
+		return CatalogAudio{}, err
+	}
+	song := project.settings.Song
 	switch {
 	case song == nil:
 		return CatalogAudio{}, domain.ErrNoSong
 	case song.Source == domain.VenusSongBuiltin:
-		return s.OpenCatalogSong(song.ID)
+		if _, ok := s.projectBuiltinSong(project, song.ID); !ok {
+			return CatalogAudio{}, domain.ErrNotFound
+		}
+		return s.openRetainedSong(song.ID)
 	}
 	row, err := s.song(ctx, s.db, song.ID)
 	if err != nil {

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -85,7 +84,8 @@ type Store struct {
 	markers Markers
 	// catalog is the built-in songs (venussongs.go), nil when none is
 	// installed.
-	catalog *domain.VenusSongs
+	catalog       *domain.VenusSongs
+	retainedSongs map[string]retainedCatalogSong
 	// opened is when the store was opened: rounds that stopped short of
 	// planning before it do not hold a job back (retryWait).
 	opened time.Time
@@ -204,14 +204,7 @@ func Open(ctx context.Context, root string, options Options) (*Store, error) {
 	if store.logger == nil {
 		store.logger = slog.Default()
 	}
-	switch catalog, err := loadCatalog(filepath.Join(root, CatalogDir)); {
-	case err != nil:
-		store.logger.ErrorContext(ctx, "the song catalog is not served", "error", err)
-	case catalog == nil:
-		store.logger.InfoContext(ctx, "no song catalog is installed", "dir", filepath.Join(root, CatalogDir))
-	default:
-		store.catalog = catalog
-	}
+	store.loadCatalogs(ctx)
 	store.base, store.stop = context.WithCancel(context.Background())
 	return store, nil
 }

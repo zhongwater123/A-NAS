@@ -359,8 +359,8 @@ func (s *Store) readVenus(ctx context.Context, q venusQueryer, owner, id string)
 		return nil, fmt.Errorf("project %s settings: %w", id, err)
 	}
 	project.settings, project.before, project.recovery = kept.VenusSettings, kept.Before, kept.Recovery
-	// An imported song is read as its analysis stands now, a song of the
-	// catalog as the catalog installed now has it.
+	// Imported songs are read as their analysis stands now. Drafts use
+	// the active catalog, started projects keep the original built-in song.
 	if err := s.importedSong(ctx, q, project); err != nil {
 		return nil, err
 	}

@@ -87,8 +87,8 @@
   - 每首标情绪，以及是否固定显示：固定显示的正好三首，速度快、中、慢各一，排在最前。
   - 清单不合格（少于 1 首或多于 20 首、文件不在旁边、固定显示不是三首等）时不提供曲库，`GET /catalog` 回答 `catalog_unavailable`（503），新作品不带默认配乐；剪辑服务照常启动。
   - 开发模式下没有清单时，剪辑服务自己写一套“演示曲库”（程序生成的节拍声，[`democatalog.go`](../../internal/videocut/app/democatalog.go)），Fake 预览和测试都用它。
-  - 试听沿用 `GET /songs/{id}/audio`，它已支持 Range，网页按 `highlightStart` 从高潮起点播。浏览器每次都重新验证（`no-cache` 加 ETag，没变时回答 304）：换曲库时可以保留 `id` 换文件，不能让浏览器播缓存里的旧文件。
-  - 作品读出时按当前曲库核对内置歌：还在的，歌、高潮起点和成片长度都按当前曲库刷新（同一个 `id` 可能换了文件）；曲库里没有了（曲库换过）就标 `unusable`，成片长度清空，开始生成之前网页换成曲库的默认歌并提示，之后编排按生成失败 `service_down` 处理（建树 12-04 定，见[生成与编排技术设计 J4](venus-generate.md#j4-内置歌在开始生成后被移出曲库)）。曲库没装或不合格时不核对，免得一次装错就把所有作品的歌都标成不可用。
+  - 试听沿用 `GET /songs/{id}/audio`，仅开放当前歌单中的曲目，支持 Range。网页按 `highlightStart` 播放 15 秒。浏览器按 ETag 重新验证。
+  - 剪辑服务在当前歌单对外可用前，把它的音频及分析按 ID 保留在数据卷的 `catalog-archive/` 中。单首音频和清单一起写入临时目录，落盘后发布；音频、时长或分析发生变化必须用新 ID。整版当前歌单校验成功后才对外提供。未开始生成的作品按当前歌单核对；已开始的项目使用保留的原曲，预览、规划和重新导出共用这个查找逻辑。操作与恢复见[安装手册](../runbooks/install-videocut-catalog.md)。
 - **导入的歌**（[`app/venusimport.go`](../../internal/videocut/app/venusimport.go)）：`POST /song/import` 沿用首版的收存（按内容去重存进 `songs/`，FFmpeg 核对是音频、时长 30 秒到 8 分钟、不超过 100 MiB），再交给首版的 allin1 后台分析。
   - Venus 只用 allin1 的结构：找到能剪的主歌加副歌区间（同上面的规则）就是 `ready`，成片长度随之算出；没有强拍、解不出或分析多次失败是 `unusable`；之前是 `analysing`。首版成片要的计算 Worker 选段与 Venus 无关，不等它。
   - 作品读出时按歌的分析结果刷新状态，所以分析完成不用另外通知作品。`ready` 时按与曲库相同的规则算出 `highlightStart`，网页用 `GET /projects/{id}/song/audio` 试听。

@@ -1,10 +1,13 @@
 package app_test
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -203,31 +206,110 @@ func TestASongTheCatalogNoLongerHasIsUnusable(t *testing.T) {
 	}
 }
 
-func TestASongOfTheCatalogIsReadAsTheCatalogInstalledHasIt(t *testing.T) {
+func TestCatalogCannotReplaceAudioOrAnalysisUnderTheSameID(t *testing.T) {
+	for _, change := range []string{"audio", "analysis"} {
+		t.Run(change, func(t *testing.T) {
+			e, root := catalogEnvAt(t)
+			const owner = "user:alice"
+			project := e.create(owner, "k", localFile("a.mov", 2))
+			if _, err := e.store.GenerateVenus(t.Context(), owner, project.ID, "g"); err != nil {
+				t.Fatal(err)
+			}
+			original, err := os.ReadFile(filepath.Join(root, app.CatalogDir, "demo-fast.wav"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := e.store.VenusSongStructure(t.Context(), owner, project.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replaceCatalog(t, e, root, func(catalog string) string {
+				switch change {
+				case "audio":
+					path := filepath.Join(root, app.CatalogDir, "demo-fast.wav")
+					other, err := os.ReadFile(filepath.Join(root, app.CatalogDir, "demo-slow.wav"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, other, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				case "analysis":
+					// Only the original track's analysed tempo changes.
+					catalog = strings.Replace(catalog, `"bpm": 140`, `"bpm": 139`, 1)
+				}
+				return catalog
+			})
+			if _, err := e.store.VenusCatalog(); !errors.Is(err, domain.ErrCatalogUnavailable) {
+				t.Fatalf("catalog with a changed %s was served: %v", change, err)
+			}
+			audio, err := e.store.OpenVenusSong(t.Context(), owner, project.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = audio.File.Close() }()
+			body, err := io.ReadAll(audio.File)
+			if err != nil || !bytes.Equal(body, original) {
+				t.Fatalf("old project audio changed: %v", err)
+			}
+			after, err := e.store.VenusSongStructure(t.Context(), owner, project.ID)
+			if err != nil || !reflect.DeepEqual(after, before) {
+				t.Fatalf("old project analysis changed: %v", err)
+			}
+		})
+	}
+}
+
+// A damaged retained file needs the exact original, even if a replacement
+// under the old ID is present in the active catalog.
+func TestADamagedRetainedTrackDoesNotYieldItsID(t *testing.T) {
 	e, root := catalogEnvAt(t)
-	owner := "user:alice"
+	const owner = "user:alice"
 	project := e.create(owner, "k", localFile("a.mov", 2))
-	// What demo-slow is now.
-	other := e.create(owner, "k2", localFile("b.mov", 3))
-	slow := "demo-slow"
-	want, err := e.store.SetVenusSettings(t.Context(), owner, other.ID, app.VenusSettingsChange{BuiltinSong: &slow})
+	if _, err := e.store.GenerateVenus(t.Context(), owner, project.ID, "g"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, app.CatalogDir)
+	active := filepath.Join(dir, "demo-fast.wav")
+	retained := filepath.Join(root, "catalog-archive", "demo-fast", "demo-fast.wav")
+	original, err := os.ReadFile(active)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *want.Settings.FilmDuration == *project.Settings.FilmDuration {
-		t.Fatalf("demo-fast and demo-slow cut to the same length %v", *want.Settings.FilmDuration)
+	wrong, err := os.ReadFile(filepath.Join(dir, "demo-slow.wav"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	// The catalog replaced keeps the id demo-fast for another song, as when
-	// the licensed song takes the test song's place.
 	replaceCatalog(t, e, root, func(catalog string) string {
-		catalog = strings.ReplaceAll(catalog, `"demo-fast"`, `"swapped"`)
-		catalog = strings.ReplaceAll(catalog, `"demo-slow"`, `"demo-fast"`)
-		return strings.ReplaceAll(catalog, `"swapped"`, `"demo-slow"`)
+		for _, path := range []string{active, retained} {
+			if err := os.WriteFile(path, wrong, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return catalog
 	})
-	settings := e.project(owner, project.ID).Settings
-	if settings.Song.ID != "demo-fast" || settings.Song.Status != "ready" || *settings.Song.Duration != *want.Settings.Song.Duration ||
-		*settings.Song.HighlightStart != *want.Settings.Song.HighlightStart || *settings.FilmDuration != *want.Settings.FilmDuration {
-		t.Fatalf("demo-fast after the catalog changed = %+v, length %v; want %+v, length %v",
-			settings.Song, *settings.FilmDuration, want.Settings.Song, *want.Settings.FilmDuration)
+	if _, err := e.store.VenusCatalog(); !errors.Is(err, domain.ErrCatalogUnavailable) {
+		t.Fatalf("a replacement was allowed to take over the damaged ID: %v", err)
+	}
+	if _, err := e.store.OpenVenusSong(t.Context(), owner, project.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("the damaged audio was played: %v", err)
+	}
+	if _, err := e.store.VenusSongStructure(t.Context(), owner, project.ID); !errors.Is(err, domain.ErrSongNotReady) {
+		t.Fatalf("the damaged track was usable for generation: %v", err)
+	}
+	replaceCatalog(t, e, root, func(catalog string) string {
+		if err := os.WriteFile(retained, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return catalog
+	})
+	audio, err := e.store.OpenVenusSong(t.Context(), owner, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = audio.File.Close() }()
+	body, err := io.ReadAll(audio.File)
+	if err != nil || !bytes.Equal(body, original) {
+		t.Fatalf("restoring the verified original did not fix playback: %v", err)
 	}
 }

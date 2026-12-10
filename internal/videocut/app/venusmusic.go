@@ -30,7 +30,7 @@ type venusSongResult struct {
 // venusSong is owner's project id's song as it is now, with its structure:
 // ErrNoSong without one, ErrSongAnalyzing while an imported one is
 // analysed, ErrVenusSongUnusable when it cannot be used (an imported song
-// with no catalog to replace it, a song of the catalog no longer in it).
+// with no catalog to replace it, a built-in song whose original is unavailable).
 func (s *Store) venusSong(ctx context.Context, owner, id string) (domain.VenusSong, videocutcompute.Structure, error) {
 	project, err := s.liveVenus(ctx, s.db, owner, id)
 	if err != nil {
@@ -50,7 +50,7 @@ func (s *Store) venusSong(ctx context.Context, owner, id string) (domain.VenusSo
 	case song.Status != domain.VenusSongReady:
 		return *song, videocutcompute.Structure{}, domain.ErrVenusSongUnusable
 	case song.Source == domain.VenusSongBuiltin:
-		found, ok := s.catalog.Song(song.ID)
+		found, ok := s.projectBuiltinSong(project, song.ID)
 		if !ok {
 			return *song, videocutcompute.Structure{}, domain.ErrVenusSongUnusable
 		}

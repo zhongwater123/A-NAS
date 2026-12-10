@@ -32,41 +32,62 @@ const CatalogFile = "catalog.json"
 // few thousand beats.
 const maxCatalogBytes = 8 << 20
 
-// loadCatalog reads the catalog installed in dir; a missing one is nil
-// without an error.
-func loadCatalog(dir string) (*domain.VenusSongs, error) {
-	file, err := os.Open(filepath.Join(dir, CatalogFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, maxCatalogBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxCatalogBytes {
-		return nil, fmt.Errorf("%w: %s is larger than %d bytes", domain.ErrVenusCatalog, CatalogFile, maxCatalogBytes)
-	}
+// loadCatalog reads the catalog installed in dir. If there is none, the
+// store can still serve the songs previously retained for existing works.
+func loadCatalog(dir string) (*domain.VenusSongs, domain.VenusCatalogFile, error) {
 	var installed domain.VenusCatalogFile
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&installed); err != nil {
-		return nil, fmt.Errorf("%w: %w", domain.ErrVenusCatalog, err)
+	err := readCatalogJSON(filepath.Join(dir, CatalogFile), maxCatalogBytes, &installed)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, installed, nil
+	}
+	if err != nil {
+		return nil, installed, err
 	}
 	songs, err := domain.NewVenusSongs(installed)
 	if err != nil {
-		return nil, err
+		return nil, installed, err
 	}
 	for _, song := range installed.Songs {
-		info, err := os.Stat(filepath.Join(dir, song.File))
-		if err != nil || !info.Mode().IsRegular() || info.Size() > domain.VenusMaxSongBytes {
-			return nil, fmt.Errorf("%w: song %q has no file %s of at most 100 MiB", domain.ErrVenusCatalog, song.ID, song.File)
+		if err := checkCatalogAudio(filepath.Join(dir, song.File)); err != nil {
+			return nil, installed, fmt.Errorf("song %q: %w", song.ID, err)
 		}
 	}
-	return songs, nil
+	return songs, installed, nil
+}
+
+func readCatalogJSON(path string, limit int64, result any) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) > limit {
+		return fmt.Errorf("%w: %s is larger than %d bytes", domain.ErrVenusCatalog, filepath.Base(path), limit)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(result); err != nil {
+		return fmt.Errorf("%w: %w", domain.ErrVenusCatalog, err)
+	}
+	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: %s has extra data", domain.ErrVenusCatalog, filepath.Base(path))
+	}
+	return nil
+}
+
+func checkCatalogAudio(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > domain.VenusMaxSongBytes {
+		return fmt.Errorf("%w: %s must be an audio file of at most 100 MiB", domain.ErrVenusCatalog, filepath.Base(path))
+	}
+	return nil
 }
 
 // VenusCatalog is the catalog (GET /catalog).
@@ -88,15 +109,33 @@ type CatalogAudio struct {
 // OpenCatalogSong opens a song of the catalog to listen to (试听); the
 // caller closes it.
 func (s *Store) OpenCatalogSong(id string) (CatalogAudio, error) {
-	song, ok := s.catalog.Song(id)
+	if _, ok := s.catalog.Song(id); !ok {
+		return CatalogAudio{}, domain.ErrNotFound
+	}
+	return s.openRetainedSong(id)
+}
+
+func (s *Store) openRetainedSong(id string) (CatalogAudio, error) {
+	kept, ok := s.retainedSongs[id]
 	if !ok {
 		return CatalogAudio{}, domain.ErrNotFound
 	}
-	file, err := os.Open(filepath.Join(s.root, CatalogDir, song.File))
+	file, err := os.Open(kept.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return CatalogAudio{}, domain.ErrNotFound
+	}
 	if err != nil {
 		return CatalogAudio{}, err
 	}
-	return CatalogAudio{File: file, ContentType: audioType(song.File), Tag: "catalog-" + song.ID}, nil
+	return CatalogAudio{File: file, ContentType: audioType(kept.path), Tag: "catalog-" + id}, nil
+}
+
+func (s *Store) projectBuiltinSong(project *venusProject, id string) (domain.VenusBuiltinSong, bool) {
+	if project.in(domain.VenusImporting, domain.VenusPending) == nil {
+		return s.catalog.Song(id)
+	}
+	kept, ok := s.retainedSongs[id]
+	return kept.song, ok
 }
 
 // audioType is the media type of a song's file by its extension.

@@ -2,12 +2,14 @@ package app_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 type exportEnv struct {
 	*uploadEnv
 	editing *editing
+	root    string
 }
 
 func newExportEnv(t *testing.T) *exportEnv {
@@ -39,7 +42,7 @@ func newExportEnv(t *testing.T) *exportEnv {
 	t.Cleanup(func() { _ = store.Close() })
 	store.SetRoom(true)
 	store.UseMusic(music{})
-	return &exportEnv{uploadEnv: &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, keys: map[string]string{}}, editing: edit}
+	return &exportEnv{uploadEnv: &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, keys: map[string]string{}}, editing: edit, root: root}
 }
 
 // ready is alice's project of two videos with its film made.
@@ -179,6 +182,139 @@ func TestAnExportRendersTheTimelineIntoAFilmToDownload(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Dir(e.store.FilmPath(project.ID)))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("films: %v %v", entries, err)
+	}
+}
+
+// Retiring a song hides it from the catalog and leaves started works with
+// exactly the same audio and analysis across a service restart.
+func TestARetiredSongStillPlaysAndExportsWithTheOriginalTiming(t *testing.T) {
+	e := newExportEnv(t)
+	const owner = "user:alice"
+	retired := "demo-nature"
+	create := func(key string, generate bool) domain.VenusProject {
+		t.Helper()
+		project := e.create(owner, key, localFile(key+"-a.mov", 2), localFile(key+"-b.mov", 3))
+		if _, err := e.store.SetVenusSettings(t.Context(), owner, project.ID, app.VenusSettingsChange{BuiltinSong: &retired}); err != nil {
+			t.Fatal(err)
+		}
+		if !generate {
+			return project
+		}
+		if _, err := e.store.GenerateVenus(t.Context(), owner, project.ID, key+"-generate"); err != nil {
+			t.Fatal(err)
+		}
+		e.keys[project.ID] = key
+		for i, file := range project.Files {
+			e.lib.add("asset:"+key+":"+file.Name, owner, "object:"+file.Name, 2)
+			if _, err := e.give(project, i); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return e.project(owner, project.ID)
+	}
+
+	made := create("made", true)
+	e.sweepAfter(time.Second)
+	if project := e.runVenus(made.ID); project.State != domain.VenusReady {
+		t.Fatalf("first film: %s %+v", project.State, project.Failure)
+	}
+	e.export(made.ID, "e1")
+	if !e.store.ExportOnce(t.Context()) || e.project(owner, made.ID).State != domain.VenusExported {
+		t.Fatal("first export failed")
+	}
+	before := e.timeline(made.ID)
+	assembled := e.editing.assembled
+	pending := create("unfinished", true)
+	draft := create("draft", false)
+	structure, err := e.store.VenusSongStructure(t.Context(), owner, pending.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(e.root, app.CatalogDir)
+	original, err := os.ReadFile(filepath.Join(dir, retired+".wav"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, app.CatalogFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog domain.VenusCatalogFile
+	if err := json.Unmarshal(data, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	for i, song := range catalog.Songs {
+		if song.ID == retired {
+			catalog.Songs = append(catalog.Songs[:i], catalog.Songs[i+1:]...)
+			break
+		}
+	}
+	data, err = json.Marshal(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, retired+".wav")); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := app.Open(t.Context(), e.root, app.Options{Grants: e.lib, JobCompute: &compute{}, Editing: e.editing,
+		Planner: &planner{}, Now: e.clock.now, Plans: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	e.store = store
+	store.SetRoom(true)
+	store.UseMusic(music{})
+	active, err := store.VenusCatalog()
+	if err != nil || len(active.Songs) != 3 {
+		t.Fatalf("replacement catalog: %+v %v", active, err)
+	}
+	if _, err := store.OpenCatalogSong(retired); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("retired track still in the catalog: %v", err)
+	}
+	if _, err := store.SetVenusSettings(t.Context(), owner, draft.ID, app.VenusSettingsChange{BuiltinSong: &retired}); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("retired track is selectable on a draft: %v", err)
+	}
+	if song := e.project(owner, draft.ID).Settings.Song; song.ID != retired || song.Status != domain.VenusSongUnusable {
+		t.Fatalf("draft state does not allow the preparation page to fall back: %+v", song)
+	}
+
+	audio, err := store.OpenVenusSong(t.Context(), owner, made.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = audio.File.Close() }()
+	body, err := io.ReadAll(audio.File)
+	if err != nil || sha256.Sum256(body) != sha256.Sum256(original) {
+		t.Fatalf("preview changed the original audio: %v", err)
+	}
+	if _, err := store.OpenVenusSong(t.Context(), "user:bob", made.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("another member's retired track: %v", err)
+	}
+
+	afterStructure, err := store.VenusSongStructure(t.Context(), owner, pending.ID)
+	if err != nil || !reflect.DeepEqual(afterStructure, structure) {
+		t.Fatalf("unfinished project lost the original analysis: %v", err)
+	}
+	e.sweepAfter(time.Second)
+	if project := e.runVenus(pending.ID); project.State != domain.VenusReady {
+		t.Fatalf("generation did not finish: %s %+v", project.State, project.Failure)
+	}
+	e.export(made.ID, "e2")
+	if !store.ExportOnce(t.Context()) || e.project(owner, made.ID).State != domain.VenusExported {
+		t.Fatal("re-export after replacement failed")
+	}
+	if e.editing.songSHA != sha256.Sum256(original) || e.editing.assembled != assembled ||
+		!reflect.DeepEqual(e.timeline(made.ID), before) {
+		t.Fatal("re-export changed the soundtrack bytes, assembly timing or kept timeline")
 	}
 }
 

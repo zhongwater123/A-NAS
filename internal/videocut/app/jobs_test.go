@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -325,6 +326,7 @@ type editing struct {
 	// request (#886); segmentErr, when set, is what each segment answers.
 	requests   []ffmpegworker.SegmentRequest
 	assembled  ffmpegworker.AssembleRequest
+	songSHA    [sha256.Size]byte
 	segmentErr error
 }
 
@@ -377,9 +379,14 @@ func (e *editing) Assemble(_ context.Context, video, song *os.File, request ffmp
 	if _, err := io.ReadAll(video); err != nil {
 		return nil, err
 	}
+	audio, err := io.ReadAll(song)
+	if err != nil {
+		return nil, err
+	}
 	e.mu.Lock()
 	e.frames = request.Frames
 	e.assembled = request
+	e.songSHA = sha256.Sum256(audio)
 	e.mu.Unlock()
 	return io.NopCloser(strings.NewReader("film")), nil
 }
