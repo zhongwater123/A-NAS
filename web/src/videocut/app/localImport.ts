@@ -499,7 +499,15 @@ export function createLocalImport({
     forget(key: string) {
       const before = entries.length;
       entries = entries.filter((e) => e.projectId || e.key !== key);
-      if (entries.length !== before && !entries.some((entry) => !entry.projectId)) resetPanel();
+      // Taking off the last clip abandons a pending 下一步, but a plain
+      // empty list can still accept its own pending folder scan.
+      if (
+        creating?.version === panelVersion &&
+        entries.length !== before &&
+        !entries.some((entry) => !entry.projectId)
+      ) {
+        resetPanel();
+      }
       changed();
     },
 

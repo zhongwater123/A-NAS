@@ -206,6 +206,19 @@ describe("the start page", () => {
     await waitFor(() => expect(fake.list().items[0]).toMatchObject({ state: "pending", filesRead: 2 }));
   });
 
+  it("accepts an in-flight folder scan after the last draft clip is removed before Next (M2-2)", async () => {
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    drop([video("remove.mov")]);
+    const go = await screen.findByRole("button", { name: "去掉 remove.mov" });
+    const finishScan = dropSlowFolder("new.mov");
+
+    await userEvent.click(go);
+    expect(screen.getByText("把这趟旅行的视频拖到这里")).toBeInTheDocument();
+    await finishScan();
+    expect(await screen.findByText("new.mov")).toBeInTheDocument();
+  });
+
   it("lets the new list go next while an abandoned list's creation is still pending (M2-2)", async () => {
     const pending = heldRequest();
     let firstAsked = false;
