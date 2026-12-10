@@ -406,15 +406,17 @@ export class FilmPlayer {
     const film = this.film;
     const audio = this.audio;
     if (!film || !audio || this.view.playing) return;
+    // Played to the end, it stays on the last frame; played again from
+    // there, it starts from the beginning (the product manager's decision
+    // of 12-04).
+    if (this.written >= film.duration - SAME) this.seek(0, false);
+    // Once the shot in front and the next are chosen, downloads neither needs
+    // stop: played again from the end, the last shot is neither (#955 review).
     for (const picture of this.pictures) {
       if (picture !== this.pictures[this.view.front] && picture !== this.next && this.loading(picture)) {
         this.unload(picture);
       }
     }
-    // Played to the end, it stays on the last frame; played again from
-    // there, it starts from the beginning (the product manager's decision
-    // of 12-04).
-    if (this.written >= film.duration - SAME) this.seek(0, false);
     const attempt = ++this.attempt;
     this.setView({ playing: true });
     begin(audio, (error) => {
@@ -834,9 +836,9 @@ export function usePlayerView(): PlayerView {
 }
 
 /**
- * Mounted once, by the player (M6-1): the song and the two pictures it
- * renders, given to the page's player while it is on the page (页面级, let go
- * when it leaves). The film starts where the song structure says; until that
+ * Mounted once, by the player (M6-1): the song and the PICTURE_COUNT
+ * pictures it renders, given to the page's player while it is on the page
+ * (页面级, let go when it leaves). The film starts where the song structure says; until that
  * is read, nothing plays.
  */
 export function usePlayerMedia(workId: string) {

@@ -31,7 +31,8 @@
   border-radius: 0;
 }
 
-/* Two pictures take turns; only the one in front shows. */
+/* The pictures take turns (the shot in front, the next, and shots prepared
+   ahead); only the one in front shows. */
 .picture {
   position: absolute;
   inset: 0;

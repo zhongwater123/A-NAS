@@ -148,7 +148,7 @@ describe("the player (M6-1)", () => {
     const length = within(player).getByText(/\/ 0:30/);
     expect(length.closest(`.${layout.wideOnly}`)).toBeNull();
     expect(within(player).getByText(messages.playingShot("前奏", 1))).toBeInTheDocument();
-    // Two pictures: the first shot in front, the next one waiting behind at
+    // The first two pictures: the first shot in front, the next waiting behind at
     // its in point, asked for as a prefetch if it was laid before the video
     // list said its proxy is made.
     const [first, second] = pictures();
@@ -677,6 +677,25 @@ describe("the player (M6-1)", () => {
     player.pause();
 
     expect(hasThirdProxy()).toBe(true);
+    close();
+  });
+
+  it("stops the last shot's download once played again from the end picks the first two (#955 review)", () => {
+    const { player, videos, store, close } = previewPool([1, 1, 1]);
+    store.set({ playhead: 3 });
+    const last = videos[player.getView().front];
+    expect(last.getAttribute("src")).toMatch(/\/asset-2\/proxy$/);
+    load(last);
+    vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
+      return this === last ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
+    });
+
+    player.play();
+
+    expect(store.get().playhead).toBe(0);
+    expect(videos[player.getView().front]).not.toBe(last);
+    expect(videos[player.getView().next]).not.toBe(last);
+    expect(last).not.toHaveAttribute("src");
     close();
   });
 
