@@ -55,6 +55,17 @@ import { FileSort, isPinned, reorderFiles, sortFiles, useFileOrder } from "./use
 import { usePaneWidths } from "./usePaneWidths";
 import { useTextPreview } from "./useTextPreview";
 
+type StoppedPaste = {
+  spaceID: string;
+  parentID: string;
+  sourceID: string;
+  confirmed: number;
+  remaining: number;
+  name: string;
+  reason: string;
+};
+type PasteClipboard = FileClipboard & { stops?: StoppedPaste[] };
+
 interface FilePanelProps {
   userID: string;
   // A folder another window asked for; onIntentHandled hands it back once it is shown.
@@ -107,7 +118,8 @@ export function FilePanel({
   // add to or take from the selection until nothing shown is selected.
   const [longPressed, setLongPressed] = useState(false);
   const [collapsedSpaceIDs, setCollapsedSpaceIDs] = useState<string[]>([]);
-  const [clipboard, setClipboard] = useState<FileClipboard>();
+  const [clipboard, setClipboard] = useState<PasteClipboard>();
+  const stoppedHere = clipboard?.stops?.find((stop) => stop.spaceID === spaceID && stop.parentID === parentID);
   const [activity, setActivity] = useState("");
   const [creatingDirectory, setCreatingDirectory] = useState(false);
   const [renaming, setRenaming] = useState<FileEntry>();
@@ -218,7 +230,7 @@ export function FilePanel({
   const selectedSpaceLabel = selectedSpace
     ? spaceLabel(selectedSpace, ownerName(selectedSpace))
     : kindLabel({ kind: "private" });
-  const can = selectionCommands({
+  const available = selectionCommands({
     items: selectedItems,
     item: selectedItem,
     order,
@@ -229,6 +241,8 @@ export function FilePanel({
     loading,
     busy: Boolean(activity),
   });
+  // At a stopped destination, only the explicit continuation may send writes.
+  const can = stoppedHere ? { ...available, paste: false } : available;
   const canCreate = Boolean(spaceID) && !viewing && !activity;
   const canReorder = order.sortBy === "manual" && !normalizedQuery && !loading && !activity;
   const reorderPeers = selectedItem
@@ -448,24 +462,53 @@ export function FilePanel({
         .catch(() => setError("无法读取拖入的文件，请改用上传按钮选择"));
     },
   };
-  const pasteEntry = async () => {
-    if (!clipboard || !can.paste) return;
-    setActivity(`${clipboard.mode === "copy" ? "正在复制" : "正在移动"} ${clipboard.entries.length} 个项目…`);
+  const pasteEntry = async (continuation?: StoppedPaste) => {
+    if (!clipboard || !available.paste || continuation !== stoppedHere || (continuation && loading)) return;
+    const { entries, mode } = clipboard;
+    const updateThisClipboard = (next: PasteClipboard | undefined) =>
+      setClipboard((current) => (current === clipboard ? next : current));
+    // Copies can still be pasted in full elsewhere. Acknowledged moves, on the
+    // other hand, have consumed their source even if the next paste is elsewhere.
+    const confirmed = continuation?.confirmed ?? 0;
+    const pending = mode === "copy" ? entries.slice(confirmed) : entries;
+    const otherStops = clipboard.stops?.filter((stop) => stop !== continuation) ?? [];
+    let done = 0;
+    let targetName = "";
+    setActivity(`${mode === "copy" ? "正在复制" : "正在移动"} ${pending.length} 个项目…`);
     try {
-      for (const source of clipboard.entries) {
+      for (const source of pending) {
         const here = source.spaceId === spaceID && (source.parentId ?? "") === parentID;
-        const name = clipboard.mode === "copy" && here ? duplicateFileName(source.name) : source.name;
-        if (clipboard.mode === "copy") await copyFile(source.id, parentID, name, spaceID);
-        else if (!here) await moveFile(source.id, parentID, name, spaceID);
+        targetName = mode === "copy" && here ? duplicateFileName(source.name) : source.name;
+        if (mode === "copy") await copyFile(source.id, parentID, targetName, spaceID);
+        else if (!here) await moveFile(source.id, parentID, targetName, spaceID);
+        done++;
       }
-      if (clipboard.mode === "move") setClipboard(undefined);
+      updateThisClipboard(mode === "move" ? undefined : { ...clipboard, stops: otherStops });
       setSelectedItemID("");
       setSelectedItemIDs([]);
+    } catch (caught) {
+      // A lost response does not prove the write failed. Keep the first
+      // unacknowledged item; never replay it merely because the list refreshed.
+      const stop = {
+        spaceID,
+        parentID,
+        sourceID: pending[done].id,
+        confirmed: confirmed + done,
+        remaining: pending.length - done,
+        name: targetName,
+        reason: messageOf(caught),
+      };
+      const remainingEntries = mode === "move" ? pending.slice(done) : entries;
+      const remainingMoveIDs = mode === "move" ? new Set(remainingEntries.map((entry) => entry.id)) : undefined;
+      updateThisClipboard({
+        mode,
+        entries: remainingEntries,
+        // A rejection elsewhere cannot resolve an unacknowledged write here.
+        stops: [...otherStops.filter((prior) => !remainingMoveIDs || remainingMoveIDs.has(prior.sourceID)), stop],
+      });
+    } finally {
       reload();
       await refreshVolume();
-    } catch (caught) {
-      setError(messageOf(caught));
-    } finally {
       setActivity("");
     }
   };
@@ -643,6 +686,19 @@ export function FilePanel({
             {clipboard.mode === "move" && clipboard.entries.some((entry) => entry.spaceId !== spaceID) && (
               <span>；跨空间移动后，源内容保留在原空间回收站，清空或到期前仍占用容量。</span>
             )}
+          </div>
+        )}
+
+        {stoppedHere && !viewing && (
+          <div className={`${styles.statusBanner} ${styles.error}`} role="alert">
+            <CircleAlert />
+            <span>
+              已确认完成 {stoppedHere.confirmed} 项。粘贴停在“{stoppedHere.name}”：{stoppedHere.reason}
+              。请先核对目标目录。
+            </span>
+            <button disabled={!available.paste || loading} onClick={() => void pasteEntry(stoppedHere)}>
+              继续剩余 {stoppedHere.remaining} 项
+            </button>
           </div>
         )}
 
