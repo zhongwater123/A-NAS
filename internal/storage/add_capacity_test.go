@@ -207,16 +207,17 @@ func TestAddDiskCapacityDoesNotReplaceFirstRunChecks(t *testing.T) {
 			plan := confirmedMirrorAddition(t, service, reader, clock)
 			observeAddCapacity(reader, clock, 492*gb)
 			want := storage.ErrVolumeBusy
-			if change == "disk" {
+			switch change {
+			case "disk":
 				want = storage.ErrDiskChanged
 				for i := range reader.state.Disks {
 					if reader.state.Disks[i].ID.String() == addDiskSpare {
 						reader.state.Disks[i].Model = "different synthetic disk"
 					}
 				}
-			} else if change == "balance" {
+			case "balance":
 				reader.state.DataVolume.Operation = hoststate.VolumeOperationBalance
-			} else {
+			default:
 				want = errors.New("host agent timed out")
 				reader.failing = true
 			}
