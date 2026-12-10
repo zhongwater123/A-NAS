@@ -35,13 +35,14 @@ func (h *handler) venusProjects(w http.ResponseWriter, r *http.Request, user acc
 
 func (h *handler) createVenusProject(w http.ResponseWriter, r *http.Request, user accounts.User) {
 	var request struct {
-		RequestKey string                  `json:"requestKey"`
-		Files      []domain.VenusLocalFile `json:"files"`
+		RequestKey    string                  `json:"requestKey"`
+		ImportDraftID string                  `json:"importDraftId,omitempty"`
+		Files         []domain.VenusLocalFile `json:"files"`
 	}
 	if !httpjson.Read(w, r, maxVenusListBytes, &request) {
 		return
 	}
-	project, created, err := h.store.CreateVenusProject(r.Context(), user.ID, request.RequestKey, request.Files)
+	project, created, err := h.store.CreateVenusProjectWithImport(r.Context(), user.ID, request.RequestKey, request.ImportDraftID, request.Files)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -135,15 +136,16 @@ func (h *handler) answerVenus(w http.ResponseWriter, r *http.Request, project do
 // fileId it is the film page's 添加素材 · 本机文件 (M7-4, #880).
 func (h *handler) addVenusAsset(w http.ResponseWriter, r *http.Request, user accounts.User) {
 	var request struct {
-		RequestKey string `json:"requestKey"`
-		AssetID    string `json:"assetId"`
-		FileID     string `json:"fileId"`
+		RequestKey     string `json:"requestKey"`
+		AssetID        string `json:"assetId"`
+		FileID         string `json:"fileId"`
+		TransferSource string `json:"transferSource"`
 	}
 	if !httpjson.Read(w, r, maxVenusBytes, &request) {
 		return
 	}
-	asset, err := h.store.AddVenusAsset(r.Context(), user.ID, accounts.SessionToken(r.Context()), r.PathValue("projectID"),
-		request.RequestKey, request.AssetID, request.FileID)
+	asset, err := h.store.AddVenusAssetWithTransfer(r.Context(), user.ID, accounts.SessionToken(r.Context()), r.PathValue("projectID"),
+		request.RequestKey, request.AssetID, request.FileID, request.TransferSource)
 	if err != nil {
 		h.fail(w, r, err)
 		return

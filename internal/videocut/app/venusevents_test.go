@@ -47,6 +47,17 @@ func eventsCSV(t *testing.T, root string) []map[string]string {
 
 // A batch is kept once whatever its key is sent again, in its order, with
 // its fields as the page named them; another member's work is not found.
+func filmEventsCSV(t *testing.T, root string) []map[string]string {
+	t.Helper()
+	var events []map[string]string
+	for _, row := range eventsCSV(t, root) {
+		if !strings.HasPrefix(row["request_key"], "workflow") {
+			events = append(events, row)
+		}
+	}
+	return events
+}
+
 func TestTheFilmPageEventsAreKeptOncePerBatch(t *testing.T) {
 	root := t.TempDir()
 	c := &clock{at: time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)}
@@ -72,7 +83,7 @@ func TestTheFilmPageEventsAreKeptOncePerBatch(t *testing.T) {
 	if err := store.ReportVenusEvents(ctx, "user:alice", "venus:none", "b3", batch); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("a work not there = %v", err)
 	}
-	rows := eventsCSV(t, root)
+	rows := filmEventsCSV(t, root)
 	if len(rows) != 3 {
 		t.Fatalf("rows = %v", rows)
 	}
@@ -132,6 +143,8 @@ func TestABatchTheContractRefusesKeepsNothing(t *testing.T) {
 		"a field name with dash": {"k", []app.VenusEvent{event("heartbeat", at, `{"since-last":1}`)}},
 		"a field of null":        {"k", []app.VenusEvent{event("heartbeat", at, `{"seconds":null}`)}},
 		"a field that is a list": {"k", []app.VenusEvent{event("heartbeat", at, `{"seconds":[1]}`)}},
+		"a server name":          {"k", []app.VenusEvent{event("upload.start", at, "")}},
+		"an import with text":    {"k", []app.VenusEvent{event("import.start", at, `{"importBatch":"e894d58c-b838-498c-91a6-e34af0a27e22","files":1,"name":"private.mp4"}`)}},
 		"501 characters":         {"k", []app.VenusEvent{event("search", at, `{"query":"`+strings.Repeat("海", 501)+`"}`)}},
 	} {
 		if err := store.ReportVenusEvents(ctx, "user:alice", app.VenusSampleID, test.key, test.events); !errors.Is(err, domain.ErrInvalid) {
@@ -143,7 +156,7 @@ func TestABatchTheContractRefusesKeepsNothing(t *testing.T) {
 	if err := store.ReportVenusEvents(ctx, "user:alice", app.VenusSampleID, "k", append(many[2:], fine)); err != nil {
 		t.Fatal(err)
 	}
-	if rows := eventsCSV(t, root); len(rows) != 100 || rows[99]["data.query"] != strings.Repeat("海", 500) || rows[99]["data.failed"] != "false" {
+	if rows := filmEventsCSV(t, root); len(rows) != 100 || rows[99]["data.query"] != strings.Repeat("海", 500) || rows[99]["data.failed"] != "false" {
 		t.Fatalf("%d rows kept, the last %v", len(rows), rows[len(rows)-1])
 	}
 }
@@ -169,7 +182,7 @@ func TestAnExportsEventsAreNumberedAmongTheWorksExports(t *testing.T) {
 	report("user:alice", "b3", event("export.done", "2026-12-05T10:02:00Z", `{"bytes":1000}`))
 	report("user:bob", "b1", event("export.start", "2026-12-05T11:00:00Z", ""))
 	numbers := map[string]string{}
-	for _, row := range eventsCSV(t, root) {
+	for _, row := range filmEventsCSV(t, root) {
 		numbers[row["user_id"]+" "+row["name"]+" "+row["at"][11:16]] = row["export_number"]
 	}
 	for event, want := range map[string]string{
@@ -222,7 +235,7 @@ func TestAnExportsNumberDoesNotDependOnTheOrderItsBatchesArrived(t *testing.T) {
 				}
 			}
 			var got []string
-			for _, row := range eventsCSV(t, root) {
+			for _, row := range filmEventsCSV(t, root) {
 				got = append(got, row["name"]+" "+row["export_number"])
 			}
 			want := []string{"export.start 1", "export.done 1", "export.start 2", "export.fail 2", "page.leave "}
@@ -257,7 +270,7 @@ func TestTheEventsGoWithTheirWork(t *testing.T) {
 	kept := func() map[string]bool {
 		t.Helper()
 		out := map[string]bool{}
-		for _, row := range eventsCSV(t, root) {
+		for _, row := range filmEventsCSV(t, root) {
 			out[row["user_id"]+" "+row["project_id"]] = true
 		}
 		return out
@@ -327,7 +340,7 @@ func TestTheCSVWritesTextASpreadsheetDoesNotRun(t *testing.T) {
 	if err := store.ReportVenusEvents(ctx, "user:alice", project.ID, "=1+1", batch); err != nil {
 		t.Fatal(err)
 	}
-	rows := eventsCSV(t, root)
+	rows := filmEventsCSV(t, root)
 	if len(rows) != 1 {
 		t.Fatalf("rows = %v", rows)
 	}
@@ -366,12 +379,180 @@ func TestAWorkKeepsABoundedNumberOfEvents(t *testing.T) {
 	if err := store.ReportVenusEvents(ctx, "user:alice", app.VenusSampleID, "b3", two); err != nil {
 		t.Fatal(err)
 	}
-	rows := eventsCSV(t, root)
+	rows := filmEventsCSV(t, root)
 	kept := map[string]int{}
 	for _, row := range rows {
 		kept[row["project_id"]+" "+row["request_key"]]++
 	}
 	if len(rows) != 4 || kept[project.ID+" b1"] != 2 || kept[project.ID+" b2"] != 0 || kept[app.VenusSampleID+" b3"] != 2 {
 		t.Fatalf("kept = %v", kept)
+	}
+}
+
+func TestImportEventsKeepTheirDraftAndFollowItsWork(t *testing.T) {
+	root := t.TempDir()
+	store := openStore(t, root, newLibrary(), time.Now)
+	ctx := t.Context()
+	const owner = "user:alice"
+	const draft = "import:d894d58c-b838-498c-91a6-e34af0a27e21"
+	const at = "2026-12-05T09:00:00Z"
+	const batch = "e894d58c-b838-498c-91a6-e34af0a27e22"
+	start := event("import.start", at, `{"importBatch":"`+batch+`","files":2}`)
+	done := event("import.done", at, `{"importBatch":"`+batch+`","files":2,"durationMs":1000,"footageSeconds":32,"failedFiles":1,"cancelledFiles":0}`)
+	report := func(key string, value app.VenusEvent) {
+		t.Helper()
+		if err := store.ReportVenusEvents(ctx, owner, draft, key, []app.VenusEvent{value}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report("old", start)
+	if rows := eventsCSV(t, root); len(rows) != 1 || rows[0]["project_id"] != draft {
+		t.Fatalf("unmade work's events: %v", rows)
+	}
+	work, created, err := store.CreateVenusProjectWithImport(ctx, owner, "create", draft, []domain.VenusLocalFile{localFile("private.mov", 2)})
+	if err != nil || !created {
+		t.Fatalf("create: %v, created %t", err, created)
+	}
+	report("old", start) // same in-flight batch reaches the detached URL again
+	report("late", done)
+	rows := eventsCSV(t, root)
+	if len(rows) != 3 {
+		t.Fatalf("linked events: %v", rows)
+	}
+	for _, row := range rows {
+		if row["project_id"] != work.ID || row["user_id"] != owner {
+			t.Fatalf("linked event: %v", row)
+		}
+		switch row["name"] {
+		case "import.start":
+			if row["data.files"] != "2" || row["data.importBatch"] != batch {
+				t.Fatalf("start: %v", row)
+			}
+		case "import.done":
+			if row["data.failedFiles"] != "1" || row["data.footageSeconds"] != "32" || row["data.durationMs"] != "1000" {
+				t.Fatalf("done: %v", row)
+			}
+		case "project.create":
+			if row["data.projectNumber"] != "1" {
+				t.Fatalf("create: %v", row)
+			}
+		default:
+			t.Fatalf("unexpected event: %v", row)
+		}
+	}
+	if err := store.DeleteVenusProject(ctx, owner, work.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReportVenusEvents(ctx, owner, draft, "late", []app.VenusEvent{done}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("deleted work's late import: %v", err)
+	}
+	if _, _, err := store.CreateVenusProject(ctx, owner, "more", []domain.VenusLocalFile{localFile("else.mov", 2)}); err != nil {
+		t.Fatal(err)
+	}
+	if rows := eventsCSV(t, root); len(rows) != 1 || rows[0]["data.projectNumber"] != "2" {
+		t.Fatalf("after deletion and another create: %v", rows)
+	}
+}
+
+func TestVenusWorkflowCSVReportsCommittedTransitions(t *testing.T) {
+	e := newVenusJobEnv(t)
+	ctx := t.Context()
+	const owner = "user:alice"
+	names := []string{"a.mov", "b.mov", "c.mov", "d.mov"}
+	var files []domain.VenusLocalFile
+	for _, name := range names {
+		e.lib.add("asset:it:"+name, owner, "object:"+name, 2)
+		files = append(files, localFile(name, 2))
+	}
+	project := e.create(owner, "it", files...)
+	if _, _, err := e.store.CreateVenusProject(ctx, owner, "it", files); err != nil {
+		t.Fatal(err)
+	}
+	text := "private place name"
+	for range 2 {
+		if _, err := e.store.SetVenusSettings(ctx, owner, project.ID, app.VenusSettingsChange{StyleText: &text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.store.GenerateVenus(ctx, owner, project.ID, "generate:it"); err != nil {
+		t.Fatal(err)
+	}
+	give := func(i int, source string) {
+		t.Helper()
+		key := "file:" + names[i]
+		if _, err := e.store.AddVenusAssetWithTransfer(ctx, owner, "alice", project.ID, key, "asset:it:"+names[i], project.Files[i].ID, source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	give(0, "tus")
+	give(0, "tus")
+	e.sweepAfter(app.VenusReportTimeout + time.Second)
+	if got := e.project(owner, project.ID); got.State != domain.VenusUploadInterrupted {
+		t.Fatalf("interruption: %v", got.State)
+	}
+	if _, err := e.store.ResumeVenus(ctx, owner, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	give(1, "album")
+	give(2, "")
+	give(3, "album")
+	e.sweepAfter(time.Second)
+	if got := e.runVenus(project.ID); got.State != domain.VenusReady {
+		t.Fatalf("made: %s %+v", got.State, got.Failure)
+	}
+	at := e.clock.now().Format(time.RFC3339Nano)
+	filmEvents := []app.VenusEvent{
+		event("page.enter", at, `{"page":"cut","state":"ready"}`),
+		event("shot.replace", at, `{"slot":2,"sinceLast":1.5}`),
+		event("search", at, `{"query":"daytime","results":6,"rewrites":2}`),
+		event("search.pick", at, `{"rank":3,"results":6,"slot":2}`),
+		event("export.start", at, ""),
+		event("export.done", at, `{"seconds":0.5,"bytes":4096}`),
+		event("page.leave", at, `{"page":"cut","seconds":16}`),
+	}
+	if err := e.store.ReportVenusEvents(ctx, owner, project.ID, "film", filmEvents); err != nil {
+		t.Fatal(err)
+	}
+	rows := eventsCSV(t, e.root)
+	group := map[string][]map[string]string{}
+	for _, row := range rows {
+		group[row["name"]] = append(group[row["name"]], row)
+		for _, cell := range row {
+			if cell == text || cell == names[0] {
+				t.Fatalf("private field in CSV: %q", cell)
+			}
+		}
+	}
+	for name, want := range map[string]int{"project.create": 1, "settings.change": 1, "upload.start": 2,
+		"upload.file": 4, "upload.fail": 1, "upload.done": 1, "analysis.file": 4, "analysis.done": 1, "generate.start": 1, "generate.done": 1,
+		"page.enter": 1, "page.leave": 1, "shot.replace": 1, "search": 1, "search.pick": 1, "export.start": 1, "export.done": 1} {
+		if len(group[name]) != want {
+			t.Fatalf("%s = %v (wanted %d), all: %v", name, group[name], want, group)
+		}
+	}
+	for name, want := range map[string]map[string]string{
+		"settings.change": {"setting": "customStylePresent", "oldValue": "false", "newValue": "true", "finalValue": "true"},
+		"upload.fail":     {"transferredFiles": "1", "reusedFiles": "0", "interruptions": "1", "failedFiles": "3"},
+		"upload.done":     {"transferredFiles": "0", "reusedFiles": "2", "unknownTransferFiles": "1", "interruptions": "1", "failedFiles": "0"},
+		"analysis.done":   {"files": "4", "skippedFiles": "0", "apiMeasuredFiles": "0", "apiMillis": ""},
+		"generate.start":  {"customStylePresent": "true", "retry": "false"},
+		"page.enter":      {"page": "cut", "state": "ready"},
+		"page.leave":      {"page": "cut", "seconds": "16"},
+		"shot.replace":    {"slot": "2", "sinceLast": "1.5"},
+		"search":          {"query": "daytime", "results": "6", "rewrites": "2"},
+		"search.pick":     {"rank": "3", "results": "6"},
+		"export.done":     {"seconds": "0.5", "bytes": "4096"},
+	} {
+		for k, value := range want {
+			if got := group[name][0]["data."+k]; got != value {
+				t.Errorf("%s.%s = %q, wanted %q", name, k, got, value)
+			}
+		}
+	}
+	if group["export.done"][0]["export_number"] != "1" {
+		t.Fatalf("export number: %v", group["export.done"])
+	}
+	if group["generate.done"][0]["data.slots"] == "" || group["generate.done"][0]["data.meanCandidates"] == "" {
+		t.Fatalf("the completed film's counts: %v", group["generate.done"])
 	}
 }

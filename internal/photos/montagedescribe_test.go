@@ -209,7 +209,7 @@ func (f describeFixture) cards(t *testing.T, cards []standInCard) {
 	f.embedder.dmu.Lock()
 	f.embedder.layouts, f.embedder.frames = nil, nil
 	f.embedder.dmu.Unlock()
-	for _, statement := range []string{`DELETE FROM video_cards`, `DELETE FROM video_card_quality`} {
+	for _, statement := range []string{`DELETE FROM video_cards`, `DELETE FROM video_card_quality`, `DELETE FROM video_card_description_calls`} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
 		}
@@ -658,6 +658,7 @@ func TestSomeoneUsingTheLibraryHangsUpADescription(t *testing.T) {
 func TestRetryStartsOnlyTheFailedCardOver(t *testing.T) {
 	f := newDescribeFixture(t)
 	f.embedder.answer = func(call int, _ photos.CardLayout) (json.RawMessage, error) {
+		f.clock.Advance(25 * time.Millisecond)
 		if call <= 3 {
 			return nil, errors.New("the Worker died")
 		}
@@ -680,6 +681,10 @@ func TestRetryStartsOnlyTheFailedCardOver(t *testing.T) {
 	}
 	if got := f.descriptions(t); len(got) != 2 || got[0].failure != "" || f.embedder.calls() != 5 {
 		t.Fatalf("retry should only repeat the failed card: %+v, %d calls", got, f.embedder.calls())
+	}
+	m := f.lookup(t).AnalysisMetrics
+	if m == nil || m.DescriptionCalls != 5 || m.DescriptionRetries != 3 || m.DescriptionMillis != 100 || m.LastCall == nil || m.Cards != 2 {
+		t.Fatalf("actual description calls in grant lookup: %+v", m)
 	}
 }
 

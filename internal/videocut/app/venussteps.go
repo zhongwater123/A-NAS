@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
@@ -91,7 +92,7 @@ func (s *Store) skipVenusVideo(ctx context.Context, job claimed, assetID string)
 	}
 	for _, file := range files {
 		if file.AssetID == assetID && file.Analysis != venusAnalysisSkipped {
-			if err := s.db.SkipVenusFile(ctx, job.venusProjectID, file.ID, s.now()); err != nil {
+			if err := s.recordSkippedVenusFile(ctx, job.venusProjectID, file.ID); err != nil {
 				return err
 			}
 		}
@@ -242,5 +243,9 @@ func (s *Store) venusAnalysisKey(ctx context.Context, run *jobRun) (string, erro
 		return "", venusPhotosError(err, nil)
 	}
 	run.analysis = result
+	run.venusAnalysisMetrics = make(map[string]*photos.MontageAnalysisMetrics, len(about))
+	for id, asset := range about {
+		run.venusAnalysisMetrics[id] = asset.AnalysisMetrics
+	}
 	return digestJSON(result), nil
 }

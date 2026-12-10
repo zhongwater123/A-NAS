@@ -182,6 +182,18 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 		if err := tx.FinishJob(ctx, run.id, now); err != nil {
 			return err
 		}
+		row, err := tx.VenusProjectByID(ctx, run.venusProjectID)
+		if err != nil {
+			return err
+		}
+		candidateCount := 0
+		for _, choices := range kept {
+			candidateCount += len(choices)
+		}
+		fields := workflowFields{"slots": total, "meanCandidates": float64(candidateCount) / float64(max(1, total))}
+		if err := s.recordGenerationEnd(ctx, tx, row, "generate.done", fields); err != nil {
+			return err
+		}
 		finished = true
 		// Made, it leaves its place to the project queued longest.
 		return s.startQueuedVenus(ctx, tx)

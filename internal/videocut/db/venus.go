@@ -524,10 +524,14 @@ func (c *conn) VenusAnalysing(ctx context.Context) ([]VenusAnalysingFile, error)
 // done or skipped, at at, while it runs: one that ended meanwhile stays as
 // it ended. The project's updatedAt stays: the server's progress is not the
 // member's change.
-func (c *conn) EndVenusAnalysis(ctx context.Context, projectID, fileID, analysis string, at time.Time) error {
-	_, err := c.q.ExecContext(ctx, "UPDATE venus_files SET analysis = ?, analysed_at = ? WHERE project_id = ? AND id = ? AND analysis = 'running'",
+func (tx *Tx) EndVenusAnalysis(ctx context.Context, projectID, fileID, analysis string, at time.Time) (bool, error) {
+	result, err := tx.tx.ExecContext(ctx, "UPDATE venus_files SET analysis = ?, analysed_at = ? WHERE project_id = ? AND id = ? AND analysis = 'running'",
 		analysis, sqlitedb.FormatTime(at), projectID, fileID)
-	return err
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count > 0, err
 }
 
 // MarkVenusAnalysisRetried notes that the failed analysis of projectID's file

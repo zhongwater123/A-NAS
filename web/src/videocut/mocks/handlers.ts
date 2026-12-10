@@ -123,7 +123,7 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects", ({ request, response }) =>
       answer(async () => {
         const body = await request.json();
-        const { project, created } = fake.create(body.requestKey, body.files);
+        const { project, created } = fake.create(body.requestKey, body.files, body.importDraftId);
         return created ? response(201).json(project) : response(200).json(project);
       }),
     ),

@@ -49,7 +49,7 @@ func newVenusJobEnvSearching(t *testing.T, plans app.Planner, worker app.Compute
 	t.Cleanup(func() { _ = store.Close() })
 	store.SetRoom(true)
 	store.UseMusic(music{})
-	return &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, keys: map[string]string{}}
+	return &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, root: root, keys: map[string]string{}}
 }
 
 // generating is alice's project of names with every video given.
@@ -440,6 +440,33 @@ func TestEveryAnalysisFailingFailsAsACorruptFileAndARetryAnalysesAgain(t *testin
 	}
 	if e.lib.retried[len(e.lib.retried)-1] != "asset:k:b.mov" {
 		t.Fatalf("not analysed again: %v", e.lib.retried)
+	}
+	checked := map[string]int{}
+	for _, row := range eventsCSV(t, e.root) {
+		if row["project_id"] != project.ID {
+			continue
+		}
+		switch row["name"] {
+		case "analysis.file":
+			if row["data.skipped"] == "true" && row["data.retried"] == "true" {
+				checked["skipped after retry"]++
+			}
+		case "analysis.done":
+			if row["data.skippedFiles"] == "2" && row["data.apiMillis"] == "" {
+				checked["analysis failed"]++
+			}
+		case "generate.fail":
+			if row["data.step"] == "analysis" && row["data.reason"] == "corrupt_file" && row["data.durationMs"] != "" {
+				checked["generate failed"]++
+			}
+		case "generate.start":
+			if row["data.retry"] == "true" {
+				checked["generation retried"]++
+			}
+		}
+	}
+	if checked["skipped after retry"] != 2 || checked["analysis failed"] != 1 || checked["generate failed"] != 1 || checked["generation retried"] != 1 {
+		t.Fatalf("workflow after failure and retry: %v", checked)
 	}
 }
 

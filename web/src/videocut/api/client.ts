@@ -45,8 +45,8 @@ export async function listProjects(signal?: AbortSignal): Promise<ProjectSummary
 export const getProject = (projectId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/videocut/projects/{projectId}", { ...project(projectId), signal }));
 
-export const createProject = (files: LocalFile[]) =>
-  call(client.POST("/api/v1/videocut/projects", { body: { requestKey: requestKey(), files } }));
+export const createProject = (files: LocalFile[], importDraftId?: string) =>
+  call(client.POST("/api/v1/videocut/projects", { body: { requestKey: requestKey(), files, importDraftId } }));
 
 export const addFiles = (projectId: string, files: LocalFile[]) =>
   call(client.POST("/api/v1/videocut/projects/{projectId}/files", { ...project(projectId), body: { files } }));
@@ -102,11 +102,17 @@ export const resumeUpload = (projectId: string) =>
 
 // giveVideo gives the project the video uploaded from its file fileId
 // (POST .../assets with fileId); key repeats the request when sent again.
-export const giveVideo = (projectId: string, fileId: string, assetId: string, key: string) =>
+export const giveVideo = (
+  projectId: string,
+  fileId: string,
+  assetId: string,
+  key: string,
+  transferSource?: "album" | "tus",
+) =>
   call(
     client.POST("/api/v1/videocut/projects/{projectId}/assets", {
       ...project(projectId),
-      body: { requestKey: key, assetId, fileId },
+      body: { requestKey: key, assetId, fileId, transferSource },
     }),
   );
 

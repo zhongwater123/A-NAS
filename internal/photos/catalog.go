@@ -649,6 +649,19 @@ DROP TABLE uploads;
 DROP INDEX assets_file_key;
 ALTER TABLE assets DROP COLUMN modified_ms;
 `},
+	// 25: measurements from the code that actually calls the card describer.
+	{Up: `
+CREATE TABLE video_card_description_calls (
+    object_id TEXT NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
+    card INTEGER NOT NULL,
+    identity TEXT NOT NULL,
+    calls INTEGER NOT NULL,
+    millis INTEGER NOT NULL,
+    first_at TEXT NOT NULL,
+    last_at TEXT NOT NULL,
+    PRIMARY KEY(object_id, card)
+);
+`, Down: "DROP TABLE video_card_description_calls"},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had

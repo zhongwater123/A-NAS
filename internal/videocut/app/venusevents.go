@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -61,12 +62,15 @@ type VenusEvent struct {
 // sample's too. A batch whose requestKey was kept already is not kept again.
 // One the contract refuses is ErrInvalid, and nothing of it is kept.
 func (s *Store) ReportVenusEvents(ctx context.Context, owner, id, requestKey string, events []VenusEvent) error {
-	if !printable(requestKey, MaxRequestKey) {
+	if !printable(requestKey, MaxRequestKey) || strings.HasPrefix(requestKey, "workflow:") || strings.HasPrefix(requestKey, "workflow-analysis:") {
 		return domain.ErrInvalid
 	}
 	kept, err := checkVenusEvents(events)
 	if err != nil {
 		return err
+	}
+	if venusImportDraftID.MatchString(id) {
+		return s.reportDraftImportEvents(ctx, owner, id, requestKey, kept)
 	}
 	// Counted before the write, so the count does not hold the write lock;
 	// the bound is a rough one, and a batch more past it does no harm.
@@ -113,7 +117,7 @@ func checkVenusEvents(events []VenusEvent) ([]db.VenusEvent, error) {
 	kept := make([]db.VenusEvent, 0, len(events))
 	for _, event := range events {
 		at, err := time.Parse(time.RFC3339Nano, event.At)
-		if !venusEventName.MatchString(event.Name) || err != nil {
+		if !venusEventName.MatchString(event.Name) || err != nil || serverVenusEvent(event.Name) {
 			return nil, domain.ErrInvalid
 		}
 		fields := map[string]json.RawMessage{}
@@ -130,6 +134,9 @@ func checkVenusEvents(events []VenusEvent) ([]db.VenusEvent, error) {
 			if !venusEventField.MatchString(field) || !venusEventValue(value) {
 				return nil, domain.ErrInvalid
 			}
+		}
+		if isImportEvent(event.Name) && !validVenusImportFields(event.Name, fields) {
+			return nil, domain.ErrInvalid
 		}
 		data, err := json.Marshal(fields)
 		if err != nil {
@@ -161,4 +168,86 @@ func venusEventValue(value json.RawMessage) bool {
 		var number json.Number
 		return json.Unmarshal(value, &number) == nil
 	}
+}
+
+var venusImportDraftID = regexp.MustCompile(`^import:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+var venusImportBatchID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+func isImportEvent(name string) bool { return name == "import.start" || name == "import.done" }
+
+func serverVenusEvent(name string) bool {
+	switch name {
+	case "settings.change", "project.create", "upload.start", "upload.file", "upload.done", "upload.fail",
+		"analysis.file", "analysis.done", "generate.start", "generate.done", "generate.fail":
+		return true
+	}
+	return false
+}
+
+func validVenusImportFields(name string, fields map[string]json.RawMessage) bool {
+	var id string
+	if json.Unmarshal(fields["importBatch"], &id) != nil || !venusImportBatchID.MatchString(id) {
+		return false
+	}
+	required := []string{"files"}
+	if name == "import.done" {
+		required = append(required, "durationMs", "footageSeconds", "failedFiles", "cancelledFiles")
+	}
+	if len(fields) != len(required)+1 {
+		return false
+	}
+	for _, field := range required {
+		var n float64
+		if raw := fields[field]; len(raw) == 0 || raw[0] == 'n' || json.Unmarshal(raw, &n) != nil || n < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Store) reportDraftImportEvents(ctx context.Context, owner, draft, requestKey string, kept []db.VenusEvent) error {
+	for _, event := range kept {
+		if !isImportEvent(event.Name) {
+			return domain.ErrInvalid
+		}
+	}
+	received := s.now()
+	return s.db.Update(ctx, func(tx *db.Tx) error {
+		target, err := tx.VenusImportProject(ctx, owner, draft)
+		if err != nil {
+			return err
+		}
+		if target == "" {
+			target = draft
+			count, err := tx.VenusDraftEventCount(ctx, owner)
+			if err != nil {
+				return err
+			}
+			if count+len(kept) > 10_000 {
+				return nil
+			}
+		} else {
+			if _, _, err := tx.VenusProject(ctx, owner, target); errors.Is(err, db.ErrNotFound) {
+				return domain.ErrNotFound
+			} else if err != nil {
+				return err
+			}
+			count, err := tx.VenusEventCount(ctx, owner, target)
+			if err != nil {
+				return err
+			}
+			if count+len(kept) > maxVenusEventsKept {
+				return nil
+			}
+		}
+		if done, err := tx.VenusEventsKept(ctx, owner, target, requestKey); err != nil || done {
+			return err
+		}
+		for position, event := range kept {
+			if err := tx.AddVenusEvent(ctx, owner, target, requestKey, position, event, received); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

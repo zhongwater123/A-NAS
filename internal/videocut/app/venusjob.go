@@ -92,6 +92,13 @@ func (s *Store) venusJobFor(ctx context.Context, tx *db.Tx, projectID string) er
 		if err := tx.SetVenusResumed(ctx, projectID, s.now()); err != nil {
 			return err
 		}
+		row, err := tx.VenusProjectByID(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		if err := s.recordGenerationStart(ctx, tx, row, true); err != nil {
+			return err
+		}
 		return s.newPlanEpoch(ctx, tx, jobID, "tried again")
 	case state != JobDone && state != JobCancelled:
 		return nil
@@ -108,7 +115,10 @@ func (s *Store) venusJobFor(ctx context.Context, tx *db.Tx, projectID string) er
 		return err
 	}
 	if len(files) == 0 {
-		// Nothing was given to it: there is nothing to make a film of.
+		// Nothing was given to it: the generation attempt fails before a job is queued.
+		if err := s.recordGenerationStart(ctx, tx, row, false); err != nil {
+			return err
+		}
 		return s.failVenus(ctx, tx, projectID, "", VenusStepGenerate, VenusTooFewAssets)
 	}
 	for _, file := range files {
@@ -146,7 +156,7 @@ func (s *Store) venusJobFor(ctx context.Context, tx *db.Tx, projectID string) er
 			return err
 		}
 	}
-	return nil
+	return s.recordGenerationStart(ctx, tx, row, false)
 }
 
 // startQueuedVenus is 让位 with the job of the project it starts, built in
@@ -170,6 +180,23 @@ func (s *Store) failVenus(ctx context.Context, tx *db.Tx, projectID, jobID, step
 		return err
 	}
 	if failed {
+		row, err := tx.VenusProjectByID(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		if step == VenusStepAnalysis {
+			run := &jobRun{claimed: claimed{id: jobID, owner: row.Owner, venusProjectID: row.ID}}
+			if err := s.recordVenusAnalysisSummary(ctx, tx, run, false); err != nil {
+				return err
+			}
+		}
+		fields := workflowFields{"step": step, "reason": reason, "retries": retries}
+		if row.TotalSlots != nil {
+			fields["slots"] = *row.TotalSlots
+		}
+		if err := s.recordGenerationEnd(ctx, tx, row, "generate.fail", fields); err != nil {
+			return err
+		}
 		attrs := []any{"project", projectID, "step", step, "reason", reason, "retries", retries}
 		if jobID != "" {
 			message, err := tx.JobError(ctx, jobID)
@@ -558,7 +585,7 @@ func (s *Store) backfillProject(ctx context.Context, files []db.VenusObjectless)
 		if ok && asset.Available && asset.ObjectID != "" {
 			err = s.db.SetVenusObject(ctx, projectID, file.FileID, asset.ObjectID)
 		} else {
-			err = s.db.SkipVenusFile(ctx, projectID, file.FileID, s.now())
+			err = s.recordSkippedVenusFile(ctx, projectID, file.FileID)
 		}
 		if err != nil {
 			return err

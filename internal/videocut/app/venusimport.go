@@ -88,6 +88,8 @@ func (s *Store) ImportVenusSong(ctx context.Context, owner, id, name string, bod
 			project.before = s.catalog.Initial().ID
 		}
 		length := duration
+		old := project.settings
+		project.settingsChangedFrom = &old
 		project.settings.Song = &domain.VenusSong{Source: domain.VenusSongImported, ID: songID, Title: title,
 			Duration: &length, Status: domain.VenusSongAnalysing}
 		project.settings.FilmDuration = nil

@@ -63,9 +63,11 @@ func venusSample() domain.VenusProject {
 // venusProject is a project being read or changed: its row, with its
 // settings read, and its files.
 type venusProject struct {
-	row      db.VenusProjectRow
-	settings domain.VenusSettings
-	files    []db.VenusFileRow
+	previousState       domain.VenusState
+	settingsChangedFrom *domain.VenusSettings
+	row                 db.VenusProjectRow
+	settings            domain.VenusSettings
+	files               []db.VenusFileRow
 	// kept is the files as they were read, so that keeping the project
 	// writes only those that changed; nil for a new project.
 	kept []db.VenusFileRow
@@ -347,7 +349,7 @@ func (s *Store) readVenus(ctx context.Context, q venusQueryer, owner, id string)
 		return nil, err
 	}
 	now := s.now()
-	project := &venusProject{row: row, files: files, kept: slices.Clone(files), now: now, read: now}
+	project := &venusProject{row: row, files: files, kept: slices.Clone(files), now: now, read: now, previousState: domain.VenusState(row.State)}
 	// Waiting its turn, its export is queued while another one renders.
 	if project.state() == domain.VenusExporting && row.ExportStarted == nil {
 		if project.exportQueued, err = q.VenusExportRendering(ctx, id); err != nil {
@@ -476,7 +478,12 @@ func (s *Store) keepVenus(ctx context.Context, tx *db.Tx, project *venusProject)
 		return err
 	}
 	project.kept = slices.Clone(project.files)
-	return nil
+	if project.settingsChangedFrom != nil {
+		if err := s.recordSettingsChanges(ctx, tx, project, *project.settingsChangedFrom); err != nil {
+			return err
+		}
+	}
+	return s.recordVenusUploadChange(ctx, tx, project, project.previousState)
 }
 
 // venusRequest is what a create asks for, by its files as the browser
@@ -536,7 +543,12 @@ func checkVenusFiles(files []domain.VenusLocalFile) error {
 // answers the project it made, and created false. A member with
 // MaxVenusProjects already is ErrTooManyProjects.
 func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
-	if !printable(requestKey, MaxRequestKey) {
+	return s.CreateVenusProjectWithImport(ctx, owner, requestKey, "", files)
+}
+
+// CreateVenusProjectWithImport also associates browser events already kept for a draft.
+func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, requestKey, importDraftID string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
+	if !printable(requestKey, MaxRequestKey) || importDraftID != "" && !venusImportDraftID.MatchString(importDraftID) {
 		return domain.VenusProject{}, false, domain.ErrInvalid
 	}
 	if err := checkVenusFiles(files); err != nil {
@@ -584,6 +596,14 @@ func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string
 			return err
 		}
 		if err := tx.AddVenusRequest(ctx, owner, requestKey, request, project.row.ID); err != nil {
+			return err
+		}
+		if importDraftID != "" {
+			if err := tx.AttachVenusImport(ctx, owner, importDraftID, project.row.ID); err != nil {
+				return err
+			}
+		}
+		if err := s.recordVenusCreation(ctx, tx, project.row); err != nil {
 			return err
 		}
 		answer, created = project.answer(), true

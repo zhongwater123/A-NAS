@@ -219,6 +219,10 @@ export interface ProxyTurn {
 
 export class VenusFake {
   private readonly stored = new Map<string, Stored>();
+  private readonly importDrafts = new Map<
+    string,
+    { projectId?: string; events?: VideoCutEvent[]; eventBatches?: Set<string> }
+  >();
   private clock = Date.parse("2026-12-01T09:00:00Z");
   private ids = 0;
   // The member deleted the sample: it is every member's, so it only leaves their list.
@@ -512,7 +516,11 @@ export class VenusFake {
 
   // --- The start and prepare pages
 
-  create(requestKey: string, files: VideoCutLocalFile[]): { project: VideoCutProject; created: boolean } {
+  create(
+    requestKey: string,
+    files: VideoCutLocalFile[],
+    importDraftId?: string,
+  ): { project: VideoCutProject; created: boolean } {
     const request = createRequest(files);
     const made = this.taken(requestKey, request);
     if (made) return { project: made.project, created: false };
@@ -547,6 +555,12 @@ export class VenusFake {
     };
     this.putFiles(stored, files);
     this.stored.set(project.id, stored);
+    if (importDraftId && !this.importDrafts.get(importDraftId)?.projectId) {
+      const draft = this.importDrafts.get(importDraftId);
+      stored.events = draft?.events;
+      stored.eventBatches = draft?.eventBatches;
+      this.importDrafts.set(importDraftId, { projectId: project.id });
+    }
     return { project, created: true };
   }
 
@@ -1258,7 +1272,17 @@ export class VenusFake {
 
   // reportEvents keeps the page's events (PRD 3.6); the same batch again keeps nothing more.
   reportEvents(id: string, requestKey: string, events: VideoCutEvent[]) {
-    const stored = this.find(id);
+    let stored: Pick<Stored, "events" | "eventBatches">;
+    if (id.startsWith("import:")) {
+      if (events.some(({ name }) => name !== "import.start" && name !== "import.done")) {
+        throw new FakeError(400, "validation_failed");
+      }
+      const draft = this.importDrafts.get(id) ?? {};
+      this.importDrafts.set(id, draft);
+      stored = draft.projectId ? this.find(draft.projectId) : draft;
+    } else {
+      stored = this.find(id);
+    }
     stored.eventBatches ??= new Set();
     if (stored.eventBatches.has(requestKey)) return;
     stored.eventBatches.add(requestKey);

@@ -63,6 +63,7 @@ interface Batch {
   events: PageEvent[];
   made: number; // the order batches were made in: failed ones come back in any order
   size: number; // the request's body, in bytes
+  attempts: number;
 }
 
 // again is whether a batch that failed may be taken the next time: the
@@ -90,7 +91,16 @@ class Outbox {
   // heartbeat: until the next, what failed is not sent again.
   private limited = false;
 
-  constructor(private readonly workId: string) {}
+  private inFlight = 0;
+
+  constructor(
+    private readonly workId: string,
+    private readonly idle?: () => void,
+  ) {}
+
+  private releaseIfIdle() {
+    if (this.waiting.length === 0 && this.failed.length === 0 && this.inFlight === 0) this.idle?.();
+  }
 
   add(event: PageEvent, soon: boolean) {
     this.waiting.push(event);
@@ -131,14 +141,24 @@ class Outbox {
       this.failed.sort((a, b) => a.made - b.made);
     }
     for (const batch of now) {
-      void reportEvents(this.workId, batch.key, batch.events, leaving).catch((error: unknown) => {
-        if (!again(error)) return;
-        if (error instanceof APIError && error.status === 429) this.limited = true;
-        this.failed.push(batch);
-        this.failed.sort((a, b) => a.made - b.made);
-        this.trim();
-      });
+      this.inFlight++;
+      batch.attempts++;
+      void reportEvents(this.workId, batch.key, batch.events, leaving)
+        .catch((error: unknown) => {
+          if (!again(error) || (this.idle && batch.attempts >= 4)) return;
+          if (error instanceof APIError && error.status === 429) this.limited = true;
+          this.failed.push(batch);
+          this.failed.sort((a, b) => a.made - b.made);
+          this.trim();
+          // A draft has no film-page heartbeat to retry its transient errors.
+          if (this.idle) this.timer ??= setTimeout(() => this.send("heartbeat"), 30_000);
+        })
+        .finally(() => {
+          this.inFlight--;
+          this.releaseIfIdle();
+        });
     }
+    this.releaseIfIdle();
   }
 
   // batch takes the oldest events waiting into one request: at most BATCH,
@@ -153,7 +173,7 @@ class Outbox {
       events.push(this.waiting.shift() as PageEvent);
       size += more;
     }
-    return { key, events, made: this.made++, size };
+    return { key, events, made: this.made++, size, attempts: 0 };
   }
 
   // trim keeps at most KEEP_AT_MOST events, dropping the oldest: whole
@@ -188,6 +208,38 @@ interface Opening {
 
 const outboxes = new Map<string, Outbox>();
 const openings = new Map<string, Opening>();
+
+const importOutboxes = new Map<string, Outbox>();
+let importListeners = false;
+
+// Import events share the bounded batching but have their own flushing
+// opportunities because there may never be a film page for this draft.
+export function trackProjectEvent(workId: string, event: PageEvent) {
+  if (!importListeners) {
+    importListeners = true;
+    window.addEventListener("online", () => {
+      for (const outbox of importOutboxes.values()) outbox.send("heartbeat");
+    });
+    window.addEventListener("pagehide", () => {
+      for (const outbox of importOutboxes.values()) outbox.send("leaving");
+    });
+  }
+  let outbox = importOutboxes.get(workId);
+  if (!outbox) {
+    outbox = new Outbox(workId, () => importOutboxes.delete(workId));
+    importOutboxes.set(workId, outbox);
+  }
+  outbox.add({ ...event, data: fields(event.data ?? {}) }, true);
+}
+
+function projectOutbox(workId: string) {
+  let outbox = outboxes.get(workId);
+  if (!outbox) {
+    outbox = new Outbox(workId);
+    outboxes.set(workId, outbox);
+  }
+  return outbox;
+}
 
 // seconds is milliseconds in seconds, to a tenth.
 const seconds = (ms: number) => Math.round(ms / 100) / 10;
@@ -234,11 +286,7 @@ function heartbeat(workId: string, opening: Opening) {
 // open starts tracking a work's film page, which shows it in state; the
 // answer stops it, as the member leaves.
 function open(workId: string, state: Project["state"]): () => void {
-  let outbox = outboxes.get(workId);
-  if (!outbox) {
-    outbox = new Outbox(workId);
-    outboxes.set(workId, outbox);
-  }
+  const outbox = projectOutbox(workId);
   const now = Date.now();
   const opening: Opening = {
     outbox,

@@ -71,8 +71,9 @@ type jobRun struct {
 	render   renderResult
 	// A Venus job's (#852): the song's structure its venus-song key read,
 	// and the step's result.
-	venusStructure *videocutcompute.Structure
-	venusSong      venusSongResult
+	venusStructure       *videocutcompute.Structure
+	venusSong            venusSongResult
+	venusAnalysisMetrics map[string]*photos.MontageAnalysisMetrics
 }
 
 // stepKey names a step's input for a run: a step whose key is the one its
@@ -297,6 +298,13 @@ func (s *Store) runSteps(ctx context.Context, job claimed) error {
 				return err
 			}
 			if st.reusable == nil || st.reusable(run) {
+				if job.kind == KindVenus && st.name == "analysis" {
+					if err := s.db.Update(ctx, func(tx *db.Tx) error {
+						return s.recordVenusAnalysisSummary(ctx, tx, run, true)
+					}); err != nil {
+						return err
+					}
+				}
 				continue
 			}
 		}
@@ -318,10 +326,10 @@ func (s *Store) runSteps(ctx context.Context, job claimed) error {
 		if err != nil {
 			return err
 		}
-		if err := s.finishStep(ctx, job.id, st.name, encoded); err != nil {
+		if err := st.load(run, encoded); err != nil {
 			return err
 		}
-		if err := st.load(run, encoded); err != nil {
+		if err := s.finishStep(ctx, run, st.name, encoded); err != nil {
 			return err
 		}
 	}
@@ -421,11 +429,17 @@ func (s *Store) startStep(ctx context.Context, jobID string, st step, key string
 
 // finishStep stores the step's result; the next step's attempts start
 // from none.
-func (s *Store) finishStep(ctx context.Context, jobID, name string, result []byte) error {
+func (s *Store) finishStep(ctx context.Context, run *jobRun, name string, result []byte) error {
+	jobID := run.id
 	at := s.now()
 	return s.db.Update(ctx, func(tx *db.Tx) error {
 		if err := tx.FinishStep(ctx, jobID, name, string(result), at); err != nil {
 			return err
+		}
+		if run.kind == KindVenus && name == "analysis" {
+			if err := s.recordVenusAnalysisSummary(ctx, tx, run, false); err != nil {
+				return err
+			}
 		}
 		return tx.ResetJobAttempts(ctx, jobID, at)
 	})

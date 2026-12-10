@@ -63,6 +63,20 @@ type GrantedAsset struct {
 	Cards        AnalysisState `json:"cards,omitempty"`
 	Quality      AnalysisState `json:"quality,omitempty"`
 	Descriptions AnalysisState `json:"descriptions,omitempty"`
+	// Older photo services omit measurements. A nil value is not zero API time.
+	AnalysisMetrics *MontageAnalysisMetrics `json:"analysisMetrics,omitempty"`
+}
+
+// MontageAnalysisMetrics reports the measured card-describer calls for the
+// current source analysis. No images, paths or descriptions are included.
+type MontageAnalysisMetrics struct {
+	Cards              int        `json:"cards"`
+	SkippedCards       int        `json:"skippedCards"`
+	DescriptionCalls   int        `json:"descriptionCalls"`
+	DescriptionRetries int        `json:"descriptionRetries"`
+	DescriptionMillis  int64      `json:"descriptionMillis"`
+	FirstCall          *time.Time `json:"firstCall,omitempty"`
+	LastCall           *time.Time `json:"lastCall,omitempty"`
 }
 
 // grantable reports whether owner may grant record: a video it sees,
@@ -236,6 +250,7 @@ func (s *Service) lookupGrant(ctx context.Context, owner Principal, grantID stri
 		if found[i].Status == GrantAvailable {
 			p := progress[found[i].ObjectID]
 			found[i].Windows, found[i].Cards, found[i].Quality, found[i].Descriptions = p.windows, p.cards, p.quality, p.described
+			found[i].AnalysisMetrics = p.metrics
 		}
 	}
 	return found, progress, nil

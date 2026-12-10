@@ -14,7 +14,8 @@ import (
 // (#780): alice's session is "alice".
 type uploadEnv struct {
 	*venusEnv
-	lib *library
+	lib  *library
+	root string
 	// keys are the keys projects were made with: their videos are named by
 	// them.
 	keys map[string]string

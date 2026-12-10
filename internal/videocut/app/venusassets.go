@@ -30,7 +30,15 @@ const MaxVenusAssetID = 64
 // video arrived while uploading, the project is queued or generating. The
 // same requestKey again answers the same video. It counts as a 报到.
 func (s *Store) AddVenusAsset(ctx context.Context, owner, session, id, requestKey, assetID, fileID string) (domain.VenusAsset, error) {
-	asset, err := s.addVenusAsset(ctx, owner, session, id, requestKey, assetID, fileID)
+	return s.AddVenusAssetWithTransfer(ctx, owner, session, id, requestKey, assetID, fileID, "")
+}
+
+// AddVenusAssetWithTransfer records how a preparation upload reached the album.
+func (s *Store) AddVenusAssetWithTransfer(ctx context.Context, owner, session, id, requestKey, assetID, fileID, source string) (domain.VenusAsset, error) {
+	if source != "" && (fileID == "" || source != "album" && source != "tus") {
+		return domain.VenusAsset{}, domain.ErrInvalid
+	}
+	asset, err := s.addVenusAsset(ctx, owner, session, id, requestKey, assetID, fileID, source)
 	if err != nil {
 		return domain.VenusAsset{}, err
 	}
@@ -46,7 +54,7 @@ func (s *Store) AddVenusAsset(ctx context.Context, owner, session, id, requestKe
 	return asset, nil
 }
 
-func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKey, assetID, fileID string) (domain.VenusAsset, error) {
+func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKey, assetID, fileID, source string) (domain.VenusAsset, error) {
 	if !printable(requestKey, MaxRequestKey) || !printable(assetID, MaxVenusAssetID) {
 		return domain.VenusAsset{}, domain.ErrInvalid
 	}
@@ -134,6 +142,9 @@ func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKe
 			return err
 		}
 		if err := tx.AddVenusRequest(ctx, owner, requestKey, request, id); err != nil {
+			return err
+		}
+		if err := s.recordUploadFile(ctx, tx, project, *file, source); err != nil {
 			return err
 		}
 		answer = venusAsset(*file)
