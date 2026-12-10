@@ -71,6 +71,10 @@ type VenusProjectRow struct {
 	// TimelineDuration is how long its timeline plays; nil before generating
 	// wrote one.
 	TimelineDuration *float64
+	// CoverAssetID and CoverAt are the frame of the start page's card: the
+	// film's first, or the first given video's first; empty before any.
+	CoverAssetID string
+	CoverAt      *float64
 }
 
 // VenusEstimateRow is an estimate as kept: the seconds last given and when,
@@ -129,6 +133,12 @@ const venusProjectColumns = "id, owner_user_id, name, state, settings_json, repo
 	// length before any export and after an edit (VideoCutFilm, #842). The
 	// bare id is the project's, as venus_timelines has none.
 	"(SELECT json_extract(timeline_json, '$.duration') FROM venus_timelines WHERE project_id = id), " +
+	// Its cover (CoverAssetID, CoverAt): the film's first frame once it has a
+	// timeline, else the first frame of the first video given to it.
+	"COALESCE((SELECT json_extract(timeline_json, '$.shots[0].assetId') FROM venus_timelines WHERE project_id = id), " +
+	"(SELECT f.asset_id FROM venus_files f WHERE f.project_id = p.id AND f.asset_id IS NOT NULL AND f.asset_id != '' " +
+	"ORDER BY f.asset_added_at, f.rowid LIMIT 1)), " +
+	"(SELECT json_extract(timeline_json, '$.shots[0].from') FROM venus_timelines WHERE project_id = id), " +
 	// Why the latest round of its latest job stopped short, while it is
 	// failed (LastRoundFailure). The queries name the project p.
 	"CASE WHEN p.state = 'failed' THEN (SELECT r.failure FROM rounds r JOIN jobs j ON j.id = r.job_id " +
@@ -152,13 +162,14 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	var queued, failing, uploadStarted, estimateAt, estimateStarted, resumed sql.NullString
 	var requested, started, failed, exported sql.NullString
 	var filled, slots, estimate, estimateFirst, size sql.NullInt64
-	var duration, played sql.NullFloat64
+	var duration, played, coverAt sql.NullFloat64
+	var cover sql.NullString
 	var lastRound, legacyBusyError, generatingStep, generatingWait, generatingRound sql.NullString
 	dest := append([]any{&row.ID, &row.Owner, &row.Name, &row.State, &row.Settings, &reported, &created, &updated, &row.GrantID,
 		&queued, &row.FailureStep, &row.FailureReason, &row.FailureRetries, &failing, &filled, &slots, &row.FewAssets, &row.StarredLeftOut,
 		&uploadStarted, &estimate, &estimateAt, &estimateFirst, &estimateStarted, &row.Tag, &resumed,
 		&requested, &started, &row.ExportDone, &row.ExportTotal, &row.ExportFailureReason, &failed, &row.ExportFailures,
-		&exported, &size, &duration, &played, &lastRound, &legacyBusyError, &generatingStep, &generatingWait, &generatingRound}, extra...)
+		&exported, &size, &duration, &played, &cover, &coverAt, &lastRound, &legacyBusyError, &generatingStep, &generatingWait, &generatingRound}, extra...)
 	if err := scan(dest...); err != nil {
 		return VenusProjectRow{}, err
 	}
@@ -177,6 +188,13 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	}
 	if played.Valid {
 		row.TimelineDuration = &played.Float64
+	}
+	if cover.Valid && cover.String != "" {
+		at := 0.0
+		if coverAt.Valid {
+			at = coverAt.Float64
+		}
+		row.CoverAssetID, row.CoverAt = cover.String, &at
 	}
 	if filled.Valid && slots.Valid {
 		f, s := int(filled.Int64), int(slots.Int64)

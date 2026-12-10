@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -218,6 +219,7 @@ func TestVenusReorderKeepsAnchors(t *testing.T) {
 	}
 	timeline.Blocked = make([][]string, len(timeline.Shots))
 	timeline.Blocked[13] = []string{"gone"}
+	timeline.Summarize([]string{"一", "二", "三", "四"})
 	edited := mustEdit(t, timeline, VenusEdit{Kind: VenusReorderParts, From: new(2.0), To: 4})
 	shots := edited.Timeline.Shots
 	var inFour []string
@@ -246,6 +248,9 @@ func TestVenusReorderKeepsAnchors(t *testing.T) {
 	}
 	if edited.Timeline.Parts[1].Label != "段落 4" || edited.Timeline.Parts[3].Label != "段落 2" {
 		t.Fatal("the part names did not go with the shots")
+	}
+	if edited.Timeline.Parts[1].Summary != "四" || edited.Timeline.Parts[3].Summary != "二" {
+		t.Fatal("the parts' summaries did not go with the shots")
 	}
 	if len(edited.Unfilled) != 0 || len(edited.Changed) != 15 {
 		t.Fatalf("unfilled %v, changed %v", edited.Unfilled, edited.Changed)
@@ -394,5 +399,80 @@ func TestVenusChanged(t *testing.T) {
 	edited := mustEdit(t, timeline, VenusEdit{Kind: VenusSetInPoint, Slot: 3, From: new(1.0)})
 	if got := VenusChanged(edited.Timeline, timeline); !slices.Equal(got, []int{3}) {
 		t.Fatalf("changed = %v", got)
+	}
+}
+
+// A shot dragged to another card of its part takes that slot, the shots
+// between moving up one, each with its candidates and blacklist (12-08).
+func TestVenusMoveShot(t *testing.T) {
+	timeline := editTimeline([]int{4, 2}, func(slot int) []VenusShot {
+		return []VenusShot{cand(fmt.Sprintf("x%d#1", slot), fmt.Sprintf("vx%d", slot))}
+	})
+	timeline.Blocked = [][]string{nil, {"b2"}}
+	edited := mustEdit(t, timeline, VenusEdit{Kind: VenusMoveShot, Slot: 1, To: 3})
+	var beats []string
+	for _, shot := range edited.Timeline.Shots {
+		beats = append(beats, shot.Beat)
+	}
+	if !slices.Equal(beats, []string{"c2#1", "c3#1", "c1#1", "c4#1", "c5#1", "c6#1"}) || !slices.Equal(edited.Changed, []int{1, 2, 3}) {
+		t.Fatalf("beats %v, changed %v", beats, edited.Changed)
+	}
+	if s := edited.Timeline.Shots[2]; s.Slot != 3 || s.Start != 4 || s.End != 6 || s.From != 5 || s.To != 7 || s.Part != 1 {
+		t.Fatalf("moved = %+v", s)
+	}
+	if c := edited.Timeline.Candidates[0]; len(c) != 1 || c[0].Beat != "x2#1" || !slices.Equal(edited.Timeline.Blocked[0], []string{"b2"}) {
+		t.Fatalf("slot 1 carries %+v, %v", c, edited.Timeline.Blocked[0])
+	}
+	back := mustEdit(t, edited.Timeline, VenusEdit{Kind: VenusMoveShot, Slot: 3, To: 1})
+	if back.Timeline.Shots[0].Beat != "c1#1" || back.Timeline.Shots[2].Beat != "c3#1" {
+		t.Fatalf("back = %+v", back.Timeline.Shots[:3])
+	}
+	for _, bad := range []VenusEdit{{Kind: VenusMoveShot, Slot: 1, To: 5}, {Kind: VenusMoveShot, Slot: 2, To: 2}, {Kind: VenusMoveShot, Slot: 1, To: 9}} {
+		if _, err := timeline.Edit(bad, VenusSources{}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%+v: %v", bad, err)
+		}
+	}
+}
+
+// A shot moved into a longer slot is cut again around its middle; where
+// that reaches into the piece of the same video another shot shows, it
+// takes the nearest free piece instead (#963 review).
+func TestVenusMoveShotKeepsClearOfTheSameVideo(t *testing.T) {
+	timeline := editTimeline([]int{3}, nil)
+	spans := [][2]float64{{0, 1}, {1, 4}, {4, 5}}
+	windows := []struct {
+		asset    string
+		from, to float64
+	}{{"v", 2, 3}, {"w", 0, 3}, {"v", 3.5, 4.5}}
+	for i := range timeline.Shots {
+		shot := &timeline.Shots[i]
+		shot.Start, shot.End = spans[i][0], spans[i][1]
+		shot.AssetID, shot.From, shot.To = windows[i].asset, windows[i].from, windows[i].to
+	}
+	edited := mustEdit(t, timeline, VenusEdit{Kind: VenusMoveShot, Slot: 1, To: 2})
+	moved := edited.Timeline.Shots[1]
+	if moved.AssetID != "v" || moved.To-moved.From != 3 {
+		t.Fatalf("moved = %+v", moved)
+	}
+	if moved.From < 4.5 && 3.5 < moved.To {
+		t.Fatalf("moved %v–%v shows slot 3's 3.5–4.5 again", moved.From, moved.To)
+	}
+}
+
+// 段落描述 (the meeting of 12-08): each part takes the planning's sentence
+// on it in order; one too long is cut to the contract's 500, and a part the
+// planning said nothing on keeps none.
+func TestVenusSummarize(t *testing.T) {
+	timeline := editTimeline([]int{2, 2, 2}, func(int) []VenusShot { return nil })
+	long := strings.Repeat("海", venusSummaryMax+10)
+	timeline.Summarize([]string{"乡间公路", long})
+	if got := timeline.Parts[0].Summary; got != "乡间公路" {
+		t.Fatalf("part 1 = %q", got)
+	}
+	if got := []rune(timeline.Parts[1].Summary); len(got) != venusSummaryMax {
+		t.Fatalf("part 2 is %d runes", len(got))
+	}
+	if timeline.Parts[2].Summary != "" {
+		t.Fatalf("part 3 = %q", timeline.Parts[2].Summary)
 	}
 }

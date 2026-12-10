@@ -47,7 +47,8 @@ export interface LocalEntry {
 
 /** What add took of the files it was given, and why it left the rest. */
 export interface Added {
-  taken: number;
+  // The keys of the files taken (keyOf), to follow their reading.
+  keys: string[];
   format: number;
   tooLarge: number;
   // Past the 200 a project takes (已取前200段).
@@ -106,6 +107,13 @@ interface Snapshot {
   panelVersion: number;
   creating: boolean;
 }
+
+// unframed is a file read without its first frame (a grey block on the
+// page), the reason kept in the console.
+const unframed = (file: File) => (error: unknown) => {
+  console.warn(`Venus has no first frame of ${file.name}`, error);
+  return undefined;
+};
 
 export function createLocalImport({
   reader = { metadata: readMetadata, frame: readFirstFrame },
@@ -307,20 +315,22 @@ export function createLocalImport({
       if (!entry || entry.state !== "waiting") return;
       update(id, { state: "reading" });
       if (known) {
-        const frame = await reader.frame(entry.file).catch(() => undefined);
+        const frame = await reader.frame(entry.file).catch(unframed(entry.file));
         update(id, { state: "read", metadata: known, frame, told: true });
         return;
       }
       let metadata: Metadata;
       try {
         metadata = await reader.metadata(entry.file);
-      } catch {
+      } catch (error) {
+        // The page says only 读取失败: the console keeps why (#952).
+        console.warn(`Venus could not read ${entry.file.name}`, error);
         update(id, { state: "failed" });
         return;
       }
       // Without a frame the file still counts as read: its metadata is
       // what the server needs.
-      const frame = await reader.frame(entry.file).catch(() => undefined);
+      const frame = await reader.frame(entry.file).catch(unframed(entry.file));
       update(id, { state: "read", metadata, frame });
     }).then(async () => {
       if (!byId(id)?.told) await tell(id);
@@ -360,7 +370,7 @@ export function createLocalImport({
   // take adds files to the entries of projectId (undefined: the start
   // page's list), at most room of them, and starts reading them.
   function take(files: File[], projectId: string | undefined, room: number): { added: Added; taken: Entry[] } {
-    const added: Added = { taken: 0, format: 0, tooLarge: 0, overLimit: 0 };
+    const added: Added = { keys: [], format: 0, tooLarge: 0, overLimit: 0 };
     const taken: Entry[] = [];
     for (const file of files) {
       const why = refusal(file);
@@ -375,7 +385,7 @@ export function createLocalImport({
       }
       taken.push({ id: ++ids, key, file, state: "waiting", projectId, told: false, retried: false });
     }
-    added.taken = taken.length;
+    added.keys = taken.map((entry) => entry.key);
     entries = [...entries, ...taken];
     changed();
     for (const entry of taken) void read(entry.id);

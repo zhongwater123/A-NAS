@@ -26,7 +26,7 @@ function told(added: Added, given: number): string[] {
   if (added.format) said.push(messages.skippedFormat(added.format));
   if (added.overLimit) said.push(messages.tookFirst200);
   const refused = added.tooLarge + added.format + added.overLimit;
-  if (given > 0 && added.taken === 0 && refused === 0) said.push(messages.chosenAlready);
+  if (given > 0 && added.keys.length === 0 && refused === 0) said.push(messages.chosenAlready);
   return said;
 }
 
