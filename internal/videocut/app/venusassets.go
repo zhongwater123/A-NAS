@@ -326,11 +326,7 @@ func (s *Store) ResumeVenusRequest(ctx context.Context, owner, id string, reques
 				return err
 			}
 		}
-		project.row.State = string(domain.VenusUploading)
-		if err := s.arrived(ctx, tx, project); err != nil {
-			return err
-		}
-		if err := s.claimVenusUpload(ctx, tx, project); err != nil {
+		if err := s.startVenusUpload(ctx, tx, project); err != nil {
 			return err
 		}
 		if requestKey != "" {
@@ -519,10 +515,15 @@ func (p *venusProject) applyResumeFiles(selection domain.VenusResumeFiles) error
 	return nil
 }
 
-// claimVenusUpload guards the change to uploading in the same write
-// transaction that keeps it. A project whose files all arrived can start or
-// queue generation without taking the upload slot.
-func (s *Store) claimVenusUpload(ctx context.Context, tx *db.Tx, project *venusProject) error {
+// startVenusUpload takes project to uploading, in the write transaction
+// that keeps it: on to generating or queued when its selected files' videos
+// all arrived, else into the NAS's one upload slot as a new upload attempt,
+// refused while another project's upload is live (#952 P1-1).
+func (s *Store) startVenusUpload(ctx context.Context, tx *db.Tx, project *venusProject) error {
+	project.row.State = string(domain.VenusUploading)
+	if err := s.arrived(ctx, tx, project); err != nil {
+		return err
+	}
 	if project.state() != domain.VenusUploading {
 		return nil
 	}

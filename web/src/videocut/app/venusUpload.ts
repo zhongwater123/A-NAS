@@ -14,6 +14,7 @@
 import { APIError } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
 import { getProject, giveVideo, isPastImport, isUploadBusy, type Project, report, resumeUpload } from "../api/client";
+import { isUnsent } from "../lib/pages";
 import { type LocalEntry, localFileOf, localImport } from "./localImport";
 
 const REPORT_EVERY = 15_000;
@@ -303,10 +304,7 @@ export function createVenusUpload({
     }
     if (project.state === "upload_interrupted" || job.resumeKey) {
       pause(job);
-      if (
-        project.state === "upload_interrupted" &&
-        project.files.some((file) => file.selected && !file.readFailed && file.upload !== "done")
-      ) {
+      if (project.state === "upload_interrupted" && project.files.some(isUnsent)) {
         if (job.left.size === 0) {
           abandon(job);
           return;
@@ -466,9 +464,7 @@ export function createVenusUpload({
         finish(before);
       }
       const here = entries();
-      const wanted = project.files
-        .filter((file) => file.selected && !file.readFailed && file.upload !== "done")
-        .sort((a, b) => shotAt(a) - shotAt(b) || 0);
+      const wanted = project.files.filter(isUnsent).sort((a, b) => shotAt(a) - shotAt(b) || 0);
       const left = new Map<string, File>();
       for (const file of wanted) {
         const local = localFileOf(here, project.id, file);

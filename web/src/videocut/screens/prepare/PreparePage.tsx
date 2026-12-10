@@ -1,6 +1,7 @@
 import type { Project } from "../../api/client";
 import { useGenerate, useNoneHere } from "../../app/features";
 import { useNav } from "../../app/nav";
+import { waitsForUploadSlot } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages } from "../../ui/messages";
 import styles from "../layout.module.css";
@@ -22,8 +23,7 @@ export function PreparePage({ work }: { work: Project }) {
   // Without the files in this tab there is nothing to upload: the top bar
   // asks for them again (2026-12-02 用户决定).
   const ready = allRead && chosen > 0 && !noneHere;
-  const uploadBlocked =
-    allRead && work.uploadBlocked && work.files.some((file) => file.selected && file.upload !== "done");
+  const uploadBlocked = allRead && waitsForUploadSlot(work);
   return (
     <div className={styles.page}>
       <header className={styles.topBar}>

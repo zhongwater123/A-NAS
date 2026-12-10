@@ -9,7 +9,7 @@ import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
 import { useProjectFiles, useUpload } from "../../app/features";
 import { ACCEPT } from "../../lib/localRead";
-import { editable as isEditable } from "../../lib/pages";
+import { editable as isEditable, waitsForUploadSlot } from "../../lib/pages";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
 import styles from "./prepare.module.css";
@@ -42,7 +42,7 @@ export function ImportStatus({ work }: { work: Project }) {
   }).length;
   const received = selected.length - unsent.length;
   const canGoOn = sendable > 0 || received > 0;
-  const uploadBlocked = work.uploadBlocked && unsent.length > 0;
+  const uploadBlocked = waitsForUploadSlot(work);
   const needsFiles = sendable < unsent.length;
   const goOn = upload.resume;
   const chooseToGoOn = () => chooseFiles({ accept: ACCEPT, multiple: true }, (chosen) => void goOn(chosen));

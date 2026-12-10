@@ -30,6 +30,7 @@ import type {
   VideoCutTimeline,
 } from "../../api.generated";
 import { daysName } from "../lib/days";
+import { isUnsent } from "../lib/pages";
 
 // FakeError is an answer other than success: its status and error code.
 export class FakeError extends Error {
@@ -355,7 +356,7 @@ export class VenusFake {
   }
 
   private hasUploadsLeft(project: VideoCutProject) {
-    return project.files.some((file) => file.selected && !file.readFailed && file.upload !== "done");
+    return project.files.some(isUnsent);
   }
 
   project(id: string): VideoCutProject {
