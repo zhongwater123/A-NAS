@@ -87,8 +87,13 @@ export const songAudioURL = (songId: string) => `/api/v1/videocut/songs/${encode
 export const updateSettings = (projectId: string, change: SettingsChange) =>
   call(client.PATCH("/api/v1/videocut/projects/{projectId}/settings", { ...project(projectId), body: change }));
 
-export const report = (projectId: string) =>
-  call(client.POST("/api/v1/videocut/projects/{projectId}/heartbeat", project(projectId)));
+export const report = (projectId: string, uploadAttempt?: number, leaving = false) =>
+  call(
+    client.POST("/api/v1/videocut/projects/{projectId}/heartbeat", {
+      params: { path: { projectId }, query: { uploadAttempt, leaving: leaving || undefined } },
+      keepalive: leaving,
+    }),
+  );
 
 export const generate = (projectId: string) =>
   call(

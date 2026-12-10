@@ -2985,7 +2985,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 报到 (docs/specs/venus.md#网页报到), every 30 seconds. While importing, or pending with files not read yet, the page reports only while its reading queue still has a file of the project: after a reload it has none and does not. While uploading, the desktop's upload of the project reports while a selected file has not been given to the project yet (POST .../assets), closed VideoCut window or not; the upload's own progress is not a report. Making the project, POST .../files, .../generate, .../resume, .../retry and .../assets count as one too. Two minutes without: an importing project is dropped; a pending one loses the files not read yet, and keeps the rest, its selection and settings; an uploading one becomes upload_interrupted. A report changes no state. */
+        /** @description 报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread files. After two minutes without one an importing project is dropped, or a pending one loses just its unread files. During upload the desktop reports the active attempt every 15 seconds until the selected files are given to the project. A reload or tab close may send leaving for that attempt to immediately mark it upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated notice for an attempt that has ended changes nothing. A report with no query still supports older clients. */
         post: operations["reportVideoCutProject"];
         delete?: never;
         options?: never;
@@ -9775,6 +9775,8 @@ export interface components {
             exportProgress?: components["schemas"]["VideoCutExportProgress"];
             /** @description Another project on this NAS holds the upload slot. Present as true while pending or upload_interrupted and the slot is occupied. Work with no files left to upload can start generation without the slot. */
             uploadBlocked?: boolean;
+            /** @description While uploading or upload_interrupted, identifies the latest acquisition of the upload slot. Use it for upload heartbeats and to notify the server that this attempt's browser left. */
+            uploadAttempt?: number;
             /** @description {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the project's descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made. */
             tag?: string;
             film?: components["schemas"]["VideoCutFilm"];
@@ -16675,7 +16677,12 @@ export interface operations {
     };
     reportVideoCutProject: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The current upload attempt from the project response. Required for leaving. */
+                uploadAttempt?: number;
+                /** @description Interrupt this upload attempt when the browser leaves the page. */
+                leaving?: boolean;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -16693,6 +16700,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
         };
     };

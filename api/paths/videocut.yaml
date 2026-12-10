@@ -256,16 +256,26 @@
   post:
     operationId: reportVideoCutProject
     description: >-
-      报到 (docs/specs/venus.md#网页报到), every 30 seconds. While importing, or pending with files not read yet, the
-      page reports only while its reading queue still has a file of the project: after a reload it has none and does
-      not. While uploading, the desktop's upload of the project reports while a selected file has not been given to
-      the project yet (POST .../assets), closed VideoCut window or not; the upload's own progress is not a report.
-      Making the project, POST .../files, .../generate, .../resume, .../retry and .../assets count as one too. Two minutes
-      without: an importing project is dropped; a pending one loses the files not read yet, and keeps the rest, its
-      selection and settings; an uploading one becomes upload_interrupted. A report changes no state.
-    parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+      报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread
+      files. After two minutes without one an importing project is dropped, or a pending one loses just its unread
+      files. During upload the desktop reports the active attempt every 15 seconds until the selected files are
+      given to the project. A reload or tab close may send leaving for that attempt to immediately mark it
+      upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated
+      notice for an attempt that has ended changes nothing. A report with no query still supports older clients.
+    parameters:
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+      - name: uploadAttempt
+        in: query
+        description: "The current upload attempt from the project response. Required for leaving."
+        schema: { type: integer, minimum: 1 }
+      - name: leaving
+        in: query
+        description: "Interrupt this upload attempt when the browser leaves the page."
+        schema: { type: boolean }
     responses:
       "204": { description: Noted }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/generate:
   post:

@@ -51,6 +51,10 @@ export interface UploadTarget extends TransferLocation {
 export interface UploadDestination {
   endpoint: string;
   metadata: Record<string, string>;
+  /** An app-specific scope for finding its resumable uploads after reload. */
+  resumeKey?: string;
+  /** Let the app hold a queued upload until it reacquires its server slot. */
+  mayStart?: () => boolean;
 }
 
 export interface LocalUpload {
@@ -710,9 +714,13 @@ export class TransferStore {
     if (this.snapshot.holds.length || !this.userID) return;
     const active = this.snapshot.uploads.filter((upload) => upload.phase === "running").length;
     const ready = this.snapshot.uploads
-      .filter((upload) => upload.phase === "queued")
+      .filter((upload) => upload.phase === "queued" && upload.target.destination?.mayStart?.() !== false)
       .slice(0, Math.max(0, parallelUploads - active));
     for (const upload of ready) this.start(upload);
+  }
+
+  reconsiderQueue() {
+    this.schedule();
   }
 
   private start(task: LocalUpload) {
@@ -733,7 +741,20 @@ export class TransferStore {
           : uploadURL(task.transferId!),
       chunkSize,
       retryDelays,
-      storeFingerprintForResuming: false,
+      storeFingerprintForResuming: Boolean(destination?.resumeKey),
+      removeFingerprintOnSuccess: true,
+      ...(destination?.resumeKey && {
+        fingerprint: async () =>
+          JSON.stringify([
+            this.userID,
+            destination.endpoint,
+            destination.metadata,
+            destination.resumeKey,
+            task.file.name,
+            task.file.size,
+            task.file.lastModified,
+          ]),
+      }),
       metadata: destination
         ? { filename: task.name, lastModified: String(task.file.lastModified || 0), ...destination.metadata }
         : {
@@ -749,6 +770,12 @@ export class TransferStore {
       // the upload is the write a VNAS step may have to ask the member about
       // (a conflict answered with 替换); its parts follow from it.
       onBeforeRequest: async (request) => {
+        if (destination?.mayStart?.() === false && this.running.get(task.key) === upload) {
+          this.stop(task.key);
+          this.update(task.key, { phase: "queued", speed: 0 });
+          this.schedule();
+          throw new Error("upload waiting for its destination");
+        }
         for (const [name, value] of Object.entries(csrfHeader(request.getMethod()))) request.setHeader(name, value);
         if (request.getMethod() === "POST") await passWriteGate("POST", request.getURL());
       },
@@ -762,7 +789,27 @@ export class TransferStore {
       onSuccess: () => this.succeeded(task.key),
     });
     this.running.set(task.key, upload);
-    upload.start();
+    if (!destination?.resumeKey || resuming || task.restarted) {
+      upload.start();
+      return;
+    }
+    const start = () => {
+      if (this.running.get(task.key) === upload) upload.start();
+    };
+    void upload
+      .findPreviousUploads()
+      .then((previous) => {
+        if (this.running.get(task.key) !== upload) return;
+        const sameDestination = (address: string | null) => {
+          if (!address) return false;
+          const url = new URL(address, window.location.origin);
+          return url.origin === window.location.origin && url.pathname.startsWith(`${destination.endpoint}/`);
+        };
+        const last = previous.findLast((entry) => sameDestination(entry.uploadUrl));
+        if (last) upload.resumeFromPreviousUpload(last);
+        start();
+      })
+      .catch(start);
   }
 
   private progress(key: string, sent: number) {

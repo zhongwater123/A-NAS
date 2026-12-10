@@ -3,6 +3,7 @@ package protocol
 import (
 	"mime"
 	"net/http"
+	"strconv"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/httpjson"
@@ -100,7 +101,21 @@ func (h *handler) selectVenusFiles(w http.ResponseWriter, r *http.Request, user 
 }
 
 func (h *handler) reportVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
-	if err := h.store.ReportVenus(r.Context(), user.ID, r.PathValue("projectID")); err != nil {
+	query := r.URL.Query()
+	id := r.PathValue("projectID")
+	var err error
+	if query.Has("uploadAttempt") || query.Has("leaving") {
+		attempt, parseErr := strconv.ParseInt(query.Get("uploadAttempt"), 10, 64)
+		leaving := query.Get("leaving")
+		if parseErr != nil || attempt < 1 || (leaving != "" && leaving != "true" && leaving != "false") {
+			h.fail(w, r, domain.ErrInvalid)
+			return
+		}
+		err = h.store.ReportVenusUpload(r.Context(), user.ID, id, attempt, leaving == "true")
+	} else {
+		err = h.store.ReportVenus(r.Context(), user.ID, id)
+	}
+	if err != nil {
 		h.fail(w, r, err)
 		return
 	}

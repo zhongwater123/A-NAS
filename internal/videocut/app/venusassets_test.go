@@ -202,6 +202,72 @@ func TestVenusUploadSlotProtectsResumeAndFreesOnDelete(t *testing.T) {
 	}
 }
 
+func TestVenusUploadLeaveReleasesSlotAndFencesOldAttempt(t *testing.T) {
+	e := newUploadEnv(t)
+	ctx := t.Context()
+	alice := e.uploadingAs("a", "a.mov", "b.mov")
+	if alice.UploadAttempt == 0 {
+		t.Fatal("upload did not issue an attempt")
+	}
+	if _, err := e.give(alice, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.ReportVenusUpload(ctx, "user:bob", alice.ID, alice.UploadAttempt, true); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("another user's stop: %v", err)
+	}
+	if err := e.store.ReportVenusUpload(ctx, "user:alice", alice.ID, alice.UploadAttempt, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.project("user:alice", alice.ID); got.State != domain.VenusUploadInterrupted || got.Progress.Uploaded != 1 {
+		t.Fatalf("leave: %s, %d uploaded", got.State, got.Progress.Uploaded)
+	}
+	bob := e.create("user:bob", "b", localFile("c.mov", 2))
+	if got, err := e.store.GenerateVenus(ctx, "user:bob", bob.ID, "g:b"); err != nil || got.State != domain.VenusUploading {
+		t.Fatalf("begin after immediate release: %v %v", got.State, err)
+	}
+	if err := e.store.DeleteVenusProject(ctx, "user:bob", bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := e.store.ResumeVenus(ctx, "user:alice", alice.ID)
+	if err != nil || resumed.State != domain.VenusUploading || resumed.UploadAttempt <= alice.UploadAttempt {
+		t.Fatalf("resume issued %d after %d: %s %v", resumed.UploadAttempt, alice.UploadAttempt, resumed.State, err)
+	}
+	if err := e.store.ReportVenusUpload(ctx, "user:alice", alice.ID, alice.UploadAttempt, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.project("user:alice", alice.ID); got.State != domain.VenusUploading || got.UploadAttempt != resumed.UploadAttempt {
+		t.Fatalf("stale leave changed the new attempt: %s %d", got.State, got.UploadAttempt)
+	}
+}
+
+func TestVenusUploadDeadlineDoesNotWaitForSweep(t *testing.T) {
+	e := newUploadEnv(t)
+	ctx := t.Context()
+	alice := e.uploadingAs("a", "a.mov")
+	bob := e.create("user:bob", "b", localFile("b.mov", 2))
+	e.clock.advance(app.VenusUploadTimeout - time.Second)
+	if err := e.store.ReportVenusUpload(ctx, "user:alice", alice.ID, alice.UploadAttempt, false); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.advance(time.Second)
+	if got := e.project("user:bob", bob.ID); !got.UploadBlocked {
+		t.Fatal("current heartbeat did not renew the slot")
+	}
+	e.clock.advance(app.VenusUploadTimeout - time.Second)
+	if got := e.project("user:alice", alice.ID); got.State != domain.VenusUploadInterrupted {
+		t.Fatalf("expired project without sweep: %v", got.State)
+	}
+	if err := e.store.ReportVenusUpload(ctx, "user:alice", alice.ID, alice.UploadAttempt, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.project("user:bob", bob.ID); got.UploadBlocked {
+		t.Fatal("late heartbeat retook the slot")
+	}
+	if got, err := e.store.GenerateVenus(ctx, "user:bob", bob.ID, "g:b"); err != nil || got.State != domain.VenusUploading {
+		t.Fatalf("take expired slot without sweep: %s %v", got.State, err)
+	}
+}
+
 func TestAVideoArrivingWhileInterruptedWaitsForResume(t *testing.T) {
 	e := newUploadEnv(t)
 	project := e.uploadingAs("k", "a.mov", "b.mov")
@@ -340,7 +406,7 @@ func TestAFileKeepsTheVideoItWasGiven(t *testing.T) {
 	}
 	// It is still a 报到: given just before the sweep would interrupt the
 	// project, the project keeps uploading.
-	e.clock.advance(app.VenusReportTimeout - time.Second)
+	e.clock.advance(app.VenusUploadTimeout - time.Second)
 	if _, err := e.store.AddVenusAsset(t.Context(), "user:alice", "alice", project.ID, "tab2", "asset:k:a.mov", file); err != nil {
 		t.Fatal(err)
 	}

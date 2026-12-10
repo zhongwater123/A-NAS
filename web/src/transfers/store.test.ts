@@ -16,6 +16,12 @@ const tus = vi.hoisted(() => {
     start() {
       this.started += 1;
     }
+    async findPreviousUploads() {
+      return previousUploads;
+    }
+    resumeFromPreviousUpload(previous: { uploadUrl: string }) {
+      this.url = previous.uploadUrl;
+    }
     abort() {
       this.aborted += 1;
       return Promise.resolve();
@@ -41,7 +47,8 @@ const tus = vi.hoisted(() => {
   }
   const uploads: FakeUpload[] = [];
   const terminated: { url: string; headers: Record<string, string> }[] = [];
-  return { FakeUpload, uploads, terminated };
+  const previousUploads: { uploadUrl: string }[] = [];
+  return { FakeUpload, uploads, terminated, previousUploads };
 });
 vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
 
@@ -78,6 +85,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   tus.uploads.length = 0;
   tus.terminated.length = 0;
+  tus.previousUploads.length = 0;
   listed = [];
   api.sessionEnded.mockReset();
   const transfers = transfersHandlers(() => listed);
@@ -95,6 +103,25 @@ afterEach(() => {
 const phases = () => store.getSnapshot().uploads.map((upload) => upload.phase);
 
 describe("the upload queue", () => {
+  it("resumes only scoped photo uploads once the app unlocks their queue", async () => {
+    let allowed = false;
+    const endpoint = "/api/v1/photos/uploads";
+    const destination = { endpoint, metadata: { libraryId: "mine" }, resumeKey: "work:a", mayStart: () => allowed };
+    tus.previousUploads.push(
+      { uploadUrl: `${endpoint}/kept` },
+      { uploadUrl: `https://unrelated.test${endpoint}/different-origin` },
+    );
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination });
+    expect(tus.uploads).toHaveLength(0);
+    allowed = true;
+    store.reconsiderQueue();
+    const [upload] = tus.uploads;
+    expect(upload.options.storeFingerprintForResuming).toBe(true);
+    expect(await upload.options.fingerprint()).toContain("work:a");
+    expect(upload.url).toBe(`${endpoint}/kept`);
+    expect(upload.started).toBe(1);
+  });
+
   it("sends three files at a time and continues when one finishes", async () => {
     const uploaded = vi.fn();
     store.onUploaded(uploaded);

@@ -57,6 +57,8 @@ function fakeAlbum(had: string[] = []) {
       for (const go of waiting.splice(0)) go();
     },
     canceled: [] as string[],
+    pause: vi.fn(),
+    resume: vi.fn(),
     cancel(files: File[]) {
       album.canceled.push(...files.map((file) => file.name));
     },
@@ -152,6 +154,57 @@ describe("the desktop's Venus upload", () => {
     await vi.waitFor(() => expect(allGiven(fake, project.id)).toBe(true));
   });
 
+  it("interrupts on pagehide with the active attempt and leaves a hidden tab running", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const first = project.uploadAttempt;
+    expect(first).toBeGreaterThan(0);
+    const calls = api();
+    const album = fakeAlbum();
+    album.held = true;
+    const upload = venus(entries, calls);
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(calls.report).not.toHaveBeenCalled();
+    expect(album.pause).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(calls.report).toHaveBeenCalledWith(project.id, first, true);
+    expect(album.pause).toHaveBeenCalledWith([entries[0].file]);
+    expect(album.canceled).toEqual([]);
+    await vi.waitFor(() => expect(fake.project(project.id).state).toBe("upload_interrupted"));
+    window.dispatchEvent(new Event("pageshow"));
+    await vi.waitFor(() => expect(fake.project(project.id).uploadAttempt).toBeGreaterThan(first!));
+    album.letGo();
+    await vi.waitFor(() => expect(allGiven(fake, project.id)).toBe(true));
+    expect(album.tries).toBe(1);
+  });
+
+  it("leaves the tus batch paused after reconnect until the NAS's slot is free", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const album = fakeAlbum();
+    album.held = true;
+    const calls = api();
+    const upload = venus(entries, calls, 25);
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+    fake.interrupt(project.id);
+    const other = fake.create("other", [listed("b2.mov")]).project;
+    fake.generate(other.id, "other-start");
+    album.resume.mockClear();
+    window.dispatchEvent(new Event("offline"));
+    window.dispatchEvent(new Event("online"));
+    await vi.waitFor(() => expect(album.pause).toHaveBeenCalled());
+    expect(calls.resume).not.toHaveBeenCalled();
+    expect(album.resume).not.toHaveBeenCalled();
+    fake.interrupt(other.id);
+    await vi.waitFor(() => expect(album.resume).toHaveBeenCalledWith([entries[0].file]));
+    expect(fake.project(project.id).state).toBe("uploading");
+    album.letGo();
+    await vi.waitFor(() => expect(allGiven(fake, project.id)).toBe(true));
+  });
+
   it("stops for a project deleted meanwhile", async () => {
     const { project, entries } = uploading(["a1.mov"]);
     const calls = api();
@@ -177,14 +230,14 @@ describe("the desktop's Venus upload", () => {
     expect(album.canceled).toEqual(["a1.mov", "b2.mov"]);
   });
 
-  it("goes on when another resume came first, rather than taking the project as gone", async () => {
+  it("retains the tus batch when a manual resume supersedes the current attempt", async () => {
     const { project, entries } = uploading(["a1.mov"]);
     const album = fakeAlbum();
     album.held = true;
     const calls = api();
     // The member's 继续上传 resumed it just before this tab's own check did.
     calls.resume.mockImplementationOnce(async (id: string) => {
-      await resumeUpload(id);
+      upload.start(await resumeUpload(id));
       throw new APIError(409, "project_state");
     });
     const upload = venus(entries, calls, 20);
@@ -270,11 +323,12 @@ describe("the desktop's Venus upload", () => {
     );
     const reports = calls.report.mock.calls.length;
     await new Promise((wait) => setTimeout(wait, 100));
-    // No new upload queued, no report: the server interrupts the project.
+    // No new upload queued and no further report after the stop notice.
     expect(album.tries).toBe(1);
     expect(calls.report.mock.calls.length).toBe(reports);
     // resume starts it again with the files this tab has.
-    upload.start(fake.project(project.id));
+    await vi.waitFor(() => expect(fake.project(project.id).state).toBe("upload_interrupted"));
+    upload.start(await resumeUpload(project.id));
     await vi.waitFor(() => expect(allGiven(fake, project.id)).toBe(true));
   });
 

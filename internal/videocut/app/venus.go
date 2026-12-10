@@ -22,12 +22,12 @@ import (
 // The state machine is here: the page reads the state and never works it
 // out itself.
 
-// 报到 (docs/specs/venus.md#网页报到): projects waiting for one are swept
-// every VenusSweepInterval, and one without any for VenusReportTimeout is
-// dropped, loses its unread files or is interrupted.
+// 报到 (docs/specs/venus.md#网页报到): uploads have a shorter deadline
+// than local imports. Leave more than a minute for throttled tabs.
 const (
 	VenusSweepInterval = 30 * time.Second
 	VenusReportTimeout = 2 * time.Minute
+	VenusUploadTimeout = 75 * time.Second
 )
 
 // VenusSampleID is the sample every member has, read only and last in the
@@ -136,6 +136,9 @@ func (p *venusProject) answer() domain.VenusProject {
 		countFile(&counts, file)
 	}
 	answer := domain.VenusProject{VenusSummary: venusSummary(p.row, counts, p.now), Settings: p.settings, Files: files}
+	if answer.State == domain.VenusUploading || answer.State == domain.VenusUploadInterrupted {
+		answer.UploadAttempt = p.row.UploadAttempt
+	}
 	// {标签}, once the film is made (G6).
 	if state := answer.State; state == domain.VenusReady || state == domain.VenusExporting || state == domain.VenusExported {
 		answer.Tag = p.row.Tag
@@ -152,7 +155,7 @@ func (p *venusProject) answerWithUploadSlot(ctx context.Context, q venusQueryer)
 	// which the browser may already have an optimistic selection edit.
 	if answer.State == domain.VenusPending || answer.State == domain.VenusUploadInterrupted {
 		var err error
-		answer.UploadBlocked, err = q.VenusUploading(ctx, p.row.ID)
+		answer.UploadBlocked, err = q.VenusUploading(ctx, p.row.ID, p.now.Add(-VenusUploadTimeout))
 		if err != nil {
 			return domain.VenusProject{}, err
 		}
@@ -219,6 +222,9 @@ func venusSummary(row db.VenusProjectRow, counts db.VenusCounts, now time.Time) 
 		ID: row.ID, Name: row.Name, State: domain.VenusState(row.State), Created: row.Created, Updated: row.Updated,
 		FileCount: counts.Files, FilesRead: counts.Read,
 		Progress: domain.VenusProgress{Files: counts.Selected, Uploaded: counts.Uploaded, Analysed: counts.Analysed, Skipped: counts.Skipped},
+	}
+	if venusUploadExpired(row, now) {
+		summary.State = domain.VenusUploadInterrupted
 	}
 	// How far arranging is, once it started (#852, 决策 7).
 	if summary.State == domain.VenusGenerating {
@@ -347,12 +353,16 @@ func (s *Store) liveVenus(ctx context.Context, q venusQueryer, owner, id string)
 // due: VenusReportTimeout ago.
 func (s *Store) reportCutoff() time.Time { return s.now().Add(-VenusReportTimeout) }
 
+func venusUploadExpired(row db.VenusProjectRow, now time.Time) bool {
+	return row.State == string(domain.VenusUploading) && !row.Reported.After(now.Add(-VenusUploadTimeout))
+}
+
 // venusQueryer is the database or a transaction in it.
 type venusQueryer interface {
 	VenusProject(ctx context.Context, owner, id string) (db.VenusProjectRow, []db.VenusFileRow, error)
 	Song(ctx context.Context, id string) (db.SongRow, error)
 	VenusExportRendering(ctx context.Context, except string) (bool, error)
-	VenusUploading(ctx context.Context, except string) (bool, error)
+	VenusUploading(ctx context.Context, except string, cutoff time.Time) (bool, error)
 }
 
 func (s *Store) readVenus(ctx context.Context, q venusQueryer, owner, id string) (*venusProject, error) {
@@ -777,7 +787,21 @@ func (s *Store) ReportVenus(ctx context.Context, owner, id string) error {
 		return nil
 	}
 	now := s.now()
-	err := s.db.ReportVenus(ctx, owner, id, now, now.Add(-VenusReportTimeout))
+	err := s.db.ReportVenus(ctx, owner, id, now, now.Add(-VenusReportTimeout), now.Add(-VenusUploadTimeout))
+	if errors.Is(err, db.ErrNotFound) {
+		return domain.ErrNotFound
+	}
+	return err
+}
+
+// ReportVenusUpload renews the identified attempt, or interrupts it when
+// leaving. Old notifications and repeated notifications do not affect it.
+func (s *Store) ReportVenusUpload(ctx context.Context, owner, id string, attempt int64, leaving bool) error {
+	err := s.db.Update(ctx, func(tx *db.Tx) error {
+		now := s.now()
+		_, err := tx.ReportVenusUpload(ctx, owner, id, attempt, leaving, now, now.Add(-VenusUploadTimeout))
+		return err
+	})
 	if errors.Is(err, db.ErrNotFound) {
 		return domain.ErrNotFound
 	}
@@ -953,7 +977,7 @@ func (s *Store) DeleteVenusProject(ctx context.Context, owner, id string) error 
 // SweepVenus does what two minutes without a 报到 means
 // (docs/specs/venus.md#网页报到): an importing project is dropped, a
 // pending one loses the files not read yet and keeps the rest, or is
-// dropped when none is left, and an uploading one is interrupted. It also
+// dropped when none is left. It also releases expired Venus uploads,
 // puts the song before in place of any imported song found unusable after
 // generating that is still there (replaceUnusableSongs), moves the videos'
 // analysis on (J2), fills in the content of videos given before it was
@@ -964,7 +988,12 @@ func (s *Store) SweepVenus(ctx context.Context) error {
 	// A queued project goes on whenever none is generating, also when the
 	// one that was went away without leaving its place (an account
 	// removed, a store from before 让位).
-	if err := s.db.Update(ctx, func(tx *db.Tx) error { return s.startQueuedVenus(ctx, tx) }); err != nil {
+	if err := s.db.Update(ctx, func(tx *db.Tx) error {
+		if _, err := tx.ExpireVenusUploads(ctx, s.now().Add(-VenusUploadTimeout)); err != nil {
+			return err
+		}
+		return s.startQueuedVenus(ctx, tx)
+	}); err != nil {
 		return err
 	}
 	s.wakeJobs()
@@ -1025,8 +1054,6 @@ func (s *Store) sweepVenus(ctx context.Context, owner, id string, cutoff time.Ti
 			} else if err != nil {
 				return err
 			}
-		case domain.VenusUploading:
-			project.row.State = string(domain.VenusUploadInterrupted)
 		default:
 			return nil
 		}

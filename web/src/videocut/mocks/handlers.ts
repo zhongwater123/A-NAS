@@ -168,9 +168,18 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
         return binary("audio/mpeg");
       }),
     ),
-    http.post("/api/v1/videocut/projects/{projectId}/heartbeat", ({ params, response }) =>
+    http.post("/api/v1/videocut/projects/{projectId}/heartbeat", ({ params, request, response }) =>
       answer(() => {
-        fake.heartbeat(params.projectId);
+        const query = new URL(request.url).searchParams;
+        const leaving = query.get("leaving");
+        const attempt = query.has("uploadAttempt") || leaving !== null ? Number(query.get("uploadAttempt")) : undefined;
+        if (
+          (attempt !== undefined && (!Number.isSafeInteger(attempt) || attempt < 1)) ||
+          (leaving !== null && leaving !== "true" && leaving !== "false")
+        ) {
+          throw new FakeError(400, "validation_failed");
+        }
+        fake.heartbeat(params.projectId, attempt, leaving === "true");
         return response(204).empty();
       }),
     ),

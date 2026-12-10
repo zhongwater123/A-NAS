@@ -50,6 +50,7 @@ const MAX_PROJECTS = 999;
 const CANDIDATES = 6;
 // Two minutes without a 报到 (docs/specs/venus.md#网页报到).
 const REPORT_MS = 2 * 60 * 1000;
+const UPLOAD_REPORT_MS = 75 * 1000;
 
 export const catalog: VideoCutCatalog = {
   songs: [
@@ -154,6 +155,7 @@ interface Step {
 }
 
 interface Stored {
+  uploadAttempt?: number;
   project: VideoCutProject;
   requestKeys: Map<string, string>;
   timeline?: VideoCutTimeline;
@@ -469,6 +471,7 @@ export class VenusFake {
   // startMaking is where every selected file has arrived and been analysed:
   // the film is arranged now, or once the project generating ends.
   private startMaking(stored: Stored) {
+    delete stored.project.uploadAttempt;
     const { project } = stored;
     const progress = project.progress;
     progress.uploaded = progress.files;
@@ -493,13 +496,12 @@ export class VenusFake {
     this.sweep();
   }
 
-  // sweep: two minutes without a 报到, an importing project is dropped, a
-  // pending one loses the files not read yet, and an uploading one is
-  // interrupted.
+  // Local reading expires after two minutes. An upload expires earlier.
   sweep() {
     for (const [id, stored] of this.stored) {
-      if (this.clock - stored.reportedAt < REPORT_MS) continue;
       const project = stored.project;
+      const timeout = project.state === "uploading" ? UPLOAD_REPORT_MS : REPORT_MS;
+      if (this.clock - stored.reportedAt < timeout) continue;
       switch (project.state) {
         case "importing":
           this.stored.delete(id);
@@ -803,8 +805,21 @@ export class VenusFake {
     };
   }
 
-  heartbeat(id: string) {
-    this.report(this.find(id));
+  heartbeat(id: string, attempt?: number, leaving = false) {
+    this.sweep();
+    const stored = this.find(id);
+    if (attempt !== undefined && (stored.project.state !== "uploading" || stored.uploadAttempt !== attempt)) return;
+    if (leaving) {
+      this.interrupt(id);
+      return;
+    }
+    this.report(stored);
+  }
+
+  private beginUpload(stored: Stored) {
+    stored.uploadAttempt = (stored.uploadAttempt ?? 0) + 1;
+    stored.project.uploadAttempt = stored.uploadAttempt;
+    stored.project.state = "uploading";
   }
 
   generate(id: string, requestKey: string): VideoCutProject {
@@ -820,7 +835,7 @@ export class VenusFake {
     if (this.hasUploadsLeft(stored.project) && this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
     stored.requestKeys.set(requestKey, request);
     stored.recovering = false;
-    stored.project.state = "uploading";
+    this.beginUpload(stored);
     const received = stored.project.files.filter((file) => file.selected && file.upload === "done");
     const skipped = received.filter((file) => file.analysis === "skipped").length;
     const analysed = received.filter((file) => file.analysis === "done").length + skipped;
@@ -847,7 +862,7 @@ export class VenusFake {
     this.inState(stored, "upload_interrupted");
     if (this.hasUploadsLeft(stored.project)) {
       if (this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
-      stored.project.state = "uploading";
+      this.beginUpload(stored);
     } else {
       this.startMaking(stored);
     }

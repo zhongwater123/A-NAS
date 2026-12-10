@@ -303,6 +303,7 @@ type VenusProject struct {
 	// made (#852, G6).
 	Tag            string               `json:"tag,omitempty"`
 	UploadBlocked  bool                 `json:"uploadBlocked,omitempty"`
+	UploadAttempt  int64                `json:"uploadAttempt,omitempty"`
 	ExportFailure  *VenusExportFailure  `json:"exportFailure,omitempty"`
 	ExportProgress *VenusExportProgress `json:"exportProgress,omitempty"`
 	Settings       VenusSettings        `json:"settings"`

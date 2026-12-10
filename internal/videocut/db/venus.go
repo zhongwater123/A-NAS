@@ -49,6 +49,7 @@ type VenusProjectRow struct {
 	// UploadStarted is when it began uploading; Estimate the estimate the
 	// sweep last kept, nil for none (G8, 决策 7). The server writes them.
 	UploadStarted *time.Time
+	UploadAttempt int64
 	Estimate      *VenusEstimateRow
 	// Tag is {标签}, written when the film is made; "" before (G6).
 	Tag string
@@ -122,7 +123,7 @@ type VenusSummaryRow struct {
 
 const venusProjectColumns = "id, owner_user_id, name, state, settings_json, reported_at, created_at, updated_at, grant_id, queued_at, " +
 	"failure_step, failure_reason, failure_retries, backfill_failing_since, filled_slots, total_slots, few_assets, starred_left_out, " +
-	"upload_started_at, estimate_seconds, estimate_at, estimate_first, estimate_started_at, tag, resumed_at, " +
+	"upload_started_at, upload_attempt, estimate_seconds, estimate_at, estimate_first, estimate_started_at, tag, resumed_at, " +
 	"export_requested_at, export_started_at, export_done, export_total, export_failure_reason, export_failed_at, export_failures, " +
 	"exported_at, film_size, film_duration, " +
 	// How long its timeline plays, once generating wrote one: the film's
@@ -156,7 +157,7 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	var lastRound, legacyBusyError, generatingStep, generatingWait, generatingRound sql.NullString
 	dest := append([]any{&row.ID, &row.Owner, &row.Name, &row.State, &row.Settings, &reported, &created, &updated, &row.GrantID,
 		&queued, &row.FailureStep, &row.FailureReason, &row.FailureRetries, &failing, &filled, &slots, &row.FewAssets, &row.StarredLeftOut,
-		&uploadStarted, &estimate, &estimateAt, &estimateFirst, &estimateStarted, &row.Tag, &resumed,
+		&uploadStarted, &row.UploadAttempt, &estimate, &estimateAt, &estimateFirst, &estimateStarted, &row.Tag, &resumed,
 		&requested, &started, &row.ExportDone, &row.ExportTotal, &row.ExportFailureReason, &failed, &row.ExportFailures,
 		&exported, &size, &duration, &played, &lastRound, &legacyBusyError, &generatingStep, &generatingWait, &generatingRound}, extra...)
 	if err := scan(dest...); err != nil {
@@ -343,9 +344,11 @@ func (tx *Tx) PutVenusProject(ctx context.Context, row VenusProjectRow, kept, fi
 // when owner has no such project, or it is importing and its last 报到 was
 // at lapsed or before: such a one is dropped, and a late 报到 does not
 // bring it back.
-func (c *conn) ReportVenus(ctx context.Context, owner, id string, at, lapsed time.Time) error {
-	result, err := c.q.ExecContext(ctx, "UPDATE venus_projects SET reported_at = ? WHERE id = ? AND owner_user_id = ? AND "+notLapsed,
-		sqlitedb.FormatTime(at), id, owner, sqlitedb.FormatTime(lapsed))
+func (c *conn) ReportVenus(ctx context.Context, owner, id string, at, lapsed, uploadCutoff time.Time) error {
+	result, err := c.q.ExecContext(ctx, `UPDATE venus_projects
+		SET reported_at = CASE WHEN state = 'uploading' AND reported_at <= ? THEN reported_at ELSE ? END
+		WHERE id = ? AND owner_user_id = ? AND `+notLapsed,
+		sqlitedb.FormatTime(uploadCutoff), sqlitedb.FormatTime(at), id, owner, sqlitedb.FormatTime(lapsed))
 	if err != nil {
 		return err
 	}
@@ -400,12 +403,11 @@ func (tx *Tx) ForgetVenusSampleHidden(ctx context.Context, owner string) error {
 }
 
 // VenusUnreported are the projects waiting for a 报到 whose last was at
-// cutoff or before, as owner and id: importing or uploading ones, and
-// pending ones with a file not read yet. A pending one with every file
-// read needs none, and is left out, or each sweep would take it again.
+// cutoff or before, as owner and id: importing ones and pending ones with
+// a file not read yet. Uploads have their own deadline.
 func (c *conn) VenusUnreported(ctx context.Context, cutoff time.Time) ([][2]string, error) {
 	rows, err := c.q.QueryContext(ctx, `SELECT owner_user_id, id FROM venus_projects p
-		WHERE state IN ('importing', 'pending', 'uploading') AND reported_at <= ?
+		WHERE state IN ('importing', 'pending') AND reported_at <= ?
 			AND (state <> 'pending' OR EXISTS (SELECT 1 FROM venus_files f WHERE f.project_id = p.id AND NOT f.read))
 		ORDER BY reported_at`, sqlitedb.FormatTime(cutoff))
 	if err != nil {
@@ -448,10 +450,10 @@ func addedAt(at time.Time) string {
 
 // VenusUploading reports whether a different project holds the NAS's upload
 // slot. Its owner's identity does not leave the database.
-func (c *conn) VenusUploading(ctx context.Context, except string) (bool, error) {
+func (c *conn) VenusUploading(ctx context.Context, except string, cutoff time.Time) (bool, error) {
 	var found bool
-	err := queryRow(ctx, c.q, "SELECT EXISTS(SELECT 1 FROM venus_projects WHERE id <> ? AND state = 'uploading')",
-		except).Scan(&found)
+	err := queryRow(ctx, c.q, "SELECT EXISTS(SELECT 1 FROM venus_projects WHERE id <> ? AND state = 'uploading' AND reported_at > ?)",
+		except, sqlitedb.FormatTime(cutoff)).Scan(&found)
 	return found, err
 }
 

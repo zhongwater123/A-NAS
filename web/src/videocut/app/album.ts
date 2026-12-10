@@ -21,6 +21,7 @@ async function personalLibrary() {
 // and the files canceled before the queue had them, which it is not given.
 const queuedUploads = new Map<File, string>();
 const withdrawn = new WeakSet<File>();
+const pausedForVenus = new Set<string>();
 
 /** Why the queue does not send files Venus gave it: a hold it waits out, or the member paused one. */
 export type UploadHold = Hold | "paused";
@@ -30,7 +31,10 @@ export function heldUpload(files: readonly File[]): UploadHold | undefined {
   const wanted = new Set(files);
   for (const upload of transferStore.getSnapshot().uploads) {
     if (!wanted.has(upload.file) || queuedUploads.get(upload.file) !== upload.key) continue;
-    if (upload.phase === "paused") return "paused";
+    if (upload.phase === "paused") {
+      if (!pausedForVenus.has(upload.key)) return "paused";
+      if (!navigator.onLine) return "offline";
+    }
     if (upload.phase === "waiting" && upload.hold) return upload.hold;
   }
   return undefined;
@@ -45,7 +49,7 @@ export const photoAlbum: Album = {
     );
     return files.map((_, i) => matches[i]?.assetId);
   },
-  upload(files) {
+  upload(files, scope) {
     for (const file of files) withdrawn.delete(file);
     const queued = (async () => {
       const libraryId = await personalLibrary();
@@ -62,7 +66,7 @@ export const photoAlbum: Album = {
           folders: [],
           parentId: "",
           label: messages.uploadLabel,
-          destination: photoDestination(libraryId, { reuse: true }),
+          destination: { ...photoDestination(libraryId, { reuse: true }), ...scope },
         },
       );
       const uploads = transferStore.getSnapshot().uploads.filter((upload) => upload.batch === batch);
@@ -72,6 +76,7 @@ export const photoAlbum: Album = {
     return files.map(async (file) => {
       const key = (await queued).find((upload) => upload.file === file)?.key;
       const sent = key ? await transferStore.settled(key) : undefined;
+      if (key) pausedForVenus.delete(key);
       if (key && queuedUploads.get(file) === key) queuedUploads.delete(file);
       // Canceled, failed or gone from the queue: trying again would only queue it again.
       if (sent?.phase !== "completed" || !sent.transferId)
@@ -92,5 +97,22 @@ export const photoAlbum: Album = {
       // One already sent stays: the library is adding it.
       if (key) transferStore.cancel(key);
     }
+  },
+  pause(files) {
+    for (const file of files) {
+      const key = queuedUploads.get(file);
+      const phase = transferStore.getSnapshot().uploads.find((upload) => upload.key === key)?.phase;
+      if (key && (phase === "queued" || phase === "running" || phase === "waiting")) {
+        pausedForVenus.add(key);
+        transferStore.pause(key);
+      }
+    }
+  },
+  resume(files) {
+    for (const file of files) {
+      const key = queuedUploads.get(file);
+      if (key && pausedForVenus.delete(key)) transferStore.resume(key);
+    }
+    transferStore.reconsiderQueue();
   },
 };

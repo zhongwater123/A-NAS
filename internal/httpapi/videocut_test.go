@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -153,10 +154,11 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		return `{"name":"` + name + `","size":1000,"modifiedAt":"2026-11-20T08:00:00Z","read":true,"duration":8,"width":1920,"height":1080,"takenAt":"2026-11-02T20:00:00+08:00"}`
 	}
 	var project struct {
-		ID    string `json:"id"`
-		Name  string `json:"name"`
-		State string `json:"state"`
-		Files []struct {
+		UploadAttempt int64  `json:"uploadAttempt"`
+		ID            string `json:"id"`
+		Name          string `json:"name"`
+		State         string `json:"state"`
+		Files         []struct {
 			ID string `json:"id"`
 		} `json:"files"`
 	}
@@ -212,6 +214,24 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	// not have is refused.
 	owner.do(http.MethodPost, path+"/resume", "", nil, http.StatusConflict)
 	owner.do(http.MethodPost, path+"/assets", `{"requestKey":"a1","assetId":"asset:none","fileId":"`+project.Files[0].ID+`"}`, nil, http.StatusUnprocessableEntity)
+	if project.UploadAttempt == 0 {
+		t.Fatal("the uploading response has no attempt")
+	}
+	leaving := path + "/heartbeat?leaving=true&uploadAttempt=" + strconv.FormatInt(project.UploadAttempt, 10)
+	owner.do(http.MethodPost, path+"/heartbeat?leaving=true", "", nil, http.StatusBadRequest)
+	bob.do(http.MethodPost, leaving, "", nil, http.StatusNotFound)
+	owner.do(http.MethodPost, leaving, "", nil, http.StatusNoContent)
+	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &project)
+	if project.State != "upload_interrupted" {
+		t.Fatalf("after leaving: %+v", project)
+	}
+	owner.do(http.MethodPatch, path+"/settings", `{"builtinSong":"demo-slow","aspect":"16:9","style":"smart"}`, nil, http.StatusConflict)
+	owner.do(http.MethodPost, path+"/resume", "", nil, http.StatusOK)
+	owner.do(http.MethodPost, leaving, "", nil, http.StatusNoContent)
+	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &project)
+	if project.State != "uploading" {
+		t.Fatalf("after stale leaving: %+v", project)
+	}
 	var list struct {
 		Items []struct {
 			ID     string `json:"id"`

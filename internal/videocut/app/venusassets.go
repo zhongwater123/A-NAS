@@ -88,7 +88,7 @@ func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKe
 	if file.AssetID == assetID {
 		// Uploading or interrupted here, never importing: it cannot have lapsed.
 		now := s.now()
-		if err := s.db.ReportVenus(ctx, owner, id, now, now.Add(-VenusReportTimeout)); err != nil {
+		if err := s.db.ReportVenus(ctx, owner, id, now, now.Add(-VenusReportTimeout), now.Add(-VenusUploadTimeout)); err != nil {
 			return domain.VenusAsset{}, err
 		}
 		return venusAsset(*file), nil
@@ -109,6 +109,9 @@ func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKe
 			return err
 		}
 		now := s.now()
+		if venusUploadExpired(project.row, now) {
+			project.row.State = string(domain.VenusUploadInterrupted)
+		}
 		file, err := project.file(fileID)
 		if err != nil {
 			return err
@@ -271,6 +274,9 @@ func (s *Store) ResumeVenus(ctx context.Context, owner, id string) (domain.Venus
 	// The job is built once the project is kept, so that its snapshot reads
 	// every video, those given while it was interrupted too (#852).
 	answer, err := s.changeVenusThen(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
+		if venusUploadExpired(project.row, s.now()) {
+			project.row.State = string(domain.VenusUploadInterrupted)
+		}
 		if err := project.in(domain.VenusUploadInterrupted); err != nil {
 			return err
 		}
@@ -298,14 +304,20 @@ func (s *Store) claimVenusUpload(ctx context.Context, tx *db.Tx, project *venusP
 	if project.state() != domain.VenusUploading {
 		return nil
 	}
-	busy, err := tx.VenusUploading(ctx, project.row.ID)
+	now := s.now()
+	cutoff := now.Add(-VenusUploadTimeout)
+	if _, err := tx.ExpireVenusUploads(ctx, cutoff); err != nil {
+		return err
+	}
+	busy, err := tx.VenusUploading(ctx, project.row.ID, cutoff)
 	if err != nil {
 		return err
 	}
 	if busy {
 		return domain.ErrVenusUploadBusy
 	}
-	return nil
+	project.row.UploadAttempt, err = tx.StartVenusUpload(ctx, project.row.ID)
+	return err
 }
 
 // arrived moves an uploading project whose selected files' videos have all
