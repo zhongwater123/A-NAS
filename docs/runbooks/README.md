@@ -36,7 +36,7 @@
 - [安装剪辑的内置曲库](install-videocut-catalog.md)（draft；原曲不进仓库，内测期间用 10 首测试歌，实验 NAS 待执行）
 - [安装剪辑的示例作品](install-videocut-sample.md)（draft；从导出过的真作品手工取出时间线、素材列表与成片，部署 Venus 时必做，实验 NAS 待执行）
 - [启用配乐分析](enable-videocut-music.md)（draft；allin1 版权待议期间只手动装在实验 NAS 上，待执行）
-- [在实验 NAS 上演示剪辑中心](demo-videocut-center.md)（draft；只在实验 NAS 上用 drop-in 打开，待执行）
+- [部署并验收 Venus 剪辑中心](demo-videocut-center.md)（draft；本机 WSL 容器和实验 NAS 的真实样本待验收）
 - [内测期间把卡片描述交给外部接口](enable-remote-card-descriptions.md)（draft；#648 内测临时，`videocut-center` 合进 `main` 前随加入它的提交删除，待执行）
 
 ## 使用方式
