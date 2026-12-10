@@ -98,8 +98,8 @@ func TestAPartIsNotNamedByACharacterCutOffANoun(t *testing.T) {
 	if want := []string{"门票卡", "段落 2"}; !slices.Equal(got, want) {
 		t.Fatalf("labels %v, want %v", got, want)
 	}
-	// 海 alone is still a name: it follows no noun.
-	describe(t, in, "v3-0", "人/n 在/p 海/n 里/f", "海/n")
+	// 海 alone is still a name, after a noun too: 沙滩 海 is not 沙滩海.
+	describe(t, in, "v3-0", "人/n 在/p 海/n 里/f", "沙滩/n 海/n")
 	shots = []domain.VenusShot{{Part: 1, Beat: "v3-0/1"}, {Part: 1, Beat: "v3-0/2"}}
 	if got := domain.VenusPartLabels(in.Music, shots, domain.VenusBeatWhats(in.Cards), spaced); got[0] != "海" {
 		t.Fatalf("labels %v, want 海 first", got)

@@ -46,9 +46,13 @@ func venusNoun(w VenusWord) bool {
 	return strings.ContainsFunc(text, unicode.IsLetter)
 }
 
-// venusNouns are the nouns of one description, in order. A noun of one
-// character right after another noun is the end of that one: the segmenter
-// cuts 门票卡 into 门票 and 卡, and a part was named 卡 (#952 P2-8).
+// venusNounEnds are the characters that, as nouns of their own right after
+// another noun, are its end: the segmenter cuts 门票卡 into 门票 and 卡, and
+// a part was named 卡 (#952 P2-8). Only these: 海 after 沙滩 is a noun of
+// its own, not 沙滩海 (#980 review).
+const venusNounEnds = "卡票证机器站馆店厅院库单费牌"
+
+// venusNouns are the nouns of one description, in order.
 func venusNouns(text string, segment VenusSegmenter) []string {
 	var nouns []string
 	after := false // the word before was a noun, now the last of nouns
@@ -58,7 +62,7 @@ func venusNouns(text string, segment VenusSegmenter) []string {
 			continue
 		}
 		word := strings.TrimSpace(w.Text)
-		if after && utf8.RuneCountInString(word) == 1 {
+		if after && utf8.RuneCountInString(word) == 1 && strings.Contains(venusNounEnds, word) {
 			nouns[len(nouns)-1] += word
 		} else {
 			nouns = append(nouns, word)

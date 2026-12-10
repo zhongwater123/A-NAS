@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
-import { useProjectFiles } from "../../app/features";
+import { useLocalFiles, useProjectFiles } from "../../app/features";
 import { projectFileKey } from "../../app/localImport";
 import { daysList } from "../../lib/days";
 import { ACCEPT } from "../../lib/localRead";
@@ -20,30 +20,33 @@ import styles from "./prepare.module.css";
 export function AddFiles({ work }: { work: Project }) {
   const files = useProjectFiles(work);
   const toast = useToast();
-  // The files 添加素材 took, by key, until all are read: those of every
-  // 添加素材 since the last toast (decided with product for #952). seen are
-  // those the project's list showed, so that one skipped meanwhile counts
-  // as gone rather than not there yet.
-  const adding = useRef<{ keys: string[]; seen: Set<string> }>(undefined);
+  const { entries } = useLocalFiles();
+  // The files 添加素材 took, by key, until each is done: those of every
+  // 添加素材 since the last toast (decided with product for #952).
+  const adding = useRef<string[]>(undefined);
   // Each 添加素材 looks again, for files read before the list was answered.
   const [turn, setTurn] = useState(0);
   useEffect(() => {
-    const now = adding.current;
-    if (!now) return;
-    const byKey = new Map(work.files.map((file) => [projectFileKey(file), file]));
-    const read: Project["files"] = [];
-    let waiting = false;
-    for (const key of now.keys) {
-      const file = byKey.get(key);
-      if (file) now.seen.add(key);
-      if (file ? !file.read : !now.seen.has(key)) waiting = true;
-      else if (file && !file.readFailed) read.push(file);
+    const keys = adding.current;
+    if (!keys) return;
+    const listed = new Map(work.files.map((file) => [projectFileKey(file), file]));
+    const local = new Map(entries.filter((entry) => entry.projectId === work.id).map((entry) => [entry.key, entry]));
+    // A file is done once the list or this tab has read it, this tab could
+    // not, or it is in neither, taken out: one the server never hears read
+    // of, or one skipped before the list showed it, holds no toast up
+    // (#980 review). Those read are said, with their days.
+    const days: (string | undefined)[] = [];
+    for (const key of keys) {
+      const file = listed.get(key);
+      const entry = local.get(key);
+      if (file?.read) {
+        if (!file.readFailed) days.push(file.takenAt);
+      } else if (entry?.state === "read") days.push(entry.metadata?.takenAt);
+      else if (entry?.state !== "failed" && (entry || file)) return;
     }
-    if (waiting) return;
     adding.current = undefined;
-    if (read.length === 0) return;
-    toast(messages.addedTo(read.length, daysList(read.map((file) => file.takenAt))));
-  }, [work.files, toast, turn]);
+    if (days.length > 0) toast(messages.addedTo(days.length, daysList(days)));
+  }, [work.files, work.id, entries, toast, turn]);
   if (!editable(work.state)) return null;
   // A refusal is said by useProjectFiles.
   const add = (chosen: File[]) =>
@@ -52,10 +55,7 @@ export function AddFiles({ work }: { work: Project }) {
       if (added?.tooLarge) toast(messages.skippedLarge(added.tooLarge));
       if (added?.overLimit) toast(messages.reachedLimit(added.overLimit));
       if (!added?.keys.length) return;
-      const before = adding.current;
-      adding.current = before
-        ? { keys: [...before.keys, ...added.keys], seen: before.seen }
-        : { keys: added.keys, seen: new Set() };
+      adding.current = [...(adding.current ?? []), ...added.keys];
       setTurn((n) => n + 1);
     });
   return (

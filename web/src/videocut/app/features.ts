@@ -180,8 +180,9 @@ export function useSelection(workId: string) {
     star: (fileId: string, starred: boolean) => mutation.mutateAsync([{ fileId, starred }]),
     // Several at once, all or none: a whole day, or a star that selects too.
     // A refusal, as a sixth star, is said here, never thrown at the page; it
-    // answers whether the server took the change.
-    change: (files: SelectionChange[]) => say(mutation.mutateAsync(files).then(() => true)).then(Boolean),
+    // answers the project as saved, or nothing where the server did not take
+    // the change.
+    change: (files: SelectionChange[]) => say(mutation.mutateAsync(files)),
     saving: mutation.isPending,
   };
 }

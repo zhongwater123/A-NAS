@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
@@ -184,6 +185,28 @@ describe("the prepare page's files", () => {
     expect(star("a.mov")).toHaveAttribute("aria-pressed", "false");
   });
 
+  // #980 review: N is the stars as saved, for two clicked before the first
+  // is answered too.
+  it("counts the stars as saved when two are clicked before the first is answered", async () => {
+    await prepare(["a.mov", "b.mov"]);
+    await waitFor(() => expect(box("a.mov")).toBeChecked());
+    const held: (() => void)[] = [];
+    server.use(
+      http.patch("/api/v1/videocut/projects/{projectId}/selection", async () => {
+        await new Promise<void>((go) => held.push(go));
+        return undefined;
+      }),
+    );
+    await userEvent.click(star("a.mov"));
+    await userEvent.click(star("b.mov"));
+    await waitFor(() => expect(held).toHaveLength(1));
+    held.shift()?.();
+    expect(await screen.findByText("已星标，生成时一定保留（1/5）")).toBeInTheDocument();
+    await waitFor(() => expect(held).toHaveLength(1));
+    held.shift()?.();
+    expect(await screen.findByText("已星标，生成时一定保留（2/5）")).toBeInTheDocument();
+  });
+
   it("unstars a starred file left out", async () => {
     await prepare(["a.mov", "b.mov"]);
     await waitFor(() => expect(box("a.mov")).toBeChecked());
@@ -259,6 +282,19 @@ describe("the prepare page's files", () => {
     expect(screen.queryByText(/已添加/)).toBeNull();
     for (const go of reading.waiting.splice(0)) go();
     expect(await screen.findByText("已添加2段，归入 11-02、11-03")).toBeInTheDocument();
+  });
+
+  // #980 review: a file the server never hears read of, its 报到 failing,
+  // holds up no toast: this tab read it.
+  it("says the files 添加素材 added when the server could not be told one was read", async () => {
+    reading.held.add("b.mov");
+    await prepare(["a.mov"]);
+    picked.files = [video("b.mov")];
+    await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
+    await screen.findByRole("checkbox", { name: "勾选 b.mov" });
+    server.use(http.post("/api/v1/videocut/projects/{projectId}/files", () => HttpResponse.error()));
+    for (const go of reading.waiting.splice(0)) go();
+    expect(await screen.findByText("已添加1段，归入 11-02")).toBeInTheDocument();
   });
 
   // #952: 添加素材 again before the first files are read says both at once

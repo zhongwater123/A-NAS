@@ -125,7 +125,10 @@ export async function readMetadata(file: File): Promise<Metadata> {
     } catch (error) {
       const wait = READ_AGAIN_AFTER[attempt];
       if (!(error instanceof UnreadableError) || wait === undefined) throw error;
-      // Waiting out of the queue: the other files' reads go on meanwhile.
+      // Waiting out of mediainfo's queue, so the other files' reads go on;
+      // the wait still holds this file's place among the reads of the
+      // import (localImport reads 4 at once), so 4 files unreadable at once
+      // hold the others up to 2.5 s (#980 review).
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
   }

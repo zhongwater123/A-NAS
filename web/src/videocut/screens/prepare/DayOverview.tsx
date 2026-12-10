@@ -77,8 +77,11 @@ export function DayOverview({ work }: { work: Project }) {
     const starring = !file.starred;
     if (starring && stars >= MAX_STARS) return toast(messages.tooManyStars);
     // The server selects a file it stars, and unstars one left out (星标自动勾选).
+    // N is counted in the project as saved: two stars clicked before the
+    // list is read again are 1/5 and 2/5 (#980 review).
     void save([{ fileId: file.id, starred: starring }]).then((saved) => {
-      if (saved) toast(starring ? messages.starred(stars + 1) : messages.unstarred);
+      if (!saved) return;
+      toast(starring ? messages.starred(saved.files.filter((f) => f.starred).length) : messages.unstarred);
     });
   };
   const toggle = (orientation: Orientation) => {
