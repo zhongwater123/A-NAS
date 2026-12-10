@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
@@ -123,7 +124,11 @@ func (s *Service) serveFile(ctx context.Context, w *countingWriter, r *http.Requ
 		return err
 	}
 	defer func() { _ = content.Reader.Close() }()
+	// The range validator describes the opened file, not its catalog entry.
+	// Without a live stat, give ServeContent no modification date.
+	var modifiedAt time.Time
 	if info, err := content.Reader.Stat(); err == nil {
+		modifiedAt = info.ModTime()
 		s.mu.Lock()
 		live.transfer.TotalBytes = info.Size()
 		s.mu.Unlock()
@@ -131,7 +136,7 @@ func (s *Service) serveFile(ctx context.Context, w *countingWriter, r *http.Requ
 	// An attachment needs no sniffed type; the browser saves it as it is.
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": content.Name}))
-	http.ServeContent(w, r, content.Name, content.ModifiedAt, &cancelableFile{ReadSeeker: content.Reader, ctx: ctx})
+	http.ServeContent(w, r, content.Name, modifiedAt, &cancelableFile{ReadSeeker: content.Reader, ctx: ctx})
 	if w.status != http.StatusOK && w.status != http.StatusPartialContent {
 		return fmt.Errorf("%w: download answered %d", ErrState, w.status)
 	}
