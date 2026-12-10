@@ -126,7 +126,6 @@ export const cut = {
   // are 待产品确认: PRD A.3 has no line).
   footageKept: (slot: number) => `镜头 ${slot} 已改过，新素材留在已导入素材里`,
   placeInto: (slot: number, part: string) => `放进镜头 ${slot} · ${part}`,
-  close: "关闭",
   importedFootage: "已导入素材",
   importedByDay: "这趟已导入的素材，按天",
   importedFailed: "没能读取已导入素材",

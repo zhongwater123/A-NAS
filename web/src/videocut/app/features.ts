@@ -330,9 +330,15 @@ export function useLocalImport() {
   return {
     entries: listed,
     project: panel,
-    // The project's count as last read: another tab may have added to it.
-    add: (more: File[]) =>
-      localImport.addToPanel(more, panel ? client.getQueryData<Project>(keys.work(panel))?.fileCount : undefined),
+    add: async (more: File[]) => {
+      // A picker or directory scan can finish after its list was closed.
+      if (localImport.getSnapshot().panel !== panel) return;
+      // The project's count as last read: another tab may have added to it.
+      return localImport.addToPanel(
+        more,
+        panel ? client.getQueryData<Project>(keys.work(panel))?.fileCount : undefined,
+      );
+    },
     create: make.mutateAsync,
     creating: make.isPending,
     retry: (key: string) => localImport.retry(key, panel),

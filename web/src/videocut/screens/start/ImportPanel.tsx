@@ -1,7 +1,8 @@
 // The import panel (M2-1) and 下一步 (M2-2): files dropped or chosen are
 // read in the browser, nothing is uploaded; the list shows each one as it
 // is read, and once one is read 下一步 makes the project and opens it. The
-// list stays the project's (继续选择 adds to it) until it is generated.
+// list stays the project's (继续选择 adds to it) until it is closed or the
+// project starts generating.
 import { type DragEvent, useEffect, useMemo, useState } from "react";
 
 import { carriesFiles, chooseFiles, pickedFromDrop } from "../../../lib/pickedFiles";
@@ -36,7 +37,7 @@ export function ImportPanel() {
   const take = (files: File[]) =>
     local.add(files).then(
       (added) => {
-        for (const sentence of told(added, files.length)) toast(sentence);
+        if (added) for (const sentence of told(added, files.length)) toast(sentence);
       },
       // Only adding to the list's project asks the server, and can fail.
       () => toast(messages.addFailed),
@@ -86,7 +87,7 @@ export function ImportPanel() {
 }
 
 // ProjectList is the list once 下一步 made its project: × takes a file out
-// of the project, and the panel empties once the project is generated.
+// of the project. 关闭 frees the panel for another project.
 function ProjectList({
   workId,
   entries,
@@ -103,17 +104,19 @@ function ProjectList({
   useEffect(() => {
     if (gone || (state && !editable(state))) leavePanel(workId);
   }, [gone, state, workId]);
-  return <FileList entries={entries} onChoose={onChoose} project={work.data} />;
+  return <FileList entries={entries} onChoose={onChoose} project={work.data} onClose={() => leavePanel(workId)} />;
 }
 
 function FileList({
   entries,
   onChoose,
   project,
+  onClose,
 }: {
   entries: readonly LocalEntry[];
   onChoose: () => void;
   project?: Project;
+  onClose?: () => void;
 }) {
   const local = useLocalImport();
   const nav = useNav();
@@ -140,6 +143,11 @@ function FileList({
     <div className={styles.list}>
       <div className={styles.total} style={{ width: `${(read / entries.length) * 100}%` }} />
       <header className={styles.listHead}>
+        {project && (
+          <span className={styles.projectName} title={project.name}>
+            {project.name}
+          </span>
+        )}
         <span>{messages.fileCount(entries.length)}</span>
         <span className={styles.muted}>{`${clock(length)}·${days}`}</span>
         <span className={styles.spacer} />
@@ -147,6 +155,11 @@ function FileList({
         <button type="button" className={styles.link} onClick={onChoose}>
           {messages.chooseMore}
         </button>
+        {onClose && (
+          <button type="button" className={styles.close} onClick={onClose}>
+            {messages.close}
+          </button>
+        )}
       </header>
       <ul className={styles.files}>
         {entries.map((entry) => {

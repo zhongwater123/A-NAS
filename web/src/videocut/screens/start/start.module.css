@@ -102,13 +102,31 @@
   flex: 1;
 }
 
-.link {
+.projectName {
+  max-width: 200px;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link,
+.close {
   padding: 0;
   border: 0;
   background: none;
   color: var(--vn-brand);
   font: inherit;
   cursor: pointer;
+}
+
+.close {
+  color: var(--vn-text);
+  white-space: nowrap;
+}
+
+.close:hover {
+  text-decoration: underline;
 }
 
 .files {

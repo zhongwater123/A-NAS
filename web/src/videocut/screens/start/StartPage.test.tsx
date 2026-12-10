@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -25,11 +25,11 @@ const modified = Date.parse("2026-11-20T08:00:00Z");
 const video = (name: string) => new File([new Uint8Array(10)], name, { lastModified: modified });
 
 // drop drops files on the import panel, as from the system's file manager.
-function drop(files: File[]) {
+function drop(files: File[], items: Pick<DataTransferItem, "kind" | "webkitGetAsEntry">[] = []) {
   const target = within(screen.getByRole("region", { name: "导入" })).getByRole("button", { name: /选择视频|下一步/ })
     .parentElement as HTMLElement;
   fireEvent.drop(target.closest("[class*=dropTarget]") ?? target, {
-    dataTransfer: { types: ["Files"], items: [], files },
+    dataTransfer: { types: ["Files"], items, files },
   });
 }
 
@@ -69,6 +69,76 @@ describe("the start page", () => {
     const back = await screen.findByRole("region", { name: "导入" });
     expect(within(back).getByText("2段")).toBeInTheDocument();
     expect(within(back).getAllByText("已导入")).toHaveLength(2);
+  });
+
+  it("closes the old import list so the member can start a separate project (M2-2)", async () => {
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    const panel = within(screen.getByRole("region", { name: "导入" }));
+    drop([video("a.mov")]);
+    await waitFor(() => expect(panel.getByRole("button", { name: "下一步" })).toBeEnabled());
+    expect(panel.queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();
+    await userEvent.click(panel.getByRole("button", { name: "下一步" }));
+
+    const portrait = await screen.findByRole("radio", { name: "竖屏 9:16" });
+    const [original] = fake.list().items;
+    await userEvent.click(portrait);
+    await waitFor(() => expect(fake.project(original.id).settings.aspect).toBe("9:16"));
+    await userEvent.click(screen.getByRole("button", { name: "返回" }));
+
+    const back = within(await screen.findByRole("region", { name: "导入" }));
+    expect(await back.findByText(original.name)).toBeInTheDocument();
+    expect(back.getByText("a.mov")).toBeInTheDocument();
+    await userEvent.click(back.getByRole("button", { name: "关闭" }));
+    expect(back.getByText("把这趟旅行的视频拖到这里")).toBeInTheDocument();
+    expect(back.queryByText("a.mov")).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: original.name })).toBeInTheDocument();
+
+    drop([video("b.mov")]);
+    await waitFor(() => expect(back.getByRole("button", { name: "下一步" })).toBeEnabled());
+    await userEvent.click(back.getByRole("button", { name: "下一步" }));
+    await screen.findByRole("region", { name: "按天概览" });
+    const projects = fake.list().items.filter(({ id }) => id !== SAMPLE_ID);
+    expect(projects).toHaveLength(2);
+    const [newProject] = projects.filter(({ id }) => id !== original.id);
+    expect(fake.project(newProject.id).files.map(({ name }) => name)).toEqual(["b.mov"]);
+
+    await userEvent.click(screen.getByRole("button", { name: "返回" }));
+    await userEvent.click(await screen.findByRole("button", { name: original.name }));
+    expect(await screen.findByRole("checkbox", { name: "勾选 a.mov" })).toBeChecked();
+    expect(await screen.findByRole("radio", { name: "竖屏 9:16" })).toBeChecked();
+    expect(fake.project(original.id).files.map(({ name }) => name)).toEqual(["a.mov"]);
+  });
+
+  it("does not import a folder into the new list after its original panel was closed (M2-2)", async () => {
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    drop([video("a.mov")]);
+    const next = await screen.findByRole("button", { name: "下一步" });
+    await waitFor(() => expect(next).toBeEnabled());
+    await userEvent.click(next);
+    await screen.findByRole("region", { name: "按天概览" });
+    await userEvent.click(screen.getByRole("button", { name: "返回" }));
+
+    let finishScan: FileSystemEntriesCallback = () => {};
+    const readEntries = vi
+      .fn((done: FileSystemEntriesCallback) => done([]))
+      .mockImplementationOnce((done) => {
+        finishScan = done;
+      });
+    const folder = { isDirectory: true, name: "folder", createReader: () => ({ readEntries }) };
+    drop([], [{ kind: "file", webkitGetAsEntry: () => folder as unknown as FileSystemDirectoryEntry }]);
+    expect(readEntries).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole("button", { name: "关闭" }));
+    drop([video("b.mov")]);
+    await screen.findByText("b.mov");
+
+    const late = video("late.mov");
+    const entry = { isFile: true, name: late.name, file: (done: FileCallback) => done(late) };
+    await act(async () => finishScan([entry as unknown as FileSystemFileEntry]));
+    const panel = within(screen.getByRole("region", { name: "导入" }));
+    expect(panel.getByText("1段")).toBeInTheDocument();
+    expect(panel.queryByText("late.mov")).not.toBeInTheDocument();
   });
 
   it("opens the prepare page once one file is read, the rest read there (读了一部分就能进准备页)", async () => {
