@@ -6,7 +6,7 @@ import type { Project } from "../../api/client";
 import { CutProvider, createCutStore, type InspectorTab, select, useCut, useCutStore } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
 import { useExportFailure } from "../../app/events";
-import { useAssistantLeave, useRefresh, useTimeline } from "../../app/features";
+import { useAssistantLeave, useKeepAssistantWarm, useRefresh, useTimeline } from "../../app/features";
 import { useNav } from "../../app/nav";
 import { useOffline } from "../../app/network";
 import { useFollowSelection, usePlayer } from "../../app/player";
@@ -23,7 +23,6 @@ import { Assistant } from "./Assistant";
 import cut from "./cut.module.css";
 import { ExportButtons, ExportingLine, FeedbackButton } from "./Export";
 import { Making, MakingFailed } from "./Making";
-import { MusicTrack } from "./MusicTrack";
 import { PartOverview } from "./PartOverview";
 import { Player } from "./Player";
 import { SettingsReadOnly } from "./SettingsReadOnly";
@@ -58,6 +57,8 @@ function Film({ work }: { work: Project }) {
   useTracking(work);
   // The assistant's conversation of this opening goes with the page (决策 9).
   useAssistantLeave(work.id);
+  // The assistant's model kept running while the made film is shown.
+  useKeepAssistantWarm(work.id, !isMaking(mode));
   const offline = useOffline(work.id);
   const { refresh } = useRefresh(work.id);
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -328,15 +329,13 @@ function Rail({ mode, open, setOpen }: { mode: CutMode; open: boolean; setOpen: 
   );
 }
 
-// The tracks: parts, music and shots. While the film is being made the
-// parts are drawn from the song, the music shows, and the shots say they
-// come once it is made (M5-1).
+// The tracks: parts and shots. While the film is being made the parts are
+// drawn from the song, and the shots say they come once it is made (M5-1).
 function Tracks({ mode, workId }: { mode: CutMode; workId: string }) {
   const making = isMaking(mode);
   return (
     <div className={styles.tracks}>
       <PartOverview workId={workId} making={making} />
-      <MusicTrack workId={workId} making={making} />
       {making ? (
         // The shot track's place, without a PRD number on it (#952 P2-6).
         <section className={venus.slot} aria-label={messages.shotTrack}>

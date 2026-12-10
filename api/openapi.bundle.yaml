@@ -5341,7 +5341,7 @@ paths:
   /api/v1/videocut/projects/{projectId}/generate:
     post:
       operationId: generateVideoCutFilm
-      description: '开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files; the project is uploading, and its name is fixed. Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog''s song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200).'
+      description: '开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog''s song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200).'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -5421,6 +5421,27 @@ paths:
         '409':
           $ref: '#/components/responses/ProductError'
         '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/videocut/projects/{projectId}/prepare:
+    post:
+      operationId: prepareFailedVideoCutProject
+      summary: Return a failed project to editable preparation, keeping its received files and analysis
+      description: Repeating this request while the failed project is already back in preparation returns it as it is. After the member changes files or settings, the next generate request uses the updated inputs.
+      parameters:
+        - $ref: '#/components/parameters/VideoCutProjectID'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '200':
+          description: The pending project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VideoCutProject'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/videocut/projects/{projectId}/assets:
     get:
@@ -5759,6 +5780,27 @@ paths:
         '503':
           $ref: '#/components/responses/ProductError'
   /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}:
+    put:
+      operationId: warmVideoCutAssistantConversation
+      description: 'The page opened the film page, or is about to ask: the member''s model is reached ahead for that opening, its conversation begun or resumed, so that the opening''s first sentence does not spend its time starting the model (it is started on demand, which takes seconds). Answered at once, the connecting going on in the background; a sentence that comes meanwhile waits for it as for one under way. Nothing is asked of the model. The connection stays a while as after a sentence, then goes; sending it again reaches the model again. An opening warmed is left as one asked (deleteVideoCutAssistantConversation). 404 is only VideoCut being off (getVideoCut).'
+      parameters:
+        - $ref: '#/components/parameters/VideoCutProjectID'
+        - name: conversationId
+          in: path
+          required: true
+          description: The opening, as its sentences name it.
+          schema:
+            $ref: '#/components/schemas/VideoCutAssistantConversationId'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Reaching the model ahead, in the background.
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
     delete:
       operationId: deleteVideoCutAssistantConversation
       description: 'The page left the film page: the assistant''s conversation of that opening is removed from the member''s model, a sentence of the opening still under way stopped first. One already removed, never begun, or of a project no longer there answers the same: the conversation is the caller''s, not the project''s. The page sends it as it leaves, so it may outlive the page. 404 is only VideoCut being off (getVideoCut).'
@@ -19866,6 +19908,13 @@ components:
         slow:
           type: boolean
           description: 'Past the estimate by half: 比预计慢，仍在处理.'
+        stage:
+          type: string
+          enum:
+            - waiting_vnas
+            - planning
+            - arranging
+          description: Current generation stage when known. Absent during upload, analysis, and after generation.
         fewAssets:
           type: boolean
           description: 'Once the film is made: its clips were fewer than half its slots, so some videos show more than once (素材较少，成片可能重复, PRD 3.1). Absent before.'
@@ -20341,6 +20390,10 @@ components:
             - chorus
             - outro
           description: '前奏, 主歌, 副歌, 尾奏: the song''s section the part is cut from; it stays with the place.'
+        summary:
+          type: string
+          maxLength: 500
+          description: 'The planning''s one sentence on what the part shows (the pick step''s part summary): shown when the part is opened. Absent from a song''s structure and from films planned before it was kept. After reorder_parts it goes with the shots, as label does.'
         start:
           type: number
           minimum: 0
@@ -20563,6 +20616,10 @@ components:
           items:
             type: integer
             minimum: 1
+        droppedAnchors:
+          type: integer
+          minimum: 1
+          description: After reorder_parts, the number of edited shots that could not fit in the destination part. Absent when all fit.
     VideoCutEdit:
       description: One edit of the timeline, by music slot (docs/specs/venus.md#镜头操作).
       oneOf:
@@ -20646,6 +20703,22 @@ components:
             assetId:
               type: string
               minLength: 1
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - slot
+            - to
+          description: 'Move the slot''s shot to the slot to of the same part (the shot cards dragged): the shots between move up one; each takes the slot it lands in, cut to its length as a replace is, its candidates and blacklist going with it. Slots of two parts are refused (400).'
+          properties:
+            kind:
+              const: move_shot
+            slot:
+              type: integer
+              minimum: 1
+            to:
+              type: integer
+              minimum: 1
     VideoCutCandidate:
       type: object
       additionalProperties: false

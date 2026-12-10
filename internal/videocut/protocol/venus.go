@@ -222,6 +222,11 @@ func (h *handler) retryVenus(w http.ResponseWriter, r *http.Request, user accoun
 	h.answerVenus(w, r, project, err)
 }
 
+func (h *handler) prepareFailedVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	project, err := h.store.PrepareVenus(r.Context(), user.ID, r.PathValue("projectID"))
+	h.answerVenus(w, r, project, err)
+}
+
 func (h *handler) resumeVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
 	if !h.notePlanGrant(w, r, user) {
 		return

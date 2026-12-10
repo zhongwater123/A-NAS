@@ -1,7 +1,7 @@
 # Venus 成片页：窗口下限、示例作品与下载被拦截
 
-状态：decided（2026-12-02，用户（陈信）；12-03、12-04 补充契约细节、预览的代理片、预览、窄窗口与 PRD v0.5 的照改项，部分由产品经理定；12-05 补充导出的默认做法；12-06 补充审查意见里要人定的地方；12-07 补充代理片转码的排队与范围，以及评审实现时定的四件）
-更新时间：2026-12-07
+状态：decided（2026-12-02，用户（陈信）；12-03、12-04 补充契约细节、预览的代理片、预览、窄窗口与 PRD v0.5 的照改项，部分由产品经理定；12-05 补充导出的默认做法；12-06 补充审查意见里要人定的地方；12-07 补充代理片转码的排队与范围，以及评审实现时定的四件；12-09 窗口下限改为以 HTML 原型为准，取代 12-02 第 1 条）
+更新时间：2026-12-09
 
 ## 问题
 
@@ -21,7 +21,7 @@
 
 2026-12-02：
 
-1. **窗口下限 900，三个页面都适用**：用户的原则是新 PRD 写清了的直接按 PRD 做（原话：“不应该是直接按照新的PRD来吗？”），PRD 12-02 版写了最低 900。本条只取代 11-27 那篇的第 3 条，那篇的第 1、2、4 条仍然有效。开始页与准备页归 [#709](https://github.com/zhongwater123/A-NAS/issues/709)，由其负责人确认。
+1. **窗口下限 900，三个页面都适用**：用户的原则是新 PRD 写清了的直接按 PRD 做（原话：“不应该是直接按照新的PRD来吗？”），PRD 12-02 版写了最低 900。本条只取代 11-27 那篇的第 3 条，那篇的第 1、2、4 条仍然有效。开始页与准备页归 [#709](https://github.com/zhongwater123/A-NAS/issues/709)，由其负责人确认。（**已被 [12-09 的决定](#12-09-的决定)取代**：窄窗口以 HTML 原型为准，不再有 900 的下限。）
 2. **示例作品只读**：用户确认“示例作品就只读，确认了”。能搜，候选不能放入；PRD M8-2 的“可放”不做。
 3. **下载被拦截不单独提示**：用户问“给个链接让用户自己下载可以吗？”，得知这就是提议的做法后回“好”。导出完成的 toast 总带“点此下载”，“导出”左侧的“下载”链接一直在；在功能 issue 里告知产品。
 
@@ -280,12 +280,22 @@ PRD 12-04 更新到 v0.5（改动记录 v0.2–v0.5），对照原型 v3（第�
 
 取代 12-04“预览的代理片”里的第 1 条补充（硬件转码往后放、“30 分钟内可看成片”有风险）：风险不再要应对，硬件转码的时点改成部署到实验 NAS 之后。
 
+## 12-09 的决定
+
+**窗口下限改为以 HTML 原型为准**（[#952](https://github.com/zhongwater123/A-NAS/issues/952) P1-11，[#989](https://github.com/zhongwater123/A-NAS/pull/989) 实现）：陈信与产品经理黄雯欣确认以 HTML 原型 `prototype-desktop-v3.html` 为准。
+
+- 三个页面在 900 以下继续显示，不再整页显示“请放大窗口”。
+- 开始页的作品卡改为两列；准备页窗口宽 719 及以下时设置在上、素材在下，准备区纵向滚动；成片页 1023 及以下沿用紧凑工具栏，镜头轨在轨道内部横向滚动。
+- 实际下限是桌面应用窗口能拖到的最小宽度（520）。
+
+起因：剪辑中心窗口比浏览器窄，验收时浏览器 950、900 宽就整页显示“请放大窗口”（#952 P1-11）。本条取代上面 12-02 的第 1 条，以及“成片页的分工”里“三个页面都是900”的确认；[11-27 的决定](2026-11-27-venus-prd-gaps.md)第 3 条仍然作废。
+
 ## 关联
 
 - 契约：`api/components/videocut.yaml`、`api/paths/videocut.yaml`；替身 `web/src/videocut/mocks/fake.ts` 与 `handlers.test.ts`（#842）
 - 规格：[Venus 预览代理片](../specs/venus-preview-proxy.md)（代理片转码）、[Venus 成片页](../specs/venus-cut.md)（不一致表第 10 条、“待定”下的“已定”）、[Venus](../specs/venus.md)（窗口大小、示例作品，随成片页方案合入后改）
 - 技术设计：[Venus 成片页](../architecture/venus-cut.md)（实施顺序第 2 步改骨架的窗口下限）
-- 被部分取代：[2026-11-27 的决定](2026-11-27-venus-prd-gaps.md)第 3 条（窗口下限）、第 4 条（埋点，12-04）
+- 被部分取代：[2026-11-27 的决定](2026-11-27-venus-prd-gaps.md)第 3 条（窗口下限；12-09 起窗口下限改按 HTML 原型，见上面“12-09 的决定”）、第 4 条（埋点，12-04）
 - Issue：[#689](https://github.com/zhongwater123/A-NAS/issues/689)、[#836](https://github.com/zhongwater123/A-NAS/issues/836)、[#842](https://github.com/zhongwater123/A-NAS/issues/842)、[#843](https://github.com/zhongwater123/A-NAS/issues/843)、[#845](https://github.com/zhongwater123/A-NAS/issues/845)、[#846](https://github.com/zhongwater123/A-NAS/issues/846)、[#847](https://github.com/zhongwater123/A-NAS/issues/847)、[#848](https://github.com/zhongwater123/A-NAS/issues/848)、[#849](https://github.com/zhongwater123/A-NAS/issues/849)、[#850](https://github.com/zhongwater123/A-NAS/issues/850)、[#877](https://github.com/zhongwater123/A-NAS/issues/877)、[#880](https://github.com/zhongwater123/A-NAS/issues/880)、[#910](https://github.com/zhongwater123/A-NAS/issues/910)（12-06 之后的待办）、[#928](https://github.com/zhongwater123/A-NAS/issues/928)（代理片转码）、[#886](https://github.com/zhongwater123/A-NAS/issues/886)（导出的默认做法，代码在 [`app/venusexport.go`](../../internal/videocut/app/venusexport.go)）
 - 埋点（第 28–32 条）：[`app/track.ts`](../../web/src/videocut/app/track.ts)，测试 [`app/track.test.ts`](../../web/src/videocut/app/track.test.ts)、[`screens/cut/Tracking.test.tsx`](../../web/src/videocut/screens/cut/Tracking.test.tsx)
-- 代码：预览的空格、结尾、配乐失败、加载失败与自动滚动在 [`app/player.ts`](../../web/src/videocut/app/player.ts)、[`app/shortcuts.ts`](../../web/src/videocut/app/shortcuts.ts)、[`screens/cut/ShotTrack.tsx`](../../web/src/videocut/screens/cut/ShotTrack.tsx)，拍点与强度图（第 1、2 条）在 `ShotTrack.tsx` 和 [`screens/cut/MusicTrack.tsx`](../../web/src/videocut/screens/cut/MusicTrack.tsx)，测试在 [`screens/cut/Player.test.tsx`](../../web/src/videocut/screens/cut/Player.test.tsx)；断网的判断在 [`app/network.ts`](../../web/src/videocut/app/network.ts)；顶栏、窄窗口检查器与生成中的段落块在 [`screens/cut/CutPage.tsx`](../../web/src/videocut/screens/cut/CutPage.tsx)；添加素材（M7-4）在 [`screens/cut/AddFootage.tsx`](../../web/src/videocut/screens/cut/AddFootage.tsx)；文案在 [`ui/messages/cut.ts`](../../web/src/videocut/ui/messages/cut.ts)
+- 代码：预览的空格、结尾、配乐失败、加载失败与自动滚动在 [`app/player.ts`](../../web/src/videocut/app/player.ts)、[`app/shortcuts.ts`](../../web/src/videocut/app/shortcuts.ts)、[`screens/cut/ShotTrack.tsx`](../../web/src/videocut/screens/cut/ShotTrack.tsx)，拍点（第 1 条）在 `ShotTrack.tsx`，强度图（第 2 条）原在 `screens/cut/MusicTrack.tsx`，12-08 随音乐轴去掉（[规格](../specs/venus-cut.md) M6-4），测试在 [`screens/cut/Player.test.tsx`](../../web/src/videocut/screens/cut/Player.test.tsx)；断网的判断在 [`app/network.ts`](../../web/src/videocut/app/network.ts)；顶栏、窄窗口检查器与生成中的段落块在 [`screens/cut/CutPage.tsx`](../../web/src/videocut/screens/cut/CutPage.tsx)；添加素材（M7-4）在 [`screens/cut/AddFootage.tsx`](../../web/src/videocut/screens/cut/AddFootage.tsx)；文案在 [`ui/messages/cut.ts`](../../web/src/videocut/ui/messages/cut.ts)

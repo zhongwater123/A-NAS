@@ -367,13 +367,6 @@
   border-color: var(--vn-brand);
 }
 
-.tooSmall {
-  display: none;
-  place-items: center;
-  height: 100%;
-  color: var(--vn-muted);
-}
-
 .content {
   height: 100%;
 }
@@ -421,7 +414,7 @@
   }
 }
 
-/* 900–1023: the parts join the tracks' tool row; the top bar is compact and
+/* Through 1023: the parts join the tracks' tool row; the top bar is compact and
    the shot cards narrower, the shot track scrolling inside itself. What
    M6-6 leaves out at this width carries .wideOnly: the film's total length,
    the aspect label and full screen (M6-1's transport row). */
@@ -434,6 +427,12 @@
   }
   .topBar {
     gap: var(--space-2);
+  }
+  .topBar h1 {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .shot {
     flex-basis: 56px;
@@ -450,12 +449,17 @@
   }
 }
 
-/* Under 900, the least Venus takes, the window says only to make it larger. */
-@container venus (max-width: 897px) {
-  .content {
-    display: none;
+/* The prototype stacks the prepare page's settings above the files at 719. */
+@container venus (max-width: 717px) {
+  .prepareBody {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    overflow: auto;
   }
-  .tooSmall {
-    display: grid;
+  .prepareBody > .column {
+    overflow: visible;
+  }
+  .prepareBody > .column:last-child {
+    grid-row: 1;
   }
 }

@@ -165,17 +165,34 @@ function queued<T>(run: () => Promise<T>): Promise<T> {
 // thumbnails are about 200 wide, at twice the pixels on a sharp screen.
 const FRAME_SIDE = 480;
 const FRAME_TIMEOUT = 15_000;
+// FRAME_SETTLE is how long a frame is waited for where the browser does not
+// say when one is shown.
+const FRAME_SETTLE = 400;
 
-/** The file's first frame as a JPEG, from 0.1 second in; it rejects when the browser cannot decode it. */
+/**
+ * The file's first frame as a JPEG; it rejects when the browser cannot decode it.
+ *
+ * The video plays muted, off screen, until its first frame is shown, and that
+ * frame is drawn. Drawn when a seek ends instead, Safari gives a black frame of
+ * a 10-bit HEVC video (the DJI cameras'): measured on Safari 27, the seek's
+ * frame was all black and the played one right, while Chromium had both right.
+ * Where the browser will not play it, it seeks 0.1 second in and draws the
+ * frame once shown, or FRAME_SETTLE after the seek.
+ */
 export function readFirstFrame(file: File): Promise<Blob> {
   const video = document.createElement("video");
-  video.preload = "metadata";
+  video.preload = "auto";
   video.muted = true;
   video.playsInline = true;
+  // On the page, out of sight: a video that is not decodes no frame to draw in some browsers.
+  video.style.cssText = "position:fixed;left:-10000px;top:0;width:2px;height:2px;opacity:0;pointer-events:none";
+  document.body.append(video);
   const url = URL.createObjectURL(file);
   const done = () => {
+    video.pause();
     video.removeAttribute("src");
     video.load();
+    video.remove();
     URL.revokeObjectURL(url);
   };
   const frame = new Promise<Blob>((resolve, reject) => {
@@ -184,12 +201,12 @@ export function readFirstFrame(file: File): Promise<Blob> {
       clearTimeout(timer);
       reject(new Error(`${file.name}: the browser cannot decode it`));
     };
-    video.onerror = fail;
-    video.onloadedmetadata = () => {
-      video.currentTime = Math.min(0.1, (video.duration || 0) / 2);
-    };
-    video.onseeked = () => {
+    let drawn = false;
+    const draw = () => {
+      if (drawn) return;
+      drawn = true;
       clearTimeout(timer);
+      video.pause();
       const scale = Math.min(1, FRAME_SIDE / Math.max(video.videoWidth, video.videoHeight));
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
@@ -198,6 +215,18 @@ export function readFirstFrame(file: File): Promise<Blob> {
       if (!context || canvas.width < 2) return fail();
       context.drawImage(video, 0, 0, canvas.width, canvas.height);
       canvas.toBlob((blob) => (blob ? resolve(blob) : fail()), "image/jpeg", 0.8);
+    };
+    // Once a frame is shown, or FRAME_SETTLE later where the browser does not say.
+    const whenShown = () => {
+      if ("requestVideoFrameCallback" in video) video.requestVideoFrameCallback(() => draw());
+      setTimeout(draw, FRAME_SETTLE);
+    };
+    video.onerror = fail;
+    video.onloadeddata = () => {
+      video.play().then(whenShown, () => {
+        video.onseeked = whenShown;
+        video.currentTime = Math.min(0.1, (video.duration || 0) / 2);
+      });
     };
   });
   video.src = url;

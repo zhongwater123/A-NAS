@@ -15,14 +15,14 @@
 // (PRD A.2 生成中态).
 import { type CSSProperties, type DragEvent, useRef, useState } from "react";
 
-import type { Shot, Timeline } from "../../api/client";
+import type { Timeline } from "../../api/client";
 import { select, useCut, useCutStore } from "../../app/cutStore";
 import { useTurnWhileDragging } from "../../app/drag";
 import { useEditor } from "../../app/editor";
 import { useSongStructure, useTimeline } from "../../app/features";
+import { partName } from "../../app/parts";
 import { clock } from "../../lib/time";
 import { messages } from "../../ui/messages";
-import { useToast } from "../../ui/Toast";
 import styles from "./parts.module.css";
 
 // A part dragged carries its index under this type, so a drop knows it from
@@ -31,21 +31,8 @@ const PART = "application/x-venus-part";
 
 type Part = Timeline["parts"][number];
 
-/**
- * anchorsLeftOut is how many changed shots (anchors) a swap of parts from
- * and to cannot keep: each part's shots are poured into the other's slots,
- * and where there are fewer slots shots go from the end, anchors last
- * (PRD 3.1, M6-3), so only anchors beyond the slots are left out.
- */
-export function anchorsLeftOut(parts: readonly Part[], shots: readonly Shot[], from: number, to: number): number {
-  const slotsOf = (index: number) => parts.find((p) => p.index === index)?.slots.length ?? 0;
-  const anchorsOf = (index: number) => shots.filter((s) => s.part === index && s.anchor).length;
-  return Math.max(0, anchorsOf(from) - slotsOf(to)) + Math.max(0, anchorsOf(to) - slotsOf(from));
-}
-
 export function PartOverview({ workId, making }: { workId: string; making: boolean }) {
   const store = useCutStore();
-  const toast = useToast();
   const editor = useEditor(workId);
   const exporting = useCut((state) => state.mode === "exporting");
   const busy = useCut((state) => state.busy);
@@ -74,13 +61,11 @@ export function PartOverview({ workId, making }: { workId: string; making: boole
 
   const swap = async (from: number, to: number) => {
     if (!timeline) return;
-    const leftOut = anchorsLeftOut(timeline.parts, timeline.shots, from, to);
     const target = timeline.parts.find((p) => p.index === to);
     if (!(await editor.reorderParts(from, to))) return;
     // As the prototype's reorder: the shot track shows the part dragged onto,
     // the selection goes and the inspector shows 助手.
     store.set({ ...select(null), ...(target && { activePart: target.index, playhead: target.start }) });
-    if (leftOut > 0) toast(messages.anchorsLeftOut(leftOut));
   };
 
   const dragHandlers = (part: Part) => {
@@ -136,7 +121,7 @@ export function PartOverview({ workId, making }: { workId: string; making: boole
             type="button"
             className={styles.part}
             style={{ "--part-length": part.end - part.start } as CSSProperties}
-            aria-label={part.label}
+            aria-label={partName(part, parts)}
             aria-current={!making && part.index === activePart}
             data-dragged={dragged === part.index}
             data-over={over === part.index}
@@ -144,7 +129,7 @@ export function PartOverview({ workId, making }: { workId: string; making: boole
             onClick={() => turnTo(part)}
             {...dragHandlers(part)}
           >
-            <span className={styles.name}>{part.label}</span>
+            <span className={styles.name}>{partName(part, parts)}</span>
             <span className={styles.length}>{clock(part.end - part.start)}</span>
           </button>
         ))}
@@ -178,7 +163,7 @@ export function PartChips({ workId }: { workId: string }) {
           disabled={locked}
           onClick={() => store.set({ activePart: part.index, playhead: part.start })}
         >
-          {part.label}
+          {partName(part, parts)}
         </button>
       ))}
     </span>

@@ -37,6 +37,7 @@ export interface CutState {
   inspectorTab: InspectorTab; // the tabs write it, and select; 分镜 shows only while a shot is selected
   activePart: number; // the parts' overview writes; the shot track reads
   playhead: number; // seconds into the film; the player writes, the tracks read
+  placed: boolean; // a click on a card put the playhead where it landed: the selection's follow leaves it there once
   dragging: boolean; // the member drags the playhead; the shot track writes, the player pauses when it starts
   busy: boolean; // a change to the work (an edit, starting an export) is being made: one at a time
   mode: CutMode; // from the project's state; the shell writes it
@@ -77,6 +78,7 @@ export function createCutStore(initial: Partial<CutState> = {}): CutStore {
     inspectorTab: "assistant",
     activePart: 1,
     playhead: 0,
+    placed: false,
     dragging: false,
     busy: false,
     mode: "generating",

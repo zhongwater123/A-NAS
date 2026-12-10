@@ -197,7 +197,7 @@ sudo -u a-nas-videocut /usr/lib/a-nas/anas-api videocut-export events > events.c
 | M6-1 | `Player.tsx` | `usePlayer`（补全） |
 | M6-2 | `ShotTrack.tsx`（镜头卡、拍点刻度、播放头拖动） | `useTimeline`、`useSongStructure`、`useCutStore` |
 | M6-3 | `PartOverview.tsx`（点块、拖块换序） | `useTimeline`、`useEditor` |
-| M6-4 | `MusicTrack.tsx` | `useSongStructure` |
+| M6-4 | 已去掉（12-08 会上意见，见规格 M6-4） | — |
 | M6-5 | `UndoButton.tsx`（已有，补提示） | `useEditor` |
 | M7 | `ThisShot.tsx`（已有，界面上叫“分镜”）、`InPoint.tsx`、`AddFootage.tsx` | `useCandidates`、`useImported`、`useEditor`、`useUpload` |
 | M8 | `Assistant.tsx`、`Reply.tsx`、`Rating.tsx` | `useAssistant`（补全）、`useEditor` |

@@ -49,9 +49,6 @@ async function open(id: string) {
 
 const bar = (name: string) => screen.getByRole("progressbar", { name });
 
-// The prototype's button, hidden for now (建树 12-04, #852 J5): its words are no
-// longer in messages, so the test names it.
-const BACK_TO_PREPARE = "回准备页";
 const settings = () => screen.getByRole("region", { name: messages.makingInspector });
 const row = (name: string) => within(settings()).getByText(name).nextElementSibling as HTMLElement;
 
@@ -90,6 +87,35 @@ describe("生成中 (M5-1)", () => {
     expect(await screen.findByText(messages.generated)).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: messages.shot(1) })).toBeInTheDocument();
     expect(screen.queryByRole("progressbar", { name: messages.makingBars.upload })).toBeNull();
+  });
+
+  it("uses the server's planning stage and shows percentages only once filling starts", async () => {
+    const id = generating("planning");
+    fake.step(id);
+    const progress = fake.project(id).progress;
+    progress.stage = "waiting_vnas";
+    await open(id);
+    expect(await screen.findByText(/正在等待 VNAS/)).toBeInTheDocument();
+    expect(bar(messages.makingBars.generate)).toHaveAttribute("aria-valuetext", messages.makingNotYet);
+    progress.stage = "planning";
+    expect(await screen.findByText(/VNAS 正在规划/)).toBeInTheDocument();
+    expect(bar(messages.makingBars.generate)).toHaveAttribute("aria-valuetext", messages.makingNotYet);
+    progress.stage = "arranging";
+    progress.percent = 50;
+    expect(await screen.findByText(/正在拼接成片/)).toBeInTheDocument();
+    expect(bar(messages.makingBars.generate)).toHaveAttribute("aria-valuetext", "50%");
+  });
+
+  it("tells about few assets once after a film is ready", async () => {
+    const id = generating("few");
+    await open(id);
+    fake.step(id);
+    fake.step(id);
+    fake.step(id);
+    fake.project(id).progress.fewAssets = true;
+    expect(await screen.findByText(messages.fewAssets)).toBeInTheDocument();
+    expect(screen.getAllByText(messages.fewAssets)).toHaveLength(1);
+    expect(localStorage.getItem("videocut-told")).toContain(`fewAssets:${id}`);
   });
 
   it("rounds the estimate up, and says 比预计慢 once the server says it runs late", async () => {
@@ -145,6 +171,8 @@ describe("生成中 (M5-1)", () => {
     await screen.findByRole("progressbar", { name: messages.makingBars.upload });
     expect(screen.queryByText(/上传中断/)).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
+    // Nor that it is uploading: the count stays, nothing turns (#963 review).
+    expect(screen.queryByText(messages.makingNow.uploading(1, 1))).toBeNull();
   });
 });
 
@@ -175,8 +203,7 @@ describe("生成失败 (M5-3)", () => {
     await open(id);
     expect(await screen.findByText(messages.makingFailed(messages.failure.busy))).toBeInTheDocument();
     expect(screen.getByText(messages.status.failed)).toBeInTheDocument();
-    // No 回准备页 for any reason until the shell has a way there (建树 12-04, #852 J5).
-    expect(screen.queryByRole("button", { name: BACK_TO_PREPARE })).toBeNull();
+    expect(screen.getByRole("button", { name: messages.backToPrepare })).toBeEnabled();
     expect(screen.queryByRole("progressbar", { name: messages.makingBars.upload })).toBeNull();
     // The tracks stay the song's empty parts: no shot track.
     expect(screen.getByText(messages.shotsAfterGenerating)).toBeInTheDocument();
@@ -195,7 +222,6 @@ describe("生成失败 (M5-3)", () => {
     fake.fail(id, "generate", "planning_failed");
     expect(await screen.findByText(messages.makingFailed(messages.failure.planning_failed))).toBeInTheDocument();
     expect(screen.queryByText(messages.tooManyRetries)).toBeNull();
-    expect(screen.queryByRole("button", { name: BACK_TO_PREPARE })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: messages.retry }));
     await screen.findByText(messages.status.generating);
 
@@ -203,7 +229,6 @@ describe("生成失败 (M5-3)", () => {
     fake.fail(id, "analysis", "corrupt_file");
     expect(await screen.findByText(messages.makingFailed(messages.failure.corrupt_file))).toBeInTheDocument();
     expect(await screen.findByText(messages.tooManyRetries)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: BACK_TO_PREPARE })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: messages.retry }));
     await screen.findByText(messages.status.generating);
     expect(fake.project(id).state).toBe("generating");
@@ -222,25 +247,57 @@ describe("生成失败 (M5-3)", () => {
     expect(screen.getByRole("button", { name: messages.retry })).toBeInTheDocument();
   });
 
-  it("offers no 重试 for 素材不足, and says to make a new project with more files", async () => {
+  it("can retry 素材不足 and return to editable preparation with uploaded files", async () => {
     const id = generating("l");
     fake.step(id);
-    // The third failure: still no word of contacting us, there being nothing to retry.
-    for (let i = 0; i < 2; i++) {
-      fake.fail(id, "generate", "busy");
-      fake.retry(id);
-    }
     fake.fail(id, "generate", "too_few_assets");
-    expect(fake.project(id).failure?.retries).toBe(2);
     await open(id);
-    expect(await screen.findByText(messages.tooFewAssets)).toBeInTheDocument();
-    expect(screen.getByText(messages.status.failed)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: messages.retry })).toBeNull();
-    // Nothing to press at all: no 回准备页 either (#852 J5).
-    expect(screen.queryByRole("button", { name: BACK_TO_PREPARE })).toBeNull();
-    expect(screen.queryByText(messages.makingFailed(messages.failure.too_few_assets))).toBeNull();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(screen.queryByText(messages.tooManyRetries)).toBeNull();
+    expect(await screen.findByText(messages.makingFailed(messages.failure.too_few_assets))).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: messages.retry }));
+    await screen.findByText(messages.status.generating);
+    fake.fail(id, "generate", "too_few_assets");
+    await userEvent.click(await screen.findByRole("button", { name: messages.backToPrepare }));
+    const start = await screen.findByRole("button", { name: messages.startGenerating });
+    expect(start).toBeEnabled();
+    await userEvent.click(screen.getByRole("radio", { name: /竖屏/ }));
+    await waitFor(() => expect(fake.project(id).settings.aspect).toBe("9:16"));
+    await userEvent.click(start);
+    await screen.findByText(messages.status.generating);
+    expect(fake.project(id).progress.uploaded).toBe(1);
+    expect(venusUpload.start).not.toHaveBeenCalled();
+  });
+
+  it("saves a pending selection change before starting again from preparation", async () => {
+    const id = fake.create("select-again", [file("one.mp4"), file("two.mp4")]).project.id;
+    fake.generate(id, "select-again:g");
+    fake.step(id);
+    fake.fail(id, "generate", "too_few_assets");
+    let releaseSelection = () => {};
+    let selectionReceived = false;
+    server.use(
+      http.patch("/api/v1/videocut/projects/{projectId}/selection", async () => {
+        await new Promise<void>((resolve) => {
+          releaseSelection = resolve;
+          selectionReceived = true;
+        });
+        return undefined;
+      }),
+    );
+    const startAgain = vi.spyOn(fake, "generate");
+    await open(id);
+    await userEvent.click(await screen.findByRole("button", { name: messages.backToPrepare }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "勾选 two.mp4" }));
+    await waitFor(() => expect(selectionReceived).toBe(true));
+    try {
+      await userEvent.click(screen.getByRole("button", { name: messages.startGenerating }));
+      expect(fake.project(id).state).toBe("pending");
+      expect(startAgain).not.toHaveBeenCalled();
+    } finally {
+      releaseSelection();
+    }
+    await screen.findByText(messages.status.generating);
+    expect(fake.project(id).files.find((file) => file.name === "two.mp4")?.selected).toBe(false);
+    expect(fake.project(id).progress.files).toBe(1);
   });
   // No upload failure: an upload that cannot go on is upload_interrupted
   // (PRD 3.3, #852), said in its place in 生成中 above.
@@ -299,5 +356,39 @@ describe("生成设置 (M5-2)", () => {
     await open(id);
     await screen.findByRole("progressbar", { name: messages.makingBars.upload });
     await waitFor(() => expect(row(messages.makingSettings.style)).toHaveTextContent("智能推荐"));
+  });
+});
+
+// Each step says how far it is (the user's ask of 12-08): a spinner while it
+// runs, analysis alongside the upload, and the line under the bars says
+// what is happening now.
+describe("the steps' stages", () => {
+  const progress = (files: number, uploaded: number, analysed: number, percent?: number) => ({
+    files,
+    uploaded,
+    analysed,
+    skipped: 0,
+    slow: false,
+    ...(percent === undefined ? {} : { percent }),
+  });
+
+  it("runs the upload and the analysis together, then planning, then arranging", async () => {
+    const { stagesOf } = await import("./Making");
+    expect(stagesOf(progress(3, 1, 0))).toEqual({ upload: "running", analysis: "running", generate: "waiting" });
+    expect(stagesOf(progress(3, 1, 1))).toEqual({ upload: "running", analysis: "waiting", generate: "waiting" });
+    expect(stagesOf(progress(3, 3, 2))).toEqual({ upload: "done", analysis: "running", generate: "waiting" });
+    expect(stagesOf(progress(3, 3, 3))).toEqual({ upload: "done", analysis: "done", generate: "running" });
+    expect(stagesOf(progress(3, 3, 3, 100))).toEqual({ upload: "done", analysis: "done", generate: "done" });
+    // This tab no longer uploading (left, cancelled): the count stays, the
+    // upload does not turn (#963 review).
+    expect(stagesOf(progress(3, 1, 0), false)).toEqual({ upload: "waiting", analysis: "running", generate: "waiting" });
+    expect(stagesOf(progress(3, 3, 2), false)).toEqual({ upload: "done", analysis: "running", generate: "waiting" });
+  });
+
+  it("says which file is uploading on the page, while this tab uploads it", async () => {
+    const id = generating("now");
+    vi.spyOn(venusUpload, "getSnapshot").mockReturnValue({ [id]: { files: 1, given: 0, missing: 0 } });
+    await open(id);
+    expect(await screen.findByText(messages.makingNow.uploading(1, 1))).toBeInTheDocument();
   });
 });

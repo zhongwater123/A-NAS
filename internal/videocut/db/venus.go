@@ -35,6 +35,8 @@ type VenusProjectRow struct {
 	// LegacyBusyError is the last job's error for projects saved as busy
 	// before a planning failure had its own reason.
 	LegacyBusyError string
+	// The current job step and the current planning epoch's latest round.
+	GeneratingStep, GeneratingWait, GeneratingRound string
 	// BackfillFailingSince is since when the photo library could not be
 	// asked for its old videos' content, while generating waits for it (J1).
 	BackfillFailingSince *time.Time
@@ -69,6 +71,10 @@ type VenusProjectRow struct {
 	// TimelineDuration is how long its timeline plays; nil before generating
 	// wrote one.
 	TimelineDuration *float64
+	// CoverAssetID and CoverAt are the frame of the start page's card: the
+	// film's first, or the first given video's first; empty before any.
+	CoverAssetID string
+	CoverAt      *float64
 }
 
 // VenusEstimateRow is an estimate as kept: the seconds last given and when,
@@ -127,6 +133,12 @@ const venusProjectColumns = "id, owner_user_id, name, state, settings_json, repo
 	// length before any export and after an edit (VideoCutFilm, #842). The
 	// bare id is the project's, as venus_timelines has none.
 	"(SELECT json_extract(timeline_json, '$.duration') FROM venus_timelines WHERE project_id = id), " +
+	// Its cover (CoverAssetID, CoverAt): the film's first frame once it has a
+	// timeline, else the first frame of the first video given to it.
+	"COALESCE((SELECT json_extract(timeline_json, '$.shots[0].assetId') FROM venus_timelines WHERE project_id = id), " +
+	"(SELECT f.asset_id FROM venus_files f WHERE f.project_id = p.id AND f.asset_id IS NOT NULL AND f.asset_id != '' " +
+	"ORDER BY f.asset_added_at, f.rowid LIMIT 1)), " +
+	"(SELECT json_extract(timeline_json, '$.shots[0].from') FROM venus_timelines WHERE project_id = id), " +
 	// Why the latest round of its latest job stopped short, while it is
 	// failed (LastRoundFailure). The queries name the project p.
 	"CASE WHEN p.state = 'failed' THEN (SELECT r.failure FROM rounds r JOIN jobs j ON j.id = r.job_id " +
@@ -134,7 +146,15 @@ const venusProjectColumns = "id, owner_user_id, name, state, settings_json, repo
 	"AND r.epoch = j.plan_epoch ORDER BY r.claimed_at DESC, r.id DESC LIMIT 1) END, " +
 	"CASE WHEN p.state = 'failed' AND p.failure_step = 'generate' AND p.failure_reason = 'busy' THEN " +
 	"(SELECT CASE WHEN j.state = 'failed' THEN j.error END FROM jobs j WHERE j.venus_project_id = p.id " +
-	"ORDER BY j.created_at DESC, j.id DESC LIMIT 1) END"
+	"ORDER BY j.created_at DESC, j.id DESC LIMIT 1) END, " +
+	"CASE WHEN p.state = 'generating' THEN (SELECT j.step FROM jobs j WHERE j.venus_project_id = p.id AND j.state IN ('running', 'waiting') " +
+	"ORDER BY j.created_at DESC, j.id DESC LIMIT 1) END, " +
+	"CASE WHEN p.state = 'generating' THEN (SELECT j.wait_reason FROM jobs j " +
+	"WHERE j.venus_project_id = p.id AND j.state IN ('running', 'waiting') ORDER BY j.created_at DESC, j.id DESC LIMIT 1) END, " +
+	"CASE WHEN p.state = 'generating' THEN (SELECT r.state FROM rounds r JOIN jobs j ON j.id = r.job_id " +
+	"JOIN steps k ON k.job_id = j.id AND k.name = 'pick' AND k.input_key = r.input_key " +
+	"WHERE j.id = (SELECT l.id FROM jobs l WHERE l.venus_project_id = p.id AND l.state IN ('running', 'waiting') ORDER BY l.created_at DESC, l.id DESC LIMIT 1) " +
+	"AND r.epoch = j.plan_epoch ORDER BY r.claimed_at DESC, r.id DESC LIMIT 1) END"
 
 func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, error) {
 	var row VenusProjectRow
@@ -142,17 +162,19 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	var queued, failing, uploadStarted, estimateAt, estimateStarted, resumed sql.NullString
 	var requested, started, failed, exported sql.NullString
 	var filled, slots, estimate, estimateFirst, size sql.NullInt64
-	var duration, played sql.NullFloat64
-	var lastRound, legacyBusyError sql.NullString
+	var duration, played, coverAt sql.NullFloat64
+	var cover sql.NullString
+	var lastRound, legacyBusyError, generatingStep, generatingWait, generatingRound sql.NullString
 	dest := append([]any{&row.ID, &row.Owner, &row.Name, &row.State, &row.Settings, &reported, &created, &updated, &row.GrantID,
 		&queued, &row.FailureStep, &row.FailureReason, &row.FailureRetries, &failing, &filled, &slots, &row.FewAssets, &row.StarredLeftOut,
 		&uploadStarted, &estimate, &estimateAt, &estimateFirst, &estimateStarted, &row.Tag, &resumed,
 		&requested, &started, &row.ExportDone, &row.ExportTotal, &row.ExportFailureReason, &failed, &row.ExportFailures,
-		&exported, &size, &duration, &played, &lastRound, &legacyBusyError}, extra...)
+		&exported, &size, &duration, &played, &cover, &coverAt, &lastRound, &legacyBusyError, &generatingStep, &generatingWait, &generatingRound}, extra...)
 	if err := scan(dest...); err != nil {
 		return VenusProjectRow{}, err
 	}
 	row.UploadStarted, row.Resumed = timeOrNil(uploadStarted), timeOrNil(resumed)
+	row.GeneratingStep, row.GeneratingWait, row.GeneratingRound = generatingStep.String, generatingWait.String, generatingRound.String
 	if estimate.Valid && estimateFirst.Valid && estimateAt.Valid && estimateStarted.Valid {
 		row.Estimate = &VenusEstimateRow{Seconds: int(estimate.Int64), At: timeOrZero(estimateAt.String), First: int(estimateFirst.Int64),
 			Started: timeOrZero(estimateStarted.String)}
@@ -166,6 +188,13 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	}
 	if played.Valid {
 		row.TimelineDuration = &played.Float64
+	}
+	if cover.Valid && cover.String != "" {
+		at := 0.0
+		if coverAt.Valid {
+			at = coverAt.Float64
+		}
+		row.CoverAssetID, row.CoverAt = cover.String, &at
 	}
 	if filled.Valid && slots.Valid {
 		f, s := int(filled.Int64), int(slots.Int64)

@@ -83,6 +83,7 @@ export function useEditor(workId: string) {
         // swap only, not again when it is redone.
         const unfilled = timeline.unfilledSlots?.length ?? 0;
         if (swapped && unfilled > 0) toast(messages.unfilled(unfilled));
+        if (swapped && timeline.droppedAnchors) toast(messages.anchorsLeftOut(timeline.droppedAnchors));
         freshCandidates();
         trackShot(workId, op, timeline.changedSlots);
       },
@@ -118,6 +119,8 @@ export function useEditor(workId: string) {
       ),
     remove: (slot: number) => edit(messages.done.remove(), { kind: "remove", slot }),
     setInPoint: (slot: number, from: number) => edit(undefined, { kind: "set_in_point", slot, from }),
+    // A shot card dragged onto another card of its part (12-08).
+    moveShot: (slot: number, to: number) => edit(messages.done.move_shot(to), { kind: "move_shot", slot, to }),
     reorderParts: (from: number, to: number) =>
       edit(messages.done.reorder_parts(), { kind: "reorder_parts", from, to }),
     // 已导入素材 put in (M7-4) says 已替换镜头 N, as the prototype's addFromLib

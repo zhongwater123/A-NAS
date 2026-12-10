@@ -124,6 +124,9 @@ export const addFootage = (projectId: string, assetId: string, key: string) =>
 export const retry = (projectId: string) =>
   call(client.POST("/api/v1/videocut/projects/{projectId}/retry", project(projectId)));
 
+export const prepareFailed = (projectId: string) =>
+  call(client.POST("/api/v1/videocut/projects/{projectId}/prepare", project(projectId)));
+
 export const getSongStructure = (projectId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/videocut/projects/{projectId}/song", { ...project(projectId), signal }));
 
@@ -192,6 +195,16 @@ export const leaveConversation = (projectId: string, conversationId: string) =>
     client.DELETE("/api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}", {
       params: { path: { projectId, conversationId } },
       keepalive: true,
+    }),
+  );
+
+// warmConversation reaches the member's model ahead for this opening of the
+// film page, so that its first sentence does not wait for the model to start
+// (12-08 demo: it took 10–17 s of the sentence's 20). Answered at once.
+export const warmConversation = (projectId: string, conversationId: string) =>
+  call(
+    client.PUT("/api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}", {
+      params: { path: { projectId, conversationId } },
     }),
   );
 

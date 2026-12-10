@@ -1,7 +1,8 @@
+import { Check, LoaderCircle } from "lucide-react";
 import { useEffect } from "react";
 
 import type { Project } from "../../api/client";
-import { useGenerate } from "../../app/features";
+import { useGenerate, useUploadingHere } from "../../app/features";
 import { toldList } from "../../app/told";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
@@ -16,15 +17,64 @@ import { SongReplaced } from "./SongReplaced";
 // minutesLeft is 约 N 分钟's N: rounded up, and at least 1 (PRD M5-1).
 const minutesLeft = (seconds: number) => Math.max(1, Math.ceil(seconds / 60));
 
+// Stage is how far a bar's step is: not begun, under way (a spinner, the
+// track shimmering) or done (a tick). Analysis runs while the upload goes on,
+// a video at a time, so two steps may be under way at once (the user's ask
+// of 12-08: 对应步骤加一个转圈的动画).
+type Stage = "waiting" | "running" | "done";
+
+// stagesOf reads the steps' stages from the counts the server tells. The
+// upload is under way only while this tab uploads: one it stopped (left,
+// cancelled) keeps its count and does not turn, before the server marks it
+// interrupted (#963 review).
+export function stagesOf(
+  { files, uploaded, analysed, percent }: Project["progress"],
+  uploadingHere = true,
+  queued = false,
+): Record<"upload" | "analysis" | "generate", Stage> {
+  const uploadDone = files > 0 && uploaded >= files;
+  const analysisDone = uploadDone && analysed >= files;
+  return {
+    upload: uploadDone ? "done" : uploadingHere ? "running" : "waiting",
+    analysis: analysisDone ? "done" : uploaded > analysed ? "running" : "waiting",
+    generate: percent !== undefined && percent >= 100 ? "done" : analysisDone && !queued ? "running" : "waiting",
+  };
+}
+
+// nowDoing is the line that says what is happening now: the furthest step under way.
+function nowDoing(
+  progress: Project["progress"],
+  stages: Record<"upload" | "analysis" | "generate", Stage>,
+): string | undefined {
+  if (stages.generate === "running") {
+    // The server's stage once it gives one (#989): it knows the wait for VNAS.
+    if (progress.stage) return messages.makingStage[progress.stage];
+    return progress.percent === undefined ? messages.makingNow.planning : messages.makingNow.arranging;
+  }
+  if (stages.upload === "running" && progress.files > 0)
+    return messages.makingNow.uploading(Math.min(progress.uploaded + 1, progress.files), progress.files);
+  if (stages.analysis === "running") return messages.makingNow.analysing;
+  return undefined;
+}
+
 /** 生成中 (M5-1): three bars and the estimate line, with what goes under it. */
 export function Making({ work }: { work: Project }) {
   const { files, uploaded, analysed, percent } = work.progress;
+  const uploadingHere = useUploadingHere(work.id);
+  const queued = work.state === "queued";
+  const stages = stagesOf(work.progress, uploadingHere, queued);
+  const now = queued ? undefined : nowDoing(work.progress, stages);
   return (
     <div className={styles.making}>
-      <Bar label={messages.makingBars.upload} done={uploaded} of={files} />
+      <Bar label={messages.makingBars.upload} done={uploaded} of={files} stage={stages.upload} />
       {/* Analysis counts of what was uploaded (docs/specs/venus-cut.md, M5-1). */}
-      <Bar label={messages.makingBars.analysis} done={analysed} of={uploaded} />
-      <Bar label={messages.makingBars.generate} done={percent} of={100} percent />
+      <Bar label={messages.makingBars.analysis} done={analysed} of={uploaded} stage={stages.analysis} />
+      <Bar label={messages.makingBars.generate} done={percent} of={100} percent stage={stages.generate} />
+      {now && (
+        <p className={styles.now} aria-live="polite">
+          {now}
+        </p>
+      )}
       <Estimate work={work} />
       <SongReplaced work={work} />
     </div>
@@ -33,7 +83,19 @@ export function Making({ work }: { work: Project }) {
 
 // Bar is one of the three: its name, the line, and N / M or the percent;
 // a bar with nothing to count yet (the generate bar before arranging) says —.
-function Bar({ label, done, of, percent }: { label: string; done?: number; of: number; percent?: boolean }) {
+function Bar({
+  label,
+  done,
+  of,
+  percent,
+  stage,
+}: {
+  label: string;
+  done?: number;
+  of: number;
+  percent?: boolean;
+  stage: Stage;
+}) {
   const known = done !== undefined;
   const shown = known
     ? percent
@@ -42,7 +104,11 @@ function Bar({ label, done, of, percent }: { label: string; done?: number; of: n
     : messages.makingNotYet;
   const width = known && of > 0 ? Math.min(100, (done / of) * 100) : 0;
   return (
-    <div className={styles.bar}>
+    <div className={styles.bar} data-stage={stage}>
+      <span className={styles.stageIcon} aria-hidden>
+        {stage === "running" && <LoaderCircle size={14} className={styles.spin} />}
+        {stage === "done" && <Check size={14} />}
+      </span>
       <span className={styles.barLabel}>{label}</span>
       <div
         className={styles.track}
@@ -71,17 +137,16 @@ function Bar({ label, done, of, percent }: { label: string; done?: number; of: n
 // which says it (docs/specs/venus.md#作品状态机, the user's decision of 12-06).
 function Estimate({ work }: { work: Project }) {
   if (work.state === "queued") return <p className={styles.estimate}>{messages.queued}</p>;
-  const { slow, remainingSeconds } = work.progress;
+  const { slow, remainingSeconds, stage } = work.progress;
   const estimate = slow
     ? messages.slow
     : remainingSeconds !== undefined
       ? messages.makingMinutes(minutesLeft(remainingSeconds))
       : undefined;
-  return (
-    <p className={styles.estimate}>
-      {[estimate, messages.makingThen, messages.makingKeepOpen].filter(Boolean).join("·")}
-    </p>
-  );
+  const parts = stage ? [estimate] : [estimate, messages.makingThen, messages.makingKeepOpen];
+  const line = parts.filter(Boolean).join("·");
+  if (!line) return null;
+  return <p className={styles.estimate}>{line}</p>;
 }
 
 // CONTACT_FROM is from which retry count on a failure also says to contact
@@ -90,47 +155,38 @@ const CONTACT_FROM = 2;
 const { tell } = toldList("videocut-told");
 
 /**
- * 生成失败 (M5-3): 生成失败 · 原因 in magenta and 重试. Retrying has no
- * limit; from the third failure in a row each failure also says, once on
- * this device, to contact us (PRD A.3 多次失败, a toast). No 回准备页, for
- * any reason: the shell opens a failed project on the film page only
- * (lib/pages.ts), and until the skeleton builds the way there, the button
- * stays hidden (the reviewer's J5 of 12-04, #852). Too few assets (素材不足)
- * has no 重试: the same files would fail the same way, so the line says to
- * make a new project with more files instead, and nothing says to contact us
- * (the user's decision P1 of 12-04, #852). A service_down because DeepSeek
- * refused VNAS's key says so as its reason, and that an administrator
- * checks it (#952 P0-9, b).
+ * 生成失败 (M5-3): retry the same inputs or go back to prepare to edit them.
+ * After three failures the page also says to contact us (PRD A.3). A
+ * service_down because DeepSeek refused VNAS's key says so as its reason,
+ * and that an administrator checks it (#952 P0-9, b).
  */
 export function MakingFailed({ work }: { work: Project }) {
   const toast = useToast();
-  const { retry, starting } = useGenerate(work.id);
+  const { retry, prepare, starting } = useGenerate(work.id);
   const failure = work.failure;
-  const retriable = failure?.reason !== "too_few_assets";
   useEffect(() => {
-    if (!failure || !retriable || failure.retries < CONTACT_FROM) return;
+    if (!failure || failure.retries < CONTACT_FROM) return;
     if (tell(`makingFailed:${work.id}:${failure.retries}`)) toast(messages.tooManyRetries);
-  }, [work.id, failure, retriable, toast]);
+  }, [work.id, failure, toast]);
   return (
     <div className={styles.failed}>
       {failure && (
         <p className={styles.alert}>
-          {retriable
-            ? messages.makingFailed(
-                failure.cause ? messages.failureCauseReason[failure.cause] : messages.failure[failure.reason],
-              )
-            : messages.tooFewAssets}
+          {messages.makingFailed(
+            failure.cause ? messages.failureCauseReason[failure.cause] : messages.failure[failure.reason],
+          )}
         </p>
       )}
       {/* What mends it, where only an administrator can (#952 P0-9). */}
       {failure?.cause && <p className={styles.cause}>{messages.failureCause[failure.cause]}</p>}
-      {retriable && (
-        <div className={styles.actions}>
-          <button type="button" className={styles.primary} disabled={starting} onClick={() => void retry()}>
-            {messages.retry}
-          </button>
-        </div>
-      )}
+      <div className={styles.actions}>
+        <button type="button" className={styles.primary} disabled={starting} onClick={() => void retry()}>
+          {messages.retry}
+        </button>
+        <button type="button" className={styles.secondary} disabled={starting} onClick={() => void prepare()}>
+          {messages.backToPrepare}
+        </button>
+      </div>
     </div>
   );
 }

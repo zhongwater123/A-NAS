@@ -83,6 +83,7 @@ func (s *Store) EditVenusTimeline(ctx context.Context, owner, id string, base in
 		next := db.VenusTimelineRow{Revision: edited.Timeline.Revision, Timeline: string(encoded), Undo: row.Timeline}
 		answer := edited.Timeline.Answer(true, false)
 		answer.ChangedSlots, answer.UnfilledSlots = edited.Changed, edited.Unfilled
+		answer.DroppedAnchors = edited.DroppedAnchors
 		return next, answer, nil
 	})
 }
