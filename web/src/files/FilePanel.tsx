@@ -66,6 +66,16 @@ type StoppedPaste = {
 };
 type PasteClipboard = FileClipboard & { stops?: StoppedPaste[] };
 
+type StoppedRemoval = {
+  spaceID: string;
+  parentID: string;
+  confirmed: number;
+  unsent: number;
+  name: string;
+  reason: string;
+  listingWasReady: boolean;
+};
+
 interface FilePanelProps {
   userID: string;
   // A folder another window asked for; onIntentHandled hands it back once it is shown.
@@ -108,6 +118,7 @@ export function FilePanel({
     loadSpaces,
     reload,
     refreshVolume,
+    listingFresh,
   } = useFileListing();
   const [query, setQuery] = useState("");
   const [view, setView] = useState<FileView>("list");
@@ -134,6 +145,20 @@ export function FilePanel({
   const [contextMenu, setContextMenu] = useState<FileContextMenuState>();
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [stoppedRemoval, setStoppedRemoval] = useState<StoppedRemoval>();
+  const removalHere =
+    stoppedRemoval?.spaceID === spaceID && stoppedRemoval.parentID === parentID ? stoppedRemoval : undefined;
+  const removalReadReady = listingFresh && !loading;
+  // Selections made while the affected listing was stale are not a fresh
+  // choice, even if an item still appears after the read.
+  if (removalHere && removalHere.listingWasReady !== removalReadReady) {
+    setStoppedRemoval({ ...removalHere, listingWasReady: removalReadReady });
+    if (removalReadReady) {
+      setSelectedItemID("");
+      setSelectedItemIDs([]);
+      setPendingDelete(undefined);
+    }
+  }
   const managerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const dragDepth = useRef(0);
@@ -243,6 +268,7 @@ export function FilePanel({
   });
   // At a stopped destination, only the explicit continuation may send writes.
   const can = stoppedHere ? { ...available, paste: false } : available;
+  const canRemove = can.mutate && (!removalHere || removalReadReady);
   const canCreate = Boolean(spaceID) && !viewing && !activity;
   const canReorder = order.sortBy === "manual" && !normalizedQuery && !loading && !activity;
   const reorderPeers = selectedItem
@@ -535,21 +561,33 @@ export function FilePanel({
     }
   };
   const removeEntry = async () => {
-    if (!pendingDelete?.length) return;
+    if (!pendingDelete?.length || !canRemove) return;
+    const location = { spaceID: pendingDelete[0].spaceId, parentID: pendingDelete[0].parentId ?? "" };
+    let confirmed = 0;
     setActivity(`正在移动 ${pendingDelete.length} 个项目…`);
     try {
-      for (const entry of pendingDelete) await deleteFile(entry.id);
-      setPendingDelete(undefined);
-      setSelectedItemID("");
-      setSelectedItemIDs([]);
-      reload();
-      await refreshVolume();
+      for (const entry of pendingDelete) {
+        await deleteFile(entry.id);
+        confirmed++;
+      }
+      setStoppedRemoval((current) =>
+        current?.spaceID === location.spaceID && current.parentID === location.parentID ? undefined : current,
+      );
     } catch (caught) {
-      // The dialog goes, so the reason shows in the banner it covered. (A
-      // reload would clear the banner as soon as the listing succeeds.)
-      setPendingDelete(undefined);
-      setError(messageOf(caught));
+      // A refreshed directory is not a receipt: the failed request may
+      // already have moved this item. Never send the old batch again.
+      setStoppedRemoval({
+        ...location,
+        confirmed,
+        unsent: pendingDelete.length - confirmed - 1,
+        name: pendingDelete[confirmed].name,
+        reason: messageOf(caught),
+        listingWasReady: false,
+      });
     } finally {
+      setPendingDelete(undefined);
+      selectBox([]);
+      refreshAll();
       setActivity("");
     }
   };
@@ -565,7 +603,9 @@ export function FilePanel({
     },
     versions: () => setVersionsOf(selectedEntry),
     pin: togglePinned,
-    remove: () => setPendingDelete(can.entries),
+    remove: () => {
+      if (canRemove) setPendingDelete(can.entries);
+    },
   };
   // The list's keys do what the toolbar and the context menu do, as in a
   // computer's file manager (the trash takes the same Ctrl+A, Delete and Esc).
@@ -583,7 +623,7 @@ export function FilePanel({
     else if (command && key === "c" && can.mutate) commands.copy();
     else if (command && key === "x" && can.mutate) commands.cut();
     else if (command && key === "v" && can.paste) commands.paste();
-    else if ((key === "Delete" || (event.metaKey && key === "Backspace")) && can.mutate) commands.remove();
+    else if ((key === "Delete" || (event.metaKey && key === "Backspace")) && canRemove) commands.remove();
     else if (key === "F2" && can.rename) commands.rename();
     // The one item still selected, which a Ctrl click may have left apart from the last one clicked.
     else if (key === "Enter" && selectedItems.length === 1) openItem(selectedItems[0]);
@@ -641,6 +681,7 @@ export function FilePanel({
           commands={commands}
           canCreate={canCreate}
           onToggleCreate={() => setCreatingDirectory((value) => !value)}
+          canRemove={canRemove}
           order={order}
           onOrder={saveOrder}
           view={view}
@@ -699,6 +740,24 @@ export function FilePanel({
             <button disabled={!available.paste || loading} onClick={() => void pasteEntry(stoppedHere)}>
               继续剩余 {stoppedHere.remaining} 项
             </button>
+          </div>
+        )}
+
+        {removalHere && !viewing && (
+          <div className={`${styles.statusBanner} ${styles.error}`} role="alert" aria-label="移到回收站结果">
+            <CircleAlert />
+            <span>
+              {removalHere.confirmed
+                ? `已确认移到回收站 ${removalHere.confirmed} 项。`
+                : "尚未确认任何项目移到回收站。"}
+              “{removalHere.name}”的结果未确认：<span>{removalHere.reason}</span>。
+              {removalHere.unsent > 0 && `另有 ${removalHere.unsent} 项尚未发送。`}
+              {removalReadReady
+                ? "请核对当前列表，再重新选择要移到回收站的项目。"
+                : loading
+                  ? "正在刷新文件列表。"
+                  : "请先刷新文件列表，再核对并重新选择。"}
+            </span>
           </div>
         )}
 
@@ -791,6 +850,7 @@ export function FilePanel({
           commands={commands}
           canCreate={!viewing && !activity}
           canRefresh={Boolean(spaceID) && !loading}
+          canRemove={canRemove}
           onOpen={openItem}
           onDownload={download}
           onCreateDirectory={() => setCreatingDirectory(true)}
