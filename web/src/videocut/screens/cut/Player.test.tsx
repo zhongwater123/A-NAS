@@ -535,6 +535,38 @@ describe("the player (M6-1)", () => {
     expect(front()).toBe(original);
   });
 
+  it("does not seek a decoded frame at the same proxy time when changing shots", async () => {
+    const shots = fake.timeline(workId).shots;
+    shots[2].from = shots[0].from;
+    await openFilm();
+    const watched = front();
+    load(watched);
+    const seeks = watchTimes();
+
+    await showPart("主歌");
+    expect(front()).toBe(watched);
+    expect(seeks(watched)).toEqual([]);
+    expect(screen.queryByText(messages.pictureLoading)).toBeNull();
+  });
+
+  it("returns to the retained copy that shows the wanted frame, without a seek", () => {
+    const { player, videos, store, close } = previewPool(
+      [1, 1, 1, 1, 1],
+      [{ from: 0 }, { assetId: "asset-0", from: 0.5 }, {}, {}, { assetId: "asset-0", from: 0.5 }],
+    );
+    load(videos[player.getView().front]);
+    const ready = videos[player.getView().next];
+    load(ready);
+    store.set({ playhead: 2 });
+    const seeks = watchTimes();
+
+    store.set({ playhead: 4 });
+    expect(videos[player.getView().front]).toBe(ready);
+    expect(seeks(ready)).toEqual([]);
+    expect(player.getView().picture).toBe(true);
+    close();
+  });
+
   it("keeps a decoded foreground proxy through a quick paused return while it is still loading (#952)", () => {
     const { player, videos, store, close } = previewPool([1, 1, 2, 2]);
     const original = videos[player.getView().front];
@@ -751,6 +783,9 @@ describe("the player (M6-1)", () => {
   it("waits for another shot of the same video, and says it failed when its seek never ends (#919 review)", async () => {
     // The film's shots are all of one video (a.mp4): 主歌's first shot has
     // the address the picture in front has, at another time.
+    const shot = fake.timeline(workId).shots[2];
+    shot.from = 1.25;
+    shot.to = 3.25;
     await openFilm(400);
     for (const picture of pictures()) load(picture);
     // As Chromium does: setting currentTime drops readyState to
@@ -770,7 +805,7 @@ describe("the player (M6-1)", () => {
     // The frame on screen is the shot before's: 加载中, then after the wait it failed.
     await showPart("主歌");
     expect(front().getAttribute("src")).toBe(address);
-    expect(front().currentTime).toBe(fake.timeline(workId).shots[2].from);
+    expect(front().currentTime).toBe(shot.from);
     expect(within(player).getByText(messages.pictureLoading)).toBeInTheDocument();
     expect(await within(player).findByText(messages.pictureFailed)).toBeInTheDocument();
 

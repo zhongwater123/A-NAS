@@ -658,9 +658,6 @@ export class FilmPlayer {
     picture.framed = false;
     picture.prefetched = false;
     picture.retried = undefined;
-    // A src set in the current task can still have NETWORK_EMPTY until
-    // resource selection runs. Clear that pending source as well.
-    if (picture.element.networkState === HTMLMediaElement.NETWORK_EMPTY) picture.element.removeAttribute("src");
     releaseMedia(picture.element);
   }
 
@@ -703,8 +700,10 @@ export class FilmPlayer {
     }
     if (moved || picture.shot !== key) picture.framed = false;
     // Waiting for this shot at its in point already (the next shot behind,
-    // laid again on a jump within this one): no seek.
-    const waiting = !moved && picture.shot === key && Math.abs(element.currentTime - at) <= SAME;
+    // laid again on a jump within this one), or showing the frame wanted
+    // for another shot of the same video at the same time: no seek, which
+    // would only drop the frame on screen until seeked.
+    const waiting = !moved && Math.abs(element.currentTime - at) <= SAME && (picture.shot === key || hasFrame(picture));
     picture.shot = key;
     picture.part = shot.part;
     element.defaultPlaybackRate = rateOf(shot);
