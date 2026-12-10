@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { coarsePointer, installTouchInput } from "../lib/touch";
@@ -368,6 +369,112 @@ describe("file manager", () => {
     expect(screen.getByRole("heading", { name: "笔记.txt" })).toBeTruthy();
   });
 
+  it("uses the remaining selected file for preview, history and the rename dialog", async () => {
+    const first = entry("A.txt", { spaceId: ownSpace.id });
+    const anchor = entry("B.txt", { spaceId: ownSpace.id });
+    const writes = fileWrites();
+    const previews: string[] = [];
+    const histories: string[] = [];
+    serve({ spaces: [ownSpace], entries: [first, anchor] });
+    server.use(
+      ...writes.handlers,
+      http.get("/api/v1/files/{fileId}/content", ({ params, response }) => {
+        previews.push(params.fileId);
+        return response.untyped(HttpResponse.text(`合成预览：${params.fileId}`));
+      }),
+      http.get("/api/v1/files/{fileId}/versions", ({ params, response }) => {
+        histories.push(params.fileId);
+        const file = params.fileId === first.id ? first : anchor;
+        return response(200).json({ path: file.name, name: file.name, kind: "file", inSpace: true, versions: [] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    const a = await screen.findByRole("row", { name: /A\.txt/ });
+    const b = screen.getByRole("row", { name: /B\.txt/ });
+    const inspector = within(screen.getByRole("complementary", { name: "详细信息" }));
+    await user.click(a);
+    expect(await inspector.findByText("合成预览：file:A.txt")).toBeVisible();
+    await user.keyboard("{Control>}");
+    await user.click(b);
+    await user.click(b);
+    await user.keyboard("{/Control}");
+    expect(a).toHaveAttribute("aria-selected", "true");
+    expect(b).toHaveAttribute("aria-selected", "false");
+    expect(inspector.getByRole("heading", { name: "A.txt" })).toBeVisible();
+    expect(await inspector.findByText("合成预览：file:A.txt")).toBeVisible();
+    expect(previews.every((id) => id === first.id)).toBe(true);
+
+    await user.keyboard("{F2}");
+    const rename = screen.getByRole("form", { name: "重命名 A.txt" });
+    await user.click(within(rename).getByRole("button", { name: "取消" }));
+    expect(writes.moves).toEqual([]);
+
+    await user.click(inspector.getByRole("button", { name: "历史版本" }));
+    await screen.findByRole("dialog", { name: "历史版本" });
+    await waitFor(() => expect(histories).toEqual([first.id]));
+  });
+
+  it("keeps the deselected range anchor without showing it as the selected item", async () => {
+    serve({
+      spaces: [ownSpace],
+      entries: ["A.txt", "B.txt", "C.txt"].map((name) => entry(name, { spaceId: ownSpace.id })),
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    const row = (name: string) => screen.getByRole("row", { name: new RegExp(name) });
+    const inspector = within(screen.getByRole("complementary", { name: "详细信息" }));
+    await user.click(await screen.findByRole("row", { name: /A\.txt/ }));
+    await user.keyboard("{Meta>}");
+    await user.click(row("B.txt"));
+    await user.click(row("B.txt"));
+    await user.keyboard("{/Meta}");
+
+    const query = screen.getByLabelText("搜索当前目录");
+    await user.type(query, "B.txt");
+    expect(row("B.txt")).toHaveAttribute("aria-selected", "false");
+    expect(inspector.getByText("选择一个项目")).toBeVisible();
+    await user.clear(query);
+    expect(row("A.txt")).toHaveAttribute("aria-selected", "true");
+    expect(row("B.txt")).toHaveAttribute("aria-selected", "false");
+    expect(inspector.getByRole("heading", { name: "A.txt" })).toBeVisible();
+
+    await user.keyboard("{Shift>}");
+    await user.click(row("C.txt"));
+    await user.keyboard("{/Shift}");
+    expect(row("A.txt")).toHaveAttribute("aria-selected", "false");
+    expect(row("B.txt")).toHaveAttribute("aria-selected", "true");
+    expect(row("C.txt")).toHaveAttribute("aria-selected", "true");
+    expect(inspector.getByText("已选择 2 个项目")).toBeVisible();
+  });
+
+  it("manually moves the remaining selected item, not the deselected anchor", async () => {
+    serve({
+      spaces: [sharedSpace],
+      entries: ["A.txt", "B.txt", "C.txt"].map((name) => entry(name, { spaceId: sharedSpace.id })),
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    const a = await screen.findByRole("row", { name: /A\.txt/ });
+    const c = screen.getByRole("row", { name: /C\.txt/ });
+    await user.selectOptions(screen.getByLabelText("排序方式"), "manual");
+    await user.click(a);
+    await user.keyboard("{Control>}");
+    await user.click(c);
+    await user.click(c);
+    await user.keyboard("{/Control}");
+    expect(a).toHaveAttribute("aria-selected", "true");
+    expect(c).toHaveAttribute("aria-selected", "false");
+    const down = screen.getByRole("button", { name: "下移所选项目" });
+    expect(down).toBeEnabled();
+    await user.click(down);
+    expect(screen.getAllByRole("row").flatMap((row) => row.dataset.fileItem ?? [])).toEqual([
+      "file:B.txt",
+      "file:A.txt",
+      "file:C.txt",
+    ]);
+  });
+
   it("previews images and PDFs in place on double click and keeps download a separate action", async () => {
     const entries = [
       entry("beach.jpg", { id: "file:beach", spaceId: ownSpace.id, sizeBytes: 20 * 1024 ** 2 }),
@@ -481,6 +588,7 @@ describe("file manager", () => {
           0,
         ),
       );
+      expect(within(screen.getByRole("complementary", { name: "详细信息" })).getByText("选择一个项目")).toBeVisible();
       await user.pointer({ keys: "[TouchA]", target: row("beach.jpg") });
       expect(await screen.findByRole("dialog", { name: "预览 beach.jpg" })).toBeTruthy();
     } finally {
