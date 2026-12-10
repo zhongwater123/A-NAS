@@ -4,6 +4,7 @@ import { type ReactElement, StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadTaskNotices, resetTaskNotices } from "../assistant/taskNotices";
+import { finishExitAnimation } from "../test/animation";
 import { http, server } from "../test/server";
 import { Companion } from "./Companion";
 import { resetCompanionCommands, runCompanionCommand, stopTurnCommands } from "./commands";
@@ -1390,12 +1391,16 @@ describe("what VNAS asks of the companion", () => {
       serve([IDLE]);
       const { pet } = await mount();
       fireEvent.contextMenu(pet);
-      fireEvent.keyDown(screen.getByRole("menuitem", { name: "让她安静" }), { key: "Escape" });
+      const firstMenu = screen.getByRole("menu");
+      fireEvent.keyDown(within(firstMenu).getByRole("menuitem", { name: "让她安静" }), { key: "Escape" });
+      finishExitAnimation(firstMenu);
       expect(screen.queryByRole("menu")).toBeNull();
       fireEvent.contextMenu(pet);
       // Radix listens for a press elsewhere from the next task on.
       await settle();
+      const reopenedMenu = screen.getByRole("menu");
       fireEvent.pointerDown(document.body);
+      finishExitAnimation(reopenedMenu);
       expect(screen.queryByRole("menu")).toBeNull();
       expect(companionMode()).toBe("normal");
     });
@@ -1418,6 +1423,7 @@ describe("what VNAS asks of the companion", () => {
       expect(fireEvent.keyDown(quiet, { key: "Tab" })).toBe(false);
       expect(screen.getByRole("menu")).toBeInTheDocument();
       fireEvent.keyDown(quiet, { key: "Enter" });
+      finishExitAnimation(menu);
       expect(screen.queryByRole("menu")).toBeNull();
       expect(companionMode()).toBe("quiet");
       // Closed by a choice: the focus is back on her.
@@ -1462,13 +1468,15 @@ describe("what VNAS asks of the companion", () => {
       serve([IDLE, "工作状态-原地踱步张望"]);
       const { pet } = await mount();
       fireEvent.contextMenu(pet);
-      const hide = screen.getByRole("menuitem", { name: "隐藏伙伴" });
+      const menu = screen.getByRole("menu");
+      const hide = within(menu).getByRole("menuitem", { name: "隐藏伙伴" });
       hide.focus();
       // The card renders again with a turn of VNAS's.
       act(() => startTurn("live0001"));
       await settle();
       expect(hide).toHaveFocus();
       fireEvent.keyDown(hide, { key: "Escape" });
+      finishExitAnimation(menu);
       expect(screen.queryByRole("menu")).toBeNull();
       expect(pet).toHaveFocus();
       // The menu's Esc, not hers as well: she does not go quiet.
@@ -2458,6 +2466,181 @@ describe("walking, throwing and resting", () => {
     expect(queue.size).toBe(0);
     await waitFor(() => expect(saved()?.rx ?? 0).toBeLessThan(0.6));
     expect((saved()?.rx ?? 0) * window.innerWidth - 120).toBeCloseTo(Number.parseFloat(root.style.left));
+  });
+
+  describe("behind a phone's window", () => {
+    // Where the member last saw it, as the page keeps it.
+    const at = (root: HTMLElement) => Number.parseFloat(root.style.left);
+    /** A window shown or gone, once the companion has seen it (it watches the desktop's marks). */
+    const behind = async (root: HTMLElement, shown: boolean) => {
+      phoneWindow(shown);
+      await waitFor(() => expect(root.closest("[inert]") !== null).toBe(shown));
+    };
+
+    it("keeps the VNAS playback receipt when the window goes before its first frame", async () => {
+      const wave = "点击回应-元气挥手";
+      serve([IDLE, "螃蟹走路", wave]);
+      const { root, videos } = await mount(onPhone);
+      write("position", { x: 0.6, y: 0.8, mode: "instant" });
+      await waitFor(() => expect(root.style.left).toBe(left(0.6)));
+      const roll = vi.spyOn(Math, "random").mockReturnValue(0.975);
+      fireEvent(front(videos), new Event("ended"));
+      await plays("螃蟹走路");
+      await ready(videos);
+      await behind(root, true);
+
+      const record = companionPlayback.create("main", wave);
+      write("anim", { name: wave, playbackId: record.playbackId });
+      await plays(wave);
+      roll.mockReturnValue(0.1);
+      await behind(root, false);
+      await ready(videos);
+      await waitFor(() => expect(companionPlayback.get(record.playbackId)?.status).toBe("playing"));
+      fireEvent(front(videos), new Event("ended"));
+      await waitFor(() => expect(companionPlayback.get(record.playbackId)?.status).toBe("ended"));
+    });
+
+    it("finishes waking behind the window and accepts the next work stage", async () => {
+      const sleep = { start: "睡觉-开始", loop: "睡觉-循环", end: "睡觉-起来" };
+      serve([IDLE, sleep.start, sleep.loop, sleep.end, "写代码"]);
+      const { root, videos } = await mount(onPhone);
+      act(() => void companionSleep.enter("main", sleep));
+      await plays(sleep.start);
+      await ready(videos);
+      fireEvent(front(videos), new Event("ended"));
+      await plays(sleep.loop);
+      await ready(videos);
+      act(() => void companionSleep.wake("main"));
+      await plays(sleep.end);
+      await ready(videos);
+      const waking = front(videos);
+      const pause = vi.mocked(HTMLMediaElement.prototype.pause);
+      pause.mockClear();
+      await behind(root, true);
+      expect(pause.mock.contexts).not.toContain(waking);
+      fireEvent(waking, new Event("ended"));
+      act(() => {
+        startTurn("live0001");
+        reportEvent("live0001", "tool.start", { name: "terminal", tool_id: "c1", args: { command: "ls" } });
+      });
+      await plays("写代码");
+    });
+
+    it("lets a broadcast finish behind the window without starting an idle clip", async () => {
+      const whisper = "碎碎念-擦桌碎碎念";
+      serve([IDLE, whisper]);
+      const { root, videos } = await mount(onPhone);
+      write("say", { text: "好了", anim: true });
+      await plays(whisper);
+      await ready(videos);
+      const speaking = front(videos);
+      const pause = vi.mocked(HTMLMediaElement.prototype.pause);
+      pause.mockClear();
+      await behind(root, true);
+      expect(pause.mock.contexts).not.toContain(speaking);
+      fetched = [];
+      fireEvent(speaking, new Event("ended"));
+      await settle();
+      expect(fetched).toEqual([]);
+    });
+
+    it("stops its walk where it got to, rolls nothing, and goes on from there when the window goes", async () => {
+      serve([IDLE, "螃蟹走路"]);
+      const { root, videos } = await mount(onPhone);
+      write("position", { x: 0.6, y: 0.8, mode: "instant" });
+      await waitFor(() => expect(root.style.left).toBe(left(0.6)));
+      const roll = vi.spyOn(Math, "random").mockReturnValue(0.975);
+      act(() => fireEvent(front(videos), new Event("ended")));
+      await plays("螃蟹走路");
+      await ready(videos);
+      Object.defineProperty(front(videos), "currentTime", { configurable: true, value: 5 });
+      frames(3);
+      expect(queue.size).toBe(1);
+      const pause = vi.mocked(HTMLMediaElement.prototype.pause);
+      pause.mockClear();
+      await behind(root, true);
+      // The walk's clip stops on its frame, and no frame loop goes on (what is left looks under her once).
+      expect(pause.mock.contexts).toContain(front(videos));
+      const stopped = at(root);
+      frames(3);
+      expect(queue.size).toBe(0);
+      expect(at(root)).toBe(stopped);
+      await waitFor(() => expect((saved()?.rx ?? 0) * window.innerWidth - 120).toBeCloseTo(stopped));
+      // A clip's end rolls nothing: no random clip, turn or walk.
+      roll.mockClear();
+      fetched = [];
+      act(() => fireEvent(front(videos), new Event("ended")));
+      await settle();
+      expect(roll).not.toHaveBeenCalled();
+      expect(fetched).toEqual([]);
+      frames(3);
+      expect(at(root)).toBe(stopped);
+      // The window goes: the pet is where it was, and its chain goes on (an idle clip this time).
+      roll.mockReturnValue(0.1);
+      await behind(root, false);
+      expect(at(root)).toBe(stopped);
+      await plays(IDLE);
+      expect(roll).toHaveBeenCalled();
+    });
+
+    it("stops its own clip on its frame, and plays it on when the window goes", async () => {
+      serve([IDLE]);
+      const { root, videos } = await mount(onPhone);
+      const pause = vi.mocked(HTMLMediaElement.prototype.pause);
+      const play = vi.mocked(HTMLMediaElement.prototype.play);
+      pause.mockClear();
+      await behind(root, true);
+      expect(pause.mock.contexts).toContain(front(videos));
+      fetched = [];
+      play.mockClear();
+      await behind(root, false);
+      expect(play.mock.contexts).toContain(front(videos));
+      await settle();
+      expect(fetched).toEqual([]);
+    });
+
+    it("plays what VNAS asks for, but no idle clip after it until the window goes", async () => {
+      const WAVE = "点击回应-元气挥手";
+      serve([IDLE, WAVE]);
+      const { root, videos } = await mount(onPhone);
+      await behind(root, true);
+      const play = vi.mocked(HTMLMediaElement.prototype.play);
+      play.mockClear();
+      fetched = [];
+      write("anim", { name: WAVE });
+      await plays(WAVE);
+      await ready(videos);
+      // The command's clip starts as ever: a pause would have held it back.
+      await waitFor(() => expect(play.mock.contexts).toContain(front(videos)));
+      fetched = [];
+      const roll = vi.spyOn(Math, "random").mockReturnValue(0.1);
+      act(() => fireEvent(front(videos), new Event("ended")));
+      await settle();
+      expect(fetched).toEqual([]);
+      expect(roll).not.toHaveBeenCalled();
+      await behind(root, false);
+      await plays(IDLE);
+    });
+
+    it("goes on with nothing of its own when a rest ends behind the window", async () => {
+      serve([IDLE]);
+      const { root, videos } = await mount(onPhone);
+      await behind(root, true);
+      const play = vi.mocked(HTMLMediaElement.prototype.play);
+      vi.useFakeTimers({ shouldClearNativeTimers: true });
+      fireEvent.keyDown(window, { key: "a" });
+      act(() => vi.advanceTimersByTime(60_000));
+      vi.useRealTimers();
+      // The member works in the window: the rest ends, but the pet stays on its frame and picks no clip.
+      play.mockClear();
+      fetched = [];
+      fireEvent.keyDown(window, { key: "a" });
+      await settle();
+      expect(play.mock.contexts).not.toContain(front(videos));
+      expect(fetched).toEqual([]);
+      await behind(root, false);
+      await plays(IDLE);
+    });
   });
 
   it("flies when VNAS throws it, holds the flight while the page is hidden, and lands within the page", async () => {

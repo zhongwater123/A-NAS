@@ -31,6 +31,7 @@ const (
 	ProblemUnreachable  = systemupdate.ProblemUnreachable
 	ProblemSignature    = systemupdate.ProblemSignature
 	ProblemDiskSpace    = systemupdate.ProblemDiskSpace
+	ProblemCandidate    = systemupdate.ProblemCandidate
 	ProblemDownload     = systemupdate.ProblemDownload
 	ProblemInstall      = systemupdate.ProblemInstall
 	ProblemCheck        = systemupdate.ProblemCheck

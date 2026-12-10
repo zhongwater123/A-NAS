@@ -13,6 +13,7 @@ import {
   libraryName,
   libraryOf,
   liveVideoHint,
+  locationRemovedHint,
   messageOf,
   ownLibrary,
   sharedLibrary,
@@ -165,6 +166,7 @@ export function PhotoDetails({ asset, details, caller, actions, onChanged }: Pro
           {current.alsoKeptBy.join("、")} 也保存了这{video ? "段视频" : "张照片"}。
         </p>
       ) : null}
+      {current.locationRemoved && <p className={styles.phDetailsHint}>{locationRemovedHint}</p>}
       {current.liveVideoMissing && (
         <section className={styles.phDetailsLive} aria-label="实况照片">
           <p>

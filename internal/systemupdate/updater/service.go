@@ -92,7 +92,7 @@ func (s *Service) Run(ctx context.Context, request Request) error {
 	case RequestTick:
 		err = s.tick(ctx, &state)
 	case RequestCheck:
-		err = s.check(ctx, &state, true)
+		s.check(ctx, &state, request)
 	case RequestDownload:
 		err = s.download(ctx, &state)
 	case RequestInstall:
@@ -125,14 +125,12 @@ func (s *Service) tick(ctx context.Context, state *State) error {
 	if state.Phase.Busy() {
 		return nil
 	}
-	pushed, err := s.syncStaging(state)
+	pushed, err := s.syncStaging(state, ByAutomatic)
 	if err != nil {
 		return nil // recorded in the state; the next tick tries again
 	}
 	if pushed || s.now().Sub(state.CheckedAt) >= checkInterval || state.Phase == PhaseCheckFailed {
-		if err := s.check(ctx, state, false); err != nil {
-			return err
-		}
+		s.check(ctx, state, Request{Kind: RequestTick, By: ByAutomatic})
 	}
 	if state.Phase == PhaseAvailable && state.Settings.AutoDownload {
 		return s.download(ctx, state)
@@ -142,7 +140,7 @@ func (s *Service) tick(ctx context.Context, state *State) error {
 
 // syncStaging copies a push into the local source, and reports whether it
 // brought a file. No staging directory, or none pushed yet, is no push.
-func (s *Service) syncStaging(state *State) (bool, error) {
+func (s *Service) syncStaging(state *State, by string) (bool, error) {
 	if s.Staging == "" {
 		return false, nil
 	}
@@ -172,9 +170,9 @@ func (s *Service) syncStaging(state *State) (bool, error) {
 			// A push not taken leaves the local source as the last check
 			// read it, so the version that check found still stands; the
 			// push's problem is in the records.
-			s.recordCheckFailed(state, problem)
+			s.recordCheckFailed(state, by, problem)
 		} else {
-			s.checkFailed(state, problem)
+			s.checkFailed(state, by, problem)
 		}
 		return false, err
 	}
@@ -191,21 +189,21 @@ func (e *spaceError) Error() string {
 // checkFailed leaves the problem a check met in the state and records it,
 // once: a source that stays unreachable is one record, not one an hour. A
 // rollback stays on the page; the failed check is in the records.
-func (s *Service) checkFailed(state *State, problem *Problem) {
+func (s *Service) checkFailed(state *State, by string, problem *Problem) {
 	if state.Phase != PhaseRolledBack {
 		state.Phase, state.Problem = PhaseCheckFailed, problem
 	}
-	s.recordCheckFailed(state, problem)
+	s.recordCheckFailed(state, by, problem)
 }
 
 // recordCheckFailed records a new check failure even when its category
 // matches the last one or a successful check fell between the two.
-func (s *Service) recordCheckFailed(state *State, problem *Problem) {
+func (s *Service) recordCheckFailed(state *State, by string, problem *Problem) {
 	if state.LastCheckProblem != nil && *state.LastCheckProblem == *problem {
 		return
 	}
 	state.LastCheckProblem = problem
-	state.Record(Record{At: s.now(), Kind: RecordCheckFailed, By: ByAutomatic, Problem: problem})
+	state.Record(Record{At: s.now(), Kind: RecordCheckFailed, By: by, Problem: problem})
 }
 
 // A newer candidate replaces an ordinary rollback warning. A rollback that
@@ -221,37 +219,44 @@ func keepRollbackWarning(ctx context.Context, state *State, newer bool, health f
 }
 
 // check reads the source's signed index and finds the candidate.
-func (s *Service) check(ctx context.Context, state *State, takePush bool) error {
+func (s *Service) check(ctx context.Context, state *State, request Request) {
 	if state.Phase.Busy() {
-		return nil
+		return
 	}
-	if takePush {
-		if _, err := s.syncStaging(state); err != nil {
+	if request.Kind == RequestCheck {
+		if _, err := s.syncStaging(state, request.By); err != nil {
 			state.CheckedAt = s.now()
-			return nil
+			return
 		}
 	}
 	state.CheckedAt = s.now()
 	current := s.installedVersion(ctx, "a-nas")
 	if current == "" {
-		s.checkFailed(state, &Problem{Code: ProblemNotInstalled, Detail: "a-nas is not installed with apt"})
-		return nil
+		s.checkFailed(state, request.By, &Problem{Code: ProblemNotInstalled, Detail: "a-nas is not installed with apt"})
+		return
 	}
 	state.Current = current
 	state.Suites = s.suites()
 	output, err := s.Commands.Run(ctx, "apt-get", "update", "-o", "Dir::Etc::sourcelist="+s.Sources,
 		"-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0", "-o", "APT::Update::Error-Mode=any")
 	if problem := updateProblem(output, err); problem != nil {
-		s.checkFailed(state, problem)
-		return nil
+		s.checkFailed(state, request.By, problem)
+		return
 	}
-	// The page offers to go back only while the source still has the version.
-	if state.Previous != "" && !s.available(ctx, state.Previous) {
-		state.Previous = ""
+	// Forget the rollback target only on a successful lookup. A failed read
+	// says nothing about it and must not prevent planning a newer release.
+	var previousErr error
+	if state.Previous != "" {
+		var available bool
+		available, previousErr = s.packageAvailable(ctx, "a-nas", state.Previous)
+		if previousErr == nil && !available {
+			state.Previous = ""
+		}
 	}
 	candidate, err := s.candidate(ctx)
 	if err != nil {
-		return err
+		s.checkFailed(state, request.By, &Problem{Code: ProblemCandidate, Detail: err.Error()})
+		return
 	}
 	newer := false
 	if candidate != "" && !slices.Contains(state.Rejected, candidate) {
@@ -259,19 +264,22 @@ func (s *Service) check(ctx context.Context, state *State, takePush bool) error 
 	}
 	keepWarning := keepRollbackWarning(ctx, state, newer, s.checkInstalled)
 	if !newer || keepWarning {
-		state.LastCheckProblem = nil
 		state.Candidate, state.DownloadBytes, state.DownloadedBytes = "", 0, 0
+		if previousErr != nil {
+			s.checkFailed(state, request.By, &Problem{Code: ProblemCandidate, Detail: previousErr.Error()})
+			return
+		}
+		state.LastCheckProblem = nil
 		if !keepWarning {
 			state.Phase, state.Problem = PhaseUpToDate, nil
 		}
-		return nil
+		return
 	}
 	if problem := s.offerCandidate(ctx, state, candidate); problem != nil {
-		s.checkFailed(state, problem)
+		s.checkFailed(state, request.By, problem)
 	} else {
 		state.LastCheckProblem = nil
 	}
-	return nil
 }
 
 // offerCandidate re-evaluates the download from apt's existing package lists
@@ -425,23 +433,19 @@ func (s *Service) candidate(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// available reports whether the source still has a version of a-nas.
-func (s *Service) available(ctx context.Context, version string) bool {
-	return s.packageAvailable(ctx, "a-nas", version)
-}
-
-func (s *Service) packageAvailable(ctx context.Context, name, version string) bool {
+// packageAvailable reports whether a successful lookup found a package version.
+func (s *Service) packageAvailable(ctx context.Context, name, version string) (bool, error) {
 	output, err := s.Commands.Run(ctx, "apt-cache", "madison", name)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("read availability of %s %s: %w: %s", name, version, err, lastLines(string(output), 3))
 	}
 	for line := range strings.Lines(string(output)) {
 		fields := strings.Split(line, "|")
 		if len(fields) >= 2 && strings.TrimSpace(fields[1]) == version {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // A release that suggests its radio package must publish the matching build.
@@ -461,7 +465,8 @@ func (s *Service) updatesHotspotRadio(ctx context.Context, version string) bool 
 			return true
 		}
 	}
-	return s.packageAvailable(ctx, hotspotRadio, version)
+	available, _ := s.packageAvailable(ctx, hotspotRadio, version)
+	return available
 }
 
 // newer reports whether a is a later Debian version than b.
@@ -791,7 +796,12 @@ func (s *Service) revert(ctx context.Context, state *State, by string) error {
 	if state.Phase.Busy() || state.Previous == "" {
 		return nil
 	}
-	if !s.available(ctx, state.Previous) {
+	available, err := s.packageAvailable(ctx, "a-nas", state.Previous)
+	if err != nil {
+		// No revert started; report the failure without writing an install outcome.
+		return fmt.Errorf("cannot start the revert: %w", err)
+	}
+	if !available {
 		state.Previous = ""
 		return nil
 	}
@@ -881,7 +891,7 @@ func (s *Service) replanAfterRevert(ctx context.Context, state *State) {
 	candidate := state.RevertReplan
 	state.RevertReplan = ""
 	if problem := s.offerCandidate(ctx, state, candidate); problem != nil {
-		s.checkFailed(state, problem)
+		s.checkFailed(state, ByAutomatic, problem)
 	}
 }
 
