@@ -57,6 +57,48 @@ describe("调整入点 (M7-2)", () => {
     await waitFor(() => expect(shotIn(2)?.from).toBe(1.1));
   });
 
+  // #952 P2-5: each key was an edit, and keys pressed while one was
+  // answered were lost: five → moved 0.2 s in two edits.
+  it("makes keys pressed one after another one edit, and loses none pressed while it is answered", async () => {
+    const posted: unknown[] = [];
+    let release = (): void => undefined;
+    let hold = false;
+    server.use(
+      anyRequest.post(
+        `${window.location.origin}/api/v1/videocut/projects/:projectId/timeline/edits`,
+        async ({ request }) => {
+          posted.push(await request.clone().json());
+          if (hold) await new Promise<void>((resolve) => (release = resolve));
+          return undefined;
+        },
+      ),
+    );
+    const panel = await openShot(2);
+    const slider = within(panel).getByRole("slider", { name: messages.inPoint });
+    slider.focus();
+    await userEvent.keyboard("{ArrowRight}".repeat(5));
+    expect(slider).toHaveAttribute("aria-valuenow", "0.5");
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.5));
+    expect(posted).toHaveLength(1);
+    await waitFor(() => expect(slider).toHaveAttribute("tabindex", "0"));
+
+    // Three more while the next edit is answered: none lost.
+    hold = true;
+    await userEvent.keyboard("{ArrowRight}");
+    await waitFor(() => expect(slider).toHaveAttribute("tabindex", "-1"));
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
+    expect(slider).toHaveAttribute("aria-valuenow", "0.9");
+    hold = false;
+    release();
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.9));
+    expect(posted).toHaveLength(3);
+    await waitFor(() => expect(slider).toHaveAttribute("aria-valuenow", "0.9"));
+    // One undo takes back the keys' last edit.
+    await waitFor(() => expect(screen.getByRole("button", { name: messages.undo })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: messages.undo }));
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.6));
+  });
+
   it("keeps the window where it was let go until the server answers (review round 1)", async () => {
     let release = (): void => undefined;
     const held = new Promise<void>((resolve) => {
@@ -74,8 +116,8 @@ describe("调整入点 (M7-2)", () => {
     await userEvent.keyboard("{End}");
     // While the edit is answered, the window stays at the end, not back at 0.
     expect(slider).toHaveAttribute("aria-valuenow", "10");
-    // It keeps the focus, greyed (#925 review).
-    expect(slider).toHaveAttribute("tabindex", "-1");
+    // It keeps the focus, greyed once the keys rest and the edit is sent (#925 review).
+    await waitFor(() => expect(slider).toHaveAttribute("tabindex", "-1"));
     expect(slider).toHaveFocus();
     // A click on the locked bar neither moves it nor puts it back (#925 review).
     fireEvent.pointerDown(bar, { button: 0, clientX: 30, pointerId: 1 });

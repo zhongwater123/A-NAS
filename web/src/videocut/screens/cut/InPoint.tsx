@@ -5,7 +5,10 @@
 // setInPoint), and the preview plays again from the shot's start. A press on
 // the window let go without moving changes nothing. The keys move it a tenth
 // of a second, with Shift or PageUp/PageDown a second; Home and End go to
-// the ends. A video shorter than its slot is slowed to fill it: the window
+// the ends. Keys pressed one after another make one edit, sent once they
+// pause for KEY_SETTLE, and keys pressed while it is answered move on from
+// there (#952 P2-5: five presses moved 0.2 s in two edits, the bar being
+// greyed, and its keys ignored, while each was answered). A video shorter than its slot is slowed to fill it: the window
 // fills the bar and does not move (PRD 3.1). An in point moved says nothing
 // (PRD A.3, the prototype's moveIn).
 //
@@ -13,7 +16,15 @@
 // within the track, its centre moving by the track less its own width, so a
 // window as wide as the slot starts at from / source of the bar.
 import { Slider } from "radix-ui";
-import { type CSSProperties, type PointerEvent, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 
 import type { Shot } from "../../api/client";
 import { useEditor } from "../../app/editor";
@@ -34,6 +45,22 @@ const STEP = 0.1;
 // the in point by up to the slot and commit it (#925 review).
 const DEAD_ZONE = 3;
 
+// How long the keys rest before their move is sent: well within the second
+// the preview has to follow an in point (spec 验收).
+export const KEY_SETTLE = 300;
+
+// The moves of the keys radix's slider has, in steps: radix ignores them
+// while the bar is greyed, so they are taken here while this bar's own edit
+// is answered.
+const KEY_STEPS: Record<string, number> = {
+  ArrowRight: 1,
+  ArrowUp: 1,
+  ArrowLeft: -1,
+  ArrowDown: -1,
+  PageUp: 10,
+  PageDown: -10,
+};
+
 export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
   const editor = useEditor(workId);
   const locked = useActionLock();
@@ -50,19 +77,75 @@ export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
   // A video no longer than the slot leaves the window nowhere to go.
   const full = latest <= 0;
 
+  // The keys' move not yet sent, of the slot it was made on; whether the
+  // move a key made is the slider's commit to come; whether a move of the
+  // keys is being answered.
+  const pending = useRef<{ slot: number; to: number } | null>(null);
+  const keyed = useRef(false);
+  const sending = useRef(false);
+  const settle = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  // send makes the keys' move the shot's; keys pressed meanwhile are sent
+  // once they rest in turn. The window stays where the keys left it until
+  // then, and follows the timeline after the last.
+  const send = async () => {
+    clearTimeout(settle.current);
+    const move = pending.current;
+    if (!move || sending.current) return;
+    pending.current = null;
+    sending.current = true;
+    await editor.setInPoint(move.slot, move.to);
+    sending.current = false;
+    if (pending.current) settle.current = setTimeout(() => void send(), KEY_SETTLE);
+    else setDraft(null);
+  };
+  const keep = (to: number) => {
+    setDraft(to);
+    pending.current = { slot: shot.slot, to };
+    clearTimeout(settle.current);
+    settle.current = setTimeout(() => void send(), KEY_SETTLE);
+  };
+  // A move left unsent when another shot is shown, or the panel goes, is
+  // sent then, to the shot it was made on.
+  const flush = useEffectEvent(() => void send());
+  useEffect(() => () => flush(), [shot.slot]);
+
   // The window stays where it was let go until the answer comes, then
   // follows the timeline (as it moved, or back, if refused). The slider
-  // commits only a value other than the one it was pressed at.
+  // commits only a value other than the one it was pressed at; a key's
+  // commit waits for the keys to rest.
   const commit = async ([to]: number[]) => {
+    if (keyed.current) {
+      keyed.current = false;
+      return keep(to);
+    }
+    pending.current = null;
+    clearTimeout(settle.current);
     setDraft(to);
     await editor.setInPoint(shot.slot, to);
     setDraft(null);
+  };
+
+  // A key: radix commits its move right after this. While this bar's own
+  // move is answered radix ignores the keys (the bar is greyed): the move is
+  // taken here, from where the window is.
+  const keyDown = (event: KeyboardEvent) => {
+    keyed.current = true;
+    if (!locked || !sending.current) return;
+    const steps = KEY_STEPS[event.key];
+    const by = steps === undefined ? undefined : steps * STEP * (event.shiftKey && Math.abs(steps) === 1 ? 10 : 1);
+    const to = event.key === "Home" ? 0 : event.key === "End" ? latest : by === undefined ? undefined : from + by;
+    if (to === undefined) return;
+    event.preventDefault();
+    // Snapped to the tenths, then kept within the bar, as radix does.
+    keep(Math.min(latest, Math.max(0, Number((Math.round(to / STEP) * STEP).toFixed(1)))));
   };
 
   // radix moves the thumb for any button: only the main one moves it here
   // (a right press opens the menu). A press while an edit is answered is
   // radix's to ignore and not one to be let go.
   const pressed = (event: PointerEvent) => {
+    keyed.current = false;
     if (event.button !== 0) return event.preventDefault();
     if (!locked) press.current = { x: event.clientX, dragging: false };
   };
@@ -104,6 +187,7 @@ export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
           disabled={locked}
           onValueChange={([to]) => setDraft(to)}
           onValueCommit={(value) => void commit(value)}
+          onKeyDown={keyDown}
           onPointerDown={pressed}
           onPointerMove={moved}
           onPointerUp={released}
