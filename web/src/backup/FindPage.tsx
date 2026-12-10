@@ -391,13 +391,16 @@ function RemovedList({ spaces }: { spaces: Space[] }) {
     </ReadNotice>
   );
   if (!result.items.length) {
+    const title = result.truncated
+      ? "已比对的快照中没有最近删除或移走的项目"
+      : incomplete
+        ? "已比对的空间没有最近删除或移走的项目"
+        : "快照里的文件都还在";
     return (
       <>
         {incomplete}
-        <EmptyState
-          icon={<FileSearch />}
-          title={incomplete ? "已比对的空间没有最近删除或移走的项目" : "快照里的文件都还在"}
-        >
+        {result.truncated && <Notice>只比对了较新的快照，更早的快照未纳入结果。</Notice>}
+        <EmptyState icon={<FileSearch />} title={title}>
           想找改坏之前的版本，可以在上面输入文件名。
         </EmptyState>
       </>

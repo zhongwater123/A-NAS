@@ -620,6 +620,22 @@ describe("BackupCenter", () => {
     expect(searched.sort()).toEqual([personal.id, personal.id, personal.id, shared.id, shared.id, shared.id]);
   });
 
+  it("does not say all files are present when only the newest snapshots were compared", async () => {
+    serve();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/removed-entries", ({ params, response }) =>
+        response(200).json({ items: [], truncated: params.spaceId === personal.id }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    await user.click(await screen.findByRole("button", { name: "找回文件" }));
+    expect(await screen.findByText("已比对的快照中没有最近删除或移走的项目")).toBeTruthy();
+    expect(screen.getByText(/只比对了较新的快照/)).toBeTruthy();
+    expect(screen.queryByText("快照里的文件都还在")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试比对" })).toBeNull();
+  });
+
   it("does not say all files are present when a space could not be compared", async () => {
     let sharedOffline = true;
     serve();
