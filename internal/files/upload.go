@@ -204,7 +204,7 @@ func (s *Service) WriteUpload(ctx context.Context, upload *PendingUpload, offset
 	if offset != upload.written.Load() {
 		return 0, ErrUploadOffset
 	}
-	buffer := make([]byte, 1024*1024)
+	var buffer []byte
 	var total int64
 	for {
 		position := upload.written.Load()
@@ -214,6 +214,10 @@ func (s *Service) WriteUpload(ctx context.Context, upload *PendingUpload, offset
 		}
 		if err := ctx.Err(); err != nil {
 			return total, err
+		}
+		if buffer == nil {
+			// Small uploads and final short parts do not need the full window.
+			buffer = make([]byte, min(1024*1024, remaining))
 		}
 		count, readErr := part.Read(buffer[:min(int64(len(buffer)), remaining)])
 		if count > 0 {
