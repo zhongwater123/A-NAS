@@ -33,6 +33,9 @@ function publish(next: SystemUpdateView) {
 }
 
 export function publishSystemUpdate(status: SystemUpdateStatus) {
+  // An action or settings response can overtake a read of the old state.
+  // Let the next refresh run without waiting for that read to finish.
+  reading = undefined;
   publish({ status, pageVersion: view.pageVersion ?? status.current });
 }
 
@@ -52,7 +55,7 @@ export const updateBusy = (status?: SystemUpdateStatus) =>
     status.phase === "rolling-back");
 
 let readers = 0;
-let reading: Promise<void> | undefined;
+let reading: Promise<SystemUpdateStatus> | undefined;
 let timer = 0;
 
 function schedule() {
@@ -64,13 +67,18 @@ function schedule() {
 
 function load() {
   if (reading) return;
-  const read = readSystemUpdate()
-    .then(publishSystemUpdate)
-    .catch((error: unknown) => publish({ ...view, error }))
-    .finally(() => {
-      if (reading === read) reading = undefined;
-    });
+  const read = readSystemUpdate();
   reading = read;
+  void read.then(
+    (status) => {
+      if (reading === read) publishSystemUpdate(status);
+    },
+    (error: unknown) => {
+      if (reading !== read) return;
+      reading = undefined;
+      publish({ ...view, error });
+    },
+  );
 }
 
 // reloadSystemUpdate reads now, as after a request.
