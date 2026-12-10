@@ -322,33 +322,26 @@ export function useLocalImport() {
   const setWork = useSetWork();
   const client = useQueryClient();
   const afterSkip = useAfterSkip();
-  const make = useMutation({
-    mutationFn: () => localImport.create(),
-    onSuccess: setWork,
-  });
   const listed = entries.filter((entry) => entry.projectId === panel);
+  // A picker, directory scan or 下一步 can finish after its list was closed.
+  const isCurrent = () => localImport.getSnapshot().panelVersion === panelVersion;
   return {
     entries: listed,
     project: panel,
     add: async (more: File[]) => {
-      // A picker or directory scan can finish after its list was closed.
-      const current = localImport.getSnapshot();
-      if (current.panelVersion !== panelVersion) return;
+      if (!isCurrent()) return;
       // 下一步 may have bound this list to a project during the scan.
-      const projectId = current.panel;
+      const projectId = localImport.getSnapshot().panel;
       // The project's count as last read: another tab may have added to it.
       return localImport.addToPanel(
         more,
         projectId ? client.getQueryData<Project>(keys.work(projectId))?.fileCount : undefined,
       );
     },
-    create: make.mutateAsync,
+    create: () => localImport.create().then((work) => (setWork(work), work)),
     creating,
-    isCurrent: () => localImport.getSnapshot().panelVersion === panelVersion,
-    isActive: (workId: string) => {
-      const current = localImport.getSnapshot();
-      return current.panelVersion === panelVersion && current.panel === workId;
-    },
+    isCurrent,
+    isActive: (workId: string) => isCurrent() && localImport.getSnapshot().panel === workId,
     retry: (key: string) => localImport.retry(key, panel),
     // ×: off the list before 下一步, out of the project's list after (by
     // its fileId; without one there is nothing to take out yet). A refusal
@@ -362,9 +355,7 @@ export function useLocalImport() {
         afterSkip(panel, await localImport.skip(panel, fileId, key));
       } catch (error) {
         const pastImport = isPastImport(error);
-        if (localImport.getSnapshot().panelVersion === panelVersion) {
-          toast(pastImport ? messages.removeTooLate : messages.removeFailed);
-        }
+        if (isCurrent()) toast(pastImport ? messages.removeTooLate : messages.removeFailed);
         if (!pastImport) return;
         await client.invalidateQueries({ queryKey: keys.work(panel) });
       }
