@@ -30,9 +30,7 @@
    )
    ```
 
-2. 按通用装包手册完成发布门禁和签名，记录完整 SHA、发布输出的 Debian 版本号、软件源位置、签名指纹与 keyring SHA-256。两处都使用这次构建的产物。实际安装版本以本次签名源为准。若验收还要能导入新配乐，用该检出和相同产品版本另行构建 `a-nas-videocut-music`。[部署 A-NAS 软件包](deploy-a-nas-packages.md)、[配乐分析](enable-videocut-music.md)
-
-3. 构建前按 [#948](https://github.com/zhongwater123/A-NAS/issues/948) 的前五项检查：
+2. 构建前按 [#948](https://github.com/zhongwater123/A-NAS/issues/948) 的前五项检查：
 
    | 当时卡在哪里 | 如何确认 |
    | --- | --- |
@@ -43,6 +41,8 @@
    | 本机重建 Hermes 的哈希变了，旧 AI 运行环境的 ID 也不同 | 从 A-NAS-assets 取 `ai/assistant/runtime.json` 固定的 Hermes 归档，并按通用手册找到这版的 AI Worker、搜索运行环境。缺当前 ID 的归档时按手册的构建流程解决。内容检查通过才继续，旧 ID 或替身不能充当目标产物。 |
 
    `image` 是测试镜像标签（默认 `anas-systemd:trixie`），`model_dir` 是 WSL 模型目录，`file` 是要核验的内容文件。[镜像环境检查](../../scripts/check-system-test-env.sh)、[模型下载](../../scripts/fetch-models.sh)、[内容校验](../../scripts/lib/content.sh)、[内容库恢复](deploy-a-nas-packages.md#恢复内容库中的运行环境)
+
+3. 检查通过后按通用装包手册完成发布门禁和签名，记录完整 SHA、发布输出的 Debian 版本号、软件源位置、签名指纹与 keyring SHA-256。两处都使用这次构建的产物。若验收还要能导入新配乐，用该检出和相同产品版本另行构建 `a-nas-videocut-music`。[部署 A-NAS 软件包](deploy-a-nas-packages.md)、[配乐分析](enable-videocut-music.md)
 
 ## 本机 WSL 安装环境
 
@@ -58,13 +58,13 @@
 
 2. 准备测试用 Btrfs 卷和签名软件源。容器没有真实数据盘时，以系统测试的 loop 卷、`spaces` 子卷、`.a-nas-volume.json` 和 `lsblk` fixture 为参考，使用专用测试环境的卷和磁盘身份配置。整套系统测试会自动移除它启动的容器。交互验收另外启动带名字的容器，只监听本机端口。[系统测试的卷初始化](../../scripts/system-test.sh)
 
-   确认容器名、端口未被占用，把 `volume`、`repo_dir` 分别设为测试卷挂载点、签名软件源的 WSL 绝对路径。路径须在 Docker daemon 所在环境可见。在 WSL 执行：
+   对于宿主机挂载的卷，确认容器名、端口未被占用，把 `image` 保持为已核验的镜像标签，把 `volume` 和 `repo_dir` 分别设为测试卷挂载点、签名软件源的 WSL 绝对路径。路径须在 Docker daemon 所在环境可见。在 WSL 执行：
 
    ```bash
    name=anas-venus-acceptance
-   image=anas-systemd:trixie
    (
      set -eu
+     bash scripts/check-system-test-env.sh --image "$image"
      test "$(findmnt -n -M "$volume" -o FSTYPE)" = btrfs
      [[ ",$(findmnt -n -M "$volume" -o OPTIONS)," == *,rw,* ]]
      test -s "$volume/.a-nas-volume.json"
@@ -79,7 +79,9 @@
    )
    ```
 
-3. 上例的 bind 源由 WSL 主机的 `/etc/fstab` 或 mount unit 先挂载，再让 Docker 恢复容器。复用 #948 的容器内 loop 卷时，保证卷镜像持久化，在容器自己的 `/etc/fstab` 指定挂载，并按 #948 在该专用容器内处理早期挂载传播，保证卷在产品启动前已挂好。无法保证启动顺序时，改成手动启动容器，卷挂好后才启动产品服务。安装后重启一次容器，检查：
+   复用 #948 的容器内 loop 卷时，另用一个专用容器。沿用上面的镜像、签名源和端口选项，将 Btrfs 宿主机三项检查及 `dst=/srv/a-nas/data` 的 bind 替换为测试镜像目录的 bind（例如 `--mount "type=bind,src=$loop_dir,dst=/var/lib/anas-test-volume"`）。`loop_dir` 是保存测试镜像的 WSL 宿主机目录。启动容器时使用 `--restart no`。在容器的 `/etc/fstab` 指定该目录内测试镜像的 loop 挂载，挂到 `/srv/a-nas/data`，参照 #948 处理该测试容器的早期挂载传播。首装及每次启动时先在容器内验证挂载，再启动产品服务。
+
+3. 对于宿主机挂载的卷，让 WSL 的 `/etc/fstab` 或 mount unit 先挂好 bind 源，再让 Docker 恢复容器。无法保证这个顺序时，先运行 `docker update --restart=no "$name"`，手动确认宿主机卷已挂载后再运行 `docker start "$name"`。已完成安装并确认挂载后，重启一次专用容器，检查：
 
    ```bash
    docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$name"
@@ -92,12 +94,21 @@
 
 ## 安装并打开剪辑中心
 
-1. 在容器内和实验 NAS 上分别按通用手册核对公钥，配置签名源并装固定版本。先核对 apt 模拟结果里的产品版本、内容依赖与移除项，再按通用手册实际安装。安装后核对包版本、依赖和体检。如果安装了 `a-nas-console`，模拟和安装同时加 `a-nas-console="$version"`。
+1. 在容器内和实验 NAS 上都先核对数据卷和版本来源。确认挂载输出中的设备是记录的测试卷，挂载目标是 `/srv/a-nas/data`，文件系统是 Btrfs 且为读写。然后按通用手册核对公钥并配置签名源。用 `apt-cache policy` 核对固定版本的来源及优先级。如果其它源也提供同一版本，调整本次安装的启用源和优先级，再核对 `--print-uris` 显示的包 URI 来自记录的签名仓库。
 
    ```bash
+   findmnt -n -M /srv/a-nas/data -o TARGET,SOURCE,FSTYPE,OPTIONS
+   test -s /srv/a-nas/data/.a-nas-volume.json
    version='<本次发布输出的 Debian 版本>'
+   apt-cache policy a-nas a-nas-host a-nas-docker-policy
+   apt-get --print-uris --download-only --reinstall install --no-install-recommends \
+     a-nas="$version" a-nas-host="$version" a-nas-docker-policy
    apt-get -s install --no-install-recommends a-nas="$version" a-nas-host="$version" a-nas-docker-policy
+   ```
 
+   核对模拟结果中的产品版本、内容依赖与移除项，再用核对过的签名源和参数按通用手册实际安装。如果有 `a-nas-console`，来源核对、模拟和安装都加 `a-nas-console="$version"`。已缓存产物没有列出 URI 时，本次来源核对使用空的 APT 下载缓存目录。安装完成后：
+
+   ```bash
    dpkg-query -W -f='${Package} ${Version}\n' a-nas a-nas-host
    dpkg-query -W -f='${Depends}\n' a-nas
    apt-get check
@@ -120,9 +131,9 @@
    )
    ```
 
-   成员重新登录后，A-NAS 桌面显示「剪辑中心」，已登录请求 `GET /api/v1/videocut` 返回 `204`。该请求只确认入口，后续需用真实作品跑工作服务。[产品服务的入口开关](../../cmd/anas-api/videocut.go)
+   如果生效值已明确设置为 `0`，先备份提供该值的配置文件，再在获准启用的目标上把同一处设置改为 `1`。执行上面的 daemon-reload 和服务重启，保留备份供回滚。成员重新登录后，A-NAS 桌面显示「剪辑中心」，已登录请求 `GET /api/v1/videocut` 返回 `204`。该请求只确认入口，后续需用真实作品跑工作服务。[产品服务的入口开关](../../cmd/anas-api/videocut.go)
 
-3. 装实际的内测曲库，打开准备页确认能选歌并试听。标准部署需要单独安装曲库。预处理曲库用于这次最小样本；如果验收也要导入一首新曲，安装对应版本的配乐分析包、核对 `anas-videocut-music.socket`，导入一首曲库里没有的测试曲并等分析完成。验收包含开始页示例卡时，另装示例作品。[内置曲库](install-videocut-catalog.md)、[配乐分析](enable-videocut-music.md)、[示例作品](install-videocut-sample.md)
+3. 单独安装实际的内测曲库和示例作品。打开开始页确认示例卡可打开，打开准备页确认能选歌并试听。预处理曲库用于这次最小样本；如果验收也要导入一首新曲，安装对应版本的配乐分析包、核对 `anas-videocut-music.socket`，导入一首曲库里没有的测试曲并等分析完成。[内置曲库](install-videocut-catalog.md)、[配乐分析](enable-videocut-music.md)、[示例作品](install-videocut-sample.md)
 
 4. 要走内测中台时，从两处目标设备分别运行中台手册的示例图探测。使用接口方提供的完整 HTTPS 请求 URL，以实际路径为准。根地址返回 `405` 时先核对路径。依次输入探测所需的值，单独运行探测并检查结果，再执行配置。要求 HTTP 200、有效的结构化输出、`usage` 和 `[DONE]`。后续用实拍素材核对 AI Worker 日志确实选用了中台，并记录描述耗时。[中台配置、探测与回滚](enable-remote-card-descriptions.md)
 
@@ -144,13 +155,13 @@
 
 ## 验证
 
-本机打开 `http://127.0.0.1:18938`，实验 NAS 用已确认的局域网地址。两边的 `/healthz` 均应返回 `{"status":"ok"}`。用相同样本在两处各做一遍：
+本机打开 `http://127.0.0.1:18938`，实验 NAS 用已确认的局域网地址。两边的 `/healthz` 均应返回 `{"status":"ok"}`。开始实测时，在各自目标上运行 `started_at=$(date --iso-8601=seconds)`，将输出时间记录到验收结果。用相同样本在两处各做一遍：
 
 1. 用测试成员登录 A-NAS 桌面，打开「剪辑中心」，选本机视频，等导入清单读完后点「下一步」。记录作品 ID 和选中段数，核对准备页的素材、比例和风格，选择已分析的曲库歌并试听。
 2. 点「开始生成」，观察上传和分析的实际计数。原视频从这一步上传。等上传完成后刷新并重新打开同一作品，确认分析或生成继续。记录上传和分析用时、计数与失败或跳过原因。
 3. 观察「上传」「分析」「生成」三条进度。记录「正在等待 VNAS」「VNAS 正在规划」「正在拼接成片」以及生成百分比出现时的阶段。阶段过短时以作品状态和同一时段的服务日志核对，记录实际观测到的情况。确认 VNAS 交回规划并生成一条时间线。生成中和成片后的时间线均不显示独立音乐行，配乐在播放器验证。
 4. 点几个镜头，再连续播放跨镜头的一段，确认有画面、有配乐，切点与时间线一致。缩小桌面内剪辑窗口，记下浏览器和 Venus 窗口宽度，核对播放器、时间线、导航与导出入口可用。代理片专项按 [#938](https://github.com/zhongwater123/A-NAS/issues/938) 另外验收。
-5. 点「导出」，等待浏览器完成下载。打开 MP4，核对画面、时长和音轨。横屏应为 1920×1080，竖屏应为 1080×1920。将 `downloaded_mp4` 设为下载文件的实际路径：
+5. 导出前记录生成时间线的实际总时长（作品接口的 `timeline.duration`）。点「导出」并下载 MP4，核对画面、音轨和时长，时长与时间线的差值最多 0.1 秒。横屏应为 1920×1080，竖屏应为 1080×1920。将 `downloaded_mp4` 设为下载文件的实际路径：
 
    ```bash
    ffprobe -v error -show_entries stream=codec_type,width,height:format=duration \
@@ -160,7 +171,7 @@
 如需定位失败，按本轮开始时间筛选日志。中台卡片描述、成员 VNAS 规划、代理片或导出分别按相应服务排查：
 
 ```bash
-journalctl --since '-30 min' -u anas-videocut.service -u anas-photos.service \
+journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service \
   -u anas-ai.service -u anas-videocut-planner.service -u anas-videocut-compute.service
 ```
 
@@ -168,9 +179,9 @@ journalctl --since '-30 min' -u anas-videocut.service -u anas-photos.service \
 
 ## 回滚或恢复
 
-- 停止本轮新任务。移除仅本次新增的 `videocut-demo.conf` 或恢复原开关；回到改名前的版本时，恢复升级时备份的 `montage-demo.conf`，再执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。成员重新登录并核对桌面入口恢复到变更前。作品与成片的数据目录仍是 `/srv/a-nas/data/videocut/`。
+- 停止本轮新任务。移除仅本次新增的 `videocut-demo.conf` 或恢复原开关，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。保留升级前备份的 `montage-demo.conf` 供下方旧版本回滚。作品与成片的数据目录仍是 `/srv/a-nas/data/videocut/`。
 - 按各手册撤掉本次临时中台配置、恢复原配乐分析及曲库和示例作品。测试负责人按授权联系中台方处理内测请求记录。若装了背景片，恢复原备份或移走仅本次新增的两份文件，再进主页确认。[中台回滚](enable-remote-card-descriptions.md#回滚或恢复)、[曲库回滚](install-videocut-catalog.md#回滚或恢复)、[配乐分析回滚](enable-videocut-music.md#回滚或恢复)、[示例作品回滚](install-videocut-sample.md#回滚或恢复)
-- 回退软件包前，确认签名源还能提供旧版本和依赖。若本次另装了同版配乐分析包，先卸掉该包或将匹配旧版本的配乐包纳入同一次降级计划。按通用手册降级产品相关包。只有自动反向迁移失败或体检提示数据库打不开时，才按手册恢复升级前副本。先确认恢复会丢失的变更，再操作。复查旧包版本、数据卷、`a-nas-check` 和原有桌面功能，记录演练结果。[装包回滚](deploy-a-nas-packages.md#回滚或恢复)
+- 回退软件包前，确认签名源还能提供旧版本和依赖。若本次另装了同版配乐分析包，先卸掉该包或将匹配旧版本的配乐包纳入同一次降级计划。按通用手册降级产品相关包。只有自动反向迁移失败或体检提示数据库打不开时，才按手册恢复升级前副本。先确认恢复会丢失的变更，再操作。回到改名前的版本时，在旧包就绪后恢复备份的 `montage-demo.conf`，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。成员重新登录后复查旧入口，以及旧包版本、数据卷、`a-nas-check` 和原有桌面功能，记录演练结果。[装包回滚](deploy-a-nas-packages.md#回滚或恢复)
 - 本机容器验收结束后执行 `docker stop "$name"`，再退出保持 WSL 的终端。下次启动前先恢复卷挂载，保留测试卷和记录供复核。
 
 ## 关联
