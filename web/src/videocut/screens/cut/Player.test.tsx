@@ -657,6 +657,9 @@ describe("the player (M6-1)", () => {
     // A release the card locks under has no click after it: the next press
     // and click of the member's selects (#963 review).
     const revision = fake.timeline(workId).revision;
+    // The first drag settled: the card is free and stands where it lies.
+    await waitFor(() => expect(card(first)).toBeEnabled());
+    await waitFor(() => expect(card(first).style.transform).toBe(""));
     fireEvent.pointerDown(card(first), { clientX: 10, pointerId: 12, button: 0 });
     fireEvent.pointerMove(window, { clientX: 300, pointerId: 12 });
     fireEvent.pointerUp(window, { clientX: 300, pointerId: 12 });
