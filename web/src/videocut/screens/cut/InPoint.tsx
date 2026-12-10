@@ -15,6 +15,7 @@
 // The bar is radix's Slider with the window as its thumb: the thumb is kept
 // within the track, its centre moving by the track less its own width, so a
 // window as wide as the slot starts at from / source of the bar.
+import { useQueryClient } from "@tanstack/react-query";
 import { Slider } from "radix-ui";
 import {
   type CSSProperties,
@@ -26,9 +27,10 @@ import {
   useState,
 } from "react";
 
-import type { Shot } from "../../api/client";
+import type { Shot, Timeline } from "../../api/client";
 import { useCutStore } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
+import { keys } from "../../app/works";
 import { clock, timecode } from "../../lib/time";
 import { useActionLock } from "../../ui/lock";
 import { messages } from "../../ui/messages";
@@ -66,6 +68,7 @@ const KEY_STEPS: Record<string, number> = {
 export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
   const editor = useEditor(workId);
   const store = useCutStore();
+  const client = useQueryClient();
   const locked = useActionLock();
   // The in point while the window is dragged, before it is let go, or
   // where the keys left it, before it is sent; of the slot it was made on,
@@ -84,9 +87,9 @@ export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
   // A video no longer than the slot leaves the window nowhere to go.
   const full = latest <= 0;
 
-  // The keys' move not yet sent, of the slot it was made on; whether a move
-  // of the keys is being answered.
-  const pending = useRef<{ slot: number; to: number } | null>(null);
+  // The keys' move not yet sent, of the slot and the beat it was made on;
+  // whether a move of the keys is being answered.
+  const pending = useRef<{ slot: number; beat: string; to: number } | null>(null);
   const sending = useRef(false);
   const settle = useRef<ReturnType<typeof setTimeout>>(undefined);
 
@@ -104,6 +107,13 @@ export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
       return;
     }
     pending.current = null;
+    // The slot shows other footage by then (删除 filled it, 替换, 撤销): the
+    // in point was of the beat that was there, so it goes (#980 review).
+    const now = client.getQueryData<Timeline>(keys.timeline(workId))?.shots.find((s) => s.slot === move.slot);
+    if (now?.beat !== move.beat) {
+      setKept((kept) => (kept?.slot === move.slot ? null : kept));
+      return;
+    }
     sending.current = true;
     await editor.setInPoint(move.slot, move.to);
     sending.current = false;
@@ -114,7 +124,7 @@ export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
   };
   const keep = (to: number) => {
     setDraft(to);
-    pending.current = { slot: shot.slot, to };
+    pending.current = { slot: shot.slot, beat: shot.beat, to };
     clearTimeout(settle.current);
     settle.current = setTimeout(() => void send(), KEY_SETTLE);
   };
@@ -130,8 +140,10 @@ export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
     pending.current = null;
     clearTimeout(settle.current);
     setDraft(to);
-    await editor.setInPoint(shot.slot, to);
-    setDraft(null);
+    const { slot } = shot;
+    await editor.setInPoint(slot, to);
+    // Only this shot's: another's may be moved by then (#980 review).
+    setKept((now) => (now?.slot === slot ? null : now));
   };
 
   // A key moves the window from where it is, as radix would; preventDefault

@@ -149,6 +149,27 @@ describe("调整入点 (M7-2)", () => {
     expect(screen.queryByText("作品在别处改过，已刷新")).toBeNull();
   });
 
+  // #980 second review: the keys' move was of the beat in the slot; a 删除
+  // that fills the slot with another before it is sent drops it.
+  it("drops the keys' move when the slot takes other footage before it is sent", async () => {
+    const panel = await openShot(2);
+    const slider = within(panel).getByRole("slider", { name: messages.inPoint });
+    const first = shotIn(2)?.beat;
+    slider.focus();
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    await userEvent.click(within(panel).getByRole("button", { name: messages.deleteShot }));
+    expect(await screen.findByText(messages.done.remove())).toBeInTheDocument();
+    expect(shotIn(2)?.beat).not.toBe(first);
+    const filled = shotIn(2)?.from;
+    await new Promise((resolve) => setTimeout(resolve, KEY_SETTLE * 3));
+    expect(shotIn(2)?.from).toBe(filled);
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("region", { name: messages.thisShot })).getByRole("slider", { name: messages.inPoint }),
+      ).toHaveAttribute("aria-valuenow", String(filled)),
+    );
+  });
+
   it("keeps the window where it was let go until the server answers (review round 1)", async () => {
     let release = (): void => undefined;
     const held = new Promise<void>((resolve) => {

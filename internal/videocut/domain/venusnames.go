@@ -54,7 +54,8 @@ const venusNounEnds = "卡票证机器站馆店厅院库单费牌"
 
 // venusNouns are the nouns of one description, in order. An end joins a
 // noun proper (n…), once: not a place (桌上 卡) nor a noun it already ended
-// (门票卡 票, #980 review).
+// (门票卡 票, #980 review). One it cannot join is no noun: a part named 卡
+// is what #952 P2-8 was (#980 second review).
 func venusNouns(text string, segment VenusSegmenter) []string {
 	var nouns []string
 	joinable := false // the word before was a noun proper, now the last of nouns
@@ -64,8 +65,10 @@ func venusNouns(text string, segment VenusSegmenter) []string {
 			continue
 		}
 		word := strings.TrimSpace(w.Text)
-		if joinable && utf8.RuneCountInString(word) == 1 && strings.Contains(venusNounEnds, word) {
-			nouns[len(nouns)-1] += word
+		if utf8.RuneCountInString(word) == 1 && strings.Contains(venusNounEnds, word) {
+			if joinable {
+				nouns[len(nouns)-1] += word
+			}
 			joinable = false
 			continue
 		}
