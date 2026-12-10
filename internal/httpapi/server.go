@@ -22,9 +22,9 @@ type handler struct {
 	dataSource     DataSource
 	productVersion string
 	logger         *slog.Logger
-	// dataVolumeExpected says a data volume was created, so the health
-	// assessment can tell an offline volume from none; nil means none.
-	dataVolumeExpected func() bool
+	// dataVolumeFilesystemUUID reads the registered data volume's identity,
+	// so health can distinguish it from another mount. Nil means none.
+	dataVolumeFilesystemUUID func() string
 }
 
 type DataSource string
@@ -46,10 +46,17 @@ func newStateHandler(reader hoststate.Observer, dataSource DataSource, productVe
 	}
 }
 
+func (h *handler) expectations() hoststate.Expectations {
+	if h.dataVolumeFilesystemUUID == nil {
+		return hoststate.Expectations{}
+	}
+	uuid := h.dataVolumeFilesystemUUID()
+	return hoststate.Expectations{DataVolume: uuid != "", DataVolumeFilesystemUUID: uuid}
+}
+
 // assess rates the observed system (docs/specs/system-health.md).
 func (h *handler) assess(state hoststate.State) systemHealth {
-	expected := hoststate.Expectations{DataVolume: h.dataVolumeExpected != nil && h.dataVolumeExpected()}
-	health, findings := hoststate.Assess(state, expected)
+	health, findings := hoststate.Assess(state, h.expectations())
 	items := make([]healthFindingResponse, len(findings))
 	for i, finding := range findings {
 		items[i] = healthFindingResponse{Code: finding.Code, Severity: finding.Severity, DiskID: finding.DiskID.String(), Value: finding.Value}
@@ -71,7 +78,7 @@ func (h *handler) needsAdministrator(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, findings := hoststate.Assess(state, hoststate.Expectations{DataVolume: h.dataVolumeExpected != nil && h.dataVolumeExpected()})
+	_, findings := hoststate.Assess(state, h.expectations())
 	return hoststate.NeedsAdministrator(findings), nil
 }
 

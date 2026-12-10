@@ -724,7 +724,10 @@ func (s *Service) ListVolumes(ctx context.Context) ([]Volume, error) {
 		current.State, current.AvailableBytes = VolumeStateUnavailable, nil
 		return []Volume{current}, nil
 	}
-	volume := observeVolume(current, state)
+	// A data role names the mount, not its identity. Do not report a
+	// known different mount as this volume. This is the read-side view;
+	// leave the plan and execution preflight paths as they were.
+	volume := observeVolumeWithMount(current, state, !state.DataVolume.HasDifferentFilesystemUUID(current.FilesystemUUID))
 	s.describeMissing(&volume)
 	return []Volume{volume}, nil
 }
@@ -818,6 +821,10 @@ func (s *Service) currentVolumeLocked() (Volume, bool) {
 // mounted and writable, its size and free space, its disks, and how far a
 // conversion to its layout has come.
 func observeVolume(volume Volume, state hoststate.State) Volume {
+	return observeVolumeWithMount(volume, state, true)
+}
+
+func observeVolumeWithMount(volume Volume, state hoststate.State, includeMount bool) Volume {
 	planned := volume.DiskIDs
 	volume.State, volume.AvailableBytes, volume.Conversion, volume.Spread, volume.MissingDisks, volume.Restoring = VolumeStateUnavailable, nil, nil, nil, nil, false
 	var raw []uint64
@@ -825,7 +832,7 @@ func observeVolume(volume Volume, state hoststate.State) Volume {
 		if slices.Contains(volume.DiskIDs, disk.ID.String()) {
 			raw = append(raw, disk.CapacityBytes)
 		}
-		if disk.Role != hoststate.DiskRoleData {
+		if !includeMount || disk.Role != hoststate.DiskRoleData {
 			continue
 		}
 		if volume.State == VolumeStateUnavailable {

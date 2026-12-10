@@ -26,8 +26,7 @@ const (
 	// FindingCPUHot: the CPU is at or above its hot limit, close to where it
 	// throttles; Value is the temperature in °C.
 	FindingCPUHot FindingCode = "cpu_hot"
-	// FindingVolumeOffline: a data volume was created but no data disk is
-	// mounted.
+	// FindingVolumeOffline: the registered data volume is not mounted.
 	FindingVolumeOffline FindingCode = "volume_offline"
 	// FindingVolumeDegraded: the data volume runs without one of its disks,
 	// so a mirror has no second copy of what it writes now (ADR 0025).
@@ -82,6 +81,8 @@ type Expectations struct {
 	// DataVolume is set once a data volume was created, so a data disk
 	// should be mounted.
 	DataVolume bool
+	// DataVolumeFilesystemUUID, when known, identifies the registered volume.
+	DataVolumeFilesystemUUID string
 }
 
 // Assess returns how healthy the observed system is, with the reasons,
@@ -94,6 +95,7 @@ func Assess(state State, expected Expectations) (Health, []Finding) {
 	add := func(code FindingCode, severity Health, disk ResourceID, value *int64) {
 		findings = append(findings, Finding{Code: code, Severity: severity, DiskID: disk, Value: value})
 	}
+	otherMount := expected.DataVolume && state.DataVolume.HasDifferentFilesystemUUID(expected.DataVolumeFilesystemUUID)
 	dataDisk, readOnly := false, false
 	for _, disk := range state.Disks {
 		inService := disk.Role == DiskRoleSystem || disk.Role == DiskRoleData
@@ -111,7 +113,7 @@ func Assess(state State, expected Expectations) (Health, []Finding) {
 		if disk.TemperatureCelsius != nil && *disk.TemperatureCelsius >= DiskHotCelsius(disk.Rotational) {
 			add(FindingDiskHot, HealthWarning, disk.ID, new(int64(*disk.TemperatureCelsius)))
 		}
-		if disk.Role != DiskRoleData {
+		if otherMount || disk.Role != DiskRoleData {
 			continue
 		}
 		dataDisk = true
@@ -137,7 +139,7 @@ func Assess(state State, expected Expectations) (Health, []Finding) {
 	if thermal := state.System.Thermal; thermal != nil && thermal.CPU != nil && thermal.CPU.Celsius >= thermal.CPU.HotCelsius {
 		add(FindingCPUHot, HealthWarning, ResourceID{}, new(int64(thermal.CPU.Celsius)))
 	}
-	if state.DataVolume != nil && state.DataVolume.MissingDevices > 0 {
+	if !otherMount && state.DataVolume != nil && state.DataVolume.MissingDevices > 0 {
 		add(FindingVolumeDegraded, HealthCritical, ResourceID{}, new(int64(state.DataVolume.MissingDevices)))
 	}
 	if expected.DataVolume && !dataDisk {
