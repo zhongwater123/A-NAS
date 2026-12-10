@@ -81,6 +81,8 @@ func (s *Service) ServeDownload(w http.ResponseWriter, r *http.Request, owner ac
 	// A failed or finished download starts again when its browser resumes
 	// it or fetches it anew.
 	t.State, t.Error, t.FinishedAt = StateRunning, nil, nil
+	// A retry creates a new archive; only this attempt may report skipped files.
+	t.Skipped = 0
 	live, ok := s.trackIdle(owner, t, cancel)
 	if !ok {
 		return false, ErrState
