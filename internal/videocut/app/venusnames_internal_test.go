@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
+	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
 // The segmenter finds the nouns of a description, places such as 海边 too
@@ -34,8 +35,10 @@ func TestTheSegmenterFindsTheNouns(t *testing.T) {
 }
 
 // #952 P2-8 with the real segmenter: descriptions of cards (公交卡, 门票卡,
-// 会员卡) named their part 卡, the one word they all have once cut.
-func TestTheRealSegmenterNamesNoPartByACharacter(t *testing.T) {
+// 会员卡) named their part, and {标签}, 卡, the one word they all have once
+// cut. #963 shows the song's sections as part names, so {标签} in the
+// assistant's first line is where it is still seen: 「找一段有卡的」.
+func TestTheRealSegmenterNamesNothingByACharacter(t *testing.T) {
 	segment, err := venusSegmenter()
 	if err != nil {
 		t.Fatal(err)
@@ -43,9 +46,12 @@ func TestTheRealSegmenterNamesNoPartByACharacter(t *testing.T) {
 	music := domain.VenusMusic{Parts: []domain.VenusMusicPart{{}}}
 	whats := map[string]string{"a/1": "一张公交卡放在桌上", "a/2": "手里拿着门票卡", "a/3": "钱包里的信用卡和会员卡"}
 	shots := []domain.VenusShot{{Part: 1, Beat: "a/1"}, {Part: 1, Beat: "a/2"}, {Part: 1, Beat: "a/3"}}
-	got := domain.VenusPartLabels(music, shots, whats, segment)
-	if len(got) != 1 || got[0] == "卡" {
+	if got := domain.VenusPartLabels(music, shots, whats, segment); len(got) != 1 || got[0] == "卡" {
 		t.Fatalf("labels %v", got)
+	}
+	cards := map[string]videocutcompute.CatalogCard{"a": {Times: []float64{1, 2, 3}}}
+	if got := domain.VenusTag([]string{"a"}, cards, whats, segment); got == "卡" {
+		t.Fatalf("tag %q", got)
 	}
 }
 
