@@ -59,6 +59,7 @@ function fakeAlbum(had: string[] = []) {
     canceled: [] as string[],
     pause: vi.fn(),
     resume: vi.fn(),
+    detach: vi.fn(),
     cancel(files: File[]) {
       album.canceled.push(...files.map((file) => file.name));
     },
@@ -97,7 +98,7 @@ function uploading(names: string[], here = names, shot: Record<string, string | 
 const api = () => ({
   give: vi.fn(giveVideo),
   report: vi.fn(report),
-  get: getProject,
+  get: vi.fn(getProject),
   resume: vi.fn(resumeUpload),
 });
 
@@ -105,6 +106,14 @@ function venus(entries: LocalEntry[], calls = api(), every = 30_000, again = 20)
   const upload = createVenusUpload({ api: calls, entries: () => entries, every, again });
   uploads.push(upload);
   return upload;
+}
+
+function blockedResponse() {
+  let release!: () => void;
+  const promise = new Promise<undefined>((resolve) => {
+    release = () => resolve(undefined);
+  });
+  return { promise, release };
 }
 
 describe("the desktop's Venus upload", () => {
@@ -166,11 +175,11 @@ describe("the desktop's Venus upload", () => {
     upload.start(project);
     await vi.waitFor(() => expect(album.tries).toBe(1));
     document.dispatchEvent(new Event("visibilitychange"));
-    expect(calls.report).not.toHaveBeenCalled();
+    expect(calls.report).not.toHaveBeenCalledWith(project.id, first, true);
     expect(album.pause).not.toHaveBeenCalled();
     window.dispatchEvent(new Event("pagehide"));
     expect(calls.report).toHaveBeenCalledWith(project.id, first, true);
-    expect(album.pause).toHaveBeenCalledWith([entries[0].file]);
+    expect(album.pause).toHaveBeenCalledWith([entries[0].file], project.id);
     expect(album.canceled).toEqual([]);
     await vi.waitFor(() => expect(fake.project(project.id).state).toBe("upload_interrupted"));
     window.dispatchEvent(new Event("pageshow"));
@@ -199,7 +208,7 @@ describe("the desktop's Venus upload", () => {
     expect(calls.resume).not.toHaveBeenCalled();
     expect(album.resume).not.toHaveBeenCalled();
     fake.interrupt(other.id);
-    await vi.waitFor(() => expect(album.resume).toHaveBeenCalledWith([entries[0].file]));
+    await vi.waitFor(() => expect(album.resume).toHaveBeenCalledWith([entries[0].file], project.id));
     expect(fake.project(project.id).state).toBe("uploading");
     album.letGo();
     await vi.waitFor(() => expect(allGiven(fake, project.id)).toBe(true));
@@ -213,10 +222,10 @@ describe("the desktop's Venus upload", () => {
     upload.setAlbum(fakeAlbum());
     upload.start(project);
     await vi.waitFor(() => expect(upload.getSnapshot()[project.id]).toBeUndefined());
-    expect(calls.give).toHaveBeenCalledTimes(1);
+    expect(calls.give).not.toHaveBeenCalled();
   });
 
-  it("cancels the uploads still on their way for a project found gone", async () => {
+  it("detaches the uploads still on their way for a project found gone", async () => {
     const { project, entries } = uploading(["a1.mov", "b2.mov"]);
     const album = fakeAlbum();
     album.held = true;
@@ -227,7 +236,11 @@ describe("the desktop's Venus upload", () => {
     // Deleted in another tab: the next 报到 finds it gone.
     fake.remove(project.id);
     await vi.waitFor(() => expect(upload.getSnapshot()[project.id]).toBeUndefined());
-    expect(album.canceled).toEqual(["a1.mov", "b2.mov"]);
+    expect(album.detach).toHaveBeenCalledWith(
+      entries.map((entry) => entry.file),
+      project.id,
+    );
+    expect(album.canceled).toEqual([]);
   });
 
   it("retains the tus batch when a manual resume supersedes the current attempt", async () => {
@@ -417,14 +430,133 @@ describe("the desktop's Venus upload", () => {
     const album = fakeAlbum();
     album.held = true;
     const calls = api();
-    calls.report.mockRejectedValueOnce(new APIError(422, "validation_failed"));
+    calls.report.mockImplementationOnce(report).mockRejectedValueOnce(new APIError(422, "validation_failed"));
     const upload = venus(entries, calls, 20);
     upload.setAlbum(album);
     upload.start(project);
     await vi.waitFor(() => expect(upload.getSnapshot()[project.id]?.stopped).toBe(true));
-    upload.start(fake.project(project.id));
+    await vi.waitFor(() => expect(fake.project(project.id).state).toBe("upload_interrupted"));
+    upload.start(await resumeUpload(project.id));
     album.letGo();
     await vi.waitFor(() => expect(allGiven(fake, project.id)).toBe(true));
+    expect(album.tries).toBe(1);
+  });
+
+  it("requires a numbered heartbeat before a project read can start tus", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const album = fakeAlbum();
+    const calls = api();
+    const confirmation = blockedResponse();
+    calls.report.mockReturnValueOnce(confirmation.promise);
+    const upload = venus(entries, calls);
+    upload.setAlbum(album);
+    upload.ensure(project);
+    await vi.waitFor(() => expect(calls.report).toHaveBeenCalledWith(project.id, project.uploadAttempt));
+    expect(album.tries).toBe(0);
+    const date = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 71_000);
+    try {
+      confirmation.release();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(album.tries).toBe(0);
+    } finally {
+      date.mockRestore();
+    }
+    window.dispatchEvent(new Event("online"));
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+  });
+
+  it("freshly confirms a preserved page and waits for an already sent leave on a returning page", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const album = fakeAlbum();
+    album.held = true;
+    const calls = api();
+    const upload = venus(entries, calls);
+    const first = project.uploadAttempt;
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+    window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: true }));
+    expect(calls.report).not.toHaveBeenCalledWith(project.id, first, true);
+    const confirm = blockedResponse();
+    calls.report.mockReturnValueOnce(confirm.promise);
+    album.resume.mockClear();
+    window.dispatchEvent(new Event("pageshow"));
+    await vi.waitFor(() => expect(calls.report).toHaveBeenCalledTimes(2));
+    expect(album.resume).not.toHaveBeenCalled();
+    confirm.release();
+    await vi.waitFor(() => expect(album.resume).toHaveBeenCalledTimes(1));
+
+    const leave = blockedResponse();
+    calls.report.mockImplementationOnce(async (id, attempt, leaving) => {
+      await leave.promise;
+      return report(id, attempt, leaving);
+    });
+    album.resume.mockClear();
+    window.dispatchEvent(new Event("pagehide"));
+    window.dispatchEvent(new Event("pageshow"));
+    expect(calls.get).toHaveBeenCalledTimes(2);
+    expect(album.resume).not.toHaveBeenCalled();
+    leave.release();
+    await vi.waitFor(() => expect(album.resume).toHaveBeenCalledTimes(1));
+    expect(fake.project(project.id).uploadAttempt).toBeGreaterThan(first!);
+  });
+
+  it("reuses the same resume identity after the NAS resumed but its response was lost", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const first = project.uploadAttempt!;
+    const album = fakeAlbum();
+    album.held = true;
+    const calls = api();
+    calls.resume.mockImplementationOnce(async (id, key) => {
+      await resumeUpload(id, key);
+      throw new TypeError("Failed to fetch");
+    });
+    const upload = venus(entries, calls, 25);
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+    fake.interrupt(project.id);
+    await vi.waitFor(() => expect(calls.resume).toHaveBeenCalledTimes(2));
+    expect(calls.resume.mock.calls[0]).toEqual(calls.resume.mock.calls[1]);
+    expect(calls.resume.mock.calls[0][1]).toBeTruthy();
+    expect(fake.project(project.id).uploadAttempt).toBe(first + 1);
+    album.letGo();
+    await vi.waitFor(() => expect(allGiven(fake, project.id)).toBe(true));
+  });
+
+  it("queues the same File separately for different works and detaches when a different tab finishes one", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const other = fake.create("other", [listed("a1.mov")]).project;
+    const album = fakeAlbum();
+    album.held = true;
+    const upload = venus([...entries, { ...entries[0], projectId: other.id }], api(), 25);
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+    fake.interrupt(project.id);
+    upload.start(fake.generate(other.id, "g-other"));
+    await vi.waitFor(() => expect(album.tries).toBe(2));
+    fake.addVideo(other.id, "other-finished", "photo:other", other.files[0].id);
+    fake.step(other.id);
+    await vi.waitFor(() => expect(album.detach).toHaveBeenCalledWith([entries[0].file], other.id));
+    expect(upload.getSnapshot()[other.id]).toBeUndefined();
+    expect(album.canceled).toEqual([]);
+  });
+
+  it("does not pick up the attempt another tab owns after retiring a superseded job", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const album = fakeAlbum();
+    album.held = true;
+    const upload = venus(entries, api(), 25);
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+    fake.interrupt(project.id);
+    fake.resume(project.id, "other-tab");
+    await vi.waitFor(() => expect(album.detach).toHaveBeenCalledTimes(1));
+    upload.ensure(fake.project(project.id));
+    upload.ensure(project);
+    expect(upload.getSnapshot()[project.id]).toBeUndefined();
     expect(album.tries).toBe(1);
   });
 });

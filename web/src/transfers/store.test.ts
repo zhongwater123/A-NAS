@@ -118,8 +118,42 @@ describe("the upload queue", () => {
     const [upload] = tus.uploads;
     expect(upload.options.storeFingerprintForResuming).toBe(true);
     expect(await upload.options.fingerprint()).toContain("work:a");
+    expect(upload.options.endpoint).toBeNull();
     expect(upload.url).toBe(`${endpoint}/kept`);
     expect(upload.started).toBe(1);
+  });
+
+  it("keeps a saved photo upload after an inconclusive HEAD and restarts only when it is missing", async () => {
+    const endpoint = "/api/v1/photos/uploads";
+    const destination = { endpoint, metadata: { libraryId: "mine" }, resumeKey: "work:a" };
+    tus.previousUploads.push({ uploadUrl: `${endpoint}/kept` });
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination });
+    const [saved] = tus.uploads;
+    await vi.waitFor(() => expect(saved.started).toBe(1));
+    saved.fail("HEAD", 503);
+    expect(tus.uploads).toHaveLength(1);
+    const [task] = store.getSnapshot().uploads;
+    expect(task).toMatchObject({ phase: "failed", transferId: "kept" });
+    store.resume(task.key);
+    const retry = tus.uploads[1];
+    expect(retry.options.endpoint).toBeNull();
+    expect(retry.url).toBe(`${endpoint}/kept`);
+    retry.fail("HEAD", 404);
+    expect(tus.uploads[2].options.endpoint).toBe(endpoint);
+    expect(tus.uploads[2].url).toBeNull();
+  });
+
+  it("detaches a photo upload locally without terminating its tus URL", async () => {
+    const endpoint = "/api/v1/photos/uploads";
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination: { endpoint, metadata: {} } });
+    const [task] = store.getSnapshot().uploads;
+    const [active] = tus.uploads;
+    active.created("existing");
+    const settled = store.settled(task.key);
+    store.detach(task.key);
+    expect(await settled).toBeUndefined();
+    expect(active.aborted).toBe(1);
+    expect(tus.terminated).toEqual([]);
   });
 
   it("sends three files at a time and continues when one finishes", async () => {

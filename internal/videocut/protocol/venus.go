@@ -246,6 +246,6 @@ func (h *handler) resumeVenus(w http.ResponseWriter, r *http.Request, user accou
 	if !h.notePlanGrant(w, r, user) {
 		return
 	}
-	project, err := h.store.ResumeVenus(r.Context(), user.ID, r.PathValue("projectID"))
+	project, err := h.store.ResumeVenusWithKey(r.Context(), user.ID, r.PathValue("projectID"), r.URL.Query().Get("requestKey"))
 	h.answerVenus(w, r, project, err)
 }

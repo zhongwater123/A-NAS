@@ -73,16 +73,17 @@ export interface Album {
    * Cancels the uploads of files still on their way, as when their project
    * went away: their promises reject with UploadStopped.
    */
-  cancel(files: File[]): void;
-  pause?(files: File[]): void;
-  resume?(files: File[]): void;
+  cancel(files: File[], scope?: string): void;
+  detach(files: File[], scope: string): void;
+  pause?(files: File[], scope: string): void;
+  resume?(files: File[], scope: string): void;
 }
 
 export interface UploadAPI {
   give(projectId: string, fileId: string, assetId: string, key: string): Promise<unknown>;
   report(projectId: string, attempt?: number, leaving?: boolean): Promise<unknown>;
   get(projectId: string): Promise<Project>;
-  resume(projectId: string): Promise<Project>;
+  resume(projectId: string, requestKey?: string): Promise<Project>;
 }
 
 /** Where a project's upload stands in this tab. */
@@ -102,12 +103,16 @@ interface Job {
   project: Project;
   left: Map<string, File>;
   keys: Map<string, string>;
+  sending: Map<File, Promise<string>>;
   state: UploadState;
   timer?: ReturnType<typeof setInterval>;
   running: boolean;
   checking?: Promise<void>;
   suspended: boolean;
-  confirmedAt: number;
+  confirmedAt?: number;
+  resumeKey?: string;
+  leaving?: Promise<unknown>;
+  departedAttempt?: number;
 }
 
 export function createVenusUpload({
@@ -123,12 +128,10 @@ export function createVenusUpload({
 } = {}) {
   let album: Album | undefined;
   const jobs = new Map<string, Job>();
-  // The uploads by file, until the file is given its video: a job started
-  // again, or tried again after one file failed, waits for the same upload
-  // instead of queuing the file a second time. A failed one is forgotten,
-  // and queued again on the next try.
-  const sending = new Map<File, Promise<string>>();
+  // Repeat a transfer within its project. The same File may also be
+  // selected for another project with its own upload slot and tus offset.
   const send = (to: Album, job: Job) => {
+    const { sending } = job;
     const files = [...job.left.values()];
     const fresh = files.filter((file) => !sending.has(file));
     if (fresh.length) {
@@ -161,6 +164,8 @@ export function createVenusUpload({
   // was under way.
   const current = (job: Job) => jobs.get(job.project.id) === job && !job.state.stopped;
   let away = false;
+  let keepingPage = false;
+  let pauseEpoch = 0;
   let listening = false;
   const canRun = (job: Job) =>
     current(job) &&
@@ -168,41 +173,43 @@ export function createVenusUpload({
     !job.suspended &&
     job.project.state === "uploading" &&
     navigator.onLine &&
+    job.confirmedAt !== undefined &&
+    Date.now() >= job.confirmedAt &&
     Date.now() - job.confirmedAt < CONFIRMED_FOR;
 
   const pause = (job: Job) => {
     job.suspended = true;
-    album?.pause?.([...job.left.values()]);
+    job.confirmedAt = undefined;
+    album?.pause?.([...job.left.values()], job.project.id);
   };
 
   const leaveAttempt = (job: Job) => {
     const { id, state, uploadAttempt } = job.project;
-    if (state === "uploading" && uploadAttempt) void api.report(id, uploadAttempt, true).catch(() => undefined);
+    if (state !== "uploading" || !uploadAttempt || job.departedAttempt === uploadAttempt) return;
+    job.departedAttempt = uploadAttempt;
+    job.leaving = api.report(id, uploadAttempt, true).catch(() => undefined);
   };
 
   // The projects whose upload this tab ended: ensure leaves them be, so a
   // read from before the last give does not start it over.
-  const ended = new Map<string, number | undefined>();
+  const ended = new Map<string, number>();
 
-  const finish = (job: Job) => {
+  const finish = (job: Job, observedAttempt = job.project.uploadAttempt ?? 0) => {
     clearInterval(job.timer);
     if (jobs.get(job.project.id) === job) jobs.delete(job.project.id);
-    ended.set(job.project.id, job.project.uploadAttempt);
+    ended.set(job.project.id, Math.max(observedAttempt, job.project.uploadAttempt ?? 0));
     changed();
   };
 
-  // abandon finishes a job whose project went away or went on without this
-  // tab: the uploads of its files still on their way are canceled, so the
-  // queue does not go on sending videos no project will be given. A file
-  // another job of this tab still waits for keeps its upload.
-  const abandon = (job: Job) => {
-    const wanted = new Set(
-      [...jobs.values()].filter((other) => other !== job).flatMap((other) => [...other.left.values()]),
-    );
-    const files = [...job.left.values()].filter((file) => sending.has(file) && !wanted.has(file));
-    for (const file of files) sending.delete(file);
-    finish(job);
-    if (files.length) album?.cancel(files);
+  // Drop this tab's transfers if the work advanced elsewhere. Its upload
+  // URLs may still be used by the tab that resumed the project.
+  const abandon = (job: Job, cancel = false, observedAttempt?: number) => {
+    const files = [...job.sending.keys()];
+    job.sending.clear();
+    finish(job, observedAttempt);
+    if (!files.length) return;
+    if (cancel) album?.cancel(files, job.project.id);
+    else album?.detach(files, job.project.id);
   };
 
   const fail = (job: Job, error: unknown) => {
@@ -231,6 +238,7 @@ export function createVenusUpload({
       // The file was given a video already, as from another tab: it is done.
       if (!(error instanceof APIError && error.status === 409 && error.code === "conflict")) throw error;
     }
+    if (!current(job)) return;
     job.left.delete(fileId);
     job.state.given += 1;
     job.state.failure = undefined;
@@ -246,9 +254,12 @@ export function createVenusUpload({
       const known = await to.known(files.map(([, file]) => file)).catch((error: unknown) => {
         throw fromAlbum(error);
       });
-      for (const [i, [fileId]] of files.entries()) {
+      for (const [i, [fileId, file]] of files.entries()) {
         const assetId = known[i];
-        if (assetId && current(job)) await give(job, fileId, assetId);
+        if (assetId && current(job)) {
+          await give(job, fileId, assetId);
+          if (current(job) && job.sending.delete(file)) to.detach([file], job.project.id);
+        }
       }
       // Gone or stopped while the library was asked: nothing is queued.
       if (!canRun(job)) return;
@@ -261,12 +272,11 @@ export function createVenusUpload({
         });
         if (!current(job)) return;
         await give(job, fileId, assetId);
-        sending.delete(file);
+        if (current(job)) job.sending.delete(file);
       }
       if (job.left.size === 0) {
         // Videos given while interrupted wait for resume to move it on.
-        await check(job);
-        finish(job);
+        await tick(job);
       }
     } catch (error) {
       fail(job, error);
@@ -276,75 +286,110 @@ export function createVenusUpload({
     }
   }
 
-  // check looks at the project and resumes it when it was interrupted
-  // while this tab still has its files and is online (不用重新选择文件).
-  async function check(job: Job) {
+  // Find the active attempt, or recover one this tab's resume acquired
+  // without a response. A project read alone never confirms the lease.
+  async function check(job: Job, epoch: number) {
+    await job.leaving;
+    const active = () => current(job) && !away && navigator.onLine && epoch === pauseEpoch;
+    if (!active()) return;
     const project = await api.get(job.project.id);
-    if (!current(job) || away) return;
-    if (project.uploadAttempt && job.project.uploadAttempt && project.uploadAttempt !== job.project.uploadAttempt) {
-      pause(job);
-      finish(job);
+    if (!active()) return;
+    if (project.state !== "uploading" && project.state !== "upload_interrupted") {
+      abandon(job);
       return;
     }
-    job.project = project;
-    if (job.project.state !== "upload_interrupted") return;
-    pause(job);
-    if (job.project.files.some((file) => file.selected && !file.readFailed && file.upload !== "done")) {
-      if (job.left.size === 0) {
-        finish(job);
+    const otherAttempt = project.uploadAttempt !== job.project.uploadAttempt;
+    if (otherAttempt && !job.resumeKey) {
+      abandon(job, false, project.uploadAttempt);
+      return;
+    }
+    if (project.state === "upload_interrupted" || job.resumeKey) {
+      pause(job);
+      if (
+        project.state === "upload_interrupted" &&
+        project.files.some((file) => file.selected && !file.readFailed && file.upload !== "done")
+      ) {
+        if (job.left.size === 0) {
+          abandon(job);
+          return;
+        }
+        if (project.uploadBlocked && !otherAttempt) return;
+      }
+      job.resumeKey ??= requestKey();
+      try {
+        const resumed = await api.resume(project.id, job.resumeKey);
+        if (!current(job)) return;
+        job.project = resumed;
+        job.resumeKey = undefined;
+        if (away && !keepingPage) leaveAttempt(job);
+      } catch (error) {
+        if (isUploadBusy(error)) return;
+        if (!isPastImport(error)) throw error;
+        job.resumeKey = undefined;
+        if (active() && otherAttempt) abandon(job, false, project.uploadAttempt);
         return;
       }
-      if (job.project.uploadBlocked) return;
+    } else {
+      job.project = project;
     }
+    if (!active()) return;
+    if (job.project.state !== "uploading") {
+      if (job.project.state !== "upload_interrupted") abandon(job);
+      return;
+    }
+    const attempt = job.project.uploadAttempt;
+    if (!attempt || attempt === job.departedAttempt) return;
+    const requestedAt = Date.now();
     try {
-      job.project = await api.resume(job.project.id);
-      if (away) leaveAttempt(job);
+      await api.report(project.id, attempt);
     } catch (error) {
-      // A simultaneous resume may have taken the slot or already resumed
-      // this project. Leave the queue paused until its next status check.
-      if (isUploadBusy(error)) return;
-      if (!isPastImport(error)) throw error;
-      // Keep the old attempt on a racing response. The next check retires
-      // this uploader if the other browser took over.
+      if (!(error instanceof APIError && error.code === "upload_inactive")) throw error;
+      if (active()) pause(job);
+      return;
+    }
+    if (!active() || Date.now() - requestedAt >= CONFIRMED_FOR) return;
+    job.confirmedAt = requestedAt;
+    job.suspended = false;
+    album?.resume?.([...job.left.values()], project.id);
+    if (job.left.size === 0) {
+      finish(job);
+    } else {
+      void run(job);
     }
   }
 
   // Only one recovery check at a time, even when a heartbeat and the online
   // event coincide. A short outage leaves the current attempt intact.
-  const tick = (job: Job) => {
+  function tick(job: Job) {
     if (!current(job) || away || !navigator.onLine) return;
-    job.checking ??= api
-      .report(job.project.id, job.project.uploadAttempt)
-      .then(() => check(job))
-      .then(() => {
-        if (!current(job) || away || job.project.state !== "uploading") return;
-        job.confirmedAt = Date.now();
-        job.suspended = false;
-        album?.resume?.([...job.left.values()]);
-        void run(job);
-      })
+    const epoch = pauseEpoch;
+    job.checking ??= check(job, epoch)
       .catch((error: unknown) => {
-        if (!current(job) || away) return;
+        if (!current(job) || away || epoch !== pauseEpoch) return;
         pause(job);
         fail(job, error);
       })
       .finally(() => {
         job.checking = undefined;
+        if (epoch !== pauseEpoch) void tick(job);
       });
     return job.checking;
-  };
+  }
 
   const onOnline = () => {
     for (const job of jobs.values()) void tick(job);
   };
   const onOffline = () => {
+    pauseEpoch += 1;
     for (const job of jobs.values()) pause(job);
   };
-  const onPageHide = () => {
+  const onPageHide = (event: PageTransitionEvent) => {
     away = true;
+    keepingPage = event.persisted;
+    pauseEpoch += 1;
     for (const job of jobs.values()) {
       pause(job);
-      if (current(job)) leaveAttempt(job);
+      if (!keepingPage && current(job)) leaveAttempt(job);
     }
   };
   const onPageShow = () => {
@@ -382,8 +427,12 @@ export function createVenusUpload({
      */
     start(project: Project) {
       const before = jobs.get(project.id);
-      if (before && !before.state.stopped && before.project.uploadAttempt === project.uploadAttempt) return;
-      if (before) finish(before);
+      const sameAttempt = before?.project.uploadAttempt === project.uploadAttempt;
+      if (before && !before.state.stopped && sameAttempt) return;
+      if (before) {
+        pause(before);
+        finish(before);
+      }
       ended.delete(project.id);
       const here = entries();
       const wanted = project.files
@@ -394,22 +443,28 @@ export function createVenusUpload({
         const local = localFileOf(here, project.id, file);
         if (local) left.set(file.id, local);
       }
+      const sending = before?.sending ?? new Map<File, Promise<string>>();
+      const wantedHere = new Set(left.values());
+      const removed = [...sending.keys()].filter((file) => !wantedHere.has(file));
+      for (const file of removed) sending.delete(file);
+      if (removed.length) album?.detach(removed, project.id);
       if (left.size === 0) return;
       listen();
       const job: Job = {
         project,
         left,
         keys: new Map(),
+        sending,
         running: false,
-        suspended: false,
-        confirmedAt: Date.now(),
+        suspended: true,
+        leaving: sameAttempt ? before?.leaving : undefined,
+        departedAttempt: sameAttempt ? before?.departedAttempt : undefined,
         state: { files: left.size, given: 0, missing: wanted.length - left.size },
       };
       job.timer = setInterval(() => void tick(job), every);
       jobs.set(project.id, job);
       changed();
-      album?.resume?.([...left.values()]);
-      void run(job);
+      void tick(job);
     },
     /**
      * Starts the upload of a project read as uploading that this tab has
@@ -421,7 +476,7 @@ export function createVenusUpload({
       if (
         project.state !== "uploading" ||
         jobs.has(project.id) ||
-        (ended.has(project.id) && ended.get(project.id) === project.uploadAttempt)
+        (ended.get(project.id) ?? -1) >= (project.uploadAttempt ?? 0)
       )
         return;
       this.start(project);
@@ -432,7 +487,7 @@ export function createVenusUpload({
      */
     stop(projectId: string) {
       const job = jobs.get(projectId);
-      if (job) abandon(job);
+      if (job) abandon(job, true);
     },
     /** Stops everything; for the tests. */
     clear() {

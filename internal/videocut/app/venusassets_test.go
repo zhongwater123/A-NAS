@@ -257,14 +257,43 @@ func TestVenusUploadDeadlineDoesNotWaitForSweep(t *testing.T) {
 	if got := e.project("user:alice", alice.ID); got.State != domain.VenusUploadInterrupted {
 		t.Fatalf("expired project without sweep: %v", got.State)
 	}
-	if err := e.store.ReportVenusUpload(ctx, "user:alice", alice.ID, alice.UploadAttempt, false); err != nil {
-		t.Fatal(err)
+	if err := e.store.ReportVenusUpload(ctx, "user:alice", alice.ID, alice.UploadAttempt, false); !errors.Is(err, domain.ErrVenusUploadInactive) {
+		t.Fatalf("late heartbeat claimed admission: %v", err)
 	}
 	if got := e.project("user:bob", bob.ID); got.UploadBlocked {
 		t.Fatal("late heartbeat retook the slot")
 	}
 	if got, err := e.store.GenerateVenus(ctx, "user:bob", bob.ID, "g:b"); err != nil || got.State != domain.VenusUploading {
 		t.Fatalf("take expired slot without sweep: %s %v", got.State, err)
+	}
+}
+
+func TestVenusUploadResumeKeyRecoversOnlyItsAttempt(t *testing.T) {
+	e := newUploadEnv(t)
+	ctx := t.Context()
+	const owner = "user:alice"
+	original := e.uploadingAs("a", "a.mov")
+	e.clock.advance(app.VenusUploadTimeout)
+	resumed, err := e.store.ResumeVenusWithKey(ctx, owner, original.ID, "tab-a")
+	if err != nil || resumed.UploadAttempt != original.UploadAttempt+1 {
+		t.Fatalf("first resume: %d %v", resumed.UploadAttempt, err)
+	}
+	e.clock.advance(app.VenusUploadTimeout - time.Second)
+	replay, err := e.store.ResumeVenusWithKey(ctx, owner, original.ID, "tab-a")
+	if err != nil || replay.UploadAttempt != resumed.UploadAttempt {
+		t.Fatalf("retry of successful resume: %d %v", replay.UploadAttempt, err)
+	}
+	e.clock.advance(time.Second)
+	expired, err := e.store.ResumeVenusWithKey(ctx, owner, original.ID, "tab-a")
+	if err != nil || expired.State != domain.VenusUploadInterrupted {
+		t.Fatalf("a replay renewed an expired attempt: %s %v", expired.State, err)
+	}
+	other, err := e.store.ResumeVenusWithKey(ctx, owner, original.ID, "tab-b")
+	if err != nil || other.UploadAttempt != resumed.UploadAttempt+1 {
+		t.Fatalf("new resume: %d %v", other.UploadAttempt, err)
+	}
+	if _, err := e.store.ResumeVenusWithKey(ctx, owner, original.ID, "tab-a"); !errors.Is(err, domain.ErrProjectState) {
+		t.Fatalf("an old key adopted another tab's attempt: %v", err)
 	}
 }
 

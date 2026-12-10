@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
+	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
 // StartVenusUpload assigns the next attempt within the transaction that
@@ -44,7 +45,7 @@ func (tx *Tx) ReportVenusUpload(ctx context.Context, owner, id string, attempt i
 	} else if changed != 0 {
 		return leaving, nil
 	}
-	// An owned project's stale or repeated report succeeds unchanged.
+	// A stale departure is harmless, but a heartbeat must confirm admission.
 	var exists bool
 	if err := queryRow(ctx, tx.tx, "SELECT EXISTS(SELECT 1 FROM venus_projects WHERE id = ? AND owner_user_id = ?)",
 		id, owner).Scan(&exists); err != nil {
@@ -52,6 +53,9 @@ func (tx *Tx) ReportVenusUpload(ctx context.Context, owner, id string, attempt i
 	}
 	if !exists {
 		return false, ErrNotFound
+	}
+	if !leaving {
+		return false, domain.ErrVenusUploadInactive
 	}
 	return false, nil
 }

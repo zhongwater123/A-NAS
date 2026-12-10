@@ -293,7 +293,7 @@ export function useUploadStall(workId: string): string | undefined {
   return useSyncExternalStore(subscribeUploads, () => {
     const state = venusUpload.getSnapshot()[workId];
     if (!state || state.stopped) return undefined;
-    const held = heldUpload(venusUpload.left(workId));
+    const held = heldUpload(venusUpload.left(workId), workId);
     if (held) return messages.uploadHeld[held];
     return state.failure ? messages.uploadRetrying(state.failure) : undefined;
   });

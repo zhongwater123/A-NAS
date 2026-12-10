@@ -261,7 +261,8 @@
       files. During upload the desktop reports the active attempt every 15 seconds until the selected files are
       given to the project. A reload or tab close may send leaving for that attempt to immediately mark it
       upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated
-      notice for an attempt that has ended changes nothing. A report with no query still supports older clients.
+      leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and
+      returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients.
     parameters:
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
       - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
@@ -277,6 +278,7 @@
       "204": { description: Noted }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "409": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/generate:
   post:
     operationId: generateVideoCutFilm
@@ -319,9 +321,16 @@
       have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than
       the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and
       the project stays as it was.
-    parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    parameters:
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+      - name: requestKey
+        in: query
+        description: "Repeat the key of a resume whose response was lost to recover the same attempt without renewing it."
+        schema: { type: string, maxLength: 128 }
     responses:
       "200": { description: The project, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutProject" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }

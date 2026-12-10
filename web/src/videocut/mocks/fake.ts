@@ -808,7 +808,10 @@ export class VenusFake {
   heartbeat(id: string, attempt?: number, leaving = false) {
     this.sweep();
     const stored = this.find(id);
-    if (attempt !== undefined && (stored.project.state !== "uploading" || stored.uploadAttempt !== attempt)) return;
+    if (attempt !== undefined && (stored.project.state !== "uploading" || stored.uploadAttempt !== attempt)) {
+      if (!leaving) throw new FakeError(409, "upload_inactive");
+      return;
+    }
     if (leaving) {
       this.interrupt(id);
       return;
@@ -857,8 +860,17 @@ export class VenusFake {
   // resume is the only way back from upload_interrupted. Files given to the
   // project while interrupted were kept: with every selected one there, it
   // goes straight on.
-  resume(id: string): VideoCutProject {
+  resume(id: string, requestKey?: string): VideoCutProject {
     const stored = this.writable(id);
+    const prefix = `resume:${id}:`;
+    if (requestKey) {
+      const made = stored.requestKeys.get(requestKey);
+      if (made?.startsWith(prefix)) {
+        if (made !== `${prefix}${stored.uploadAttempt ?? 0}`) throw new FakeError(409, "project_state");
+        return stored.project;
+      }
+      this.taken(requestKey, `${prefix}${stored.uploadAttempt ?? 0}`);
+    }
     this.inState(stored, "upload_interrupted");
     if (this.hasUploadsLeft(stored.project)) {
       if (this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
@@ -866,6 +878,7 @@ export class VenusFake {
     } else {
       this.startMaking(stored);
     }
+    if (requestKey) stored.requestKeys.set(requestKey, `${prefix}${stored.uploadAttempt ?? 0}`);
     this.report(stored);
     this.touch(stored);
     return stored.project;

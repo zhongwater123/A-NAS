@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
@@ -271,9 +273,33 @@ func (p *venusProject) video(assetID string) *db.VenusFileRow {
 // on to queued or generating when every selected file's video arrived
 // meanwhile. It counts as a 报到.
 func (s *Store) ResumeVenus(ctx context.Context, owner, id string) (domain.VenusProject, error) {
+	return s.ResumeVenusWithKey(ctx, owner, id, "")
+}
+
+// ResumeVenusWithKey lets the same browser recover its attempt after losing
+// the response. Replaying a key never renews or adopts a different attempt.
+func (s *Store) ResumeVenusWithKey(ctx context.Context, owner, id, requestKey string) (domain.VenusProject, error) {
+	if requestKey != "" && !printable(requestKey, MaxRequestKey) {
+		return domain.VenusProject{}, domain.ErrInvalid
+	}
+	prefix := "resume:" + id + ":"
 	// The job is built once the project is kept, so that its snapshot reads
 	// every video, those given while it was interrupted too (#852).
 	answer, err := s.changeVenusThen(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
+		if requestKey != "" {
+			made, projectID, err := tx.VenusRequest(ctx, owner, requestKey)
+			switch {
+			case errors.Is(err, db.ErrNotFound):
+			case err != nil:
+				return err
+			case projectID != id || !strings.HasPrefix(made, prefix):
+				return domain.ErrConflict
+			case made == prefix+strconv.FormatInt(project.row.UploadAttempt, 10):
+				return errVenusUnchanged
+			default:
+				return domain.ErrProjectState
+			}
+		}
 		if venusUploadExpired(project.row, s.now()) {
 			project.row.State = string(domain.VenusUploadInterrupted)
 		}
@@ -284,7 +310,13 @@ func (s *Store) ResumeVenus(ctx context.Context, owner, id string) (domain.Venus
 		if err := s.arrived(ctx, tx, project); err != nil {
 			return err
 		}
-		return s.claimVenusUpload(ctx, tx, project)
+		if err := s.claimVenusUpload(ctx, tx, project); err != nil {
+			return err
+		}
+		if requestKey != "" {
+			return tx.AddVenusRequest(ctx, owner, requestKey, prefix+strconv.FormatInt(project.row.UploadAttempt, 10), id)
+		}
+		return nil
 	}, func(tx *db.Tx, project *venusProject) error {
 		if project.state() != domain.VenusGenerating {
 			return nil

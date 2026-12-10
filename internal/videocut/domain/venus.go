@@ -48,6 +48,8 @@ var (
 	ErrProjectState = errors.New("the project's state does not allow this")
 	// ErrVenusUploadBusy: another project is uploading on this NAS (409).
 	ErrVenusUploadBusy = errors.New("another Venus project is uploading")
+	// ErrVenusUploadInactive: this attempt no longer holds the upload slot (409).
+	ErrVenusUploadInactive = errors.New("the Venus upload attempt is no longer active")
 	// ErrSampleReadOnly: the sample cannot be changed (403).
 	ErrSampleReadOnly = errors.New("the sample project is read only")
 	// ErrTooManyFiles: past MaxVenusFiles in a project (422).

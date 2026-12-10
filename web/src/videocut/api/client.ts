@@ -103,8 +103,12 @@ export const generate = (projectId: string) =>
     }),
   );
 
-export const resumeUpload = (projectId: string) =>
-  call(client.POST("/api/v1/videocut/projects/{projectId}/resume", project(projectId)));
+export const resumeUpload = (projectId: string, requestKey?: string) =>
+  call(
+    client.POST("/api/v1/videocut/projects/{projectId}/resume", {
+      params: { path: { projectId }, query: { requestKey } },
+    }),
+  );
 
 // giveVideo gives the project the video uploaded from its file fileId
 // (POST .../assets with fileId); key repeats the request when sent again.

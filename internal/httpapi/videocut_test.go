@@ -225,8 +225,18 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	if project.State != "upload_interrupted" {
 		t.Fatalf("after leaving: %+v", project)
 	}
+	owner.do(http.MethodPost, path+"/heartbeat?uploadAttempt="+strconv.FormatInt(project.UploadAttempt, 10), "", nil, http.StatusConflict)
 	owner.do(http.MethodPatch, path+"/settings", `{"builtinSong":"demo-slow","aspect":"16:9","style":"smart"}`, nil, http.StatusConflict)
-	owner.do(http.MethodPost, path+"/resume", "", nil, http.StatusOK)
+	oldAttempt := project.UploadAttempt
+	decode(t, owner.do(http.MethodPost, path+"/resume?requestKey=resume-from-tab-a", "", nil, http.StatusOK).Body, &project)
+	if project.UploadAttempt != oldAttempt+1 {
+		t.Fatalf("resume changed attempt from %d to %d", oldAttempt, project.UploadAttempt)
+	}
+	decode(t, owner.do(http.MethodPost, path+"/resume?requestKey=resume-from-tab-a", "", nil, http.StatusOK).Body, &project)
+	if project.UploadAttempt != oldAttempt+1 {
+		t.Fatalf("resume replay changed attempt to %d", project.UploadAttempt)
+	}
+	owner.do(http.MethodPost, path+"/heartbeat?uploadAttempt="+strconv.FormatInt(project.UploadAttempt, 10), "", nil, http.StatusNoContent)
 	owner.do(http.MethodPost, leaving, "", nil, http.StatusNoContent)
 	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &project)
 	if project.State != "uploading" {
