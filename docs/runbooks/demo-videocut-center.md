@@ -81,7 +81,7 @@
 
    复用 #948 的容器内 loop 卷时，另用一个专用容器。沿用上面的镜像、签名源和端口选项，将 Btrfs 宿主机三项检查及 `dst=/srv/a-nas/data` 的 bind 替换为测试镜像目录的 bind（例如 `--mount "type=bind,src=$loop_dir,dst=/var/lib/anas-test-volume"`）。`loop_dir` 是保存测试镜像的 WSL 宿主机目录。启动容器时使用 `--restart no`。在容器的 `/etc/fstab` 指定该目录内测试镜像的 loop 挂载，挂到 `/srv/a-nas/data`，参照 #948 处理该测试容器的早期挂载传播。首装及每次启动时先在容器内验证挂载，再启动产品服务。
 
-3. 容器初次启动时关闭自动重启。对于宿主机挂载的卷，只有确认 WSL 的 `/etc/fstab` 或 mount unit 总能在 Docker 启动前挂好 bind 源时，才用 `docker update --restart=unless-stopped "$name"` 启用自动重启。其余情况保留手动启动。每次先确认卷已挂载，再运行 `docker start "$name"`。完成安装并确认挂载后，重启一次专用容器并检查：
+3. 容器初次启动时关闭自动重启。对于宿主机挂载的卷，只有确认 WSL 的 `/etc/fstab` 或 mount unit 总能在 Docker 启动前挂好 bind 源时，才用 `docker update --restart=unless-stopped "$name"` 启用自动重启。其余情况先用 `docker update --restart=no "$name"` 关闭已有容器的自动启动，再按手动启动流程操作。每次先确认卷已挂载，再运行 `docker start "$name"`。完成安装并确认挂载后，重启一次专用容器并检查：
 
    ```bash
    docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$name"
