@@ -31,9 +31,10 @@ import styles from "./media.module.css";
 import {
   acceptedTypes,
   type Destination,
+  dropReadMessage,
   type FileRole,
-  pickedFromDrop,
   pickedFromList,
+  readMediaDrop,
   type UploadItem,
   type Uploads,
 } from "./uploads";
@@ -205,6 +206,8 @@ export function UploadDialog({
   const [folders, setFolders] = useState<FileEntry[]>();
   const [naming, setNaming] = useState<string>();
   const [error, setError] = useState("");
+  const [dropUnreadable, setDropUnreadable] = useState(false);
+  const pickerRevision = useRef(0);
   const [over, setOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
@@ -290,8 +293,28 @@ export function UploadDialog({
     if (!hasFiles(event)) return;
     event.preventDefault();
     setOver(false);
-    if (!library) return;
-    void pickedFromDrop(event.dataTransfer).then(uploads.add);
+    const element = dialog.current;
+    if (!library || !element) return;
+    // A related drop does not answer an earlier unreadable batch. A file
+    // picked explicitly can clear its warning, even if the callback is late.
+    const revision = pickerRevision.current;
+    setDropUnreadable(false);
+    readMediaDrop(
+      event.dataTransfer,
+      (files) => {
+        if (dialog.current === element) uploads.add(files);
+      },
+      () => {
+        if (dialog.current === element && pickerRevision.current === revision) setDropUnreadable(true);
+      },
+    );
+  };
+  const pick = (files: FileList | null) => {
+    const chosen = pickedFromList(files);
+    if (!chosen.length) return;
+    pickerRevision.current++;
+    setDropUnreadable(false);
+    uploads.add(chosen);
   };
 
   let summary: ReactNode;
@@ -547,7 +570,7 @@ export function UploadDialog({
                 hidden
                 aria-label="选择要上传的文件"
                 onChange={(event) => {
-                  uploads.add(pickedFromList(event.target.files));
+                  pick(event.target.files);
                   event.target.value = "";
                 }}
               />
@@ -562,7 +585,7 @@ export function UploadDialog({
                 hidden
                 aria-label="选择要上传的文件夹"
                 onChange={(event) => {
-                  uploads.add(pickedFromList(event.target.files));
+                  pick(event.target.files);
                   event.target.value = "";
                 }}
               />
@@ -647,6 +670,11 @@ export function UploadDialog({
               {(library.kind === "mixed" && mixedHints[scope]) || hints[library.kind]}
             </p>
           </div>
+        )}
+        {dropUnreadable && (
+          <p className={styles.mcFormError} role="alert">
+            {dropReadMessage}，请用“选择文件”或“选择文件夹”重选。
+          </p>
         )}
         {error && (
           <p className={styles.mcFormError} role="alert">
