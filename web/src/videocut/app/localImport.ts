@@ -8,6 +8,7 @@
 // files are still waiting to be read.
 import { useCallback, useMemo } from "react";
 
+import { APIError } from "../../api/client";
 import {
   addFiles,
   createProject,
@@ -136,7 +137,7 @@ export function createLocalImport({
   let timer: ReturnType<typeof setInterval> | undefined;
   let ids = 0;
   // Repeated 下一步 shares a server request only while it is for the same list.
-  let creating: { version: number; project: Promise<Project> } | undefined;
+  const creating = new Map<number, Promise<Project>>();
   // Files taken off the start page's list (×) while 下一步 was making its
   // project: the server has them, unread, and they are taken out of its
   // list again until it answers, or the project would wait for them and be
@@ -185,7 +186,7 @@ export function createLocalImport({
     return minutesLeft;
   };
   const changed = () => {
-    snapshot = { entries, panel, panelVersion, creating: creating?.version === panelVersion, minutesLeft: estimate() };
+    snapshot = { entries, panel, panelVersion, creating: creating.has(panelVersion), minutesLeft: estimate() };
     for (const listener of listeners) listener();
     keepReporting();
   };
@@ -479,14 +480,23 @@ export function createLocalImport({
 
     /** 下一步: the project of the start page's list, with what is read of it so far. */
     create(): Promise<Project> {
-      if (creating?.version === panelVersion) return creating.project;
       const version = panelVersion;
-      const project = makeProject().finally(() => {
-        if (creating?.version !== version) return;
-        creating = undefined;
-        changed();
-      });
-      creating = { version, project };
+      const pending = creating.get(version);
+      if (pending) return pending;
+      const abandoned = [...creating.values()];
+      const project = makeProject()
+        .catch(async (error: unknown) => {
+          if (!(error instanceof APIError) || error.code !== "too_many_projects" || abandoned.length === 0) throw error;
+          // An older request may still occupy a quota slot until its project is deleted.
+          await Promise.allSettled(abandoned);
+          if (version !== panelVersion) throw new ListEmptied();
+          return makeProject();
+        })
+        .finally(() => {
+          creating.delete(version);
+          changed();
+        });
+      creating.set(version, project);
       changed();
       return project;
     },
@@ -504,11 +514,7 @@ export function createLocalImport({
       entries = entries.filter((e) => e.projectId || e.key !== key);
       // Taking off the last clip abandons a pending 下一步, but a plain
       // empty list can still accept its own pending folder scan.
-      if (
-        creating?.version === panelVersion &&
-        entries.length !== before &&
-        !entries.some((entry) => !entry.projectId)
-      ) {
+      if (creating.has(panelVersion) && entries.length !== before && !entries.some((entry) => !entry.projectId)) {
         resetPanel();
       }
       changed();

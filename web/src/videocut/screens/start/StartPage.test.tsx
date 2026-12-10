@@ -270,6 +270,47 @@ describe("the start page", () => {
     },
   );
 
+  it("retries the new Next if an abandoned request temporarily holds the last project slot (M2-2)", async () => {
+    const pending = heldRequest();
+    let oldId: string | undefined;
+    let newRequests = 0;
+    server.use(
+      http.post("/api/v1/videocut/projects", async ({ request, response }) => {
+        const { files, requestKey } = await request.json();
+        if (files.some((file) => file.name === "old.mov")) {
+          const project = fake.create(requestKey, files).project;
+          oldId = project.id;
+          await pending.promise;
+          return response(201).json(project);
+        }
+        newRequests++;
+        if (fake.list().items.some(({ id }) => id === oldId)) {
+          return response(422).json({ error: { code: "too_many_projects", message: "x" } });
+        }
+        return response(201).json(fake.create(requestKey, files).project);
+      }),
+    );
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    drop([video("old.mov")]);
+    const next = await screen.findByRole("button", { name: "下一步" });
+    try {
+      await waitFor(() => expect(next).toBeEnabled());
+      await userEvent.click(next);
+      await waitFor(() => expect(oldId).toBeDefined());
+      await userEvent.click(screen.getByRole("button", { name: "去掉 old.mov" }));
+      drop([video("new.mov")]);
+      const newNext = await screen.findByRole("button", { name: "下一步" });
+      await waitFor(() => expect(newNext).toBeEnabled());
+      await userEvent.click(newNext);
+      await waitFor(() => expect(newRequests).toBe(1));
+    } finally {
+      await act(async () => pending.resolve());
+    }
+    expect(await screen.findByRole("checkbox", { name: "勾选 new.mov" })).toBeChecked();
+    expect(newRequests).toBe(2);
+  });
+
   it("does not reopen a project if its old list is closed while Next finishes a removal (M2-2)", async () => {
     const creating = heldRequest();
     const removing = heldRequest();
