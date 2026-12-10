@@ -275,7 +275,10 @@ func (s *Store) ResumeVenus(ctx context.Context, owner, id string) (domain.Venus
 			return err
 		}
 		project.row.State = string(domain.VenusUploading)
-		return s.arrived(ctx, tx, project)
+		if err := s.arrived(ctx, tx, project); err != nil {
+			return err
+		}
+		return s.claimVenusUpload(ctx, tx, project)
 	}, func(tx *db.Tx, project *venusProject) error {
 		if project.state() != domain.VenusGenerating {
 			return nil
@@ -288,10 +291,27 @@ func (s *Store) ResumeVenus(ctx context.Context, owner, id string) (domain.Venus
 	return answer, err
 }
 
+// claimVenusUpload guards the change to uploading in the same write
+// transaction that keeps it. A project whose files all arrived can start or
+// queue generation without taking the upload slot.
+func (s *Store) claimVenusUpload(ctx context.Context, tx *db.Tx, project *venusProject) error {
+	if project.state() != domain.VenusUploading {
+		return nil
+	}
+	busy, err := tx.VenusUploading(ctx, project.row.ID)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return domain.ErrVenusUploadBusy
+	}
+	return nil
+}
+
 // arrived moves an uploading project whose selected files' videos have all
 // arrived on: generating, or queued while another project is, any member's:
-// the NAS makes one film at a time (两个作品同时开始生成时上传都进行、生成排队;
-// #709 D13, 2026-12-03 user decision).
+// the NAS makes one film at a time (#709 D13). Only a project that
+// still has files to upload needs the separate upload slot (#952 P1-1).
 func (s *Store) arrived(ctx context.Context, tx *db.Tx, project *venusProject) error {
 	if project.state() != domain.VenusUploading {
 		return nil

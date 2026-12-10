@@ -22,6 +22,8 @@ export function PreparePage({ work }: { work: Project }) {
   // Without the files in this tab there is nothing to upload: the top bar
   // asks for them again (2026-12-02 用户决定).
   const ready = allRead && chosen > 0 && !noneHere;
+  const uploadBlocked =
+    allRead && work.uploadBlocked && work.files.some((file) => file.selected && file.upload !== "done");
   return (
     <div className={styles.page}>
       <header className={styles.topBar}>
@@ -45,9 +47,13 @@ export function PreparePage({ work }: { work: Project }) {
             <FilmLength work={work} />
             <StylePicker work={work} />
             <div className={own.generate}>
-              <ActionButton onClick={() => void generate.start()} disabled={generate.starting || !ready}>
+              <ActionButton
+                onClick={() => void generate.start()}
+                disabled={generate.starting || !ready || uploadBlocked}
+              >
                 {messages.startGenerating}
               </ActionButton>
+              {uploadBlocked && <p className={own.hint}>{messages.uploadBusy}</p>}
               {/* Generating waits for every file to be read, and wants one selected. */}
               {allRead && chosen === 0 && <p className={own.hint}>{messages.selectAtLeastOne}</p>}
             </div>

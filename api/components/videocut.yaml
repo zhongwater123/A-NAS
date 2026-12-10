@@ -226,6 +226,7 @@ schemas:
       failure: { $ref: "#/schemas/VideoCutFailure" }
       exportFailure: { $ref: "#/schemas/VideoCutExportFailure", description: "The last export's failure; the state is ready again." }
       exportProgress: { $ref: "#/schemas/VideoCutExportProgress", description: "Only while exporting." }
+      uploadBlocked: { type: boolean, description: "Another project on this NAS holds the upload slot. Present as true while pending or upload_interrupted and the slot is occupied. Work with no files left to upload can start generation without the slot." }
       tag:
         type: string
         minLength: 1

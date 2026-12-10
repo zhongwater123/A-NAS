@@ -3002,7 +3002,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200). */
+        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200). */
         post: operations["generateVideoCutFilm"];
         delete?: never;
         options?: never;
@@ -3021,7 +3021,7 @@ export interface paths {
         put?: never;
         /**
          * Go on uploading an upload_interrupted project; it is uploading again. Other states are project_state (409)
-         * @description Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was.
+         * @description Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was.
          */
         post: operations["resumeVideoCutUpload"];
         delete?: never;
@@ -9773,6 +9773,8 @@ export interface components {
             exportFailure?: components["schemas"]["VideoCutExportFailure"];
             /** @description Only while exporting. */
             exportProgress?: components["schemas"]["VideoCutExportProgress"];
+            /** @description Another project on this NAS holds the upload slot. Present as true while pending or upload_interrupted and the slot is occupied. Work with no files left to upload can start generation without the slot. */
+            uploadBlocked?: boolean;
             /** @description {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the project's descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made. */
             tag?: string;
             film?: components["schemas"]["VideoCutFilm"];

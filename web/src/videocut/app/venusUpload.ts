@@ -13,7 +13,7 @@
 // part (Album) is album.ts, on #779's endpoints; the tests set a stand-in.
 import { APIError } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
-import { getProject, giveVideo, isPastImport, type Project, report, resumeUpload } from "../api/client";
+import { getProject, giveVideo, isPastImport, isUploadBusy, type Project, report, resumeUpload } from "../api/client";
 import { type LocalEntry, localFileOf, localImport } from "./localImport";
 
 const REPORT_EVERY = 30_000;
@@ -204,7 +204,7 @@ export function createVenusUpload({
 
   async function run(job: Job) {
     const to = album;
-    if (job.running || !to || !current(job)) return;
+    if (job.running || !to || !current(job) || job.project.state !== "uploading") return;
     job.running = true;
     try {
       const files = [...job.left];
@@ -216,7 +216,7 @@ export function createVenusUpload({
         if (assetId && current(job)) await give(job, fileId, assetId);
       }
       // Gone or stopped while the library was asked: nothing is queued.
-      if (!current(job)) return;
+      if (!current(job) || job.project.state !== "uploading") return;
       // One batch for what is left; given in order, shot first first.
       const sent = send(to, [...job.left.values()]);
       for (const [fileId, file] of job.left) {
@@ -246,12 +246,19 @@ export function createVenusUpload({
   async function check(job: Job) {
     job.project = await api.get(job.project.id);
     if (job.project.state !== "upload_interrupted" || !navigator.onLine) return;
+    if (
+      job.project.uploadBlocked &&
+      job.project.files.some((file) => file.selected && !file.readFailed && file.upload !== "done")
+    ) {
+      return;
+    }
     try {
       job.project = await api.resume(job.project.id);
     } catch (error) {
       // Resumed meanwhile by the member, another tab or a second check: it
       // is no longer interrupted, which says nothing of it having gone on.
       // Where it stands now decides, as the next give does.
+      if (isUploadBusy(error)) return;
       if (!isPastImport(error)) throw error;
       job.project = await api.get(job.project.id);
     }
@@ -264,10 +271,11 @@ export function createVenusUpload({
     api
       .report(job.project.id)
       .then(() => check(job))
+      .then(() => run(job))
       .catch((error: unknown) => fail(job, error));
 
   const onOnline = () => {
-    for (const job of jobs.values()) if (current(job)) void tick(job).then(() => run(job));
+    for (const job of jobs.values()) if (current(job)) void tick(job);
   };
   if (typeof window !== "undefined") window.addEventListener("online", onOnline);
 

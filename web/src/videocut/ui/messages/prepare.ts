@@ -1,6 +1,7 @@
 // The prepare page (M3, M4; PRD appendix A).
 export const prepare = {
   startGenerating: "开始生成",
+  uploadBusy: "有作品正在上传，传完再试",
   importing: (read: number, total: number) => `导入${read}/${total}`,
   minutesLeft: (minutes: number) => `约${minutes}分钟`,
   readHere: "本机读取，不占上传",

@@ -38,6 +38,7 @@ export function ImportStatus({ work }: { work: Project }) {
   const unsent = work.files.filter((file) => file.selected && !file.readFailed && file.upload !== "done");
   const sendable = unsent.filter((file) => files.entryOf(file)).length;
   const canGoOn = sendable > 0 || unsent.length === 0;
+  const uploadBlocked = work.uploadBlocked && unsent.length > 0;
   const needsFiles = sendable < unsent.length;
   const goOn = upload.resume;
   const chooseToGoOn = () =>
@@ -71,15 +72,26 @@ export function ImportStatus({ work }: { work: Project }) {
         <p className={styles.statusLine}>
           <span className={styles.danger}>{needsFiles ? messages.uploadNeedsFiles : messages.uploadStopped}</span>
           {needsFiles && (
-            <button type="button" className={styles.link} onClick={chooseToGoOn} disabled={upload.resuming}>
+            <button
+              type="button"
+              className={styles.link}
+              onClick={chooseToGoOn}
+              disabled={upload.resuming || uploadBlocked}
+            >
               {messages.chooseFiles}
             </button>
           )}
           {canGoOn && (
-            <button type="button" className={styles.link} onClick={() => void goOn()} disabled={upload.resuming}>
+            <button
+              type="button"
+              className={styles.link}
+              onClick={() => void goOn()}
+              disabled={upload.resuming || uploadBlocked}
+            >
               {messages.resumeUpload}
             </button>
           )}
+          {uploadBlocked && <span className={styles.muted}>{messages.uploadBusy}</span>}
           {upload.state?.failure && (
             <span className={styles.muted}>{messages.uploadFailure(upload.state.failure)}</span>
           )}

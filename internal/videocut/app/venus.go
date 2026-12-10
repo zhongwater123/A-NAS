@@ -144,6 +144,22 @@ func (p *venusProject) answer() domain.VenusProject {
 	return answer
 }
 
+// answerWithUploadSlot adds the current device-wide upload status to a
+// project response without exposing other projects or their owners.
+func (p *venusProject) answerWithUploadSlot(ctx context.Context, q venusQueryer) (domain.VenusProject, error) {
+	answer := p.answer()
+	// Report occupancy independently of the currently selected files, for
+	// which the browser may already have an optimistic selection edit.
+	if answer.State == domain.VenusPending || answer.State == domain.VenusUploadInterrupted {
+		var err error
+		answer.UploadBlocked, err = q.VenusUploading(ctx, p.row.ID)
+		if err != nil {
+			return domain.VenusProject{}, err
+		}
+	}
+	return answer, nil
+}
+
 // exportProgress is how far its export is, while it exports (#886, M9-2):
 // by the shots rendered, held at 99 until the film is made of them and
 // checked; queued, at 0, while another project's renders. The estimate is
@@ -303,7 +319,7 @@ func (s *Store) VenusProject(ctx context.Context, owner, id string) (domain.Venu
 	if err != nil {
 		return domain.VenusProject{}, err
 	}
-	return project.answer(), nil
+	return project.answerWithUploadSlot(ctx, s.db)
 }
 
 // lapsed reports whether an importing project went VenusReportTimeout
@@ -336,6 +352,7 @@ type venusQueryer interface {
 	VenusProject(ctx context.Context, owner, id string) (db.VenusProjectRow, []db.VenusFileRow, error)
 	Song(ctx context.Context, id string) (db.SongRow, error)
 	VenusExportRendering(ctx context.Context, except string) (bool, error)
+	VenusUploading(ctx context.Context, except string) (bool, error)
 }
 
 func (s *Store) readVenus(ctx context.Context, q venusQueryer, owner, id string) (*venusProject, error) {
@@ -404,14 +421,15 @@ func (s *Store) changeVenusThen(ctx context.Context, owner, id string, reported 
 		if err != nil {
 			return err
 		}
-		if err := change(tx, project); errors.Is(err, errVenusUnchanged) {
-			answer = project.answer()
-			return nil
-		} else if errors.Is(err, errVenusDropped) {
+		changeErr := change(tx, project)
+		if errors.Is(changeErr, errVenusUnchanged) {
+			answer, err = project.answerWithUploadSlot(ctx, tx)
+			return err
+		} else if errors.Is(changeErr, errVenusDropped) {
 			dropped = true
 			return nil
-		} else if err != nil {
-			return err
+		} else if changeErr != nil {
+			return changeErr
 		}
 		now := s.now()
 		project.row.Updated = now
@@ -426,8 +444,8 @@ func (s *Store) changeVenusThen(ctx context.Context, owner, id string, reported 
 				return err
 			}
 		}
-		answer = project.answer()
-		return nil
+		answer, err = project.answerWithUploadSlot(ctx, tx)
+		return err
 	})
 	if err == nil && dropped {
 		return domain.VenusProject{}, errVenusDropped
@@ -559,8 +577,8 @@ func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string
 			if err != nil {
 				return err
 			}
-			answer = project.answer()
-			return nil
+			answer, err = project.answerWithUploadSlot(ctx, tx)
+			return err
 		}
 		// A member keeps at most MaxVenusProjects; past that, the page asks
 		// them to delete some (2026-12-02 user decision).
@@ -586,8 +604,9 @@ func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string
 		if err := tx.AddVenusRequest(ctx, owner, requestKey, request, project.row.ID); err != nil {
 			return err
 		}
-		answer, created = project.answer(), true
-		return nil
+		answer, err = project.answerWithUploadSlot(ctx, tx)
+		created = err == nil
+		return err
 	})
 	return answer, created, err
 }
@@ -845,10 +864,13 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 		if err := tx.SetVenusUploadStarted(ctx, id, s.now()); err != nil {
 			return err
 		}
-		if err := tx.AddVenusRequest(ctx, owner, requestKey, request, id); err != nil {
+		if err := s.arrived(ctx, tx, project); err != nil {
 			return err
 		}
-		return s.arrived(ctx, tx, project)
+		if err := s.claimVenusUpload(ctx, tx, project); err != nil {
+			return err
+		}
+		return tx.AddVenusRequest(ctx, owner, requestKey, request, id)
 	}, func(tx *db.Tx, project *venusProject) error {
 		if project.state() != domain.VenusGenerating {
 			return nil

@@ -347,10 +347,22 @@ export class VenusFake {
     if (!states.includes(stored.project.state)) throw new FakeError(409, "project_state");
   }
 
+  private uploadBlocked(id: string) {
+    return [...this.stored.values()].some(({ project }) => project.id !== id && project.state === "uploading");
+  }
+
+  private hasUploadsLeft(project: VideoCutProject) {
+    return project.files.some((file) => file.selected && !file.readFailed && file.upload !== "done");
+  }
+
   project(id: string): VideoCutProject {
     const stored = this.find(id);
     if (this.options.advanceOnRead) this.advance(stored);
-    return stored.project;
+    const project = stored.project;
+    if ((project.state === "pending" || project.state === "upload_interrupted") && this.uploadBlocked(id)) {
+      return { ...project, uploadBlocked: true };
+    }
+    return project;
   }
 
   // step moves a project one step on, as time would.
@@ -805,6 +817,7 @@ export class VenusFake {
     const chosen = stored.project.files.filter((file) => file.selected).length;
     if (chosen === 0) throw new FakeError(422, "nothing_selected");
     if (stored.project.settings.song?.status === "unusable") throw new FakeError(422, "song_unusable");
+    if (this.hasUploadsLeft(stored.project) && this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
     stored.requestKeys.set(requestKey, request);
     stored.recovering = false;
     stored.project.state = "uploading";
@@ -812,9 +825,7 @@ export class VenusFake {
     const skipped = received.filter((file) => file.analysis === "skipped").length;
     const analysed = received.filter((file) => file.analysis === "done").length + skipped;
     stored.project.progress = { files: chosen, uploaded: received.length, analysed, skipped, slow: false };
-    if (stored.project.files.every((file) => !file.selected || file.readFailed || file.upload === "done")) {
-      this.startMaking(stored);
-    }
+    if (!this.hasUploadsLeft(stored.project)) this.startMaking(stored);
     this.report(stored);
     this.touch(stored);
     return stored.project;
@@ -834,8 +845,12 @@ export class VenusFake {
   resume(id: string): VideoCutProject {
     const stored = this.writable(id);
     this.inState(stored, "upload_interrupted");
-    if (stored.project.files.every((file) => !file.selected || file.upload === "done")) this.startMaking(stored);
-    else stored.project.state = "uploading";
+    if (this.hasUploadsLeft(stored.project)) {
+      if (this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
+      stored.project.state = "uploading";
+    } else {
+      this.startMaking(stored);
+    }
     this.report(stored);
     this.touch(stored);
     return stored.project;

@@ -31,6 +31,7 @@ export const isGone = (error: unknown) => error instanceof APIError && error.cod
 // isPastImport is whether an answer says the project's list takes no more
 // changes: it was generated (project_state), so asking again gets the same.
 export const isPastImport = (error: unknown) => error instanceof APIError && error.code === "project_state";
+export const isUploadBusy = (error: unknown) => error instanceof APIError && error.code === "upload_busy";
 
 export async function listNotices(signal?: AbortSignal): Promise<VideoCutNotice[]> {
   return (await call(client.GET("/api/v1/videocut/notices", { signal }))).items;
