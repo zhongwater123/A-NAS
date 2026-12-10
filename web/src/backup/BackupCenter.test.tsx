@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
 import type { FileEntry, Space } from "../api.generated";
@@ -586,6 +587,61 @@ describe("BackupCenter", () => {
     });
   });
 
+  it("does not report a complete search when one space is unavailable and the other has no match", async () => {
+    let sharedOffline = true;
+    let personalOffline = false;
+    const searched: string[] = [];
+    serve();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshot-search", ({ params, response }) => {
+        searched.push(params.spaceId);
+        return (params.spaceId === shared.id && sharedOffline) || (params.spaceId === personal.id && personalOffline)
+          ? HttpResponse.error()
+          : response(200).json({ items: [], truncated: false });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    await user.click(await screen.findByRole("button", { name: "找回文件" }));
+    await user.type(screen.getByRole("textbox", { name: "在快照中查找" }), "合同");
+    expect(await screen.findByText(/共享空间暂时无法查找/)).toBeTruthy();
+    expect(screen.queryByText("没有找到“合同”")).toBeNull();
+    expect(screen.getByText("在已查找的空间中没有找到“合同”")).toBeTruthy();
+
+    personalOffline = true;
+    await user.click(screen.getByRole("button", { name: "重试查找" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("网络连接中断，请检查网络后重试");
+    expect(screen.queryByText("没有找到“合同”")).toBeNull();
+    personalOffline = false;
+    sharedOffline = false;
+    await user.click(screen.getByRole("button", { name: "重试查找" }));
+    expect(await screen.findByText("没有找到“合同”")).toBeTruthy();
+    expect(screen.queryByText(/共享空间暂时无法查找/)).toBeNull();
+    expect(searched.sort()).toEqual([personal.id, personal.id, personal.id, shared.id, shared.id, shared.id]);
+  });
+
+  it("does not say all files are present when a space could not be compared", async () => {
+    let sharedOffline = true;
+    serve();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/removed-entries", ({ params, response }) =>
+        params.spaceId === shared.id && sharedOffline
+          ? response(423).json(apiError("volume_unavailable"))
+          : response(200).json({ items: [], truncated: false }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    await user.click(await screen.findByRole("button", { name: "找回文件" }));
+    expect(await screen.findByText(/共享空间暂时无法比对/)).toBeTruthy();
+    expect(screen.queryByText("快照里的文件都还在")).toBeNull();
+    expect(screen.getByText("已比对的空间没有最近删除或移走的项目")).toBeTruthy();
+
+    sharedOffline = false;
+    await user.click(screen.getByRole("button", { name: "重试比对" }));
+    expect(await screen.findByText("快照里的文件都还在")).toBeTruthy();
+  });
+
   it("finds every version of a file and says when it is gone from the space", async () => {
     const match: SnapshotMatch = {
       path: "文档/计划.docx",
@@ -655,5 +711,8 @@ describe("BackupCenter", () => {
     const sharedCard = (await screen.findByText("共享空间 / 共享资料")).closest("li")!;
     expect(within(sharedCard).getByText("当前版本")).toBeTruthy();
     expect(within(sharedCard).queryByRole("button", { name: "恢复" })).toBeNull();
+    await user.click(screen.getByRole("radio", { name: "个人空间" }));
+    expect(screen.queryByText("共享空间 / 共享资料")).toBeNull();
+    expect(await screen.findByText("个人空间 / 文档")).toBeTruthy();
   });
 });

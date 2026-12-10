@@ -44,6 +44,27 @@ async function gather<T>(spaces: Space[], load: (space: Space) => Promise<{ item
   };
 }
 
+function ReadNotice({
+  children,
+  label,
+  onRetry,
+  failed = false,
+}: {
+  children: ReactNode;
+  label: string;
+  onRetry: () => void;
+  failed?: boolean;
+}) {
+  return (
+    <Notice tone={failed ? "danger" : "warning"}>
+      <span>{children}</span>
+      <button type="button" className={workspaceStyles.bkLink} onClick={onRetry}>
+        {label}
+      </button>
+    </Notice>
+  );
+}
+
 export function FindPage() {
   const { spaces, data, restored } = useBackup();
   // People rarely remember which space a lost file lived in, so finding
@@ -58,6 +79,8 @@ export function FindPage() {
   }>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => setAttempt((value) => value + 1);
   const targets = useMemo(
     () => (scope === allSpaces ? spaces : spaces.filter((space) => space.id === scope)),
     [scope, spaces],
@@ -65,14 +88,17 @@ export function FindPage() {
   const noSnapshots = targets.every((space) => data[space.id]?.snapshots?.length === 0);
   const where = targets.length === 1 ? spaceLabel(targets[0]) : "所有空间";
 
-  const [searchedBefore, setSearchedBefore] = useState<{ query: string; targets: Space[]; restored: unknown }>();
-  if (searchedBefore?.query !== query || searchedBefore.targets !== targets || searchedBefore.restored !== restored) {
-    setSearchedBefore({ query, targets, restored });
+  const [searchedBefore, setSearchedBefore] = useState({ query, targets, restored, attempt });
+  if (
+    searchedBefore.query !== query ||
+    searchedBefore.targets !== targets ||
+    searchedBefore.restored !== restored ||
+    searchedBefore.attempt !== attempt
+  ) {
+    setSearchedBefore({ query, targets, restored, attempt });
     setError("");
-    if (!query.trim() || !targets.length) {
-      setResult(undefined);
-      setLoading(false);
-    } else setLoading(true);
+    setResult(undefined);
+    setLoading(Boolean(query.trim() && targets.length));
   }
   useEffect(() => {
     const text = query.trim();
@@ -82,6 +108,7 @@ export function FindPage() {
     const timer = window.setTimeout(() => {
       gather(targets, (space) => searchSnapshots(space.id, text, controller.signal))
         .then((found) => {
+          if (controller.signal.aborted) return;
           // Exact names first, as each space already orders its own results.
           const exact = (match: SnapshotMatch) => (match.name.toLowerCase() === text.toLowerCase() ? 0 : 1);
           found.items.sort((a, b) => exact(a.item) - exact(b.item));
@@ -99,7 +126,7 @@ export function FindPage() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, targets, restored]);
+  }, [query, targets, restored, attempt]);
 
   if (!spaces.length) return null;
   return (
@@ -162,7 +189,9 @@ export function FindPage() {
       </label>
 
       {error ? (
-        <Notice tone="danger">{error}</Notice>
+        <ReadNotice failed label="重试查找" onRetry={retry}>
+          {error}
+        </ReadNotice>
       ) : !query.trim() ? (
         noSnapshots ? (
           <EmptyState icon={<FileSearch />} title={`${where}还没有快照`}>
@@ -172,29 +201,34 @@ export function FindPage() {
           <RemovedList key={scope} spaces={targets} />
         )
       ) : result && result.query === query.trim() ? (
-        result.items.length === 0 ? (
-          <EmptyState icon={<FileSearch />} title={`没有找到“${result.query}”`}>
-            {targets.length === 1 && spaces.length > 1
-              ? "换一个更短的关键词，或者在全部空间中查找。"
-              : "换一个更短的关键词试试，例如只输入名称里的一两个字。"}
-          </EmptyState>
-        ) : (
-          <>
-            <p className={styles.bkResultCount}>
-              找到 {result.items.length} 项{result.truncated ? "，结果较多，只显示前一部分；请输入更完整的名称" : ""}
-            </p>
-            {result.unreachable.length > 0 && (
-              <Notice tone="warning">
-                {result.unreachable.map(spaceLabel).join("、")}暂时无法查找，结果中不含它的文件。
-              </Notice>
-            )}
-            <ul className={styles.bkMatches} data-vnas-private="快照里找到的文件">
-              {result.items.map(({ space, item }) => (
-                <MatchCard key={`${space.id}:${item.path}`} space={space} match={item} query={result.query} />
-              ))}
-            </ul>
-          </>
-        )
+        <>
+          {result.unreachable.length > 0 && (
+            <ReadNotice label="重试查找" onRetry={retry}>
+              {result.unreachable.map(spaceLabel).join("、")}暂时无法查找，结果中不含它的文件。
+            </ReadNotice>
+          )}
+          {result.items.length === 0 ? (
+            <EmptyState
+              icon={<FileSearch />}
+              title={`${result.unreachable.length ? "在已查找的空间中" : ""}没有找到“${result.query}”`}
+            >
+              {targets.length === 1 && spaces.length > 1
+                ? "换一个更短的关键词，或者在全部空间中查找。"
+                : "换一个更短的关键词试试，例如只输入名称里的一两个字。"}
+            </EmptyState>
+          ) : (
+            <>
+              <p className={styles.bkResultCount}>
+                找到 {result.items.length} 项{result.truncated ? "，结果较多，只显示前一部分；请输入更完整的名称" : ""}
+              </p>
+              <ul className={styles.bkMatches} data-vnas-private="快照里找到的文件">
+                {result.items.map(({ space, item }) => (
+                  <MatchCard key={`${space.id}:${item.path}`} space={space} match={item} query={result.query} />
+                ))}
+              </ul>
+            </>
+          )}
+        </>
       ) : (
         <div className={`${styles.bkLoading} ${styles.inline}`}>
           <Spinner />
@@ -310,6 +344,12 @@ function RemovedList({ spaces }: { spaces: Space[] }) {
   const { restore, restored, openTrash } = useBackup();
   const [result, setResult] = useState<{ items: Found<RemovedEntry>[]; truncated: boolean; unreachable: Space[] }>();
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => {
+    setResult(undefined);
+    setError("");
+    setAttempt((value) => value + 1);
+  };
 
   // A restore brings items back into the space, so the list reloads.
   const [listedBefore, setListedBefore] = useState({ spaces, restored });
@@ -321,6 +361,7 @@ function RemovedList({ spaces }: { spaces: Space[] }) {
     const controller = new AbortController();
     gather(spaces, (space) => listRemovedEntries(space.id, controller.signal))
       .then((found) => {
+        if (controller.signal.aborted) return;
         // Each space lists its newest losses first; together they keep that order.
         found.items.sort((a, b) => b.item.lastSeenAt.localeCompare(a.item.lastSeenAt));
         setResult(found);
@@ -329,9 +370,14 @@ function RemovedList({ spaces }: { spaces: Space[] }) {
         if (!controller.signal.aborted) setError(messageOf(caught));
       });
     return () => controller.abort();
-  }, [spaces, restored]);
+  }, [spaces, restored, attempt]);
 
-  if (error) return <Notice tone="danger">{error}</Notice>;
+  if (error)
+    return (
+      <ReadNotice failed label="重试比对" onRetry={retry}>
+        {error}
+      </ReadNotice>
+    );
   if (!result)
     return (
       <div className={`${styles.bkLoading} ${styles.inline}`}>
@@ -339,14 +385,20 @@ function RemovedList({ spaces }: { spaces: Space[] }) {
         正在比对快照与现在的空间…
       </div>
     );
+  const incomplete = result.unreachable.length > 0 && (
+    <ReadNotice label="重试比对" onRetry={retry}>
+      {result.unreachable.map(spaceLabel).join("、")}暂时无法比对，结果中不含它的项目。
+    </ReadNotice>
+  );
   if (!result.items.length) {
     return (
       <>
-        {result.unreachable.length > 0 && (
-          <Notice tone="warning">{result.unreachable.map(spaceLabel).join("、")}暂时无法比对。</Notice>
-        )}
-        <EmptyState icon={<FileSearch />} title="快照里的文件都还在">
-          最近的快照中没有被删除或移走的项目。想找改坏之前的版本，可以在上面输入文件名。
+        {incomplete}
+        <EmptyState
+          icon={<FileSearch />}
+          title={incomplete ? "已比对的空间没有最近删除或移走的项目" : "快照里的文件都还在"}
+        >
+          想找改坏之前的版本，可以在上面输入文件名。
         </EmptyState>
       </>
     );
@@ -365,9 +417,7 @@ function RemovedList({ spaces }: { spaces: Space[] }) {
           {formatCount(result.items.length)} 项{result.truncated ? "，只显示最近的一部分" : ""}
         </span>
       </header>
-      {result.unreachable.length > 0 && (
-        <Notice tone="warning">{result.unreachable.map(spaceLabel).join("、")}暂时无法比对，下面没有它的项目。</Notice>
-      )}
+      {incomplete}
       <ul className={styles.bkRemovedList}>
         {result.items.map(({ space, item }) => {
           const folders = item.path.split("/").slice(0, -1);
