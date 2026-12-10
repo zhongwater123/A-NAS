@@ -13,7 +13,7 @@ import {
   systemUpdateHandlers,
   systemUpdateStatus,
 } from "../test/handlers/systemupdate";
-import { http, server } from "../test/server";
+import { apiError, http, server } from "../test/server";
 import { fixToday } from "../test/today";
 import { SystemUpdateSection } from "./SystemUpdateSection";
 
@@ -158,6 +158,12 @@ describe("Settings → 系统更新", () => {
     await user.click(screen.getByText("详细信息"));
     expect(screen.getByText("FAIL anas-api.service is failed")).toBeVisible();
     expect(screen.getByRole("button", { name: "检查更新" })).toBeEnabled();
+
+    server.use(http.get("/api/v1/system/update", ({ response }) => response(503).json(apiError("update_unavailable"))));
+    act(() => reloadSystemUpdate());
+    expect(await screen.findByText("上次读取的已安装版本")).toBeVisible();
+    expect(screen.getByRole("heading", { name: `${next} 安装后检查没有通过，已回到 ${current}` })).toBeVisible();
+    expect(screen.getByText("FAIL anas-api.service is failed")).toBeVisible();
   });
 
   it("names the version the device goes back to, not the one that failed", async () => {
@@ -283,6 +289,151 @@ describe("Settings → 系统更新", () => {
       await screen.findByRole("heading", { name: `${next} 重启后没有通过开机检查，已回到 ${current}` }),
     ).toBeTruthy();
     expect(screen.getByText(`${next} 重启后没有通过开机检查，已回到 ${current}`, { selector: "span" })).toBeTruthy();
+  });
+
+  it.each([undefined, currentVersion])(
+    "waits for a checked status when the initial current version is %s",
+    async (installed) => {
+      const initial = systemUpdateStatus({
+        current: installed,
+        checkedAt: undefined,
+        installedAt: undefined,
+        suites: [],
+      });
+      const requests: string[] = [];
+      server.use(
+        http.get("/api/v1/system/update", ({ response }) => response(200).json(initial)),
+        http.post("/api/v1/system/update/actions", async ({ request, response }) => {
+          requests.push((await request.json()).action);
+          // The service only queued the check; it has not read the source yet.
+          return response(202).json({ ...initial, running: true });
+        }),
+      );
+      renderPage();
+
+      expect(await screen.findByRole("button", { name: "正在检查" })).toBeDisabled();
+      expect(screen.getByRole("heading", { name: "尚未确认是否有更新" })).toBeVisible();
+      expect(screen.queryByRole("heading", { name: "已是最新版本" })).toBeNull();
+      const versions = within(screen.getByRole("region", { name: "版本" }));
+      expect(versions.getByText("当前版本")).toBeVisible();
+      expect(versions.getByText(installed ? "83bb9db1" : "—")).toBeVisible();
+      expect(requests).toEqual(["check"]);
+
+      server.use(http.get("/api/v1/system/update", ({ response }) => response(200).json(systemUpdateStatus())));
+      act(() => reloadSystemUpdate());
+      expect(await screen.findByRole("heading", { name: "已是最新版本" })).toBeVisible();
+      expect(requests).toEqual(["check"]);
+    },
+  );
+
+  it("keeps a ready version offered when an older status omits the last check time", async () => {
+    const sent = serve({
+      status: systemUpdateStatus({ phase: "ready", candidate: nextVersion, checkedAt: undefined }),
+      refuse: "update_busy",
+    });
+    renderPage();
+    expect(await screen.findByRole("heading", { name: `${next} 可以安装` })).toBeVisible();
+    expect(screen.getByRole("button", { name: "安装" })).toBeEnabled();
+    await waitFor(() => expect(sent.actions).toEqual(["check"]));
+  });
+
+  it.each([
+    { phase: "up-to-date" as const, title: "已是最新版本", action: "检查更新" },
+    { phase: "available" as const, title: `有新版本 ${next}`, action: "下载" },
+    { phase: "ready" as const, title: `${next} 可以安装`, action: "安装" },
+  ])("labels the last idle result as unconfirmed after a current 503 ($phase)", async ({ phase, title, action }) => {
+    const hasCandidate = phase !== "up-to-date";
+    let status = systemUpdateStatus({ phase, candidate: hasCandidate ? nextVersion : undefined });
+    const sent = serve({ status });
+    let reads = 0;
+    let offline = false;
+    server.use(
+      http.get("/api/v1/system/update", ({ response }) => {
+        reads++;
+        return offline ? response(503).json(apiError("update_unavailable")) : response(200).json(status);
+      }),
+    );
+    renderPage();
+    expect(await screen.findByRole("heading", { name: title })).toBeVisible();
+    expect(screen.getByRole("button", { name: action })).toBeEnabled();
+
+    // A known running version newer than the loaded page triggers the reload banner.
+    if (!hasCandidate) {
+      status = systemUpdateStatus({ current: nextVersion });
+      act(() => reloadSystemUpdate());
+      expect(await screen.findByRole("button", { name: "刷新页面" })).toBeVisible();
+    }
+
+    offline = true;
+    act(() => reloadSystemUpdate());
+    expect(await screen.findByRole("heading", { name: "无法读取更新状态" })).toBeVisible();
+    expect(screen.getByText("更新服务暂时不可用，请稍后重试")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: title })).toBeNull();
+    expect(screen.queryByRole("button", { name: "刷新页面" })).toBeNull();
+
+    const versions = within(screen.getByRole("region", { name: "版本" }));
+    expect(versions.getByText("上次读取的已安装版本")).toBeVisible();
+    expect(versions.getByText(hasCandidate ? "83bb9db1" : "4e842653")).toBeVisible();
+    if (hasCandidate) {
+      expect(versions.getByText("上次读取的新版本")).toBeVisible();
+      expect(versions.getByText("4e842653")).toBeVisible();
+    }
+    expect(screen.getByRole("button", { name: action })).toBeEnabled();
+    expect(reads).toBe(hasCandidate ? 2 : 3);
+    expect(sent.actions).toEqual([]);
+
+    offline = false;
+    act(() => reloadSystemUpdate());
+    expect(await screen.findByRole("heading", { name: title })).toBeVisible();
+    expect(versions.getByText("当前版本")).toBeVisible();
+    if (hasCandidate) expect(versions.getByText("新版本")).toBeVisible();
+    else expect(screen.getByRole("button", { name: "刷新页面" })).toBeVisible();
+    expect(reads).toBe(hasCandidate ? 3 : 4);
+    expect(sent.actions).toEqual([]);
+  });
+
+  it.each([
+    { phase: "up-to-date" as const, title: "已是最新版本", pending: "正在检查" },
+    { phase: "available" as const, title: `有新版本 ${next}`, pending: "下载" },
+    { phase: "ready" as const, title: `${next} 可以安装`, pending: "安装" },
+  ])("shows a failed read while an acknowledged check still carries the old $phase result", async (scenario) => {
+    const { phase, title, pending } = scenario;
+    const initial = systemUpdateStatus({
+      phase,
+      candidate: phase === "up-to-date" ? undefined : nextVersion,
+      checkedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+    });
+    const requests: string[] = [];
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/system/update", ({ response }) => {
+        reads++;
+        if (reads === 1) return response(200).json(initial);
+        if (reads === 2) return response(503).json(apiError("update_unavailable"));
+        return response(200).json(systemUpdateStatus({ phase: "ready", candidate: nextVersion }));
+      }),
+      http.post("/api/v1/system/update/actions", async ({ request, response }) => {
+        requests.push((await request.json()).action);
+        // A queued check is running but can still report the previous phase and version.
+        return response(202).json({ ...initial, running: true });
+      }),
+    );
+    renderPage();
+    const card = within(await screen.findByRole("region", { name: "更新状态" }));
+    await waitFor(() => expect(card.getByRole("button", { name: pending })).toBeDisabled());
+    expect(card.getByRole("heading", { name: title })).toBeVisible();
+
+    act(() => reloadSystemUpdate());
+    expect(await card.findByRole("heading", { name: "无法读取更新状态" })).toBeVisible();
+    expect(card.queryByRole("heading", { name: title })).toBeNull();
+    expect(card.queryByText(/正在重启/)).toBeNull();
+    expect(card.getByRole("button", { name: pending })).toBeDisabled();
+
+    act(() => reloadSystemUpdate());
+    expect(await card.findByRole("heading", { name: `${next} 可以安装` })).toBeVisible();
+    expect(card.getByRole("button", { name: "安装" })).toBeEnabled();
+    expect(reads).toBe(3);
+    expect(requests).toEqual(["check"]);
   });
 
   it("saves the automatic download, the automatic install and its window", async () => {

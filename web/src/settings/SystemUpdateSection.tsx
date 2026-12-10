@@ -92,8 +92,10 @@ export function SystemUpdateSection({ onOpenLogs }: { onOpenLogs: () => void }) 
       </>
     );
 
-  const busy = updateBusy(status) || sending !== undefined;
-  const changed = pageVersion && status.current && status.current !== pageVersion && !updateBusy(status);
+  const updating = updateBusy(status);
+  const busy = updating || sending !== undefined;
+  const lastRead = readError !== undefined;
+  const changed = !lastRead && pageVersion && status.current && status.current !== pageVersion && !updating;
   return (
     <>
       {header}
@@ -113,24 +115,29 @@ export function SystemUpdateSection({ onOpenLogs }: { onOpenLogs: () => void }) 
       )}
       <StatusCard
         status={status}
-        restarting={readError !== undefined && updateBusy(status)}
+        readError={readError}
         sending={sending}
         onAct={(action) => (action === "install" || action === "restart" ? setConfirm(action) : void act(action))}
       />
       <Group title="版本" anchor="update-version">
         <Row
-          label="当前版本"
+          label={lastRead ? "上次读取的已安装版本" : "当前版本"}
           detail={status.installedAt ? `安装于 ${calendarMoment(status.installedAt)}` : undefined}
           value={<VersionValue version={status.current} />}
         />
         {status.candidate && status.phase !== "up-to-date" && (
           <Row
-            label="新版本"
+            label={lastRead ? "上次读取的新版本" : "新版本"}
             detail={status.downloadBytes > 0 ? `下载 ${formatBytes(status.downloadBytes)}` : undefined}
             value={<VersionValue version={status.candidate} />}
           />
         )}
-        {status.image && <Row label="系统映像" value={<span className={styles.setMono}>{status.image.base}</span>} />}
+        {status.image && (
+          <Row
+            label={lastRead ? "上次读取的系统映像" : "系统映像"}
+            value={<span className={styles.setMono}>{status.image.base}</span>}
+          />
+        )}
         {status.suites.length > 0 && (
           <Row label="更新渠道" value={status.suites.map((suite) => suiteLabels[suite] ?? suite).join("与")} />
         )}
@@ -320,16 +327,18 @@ function present(status: SystemUpdateStatus, restarting: boolean): Presentation 
         why,
         action: problem?.code === "not_installed" ? undefined : { action: "check", label: "重试" },
       };
-    case "up-to-date":
+    case "up-to-date": {
+      const checked = status.current && status.checkedAt;
       return {
-        tone: "success",
-        icon: PackageCheck,
-        title: "已是最新版本",
+        tone: checked ? "success" : "accent",
+        icon: checked ? PackageCheck : CircleAlert,
+        title: checked ? "已是最新版本" : "尚未确认是否有更新",
         detail: status.checkedAt ? `上次检查于 ${relativeTime(status.checkedAt)}` : undefined,
         note,
         why,
         action: check,
       };
+    }
   }
 }
 
@@ -337,33 +346,41 @@ function present(status: SystemUpdateStatus, restarting: boolean): Presentation 
 // next step.
 function StatusCard({
   status,
-  restarting,
+  readError,
   sending,
   onAct,
 }: {
   status: SystemUpdateStatus;
-  restarting: boolean;
+  readError?: unknown;
   sending?: Action;
   onAct: (action: Action) => void;
 }) {
-  const shown = present(status, restarting);
+  const operating = updateBusy(status);
+  const readFailed = readError !== undefined;
+  const shown = present(status, readFailed && operating);
+  // A queued action can set running before the phase changes. A failed read
+  // cannot confirm the previously reported versions, even with work queued.
+  const unconfirmed =
+    readFailed && (status.phase === "up-to-date" || status.phase === "available" || status.phase === "ready");
+  const Icon = unconfirmed ? CircleAlert : shown.icon;
   const { action } = shown;
   // A check runs without changing the phase; its button says so.
   const checking = (status.running && action?.action === "check") || sending === "check";
   const blocked = (action?.action === "install" || action?.action === "restart") && status.waiting.length > 0;
   return (
     <section
-      className={`${styles.updHero} ${styles[shown.tone] ?? ""}`}
+      className={`${styles.updHero} ${styles[unconfirmed ? "warning" : shown.tone] ?? ""}`}
       aria-label="更新状态"
       aria-live="polite"
       data-setting="update-status"
     >
       <span className={styles.updMark} aria-hidden="true">
-        <shown.icon className={shown.spin ? "spinning" : ""} />
+        <Icon className={shown.spin ? "spinning" : ""} />
       </span>
       <div className={styles.updText}>
-        <h3>{shown.title}</h3>
-        {shown.detail && <p>{shown.detail}</p>}
+        <h3>{unconfirmed ? "无法读取更新状态" : shown.title}</h3>
+        {unconfirmed && <p>{errorText(readError, "systemUpdate")}</p>}
+        {shown.detail && <p>{unconfirmed ? `上次读取：${shown.detail}` : shown.detail}</p>}
         {shown.note && (
           <p className={styles.updNote}>
             <TriangleAlert aria-hidden="true" />
