@@ -130,6 +130,10 @@ export const cut = {
   // A video whose preview proxy could not be made: listed, greyed, not put in (#848, 12-06).
   unpreviewable: "无法预览",
   footageUnpreviewable: (day: string, n: number) => `${day} 第 ${n} 段，无法预览`,
+  // A video a shot of the film already uses: listed and may be put in, marked
+  // so (#952 P2-4; the words are 待产品确认: PRD A.3 has no line).
+  footageUsed: "已在片中",
+  footageUsedItem: (day: string, n: number) => `${day} 第 ${n} 段，已在片中`,
   // A day's videos past the first five: the tile, and what a click on it shows.
   footageMoreCount: (n: number) => `+${n}`,
   footageMore: (day: string, n: number) => `${day} 还有 ${n} 段，展开`,
@@ -186,8 +190,9 @@ export const cut = {
     noneFound: "没有找到相关片段",
     searchUnavailable: "搜索暂不可用，稍后再试",
     timeout: "搜索超时，请再发一次",
-    // A request that failed: the page cannot tell a search from a question
-    // before the reply, so one sentence for both (待产品确认).
+    // A request that failed otherwise than 503 (which is searchUnavailable,
+    // #952 P2-2): the page cannot tell a search from a question before the
+    // reply, so one sentence for both (待产品确认).
     failed: "这次没查到，请再发一次",
     unsupported: {
       overall: () => "初版不支持整体调整。想改设置，回开始页新建一个作品。",

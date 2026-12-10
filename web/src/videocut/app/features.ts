@@ -5,6 +5,7 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
+import { APIError } from "../../api/client";
 import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
 import { transferStore } from "../../transfers/store";
@@ -445,8 +446,10 @@ export const ASSISTANT_TIMEOUT = 30_000;
  * chat), so it outlasts the panel: the reply lands there even if the member
  * turned to 分镜 meanwhile. One at a time: while the reply is awaited
  * (awaitingReply) another sentence is not sent. A reply not there in 30
- * seconds is given up for 搜索超时; a request that fails leaves 这次没查到
- * (the page cannot tell a search from a question before the reply). Either
+ * seconds is given up for 搜索超时; one the server answers 503, VideoCut or
+ * the assistant's model out of reach, leaves 搜索暂不可用 (#952 P2-2, PRD
+ * A.5); any other failure leaves 这次没查到 (the page cannot tell a search
+ * from a question before the reply). Either
  * way the conversation says so, then send throws, so the sentence is never
  * left waiting.
  *
@@ -470,7 +473,15 @@ export function useAssistant(workId: string) {
         searched(reply);
         return reply;
       } catch (error) {
-        add({ from: "assistant", failed: given.signal.aborted ? messages.chat.timeout : messages.chat.failed });
+        const down = error instanceof APIError && error.status === 503;
+        add({
+          from: "assistant",
+          failed: given.signal.aborted
+            ? messages.chat.timeout
+            : down
+              ? messages.chat.searchUnavailable
+              : messages.chat.failed,
+        });
         searched({ failed: given.signal.aborted ? "timeout" : "error" });
         throw error;
       } finally {

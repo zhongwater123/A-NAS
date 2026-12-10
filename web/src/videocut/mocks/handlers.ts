@@ -32,7 +32,7 @@ async function answer(run: () => Response | Promise<Response>): Promise<Response
     return await run();
   } catch (error) {
     if (error instanceof FakeError) {
-      return HttpResponse.json({ error: { code: error.code, message: error.code } }, { status: error.status });
+      return HttpResponse.json({ error: { code: error.code, message: error.message } }, { status: error.status });
     }
     throw error;
   }

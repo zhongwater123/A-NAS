@@ -5,6 +5,7 @@
 // alone to write, from the project's state.
 import { createContext, type ReactNode, useCallback, useContext, useState, useSyncExternalStore } from "react";
 
+import { APIError } from "../../api/client";
 import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
 import type { AssistantReply } from "../api/client";
@@ -127,6 +128,14 @@ export const refusal = (state: CutState): string | undefined =>
 // readOnly is whether changes to the work are held back.
 export const readOnly = (state: CutState) => refusal(state) !== undefined;
 
+// failureText is what a change that failed says: an edit the server refused
+// (edit_refused, 422) in the server's words, as the contract has it, such as
+// 这段素材已经在成片里了 (M7-4, #952 P2-4); anything else as errors are.
+const failureText = (error: unknown) =>
+  error instanceof APIError && error.code === "edit_refused" && error.message && error.message !== error.code
+    ? error.message
+    : errorText(error, "videocut");
+
 // useLocked runs one change to the work under the page's lock: refused, with
 // a toast, while readOnly holds; locked while it runs; a failure is told by
 // a toast after failed has had its say. It answers whether the change was made.
@@ -146,7 +155,7 @@ export function useLocked() {
         return true;
       } catch (error) {
         await failed?.(error);
-        toast(errorText(error, "videocut"));
+        toast(failureText(error));
         return false;
       } finally {
         store.set({ busy: false });

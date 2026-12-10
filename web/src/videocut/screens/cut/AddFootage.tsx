@@ -4,7 +4,9 @@
 // click closes it and puts that video in the slot, from its middle (PRD 3.1:
 // useEditor's place), as the prototype's addFromLib does; the slot becomes an
 // anchor and the beat taken out leads its candidates (the contract's place).
-// Videos already in the film are listed too (the prototype lists them all).
+// Videos already in the film are listed too (the prototype lists them all),
+// marked 已在片中 (#952 P2-4): putting one in again is refused unless it is
+// the slot's own video, and the server's reason is then said.
 //
 // ActionButton greys 添加素材 and the videos while an edit is made, while the
 // film is made or exported, and for the sample, without saying why (PRD
@@ -25,7 +27,7 @@ import { type DragEvent, useState } from "react";
 
 import { carriesFiles, chooseFiles, pickedFromDrop } from "../../../lib/pickedFiles";
 import { useEditor } from "../../app/editor";
-import { useImported } from "../../app/features";
+import { useImported, useTimeline } from "../../app/features";
 import { localFootageServed, useLocalFootage } from "../../app/localFootage";
 import { frameURL } from "../../app/media";
 import { dayOf } from "../../lib/days";
@@ -178,6 +180,8 @@ const SHOWN = 5;
 // of 12-06, #848).
 function Imported({ workId, onPick }: { workId: string; onPick: (assetId: string) => void }) {
   const imported = useImported(workId);
+  const timeline = useTimeline(workId);
+  const used = new Set(timeline.data?.shots.map((shot) => shot.assetId));
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   return (
     <section className={styles.imported} aria-label={messages.importedFootage}>
@@ -209,12 +213,17 @@ function Imported({ workId, onPick }: { workId: string; onPick: (assetId: string
               <div className={styles.importedGrid}>
                 {shown.map((video, i) => {
                   const failed = video.proxy === "failed";
+                  const inFilm = !failed && used.has(video.assetId);
                   return (
                     <ActionButton
                       key={video.assetId}
                       className={styles.importedVideo}
                       aria-label={
-                        failed ? messages.footageUnpreviewable(label, i + 1) : messages.footageItem(label, i + 1)
+                        failed
+                          ? messages.footageUnpreviewable(label, i + 1)
+                          : inFilm
+                            ? messages.footageUsedItem(label, i + 1)
+                            : messages.footageItem(label, i + 1)
                       }
                       disabled={failed}
                       onClick={() => onPick(video.assetId)}
@@ -223,6 +232,11 @@ function Imported({ workId, onPick }: { workId: string; onPick: (assetId: string
                       {failed && (
                         <span className={styles.unpreviewable} aria-hidden>
                           {messages.unpreviewable}
+                        </span>
+                      )}
+                      {inFilm && (
+                        <span className={styles.footageUsed} aria-hidden>
+                          {messages.footageUsed}
                         </span>
                       )}
                     </ActionButton>
