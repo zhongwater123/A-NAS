@@ -143,6 +143,10 @@ type Store struct {
 	jobs         map[string]*appstore.Job
 	preparations map[string]*installPreparation
 	wait         sync.WaitGroup
+
+	// unsavedJobEnds holds app IDs whose latest job's final record is only
+	// in memory. It is guarded by mu, like jobs.
+	unsavedJobEnds map[string]struct{}
 }
 
 func New(entries []appstore.Entry, policy appstore.Policy, stateDir string, docker Inspector, runner Runner) *Store {
@@ -662,6 +666,8 @@ func (s *Store) startChecked(id string, action appstore.JobAction, timeout time.
 	s.active, s.cancel = id, cancel
 	s.jobEpoch++
 	s.jobs[id] = job
+	// The durable running record replaced the previous job.
+	delete(s.unsavedJobEnds, id)
 
 	s.wait.Go(func() {
 		timed, stop := context.WithTimeout(ctx, timeout)

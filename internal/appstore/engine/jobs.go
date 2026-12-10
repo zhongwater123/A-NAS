@@ -165,6 +165,12 @@ func (s *Store) end(job *appstore.Job, err error) {
 	}
 	if saveErr := s.saveJob(job); saveErr != nil {
 		job.Output = append(job.Output, "无法保存任务记录："+saveErr.Error())
+		if s.unsavedJobEnds == nil {
+			s.unsavedJobEnds = make(map[string]struct{})
+		}
+		s.unsavedJobEnds[job.AppID] = struct{}{}
+	} else {
+		delete(s.unsavedJobEnds, job.AppID)
 	}
 }
 
@@ -178,4 +184,15 @@ func (s *Store) Stop() {
 	}
 	s.mu.Unlock()
 	s.wait.Wait()
+
+	// No new jobs can start, and every worker has reported its result.
+	// Retry only the latest unsaved terminal record for each app, once.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id := range s.unsavedJobEnds {
+		if job := s.jobs[id]; job != nil && (job.State == appstore.JobSucceeded || job.State == appstore.JobFailed) {
+			_ = s.saveJob(job)
+		}
+	}
+	clear(s.unsavedJobEnds)
 }
