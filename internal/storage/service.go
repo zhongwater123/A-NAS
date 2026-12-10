@@ -727,10 +727,7 @@ func (s *Service) ListVolumes(ctx context.Context) ([]Volume, error) {
 	// A data role names the mount, not its identity. Do not report a
 	// known different mount as this volume. This is the read-side view;
 	// leave the plan and execution preflight paths as they were.
-	mounted := state.DataVolume
-	foreignMount := mounted != nil && current.FilesystemUUID != "" && mounted.FilesystemUUID != "" &&
-		!strings.EqualFold(current.FilesystemUUID, mounted.FilesystemUUID)
-	volume := observeVolumeWithMount(current, state, !foreignMount)
+	volume := observeVolumeWithMount(current, state, !state.DataVolume.HasDifferentFilesystemUUID(current.FilesystemUUID))
 	s.describeMissing(&volume)
 	return []Volume{volume}, nil
 }

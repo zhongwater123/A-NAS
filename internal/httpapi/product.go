@@ -141,7 +141,7 @@ func NewProduct(dependencies ProductDependencies) http.Handler {
 	}
 	state := newStateHandler(dependencies.Reader, dependencies.DataSource, dependencies.ProductVersion, dependencies.Logger)
 	if volumes := dependencies.Storage; volumes != nil {
-		state.dataVolumeExpected = func() bool { return volumes.DataVolumeFilesystemUUID() != "" }
+		state.dataVolumeFilesystemUUID = volumes.DataVolumeFilesystemUUID
 	}
 	handler := &productHandler{ProductDependencies: dependencies, state: state, mux: http.NewServeMux(), pictures: semaphore.NewWeighted(1),
 		attention: recently(attentionFresh, time.Now, state.needsAdministrator, dependencies.Logger)}
