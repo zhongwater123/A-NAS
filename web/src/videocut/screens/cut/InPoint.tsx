@@ -64,8 +64,12 @@ const KEY_STEPS: Record<string, number> = {
 export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
   const editor = useEditor(workId);
   const locked = useActionLock();
-  // The in point while the window is dragged, before it is let go.
-  const [draft, setDraft] = useState<number | null>(null);
+  // The in point while the window is dragged, before it is let go, or
+  // where the keys left it, before it is sent; of the slot it was made on,
+  // so that another shot shown meanwhile does not take it.
+  const [kept, setKept] = useState<{ slot: number; to: number } | null>(null);
+  const draft = kept?.slot === shot.slot ? kept.to : null;
+  const setDraft = (to: number | null) => setKept(to === null ? null : { slot: shot.slot, to });
   // Where the pointer was pressed, until it is let go, and whether it has
   // gone past the dead zone since.
   const press = useRef<{ x: number; dragging: boolean } | null>(null);

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { delay } from "msw";
+import { delay, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../../test/resizeObserver";
@@ -355,11 +355,8 @@ describe("AI 助手 (M8-1)", () => {
   );
 
   it("says 这次没查到 when the request fails otherwise", async () => {
-    server.use(
-      http.post("/api/v1/videocut/projects/{projectId}/assistant", ({ response }) =>
-        response(500).json({ error: { code: "internal", message: "x" } }),
-      ),
-    );
+    // The network fails: not an answer of the server's.
+    server.use(http.post("/api/v1/videocut/projects/{projectId}/assistant", () => HttpResponse.error()));
     await openFilm();
     await say("找一段有海的");
     expect(await within(log()).findByText(chat.failed)).toBeInTheDocument();

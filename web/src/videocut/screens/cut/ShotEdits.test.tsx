@@ -99,6 +99,24 @@ describe("调整入点 (M7-2)", () => {
     await waitFor(() => expect(shotIn(2)?.from).toBe(0.6));
   });
 
+  it("sends the keys' move to its own shot when another is selected before they rest", async () => {
+    const panel = await openShot(2);
+    const slider = within(panel).getByRole("slider", { name: messages.inPoint });
+    slider.focus();
+    // Another shot of the part shown, of another in point.
+    const other = fake.timeline(workId).shots.find((s) => s.part === shotIn(2)?.part && s.slot !== 2)?.slot ?? 0;
+    expect(other).toBeGreaterThan(0);
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    // Before the keys rest, the other shot is selected: its bar shows its own in point.
+    await userEvent.click(screen.getByRole("button", { name: messages.shot(other) }));
+    const next = within(screen.getByRole("region", { name: messages.thisShot })).getByRole("slider", {
+      name: messages.inPoint,
+    });
+    expect(next).toHaveAttribute("aria-valuenow", String(shotIn(other)?.from));
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.2));
+    expect(next).toHaveAttribute("aria-valuenow", String(shotIn(other)?.from));
+  });
+
   it("keeps the window where it was let go until the server answers (review round 1)", async () => {
     let release = (): void => undefined;
     const held = new Promise<void>((resolve) => {
