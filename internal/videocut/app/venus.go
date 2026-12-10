@@ -555,6 +555,9 @@ func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, request
 		return domain.VenusProject{}, false, err
 	}
 	request := venusRequest(files)
+	if importDraftID != "" {
+		request += ":" + importDraftID
+	}
 	unlock, err := s.members.Lock(ctx, owner)
 	if err != nil {
 		return domain.VenusProject{}, false, err
@@ -573,6 +576,15 @@ func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, request
 			}
 			answer = project.answer()
 			return nil
+		}
+		if importDraftID != "" {
+			attached, err := tx.VenusImportProject(ctx, owner, importDraftID)
+			if err != nil {
+				return err
+			}
+			if attached != "" {
+				return domain.ErrConflict
+			}
 		}
 		// A member keeps at most MaxVenusProjects; past that, the page asks
 		// them to delete some (2026-12-02 user decision).
@@ -802,6 +814,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 		return domain.VenusProject{}, err
 	}
 	var reanalysing []string
+	var restarted time.Time
 	if initial.state() == domain.VenusPending && initial.recovery != "" && initial.row.FailureStep == VenusStepAnalysis &&
 		initial.allRead() && (initial.settings.Song == nil || initial.settings.Song.Status != domain.VenusSongUnusable) {
 		made, err := requestMade(ctx, s.db, owner, requestKey, request)
@@ -809,6 +822,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 			return domain.VenusProject{}, err
 		}
 		if made == "" {
+			restarted = s.now()
 			reanalysing, err = s.requestVenusReanalysis(ctx, initial)
 			if err != nil {
 				return domain.VenusProject{}, err
@@ -854,7 +868,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 					return err
 				}
 			}
-			project.markReanalysing(reanalysing)
+			project.markReanalysing(reanalysing, restarted)
 			if err := resetVenusGeneration(ctx, tx, project, sameInputs); err != nil {
 				return err
 			}

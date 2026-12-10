@@ -856,6 +856,7 @@ ALTER TABLE assistant_conversations DROP COLUMN left_at;
 `},
 		// Workflow telemetry numbers a member's projects even after deletion.
 		{Up: `
+ALTER TABLE venus_files ADD COLUMN analysis_started_at TEXT NOT NULL DEFAULT '';
 CREATE TABLE venus_workflow_counters (
     owner_user_id TEXT PRIMARY KEY,
     creations INTEGER NOT NULL
@@ -868,6 +869,6 @@ CREATE TABLE venus_import_drafts (
     project_id TEXT NOT NULL,
     PRIMARY KEY (owner_user_id, draft_id)
 );
-`, Down: "DROP TABLE venus_import_drafts; DROP TABLE venus_workflow_counters"},
+`, Down: "DROP TABLE venus_import_drafts; DROP TABLE venus_workflow_counters; ALTER TABLE venus_files DROP COLUMN analysis_started_at"},
 	},
 }

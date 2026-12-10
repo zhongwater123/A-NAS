@@ -56,7 +56,9 @@ type library struct {
 	registered func()
 	// paths are the files Open opens for some videos, real ones for FFmpeg
 	// (#886); any other opens an empty file.
-	paths map[string]string
+	paths    map[string]string
+	measured func(string, time.Time) *photos.MontageAnalysisMetrics
+	transfer map[string]*photos.GrantedTransfer
 }
 
 // A video lasts ten seconds unless seconds says otherwise.
@@ -75,6 +77,21 @@ type grant struct {
 
 func newLibrary() *library {
 	return &library{videos: map[string]video{}, grants: map[string]*grant{}, states: map[string]photos.AnalysisState{}, films: map[string]string{}}
+}
+
+func (l *library) LookupMeasured(ctx context.Context, grantID, assetID string, since time.Time) ([]photos.GrantedAsset, error) {
+	found, err := l.Lookup(ctx, grantID, []string{assetID})
+	if err != nil || len(found) != 1 {
+		return found, err
+	}
+	if l.measured != nil {
+		found[0].AnalysisMetrics = l.measured(assetID, since)
+	}
+	return found, nil
+}
+
+func (l *library) LookupTransfer(_ context.Context, _, assetID string, _ photos.FileKey) (*photos.GrantedTransfer, error) {
+	return l.transfer[assetID], nil
 }
 
 func refused(code string) error { return &photosapi.GrantError{Code: code, Message: code} }

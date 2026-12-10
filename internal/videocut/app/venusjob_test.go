@@ -401,6 +401,14 @@ func TestVenusProgressFollowsJobAndVNASRound(t *testing.T) {
 func TestEveryAnalysisFailingFailsAsACorruptFileAndARetryAnalysesAgain(t *testing.T) {
 	e := newVenusJobEnv(t)
 	project := e.uploadingAs("k", "a.mov", "b.mov")
+	// The album can hold two assets pointing to one original. Its measured
+	// description calls and cards belong to the object only once.
+	b := e.lib.videos["asset:k:b.mov"]
+	b.object = e.lib.videos["asset:k:a.mov"].object
+	e.lib.videos["asset:k:b.mov"] = b
+	e.lib.measured = func(_ string, since time.Time) *photos.MontageAnalysisMetrics {
+		return &photos.MontageAnalysisMetrics{Cards: 3, DescriptionCalls: 4, DescriptionRetries: 1, DescriptionMillis: 80, MeasuredSince: &since}
+	}
 	fail := func() {
 		e.lib.set(func() {
 			e.lib.states["asset:k:a.mov"] = photos.AnalysisFailed
@@ -452,7 +460,8 @@ func TestEveryAnalysisFailingFailsAsACorruptFileAndARetryAnalysesAgain(t *testin
 				checked["skipped after retry"]++
 			}
 		case "analysis.done":
-			if row["data.skippedFiles"] == "2" && row["data.apiMillis"] == "" {
+			if row["data.skippedFiles"] == "2" && row["data.cards"] == "3" && row["data.apiMillis"] == "80" &&
+				row["data.apiCalls"] == "4" && row["data.apiRetries"] == "1" {
 				checked["analysis failed"]++
 			}
 		case "generate.fail":
@@ -467,6 +476,12 @@ func TestEveryAnalysisFailingFailsAsACorruptFileAndARetryAnalysesAgain(t *testin
 	}
 	if checked["skipped after retry"] != 2 || checked["analysis failed"] != 1 || checked["generate failed"] != 1 || checked["generation retried"] != 1 {
 		t.Fatalf("workflow after failure and retry: %v", checked)
+	}
+	e.sweepAfter(time.Second)
+	for _, row := range eventsCSV(t, e.root) {
+		if row["name"] == "analysis.file" && row["data.skipped"] == "false" && row["data.durationMs"] != "1000" {
+			t.Fatalf("retry duration includes time before the retry: %v", row)
+		}
 	}
 }
 

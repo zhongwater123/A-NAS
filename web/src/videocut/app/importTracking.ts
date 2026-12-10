@@ -1,3 +1,4 @@
+import { currentSessionEpoch } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
 import type { PageEvent } from "../api/client";
 import { trackProjectEvent } from "./track";
@@ -5,6 +6,7 @@ import { trackProjectEvent } from "./track";
 interface Batch {
   id: string;
   target: string;
+  session: number;
   start: number;
   files: number;
   pending: number;
@@ -21,9 +23,10 @@ export function createImportTracking(
   now = Date.now,
 ) {
   const running = new Map<number, Batch>();
-  let draft: string | undefined;
+  let draft: { id: string; session: number } | undefined;
 
   function emit(batch: Batch, name: "import.start" | "import.done", at: number) {
+    if (batch.session !== currentSessionEpoch()) return;
     const data = { importBatch: batch.id, files: batch.files };
     send(batch.target, {
       name,
@@ -54,16 +57,21 @@ export function createImportTracking(
 
   return {
     get draftId() {
-      return draft;
+      return draft?.session === currentSessionEpoch() ? draft.id : undefined;
     },
 
     begin(ids: number[], projectId?: string) {
       if (ids.length === 0) return;
+      const session = currentSessionEpoch();
       let id: string;
       let target: string;
       try {
         id = requestKey();
-        target = projectId ?? (draft ??= "import:" + requestKey());
+        if (projectId) target = projectId;
+        else {
+          if (draft?.session !== session) draft = { id: "import:" + requestKey(), session };
+          target = draft.id;
+        }
       } catch {
         // Analytics must never interrupt an import.
         return;
@@ -71,6 +79,7 @@ export function createImportTracking(
       const batch: Batch = {
         id,
         target,
+        session,
         start: now(),
         files: ids.length,
         pending: ids.length,
@@ -85,8 +94,8 @@ export function createImportTracking(
       emit(batch, "import.start", batch.start);
     },
 
-    closeDraft(expected = draft) {
-      if (draft === expected) draft = undefined;
+    closeDraft(expected = draft?.id) {
+      if (draft?.id === expected) draft = undefined;
     },
 
     result(id: number, duration: number, failed: boolean) {

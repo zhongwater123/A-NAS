@@ -209,10 +209,15 @@ export function uploadPhoto(
 export const photoUploadEndpoint = "/api/v1/photos/uploads";
 export const photoDestination = (
   libraryId: string,
-  options: { directoryId?: string; reuse?: boolean } = {},
+  options: { directoryId?: string; reuse?: boolean; venusProject?: string } = {},
 ): UploadDestination => ({
   endpoint: photoUploadEndpoint,
-  metadata: { libraryId, directoryId: options.directoryId ?? "", reuse: String(Boolean(options.reuse)) },
+  metadata: {
+    libraryId,
+    directoryId: options.directoryId ?? "",
+    reuse: String(Boolean(options.reuse)),
+    ...(options.venusProject && { venusProject: options.venusProject }),
+  },
 });
 export const getPhotoUpload = (uploadId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/photos/uploads/{uploadId}", { params: { path: { uploadId } }, signal }));

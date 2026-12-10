@@ -185,7 +185,7 @@ func (tx *Tx) VenusImportProject(ctx context.Context, owner, draft string) (stri
 // their browser occurrence time or idempotency key.
 func (tx *Tx) AttachVenusImport(ctx context.Context, owner, draft, project string) error {
 	attached, err := tx.VenusImportProject(ctx, owner, draft)
-	if err != nil || attached != "" {
+	if err != nil || attached == project {
 		return err
 	}
 	if _, err := tx.tx.ExecContext(ctx, "INSERT INTO venus_import_drafts(owner_user_id, draft_id, project_id) VALUES (?, ?, ?)", owner, draft, project); err != nil {
@@ -202,16 +202,32 @@ func (tx *Tx) VenusDraftEventCount(ctx context.Context, owner string) (int, erro
 	return count, err
 }
 
-// LatestVenusFileAnalysis reports the time of a file's preceding terminal event.
-func (tx *Tx) LatestVenusFileAnalysis(ctx context.Context, project, fileID string) (time.Time, error) {
-	var at string
-	err := queryRow(ctx, tx.tx, `SELECT at FROM venus_events WHERE project_id = ? AND name = 'analysis.file'
-        AND json_extract(data_json, '$.fileId') = ? ORDER BY rowid DESC LIMIT 1`, project, fileID).Scan(&at)
-	if errors.Is(err, ErrNotFound) {
-		return time.Time{}, nil
-	}
+// VenusAnalysisEvents reads the latest result for each file in one pass.
+func (tx *Tx) VenusAnalysisEvents(ctx context.Context, project string) (map[string]VenusEvent, error) {
+	rows, err := tx.tx.QueryContext(ctx, `SELECT json_extract(data_json, '$.fileId'), at, data_json
+        FROM venus_events WHERE project_id = ? AND name = 'analysis.file' ORDER BY rowid`, project)
 	if err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
-	return time.Parse(sqlitedb.TimeLayout, at)
+	defer rows.Close()
+	results := map[string]VenusEvent{}
+	for rows.Next() {
+		var file, at string
+		var event VenusEvent
+		if err := rows.Scan(&file, &at, &event.Data); err != nil {
+			return nil, err
+		}
+		event.At = timeOrZero(at)
+		results[file] = event
+	}
+	return results, rows.Err()
+}
+
+// VenusUploadReceiptSeen prevents a file attached more than once from
+// claiming the same original transfer twice.
+func (tx *Tx) VenusUploadReceiptSeen(ctx context.Context, project, receipt string) (bool, error) {
+	var found bool
+	err := queryRow(ctx, tx.tx, `SELECT EXISTS (SELECT 1 FROM venus_events WHERE project_id = ? AND name = 'upload.file'
+        AND json_extract(data_json, '$.receiptId') = ?)`, project, receipt).Scan(&found)
+	return found, err
 }

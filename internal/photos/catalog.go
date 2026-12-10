@@ -649,19 +649,25 @@ DROP TABLE uploads;
 DROP INDEX assets_file_key;
 ALTER TABLE assets DROP COLUMN modified_ms;
 `},
-	// 25: measurements from the code that actually calls the card describer.
+	// 25: analysis call measurements and project-scoped upload receipts.
 	{Up: `
+ALTER TABLE uploads ADD COLUMN venus_project_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX uploads_venus_receipt ON uploads(user_id, venus_project_id, asset_id)
+    WHERE venus_project_id <> '' AND state = 'done';
 CREATE TABLE video_card_description_calls (
     object_id TEXT NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
     card INTEGER NOT NULL,
     identity TEXT NOT NULL,
-    calls INTEGER NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
     millis INTEGER NOT NULL,
-    first_at TEXT NOT NULL,
-    last_at TEXT NOT NULL,
-    PRIMARY KEY(object_id, card)
+    retry INTEGER NOT NULL
 );
-`, Down: "DROP TABLE video_card_description_calls"},
+CREATE INDEX video_card_description_calls_scope
+    ON video_card_description_calls(object_id, identity, started_at);
+CREATE INDEX video_card_description_calls_card
+    ON video_card_description_calls(object_id, identity, card);
+`, Down: "DROP TABLE video_card_description_calls; DROP INDEX uploads_venus_receipt; ALTER TABLE uploads DROP COLUMN venus_project_id"},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had

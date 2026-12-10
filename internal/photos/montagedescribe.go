@@ -93,20 +93,15 @@ func (s *Service) fillDescriptionProgress(ctx context.Context, progress map[stri
 	reader, unavailable := s.ai.descriptionReader()
 	return s.eachRow(ctx, `SELECT m.object_id, m.quality_identity, COALESCE(j.state, ''),
         COUNT(q.card), COUNT(d.identity), COALESCE(MIN(d.identity), ''), COALESCE(MAX(d.identity), ''),
-        COUNT(CASE WHEN `+staleFailure+` THEN 1 END), COUNT(d.result),
-        COALESCE(SUM(a.calls), 0), COALESCE(SUM(a.calls - 1), 0), COALESCE(SUM(a.millis), 0), COALESCE(MIN(a.first_at), ''), COALESCE(MAX(a.last_at), '')
+        COUNT(CASE WHEN `+staleFailure+` THEN 1 END), COUNT(d.result)
         FROM montage_card_results m
         LEFT JOIN jobs j ON j.object_id = m.object_id AND j.derivation = ?
         LEFT JOIN video_card_quality q ON q.object_id = m.object_id AND q.identity = m.quality_identity AND `+eligibleQuality+`
         LEFT JOIN video_card_descriptions d ON d.object_id = q.object_id AND d.card = q.card
-        LEFT JOIN video_card_description_calls a ON a.object_id = q.object_id AND a.card = q.card
-            AND a.identity = CASE WHEN ? = '' THEN d.identity ELSE ? || m.quality_identity END
-        WHERE m.object_id IN (`+in+`) GROUP BY m.object_id`, append([]any{s.release, s.release, describeDerivation, reader, describeIdentity(reader, "")}, objects...), func(rows *sql.Rows) error {
-		var object, input, job, first, last, firstCall, lastCall string
+        WHERE m.object_id IN (`+in+`) GROUP BY m.object_id`, append([]any{s.release, s.release, describeDerivation}, objects...), func(rows *sql.Rows) error {
+		var object, input, job, first, last string
 		var eligible, described, stale, successful int
-		metrics := MontageAnalysisMetrics{}
-		if err := rows.Scan(&object, &input, &job, &eligible, &described, &first, &last, &stale, &successful,
-			&metrics.DescriptionCalls, &metrics.DescriptionRetries, &metrics.DescriptionMillis, &firstCall, &lastCall); err != nil {
+		if err := rows.Scan(&object, &input, &job, &eligible, &described, &first, &last, &stale, &successful); err != nil {
 			return err
 		}
 		p := progress[object]
@@ -126,22 +121,10 @@ func (s *Service) fillDescriptionProgress(ctx context.Context, progress map[stri
 			p.described, p.descriptionIdentity, p.describedCount = AnalysisDone, first, described
 		}
 		if p.described == AnalysisDone || p.described == AnalysisFailed {
-			metrics.Cards, metrics.SkippedCards = eligible, described-successful
-			if firstCall != "" {
-				at, err := parseTime(firstCall)
-				if err != nil {
-					return err
-				}
-				metrics.FirstCall = &at
+			if p.descriptionIdentity == "" {
+				p.descriptionIdentity = identity
 			}
-			if lastCall != "" {
-				at, err := parseTime(lastCall)
-				if err != nil {
-					return err
-				}
-				metrics.LastCall = &at
-			}
-			p.metrics = &metrics
+			p.metrics = &MontageAnalysisMetrics{Cards: eligible, SkippedCards: described - successful}
 		}
 		progress[object] = p
 		return nil
@@ -418,10 +401,8 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 	stop()
 	finished := lib.now()
 	took := finished.Sub(started)
-	if ctx.Err() == nil && paused == "" {
-		if err := lib.noteDescriptionCall(ctx, job, *card, info.Describer, finished, took); err != nil {
-			slog.WarnContext(ctx, "recording a card description measurement failed", "error", err)
-		}
+	if err := lib.noteDescriptionCall(context.WithoutCancel(ctx), job, *card, info.Describer, started, finished); err != nil {
+		slog.WarnContext(ctx, "recording a card description measurement failed", "error", err)
 	}
 	var failure string
 	switch {
@@ -450,19 +431,38 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 	return true, true, lib.finishDescription(ctx, job, *card, info.Describer, description, failure, took, !more)
 }
 
-func (s *Service) noteDescriptionCall(ctx context.Context, job claimedJob, card describeCard, reader string, ended time.Time, took time.Duration) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO video_card_description_calls(object_id, card, identity, calls, millis, first_at, last_at)
-    SELECT ?, ?, ?, 1, ?, ?, ? WHERE EXISTS (
-        SELECT 1 FROM jobs j JOIN montage_card_results m USING (object_id)
-        WHERE j.object_id = ? AND j.derivation = ? AND j.state = 'running' AND j.attempts = ? AND m.quality_identity = ?)
-    ON CONFLICT(object_id, card) DO UPDATE SET
-        calls = CASE WHEN identity = excluded.identity THEN calls + 1 ELSE 1 END,
-        millis = CASE WHEN identity = excluded.identity THEN millis + excluded.millis ELSE excluded.millis END,
-        first_at = CASE WHEN identity = excluded.identity THEN first_at ELSE excluded.first_at END,
-        identity = excluded.identity, last_at = excluded.last_at`,
-		job.objectID, card.card, describeIdentity(reader, card.identity), max(0, took.Milliseconds()), formatTime(ended), formatTime(ended),
-		job.objectID, job.derivation, job.attempts, card.identity)
+func (s *Service) noteDescriptionCall(ctx context.Context, job claimedJob, card describeCard, reader string, started, ended time.Time) error {
+	identity := describeIdentity(reader, card.identity)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO video_card_description_calls(object_id, card, identity, started_at, ended_at, millis, retry)
+        SELECT ?, ?, ?, ?, ?, ?, EXISTS (SELECT 1 FROM video_card_description_calls WHERE object_id = ? AND card = ? AND identity = ?)
+        WHERE EXISTS (
+            SELECT 1 FROM jobs j JOIN montage_card_results m USING (object_id)
+            WHERE j.object_id = ? AND j.derivation = ? AND j.state = 'running' AND j.attempts = ? AND m.quality_identity = ?)`,
+		job.objectID, card.card, identity, formatTime(started), formatTime(ended), max(0, ended.Sub(started).Milliseconds()),
+		job.objectID, card.card, identity, job.objectID, job.derivation, job.attempts, card.identity)
 	return err
+}
+
+func (s *Service) measureDescriptionCalls(ctx context.Context, object, identity string, since time.Time) (MontageAnalysisMetrics, error) {
+	var metrics MontageAnalysisMetrics
+	var last string
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN started_at >= ? THEN 1 END),
+        COALESCE(SUM(CASE WHEN started_at >= ? THEN retry END), 0),
+        COALESCE(SUM(CASE WHEN started_at >= ? THEN millis END), 0), COALESCE(MAX(ended_at), '')
+        FROM video_card_description_calls WHERE object_id = ? AND identity = ?`,
+		formatTime(since), formatTime(since), formatTime(since), object, identity).Scan(
+		&metrics.DescriptionCalls, &metrics.DescriptionRetries, &metrics.DescriptionMillis, &last)
+	if err != nil {
+		return metrics, err
+	}
+	if last != "" {
+		at, err := parseTime(last)
+		if err != nil {
+			return metrics, err
+		}
+		metrics.LastCall = &at
+	}
+	return metrics, nil
 }
 
 // pauseDescribe puts a stopped description job back in its place; a gate

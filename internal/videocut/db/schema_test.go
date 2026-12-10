@@ -222,8 +222,22 @@ func TestVideosGivenBeforeTheProxiesWaitForThem(t *testing.T) {
 	}
 	row := VenusProjectRow{ID: "p", Owner: "user:alice", Name: "p", State: "uploading", Settings: "{}", Reported: at, Created: at, Updated: at}
 	files := []VenusFileRow{file("a", "asset:1", "object:1"), file("b", "asset:1", "object:1"), file("c", "asset:2", ""), file("d", "", "")}
-	if err := d.Update(ctx, func(tx *Tx) error { return tx.PutVenusProject(ctx, row, nil, files) }); err != nil {
+	// Insert using the columns that existed at this schema version.
+	stamp := sqlitedb.FormatTime(at)
+	_, err = d.SQLForTests().ExecContext(ctx, `INSERT INTO venus_projects(id, owner_user_id, name, state, settings_json,
+        reported_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		row.ID, row.Owner, row.Name, row.State, row.Settings, stamp, stamp, stamp)
+	if err != nil {
 		t.Fatal(err)
+	}
+	for i, file := range files {
+		_, err := d.SQLForTests().ExecContext(ctx, `INSERT INTO venus_files(project_id, id, position, name, size, modified_at,
+            read, read_failed, selected, starred, asset_id, analysis, object_id, asset_added_at)
+            VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?, ?, ?)`,
+			row.ID, file.ID, i, file.Name, file.Size, stamp, file.AssetID, file.Analysis, file.ObjectID, stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := sqlitedb.Migrate(ctx, d.SQLForTests(), schema); err != nil {
 		t.Fatalf("going forward: %v", err)

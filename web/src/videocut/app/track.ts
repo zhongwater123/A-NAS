@@ -26,7 +26,7 @@
 // the server refuses, or does not take yet (501), is dropped, unsaid.
 import { useEffect, useRef } from "react";
 
-import { APIError } from "../../api/client";
+import { APIError, currentSessionEpoch } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
 import { type AssistantReply, type Edit, type PageEvent, type Project, reportEvents } from "../api/client";
 import type { Page } from "../lib/pages";
@@ -86,6 +86,7 @@ class Outbox {
   private waiting: PageEvent[] = [];
   private failed: Batch[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private made = 0;
   // limited is whether the server said too many (429) since the last
   // heartbeat: until the next, what failed is not sent again.
@@ -96,10 +97,23 @@ class Outbox {
   constructor(
     private readonly workId: string,
     private readonly idle?: () => void,
+    private readonly session?: number,
   ) {}
 
+  matchesSession() {
+    return this.session === undefined || this.session === currentSessionEpoch();
+  }
+
+  private scheduleImportRetry() {
+    if (this.idle && this.failed.length > 0) this.retryTimer ??= setTimeout(() => this.send("heartbeat"), 30_000);
+  }
+
   private releaseIfIdle() {
-    if (this.waiting.length === 0 && this.failed.length === 0 && this.inFlight === 0) this.idle?.();
+    if (this.waiting.length === 0 && this.failed.length === 0 && this.inFlight === 0) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+      this.idle?.();
+    }
   }
 
   add(event: PageEvent, soon: boolean) {
@@ -117,6 +131,16 @@ class Outbox {
   send(sending: Sending = "soon") {
     clearTimeout(this.timer);
     this.timer = undefined;
+    if (sending !== "soon") {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+    if (!this.matchesSession()) {
+      this.waiting = [];
+      this.failed = [];
+      this.releaseIfIdle();
+      return;
+    }
     const leaving = sending === "leaving";
     if (sending === "heartbeat") this.limited = false;
     const batches = leaving ? this.failed.splice(0) : this.limited ? [] : this.failed.splice(0, RESEND_AT_ONCE);
@@ -145,19 +169,20 @@ class Outbox {
       batch.attempts++;
       void reportEvents(this.workId, batch.key, batch.events, leaving)
         .catch((error: unknown) => {
-          if (!again(error) || (this.idle && batch.attempts >= 4)) return;
+          if (!this.matchesSession() || !again(error) || (this.idle && batch.attempts >= 4)) return;
           if (error instanceof APIError && error.status === 429) this.limited = true;
           this.failed.push(batch);
           this.failed.sort((a, b) => a.made - b.made);
           this.trim();
           // A draft has no film-page heartbeat to retry its transient errors.
-          if (this.idle) this.timer ??= setTimeout(() => this.send("heartbeat"), 30_000);
+          this.scheduleImportRetry();
         })
         .finally(() => {
           this.inFlight--;
           this.releaseIfIdle();
         });
     }
+    this.scheduleImportRetry();
     this.releaseIfIdle();
   }
 
@@ -225,9 +250,17 @@ export function trackProjectEvent(workId: string, event: PageEvent) {
     });
   }
   let outbox = importOutboxes.get(workId);
-  if (!outbox) {
-    outbox = new Outbox(workId, () => importOutboxes.delete(workId));
-    importOutboxes.set(workId, outbox);
+  if (!outbox?.matchesSession()) {
+    const session = currentSessionEpoch();
+    const current = new Outbox(
+      workId,
+      () => {
+        if (importOutboxes.get(workId) === current) importOutboxes.delete(workId);
+      },
+      session,
+    );
+    importOutboxes.set(workId, current);
+    outbox = current;
   }
   outbox.add({ ...event, data: fields(event.data ?? {}) }, true);
 }

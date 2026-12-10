@@ -739,3 +739,41 @@ func TestALivePhotoMOVUploadIsRecordedWithItsPairing(t *testing.T) {
 		t.Fatalf("timeline = %+v, %v", page, err)
 	}
 }
+
+func TestAVenusUploadReceiptSurvivesBeforeTheWorkAttachesIt(t *testing.T) {
+	ctx := t.Context()
+	service, decoder, root := videoService(t, motionProbe())
+	private, _ := libraries(t, service, alice)
+	original := movieBytes()
+	const project = "project:resume"
+	originalFile := photos.FileKey{Name: "trip.mov", Size: int64(len(original)), ModifiedMS: 1200}
+	upload := sendUpload(t, service, alice, photos.UploadRequest{
+		LibraryID: private.ID, Name: originalFile.Name, ModifiedMS: originalFile.ModifiedMS, VenusProjectID: project, Reuse: true,
+	}, original, 1<<20)
+	if upload.State != photos.UploadDone || upload.AssetID == "" {
+		t.Fatalf("uploaded: %+v", upload)
+	}
+
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	service, err := photos.Open(root, photos.Options{Media: decoder, DisableCapacityReserve: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	owner := granting(alice)
+	for _, scope := range []string{project, "project:other"} {
+		grant, err := service.RegisterGrant(ctx, owner, scope, []string{upload.AssetID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := service.LookupGrantedTransfer(ctx, owner, grant.ID, upload.AssetID, originalFile)
+		if err != nil || receipt == nil || (receipt.Bytes != nil) != (scope == project) {
+			t.Fatalf("receipt for %s after restart: %+v %v", scope, receipt, err)
+		}
+		if receipt.Bytes != nil && *receipt.Bytes != int64(len(original)) {
+			t.Fatalf("received %d bytes, want %d", *receipt.Bytes, len(original))
+		}
+	}
+}

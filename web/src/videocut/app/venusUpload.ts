@@ -65,7 +65,7 @@ export interface Album {
    * once that they were uploaded; each promise resolves with its file's
    * video once the library made it, UploadStopped when it will not.
    */
-  upload(files: File[]): Promise<string>[];
+  upload(files: File[], projectId?: string): Promise<string>[];
   /**
    * Cancels the uploads of files still on their way, as when their project
    * went away: their promises reject with UploadStopped.
@@ -120,10 +120,10 @@ export function createVenusUpload({
   // instead of queuing the file a second time. A failed one is forgotten,
   // and queued again on the next try.
   const sending = new Map<File, Promise<string>>();
-  const send = (to: Album, files: File[]) => {
+  const send = (to: Album, projectId: string, files: File[]) => {
     const fresh = files.filter((file) => !sending.has(file));
     if (fresh.length) {
-      const sent = to.upload(fresh);
+      const sent = to.upload(fresh, projectId);
       fresh.forEach((file, i) => {
         sending.set(file, sent[i]);
         sent[i].catch(() => {
@@ -218,7 +218,7 @@ export function createVenusUpload({
       // Gone or stopped while the library was asked: nothing is queued.
       if (!current(job)) return;
       // One batch for what is left; given in order, shot first first.
-      const sent = send(to, [...job.left.values()]);
+      const sent = send(to, job.project.id, [...job.left.values()]);
       for (const [fileId, file] of job.left) {
         if (!current(job)) return;
         const assetId = await (sent.get(file) as Promise<string>).catch((error: unknown) => {

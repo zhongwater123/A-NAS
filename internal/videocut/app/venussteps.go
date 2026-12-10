@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
@@ -243,9 +242,5 @@ func (s *Store) venusAnalysisKey(ctx context.Context, run *jobRun) (string, erro
 		return "", venusPhotosError(err, nil)
 	}
 	run.analysis = result
-	run.venusAnalysisMetrics = make(map[string]*photos.MontageAnalysisMetrics, len(about))
-	for id, asset := range about {
-		run.venusAnalysisMetrics[id] = asset.AnalysisMetrics
-	}
 	return digestJSON(result), nil
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
+	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
 // Venus's analysis while uploading (docs/architecture/venus-generate.md, J2):
@@ -89,7 +90,7 @@ func (s *Store) advanceProjectAnalysis(ctx context.Context, files []db.VenusAnal
 		}
 		var metrics *photos.MontageAnalysisMetrics
 		if ok && asset.Available && (file.ObjectID == "" || asset.ObjectID == file.ObjectID) {
-			metrics = measured[file.AssetID].AnalysisMetrics
+			metrics = s.venusFileMeasurements(ctx, file, measured[file.AssetID].AnalysisMetrics)
 		}
 		if err := s.endMeasuredVenusAnalysis(ctx, file, ending, metrics); err != nil {
 			return err
@@ -117,10 +118,29 @@ func (s *Store) advanceProjectAnalysis(ctx context.Context, files []db.VenusAnal
 	return errors.Join(errs...)
 }
 
+type venusMeasuredGrant interface {
+	LookupMeasured(ctx context.Context, grantID, assetID string, since time.Time) ([]photos.GrantedAsset, error)
+}
+
+func (s *Store) venusFileMeasurements(ctx context.Context, file db.VenusAnalysingFile, fallback *photos.MontageAnalysisMetrics) *photos.MontageAnalysisMetrics {
+	measured, ok := s.grants.(venusMeasuredGrant)
+	if !ok || file.Started.IsZero() {
+		return fallback
+	}
+	found, err := measured.LookupMeasured(ctx, file.GrantID, file.AssetID, file.Started)
+	if err != nil || len(found) != 1 || found[0].Status != photos.GrantAvailable || found[0].ObjectID != file.ObjectID {
+		return fallback
+	}
+	if metrics := found[0].AnalysisMetrics; metrics != nil && metrics.MeasuredSince != nil && metrics.MeasuredSince.Equal(file.Started) {
+		return metrics
+	}
+	return fallback
+}
+
 func (s *Store) endMeasuredVenusAnalysis(ctx context.Context, file db.VenusAnalysingFile, ending string, metrics *photos.MontageAnalysisMetrics) error {
 	now := s.now()
 	return s.db.Update(ctx, func(tx *db.Tx) error {
-		changed, err := tx.EndVenusAnalysis(ctx, file.ProjectID, file.FileID, ending, now)
+		changed, err := tx.EndVenusAnalysis(ctx, file.ProjectID, file.FileID, ending, file.Started, now)
 		if err != nil || !changed {
 			return err
 		}
@@ -156,24 +176,17 @@ func recordVenusAnalysisFile(ctx context.Context, tx *db.Tx, projectID, fileID s
 		if kept.ID != fileID {
 			continue
 		}
-		started := kept.AssetAdded
-		previous, err := tx.LatestVenusFileAnalysis(ctx, row.ID, fileID)
-		if err != nil {
-			return err
-		}
-		if previous.After(started) {
-			started = previous
-		}
+		started := venusAnalysisStart(kept)
 		if !started.IsZero() {
 			fields["durationMs"] = max(0, now.Sub(started).Milliseconds())
 		}
 		if metrics != nil {
 			fields["cards"], fields["skippedCards"] = metrics.Cards, metrics.SkippedCards
-			if metrics.LastCall != nil {
-				reused := !started.IsZero() && metrics.LastCall.Before(started)
-				fields["reused"] = reused
-				if !reused && measuredSince(metrics, started) {
+			if metrics.MeasuredSince != nil && metrics.MeasuredSince.Equal(started) {
+				if metrics.DescriptionCalls > 0 {
 					fields["apiCalls"], fields["apiRetries"], fields["apiMillis"] = metrics.DescriptionCalls, metrics.DescriptionRetries, metrics.DescriptionMillis
+				} else if metrics.LastCall != nil {
+					fields["reused"] = true
 				}
 			}
 		}
@@ -206,14 +219,27 @@ func (s *Store) recordVenusAnalysisSummary(ctx context.Context, tx *db.Tx, run *
 	if err != nil {
 		return err
 	}
-	var earliest time.Time
-	total, skipped, cards, apiKnown, calls, retries := 0, 0, 0, 0, 0, 0
-	var apiMillis int64
-	cardCounts := make(map[string]int, len(run.analysis.Videos))
-	for _, video := range run.analysis.Videos {
-		cardCounts[video.AssetID] = len(video.Cards)
+	results, err := tx.VenusAnalysisEvents(ctx, row.ID)
+	if err != nil {
+		return err
 	}
-	measured := map[string]bool{}
+	var earliest time.Time
+	total, skipped := 0, 0
+	type counts struct {
+		Cards      *int  `json:"cards"`
+		APICalls   int   `json:"apiCalls"`
+		APIRetries int   `json:"apiRetries"`
+		APIMillis  int64 `json:"apiMillis"`
+	}
+	type measured struct {
+		started time.Time
+		counts
+	}
+	objects := map[string]measured{}
+	fallback := map[string][]videocutcompute.CatalogCard{}
+	for _, video := range run.analysis.Videos {
+		fallback[video.AssetID] = video.Cards
+	}
 	for _, file := range files {
 		if !file.Selected || file.ReadFailed || file.AssetID == "" {
 			continue
@@ -222,35 +248,54 @@ func (s *Store) recordVenusAnalysisSummary(ctx context.Context, tx *db.Tx, run *
 		if file.Analysis == venusAnalysisSkipped {
 			skipped++
 		}
-		if !file.AssetAdded.IsZero() && (earliest.IsZero() || file.AssetAdded.Before(earliest)) {
-			earliest = file.AssetAdded
+		started := venusAnalysisStart(file)
+		if !started.IsZero() && (previous.IsZero() || started.After(previous)) && (earliest.IsZero() || started.Before(earliest)) {
+			earliest = started
 		}
-		if measured[file.AssetID] {
+		identity := file.ObjectID
+		if identity == "" {
+			identity = file.AssetID
+		}
+		current := measured{started: started}
+		if candidates, ok := fallback[file.AssetID]; ok {
+			count := len(candidates)
+			current.Cards = &count
+		}
+		if event := results[file.ID]; !event.At.IsZero() {
+			var got counts
+			if err := json.Unmarshal([]byte(event.Data), &got); err != nil {
+				return err
+			}
+			if got.Cards != nil {
+				current.Cards = got.Cards
+			}
+			if (previous.IsZero() || event.At.After(previous)) && !event.At.Before(started) {
+				current.APICalls, current.APIRetries, current.APIMillis = got.APICalls, got.APIRetries, got.APIMillis
+			}
+		}
+		seen, ok := objects[identity]
+		if !ok || (seen.Cards == nil && current.Cards != nil) ||
+			current.APICalls > 0 && (seen.APICalls == 0 || current.started.Before(seen.started)) {
+			objects[identity] = current
+		}
+	}
+	cards, apiKnown, calls, retries := 0, 0, 0, 0
+	var apiMillis int64
+	for _, object := range objects {
+		if object.Cards != nil {
+			cards += *object.Cards
+		}
+		if object.APICalls == 0 {
 			continue
 		}
-		measured[file.AssetID] = true
-		metrics := run.venusAnalysisMetrics[file.AssetID]
-		if metrics != nil {
-			cards += metrics.Cards
-			started := file.AssetAdded
-			if previous.After(started) {
-				started = previous
-			}
-			if !reusedStep && measuredSince(metrics, started) {
-				apiKnown++
-				calls += metrics.DescriptionCalls
-				retries += metrics.DescriptionRetries
-				apiMillis += metrics.DescriptionMillis
-			}
-		} else {
-			cards += cardCounts[file.AssetID]
-		}
+		apiKnown++
+		calls += object.APICalls
+		retries += object.APIRetries
+		apiMillis += object.APIMillis
 	}
-	fields := workflowFields{"files": total, "skippedFiles": skipped, "cards": cards, "reused": reusedStep, "apiMeasuredFiles": apiKnown}
-	if previous.After(earliest) {
-		earliest = previous
-	}
-	if !earliest.IsZero() && !reusedStep {
+	reused := reusedStep && calls == 0
+	fields := workflowFields{"files": total, "skippedFiles": skipped, "cards": cards, "reused": reused, "apiMeasuredFiles": apiKnown}
+	if !earliest.IsZero() && !reused {
 		fields["durationMs"] = max(0, now.Sub(earliest).Milliseconds())
 	}
 	if apiKnown > 0 {
@@ -263,8 +308,9 @@ func (s *Store) recordVenusAnalysisSummary(ctx context.Context, tx *db.Tx, run *
 	return tx.AddVenusEvent(ctx, row.Owner, row.ID, key, 0, db.VenusEvent{Name: "analysis.done", At: now, Data: string(encoded)}, now)
 }
 
-// A photo analysis can be reused in part. The caller only attributes a
-// cumulative measurement if none of its calls predate this attempt.
-func measuredSince(metrics *photos.MontageAnalysisMetrics, since time.Time) bool {
-	return metrics.FirstCall != nil && (since.IsZero() || !metrics.FirstCall.Before(since))
+func venusAnalysisStart(file db.VenusFileRow) time.Time {
+	if !file.AnalysisStarted.IsZero() {
+		return file.AnalysisStarted
+	}
+	return file.AssetAdded
 }

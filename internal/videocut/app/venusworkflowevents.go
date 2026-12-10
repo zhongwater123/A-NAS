@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
@@ -34,12 +35,30 @@ func (s *Store) recordSettingsChanges(ctx context.Context, tx *db.Tx, p *venusPr
 			}
 		}
 	}
+	if !sameOptionalDuration(old.FilmDuration, next.FilmDuration) {
+		fields := workflowFields{"setting": "filmDuration", "oldValue": optionalDurationValue(old.FilmDuration),
+			"newValue": optionalDurationValue(next.FilmDuration), "finalValue": optionalDurationValue(next.FilmDuration)}
+		if err := writeWorkflowEvent(ctx, tx, p.row, "settings.change", fields, s.now()); err != nil {
+			return err
+		}
+	}
 	if old.StyleText != next.StyleText {
 		// Free text might name people or places. Store presence, never text.
 		fields := workflowFields{"setting": "customStylePresent", "oldValue": old.StyleText != "", "newValue": next.StyleText != "", "finalValue": next.StyleText != ""}
 		return writeWorkflowEvent(ctx, tx, p.row, "settings.change", fields, s.now())
 	}
 	return nil
+}
+
+func sameOptionalDuration(old, next *float64) bool {
+	return old == nil && next == nil || old != nil && next != nil && *old == *next
+}
+
+func optionalDurationValue(value *float64) any {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func workflowSongID(song *domain.VenusSong) string {
@@ -164,17 +183,44 @@ func (s *Store) recordGenerationEnd(ctx context.Context, tx *db.Tx, row db.Venus
 	return writeWorkflowEvent(ctx, tx, row, name, fields, s.now())
 }
 
-func (s *Store) recordUploadFile(ctx context.Context, tx *db.Tx, project *venusProject, file db.VenusFileRow, source string) error {
+type venusTransferGrant interface {
+	LookupTransfer(ctx context.Context, grantID, assetID string, file photos.FileKey) (*photos.GrantedTransfer, error)
+}
+
+func (s *Store) venusUploadReceipt(ctx context.Context, grantID, assetID string, file db.VenusFileRow) *photos.GrantedTransfer {
+	transfers, ok := s.grants.(venusTransferGrant)
+	if !ok {
+		return nil
+	}
+	value, err := transfers.LookupTransfer(ctx, grantID, assetID, photos.FileKey{
+		Name: file.Name, Size: file.Size, ModifiedMS: file.ModifiedAt.UnixMilli(),
+	})
+	if err != nil {
+		return nil
+	}
+	return value
+}
+
+func (s *Store) recordUploadFile(ctx context.Context, tx *db.Tx, project *venusProject, transfer *photos.GrantedTransfer) error {
 	attempt, _, err := tx.LatestVenusEvent(ctx, project.row.ID, "upload.start")
 	if err != nil {
 		return err
 	}
-	if source == "" {
-		source = "unknown"
-	}
-	fields := workflowFields{"transferSource": source, "uploadAttempt": attempt}
-	if source == "tus" {
-		fields["bytes"] = file.Size
+	fields := workflowFields{"transferSource": "unknown", "uploadAttempt": attempt}
+	if transfer != nil {
+		if transfer.Bytes != nil && transfer.ReceiptID != "" {
+			seen, err := tx.VenusUploadReceiptSeen(ctx, project.row.ID, transfer.ReceiptID)
+			if err != nil {
+				return err
+			}
+			if seen {
+				fields["transferSource"] = "album"
+			} else {
+				fields["transferSource"], fields["bytes"], fields["receiptId"] = "tus", *transfer.Bytes, transfer.ReceiptID
+			}
+		} else if !transfer.ImportedAt.IsZero() && transfer.ImportedAt.Before(project.row.Created) {
+			fields["transferSource"] = "album"
+		}
 	}
 	return writeWorkflowEvent(ctx, tx, project.row, "upload.file", fields, s.now())
 }

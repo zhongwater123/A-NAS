@@ -84,13 +84,15 @@ func NewGrantPrincipal(userID, username string) photos.Principal {
 // session token, on register only: it is used for that request and not kept.
 // After, on list, is the Next of the page before.
 type GrantRequest struct {
-	Op        string   `json:"op"`
-	Session   string   `json:"session,omitempty"`
-	ProjectID string   `json:"projectId,omitempty"`
-	GrantID   string   `json:"grantId,omitempty"`
-	AssetIDs  []string `json:"assetIds,omitempty"`
-	AssetID   string   `json:"assetId,omitempty"`
-	After     string   `json:"after,omitempty"`
+	Op            string          `json:"op"`
+	Session       string          `json:"session,omitempty"`
+	ProjectID     string          `json:"projectId,omitempty"`
+	GrantID       string          `json:"grantId,omitempty"`
+	AssetIDs      []string        `json:"assetIds,omitempty"`
+	AssetID       string          `json:"assetId,omitempty"`
+	After         string          `json:"after,omitempty"`
+	AnalysisSince *time.Time      `json:"analysisSince,omitempty"`
+	TransferFile  *photos.FileKey `json:"transferFile,omitempty"`
 	// Retry, on analyze, starts a failed analysis over.
 	Retry bool `json:"retry,omitempty"`
 	// VersionKey and Name, on saveFilm.
@@ -104,15 +106,16 @@ type GrantRequest struct {
 // GrantResponse answers a GrantRequest. Next, on list, is set when more
 // grants may follow: the next page is asked for after it.
 type GrantResponse struct {
-	OK       bool                  `json:"ok"`
-	Code     string                `json:"code,omitempty"`
-	Message  string                `json:"message,omitempty"`
-	Grant    *photos.Grant         `json:"grant,omitempty"`
-	Assets   []photos.GrantedAsset `json:"assets,omitempty"`
-	Grants   []photos.Grant        `json:"grants,omitempty"`
-	Next     string                `json:"next,omitempty"`
-	ObjectID string                `json:"objectId,omitempty"`
-	Analysis *photos.GrantAnalysis `json:"analysis,omitempty"`
+	OK       bool                    `json:"ok"`
+	Code     string                  `json:"code,omitempty"`
+	Message  string                  `json:"message,omitempty"`
+	Grant    *photos.Grant           `json:"grant,omitempty"`
+	Assets   []photos.GrantedAsset   `json:"assets,omitempty"`
+	Grants   []photos.Grant          `json:"grants,omitempty"`
+	Next     string                  `json:"next,omitempty"`
+	ObjectID string                  `json:"objectId,omitempty"`
+	Analysis *photos.GrantAnalysis   `json:"analysis,omitempty"`
+	Transfer *photos.GrantedTransfer `json:"transfer,omitempty"`
 	// Matches, on searchWindows, has a list for each text, in order.
 	Matches [][]photos.WindowMatch `json:"matches,omitempty"`
 }
@@ -209,6 +212,18 @@ func (g Grants) Register(ctx context.Context, session, projectID string, assetID
 func (g Grants) Lookup(ctx context.Context, grantID string, assetIDs []string) ([]photos.GrantedAsset, error) {
 	response, err := g.plain(ctx, GrantRequest{Op: GrantLookup, GrantID: grantID, AssetIDs: assetIDs})
 	return response.Assets, err
+}
+
+// LookupMeasured narrows description-call counters to this work's attempt.
+func (g Grants) LookupMeasured(ctx context.Context, grantID, assetID string, since time.Time) ([]photos.GrantedAsset, error) {
+	response, err := g.plain(ctx, GrantRequest{Op: GrantLookup, GrantID: grantID, AssetIDs: []string{assetID}, AnalysisSince: &since})
+	return response.Assets, err
+}
+
+// LookupTransfer finds a durable receipt for this granted work's original.
+func (g Grants) LookupTransfer(ctx context.Context, grantID, assetID string, file photos.FileKey) (*photos.GrantedTransfer, error) {
+	response, err := g.plain(ctx, GrantRequest{Op: GrantLookup, GrantID: grantID, AssetIDs: []string{assetID}, TransferFile: &file})
+	return response.Transfer, err
 }
 
 // Open returns a granted video's original, read-only, and its object.

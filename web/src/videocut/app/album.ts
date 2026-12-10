@@ -45,7 +45,7 @@ export const photoAlbum: Album = {
     );
     return files.map((_, i) => matches[i]?.assetId);
   },
-  upload(files) {
+  upload(files, projectId) {
     for (const file of files) withdrawn.delete(file);
     const queued = (async () => {
       const libraryId = await personalLibrary();
@@ -62,7 +62,7 @@ export const photoAlbum: Album = {
           folders: [],
           parentId: "",
           label: messages.uploadLabel,
-          destination: photoDestination(libraryId, { reuse: true }),
+          destination: photoDestination(libraryId, { reuse: true, venusProject: projectId }),
         },
       );
       const uploads = transferStore.getSnapshot().uploads.filter((upload) => upload.batch === batch);

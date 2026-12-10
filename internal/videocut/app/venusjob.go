@@ -385,6 +385,7 @@ func (s *Store) RetryVenus(ctx context.Context, owner, id string) (domain.VenusP
 	if err := project.in(domain.VenusFailed); err != nil {
 		return domain.VenusProject{}, err
 	}
+	restarted := s.now()
 	reanalysing, err := s.requestVenusReanalysis(ctx, project)
 	if err != nil {
 		return domain.VenusProject{}, err
@@ -393,7 +394,7 @@ func (s *Store) RetryVenus(ctx context.Context, owner, id string) (domain.VenusP
 		if err := project.in(domain.VenusFailed); err != nil {
 			return err
 		}
-		project.markReanalysing(reanalysing)
+		project.markReanalysing(reanalysing, restarted)
 		busy, err := tx.VenusGenerating(ctx, id)
 		if err != nil {
 			return err
@@ -447,14 +448,14 @@ func (p *venusProject) unanalysedRetryAssets() []string {
 	return ids
 }
 
-func (p *venusProject) markReanalysing(ids []string) {
+func (p *venusProject) markReanalysing(ids []string, restarted time.Time) {
 	if p.row.FailureStep != VenusStepAnalysis {
 		return
 	}
 	for i := range p.files {
 		file := &p.files[i]
 		if file.Selected && file.Analysis == venusAnalysisSkipped && slices.Contains(ids, file.AssetID) {
-			file.Analysis, file.Analysed, file.AnalysisRetried = venusAnalysisRunning, time.Time{}, false
+			file.Analysis, file.Analysed, file.AnalysisRetried, file.AnalysisStarted = venusAnalysisRunning, time.Time{}, false, restarted
 		}
 	}
 }

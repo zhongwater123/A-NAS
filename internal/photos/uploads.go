@@ -70,6 +70,8 @@ type UploadRequest struct {
 	// bytes instead of adding another (the montage center's uploads). Without
 	// it an identical original becomes a duplicate, as any upload does.
 	Reuse bool
+	// VenusProjectID ties a resumable upload receipt to a single work.
+	VenusProjectID string
 }
 
 // Upload states: parts arrive while receiving; the import runs while
@@ -131,15 +133,19 @@ func (s *Service) BeginUpload(ctx context.Context, p Principal, request UploadRe
 	if err := s.ensureCapacity(request.Size); err != nil {
 		return "", err
 	}
+	project := request.VenusProjectID
+	if len(project) > 128 || !strings.HasPrefix(project, "project:") {
+		project = ""
+	}
 	id := s.randomHex()
 	now := formatTime(s.now())
 	// The row comes first: ExpireUploads removes a part file without one.
 	// One statement counts and inserts, so concurrent requests cannot both
 	// pass the limit.
-	result, err := s.db.ExecContext(ctx, `INSERT INTO uploads(id, user_id, library_id, directory_id, name, size_bytes, modified_ms, reuse, state, created_at, updated_at)
-SELECT ?, ?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, 0), ?, 'receiving', ?, ?
+	result, err := s.db.ExecContext(ctx, `INSERT INTO uploads(id, user_id, library_id, directory_id, name, size_bytes, modified_ms, reuse, state, created_at, updated_at, venus_project_id)
+SELECT ?, ?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, 0), ?, 'receiving', ?, ?, ?
 WHERE (SELECT COUNT(*) FROM uploads WHERE user_id = ? AND state = 'receiving') < ?`,
-		id, p.UserID, lib.id, request.DirectoryID, name, request.Size, max(request.ModifiedMS, 0), request.Reuse, now, now,
+		id, p.UserID, lib.id, request.DirectoryID, name, request.Size, max(request.ModifiedMS, 0), request.Reuse, now, now, project,
 		p.UserID, maxReceivingUploads)
 	if err != nil {
 		return "", err

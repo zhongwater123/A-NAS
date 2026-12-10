@@ -524,6 +524,7 @@ export class VenusFake {
     const request = createRequest(files);
     const made = this.taken(requestKey, request);
     if (made) return { project: made.project, created: false };
+    if (importDraftId && this.importDrafts.get(importDraftId)?.projectId) throw new FakeError(409, "conflict");
     const own = [...this.stored.values()].filter((stored) => !stored.project.sample).length;
     if (own >= MAX_PROJECTS) throw new FakeError(422, "too_many_projects");
     const at = this.now();

@@ -376,7 +376,7 @@
               requestKey: { $ref: "../components/videocut.yaml#/schemas/VideoCutRequestKey" }
               assetId: { type: string, minLength: 1, maxLength: 64 }
               fileId: { type: string, minLength: 1 }
-              transferSource: { type: string, enum: [album, tus], description: "With fileId only. Album matched an existing file; tus completed a transfer." }
+              transferSource: { type: string, enum: [album, tus], description: "Optional older browser hint with fileId. Transfer measurements use the photo service completion receipt." }
     responses:
       "200": { description: The video, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutProjectAsset" } } } }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }

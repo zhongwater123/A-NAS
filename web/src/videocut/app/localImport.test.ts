@@ -15,6 +15,7 @@ import {
 import type { Metadata } from "../lib/localRead";
 import { SAMPLE_ID, VenusFake } from "../mocks/fake";
 import { videocutHandlers } from "../mocks/handlers";
+import { createImportTracking } from "./importTracking";
 import { createLocalImport, ListEmptied, type LocalImport, missingFiles } from "./localImport";
 
 const modified = Date.parse("2026-11-20T08:00:00Z");
@@ -95,6 +96,31 @@ describe("reading files in the browser", () => {
     expect(second.id).toBe(first.id);
     expect(requests).toEqual(["POST /api/v1/videocut/projects"]);
     expect(store.getSnapshot().panel).toBe(first.id);
+  });
+
+  it("retries a lost create response with the original draft request even after local metadata arrives", async () => {
+    const reader = fakeReader();
+    reader.held.add("a.mov");
+    const tracking = createImportTracking(() => undefined);
+    const store = createLocalImport({ reader, telemetry: tracking, run: (task) => task() });
+    stores.push(store);
+    const bodies: unknown[] = [];
+    server.use(
+      http.post("/api/v1/videocut/projects", async ({ request, response }) => {
+        const body = await request.json();
+        bodies.push(body);
+        const { project, created } = fake.create(body.requestKey, body.files, body.importDraftId);
+        return created ? HttpResponse.error() : response(200).json(project);
+      }),
+    );
+    await store.addToPanel([video("a.mov")]);
+    await expect(store.create()).rejects.toMatchObject({ status: 0 });
+    reader.letGo();
+    await settled(store);
+    const work = await store.create();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toEqual(bodies[0]);
+    await vi.waitFor(async () => expect((await getProject(work.id)).filesRead).toBe(1));
   });
 
   it("takes a file off the project too when × is clicked while 下一步 makes it", async () => {

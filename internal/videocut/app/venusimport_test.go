@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +114,7 @@ func TestALapsedProjectTakesNoSong(t *testing.T) {
 func TestAnImportedSongIsReadyOnceAllin1FoundItsVerseAndChorus(t *testing.T) {
 	e := newImportEnv(t)
 	project := e.create("user:alice", "k", localFile("a.mov", 2))
+	before := project.Settings.FilmDuration
 	imported, err := e.put(project.ID, "我的歌.mp3", songBytes(200, "mine"))
 	if err != nil {
 		t.Fatal(err)
@@ -121,6 +123,16 @@ func TestAnImportedSongIsReadyOnceAllin1FoundItsVerseAndChorus(t *testing.T) {
 	if song == nil || song.Source != "imported" || song.Title != "我的歌.mp3" || song.Status != "analysing" || *song.Duration != 200 ||
 		imported.Settings.FilmDuration != nil {
 		t.Fatalf("imported = %+v, length %v", song, imported.Settings.FilmDuration)
+	}
+	found := false
+	for _, row := range eventsCSV(t, e.root) {
+		if row["name"] == "settings.change" && row["data.setting"] == "filmDuration" {
+			found = before != nil && row["data.oldValue"] == strconv.FormatFloat(*before, 'f', -1, 64) &&
+				row["data.newValue"] == "" && row["data.finalValue"] == ""
+		}
+	}
+	if !found {
+		t.Fatal("clearing the film duration was not exported")
 	}
 	if err := e.store.AnalyzeWaiting(t.Context()); err != nil {
 		t.Fatal(err)

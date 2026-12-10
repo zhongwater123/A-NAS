@@ -8,6 +8,8 @@
 // files are still waiting to be read.
 import { useCallback, useMemo } from "react";
 
+import { APIError } from "../../api/client";
+import { requestKey } from "../../api/requestKey";
 import {
   addFiles,
   createProject,
@@ -67,7 +69,7 @@ export interface Reader {
 }
 
 export interface ImportAPI {
-  create(files: LocalFile[], importDraftId?: string): Promise<Project>;
+  create(files: LocalFile[], importDraftId?: string, requestKey?: string): Promise<Project>;
   add(projectId: string, files: LocalFile[]): Promise<Project>;
   remove(projectId: string, fileId: string): Promise<Project | undefined>;
   report(projectId: string): Promise<unknown>;
@@ -122,6 +124,7 @@ export function createLocalImport({
   run?: <T>(task: () => Promise<T>) => Promise<T>;
 } = {}) {
   let entries: Entry[] = [];
+  let pendingCreate: { id: string; key: string; files: LocalFile[]; sentRead: Set<string> } | undefined;
   let panel: string | undefined;
   let snapshot: Snapshot = { entries, minutesLeft: {} };
   // When this tab started reading each project's waiting files, how many
@@ -390,11 +393,35 @@ export function createLocalImport({
     if (draft.length === 0) throw new Error("no files to make a project of");
     // A file read while the project is being made was sent unread: it is
     // told after.
-    const sentRead = new Set(draft.filter((e) => !unread(e)).map((e) => e.key));
+    let sentRead = new Set(draft.filter((e) => !unread(e)).map((e) => e.key));
     const importDraftId = telemetry?.draftId;
-    const project = answered(
-      await (importDraftId ? api.create(draft.map(local), importDraftId) : api.create(draft.map(local))),
-    );
+    let project: Project;
+    if (importDraftId) {
+      if (pendingCreate?.id !== importDraftId) {
+        pendingCreate = { id: importDraftId, key: requestKey(), files: draft.map(local), sentRead };
+      }
+      const attempt = pendingCreate;
+      sentRead = attempt.sentRead;
+      try {
+        project = answered(await api.create(attempt.files, attempt.id, attempt.key));
+        pendingCreate = undefined;
+      } catch (error) {
+        // A lost response may have committed the work. Keep the same id,
+        // key and original file snapshot when 下一步 is tried again.
+        if (
+          error instanceof APIError &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          error.status !== 408 &&
+          error.status !== 429
+        ) {
+          pendingCreate = undefined;
+        }
+        throw error;
+      }
+    } else {
+      project = answered(await api.create(draft.map(local)));
+    }
     const kept = new Set(entries.filter((e) => !e.projectId).map((e) => e.key));
     if (kept.size === 0) {
       // Every file was taken off (×) meanwhile: no project is wanted. One
@@ -501,7 +528,10 @@ export function createLocalImport({
       const discarded = find(key, undefined);
       if (discarded) telemetry?.discard([discarded.id]);
       entries = entries.filter((e) => e.projectId || e.key !== key);
-      if (!entries.some((entry) => !entry.projectId)) telemetry?.closeDraft();
+      if (!entries.some((entry) => !entry.projectId)) {
+        telemetry?.closeDraft();
+        pendingCreate = undefined;
+      }
       changed();
     },
 
@@ -582,6 +612,7 @@ export function createLocalImport({
     /** Forgets every file, as a reload does. */
     clear() {
       telemetry?.clear();
+      pendingCreate = undefined;
       entries = [];
       dropping = [];
       panel = undefined;

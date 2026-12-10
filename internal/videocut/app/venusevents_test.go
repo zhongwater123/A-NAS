@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
@@ -413,6 +414,12 @@ func TestImportEventsKeepTheirDraftAndFollowItsWork(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("create: %v, created %t", err, created)
 	}
+	if _, _, err := store.CreateVenusProjectWithImport(ctx, owner, "another", draft, []domain.VenusLocalFile{localFile("private.mov", 2)}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("create a second work from the same draft: %v", err)
+	}
+	if again, created, err := store.CreateVenusProjectWithImport(ctx, owner, "create", draft, []domain.VenusLocalFile{localFile("private.mov", 2)}); err != nil || created || again.ID != work.ID {
+		t.Fatalf("same draft and request: %v created=%v err=%v", again.ID, created, err)
+	}
 	report("old", start) // same in-flight batch reaches the detached URL again
 	report("late", done)
 	rows := eventsCSV(t, root)
@@ -465,6 +472,12 @@ func TestVenusWorkflowCSVReportsCommittedTransitions(t *testing.T) {
 		files = append(files, localFile(name, 2))
 	}
 	project := e.create(owner, "it", files...)
+	e.lib.transfer = map[string]*photos.GrantedTransfer{
+		"asset:it:a.mov": {Bytes: new(files[0].Size), ReceiptID: "receipt-a"},
+		"asset:it:b.mov": {ImportedAt: e.clock.now().Add(-time.Hour)},
+		"asset:it:c.mov": {},
+		"asset:it:d.mov": {Bytes: new(files[3].Size), ReceiptID: "receipt-d"},
+	}
 	if _, _, err := e.store.CreateVenusProject(ctx, owner, "it", files); err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +508,7 @@ func TestVenusWorkflowCSVReportsCommittedTransitions(t *testing.T) {
 	}
 	give(1, "album")
 	give(2, "")
-	give(3, "album")
+	give(3, "album") // a prior tus finished before its first attachment reached VideoCut
 	e.sweepAfter(time.Second)
 	if got := e.runVenus(project.ID); got.State != domain.VenusReady {
 		t.Fatalf("made: %s %+v", got.State, got.Failure)
@@ -533,7 +546,7 @@ func TestVenusWorkflowCSVReportsCommittedTransitions(t *testing.T) {
 	for name, want := range map[string]map[string]string{
 		"settings.change": {"setting": "customStylePresent", "oldValue": "false", "newValue": "true", "finalValue": "true"},
 		"upload.fail":     {"transferredFiles": "1", "reusedFiles": "0", "interruptions": "1", "failedFiles": "3"},
-		"upload.done":     {"transferredFiles": "0", "reusedFiles": "2", "unknownTransferFiles": "1", "interruptions": "1", "failedFiles": "0"},
+		"upload.done":     {"transferredFiles": "1", "reusedFiles": "1", "unknownTransferFiles": "1", "interruptions": "1", "failedFiles": "0"},
 		"analysis.done":   {"files": "4", "skippedFiles": "0", "apiMeasuredFiles": "0", "apiMillis": ""},
 		"generate.start":  {"customStylePresent": "true", "retry": "false"},
 		"page.enter":      {"page": "cut", "state": "ready"},

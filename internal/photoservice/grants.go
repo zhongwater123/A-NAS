@@ -205,7 +205,13 @@ func (g *grantServer) handleWith(ctx context.Context, request photosapi.GrantReq
 		}
 		switch request.Op {
 		case photosapi.GrantLookup:
-			response.Assets, err = service.LookupGrant(ctx, owner, request.GrantID, request.AssetIDs)
+			if request.TransferFile != nil && len(request.AssetIDs) == 1 {
+				response.Transfer, err = service.LookupGrantedTransfer(ctx, owner, request.GrantID, request.AssetIDs[0], *request.TransferFile)
+			} else if request.AnalysisSince != nil && len(request.AssetIDs) == 1 {
+				response.Assets, err = service.LookupMeasuredGrant(ctx, owner, request.GrantID, request.AssetIDs[0], *request.AnalysisSince)
+			} else {
+				response.Assets, err = service.LookupGrant(ctx, owner, request.GrantID, request.AssetIDs)
+			}
 		case photosapi.GrantOpen:
 			opened, response.ObjectID, err = service.OpenGrant(ctx, owner, request.GrantID, request.AssetID)
 		case photosapi.GrantSaveFilm:
