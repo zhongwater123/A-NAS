@@ -70,7 +70,7 @@
      test -s "$volume/.a-nas-volume.json"
      test -d "$repo_dir/dists"
      test -d "$repo_dir/pool"
-     docker run -d --name "$name" --restart unless-stopped --privileged \
+     docker run -d --name "$name" --restart no --privileged \
        --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
        --tmpfs /run --tmpfs /run/lock \
        --mount "type=bind,src=$volume,dst=/srv/a-nas/data" \
@@ -81,7 +81,7 @@
 
    复用 #948 的容器内 loop 卷时，另用一个专用容器。沿用上面的镜像、签名源和端口选项，将 Btrfs 宿主机三项检查及 `dst=/srv/a-nas/data` 的 bind 替换为测试镜像目录的 bind（例如 `--mount "type=bind,src=$loop_dir,dst=/var/lib/anas-test-volume"`）。`loop_dir` 是保存测试镜像的 WSL 宿主机目录。启动容器时使用 `--restart no`。在容器的 `/etc/fstab` 指定该目录内测试镜像的 loop 挂载，挂到 `/srv/a-nas/data`，参照 #948 处理该测试容器的早期挂载传播。首装及每次启动时先在容器内验证挂载，再启动产品服务。
 
-3. 对于宿主机挂载的卷，让 WSL 的 `/etc/fstab` 或 mount unit 先挂好 bind 源，再让 Docker 恢复容器。无法保证这个顺序时，先运行 `docker update --restart=no "$name"`，手动确认宿主机卷已挂载后再运行 `docker start "$name"`。已完成安装并确认挂载后，重启一次专用容器，检查：
+3. 容器初次启动时关闭自动重启。对于宿主机挂载的卷，只有确认 WSL 的 `/etc/fstab` 或 mount unit 总能在 Docker 启动前挂好 bind 源时，才用 `docker update --restart=unless-stopped "$name"` 启用自动重启。其余情况保留手动启动。每次先确认卷已挂载，再运行 `docker start "$name"`。完成安装并确认挂载后，重启一次专用容器并检查：
 
    ```bash
    docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$name"
@@ -103,10 +103,10 @@
    apt-cache policy a-nas a-nas-host a-nas-docker-policy
    apt-get --print-uris --download-only --reinstall install --no-install-recommends \
      a-nas="$version" a-nas-host="$version" a-nas-docker-policy
-   apt-get -s install --no-install-recommends a-nas="$version" a-nas-host="$version" a-nas-docker-policy
+   apt-get -s --reinstall install --no-install-recommends a-nas="$version" a-nas-host="$version" a-nas-docker-policy
    ```
 
-   核对模拟结果中的产品版本、内容依赖与移除项，再用核对过的签名源和参数按通用手册实际安装。如果有 `a-nas-console`，来源核对、模拟和安装都加 `a-nas-console="$version"`。已缓存产物没有列出 URI 时，本次来源核对使用空的 APT 下载缓存目录。安装完成后：
+   核对模拟结果中的产品版本、内容依赖与移除项，再用核对过的签名源和参数按通用手册实际安装。实际安装去掉 `-s`，保留 `--reinstall`，从已核对的签名仓库重装已经显示为目标版本的产品包。如果有 `a-nas-console`，来源核对、模拟和安装都加 `a-nas-console="$version"`。已缓存产物没有列出 URI 时，本次来源核对和实际安装都使用空的 APT 下载缓存目录。安装完成后：
 
    ```bash
    dpkg-query -W -f='${Package} ${Version}\n' a-nas a-nas-host
