@@ -138,15 +138,9 @@ func venusSongTitle(name string) string {
 // analysed, analysing until then.
 func (s *Store) importedSong(ctx context.Context, q venusQueryer, project *venusProject) error {
 	song := project.settings.Song
-	// Projects imported before #952 P2-9 kept the file's name, also as the
-	// song an import that gave way took the place of (replaceUnusable).
-	if song != nil && song.Replaced != nil {
-		song.Replaced.Title = venusSongTitle(song.Replaced.Title)
-	}
 	if song == nil || song.Source != domain.VenusSongImported {
 		return nil
 	}
-	song.Title = venusSongTitle(song.Title)
 	kept, err := q.Song(ctx, song.ID)
 	if errors.Is(err, db.ErrNotFound) {
 		song.Status, project.settings.FilmDuration = domain.VenusSongUnusable, nil

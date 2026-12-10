@@ -146,8 +146,7 @@ func TestAnImportedSongIsReadyOnceAllin1FoundItsVerseAndChorus(t *testing.T) {
 	}
 }
 
-// An imported song is named by its file without the extension (#952 P2-9),
-// also in a project that kept the file's name before.
+// An imported song is named by its file without the extension (#952 P2-9).
 func TestAnImportedSongIsNamedWithoutItsExtension(t *testing.T) {
 	e := newImportEnv(t)
 	project := e.create("user:alice", "k", localFile("a.mov", 2))
@@ -168,12 +167,23 @@ func TestAnImportedSongIsNamedWithoutItsExtension(t *testing.T) {
 			t.Errorf("imported %q is titled %q, want %q", name, got, want)
 		}
 	}
+	// The extension is taken off once, as the song is imported: not again
+	// each time the project is read, nor kept so (#980 review). Projects
+	// imported before #952 P2-9 show the file's name until imported again.
+	for name, want := range map[string]string{"a.mp3.mp3": "a.mp3", "live.m4a.wav": "live.m4a"} {
+		imported, err := e.put(project.ID, name, songBytes(200, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := imported.Settings.Song.Title; got != want {
+			t.Errorf("imported %q is titled %q, want %q", name, got, want)
+		}
+		if got := e.project("user:alice", project.ID).Settings.Song.Title; got != want {
+			t.Errorf("imported %q is read as %q, want %q", name, got, want)
+		}
+	}
 	if _, err := e.put(project.ID, "symphony.mp3", songBytes(200, "symphony")); err != nil {
 		t.Fatal(err)
-	}
-	e.store.Exec(t, `UPDATE venus_projects SET settings_json = replace(settings_json, '"title":"symphony"', '"title":"symphony.mp3"') WHERE id = ?`, project.ID)
-	if got := e.project("user:alice", project.ID).Settings.Song.Title; got != "symphony" {
-		t.Fatalf("a project kept before shows %q", got)
 	}
 	audio, err := e.store.OpenVenusSong(t.Context(), "user:alice", project.ID)
 	if err != nil {
@@ -360,12 +370,6 @@ func TestAnImportedSongFoundUnusableAfterGeneratingGivesWayToTheSongBefore(t *te
 	e.clock.advance(time.Minute)
 	if err := e.store.AnalyzeWaiting(t.Context()); err != nil {
 		t.Fatal(err)
-	}
-	wantReplaced(t, e.project("user:alice", generated.ID), generated, "demo-slow", "mine")
-	// One that gave way before #952 P2-9 kept the file's name: it is read without it.
-	e.store.Exec(t, `UPDATE venus_projects SET settings_json = replace(settings_json, '"replaced":{"title":"mine"}', '"replaced":{"title":"mine.mp3"}') WHERE id = ?`, generated.ID)
-	if kept := e.store.Text(t, `SELECT settings_json FROM venus_projects WHERE id = ?`, generated.ID); !strings.Contains(kept, `"title":"mine.mp3"`) {
-		t.Fatalf("settings = %s, want the file's name kept", kept)
 	}
 	wantReplaced(t, e.project("user:alice", generated.ID), generated, "demo-slow", "mine")
 	// Nothing uses the imported song any more: its copy goes.
