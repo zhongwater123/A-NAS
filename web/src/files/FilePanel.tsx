@@ -6,6 +6,7 @@ import {
   MouseEvent as ReactMouseEvent,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -194,12 +195,13 @@ export function FilePanel({
   const viewing = selectedSpace?.viewing;
   const showResources = selectedSpace?.kind === "private" && !viewing && trail.length === 0;
   const opens = touchScreen() ? "点按" : "双击";
-  const browserItems: FileBrowserItem[] = [
-    ...(showResources ? personalFileResources : []),
-    ...entries.map((entry) => browserItem(entry, opens)),
-  ];
+  const browserItems = useMemo(
+    () => [...(showResources ? personalFileResources : []), ...entries.map((entry) => browserItem(entry, opens))],
+    [entries, opens, showResources],
+  );
+  // Searching changes visibility, not the folder's existing order.
+  const orderedItems = useMemo(() => sortFiles(browserItems, order), [browserItems, order]);
   const normalizedQuery = query.trim().toLocaleLowerCase("zh-CN");
-  const orderedItems = sortFiles(browserItems, order);
   const visibleItems = orderedItems.filter((item) =>
     `${item.name} ${item.type}`.toLocaleLowerCase("zh-CN").includes(normalizedQuery),
   );

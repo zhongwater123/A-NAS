@@ -72,6 +72,27 @@ describe("file organization", () => {
     expect(reopened.result.current.order).toEqual(saved);
   });
 
+  it("reads a changed saved value on render unless this open window already saved that scope", () => {
+    const key = fileOrderKey("u", "s", "");
+    const descending: FileOrder = { ...base, direction: "descending" };
+    localStorage.setItem(key, JSON.stringify(descending));
+    const { result, rerender } = renderHook(() => useFileOrder("u", "s", ""));
+    expect(result.current.order).toEqual(descending);
+
+    const manual: FileOrder = { ...base, sortBy: "manual", manual: ["b", "b", "a"] };
+    localStorage.setItem(key, JSON.stringify(manual));
+    rerender();
+    expect(result.current.order).toEqual({ ...manual, manual: ["b", "a"] });
+    localStorage.setItem(key, "invalid storage");
+    rerender();
+    expect(result.current.order).toEqual(base);
+
+    act(() => result.current.save(descending));
+    localStorage.setItem(key, JSON.stringify(base));
+    rerender();
+    expect(result.current.order).toEqual(descending);
+  });
+
   it("survives corrupt or blocked storage and keeps session changes after a failed save", () => {
     localStorage.setItem(
       fileOrderKey("u", "s", ""),
