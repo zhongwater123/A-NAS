@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -195,16 +196,13 @@ func (s *Service) serveArchive(ctx context.Context, w *countingWriter, owner acc
 			skipped = append(skipped, item.Path)
 			continue
 		}
-		entry, err := archive.CreateHeader(header)
-		if err == nil {
-			var count int64
-			count, err = io.Copy(entry, &cancelableReader{reader: file, ctx: ctx, report: func(bytes int64) { s.progress(live, copied+bytes) }})
-			copied += count
-		}
-		_ = file.Close()
+		count, err := copyArchiveFile(ctx, archive, header, file, func(bytes int64) { s.progress(live, copied+bytes) })
 		if err != nil {
+			// The stream has begun. Do not close the ZIP and write a valid
+			// central directory for a partial or inconsistent archive.
 			return err
 		}
+		copied += count
 	}
 	if len(skipped) > 0 {
 		s.mu.Lock()
@@ -219,6 +217,32 @@ func (s *Service) serveArchive(ctx context.Context, w *countingWriter, owner acc
 		}
 	}
 	return archive.Close()
+}
+
+// copyArchiveFile checks the opened file, not the path or directory scan:
+// replacing the path does not change the already opened file.
+func copyArchiveFile(ctx context.Context, archive *zip.Writer, header *zip.FileHeader, file *os.File, report func(int64)) (int64, error) {
+	defer func() { _ = file.Close() }()
+	before, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	entry, err := archive.CreateHeader(header)
+	if err != nil {
+		return 0, err
+	}
+	count, err := io.Copy(entry, &cancelableReader{reader: file, ctx: ctx, report: report})
+	if err != nil {
+		return count, err
+	}
+	after, err := file.Stat()
+	if err != nil {
+		return count, err
+	}
+	if count != before.Size() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		return count, fmt.Errorf("%w: archive member changed while being read", ErrInterrupted)
+	}
+	return count, nil
 }
 
 func archiveName(first string, count int) string {
