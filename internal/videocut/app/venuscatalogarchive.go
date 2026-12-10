@@ -20,9 +20,11 @@ import (
 // catalogArchiveDir is outside the installable catalog directory. Its
 // song folders are append-only: a project's saved ID must always name
 // the same audio and analysis, including across catalog replacements.
-const catalogArchiveDir = "catalog-archive"
-const archivedSongFile = "song.json"
-const catalogBatchPrefix = "batch-"
+const (
+	catalogArchiveDir  = "catalog-archive"
+	archivedSongFile   = "song.json"
+	catalogBatchPrefix = "batch-"
+)
 
 type archivedCatalogSong struct {
 	Entry     domain.VenusCatalogEntry `json:"song"`
@@ -53,37 +55,19 @@ func (s *Store) loadLockedCatalogs(ctx context.Context) {
 	occupied := make(map[string]bool)
 	incomplete := false
 	for _, batch := range archive {
-		if batch.IsDir() && strings.HasPrefix(batch.Name(), "."+catalogBatchPrefix) {
+		name := batch.Name()
+		switch {
+		case !batch.IsDir():
+		case strings.HasPrefix(name, "."+catalogBatchPrefix):
 			// A previous process stopped before renaming its staging batch.
-			if err := os.RemoveAll(filepath.Join(dir, batch.Name())); err != nil {
-				s.logger.WarnContext(ctx, "removing abandoned catalog staging failed", "batch", batch.Name(), "error", err)
+			if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+				s.logger.WarnContext(ctx, "removing abandoned catalog staging failed", "batch", name, "error", err)
 			}
-			continue
-		}
-		if !batch.IsDir() || !strings.HasPrefix(batch.Name(), catalogBatchPrefix) {
-			continue
-		}
-		folder := filepath.Join(dir, batch.Name())
-		entries, err := os.ReadDir(folder)
-		if err != nil {
-			s.logger.ErrorContext(ctx, "the song catalog is not served", "archive", batch.Name(), "error", err)
-			incomplete = true
-			continue
-		}
-		for _, entry := range entries {
-			id := entry.Name()
-			if occupied[id] {
-				delete(s.retainedSongs, id)
-				s.logger.ErrorContext(ctx, "duplicate id in the song archive", "song", id)
-				continue
+		case strings.HasPrefix(name, catalogBatchPrefix):
+			if err := s.readCatalogBatch(ctx, filepath.Join(dir, name), occupied); err != nil {
+				s.logger.ErrorContext(ctx, "the song catalog is not served", "archive", name, "error", err)
+				incomplete = true
 			}
-			occupied[id] = true
-			song, err := readArchivedCatalogSong(folder, id)
-			if err != nil {
-				s.logger.ErrorContext(ctx, "a retained catalog song is unavailable", "song", id, "error", err)
-				continue
-			}
-			s.retainedSongs[id] = song
 		}
 	}
 	if incomplete {
@@ -104,6 +88,31 @@ func (s *Store) loadLockedCatalogs(ctx context.Context) {
 		}
 		s.catalog = catalog
 	}
+}
+
+// readCatalogBatch retains every song of one published batch. An ID seen
+// in an earlier batch is reported and withdrawn rather than overwritten.
+func (s *Store) readCatalogBatch(ctx context.Context, folder string, occupied map[string]bool) error {
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		id := entry.Name()
+		if occupied[id] {
+			delete(s.retainedSongs, id)
+			s.logger.ErrorContext(ctx, "duplicate id in the song archive", "song", id)
+			continue
+		}
+		occupied[id] = true
+		song, err := readArchivedCatalogSong(folder, id)
+		if err != nil {
+			s.logger.ErrorContext(ctx, "a retained catalog song is unavailable", "song", id, "error", err)
+			continue
+		}
+		s.retainedSongs[id] = song
+	}
+	return nil
 }
 
 func readArchivedCatalogSong(dir, id string) (retainedCatalogSong, error) {

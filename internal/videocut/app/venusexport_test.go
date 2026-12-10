@@ -35,6 +35,12 @@ func newExportEnv(t *testing.T) *exportEnv {
 		t.Fatal(err)
 	}
 	lib, edit := newLibrary(), &editing{}
+	store := openExportStore(t, root, lib, edit, c)
+	return &exportEnv{uploadEnv: &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, keys: map[string]string{}}, editing: edit, root: root}
+}
+
+func openExportStore(t *testing.T, root string, lib *library, edit *editing, c *clock) *app.Store {
+	t.Helper()
 	store, err := app.Open(context.Background(), root, app.Options{Grants: lib, JobCompute: &compute{}, Editing: edit,
 		Planner: &planner{}, Now: c.now, Plans: 1})
 	if err != nil {
@@ -43,7 +49,7 @@ func newExportEnv(t *testing.T) *exportEnv {
 	t.Cleanup(func() { _ = store.Close() })
 	store.SetRoom(true)
 	store.UseMusic(music{})
-	return &exportEnv{uploadEnv: &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, keys: map[string]string{}}, editing: edit, root: root}
+	return store
 }
 
 // ready is alice's project of two videos with its film made.
@@ -265,15 +271,8 @@ func TestARetiredSongStillPlaysAndExportsWithTheOriginalTiming(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store, err := app.Open(t.Context(), e.root, app.Options{Grants: e.lib, JobCompute: &compute{}, Editing: e.editing,
-		Planner: &planner{}, Now: e.clock.now, Plans: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := openExportStore(t, e.root, e.lib, e.editing, e.clock)
 	e.store = store
-	store.SetRoom(true)
-	store.UseMusic(music{})
 	active, err := store.VenusCatalog()
 	if err != nil || len(active.Songs) != 3 {
 		t.Fatalf("replacement catalog: %+v %v", active, err)

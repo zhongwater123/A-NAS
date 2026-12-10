@@ -787,7 +787,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 		return domain.VenusProject{}, err
 	}
 	var reanalysing []string
-	if initial.state() == domain.VenusPending && initial.recovery != "" && initial.row.FailureStep == VenusStepAnalysis &&
+	if initial.preparingAfterFailure() && initial.row.FailureStep == VenusStepAnalysis &&
 		initial.allRead() && (initial.settings.Song == nil || initial.settings.Song.Status != domain.VenusSongUnusable) {
 		made, err := requestMade(ctx, s.db, owner, requestKey, request)
 		if err != nil {

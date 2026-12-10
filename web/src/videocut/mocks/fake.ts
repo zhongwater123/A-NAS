@@ -173,7 +173,6 @@ interface Stored {
   eventBatches?: Set<string>;
   // Retries made since the project last failed, kept once the failure clears.
   retries?: number;
-  // The failed project is back in preparation until it starts again.
   // Exports failed in a row, for the next exportFailure.
   exportFailures?: number;
   // The assistant's replies, by id, and the latest rating of each (M8-7).
