@@ -83,7 +83,15 @@ describe("reading files in the browser", () => {
     const project = await store.create();
     expect(project).toMatchObject({ state: "pending", fileCount: 24, filesRead: 24 });
     expect(project.files.every((file) => file.read && file.duration === 8)).toBe(true);
-    expect(requests).toEqual(["POST /api/v1/videocut/projects"]);
+    expect(requests[0]).toBe("POST /api/v1/videocut/projects");
+    expect(requests.slice(1).sort()).toEqual(
+      project.files
+        .map(
+          (file) =>
+            `PUT /api/v1/videocut/projects/${encodeURIComponent(project.id)}/files/${encodeURIComponent(file.id)}/thumbnail`,
+        )
+        .sort(),
+    );
     expect(fake.assetsOf(project.id)).toEqual([]);
   });
 
@@ -93,7 +101,10 @@ describe("reading files in the browser", () => {
     await settled(store);
     const [first, second] = await Promise.all([store.create(), store.create()]);
     expect(second.id).toBe(first.id);
-    expect(requests).toEqual(["POST /api/v1/videocut/projects"]);
+    expect(requests).toEqual([
+      "POST /api/v1/videocut/projects",
+      `PUT /api/v1/videocut/projects/${encodeURIComponent(first.id)}/files/${encodeURIComponent(first.files[0].id)}/thumbnail`,
+    ]);
     expect(store.getSnapshot().panel).toBe(first.id);
   });
 
@@ -137,7 +148,11 @@ describe("reading files in the browser", () => {
     await vi.waitFor(async () => expect((await getProject(project.id)).state).toBe("pending"));
     // Files chosen again (继续选择) go to the same project.
     expect(await store.addToPanel([video("c.mov")])).toMatchObject({ taken: 1 });
-    await vi.waitFor(async () => expect((await getProject(project.id)).filesRead).toBe(3));
+    await vi.waitFor(async () => {
+      const current = await getProject(project.id);
+      expect(current.filesRead).toBe(3);
+      expect(current.files.map((file) => file.hasThumbnail)).toEqual([true, true, true]);
+    });
   });
 
   it("deselects a file it could not read, and selects it again once a retry reads it", async () => {
@@ -294,6 +309,7 @@ describe("reading files in the browser", () => {
           answered = told;
           return told;
         },
+        thumbnail: async () => undefined,
         remove: removeFile,
         report,
         delete: deleteProject,

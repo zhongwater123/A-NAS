@@ -179,6 +179,7 @@ paths:
   /api/v1/videocut/projects/{projectId}: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}" }
   /api/v1/videocut/projects/{projectId}/files: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1files" }
   /api/v1/videocut/projects/{projectId}/files/{fileId}: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1files~1{fileId}" }
+  /api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1files~1{fileId}~1thumbnail" }
   /api/v1/videocut/projects/{projectId}/selection: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1selection" }
   /api/v1/videocut/projects/{projectId}/settings: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1settings" }
   /api/v1/videocut/projects/{projectId}/song: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1song" }

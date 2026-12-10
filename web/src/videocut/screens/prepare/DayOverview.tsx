@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Project } from "../../api/client";
 import { useProjectFiles, useSelection } from "../../app/features";
 import type { LocalEntry } from "../../app/localImport";
+import { fileThumbnailURL } from "../../app/media";
 import { useObjectURL, usePreview } from "../../app/resources";
 import type { SelectionChange } from "../../app/works";
 import { dayOf } from "../../lib/days";
@@ -105,6 +106,7 @@ export function DayOverview({ work }: { work: Project }) {
               {ordered.map((file) => (
                 <Thumb
                   key={file.id}
+                  workId={work.id}
                   file={file}
                   entry={files.entryOf(file)}
                   missing={notHere.has(file)}
@@ -158,6 +160,7 @@ function DayBox({
 }
 
 function Thumb({
+  workId,
   file,
   entry,
   missing,
@@ -168,6 +171,7 @@ function Thumb({
   onRetry,
   onSkip,
 }: {
+  workId: string;
   file: ProjectFile;
   entry?: LocalEntry;
   missing: boolean;
@@ -178,11 +182,16 @@ function Thumb({
   onRetry: (key: string) => void;
   onSkip: () => void;
 }) {
-  const frame = useObjectURL(entry?.frame);
+  const localFrame = useObjectURL(entry?.frame);
+  const frame = localFrame ?? (file.hasThumbnail ? fileThumbnailURL(workId, file.id) : undefined);
   const failed = file.readFailed;
   return (
     <div className={styles.thumb} data-dimmed={dimmed || undefined} data-off={!file.selected || undefined}>
-      {entry && !failed ? <Preview entry={entry} frame={frame} /> : <span className={styles.blank}>{file.name}</span>}
+      {!failed && (entry || frame) ? (
+        <Preview entry={entry} frame={frame} name={file.name} />
+      ) : (
+        <span className={styles.blank}>{file.name}</span>
+      )}
       <input
         type="checkbox"
         className={styles.select}
@@ -232,19 +241,20 @@ function Thumb({
 // muted, looping, with a 2px line of how far it is; leaving stops it.
 // Chrome without an HEVC decoder still plays such a file with no picture
 // (videoWidth 0), so the line moves only once there is something to see.
-function Preview({ entry, frame }: { entry: LocalEntry; frame?: string }) {
+function Preview({ entry, frame, name }: { entry?: LocalEntry; frame?: string; name: string }) {
   const player = usePreview("hover");
   const video = useRef<HTMLVideoElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [playing, setPlaying] = useState(false);
   const [share, setShare] = useState(0);
-  const source = useObjectURL(playing ? entry.file : undefined);
+  const source = useObjectURL(playing ? entry?.file : undefined);
+  const [failedFrame, setFailedFrame] = useState<string>();
   useEffect(() => {
     if (playing && source && video.current) void player.play(video.current);
   }, [playing, source, player]);
   useEffect(() => () => clearTimeout(timer.current), []);
   const enter = () => {
-    timer.current = setTimeout(() => setPlaying(true), PREVIEW_AFTER);
+    if (entry) timer.current = setTimeout(() => setPlaying(true), PREVIEW_AFTER);
   };
   const leave = () => {
     clearTimeout(timer.current);
@@ -255,7 +265,11 @@ function Preview({ entry, frame }: { entry: LocalEntry; frame?: string }) {
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: hovering only previews; the frame stays as it was without it
     <span className={styles.preview} onMouseEnter={enter} onMouseLeave={leave}>
-      {frame ? <img src={frame} alt="" /> : <span className={styles.blank}>{entry.file.name}</span>}
+      {frame && frame !== failedFrame ? (
+        <img key={frame} src={frame} alt="" loading="lazy" onError={() => setFailedFrame(frame)} />
+      ) : (
+        <span className={styles.blank}>{name}</span>
+      )}
       {playing && source && (
         <video
           ref={video}

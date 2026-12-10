@@ -5133,6 +5133,49 @@ paths:
           $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
+  /api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail:
+    get:
+      operationId: getVideoCutFileThumbnail
+      summary: The saved first-frame JPEG of an imported file (M1-1, M2-2, M3-3)
+      parameters:
+        - $ref: '#/components/parameters/VideoCutProjectID'
+        - $ref: '#/components/parameters/VideoCutFileID'
+      responses:
+        '200':
+          description: The saved JPEG
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/ProductError'
+    put:
+      operationId: putVideoCutFileThumbnail
+      summary: Save the first-frame JPEG the browser read from an imported file (M2-2)
+      description: Only the member's existing, successfully read file can have a thumbnail. The JPEG must be at most 128 KiB and have no side longer than 480 pixels. The first accepted thumbnail is kept; repeating the request is safe.
+      parameters:
+        - $ref: '#/components/parameters/VideoCutProjectID'
+        - $ref: '#/components/parameters/VideoCutFileID'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: The thumbnail is available.
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
   /api/v1/videocut/projects/{projectId}/selection:
     patch:
       operationId: updateVideoCutSelection
@@ -20021,9 +20064,12 @@ components:
           $ref: '#/components/schemas/VideoCutFailure'
         film:
           $ref: '#/components/schemas/VideoCutFilm'
+        coverFileId:
+          type: string
+          description: Before a film is made, the earliest selected file when its first-frame JPEG was saved.
         coverAssetId:
           type: string
-          description: The video whose frame is the card's cover, once one is uploaded; before that the page shows the first frame it read.
+          description: The asset of the film's first shot or, before the film exists, the earliest selected file's uploaded asset.
         coverAt:
           type: number
           minimum: 0
@@ -20259,6 +20305,9 @@ components:
         starred:
           type: boolean
           description: '星标: the film puts it in. Five at most, and always selected.'
+        hasThumbnail:
+          type: boolean
+          description: A saved first-frame JPEG is available at this file's thumbnail endpoint.
         upload:
           type: string
           enum:
@@ -20332,6 +20381,8 @@ components:
           description: '{标签} of the assistant''s greeting and fixed sentences (M8-1, M8-6): the noun most often in the project''s descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made.'
         film:
           $ref: '#/components/schemas/VideoCutFilm'
+        coverFileId:
+          type: string
         coverAssetId:
           type: string
         coverAt:

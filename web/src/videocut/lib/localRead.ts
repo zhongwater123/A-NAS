@@ -129,6 +129,7 @@ function queued<T>(run: () => Promise<T>): Promise<T> {
 // FRAME_SIDE is the longer side of a first frame: the prepare page's
 // thumbnails are about 200 wide, at twice the pixels on a sharp screen.
 const FRAME_SIDE = 480;
+const MAX_FRAME_BYTES = 128 << 10;
 const FRAME_TIMEOUT = 15_000;
 // FRAME_SETTLE is how long a frame is waited for where the browser does not
 // say when one is shown.
@@ -179,7 +180,19 @@ export function readFirstFrame(file: File): Promise<Blob> {
       const context = canvas.getContext("2d");
       if (!context || canvas.width < 2) return fail();
       context.drawImage(video, 0, 0, canvas.width, canvas.height);
-      canvas.toBlob((blob) => (blob ? resolve(blob) : fail()), "image/jpeg", 0.8);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) return fail();
+          if (blob.size <= MAX_FRAME_BYTES) return resolve(blob);
+          canvas.toBlob(
+            (small) => (small && small.size <= MAX_FRAME_BYTES ? resolve(small) : fail()),
+            "image/jpeg",
+            0.6,
+          );
+        },
+        "image/jpeg",
+        0.8,
+      );
     };
     // Once a frame is shown, or FRAME_SETTLE later where the browser does not say.
     const whenShown = () => {

@@ -111,21 +111,22 @@ func (f VenusLocalFile) Same(name string, size int64, modifiedAt time.Time) bool
 
 // VenusFile is a file of a project's list (VideoCutProjectFile).
 type VenusFile struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	Size       int64     `json:"size"`
-	ModifiedAt time.Time `json:"modifiedAt"`
-	Read       bool      `json:"read"`
-	ReadFailed bool      `json:"readFailed"`
-	Duration   *float64  `json:"duration,omitempty"`
-	Width      *int      `json:"width,omitempty"`
-	Height     *int      `json:"height,omitempty"`
-	TakenAt    string    `json:"takenAt,omitempty"`
-	Selected   bool      `json:"selected"`
-	Starred    bool      `json:"starred"`
-	Upload     string    `json:"upload"`
-	AssetID    string    `json:"assetId,omitempty"`
-	Analysis   string    `json:"analysis"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Size         int64     `json:"size"`
+	ModifiedAt   time.Time `json:"modifiedAt"`
+	Read         bool      `json:"read"`
+	ReadFailed   bool      `json:"readFailed"`
+	Duration     *float64  `json:"duration,omitempty"`
+	Width        *int      `json:"width,omitempty"`
+	Height       *int      `json:"height,omitempty"`
+	TakenAt      string    `json:"takenAt,omitempty"`
+	Selected     bool      `json:"selected"`
+	Starred      bool      `json:"starred"`
+	HasThumbnail bool      `json:"hasThumbnail,omitempty"`
+	Upload       string    `json:"upload"`
+	AssetID      string    `json:"assetId,omitempty"`
+	Analysis     string    `json:"analysis"`
 }
 
 // VenusSong is a project's song (VideoCutProjectSong).
@@ -277,6 +278,7 @@ type VenusSummary struct {
 	Film         *VenusFilm    `json:"film,omitempty"`
 	CoverAssetID string        `json:"coverAssetId,omitempty"`
 	CoverAt      *float64      `json:"coverAt,omitempty"`
+	CoverFileID  string        `json:"coverFileId,omitempty"`
 }
 
 // VenusAsset is a video given to a project (VideoCutProjectAsset).
