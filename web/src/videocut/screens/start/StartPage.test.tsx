@@ -349,7 +349,7 @@ describe("the start page", () => {
       await act(async () => {
         creating.resolve();
         removing.resolve();
-        await create.mock.results[0]?.value;
+        if (create.mock.results[0]) await Promise.allSettled([create.mock.results[0].value]);
       });
       create.mockRestore();
     }
