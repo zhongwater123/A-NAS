@@ -653,6 +653,20 @@ describe("the player (M6-1)", () => {
       before.shots.find((shot) => shot.slot === slots[1])?.beat,
     );
     expect(card(first)).toHaveAttribute("aria-pressed", "false");
+
+    // A release the card locks under has no click after it: the next press
+    // and click of the member's selects (#963 review).
+    const revision = fake.timeline(workId).revision;
+    fireEvent.pointerDown(card(first), { clientX: 10, pointerId: 12, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 300, pointerId: 12 });
+    fireEvent.pointerUp(window, { clientX: 300, pointerId: 12 });
+    await waitFor(() => expect(fake.timeline(workId).revision).toBeGreaterThan(revision));
+    await waitFor(() => expect(card(first)).not.toHaveAttribute("data-lifted"));
+    await waitFor(() => expect(card(first)).toBeEnabled());
+    fireEvent.pointerDown(card(first), { clientX: 10, pointerId: 13, button: 0 });
+    fireEvent.pointerUp(window, { clientX: 10, pointerId: 13 });
+    fireEvent.click(card(first));
+    expect(card(first)).toHaveAttribute("aria-pressed", "true");
   });
 
   it("drops a card drag the track goes or locks under, moving nothing (#963 review)", async () => {
@@ -693,6 +707,13 @@ describe("the player (M6-1)", () => {
     act(() => cutStore.set({ activePart: 2 }));
     fireEvent.pointerUp(window, { clientX: 300, pointerId: 11 });
     act(() => cutStore.set({ activePart: 1 }));
+    // Another tab changes the film under a drag: the shots held are not the
+    // ones there now, and it is dropped.
+    fireEvent.pointerDown(card(1), { clientX: 10, pointerId: 14, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 300, pointerId: 14 });
+    act(() => client.setQueryData(keys.timeline(workId), { ...fake.timeline(workId), revision: before + 1 }));
+    await waitFor(() => expect(card(1)).not.toHaveAttribute("data-lifted"));
+    fireEvent.pointerUp(window, { clientX: 300, pointerId: 14 });
     // The member leaves the page holding a card, and lets go after.
     fireEvent.pointerDown(card(1), { clientX: 10, pointerId: 9, button: 0 });
     fireEvent.pointerMove(window, { clientX: 300, pointerId: 9 });
@@ -975,6 +996,21 @@ describe("the shot track (M6-2)", () => {
     fireEvent.pointerDown(knob, { clientX: 260, pointerId: 2 });
     expect(playhead()).toHaveTextContent(/^0:03\.9$/);
     expect(within(shotTrack()).getByText("前奏", { ignore: "script, style, button" })).toBeInTheDocument();
+  });
+
+  it("puts the playhead where a card is clicked, and leaves it when the click takes the selection off", async () => {
+    await openFilm();
+    // jsdom lays nothing out: every card is 100 px wide from 0.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      () => ({ left: 0, right: 100, width: 100, x: 0, top: 0, bottom: 96, height: 96, y: 0 }) as DOMRect,
+    );
+    // Slot 2 is 2–4 s: its middle is 3 s.
+    fireEvent.click(card(2), { clientX: 50, detail: 1 });
+    expect(card(2)).toHaveAttribute("aria-pressed", "true");
+    expect(playhead()).toHaveTextContent(/^0:03\.0$/);
+    fireEvent.click(card(2), { clientX: 90, detail: 1 });
+    expect(card(2)).toHaveAttribute("aria-pressed", "false");
+    expect(playhead()).toHaveTextContent(/^0:03\.0$/);
   });
 
   it("keeps the current card in sight: playing, a card clicked, the playhead dragged", async () => {

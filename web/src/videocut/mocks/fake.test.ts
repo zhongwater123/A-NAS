@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { VenusFake } from "./fake";
+import { fitInto, VenusFake } from "./fake";
 
 describe("the fake's move_shot", () => {
   it("moves each shot's candidates with it, as the server does (#963 review)", () => {
@@ -20,5 +20,52 @@ describe("the fake's move_shot", () => {
     expect(timeline.shots.find((shot) => shot.slot === 5)?.beat).toBe(taken.beat);
     expect(fake.candidates(id, 5).items[0].beat).toBe(out);
     expect(fake.candidates(id, 3).items.map((c) => c.beat)).not.toContain(out);
+  });
+});
+
+describe("the fake's move_shot into a slot of another length", () => {
+  it("takes the piece again around its middle, as the server does (#963 review)", () => {
+    const fake = new VenusFake();
+    const id = fake.made("k", [
+      { name: "a.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
+    ]).id;
+    // Slot 5 is made 3 s long; slot 3's shot shows 2 s of its video.
+    let timeline = fake.timeline(id);
+    const five = timeline.shots.find((shot) => shot.slot === 5);
+    if (!five) throw new Error("no slot 5");
+    five.end = five.start + 3;
+    const moved = timeline.shots.find((shot) => shot.slot === 3);
+    if (!moved) throw new Error("no slot 3");
+    const [was, middle] = [{ from: moved.from, to: moved.to }, (moved.from + moved.to) / 2];
+    timeline = fake.edit(id, timeline.revision, { kind: "move_shot", slot: 3, to: 5 });
+    const placed = timeline.shots.find((shot) => shot.slot === 5);
+    if (!placed) throw new Error("no slot 5");
+    // Around its middle, within the video: what it showed, and more.
+    expect(placed.to - placed.from).toBeCloseTo(3);
+    expect(placed.from).toBe(Math.max(middle - 1.5, 0));
+    expect(placed.from <= was.from && placed.to >= was.to).toBe(true);
+  });
+
+  it("slows a video shorter than the slot", () => {
+    expect(fitInto({ start: 0, end: 4 }, { sourceDuration: 2, from: 0, to: 2, speed: 1 })).toEqual({
+      sourceDuration: 2,
+      from: 0,
+      to: 2,
+      speed: 0.5,
+    });
+  });
+});
+
+describe("the fake's reorder_parts", () => {
+  it("moves each part's summary with its shots (#963 review)", () => {
+    const fake = new VenusFake();
+    const id = fake.made("k", [
+      { name: "a.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
+    ]).id;
+    const before = fake.timeline(id);
+    const [a, b] = [before.parts[1], before.parts[2]];
+    const after = fake.edit(id, before.revision, { kind: "reorder_parts", from: a.index, to: b.index });
+    expect(after.parts[1].summary).toBe(b.summary);
+    expect(after.parts[2].summary).toBe(a.summary);
   });
 });

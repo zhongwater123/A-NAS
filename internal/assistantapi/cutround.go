@@ -307,7 +307,7 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 		<-conv.turn
 		return CutTurn{Reason: CutTimedOut}
 	}
-	c.lookUp(ctx, conv)
+	c.lookUp(ctx, conv, true)
 	turn, running := c.askIn(ctx, tail, conv, prompt, settled)
 	c.afterTurn(ctx, limit, conv, running, func() {
 		generation := c.touch(conv)
@@ -370,8 +370,14 @@ func (c *CutAsker) Warm(ctx context.Context, account, project, conversation stri
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), CutWarmTimeout)
+	// tail is the same and CutGrace more, not stopped by the page's leaving:
+	// a conversation begun is answered within it, so that it is known and
+	// the leaving's removal, which waits for this turn, removes it too
+	// (#963 review).
+	tail, cancelTail := context.WithTimeout(context.WithoutCancel(ctx), CutWarmTimeout+c.grace)
 	c.forgetting.Go(func() {
 		defer cancel()
+		defer cancelTail()
 		defer c.endWarm(account, conv)
 		conv, ok := c.take(ctx, conv, account, project, conversation)
 		if !ok {
@@ -390,8 +396,10 @@ func (c *CutAsker) Warm(ctx context.Context, account, project, conversation stri
 			<-conv.turn
 			return
 		}
-		c.lookUp(ctx, conv)
-		err := c.warmIn(ctx, conv)
+		// The member's other conversations go only when a sentence is asked
+		// (#963 review): a warm-up only finds the opening's own.
+		c.lookUp(ctx, conv, false)
+		err := c.warmIn(ctx, tail, conv)
 		if err != nil {
 			c.logger.Warn("the film page's assistant could not connect ahead", "account", account, "error", err)
 		}
@@ -462,8 +470,8 @@ func (c *CutAsker) endWarm(account string, conv *cutConversation) {
 }
 
 // warmIn opens conv's connection and takes up its conversation, holding its
-// turn.
-func (c *CutAsker) warmIn(ctx context.Context, conv *cutConversation) error {
+// turn; a conversation begun is answered within tail.
+func (c *CutAsker) warmIn(ctx, tail context.Context, conv *cutConversation) error {
 	if conv.gateway == nil || conv.gateway.isClosed() {
 		gateway, err := c.open(ctx, conv.account)
 		if err != nil {
@@ -472,7 +480,7 @@ func (c *CutAsker) warmIn(ctx context.Context, conv *cutConversation) error {
 		conv.gateway, conv.session = gateway, ""
 	}
 	if conv.session == "" {
-		if err := c.attach(ctx, ctx, conv); err != nil {
+		if err := c.attach(ctx, tail, conv); err != nil {
 			c.drop(conv)
 			return err
 		}
@@ -509,11 +517,12 @@ func (c *CutAsker) afterTurn(ctx context.Context, limit time.Time, conv *cutConv
 // begun one, and removes the member's conversations left unused for CutIdle,
 // and the least recently used past CutMost: the member's session is here now
 // (ADR 0024 decision 10).
-func (c *CutAsker) lookUp(ctx context.Context, conv *cutConversation) {
+func (c *CutAsker) lookUp(ctx context.Context, conv *cutConversation, evict bool) {
 	if conv.looked || c.records == nil {
 		return
 	}
-	conv.looked = true
+	// Looked at for good only by a sentence: a warm-up removes nothing.
+	conv.looked = evict
 	records, err := c.records.List(ctx)
 	if err != nil {
 		c.logger.Warn("the film page's conversations could not be read", "account", conv.account, "error", err)
@@ -528,8 +537,10 @@ func (c *CutAsker) lookUp(ctx context.Context, conv *cutConversation) {
 		case record.Left:
 			// The page left it and it could not be removed then: it goes now,
 			// however recently it was used; an opening named again so begins
-			// anew.
-			c.forgetting.Go(func() { c.forget(session, conv.account, record.Stored) })
+			// anew. A warm-up leaves it to the sentence.
+			if evict {
+				c.forgetting.Go(func() { c.forget(session, conv.account, record.Stored) })
+			}
 		case record.Project == conv.project && record.Conversation == conv.name:
 			if conv.stored == "" {
 				conv.stored = record.Stored
@@ -537,6 +548,9 @@ func (c *CutAsker) lookUp(ctx context.Context, conv *cutConversation) {
 		default:
 			others = append(others, record)
 		}
+	}
+	if !evict {
+		return
 	}
 	over := len(others) + 1 - c.most
 	for i, record := range others {
@@ -776,6 +790,12 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 				"account", conv.account, "error", err)
 			for _, key := range []string{"truncate_before_row_id", "confirm_truncate", "confirm_empty_truncate", "confirm_deep_truncate"} {
 				delete(params, key)
+			}
+			// Not asked again once the round is over or the page left: the
+			// refusal may come past the time (#963 review).
+			if ctx.Err() != nil {
+				turn.Reason = CutTimedOut
+				return turn, false
 			}
 			continue
 		}

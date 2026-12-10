@@ -70,7 +70,12 @@ export function ShotTrack({ workId }: { workId: string }) {
   useFootageHost(workId);
   const footage = useLocalFootage();
   const row = useFollowPlaying(timeline?.shots);
-  const cardDrag = useCardDrag(row, locked, activePart, (slot, to) => editor.moveShot(slot, to));
+  // A drag holds the shots it began on: a part turning, or the timeline read
+  // again (changed in another tab), drops it, so that its release never moves
+  // another shot (#963 review).
+  const cardDrag = useCardDrag(row, locked, `${activePart}@${timeline?.revision}`, (slot, to) =>
+    editor.moveShot(slot, to),
+  );
   // The drag going on, ended when the track goes (the film made again) or the
   // film starts exporting under it: neither lets go of the pointer, and
   // dragging left true would keep the next drag from pausing the film.
@@ -214,18 +219,21 @@ export function ShotTrack({ workId }: { workId: string }) {
                 // The space bar on a card plays and pauses, as anywhere on the
                 // page, and does not click it (app/shortcuts.ts; the product
                 // manager's decision of 12-04).
-                // A click also puts the playhead where it lands in the card, so
-                // the player shows that moment, not the shot's first frame
-                // (useFollowSelection leaves a playhead already in the shot).
+                // A click selecting the card also puts the playhead where it
+                // lands in the card, so the player shows that moment, not the
+                // shot's first frame (useFollowSelection leaves a playhead
+                // already in the shot; the user's ask of 12-08). One taking the
+                // selection off moves nothing.
                 onClick={(event) => {
                   if (cardDrag.swallowClick()) return;
+                  const deselect = selected === shot.slot;
                   const box = event.currentTarget.getBoundingClientRect();
                   const into =
-                    event.detail > 0 && box.width > 0
+                    !deselect && event.detail > 0 && box.width > 0
                       ? Math.min(Math.max((event.clientX - box.left) / box.width, 0), 1)
                       : 0;
                   store.set({
-                    ...select(selected === shot.slot ? null : shot.slot),
+                    ...select(deselect ? null : shot.slot),
                     ...(into > 0
                       ? {
                           playhead: Math.min(shot.start + into * (shot.end - shot.start), part.end - SHORT_OF_END),
@@ -337,20 +345,23 @@ const shiftOf = (drag: CardDrag, slot: number): number => {
 function useCardDrag(
   row: RefObject<HTMLDivElement | null>,
   locked: boolean,
-  part: number,
+  shots: string,
   move: (slot: number, to: number) => Promise<boolean>,
 ) {
   const [drag, setDrag] = useState<CardDrag | null>(null);
   const swallow = useRef(false);
   // drop ends the drag going on without moving anything; null when none is.
   const drop = useRef<(() => void) | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the part turning, or the track going, is what drops it
-  useEffect(() => () => drop.current?.(), [part]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the shots changing, or the track going, is what drops it
+  useEffect(() => () => drop.current?.(), [shots]);
   useEffect(() => {
     if (locked) drop.current?.();
   }, [locked]);
 
   const press = (event: ReactPointerEvent<HTMLButtonElement>, slot: number) => {
+    // A press of its own ends what the last release held back: a click the
+    // release never had (the card locked meanwhile) swallows no later one.
+    swallow.current = false;
     if (locked || drag || event.button !== 0) return;
     const card = event.currentTarget;
     const x0 = event.clientX;

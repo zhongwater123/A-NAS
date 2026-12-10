@@ -171,6 +171,8 @@ describe("生成中 (M5-1)", () => {
     await screen.findByRole("progressbar", { name: messages.makingBars.upload });
     expect(screen.queryByText(/上传中断/)).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
+    // Nor that it is uploading: the count stays, nothing turns (#963 review).
+    expect(screen.queryByText(messages.makingNow.uploading(1, 1))).toBeNull();
   });
 });
 
@@ -372,10 +374,15 @@ describe("the steps' stages", () => {
     expect(stagesOf(progress(3, 3, 2))).toEqual({ upload: "done", analysis: "running", generate: "waiting" });
     expect(stagesOf(progress(3, 3, 3))).toEqual({ upload: "done", analysis: "done", generate: "running" });
     expect(stagesOf(progress(3, 3, 3, 100))).toEqual({ upload: "done", analysis: "done", generate: "done" });
+    // This tab no longer uploading (left, cancelled): the count stays, the
+    // upload does not turn (#963 review).
+    expect(stagesOf(progress(3, 1, 0), false)).toEqual({ upload: "waiting", analysis: "running", generate: "waiting" });
+    expect(stagesOf(progress(3, 3, 2), false)).toEqual({ upload: "done", analysis: "running", generate: "waiting" });
   });
 
-  it("says which file is uploading on the page", async () => {
+  it("says which file is uploading on the page, while this tab uploads it", async () => {
     const id = generating("now");
+    vi.spyOn(venusUpload, "getSnapshot").mockReturnValue({ [id]: { files: 1, given: 0, missing: 0 } });
     await open(id);
     expect(await screen.findByText(messages.makingNow.uploading(1, 1))).toBeInTheDocument();
   });

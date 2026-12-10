@@ -106,6 +106,27 @@ function partsOfSong(): VideoCutPart[] {
   return parts;
 }
 
+/**
+ * A shot's piece of its video, put in a slot from start to end, as the
+ * server's into: kept where it lasts the slot at its speed, else taken again
+ * around its middle, slowed where the video is shorter (#963 review).
+ */
+export function fitInto<T extends Pick<VideoCutShot, "sourceDuration" | "from" | "to" | "speed">>(
+  slot: { start: number; end: number },
+  content: T,
+): T {
+  const length = slot.end - slot.start;
+  const { sourceDuration, from, to, speed } = content;
+  if (speed > 0 && to > from && Math.abs((to - from) / speed - length) <= 0.01) return content;
+  const round = (t: number) => Math.round(t * 1000) / 1000;
+  if (sourceDuration <= length) {
+    const end = round(sourceDuration);
+    return { ...content, from: 0, to: end, speed: Math.min(end / length, 1) };
+  }
+  const start = Math.min(Math.max((from + to) / 2 - length / 2, 0), sourceDuration - length);
+  return { ...content, from: round(start), to: round(start + length), speed: 1 };
+}
+
 const filmSeconds = () => partsOfSong().at(-1)?.end ?? 0;
 
 // The song's loudness, one sample a beat: quiet in 前奏 and 尾奏, loudest in 副歌.
@@ -1198,7 +1219,7 @@ export class VenusFake {
           });
           return next;
         };
-        range.forEach((shot, k) => Object.assign(shot, contents[k]));
+        range.forEach((shot, k) => Object.assign(shot, fitInto(shot, contents[k])));
         changed = range.map((s) => s.slot);
         stored.replaced = carry(stored.replaced);
         stored.blacklist = carry(stored.blacklist);
@@ -1499,8 +1520,10 @@ function swap(
   pour(b, intoB);
   pour(a, intoA);
   const named = parts.map((part) => {
-    if (part.index === a.index) return { ...part, label: b.label };
-    if (part.index === b.index) return { ...part, label: a.label };
+    // The planning's sentence on a part goes with its shots, as the server's
+    // (#963 review); the name stays with the place.
+    if (part.index === a.index) return { ...part, label: b.label, summary: b.summary };
+    if (part.index === b.index) return { ...part, label: a.label, summary: a.summary };
     return part;
   });
   return {

@@ -434,6 +434,31 @@ func TestVenusMoveShot(t *testing.T) {
 	}
 }
 
+// A shot moved into a longer slot is cut again around its middle; where
+// that reaches into the piece of the same video another shot shows, it
+// takes the nearest free piece instead (#963 review).
+func TestVenusMoveShotKeepsClearOfTheSameVideo(t *testing.T) {
+	timeline := editTimeline([]int{3}, nil)
+	spans := [][2]float64{{0, 1}, {1, 4}, {4, 5}}
+	windows := []struct {
+		asset    string
+		from, to float64
+	}{{"v", 2, 3}, {"w", 0, 3}, {"v", 3.5, 4.5}}
+	for i := range timeline.Shots {
+		shot := &timeline.Shots[i]
+		shot.Start, shot.End = spans[i][0], spans[i][1]
+		shot.AssetID, shot.From, shot.To = windows[i].asset, windows[i].from, windows[i].to
+	}
+	edited := mustEdit(t, timeline, VenusEdit{Kind: VenusMoveShot, Slot: 1, To: 2})
+	moved := edited.Timeline.Shots[1]
+	if moved.AssetID != "v" || moved.To-moved.From != 3 {
+		t.Fatalf("moved = %+v", moved)
+	}
+	if moved.From < 4.5 && 3.5 < moved.To {
+		t.Fatalf("moved %v–%v shows slot 3's 3.5–4.5 again", moved.From, moved.To)
+	}
+}
+
 // 段落描述 (the meeting of 12-08): each part takes the planning's sentence
 // on it in order; one too long is cut to the contract's 500, and a part the
 // planning said nothing on keeps none.

@@ -9,6 +9,7 @@ import { videocutHandlers } from "../mocks/handlers";
 import { messages } from "../ui/messages";
 import { CutProvider, createCutStore, select } from "./cutStore";
 import { useAssistant, useAssistantLeave, useAssistantWarm, useKeepAssistantWarm, WARM_AGAIN } from "./features";
+import { ShownProvider } from "./shown";
 
 let fake: VenusFake;
 beforeEach(() => {
@@ -205,9 +206,12 @@ describe("the film page's shared state", () => {
     const store = createCutStore({ mode: "ready" });
     // One client for the page: the wrapper renders again with the hook.
     const client = new QueryClient();
+    let shown = true;
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>
-        <CutProvider store={store}>{children}</CutProvider>
+        <ShownProvider value={shown}>
+          <CutProvider store={store}>{children}</CutProvider>
+        </ShownProvider>
       </QueryClientProvider>
     );
     const page = renderHook(({ made }) => useKeepAssistantWarm(workId, made), {
@@ -225,6 +229,17 @@ describe("the film page's shared state", () => {
       focusManager.setFocused(true);
     });
     await vi.waitFor(() => expect(fake.warmed).toHaveLength(2));
+    // The 剪辑中心 window minimized: the tab shown again reaches nothing
+    // (#963 review).
+    shown = false;
+    page.rerender({ made: true });
+    vi.spyOn(Date, "now").mockReturnValue(later + WARM_AGAIN + 1);
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await new Promise((settled) => setTimeout(settled, 50));
+    expect(fake.warmed).toHaveLength(2);
     focusManager.setFocused(undefined);
     page.unmount();
   });

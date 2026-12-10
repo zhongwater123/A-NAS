@@ -119,3 +119,15 @@ func TestTheSongStructureNumbersTheSlotsOverTheFilm(t *testing.T) {
 		t.Fatalf("structure %+v", answer)
 	}
 }
+
+// A step just past the contract's 10000 samples' bound still gives no more
+// than 10000 of them (#963 review).
+func TestVenusEnergyOfStaysWithinTheContract(t *testing.T) {
+	loudness := make([]float64, 20000)
+	for _, step := range []float64{0.01, 0.01000000000001, 0.0099999999999} {
+		energy, every := domain.VenusEnergyOf(loudness, step, domain.VenusSpan{Start: 0, End: 100})
+		if len(energy) == 0 || len(energy) > 10000 || every < step {
+			t.Fatalf("step %v: %d samples every %v", step, len(energy), every)
+		}
+	}
+}

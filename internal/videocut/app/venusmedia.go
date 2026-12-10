@@ -125,10 +125,19 @@ func (s *Store) VenusFrame(ctx context.Context, owner, id, assetID string, ms in
 // taken: its proxy directory was removed then, and is not to be left
 // behind (#963 review), as a proxy made meanwhile is not.
 func (s *Store) keepVenusFrame(ctx context.Context, id, name string, frame []byte) {
+	// Within the volume's reserve, as every writer: past it the frame is
+	// answered and not kept (#963 review).
+	if ok, err := s.admits(s.root, int64(len(frame))); err != nil || !ok {
+		return
+	}
 	if err := keepFrame(s.root, id, name, frame); err != nil {
 		s.logger.Warn("a Venus frame could not be kept", "project", id, "error", err)
 		return
 	}
+	// Looked at past the request's own end: a page gone meanwhile still
+	// leaves no frames of a project deleted (#963 review).
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if _, err := s.db.VenusProjectByID(ctx, id); errors.Is(err, db.ErrNotFound) {
 		s.removeProxies(id)
 		return

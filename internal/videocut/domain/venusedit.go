@@ -595,10 +595,24 @@ func (t *VenusTimeline) moveShot(edit VenusEdit) ([]int, error) {
 	}
 	moved := carried[from-lo]
 	carried = slices.Insert(slices.Delete(carried, from-lo, from-lo+1), to-lo, moved)
+	// A shot cut again to a slot of another length may reach into a piece
+	// of the same video another shot shows: it moves to the nearest free
+	// piece of its video instead, as a reorder's do (#963 review).
+	var placed []VenusShot
+	for i, shot := range t.Shots {
+		if i < lo || i > hi {
+			placed = append(placed, shot)
+		}
+	}
 	changed := make([]int, 0, len(carried))
 	for k, c := range carried {
 		i := lo + k
-		t.Shots[i], t.Candidates[i], t.Blocked[i] = into(t.Shots[i], c.shot), c.candidates, c.blocked
+		shot := into(t.Shots[i], c.shot)
+		if overlapsFootage(shot, placed) {
+			shot = apart(shot, placed)
+		}
+		t.Shots[i], t.Candidates[i], t.Blocked[i] = shot, c.candidates, c.blocked
+		placed = append(placed, shot)
 		changed = append(changed, i+1)
 	}
 	return changed, nil

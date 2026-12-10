@@ -2,7 +2,7 @@ import { Check, LoaderCircle } from "lucide-react";
 import { useEffect } from "react";
 
 import type { Project } from "../../api/client";
-import { useGenerate } from "../../app/features";
+import { useGenerate, useUploadingHere } from "../../app/features";
 import { toldList } from "../../app/told";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
@@ -23,25 +23,26 @@ const minutesLeft = (seconds: number) => Math.max(1, Math.ceil(seconds / 60));
 // of 12-08: 对应步骤加一个转圈的动画).
 type Stage = "waiting" | "running" | "done";
 
-// stagesOf reads the steps' stages from the counts the server tells.
-export function stagesOf({
-  files,
-  uploaded,
-  analysed,
-  percent,
-}: Project["progress"]): Record<"upload" | "analysis" | "generate", Stage> {
+// stagesOf reads the steps' stages from the counts the server tells. The
+// upload is under way only while this tab uploads: one it stopped (left,
+// cancelled) keeps its count and does not turn, before the server marks it
+// interrupted (#963 review).
+export function stagesOf(
+  { files, uploaded, analysed, percent }: Project["progress"],
+  uploadingHere = true,
+): Record<"upload" | "analysis" | "generate", Stage> {
   const uploadDone = files > 0 && uploaded >= files;
   const analysisDone = uploadDone && analysed >= files;
   return {
-    upload: uploadDone ? "done" : "running",
+    upload: uploadDone ? "done" : uploadingHere ? "running" : "waiting",
     analysis: analysisDone ? "done" : uploaded > analysed ? "running" : "waiting",
     generate: percent !== undefined && percent >= 100 ? "done" : analysisDone ? "running" : "waiting",
   };
 }
 
 // nowDoing is the line that says what is happening now: the furthest step under way.
-function nowDoing(progress: Project["progress"]): string | undefined {
-  const stages = stagesOf(progress);
+function nowDoing(progress: Project["progress"], uploadingHere: boolean): string | undefined {
+  const stages = stagesOf(progress, uploadingHere);
   if (stages.generate === "running") {
     // The server's stage once it gives one (#989): it knows the wait for VNAS.
     if (progress.stage) return messages.makingStage[progress.stage];
@@ -56,9 +57,10 @@ function nowDoing(progress: Project["progress"]): string | undefined {
 /** 生成中 (M5-1): three bars and the estimate line, with what goes under it. */
 export function Making({ work }: { work: Project }) {
   const { files, uploaded, analysed, percent } = work.progress;
-  const stages = stagesOf(work.progress);
+  const uploadingHere = useUploadingHere(work.id);
+  const stages = stagesOf(work.progress, uploadingHere);
   const queued = work.state === "queued";
-  const now = queued ? undefined : nowDoing(work.progress);
+  const now = queued ? undefined : nowDoing(work.progress, uploadingHere);
   return (
     <div className={styles.making}>
       <Bar label={messages.makingBars.upload} done={uploaded} of={files} stage={stages.upload} />

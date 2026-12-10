@@ -253,9 +253,12 @@ func VenusEnergyOf(loudness []float64, step float64, span VenusSpan) ([]float64,
 	for span.Seconds()/every >= maxVenusEnergy {
 		every *= 2
 	}
-	energy := []float64{}
-	for t := 0.0; t <= span.Seconds()+1e-9; t += every {
-		i := min(int(math.Round((span.Start+t)/step)), len(loudness)-1)
+	// Counted, not stepped to, so that rounding never takes one sample past
+	// the contract's most (#963 review).
+	n := min(int(math.Floor(span.Seconds()/every+1e-9))+1, maxVenusEnergy)
+	energy := make([]float64, 0, n)
+	for k := range n {
+		i := min(int(math.Round((span.Start+float64(k)*every)/step)), len(loudness)-1)
 		energy = append(energy, loudness[i])
 	}
 	return energy, every

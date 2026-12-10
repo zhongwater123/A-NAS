@@ -40,6 +40,7 @@ import { type LocalImport, localImport, missingFiles, noneHere, useEntryOf } fro
 import { downloadFilm } from "./media";
 import { useNav } from "./nav";
 import { usePageLeave } from "./resources";
+import { useShown } from "./shown";
 import { exportEnded, exportStarted, trackSearch, trackShot } from "./track";
 import { venusUpload } from "./venusUpload";
 import { keys, type SelectionChange, selected, selectionKey, useSetWork } from "./works";
@@ -480,13 +481,15 @@ export function useAssistantWarm(workId: string) {
 /**
  * While the made film's page is shown, it keeps the member's model running
  * (the user's choice of 12-08): reached once a minute, and when the tab is
- * shown again; nothing while the tab is hidden, so the model may stop.
+ * shown again; nothing while the tab is hidden or the 剪辑中心 window
+ * minimized (#963 review), so the model may stop.
  */
 export function useKeepAssistantWarm(workId: string, enabled: boolean) {
   const opening = useCut((state) => state.opening);
+  const shown = useShown();
   useQuery({
     ...warmOf(workId, opening),
-    enabled,
+    enabled: enabled && shown,
     refetchInterval: KEEP_WARM,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,

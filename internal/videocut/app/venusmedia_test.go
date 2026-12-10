@@ -64,6 +64,7 @@ func newMediaEnv(t *testing.T, proxies app.Proxies) (*uploadEnv, *frameTaker) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	store.SetRoom(true)
 	return &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, keys: map[string]string{}}, frames
 }
 
@@ -167,16 +168,35 @@ func TestAFrameOfAProjectDeletedMeanwhileIsNotKept(t *testing.T) {
 	if _, err := e.give(project, 0); err != nil {
 		t.Fatal(err)
 	}
+	// The page goes too, meanwhile: the project is still looked at.
+	ctx, cancel := context.WithCancel(t.Context())
 	frames.during = func() {
 		if err := e.store.DeleteVenusProject(t.Context(), "user:alice", project.ID); err != nil {
 			t.Error(err)
 		}
+		cancel()
 	}
-	if _, err := e.store.VenusFrame(t.Context(), "user:alice", project.ID, "asset:k1:a.mov", 0); err != nil {
-		t.Fatal(err)
-	}
+	_, _ = e.store.VenusFrame(ctx, "user:alice", project.ID, "asset:k1:a.mov", 0)
 	if _, err := os.Stat(filepath.Join(frames.root, "proxies", project.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the deleted project's directory: %v", err)
+	}
+}
+
+// Past the volume's reserve a frame is answered, not kept (#963 review).
+func TestAFrameIsNotKeptPastTheReserve(t *testing.T) {
+	e, frames := newMediaEnv(t, nil)
+	project := e.uploadingAs("k1", "a.mov")
+	if _, err := e.give(project, 0); err != nil {
+		t.Fatal(err)
+	}
+	e.store.SetRoom(false)
+	for range 2 {
+		if jpeg, err := e.store.VenusFrame(t.Context(), "user:alice", project.ID, "asset:k1:a.mov", 0); err != nil || len(jpeg) == 0 {
+			t.Fatalf("VenusFrame = %q, %v", jpeg, err)
+		}
+	}
+	if len(frames.asked) != 2 {
+		t.Fatalf("taken %d times, want 2: none kept", len(frames.asked))
 	}
 }
 

@@ -973,6 +973,12 @@ func TestTheMembersNextSentenceRemovesWhatWasLeft(t *testing.T) {
 	}
 	asker := NewCutAsker(p, records, nil)
 	asker.now = func() time.Time { return now }
+	// A warm-up removes none of them: only a sentence does (#963 review).
+	asker.Warm(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	if _, _, deleted, _ := p.seen(); len(deleted) != 0 {
+		t.Fatalf("a warm-up removed %v", deleted)
+	}
 	asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
 	asker.Wait()
 	_, _, deleted, _ := p.seen()
