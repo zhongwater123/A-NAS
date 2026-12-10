@@ -76,7 +76,12 @@ describe("reading files in the browser", () => {
   it("reads the files dropped and sends nothing until 下一步, and no video at all (导入时不上传)", async () => {
     const { store } = tab();
     const files = Array.from({ length: 24 }, (_, i) => video(`${i}.mov`));
-    expect(await store.addToPanel(files)).toMatchObject({ taken: 24, format: 0, tooLarge: 0, overLimit: 0 });
+    expect(await store.addToPanel(files)).toMatchObject({
+      keys: expect.objectContaining({ length: 24 }),
+      format: 0,
+      tooLarge: 0,
+      overLimit: 0,
+    });
     await settled(store);
     expect(store.getSnapshot().entries.every((e) => e.metadata?.duration === 8 && e.frame)).toBe(true);
     expect(requests).toEqual([]);
@@ -133,7 +138,7 @@ describe("reading files in the browser", () => {
     Object.defineProperty(huge, "size", { value: 4 * 1024 ** 3 + 1 });
     const many = Array.from({ length: 201 }, (_, i) => video(`${i}.mp4`));
     expect(await store.addToPanel([video("a.mkv"), huge, ...many, many[0]])).toMatchObject({
-      taken: 200,
+      keys: expect.objectContaining({ length: 200 }),
       format: 1,
       tooLarge: 1,
       overLimit: 1,
@@ -150,7 +155,7 @@ describe("reading files in the browser", () => {
     reader.letGo();
     await vi.waitFor(async () => expect((await getProject(project.id)).state).toBe("pending"));
     // Files chosen again (继续选择) go to the same project.
-    expect(await store.addToPanel([video("c.mov")])).toMatchObject({ taken: 1 });
+    expect(await store.addToPanel([video("c.mov")])).toMatchObject({ keys: expect.objectContaining({ length: 1 }) });
     await vi.waitFor(async () => expect((await getProject(project.id)).filesRead).toBe(3));
   });
 
@@ -389,7 +394,7 @@ describe("reading files in the browser", () => {
       1,
     );
     expect(await store.addToPanel([video("b.mov"), video("c.mov")], (await getProject(id)).fileCount)).toMatchObject({
-      taken: 1,
+      keys: expect.objectContaining({ length: 1 }),
       overLimit: 1,
     });
     expect((await getProject(id)).fileCount).toBe(200);
@@ -411,8 +416,8 @@ describe("reading files in the browser", () => {
       Array.from({ length: 100 }, (_, i) => video(`second-${i}.mov`)),
       count,
     );
-    expect(await first).toMatchObject({ taken: 150, overLimit: 0 });
-    expect(await second).toMatchObject({ taken: 49, overLimit: 51 });
+    expect(await first).toMatchObject({ keys: expect.objectContaining({ length: 150 }), overLimit: 0 });
+    expect(await second).toMatchObject({ keys: expect.objectContaining({ length: 49 }), overLimit: 51 });
     expect((await getProject(id)).fileCount).toBe(200);
   });
 

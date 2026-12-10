@@ -180,7 +180,7 @@ const SHOWN = 5;
 // of 12-06, #848).
 function Imported({ workId, onPick }: { workId: string; onPick: (assetId: string) => void }) {
   const imported = useImported(workId);
-  const timeline = useTimeline(workId);
+  const timeline = useTimeline(workId, false);
   const used = new Set(timeline.data?.shots.map((shot) => shot.assetId));
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   return (

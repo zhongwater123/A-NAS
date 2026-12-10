@@ -161,12 +161,16 @@ func venusRound3(t float64) float64 { return math.Round(t*1000) / 1000 }
 // after a round of VNAS planning, some 45 seconds).
 func VenusEnough(in VenusFillInput) error {
 	clips, _ := venusClips(in)
+	return venusEnough(clips, in.Music)
+}
+
+func venusEnough(clips []venusClip, music VenusMusic) error {
 	total := 0.0
 	for _, clip := range clips {
 		total += clip.end - clip.start
 	}
-	if len(clips) == 0 || total < in.Music.Span.Seconds()/2 {
-		return fmt.Errorf("%w: %.1f s of clips for a film of %.1f s", ErrVenusTooFew, total, in.Music.Span.Seconds())
+	if len(clips) == 0 || total < music.Span.Seconds()/2 {
+		return fmt.Errorf("%w: %.1f s of clips for a film of %.1f s", ErrVenusTooFew, total, music.Span.Seconds())
 	}
 	return nil
 }
@@ -183,10 +187,10 @@ func VenusEnough(in VenusFillInput) error {
 // itself. A starred video left out takes the place of the last shot not
 // starred of the picture nearest it in shooting order (author's default).
 func VenusFill(in VenusFillInput) (VenusFilled, error) {
-	if err := VenusEnough(in); err != nil {
+	clips, byBeat := venusClips(in)
+	if err := venusEnough(clips, in.Music); err != nil {
 		return VenusFilled{}, err
 	}
-	clips, byBeat := venusClips(in)
 	slots := in.Music.Slots()
 	filled := VenusFilled{FewAssets: len(clips)*2 < slots, Clips: len(clips)}
 	owners := in.owners()

@@ -22,29 +22,43 @@ const MAX_SENTENCE = 500;
 // shot it answers about (shot_info takes the slot the page sends, the user's
 // decision of 12-05), so the page reads it (#952 c: 第 3 个镜头 was answered
 // of the selected shot 1).
-const NAMED_SHOT = /第\s*([0-9]+|[零一二两三四五六七八九十百]+)\s*个?\s*镜/;
-const DIGITS: Record<string, number> = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+// The pattern and the numbers are internal/media/naming.go's chineseEpisode
+// and chineseNumber, with 镜 for 集.
+const NAMED_SHOT = /第\s*(?:([0-9]+)|([零〇一二两三四五六七八九十百]+))\s*个?\s*镜/;
+const DIGITS: Record<string, number> = {
+  零: 0,
+  〇: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
 
-// chineseNumber reads 三, 十二, 二十, 一百零五; NaN for what it cannot read.
+// chineseNumber reads 三, 十二, 二十, 一百零五: only the characters NAMED_SHOT takes.
 function chineseNumber(text: string): number {
   let total = 0;
   let digit = 0;
   for (const c of text) {
-    if (c in DIGITS) digit = DIGITS[c];
-    else if (c === "十" || c === "百") {
+    if (c === "十" || c === "百") {
       total += (digit || 1) * (c === "十" ? 10 : 100);
       digit = 0;
-    } else return Number.NaN;
+    } else digit = DIGITS[c];
   }
   return total + digit;
 }
 
 // namedShot is the shot of 1 to count the sentence names, or undefined.
 export function namedShot(text: string, count: number): number | undefined {
-  const named = NAMED_SHOT.exec(text)?.[1];
+  const named = NAMED_SHOT.exec(text);
   if (!named) return undefined;
-  const n = /^[0-9]+$/.test(named) ? Number(named) : chineseNumber(named);
-  return Number.isInteger(n) && n >= 1 && n <= count ? n : undefined;
+  const n = named[1] ? Number(named[1]) : chineseNumber(named[2]);
+  return n >= 1 && n <= count ? n : undefined;
 }
 
 export function Assistant({ workId, tag = messages.chat.defaultTag }: { workId: string; tag?: string }) {

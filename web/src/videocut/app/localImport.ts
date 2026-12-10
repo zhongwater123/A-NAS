@@ -46,7 +46,6 @@ export interface LocalEntry {
 
 /** What add took of the files it was given, and why it left the rest. */
 export interface Added {
-  taken: number;
   // The keys of the files taken (keyOf), to follow their reading.
   keys: string[];
   format: number;
@@ -362,7 +361,7 @@ export function createLocalImport({
   // take adds files to the entries of projectId (undefined: the start
   // page's list), at most room of them, and starts reading them.
   function take(files: File[], projectId: string | undefined, room: number): { added: Added; taken: Entry[] } {
-    const added: Added = { taken: 0, keys: [], format: 0, tooLarge: 0, overLimit: 0 };
+    const added: Added = { keys: [], format: 0, tooLarge: 0, overLimit: 0 };
     const taken: Entry[] = [];
     for (const file of files) {
       const why = refusal(file);
@@ -377,7 +376,6 @@ export function createLocalImport({
       }
       taken.push({ id: ++ids, key, file, state: "waiting", projectId, told: false, retried: false });
     }
-    added.taken = taken.length;
     added.keys = taken.map((entry) => entry.key);
     entries = [...entries, ...taken];
     changed();

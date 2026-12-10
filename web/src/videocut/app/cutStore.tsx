@@ -10,6 +10,7 @@ import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
 import type { AssistantReply } from "../api/client";
 import type { CutMode } from "../lib/pages";
+import { forMember } from "../lib/words";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 
@@ -134,9 +135,8 @@ export const readOnly = (state: CutState) => refusal(state) !== undefined;
 // (edit_refused, 422) in the server's words, as the contract has it, such as
 // 这段素材已经在成片里了 (M7-4, #952 P2-4); anything else as errors are.
 const failureText = (error: unknown) =>
-  error instanceof APIError && error.code === "edit_refused" && error.message && error.message !== error.code
-    ? error.message
-    : errorText(error, "videocut");
+  (error instanceof APIError && error.code === "edit_refused" && forMember(error.message)) ||
+  errorText(error, "videocut");
 
 // useLocked runs one change to the work under the page's lock: refused, with
 // a toast, while readOnly holds; locked while it runs; a failure is told by

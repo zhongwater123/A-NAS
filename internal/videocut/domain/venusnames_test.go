@@ -9,17 +9,21 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
-// spaced cuts a text at its spaces, a word ending in a digit a numeral and
-// 走 a verb, the rest nouns.
+// spaced cuts a text at its spaces. A word may say its part of speech
+// (门票/n); otherwise one with a digit is a numeral, 走 a verb, the rest
+// nouns.
 func spaced(text string) []domain.VenusWord {
 	var words []domain.VenusWord
 	for w := range strings.FieldsSeq(text) {
-		pos := "n"
+		w, pos, tagged := strings.Cut(w, "/")
 		switch {
+		case tagged:
 		case w == "走":
 			pos = "v"
 		case strings.ContainsAny(w, "0123456789"):
 			pos = "m"
+		default:
+			pos = "n"
 		}
 		words = append(words, domain.VenusWord{Text: w, Pos: pos})
 	}
@@ -78,16 +82,6 @@ func TestPartsAreNamedByTheirMostOftenNoun(t *testing.T) {
 	}
 }
 
-// tagged cuts "门票/n 卡/n" into words with their parts of speech.
-func tagged(text string) []domain.VenusWord {
-	var words []domain.VenusWord
-	for w := range strings.FieldsSeq(text) {
-		word, pos, _ := strings.Cut(w, "/")
-		words = append(words, domain.VenusWord{Text: word, Pos: pos})
-	}
-	return words
-}
-
 // #952 P2-8: a portrait film's first part was named 卡, the segmenter
 // cutting 门票卡 into 门票 and 卡. One character after a noun ends that
 // noun; names and morphemes name nothing.
@@ -100,14 +94,14 @@ func TestAPartIsNotNamedByACharacterCutOffANoun(t *testing.T) {
 		{Part: 1, Beat: "v1-0/1"}, {Part: 1, Beat: "v1-0/2"},
 		{Part: 2, Beat: "v2-0/1"}, {Part: 2, Beat: "v2-0/2"},
 	}
-	got := domain.VenusPartLabels(in.Music, shots, whats, tagged)
+	got := domain.VenusPartLabels(in.Music, shots, whats, spaced)
 	if want := []string{"门票卡", "段落 2"}; !slices.Equal(got, want) {
 		t.Fatalf("labels %v, want %v", got, want)
 	}
 	// 海 alone is still a name: it follows no noun.
 	describe(t, in, "v3-0", "人/n 在/p 海/n 里/f", "海/n")
 	shots = []domain.VenusShot{{Part: 1, Beat: "v3-0/1"}, {Part: 1, Beat: "v3-0/2"}}
-	if got := domain.VenusPartLabels(in.Music, shots, domain.VenusBeatWhats(in.Cards), tagged); got[0] != "海" {
+	if got := domain.VenusPartLabels(in.Music, shots, domain.VenusBeatWhats(in.Cards), spaced); got[0] != "海" {
 		t.Fatalf("labels %v, want 海 first", got)
 	}
 }

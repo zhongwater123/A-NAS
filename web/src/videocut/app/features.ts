@@ -181,7 +181,7 @@ export function useSelection(workId: string) {
     // Several at once, all or none: a whole day, or a star that selects too.
     // A refusal, as a sixth star, is said here, never thrown at the page; it
     // answers whether the server took the change.
-    change: (files: SelectionChange[]) => say(mutation.mutateAsync(files)).then((answer) => answer !== undefined),
+    change: (files: SelectionChange[]) => say(mutation.mutateAsync(files).then(() => true)).then(Boolean),
     saving: mutation.isPending,
   };
 }

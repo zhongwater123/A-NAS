@@ -49,9 +49,10 @@ const DEAD_ZONE = 3;
 // the preview has to follow an in point (spec 验收).
 export const KEY_SETTLE = 300;
 
-// The moves of the keys radix's slider has, in steps: radix ignores them
-// while the bar is greyed, so they are taken here while this bar's own edit
-// is answered.
+// The moves of the keys radix's slider has, in steps. The keys are taken
+// here, not by radix: their moves wait for the keys to rest, and go on while
+// this bar's own move is answered, when radix ignores keys (the bar is
+// greyed).
 const KEY_STEPS: Record<string, number> = {
   ArrowRight: 1,
   ArrowUp: 1,
@@ -81,11 +82,9 @@ export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
   // A video no longer than the slot leaves the window nowhere to go.
   const full = latest <= 0;
 
-  // The keys' move not yet sent, of the slot it was made on; whether the
-  // move a key made is the slider's commit to come; whether a move of the
-  // keys is being answered.
+  // The keys' move not yet sent, of the slot it was made on; whether a move
+  // of the keys is being answered.
   const pending = useRef<{ slot: number; to: number } | null>(null);
-  const keyed = useRef(false);
   const sending = useRef(false);
   const settle = useRef<ReturnType<typeof setTimeout>>(undefined);
 
@@ -116,13 +115,8 @@ export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
 
   // The window stays where it was let go until the answer comes, then
   // follows the timeline (as it moved, or back, if refused). The slider
-  // commits only a value other than the one it was pressed at; a key's
-  // commit waits for the keys to rest.
+  // commits only a value other than the one it was pressed at.
   const commit = async ([to]: number[]) => {
-    if (keyed.current) {
-      keyed.current = false;
-      return keep(to);
-    }
     pending.current = null;
     clearTimeout(settle.current);
     setDraft(to);
@@ -130,26 +124,26 @@ export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
     setDraft(null);
   };
 
-  // A key: radix commits its move right after this. While this bar's own
-  // move is answered radix ignores the keys (the bar is greyed): the move is
-  // taken here, from where the window is.
+  // A key moves the window from where it is, as radix would; preventDefault
+  // keeps radix's own handler from moving it too. Not while another edit is
+  // answered: the bar is greyed.
   const keyDown = (event: KeyboardEvent) => {
-    keyed.current = true;
-    if (!locked || !sending.current) return;
+    if (locked && !sending.current) return;
     const steps = KEY_STEPS[event.key];
     const by = steps === undefined ? undefined : steps * STEP * (event.shiftKey && Math.abs(steps) === 1 ? 10 : 1);
     const to = event.key === "Home" ? 0 : event.key === "End" ? latest : by === undefined ? undefined : from + by;
     if (to === undefined) return;
     event.preventDefault();
-    // Snapped to the tenths, then kept within the bar, as radix does.
-    keep(Math.min(latest, Math.max(0, Number((Math.round(to / STEP) * STEP).toFixed(1)))));
+    // Snapped to the tenths, then kept within the bar, as radix does; a key
+    // at the end moves nothing.
+    const next = Math.min(latest, Math.max(0, Number((Math.round(to / STEP) * STEP).toFixed(1))));
+    if (next !== from) keep(next);
   };
 
   // radix moves the thumb for any button: only the main one moves it here
   // (a right press opens the menu). A press while an edit is answered is
   // radix's to ignore and not one to be let go.
   const pressed = (event: PointerEvent) => {
-    keyed.current = false;
     if (event.button !== 0) return event.preventDefault();
     if (!locked) press.current = { x: event.clientX, dragging: false };
   };

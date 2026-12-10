@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import type { Project } from "../../api/client";
 import { useGenerate, useUploadingHere } from "../../app/features";
 import { toldList } from "../../app/told";
+import { failureReason } from "../../lib/words";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
 import styles from "./making.module.css";
@@ -170,13 +171,7 @@ export function MakingFailed({ work }: { work: Project }) {
   }, [work.id, failure, toast]);
   return (
     <div className={styles.failed}>
-      {failure && (
-        <p className={styles.alert}>
-          {messages.makingFailed(
-            failure.cause ? messages.failureCauseReason[failure.cause] : messages.failure[failure.reason],
-          )}
-        </p>
-      )}
+      {failure && <p className={styles.alert}>{messages.makingFailed(failureReason(failure))}</p>}
       {/* What mends it, where only an administrator can (#952 P0-9). */}
       {failure?.cause && <p className={styles.cause}>{messages.failureCause[failure.cause]}</p>}
       <div className={styles.actions}>
