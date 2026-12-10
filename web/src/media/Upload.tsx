@@ -298,7 +298,6 @@ export function UploadDialog({
     // A related drop does not answer an earlier unreadable batch. A file
     // picked explicitly can clear its warning, even if the callback is late.
     const revision = pickerRevision.current;
-    setDropUnreadable(false);
     readMediaDrop(
       event.dataTransfer,
       (files) => {
