@@ -141,7 +141,7 @@ func BenchmarkSelectedEntries(b *testing.B) {
 			for b.Loop() {
 				out, err := selectedEntries(&r, ids)
 				if tc.name == "oneUnknown" {
-					if err != ErrInvalid || out != nil {
+					if !errors.Is(err, ErrInvalid) || out != nil {
 						b.Fatalf("unknown ID selection: %v, %v", out, err)
 					}
 				} else if err != nil || len(out) != tc.want {
