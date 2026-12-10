@@ -113,7 +113,9 @@ describe("调整入点 (M7-2)", () => {
       name: messages.inPoint,
     });
     expect(next).toHaveAttribute("aria-valuenow", String(shotIn(other)?.from));
-    await waitFor(() => expect(shotIn(2)?.from).toBe(0.2));
+    // The keys rest KEY_SETTLE after the last, then the edit is answered: more
+    // than waitFor's second on a busy machine (it failed so once in eight runs).
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.2), { timeout: 3000 });
     expect(next).toHaveAttribute("aria-valuenow", String(shotIn(other)?.from));
   });
 
