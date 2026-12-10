@@ -565,18 +565,35 @@ export class TransferStore {
         (transfer.state === "paused" || transfer.state === "interrupted") &&
         !owned.has(transfer.id),
     );
+    // Count both sides before resuming anything. Legacy records without a
+    // modification time still compete with any file of the same name and size.
+    const key = (name: string, size: number, modified?: number) => JSON.stringify([name, size, modified || null]);
+    const groups = new Map<string, { transfer: Transfer; count: number; picked: number }>();
+    for (const transfer of candidates) {
+      const signature = key(transfer.name, transfer.totalBytes, transfer.lastModified);
+      const group = groups.get(signature);
+      if (group) group.count++;
+      else groups.set(signature, { transfer, count: 1, picked: 0 });
+    }
+    const picked = files.map((file) => {
+      const legacy = groups.get(key(file.name, file.size));
+      const exact = file.lastModified ? groups.get(key(file.name, file.size, file.lastModified)) : undefined;
+      if (legacy) legacy.picked++;
+      if (exact) exact.picked++;
+      return { file, group: exact ?? legacy, matches: (exact?.count ?? 0) + (legacy?.count ?? 0) };
+    });
+
     const now = Date.now();
     const uploads: LocalUpload[] = [];
     const batches = new Map<string, UploadBatch>();
-    for (const file of files) {
-      const index = candidates.findIndex(
-        (transfer) =>
-          transfer.name === file.name &&
-          transfer.totalBytes === file.size &&
-          (!transfer.lastModified || transfer.lastModified === file.lastModified),
-      );
-      if (index < 0) continue;
-      const [transfer] = candidates.splice(index, 1);
+    let ambiguous = 0;
+    for (const { file, group, matches } of picked) {
+      if (!group) continue;
+      if (matches !== 1 || group.picked !== 1) {
+        ambiguous++;
+        continue;
+      }
+      const { transfer } = group;
       const target: UploadTarget = { ...transfer.location, parentId: transfer.location.folders.at(-1)?.id ?? "" };
       const batch = transfer.batch || `r-${transfer.id}`;
       if (!this.snapshot.batches.some((item) => item.id === batch))
@@ -604,7 +621,7 @@ export class TransferStore {
       });
       this.schedule();
     }
-    return { matched: uploads.length, unmatched: files.length - uploads.length };
+    return { matched: uploads.length, ambiguous, unmatched: files.length - uploads.length - ambiguous };
   }
 
   // abandon cancels uploads a closed page left behind.
