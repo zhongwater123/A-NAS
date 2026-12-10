@@ -37,8 +37,14 @@ type retainedCatalogSong struct {
 }
 
 func (s *Store) loadCatalogs(ctx context.Context) {
-	dir := filepath.Join(s.root, catalogArchiveDir)
 	s.retainedSongs = make(map[string]retainedCatalogSong)
+	if err := s.db.WithVenusCatalogArchive(ctx, func() { s.loadLockedCatalogs(ctx) }); err != nil {
+		s.logger.ErrorContext(ctx, "the song catalog is not served", "error", err)
+	}
+}
+
+func (s *Store) loadLockedCatalogs(ctx context.Context) {
+	dir := filepath.Join(s.root, catalogArchiveDir)
 	archive, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.logger.ErrorContext(ctx, "the song catalog is not served", "error", err)
@@ -47,6 +53,13 @@ func (s *Store) loadCatalogs(ctx context.Context) {
 	occupied := make(map[string]bool)
 	incomplete := false
 	for _, batch := range archive {
+		if batch.IsDir() && strings.HasPrefix(batch.Name(), "."+catalogBatchPrefix) {
+			// A previous process stopped before renaming its staging batch.
+			if err := os.RemoveAll(filepath.Join(dir, batch.Name())); err != nil {
+				s.logger.WarnContext(ctx, "removing abandoned catalog staging failed", "batch", batch.Name(), "error", err)
+			}
+			continue
+		}
 		if !batch.IsDir() || !strings.HasPrefix(batch.Name(), catalogBatchPrefix) {
 			continue
 		}

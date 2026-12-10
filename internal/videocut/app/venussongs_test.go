@@ -207,6 +207,30 @@ func TestASongTheCatalogNoLongerHasIsUnusable(t *testing.T) {
 	}
 }
 
+func TestRestartReclaimsAbandonedCatalogStaging(t *testing.T) {
+	e, root := catalogEnvAt(t)
+	archive := filepath.Join(root, "catalog-archive")
+	stage, err := os.MkdirTemp(archive, ".batch-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "unfinished"), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e.store = openStore(t, root, newLibrary(), e.clock.now)
+	if _, err := os.Stat(stage); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("abandoned staging is still present: %v", err)
+	}
+	song, err := e.store.OpenCatalogSong("demo-fast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = song.File.Close()
+}
+
 func TestMissingActiveCatalogDoesNotStartDraftWithArchivedMusic(t *testing.T) {
 	e, root := catalogEnvAt(t)
 	const owner = "user:alice"

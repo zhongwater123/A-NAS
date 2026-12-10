@@ -144,3 +144,16 @@ func set[T comparable](values []T, err error) (map[T]bool, error) {
 func (d *DB) Update(ctx context.Context, apply func(*Tx) error) error {
 	return sqlitedb.WithTx(ctx, d.db, func(tx *sql.Tx) error { return apply(&Tx{q: tx, tx: tx}) })
 }
+
+// WithVenusCatalogArchive serializes catalog installation and staging cleanup
+// across Store instances on the same data volume.
+func (d *DB) WithVenusCatalogArchive(ctx context.Context, load func()) error {
+	return d.Update(ctx, func(tx *Tx) error {
+		// Start the SQLite write transaction before touching the filesystem.
+		if _, err := tx.tx.ExecContext(ctx, `UPDATE venus_requests SET project_id = project_id WHERE 0`); err != nil {
+			return err
+		}
+		load()
+		return nil
+	})
+}
