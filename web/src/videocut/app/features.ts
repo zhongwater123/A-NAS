@@ -344,6 +344,7 @@ export function useLocalImport() {
     },
     create: make.mutateAsync,
     creating,
+    isCurrent: () => localImport.getSnapshot().panelVersion === panelVersion,
     isActive: (workId: string) => {
       const current = localImport.getSnapshot();
       return current.panelVersion === panelVersion && current.panel === workId;
@@ -358,11 +359,13 @@ export function useLocalImport() {
       if (!panel) return localImport.forget(key);
       if (!fileId) return;
       try {
-        afterSkip(await localImport.skip(panel, fileId, key), false);
+        afterSkip(panel, await localImport.skip(panel, fileId, key));
       } catch (error) {
-        if (localImport.getSnapshot().panelVersion !== panelVersion) return;
-        if (!isPastImport(error)) return toast(messages.removeFailed);
-        toast(messages.removeTooLate);
+        const pastImport = isPastImport(error);
+        if (localImport.getSnapshot().panelVersion === panelVersion) {
+          toast(pastImport ? messages.removeTooLate : messages.removeFailed);
+        }
+        if (!pastImport) return;
         await client.invalidateQueries({ queryKey: keys.work(panel) });
       }
     },
@@ -374,20 +377,19 @@ export const leavePanel = (workId: string) => localImport.leavePanel(workId);
 
 /**
  * What 跳过 answered goes to the window's cache. Skipping the last file
- * deleted the project: the window goes back to the start page, and the list
- * is read again.
+ * deleted the project: if it is still open, the window returns to Start.
  */
 function useAfterSkip() {
   const setWork = useSetWork();
   const client = useQueryClient();
-  const { toStart } = useNav();
+  const { backFromWork } = useNav();
   return useCallback(
-    (work: Project | undefined, backToStart = true) => {
+    (workId: string, work: Project | undefined) => {
       if (work) return void setWork(work);
-      if (backToStart) toStart();
+      backFromWork(workId);
       void client.invalidateQueries({ queryKey: keys.works });
     },
-    [setWork, client, toStart],
+    [setWork, client, backFromWork],
   );
 }
 
@@ -423,7 +425,7 @@ export function useProjectFiles(work: Project) {
     // Whether the file was taken out. Skipping the last file deleted the
     // project (useAfterSkip).
     skip: (fileId: string, key = "") =>
-      said(localImport.skip(work.id, fileId, key).then((left) => (afterSkip(left), true))).then(
+      said(localImport.skip(work.id, fileId, key).then((left) => (afterSkip(work.id, left), true))).then(
         (done) => done === true,
       ),
     rechoose: (files: File[]) => localImport.rechoose(work, files),

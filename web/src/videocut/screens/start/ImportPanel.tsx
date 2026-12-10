@@ -37,10 +37,12 @@ export function ImportPanel() {
   const take = (files: File[]) =>
     local.add(files).then(
       (added) => {
-        if (added) for (const sentence of told(added, files.length)) toast(sentence);
+        if (added && local.isCurrent()) for (const sentence of told(added, files.length)) toast(sentence);
       },
       // Only adding to the list's project asks the server, and can fail.
-      () => toast(messages.addFailed),
+      () => {
+        if (local.isCurrent()) toast(messages.addFailed);
+      },
     );
   const choose = () => chooseFiles({ accept: ACCEPT, multiple: true }, (files) => void take(files));
   const drop = (event: DragEvent) => {

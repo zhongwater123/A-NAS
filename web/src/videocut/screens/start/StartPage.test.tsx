@@ -390,7 +390,7 @@ describe("the start page", () => {
     expect(fake.project(old.id).files.map(({ name }) => name)).toEqual(["other-tab.mov"]);
   });
 
-  it("finishes removals from a closed project without leaving the new project's prepare page (M2-2)", async () => {
+  it.each(["deleted", "new"] as const)("settles a late removal while the %s project is open (M2-2)", async (opened) => {
     const removing = heldRequest();
     let removalSent = false;
     server.use(
@@ -414,16 +414,22 @@ describe("the start page", () => {
       await userEvent.click(await screen.findByRole("button", { name: "去掉 old.mov" }));
       await waitFor(() => expect(removalSent).toBe(true));
       await userEvent.click(screen.getByRole("button", { name: "关闭" }));
-      drop([video("new.mov")]);
-      const newNext = await screen.findByRole("button", { name: "下一步" });
-      await waitFor(() => expect(newNext).toBeEnabled());
-      await userEvent.click(newNext);
-      expect(await screen.findByRole("checkbox", { name: "勾选 new.mov" })).toBeChecked();
+      if (opened === "deleted") {
+        await userEvent.click(screen.getByRole("button", { name: old.name }));
+        expect(await screen.findByRole("checkbox", { name: "勾选 old.mov" })).toBeChecked();
+      } else {
+        drop([video("new.mov")]);
+        const newNext = await screen.findByRole("button", { name: "下一步" });
+        await waitFor(() => expect(newNext).toBeEnabled());
+        await userEvent.click(newNext);
+        expect(await screen.findByRole("checkbox", { name: "勾选 new.mov" })).toBeChecked();
+      }
     } finally {
       await act(async () => removing.resolve());
     }
     await waitFor(() => expect(fake.list().items.some(({ id }) => id === old.id)).toBe(false));
-    expect(screen.getByRole("checkbox", { name: "勾选 new.mov" })).toBeChecked();
+    if (opened === "deleted") await screen.findByText("把这趟旅行的视频拖到这里");
+    else expect(screen.getByRole("checkbox", { name: "勾选 new.mov" })).toBeChecked();
   });
 
   it("takes files off the list with ×, out of the project after 下一步, and adds more to it (M2-1, M2-2)", async () => {
