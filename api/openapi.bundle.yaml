@@ -13800,6 +13800,7 @@ components:
             - unreachable
             - signature
             - disk_space
+            - candidate
             - download
             - install
             - check
