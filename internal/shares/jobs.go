@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -129,7 +130,7 @@ func (s *Store) Save(ctx context.Context, u User, shareID string, req SaveReques
 	taskCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.running[job.ID] = running{shareID: shareID, cancel: cancel, save: true, ctx: taskCtx, user: u}
 	s.wg.Add(1)
-	go s.save(taskCtx, u, shareID, job.ID, entries, target)
+	go s.save(taskCtx, u, shareID, job.ID, entries, r.Share.Entries, target)
 	return copyJob(job), nil
 }
 func copyJob(j Job) Job {
@@ -153,8 +154,16 @@ func (s *Store) jobAllowed(ctx context.Context, u User, r *record, j *storedJob)
 	}
 	return s.volume(ctx)
 }
-func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries []Entry, target Target) {
+func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries, manifest []Entry, target Target) {
 	defer s.wg.Done()
+	// Required folders are published before their children. Only a folder
+	// that was empty in the full share is itself a saved item.
+	hasChildren := map[string]bool{}
+	for _, e := range manifest {
+		for parent := path.Dir(e.Path); parent != "." && !hasChildren[parent]; parent = path.Dir(parent) {
+			hasChildren[parent] = true
+		}
+	}
 	allowed := map[string]Entry{}
 	for _, e := range entries {
 		allowed[e.ID] = e
@@ -181,7 +190,8 @@ func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries
 		defer s.mu.Unlock()
 		r := s.records[shareID]
 		j := r.Jobs[jobID]
-		if _, ok := allowed[id]; !ok || publish == nil {
+		e, ok := allowed[id]
+		if !ok || publish == nil {
 			return ErrInvalid
 		}
 		if err := s.jobAllowed(ctx, u, r, j); err != nil {
@@ -195,11 +205,13 @@ func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries
 		}
 		j.Job.CompletedIDs = append(j.Job.CompletedIDs, id)
 		p := recipient(r, u.ID)
-		p.Saved = true
+		if !e.IsDir || !hasChildren[e.Path] {
+			p.Saved = true
+		}
 		if r.Saved[u.ID] == nil {
 			r.Saved[u.ID] = map[string]bool{}
 		}
-		if !allowed[id].IsDir {
+		if !e.IsDir {
 			r.Saved[u.ID][id] = true
 		}
 		p.SavedFiles = len(r.Saved[u.ID])
