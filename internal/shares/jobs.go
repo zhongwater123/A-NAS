@@ -17,59 +17,117 @@ func selectedEntries(r *record, ids []string) ([]Entry, error) {
 	if len(ids) == 0 || len(ids) > MaxEntries {
 		return nil, ErrInvalid
 	}
-	selected := map[string]bool{}
-	folders := []string{}
+	entries := r.Share.Entries
+	// Duplicate request IDs still count toward the limit, but select each
+	// entry only once. A single distinct ID needs no selection index.
+	if !slices.ContainsFunc(ids[1:], func(id string) bool { return id != ids[0] }) {
+		return selectOneEntry(entries, ids[0])
+	}
+
+	requested := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
-		found := false
-		for _, e := range r.Share.Entries {
-			if e.ID == id {
-				found = true
-				selected[id] = true
-				if e.IsDir {
-					folders = append(folders, e.Path+"/")
-				}
-				break
-			}
+		requested[id] = struct{}{}
+	}
+	out := make([]Entry, 0, len(requested))
+	var folders []string
+	hasNestedSelection := false
+	// The published manifest has one entry per generated ID.
+	for _, e := range entries {
+		if _, ok := requested[e.ID]; !ok {
+			continue
 		}
-		if !found {
-			return nil, ErrInvalid
+		out = append(out, e)
+		if e.IsDir {
+			folders = append(folders, e.Path+"/")
+		}
+		hasNestedSelection = hasNestedSelection || strings.Contains(e.Path, "/")
+		if len(out) == len(requested) {
+			break
 		}
 	}
-	out := []Entry{}
-	for _, e := range r.Share.Entries {
-		include := selected[e.ID]
-		for _, folder := range folders {
-			include = include || strings.HasPrefix(e.Path, folder)
+	if len(out) != len(requested) {
+		return nil, ErrInvalid
+	}
+
+	sortEntriesByPath(out)
+	if len(out) == len(entries) || (len(folders) == 0 && !hasNestedSelection) {
+		return out, nil
+	}
+	// Keep only disjoint, slash-terminated subtree prefixes. Once sorted,
+	// the predecessor of an entry's path is its only possible subtree match.
+	slices.Sort(folders)
+	roots := folders[:0]
+	for _, folder := range folders {
+		if len(roots) == 0 || !strings.HasPrefix(folder, roots[len(roots)-1]) {
+			roots = append(roots, folder)
 		}
-		if include {
+	}
+
+	// Only explicit selections are needed to find ancestors: any directory
+	// inside a selected subtree will already be included by its root.
+	picks := out
+	for _, e := range entries {
+		if _, ok := requested[e.ID]; ok {
+			continue
+		}
+		if inSelectedSubtree(roots, e.Path) || (e.IsDir && hasNestedSelection && hasSelectedDescendant(picks, e.Path)) {
 			out = append(out, e)
 		}
 	}
-	// A nested selection authorizes only its required ancestors, not siblings.
-	for _, e := range r.Share.Entries {
-		if !e.IsDir || selected[e.ID] {
-			continue
-		}
-		found := false
-		for _, included := range out {
-			if included.ID == e.ID {
-				found = true
-				break
-			}
-		}
-		if found {
-			continue
-		}
-		for _, included := range out {
-			if strings.HasPrefix(included.Path, e.Path+"/") {
-				out = append(out, e)
-				break
-			}
-		}
+	if len(out) > len(picks) {
+		sortEntriesByPath(out)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil
 }
+
+func selectOneEntry(entries []Entry, id string) ([]Entry, error) {
+	for i := range entries {
+		if entries[i].ID != id {
+			continue
+		}
+		picked := entries[i]
+		out := []Entry{picked}
+		nested := strings.Contains(picked.Path, "/")
+		if !picked.IsDir && !nested {
+			return out, nil
+		}
+		for _, e := range entries {
+			if (picked.IsDir && pathBelow(e.Path, picked.Path)) || (e.IsDir && nested && pathBelow(picked.Path, e.Path)) {
+				out = append(out, e)
+			}
+		}
+		sortEntriesByPath(out)
+		return out, nil
+	}
+	return nil, ErrInvalid
+}
+
+func pathBelow(child, dir string) bool {
+	return len(child) > len(dir) && child[len(dir)] == '/' && strings.HasPrefix(child, dir)
+}
+
+func inSelectedSubtree(roots []string, path string) bool {
+	switch len(roots) {
+	case 0:
+		return false
+	case 1:
+		return strings.HasPrefix(path, roots[0])
+	default:
+		i, _ := slices.BinarySearch(roots, path)
+		return i > 0 && strings.HasPrefix(path, roots[i-1])
+	}
+}
+
+func hasSelectedDescendant(picks []Entry, path string) bool {
+	prefix := path + "/"
+	i := sort.Search(len(picks), func(i int) bool { return picks[i].Path >= prefix })
+	return i < len(picks) && strings.HasPrefix(picks[i].Path, prefix)
+}
+
+func sortEntriesByPath(entries []Entry) {
+	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Path, b.Path) })
+}
+
 func (s *Store) Save(ctx context.Context, u User, shareID string, req SaveRequest) (Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
