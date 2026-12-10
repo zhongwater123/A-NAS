@@ -16,8 +16,8 @@ import { type CutMode, cutModeOf, isMaking, statusOf } from "../../lib/pages";
 import { clock } from "../../lib/time";
 import { ActionLock } from "../../ui/lock";
 import { messages } from "../../ui/messages";
-import { Slot } from "../../ui/Slot";
 import { useToast } from "../../ui/Toast";
+import venus from "../../ui/venus.module.css";
 import styles from "../layout.module.css";
 import { Assistant } from "./Assistant";
 import cut from "./cut.module.css";
@@ -337,9 +337,10 @@ function Tracks({ mode, workId }: { mode: CutMode; workId: string }) {
     <div className={styles.tracks}>
       <PartOverview workId={workId} making={making} />
       {making ? (
-        <Slot id="M6-2">
+        // The shot track's place, without a PRD number on it (#952 P2-6).
+        <section className={venus.slot} aria-label={messages.shotTrack}>
           <p>{messages.shotsAfterGenerating}</p>
-        </Slot>
+        </section>
       ) : (
         <ShotTrack workId={workId} />
       )}

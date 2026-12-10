@@ -5,6 +5,7 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
+import { APIError } from "../../api/client";
 import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
 import { transferStore } from "../../transfers/store";
@@ -178,8 +179,10 @@ export function useSelection(workId: string) {
     select: (fileId: string, selected: boolean) => mutation.mutateAsync([{ fileId, selected }]),
     star: (fileId: string, starred: boolean) => mutation.mutateAsync([{ fileId, starred }]),
     // Several at once, all or none: a whole day, or a star that selects too.
-    // A refusal, as a sixth star, is said here, never thrown at the page.
-    change: (files: SelectionChange[]) => say(mutation.mutateAsync(files)).then(() => undefined),
+    // A refusal, as a sixth star, is said here, never thrown at the page; it
+    // answers the project as saved, or nothing where the server did not take
+    // the change.
+    change: (files: SelectionChange[]) => say(mutation.mutateAsync(files)),
     saving: mutation.isPending,
   };
 }
@@ -408,12 +411,16 @@ export function useProjectFiles(work: Project) {
     add: (files: File[]) => said(localImport.addToProject(work.id, files, work.fileCount)),
     // Whether it read; asked again while it reads, it answers the same.
     retry: (key: string) => localImport.retry(key, work.id),
-    // Whether the file was taken out. Skipping the last file deleted the
-    // project (useAfterSkip).
+    // Whether the file was taken out: "deleted" when it was the last and
+    // the project went with it (useAfterSkip), so that the page says
+    // nothing of skipping (#952); false when refused.
     skip: (fileId: string, key = "") =>
-      said(localImport.skip(work.id, fileId, key).then((left) => (afterSkip(left), true))).then(
-        (done) => done === true,
-      ),
+      said(
+        localImport.skip(work.id, fileId, key).then((left) => {
+          afterSkip(left);
+          return left ? ("skipped" as const) : ("deleted" as const);
+        }),
+      ).then((done) => done ?? false),
     rechoose: (files: File[]) => localImport.rechoose(work, files),
   };
 }
@@ -506,8 +513,10 @@ export const ASSISTANT_TIMEOUT = 30_000;
  * chat), so it outlasts the panel: the reply lands there even if the member
  * turned to 分镜 meanwhile. One at a time: while the reply is awaited
  * (awaitingReply) another sentence is not sent. A reply not there in 30
- * seconds is given up for 搜索超时; a request that fails leaves 这次没查到
- * (the page cannot tell a search from a question before the reply). Either
+ * seconds is given up for 搜索超时; one the server answers 503, VideoCut or
+ * the assistant's model out of reach, leaves 搜索暂不可用 (#952 P2-2, PRD
+ * A.5); any other failure leaves 这次没查到 (the page cannot tell a search
+ * from a question before the reply). Either
  * way the conversation says so, then send throws, so the sentence is never
  * left waiting.
  *
@@ -531,8 +540,17 @@ export function useAssistant(workId: string) {
         searched(reply);
         return reply;
       } catch (error) {
-        add({ from: "assistant", failed: given.signal.aborted ? messages.chat.timeout : messages.chat.failed });
-        searched({ failed: given.signal.aborted ? "timeout" : "error" });
+        const down = error instanceof APIError && error.status === 503;
+        add({
+          from: "assistant",
+          failed: given.signal.aborted
+            ? messages.chat.timeout
+            : down
+              ? messages.chat.searchUnavailable
+              : messages.chat.failed,
+        });
+        // The page's events say a 503 apart too (#980 review).
+        searched({ failed: given.signal.aborted ? "timeout" : down ? "unavailable" : "error" });
         throw error;
       } finally {
         clearTimeout(timer);

@@ -226,7 +226,7 @@
     parameters:
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
       - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
-      - { name: name, in: query, required: true, description: "The file's name, for the song's title.", schema: { type: string, minLength: 1, maxLength: 255 } }
+      - { name: name, in: query, required: true, description: "The file's name; the song's title is the name without its extension (.mp3, .m4a or .wav; .flac too, which the page does not offer until #952 D-3 is decided).", schema: { type: string, minLength: 1, maxLength: 255 } }
     requestBody:
       required: true
       content:

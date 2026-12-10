@@ -30,13 +30,16 @@ import type {
 } from "../../api.generated";
 import { daysName } from "../lib/days";
 
-// FakeError is an answer other than success: its status and error code.
+// FakeError is an answer other than success: its status and error code,
+// and the message the server writes, which is the code where the page has
+// its own words for it; edit_refused's is the reason to show.
 export class FakeError extends Error {
   constructor(
     readonly status: 400 | 403 | 404 | 409 | 422 | 503,
     readonly code: string,
+    message = code,
   ) {
-    super(code);
+    super(message);
   }
 }
 
@@ -1161,6 +1164,14 @@ export class VenusFake {
         const asset = stored.assets.find((a) => a.assetId === edit.assetId && a.analysis === "done");
         if (!asset) throw new FakeError(422, "edit_refused");
         const shot = at(edit.slot);
+        // The video's middle in another shot is refused, as the server
+        // refuses the beat a place takes (domain.VenusBeatInFilm); the
+        // slot's own moves to the middle.
+        const middle = (asset.duration ?? 0) / 2;
+        const taken = (s: (typeof shots)[number]) => s.assetId === edit.assetId && s.from <= middle && middle <= s.to;
+        if (shots.some((s) => s.slot !== edit.slot && taken(s))) {
+          throw new FakeError(422, "edit_refused", "这段素材已经在成片里了");
+        }
         // The beat taken out leads the slot's candidates, as with replace (PRD 3.1).
         const { beat, assetId, from, to, fitted } = shot;
         stored.replaced = new Map(stored.replaced);

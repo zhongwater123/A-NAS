@@ -78,12 +78,13 @@ describe("the film page's shared state", () => {
     act(() => {
       sent = panel.result.current.send({ text: "找一段海" });
     });
-    // The panel is gone before the answer: the failure is still told in the conversation.
+    // The panel is gone before the answer: the failure is still told in the
+    // conversation, a 503 as 搜索暂不可用 (#952 P2-2).
     panel.unmount();
     await act(() => expect(sent).rejects.toBeInstanceOf(Error));
     expect(store.get().chat).toEqual([
       { from: "member", text: "找一段海" },
-      { from: "assistant", failed: messages.chat.failed },
+      { from: "assistant", failed: messages.chat.searchUnavailable },
     ]);
   });
 

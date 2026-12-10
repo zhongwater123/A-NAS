@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import type { Project } from "../../api/client";
 import { useGenerate, useUploadingHere } from "../../app/features";
 import { toldList } from "../../app/told";
+import { failureReason } from "../../lib/words";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
 import styles from "./making.module.css";
@@ -156,7 +157,9 @@ const { tell } = toldList("videocut-told");
 
 /**
  * 生成失败 (M5-3): retry the same inputs or go back to prepare to edit them.
- * After three failures the page also says to contact us (PRD A.3).
+ * After three failures the page also says to contact us (PRD A.3). A
+ * service_down because DeepSeek refused VNAS's key says so as its reason,
+ * and that an administrator checks it (#952 P0-9, b).
  */
 export function MakingFailed({ work }: { work: Project }) {
   const toast = useToast();
@@ -168,7 +171,7 @@ export function MakingFailed({ work }: { work: Project }) {
   }, [work.id, failure, toast]);
   return (
     <div className={styles.failed}>
-      {failure && <p className={styles.alert}>{messages.makingFailed(messages.failure[failure.reason])}</p>}
+      {failure && <p className={styles.alert}>{messages.makingFailed(failureReason(failure))}</p>}
       {/* What mends it, where only an administrator can (#952 P0-9). */}
       {failure?.cause && <p className={styles.cause}>{messages.failureCause[failure.cause]}</p>}
       <div className={styles.actions}>
