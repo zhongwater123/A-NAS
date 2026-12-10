@@ -117,7 +117,7 @@ func (s *Service) CreateSnapshot(ctx context.Context, actor accounts.User, space
 	if !canManageSnapshots(actor, space) {
 		return Snapshot{}, ErrForbidden
 	}
-	return s.createSnapshot(ctx, spaceID, actor.ID, name, SnapshotOriginManual)
+	return s.createSnapshot(ctx, spaceID, actor.ID, name, nil)
 }
 
 // canManageSnapshots lets the owner of a personal space, and administrators
@@ -130,7 +130,8 @@ func canManageSnapshots(actor accounts.User, space accounts.Space) bool {
 	return space.OwnerUserID == actor.ID
 }
 
-func (s *Service) createSnapshot(ctx context.Context, spaceID, actorID, name string, origin SnapshotOrigin) (Snapshot, error) {
+// A non-nil schedule is the cadence this run evaluated before admission.
+func (s *Service) createSnapshot(ctx context.Context, spaceID, actorID, name string, schedule *SnapshotSchedule) (Snapshot, error) {
 	if !validName(name) {
 		return Snapshot{}, ErrInvalidName
 	}
@@ -141,7 +142,7 @@ func (s *Service) createSnapshot(ctx context.Context, spaceID, actorID, name str
 	if exists != 0 {
 		return Snapshot{}, ErrConflict
 	}
-	snapshot := Snapshot{ID: s.randomID("snapshot"), SpaceID: spaceID, Name: name, Origin: origin, CreatedBy: actorID, CreatedAt: s.now().UTC()}
+	snapshot := Snapshot{ID: s.randomID("snapshot"), SpaceID: spaceID, Name: name, Origin: SnapshotOriginManual, CreatedBy: actorID, CreatedAt: s.now().UTC()}
 	// Until the catalog records it, the snapshot is this call's to remove:
 	// sweeps leave it alone, and any failure, a closed tab or a stopping
 	// service included, deletes it again. The catalog notes it as pending
@@ -150,16 +151,24 @@ func (s *Service) createSnapshot(ctx context.Context, spaceID, actorID, name str
 	// knows to delete. Sweeps delete no other snapshot (#269).
 	s.holdSnapshot(snapshot.ID, true)
 	note, args := "INSERT INTO pending_snapshots(id, space_id, created_at) VALUES(?,?,?)", []any{snapshot.ID, spaceID, formatTime(snapshot.CreatedAt)}
-	if origin == SnapshotOriginScheduled {
-		// A scheduled snapshot is noted only while its schedule is there and
-		// on, in the one statement. The schedules were read before the
-		// snapshots of the spaces ahead of this one were taken; a schedule
-		// switched off since is not run, and one deleted with its account
-		// (RemoveAccount) either finds this note, held, and comes back for
-		// the snapshot, or left no schedule for this statement to find.
+	if schedule != nil {
+		snapshot.Origin = SnapshotOriginScheduled
+		minute := schedule.minuteOfDay
+		if schedule.Frequency == FrequencyHourly {
+			minute %= 60
+		}
+		// The scheduled list was read before taking earlier snapshots. Admit
+		// only its still-enabled cadence, in the same statement as the pending
+		// note. Retention settings do not change the cadence. A changed cadence
+		// is evaluated on the next usual pass. When an account is removed, it
+		// either finds this held note or leaves no schedule to admit.
 		note = `INSERT INTO pending_snapshots(id, space_id, created_at)
-SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM snapshot_schedules WHERE space_id = ? AND enabled = 1)`
-		args = append(args, spaceID)
+SELECT ?,?,? WHERE EXISTS (
+    SELECT 1 FROM snapshot_schedules
+    WHERE space_id = ? AND enabled = 1 AND frequency = ?
+      AND CASE WHEN frequency = 'hourly' THEN minute_of_day % 60 ELSE minute_of_day END = ?
+      AND (frequency <> 'weekly' OR weekday = ?))`
+		args = append(args, spaceID, schedule.Frequency, minute, schedule.Weekday)
 	}
 	result, err := s.store.db.ExecContext(ctx, note, args...)
 	var noted int64
@@ -167,7 +176,7 @@ SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM snapshot_schedules WHERE space_id = ? A
 		noted, err = result.RowsAffected()
 	}
 	if err == nil && noted == 0 {
-		err = errScheduleGone
+		err = errScheduleStale
 	}
 	if err != nil {
 		s.holdSnapshot(snapshot.ID, false)

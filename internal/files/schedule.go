@@ -466,13 +466,13 @@ VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(space_id) DO NOTHING`,
 	return nil
 }
 
-// errScheduleGone reports a schedule that was switched off or deleted after
-// RunDueSnapshots read it: nothing is taken for it and nothing recorded.
-var errScheduleGone = errors.New("the snapshot schedule is no longer on")
+// errScheduleStale reports an enumerated cadence that is no longer current
+// or enabled at admission. Its queued capture does not run or write a receipt.
+var errScheduleStale = errors.New("the queued snapshot schedule is no longer current")
 
 func (s *Service) runSchedule(ctx context.Context, spaces SpaceLookup, schedule SnapshotSchedule, now time.Time, logger *slog.Logger) error {
-	snapshot, err := s.takeScheduledSnapshot(ctx, spaces, schedule.SpaceID, now)
-	if errors.Is(err, errScheduleGone) {
+	snapshot, err := s.takeScheduledSnapshot(ctx, spaces, schedule, now)
+	if errors.Is(err, errScheduleStale) {
 		return nil
 	}
 	run := ScheduleRun{At: s.now().UTC(), Status: ScheduleRunSucceeded, SnapshotID: snapshot.ID}
@@ -507,8 +507,8 @@ func (s *Service) recordScheduleRun(ctx context.Context, spaceID string, run Sch
 	return err
 }
 
-func (s *Service) takeScheduledSnapshot(ctx context.Context, spaces SpaceLookup, spaceID string, now time.Time) (Snapshot, error) {
-	space, err := spaces.Space(ctx, spaceID)
+func (s *Service) takeScheduledSnapshot(ctx context.Context, spaces SpaceLookup, schedule SnapshotSchedule, now time.Time) (Snapshot, error) {
+	space, err := spaces.Space(ctx, schedule.SpaceID)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -522,10 +522,10 @@ func (s *Service) takeScheduledSnapshot(ctx context.Context, spaces SpaceLookup,
 	s.spaceRootsMu.Unlock()
 	local := now.In(s.location)
 	name := "定时快照 " + local.Format("2006-01-02 15:04")
-	snapshot, err := s.createSnapshot(ctx, space.ID, systemActor, name, SnapshotOriginScheduled)
+	snapshot, err := s.createSnapshot(ctx, space.ID, systemActor, name, &schedule)
 	if errors.Is(err, ErrConflict) {
 		// A retry within the minute of an earlier snapshot.
-		snapshot, err = s.createSnapshot(ctx, space.ID, systemActor, name+local.Format(":05"), SnapshotOriginScheduled)
+		snapshot, err = s.createSnapshot(ctx, space.ID, systemActor, name+local.Format(":05"), &schedule)
 	}
 	return snapshot, err
 }
