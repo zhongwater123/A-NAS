@@ -112,7 +112,7 @@ func TestWriteUploadKeepsCapacityCheckBeforeWriting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			s := &Service{volumeRoot: dir}
-			if tc.want == ErrVolumeUnavailable {
+			if errors.Is(tc.want, ErrVolumeUnavailable) {
 				s.volumeRoot = filepath.Join(dir, "missing")
 			} else {
 				admitted, err := capacity.Admits(dir, 2)
