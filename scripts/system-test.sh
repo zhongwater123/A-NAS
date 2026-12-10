@@ -1318,6 +1318,100 @@ check "SMB reports exactly zero available bytes below the reserve" smb_below_res
 check "administrator reads Shared over SMB" quiet smb owner Shared "get shared.txt /tmp/shared-smb.txt"
 check "SMB read of Shared returns the Web upload" cmp -s /tmp/shared.txt /tmp/shared-smb.txt
 
+# Carry the same resumed LAN upload through encrypted SMB and back to Web.
+resumed_smb_folder="cd 续传; cd 2026"
+resumed_web_name=resumable-renamed.bin
+check "Alice reads the resumed LAN upload over encrypted SMB" \
+  quiet smb alice alice "$resumed_smb_folder; get resumable.bin /tmp/resumable-smb.bin"
+check "SMB returns the exact resumed LAN upload" cmp -s /tmp/resumable.bin /tmp/resumable-smb.bin
+
+# An equal-sized replacement rules out a metadata-only check.
+python3 - /tmp/resumable.bin /tmp/resumable-replacement.bin <<'PY'
+import sys
+from pathlib import Path
+
+data = bytearray(Path(sys.argv[1]).read_bytes())
+data[0] ^= 0xff
+Path(sys.argv[2]).write_bytes(data)
+PY
+resumed_original_hash=$(sha256sum /tmp/resumable.bin | cut -d' ' -f1)
+resumed_replacement_hash=$(sha256sum /tmp/resumable-replacement.bin | cut -d' ' -f1)
+check "the SMB overwrite fixture keeps the length" \
+  test "$(stat -c %s /tmp/resumable.bin)" = "$(stat -c %s /tmp/resumable-replacement.bin)"
+check "the SMB overwrite fixture changes the hash" test "$resumed_original_hash" != "$resumed_replacement_hash"
+
+# These assertions return 1 for a verified mismatch and 2 for unusable input.
+# shellcheck disable=SC2317,SC2329 # invoked through check
+resumed_entry_id() { # LISTING KIND NAME
+  local id
+  id=$(jq -er --arg kind "$2" --arg name "$3" '
+    if (.items | type) != "array" then error("expected an entry listing")
+    else [.items[] | select(.name == $name)]
+      | if length == 0 then ""
+        elif length == 1 and (.[0] | .kind == $kind and (.id | type == "string" and length > 0)) then .[0].id
+        else error("unexpected entry kind, ID or duplicate name")
+        end
+    end
+  ' <<<"$1") || return 2
+  [[ -n $id ]] || return 1
+  printf '%s\n' "$id"
+}
+# shellcheck disable=SC2317,SC2329 # invoked through check
+resumed_hash_matches() { # FILE EXPECTED_SHA256
+  local digest
+  digest=$(sha256sum "$1") || return 2
+  [[ ${digest%% *} == "$2" ]]
+}
+# shellcheck disable=SC2317,SC2329 # invoked through check
+resumed_expected_mismatch() {
+  local status=0
+  "$@" || status=$?
+  [[ $status == 1 ]]
+}
+resumed_web_level() {
+  curl -fsS --max-time 15 -b /tmp/lan.jar --get --data-urlencode "parentId=${1:-}" \
+    "$lan/api/v1/spaces/$alice_private/entries"
+}
+resumed_web_listing() {
+  local listing parent
+  listing=$(resumed_web_level) || return 2
+  parent=$(resumed_entry_id "$listing" directory 续传) || return 2
+  listing=$(resumed_web_level "$parent") || return 2
+  parent=$(resumed_entry_id "$listing" directory 2026) || return 2
+  resumed_web_level "$parent"
+}
+# shellcheck disable=SC2317,SC2329 # invoked through check
+resumed_web_read() { # LOCAL_FILE
+  local listing id
+  listing=$(resumed_web_listing) || return 2
+  id=$(resumed_entry_id "$listing" file "$resumed_web_name") || {
+    echo "Web did not resolve the renamed LAN upload" >&2; return 2;
+  }
+  resumed_expected_mismatch resumed_entry_id "$listing" file resumable.bin || {
+    echo "Web still lists the old LAN upload name or could not verify it" >&2; return 2;
+  }
+  curl -fsS --max-time 15 -b /tmp/lan.jar -o "$1" "$lan/api/v1/files/$id/content"
+}
+
+resumed_before_rename=$(resumed_web_listing || true)
+check "Web sees the original upload before SMB rename" quiet resumed_entry_id "$resumed_before_rename" file resumable.bin
+check "negative control: without SMB rename Web cannot resolve the new name" \
+  resumed_expected_mismatch resumed_entry_id "$resumed_before_rename" file "$resumed_web_name"
+check "Alice renames that LAN upload over encrypted SMB" \
+  quiet smb alice alice "$resumed_smb_folder; rename resumable.bin $resumed_web_name"
+check "Web reopens the SMB-renamed upload under its new name only" \
+  quiet resumed_web_read /tmp/resumable-before-overwrite.bin
+check "the renamed upload still has its original bytes" \
+  resumed_hash_matches /tmp/resumable-before-overwrite.bin "$resumed_original_hash"
+check "negative control: without SMB overwrite the new hash does not match" \
+  resumed_expected_mismatch resumed_hash_matches /tmp/resumable-before-overwrite.bin "$resumed_replacement_hash"
+check "Alice overwrites the renamed LAN upload over encrypted SMB" \
+  quiet smb alice alice "$resumed_smb_folder; put /tmp/resumable-replacement.bin $resumed_web_name"
+check "after SMB closes, Web resolves the new name and not the old name" \
+  quiet resumed_web_read /tmp/resumable-after-overwrite.bin
+check "Web reads the replacement bytes, not the equal-sized original" \
+  resumed_hash_matches /tmp/resumable-after-overwrite.bin "$resumed_replacement_hash"
+
 # --- One recycle bin per user for Web and SMB deletes.
 trash_id=$(curl -fsS -X DELETE -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" "$api/api/v1/files/$alice_file" | jq -r .id || true)
 check "Web delete removes the file from the space" \
@@ -1409,6 +1503,10 @@ db.commit()
 PY
 systemctl start anas-api
 for _ in $(seq 1 100); do curl -fsS "$api/healthz" >/dev/null 2>&1 && break; sleep 0.2; done
+check "after the Product Service restarts, Web resolves the SMB-renamed upload only by its new name" \
+  quiet resumed_web_read /tmp/resumable-after-restart.bin
+check "the SMB replacement hash survives the Product Service restart" \
+  resumed_hash_matches /tmp/resumable-after-restart.bin "$resumed_replacement_hash"
 # shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
 lost_record_gone() { snapshot_ids >/tmp/snapshot-ids.txt && ! grep -qx snapshot:lost /tmp/snapshot-ids.txt; }
 for _ in $(seq 1 100); do test ! -e "$orphan" && lost_record_gone && break; sleep 0.2; done

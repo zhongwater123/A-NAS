@@ -279,6 +279,7 @@ root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不
 - 产品服务账号与相册服务进不了任何空间，相册上传在专用身份下工作；
 - Docker 与 Caddy 由 apt 从软件源装上，版本与 [`packages.json`](../../deploy/upstream/packages.json) 固定的相同；没有地址池时 Docker 不启动，有了按地址池分配网络，容器代理经它返回固定版本的 Docker 引擎；
 - `anas-site.service` 配置的 Caddy 局域网入口能转发登录与上传，经入口的登录拿不到本机长期会话；
+- 同一合成文件经 LAN tus 续传后，以加密 SMB 读取、改名和等长改写，再由 LAN Web 重新查找路径并核对新版 SHA-256；产品服务重启后重查，旧名仍不存在。负对照分别验证未经改名和改写时，相应的新名称与哈希断言不会通过；
 - 活动记录为经入口的登录记下客户端地址、为本机屏幕登录记下来源；Host Agent 在正式单元的沙箱中以 `journalctl` 读到产品服务与 systemd 关于白名单单元的日志，成员读不到系统日志，白名单外的单元被拒绝（[ADR 0020](../adr/0020-read-service-logs-through-the-host-agent.md)）；
 - 重启 Host Agent 后以上行为保持；
 - 屏保视频的独立通道（[ADR 0014](../adr/0014-keep-screensaver-videos-as-system-disk-media-outside-releases.md)）：暂存只上传缺少的视频并复用旧 release 暂存过的视频；安装后的池成为当前池，release 升级保留它；共有的视频只存一份；重复安装同一个池不产生变化；切回已安装的池不需要暂存区；视频哈希不符或池 ID 与清单不符时拒绝且不留改动；
