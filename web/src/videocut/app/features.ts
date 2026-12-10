@@ -5,6 +5,7 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
+import { APIError } from "../../api/client";
 import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
 import { transferStore } from "../../transfers/store";
@@ -306,7 +307,6 @@ export function useUploadStall(workId: string): string | undefined {
  * 重新选择文件继续), and the upload with it, with the files this tab has.
  */
 export function useUpload(work: Project) {
-  const say = useSay();
   const toast = useToast();
   const uploads = useSyncExternalStore(venusUpload.subscribe, venusUpload.getSnapshot);
   const client = useQueryClient();
@@ -316,12 +316,14 @@ export function useUpload(work: Project) {
       localImport.resumeWithFiles(work, chosen, (files) =>
         observeUploadSlot(client, work.id, resumeUpload(work.id, files)),
       ),
-    onSuccess(result) {
-      if (!result) {
-        toast(messages.resumeNeedsOriginal);
-        return;
-      }
-      const { project, added, failed, skipped } = result;
+    onError(error) {
+      toast(
+        error instanceof APIError && error.code === "nothing_selected"
+          ? messages.resumeNeedsOriginal
+          : errorText(error, "videocut"),
+      );
+    },
+    onSuccess({ project, added, failed, skipped }) {
       if (added.format) toast(messages.skippedFormat(added.format));
       if (added.tooLarge) toast(messages.skippedLarge(added.tooLarge));
       if (added.overLimit) toast(messages.reachedLimit(added.overLimit));
@@ -332,7 +334,7 @@ export function useUpload(work: Project) {
   });
   return {
     state: uploads[work.id],
-    resume: (chosen: File[] = []) => say(resume.mutateAsync(chosen)),
+    resume: (chosen: File[] = []) => resume.mutate(chosen),
     resuming: resume.isPending,
   };
 }

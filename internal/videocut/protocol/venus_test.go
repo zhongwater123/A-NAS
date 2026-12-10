@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
+	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
@@ -54,6 +56,55 @@ func TestSkippingTheLastFileAnswers204(t *testing.T) {
 	}
 	if gone := send(http.MethodGet, "/projects/"+project.ID, ""); gone.Code != http.StatusNotFound {
 		t.Fatalf("GET after skipping the last = %d", gone.Code)
+	}
+}
+
+func TestResumeSelectionRequiresExplicitAttemptForLegacyProjects(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	legacyDB, err := db.Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = legacyDB.Close() })
+	now := time.Now()
+	const owner = "user:alice"
+	row := db.VenusProjectRow{
+		ID: "project:legacy", Owner: owner, Name: "Legacy", State: string(domain.VenusUploadInterrupted),
+		Settings: "{}", Reported: now, Created: now, Updated: now,
+	}
+	file := db.VenusFileRow{
+		ID: "file:a", Name: "a.mov", Size: 1000, ModifiedAt: now, Read: true, Selected: true, Analysis: "none",
+	}
+	if err := legacyDB.Update(ctx, func(tx *db.Tx) error { return tx.PutVenusProject(ctx, row, nil, []db.VenusFileRow{file}) }); err != nil {
+		t.Fatal(err)
+	}
+	store, err := app.Open(ctx, root, app.Options{Grants: noGrants{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	api := New(store, testLogger())
+	resume := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, PathPrefix+"/projects/"+row.ID+"/resume", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request = request.WithContext(accounts.WithUser(ctx, accounts.User{ID: owner, Username: "alice"}))
+		recorder := httptest.NewRecorder()
+		api.ServeHTTP(recorder, request)
+		return recorder
+	}
+	const ids = `"availableFileIds":["file:a"],"missingFileIds":[]`
+	for _, body := range []string{"{" + ids + "}", `{"uploadAttempt":null,` + ids + "}"} {
+		if answer := resume(body); answer.Code != http.StatusBadRequest {
+			t.Fatalf("resume %s = %d %s", body, answer.Code, answer.Body)
+		}
+	}
+	resumed := resume(`{"uploadAttempt":0,` + ids + "}")
+	var project domain.VenusProject
+	if resumed.Code != http.StatusOK || json.Unmarshal(resumed.Body.Bytes(), &project) != nil ||
+		project.State != domain.VenusUploading || project.UploadAttempt == 0 {
+		t.Fatalf("resume of a legacy interruption with explicit zero = %d %s", resumed.Code, resumed.Body)
 	}
 }
 

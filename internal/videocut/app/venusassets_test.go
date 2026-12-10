@@ -336,7 +336,7 @@ func TestResumeVenusReconcilesReselectedFilesWithTheSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	selection := &domain.VenusResumeFiles{
-		UploadAttempt: project.UploadAttempt, AvailableFileIDs: []string{b}, MissingFileIDs: []string{c},
+		UploadAttempt: &project.UploadAttempt, AvailableFileIDs: []string{b}, MissingFileIDs: []string{c},
 		AdditionalFiles: []domain.VenusLocalFile{localFile("extra.mov", 3)},
 	}
 	if _, err := e.store.ResumeVenusWithFiles(ctx, owner, project.ID, selection); !errors.Is(err, domain.ErrVenusUploadBusy) {
@@ -373,7 +373,7 @@ func TestResumeVenusWithOnlyUnrelatedFilesKeepsTheOriginals(t *testing.T) {
 	project := e.uploadingAs("source", "a.mov", "b.mov")
 	e.sweepAfter(app.VenusUploadTimeout + time.Second)
 	selection := &domain.VenusResumeFiles{
-		UploadAttempt: project.UploadAttempt, AvailableFileIDs: []string{},
+		UploadAttempt: &project.UploadAttempt, AvailableFileIDs: []string{},
 		MissingFileIDs:  []string{project.Files[0].ID, project.Files[1].ID},
 		AdditionalFiles: []domain.VenusLocalFile{localFile("extra.mov", 3)},
 	}
@@ -394,7 +394,7 @@ func TestResumeVenusKeepsLateUploadAndSkipsOnlyFilesStillMissing(t *testing.T) {
 	}
 	e.sweepAfter(app.VenusUploadTimeout + time.Second)
 	selection := &domain.VenusResumeFiles{
-		UploadAttempt: project.UploadAttempt, AvailableFileIDs: []string{},
+		UploadAttempt: &project.UploadAttempt, AvailableFileIDs: []string{},
 		MissingFileIDs: []string{project.Files[1].ID, project.Files[2].ID},
 	}
 	if _, err := e.give(project, 1); err != nil {
@@ -423,7 +423,7 @@ func TestOnlyOneTabCanApplyItsVenusResumeSelection(t *testing.T) {
 	results := make(chan result, 2)
 	for i, file := range project.Files {
 		selection := domain.VenusResumeFiles{
-			UploadAttempt: project.UploadAttempt, AvailableFileIDs: []string{file.ID},
+			UploadAttempt: &project.UploadAttempt, AvailableFileIDs: []string{file.ID},
 			MissingFileIDs: []string{project.Files[1-i].ID},
 		}
 		go func() {

@@ -502,6 +502,32 @@ describe("the prepare page's files", () => {
     expect(box("c.mov")).toBeDisabled();
   });
 
+  it("lets the NAS count an original that arrived after choosing to resume", async () => {
+    const project = await prepare(["a.mov", "b.mov"]);
+    fake.generate(project.id, "g");
+    fake.interrupt(project.id);
+    localImport.clear();
+
+    reading.held.add("extra.mov");
+    picked.files = [video("extra.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
+    await waitFor(() => expect(reading.waiting).toHaveLength(1));
+    fake.addVideo(project.id, "give:a", "asset:a", project.files[0].id);
+    await act(async () => {
+      for (const go of reading.waiting.splice(0)) go();
+    });
+
+    expect(await screen.findByText("1 段没找到，已跳过")).toBeInTheDocument();
+    expect(screen.queryByText("没找到要上传的原素材，请重新选择文件")).toBeNull();
+    const resumed = fake.project(project.id);
+    expect(resumed.state).toBe("uploading");
+    expect(resumed.files).toEqual([
+      expect.objectContaining({ name: "a.mov", selected: true, upload: "done", assetId: "asset:a" }),
+      expect.objectContaining({ name: "b.mov", selected: false, missingOnResume: true }),
+      expect.objectContaining({ name: "extra.mov", selected: true, upload: "none" }),
+    ]);
+  });
+
   it("keeps the original list when neither a matching nor an uploaded original is available", async () => {
     const project = await prepare(["a.mov", "b.mov"]);
     fake.generate(project.id, "g");

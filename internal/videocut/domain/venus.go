@@ -114,7 +114,7 @@ func (f VenusLocalFile) Same(name string, size int64, modifiedAt time.Time) bool
 // VenusResumeFiles is the browser's account of the selected files that had
 // not arrived when it opened the resume prompt.
 type VenusResumeFiles struct {
-	UploadAttempt    int64            `json:"uploadAttempt"`
+	UploadAttempt    *int64           `json:"uploadAttempt"`
 	AvailableFileIDs []string         `json:"availableFileIds"`
 	MissingFileIDs   []string         `json:"missingFileIds"`
 	AdditionalFiles  []VenusLocalFile `json:"additionalFiles,omitempty"`

@@ -313,13 +313,13 @@ func (s *Store) ResumeVenusWithFiles(ctx context.Context, owner, id string, sele
 // An original handed in while the chooser was open still counts and is
 // always kept. An incomplete or stale account leaves the list untouched.
 func (p *venusProject) applyResumeFiles(selection domain.VenusResumeFiles) error {
-	if selection.UploadAttempt != p.row.UploadAttempt {
-		return domain.ErrProjectState
-	}
-	if selection.AvailableFileIDs == nil || selection.MissingFileIDs == nil ||
+	if selection.UploadAttempt == nil || selection.AvailableFileIDs == nil || selection.MissingFileIDs == nil ||
 		len(selection.AvailableFileIDs)+len(selection.MissingFileIDs) > domain.MaxVenusFiles ||
 		len(selection.AdditionalFiles) > domain.MaxVenusFiles {
 		return domain.ErrInvalid
+	}
+	if *selection.UploadAttempt != p.row.UploadAttempt {
+		return domain.ErrProjectState
 	}
 	missing := make(map[string]bool, len(selection.AvailableFileIDs)+len(selection.MissingFileIDs))
 	for _, id := range selection.AvailableFileIDs {

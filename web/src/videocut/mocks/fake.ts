@@ -878,6 +878,8 @@ export class VenusFake {
   }
 
   private reconcileResume(stored: Stored, selection: VideoCutResumeFiles): VideoCutProject {
+    if (selection.uploadAttempt === undefined || selection.uploadAttempt === null)
+      throw new FakeError(400, "validation_failed");
     if (selection.uploadAttempt !== (stored.uploadAttempt ?? 0)) throw new FakeError(409, "project_state");
     const { availableFileIds, missingFileIds, additionalFiles = [] } = selection;
     if (!Array.isArray(availableFileIds) || !Array.isArray(missingFileIds)) throw new FakeError(400, "invalid_request");

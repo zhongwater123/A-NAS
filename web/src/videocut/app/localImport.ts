@@ -569,8 +569,8 @@ export function createLocalImport({
       }
       const originalKeys = new Set(project.files.map(projectFileKey));
       const extras = chosen.filter((file) => !originalKeys.has(fileKey(file)));
-      // An unrelated selection must not start a film from scratch.
-      if (availableFileIds.length === 0 && waiting.length === selected.length) return undefined;
+      // Send even when no original is available here. An outstanding video
+      // may have arrived on the NAS while the chooser was open.
 
       const { added, taken, reading } = take(extras, project.id, Math.max(0, MAX_FILES - project.fileCount), true);
       const staged = new Set(taken.map((entry) => entry.id));
