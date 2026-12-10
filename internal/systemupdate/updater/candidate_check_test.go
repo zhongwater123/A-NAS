@@ -8,9 +8,9 @@ import (
 const candidatePolicy = "apt-cache policy a-nas"
 const unreadablePackageLists = "E: The package lists could not be read"
 
-func requireCandidateFailureRecord(t *testing.T, state State, at time.Time) {
+func requireCandidateFailureRecord(t *testing.T, state State, at time.Time, by string) {
 	t.Helper()
-	want := Problem{Code: ProblemInstall, Detail: "read the candidate: exit status 100: " + unreadablePackageLists}
+	want := Problem{Code: ProblemCandidate, Detail: "read the candidate: exit status 100: " + unreadablePackageLists}
 	if state.LastCheckProblem == nil || *state.LastCheckProblem != want {
 		t.Fatalf("last check problem = %+v, want %+v", state.LastCheckProblem, want)
 	}
@@ -18,8 +18,8 @@ func requireCandidateFailureRecord(t *testing.T, state State, at time.Time) {
 		t.Fatal("candidate failure was not recorded")
 	}
 	record := state.Records[0]
-	if record.Kind != RecordCheckFailed || record.Problem == nil || *record.Problem != want || !record.At.Equal(at) {
-		t.Fatalf("record = %+v, problem = %+v; want a check failure at %s", record, record.Problem, at)
+	if record.Kind != RecordCheckFailed || record.By != by || record.Problem == nil || *record.Problem != want || !record.At.Equal(at) {
+		t.Fatalf("record = %+v, problem = %+v; want a check failure at %s by %s", record, record.Problem, at, by)
 	}
 }
 
@@ -42,7 +42,7 @@ func TestCandidateReadFailureRetriesOnNextTick(t *testing.T) {
 		state.LastCheckProblem == nil || *state.Problem != *state.LastCheckProblem || len(state.Records) != 1 {
 		t.Fatalf("candidate lookup: err=%v, phase=%s, problem=%+v, records=%+v; want one check failure", err, state.Phase, state.Problem, state.Records)
 	}
-	requireCandidateFailureRecord(t, state, firstFailure)
+	requireCandidateFailureRecord(t, state, firstFailure, "owner")
 
 	host.calls = nil
 	*now = now.Add(time.Hour)
@@ -50,7 +50,7 @@ func TestCandidateReadFailureRetriesOnNextTick(t *testing.T) {
 	if !host.ran("apt-get update") || !state.CheckedAt.Equal(*now) || state.Phase != PhaseCheckFailed || len(state.Records) != 1 {
 		t.Fatalf("next hourly tick = %+v, calls = %v; want a check without a duplicate record", state, host.calls)
 	}
-	requireCandidateFailureRecord(t, state, firstFailure)
+	requireCandidateFailureRecord(t, state, firstFailure, "owner")
 
 	delete(answers, candidatePolicy)
 	host.versions = []string{"1", "2"}
@@ -84,7 +84,7 @@ func TestCandidateReadFailureKeepsRollbackWarning(t *testing.T) {
 		state.Records[1].Problem == nil || *state.Records[1].Problem != warning {
 		t.Fatalf("rollback with failed check: err=%v, phase=%s, problem=%+v, records=%+v; want the original warning and a separate failure", err, state.Phase, state.Problem, state.Records)
 	}
-	requireCandidateFailureRecord(t, state, checked)
+	requireCandidateFailureRecord(t, state, checked, ByAutomatic)
 
 	host.calls = nil
 	*now = now.Add(time.Hour)
