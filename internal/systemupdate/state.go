@@ -71,6 +71,7 @@ const (
 	ProblemUnreachable  = "unreachable"
 	ProblemSignature    = "signature"
 	ProblemDiskSpace    = "disk_space"
+	ProblemCandidate    = "candidate"
 	ProblemDownload     = "download"
 	ProblemInstall      = "install"
 	ProblemCheck        = "check"

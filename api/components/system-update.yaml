@@ -15,7 +15,7 @@ schemas:
     properties:
       code:
         type: string
-        enum: [unreachable, signature, disk_space, download, install, check, rollback, staging, not_installed, boot]
+        enum: [unreachable, signature, disk_space, candidate, download, install, check, rollback, staging, not_installed, boot]
       detail: { type: string, description: "What apt, systemd-sysupdate or a-nas-check said; for disk_space, the bytes still missing." }
   SystemUpdateRecord:
     type: object
