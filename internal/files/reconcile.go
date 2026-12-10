@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 )
 
 // scope is the part of a space one reconciliation pass covers (#167):
@@ -216,6 +217,9 @@ func below(relative string) (from, to string) {
 // where a later pass keeps its ID; a shallow pass moves the rows below an
 // unplaced folder along with it, since it does not cover them.
 func dropMissing(ctx context.Context, q queryer, spaceID string, sc scope, known map[uint64]knownRow, seen map[uint64]struct{}) (bool, error) {
+	if sc.whole() {
+		return deleteMissing(ctx, q, known, seen)
+	}
 	var missing []knownRow
 	for inode, row := range known {
 		if _, ok := seen[inode]; !ok {
@@ -225,26 +229,59 @@ func dropMissing(ctx context.Context, q queryer, spaceID string, sc scope, known
 	sort.Slice(missing, func(i, j int) bool { return missing[i].relativePath < missing[j].relativePath })
 	wrote := false
 	for _, row := range missing {
-		switch {
-		case sc.whole():
-			if _, err := q.ExecContext(ctx, "DELETE FROM entries WHERE id = ?", row.id); err != nil {
-				return wrote, err
-			}
-		case strings.HasPrefix(row.relativePath, unplacedPrefix):
+		if strings.HasPrefix(row.relativePath, unplacedPrefix) {
 			continue
-		default:
-			if _, err := q.ExecContext(ctx, "UPDATE entries SET relative_path = ? WHERE id = ?", unplacedPath(row.id), row.id); err != nil {
+		}
+		if _, err := q.ExecContext(ctx, "UPDATE entries SET relative_path = ? WHERE id = ?", unplacedPath(row.id), row.id); err != nil {
+			return wrote, err
+		}
+		if sc.shallow && row.kind == EntryKindDirectory {
+			if err := movePrefix(ctx, q, spaceID, row.relativePath, unplacedPath(row.id)); err != nil {
 				return wrote, err
-			}
-			if sc.shallow && row.kind == EntryKindDirectory {
-				if err := movePrefix(ctx, q, spaceID, row.relativePath, unplacedPath(row.id)); err != nil {
-					return wrote, err
-				}
 			}
 		}
 		wrote = true
 	}
 	return wrote, nil
+}
+
+// deleteMissing removes active rows that scopeRows found in this space
+// but the whole scan did not see. Their primary keys are enough: both reads
+// and deletes share the scan transaction. A second predicate on space_id
+// can make SQLite rescan that space for every batch instead of using the
+// primary-key index. No paths are rewritten, so ordering is unnecessary.
+func deleteMissing(ctx context.Context, q queryer, known map[uint64]knownRow, seen map[uint64]struct{}) (bool, error) {
+	const batchSize = 500 // Below SQLite's historical 999-parameter limit.
+	var args []any
+	wrote := false
+	flush := func() error {
+		if len(args) == 0 {
+			return nil
+		}
+		_, err := q.ExecContext(ctx, "DELETE FROM entries WHERE id IN ("+sqlitedb.Placeholders(len(args))+")", args...)
+		if err != nil {
+			return err
+		}
+		wrote = true
+		args = args[:0]
+		return nil
+	}
+	for inode, row := range known {
+		if _, ok := seen[inode]; ok {
+			continue
+		}
+		if args == nil {
+			args = make([]any, 0, min(len(known), batchSize))
+		}
+		args = append(args, row.id)
+		if len(args) == batchSize {
+			if err := flush(); err != nil {
+				return wrote, err
+			}
+		}
+	}
+	err := flush()
+	return wrote, err
 }
 
 // moveBelow moves the rows below a folder whose row moved from one path to
