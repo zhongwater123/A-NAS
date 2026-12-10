@@ -2,6 +2,7 @@ import { CopyPlus, Download, History, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import type { FileEntry, Space } from "../api.generated";
+import { listEntries } from "../files/api";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace";
@@ -39,25 +40,19 @@ export function VersionsDialog({
   // onChanged reports that the folder holding the file changed.
   onChanged: () => void;
 }) {
-  const [entry, setEntry] = useState(file);
+  const [current, setCurrent] = useState<FileEntry | undefined>(file);
+  const entry = current ?? file;
   const [match, setMatch] = useState<SnapshotMatch>();
   const [error, setError] = useState("");
-  const [reload, setReload] = useState(0);
   const [replacing, setReplacing] = useState<SnapshotVersion>();
   const [replaceError, setReplaceError] = useState("");
   const [copying, setCopying] = useState<RestoreRequest>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: "success" | "danger"; text: string }>();
 
-  const listing = JSON.stringify([entry.id, reload]);
-  const [listingBefore, setListingBefore] = useState(listing);
-  if (listingBefore !== listing) {
-    setListingBefore(listing);
-    setError("");
-  }
   useEffect(() => {
     let live = true;
-    listVersions(entry.id)
+    listVersions(file.id)
       .then((found) => {
         if (live) setMatch(found);
       })
@@ -67,9 +62,10 @@ export function VersionsDialog({
     return () => {
       live = false;
     };
-  }, [entry.id, reload]);
+  }, [file.id]);
 
-  const location = [spaceLabel(space), ...folders].join(" / ");
+  const currentFolders = match ? match.path.split("/").slice(0, -1) : folders;
+  const location = [spaceLabel(space), ...currentFolders].join(" / ");
   const snapshotOf = (version: SnapshotVersion) => ({
     id: version.snapshotId,
     name: snapshotTitle({ name: version.snapshotName, origin: version.origin }),
@@ -78,7 +74,7 @@ export function VersionsDialog({
   const copy = (version: SnapshotVersion) =>
     setCopying({
       space,
-      folders,
+      folders: currentFolders,
       snapshot: snapshotOf(version),
       entry: { id: version.entryId, name: entry.name, kind: "file" },
       name: restoredName(entry.name, "file"),
@@ -97,21 +93,47 @@ export function VersionsDialog({
       );
       const sameFolder = restored.spaceId === entry.spaceId && (restored.parentId ?? "") === (entry.parentId ?? "");
       const inPlace = sameFolder && restored.name === entry.name;
-      const restoredPath = sameFolder ? `${location} / ${restored.name}` : restored.name;
-      // The receipt proves where the version landed, not whether there was a
-      // live file to trash. A numbered copy does not take over this history.
-      setNotice({
-        tone: "success",
-        text: inPlace
-          ? `已还原到 ${versionTime(replacing)} 的版本：“${restoredPath}”。`
-          : `未在原位置还原，已另存为“${restoredPath}”。`,
-      });
       setReplacing(undefined);
-      if (inPlace) {
-        setEntry(restored);
-        setReload((count) => count + 1);
-      }
+      setCurrent(undefined);
+      setMatch(undefined);
+      setError("");
       onChanged();
+
+      // A parent keeps its ID through a rename. Read the saved file's own
+      // path; if it is gone already, the receipt still confirms its name.
+      const report = (path: string) =>
+        setNotice({
+          tone: "success",
+          text: inPlace
+            ? `已还原到 ${versionTime(replacing)} 的版本：“${path}”。`
+            : `未在原位置还原，已另存为“${path}”。`,
+        });
+      report(restored.name);
+      const savedHistory = await listVersions(restored.id).catch(() => undefined);
+      if (savedHistory && restored.spaceId === space.id) {
+        report([spaceLabel(space), ...savedHistory.path.split("/")].join(" / "));
+      }
+      try {
+        // A numbered copy leaves the original name to the concurrent writer.
+        const original = inPlace
+          ? restored
+          : (await listEntries(entry.spaceId, entry.parentId)).find(
+              (item) => item.kind === "file" && item.name === entry.name,
+            );
+        if (original) {
+          const found = inPlace ? savedHistory : await listVersions(original.id);
+          if (found) {
+            setCurrent(original);
+            setMatch(found);
+          } else {
+            setError("暂时无法读取已还原文件的位置和历史版本。");
+          }
+        } else {
+          setError("原位置已没有这个文件，请关闭后从文件管理重新打开历史版本。");
+        }
+      } catch (caught) {
+        setError(`无法刷新原文件的历史版本：${messageOf(caught)}`);
+      }
     } catch (caught) {
       setReplaceError(messageOf(caught));
     } finally {
@@ -137,9 +159,11 @@ export function VersionsDialog({
           <EntryIcon kind="file" />
           <div>
             <strong title={entry.name}>{entry.name}</strong>
-            <small title={location}>
-              {location} · 现在 {formatBytes(entry.sizeBytes)}，修改于 {formatDateTime(entry.modifiedAt)}
-            </small>
+            {current && (
+              <small title={location}>
+                {location} · 现在 {formatBytes(entry.sizeBytes)}，修改于 {formatDateTime(entry.modifiedAt)}
+              </small>
+            )}
           </div>
         </div>
         {notice &&

@@ -7,7 +7,7 @@ import { FilePanel } from "../files/FilePanel";
 import { SharesProvider } from "../shares/SharesProvider";
 import { backupHandlers, restores } from "../test/handlers/backup";
 import { filesHandlers, folder, sharedSpace } from "../test/handlers/files";
-import { http, server } from "../test/server";
+import { apiError, http, server } from "../test/server";
 import { fixToday } from "../test/today";
 import type { SnapshotMatch } from "./api";
 import { VersionsDialog } from "./VersionsDialog";
@@ -65,6 +65,117 @@ const versions = (fileId: string): SnapshotMatch => ({
 });
 
 describe("VersionsDialog", () => {
+  it.each(["renamed-folder", "edited-original", "replaced-original"] as const)(
+    "reports the committed location and the live original after %s",
+    async (change) => {
+      const inPlace = change === "renamed-folder";
+      const original = {
+        ...plan,
+        id: change === "replaced-original" ? "file:new-owner-of-name" : plan.id,
+        sizeBytes: 3072,
+        modifiedAt: hoursAgo(0),
+      };
+      const saved = {
+        ...plan,
+        id: "file:restored",
+        name: inPlace ? plan.name : "计划 (1).docx",
+        sizeBytes: 1024,
+        modifiedAt: hoursAgo(40),
+      };
+      let committed = false;
+      const restore = restores(() => {
+        committed = true;
+        return saved;
+      });
+      server.use(
+        ...filesHandlers({ entries: inPlace ? [saved] : [original, saved] }),
+        ...backupHandlers({
+          versions: (id) => {
+            if (!committed) return versions(plan.id);
+            if (id === saved.id) {
+              // There are no snapshots under a newly renamed path or the numbered copy's name.
+              return {
+                path: `${inPlace ? "归档" : "文档"}/${saved.name}`,
+                name: saved.name,
+                kind: "file",
+                inSpace: true,
+                versions: [],
+              };
+            }
+            if (id !== original.id) throw new Error("history requested for the replaced entry");
+            const match = versions(id);
+            return { ...match, versions: match.versions.map((version) => ({ ...version, current: false })) };
+          },
+        }),
+        ...restore.handlers,
+      );
+      const user = userEvent.setup();
+      render(
+        <VersionsDialog
+          file={plan}
+          space={personal}
+          folders={["文档"]}
+          onClose={() => undefined}
+          onChanged={() => undefined}
+        />,
+      );
+      const dialog = await screen.findByRole("dialog", { name: "历史版本" });
+      await user.click(await within(dialog).findByRole("button", { name: /^还原到/ }));
+      const confirm = await screen.findByRole("dialog", { name: "还原到这个版本？" });
+      await user.click(within(confirm).getByRole("button", { name: "还原" }));
+      const receipt = await within(dialog).findByRole("status");
+      if (inPlace) {
+        await waitFor(() => expect(receipt).toHaveTextContent("个人空间 / 归档 / 计划.docx"));
+      } else {
+        await waitFor(() => expect(within(dialog).queryByText("当前版本")).toBeNull());
+        expect(await within(dialog).findByText(/现在 3.0 KiB/)).toBeVisible();
+        expect(receipt).toHaveTextContent("未在原位置还原");
+        expect(receipt).toHaveTextContent("计划 (1).docx");
+      }
+    },
+  );
+
+  it("confirms a numbered copy while its location is loading and drops unverified file details", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const copied = { ...plan, id: "file:copy", name: "计划 (1).docx" };
+    const restore = restores(() => copied);
+    server.use(
+      ...restore.handlers,
+      ...filesHandlers({ entries: [] }),
+      http.get("/api/v1/files/{fileId}/versions", async ({ params, response }) => {
+        if (params.fileId === plan.id) return response(200).json(versions(plan.id));
+        await pending;
+        return response(404).json(apiError("not_found", "no such file"));
+      }),
+    );
+    const user = userEvent.setup();
+    render(
+      <VersionsDialog
+        file={plan}
+        space={personal}
+        folders={["文档"]}
+        onClose={() => undefined}
+        onChanged={() => undefined}
+      />,
+    );
+    const dialog = await screen.findByRole("dialog", { name: "历史版本" });
+    await user.click(await within(dialog).findByRole("button", { name: /^还原到/ }));
+    const confirm = await screen.findByRole("dialog", { name: "还原到这个版本？" });
+    await user.click(within(confirm).getByRole("button", { name: "还原" }));
+    try {
+      const receipt = await within(dialog).findByRole("status");
+      expect(receipt).toHaveTextContent("已另存为“计划 (1).docx”");
+      expect(within(dialog).queryByText("当前版本")).toBeNull();
+      expect(within(dialog).queryByText(/现在 2.0 KiB/)).toBeNull();
+    } finally {
+      release();
+    }
+    expect(await within(dialog).findByText(/原位置已没有这个文件/)).toBeVisible();
+    expect(within(dialog).getByRole("status")).toHaveTextContent("已另存为“计划 (1).docx”");
+  });
   it.each([
     ["an existing file is replaced", true],
     ["the original path is already empty", false],
@@ -116,7 +227,7 @@ describe("VersionsDialog", () => {
     const notice = await within(dialog).findByRole("status");
     expect(notice).not.toHaveTextContent("回收站");
     expect(notice).toHaveTextContent("已还原到");
-    expect(notice).toHaveTextContent("个人空间 / 文档 / 计划.docx");
+    await waitFor(() => expect(notice).toHaveTextContent("个人空间 / 文档 / 计划.docx"));
     expect(trashed).toEqual(stillPresent ? [plan.id] : []);
     expect(screen.queryByRole("dialog", { name: "还原到这个版本？" })).toBeNull();
     expect(restored.sent).toEqual([
@@ -129,7 +240,8 @@ describe("VersionsDialog", () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
     // The list now follows the restored file, which holds the older version.
     await waitFor(() => expect(asked).toEqual([plan.id, "file:plan-restored"]));
-    expect(await within(before).findByText("当前版本")).toBeTruthy();
+    const refreshed = await within(dialog).findByRole("list", { name: "版本" });
+    expect(within(within(refreshed).getAllByRole("listitem")[1]).getByText("当前版本")).toBeTruthy();
   });
 
   it.each([
@@ -139,7 +251,12 @@ describe("VersionsDialog", () => {
       parentId: plan.parentId,
       prefix: "个人空间 / 文档 / ",
     },
-    { scenario: "the same name in an unverified folder", copyName: plan.name, parentId: "file:unknown", prefix: "" },
+    {
+      scenario: "the same name in a different folder",
+      copyName: plan.name,
+      parentId: "file:archive",
+      prefix: "个人空间 / 归档 / ",
+    },
   ])("reports $scenario and keeps the original file's history", async ({ copyName, parentId, prefix }) => {
     const asked: string[] = [];
     const restored = restores(() => ({
@@ -151,9 +268,18 @@ describe("VersionsDialog", () => {
       modifiedAt: hoursAgo(40),
     }));
     server.use(
+      ...filesHandlers({ entries: [plan] }),
       ...backupHandlers({
         versions: (fileId) => {
           asked.push(fileId);
+          if (fileId === "file:plan-copy")
+            return {
+              path: `${parentId === plan.parentId ? "文档" : "归档"}/${copyName}`,
+              name: copyName,
+              kind: "file",
+              inSpace: true,
+              versions: [],
+            };
           return versions(fileId);
         },
       }),
@@ -173,20 +299,22 @@ describe("VersionsDialog", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "历史版本" });
     const list = await within(dialog).findByRole("list", { name: "版本" });
-    const [now, before] = within(list).getAllByRole("listitem");
+    const [, before] = within(list).getAllByRole("listitem");
     await user.click(within(before).getByRole("button", { name: /^还原到/ }));
     const confirm = await screen.findByRole("dialog", { name: "还原到这个版本？" });
     await user.click(within(confirm).getByRole("button", { name: "还原" }));
 
     const notice = await within(dialog).findByRole("status");
     expect(notice).toHaveTextContent("未在原位置还原");
-    expect(notice).toHaveTextContent(`已另存为“${prefix}${copyName}”`);
+    await waitFor(() => expect(notice).toHaveTextContent(`已另存为“${prefix}${copyName}”`));
     expect(notice).not.toHaveTextContent("回收站");
     expect(screen.queryByRole("dialog", { name: "还原到这个版本？" })).toBeNull();
     expect(within(dialog).getByText(plan.name, { exact: true })).toBeInTheDocument();
-    expect(within(now).getByText("当前版本")).toBeTruthy();
-    expect(within(before).getByRole("link", { name: /下载/ })).toHaveAttribute("download", plan.name);
-    expect(asked).toEqual([plan.id]);
+    const refreshed = await within(dialog).findByRole("list", { name: "版本" });
+    const [currentRow, previousRow] = within(refreshed).getAllByRole("listitem");
+    expect(within(currentRow).getByText("当前版本")).toBeTruthy();
+    expect(within(previousRow).getByRole("link", { name: /下载/ })).toHaveAttribute("download", plan.name);
+    expect(asked).toEqual([plan.id, "file:plan-copy", plan.id]);
     expect(onChanged).toHaveBeenCalledTimes(1);
     expect(restored.sent).toEqual([
       {
@@ -209,7 +337,12 @@ describe("VersionsDialog", () => {
         entries: [docs, plan, outside],
         onList: (spaceId, parentId) => requested.push([spaceId, parentId]),
       }),
-      ...backupHandlers({ versions }),
+      ...backupHandlers({
+        versions: (id) =>
+          id === copied.id
+            ? { path: `文档/${copied.name}`, name: copied.name, kind: "file", inSpace: true, versions: [] }
+            : versions(id),
+      }),
       ...restored.handlers,
       http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
       http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
@@ -256,7 +389,7 @@ describe("VersionsDialog", () => {
         body: { parentId: docs.id, name: plan.name, replace: true },
       },
     ]);
-    expect(notice).toHaveTextContent("已另存为“个人空间 / 文档 / 计划 (1).docx”");
+    await waitFor(() => expect(notice).toHaveTextContent("已另存为“个人空间 / 文档 / 计划 (1).docx”"));
     expect(notice).not.toHaveTextContent(outside.name);
   });
 
