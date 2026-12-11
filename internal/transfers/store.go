@@ -33,9 +33,15 @@ func openStore(path string) (*store, error) {
 
 func (s *store) close() error { return s.db.Close() }
 
-const transferColumns = `id, direction, kind, name, location, entries, total_bytes, transferred_bytes, state,
-error_code, error_message, batch, relative_path, last_modified, entry_id, saved_name, replaced, skipped,
-created_at, updated_at, finished_at`
+const (
+	transferIdentity = `id, direction, kind, name, location, `
+	transferStatus   = `, total_bytes, transferred_bytes, state, error_code, error_message, batch, relative_path,
+last_modified, entry_id, saved_name, replaced, skipped, created_at, updated_at, finished_at`
+	transferColumns = transferIdentity + `entries` + transferStatus
+	// The polling response never uses the archive's selected entry IDs.
+	// Keep the column position for scanTransfer without loading the payload.
+	transferListColumns = transferIdentity + `NULL AS entries` + transferStatus
+)
 
 func (s *store) save(ctx context.Context, ownerID string, t Transfer) error {
 	return saveTransfer(ctx, s.db, ownerID, t)
@@ -87,9 +93,9 @@ func (s *store) get(ctx context.Context, ownerID, id string) (Transfer, error) {
 // newest first.
 func (s *store) list(ctx context.Context, ownerID string, finishedLimit int) ([]Transfer, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT `+transferColumns+` FROM transfers WHERE owner_id = ?1 AND finished_at = ''
+SELECT `+transferListColumns+` FROM transfers WHERE owner_id = ?1 AND finished_at = ''
 UNION ALL
-SELECT * FROM (SELECT `+transferColumns+` FROM transfers WHERE owner_id = ?1 AND finished_at <> '' ORDER BY finished_at DESC LIMIT ?2)
+SELECT * FROM (SELECT `+transferListColumns+` FROM transfers WHERE owner_id = ?1 AND finished_at <> '' ORDER BY finished_at DESC LIMIT ?2)
 ORDER BY created_at DESC`, ownerID, finishedLimit)
 	if err != nil {
 		return nil, err
@@ -174,7 +180,8 @@ type rowScanner interface{ Scan(...any) error }
 
 func scanTransfer(row rowScanner) (Transfer, error) {
 	var t Transfer
-	var location, entries, code, message, created, updated, finished string
+	var location, code, message, created, updated, finished string
+	var entries sql.NullString
 	if err := row.Scan(&t.ID, &t.Direction, &t.Kind, &t.Name, &location, &entries, &t.TotalBytes, &t.TransferredBytes, &t.State,
 		&code, &message, &t.Batch, &t.RelativePath, &t.LastModified, &t.EntryID, &t.SavedName, &t.Replaced, &t.Skipped,
 		&created, &updated, &finished); err != nil {
@@ -183,8 +190,10 @@ func scanTransfer(row rowScanner) (Transfer, error) {
 	if err := json.Unmarshal([]byte(location), &t.Location); err != nil {
 		return Transfer{}, err
 	}
-	if err := json.Unmarshal([]byte(entries), &t.entries); err != nil {
-		return Transfer{}, err
+	if entries.Valid {
+		if err := json.Unmarshal([]byte(entries.String), &t.entries); err != nil {
+			return Transfer{}, err
+		}
 	}
 	if code != "" {
 		t.Error = &Failure{Code: code, Message: message}

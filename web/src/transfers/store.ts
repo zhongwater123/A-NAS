@@ -1,7 +1,9 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import { type DetailedError, Upload } from "tus-js-client";
 
 import { APIError, csrfHeader, passWriteGate, sessionEnded } from "../api/client";
+import { today } from "../lib/time";
 import {
   cancelTransfer,
   clearFinishedTransfers,
@@ -254,6 +256,7 @@ export class TransferStore {
   // destination took whose follow-up failed (refuse).
   private redos = new Map<string, () => void>();
   private pollTimer?: ReturnType<typeof setTimeout>;
+  private lastListDay?: string;
   private emitTimer?: ReturnType<typeof setTimeout>;
   private holdTimers = new Map<Hold, ReturnType<typeof setInterval>>();
   private listening = false;
@@ -304,6 +307,7 @@ export class TransferStore {
     this.holdTimers.clear();
     clearTimeout(this.pollTimer);
     this.pollTimer = undefined;
+    this.lastListDay = undefined;
     this.userID = undefined;
     this.set({ uploads: [], batches: [], external: [], server: [], holds: [], rates: noRates, loaded: false });
   }
@@ -680,7 +684,14 @@ export class TransferStore {
     try {
       const server = await listTransfers();
       this.countServer(server);
-      this.set({ server, loaded: true });
+      // The same history comes back as new JSON objects on each poll.
+      const next = replaceEqualDeep(this.snapshot.server, server);
+      // Even unchanged records move from "today" to "yesterday" at midnight.
+      const day = today();
+      const dayChanged = day !== this.lastListDay;
+      this.lastListDay = day;
+      if (next !== this.snapshot.server || dayChanged || !this.snapshot.loaded)
+        this.set({ server: next, loaded: true });
       this.measure();
     } catch {
       // A failed poll keeps what is shown; the next one tries again.

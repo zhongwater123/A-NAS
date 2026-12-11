@@ -400,7 +400,10 @@ func TestDownloadOfAFolderIsAZIPArchive(t *testing.T) {
 	if err != nil || download.Kind != KindArchive || download.Name != "相册.zip" || download.TotalBytes != 6 {
 		t.Fatalf("CreateDownload(folder) = %#v, %v", download, err)
 	}
-	_ = unreadable
+	listed, err := f.service.List(f.ctx, f.alice)
+	if err != nil || len(listed) != 1 || listed[0].ID != download.ID || listed[0].ContentURL != download.ContentURL || listed[0].State != StatePending {
+		t.Fatalf("list before archive content = %+v, %v", listed, err)
+	}
 	if err := os.Chmod(filepath.Join(f.root, "相册", "locked.bin"), 0); err != nil {
 		t.Fatal(err)
 	}
@@ -424,6 +427,9 @@ func TestDownloadOfAFolderIsAZIPArchive(t *testing.T) {
 		data, _ := io.ReadAll(reader)
 		contents[file.Name] = string(data)
 	}
+	if contents["相册/a.jpg"] != "aaaa" {
+		t.Fatalf("polling before the download lost the archive contents: %v", contents)
+	}
 	slices.Sort(names)
 	if os.Geteuid() == 0 {
 		t.Skip("root reads the unreadable file")
@@ -433,7 +439,7 @@ func TestDownloadOfAFolderIsAZIPArchive(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Fatalf("archive holds %v, want %v", names, want)
 	}
-	if contents["相册/a.jpg"] != "aaaa" || !strings.Contains(contents[skippedListName], "相册/locked.bin") {
+	if !strings.Contains(contents[skippedListName], "相册/locked.bin") {
 		t.Fatalf("archive contents = %v", contents)
 	}
 	if got := f.state(t, f.alice, download.ID); got.State != StateCompleted || got.Skipped != 1 {
