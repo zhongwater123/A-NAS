@@ -45,6 +45,7 @@
       "200": { description: Visitor mode, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkVisitor" } } } }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
   post:
@@ -60,6 +61,7 @@
       "200": { description: Visitor mode, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkVisitor" } } } }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/eink/screens/{screenId}:
