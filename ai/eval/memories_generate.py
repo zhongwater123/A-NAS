@@ -439,10 +439,17 @@ def main():
 
     report = save(generate(todo, context, client, captions, variants, on_story=save, check=args.look), done=True)
     results = report["stories"]
-    stem = os.path.splitext(args.out)[0]
-    memories_titles.blind_sheet([{**r, **r["captioned"]} for r in results], stem + "-model-vs-template.csv")
-    pair_sheet(results, stem + "-captioned-vs-structured.csv", "captioned", "structured")
+    write_sheets(results, os.path.splitext(args.out)[0], variants)
     print(json.dumps(report["summary"], ensure_ascii=False, indent=1))
+
+
+def write_sheets(results, stem, variants):
+    """The blind sheets for the variants that were generated: model against template for
+    the first of them (captioned when run), and captioned against structured when both were."""
+    shown = "captioned" if "captioned" in variants else variants[0]
+    memories_titles.blind_sheet([{**r, **r[shown]} for r in results], stem + "-model-vs-template.csv")
+    if "captioned" in variants and "structured" in variants:
+        pair_sheet(results, stem + "-captioned-vs-structured.csv", "captioned", "structured")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 from datetime import date, datetime
 
 from eval import memories_generate as gen
@@ -211,6 +212,20 @@ class GenerateTest(unittest.TestCase):
             (sheet_row,) = list(csv.DictReader(file))
         self.assertEqual({sheet_row["A"], sheet_row["B"]}, {"湖边散步（）", "湖边的长椅（）"})
 
+
+
+class SheetsTest(unittest.TestCase):
+    def test_only_the_generated_variants_are_exported(self):
+        rows = [{"user": "u", "key": "k", "structured": {"title": "甲"}}]
+        with mock.patch.object(gen.memories_titles, "blind_sheet") as blind, mock.patch.object(gen, "pair_sheet") as pair:
+            gen.write_sheets(rows, "out", ("structured",))
+        self.assertEqual(blind.call_args.args[0][0]["title"], "甲")
+        pair.assert_not_called()
+        both = [{**rows[0], "captioned": {"title": "乙"}}]
+        with mock.patch.object(gen.memories_titles, "blind_sheet") as blind, mock.patch.object(gen, "pair_sheet") as pair:
+            gen.write_sheets(both, "out", ("structured", "captioned"))
+        self.assertEqual(blind.call_args.args[0][0]["title"], "乙")
+        pair.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()
