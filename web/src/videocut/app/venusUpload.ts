@@ -311,7 +311,11 @@ export function createVenusUpload({
       return;
     }
     if (project.state === "upload_interrupted" || job.resumeKey) {
-      pause(job);
+      const checkingStall = project.state === "upload_interrupted" && Boolean(job.sent);
+      // Block new tus requests until admission, while letting an already
+      // issued request confirm more bytes if the lease was reclaimed for stall.
+      if (checkingStall) job.confirmedAt = undefined;
+      else pause(job);
       if (project.state === "upload_interrupted" && project.files.some(isUnsent)) {
         if (job.left.size === 0) {
           abandon(job);
@@ -335,7 +339,6 @@ export function createVenusUpload({
         }
         if (away && !keepingPage) leaveAttempt(job);
       } catch (error) {
-        if (isUploadBusy(error)) return;
         if (error instanceof APIError && error.code === "upload_stalled") {
           job.resumeKey = undefined;
           if (!job.state.stalled) {
@@ -344,6 +347,8 @@ export function createVenusUpload({
           }
           return;
         }
+        pause(job);
+        if (isUploadBusy(error)) return;
         if (!isPastImport(error)) throw error;
         job.resumeKey = undefined;
         if (active() && otherAttempt) abandon(job);
@@ -366,7 +371,10 @@ export function createVenusUpload({
       else await api.report(project.id, attempt, false, sent);
     } catch (error) {
       if (!(error instanceof APIError && error.code === "upload_inactive")) throw error;
-      if (active()) pause(job);
+      if (active()) {
+        if (job.sent) job.confirmedAt = undefined;
+        else pause(job);
+      }
       return;
     }
     if (!active() || Date.now() - requestedAt >= CONFIRMED_FOR) return;
