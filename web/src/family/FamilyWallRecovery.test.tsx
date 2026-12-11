@@ -287,6 +287,118 @@ describe("Family wall read and send recovery", () => {
     expect(cursors).toEqual(["", "older", ""]);
   });
 
+  it("keeps two confirmed changes when an explicitly requested older page is still outstanding", async () => {
+    const olderStarted = latch();
+    const olderReleased = latch();
+    const sendStarted = latch();
+    const sendReleased = latch();
+    const deleteStarted = latch();
+    const deleteReleased = latch();
+    const newest = letter("cmt_current", "第二条现有合成留言", "2026-12-02T10:30:00Z");
+    const cursors: string[] = [];
+    const writes: string[] = [];
+    server.use(
+      http.get("/api/v1/family/babies/{babyId}/wall", async ({ request, response }) => {
+        const cursor = cursorOf(request);
+        cursors.push(cursor);
+        if (!cursor) return response(200).json({ items: [newest, earlier], next: "server-older" });
+        olderStarted.release();
+        await olderReleased.promise;
+        return response(200).json({ items: [older] });
+      }),
+      http.post("/api/v1/family/babies/{babyId}/wall", async ({ response }) => {
+        writes.push("send");
+        sendStarted.release();
+        await sendReleased.promise;
+        return response(201).json(sent);
+      }),
+      http.delete("/api/v1/family/comments/{commentId}", async ({ params, response }) => {
+        writes.push(params.commentId);
+        deleteStarted.release();
+        await deleteReleased.promise;
+        return response(204).empty();
+      }),
+    );
+    const user = userEvent.setup();
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    try {
+      await openWall(user);
+      const row = (await letters().findByText(earlier.text)).closest("li")!;
+      await user.click(wall().getByRole("button", { name: "读取更早的留言" }));
+      await olderStarted.promise;
+      await sendWall(user, sent.text);
+      await sendStarted.promise;
+      await user.click(within(row).getByRole("button", { name: "留言操作" }));
+      await user.click(screen.getByRole("menuitem", { name: "删除留言" }));
+      await deleteStarted.promise;
+      await act(async () => {
+        sendReleased.release();
+        deleteReleased.release();
+      });
+      await waitFor(() => expect(orderedNotes()).toEqual([sent.text, newest.text]));
+      await act(async () => olderReleased.release());
+      expect(await letters().findByText(older.text)).toBeTruthy();
+      expect(orderedNotes()).toEqual([sent.text, newest.text, older.text]);
+      expect(writes).toEqual(["send", earlier.id]);
+      expect(cursors[0]).toBe("");
+      expect(cursors.slice(1)).toEqual(Array(cursors.length - 1).fill("server-older"));
+      expect(cursors.length).toBeLessThanOrEqual(4);
+    } finally {
+      olderReleased.release();
+      sendReleased.release();
+      deleteReleased.release();
+    }
+  });
+
+  it("does not let a late send or an unconfirmed retry uncover a denied wall", async () => {
+    const postStarted = latch();
+    const postReleased = latch();
+    const retryStarted = latch();
+    const retryReleased = latch();
+    let heads = 0;
+    let writes = 0;
+    server.use(
+      http.get("/api/v1/family/babies/{babyId}/wall", async ({ request, response }) => {
+        if (cursorOf(request)) return response(403).json(apiError("forbidden"));
+        if (++heads === 1) return response(200).json({ items: [earlier], next: "server-cursor" });
+        retryStarted.release();
+        await retryReleased.promise;
+        return HttpResponse.error();
+      }),
+      http.post("/api/v1/family/babies/{babyId}/wall", async ({ response }) => {
+        writes += 1;
+        postStarted.release();
+        await postReleased.promise;
+        return response(201).json(sent);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    try {
+      await openWall(user);
+      expect(await letters().findByText(earlier.text)).toBeTruthy();
+      await sendWall(user, sent.text);
+      await postStarted.promise;
+      await user.click(wall().getByRole("button", { name: "读取更早的留言" }));
+      expect(await wall().findByRole("alert")).toHaveTextContent("暂时无法读取留言");
+      expect(letters().queryByText(earlier.text)).toBeNull();
+      await user.click(wall().getByRole("button", { name: "重试读取留言" }));
+      await retryStarted.promise;
+      await act(async () => postReleased.release());
+      await waitFor(() => expect(wall().getByRole("textbox", { name: "留言" })).toHaveValue(""));
+      expect(letters().queryByText(sent.text)).toBeNull();
+      expect(letters().queryByText(earlier.text)).toBeNull();
+      await act(async () => retryReleased.release());
+      await waitFor(() => expect(wall().getByRole("button", { name: "重试读取留言" })).toBeEnabled());
+      expect(letters().queryByText(sent.text)).toBeNull();
+      expect(letters().queryByText(earlier.text)).toBeNull();
+      expect({ heads, writes }).toEqual({ heads: 2, writes: 1 });
+    } finally {
+      postReleased.release();
+      retryReleased.release();
+    }
+  });
+
   it("cancels a previous baby's read without showing those letters in the next baby's wall", async () => {
     const initial = latch();
     const release = latch();
