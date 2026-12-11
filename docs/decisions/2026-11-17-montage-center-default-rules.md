@@ -43,6 +43,8 @@
 
 - 2026-11-18 用户决定：配乐的最长时长由 15 分钟改为 8 分钟。依据是配乐分析（allin1）的峰值内存随歌长增长，约每秒 7 MiB：实测 8 分钟的歌约 4.5 GiB，15 分钟外推约 7.3 GiB，接近 8 GB 设备的预算。分步数据见配乐分析文档（`docs/architecture/montage-music.md`）的“用时与内存”一节，随 M8b 合入。
 
+- 2026-12-11 用户决定：上传持续报到但 5 分钟没有确认新字节或交来文件时，让出整台 NAS 的上传名额。见[续传规格](../specs/venus-start-prepare.md)和[上传回收设计](../architecture/venus-start-prepare.md)。
+
 ## 关联
 
 - [剪辑中心规格](../specs/videocut-center.md)、[实施方案](../architecture/videocut-center.md)

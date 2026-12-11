@@ -88,10 +88,11 @@ export const songAudioURL = (songId: string) => `/api/v1/videocut/songs/${encode
 export const updateSettings = (projectId: string, change: SettingsChange) =>
   call(client.PATCH("/api/v1/videocut/projects/{projectId}/settings", { ...project(projectId), body: change }));
 
-export const report = (projectId: string, uploadAttempt?: number, leaving = false) =>
+export const report = (projectId: string, uploadAttempt?: number, leaving = false, sent?: number) =>
   call(
     client.POST("/api/v1/videocut/projects/{projectId}/heartbeat", {
       params: { path: { projectId }, query: { uploadAttempt, leaving: leaving || undefined } },
+      body: sent === undefined ? undefined : { sent },
       keepalive: leaving,
     }),
   );
@@ -104,10 +105,16 @@ export const generate = (projectId: string, key = requestKey()) =>
     }),
   );
 
-export const resumeUpload = (projectId: string, requestKey?: string, uploadAttempt?: number, body?: ResumeFiles) =>
+export const resumeUpload = (
+  projectId: string,
+  requestKey?: string,
+  uploadAttempt?: number,
+  body?: ResumeFiles,
+  sent?: number,
+) =>
   call(
     client.POST("/api/v1/videocut/projects/{projectId}/resume", {
-      params: { path: { projectId }, query: { requestKey, uploadAttempt } },
+      params: { path: { projectId }, query: { requestKey, uploadAttempt, sent } },
       body,
     }),
   );

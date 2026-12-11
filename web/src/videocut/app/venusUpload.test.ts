@@ -117,6 +117,29 @@ function blockedResponse() {
 }
 
 describe("the desktop's Venus upload", () => {
+  it("reports confirmed bytes and waits to resume a stalled attempt until the count increases", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const firstAttempt = project.uploadAttempt ?? 0;
+    let sent = 4;
+    const album = Object.assign(fakeAlbum(), { watchSent: () => ({ total: () => sent, stop: vi.fn() }) });
+    album.held = true;
+    const calls = api();
+    const upload = venus(entries, calls, 20);
+    calls.resume.mockImplementation((id, key, attempt, selection, bytes) => {
+      if (bytes === 4) return Promise.reject(new APIError(409, "upload_stalled"));
+      return resumeUpload(id, key, attempt, selection, bytes);
+    });
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(calls.report).toHaveBeenCalledWith(project.id, project.uploadAttempt, false, 4));
+    fake.interrupt(project.id);
+    await vi.waitFor(() => expect(upload.getSnapshot()[project.id]?.stalled).toBe(true));
+    expect(fake.project(project.id).state).toBe("upload_interrupted");
+    sent = 6;
+    await vi.waitFor(() => expect(calls.report).toHaveBeenCalledWith(project.id, firstAttempt + 1, false, 6));
+    expect(upload.getSnapshot()[project.id]?.stalled).toBe(false);
+  });
+
   it("gives the videos the library has at once and uploads the rest, shot first first", async () => {
     const { project, entries } = uploading(["c3.mov", "a1.mov", "b2.mov"]);
     const album = fakeAlbum(["b2.mov"]);

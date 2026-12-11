@@ -123,6 +123,8 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpjson.WriteError(w, http.StatusConflict, "upload_busy", "another project is uploading")
 	case errors.Is(err, domain.ErrVenusUploadInactive):
 		httpjson.WriteError(w, http.StatusConflict, "upload_inactive", "the upload attempt is no longer active")
+	case errors.Is(err, domain.ErrVenusUploadStalled):
+		httpjson.WriteError(w, http.StatusConflict, "upload_stalled", "the upload stalled and gave up its slot")
 	case errors.Is(err, domain.ErrProjectState):
 		httpjson.WriteError(w, http.StatusConflict, "project_state", "the project's state does not allow this")
 	case errors.Is(err, domain.ErrSampleReadOnly):

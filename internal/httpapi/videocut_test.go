@@ -266,6 +266,8 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	grants.err = nil
 	owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g1"}`, nil, http.StatusConflict)
 	owner.do(http.MethodPost, path+"/heartbeat?uploadAttempt="+strconv.FormatInt(project.UploadAttempt, 10), "", nil, http.StatusNoContent)
+	progress := path + "/heartbeat?uploadAttempt=" + strconv.FormatInt(project.UploadAttempt, 10)
+	owner.do(http.MethodPost, progress, `{"sent":4096}`, nil, http.StatusNoContent)
 	owner.do(http.MethodPost, leaving, "", nil, http.StatusNoContent)
 	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &project)
 	if project.State != "uploading" {
