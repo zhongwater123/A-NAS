@@ -109,7 +109,14 @@
    apt-get -s --reinstall install --no-install-recommends a-nas="$version" a-nas-host="$version" a-nas-docker-policy
    ```
 
-   核对模拟结果中的产品版本、内容依赖与移除项，再用核对过的签名源和参数按通用手册实际安装。实际安装去掉 `-s`，保留 `--reinstall`，从已核对的签名仓库重装已经显示为目标版本的产品包。如果有 `a-nas-console`，来源核对、模拟和安装都加 `a-nas-console="$version"`。已缓存产物没有列出 URI 时，本次来源核对和实际安装都使用空的 APT 下载缓存目录。安装完成后：
+   核对模拟结果中的产品版本、内容依赖与移除项。如果有 `a-nas-console`，来源核对、模拟和安装都加 `a-nas-console="$version"`。已缓存产物没有列出 URI 时，用 `mktemp -d` 创建专用空目录，并在本次来源核对、模拟和实际安装中都带上 `-o Dir::Cache::archives=<该目录>`。从已核对的签名仓库执行实际安装。
+
+   ```bash
+   apt-get --reinstall install --no-install-recommends -o Dpkg::Options::=--force-confold \
+     a-nas="$version" a-nas-host="$version" a-nas-docker-policy
+   ```
+
+   安装后核对产品版本和服务体检。
 
    ```bash
    dpkg-query -W -f='${Package} ${Version}\n' a-nas a-nas-host
