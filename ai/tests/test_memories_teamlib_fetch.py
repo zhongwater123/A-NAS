@@ -32,11 +32,11 @@ def jpeg(lat=None, when="2025:08:05 10:00:00", offset=None):
     return out.getvalue()
 
 
-def live_zip():
+def live_zip(still="IMG_9.HEIC", still_bytes=b"heic bytes", mov="IMG_9.MOV"):
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as archive:
-        archive.writestr("IMG_9.HEIC", b"heic bytes")
-        archive.writestr("IMG_9.MOV", b"mov bytes")
+        archive.writestr(still, still_bytes)
+        archive.writestr(mov, b"mov bytes")
     return out.getvalue()
 
 
@@ -52,6 +52,7 @@ class FakeNas:
         self.member = False
         self.photos = {"a1": jpeg(31.0, offset="+08:00"), "a2": jpeg(None), "a3": jpeg(32.0), "a4": live_zip()}
         self.files = {"f1": jpeg(30.0), "f2": b"not media"}
+        self.paired = {}  # asset id -> the Live Photo ZIP once a MOV is paired to it later (same id, same still size)
         nas = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -122,6 +123,8 @@ class FakeNas:
                 if path == "/api/v1/photos/libraries/L7/entries" and (nas.viewing == "library" or nas.member):
                     def asset(i, name, **extra):
                         size = len(nas.photos[i])
+                        if i in nas.paired:
+                            extra = {**extra, "motion": {"kind": "live-photo", "duration": 2}}
                         return {"id": i, "libraryId": "L7", "name": name, "mediaType": "image/jpeg", "sizeBytes": size,
                                 "takenAt": "2025-08-05T10:00:00Z", **extra}
                     if query.get("directoryId") == "D1":
@@ -137,6 +140,8 @@ class FakeNas:
                     asset_id, what = path.split("/")[5], path.split("/")[6]
                     if what == "download":
                         nas.downloads.append(asset_id)
+                        if asset_id in nas.paired:
+                            return self.send(200, nas.paired[asset_id], "application/zip")
                         kind = "application/zip" if asset_id == "a4" else "image/jpeg"
                         return self.send(200, nas.photos[asset_id], kind)
                     if what == "metadata":
@@ -233,6 +238,26 @@ class TeamlibFetchTest(unittest.TestCase):
         self.run_fetch()
         self.assertEqual(self.nas.downloads, [*first, "a3"])
         self.assertEqual(len(tf.read_manifest(os.path.join(self.out, "P1", "manifest.csv"))), 5)
+
+    def test_a_rerun_fetches_a_live_photo_whose_mov_was_paired_after_the_first_copy(self):
+        self.run_fetch()
+        path = os.path.join(self.out, "P1", "manifest.csv")
+        self.assertEqual({r["relpath"]: r["kind"] for r in tf.read_manifest(path)}["IMG_1.JPG"], "photo")
+        first = list(self.nas.downloads)
+        # the MOV is uploaded later and paired to the same asset: same id, the still's size unchanged
+        self.nas.paired["a1"] = live_zip("IMG_1.JPG", self.nas.photos["a1"], "IMG_1.MOV")
+        self.run_fetch()
+        self.assertEqual(self.nas.downloads, [*first, "a1"])
+        rows = {r["relpath"]: r for r in tf.read_manifest(path)}
+        self.assertEqual([(rows[n]["kind"], rows[n]["pair"]) for n in ("IMG_1.JPG", "IMG_1.MOV")],
+                         [("live_photo", "a1"), ("live_video", "a1")])
+        self.assertEqual(len(rows), 6)
+        self.assertTrue(os.path.exists(os.path.join(self.out, "P1", "IMG_1.MOV")))
+        with open(os.path.join(self.out, "P1", "IMG_1.JPG"), "rb") as file:
+            self.assertEqual(file.read(), self.nas.photos["a1"])
+        # once both parts are here, a third run downloads nothing
+        self.run_fetch()
+        self.assertEqual(self.nas.downloads, [*first, "a1"])
 
     def test_a_rerun_moves_out_what_the_nas_no_longer_lists(self):
         self.run_fetch()

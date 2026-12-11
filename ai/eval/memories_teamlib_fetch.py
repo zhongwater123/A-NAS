@@ -12,12 +12,14 @@ one is asked for at the prompt, never taken from the command line or stored.
     python -m eval.memories_teamlib_fetch fetch --url http://<nas> --admin <name> --member <username> --person P1
     python -m eval.memories_teamlib_fetch check
 
-A rerun keeps what is already saved with the size the NAS reports, so an
+A rerun keeps what is already saved with the size the NAS reports and, for a
+Live Photo, both its still and its MOV (a MOV paired later is fetched), so an
 interrupted copy resumes. The username behind each P<n> is kept only in
 teamlib/people.json, never in the manifest, code or reports.
 """
 
 import argparse
+import collections
 import contextlib
 import csv
 import datetime
@@ -281,22 +283,31 @@ def write_manifest(path, rows):
     os.replace(part, path)
 
 
+def live_parts(item):
+    """The Live Photo parts the NAS has for an asset: still and MOV once a MOV is paired to it, which can
+    happen after the still was copied (same asset id, same still size); none for anything else."""
+    return {"live_photo", "live_video"} if (item.get("motion") or {}).get("kind") == "live-photo" else set()
+
+
 def fetch(client, user_id, person_dir, scope, log=print):
     """Saves every original the viewing shows into person_dir; returns (saved, kept) counts."""
     manifest_path = os.path.join(person_dir, "manifest.csv")
     rows = read_manifest(manifest_path)
     for r in rows:  # a manifest from before the check may hold a camera's blank time: no time
         r["exif_taken_at"] = _exif_time(r.get("exif_taken_at")) or ""
-    done ={(r["source"], r["source_id"]): r for r in rows}
+    done = collections.defaultdict(list)  # (source, asset id) -> its rows: a Live Photo has a still and a MOV
+    for r in rows:
+        done[(r["source"], r["source_id"].split("#")[0])].append(r)
     taken = {r["relpath"] for r in rows}
     _owner, items = library_items(client, user_id) if scope == "library" else space_items(client, user_id)
     items = list(items)
     saved = kept = 0
     for relpath, item in items:
         source = "library" if scope == "library" else "space"
-        old = [r for (src, sid), r in done.items() if src == source and sid.split("#")[0] == item["id"]]
+        old = done.pop((source, item["id"]), [])
         if old and all(os.path.exists(os.path.join(person_dir, r["relpath"])) for r in old) and \
-                sum(int(r["size"]) for r in old if "#" not in r["source_id"]) in (0, int(item["sizeBytes"])):
+                sum(int(r["size"]) for r in old if "#" not in r["source_id"]) in (0, int(item["sizeBytes"])) and \
+                live_parts(item) == {r["kind"] for r in old if r["kind"] in ("live_photo", "live_video")}:
             kept += 1
             continue
         for r in old:
