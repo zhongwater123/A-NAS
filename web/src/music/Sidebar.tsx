@@ -26,6 +26,9 @@ interface Props {
   query: string;
   searchRef: RefObject<HTMLInputElement | null>;
   status?: MusicStatus;
+  scanStartFailed: boolean;
+  catalogRefresh?: "reading" | "failed";
+  onRetryCatalog: () => void;
   counts: { tracks: number; albums: number; artists: number; genres: number; favorites: number };
   onPlace: (place: Place) => void;
   onQuery: (query: string) => void;
@@ -41,6 +44,9 @@ export function Sidebar({
   query,
   searchRef,
   status,
+  scanStartFailed,
+  catalogRefresh,
+  onRetryCatalog,
   counts,
   onPlace,
   onQuery,
@@ -163,7 +169,15 @@ export function Sidebar({
         </div>
       </div>
 
-      <LibraryCard status={status} onRescan={onRescan} onSources={onSources} />
+      <LibraryCard
+        status={status}
+        scanStartFailed={scanStartFailed}
+        catalogRefresh={catalogRefresh}
+        onRetryCatalog={onRetryCatalog}
+        loadedTrackCount={counts.tracks}
+        onRescan={onRescan}
+        onSources={onSources}
+      />
     </nav>
   );
 }
@@ -214,28 +228,47 @@ const phaseLabels = { listing: "正在查找音乐文件", reading: "正在读�
 
 function LibraryCard({
   status,
+  scanStartFailed,
+  catalogRefresh,
+  onRetryCatalog,
+  loadedTrackCount,
   onRescan,
   onSources,
 }: {
   status?: MusicStatus;
+  scanStartFailed: boolean;
+  catalogRefresh?: Props["catalogRefresh"];
+  onRetryCatalog: () => void;
+  loadedTrackCount: number;
   onRescan: () => void;
   onSources: () => void;
 }) {
   const scanning = status?.scan.state === "scanning";
   const scan = status?.scan;
   const share = scan && scan.total ? scan.done / scan.total : 0;
-  let title = status ? `${status.tracks.toLocaleString("zh-CN")} 首歌曲` : "正在打开音乐库";
-  let detail = "音乐库已是最新";
+  let title = status
+    ? `${loadedTrackCount.toLocaleString("zh-CN")} 首歌曲`
+    : scanStartFailed
+      ? "音乐库"
+      : "正在打开音乐库";
+  let detail = status ? "音乐库已是最新" : "等待扫描";
   if (scanning) {
     title = phaseLabels[scan!.phase ?? "listing"];
     detail = scan!.total
       ? `${scan!.done.toLocaleString("zh-CN")} / ${scan!.total.toLocaleString("zh-CN")}`
       : `已有 ${status!.tracks.toLocaleString("zh-CN")} 首`;
-  } else if (scan?.error === "volume_unavailable") detail = errorCodeText("volume_unavailable")!;
+  } else if (scanStartFailed) detail = "未能开始扫描";
+  else if (scan?.error === "volume_unavailable") detail = errorCodeText("volume_unavailable")!;
   else if (scan?.error) detail = "上次整理没有完成";
+  else if (catalogRefresh) {
+    title = `已载入 ${loadedTrackCount.toLocaleString("zh-CN")} 首歌曲`;
+    detail = catalogRefresh === "failed" ? "扫描已完成，暂未读取到最新歌曲" : "扫描已完成，正在读取歌曲";
+  }
+  const readInProgress = catalogRefresh === "reading";
+  const action = catalogRefresh ? "重试读取歌曲" : "重新扫描音乐库";
   return (
     <div
-      className={`${styles.muLibraryCard}${scanning ? ` ${styles.scanning}` : ""}${scan?.error ? ` ${styles.problem}` : ""}`}
+      className={`${styles.muLibraryCard}${scanning ? ` ${styles.scanning}` : ""}${scan?.error || scanStartFailed || catalogRefresh === "failed" ? ` ${styles.problem}` : ""}`}
       role="status"
       aria-label="音乐库状态"
     >
@@ -254,12 +287,12 @@ function LibraryCard({
       <button
         type="button"
         className={`${styles.muIconButton} ${styles.small}`}
-        aria-label="重新扫描音乐库"
-        title="重新扫描"
-        disabled={scanning}
-        onClick={onRescan}
+        aria-label={action}
+        title={action}
+        disabled={scanning || readInProgress}
+        onClick={catalogRefresh ? onRetryCatalog : onRescan}
       >
-        {scanning ? <Loader2 className={styles.spin} /> : <RefreshCw />}
+        {scanning || readInProgress ? <Loader2 className={styles.spin} /> : <RefreshCw />}
       </button>
       <button
         type="button"
