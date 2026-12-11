@@ -163,6 +163,25 @@ describe("the desktop's Venus upload", () => {
     expect(calls.give).toHaveBeenCalledTimes(1);
   });
 
+  it("releases a local job when another tab completes the project's upload", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const album = fakeAlbum();
+    album.held = true;
+    const calls = { ...api(), get: vi.fn(getProject) };
+    const upload = venus(entries, calls, 20);
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+
+    calls.get.mockResolvedValue({ ...project, state: "generating" });
+    await vi.waitFor(() => expect(upload.getSnapshot()[project.id]).toBeUndefined());
+
+    expect(album.canceled).toEqual(["a1.mov"]);
+    expect(upload.left(project.id)).toEqual([]);
+    album.letGo();
+    expect(calls.give).not.toHaveBeenCalled();
+  });
+
   it("cancels the uploads still on their way for a project found gone", async () => {
     const { project, entries } = uploading(["a1.mov", "b2.mov"]);
     const album = fakeAlbum();
