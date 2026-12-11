@@ -51,6 +51,7 @@ export function PreparePage({ work }: { work: Project }) {
             <div className={own.generate}>
               {/* Generating waits for every file to be read, and wants one selected. */}
               {allRead && chosen === 0 && <p className={own.hint}>{messages.selectAtLeastOne}</p>}
+              {uploadBlocked && <p className={own.hint}>{messages.uploadBusy}</p>}
               <ActionButton
                 className={own.primary}
                 onClick={() => void generate.start()}
@@ -58,7 +59,6 @@ export function PreparePage({ work }: { work: Project }) {
               >
                 {messages.startGenerating}
               </ActionButton>
-              {uploadBlocked && <p className={own.hint}>{messages.uploadBusy}</p>}
             </div>
           </aside>
         </div>

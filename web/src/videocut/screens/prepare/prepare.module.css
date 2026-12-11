@@ -1,8 +1,6 @@
 /* The prepare page (PRD M3, M4), as the HTML prototype's #pg-prep
    (prototype-desktop-v3.html, 用户 12-11): the import's line under the top
    bar, then the files by day and, 360 wide on the right, 设置. */
-/* 添加素材 is placed against the page, not .body: narrow, .body scrolls and
-   would take the button with it (交叉评审). */
 .prepare {
   --settings-width: 360px;
 
@@ -95,7 +93,7 @@
 }
 
 .hint {
-  margin: 0 auto 0 0;
+  margin: 0;
   color: var(--vn-danger);
   font-size: var(--vn-text-12);
 }
@@ -292,7 +290,7 @@
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
 }
 
-/* 添加素材 floats over the files' bottom right (the prototype's .fab). */
+/* In two columns, 添加素材 floats at the files' bottom right (the prototype's .fab). */
 .addFiles {
   position: absolute;
   right: calc(var(--settings-width) + var(--space-4));
@@ -509,9 +507,9 @@
 .generate {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   gap: var(--space-2);
   align-items: center;
-  justify-content: flex-end;
   margin-top: auto;
   padding: var(--space-3);
   border-top: 1px solid var(--vn-line);
@@ -520,6 +518,7 @@
 /* On ActionButton's .action, which brings the padding, font and cursor. */
 .generate .primary {
   height: 28px;
+  margin-left: auto;
   border: 0;
   border-radius: 4px;
   background: var(--vn-brand);
@@ -531,7 +530,7 @@
   opacity: 0.35;
 }
 
-/* Narrow: 设置 above the files, the page scrolling (the prototype at 719). */
+/* Narrow: 设置, files and 添加素材 each take a row in the scrolling body. */
 @container venus (max-width: 717px) {
   .body {
     grid-template-columns: minmax(0, 1fr);
@@ -542,12 +541,17 @@
   .settings {
     overflow: visible;
   }
+  .files {
+    padding-bottom: var(--space-4);
+  }
   .settings {
     grid-row: 1;
     border-left: 0;
   }
   .addFiles {
-    right: var(--space-4);
+    position: static;
+    justify-self: end;
+    margin: 0 var(--space-4) var(--space-4);
   }
 }
 
