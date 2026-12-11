@@ -169,8 +169,8 @@ describe("the start page", () => {
     expect(await screen.findByText("作品已开始生成，不能再去掉")).toBeInTheDocument();
     expect(screen.queryByText("没能去掉这段，请重试")).not.toBeInTheDocument();
     expect(await within(back).findByText("把这趟旅行的视频拖到这里")).toBeInTheDocument();
-    // Read as uploading, this tab uploads the files it has.
-    await waitFor(() => expect(startUpload).toHaveBeenCalledWith(expect.objectContaining({ id: made.id })));
+    // The tab that generated the project owns its upload.
+    expect(startUpload).not.toHaveBeenCalled();
   });
 
   it("keeps the project's list through a failed read and empties once it is generated (M2-2)", async () => {

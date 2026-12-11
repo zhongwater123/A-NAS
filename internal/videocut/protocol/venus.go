@@ -3,6 +3,7 @@ package protocol
 import (
 	"mime"
 	"net/http"
+	"strconv"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/httpjson"
@@ -100,15 +101,37 @@ func (h *handler) selectVenusFiles(w http.ResponseWriter, r *http.Request, user 
 }
 
 func (h *handler) reportVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
-	if err := h.store.ReportVenus(r.Context(), user.ID, r.PathValue("projectID")); err != nil {
+	query := r.URL.Query()
+	id := r.PathValue("projectID")
+	var progress struct {
+		Sent *int64 `json:"sent"`
+	}
+	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+		if !httpjson.Read(w, r, maxVenusBytes, &progress) {
+			return
+		}
+	}
+	var err error
+	if query.Has("uploadAttempt") || query.Has("leaving") || progress.Sent != nil {
+		attempt, parseErr := strconv.ParseInt(query.Get("uploadAttempt"), 10, 64)
+		leaving := query.Get("leaving")
+		if parseErr != nil || attempt < 1 || (leaving != "" && leaving != "true" && leaving != "false") {
+			h.fail(w, r, domain.ErrInvalid)
+			return
+		}
+		err = h.store.ReportVenusUploadProgress(r.Context(), user.ID, id, attempt, leaving == "true", progress.Sent)
+	} else {
+		err = h.store.ReportVenus(r.Context(), user.ID, id)
+	}
+	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// generateVenus is 开始生成: the planning grant the Product Service
-// registered is noted first, as generating will need it.
+// generateVenus is 开始生成. A keyed lookup can recover the original
+// admission. A new request needs the planning grant registered for it.
 func (h *handler) generateVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
 	var request struct {
 		RequestKey string `json:"requestKey"`
@@ -116,10 +139,20 @@ func (h *handler) generateVenus(w http.ResponseWriter, r *http.Request, user acc
 	if !httpjson.Read(w, r, maxVenusBytes, &request) {
 		return
 	}
+	id := r.PathValue("projectID")
+	if r.Header.Get(AssistantHeader) == assistantReplayOnly {
+		project, replay, err := h.store.ReplayVenusGenerate(r.Context(), user.ID, id, request.RequestKey)
+		if err != nil || replay {
+			h.answerVenus(w, r, project, err)
+		} else {
+			w.WriteHeader(http.StatusPreconditionRequired)
+		}
+		return
+	}
 	if !h.notePlanGrant(w, r, user) {
 		return
 	}
-	project, err := h.store.GenerateVenus(r.Context(), user.ID, r.PathValue("projectID"), request.RequestKey)
+	project, err := h.store.GenerateVenus(r.Context(), user.ID, id, request.RequestKey)
 	h.answerVenus(w, r, project, err)
 }
 
@@ -228,9 +261,43 @@ func (h *handler) prepareFailedVenus(w http.ResponseWriter, r *http.Request, use
 }
 
 func (h *handler) resumeVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var selection *domain.VenusResumeFiles
+	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+		selection = new(domain.VenusResumeFiles)
+		if !httpjson.Read(w, r, maxVenusListBytes, selection) {
+			return
+		}
+	}
+	values := r.URL.Query()
+	command := app.VenusResumeRequest{Key: values.Get("requestKey"), Selection: selection}
+	if values.Has("uploadAttempt") {
+		attempt, err := strconv.ParseInt(values.Get("uploadAttempt"), 10, 64)
+		if err != nil || attempt < 0 {
+			h.fail(w, r, domain.ErrInvalid)
+			return
+		}
+		command.ExpectedAttempt = &attempt
+	}
+	if values.Has("sent") {
+		sent, err := strconv.ParseInt(values.Get("sent"), 10, 64)
+		if err != nil || sent < 0 || command.ExpectedAttempt == nil {
+			h.fail(w, r, domain.ErrInvalid)
+			return
+		}
+		command.Sent = &sent
+	}
+	id := r.PathValue("projectID")
+	if project, replay, err := h.store.ReplayVenusResume(r.Context(), user.ID, id, command); err != nil || replay {
+		h.answerVenus(w, r, project, err)
+		return
+	}
+	if r.Header.Get(AssistantHeader) == assistantReplayOnly {
+		w.WriteHeader(http.StatusPreconditionRequired)
+		return
+	}
 	if !h.notePlanGrant(w, r, user) {
 		return
 	}
-	project, err := h.store.ResumeVenus(r.Context(), user.ID, r.PathValue("projectID"))
+	project, err := h.store.ResumeVenusRequest(r.Context(), user.ID, id, command)
 	h.answerVenus(w, r, project, err)
 }

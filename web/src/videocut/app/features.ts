@@ -25,6 +25,7 @@ import {
   listImported,
   type Project,
   prepareFailed,
+  type ResumeFiles,
   rateReply,
   resumeUpload,
   retry,
@@ -38,7 +39,14 @@ import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { heldUpload, photoAlbum } from "./album";
 import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
-import { type LocalImport, localImport, missingFiles, noneHere, useEntryOf } from "./localImport";
+import {
+  type LocalImport,
+  localImport,
+  missingFiles,
+  noneHere,
+  ResumeSelectionChanged,
+  useEntryOf,
+} from "./localImport";
 import { downloadFilm } from "./media";
 import { useNav } from "./nav";
 import { usePageLeave } from "./resources";
@@ -225,7 +233,7 @@ export function useGenerate(workId: string) {
         client,
         workId,
         preparationSettled(client, workId)
-          .then(() => generate(workId))
+          .then(() => repeatUploadAdmission((key) => generate(workId, key)))
           .then(uploadAfter),
       ),
     settingsScope(workId),
@@ -272,7 +280,7 @@ function observeUploadSlot(client: QueryClient, workId: string, request: Promise
 export function useUploadingHere(workId: string) {
   return useSyncExternalStore(venusUpload.subscribe, () => {
     const here = venusUpload.getSnapshot()[workId];
-    return Boolean(here && !here.stopped);
+    return Boolean(here && !here.stopped && !here.stalled);
   });
 }
 
@@ -298,10 +306,33 @@ export function useUploadStall(workId: string): string | undefined {
   return useSyncExternalStore(subscribeUploads, () => {
     const state = venusUpload.getSnapshot()[workId];
     if (!state || state.stopped) return undefined;
-    const held = heldUpload(venusUpload.left(workId));
+    const held = heldUpload(venusUpload.left(workId), workId);
     if (held) return messages.uploadHeld[held];
     return state.failure ? messages.uploadRetrying(state.failure) : undefined;
   });
+}
+
+async function repeatUploadAdmission(admit: (key: string) => Promise<Project>) {
+  venusUpload.watchAdmission();
+  const key = requestKey();
+  let delay = 500;
+  let awaitingOutcome = false;
+  for (;;) {
+    try {
+      return await admit(key);
+    } catch (error) {
+      // The selection may already be committed. Keep its file handles and
+      // repeat the same request until the server can establish the outcome.
+      const uncertain =
+        error instanceof APIError &&
+        (!["assistant_unavailable", "videocut_unavailable"].includes(error.code) || awaitingOutcome) &&
+        (error.status === 0 || error.status === 408 || error.status >= 500);
+      if (!uncertain) throw error;
+      awaitingOutcome = true;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 5000);
+    }
+  }
 }
 
 /**
@@ -310,14 +341,46 @@ export function useUploadStall(workId: string): string | undefined {
  * nothing for the project. resume goes on after an interruption (继续上传,
  * 重新选择文件继续), and the upload with it, with the files this tab has.
  */
-export function useUpload(workId: string) {
-  const say = useSay();
+export function useUpload(work: Project) {
+  const toast = useToast();
   const uploads = useSyncExternalStore(venusUpload.subscribe, venusUpload.getSnapshot);
   const client = useQueryClient();
-  const resume = useWorkMutation(() => observeUploadSlot(client, workId, resumeUpload(workId).then(uploadAfter)));
+  const setWork = useSetWork();
+  const resume = useMutation({
+    mutationFn: ({ chosen, confirmedMissing }: { chosen: File[]; confirmedMissing: readonly string[] }) =>
+      venusUpload.withManualResume(work.id, () =>
+        localImport.resumeWithFiles(work, chosen, confirmedMissing, (files: ResumeFiles) =>
+          observeUploadSlot(
+            client,
+            work.id,
+            repeatUploadAdmission((key) => resumeUpload(work.id, key, undefined, files)),
+          ),
+        ),
+      ),
+    onError(error) {
+      if (error instanceof ResumeSelectionChanged) {
+        toast(messages.resumeSelectionChanged);
+        return;
+      }
+      toast(
+        error instanceof APIError && error.code === "nothing_selected"
+          ? messages.resumeNeedsOriginal
+          : errorText(error, "videocut"),
+      );
+    },
+    onSuccess({ project, added, failed, skipped }) {
+      if (added.format) toast(messages.skippedFormat(added.format));
+      if (added.tooLarge) toast(messages.skippedLarge(added.tooLarge));
+      if (added.overLimit) toast(messages.reachedLimit(added.overLimit));
+      if (failed) toast(messages.resumeExtraUnreadable(failed));
+      if (skipped) toast(messages.resumeSkipped(skipped));
+      setWork(uploadAfter(project));
+    },
+  });
   return {
-    state: uploads[workId],
-    resume: () => say(resume.mutateAsync()).then(() => undefined),
+    state: uploads[work.id],
+    resumeMissing: (chosen: File[]) => localImport.resumeMissing(work, chosen),
+    resume: (chosen: File[], confirmedMissing: readonly string[] = []) => resume.mutate({ chosen, confirmedMissing }),
     resuming: resume.isPending,
   };
 }

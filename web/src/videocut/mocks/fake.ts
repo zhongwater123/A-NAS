@@ -24,6 +24,7 @@ import type {
   VideoCutProjectList,
   VideoCutProjectSong,
   VideoCutProjectSummary,
+  VideoCutResumeFiles,
   VideoCutShot,
   VideoCutSongStructure,
   VideoCutTimeline,
@@ -54,6 +55,7 @@ const MAX_PROJECTS = 999;
 const CANDIDATES = 6;
 // Two minutes without a 报到 (docs/specs/venus.md#网页报到).
 const REPORT_MS = 2 * 60 * 1000;
+const UPLOAD_REPORT_MS = 75 * 1000;
 
 export const catalog: VideoCutCatalog = {
   songs: [
@@ -179,6 +181,7 @@ interface Step {
 }
 
 interface Stored {
+  uploadAttempt?: number;
   project: VideoCutProject;
   requestKeys: Map<string, string>;
   timeline?: VideoCutTimeline;
@@ -368,6 +371,21 @@ export class VenusFake {
     return undefined;
   }
 
+  // admission is the request record of an upload admitted as its current
+  // attempt, as the server keeps it.
+  private admission(stored: Stored, prefix: string) {
+    return `${prefix}${stored.uploadAttempt ?? 0}`;
+  }
+
+  // replayed is whether requestKey already admitted this request on stored;
+  // one that admitted an earlier attempt is refused (409).
+  private replayed(stored: Stored, requestKey: string, prefix: string) {
+    const made = stored.requestKeys.get(requestKey);
+    if (!made?.startsWith(prefix)) return false;
+    if (made !== this.admission(stored, prefix)) throw new FakeError(409, "project_state");
+    return true;
+  }
+
   private inState(stored: Stored, ...states: VideoCutProject["state"][]) {
     if (!states.includes(stored.project.state)) throw new FakeError(409, "project_state");
   }
@@ -494,6 +512,7 @@ export class VenusFake {
   // startMaking is where every selected file has arrived and been analysed:
   // the film is arranged now, or once the project generating ends.
   private startMaking(stored: Stored) {
+    delete stored.project.uploadAttempt;
     const { project } = stored;
     const progress = project.progress;
     progress.uploaded = progress.files;
@@ -518,13 +537,12 @@ export class VenusFake {
     this.sweep();
   }
 
-  // sweep: two minutes without a 报到, an importing project is dropped, a
-  // pending one loses the files not read yet, and an uploading one is
-  // interrupted.
+  // Local reading expires after two minutes. An upload expires earlier.
   sweep() {
     for (const [id, stored] of this.stored) {
-      if (this.clock - stored.reportedAt < REPORT_MS) continue;
       const project = stored.project;
+      const timeout = project.state === "uploading" ? UPLOAD_REPORT_MS : REPORT_MS;
+      if (this.clock - stored.reportedAt < timeout) continue;
       switch (project.state) {
         case "importing":
           this.stored.delete(id);
@@ -611,6 +629,7 @@ export class VenusFake {
       if (known) {
         // Told again before it is read, as 继续选择 may: what was read stays.
         if (known.read && !read) continue;
+        if (known.missingOnResume && read) Object.assign(known, { missingOnResume: undefined, selected: !readFailed });
         Object.assign(known, local, { read, readFailed });
         if (readFailed) Object.assign(known, { selected: false, starred: false });
         continue;
@@ -631,7 +650,7 @@ export class VenusFake {
     project.fileCount = next.length;
     project.filesRead = next.filter((file) => file.read).length;
     if (project.state === "importing" && isRead(next)) project.state = "pending";
-    this.followSelection(project);
+    if (project.state === "importing" || project.state === "pending") this.followSelection(project);
   }
 
   // followSelection works out again what the selected files decide while
@@ -700,7 +719,8 @@ export class VenusFake {
       const file = next.find((f) => f.id === change.fileId);
       if (!file) throw new FakeError(404, "not_found");
       // A file the browser could not read is never chosen.
-      if (file.readFailed && (change.selected || change.starred)) throw new FakeError(400, "validation_failed");
+      if ((file.readFailed || file.missingOnResume) && (change.selected || change.starred))
+        throw new FakeError(400, "validation_failed");
       if (change.starred && change.selected === false) throw new FakeError(400, "validation_failed");
       if (change.selected !== undefined) file.selected = change.selected;
       if (change.starred !== undefined) file.starred = change.starred;
@@ -828,14 +848,31 @@ export class VenusFake {
     };
   }
 
-  heartbeat(id: string) {
-    this.report(this.find(id));
+  heartbeat(id: string, attempt?: number, leaving = false) {
+    this.sweep();
+    const stored = this.find(id);
+    if (attempt !== undefined && (stored.project.state !== "uploading" || stored.uploadAttempt !== attempt)) {
+      if (!leaving) throw new FakeError(409, "upload_inactive");
+      return;
+    }
+    if (leaving) {
+      this.interrupt(id);
+      return;
+    }
+    this.report(stored);
+  }
+
+  private beginUpload(stored: Stored) {
+    stored.uploadAttempt = (stored.uploadAttempt ?? 0) + 1;
+    stored.project.uploadAttempt = stored.uploadAttempt;
+    stored.project.state = "uploading";
   }
 
   generate(id: string, requestKey: string): VideoCutProject {
     const stored = this.writable(id);
-    const request = `generate:${id}`;
-    if (this.taken(requestKey, request)) return stored.project;
+    const prefix = `generate:${id}:`;
+    if (this.replayed(stored, requestKey, prefix)) return stored.project;
+    this.taken(requestKey, prefix);
     this.inState(stored, "pending");
     // Files added while pending: generating waits until they are read.
     if (!isRead(stored.project.files)) throw new FakeError(409, "files_unread");
@@ -843,9 +880,10 @@ export class VenusFake {
     if (chosen === 0) throw new FakeError(422, "nothing_selected");
     if (stored.project.settings.song?.status === "unusable") throw new FakeError(422, "song_unusable");
     if (this.hasUploadsLeft(stored.project) && this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
-    stored.requestKeys.set(requestKey, request);
     stored.recovering = false;
-    stored.project.state = "uploading";
+    if (this.hasUploadsLeft(stored.project)) this.beginUpload(stored);
+    else stored.project.state = "uploading";
+    stored.requestKeys.set(requestKey, this.admission(stored, prefix));
     const received = stored.project.files.filter((file) => file.selected && file.upload === "done");
     const skipped = received.filter((file) => file.analysis === "skipped").length;
     const analysed = received.filter((file) => file.analysis === "done").length + skipped;
@@ -867,18 +905,59 @@ export class VenusFake {
   // resume is the only way back from upload_interrupted. Files given to the
   // project while interrupted were kept: with every selected one there, it
   // goes straight on.
-  resume(id: string): VideoCutProject {
+  resume(id: string, requestKey?: string, uploadAttempt?: number, selection?: VideoCutResumeFiles): VideoCutProject {
     const stored = this.writable(id);
+    const prefix = `resume:${id}:${JSON.stringify({ uploadAttempt, selection })}:`;
+    if (requestKey) {
+      if (this.replayed(stored, requestKey, prefix)) return stored.project;
+      this.taken(requestKey, this.admission(stored, prefix));
+    }
     this.inState(stored, "upload_interrupted");
-    if (this.hasUploadsLeft(stored.project)) {
-      if (this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
-      stored.project.state = "uploading";
+    if (uploadAttempt !== undefined && uploadAttempt !== (stored.uploadAttempt ?? 0))
+      throw new FakeError(409, "project_state");
+    const next = selection ? this.reconcileResume(stored, selection) : stored.project;
+    const needsUpload = this.hasUploadsLeft(next);
+    if (needsUpload && this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
+    Object.assign(stored.project, next);
+    if (needsUpload) {
+      this.beginUpload(stored);
     } else {
       this.startMaking(stored);
     }
+    if (requestKey) stored.requestKeys.set(requestKey, this.admission(stored, prefix));
     this.report(stored);
     this.touch(stored);
     return stored.project;
+  }
+
+  private reconcileResume(stored: Stored, selection: VideoCutResumeFiles): VideoCutProject {
+    if (selection.uploadAttempt === undefined || selection.uploadAttempt === null)
+      throw new FakeError(400, "validation_failed");
+    if (selection.uploadAttempt !== (stored.uploadAttempt ?? 0)) throw new FakeError(409, "project_state");
+    const { availableFileIds, missingFileIds, additionalFiles = [] } = selection;
+    if (!Array.isArray(availableFileIds) || !Array.isArray(missingFileIds)) throw new FakeError(400, "invalid_request");
+    const ids = [...availableFileIds, ...missingFileIds];
+    if (new Set(ids).size !== ids.length || ids.length > MAX_FILES) throw new FakeError(400, "validation_failed");
+    const next = { ...stored.project, files: stored.project.files.map((file) => ({ ...file })) };
+    const accounted = new Set(ids);
+    const missing = new Set(missingFileIds);
+    for (const file of next.files.filter((file) => file.selected && !file.readFailed)) {
+      const reported = accounted.delete(file.id);
+      if (file.upload === "done") continue;
+      if (!reported) throw new FakeError(409, "project_state");
+      if (missing.has(file.id)) Object.assign(file, { selected: false, starred: false, missingOnResume: true });
+    }
+    if (accounted.size) throw new FakeError(409, "project_state");
+    if (!next.files.some((file) => file.selected)) throw new FakeError(422, "nothing_selected");
+    if (
+      additionalFiles.some(
+        (local) => !local.read || local.readFailed || next.files.some((file) => sameFile(file, local)),
+      )
+    )
+      throw new FakeError(400, "validation_failed");
+    this.putFiles({ ...stored, project: next }, additionalFiles);
+    next.progress = { ...next.progress, files: next.files.filter((file) => file.selected).length };
+    return next;
   }
 
   // fail makes a project fail at a step, as the server would; cause says

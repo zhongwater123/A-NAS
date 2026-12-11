@@ -1,13 +1,49 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../test/server";
-import { transferStore } from "../../transfers/store";
+import { type LocalUpload, transferStore } from "../../transfers/store";
 import { messages } from "../ui/messages";
-import { heldUpload, photoAlbum } from "./album";
+import { heldUpload, photoAlbum, watchConfirmedUploadBytes } from "./album";
 
 const at = "2026-11-01T00:00:00Z";
 
 describe("Venus's photo library", () => {
+  it("counts confirmed bytes ahead of Venus, retaining offsets across resume and completed transfers", () => {
+    const ahead = { key: "ahead", phase: "running", transferred: 90, confirmed: 10, target: {} } as LocalUpload;
+    const own = {
+      key: "own",
+      phase: "queued",
+      transferred: 0,
+      target: { destination: { resumeKey: "work" } },
+    } as LocalUpload;
+    const later = { key: "later", phase: "running", transferred: 100, confirmed: 100, target: {} } as LocalUpload;
+    let uploads = [ahead, own, later];
+    let changed = () => {};
+    const stop = vi.fn();
+    const count = watchConfirmedUploadBytes("work", {
+      getSnapshot: () => ({ uploads }),
+      subscribe: (listener) => {
+        changed = listener;
+        return stop;
+      },
+    });
+    expect(count.total()).toBe(10);
+    ahead.confirmed = 80;
+    changed();
+    expect(count.total()).toBe(80);
+    uploads = [own, later];
+    own.confirmed = 20;
+    changed();
+    own.confirmed = 5;
+    changed();
+    expect(count.total()).toBe(100);
+    own.confirmed = 25;
+    changed();
+    expect(count.total()).toBe(105);
+    count.stop();
+    expect(stop).toHaveBeenCalled();
+  });
+
   it("asks the member's own library which files it has, by name, size and modification time", async () => {
     let asked: { libraryId: string; files: unknown } | undefined;
     server.use(
@@ -63,6 +99,50 @@ describe("Venus's photo library", () => {
     } finally {
       vi.restoreAllMocks();
       photoAlbum.cancel([file]);
+    }
+  });
+
+  it("releases its retained tus URL after the album returns the asset", async () => {
+    let queried = false;
+    let returnAsset!: () => void;
+    const result = new Promise<void>((resolve) => {
+      returnAsset = resolve;
+    });
+    server.use(
+      http.get("/api/v1/photos/libraries", ({ response }) =>
+        response(200).json({ items: [{ id: "library:alice", kind: "private", createdAt: at }] }),
+      ),
+      http.get("/api/v1/photos/uploads/{uploadId}", async ({ params, response }) => {
+        queried = true;
+        await result;
+        return response(200).json({
+          id: params.uploadId,
+          state: "done",
+          offset: 1,
+          size: 1,
+          reused: false,
+          assetId: "photo:done",
+        });
+      }),
+    );
+    const file = new File(["a"], "a.mov", { lastModified: 1 });
+    const forgetResume = vi.fn().mockResolvedValue(undefined);
+    const upload = { key: "u-done", batch: "b-done", file, phase: "completed", transferId: "uploaded", forgetResume };
+    const real = transferStore.getSnapshot();
+    const enqueue = vi.spyOn(transferStore, "enqueue").mockReturnValue(upload.batch);
+    vi.spyOn(transferStore, "settled").mockResolvedValue(upload as never);
+    vi.spyOn(transferStore, "getSnapshot").mockImplementation(() => ({ ...real, uploads: [upload] }) as never);
+    try {
+      const [sent] = photoAlbum.upload([file], { resumeKey: "work:test", mayStart: () => true });
+      await vi.waitFor(() => expect(queried).toBe(true));
+      expect(enqueue.mock.calls[0][1].destination?.retainResumeUntilProcessed).toBe(true);
+      expect(forgetResume).not.toHaveBeenCalled();
+      returnAsset();
+      await expect(sent).resolves.toBe("photo:done");
+      expect(forgetResume).toHaveBeenCalledTimes(1);
+    } finally {
+      returnAsset();
+      vi.restoreAllMocks();
     }
   });
 

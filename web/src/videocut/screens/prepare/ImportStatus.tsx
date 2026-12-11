@@ -5,18 +5,27 @@
 // in the place of the import's progress, which is done by then: 继续上传
 // with the files this tab has, and 选择文件 for the others (PRD A.2, not a
 // banner).
+import { useState } from "react";
+
 import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
 import { useProjectFiles, useUpload } from "../../app/features";
 import { ACCEPT } from "../../lib/localRead";
-import { editable as isEditable, isUnsent, waitsForUploadSlot } from "../../lib/pages";
+import { editable as isEditable, waitsForUploadSlot } from "../../lib/pages";
+import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
 import styles from "./prepare.module.css";
 
 export function ImportStatus({ work }: { work: Project }) {
   const files = useProjectFiles(work);
-  const upload = useUpload(work.id);
+  const upload = useUpload(work);
+  const [confirmation, setConfirmation] = useState<{
+    workId: string;
+    attempt: Project["uploadAttempt"];
+    chosen: File[];
+    missing: string[];
+  }>();
   const toast = useToast();
   const total = work.fileCount;
   const read = work.filesRead;
@@ -31,21 +40,25 @@ export function ImportStatus({ work }: { work: Project }) {
   // line below asks for the files already.
   const chooseFailed = !noneHere && missing.length === 0 && failed.some((file) => !files.entryOf(file));
   // Interrupted: the selected files without a video yet, and those of them
-  // this tab has. Going on resumes the project with them, or on to
-  // generating when every one was given meanwhile; a file chosen again that
-  // the list does not have is not its own.
+  // this tab has. Originals uploaded before the interruption also count
+  // when continuing, even if this tab can no longer find their files.
   const interrupted = work.state === "upload_interrupted";
-  const unsent = work.files.filter(isUnsent);
-  const sendable = unsent.filter((file) => files.entryOf(file)).length;
-  const canGoOn = sendable > 0 || unsent.length === 0;
+  const selected = work.files.filter((file) => file.selected && !file.readFailed);
+  const unsent = selected.filter((file) => file.upload !== "done");
+  const sendable = unsent.filter((file) => {
+    const entry = files.entryOf(file);
+    return entry && entry.state !== "failed";
+  }).length;
+  const received = selected.length - unsent.length;
+  const canGoOn = sendable > 0 || (unsent.length === 0 && received > 0);
   const uploadBlocked = waitsForUploadSlot(work);
-  const resumeOff = upload.resuming || uploadBlocked;
   const needsFiles = sendable < unsent.length;
-  const goOn = upload.resume;
-  const chooseToGoOn = () =>
-    chooseFiles({ accept: ACCEPT, multiple: true }, (chosen) => {
-      if (files.rechoose(chosen).matched > 0 || canGoOn) void goOn();
-    });
+  const goOn = (chosen: File[] = []) => {
+    const missing = upload.resumeMissing(chosen);
+    if (missing.length) setConfirmation({ workId: work.id, attempt: work.uploadAttempt, chosen, missing });
+    else upload.resume(chosen);
+  };
+  const chooseToGoOn = () => chooseFiles({ accept: ACCEPT, multiple: true }, goOn);
 
   const rechoose = () =>
     chooseFiles({ accept: ACCEPT, multiple: true }, (chosen) => {
@@ -85,12 +98,22 @@ export function ImportStatus({ work }: { work: Project }) {
         <p className={styles.statusLine}>
           <span className={styles.danger}>{needsFiles ? messages.uploadNeedsFiles : messages.uploadStopped}</span>
           {needsFiles && (
-            <button type="button" className={styles.link} onClick={chooseToGoOn} disabled={resumeOff}>
+            <button
+              type="button"
+              className={styles.link}
+              onClick={chooseToGoOn}
+              disabled={upload.resuming || (uploadBlocked && received === 0)}
+            >
               {messages.chooseFiles}
             </button>
           )}
           {canGoOn && (
-            <button type="button" className={styles.link} onClick={() => void goOn()} disabled={resumeOff}>
+            <button
+              type="button"
+              className={styles.link}
+              onClick={() => void goOn()}
+              disabled={upload.resuming || (uploadBlocked && sendable > 0)}
+            >
               {messages.resumeUpload}
             </button>
           )}
@@ -150,6 +173,18 @@ export function ImportStatus({ work }: { work: Project }) {
             {messages.chooseAgainToGo}
           </button>
         </p>
+      )}
+      {interrupted && confirmation?.workId === work.id && confirmation.attempt === work.uploadAttempt && (
+        <ConfirmDialog
+          title={messages.confirmResumeTitle}
+          message={messages.confirmResumeMissing(confirmation.missing.length)}
+          confirm={messages.confirmResumeSkip}
+          onConfirm={() => {
+            setConfirmation(undefined);
+            upload.resume(confirmation.chosen, confirmation.missing);
+          }}
+          onCancel={() => setConfirmation(undefined)}
+        />
       )}
     </section>
   );
