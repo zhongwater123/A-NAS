@@ -12,7 +12,11 @@ import urllib.parse
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from PIL import Image
+try:
+    import numpy  # noqa: F401
+    from PIL import Image
+except ImportError:  # make ai-test runs on the standard library; the evaluation needs these
+    raise unittest.SkipTest("the evaluation needs NumPy and Pillow") from None
 
 from eval import memories_teamlib_fetch as tf
 

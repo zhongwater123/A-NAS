@@ -4,6 +4,12 @@ import sqlite3
 import tempfile
 import unittest
 
+try:
+    import numpy  # noqa: F401
+    import PIL  # noqa: F401
+except ImportError:  # make ai-test runs on the standard library; the evaluation needs these
+    raise unittest.SkipTest("the evaluation needs NumPy and Pillow") from None
+
 from eval import memories_yfcc_scan as scan
 
 SCHEMA = ("CREATE TABLE yfcc100m_dataset (photoid integer primary key, uid text, unickname text, datetaken text, "
