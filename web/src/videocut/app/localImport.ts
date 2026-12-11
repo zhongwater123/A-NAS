@@ -129,7 +129,7 @@ export function createLocalImport({
 }: {
   reader?: Reader;
   api?: ImportAPI;
-  run?: <T>(task: () => Promise<T>) => Promise<T>;
+  run?: <T>(task: () => Promise<T>, foreground?: () => boolean) => Promise<T>;
 } = {}) {
   let entries: Entry[] = [];
   let panel: string | undefined;
@@ -310,29 +310,35 @@ export function createLocalImport({
   // the server needs nothing.
   // It answers whether the file was read, once the server was told.
   function read(id: number, known?: Metadata): Promise<boolean> {
-    return run(async () => {
-      const entry = byId(id);
-      if (!entry || entry.state !== "waiting") return;
-      update(id, { state: "reading" });
-      if (known) {
+    return run(
+      async () => {
+        const entry = byId(id);
+        if (!entry || entry.state !== "waiting") return;
+        update(id, { state: "reading" });
+        if (known) {
+          const frame = await reader.frame(entry.file).catch(unframed(entry.file));
+          update(id, { state: "read", metadata: known, frame, told: true });
+          return;
+        }
+        let metadata: Metadata;
+        try {
+          metadata = await reader.metadata(entry.file);
+        } catch (error) {
+          // The page says only 读取失败: the console keeps why (#952).
+          console.warn(`Venus could not read ${entry.file.name}`, error);
+          update(id, { state: "failed" });
+          return;
+        }
+        // Without a frame the file still counts as read: its metadata is
+        // what the server needs.
         const frame = await reader.frame(entry.file).catch(unframed(entry.file));
-        update(id, { state: "read", metadata: known, frame, told: true });
-        return;
-      }
-      let metadata: Metadata;
-      try {
-        metadata = await reader.metadata(entry.file);
-      } catch (error) {
-        // The page says only 读取失败: the console keeps why (#952).
-        console.warn(`Venus could not read ${entry.file.name}`, error);
-        update(id, { state: "failed" });
-        return;
-      }
-      // Without a frame the file still counts as read: its metadata is
-      // what the server needs.
-      const frame = await reader.frame(entry.file).catch(unframed(entry.file));
-      update(id, { state: "read", metadata, frame });
-    }).then(async () => {
+        update(id, { state: "read", metadata, frame });
+      },
+      () => {
+        const entry = byId(id);
+        return entry !== undefined && entry.projectId === panel;
+      },
+    ).then(async () => {
       if (!byId(id)?.told) await tell(id);
       return byId(id)?.state === "read";
     });
