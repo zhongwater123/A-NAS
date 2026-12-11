@@ -158,6 +158,8 @@
     description: >-
       Only the member's existing, successfully read file can have a thumbnail. The JPEG must be at most 128 KiB
       and have no side longer than 480 pixels. The first accepted thumbnail is kept; repeating the request is safe.
+      When there is no confirmed room outside the volume's reserve, a new thumbnail is skipped (413, storage_full).
+      The rest of the import can continue.
     parameters:
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutFileID" }
@@ -306,6 +308,19 @@
         in: query
         description: "Interrupt this upload attempt when the browser leaves the page."
         schema: { type: boolean }
+    requestBody:
+      description: "Optional progress of a numbered upload. Old clients may omit the body."
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            properties:
+              sent:
+                description: Cumulative bytes acknowledged by tus for uploads this project waits for.
+                type: integer
+                format: int64
+                minimum: 0
     responses:
       "204": { description: Noted }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
@@ -368,6 +383,10 @@
         in: query
         description: "The attempt to resume for a bodyless browser request. If the request has not been admitted, a different attempt is project_state (409)."
         schema: { type: integer, minimum: 0 }
+      - name: sent
+        in: query
+        description: "Acknowledged bytes for automatic resume, with uploadAttempt. After a stalled attempt returns upload_stalled (409) until the count advances."
+        schema: { type: integer, format: int64, minimum: 0 }
     requestBody:
       content:
         application/json:

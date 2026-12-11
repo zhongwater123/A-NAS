@@ -2896,7 +2896,7 @@ export interface paths {
         get: operations["getVideoCutFileThumbnail"];
         /**
          * Save the first-frame JPEG the browser read from an imported file (M2-2)
-         * @description Only the member's existing, successfully read file can have a thumbnail. The JPEG must be at most 128 KiB and have no side longer than 480 pixels. The first accepted thumbnail is kept; repeating the request is safe.
+         * @description Only the member's existing, successfully read file can have a thumbnail. The JPEG must be at most 128 KiB and have no side longer than 480 pixels. The first accepted thumbnail is kept; repeating the request is safe. When there is no confirmed room outside the volume's reserve, a new thumbnail is skipped (413, storage_full). The rest of the import can continue.
          */
         put: operations["putVideoCutFileThumbnail"];
         post?: never;
@@ -16795,7 +16795,18 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Optional progress of a numbered upload. Old clients may omit the body. */
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: int64
+                     * @description Cumulative bytes acknowledged by tus for uploads this project waits for.
+                     */
+                    sent?: number;
+                };
+            };
+        };
         responses: {
             /** @description Noted */
             204: {
@@ -16852,6 +16863,8 @@ export interface operations {
                 requestKey?: string;
                 /** @description The attempt to resume for a bodyless browser request. If the request has not been admitted, a different attempt is project_state (409). */
                 uploadAttempt?: number;
+                /** @description Acknowledged bytes for automatic resume, with uploadAttempt. After a stalled attempt returns upload_stalled (409) until the count advances. */
+                sent?: number;
             };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];

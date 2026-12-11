@@ -794,6 +794,26 @@ describe("the prepare page's files", () => {
     expect(fake.project(project.id).files.every((file) => file.selected && !file.missingOnResume)).toBe(true);
   });
 
+  it("asks again when another local file goes missing before the member confirms", async () => {
+    const project = await prepare(["a.mov", "b.mov", "c.mov"]);
+    fake.generate(project.id, "g");
+    fake.interrupt(project.id);
+    venusUpload.stop(project.id);
+    localImport.clear();
+    localImport.rechoose(fake.project(project.id), [video("a.mov")]);
+
+    picked.files = [video("b.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "跳过缺失素材？" });
+    expect(dialog).toHaveTextContent("有 1 段素材未找到");
+    await act(async () => localImport.clear());
+    await userEvent.click(within(dialog).getByRole("button", { name: "跳过并继续" }));
+
+    expect(await screen.findByText("可续传的素材发生变化，请重新选择文件，再确认要跳过哪些素材")).toBeInTheDocument();
+    expect(fake.project(project.id).state).toBe("upload_interrupted");
+    expect(fake.project(project.id).files.every((file) => file.selected && !file.missingOnResume)).toBe(true);
+  });
+
   it("goes on with the files this tab has, or asks for the rest, after an upload was interrupted", async () => {
     const project = await prepare(["a.mov", "b.mov"]);
     fake.generate(project.id, "g");

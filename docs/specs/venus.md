@@ -156,7 +156,7 @@ PRD 和原型 `prototype-desktop-v3.html` 都不在仓库里。本规格与 PRD 
 
 ## 埋点
 
-成片页的用户侧与助手侧埋点沿用[12-04 的决定](../decisions/2026-12-02-venus-cut-page.md#12-04-的决定)。工作流埋点按 PRD 3.6 记在同一张表。
+成片页的用户侧与助手侧埋点沿用[12-04 的决定](../decisions/2026-12-02-venus-cut-page.md#12-04-的决定)。工作流埋点按 PRD 3.6 记在同一张表，见[埋点与 CSV 技术设计](../architecture/venus-cut.md#7-埋点与存档的-csv)。
 
 - **用户侧**：成片页把 PRD 3.6 里属于成片页的事件批量发给剪辑服务（`POST /projects/{id}/events`），存在剪辑服务自己的库里：页面进入与离开、镜头级操作（含撤销、重做、刷新）、搜索（点了第几个、没点就改写）、导出，以及心跳（算停留）。事件名不写死，新加功能不用改接口。不记点击坐标。
   - 事件名：`page.enter`、`page.leave`、`heartbeat`；镜头操作是 `shot.` 加契约里修改的种类（如 `shot.replace`），以及 `shot.undo`、`shot.redo`、`shot.refresh`；发给助手的每一句是 `search`（带回复种类），选中结果是 `search.pick`；`export.start`、`export.done`、`export.fail`。只记做成了的操作。导出的“第几次导出”按作品累计，网页不发，由服务端在导出 CSV 时按当时的全部事件现算，不在收到时存（第 32、33 条）。

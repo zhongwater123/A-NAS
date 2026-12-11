@@ -71,6 +71,9 @@ export interface LocalUpload {
   conflict: ConflictPolicy;
   phase: UploadPhase;
   transferred: number;
+  /** Cumulative bytes acknowledged by the tus server for this task. */
+  confirmed?: number;
+  confirmedAt?: { url: string; offset: number };
   speed: number;
   transferId?: string;
   error?: TransferFailure;
@@ -810,6 +813,24 @@ export class TransferStore {
       },
       onProgress: (sent) => {
         if (live()) this.progress(task.key, sent);
+      },
+      onAfterResponse: (request, response) => {
+        const offset = response.getHeader("Upload-Offset");
+        if (!live() || response.getStatus() < 200 || response.getStatus() >= 300 || !offset || !/^\d+$/.test(offset))
+          return;
+        const address = request.getMethod() === "POST" ? response.getHeader("Location") : request.getURL();
+        if (!address) return;
+        const url = new URL(address, new URL(request.getURL(), window.location.href)).href;
+        const received = Number(offset);
+        const current = this.find(task.key);
+        if (!current || !Number.isSafeInteger(received) || received > current.size) return;
+        const before = current.confirmedAt?.url === url ? current.confirmedAt.offset : 0;
+        if (received > before || current.confirmedAt?.url !== url) {
+          this.update(task.key, {
+            confirmed: (current.confirmed ?? 0) + Math.max(0, received - before),
+            confirmedAt: { url, offset: Math.max(before, received) },
+          });
+        }
       },
       onShouldRetry: (error) => retryable(classifyUploadError(error)),
       onError: (error) => {

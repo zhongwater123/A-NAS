@@ -3,7 +3,7 @@
 // size and modification time, and the others go to it through the desktop's
 // transfer queue (tus, resumable) as one batch, each answered with the video it became.
 import { listPhotoLibraries, matchPhotoAssets, photoDestination, waitForPhotoUpload } from "../../photos/api";
-import { type Hold, transferStore } from "../../transfers/store";
+import { type Hold, type LocalUpload, transferStore } from "../../transfers/store";
 import { messages } from "../ui/messages";
 import { type Album, UploadStopped } from "./venusUpload";
 
@@ -60,7 +60,36 @@ export function heldUpload(files: readonly File[], scope?: string): UploadHold |
   return undefined;
 }
 
+// Keep acknowledged bytes when a preceding transfer completes or leaves the
+// queue. Count each queue entry once, including a tus offset recovered by HEAD.
+export function watchConfirmedUploadBytes(
+  scope: string,
+  queue: {
+    getSnapshot(): { uploads: readonly LocalUpload[] };
+    subscribe: (listener: () => void) => () => void;
+  } = transferStore,
+) {
+  const offsets = new Map<string, number>();
+  let total = 0;
+  const collect = () => {
+    const uploads = queue.getSnapshot().uploads;
+    const last = uploads.findLastIndex((upload) => upload.target.destination?.resumeKey === scope);
+    for (let index = 0; index <= last; index += 1) {
+      const upload = uploads[index];
+      const before = offsets.get(upload.key);
+      if (before === undefined && upload.phase === "completed") continue;
+      const confirmed = upload.confirmed ?? 0;
+      if (confirmed > (before ?? 0)) total += confirmed - (before ?? 0);
+      offsets.set(upload.key, Math.max(confirmed, before ?? 0));
+    }
+  };
+  const stop = queue.subscribe(collect);
+  collect();
+  return { total: () => total, stop };
+}
+
 export const photoAlbum: Album = {
+  watchSent: watchConfirmedUploadBytes,
   async known(files) {
     if (files.length === 0) return [];
     const matches = await matchPhotoAssets(

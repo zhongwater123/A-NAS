@@ -29,6 +29,7 @@ export const prepare = {
   confirmResumeTitle: "跳过缺失素材？",
   confirmResumeMissing: (n: number) => `有 ${n} 段素材未找到。继续会取消勾选这些素材，作品将使用其余素材生成。`,
   confirmResumeSkip: "跳过并继续",
+  resumeSelectionChanged: "可续传的素材发生变化，请重新选择文件，再确认要跳过哪些素材",
   resumeNeedsOriginal: "没找到要上传的原素材，请重新选择文件",
   resumeSkipped: (n: number) => n + " 段没找到，已跳过",
   resumeExtraUnreadable: (n: number) => n + " 段新素材无法读取，未加入",

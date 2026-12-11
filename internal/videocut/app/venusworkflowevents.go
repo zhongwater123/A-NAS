@@ -121,13 +121,18 @@ func isVenusAnalysisState(state domain.VenusState) bool {
 	return state == domain.VenusQueued || state == domain.VenusGenerating
 }
 
-func (s *Store) expireVenusUploads(ctx context.Context, tx *db.Tx, cutoff time.Time) error {
-	expired, err := tx.ExpireVenusUploads(ctx, cutoff)
+func (s *Store) expireVenusUploads(ctx context.Context, tx *db.Tx, now time.Time) error {
+	expired, stalled, err := s.reapVenusUploads(ctx, tx, now)
 	if err != nil {
 		return err
 	}
 	for _, id := range expired {
 		if err := s.recordUploadInterruption(ctx, tx, id, "lease_expired"); err != nil {
+			return err
+		}
+	}
+	for _, id := range stalled {
+		if err := s.recordUploadInterruption(ctx, tx, id, "stalled"); err != nil {
 			return err
 		}
 	}

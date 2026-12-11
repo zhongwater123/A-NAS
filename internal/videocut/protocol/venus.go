@@ -104,15 +104,23 @@ func (h *handler) selectVenusFiles(w http.ResponseWriter, r *http.Request, user 
 func (h *handler) reportVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
 	query := r.URL.Query()
 	id := r.PathValue("projectID")
+	var progress struct {
+		Sent *int64 `json:"sent"`
+	}
+	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+		if !httpjson.Read(w, r, maxVenusBytes, &progress) {
+			return
+		}
+	}
 	var err error
-	if query.Has("uploadAttempt") || query.Has("leaving") {
+	if query.Has("uploadAttempt") || query.Has("leaving") || progress.Sent != nil {
 		attempt, parseErr := strconv.ParseInt(query.Get("uploadAttempt"), 10, 64)
 		leaving := query.Get("leaving")
 		if parseErr != nil || attempt < 1 || (leaving != "" && leaving != "true" && leaving != "false") {
 			h.fail(w, r, domain.ErrInvalid)
 			return
 		}
-		err = h.store.ReportVenusUpload(r.Context(), user.ID, id, attempt, leaving == "true")
+		err = h.store.ReportVenusUploadProgress(r.Context(), user.ID, id, attempt, leaving == "true", progress.Sent)
 	} else {
 		err = h.store.ReportVenus(r.Context(), user.ID, id)
 	}
@@ -262,14 +270,23 @@ func (h *handler) resumeVenus(w http.ResponseWriter, r *http.Request, user accou
 			return
 		}
 	}
-	command := app.VenusResumeRequest{Key: r.URL.Query().Get("requestKey"), Selection: selection}
-	if values := r.URL.Query(); values.Has("uploadAttempt") {
+	values := r.URL.Query()
+	command := app.VenusResumeRequest{Key: values.Get("requestKey"), Selection: selection}
+	if values.Has("uploadAttempt") {
 		attempt, err := strconv.ParseInt(values.Get("uploadAttempt"), 10, 64)
 		if err != nil || attempt < 0 {
 			h.fail(w, r, domain.ErrInvalid)
 			return
 		}
 		command.ExpectedAttempt = &attempt
+	}
+	if values.Has("sent") {
+		sent, err := strconv.ParseInt(values.Get("sent"), 10, 64)
+		if err != nil || sent < 0 || command.ExpectedAttempt == nil {
+			h.fail(w, r, domain.ErrInvalid)
+			return
+		}
+		command.Sent = &sent
 	}
 	id := r.PathValue("projectID")
 	if project, replay, err := h.store.ReplayVenusResume(r.Context(), user.ID, id, command); err != nil || replay {

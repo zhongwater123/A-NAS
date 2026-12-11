@@ -28,6 +28,8 @@ const (
 	VenusSweepInterval = 30 * time.Second
 	VenusReportTimeout = 2 * time.Minute
 	VenusUploadTimeout = 75 * time.Second
+	// VenusUploadStall is how long a live upload may remain at the same offset.
+	VenusUploadStall = 5 * time.Minute
 )
 
 // VenusSampleID is the sample every member has, read only and last in the
@@ -825,8 +827,17 @@ func (s *Store) ReportVenus(ctx context.Context, owner, id string) error {
 	if id == VenusSampleID {
 		return nil
 	}
-	now := s.now()
-	err := s.db.ReportVenus(ctx, owner, id, now, now.Add(-VenusReportTimeout), now.Add(-VenusUploadTimeout))
+	err := s.db.Update(ctx, func(tx *db.Tx) error {
+		now := s.now()
+		if err := tx.ReportVenus(ctx, owner, id, now, now.Add(-VenusReportTimeout), now.Add(-VenusUploadTimeout)); err != nil {
+			return err
+		}
+		row, err := tx.VenusProjectByID(ctx, id)
+		if err == nil && row.State == string(domain.VenusUploading) {
+			s.noteUploadProgress(row, nil, now)
+		}
+		return err
+	})
 	if errors.Is(err, db.ErrNotFound) {
 		return domain.ErrNotFound
 	}
@@ -836,13 +847,33 @@ func (s *Store) ReportVenus(ctx context.Context, owner, id string) error {
 // ReportVenusUpload renews the identified attempt, or interrupts it when
 // leaving. Old notifications and repeated notifications do not affect it.
 func (s *Store) ReportVenusUpload(ctx context.Context, owner, id string, attempt int64, leaving bool) error {
+	return s.ReportVenusUploadProgress(ctx, owner, id, attempt, leaving, nil)
+}
+
+func (s *Store) ReportVenusUploadProgress(ctx context.Context, owner, id string, attempt int64, leaving bool, sent *int64) error {
+	if sent != nil && *sent < 0 {
+		return domain.ErrInvalid
+	}
 	err := s.db.Update(ctx, func(tx *db.Tx) error {
 		now := s.now()
-		interrupted, err := tx.ReportVenusUpload(ctx, owner, id, attempt, leaving, now, now.Add(-VenusUploadTimeout))
-		if err != nil || !interrupted {
+		row, err := tx.VenusProjectByID(ctx, id)
+		if err != nil {
 			return err
 		}
-		return s.recordUploadInterruption(ctx, tx, id, "interrupted")
+		if row.Owner != owner {
+			return db.ErrNotFound
+		}
+		interrupted, err := tx.ReportVenusUpload(ctx, owner, id, attempt, leaving, now, now.Add(-VenusUploadTimeout))
+		if err != nil {
+			return err
+		}
+		if interrupted {
+			return s.recordUploadInterruption(ctx, tx, id, "interrupted")
+		}
+		if !leaving {
+			s.noteUploadProgress(row, sent, now)
+		}
+		return nil
 	})
 	if errors.Is(err, db.ErrNotFound) {
 		return domain.ErrNotFound
@@ -1001,6 +1032,7 @@ func (s *Store) DeleteVenusProject(ctx context.Context, owner, id string) error 
 		s.revokeSoon(grantID)
 	}
 	if err == nil {
+		s.forgetUploadProgress(id)
 		for _, job := range jobs {
 			s.cancelRunning(job)
 			s.removeJobFiles(job)
@@ -1032,7 +1064,7 @@ func (s *Store) SweepVenus(ctx context.Context) error {
 	// one that was went away without leaving its place (an account
 	// removed, a store from before 让位).
 	if err := s.db.Update(ctx, func(tx *db.Tx) error {
-		if err := s.expireVenusUploads(ctx, tx, s.now().Add(-VenusUploadTimeout)); err != nil {
+		if err := s.expireVenusUploads(ctx, tx, s.now()); err != nil {
 			return err
 		}
 		return s.startQueuedVenus(ctx, tx)
