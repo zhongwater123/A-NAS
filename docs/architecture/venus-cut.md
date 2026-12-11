@@ -24,9 +24,9 @@
 M6-1 要求点镜头半秒内开播、连续播 10 条无黑场、音乐不断，而且不渲染。做法沿用首版二次编辑的粗预览（[剪辑中心技术设计 · 粗预览](videocut-center.md)）：
 
 - 配乐用一个 `<audio>`，从 `getVideoCutSongAudio` 取（支持 Range）；它的 `currentTime` 换算成成片时间就是播放头。
-- 画面用两个 `<video>` 交替：当前镜头一个，下一镜提前载入代理片（`getVideoCutProxy`）并跳到 `from`；以配乐时间为准切换，不等 `seeked`。`speed` 小于 1 的镜头设 `playbackRate`。
+- 当前镜头和下一镜的 `<video>` 交替，下一镜提前载入代理片（`getVideoCutProxy`）并跳到 `from`。以配乐时间为准切换，不等 `seeked`。`speed` 小于 1 的镜头设 `playbackRate`。播放器最多保留六个元素以复用已经载入的代理片。暂停且当前请求空闲时，逐个预载当前段落已转好的其他代理片。切换时优先复用已经出画的元素，播放时继续优先加载当前和下一镜。
 - **放慢的边界**：浏览器的 `playbackRate` 只支持约 0.0625–16，超出会抛 `NotSupportedError`。预览里 `speed` 低于 0.0625 的镜头按 0.0625 放，放完原片后停在最后一帧直到这一镜结束；导出渲染用 FFmpeg 的 `setpts`，不受这个限制（见决策 6）。所以契约的 `speed` 只要求大于 0。
-- 播放头写进 `useCutStore`，每帧都变，所以只有三条轨的指针和时码订阅它。`usePlayer` 现在的签名会返回 `playhead`，用它的播放器组件就会每帧重画；骨架调整时去掉这个返回值，播放头只经 `useCut((s) => s.playhead)` 按需订阅。播放器、两个 `<video>` 与 `<audio>` 是页面级资源（`app/resources.ts`），离开成片页释放。
+- 播放头写进 `useCutStore`，每帧都变，所以只有三条轨的指针和时码订阅它。`usePlayer` 现在的签名会返回 `playhead`，用它的播放器组件就会每帧重画；骨架调整时去掉这个返回值，播放头只经 `useCut((s) => s.playhead)` 按需订阅。播放器、`<video>` 与 `<audio>` 都是页面级资源（`app/resources.ts`），离开成片页时释放。
 - 时间线变了（编辑、撤销、换序）时，从 `changedSlots` 的第一个开始重放；正在播的就是那一镜时从它的起点重放。
 - 这一镜的画面还没出来时显示灰块“加载中”，配乐不停；这一镜轮到显示后满 10 秒（暂停也算）还没出画面，换成“这段画面加载失败”+“重试”，“重试”给代理片地址加一个变化的参数、只重拉这一镜；同一镜在本次打开内失败到第 3 次起提示“多次失败，请联系我们”。断网时（浏览器离线，或项目、时间线请求连续 2 次在网络层失败，`app/network.ts`）不逐镜报错，顶栏下一行“网络中断，请重试”；从第一次网络层失败起画面就不再计失败，确认断网时收回前台这一镜刚报的失败（[决定记录](../decisions/2026-12-02-venus-cut-page.md)第 10、11 条）。
 
@@ -197,7 +197,7 @@ sudo -u a-nas-videocut /usr/lib/a-nas/anas-api videocut-export events > events.c
 | M6-1 | `Player.tsx` | `usePlayer`（补全） |
 | M6-2 | `ShotTrack.tsx`（镜头卡、拍点刻度、播放头拖动） | `useTimeline`、`useSongStructure`、`useCutStore` |
 | M6-3 | `PartOverview.tsx`（点块、拖块换序） | `useTimeline`、`useEditor` |
-| M6-4 | `MusicTrack.tsx` | `useSongStructure` |
+| M6-4 | 已去掉（12-08 会上意见，见规格 M6-4） | — |
 | M6-5 | `UndoButton.tsx`（已有，补提示） | `useEditor` |
 | M7 | `ThisShot.tsx`（已有，界面上叫“分镜”）、`InPoint.tsx`、`AddFootage.tsx` | `useCandidates`、`useImported`、`useEditor`、`useUpload` |
 | M8 | `Assistant.tsx`、`Reply.tsx`、`Rating.tsx` | `useAssistant`（补全）、`useEditor` |

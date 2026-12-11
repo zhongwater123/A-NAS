@@ -32,7 +32,7 @@ async function answer(run: () => Response | Promise<Response>): Promise<Response
     return await run();
   } catch (error) {
     if (error instanceof FakeError) {
-      return HttpResponse.json({ error: { code: error.code, message: error.code } }, { status: error.status });
+      return HttpResponse.json({ error: { code: error.code, message: error.message } }, { status: error.status });
     }
     throw error;
   }
@@ -96,6 +96,8 @@ export const served = new Set([
   "POST /api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating",
   // 12e: the page leaving an opening of the film page (决策 9).
   "DELETE /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}",
+  // 12-08: reaching the member's model ahead for an opening.
+  "PUT /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}",
 ]);
 
 // operationOf is a handler's operation as "METHOD path", the contract's way.
@@ -157,9 +159,11 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects/{projectId}/song/import", ({ params, query, response }) =>
       answer(() => {
         const name = query.get("name") ?? "导入的歌";
-        return response(200).json(
-          fake.chooseSong(params.projectId, { source: "imported", id: `song:${name}`, title: name }),
-        );
+        // The server names the song by its file without the extension, both
+        // trimmed (venusSongTitle, #952 P2-9).
+        const file = name.trim();
+        const title = file.replace(/\.(mp3|m4a|wav|flac)$/i, "").trim() || file;
+        return response(200).json(fake.chooseSong(params.projectId, { source: "imported", id: `song:${name}`, title }));
       }),
     ),
     http.get("/api/v1/videocut/projects/{projectId}/song/audio", ({ params }) =>
@@ -239,6 +243,12 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
           fake.leave(params.projectId, params.conversationId);
           return response(204).empty();
         }),
+    ),
+    http.put("/api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}", ({ params, response }) =>
+      answer(() => {
+        fake.warm(params.projectId, params.conversationId);
+        return response(204).empty();
+      }),
     ),
     http.post("/api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating", ({ params, request, response }) =>
       answer(async () => {

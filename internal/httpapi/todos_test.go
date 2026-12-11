@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -38,7 +39,13 @@ func TestTodosKeepToTheContract(t *testing.T) {
 		t.Fatalf("repeated = %+v, first = %+v", repeated, todo)
 	}
 	owner.do(http.MethodPost, "/api/v1/todos", `{"title":"换证","ownerId":"nobody"}`, nil, http.StatusUnprocessableEntity)
-	owner.do(http.MethodPost, "/api/v1/todos", `{"title":"换证","due":"2026-02-30"}`, nil, http.StatusUnprocessableEntity)
+	// The date violates the request schema. The fixture checks the error response against the contract.
+	invalidDate := owner.request(http.MethodPost, "/api/v1/todos", `{"title":"换证","due":"2026-02-30"}`, nil)
+	rejected := httptest.NewRecorder()
+	f.handler.ServeHTTP(rejected, invalidDate)
+	if rejected.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid due date: status = %d, want 422; body=%s", rejected.Code, rejected.Body.String())
+	}
 
 	var list struct {
 		Items []family.Todo `json:"items"`

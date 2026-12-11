@@ -2,7 +2,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { pool, useObjectURL, usePageLeave } from "./resources";
+import { pool, releaseMedia, useObjectURL, usePageLeave } from "./resources";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -116,5 +116,32 @@ describe("usePageLeave", () => {
     page.unmount();
     expect(leave).toHaveBeenCalledTimes(2);
     expect(back).toHaveBeenCalledOnce();
+  });
+});
+
+describe("releaseMedia", () => {
+  const withNetwork = (state: number) => {
+    const element = document.createElement("video");
+    element.setAttribute("src", "/proxy");
+    vi.spyOn(element, "networkState", "get").mockReturnValue(state);
+    const pause = vi.spyOn(element, "pause").mockImplementation(() => undefined);
+    vi.spyOn(element, "paused", "get").mockReturnValue(false);
+    const load = vi.spyOn(element, "load").mockImplementation(() => undefined);
+    return { element, pause, load };
+  };
+
+  it("stops a download in flight: pauses, drops the address and loads the empty element", () => {
+    const { element, pause, load } = withNetwork(HTMLMediaElement.NETWORK_LOADING);
+    releaseMedia(element);
+    expect(pause).toHaveBeenCalled();
+    expect(element.hasAttribute("src")).toBe(false);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it("drops an address not yet selected without loading", () => {
+    const { element, load } = withNetwork(HTMLMediaElement.NETWORK_EMPTY);
+    releaseMedia(element);
+    expect(element.hasAttribute("src")).toBe(false);
+    expect(load).not.toHaveBeenCalled();
   });
 });

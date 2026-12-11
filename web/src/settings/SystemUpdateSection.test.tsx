@@ -208,6 +208,21 @@ describe("Settings → 系统更新", () => {
     await waitFor(() => expect(sent.actions).toEqual(["check"]));
   });
 
+  it("shows the cause and initiator of a failed candidate lookup", async () => {
+    const problem = { code: "candidate" as const };
+    serve({
+      status: systemUpdateStatus({
+        phase: "check-failed",
+        problem,
+        records: [{ kind: "check-failed", by: "owner", at: new Date().toISOString(), problem }],
+      }),
+    });
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "无法检查更新" })).toBeTruthy();
+    expect(screen.getByText("无法读取候选版本")).toBeTruthy();
+    expect(screen.getByText(/由 owner 发起 · 无法读取候选版本/)).toBeTruthy();
+  });
+
   it("checks on opening when the last check is an hour old", async () => {
     const sent = serve({
       status: systemUpdateStatus({ checkedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() }),
