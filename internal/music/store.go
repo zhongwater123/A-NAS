@@ -176,7 +176,10 @@ func scopeClause(scope scope) (string, []any) {
 	if scope.Path == "" {
 		return "space_id = ?", []any{scope.SpaceID}
 	}
-	return "space_id = ? AND (dir = ? OR (dir >= ? AND dir < ?))", []any{scope.SpaceID, scope.Path, scope.Path + "/", scope.Path + "0"}
+	// Bound the index lookup by space and directory. The final predicate
+	// still excludes siblings such as "Music-old" inside the index range.
+	return "space_id = ? AND dir >= ? AND dir < ? AND (dir = ? OR dir >= ?)",
+		[]any{scope.SpaceID, scope.Path, scope.Path + "0", scope.Path, scope.Path + "/"}
 }
 
 func (s *Store) rowsIn(ctx context.Context, scopes []scope) ([]row, error) {
