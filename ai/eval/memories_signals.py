@@ -443,9 +443,13 @@ class PlaceIndex:
         # the poles, so search enough columns to cover km.
         rows = math.ceil(km / (111.0 * self.cell)) + 1
         cols = math.ceil(km / (111.0 * self.cell * max(0.05, math.cos(math.radians(lat))))) + 1
+        # Columns wrap at the date line: a photo at 179.9 finds a place at -179.9.
+        width = round(360 / self.cell)
+        half = width // 2
+        columns = {(col + dc + half) % width - half for dc in range(-min(cols, half), min(cols, half) + 1)}
         for dr in range(-rows, rows + 1):
-            for dc in range(-cols, cols + 1):
-                yield from self.cells.get((row + dr, col + dc), ())
+            for c in columns:
+                yield from self.cells.get((row + dr, c), ())
 
     def cells_places(self):
         return [place for members in self.cells.values() for place in members]

@@ -170,6 +170,12 @@ class PlaceTest(unittest.TestCase):
         self.assertEqual(index.nearest(10.0, 10.0)[0], lonely)  # nothing larger near: itself
         self.assertEqual(signals.PlaceIndex([berlin, mitte], roll_up=False).nearest(52.5201, 13.4049)[0], mitte)
 
+    def test_nearest_place_across_the_date_line(self):
+        east = signals.Place(1, "East Point", 0.0, -179.9, "XX", "01", "", "PPL", 100)
+        place, km = signals.PlaceIndex([east]).nearest(0.0, 179.9)
+        self.assertEqual(place, east)
+        self.assertAlmostEqual(km, 22.24, places=1)
+
     def test_arrondissements_named_after_their_city_roll_up(self):
         paris = signals.Place(2988507, "Paris", 48.85341, 2.3488, "FR", "11", "75", "PPLC", 2138551)
         louvre = signals.Place(6269531, "Paris 01 Louvre", 48.86, 2.34, "FR", "11", "75", "PPL", 15114)
