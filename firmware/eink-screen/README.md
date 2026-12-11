@@ -30,7 +30,7 @@
 | `release/0.2.13-s3/ota_data_initial.bin` | `0xf000` | `7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f` |
 | `release/0.2.13-s3/eink_device.bin` | `0x20000` | `cc616aa652d688d85c85335caae9fadc0686fad58bd0ba135d4c3bec2c940eed` |
 
-由本目录的源码用 ESP-IDF v5.4.4 编出（`idf.py build`，默认配置），重编得到的 `eink_device.bin` 和这里一字不差。
+由本目录的源码在 Windows 上用 `tools/idf.ps1 device build` 编出（ESP-IDF v5.4.4，默认配置）。**目前不能逐字节复现**：镜像里写着编译时间（应用 `Dec  9 2026 18:18:15`，bootloader `Dec  4 2026 11:28:19`）和 IDF 版本串 `v5.4.4-dirty`，从干净检出重编得到的 SHA-256 会和上表不同，只有在同一个编译目录里增量重编才一致。可复现构建（`CONFIG_APP_REPRODUCIBLE_BUILD`、干净的 v5.4.4、固定的工具链，在两个全新目录各编一次核对）留到下一次改版重编时打开，并在“编译”一节写出完整步骤；打开它会改变镜像，所以不在 0.2.13 上补。
 
 各版本做了什么：
 
