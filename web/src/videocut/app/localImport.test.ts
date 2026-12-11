@@ -192,7 +192,7 @@ describe("reading files in the browser", () => {
     );
     const discarded = await store.addToPanel([video("discarded.mov")]);
     await settled(store);
-    const old = expect(store.create()).rejects.toBeInstanceOf(ListEmptied);
+    const old = store.create();
     try {
       await vi.waitFor(() => expect(bodies).toHaveLength(1));
       store.forget(discarded.keys[0]);
@@ -200,7 +200,7 @@ describe("reading files in the browser", () => {
       await settled(store);
       await expect(store.create()).rejects.toMatchObject({ status: 0 });
       finishOld();
-      await old;
+      await expect(old).rejects.toBeInstanceOf(ListEmptied);
       expect((await store.create()).files[0].name).toBe("new.mov");
       expect(bodies).toHaveLength(3);
       expect(bodies[0].importDraftId).toMatch(/^import:/);
