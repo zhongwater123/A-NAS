@@ -25,6 +25,7 @@ export const shared = {
   sampleReadOnly: "示例作品不能修改",
   retry: "重试",
   cancel: "取消",
+  close: "关闭",
   loading: "正在读取…",
   tooManyRetries: "多次失败，请联系我们",
   queued: "排队中 · 上一条完成后自动开始",

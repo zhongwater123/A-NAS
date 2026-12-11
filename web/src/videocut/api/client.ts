@@ -34,6 +34,10 @@ export const isGone = (error: unknown) => error instanceof APIError && error.cod
 export const isPastImport = (error: unknown) => error instanceof APIError && error.code === "project_state";
 export const isUploadBusy = (error: unknown) => error instanceof APIError && error.code === "upload_busy";
 
+// isTooManyProjects is whether an answer says the member keeps as many
+// projects as allowed: one being deleted may free a slot.
+export const isTooManyProjects = (error: unknown) => error instanceof APIError && error.code === "too_many_projects";
+
 export async function listNotices(signal?: AbortSignal): Promise<VideoCutNotice[]> {
   return (await call(client.GET("/api/v1/videocut/notices", { signal }))).items;
 }

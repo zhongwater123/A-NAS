@@ -102,13 +102,28 @@
   flex: 1;
 }
 
-.link {
+.projectName {
+  max-width: 200px;
+  font-weight: 500;
+}
+
+.link,
+.close {
   padding: 0;
   border: 0;
   background: none;
   color: var(--vn-brand);
   font: inherit;
   cursor: pointer;
+}
+
+.close {
+  color: var(--vn-text);
+  white-space: nowrap;
+}
+
+.close:hover {
+  text-decoration: underline;
 }
 
 .files {
@@ -127,6 +142,7 @@
   padding: 4px var(--space-3);
 }
 
+.projectName,
 .name {
   overflow: hidden;
   text-overflow: ellipsis;
