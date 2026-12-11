@@ -250,8 +250,9 @@ export function createVenusUpload({
         throw fromAlbum(error);
       });
       for (const [i, [fileId, file]] of files.entries()) {
+        if (!canRun(job)) return;
         const assetId = known[i];
-        if (assetId && current(job)) {
+        if (assetId) {
           await give(job, fileId, assetId);
           if (current(job) && job.sending.delete(file)) to.detach([file], job.project.id);
         }
