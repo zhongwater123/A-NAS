@@ -36,7 +36,7 @@ export interface ActivityFilters {
   q: string;
 }
 
-interface LogRead {
+export interface LogRead {
   before?: string;
   since?: string;
   limit: number;

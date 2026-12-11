@@ -1,8 +1,8 @@
-import { ChevronDown, Download, Radio, RefreshCw, ServerCog } from "lucide-react";
+import { ChevronDown, Radio, RefreshCw, ServerCog } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { APIError } from "../../api/client";
-import { Banner, messageOf, Pill } from "../parts";
+import { messageOf, Pill } from "../parts";
 import styles from "../settings.module.css";
 import {
   listSystemLogs,
@@ -16,7 +16,7 @@ import {
 } from "./api";
 import { downloadText, fileStamp, SearchField, Select, useDebounced, useRemembered } from "./common";
 import { formatDateTime, fullTime, levelLabels, logTime } from "./describe";
-import { collectLogPages, useLogExport } from "./logExport";
+import { collectLogPages, ExportButtons, ExportNotice, exportedText, useLogExport } from "./logExport";
 
 const pageSize = 200;
 const followInterval = 5000;
@@ -43,22 +43,21 @@ interface LogState {
   failedBefore?: string;
 }
 
+const initialState: LogState = { items: [], simulated: false, loading: true, loaded: false, error: "" };
+
 export function SystemLog() {
   const [filters, setFilters] = useRemembered<SystemLogFilters>("system-log", { range: "all", q: "" });
   const [text, setText] = useState(filters.q);
   const settledText = useDebounced(text);
-  const [state, setState] = useState<LogState>({
-    items: [],
-    simulated: false,
-    loading: true,
-    loaded: false,
-    error: "",
-  });
+  const [state, setState] = useState<LogState>(initialState);
   const [following, setFollowing] = useState(false);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const exporter = useLogExport(filters);
   const since = useRef<string | undefined>(undefined);
+  // follow is where following continues: the latest cursor of the first page
+  // or of the last live read.
+  const follow = useRef<string | undefined>(undefined);
   const controller = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
@@ -81,6 +80,7 @@ export function SystemLog() {
         });
         if (abort.signal.aborted) return;
         since.current = lowerBound;
+        if (!before) follow.current = page.latest;
         setState((current) => ({
           items: before ? [...current.items, ...page.items] : page.items,
           next: page.next,
@@ -108,43 +108,52 @@ export function SystemLog() {
     [filters],
   );
   useEffect(() => {
-    setState({ items: [], simulated: false, loading: true, loaded: false, error: "" });
+    setState(initialState);
+    follow.current = undefined;
     void load();
     return () => controller.current?.abort();
   }, [load]);
 
-  // Following asks for what arrived after the newest line every few seconds.
-  const newest = state.items[0]?.cursor;
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  // Following reads what arrived after the last line read, match or not, a
+  // few seconds after the previous read ends.
   useEffect(() => {
     if (!following || !state.loaded) return;
-    let stopped = false;
-    const timer = window.setInterval(() => {
-      if (stateRef.current.loading) return;
-      void (async () => {
-        try {
-          const page = await listSystemLogs(filters, { after: newest, since: sinceOf(filters.range), limit: pageSize });
-          if (stopped) return;
-          // A quiet live poll must not rewind an unfinished scan of older history.
-          if (!newest && stateRef.current.next && !page.items.length && !page.overflow) return;
-          if (page.overflow || !newest) {
-            void load();
-            return;
+    const abort = new AbortController();
+    let timer = 0;
+    const poll = async () => {
+      const after = follow.current;
+      try {
+        if (!after) {
+          // The first page saw no line yet.
+          await load();
+        } else {
+          const page = await listSystemLogs(filters, {
+            after,
+            since: sinceOf(filters.range),
+            limit: pageSize,
+            signal: abort.signal,
+          });
+          // A reload while this read ran brought a cursor of its own.
+          if (follow.current === after && page.overflow) await load();
+          else if (follow.current === after) {
+            follow.current = page.latest ?? after;
+            if (page.items.length) {
+              setState((current) => ({ ...current, items: [...page.items, ...current.items], error: "" }));
+              setFresh(new Set(page.items.map((entry) => entry.cursor)));
+            }
           }
-          if (!page.items.length) return;
-          setState((current) => ({ ...current, items: [...page.items, ...current.items], error: "" }));
-          setFresh(new Set(page.items.map((entry) => entry.cursor)));
-        } catch (caught) {
-          if (!stopped) setState((current) => ({ ...current, error: failure(caught) }));
         }
-      })();
-    }, followInterval);
-    return () => {
-      stopped = true;
-      window.clearInterval(timer);
+      } catch (caught) {
+        if (!abort.signal.aborted) setState((current) => ({ ...current, error: failure(caught) }));
+      }
+      if (!abort.signal.aborted) timer = window.setTimeout(poll, followInterval);
     };
-  }, [following, state.loaded, newest, filters, load]);
+    timer = window.setTimeout(poll, followInterval);
+    return () => {
+      abort.abort();
+      window.clearTimeout(timer);
+    };
+  }, [following, state.loaded, filters, load]);
 
   const toggle = (cursor: string) =>
     setExpanded((current) => {
@@ -161,14 +170,7 @@ export function SystemLog() {
 
   const exportText = () =>
     exporter.run(async (signal, progress) => {
-      const since = sinceOf(filters.range);
-      const { items, truncated } = await collectLogPages<SystemLogEntry>(
-        (before, limit) => listSystemLogs(filters, { before, since, limit, signal }),
-        500,
-        signal,
-        progress,
-      );
-      signal.throwIfAborted();
+      const { items, truncated } = await collectLogPages(listSystemLogs, filters, 500, signal, progress);
       const body = items
         .map((entry) => {
           const fields = Object.entries(entry.fields ?? {})
@@ -178,12 +180,7 @@ export function SystemLog() {
         })
         .join("\n");
       downloadText(`a-nas-system-log-${fileStamp()}.log`, `${body}\n`, "text/plain;charset=utf-8");
-      return {
-        tone: "success",
-        text: truncated
-          ? `只导出了最新的 ${items.length.toLocaleString("zh-CN")} 行日志。`
-          : `已导出 ${items.length} 行日志。`,
-      };
+      return { tone: "success", text: exportedText(items.length, truncated, "行日志") };
     });
 
   const serviceOptions: Array<{ id: SystemLogService | ""; label: string }> = [
@@ -191,6 +188,8 @@ export function SystemLog() {
     ...systemLogServices,
   ];
   const level = filters.level ?? "all";
+  // A scan can pass lines without a match and still have older ones to read.
+  const scanned = state.items.length > 0 || state.next !== undefined;
   return (
     <div className={styles.lgPanel}>
       <div className={styles.lgToolbar}>
@@ -229,19 +228,7 @@ export function SystemLog() {
           >
             <RefreshCw className={state.loading ? "spinning" : ""} />
           </button>
-          <button
-            className={styles.setBtn}
-            disabled={exporter.count !== undefined || (!state.items.length && !state.next)}
-            onClick={() => void exportText()}
-          >
-            <Download />
-            {exporter.count !== undefined ? `正在导出 ${exporter.count} 行…` : "导出"}
-          </button>
-          {exporter.count !== undefined && (
-            <button className={styles.setBtn} onClick={exporter.cancel}>
-              取消导出
-            </button>
-          )}
+          <ExportButtons exporter={exporter} unit="行" disabled={!scanned} onExport={() => void exportText()} />
         </div>
         <div className={styles.lgControls}>
           <Select
@@ -259,11 +246,7 @@ export function SystemLog() {
           <SearchField label="搜索系统日志" placeholder="消息或字段" value={text} onChange={setText} />
         </div>
       </div>
-      {exporter.notice && (
-        <Banner tone={exporter.notice.tone} onClose={exporter.dismiss}>
-          {exporter.notice.text}
-        </Banner>
-      )}
+      <ExportNotice exporter={exporter} />
       {state.error && (
         <div className={`${styles.setBanner} ${styles.error} ${styles.lgRetry}`} role="alert">
           <span>无法读取系统日志：{state.error}</span>
@@ -278,7 +261,7 @@ export function SystemLog() {
         </div>
       ) : state.items.length === 0 ? (
         !state.error &&
-        !state.next && (
+        !scanned && (
           <div className={`${styles.setCard} ${styles.lgEmpty}`}>
             <span className={`${styles.lgEmptyArt} ${styles.system}`}>
               <ServerCog />
@@ -318,7 +301,7 @@ export function SystemLog() {
           </ol>
         </>
       )}
-      {state.loaded && (state.items.length > 0 || state.next) && (
+      {state.loaded && scanned && (
         <div className={styles.lgFoot}>
           {state.scannedThrough && <span>已检查到 {formatDateTime(state.scannedThrough)}，更早的日志还没有检查。</span>}
           {state.next ? (

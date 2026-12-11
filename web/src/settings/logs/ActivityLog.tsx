@@ -2,7 +2,6 @@ import {
   Activity,
   ChevronDown,
   CircleFadingArrowUp,
-  Download,
   FolderOpen,
   HardDrive,
   Images,
@@ -44,7 +43,7 @@ import {
   type Part,
   plainText,
 } from "./describe";
-import { collectLogPages, useLogExport } from "./logExport";
+import { collectLogPages, ExportButtons, ExportNotice, exportedText, useLogExport } from "./logExport";
 
 export interface LogsPreset {
   category: ActivityCategory;
@@ -79,6 +78,8 @@ const unavailableLabels: Record<ActivityCategory, string> = {
   workspace: "共享工作区",
   system: "系统",
 };
+const unavailableText = (categories: ActivityCategory[]) =>
+  categories.map((category) => unavailableLabels[category]).join("、");
 
 interface LogState {
   items: ActivityEvent[];
@@ -89,13 +90,15 @@ interface LogState {
   error: string;
 }
 
+const initialState: LogState = { items: [], unavailable: [], loading: true, loaded: false, error: "" };
+
 export function ActivityLog({ session, preset }: { session: Session; preset?: LogsPreset }) {
   const viewerId = session.user.id;
   const isAdmin = session.user.role === "admin";
   const [filters, setFilters] = useRemembered<ActivityFilters>(`${viewerId}:activity`, { range: "all", q: "" });
   const [text, setText] = useState(filters.q);
   const settledText = useDebounced(text);
-  const [state, setState] = useState<LogState>({ items: [], unavailable: [], loading: true, loaded: false, error: "" });
+  const [state, setState] = useState<LogState>(initialState);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [users, setUsers] = useState<User[]>([]);
   const exporter = useLogExport(filters);
@@ -156,7 +159,7 @@ export function ActivityLog({ session, preset }: { session: Session; preset?: Lo
     [filters],
   );
   useEffect(() => {
-    setState({ items: [], unavailable: [], loading: true, loaded: false, error: "" });
+    setState(initialState);
     void load();
     return () => controller.current?.abort();
   }, [load]);
@@ -204,14 +207,7 @@ export function ActivityLog({ session, preset }: { session: Session; preset?: Lo
 
   const exportCSV = () =>
     exporter.run(async (signal, progress) => {
-      const since = sinceOf(filters.range);
-      const { items, truncated, unavailable } = await collectLogPages<ActivityEvent>(
-        (before, limit) => listActivity(filters, { before, since, limit, signal }),
-        200,
-        signal,
-        progress,
-      );
-      signal.throwIfAborted();
+      const { items, truncated, unavailable } = await collectLogPages(listActivity, filters, 200, signal, progress);
       const table = [
         ["时间", "类别", "成员", "描述", "来源", "操作代码", "对象类型", "对象 ID", "记录 ID"],
         ...items.map((event) => {
@@ -230,14 +226,9 @@ export function ActivityLog({ session, preset }: { session: Session; preset?: Lo
         }),
       ];
       downloadText(`a-nas-activity-${fileStamp()}.csv`, toCSV(table), "text/csv;charset=utf-8");
-      const result = truncated
-        ? `只导出了最新的 ${items.length.toLocaleString("zh-CN")} 条记录。`
-        : `已导出 ${items.length} 条记录。`;
+      const result = exportedText(items.length, truncated, "条记录");
       if (unavailable.length)
-        return {
-          tone: "warning",
-          text: `${result}部分页面未能读取${unavailable.map((category) => unavailableLabels[category]).join("、")}的活动。`,
-        };
+        return { tone: "warning", text: `${result}部分页面未能读取${unavailableText(unavailable)}的活动。` };
       return { tone: "success", text: result };
     });
 
@@ -278,19 +269,12 @@ export function ActivityLog({ session, preset }: { session: Session; preset?: Lo
           >
             <RefreshCw className={state.loading ? "spinning" : ""} />
           </button>
-          <button
-            className={styles.setBtn}
-            disabled={exporter.count !== undefined || !state.items.length}
-            onClick={() => void exportCSV()}
-          >
-            <Download />
-            {exporter.count !== undefined ? `正在导出 ${exporter.count} 条…` : "导出"}
-          </button>
-          {exporter.count !== undefined && (
-            <button className={styles.setBtn} onClick={exporter.cancel}>
-              取消导出
-            </button>
-          )}
+          <ExportButtons
+            exporter={exporter}
+            unit="条"
+            disabled={!state.items.length}
+            onExport={() => void exportCSV()}
+          />
         </div>
         <div className={styles.lgControls}>
           {isAdmin && (
@@ -315,14 +299,10 @@ export function ActivityLog({ session, preset }: { session: Session; preset?: Lo
           />
         </div>
       </div>
-      {exporter.notice && (
-        <Banner tone={exporter.notice.tone} onClose={exporter.dismiss}>
-          {exporter.notice.text}
-        </Banner>
-      )}
+      <ExportNotice exporter={exporter} />
       {state.unavailable.length > 0 && (
         <Banner tone="warning">
-          {state.unavailable.map((category) => unavailableLabels[category]).join("、")}
+          {unavailableText(state.unavailable)}
           的活动暂时无法读取，其余记录照常显示。
         </Banner>
       )}
