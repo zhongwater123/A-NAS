@@ -2924,6 +2924,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The saved first-frame JPEG of an imported file (M1-1, M2-2, M3-3) */
+        get: operations["getVideoCutFileThumbnail"];
+        /**
+         * Save the first-frame JPEG the browser read from an imported file (M2-2)
+         * @description Only the member's existing, successfully read file can have a thumbnail. The JPEG must be at most 128 KiB and have no side longer than 480 pixels. The first accepted thumbnail is kept; repeating the request is safe. When there is no confirmed room outside the volume's reserve, a new thumbnail is skipped (413, storage_full). The rest of the import can continue.
+         */
+        put: operations["putVideoCutFileThumbnail"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/videocut/projects/{projectId}/selection": {
         parameters: {
             query?: never;
@@ -3024,7 +3045,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 报到 (docs/specs/venus.md#网页报到), every 30 seconds. While importing, or pending with files not read yet, the page reports only while its reading queue still has a file of the project: after a reload it has none and does not. While uploading, the desktop's upload of the project reports while a selected file has not been given to the project yet (POST .../assets), closed VideoCut window or not; the upload's own progress is not a report. Making the project, POST .../files, .../generate, .../resume, .../retry and .../assets count as one too. Two minutes without: an importing project is dropped; a pending one loses the files not read yet, and keeps the rest, its selection and settings; an uploading one becomes upload_interrupted. A report changes no state. */
+        /** @description 报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread files. After two minutes without one an importing project is dropped, or a pending one loses just its unread files. During upload the desktop reports the active attempt every 15 seconds until the selected files are given to the project. A reload or tab close may send leaving for that attempt to immediately mark it upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients. */
         post: operations["reportVideoCutProject"];
         delete?: never;
         options?: never;
@@ -3041,7 +3062,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200). */
+        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project while its upload attempt is still current (200), without a new planning grant. An old key never adopts a later attempt. */
         post: operations["generateVideoCutFilm"];
         delete?: never;
         options?: never;
@@ -3060,7 +3081,7 @@ export interface paths {
         put?: never;
         /**
          * Go on uploading an upload_interrupted project; it is uploading again. Other states are project_state (409)
-         * @description Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was.
+         * @description Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was. A replay of an already admitted request can be recovered without a new grant. If the request includes a file selection, it is applied atomically with resume. It must account for every still outstanding selected file, and at least one selected original must be available locally or already uploaded (nothing_selected, 422). Without a body the previous selection is kept.
          */
         post: operations["resumeVideoCutUpload"];
         delete?: never;
@@ -3333,7 +3354,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description The film page's events as its member did them (PRD 3.6, M10-2), a batch at a time: entering and leaving the page, each shot operation (replace, in point, delete, reorder, add footage, undo, redo, refresh), each search (which result was taken, or the words changed with none taken), export, and a heartbeat while the page is open. What the assistant did with a sentence is the server's own record, not sent here. Names are not fixed by the contract, so a new one needs no change here; nothing of the videos' pictures, faces or places is sent. Kept with the project, and deleted with it. The sample takes them too. Events of a batch already taken (the same requestKey) are not kept twice. A work keeps at most 100,000 of a member's events: a batch past that is answered 204 and not kept. A member's batches past a burst of 30, one more a second, are rate_limited (429), which the page keeps to send again (author's default, can change). */
+        /** @description The film page's events as its member did them (PRD 3.6, M10-2), a batch at a time: entering and leaving the page, each shot operation (replace, in point, delete, reorder, add footage, undo, redo, refresh), each search (which result was taken, or the words changed with none taken), export, and a heartbeat while the page is open. The browser can also submit import.start and import.done with an opaque UUIDv4 importBatch plus counts (files, and for import.done durationMs, footageSeconds, failedFiles and cancelledFiles). Before the work exists these use import:<UUIDv4> in place of its projectId and are linked when createVideoCutProject sends the same id as importDraftId. An unlinked draft accepts only these events, with a shared quota of 10,000 rows per member. Server workflow and assistant events are written by the service and rejected here. No video pictures, faces or places are sent. Events for a work are kept with the project, and deleted with it. The sample takes them too. Events of a batch already taken (the same requestKey) are not kept twice. A work keeps at most 100,000 of a member's events: a batch past that is answered 204 and not kept. A member's batches past a burst of 30, one more a second, are rate_limited (429), which the page keeps to send again (author's default, can change). */
         post: operations["reportVideoCutEvents"];
         delete?: never;
         options?: never;
@@ -4276,7 +4297,7 @@ export interface paths {
         put?: never;
         /**
          * tus 1.0 creation (ADR 0019): open a resumable upload of one photo or video original
-         * @description Upload-Metadata carries base64 values: filename, libraryId, directoryId (empty for the library root), lastModified (the file's modification time in milliseconds) and reuse (true returns a photo or video of the library with the same bytes instead of adding a duplicate, for the montage center). The caller must be able to add to the library, the length must be within the video limit (4 GiB) and fit in the volume reserve. The last part starts the same import as uploads does; ask GET /api/v1/photos/uploads/{uploadId} what it became. A member may have 64 uploads receiving parts at once (429 too_many_uploads) and keeps the newest 1000 results. A Live Photo's still and MOV chosen together still go through live-photos.
+         * @description Upload-Metadata carries base64 values: filename, libraryId, directoryId (empty for the library root), lastModified (the file's modification time in milliseconds) and reuse (true returns a photo or video of the library with the same bytes instead of adding a duplicate, for the montage center). Venus tus uploads also send venusProject for their work-scoped completion receipt. The caller must be able to add to the library, the length must be within the video limit (4 GiB) and fit in the volume reserve. The last part starts the same import as uploads does; ask GET /api/v1/photos/uploads/{uploadId} what it became. A member may have 64 uploads receiving parts at once (429 too_many_uploads) and keeps the newest 1000 results. A Live Photo's still and MOV chosen together still go through live-photos.
          */
         post: operations["createPhotoUpload"];
         delete?: never;
@@ -9680,7 +9701,9 @@ export interface components {
             progress: components["schemas"]["VideoCutProgress"];
             failure?: components["schemas"]["VideoCutFailure"];
             film?: components["schemas"]["VideoCutFilm"];
-            /** @description The video whose frame is the card's cover, once one is uploaded; before that the page shows the first frame it read. */
+            /** @description Before a film is made, the earliest selected file when its first-frame JPEG was saved. */
+            coverFileId?: string;
+            /** @description The asset of the film's first shot or, before the film exists, the earliest selected file's uploaded asset. */
             coverAssetId?: string;
             /** @description Seconds into coverAssetId of the cover's frame: 0, its first frame, until the film is made; then the film's first frame, where its first shot plays from. */
             coverAt?: number;
@@ -9796,6 +9819,8 @@ export interface components {
             selected: boolean;
             /** @description 星标: the film puts it in. Five at most, and always selected. */
             starred: boolean;
+            /** @description A saved first-frame JPEG is available at this file's thumbnail endpoint. */
+            hasThumbnail?: boolean;
             /**
              * @description done once its video is in the photo library and the project has it.
              * @enum {string}
@@ -9805,6 +9830,8 @@ export interface components {
             assetId?: string;
             /** @enum {string} */
             analysis: "none" | "running" | "done" | "skipped";
+            /** @description 未找到: skipped because the original file was unavailable on resume. Its earlier read succeeded. */
+            missingOnResume?: boolean;
         };
         VideoCutProject: {
             id: string;
@@ -9827,9 +9854,14 @@ export interface components {
             exportFailure?: components["schemas"]["VideoCutExportFailure"];
             /** @description Only while exporting. */
             exportProgress?: components["schemas"]["VideoCutExportProgress"];
+            /** @description Another project on this NAS holds the upload slot. Present as true while pending or upload_interrupted and the slot is occupied. Work with no files left to upload can start generation without the slot. */
+            uploadBlocked?: boolean;
+            /** @description While uploading or upload_interrupted, identifies the latest acquisition of the upload slot. Use it for upload heartbeats and to notify the server that this attempt's browser left. */
+            uploadAttempt?: number;
             /** @description {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the project's descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made. */
             tag?: string;
             film?: components["schemas"]["VideoCutFilm"];
+            coverFileId?: string;
             coverAssetId?: string;
             coverAt?: number;
             /** @description From uploading on, the snapshot taken when generating was asked for: the member changes it no more, and the server only puts the song before in place of an imported song found unusable (song.replaced). */
@@ -9872,6 +9904,16 @@ export interface components {
             energyStep?: number;
             /** @description The song's beats from from to to, in seconds into the film (not the song), ascending: the ticks over the shot track (M6-2). */
             beats?: number[];
+        };
+        VideoCutResumeFiles: {
+            /** @description The interrupted attempt from the project, or zero if absent. */
+            uploadAttempt: number;
+            /** @description Selected files awaiting upload whose original browser files are available. */
+            availableFileIds: string[];
+            /** @description Other selected files awaiting upload. Files already handed in are kept even if listed here. */
+            missingFileIds: string[];
+            /** @description Newly selected files whose metadata the browser read successfully. */
+            additionalFiles?: components["schemas"]["VideoCutLocalFile"][];
         };
         VideoCutProjectAsset: {
             assetId: string;
@@ -10642,6 +10684,7 @@ export type VideoCutProject = components['schemas']['VideoCutProject'];
 export type VideoCutSlotSpan = components['schemas']['VideoCutSlotSpan'];
 export type VideoCutPart = components['schemas']['VideoCutPart'];
 export type VideoCutSongStructure = components['schemas']['VideoCutSongStructure'];
+export type VideoCutResumeFiles = components['schemas']['VideoCutResumeFiles'];
 export type VideoCutProjectAsset = components['schemas']['VideoCutProjectAsset'];
 export type VideoCutProjectAssets = components['schemas']['VideoCutProjectAssets'];
 export type VideoCutShot = components['schemas']['VideoCutShot'];
@@ -16445,6 +16488,8 @@ export interface operations {
             content: {
                 "application/json": {
                     requestKey: components["schemas"]["VideoCutRequestKey"];
+                    /** @description Browser import events already submitted for this draft belong to the new project. */
+                    importDraftId?: string;
                     /** @description 200 files at most in a project: more is too_many_files (422), not validation_failed, so the page can say why. */
                     files: components["schemas"]["VideoCutLocalFile"][];
                 };
@@ -16592,6 +16637,61 @@ export interface operations {
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+        };
+    };
+    getVideoCutFileThumbnail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+                fileId: components["parameters"]["VideoCutFileID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The saved JPEG */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": string;
+                };
+            };
+            404: components["responses"]["ProductError"];
+        };
+    };
+    putVideoCutFileThumbnail: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+                fileId: components["parameters"]["VideoCutFileID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/jpeg": string;
+            };
+        };
+        responses: {
+            /** @description The thumbnail is available. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
         };
     };
     updateVideoCutSelection: {
@@ -16785,7 +16885,12 @@ export interface operations {
     };
     reportVideoCutProject: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The current upload attempt from the project response. Required for leaving. */
+                uploadAttempt?: number;
+                /** @description Interrupt this upload attempt when the browser leaves the page. */
+                leaving?: boolean;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -16794,7 +16899,18 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Optional progress of a numbered upload. Old clients may omit the body. */
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: int64
+                     * @description Cumulative bytes acknowledged by tus for uploads this project waits for.
+                     */
+                    sent?: number;
+                };
+            };
+        };
         responses: {
             /** @description Noted */
             204: {
@@ -16803,7 +16919,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
         };
     };
     generateVideoCutFilm: {
@@ -16844,7 +16962,14 @@ export interface operations {
     };
     resumeVideoCutUpload: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Repeat the key and the same input of a resume whose response was lost to recover the same attempt without renewing it. */
+                requestKey?: string;
+                /** @description The attempt to resume for a bodyless browser request. If the request has not been admitted, a different attempt is project_state (409). */
+                uploadAttempt?: number;
+                /** @description Acknowledged bytes for automatic resume, with uploadAttempt. While files are pending after a stall, automatic resume returns upload_stalled (409) until the count increases or the project receives a new video. */
+                sent?: number;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -16853,7 +16978,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["VideoCutResumeFiles"];
+            };
+        };
         responses: {
             /** @description The project */
             200: {
@@ -16864,9 +16993,12 @@ export interface operations {
                     "application/json": components["schemas"]["VideoCutProject"];
                 };
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };
@@ -16966,6 +17098,11 @@ export interface operations {
                     requestKey: components["schemas"]["VideoCutRequestKey"];
                     assetId: string;
                     fileId?: string;
+                    /**
+                     * @description Optional older browser hint with fileId. Transfer measurements use the photo service completion receipt.
+                     * @enum {string}
+                     */
+                    transferSource?: "album" | "tus";
                 };
             };
         };

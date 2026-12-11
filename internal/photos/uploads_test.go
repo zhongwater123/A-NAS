@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/clocktest"
 	"github.com/zhongwater123/A-NAS/internal/photos"
 )
 
@@ -737,5 +738,92 @@ func TestALivePhotoMOVUploadIsRecordedWithItsPairing(t *testing.T) {
 	page, err := service.Timeline(ctx, alice, private.ID, "", 100)
 	if err != nil || len(page.Assets) != 1 || page.Assets[0].ID != still.ID {
 		t.Fatalf("timeline = %+v, %v", page, err)
+	}
+}
+
+func TestAVenusUploadReceiptSurvivesBeforeTheWorkAttachesIt(t *testing.T) {
+	defer photos.SetMaxUploadResults(1)()
+	ctx := t.Context()
+	service, decoder, root := videoService(t, motionProbe())
+	private, _ := libraries(t, service, alice)
+	original := movieBytes()
+	const project = "project:resume"
+	originalFile := photos.FileKey{Name: "trip.mov", Size: int64(len(original)), ModifiedMS: 1200}
+	upload := sendUpload(t, service, alice, photos.UploadRequest{
+		LibraryID: private.ID, Name: originalFile.Name, ModifiedMS: originalFile.ModifiedMS, VenusProjectID: project, Reuse: true,
+	}, original, 1<<20)
+	if upload.State != photos.UploadDone || upload.AssetID == "" {
+		t.Fatalf("uploaded: %+v", upload)
+	}
+	sendUpload(t, service, alice, photos.UploadRequest{LibraryID: private.ID, Name: "later.mov"}, original, 1<<20)
+	if _, err := service.UploadStatus(ctx, alice, upload.ID); !errors.Is(err, photos.ErrNotFound) {
+		t.Fatalf("ordinary upload status was not pruned: %v", err)
+	}
+
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	service, err := photos.Open(root, photos.Options{Media: decoder, DisableCapacityReserve: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := service.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	owner := granting(alice)
+	for _, scope := range []string{project, "project:other"} {
+		grant, err := service.RegisterGrant(ctx, owner, scope, []string{upload.AssetID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := service.LookupGrantedTransfer(ctx, owner, grant.ID, upload.AssetID, originalFile)
+		if err != nil || receipt == nil || (receipt.Bytes != nil) != (scope == project) {
+			t.Fatalf("receipt for %s after restart: %+v %v", scope, receipt, err)
+		}
+		if receipt.Bytes != nil && *receipt.Bytes != int64(len(original)) {
+			t.Fatalf("received %d bytes, want %d", *receipt.Bytes, len(original))
+		}
+	}
+}
+
+func TestAVenusReceiptStopsCountingAtItsRetentionCutoffBeforeCleanup(t *testing.T) {
+	ctx := t.Context()
+	start := time.Now().UTC().Truncate(time.Second).Add(24 * time.Hour)
+	clock := clocktest.New(start)
+	root := filepath.Join(t.TempDir(), "photos")
+	service, err := photos.Open(root, photos.Options{Media: &videoDecoder{probe: motionProbe()}, DisableCapacityReserve: true, Now: clock.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	private, _ := libraries(t, service, alice)
+	original := movieBytes()
+	const project = "project:retention"
+	file := photos.FileKey{Name: "late.mov", Size: int64(len(original)), ModifiedMS: modified}
+	upload := sendUpload(t, service, alice, photos.UploadRequest{
+		LibraryID: private.ID, Name: file.Name, ModifiedMS: file.ModifiedMS, VenusProjectID: project,
+	}, original, 1<<20)
+	owner := granting(alice)
+	grant, err := service.RegisterGrant(ctx, owner, project, []string{upload.AssetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const retention = 30 * 24 * time.Hour
+	clock.Advance(retention)
+	atCutoff, err := service.LookupGrantedTransfer(ctx, owner, grant.ID, upload.AssetID, file)
+	if err != nil || atCutoff == nil || atCutoff.Bytes == nil || atCutoff.ReceiptID != upload.ID {
+		t.Fatalf("receipt on the inclusive cutoff: %+v, %v", atCutoff, err)
+	}
+	clock.Advance(time.Nanosecond)
+	expired, err := service.LookupGrantedTransfer(ctx, owner, grant.ID, upload.AssetID, file)
+	if err != nil || expired == nil || expired.Bytes != nil || expired.ReceiptID != "" ||
+		expired.CoverageFrom == nil || !expired.CoverageFrom.Equal(start.Add(time.Nanosecond)) {
+		t.Fatalf("expired receipt before cleanup: %+v, %v", expired, err)
+	}
+	var stillStored int
+	if err := catalog(t, root).QueryRow("SELECT COUNT(*) FROM venus_upload_receipts WHERE id = ?", upload.ID).Scan(&stillStored); err != nil || stillStored != 1 {
+		t.Fatalf("physical receipt without cleanup: %d, %v", stillStored, err)
 	}
 }

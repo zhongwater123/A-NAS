@@ -1,7 +1,8 @@
 // The import panel (M2-1) and 下一步 (M2-2): files dropped or chosen are
 // read in the browser, nothing is uploaded; the list shows each one as it
 // is read, and once one is read 下一步 makes the project and opens it. The
-// list stays the project's (继续选择 adds to it) until it is generated.
+// list stays the project's (继续选择 adds to it) until it is closed or the
+// project starts generating.
 import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { carriesFiles, chooseFiles, pickedFromDrop, pickedFromInput } from "../../../lib/pickedFiles";
@@ -37,10 +38,12 @@ export function ImportPanel() {
   const take = (files: File[]) =>
     local.add(files).then(
       (added) => {
-        for (const sentence of told(added, files.length)) toast(sentence);
+        if (added && local.isCurrent()) for (const sentence of told(added, files.length)) toast(sentence);
       },
       // Only adding to the list's project asks the server, and can fail.
-      () => toast(messages.addFailed),
+      () => {
+        if (local.isCurrent()) toast(messages.addFailed);
+      },
     );
   const choose = () => chooseFiles({ accept: ACCEPT, multiple: true }, (files) => void take(files));
   // 选择文件夹 takes every file in the folder chosen and the folders in it,
@@ -77,7 +80,14 @@ export function ImportPanel() {
       <p className={styles.subhead}>{messages.subhead}</p>
       {/* Files may be dropped anywhere on the list or the empty panel. */}
       <div className={styles.dropTarget} onDragOver={dragOver} onDragLeave={dragLeave} onDrop={drop}>
-        {local.entries.length === 0 ? (
+        {local.project ? (
+          <ProjectList
+            workId={local.project}
+            entries={local.entries}
+            onChoose={choose}
+            onChooseFolder={folders ? chooseFolder : undefined}
+          />
+        ) : local.entries.length === 0 ? (
           <div className={styles.empty}>
             {/* The whole empty panel opens the picker, as its button does. */}
             <button type="button" className={styles.dropZone} onClick={choose}>
@@ -91,13 +101,6 @@ export function ImportPanel() {
               </button>
             )}
           </div>
-        ) : local.project ? (
-          <ProjectList
-            workId={local.project}
-            entries={local.entries}
-            onChoose={choose}
-            onChooseFolder={folders ? chooseFolder : undefined}
-          />
         ) : (
           <FileList entries={local.entries} onChoose={choose} onChooseFolder={folders ? chooseFolder : undefined} />
         )}
@@ -139,7 +142,7 @@ const picksFolders = () =>
 const ownFiles = (files: File[]) => files.filter((file) => !/^\.|^(thumbs\.db|desktop\.ini)$/i.test(file.name));
 
 // ProjectList is the list once 下一步 made its project: × takes a file out
-// of the project, and the panel empties once the project is generated.
+// of the project. 关闭 frees the panel for another project.
 function ProjectList({
   workId,
   entries,
@@ -158,7 +161,15 @@ function ProjectList({
   useEffect(() => {
     if (gone || (state && !editable(state))) leavePanel(workId);
   }, [gone, state, workId]);
-  return <FileList entries={entries} onChoose={onChoose} onChooseFolder={onChooseFolder} project={work.data} />;
+  return (
+    <FileList
+      entries={entries}
+      onChoose={onChoose}
+      onChooseFolder={onChooseFolder}
+      project={work.data}
+      onClose={() => leavePanel(workId)}
+    />
+  );
 }
 
 function FileList({
@@ -166,11 +177,13 @@ function FileList({
   onChoose,
   onChooseFolder,
   project,
+  onClose,
 }: {
   entries: readonly LocalEntry[];
   onChoose: () => void;
   onChooseFolder?: () => void;
   project?: Project;
+  onClose?: () => void;
 }) {
   const local = useLocalImport();
   const nav = useNav();
@@ -182,10 +195,13 @@ function FileList({
   // Each entry's file in the project, by its key: one map, not a search a row.
   const fileIds = useMemo(() => new Map(project?.files.map((file) => [projectFileKey(file), file.id])), [project]);
   const fileIdOf = (key: string) => fileIds.get(key);
+  const percent = entries.length === 0 ? 0 : (read / entries.length) * 100;
   const next = () => {
     if (local.project) return nav.openWork(local.project);
     local.create().then(
-      (work) => nav.openWork(work.id),
+      (work) => {
+        if (local.isActive(work.id)) nav.openWork(work.id);
+      },
       // Every file was taken off while it was made: the list is empty, as
       // asked. A limit, as the projects a member keeps, is said as it is.
       (error: unknown) => {
@@ -195,8 +211,13 @@ function FileList({
   };
   return (
     <div className={styles.list}>
-      <div className={styles.total} style={{ width: `${(read / entries.length) * 100}%` }} />
+      <div className={styles.total} style={{ width: `${percent}%` }} />
       <header className={styles.listHead}>
+        {project && (
+          <span className={styles.projectName} title={project.name}>
+            {project.name}
+          </span>
+        )}
         <span>{messages.fileCount(entries.length)}</span>
         <span className={styles.muted}>{`${clock(length)}·${days}`}</span>
         <span className={styles.spacer} />
@@ -207,6 +228,11 @@ function FileList({
         {onChooseFolder && (
           <button type="button" className={styles.link} onClick={onChooseFolder}>
             {messages.chooseFolder}
+          </button>
+        )}
+        {onClose && (
+          <button type="button" className={styles.close} onClick={onClose}>
+            {messages.close}
           </button>
         )}
       </header>

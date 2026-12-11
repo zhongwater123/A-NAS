@@ -351,8 +351,10 @@ videocut/
 | `video_cards` | object_id、card、start_ms、end_ms、keyframes（JSON：关键帧时刻）、beats（JSON：每张关键帧的节拍，Catalog 第 23 步）、identity |
 | `video_card_quality` | object_id、card、result（JSON）、identity |
 | `video_card_descriptions` | object_id、card、result（JSON）、identity |
+| `video_card_description_calls` | object_id、card、identity、调用起止时间、结果和重试标记，随分析对象删除 |
 | `montage_grants` | id、owner_user_id、project_id、created_at、revoked_at |
 | `montage_grant_assets` | grant_id、asset_id |
+| `venus_upload_receipts` | user_id、project_id、asset_id、文件名摘要、大小、修改时间和完成时间，保留 30 天，撤销作品授权或删账号时清理 |
 | `montage_films` | owner_user_id、version_key、asset_id |
 | `window_outbox` | object_id、version |
 
@@ -777,7 +779,7 @@ videocut/
   - 两条成片并排，都等成员点播放，不自动播放（相册 `VideoPlayer` 的 `autoPlay` 传 `false`）；更早的版本也能播放。方案一存进相册后马上显示，不等方案二。
   - 失败的任务只显示服务写给成员看的原因，其余诊断信息不上页面，只写“没有剪成”。
   - 项目页列出它的视频，可以追加；选视频用相册的 `PhotoPicker`，只列视频，可选本人或共享图库。配乐与剪辑要求各是一页，返回打开它的地方。
-  - **背景片**：`/hero` 把设备上的同一个文件给每一位登录成员看，不只是放它的人；2026-11-19 用户决定保留，作为整台设备的主页背景。没有放背景片时，才轮播成员自己的视频。片子不进仓库与软件包，放法见[演示手册](../runbooks/demo-videocut-center.md)。
+  - **背景片**：`/hero` 把设备上的同一个文件给每一位登录成员看，不只是放它的人；2026-11-19 用户决定保留，作为整台设备的主页背景。没有放背景片时，才轮播成员自己的视频。片子不进仓库与软件包，放法见[部署与验收手册](../runbooks/demo-videocut-center.md)。
 - **上传**：复用相册的上传队列 `web/src/photos/uploads.tsx`（并行 2 个、接入传输中心、可重试、处理实况照片），目标是本人的个人图库，按 `LibraryPicker` 的规则找出个人图库。
   - 队列跑完后列出成功与失败，失败的可以重试；只用成功的资产建项目。
   - 单独上传的 MOV 如果补进了图库里在等它的实况照片，上传接口不返回新资产，所以它不进项目（页面行为见规格）。
@@ -840,7 +842,7 @@ web/src/videocut/
 
 | 接口 | 负责 |
 |---|---|
-| `useNav` | 回开始页、打开项目 |
+| `useNav` | 回开始页、打开项目；`backFromWork`：窗口还停在那个作品时才回开始页 |
 | `useWorks`、`useWork` | 项目列表（含[示例作品](../specs/venus.md#示例作品)）、单个项目的状态与进度、删除；每 5 秒轮询，窗口最小化时停。开始页卡片上“导入中 38/112”的进度来自本机，与服务端列表合在这里 |
 | `useLocalImport` | 本机读文件、按天分组、首帧；项目建立之前的本机清单；刷新后按文件清单对上重新选择的文件；对导入中、上传中的项目定时[报到](../specs/venus.md#网页报到) |
 | `useSelection`、`useSettings` | 勾选、星标、横竖重排；配乐、比例、剪辑风格。待生成阶段改一次存一次服务端，不等到点“开始生成” |
@@ -867,7 +869,7 @@ web/src/videocut/
 | 窗口级 | 关掉剪辑窗口时释放，切换页面时保留 | 数据缓存、当前项目 |
 | 页面级 | 离开页面就释放 | 播放器、悬停预览与配乐试听（全局各只有一个）、由首帧图片数据生成的 objectURL、助手对话、快捷键 |
 
-首帧在开始页导入时就解码，准备页和成片页的“添加素材”都要用，所以图片数据跟本机文件放在桌面级；每个页面显示时再生成自己的 objectURL，离开页面时释放。删除项目时，它的本机文件、首帧和未完成的上传一起清掉。
+首帧在开始页导入时就解码，准备页和成片页的“添加素材”都要用，所以图片数据跟本机文件放在桌面级；每个页面显示时再生成自己的 objectURL，离开页面时释放。建作品后服务端另存一份草稿首帧小图，刷新后也能用。删除项目时，本机文件、首帧与未完成的上传一起清掉，服务端首帧小图随文件或项目删除。
 
 窗口最小化时内容保持挂载（`Desktop.tsx`），轮询和播放按 `shown.ts` 暂停。新增资源先定级别，再写代码。
 

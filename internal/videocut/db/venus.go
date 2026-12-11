@@ -49,6 +49,7 @@ type VenusProjectRow struct {
 	// UploadStarted is when it began uploading; Estimate the estimate the
 	// sweep last kept, nil for none (G8, 决策 7). The server writes them.
 	UploadStarted *time.Time
+	UploadAttempt int64
 	Estimate      *VenusEstimateRow
 	// Tag is {标签}, written when the film is made; "" before (G6).
 	Tag string
@@ -71,10 +72,12 @@ type VenusProjectRow struct {
 	// TimelineDuration is how long its timeline plays; nil before generating
 	// wrote one.
 	TimelineDuration *float64
-	// CoverAssetID and CoverAt are the frame of the start page's card: the
-	// film's first, or the first given video's first; empty before any.
+	// CoverAssetID names the first shot's asset or the earliest selected file's asset.
 	CoverAssetID string
-	CoverAt      *float64
+	// CoverAt is the first shot's in point, nil before there is a shot.
+	CoverAt *float64
+	// CoverFileID names the earliest selected file if it has a thumbnail.
+	CoverFileID string
 }
 
 // VenusEstimateRow is an estimate as kept: the seconds last given and when,
@@ -100,7 +103,8 @@ type VenusFileRow struct {
 	Selected, Starred bool
 	AssetID, Analysis string
 	// AssetAdded is when the video was given to the project.
-	AssetAdded time.Time
+	AssetAdded      time.Time
+	AnalysisStarted time.Time
 	// ObjectID is the content the photo library gave the video, "" for a
 	// video given before it was kept (J1: the sweep fills it in).
 	ObjectID string
@@ -111,6 +115,9 @@ type VenusFileRow struct {
 	// AddedOnCut says the video was added on the film page (M7-4, #880),
 	// not imported: never selected, nor shown in the list.
 	AddedOnCut bool
+	// MissingOnResume is a selected file that could not be found on resume.
+	MissingOnResume bool
+	HasThumbnail    bool
 }
 
 // VenusCounts are what the list shows of a project's files.
@@ -124,21 +131,29 @@ type VenusSummaryRow struct {
 	VenusCounts
 }
 
+// The earliest selected file, with undated files last and list order
+// breaking ties. julianday compares timestamps across time-zone offsets.
+// Each use selects a column of that file f.
+const venusCoverFile = ` FROM venus_files f
+	WHERE f.project_id = p.id AND f.selected AND NOT f.read_failed AND NOT f.added_on_cut
+	ORDER BY julianday(f.taken_at) IS NULL, julianday(f.taken_at), f.position LIMIT 1`
+
 const venusProjectColumns = "id, owner_user_id, name, state, settings_json, reported_at, created_at, updated_at, grant_id, queued_at, " +
 	"failure_step, failure_reason, failure_retries, backfill_failing_since, filled_slots, total_slots, few_assets, starred_left_out, " +
-	"upload_started_at, estimate_seconds, estimate_at, estimate_first, estimate_started_at, tag, resumed_at, " +
+	"upload_started_at, upload_attempt, estimate_seconds, estimate_at, estimate_first, estimate_started_at, tag, resumed_at, " +
 	"export_requested_at, export_started_at, export_done, export_total, export_failure_reason, export_failed_at, export_failures, " +
 	"exported_at, film_size, film_duration, " +
 	// How long its timeline plays, once generating wrote one: the film's
 	// length before any export and after an edit (VideoCutFilm, #842). The
 	// bare id is the project's, as venus_timelines has none.
 	"(SELECT json_extract(timeline_json, '$.duration') FROM venus_timelines WHERE project_id = id), " +
-	// Its cover (CoverAssetID, CoverAt): the film's first frame once it has a
-	// timeline, else the first frame of the first video given to it.
+	// A legacy file with no browser thumbnail may already have an uploaded
+	// asset. Use that same file's first frame as the draft cover fallback.
 	"COALESCE((SELECT json_extract(timeline_json, '$.shots[0].assetId') FROM venus_timelines WHERE project_id = id), " +
-	"(SELECT f.asset_id FROM venus_files f WHERE f.project_id = p.id AND f.asset_id IS NOT NULL AND f.asset_id != '' " +
-	"ORDER BY f.asset_added_at, f.rowid LIMIT 1)), " +
+	"(SELECT f.asset_id" + venusCoverFile + ")), " +
 	"(SELECT json_extract(timeline_json, '$.shots[0].from') FROM venus_timelines WHERE project_id = id), " +
+	"(SELECT CASE WHEN EXISTS (SELECT 1 FROM venus_file_thumbnails t WHERE t.project_id = f.project_id AND t.file_id = f.id) " +
+	"THEN f.id END" + venusCoverFile + "), " +
 	// Why the latest round of its latest job stopped short, while it is
 	// failed (LastRoundFailure). The queries name the project p.
 	"CASE WHEN p.state = 'failed' THEN (SELECT r.failure FROM rounds r JOIN jobs j ON j.id = r.job_id " +
@@ -163,13 +178,13 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	var requested, started, failed, exported sql.NullString
 	var filled, slots, estimate, estimateFirst, size sql.NullInt64
 	var duration, played, coverAt sql.NullFloat64
-	var cover sql.NullString
+	var cover, coverFile sql.NullString
 	var lastRound, legacyBusyError, generatingStep, generatingWait, generatingRound sql.NullString
 	dest := append([]any{&row.ID, &row.Owner, &row.Name, &row.State, &row.Settings, &reported, &created, &updated, &row.GrantID,
 		&queued, &row.FailureStep, &row.FailureReason, &row.FailureRetries, &failing, &filled, &slots, &row.FewAssets, &row.StarredLeftOut,
-		&uploadStarted, &estimate, &estimateAt, &estimateFirst, &estimateStarted, &row.Tag, &resumed,
+		&uploadStarted, &row.UploadAttempt, &estimate, &estimateAt, &estimateFirst, &estimateStarted, &row.Tag, &resumed,
 		&requested, &started, &row.ExportDone, &row.ExportTotal, &row.ExportFailureReason, &failed, &row.ExportFailures,
-		&exported, &size, &duration, &played, &cover, &coverAt, &lastRound, &legacyBusyError, &generatingStep, &generatingWait, &generatingRound}, extra...)
+		&exported, &size, &duration, &played, &cover, &coverAt, &coverFile, &lastRound, &legacyBusyError, &generatingStep, &generatingWait, &generatingRound}, extra...)
 	if err := scan(dest...); err != nil {
 		return VenusProjectRow{}, err
 	}
@@ -189,12 +204,9 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	if played.Valid {
 		row.TimelineDuration = &played.Float64
 	}
-	if cover.Valid && cover.String != "" {
-		at := 0.0
-		if coverAt.Valid {
-			at = coverAt.Float64
-		}
-		row.CoverAssetID, row.CoverAt = cover.String, &at
+	row.CoverAssetID, row.CoverFileID = cover.String, coverFile.String
+	if coverAt.Valid {
+		row.CoverAt = &coverAt.Float64
 	}
 	if filled.Valid && slots.Valid {
 		f, s := int(filled.Int64), int(slots.Int64)
@@ -226,8 +238,9 @@ func (c *conn) VenusProjectByID(ctx context.Context, id string) (VenusProjectRow
 
 func (c *conn) venusFiles(ctx context.Context, projectID string) ([]VenusFileRow, error) {
 	rows, err := c.q.QueryContext(ctx, `SELECT id, name, size, modified_at, read, read_failed, duration, width, height,
-			taken_at, selected, starred, asset_id, analysis, asset_added_at, object_id, analysed_at, analysis_retried, added_on_cut
-			FROM venus_files WHERE project_id = ? ORDER BY position`, projectID)
+			taken_at, selected, starred, asset_id, analysis, asset_added_at, object_id, analysed_at, analysis_retried, added_on_cut, missing_on_resume, analysis_started_at,
+			EXISTS (SELECT 1 FROM venus_file_thumbnails t WHERE t.project_id = f.project_id AND t.file_id = f.id)
+			FROM venus_files f WHERE project_id = ? ORDER BY position`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -235,13 +248,13 @@ func (c *conn) venusFiles(ctx context.Context, projectID string) ([]VenusFileRow
 	files := []VenusFileRow{}
 	for rows.Next() {
 		var file VenusFileRow
-		var modified, added, analysed string
+		var modified, added, analysed, analysisStarted string
 		if err := rows.Scan(&file.ID, &file.Name, &file.Size, &modified, &file.Read, &file.ReadFailed, &file.Duration,
 			&file.Width, &file.Height, &file.TakenAt, &file.Selected, &file.Starred, &file.AssetID, &file.Analysis, &added,
-			&file.ObjectID, &analysed, &file.AnalysisRetried, &file.AddedOnCut); err != nil {
+			&file.ObjectID, &analysed, &file.AnalysisRetried, &file.AddedOnCut, &file.MissingOnResume, &analysisStarted, &file.HasThumbnail); err != nil {
 			return nil, err
 		}
-		file.AssetAdded, file.Analysed = timeOrZero(added), timeOrZero(analysed)
+		file.AssetAdded, file.Analysed, file.AnalysisStarted = timeOrZero(added), timeOrZero(analysed), timeOrZero(analysisStarted)
 		if file.ModifiedAt, err = time.Parse(time.RFC3339Nano, modified); err != nil {
 			return nil, err
 		}
@@ -340,16 +353,17 @@ func (tx *Tx) PutVenusProject(ctx context.Context, row VenusProjectRow, kept, fi
 			continue
 		}
 		_, err := tx.tx.ExecContext(ctx, `INSERT INTO venus_files(project_id, id, position, name, size, modified_at, read, read_failed,
-				duration, width, height, taken_at, selected, starred, asset_id, analysis, asset_added_at, object_id, analysed_at, analysis_retried, added_on_cut)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				duration, width, height, taken_at, selected, starred, asset_id, analysis, asset_added_at, object_id, analysed_at, analysis_retried, added_on_cut, missing_on_resume, analysis_started_at)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(project_id, id) DO UPDATE SET position = excluded.position, read = excluded.read,
 				read_failed = excluded.read_failed, duration = excluded.duration, width = excluded.width, height = excluded.height,
 				taken_at = excluded.taken_at, selected = excluded.selected, starred = excluded.starred, asset_id = excluded.asset_id,
 				analysis = excluded.analysis, asset_added_at = excluded.asset_added_at, object_id = excluded.object_id,
-				analysed_at = excluded.analysed_at, analysis_retried = excluded.analysis_retried`,
+				analysed_at = excluded.analysed_at, analysis_retried = excluded.analysis_retried,
+				missing_on_resume = excluded.missing_on_resume, analysis_started_at = excluded.analysis_started_at`,
 			row.ID, file.ID, i, file.Name, file.Size, sqlitedb.FormatTime(file.ModifiedAt), file.Read, file.ReadFailed,
 			file.Duration, file.Width, file.Height, file.TakenAt, file.Selected, file.Starred, file.AssetID, file.Analysis, addedAt(file.AssetAdded),
-			file.ObjectID, addedAt(file.Analysed), file.AnalysisRetried, file.AddedOnCut)
+			file.ObjectID, addedAt(file.Analysed), file.AnalysisRetried, file.AddedOnCut, file.MissingOnResume, addedAt(file.AnalysisStarted))
 		if err != nil {
 			return err
 		}
@@ -361,9 +375,11 @@ func (tx *Tx) PutVenusProject(ctx context.Context, row VenusProjectRow, kept, fi
 // when owner has no such project, or it is importing and its last 报到 was
 // at lapsed or before: such a one is dropped, and a late 报到 does not
 // bring it back.
-func (c *conn) ReportVenus(ctx context.Context, owner, id string, at, lapsed time.Time) error {
-	result, err := c.q.ExecContext(ctx, "UPDATE venus_projects SET reported_at = ? WHERE id = ? AND owner_user_id = ? AND "+notLapsed,
-		sqlitedb.FormatTime(at), id, owner, sqlitedb.FormatTime(lapsed))
+func (c *conn) ReportVenus(ctx context.Context, owner, id string, at, lapsed, uploadCutoff time.Time) error {
+	result, err := c.q.ExecContext(ctx, `UPDATE venus_projects
+		SET reported_at = CASE WHEN state = 'uploading' AND reported_at <= ? THEN reported_at ELSE ? END
+		WHERE id = ? AND owner_user_id = ? AND `+notLapsed,
+		sqlitedb.FormatTime(uploadCutoff), sqlitedb.FormatTime(at), id, owner, sqlitedb.FormatTime(lapsed))
 	if err != nil {
 		return err
 	}
@@ -418,12 +434,11 @@ func (tx *Tx) ForgetVenusSampleHidden(ctx context.Context, owner string) error {
 }
 
 // VenusUnreported are the projects waiting for a 报到 whose last was at
-// cutoff or before, as owner and id: importing or uploading ones, and
-// pending ones with a file not read yet. A pending one with every file
-// read needs none, and is left out, or each sweep would take it again.
+// cutoff or before, as owner and id: importing ones and pending ones with
+// a file not read yet. Uploads have their own deadline.
 func (c *conn) VenusUnreported(ctx context.Context, cutoff time.Time) ([][2]string, error) {
 	rows, err := c.q.QueryContext(ctx, `SELECT owner_user_id, id FROM venus_projects p
-		WHERE state IN ('importing', 'pending', 'uploading') AND reported_at <= ?
+		WHERE state IN ('importing', 'pending') AND reported_at <= ?
 			AND (state <> 'pending' OR EXISTS (SELECT 1 FROM venus_files f WHERE f.project_id = p.id AND NOT f.read))
 		ORDER BY reported_at`, sqlitedb.FormatTime(cutoff))
 	if err != nil {
@@ -462,6 +477,15 @@ func addedAt(at time.Time) string {
 		return ""
 	}
 	return sqlitedb.FormatTime(at)
+}
+
+// VenusUploading reports whether a different project holds the NAS's upload
+// slot. Its owner's identity does not leave the database.
+func (c *conn) VenusUploading(ctx context.Context, except string, cutoff time.Time) (bool, error) {
+	var found bool
+	err := queryRow(ctx, c.q, "SELECT EXISTS(SELECT 1 FROM venus_projects WHERE id <> ? AND state = 'uploading' AND reported_at > ?)",
+		except, sqlitedb.FormatTime(cutoff)).Scan(&found)
+	return found, err
 }
 
 // VenusGenerating reports whether a project other than except is
@@ -508,6 +532,7 @@ type VenusAnalysingFile struct {
 	ObjectID string
 	// Retried says its failed analysis was asked for again already.
 	Retried bool
+	Started time.Time
 	// AddedOnCut says it was added on the film page (M7-4, #880): no job
 	// waits on it.
 	AddedOnCut bool
@@ -517,12 +542,17 @@ type VenusAnalysingFile struct {
 // queued or generating, or added on the film page of one made (M7-4, #880),
 // whose analysis has not ended, project by project.
 func (c *conn) VenusAnalysing(ctx context.Context) ([]VenusAnalysingFile, error) {
-	rows, err := c.q.QueryContext(ctx, `SELECT p.id, p.grant_id, f.id, f.asset_id, f.object_id, f.analysis_retried, f.added_on_cut
+	return c.VenusProjectAnalysing(ctx, "")
+}
+
+// VenusProjectAnalysing narrows running analysis to projectID when supplied.
+func (c *conn) VenusProjectAnalysing(ctx context.Context, projectID string) ([]VenusAnalysingFile, error) {
+	rows, err := c.q.QueryContext(ctx, `SELECT p.id, p.grant_id, f.id, f.asset_id, f.object_id, f.analysis_retried, f.added_on_cut, COALESCE(NULLIF(f.analysis_started_at, ''), f.asset_added_at)
 		FROM venus_files f JOIN venus_projects p ON p.id = f.project_id
 		WHERE (p.state IN ('uploading', 'upload_interrupted', 'queued', 'generating')
 				OR f.added_on_cut AND p.state IN ('ready', 'exporting', 'exported')) AND p.grant_id <> ''
-			AND f.analysis = 'running' AND f.asset_id <> ''
-		ORDER BY p.id, f.position`)
+			AND f.analysis = 'running' AND f.asset_id <> '' AND (? = '' OR p.id = ?)
+		ORDER BY p.id, f.position`, projectID, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -530,9 +560,11 @@ func (c *conn) VenusAnalysing(ctx context.Context) ([]VenusAnalysingFile, error)
 	var out []VenusAnalysingFile
 	for rows.Next() {
 		var file VenusAnalysingFile
-		if err := rows.Scan(&file.ProjectID, &file.GrantID, &file.FileID, &file.AssetID, &file.ObjectID, &file.Retried, &file.AddedOnCut); err != nil {
+		var started string
+		if err := rows.Scan(&file.ProjectID, &file.GrantID, &file.FileID, &file.AssetID, &file.ObjectID, &file.Retried, &file.AddedOnCut, &started); err != nil {
 			return nil, err
 		}
+		file.Started = timeOrZero(started)
 		out = append(out, file)
 	}
 	return out, rows.Err()
@@ -542,10 +574,15 @@ func (c *conn) VenusAnalysing(ctx context.Context) ([]VenusAnalysingFile, error)
 // done or skipped, at at, while it runs: one that ended meanwhile stays as
 // it ended. The project's updatedAt stays: the server's progress is not the
 // member's change.
-func (c *conn) EndVenusAnalysis(ctx context.Context, projectID, fileID, analysis string, at time.Time) error {
-	_, err := c.q.ExecContext(ctx, "UPDATE venus_files SET analysis = ?, analysed_at = ? WHERE project_id = ? AND id = ? AND analysis = 'running'",
-		analysis, sqlitedb.FormatTime(at), projectID, fileID)
-	return err
+func (tx *Tx) EndVenusAnalysis(ctx context.Context, projectID, fileID, analysis string, started, at time.Time) (bool, error) {
+	result, err := tx.tx.ExecContext(ctx, `UPDATE venus_files SET analysis = ?, analysed_at = ? WHERE project_id = ? AND id = ? AND analysis = 'running'
+        AND COALESCE(NULLIF(analysis_started_at, ''), asset_added_at) = ?`,
+		analysis, sqlitedb.FormatTime(at), projectID, fileID, addedAt(started))
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count > 0, err
 }
 
 // MarkVenusAnalysisRetried notes that the failed analysis of projectID's file

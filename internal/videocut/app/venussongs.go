@@ -192,6 +192,8 @@ func (s *Store) SetVenusSettings(ctx context.Context, owner, id string, change V
 		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
 			return err
 		}
+		old := project.settings
+		project.settingsChangedFrom = &old
 		settings := &project.settings
 		if change.Aspect != nil {
 			settings.Aspect, settings.AspectMode = *change.Aspect, venusAspectManual

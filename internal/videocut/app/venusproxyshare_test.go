@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
@@ -98,6 +99,8 @@ func TestAnExportStopsTheProxyBeingMadeWhichIsMadeFirstAfter(t *testing.T) {
 // and the worker is not asked (the FFmpeg Worker sets no bound of its own).
 func TestOneProxyIsMadeAtATimeWhateverTheProject(t *testing.T) {
 	e, maker, id := newProxyEnv(t)
+	// The first project's proxy is still pending after its upload stops.
+	e.sweepAfter(app.VenusReportTimeout + time.Second)
 	other := e.uploadingAs("k2", "x.mov")
 	if _, err := e.give(other, 0); err != nil {
 		t.Fatal(err)
@@ -198,6 +201,7 @@ func TestTheFilmPageMovesTheProxyItAsksForAhead(t *testing.T) {
 // asking for the project never puts it level with them.
 func TestTheShotWatchedStaysAheadWhenItsProjectIsAskedForAgain(t *testing.T) {
 	e, _, _ := newProxyEnv(t)
+	e.sweepAfter(app.VenusReportTimeout + time.Second)
 	project := e.uploadingAs("k2", "x.mov", "y.mov", "z.mov")
 	for file := range 3 {
 		e.clock.advance(time.Second)
@@ -246,6 +250,7 @@ func TestDeletingAProjectOrAnAccountRemovesItsProxies(t *testing.T) {
 	if _, err := os.Stat(e.store.ProxyPath(id, proxyVideo)); err != nil {
 		t.Fatal(err)
 	}
+	e.sweepAfter(app.VenusReportTimeout + time.Second)
 	other := e.uploadingAs("k2", "x.mov")
 	if _, err := e.give(other, 0); err != nil {
 		t.Fatal(err)
