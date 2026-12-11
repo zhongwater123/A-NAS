@@ -415,6 +415,12 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
             "below_quality_by_kind": {kind: len(keys) for kind, keys in below.items()}}, log
 
 
+def simulation_start(photos):
+    """January 1 after the library's last capture time; None if no photo has one."""
+    dated = [p.taken_at for p in photos if p.taken_at]
+    return date(max(dated).year + 1, 1, 1) if dated else None
+
+
 def shares_photo(picks, shown, today, days):
     """Whether a story shares a picked photo with one of `shown` ([(day, picks)])
     shown fewer than `days` days before `today`."""
@@ -525,8 +531,10 @@ def main():
             report.setdefault("s3_out", {})[user] = dict(s3_out)
         if head is not None:
             add_importance(photos, head)
-        last = max(p.taken_at for p in photos if p.taken_at)
-        start = date(last.year + 1, 1, 1)
+        start = simulation_start(photos)
+        if start is None:  # every dated photo was filtered out: nothing to simulate
+            report.setdefault("no_dates", []).append(user)
+            continue
         if args.standing:
             all_logs.extend(dict(entry, user=user) for entry in standing_entries(
                 photos, weights, stacks_by_user.get(user, []), trips_by_user.get(user, []), start,

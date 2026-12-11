@@ -223,6 +223,14 @@ class OwnerReviewRulesTest(unittest.TestCase):
         self.assertEqual(len(hours), 1)
 
 
+class SimulationStartTest(unittest.TestCase):
+    def test_a_library_without_capture_times_has_no_year_to_simulate(self):
+        dated = Photo("k1", "lib", datetime(2023, 5, 3, 12))
+        self.assertEqual(pipeline.simulation_start([dated, Photo("k2", "lib", None)]), date(2024, 1, 1))
+        self.assertIsNone(pipeline.simulation_start([Photo("k2", "lib", None)]))
+        self.assertIsNone(pipeline.simulation_start([]))
+
+
 class SharedPhotoTest(unittest.TestCase):
     def test_a_story_sharing_a_photo_with_one_shown_this_week_waits(self):
         today = date(2024, 3, 10)
