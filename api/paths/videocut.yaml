@@ -257,28 +257,41 @@
   post:
     operationId: reportVideoCutProject
     description: >-
-      报到 (docs/specs/venus.md#网页报到), every 30 seconds. While importing, or pending with files not read yet, the
-      page reports only while its reading queue still has a file of the project: after a reload it has none and does
-      not. While uploading, the desktop's upload of the project reports while a selected file has not been given to
-      the project yet (POST .../assets), closed VideoCut window or not; the upload's own progress is not a report.
-      Making the project, POST .../files, .../generate, .../resume, .../retry and .../assets count as one too. Two minutes
-      without: an importing project is dropped; a pending one loses the files not read yet, and keeps the rest, its
-      selection and settings; an uploading one becomes upload_interrupted. A report changes no state.
-    parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+      报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread
+      files. After two minutes without one an importing project is dropped, or a pending one loses just its unread
+      files. During upload the desktop reports the active attempt every 15 seconds until the selected files are
+      given to the project. A reload or tab close may send leaving for that attempt to immediately mark it
+      upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated
+      leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and
+      returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients.
+    parameters:
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+      - name: uploadAttempt
+        in: query
+        description: "The current upload attempt from the project response. Required for leaving."
+        schema: { type: integer, minimum: 1 }
+      - name: leaving
+        in: query
+        description: "Interrupt this upload attempt when the browser leaves the page."
+        schema: { type: boolean }
     responses:
       "204": { description: Noted }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "409": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/generate:
   post:
     operationId: generateVideoCutFilm
     description: >-
       开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected
       video already arrived, as after a failed project returned to preparation, it goes straight on to queued or
-      generating. Only while pending (project_state, 409), with every file of the list read
+      generating. Otherwise require the NAS's upload slot (upload_busy, 409). Only while pending (project_state, 409), with every file of the list read
       (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable,
       422); a song still being analysed does not wait. An imported song found unusable after is replaced by the
       server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey
-      again returns the project (200).
+      again returns the project while its upload attempt is still current (200), without a new planning grant.
+      An old key never adopts a later attempt.
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true
@@ -305,16 +318,37 @@
     description: >-
       Called once the files are chosen again after a reload, and by the tab that still has them once the network is
       back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if
-      every selected file has been, it goes straight on to queued or generating. Generating follows once the files
+      every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS's upload
+      slot (upload_busy, 409). Generating follows once the files
       have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than
       the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and
-      the project stays as it was.
-    parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+      the project stays as it was. A replay of an already admitted request can be recovered without a new grant.
+      If the request includes a file selection, it is applied atomically with resume.
+      It must account for every still outstanding selected file, and at least one selected original must be available
+      locally or already uploaded (nothing_selected, 422). Without a body the previous selection is kept.
+    parameters:
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+      - name: requestKey
+        in: query
+        description: "Repeat the key and the same input of a resume whose response was lost to recover the same attempt without renewing it."
+        schema: { type: string, maxLength: 128 }
+      - name: uploadAttempt
+        in: query
+        description: "The attempt to resume for a bodyless browser request. If the request has not been admitted, a different attempt is project_state (409)."
+        schema: { type: integer, minimum: 0 }
+    requestBody:
+      content:
+        application/json:
+          schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutResumeFiles" }
     responses:
       "200": { description: The project, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutProject" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/retry:
   post:

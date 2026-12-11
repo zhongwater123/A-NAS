@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
@@ -83,7 +84,11 @@ func (s *Store) recordVenusUploadChange(ctx context.Context, tx *db.Tx, project 
 		selected, pending, expected := countSelectedFiles(project.files)
 		fields := workflowFields{"files": selected, "pendingFiles": pending, "expectedBytes": expected,
 			"alreadyAttachedFiles": selected - pending, "resumed": before == domain.VenusUploadInterrupted}
-		if err := writeWorkflowEvent(ctx, tx, project.row, "upload.start", fields, s.now()); err != nil {
+		key := newID("workflow")
+		if state == domain.VenusUploading && project.row.UploadAttempt > 0 {
+			key = fmt.Sprintf("workflow:upload.start:%s:%020d", project.row.ID, project.row.UploadAttempt)
+		}
+		if err := writeWorkflowEventKeyed(ctx, tx, project.row, key, "upload.start", fields, s.now()); err != nil {
 			return err
 		}
 	}
@@ -113,6 +118,19 @@ func countSelectedFiles(files []db.VenusFileRow) (selected, pending int, pending
 
 func isVenusAnalysisState(state domain.VenusState) bool {
 	return state == domain.VenusQueued || state == domain.VenusGenerating
+}
+
+func (s *Store) expireVenusUploads(ctx context.Context, tx *db.Tx, cutoff time.Time) error {
+	expired, err := tx.ExpireVenusUploads(ctx, cutoff)
+	if err != nil {
+		return err
+	}
+	for _, id := range expired {
+		if err := s.recordUploadInterruption(ctx, tx, id, "lease_expired"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // recordUploadInterruption also serves upload lease paths which change the
@@ -150,6 +168,10 @@ func (s *Store) recordUploadEnd(ctx context.Context, tx *db.Tx, row db.VenusProj
 	}
 	if !start.IsZero() {
 		fields["durationMs"] = max(0, s.now().Sub(start).Milliseconds())
+	}
+	if name == "upload.fail" && row.UploadAttempt > 0 {
+		key := fmt.Sprintf("workflow:upload.fail:%s:%020d", row.ID, row.UploadAttempt)
+		return writeWorkflowEventKeyed(ctx, tx, row, key, name, fields, s.now())
 	}
 	return writeWorkflowEvent(ctx, tx, row, name, fields, s.now())
 }

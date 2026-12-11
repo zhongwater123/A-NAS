@@ -461,6 +461,50 @@ func TestImportEventsKeepTheirDraftAndFollowItsWork(t *testing.T) {
 	}
 }
 
+func TestVenusWorkflowRecordsEachUploadAttemptInterruption(t *testing.T) {
+	e := newVenusJobEnv(t)
+	ctx := t.Context()
+	const owner = "user:alice"
+	project := e.create(owner, "upload", localFile("a.mov", 2))
+	started, err := e.store.GenerateVenus(ctx, owner, project.ID, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := e.store.ReportVenusUpload(ctx, owner, project.ID, started.UploadAttempt, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.store.ResumeVenusWithKey(ctx, owner, project.ID, "resume-after-close"); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.advance(app.VenusUploadTimeout)
+	for range 2 {
+		if _, err := e.store.ResumeVenusWithKey(ctx, owner, project.ID, "resume-expired"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.clock.advance(app.VenusUploadTimeout)
+	next := e.create("user:bob", "waiting", localFile("b.mov", 2))
+	if _, err := e.store.GenerateVenus(ctx, "user:bob", next.ID, "take-expired-slot"); err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	reasons := map[string]int{}
+	for _, row := range eventsCSV(t, e.root) {
+		if row["project_id"] != project.ID {
+			continue
+		}
+		count[row["name"]]++
+		if row["name"] == "upload.fail" {
+			reasons[row["data.reason"]]++
+		}
+	}
+	if count["upload.start"] != 3 || count["upload.fail"] != 3 || reasons["lease_expired"] != 2 || reasons["interrupted"] != 1 {
+		t.Fatalf("upload events = %v, reasons = %v", count, reasons)
+	}
+}
+
 func TestVenusWorkflowCSVReportsCommittedTransitions(t *testing.T) {
 	e := newVenusJobEnv(t)
 	ctx := t.Context()

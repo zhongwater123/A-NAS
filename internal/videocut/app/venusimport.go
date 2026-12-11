@@ -105,8 +105,8 @@ func (s *Store) ImportVenusSong(ctx context.Context, owner, id, name string, bod
 		if err := s.importedSong(ctx, tx, project); err != nil {
 			return err
 		}
-		answer = project.answer()
-		return nil
+		answer, err = project.answerWithUploadSlot(ctx, tx)
+		return err
 	})
 	// The copy kept above is no song's when the project changed meanwhile,
 	// as when another tab asked to generate while the song streamed in:

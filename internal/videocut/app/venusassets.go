@@ -2,7 +2,12 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
@@ -97,7 +102,7 @@ func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKe
 	if file.AssetID == assetID {
 		// Uploading or interrupted here, never importing: it cannot have lapsed.
 		now := s.now()
-		if err := s.db.ReportVenus(ctx, owner, id, now, now.Add(-VenusReportTimeout)); err != nil {
+		if err := s.db.ReportVenus(ctx, owner, id, now, now.Add(-VenusReportTimeout), now.Add(-VenusUploadTimeout)); err != nil {
 			return domain.VenusAsset{}, err
 		}
 		return venusAsset(*file), nil
@@ -119,6 +124,9 @@ func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKe
 			return err
 		}
 		now := s.now()
+		if venusUploadExpired(project.row, now) {
+			project.row.State = string(domain.VenusUploadInterrupted)
+		}
 		file, err := project.file(fileID)
 		if err != nil {
 			return err
@@ -281,14 +289,67 @@ func (p *venusProject) video(assetID string) *db.VenusFileRow {
 // on to queued or generating when every selected file's video arrived
 // meanwhile. It counts as a 报到.
 func (s *Store) ResumeVenus(ctx context.Context, owner, id string) (domain.VenusProject, error) {
+	return s.ResumeVenusRequest(ctx, owner, id, VenusResumeRequest{})
+}
+
+// ResumeVenusWithKey is the bodyless resume used by older callers.
+func (s *Store) ResumeVenusWithKey(ctx context.Context, owner, id, requestKey string) (domain.VenusProject, error) {
+	return s.ResumeVenusRequest(ctx, owner, id, VenusResumeRequest{Key: requestKey})
+}
+
+// ResumeVenusWithFiles reconciles explicitly reselected files.
+func (s *Store) ResumeVenusWithFiles(ctx context.Context, owner, id string, selection *domain.VenusResumeFiles) (domain.VenusProject, error) {
+	return s.ResumeVenusRequest(ctx, owner, id, VenusResumeRequest{Selection: selection})
+}
+
+type VenusResumeRequest struct {
+	Key             string
+	ExpectedAttempt *int64
+	Selection       *domain.VenusResumeFiles
+}
+
+// ResumeVenusRequest checks an optional old attempt and applies an optional
+// selection atomically with claiming the slot. Replays of a request key
+// answer only that admission, with no renewal or new changes.
+func (s *Store) ResumeVenusRequest(ctx context.Context, owner, id string, request VenusResumeRequest) (domain.VenusProject, error) {
+	prefix, err := resumeAdmissionPrefix(id, request)
+	if err != nil {
+		return domain.VenusProject{}, err
+	}
+	requestKey := request.Key
 	// The job is built once the project is kept, so that its snapshot reads
 	// every video, those given while it was interrupted too (#852).
 	answer, err := s.changeVenusThen(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
+		if replay, err := uploadAdmissionMade(ctx, tx, project, requestKey, prefix); err != nil {
+			return err
+		} else if replay {
+			return errVenusUnchanged
+		}
+		if now := s.now(); venusUploadExpired(project.row, now) {
+			if err := s.expireVenusUploads(ctx, tx, now.Add(-VenusUploadTimeout)); err != nil {
+				return err
+			}
+			project.row.State = string(domain.VenusUploadInterrupted)
+			project.previousState = domain.VenusUploadInterrupted
+		}
 		if err := project.in(domain.VenusUploadInterrupted); err != nil {
 			return err
 		}
-		project.row.State = string(domain.VenusUploading)
-		return s.arrived(ctx, tx, project)
+		if request.ExpectedAttempt != nil && *request.ExpectedAttempt != project.row.UploadAttempt {
+			return domain.ErrProjectState
+		}
+		if request.Selection != nil {
+			if err := project.applyResumeFiles(*request.Selection); err != nil {
+				return err
+			}
+		}
+		if err := s.startVenusUpload(ctx, tx, project); err != nil {
+			return err
+		}
+		if requestKey != "" {
+			return tx.AddVenusRequest(ctx, owner, requestKey, admission(prefix, project.row.UploadAttempt), id)
+		}
+		return nil
 	}, func(tx *db.Tx, project *venusProject) error {
 		if project.state() != domain.VenusGenerating {
 			return nil
@@ -301,10 +362,219 @@ func (s *Store) ResumeVenus(ctx context.Context, owner, id string) (domain.Venus
 	return answer, err
 }
 
+func resumeAdmissionPrefix(id string, request VenusResumeRequest) (string, error) {
+	if request.Key == "" {
+		return "", nil
+	}
+	if !printable(request.Key, MaxRequestKey) {
+		return "", domain.ErrInvalid
+	}
+	content, err := json.Marshal(request)
+	if err != nil {
+		return "", domain.ErrInvalid
+	}
+	return fmt.Sprintf("resume:%s:%x:", id, sha256.Sum256(content)), nil
+}
+
+// admission is the request record of an upload admitted as attempt.
+func admission(prefix string, attempt int64) string {
+	return prefix + strconv.FormatInt(attempt, 10)
+}
+
+// legacyGenerate is whether made is a generate record kept before records
+// bound an upload attempt.
+func legacyGenerate(made, prefix string) bool {
+	return strings.HasPrefix(prefix, "generate:") && made == strings.TrimSuffix(prefix, ":")
+}
+
+// uploadAdmissionMade recovers a recorded admission only while its attempt
+// is still the project's current one, without replaying an upload mutation.
+func uploadAdmissionMade(ctx context.Context, q venusRequests, project *venusProject, key, prefix string) (bool, error) {
+	if key == "" {
+		return false, nil
+	}
+	made, id, err := q.VenusRequest(ctx, project.row.Owner, key)
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	case id != project.row.ID:
+		return false, domain.ErrConflict
+	case made == admission(prefix, project.row.UploadAttempt):
+		return true, nil
+	case legacyGenerate(made, prefix):
+		// Old records did not bind an upload attempt. They may replay
+		// the film state, but cannot prove ownership of a live upload.
+		if project.state() != domain.VenusUploading {
+			return true, nil
+		}
+		return false, domain.ErrProjectState
+	case strings.HasPrefix(made, prefix):
+		return false, domain.ErrProjectState
+	default:
+		return false, domain.ErrConflict
+	}
+}
+
+var errNoUploadAdmission = errors.New("upload request has not been admitted")
+
+// ReplayVenusGenerate recovers the generating tab's own recorded admission
+// before registering any new planning grant.
+func (s *Store) ReplayVenusGenerate(ctx context.Context, owner, id, key string) (domain.VenusProject, bool, error) {
+	if !printable(key, MaxRequestKey) {
+		return domain.VenusProject{}, false, domain.ErrInvalid
+	}
+	return s.replayVenusUpload(ctx, owner, id, key, generateAdmissionPrefix(id))
+}
+
+// ReplayVenusResume reads a known admission before planning grant registration.
+// A missing key or an unrecorded request does not change anything.
+func (s *Store) ReplayVenusResume(ctx context.Context, owner, id string, request VenusResumeRequest) (domain.VenusProject, bool, error) {
+	if request.Key == "" {
+		return domain.VenusProject{}, false, nil
+	}
+	prefix, err := resumeAdmissionPrefix(id, request)
+	if err != nil {
+		return domain.VenusProject{}, false, err
+	}
+	return s.replayVenusUpload(ctx, owner, id, request.Key, prefix)
+}
+
+func (s *Store) replayVenusUpload(ctx context.Context, owner, id, key, prefix string) (domain.VenusProject, bool, error) {
+	// Unrecorded requests require a grant even if their project is gone.
+	// Historic generate requests lack a bound attempt and use the normal route.
+	made, _, err := s.db.VenusRequest(ctx, owner, key)
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		return domain.VenusProject{}, false, nil
+	case err != nil:
+		return domain.VenusProject{}, false, err
+	case legacyGenerate(made, prefix):
+		return domain.VenusProject{}, false, nil
+	}
+	project, err := s.changeVenus(ctx, owner, id, false, func(tx *db.Tx, project *venusProject) error {
+		replayed, err := uploadAdmissionMade(ctx, tx, project, key, prefix)
+		switch {
+		case err != nil:
+			return err
+		case replayed:
+			return errVenusUnchanged
+		default:
+			return errNoUploadAdmission
+		}
+	})
+	if errors.Is(err, errNoUploadAdmission) {
+		return domain.VenusProject{}, false, nil
+	}
+	return project, err == nil, err
+}
+
+// applyResumeFiles takes a complete account of the outstanding selection.
+// An original handed in while the chooser was open still counts and is
+// always kept. An incomplete or stale account leaves the list untouched.
+func (p *venusProject) applyResumeFiles(selection domain.VenusResumeFiles) error {
+	if selection.UploadAttempt == nil || selection.AvailableFileIDs == nil || selection.MissingFileIDs == nil ||
+		len(selection.AvailableFileIDs)+len(selection.MissingFileIDs) > domain.MaxVenusFiles ||
+		len(selection.AdditionalFiles) > domain.MaxVenusFiles {
+		return domain.ErrInvalid
+	}
+	if *selection.UploadAttempt != p.row.UploadAttempt {
+		return domain.ErrProjectState
+	}
+	missing := make(map[string]bool, len(selection.AvailableFileIDs)+len(selection.MissingFileIDs))
+	for _, id := range selection.AvailableFileIDs {
+		if _, duplicate := missing[id]; duplicate {
+			return domain.ErrInvalid
+		}
+		missing[id] = false
+	}
+	for _, id := range selection.MissingFileIDs {
+		if _, duplicate := missing[id]; duplicate {
+			return domain.ErrInvalid
+		}
+		missing[id] = true
+	}
+	kept := 0
+	for i := range p.files {
+		file := &p.files[i]
+		if !file.Selected || file.ReadFailed {
+			continue
+		}
+		skip, reported := missing[file.ID]
+		delete(missing, file.ID)
+		switch {
+		case file.AssetID != "":
+			kept++
+		case !reported:
+			return domain.ErrProjectState
+		case skip:
+			file.MissingOnResume = true
+			file.Selected, file.Starred = false, false
+		default:
+			kept++
+		}
+	}
+	if len(missing) > 0 {
+		return domain.ErrProjectState
+	}
+	if kept == 0 {
+		return domain.ErrNothingSelected
+	}
+	if len(selection.AdditionalFiles) == 0 {
+		return nil
+	}
+	if err := checkVenusFiles(selection.AdditionalFiles); err != nil {
+		return err
+	}
+	for _, local := range selection.AdditionalFiles {
+		if !local.Read || local.ReadFailed {
+			return domain.ErrInvalid
+		}
+		for _, file := range p.files {
+			if local.Same(file.Name, file.Size, file.ModifiedAt) {
+				return domain.ErrInvalid
+			}
+		}
+		if err := p.put([]domain.VenusLocalFile{local}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// startVenusUpload takes project to uploading, in the write transaction
+// that keeps it: on to generating or queued when its selected files' videos
+// all arrived, else into the NAS's one upload slot as a new upload attempt,
+// refused while another project's upload is live (#952 P1-1).
+func (s *Store) startVenusUpload(ctx context.Context, tx *db.Tx, project *venusProject) error {
+	project.row.State = string(domain.VenusUploading)
+	if err := s.arrived(ctx, tx, project); err != nil {
+		return err
+	}
+	if project.state() != domain.VenusUploading {
+		return nil
+	}
+	now := s.now()
+	cutoff := now.Add(-VenusUploadTimeout)
+	if err := s.expireVenusUploads(ctx, tx, cutoff); err != nil {
+		return err
+	}
+	busy, err := tx.VenusUploading(ctx, project.row.ID, cutoff)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return domain.ErrVenusUploadBusy
+	}
+	project.row.UploadAttempt, err = tx.StartVenusUpload(ctx, project.row.ID)
+	return err
+}
+
 // arrived moves an uploading project whose selected files' videos have all
 // arrived on: generating, or queued while another project is, any member's:
-// the NAS makes one film at a time (两个作品同时开始生成时上传都进行、生成排队;
-// #709 D13, 2026-12-03 user decision).
+// the NAS makes one film at a time (#709 D13). Only a project that
+// still has files to upload needs the separate upload slot (#952 P1-1).
 func (s *Store) arrived(ctx context.Context, tx *db.Tx, project *venusProject) error {
 	if project.state() != domain.VenusUploading {
 		return nil
