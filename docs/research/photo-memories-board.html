@@ -153,14 +153,15 @@ footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--lin
 <main>
 
 <header>
-  <p class="meta">相册「回忆 / 精选」· 离线实验进度 · 更新于 2026-12-08</p>
-  <h1>这周把“推得对”从 0.66 修到 0.83 以上，过了 0.80 的门槛；剩下的错主要出在看图模型认错东西</h1>
+  <p class="meta">相册「回忆 / 精选」· 离线实验进度 · 2026-12-08 的快照（12-11 按单侧 95% 重算下限）</p>
+  <h1>这周把“推得对”的估算从 0.66 修到 0.84 以上，过了 0.80 的门槛；剩下的错主要出在看图模型认错东西</h1>
   <p class="sub"><b>项目在做什么：</b>相册每天从家里的照片中挑 1–3 段值得回看的“故事”（比如往年今天、一次出游、一个周末的聚会），配好照片、封面和一句标题，推给用户。全部在家里的 NAS 上运行，照片不出家门。</p>
   <p class="sub">现在处在“离线实验”阶段：先用公开数据和同事自愿上传的照片把整条流程调好、量好，再提交到产品仓库。</p>
+  <p class="sub">本页的数是估算，不是验收。12-09 之后的数、哪些答案来自主人复看、哪些是按旧答案推算，以及正式验收还差什么，只在<a href="photo-memories-owner-review-2026-12.md#修正后的估算">主人评审明细</a>里维护。</p>
 </header>
 
 <div class="figures" role="list" aria-label="关键数字">
-  <div class="fig hot" role="listitem"><span class="k">推得对的比例（保守估计）</span><span class="v">0.83<small>–0.87</small></span><span class="d">12-07（周一）是 0.66；门槛 0.80</span></div>
+  <div class="fig hot" role="listitem"><span class="k">推得对的比例（保守估计）</span><span class="v">0.84<small>–0.88</small></span><span class="d">84–87/93，多数按旧答案推算；12-07（周一）是 0.66；门槛 0.80</span></div>
   <div class="fig" role="listitem"><span class="k">已复看的照片库</span><span class="v">21<small>/23</small></span><span class="d">改完后重新评审，23 个故事 21 个没问题</span></div>
   <div class="fig" role="listitem"><span class="k">喜欢程度</span><span class="v">4.87<small>/5</small></span><span class="d">同一个照片库 23 个故事的平均打分</span></div>
   <div class="fig" role="listitem"><span class="k">离线实验</span><span class="v">6<small>/8 阶段</small></span><span class="d">还差：评审收尾、真机测开销</span></div>
@@ -179,7 +180,7 @@ footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--lin
   </ol>
   <div class="constraints">
     <p><b>硬约束：</b>NAS 只有 4 核 CPU、8 GB 内存；每天这一遍要在 5 分钟内跑完，载入模型后还要留 1 GB 以上内存给别的服务。</p>
-    <p><b>所以尽量复用：</b>照片的特征直接用相册“以图搜图”已经算好的图像向量；写标题用文字识别已经在用的小模型（Qwen3.5-4B）。不为回忆单独再加大模型。</p>
+    <p><b>所以尽量复用：</b>照片的特征直接用相册“以图搜图”已经算好的图像向量；写标题用文字识别已经在用的小模型（Qwen3.5-4B）。不为回忆单独再加大模型；敏感画面和闭眼另需三个小一些的模型，见方案文档。</p>
     <p class="muted">本周的改动集中在红线标出的后三步。</p>
   </div>
 </section>
@@ -187,7 +188,7 @@ footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--lin
 <section class="contrib" aria-labelledby="h-contrib">
   <h2 id="h-contrib"><span class="n">02</span>我们的贡献<span class="hint">每条都有实验数字</span></h2>
   <ul>
-    <li class="item"><div><b>挑照片看“重要”，不看“好看”</b><p>在已有的图像向量上训了一个很小的模型，预测一张照片在这次活动里有多重要。比较了 12 个现成的美学、画质模型，都不如它，叠加上去也不再涨分。上线只多一个 7.5 KB 的权重文件。</p></div>
+    <li class="item"><div><b>挑照片看“重要”，不看“好看”</b><p>在已有的图像向量上训了一个很小的模型，预测一张照片在这次活动里有多重要。比较了 12 个现成的美学、画质模型，都不如它，叠加上去也不再涨分。这一步上线只多一个 7.5 KB 的权重文件。</p></div>
       <span class="ev">0.69 <small>与人工挑选的一致度；现成美学分 0.56，随机 0.51</small></span></li>
     <li class="item"><div><b>一年里同一批照片不会推两次</b><p>把“今天”拨到一年的每一天跑完整流程，才发现很多活动先在平常某天推过，周年又以“往年今天”的形式带着同样的照片回来。加了跨天去重。</p></div>
       <span class="ev">35% → 0 <small>“往年今天”重复早先照片的比例</small></span></li>
@@ -203,7 +204,7 @@ footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--lin
 <section aria-labelledby="h-week">
   <h2 id="h-week"><span class="n">03</span>这周怎么一步步收敛的<span class="hint">右侧刻度：“推得对”的比例，红线是 0.80 门槛</span></h2>
   <p class="lead">起点是一轮正式评审：7 个照片库共推出 106 个故事，每个照片库由拍照的人自己评“推得对不对、喜不喜欢”，门槛只看前者。之后每一步只改一类问题，改完用已有评审结果重算，不再组织新一轮多人评审。</p>
-  <p class="basis">比例都往低处报：样本只有一百个左右，直接相除可能只是运气好，所以报“有 95% 把握不低于多少”。给区间时，低的一头只算确定修好的，高的一头加上大概率修好的。</p>
+  <p class="basis">比例都往低处报：样本只有一百个左右，直接相除可能只是运气好，所以报“有 95% 把握不低于多少”（单侧 95% Wilson 下限）。给区间时，低的一头只算确定修好的，高的一头加上大概率修好的。刻度下的小字是分子和分母。</p>
   <ol class="steps">
     <li class="step fail"><span class="no">1</span>
       <div class="what"><b>算上评审指出的问题，没过</b>
@@ -211,14 +212,14 @@ footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--lin
           <dt>发现</dt><dd>106 个里点“对”的有 104 个，但很多人点了“对”又勾了具体问题（混进截图、照片重复、写错字）。用户能忍，不代表产品该这样，所以这些都算错，真正没问题的是 78 个。</dd>
           <dt>做法</dt><dd>先不改，把 28 个错分类：<strong>一天里不同场景拼在一起 11 个、标题写错 7 个、照片近似重复 6 个、照片质量差 4 个</strong>。只按“能不能用规则稳定修掉”排优先级：前三类能；质量差的几张，美学分和清晰度都区分不出来，先放下。</dd>
         </dl></div>
-      <div class="scale"><span class="lbl">0.66<small>12-07</small></span><div class="track"><span class="rng" style="left:15%;width:1%"></span></div></div></li>
+      <div class="scale"><span class="lbl">0.66<small>12-07 · 78/106</small></span><div class="track"><span class="rng" style="left:15%;width:1%"></span></div></div></li>
     <li class="step pass"><span class="no">2</span>
       <div class="what"><b>三条规则对三类错，加上新标题</b>
         <dl class="fx">
           <dt>做法</dt><dd><strong>场景拼凑：</strong>“往年今天”原来把一整天的照片放在一起，上班、吃饭、聚会会混成一个故事。改成按 3 小时间隔切段，只留最好的一段，不足 3 张就不推、也不从别的段凑。按画面内容切也试过，没有明显更好、规则更复杂，只留作备选。<br><strong>截图：</strong>PNG 一律当截图，文档类照片过线就拦；会误拦一些，代价只是故事少一张。<br><strong>重复：</strong>同一故事里任意两张相似度不超过 0.95。同时改了一轮标题规则。</dd>
           <dt>结果</dt><dd>一个照片库的 23 个故事重新评审，22 个没问题。其余 6 个照片库按原评审推算：照片没变的沿用原判断，不再推的移出分母，照片变了的看当时指出的问题是否已被去掉。第一次越过门槛。</dd>
         </dl></div>
-      <div class="scale"><span class="lbl">0.84–0.88<small>上午</small></span><div class="track"><span class="rng" style="left:59.75%;width:10.25%"></span></div></div></li>
+      <div class="scale"><span class="lbl">0.85–0.89<small>上午 · 84–87/92</small></span><div class="track"><span class="rng" style="left:63%;width:10%"></span></div></div></li>
     <li class="step pass"><span class="no">3</span>
       <div class="what"><b>发现估算在“自己考自己”，主动往下修</b>
         <dl class="fx">
@@ -226,7 +227,7 @@ footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--lin
           <dt>做法</dt><dd>换成独立的检查：几种不同度量里，任何一种认为是近似重复的照片对，修复后都必须拆开。</dd>
           <dt>结果</dt><dd>有 2 个重复其实还在，两对照片相似度 0.945 和 0.949，刚好卡在线下。数字往下修。检查用的尺子不能和修的尺子是同一把。</dd>
         </dl></div>
-      <div class="scale"><span class="lbl">0.83–0.87<small>改正后</small></span><div class="track"><span class="rng" style="left:56.5%;width:10%"></span></div></div></li>
+      <div class="scale"><span class="lbl">0.84–0.88<small>改正后 · 84–87/93</small></span><div class="track"><span class="rng" style="left:60.2%;width:9.8%"></span></div></div></li>
     <li class="step pass"><span class="no">4</span>
       <div class="what"><b>重复按构图判断：对比模型和构图方法，选了构图哈希</b>
         <dl class="fx">
@@ -241,14 +242,14 @@ footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--lin
             构图哈希把照片缩成 8×8 的明暗轮廓再比较，对构图一样很敏感；分数线用之前人工标好的连拍照片对来定，没有照着这次评审调。</dd>
           <dt>结果</dt><dd>接进流程。公开数据一年模拟里“往年今天”只从 675 个变成 671 个，几乎没有副作用；换了照片的 6 个故事重新评审，全部没问题。</dd>
         </dl></div>
-      <div class="scale"><span class="lbl">0.85–0.90<small>中午</small></span><div class="track"><span class="rng" style="left:63.25%;width:10.5%"></span></div></div></li>
+      <div class="scale"><span class="lbl">0.87–0.91<small>中午 · 86–89/93</small></span><div class="track"><span class="rng" style="left:66.7%;width:10.2%"></span></div></div></li>
     <li class="step pass"><span class="no">5</span>
       <div class="what"><b>标题逐条直接修，又发现 2 个新错</b>
         <dl class="fx">
-          <dt>做法</dt><dd>原来模型标题没通过核对就退回固定模板（只有日期和地点），不会错但没内容，打分最低的 3 个故事都是模板标题。改成发现问题直接修，模板标题从 11 个降到 4 个。</dd>
+          <dt>做法</dt><dd>原来模型标题没通过核对就退回固定模板（只有日期和地点），不会错但没内容，打分最低的 3 个故事都是模板标题。改成发现问题直接修，模板标题从 12 个降到 4 个。</dd>
           <dt>发现</dt><dd>复看改过的 4 个，有 2 个错：照片背景被认成机场，店招上的“干锅”被认成“千锅”。标题流程是“模型先描述照片 → 按描述写标题 → 核对标题有没有超出描述”，描述本身错了，核对发现不了。</dd>
         </dl></div>
-      <div class="scale"><span class="lbl">0.83–0.87<small>下午，当前</small></span><div class="track"><span class="rng" style="left:56.5%;width:10%"></span></div>
+      <div class="scale"><span class="lbl">0.84–0.88<small>下午 · 84–87/93</small></span><div class="track"><span class="rng" style="left:60.2%;width:9.8%"></span></div>
         <div class="ticks"><span>0.6</span><span>0.8</span><span>1.0</span></div></div></li>
   </ol>
   <p class="takeaway"><b>结论：</b>数字两次往下走，一次是纠正自己的估算，一次是复看发现新错，报出来的数宁可低也要真。照片层面的三类错（场景拼凑、截图、重复）已经能用规则稳定去掉；剩下的错集中在标题，源头是看图模型，继续加文字规则收效有限，所以下一步换思路（见 05）。代价：一年模拟里“往年今天”的故事从 844 个降到 675 个（约 −20%），全部故事少约 13%，换来更少的错。</p>
@@ -277,7 +278,7 @@ footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--lin
     <li class="item"><span class="stepno">2</span><b>只复看标题变了的故事，然后出最终数</b><span class="tag">等新标题</span>
       <p>不重看全部，只看这一轮标题有变化的几个；看完重算“推得对”，写进验收报告，实测和推算分开列。
       <span class="why">门槛要用实测说话；能重新评审的只有一个照片库；只看变了的，工作量最小。</span></p></li>
-    <li class="item"><span class="stepno">3</span><b>在实验 NAS 上实测每天的开销</b><span class="tag">等机器</span>
+    <li class="item"><span class="stepno">3</span><b>在实验 NAS 上实测每天的开销</b><span class="tag">做法待定</span>
       <p>实验 NAS 是和产品同款的 4 核 8 GB 测试机。量每天这一遍的耗时，以及载入模型后还剩多少内存。测量办法要另定：评测数据和缓存不能拷到 NAS 上。
       <span class="why">耗时只在开发机上测过（4.7 万张约 4 秒，看量级没问题）；“载入模型后剩 1 GB”这条门槛只能在真机上量，是离线实验 8 个阶段里最后一个没做的。</span></p></li>
     <li class="item"><span class="stepno">4</span><b>之后：补上“空白天”和产品默认值</b><span class="tag">待排</span>
