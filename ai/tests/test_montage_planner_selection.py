@@ -86,9 +86,11 @@ class PlannerSelectionTest(unittest.TestCase):
         self.markers.rename(self.root / "unused")
         planner.Planner().cycle(self.now)
         self.assertEqual(self.accounts_claimed(), [])
-        with patch.object(planner.os, "scandir", side_effect=OSError(errno.EIO, "synthetic marker scan failure")):
-            with self.assertRaises(OSError) as problem:
-                planner.Planner().cycle(self.now)
+        with (
+            patch.object(planner.os, "scandir", side_effect=OSError(errno.EIO, "synthetic marker scan failure")),
+            self.assertRaises(OSError) as problem,
+        ):
+            planner.Planner().cycle(self.now)
         self.assertEqual(problem.exception.errno, errno.EIO)
         self.assertEqual(self.accounts_claimed(), [])
         self.converse.assert_not_awaited()
