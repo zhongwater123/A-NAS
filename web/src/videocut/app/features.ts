@@ -32,16 +32,16 @@ import {
   updateSettings,
   warmConversation,
 } from "../api/client";
-import { megabytes } from "../lib/size";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { heldUpload, photoAlbum } from "./album";
 import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
 import { type LocalImport, localImport, missingFiles, noneHere, useEntryOf } from "./localImport";
-import { downloadFilm } from "./media";
+import { downloadTold } from "./media";
 import { useNav } from "./nav";
 import { usePageLeave } from "./resources";
 import { useShown } from "./shown";
+import { exportedKey, workTold } from "./told";
 import { exportEnded, exportStarted, trackSearch, trackShot } from "./track";
 import { venusUpload } from "./venusUpload";
 import { keys, type SelectionChange, selected, selectionKey, useSetWork } from "./works";
@@ -591,7 +591,11 @@ export function useAssistant(workId: string) {
  * the sample's edits are; the download starts at once, and the toast offers
  * it again, as after any export (app/events.ts).
  * A work exported and not changed since answers exported, its film not
- * rendered again (the user's decision of 12-11): it downloads at once too.
+ * rendered again (the user's decision of 12-11): it downloads at once too,
+ * its export.done marked reused. A film this page had not read yet (made on
+ * another device since) is downloaded and kept done here alone: it is told
+ * before the page has it, so that useWorkEvents does not download it again,
+ * and useTracking keeps no second export.done for it.
  * start answers whether the export started; a refusal is told here, never
  * thrown. It stays the same function while the page does.
  */
@@ -602,17 +606,14 @@ export function useExport(workId: string) {
   const setWork = useSetWork();
   const client = useQueryClient();
   const start = useCallback(async () => {
-    // A film there already: started and done at once. Its exportedAt is
-    // the one before, so nothing else downloads or tracks it again.
-    const download = (made: Project) => {
-      downloadFilm(workId);
+    // A film there already: downloaded, told, and started and done at once.
+    const download = (made: Project, reused: boolean) => {
+      const exportedAt = made.film?.exportedAt;
       const size = made.film?.size;
-      toast(messages.exported(size === undefined ? undefined : megabytes(size)), {
-        label: messages.downloadHere,
-        run: () => downloadFilm(workId),
-      });
+      if (exportedAt) workTold.remember([exportedKey(workId, exportedAt)]);
+      downloadTold(toast, workId, size);
       exportStarted(workId);
-      exportEnded(workId, "export.done", { bytes: size });
+      exportEnded(workId, "export.done", { bytes: size, ...(reused && { reused }) }, exportedAt);
     };
     if (store.get().sample) {
       let sample: Project;
@@ -622,14 +623,14 @@ export function useExport(workId: string) {
         toast(errorText(error, "videocut"));
         return false;
       }
-      download(sample);
+      download(sample, false);
       return true;
     }
     return locked(async () => {
       const answer = await exportFilm(workId);
       if (answer.state === "exported") {
+        download(answer, true);
         setWork(answer);
-        download(answer);
         return;
       }
       // Kept before anything reads the project again, which may already

@@ -68,6 +68,9 @@ type VenusProjectRow struct {
 	Exported                       *time.Time
 	FilmSize                       *int64
 	FilmDuration                   *float64
+	// FilmRender names the renderer that made the film ("" before the
+	// first, after an edit, and for a film made before it was kept).
+	FilmRender string
 	// TimelineDuration is how long its timeline plays; nil before generating
 	// wrote one.
 	TimelineDuration *float64
@@ -128,7 +131,7 @@ const venusProjectColumns = "id, owner_user_id, name, state, settings_json, repo
 	"failure_step, failure_reason, failure_retries, backfill_failing_since, filled_slots, total_slots, few_assets, starred_left_out, " +
 	"upload_started_at, estimate_seconds, estimate_at, estimate_first, estimate_started_at, tag, resumed_at, " +
 	"export_requested_at, export_started_at, export_done, export_total, export_failure_reason, export_failed_at, export_failures, " +
-	"exported_at, film_size, film_duration, " +
+	"exported_at, film_size, film_duration, film_render, " +
 	// How long its timeline plays, once generating wrote one: the film's
 	// length before any export and after an edit (VideoCutFilm, #842). The
 	// bare id is the project's, as venus_timelines has none.
@@ -169,7 +172,7 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 		&queued, &row.FailureStep, &row.FailureReason, &row.FailureRetries, &failing, &filled, &slots, &row.FewAssets, &row.StarredLeftOut,
 		&uploadStarted, &estimate, &estimateAt, &estimateFirst, &estimateStarted, &row.Tag, &resumed,
 		&requested, &started, &row.ExportDone, &row.ExportTotal, &row.ExportFailureReason, &failed, &row.ExportFailures,
-		&exported, &size, &duration, &played, &cover, &coverAt, &lastRound, &legacyBusyError, &generatingStep, &generatingWait, &generatingRound}, extra...)
+		&exported, &size, &duration, &row.FilmRender, &played, &cover, &coverAt, &lastRound, &legacyBusyError, &generatingStep, &generatingWait, &generatingRound}, extra...)
 	if err := scan(dest...); err != nil {
 		return VenusProjectRow{}, err
 	}

@@ -6,6 +6,8 @@ import { server } from "../../test/server";
 import type { AssistantReply, Edit, PageEvent, Project } from "../api/client";
 import { VenusFake } from "../mocks/fake";
 import {
+  exportEnded,
+  exportStarted,
   HEARTBEAT_EVERY,
   KEEP_AT_MOST,
   LEAVING_BUDGET,
@@ -362,5 +364,20 @@ describe("what is kept", () => {
     trackShot("not-open", edit(1));
     await wait(SEND_WITHIN);
     expect(sent).toHaveLength(0);
+  });
+
+  it("keeps one export.done for a film 导出 answered with, though new to the page (#1088 review)", async () => {
+    made += 1;
+    const work: Project = { ...base, id: `work-${made}`, state: "ready", film: undefined };
+    const view = renderHook(({ at }: { at: Project }) => useTracking(at), { initialProps: { at: work } });
+    // Made on another device since the page read the work: 导出 answers it.
+    const film = { duration: 8, exportedAt: "2026-12-11T10:00:00Z", size: 1000 };
+    exportStarted(work.id);
+    exportEnded(work.id, "export.done", { bytes: film.size, reused: true }, film.exportedAt);
+    view.rerender({ at: { ...work, state: "exported", film } });
+    await wait(SEND_WITHIN);
+    await sending(1);
+    const done = sent.flatMap((batch) => batch.events).filter((event) => event.name === "export.done");
+    expect(done.map((event) => event.data)).toEqual([expect.objectContaining({ bytes: film.size, reused: true })]);
   });
 });

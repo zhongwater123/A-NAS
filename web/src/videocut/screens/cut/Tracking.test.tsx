@@ -215,8 +215,10 @@ describe("埋点 (PRD 3.6): the film page's user side", () => {
     expect(failed.data).toMatchObject({ seconds: expect.any(Number), reason: "render_failed", retries: 0 });
     expect(done.data).toMatchObject({ seconds: expect.any(Number) });
     expect(done.data).toHaveProperty("bytes", fake.project(workId).film?.size);
-    // Unchanged since, the film there is: done at once, with its size.
-    expect(reused.data).toMatchObject({ seconds: expect.any(Number) });
+    expect(done.data).not.toHaveProperty("reused");
+    // Unchanged since, the film there is: done at once, with its size,
+    // told apart from a film rendered.
+    expect(reused.data).toMatchObject({ seconds: expect.any(Number), reused: true });
     expect(reused.data).toHaveProperty("bytes", fake.project(workId).film?.size);
     for (const event of [start, done, failed, reused]) expect(event.data).not.toHaveProperty("nth");
   }, 30_000);

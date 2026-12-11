@@ -39,6 +39,12 @@ const (
 	exportsDir = "exports"
 	// exportPoll bounds how long RunVenusExports sleeps with nothing asked.
 	exportPoll = 10 * time.Minute
+	// venusFilmRender names how films are rendered now, kept with each film:
+	// an unchanged project's film is downloaded again rather than rendered
+	// only when it names this (ExportVenus). Raise it when what a timeline
+	// renders into changes: renderVenus here, or the FFmpeg Worker's
+	// segments and assembly (internal/ffmpegworker) that it asks for.
+	venusFilmRender = "venus-film/v1"
 )
 
 // venusExportFailure fails an export as reason (VideoCutExportFailure).
@@ -79,14 +85,16 @@ func exportReason(err error) string {
 // project is exporting, and reads only until it is exported or ready again
 // with why it failed. The same requestKey again answers the project as it
 // is. The sample's film is rendered in advance (#852 G7): its export
-// changes nothing and answers the sample (exportSample). A store that cannot render is ErrJobsUnavailable. Asking is the
-// member's own change, so it changes updatedAt.
+// changes nothing and answers the sample (exportSample). A store that cannot render is ErrJobsUnavailable. Asking to
+// render is the member's own change, so it changes updatedAt.
 //
-// An exported project whose film is still there is not rendered again: it
-// is exported only while its timeline is the one its film was rendered
-// from (every edit takes it back to ready), so the film is the timeline's
-// already. It answers the project as it is, and the page downloads that film
-// at once (the user's decision of 12-11). Without its film it renders again.
+// An exported project whose film is still there, made by the renderer
+// there is now (venusFilmRender), is not rendered again: it is exported
+// only while its timeline is the one its film was rendered from (every edit
+// takes it back to ready), so the film is the timeline's already. It
+// answers the project as it is, updatedAt too, and the page downloads that
+// film at once (the user's decision of 12-11). Without its film, or with
+// one an older renderer made, it renders again.
 func (s *Store) ExportVenus(ctx context.Context, owner, id, requestKey string) (domain.VenusProject, error) {
 	if !printable(requestKey, MaxRequestKey) {
 		return domain.VenusProject{}, domain.ErrInvalid
@@ -98,6 +106,7 @@ func (s *Store) ExportVenus(ctx context.Context, owner, id, requestKey string) (
 		return domain.VenusProject{}, domain.ErrJobsUnavailable
 	}
 	request := "export:" + id
+	queued := false
 	answer, err := s.changeVenusThen(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
 		// The request names the project: made again, it answers it as it is.
 		if made, err := requestMade(ctx, tx, owner, requestKey, request); err != nil {
@@ -108,12 +117,13 @@ func (s *Store) ExportVenus(ctx context.Context, owner, id, requestKey string) (
 		if err := project.in(domain.VenusReady, domain.VenusExported); err != nil {
 			return err
 		}
-		if project.state() == domain.VenusExported && s.venusFilmKept(id) {
+		if project.state() == domain.VenusExported && s.venusFilmCurrent(project) {
 			return errVenusUnchanged
 		}
 		project.row.State = string(domain.VenusExporting)
 		return tx.AddVenusRequest(ctx, owner, requestKey, request, id)
 	}, func(tx *db.Tx, project *venusProject) error {
+		queued = true
 		// It waits its turn from when it was asked for.
 		now := project.row.Updated
 		if err := tx.RequestVenusExport(ctx, id, now); err != nil {
@@ -125,7 +135,7 @@ func (s *Store) ExportVenus(ctx context.Context, owner, id, requestKey string) (
 		project.exportQueued = rendering
 		return err
 	})
-	if err == nil {
+	if err == nil && queued {
 		s.wakeExports()
 	}
 	return answer, err
@@ -206,13 +216,14 @@ func (s *Store) exportOnce(ctx context.Context) (bool, error) {
 	return true, s.failVenusExport(settle, id, err)
 }
 
-// finishVenusExport makes project id exported with the film rendered; a
-// project deleted meanwhile loses the film it would have had.
+// finishVenusExport makes project id exported with the film rendered, and
+// the renderer that made it; a project deleted meanwhile loses the film it
+// would have had.
 func (s *Store) finishVenusExport(ctx context.Context, id string, size int64, duration float64) error {
 	var finished bool
 	err := s.db.Update(ctx, func(tx *db.Tx) error {
 		var err error
-		finished, err = tx.FinishVenusExport(ctx, id, size, duration, s.now())
+		finished, err = tx.FinishVenusExport(ctx, id, size, duration, venusFilmRender, s.now())
 		return err
 	})
 	if err != nil {
@@ -436,9 +447,13 @@ func (s *Store) renderVenusSegment(ctx context.Context, grantID, object, assetID
 
 func (s *Store) venusFilmPath(id string) string { return filepath.Join(s.root, filmsDir, id+".mp4") }
 
-// venusFilmKept says whether project id's film is on the store.
-func (s *Store) venusFilmKept(id string) bool {
-	info, err := os.Stat(s.venusFilmPath(id))
+// venusFilmCurrent says whether project's film is on the store, made by
+// the renderer there is now (venusFilmRender).
+func (s *Store) venusFilmCurrent(project *venusProject) bool {
+	if project.row.FilmRender != venusFilmRender {
+		return false
+	}
+	info, err := os.Stat(s.venusFilmPath(project.row.ID))
 	return err == nil && info.Mode().IsRegular()
 }
 

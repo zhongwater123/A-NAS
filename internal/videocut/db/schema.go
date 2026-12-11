@@ -854,5 +854,14 @@ ALTER TABLE assistant_conversations ADD COLUMN left_at TEXT;
 `, Down: `
 ALTER TABLE assistant_conversations DROP COLUMN left_at;
 `},
+		// The renderer that made a project's film: an unchanged project's
+		// export downloads that film again only when it is the renderer
+		// there is now (the user's decision of 12-11). A film made before
+		// has none, and renders again. Going back forgets it.
+		{Up: `
+ALTER TABLE venus_projects ADD COLUMN film_render TEXT NOT NULL DEFAULT '';
+`, Down: `
+ALTER TABLE venus_projects DROP COLUMN film_render;
+`},
 	},
 }

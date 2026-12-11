@@ -11,16 +11,15 @@ import { useEffect, useRef } from "react";
 
 import type { Project } from "../api/client";
 import { hasFilm } from "../lib/pages";
-import { megabytes } from "../lib/size";
 import { useBanner } from "../ui/Banner";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { useExport, useUploadStall } from "./features";
-import { downloadFilm } from "./media";
-import { toldList } from "./told";
+import { downloadTold } from "./media";
+import { exportedKey, workTold } from "./told";
 
 const making = new Set<Project["state"]>(["uploading", "queued", "generating"]);
-const { tell } = toldList("videocut-told");
+const { tell } = workTold;
 
 export function useWorkEvents(work: Project | undefined) {
   const toast = useToast();
@@ -40,15 +39,10 @@ export function useWorkEvents(work: Project | undefined) {
     // Seen to finish on this page: it downloads by itself, and the toast
     // offers it again. Finished while the page was not open: nothing starts
     // by itself; 下载 in the top bar has it (docs/specs/venus-cut.md#导出与反馈m9).
+    // 导出 answered with the film there is downloads it itself (useExport).
     const film = work.film;
-    if (work.state === "exported" && film?.exportedAt && tell(`exported:${work.id}:${film.exportedAt}`) && last) {
-      downloadFilm(work.id);
-      // The contract lets a film come without its size: then none is said, not 0 MB.
-      // The size is in MB as the PRD writes it (lib/size.ts), not the desktop's MiB.
-      toast(messages.exported(film.size === undefined ? undefined : megabytes(film.size)), {
-        label: messages.downloadHere,
-        run: () => downloadFilm(work.id),
-      });
+    if (work.state === "exported" && film?.exportedAt && tell(exportedKey(work.id, film.exportedAt)) && last) {
+      downloadTold(toast, work.id, film.size);
     }
   }, [work, toast]);
 }

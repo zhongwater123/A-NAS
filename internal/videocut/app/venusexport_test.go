@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
@@ -86,13 +85,13 @@ func (e *exportEnv) keepTimeline(id string, timeline domain.VenusTimeline) {
 // exported project back to ready.
 func (e *exportEnv) change(id string) {
 	e.t.Helper()
-	revision, err := strconv.Atoi(e.store.Text(e.t, "SELECT revision FROM venus_timelines WHERE project_id = ?", id))
+	timeline, err := e.store.VenusTimeline(e.t.Context(), "user:alice", id)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	// A new in point for the first shot whose video is longer than it.
 	slot := 0
-	for i, shot := range e.timeline(id).Shots {
+	for i, shot := range timeline.Shots {
 		if shot.SourceDuration > shot.End-shot.Start {
 			slot = i + 1
 			break
@@ -102,7 +101,7 @@ func (e *exportEnv) change(id string) {
 		e.t.Fatal("no shot's video is longer than the shot")
 	}
 	from := 0.0
-	if _, err := e.store.EditVenusTimeline(e.t.Context(), "user:alice", id, revision,
+	if _, err := e.store.EditVenusTimeline(e.t.Context(), "user:alice", id, timeline.Revision,
 		domain.VenusEdit{Kind: domain.VenusSetInPoint, Slot: slot, From: &from}); err != nil {
 		e.t.Fatalf("editing %s: %v", id, err)
 	}
@@ -137,8 +136,8 @@ func (e *exportEnv) film(id string) string {
 // starts; the project is exported with the film to download, by the
 // project's name. The same request again changes nothing. Exporting again
 // unchanged answers the film there is without rendering it again (the
-// user's decision of 12-11); once edited, or with the film gone, it renders,
-// and the new film takes the last one's place.
+// user's decision of 12-11); once edited, with the film gone or made by an
+// older renderer, it renders, and the new film takes the last one's place.
 func TestAnExportRendersTheTimelineIntoAFilmToDownload(t *testing.T) {
 	e := newExportEnv(t)
 	project := e.ready("k1")
@@ -210,27 +209,34 @@ func TestAnExportRendersTheTimelineIntoAFilmToDownload(t *testing.T) {
 	if e.store.ExportOnce(t.Context()) || len(e.requests()) != len(timeline.Shots) {
 		t.Fatalf("rendered again unchanged: %d segments", len(e.requests()))
 	}
+	// rerenders exports again as requestKey, and the export renders a
+	// segment for each of shots shots and exports the project.
+	rerenders := func(requestKey, why string, shots int) {
+		t.Helper()
+		before := len(e.requests())
+		if again := e.export(project.ID, requestKey); again.State != domain.VenusExporting || again.Film == nil {
+			t.Fatalf("exporting again %s: %+v", why, again.VenusSummary)
+		}
+		e.store.ExportOnce(t.Context())
+		if got := len(e.requests()) - before; got != shots || e.project("user:alice", project.ID).State != domain.VenusExported {
+			t.Fatalf("exported again %s: %d segments for %d shots", why, got, shots)
+		}
+	}
 	// Its film gone, it renders again.
 	if err := os.Remove(e.store.FilmPath(project.ID)); err != nil {
 		t.Fatal(err)
 	}
-	if again := e.export(project.ID, "e3"); again.State != domain.VenusExporting {
-		t.Fatalf("exporting again without the film: %s", again.State)
-	}
-	e.store.ExportOnce(t.Context())
-	if len(e.requests()) != 2*len(timeline.Shots) || e.project("user:alice", project.ID).State != domain.VenusExported {
-		t.Fatal("not exported again without the film")
+	rerenders("e3", "without the film", len(timeline.Shots))
+	// Its film made by a renderer there is no longer, it renders again; the
+	// film the renderer there is made is answered as it is.
+	e.store.Exec(t, "UPDATE venus_projects SET film_render = 'venus-film/v0' WHERE id = ?", project.ID)
+	rerenders("e4", "a film an older renderer made", len(timeline.Shots))
+	if reused := e.export(project.ID, "e5"); reused.State != domain.VenusExported {
+		t.Fatalf("exporting again what the renderer there is made: %s", reused.State)
 	}
 	// Edited: the new film takes the last one's place.
 	e.change(project.ID)
-	edited := e.timeline(project.ID)
-	if again := e.export(project.ID, "e4"); again.State != domain.VenusExporting || again.Film == nil {
-		t.Fatalf("exporting again: %+v", again.VenusSummary)
-	}
-	e.store.ExportOnce(t.Context())
-	if len(e.requests()) != 2*len(timeline.Shots)+len(edited.Shots) || e.project("user:alice", project.ID).State != domain.VenusExported {
-		t.Fatal("not exported again")
-	}
+	rerenders("e6", "edited", len(e.timeline(project.ID).Shots))
 	entries, err := os.ReadDir(filepath.Dir(e.store.FilmPath(project.ID)))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("films: %v %v", entries, err)

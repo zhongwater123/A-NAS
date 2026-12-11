@@ -3,7 +3,7 @@ import { useEffect } from "react";
 
 import type { Project } from "../../api/client";
 import { useGenerate, useUploadingHere } from "../../app/features";
-import { toldList } from "../../app/told";
+import { workTold } from "../../app/told";
 import { failureReason } from "../../lib/words";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
@@ -153,7 +153,7 @@ function Estimate({ work }: { work: Project }) {
 // CONTACT_FROM is from which retry count on a failure also says to contact
 // us: retries 2 is the third failure (the contract's VideoCutFailure).
 const CONTACT_FROM = 2;
-const { tell } = toldList("videocut-told");
+const { tell } = workTold;
 
 /**
  * 生成失败 (M5-3): retry the same inputs or go back to prepare to edit them.

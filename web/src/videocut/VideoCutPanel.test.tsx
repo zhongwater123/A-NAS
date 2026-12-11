@@ -208,6 +208,32 @@ describe("what the shell tells once", () => {
     expect(downloads).toHaveBeenCalledTimes(1);
   });
 
+  it("downloads once a film made since the page last read the work, when 导出 answers it (#1088 review)", async () => {
+    const downloads = countDownloads();
+    const project = madeFilm("k14");
+    fake.options.advanceOnRead = false;
+    fake.export(project.id, "e1");
+    fake.step(project.id);
+    fake.step(project.id);
+    localStorage.clear();
+    // The page reads the work once, and not again before 导出.
+    render(<VideoCutPanel poll={60_000} />);
+    await userEvent.click(await screen.findByRole("button", { name: project.name }));
+    await screen.findByRole("region", { name: messages.player });
+    // Meanwhile, on another device: changed and exported again.
+    fake.elapse(60);
+    fake.edit(project.id, fake.timeline(project.id).revision, { kind: "move_shot", slot: 1, to: 2 });
+    fake.export(project.id, "e2");
+    fake.step(project.id);
+    const exportedAt = fake.step(project.id).film?.exportedAt;
+    await userEvent.click(screen.getByRole("button", { name: messages.export }));
+    expect(await screen.findByText(messages.exported("48 MB"))).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(downloads).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByText(messages.exported("48 MB"))).toHaveLength(1);
+    expect(fake.project(project.id)).toMatchObject({ state: "exported", film: { exportedAt } });
+  });
+
   it("puts no banner up while the project is queued: M5-1's estimate line says it", async () => {
     fake.options.advanceOnRead = false;
     const first = fake.create("k10", [file("q1.mp4")]).project;
