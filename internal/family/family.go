@@ -314,6 +314,16 @@ DROP TABLE eink_screens;
 ALTER TABLE eink_screens ADD COLUMN role TEXT NOT NULL DEFAULT 'todo';
 `, Down: `
 ALTER TABLE eink_screens DROP COLUMN role;
+`}, {Up: `
+CREATE TABLE eink_visitor (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    ssid TEXT NOT NULL,
+    password TEXT NOT NULL,
+    until TEXT,
+    changed_at TEXT NOT NULL
+);
+`, Down: `
+DROP TABLE eink_visitor;
 `}}
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -2404,6 +2404,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/eink/screens/visitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Visitor mode (docs/specs/eink-visitor-mode.md): the guests' Wi-Fi without its password, and until when visitor mode is on. Administrators only */
+        get: operations["getEinkVisitor"];
+        /** Save the Wi-Fi guests may join, which the screens show as a QR code while visitor mode is on. A password left out keeps the saved one; an empty one is an open network. Administrators only */
+        put: operations["setEinkVisitorWiFi"];
+        /** Turn visitor mode on for four hours, or off. While it is on every screen shows the guests' Wi-Fi as a QR code the next time it asks, whatever its role, and goes back by itself when it ends. Turning it on before a Wi-Fi is saved is 422. Administrators only */
+        post: operations["switchEinkVisitor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/eink/screens/{screenId}": {
         parameters: {
             query?: never;
@@ -9263,6 +9282,26 @@ export interface components {
          * @enum {integer}
          */
         EinkPollMinutes: 15 | 5 | 1;
+        EinkVisitor: {
+            /** @description The guests' Wi-Fi; empty until an administrator saves one. */
+            ssid: string;
+            /** @description False for an open network. The password itself is never returned. */
+            passwordConfigured: boolean;
+            /**
+             * Format: date-time
+             * @description When visitor mode turns itself off; absent while it is off.
+             */
+            until?: string;
+        };
+        EinkVisitorWiFi: {
+            /** @description 1–32 bytes, without control characters. */
+            ssid: string;
+            /** @description Empty for an open network, else 8–63 printable ASCII characters; left out, the saved one stays. */
+            password?: string;
+        };
+        EinkVisitorSwitch: {
+            on: boolean;
+        };
         /** @description What to change; a field left out stays as it is. */
         EinkScreenChange: {
             /** @description Where the screen hangs, such as 客厅; 1–6 characters after trimming spaces. */
@@ -10290,6 +10329,9 @@ export type FamilyReaction = components['schemas']['FamilyReaction'];
 export type FamilyAssetIDs = components['schemas']['FamilyAssetIDs'];
 export type EinkScreenRole = components['schemas']['EinkScreenRole'];
 export type EinkPollMinutes = components['schemas']['EinkPollMinutes'];
+export type EinkVisitor = components['schemas']['EinkVisitor'];
+export type EinkVisitorWiFi = components['schemas']['EinkVisitorWiFi'];
+export type EinkVisitorSwitch = components['schemas']['EinkVisitorSwitch'];
 export type EinkScreenChange = components['schemas']['EinkScreenChange'];
 export type WorkspaceAccess = components['schemas']['WorkspaceAccess'];
 export type WorkspacePerson = components['schemas']['WorkspacePerson'];
@@ -15142,6 +15184,88 @@ export interface operations {
             400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    getEinkVisitor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visitor mode */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EinkVisitor"];
+                };
+            };
+            403: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    setEinkVisitorWiFi: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EinkVisitorWiFi"];
+            };
+        };
+        responses: {
+            /** @description Visitor mode */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EinkVisitor"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    switchEinkVisitor: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EinkVisitorSwitch"];
+            };
+        };
+        responses: {
+            /** @description Visitor mode */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EinkVisitor"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };

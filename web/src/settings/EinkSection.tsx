@@ -10,6 +10,9 @@ import {
   type EinkScreen,
   type EinkScreenChange,
   type EinkScreenRole,
+  type EinkVisitor,
+  type EinkVisitorWiFi,
+  getVisitor,
   idleDays,
   listScreens,
   lowBattery,
@@ -19,6 +22,9 @@ import {
   polls,
   removeScreen,
   roles,
+  setVisitorWiFi,
+  switchVisitor,
+  visitorHours,
 } from "../eink/api";
 import { copyText } from "../lib/clipboard";
 import { calendarMoment, relativeTime } from "../lib/time";
@@ -42,11 +48,19 @@ export function EinkSection() {
 function Screens() {
   const cache = useQueryClient();
   const { toast } = useSettingsKit();
-  const screens = useQuery({ queryKey, queryFn: ({ signal }) => listScreens(signal), refetchInterval: 60_000 });
+  const screens = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => listScreens(signal),
+    refetchInterval: 60_000,
+  });
   const now = useNow();
   const [adding, setAdding] = useState(false);
   const [changing, setChanging] = useState<EinkScreen>();
-  const [looking, setLooking] = useState<{ screen: EinkScreen; at: number; failed?: boolean }>();
+  const [looking, setLooking] = useState<{
+    screen: EinkScreen;
+    at: number;
+    failed?: boolean;
+  }>();
   const [removing, setRemoving] = useState<EinkScreen>();
   const refresh = () => cache.invalidateQueries({ queryKey });
   const remove = useMutation({
@@ -69,6 +83,8 @@ function Screens() {
         }
       />
       {screens.isError && <Banner tone="error">{errorText(screens.error, "einkList")}</Banner>}
+      {/* Only on a NAS that serves screens: without the family service there is no visitor mode either. */}
+      {screens.isSuccess && <Visitor />}
       <Group title="已配对的屏" anchor="eink-screens">
         {screens.data?.length === 0 && <div className={styles.setRow}>还没有配对的墨水屏</div>}
         {screens.data?.map((screen) => (
@@ -82,9 +98,22 @@ function Screens() {
             <RowMenu
               label={`更多操作：${screen.name}`}
               items={[
-                { label: "看现在的画面", icon: Image, onSelect: () => setLooking({ screen, at: Date.now() }) },
-                { label: "改设置", icon: Pencil, onSelect: () => setChanging(screen) },
-                { label: "移除", icon: Trash2, danger: true, onSelect: () => setRemoving(screen) },
+                {
+                  label: "看现在的画面",
+                  icon: Image,
+                  onSelect: () => setLooking({ screen, at: Date.now() }),
+                },
+                {
+                  label: "改设置",
+                  icon: Pencil,
+                  onSelect: () => setChanging(screen),
+                },
+                {
+                  label: "移除",
+                  icon: Trash2,
+                  danger: true,
+                  onSelect: () => setRemoving(screen),
+                },
               ]}
             />
           </Row>
@@ -144,6 +173,158 @@ function Screens() {
         </Modal>
       )}
     </>
+  );
+}
+
+const visitorKey = ["eink-visitor"];
+
+// Visitor is 访客模式 (docs/specs/eink-visitor-mode.md): one press turns
+// every screen into the guests' Wi-Fi QR code for visitorHours.
+function Visitor() {
+  const cache = useQueryClient();
+  const { toast } = useSettingsKit();
+  const visitor = useQuery({
+    queryKey: visitorKey,
+    queryFn: ({ signal }) => getVisitor(signal),
+    refetchInterval: 60_000,
+  });
+  const [editing, setEditing] = useState(false);
+  const toggle = useMutation({
+    mutationFn: (on: boolean) => switchVisitor(on),
+    onSuccess: (state) => {
+      cache.setQueryData(visitorKey, state);
+      toast({
+        text: state.until
+          ? `访客模式已打开，各块屏下次来问时换成 Wi-Fi 二维码，${hourMinute(state.until)} 自动换回。`
+          : "访客模式已关掉，各块屏下次来问时换回平时的画面。",
+      });
+    },
+    onError: (error) => toast({ text: errorText(error, "eink"), tone: "error" }),
+  });
+  const state = visitor.data;
+  const on = Boolean(state?.until);
+  return (
+    <Group title="访客模式" anchor="eink-visitor">
+      {visitor.isError && <Banner tone="error">{errorText(visitor.error, "eink")}</Banner>}
+      <Row
+        label="来客人了"
+        detail={
+          on && state?.until
+            ? `开着：所有屏显示访客 Wi-Fi 的二维码，${hourMinute(state.until)} 自动换回`
+            : `打开后，所有屏下次来问时换成访客 Wi-Fi 的二维码，${visitorHours} 小时后自动换回；夜里屏不来问，按一下屏的电源键就换`
+        }
+      >
+        <button
+          type="button"
+          className={`${styles.setBtn}${on ? "" : " primary"}`}
+          disabled={!state?.ssid || toggle.isPending}
+          onClick={() => toggle.mutate(!on)}
+        >
+          {on ? "现在关掉" : "打开访客模式"}
+        </button>
+      </Row>
+      <Row
+        label="访客 Wi-Fi"
+        detail={
+          state?.ssid
+            ? `${state.ssid} · ${state.passwordConfigured ? "有密码" : "不用密码"}`
+            : "还没填：先填好客人能连的 Wi-Fi，才能打开访客模式"
+        }
+      >
+        <button type="button" className={styles.setBtn} onClick={() => setEditing(true)}>
+          {state?.ssid ? "修改" : "填写"}
+        </button>
+      </Row>
+      {editing && (
+        <VisitorDialog
+          visitor={state}
+          onClose={() => setEditing(false)}
+          onSaved={(saved) => cache.setQueryData(visitorKey, saved)}
+        />
+      )}
+    </Group>
+  );
+}
+
+function hourMinute(at: string): string {
+  return new Date(at).toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function VisitorDialog({
+  visitor,
+  onClose,
+  onSaved,
+}: {
+  visitor?: EinkVisitor;
+  onClose: () => void;
+  onSaved: (visitor: EinkVisitor) => void;
+}) {
+  const [ssid, setSsid] = useState(visitor?.ssid ?? "");
+  const [password, setPassword] = useState("");
+  const [open, setOpen] = useState(Boolean(visitor?.ssid) && !visitor?.passwordConfigured);
+  const wifi: EinkVisitorWiFi = { ssid };
+  if (open) wifi.password = "";
+  else if (password) wifi.password = password;
+  const needsPassword = !open && !password && !visitor?.passwordConfigured;
+  const save = useMutation({
+    mutationFn: () => setVisitorWiFi(wifi),
+    onSuccess: (saved) => {
+      onSaved(saved);
+      onClose();
+    },
+  });
+  return (
+    <Modal title="访客 Wi-Fi" busy={save.isPending} onClose={onClose}>
+      <form
+        className={styles.setDialogForm}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (ssid.trim() && !needsPassword && !save.isPending) save.mutate();
+        }}
+      >
+        <p>
+          访客模式打开时，屏上会印出这个 Wi-Fi 的名称、密码和二维码，挂在哪块屏前的人都能看到，建议填路由器的访客网络。
+        </p>
+        <Field label="Wi-Fi 名称">
+          <input className={styles.setInput} value={ssid} onChange={(event) => setSsid(event.target.value)} />
+        </Field>
+        {/* VNAS never reads the password: it goes to the screens only. */}
+        <div data-vnas-private="访客 Wi-Fi 的密码">
+          <Field label="密码" hint={visitor?.passwordConfigured ? "不改就留空" : "8–63 个字符"}>
+            <input
+              data-picture-blank=""
+              className={styles.setInput}
+              type="password"
+              autoComplete="new-password"
+              value={password}
+              disabled={open}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          </Field>
+        </div>
+        <label>
+          <input type="checkbox" checked={open} onChange={(event) => setOpen(event.target.checked)} />{" "}
+          没有密码（开放网络）
+        </label>
+        {save.isError && <Banner tone="error">{errorText(save.error, "eink")}</Banner>}
+        <footer>
+          <button type="button" className={styles.setBtn} disabled={save.isPending} onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="submit"
+            className={`${styles.setBtn} primary`}
+            disabled={save.isPending || !ssid.trim() || needsPassword}
+          >
+            {save.isPending ? "正在保存…" : "保存"}
+          </button>
+        </footer>
+      </form>
+    </Modal>
   );
 }
 

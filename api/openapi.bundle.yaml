@@ -4187,6 +4187,76 @@ paths:
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
+  /api/v1/eink/screens/visitor:
+    get:
+      operationId: getEinkVisitor
+      summary: 'Visitor mode (docs/specs/eink-visitor-mode.md): the guests'' Wi-Fi without its password, and until when visitor mode is on. Administrators only'
+      x-anas-posture: admin
+      responses:
+        '200':
+          description: Visitor mode
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EinkVisitor'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+    put:
+      operationId: setEinkVisitorWiFi
+      summary: Save the Wi-Fi guests may join, which the screens show as a QR code while visitor mode is on. A password left out keeps the saved one; an empty one is an open network. Administrators only
+      x-anas-posture: admin
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EinkVisitorWiFi'
+      responses:
+        '200':
+          description: Visitor mode
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EinkVisitor'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+    post:
+      operationId: switchEinkVisitor
+      summary: Turn visitor mode on for four hours, or off. While it is on every screen shows the guests' Wi-Fi as a QR code the next time it asks, whatever its role, and goes back by itself when it ends. Turning it on before a Wi-Fi is saved is 422. Administrators only
+      x-anas-posture: admin
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EinkVisitorSwitch'
+      responses:
+        '200':
+          description: Visitor mode
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EinkVisitor'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
   /api/v1/eink/screens/{screenId}:
     parameters:
       - $ref: '#/components/parameters/ScreenID'
@@ -19192,6 +19262,44 @@ components:
         - 5
         - 1
       description: 'Minutes the screen waits between questions during the day: 15 on its battery, 5, or 1 when it is always plugged in.'
+    EinkVisitor:
+      type: object
+      additionalProperties: false
+      required:
+        - ssid
+        - passwordConfigured
+      properties:
+        ssid:
+          type: string
+          description: The guests' Wi-Fi; empty until an administrator saves one.
+        passwordConfigured:
+          type: boolean
+          description: False for an open network. The password itself is never returned.
+        until:
+          type: string
+          format: date-time
+          description: When visitor mode turns itself off; absent while it is off.
+    EinkVisitorWiFi:
+      type: object
+      additionalProperties: false
+      required:
+        - ssid
+      properties:
+        ssid:
+          type: string
+          minLength: 1
+          description: 1–32 bytes, without control characters.
+        password:
+          type: string
+          description: Empty for an open network, else 8–63 printable ASCII characters; left out, the saved one stays.
+    EinkVisitorSwitch:
+      type: object
+      additionalProperties: false
+      required:
+        - 'on'
+      properties:
+        'on':
+          type: boolean
     EinkScreenChange:
       type: object
       additionalProperties: false

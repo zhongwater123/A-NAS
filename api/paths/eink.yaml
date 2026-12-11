@@ -22,6 +22,46 @@
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/eink/screens/visitor:
+  get:
+    operationId: getEinkVisitor
+    summary: >-
+      Visitor mode (docs/specs/eink-visitor-mode.md): the guests' Wi-Fi without its password, and until when visitor mode
+      is on. Administrators only
+    x-anas-posture: admin
+    responses:
+      "200": { description: Visitor mode, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkVisitor" } } } }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+  put:
+    operationId: setEinkVisitorWiFi
+    summary: >-
+      Save the Wi-Fi guests may join, which the screens show as a QR code while visitor mode is on. A password left out keeps
+      the saved one; an empty one is an open network. Administrators only
+    x-anas-posture: admin
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkVisitorWiFi" } } } }
+    responses:
+      "200": { description: Visitor mode, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkVisitor" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+  post:
+    operationId: switchEinkVisitor
+    summary: >-
+      Turn visitor mode on for four hours, or off. While it is on every screen shows the guests' Wi-Fi as a QR code the next
+      time it asks, whatever its role, and goes back by itself when it ends. Turning it on before a Wi-Fi is saved is 422.
+      Administrators only
+    x-anas-posture: admin
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkVisitorSwitch" } } } }
+    responses:
+      "200": { description: Visitor mode, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkVisitor" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/eink/screens/{screenId}:
   parameters: [{ $ref: "../components/eink.yaml#/parameters/ScreenID" }]
   patch:

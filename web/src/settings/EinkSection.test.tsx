@@ -65,6 +65,43 @@ describe("Settings → 墨水屏", () => {
     expect(token).toHaveAttribute("data-picture-blank");
   });
 
+  it("turns visitor mode on once the guests' Wi-Fi is saved, keeping the password from VNAS", async () => {
+    const eink = einkHandlers([einkScreen("玄关", { role: "door" })]);
+    server.use(...eink.handlers);
+    const user = userEvent.setup();
+    render(<EinkSection />);
+
+    expect(await screen.findByText(/还没填/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开访客模式" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "填写" }));
+    await user.type(screen.getByRole("textbox", { name: "Wi-Fi 名称" }), "家里的访客网络");
+    const password = screen.getByLabelText("密码");
+    expect(password.closest("[data-vnas-private]")).toHaveAttribute("data-vnas-private", "访客 Wi-Fi 的密码");
+    expect(password).toHaveAttribute("data-picture-blank");
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    await user.type(password, "fixture-password");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(await screen.findByText("家里的访客网络 · 有密码")).toBeInTheDocument();
+    expect(eink.visitor.password).toBe("fixture-password");
+    await user.click(screen.getByRole("button", { name: "打开访客模式" }));
+    expect(await screen.findByText(/开着：所有屏显示访客 Wi-Fi 的二维码/)).toBeInTheDocument();
+    expect(eink.visitor.state.until).toBeDefined();
+
+    // Renaming the network keeps the saved password.
+    await user.click(screen.getByRole("button", { name: "修改" }));
+    const name = screen.getByRole("textbox", { name: "Wi-Fi 名称" });
+    await user.clear(name);
+    await user.type(name, "访客");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByText("访客 · 有密码")).toBeInTheDocument();
+    expect(eink.visitor.password).toBe("fixture-password");
+
+    await user.click(screen.getByRole("button", { name: "现在关掉" }));
+    expect(await screen.findByRole("button", { name: "打开访客模式" })).toBeEnabled();
+    expect(eink.visitor.state.until).toBeUndefined();
+  });
+
   it("says when a name is taken", async () => {
     serve([einkScreen("客厅")]);
     const user = userEvent.setup();
@@ -84,7 +121,12 @@ describe("Settings → 墨水屏", () => {
       einkScreen("客厅", {
         seenAt: asked,
         nextAt: due,
-        report: { battery: 8, firmware: "0.2.5-s3", fail: "wifi", history: "0715k-wifi-11" },
+        report: {
+          battery: 8,
+          firmware: "0.2.5-s3",
+          fail: "wifi",
+          history: "0715k-wifi-11",
+        },
       }),
     ]);
     render(<EinkSection />);
@@ -142,7 +184,12 @@ describe("Settings → 墨水屏", () => {
   });
 
   it("says when a screen stayed away so long it must be added again", async () => {
-    serve([einkScreen("书房", { createdAt: "2026-01-01T00:00:00Z", seenAt: "2026-02-01T00:00:00Z" })]);
+    serve([
+      einkScreen("书房", {
+        createdAt: "2026-01-01T00:00:00Z",
+        seenAt: "2026-02-01T00:00:00Z",
+      }),
+    ]);
     render(<EinkSection />);
     expect(await screen.findByText("超过 90 天没来，请移除后重新添加")).toBeInTheDocument();
     expect(screen.queryByText("该来没来")).not.toBeInTheDocument();
