@@ -220,7 +220,7 @@ git diff deploy/upstream/packages.json
   systemctl start anas-workspace
   a-nas-check
   ```
-  副本是升级那一刻的数据库，之后的改动会丢失。两处各保留最近两份；副本不含 `-shm`，它由 SQLite 从日志重建。
+  副本是升级那一刻的数据库，之后的改动会丢失。两处各保留最近两份；副本不含 `-shm`，它由 SQLite 从日志重建。数据库与日志均复制完成后才以时间命名，复制失败不会淘汰旧副本。若中途断电，不要使用隐藏的 `.incoming.*` 目录；恢复时确认所需数据库所在位置都有这次升级的同名副本。
 - 第一次换成软件包后要回到安装器：
   ```bash
   apt-get remove a-nas
