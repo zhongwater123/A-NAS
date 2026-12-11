@@ -120,8 +120,8 @@ export async function react(recordId: string, reaction: FamilyReactionName, on: 
   const path = "/api/v1/family/records/{recordId}/reactions/{reaction}" as const;
   return (await call(on ? client.PUT(path, where) : client.DELETE(path, where))).items;
 }
-export const listWall = (babyId: string, cursor = "") =>
-  call(client.GET("/api/v1/family/babies/{babyId}/wall", { params: { path: { babyId }, query: { cursor } } }));
+export const listWall = (babyId: string, cursor = "", signal?: AbortSignal) =>
+  call(client.GET("/api/v1/family/babies/{babyId}/wall", { params: { path: { babyId }, query: { cursor } }, signal }));
 export const addWallMessage = (babyId: string, text: string, requestKey: string) =>
   call(client.POST("/api/v1/family/babies/{babyId}/wall", { ...baby(babyId), body: { text, requestKey } }));
 

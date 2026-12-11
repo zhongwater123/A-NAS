@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { relativeTime } from "../lib/time";
@@ -154,10 +154,17 @@ export function Members({ baby }: { baby: FamilyBaby }) {
         })}
       </ul>
 
-      <Letters key={baby.id} baby={baby} />
+      <Letters key={JSON.stringify([family.userId, baby.id])} baby={baby} />
     </div>
   );
 }
+
+// Losing read access is different from a disconnected read: no previous
+// letters stay on screen when the service says the wall is inaccessible.
+const wallUnavailable = (error: unknown) =>
+  error instanceof APIError && (error.status === 401 || error.status === 403 || error.status === 404);
+
+type WallRead = { state: "loading" | "ready" } | { state: "failed"; detail: string };
 
 // Letters is the message wall: what the family writes to the baby, newest
 // first, to read when grown.
@@ -167,45 +174,111 @@ function Letters({ baby }: { baby: FamilyBaby }) {
   const nameOf = useMemberName();
   const [messages, setMessages] = useState<FamilyComment[]>();
   const [next, setNext] = useState("");
+  const [history, setHistory] = useState<WallRead>({ state: "loading" });
   const [loadingMore, setLoadingMore] = useState(false);
-  const [text, setText] = useState("");
+  const [draft, setDraft] = useState({ text: "" });
   const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
+  const mounted = useRef(false);
+  const firstRead = useRef<AbortController | undefined>(undefined);
+  const olderRead = useRef<AbortController | undefined>(undefined);
   const name = baby.nickname || baby.name;
 
-  useEffect(() => {
-    let live = true;
-    listWall(baby.id).then(
+  const failed = useCallback((error: unknown) => {
+    if (wallUnavailable(error)) {
+      setMessages(undefined);
+      setNext("");
+    }
+    setHistory({ state: "failed", detail: familyError(error) });
+  }, []);
+
+  const readFirst = useCallback(() => {
+    firstRead.current?.abort();
+    const request = new AbortController();
+    firstRead.current = request;
+    void listWall(baby.id, "", request.signal).then(
       (page) => {
-        if (live) {
-          setMessages(page.items);
-          setNext(page.next ?? "");
-        }
+        if (request.signal.aborted) return;
+        firstRead.current = undefined;
+        setMessages(page.items);
+        setNext(page.next ?? "");
+        setHistory({ state: "ready" });
       },
-      (caught: unknown) => {
-        if (live) toast({ text: familyError(caught), tone: "error" });
+      (error: unknown) => {
+        if (request.signal.aborted) return;
+        firstRead.current = undefined;
+        failed(error);
       },
     );
+  }, [baby.id, failed]);
+
+  useEffect(() => {
+    mounted.current = true;
+    readFirst();
     return () => {
-      live = false;
+      mounted.current = false;
+      firstRead.current?.abort();
+      olderRead.current?.abort();
     };
-  }, [baby.id, toast]);
+  }, [readFirst]);
 
   const send = async () => {
-    const value = text.trim();
-    if (!value || busy) return;
+    const submitted = draft;
+    const value = submitted.text.trim();
+    if (!value || sending.current) return;
+    sending.current = true;
     setBusy(true);
     try {
       const message = await addWallMessage(baby.id, value, requestKey());
-      setMessages((current) => [message, ...(current ?? [])]);
-      setText("");
+      if (!mounted.current) return;
+      setMessages((current) => [message, ...(current ?? []).filter((item) => item.id !== message.id)]);
+      // The user can already be writing another draft, even with the same text.
+      setDraft((current) => (current === submitted ? { text: "" } : current));
+      // A first page started before this receipt may not include the new letter.
+      if (firstRead.current) readFirst();
     } catch (caught) {
-      toast({ text: familyError(caught), tone: "error" });
+      if (mounted.current) toast({ text: familyError(caught), tone: "error" });
+    } finally {
+      sending.current = false;
+      if (mounted.current) setBusy(false);
     }
-    setBusy(false);
+  };
+
+  const remove = async (id: string) => {
+    try {
+      await deleteComment(id);
+      if (!mounted.current) return;
+      setMessages((current) => current?.filter((item) => item.id !== id));
+      if (firstRead.current) readFirst();
+    } catch (caught) {
+      if (mounted.current) toast({ text: familyError(caught), tone: "error" });
+    }
+  };
+
+  const readOlder = async () => {
+    if (!next || olderRead.current) return;
+    const request = new AbortController();
+    olderRead.current = request;
+    setLoadingMore(true);
+    try {
+      const page = await listWall(baby.id, next, request.signal);
+      if (request.signal.aborted) return;
+      setMessages((current) => [...(current ?? []), ...page.items]);
+      setNext(page.next ?? "");
+    } catch (caught) {
+      if (request.signal.aborted) return;
+      if (wallUnavailable(caught)) failed(caught);
+      else toast({ text: familyError(caught), tone: "error" });
+    } finally {
+      if (!request.signal.aborted) {
+        olderRead.current = undefined;
+        setLoadingMore(false);
+      }
+    }
   };
 
   return (
-    <section className={styles.fcBoardSection}>
+    <section className={styles.fcBoardSection} aria-label="留言墙">
       <h3>留言墙</h3>
       <form
         className={styles.fcLetterForm}
@@ -219,15 +292,33 @@ function Letters({ baby }: { baby: FamilyBaby }) {
           rows={3}
           maxLength={1000}
           placeholder={`给${name}留言`}
-          value={text}
-          onChange={(event) => setText(event.target.value)}
+          value={draft.text}
+          onChange={(event) => setDraft({ text: event.target.value })}
           aria-label="留言"
         />
-        <button type="submit" className={styles.fcPrimary} disabled={!text.trim() || busy}>
+        <button type="submit" className={styles.fcPrimary} disabled={!draft.text.trim() || busy}>
           留言
         </button>
       </form>
-      {messages === undefined && <span className="loader small" aria-label="正在读取留言" />}
+      {history.state === "loading" && <span className="loader small" role="status" aria-label="正在读取留言" />}
+      {history.state === "failed" && (
+        <div>
+          <p className={styles.fcNote} role="alert">
+            暂时无法读取留言：{history.detail}
+          </p>
+          <button
+            type="button"
+            className={styles.fcSecondary}
+            onClick={() => {
+              setHistory({ state: "loading" });
+              readFirst();
+            }}
+          >
+            重试读取留言
+          </button>
+        </div>
+      )}
+      {history.state === "ready" && messages?.length === 0 && <p className={styles.fcNote}>还没有留言。</p>}
       <ul className={styles.fcLetters}>
         {messages?.map((message) => {
           const who = nameOf(message.authorId, message.authorName);
@@ -246,11 +337,7 @@ function Letters({ baby }: { baby: FamilyBaby }) {
                           {
                             label: "删除留言",
                             danger: true,
-                            run: () =>
-                              void deleteComment(message.id).then(
-                                () => setMessages((current) => current?.filter((item) => item.id !== message.id)),
-                                (caught: unknown) => toast({ text: familyError(caught), tone: "error" }),
-                              ),
+                            run: () => void remove(message.id),
                           },
                         ]
                       : []
@@ -262,20 +349,7 @@ function Letters({ baby }: { baby: FamilyBaby }) {
         })}
       </ul>
       {next && (
-        <button
-          type="button"
-          disabled={loadingMore}
-          onClick={() => {
-            setLoadingMore(true);
-            void listWall(baby.id, next)
-              .then((page) => {
-                setMessages((current) => [...(current ?? []), ...page.items]);
-                setNext(page.next ?? "");
-              })
-              .catch((caught: unknown) => toast({ text: familyError(caught), tone: "error" }))
-              .finally(() => setLoadingMore(false));
-          }}
-        >
+        <button type="button" disabled={loadingMore} onClick={() => void readOlder()}>
           读取更早的留言
         </button>
       )}
