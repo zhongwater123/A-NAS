@@ -75,6 +75,8 @@ function useListen(imported?: string) {
     if (!listening?.id.startsWith(IMPORTED_ROW) || listening.id === imported) return;
     stop();
   });
+  // Deferred: stop sets state, which an effect may not do as it runs
+  // (react-hooks set-state-in-effect, 交叉评审 #1076).
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {

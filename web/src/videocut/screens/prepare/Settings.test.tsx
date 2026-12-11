@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, server } from "../../../test/server";
 import { localImport } from "../../app/localImport";
 import { venusUpload } from "../../app/venusUpload";
-import { VenusFake } from "../../mocks/fake";
+import { CUSTOM_STYLE, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { VideoCutPanel } from "../../VideoCutPanel";
 
@@ -290,7 +290,7 @@ describe("生成设置", () => {
   });
 
   it("shows the catalog default for a saved 自定义 style (交叉评审 #1076)", async () => {
-    const saved = { style: "custom", styleText: "多用夕阳镜头" };
+    const saved = { style: CUSTOM_STYLE, styleText: "多用夕阳镜头" };
     fake.settings(workId, saved);
     await open();
     const style = screen.getByRole("radiogroup", { name: "剪辑风格" });
