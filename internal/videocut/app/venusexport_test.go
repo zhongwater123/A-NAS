@@ -234,8 +234,13 @@ func TestAnExportRendersTheTimelineIntoAFilmToDownload(t *testing.T) {
 	if reused := e.export(project.ID, "e5"); reused.State != domain.VenusExported {
 		t.Fatalf("exporting again what the renderer there is made: %s", reused.State)
 	}
-	// Edited: the new film takes the last one's place.
+	// Edited: the new film takes the last one's place. The key of an export
+	// answered unchanged, made again first, repeats that answer and renders
+	// nothing (VideoCutRequestKey, #1088 review).
 	e.change(project.ID)
+	if replayed := e.export(project.ID, "e2"); replayed.State != domain.VenusReady || e.store.ExportOnce(t.Context()) {
+		t.Fatalf("replaying the unchanged export after an edit: %s", replayed.State)
+	}
 	rerenders("e6", "edited", len(e.timeline(project.ID).Shots))
 	entries, err := os.ReadDir(filepath.Dir(e.store.FilmPath(project.ID)))
 	if err != nil || len(entries) != 1 {
@@ -316,6 +321,47 @@ func TestAFailedExportIsReadyAgainWithWhy(t *testing.T) {
 	fail("e6", domain.VenusExportRenderFailed, 0, nothing, nothing)
 	if film, err := os.ReadFile(e.store.FilmPath(project.ID)); err != nil || string(film) != "film" {
 		t.Fatalf("the film before: %q %v", film, err)
+	}
+}
+
+// Only rendering needs the FFmpeg Worker: without it the film kept
+// unchanged is still given, and one to render is refused (#1088 review).
+func TestAnUnchangedFilmIsGivenWithoutTheWorker(t *testing.T) {
+	e := newExportEnv(t)
+	project := e.ready("k1")
+	e.export(project.ID, "e1")
+	e.store.ExportOnce(t.Context())
+	e.store.SetEditing(nil)
+	if got := e.export(project.ID, "e2"); got.State != domain.VenusExported || got.Film == nil {
+		t.Fatalf("unchanged without the Worker: %s %+v", got.State, got.Film)
+	}
+	e.change(project.ID)
+	if _, err := e.store.ExportVenus(t.Context(), "user:alice", project.ID, "e3"); !errors.Is(err, domain.ErrJobsUnavailable) {
+		t.Fatalf("edited without the Worker: %v", err)
+	}
+	if got := e.project("user:alice", project.ID).State; got != domain.VenusReady {
+		t.Fatalf("refused: %s", got)
+	}
+}
+
+// An exported film rendered again because an older renderer made it, and
+// failing, leaves the project ready with the film before still to
+// download (#1088 review).
+func TestAFailedRenderOfAnUnchangedFilmKeepsTheFilmBefore(t *testing.T) {
+	e := newExportEnv(t)
+	project := e.ready("k1")
+	e.export(project.ID, "e1")
+	e.store.ExportOnce(t.Context())
+	e.store.Exec(t, "UPDATE venus_projects SET film_render = 'venus-film/v0' WHERE id = ?", project.ID)
+	e.editing.failSegment = 1
+	if again := e.export(project.ID, "e2"); again.State != domain.VenusExporting {
+		t.Fatalf("an older renderer's film: %s", again.State)
+	}
+	e.store.ExportOnce(t.Context())
+	got := e.project("user:alice", project.ID)
+	if got.State != domain.VenusReady || got.ExportFailure == nil || got.ExportFailure.Reason != domain.VenusExportRenderFailed ||
+		got.Film == nil || got.Film.ExportedAt == nil || e.film(project.ID) != "film" {
+		t.Fatalf("failed: %s %+v %+v", got.State, got.ExportFailure, got.Film)
 	}
 }
 
@@ -450,8 +496,10 @@ func TestWhatCannotBeExported(t *testing.T) {
 	if _, err := e.store.OpenVenusFilm(t.Context(), "user:alice", app.VenusSampleID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("sample's film: %v", err)
 	}
+	// Without the Worker a project there is not is not found, as with it;
+	// one to render is refused (TestAnUnchangedFilmIsGivenWithoutTheWorker).
 	plain := newVenusEnv(t)
-	if _, err := plain.store.ExportVenus(t.Context(), "user:alice", "project:any", "e5"); !errors.Is(err, domain.ErrJobsUnavailable) {
+	if _, err := plain.store.ExportVenus(t.Context(), "user:alice", "project:any", "e5"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("without the Worker: %v", err)
 	}
 }

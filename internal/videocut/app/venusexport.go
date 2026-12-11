@@ -102,9 +102,6 @@ func (s *Store) ExportVenus(ctx context.Context, owner, id, requestKey string) (
 	if id == VenusSampleID {
 		return s.exportSample()
 	}
-	if s.editing == nil {
-		return domain.VenusProject{}, domain.ErrJobsUnavailable
-	}
 	request := "export:" + id
 	queued := false
 	answer, err := s.changeVenusThen(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
@@ -118,7 +115,18 @@ func (s *Store) ExportVenus(ctx context.Context, owner, id, requestKey string) (
 			return err
 		}
 		if project.state() == domain.VenusExported && s.venusFilmCurrent(project) {
+			// Kept, so the same key made again after an edit answers this and
+			// renders nothing (VideoCutRequestKey). errVenusUnchanged still
+			// commits it, and leaves the project as it was.
+			if err := tx.AddVenusRequest(ctx, owner, requestKey, request, id); err != nil {
+				return err
+			}
 			return errVenusUnchanged
+		}
+		// Only rendering needs the FFmpeg Worker: the film kept is given
+		// without one (交叉评审 R1).
+		if s.editing == nil {
+			return domain.ErrJobsUnavailable
 		}
 		project.row.State = string(domain.VenusExporting)
 		return tx.AddVenusRequest(ctx, owner, requestKey, request, id)
