@@ -619,18 +619,40 @@ export class FilmPlayer {
     if (!hasFrame(front) || nextNeedsFrame || this.pictures.some((picture) => this.loading(picture))) {
       return;
     }
-    const shot = film.shots.find(
-      (shot) =>
-        shot.part === part &&
-        this.proxies.get(shot.assetId) === "ready" &&
-        !this.pictures.some((picture) => picture.proxy === proxyURL(film.workId, shot.assetId)),
-    );
+    // The shots nearest the one showing first, a later one before an earlier
+    // one as far: a part may have more videos than there are pictures (#955
+    // review, L3).
+    const distance = (index: number) => Math.abs(index - this.shown) * 2 - (index > this.shown ? 1 : 0);
+    let shot: Shot | undefined;
+    let near = Number.POSITIVE_INFINITY;
+    for (const [index, candidate] of film.shots.entries()) {
+      if (
+        candidate.part === part &&
+        distance(index) < near &&
+        this.proxies.get(candidate.assetId) === "ready" &&
+        !this.pictures.some((picture) => picture.proxy === proxyURL(film.workId, candidate.assetId))
+      ) {
+        shot = candidate;
+        near = distance(index);
+      }
+    }
     if (!shot) return;
+    // How near a picture of this part is: its video's nearest shot.
+    const nearness = (picture: Picture) =>
+      Math.min(
+        ...film.shots.map((s, index) =>
+          s.part === part && proxyURL(film.workId, s.assetId) === picture.proxy
+            ? distance(index)
+            : Number.POSITIVE_INFINITY,
+        ),
+      );
+    const others = this.pictures.filter((picture) => picture !== front && picture !== this.next);
     const spare =
       this.pictures.find((picture) => picture.proxy === undefined) ??
-      this.pictures
-        .filter((picture) => picture !== front && picture !== this.next && picture.part !== part)
-        .sort((a, b) => a.used - b.used)[0];
+      others.filter((picture) => picture.part !== part).sort((a, b) => a.used - b.used)[0] ??
+      // Every picture holds this part: one farther from the shot showing
+      // gives way to the nearer shot.
+      others.filter((picture) => nearness(picture) > near).sort((a, b) => nearness(b) - nearness(a))[0];
     if (!spare) return;
     this.load(spare, shot);
     spare.used = ++this.pictureUse;

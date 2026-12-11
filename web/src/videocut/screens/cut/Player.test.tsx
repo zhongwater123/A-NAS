@@ -726,6 +726,41 @@ describe("the player (M6-1)", () => {
     close();
   });
 
+  it("warms the ready shot nearest the one showing first, not the part's first (#955 review, L3)", () => {
+    const { player, videos, store, close } = previewPool([1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    store.set({ playhead: 6 });
+    const sources = vi.spyOn(HTMLMediaElement.prototype, "src", "set");
+    load(videos[player.getView().front]);
+    load(videos[player.getView().next]);
+
+    // asset-6 is in front and asset-7 next; asset-5, one shot back, is nearer than asset-8.
+    expect(sources.mock.calls.map(([url]) => url)).toEqual([expect.stringMatching(/\/asset-5\/proxy$/)]);
+    close();
+  });
+
+  it("lets a picture far from the shot showing go for a nearer shot of the same part (#955 review, L3)", () => {
+    const setSource = found(Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")?.set, "setter");
+    vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (
+      this: HTMLMediaElement,
+      url: string,
+    ) {
+      loaded.delete(this);
+      setSource.call(this, url);
+    });
+    const { player, videos, store, close } = previewPool([1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    const pictureFor = (index: number) =>
+      videos.find((video) => video.getAttribute("src")?.endsWith(`/asset-${index}/proxy`));
+    for (let shot = 0; shot < 6; shot++) load(found(pictureFor(shot), `proxy ${shot}`));
+
+    store.set({ playhead: 8 });
+    load(videos[player.getView().front]);
+    expect(pictureFor(8)).toBe(videos[player.getView().front]);
+    expect(pictureFor(7)).toBeDefined();
+    load(found(pictureFor(7), "proxy 7"));
+    expect(pictureFor(6)).toBeDefined();
+    close();
+  });
+
   it("makes room for the new part's prefetch when the retained pool is full (#952)", () => {
     const setSource = found(Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")?.set, "setter");
     vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (
