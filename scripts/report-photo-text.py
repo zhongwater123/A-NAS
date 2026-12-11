@@ -26,6 +26,42 @@ def share(part, whole):
     return f"{part}/{whole} ({100 * part / whole:.1f}%)" if whole else f"{part}/0"
 
 
+def report_readings(rows, photos):
+    # Keep just the timestamps needed for the timing report, not each row's
+    # field and check JSON (including readings that no live photo uses).
+    timestamps = []
+    models, finishes, kinds = collections.Counter(), collections.Counter(), collections.Counter()
+    fields_by_kind = collections.defaultdict(collections.Counter)
+    reasons = collections.Counter()
+    live = 0
+    for object_id, model, kind, finish, fields, checks, created_at in rows:
+        timestamps.append(created_at)
+        if object_id not in photos:
+            continue
+        live += 1
+        models[model] += 1
+        finishes[finish] += 1
+        kinds[kind] += 1
+        # A reading without fields, such as a screenshot's, stores null.
+        values, results = json.loads(fields or "null") or {}, json.loads(checks or "null") or {}
+        for name in values:
+            tally = fields_by_kind[kind]
+            tally["fields"] += 1
+            check = results.get(name, {})
+            if check.get("passed"):
+                tally["passed"] += 1
+            for reason in check.get("reasons", []):
+                reasons[reason] += 1
+    print("  readings:", len(timestamps), " of live photos:", live)
+    print("  models:", dict(models))
+    print("  finish:", dict(finishes))
+    print("  kinds:", dict(kinds.most_common()))
+    for kind, tally in sorted(fields_by_kind.items()):
+        print(f"  {kind}: stored fields {tally['fields']}, passed {share(tally['passed'], tally['fields'])}")
+    print("  why not passed (a field can have several):", dict(reasons.most_common()))
+    return timestamps
+
+
 db = sqlite3.connect(f"{Path(CATALOG).resolve().as_uri()}?mode=ro", uri=True)
 q = db.execute
 q("BEGIN")
@@ -90,28 +126,7 @@ print(
 )
 
 print("\n== readings")
-readings = list(q("SELECT object_id, model, kind, finish, fields, checks, created_at FROM texts"))
-live = [r for r in readings if r[0] in photos]
-print("  readings:", len(readings), " of live photos:", len(live))
-print("  models:", dict(collections.Counter(r[1] for r in live)))
-print("  finish:", dict(collections.Counter(r[3] for r in live)))
-print("  kinds:", dict(collections.Counter(r[2] for r in live).most_common()))
-fields_by_kind = collections.defaultdict(collections.Counter)
-reasons = collections.Counter()
-for _, _, kind, _, fields, checks, _ in live:
-    # A reading without fields, such as a screenshot's, stores null.
-    values, results = json.loads(fields or "null") or {}, json.loads(checks or "null") or {}
-    for name in values:
-        tally = fields_by_kind[kind]
-        tally["fields"] += 1
-        check = results.get(name, {})
-        if check.get("passed"):
-            tally["passed"] += 1
-        for reason in check.get("reasons", []):
-            reasons[reason] += 1
-for kind, tally in sorted(fields_by_kind.items()):
-    print(f"  {kind}: stored fields {tally['fields']}, passed {share(tally['passed'], tally['fields'])}")
-print("  why not passed (a field can have several):", dict(reasons.most_common()))
+timestamps = report_readings(q("SELECT object_id, model, kind, finish, fields, checks, created_at FROM texts"), photos)
 print(
     "  corrections:",
     q("SELECT COUNT(*) FROM text_corrections").fetchone()[0],
@@ -123,7 +138,7 @@ db.close()
 
 print("\n== time between stored OCR results (positive gaps under 15 min; includes idle time)")
 # Go writes nanoseconds and Z, which Python 3.11 and later read.
-times = sorted(datetime.datetime.fromisoformat(r[6]) for r in readings)
+times = sorted(datetime.datetime.fromisoformat(stamp) for stamp in timestamps)
 gaps = [(b - a).total_seconds() for a, b in itertools.pairwise(times) if 0 < (b - a).total_seconds() < 900]
 if gaps:
     p90 = statistics.quantiles(gaps, n=10, method="inclusive")[-1] if len(gaps) > 1 else gaps[0]
