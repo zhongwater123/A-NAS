@@ -3,9 +3,10 @@
 // is read, and once one is read 下一步 makes the project and opens it. The
 // list stays the project's (继续选择 adds to it) until it is closed or the
 // project starts generating.
-import { type DragEvent, useEffect, useMemo, useState } from "react";
+import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 
-import { carriesFiles, chooseFiles, pickedFromDrop } from "../../../lib/pickedFiles";
+import { carriesFiles, chooseFiles, pickedFromDrop, pickedFromInput } from "../../../lib/pickedFiles";
+import { isIOS } from "../../../lib/touch";
 import type { Project } from "../../api/client";
 import { leavePanel, useLocalImport } from "../../app/features";
 import { type Added, ListEmptied, type LocalEntry, projectFileKey } from "../../app/localImport";
@@ -45,12 +46,20 @@ export function ImportPanel() {
       },
     );
   const choose = () => chooseFiles({ accept: ACCEPT, multiple: true }, (files) => void take(files));
+  // 选择文件夹 takes every file in the folder chosen and the folders in it,
+  // as a dropped folder (M2-1, 用户 12-11): the system's picker chooses
+  // either files or a folder, so each has its own button.
+  // A browser that cannot pick a folder (iOS Safari: no webkitdirectory)
+  // would open a plain file picker of any type: no button there (交叉评审).
+  const folderInput = useRef<HTMLInputElement | null>(null);
+  const folders = picksFolders();
+  const chooseFolder = () => folderInput.current?.click();
   const drop = (event: DragEvent) => {
     if (!carriesFiles(event.dataTransfer)) return;
     event.preventDefault();
     setOver(false);
     // Folders are walked for their files (pickedFromDrop).
-    void pickedFromDrop(event.dataTransfer).then((picked) => take(picked.map(({ file }) => file)));
+    void pickedFromDrop(event.dataTransfer).then((picked) => take(ownFiles(picked.map(({ file }) => file))));
   };
   // Leaving the panel, not moving onto one of its rows or buttons.
   const dragLeave = (event: DragEvent) => {
@@ -72,21 +81,65 @@ export function ImportPanel() {
       {/* Files may be dropped anywhere on the list or the empty panel. */}
       <div className={styles.dropTarget} onDragOver={dragOver} onDragLeave={dragLeave} onDrop={drop}>
         {local.project ? (
-          <ProjectList workId={local.project} entries={local.entries} onChoose={choose} />
+          <ProjectList
+            workId={local.project}
+            entries={local.entries}
+            onChoose={choose}
+            onChooseFolder={folders ? chooseFolder : undefined}
+          />
         ) : local.entries.length === 0 ? (
-          // The whole empty panel opens the picker, as its button does.
-          <button type="button" className={styles.dropZone} onClick={choose}>
-            <strong>{messages.dropHere}</strong>
-            <small>{messages.dropHint}</small>
-            <span className={styles.primary}>{messages.chooseVideos}</span>
-          </button>
+          <div className={styles.empty}>
+            {/* The whole empty panel opens the picker, as its button does. */}
+            <button type="button" className={styles.dropZone} onClick={choose}>
+              <strong>{messages.dropHere}</strong>
+              <small>{messages.dropHint}</small>
+              <span className={styles.primary}>{messages.chooseVideos}</span>
+            </button>
+            {folders && (
+              <button type="button" className={`${styles.link} ${styles.folder}`} onClick={chooseFolder}>
+                {messages.chooseFolder}
+              </button>
+            )}
+          </div>
         ) : (
-          <FileList entries={local.entries} onChoose={choose} />
+          <FileList entries={local.entries} onChoose={choose} onChooseFolder={folders ? chooseFolder : undefined} />
         )}
       </div>
+      {folders && (
+        <input
+          ref={(element) => {
+            folderInput.current = element;
+            element?.setAttribute("webkitdirectory", "");
+          }}
+          type="file"
+          multiple
+          hidden
+          aria-label={messages.chooseFolder}
+          onChange={(event) => {
+            const files = ownFiles(pickedFromInput(event.target.files).map(({ file }) => file));
+            event.target.value = "";
+            if (files.length) void take(files);
+          }}
+        />
+      )}
     </section>
   );
 }
+
+// picksFolders says whether this browser's file picker can choose a folder.
+// Phones' browsers may have webkitdirectory and still open a plain file
+// picker (Chrome for Android); iOS Safari has none (交叉评审 #1076). A touch
+// screen on a desktop's Chromium picks folders, so the pointer is not asked.
+const picksFolders = () =>
+  typeof HTMLInputElement !== "undefined" &&
+  "webkitdirectory" in HTMLInputElement.prototype &&
+  !isIOS() &&
+  !/Android/.test(navigator.userAgent);
+
+// ownFiles leaves out what the system keeps in a folder, as .DS_Store,
+// AppleDouble's ._ files and Windows' Thumbs.db: not the member's files, so
+// not counted as unsupported ones (交叉评审 #1076).
+const ownFiles = (files: File[]) => files.filter((file) => !/^\.|^(thumbs\.db|desktop\.ini)$/i.test(file.name));
 
 // ProjectList is the list once 下一步 made its project: × takes a file out
 // of the project. 关闭 frees the panel for another project.
@@ -94,10 +147,12 @@ function ProjectList({
   workId,
   entries,
   onChoose,
+  onChooseFolder,
 }: {
   workId: string;
   entries: readonly LocalEntry[];
   onChoose: () => void;
+  onChooseFolder?: () => void;
 }) {
   const work = useWork(workId);
   const state = work.data?.state;
@@ -106,17 +161,27 @@ function ProjectList({
   useEffect(() => {
     if (gone || (state && !editable(state))) leavePanel(workId);
   }, [gone, state, workId]);
-  return <FileList entries={entries} onChoose={onChoose} project={work.data} onClose={() => leavePanel(workId)} />;
+  return (
+    <FileList
+      entries={entries}
+      onChoose={onChoose}
+      onChooseFolder={onChooseFolder}
+      project={work.data}
+      onClose={() => leavePanel(workId)}
+    />
+  );
 }
 
 function FileList({
   entries,
   onChoose,
+  onChooseFolder,
   project,
   onClose,
 }: {
   entries: readonly LocalEntry[];
   onChoose: () => void;
+  onChooseFolder?: () => void;
   project?: Project;
   onClose?: () => void;
 }) {
@@ -160,6 +225,11 @@ function FileList({
         <button type="button" className={styles.link} onClick={onChoose}>
           {messages.chooseMore}
         </button>
+        {onChooseFolder && (
+          <button type="button" className={styles.link} onClick={onChooseFolder}>
+            {messages.chooseFolder}
+          </button>
+        )}
         {onClose && (
           <button type="button" className={styles.close} onClick={onClose}>
             {messages.close}

@@ -3,6 +3,7 @@ import { useGenerate, useNoneHere } from "../../app/features";
 import { useNav } from "../../app/nav";
 import { waitsForUploadSlot } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
+import { ExitFullScreen } from "../../ui/ExitFullScreen";
 import { messages } from "../../ui/messages";
 import styles from "../layout.module.css";
 import { AddFiles } from "./AddFiles";
@@ -31,6 +32,7 @@ export function PreparePage({ work }: { work: Project }) {
           {messages.back}
         </button>
         <h1>{work.name}</h1>
+        <ExitFullScreen />
       </header>
       <div className={styles.prepare}>
         <div className={styles.row}>

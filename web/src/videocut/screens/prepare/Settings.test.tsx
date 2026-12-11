@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, server } from "../../../test/server";
 import { localImport } from "../../app/localImport";
 import { venusUpload } from "../../app/venusUpload";
-import { VenusFake } from "../../mocks/fake";
+import { CUSTOM_STYLE, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { VideoCutPanel } from "../../VideoCutPanel";
 
@@ -147,11 +147,30 @@ describe("生成设置", () => {
     picked.files = [new File(["x"], "我的歌.mp3")];
     await userEvent.click(within(music).getByRole("button", { name: "导入音乐" }));
     expect(await within(music).findByText("我的歌")).toBeInTheDocument();
-    // Analysed, 试听 plays its highlight from the project's song.
-    fake.songReady(workId);
-    await userEvent.click(await within(music).findByRole("button", { name: "试听 我的歌" }));
+    // Heard at once, while its beats are analysed: from its start (用户 12-11).
+    expect(within(music).getByText("分析节拍中")).toBeInTheDocument();
+    // 夏日 plays from its highlight; the imported song then starts over.
+    await userEvent.click(within(music).getByRole("button", { name: "试听 夏日" }));
     const audio = music.querySelector("audio") as HTMLAudioElement;
+    expect(audio.currentTime).toBe(42);
+    await userEvent.click(within(music).getByRole("button", { name: "试听 我的歌" }));
     expect(audio.src).toContain(`/api/v1/videocut/projects/${encodeURIComponent(workId)}/song/audio`);
+    expect(audio.currentTime).toBe(0);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // The unanalysed song keeps playing past the highlight cut (用户 12-11).
+      fireEvent.playing(audio);
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
+      expect(within(music).getByRole("button", { name: "停止 我的歌" })).toHaveTextContent("■");
+    } finally {
+      vi.useRealTimers();
+    }
+    await userEvent.click(within(music).getByRole("button", { name: "停止 我的歌" }));
+    expect(within(music).getByRole("button", { name: "试听 我的歌" })).toHaveTextContent("▶");
+    // Analysed, 试听 plays its highlight.
+    fake.songReady(workId);
+    await waitFor(() => expect(within(music).queryByText("分析节拍中")).toBeNull());
+    await userEvent.click(within(music).getByRole("button", { name: "试听 我的歌" }));
     expect(audio.currentTime).toBe(20);
     // Its analysis finds no beats.
     fake.songUnusable(workId);
@@ -162,6 +181,22 @@ describe("生成设置", () => {
     expect(await within(music).findByText("我的歌")).toBeInTheDocument();
     fake.songUnusable(workId);
     await waitFor(() => expect(fake.project(workId).settings.song?.id).toBe("builtin:summer"));
+  });
+
+  it("stops and clears an imported song when its row goes (交叉评审 #1076)", async () => {
+    const song = { source: "imported", id: "song:我的歌.mp3", title: "我的歌" } as const;
+    fake.chooseSong(workId, song);
+    const music = await open();
+    await userEvent.click(await within(music).findByRole("button", { name: "试听 我的歌" }));
+    expect(within(music).getByText("试听中")).toBeInTheDocument();
+    const paused = vi.mocked(HTMLMediaElement.prototype.pause).mock.calls.length;
+    fake.songUnusable(workId);
+    await waitFor(() => expect(within(music).queryByText("我的歌")).toBeNull());
+    expect(vi.mocked(HTMLMediaElement.prototype.pause).mock.calls.length).toBeGreaterThan(paused);
+    expect(within(music).queryByText("试听中")).toBeNull();
+    // The server returns the same row again (交叉评审 #1076).
+    fake.chooseSong(workId, song);
+    expect(await within(music).findByRole("button", { name: "试听 我的歌" })).toBeInTheDocument();
   });
 
   // #952 P2-2: the server's refusal in the words of PRD A.3.
@@ -238,64 +273,29 @@ describe("生成设置", () => {
     expect(within(aspect).getByRole("radio", { name: "竖屏 9:16" })).toHaveAttribute("aria-checked", "true");
   });
 
-  it("shows the film's length, and saves 自定义's words (M4-3, M4-4)", async () => {
+  it("shows the film's length, and the four styles without 自定义 or words (M4-3, M4-4, 用户 12-11)", async () => {
     await open();
     expect(screen.getByText("主歌 + 副歌·约0:30")).toBeInTheDocument();
     const style = screen.getByRole("region", { name: "剪辑风格" });
     expect(await within(style).findByRole("radio", { name: "智能推荐" })).toHaveAttribute("aria-checked", "true");
-    await userEvent.click(within(style).getByRole("radio", { name: "自定义" }));
-    const text = await within(style).findByRole("textbox", { name: "自定义" });
-    expect(text).toHaveAttribute("placeholder", "用一句话说想要的剪法，或直接贴脚本");
-    // At most 100 characters, as the server takes.
-    expect(text).toHaveAttribute("maxlength", "100");
-    await userEvent.type(text, "先风景后人物");
-    await waitFor(() => expect(fake.project(workId).settings.styleText).toBe("先风景后人物"), { timeout: 3000 });
-    // The words stay, and follow any style's sentence (#778).
+    expect(
+      within(style)
+        .getAllByRole("radio")
+        .map((radio) => radio.textContent),
+    ).toEqual(["智能推荐", "人物优先", "风景优先", "时间顺序"]);
+    expect(within(style).queryByRole("textbox")).toBeNull();
     await userEvent.click(within(style).getByRole("radio", { name: "人物优先" }));
     await waitFor(() => expect(fake.project(workId).settings.style).toBe("people"));
-    expect(within(style).getByRole("textbox", { name: "自定义" })).toHaveValue("先风景后人物");
-    expect(fake.project(workId).settings.styleText).toBe("先风景后人物");
+    expect(within(style).getByRole("radio", { name: "人物优先" })).toHaveAttribute("aria-checked", "true");
   });
 
-  it("takes the member's words with any style, saying they follow its sentence (M4-4)", async () => {
+  it("shows the catalog default for a saved 自定义 style (交叉评审 #1076)", async () => {
+    const saved = { style: CUSTOM_STYLE, styleText: "多用夕阳镜头" };
+    fake.settings(workId, saved);
     await open();
-    const style = screen.getByRole("region", { name: "剪辑风格" });
+    const style = screen.getByRole("radiogroup", { name: "剪辑风格" });
     expect(await within(style).findByRole("radio", { name: "智能推荐" })).toHaveAttribute("aria-checked", "true");
-    const text = within(style).getByRole("textbox", { name: "自定义" });
-    expect(text).toHaveAccessibleDescription("这段话会接在所选风格后面；选“自定义”时只用这段话");
-    await userEvent.type(text, "多拍孩子的笑脸");
-    await waitFor(() => expect(fake.project(workId).settings.styleText).toBe("多拍孩子的笑脸"), { timeout: 3000 });
-  });
-
-  it("shows the words the project has when saving 自定义's words fails (M4-4)", async () => {
-    await open();
-    const style = screen.getByRole("region", { name: "剪辑风格" });
-    const text = await within(style).findByRole("textbox", { name: "自定义" });
-    await userEvent.type(text, "多拍孩子的笑脸");
-    await waitFor(() => expect(fake.project(workId).settings.styleText).toBe("多拍孩子的笑脸"), { timeout: 3000 });
-    server.use(
-      http.patch("/api/v1/videocut/projects/{projectId}/settings", ({ response }) =>
-        response(409).json({ error: { code: "project_state", message: "x" } }),
-      ),
-    );
-    await userEvent.type(text, "，少拍风景");
-    fireEvent.blur(text);
-    // Not saved: 开始生成 would take the words before, so the field shows them.
-    await waitFor(() => expect(text).toHaveValue("多拍孩子的笑脸"));
-    expect(fake.project(workId).settings.styleText).toBe("多拍孩子的笑脸");
-  });
-
-  it("keeps 自定义's last words when 开始生成 follows at once (M4-4, M4-5)", async () => {
-    await open();
-    const style = screen.getByRole("region", { name: "剪辑风格" });
-    await userEvent.click(await within(style).findByRole("radio", { name: "自定义" }));
-    await userEvent.type(await within(style).findByRole("textbox", { name: "自定义" }), "先风景后人物");
-    // Well within the pause that saves the words.
-    await userEvent.click(screen.getByRole("button", { name: "开始生成" }));
-    await waitFor(() => expect(fake.project(workId).state).toBe("uploading"));
-    expect(fake.project(workId).settings.styleText).toBe("先风景后人物");
-    // Nothing refused; the film page's 生成设置 (M5-2) says the settings cannot change from now on.
-    expect(screen.queryByText(/不能|失败/, { ignore: "[aria-label='生成设置'] *" })).toBeNull();
+    expect(fake.project(workId).settings).toMatchObject(saved);
   });
 
   it("saves the style while a song uploads, and 开始生成 waits for the song (M4-1, M4-5)", async () => {

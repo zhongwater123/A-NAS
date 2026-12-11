@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { WindowFullscreenContext } from "../../../desktop/windowFullscreen";
 import { http, server } from "../../../test/server";
 import { localImport } from "../../app/localImport";
 import { venusUpload } from "../../app/venusUpload";
@@ -76,6 +77,26 @@ afterEach(() => {
 });
 
 describe("the start page", () => {
+  it("ends the window's full screen from the top bar, there only while it is full (交叉评审 #1076)", async () => {
+    const toggle = vi.fn();
+    const panel = (full: boolean) => (
+      <WindowFullscreenContext.Provider value={{ full, toggle }}>
+        <VideoCutPanel poll={30} />
+      </WindowFullscreenContext.Provider>
+    );
+    const { rerender } = render(panel(false));
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    expect(screen.queryByRole("button", { name: "退出全屏" })).toBeNull();
+    rerender(panel(true));
+    await userEvent.click(within(screen.getByRole("banner")).getByRole("button", { name: "退出全屏" }));
+    expect(toggle).toHaveBeenCalledOnce();
+    // A project's page has it too.
+    await userEvent.click(await screen.findByRole("button", { name: "示例" }));
+    expect(
+      await within(await screen.findByRole("banner")).findByRole("button", { name: "退出全屏" }),
+    ).toBeInTheDocument();
+  });
+
   it("reads the files dropped, makes a project of them on 下一步 and keeps the list (M2-1, M2-2)", async () => {
     render(<VideoCutPanel poll={30} />);
     await screen.findByText("把这趟旅行的视频拖到这里");
@@ -95,6 +116,52 @@ describe("the start page", () => {
     const back = await screen.findByRole("region", { name: "导入" });
     expect(within(back).getByText("2段")).toBeInTheDocument();
     expect(within(back).getAllByText("已导入")).toHaveLength(2);
+  });
+
+  it("offers no 选择文件夹 where the browser cannot pick a folder (iOS Safari, 交叉评审)", async () => {
+    // jsdom has no webkitdirectory, as iOS Safari.
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    expect(screen.queryByRole("button", { name: "选择文件夹" })).toBeNull();
+    expect(screen.queryByLabelText("选择文件夹")).toBeNull();
+  });
+
+  it("offers no 选择文件夹 on Android, whose Chrome has webkitdirectory and picks files only (交叉评审)", async () => {
+    Object.defineProperty(HTMLInputElement.prototype, "webkitdirectory", { configurable: true, value: false });
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Linux; Android 15) Chrome/140",
+    });
+    onTestFinished(() => {
+      delete (HTMLInputElement.prototype as { webkitdirectory?: boolean }).webkitdirectory;
+      delete (navigator as { userAgent?: string }).userAgent;
+    });
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    expect(screen.queryByRole("button", { name: "选择文件夹" })).toBeNull();
+  });
+
+  it("reads every file of a folder chosen with 选择文件夹, as a dropped folder (M2-1, 用户 12-11)", async () => {
+    // A browser that picks folders.
+    Object.defineProperty(HTMLInputElement.prototype, "webkitdirectory", { configurable: true, value: false });
+    onTestFinished(() => {
+      delete (HTMLInputElement.prototype as { webkitdirectory?: boolean }).webkitdirectory;
+    });
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    const panel = screen.getByRole("region", { name: "导入" });
+    expect(within(panel).getByRole("button", { name: "选择文件夹" })).toBeInTheDocument();
+    const chosen = screen.getByLabelText<HTMLInputElement>("选择文件夹");
+    expect(chosen).toHaveAttribute("webkitdirectory");
+    // The system's own files are not counted as unsupported ones (交叉评审).
+    const system = [video(".DS_Store"), video("._a.mov"), video("Thumbs.db")];
+    await userEvent.upload(chosen, [video("a.mov"), video("b.mp4"), video("notes.txt"), ...system], {
+      applyAccept: false,
+    });
+    expect(await screen.findByText("跳过1个不支持的文件")).toBeInTheDocument();
+    await waitFor(() => expect(within(panel).getAllByText("已导入")).toHaveLength(2));
+    // The list offers it again, to add another folder.
+    expect(within(panel).getByRole("button", { name: "选择文件夹" })).toBeInTheDocument();
   });
 
   it("closes the old import list so the member can start a separate project (M2-2)", async () => {
@@ -720,6 +787,8 @@ describe("the start page", () => {
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent(`删除「${older.name}」？`);
     expect(dialog).toHaveTextContent("成片和编排会删除，不可恢复。正在处理的任务会停止。");
+    // The task's line stands on its own under the body (M1-2, 用户 12-11).
+    expect(within(dialog).getByText("正在处理的任务会停止。").tagName).toBe("SPAN");
     await userEvent.click(within(dialog).getByRole("button", { name: "删除" }));
     expect(await screen.findByText("已删除")).toBeInTheDocument();
     await waitFor(() => expect(document.getElementById(`state-${older.id}`)).toBeNull());
