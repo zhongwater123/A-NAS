@@ -1,7 +1,7 @@
 # 安装剪辑的内置曲库
 
 状态：draft（开发机上已按本手册生成并核对曲库清单；实验 NAS 上的安装还没做）
-更新时间：2026-12-02
+更新时间：2026-12-11
 
 ## 目的
 
@@ -53,7 +53,7 @@
 ## 回滚或恢复
 
 - 删掉曲库目录里的文件并重启：剪辑服务不再提供曲库，已有作品的设置不受影响。开发机下次启动会重新写演示曲库。
-- 换了曲库以后，作品原来选的歌新曲库里没有的，标成不可用：还没开始生成的，打开准备页会自动换成新曲库的默认歌；已经开始生成的，由成员在成片页换。想让旧作品不受影响，新曲库保留这些歌的 `id`。
+- 换了曲库以后，作品原来选的歌新曲库里没有的，标成不可用：还没开始生成的，打开准备页会自动换成新曲库的默认歌；已经开始生成的不迁移、也不换歌：上传中、排队中或生成中的生成失败·服务中断，已经出片的配乐播放失败、不能重新导出。换曲库时旧曲库整体删除，不保留旧歌（[换曲库的决定](../decisions/2026-12-11-venus-catalog-replacement.md)）。
 
 ## 当前歌单
 
@@ -76,5 +76,6 @@
 
 - 规格：[Venus 开始页与准备页](../specs/venus-start-prepare.md#生成设置)
 - 技术设计：[设置与曲库](../architecture/venus-start-prepare.md#3-设置与曲库)
+- 决定：[换曲库时，已开始生成的作品怎么办](../decisions/2026-12-11-venus-catalog-replacement.md)
 - 代码：[`venuscatalog.go`](../../internal/videocut/domain/venuscatalog.go)（清单校验）、[`venussongs.go`](../../internal/videocut/domain/venussongs.go)（主歌加副歌区间与高潮起点）、[`app/venussongs.go`](../../internal/videocut/app/venussongs.go)（读取与改设置）
 - Issue：[#776](https://github.com/zhongwater123/A-NAS/issues/776)
