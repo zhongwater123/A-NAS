@@ -183,6 +183,9 @@ type State struct {
 	DownloadBytes int64 `json:"downloadBytes"`
 	// DownloadedBytes is how far a download has come.
 	DownloadedBytes int64 `json:"downloadedBytes"`
+	// SpaceEstimateIncomplete is set when an otherwise valid apt package
+	// in the candidate's plan does not report its installed size.
+	SpaceEstimateIncomplete bool `json:"spaceEstimateIncomplete,omitempty"`
 	// Suites are the distributions the device follows, such as release
 	// and dev.
 	Suites    []string  `json:"suites,omitempty"`

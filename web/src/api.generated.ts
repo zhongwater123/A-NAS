@@ -7149,6 +7149,8 @@ export interface components {
             /** Format: date-time */
             startedAt?: string;
             problem?: components["schemas"]["SystemUpdateProblem"];
+            /** @description At least one package in the apt candidate's plan does not report its installed size. This notice does not by itself prevent download or installation. */
+            spaceEstimateIncomplete?: boolean;
             /** @description The last ten outcomes, newest first. */
             records: components["schemas"]["SystemUpdateRecord"][];
             settings: components["schemas"]["SystemUpdateSettings"];

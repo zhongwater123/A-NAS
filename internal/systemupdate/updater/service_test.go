@@ -142,6 +142,8 @@ func (h *fakeHost) Run(_ context.Context, name string, args ...string) ([]byte, 
 		case args[0] == "remove":
 			h.removed = append(h.removed, args[2:]...)
 			return nil, nil
+		case slices.Contains(args, "--simulate"):
+			return nil, nil
 		case slices.Contains(args, "--print-uris"):
 			return []byte(h.uris), nil
 		case slices.Contains(args, "--download-only"):

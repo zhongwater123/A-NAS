@@ -275,21 +275,22 @@ func (a *API) automatic(ctx context.Context) {
 
 // Document is the page's view of the service.
 type Document struct {
-	Phase           systemupdate.Phase    `json:"phase"`
-	Running         bool                  `json:"running"`
-	Current         string                `json:"current,omitempty"`
-	Previous        string                `json:"previous,omitempty"`
-	Candidate       string                `json:"candidate,omitempty"`
-	DownloadBytes   int64                 `json:"downloadBytes"`
-	DownloadedBytes int64                 `json:"downloadedBytes"`
-	Suites          []string              `json:"suites"`
-	CheckedAt       *time.Time            `json:"checkedAt,omitempty"`
-	InstalledAt     *time.Time            `json:"installedAt,omitempty"`
-	Target          string                `json:"target,omitempty"`
-	StartedAt       *time.Time            `json:"startedAt,omitempty"`
-	Problem         *systemupdate.Problem `json:"problem,omitempty"`
-	Records         []systemupdate.Record `json:"records"`
-	Settings        systemupdate.Settings `json:"settings"`
+	Phase                   systemupdate.Phase    `json:"phase"`
+	Running                 bool                  `json:"running"`
+	Current                 string                `json:"current,omitempty"`
+	Previous                string                `json:"previous,omitempty"`
+	Candidate               string                `json:"candidate,omitempty"`
+	DownloadBytes           int64                 `json:"downloadBytes"`
+	DownloadedBytes         int64                 `json:"downloadedBytes"`
+	Suites                  []string              `json:"suites"`
+	CheckedAt               *time.Time            `json:"checkedAt,omitempty"`
+	InstalledAt             *time.Time            `json:"installedAt,omitempty"`
+	Target                  string                `json:"target,omitempty"`
+	StartedAt               *time.Time            `json:"startedAt,omitempty"`
+	Problem                 *systemupdate.Problem `json:"problem,omitempty"`
+	SpaceEstimateIncomplete bool                  `json:"spaceEstimateIncomplete,omitempty"`
+	Records                 []systemupdate.Record `json:"records"`
+	Settings                systemupdate.Settings `json:"settings"`
 	// Waiting names what an install waits for now.
 	Waiting []string `json:"waiting"`
 	// Image is set on a device that runs the A-NAS image.
@@ -316,6 +317,10 @@ func (a *API) document(ctx context.Context, status systemupdate.Status) Document
 	}
 	if status.Running || status.Phase.Busy() || status.Phase == systemupdate.PhaseRestartPending {
 		document.StartedAt = timePointer(status.StartedAt)
+	}
+	switch status.Phase {
+	case systemupdate.PhaseAvailable, systemupdate.PhaseDownloading, systemupdate.PhaseReady, systemupdate.PhaseInstalling:
+		document.SpaceEstimateIncomplete = status.Image == nil && status.Candidate != "" && status.SpaceEstimateIncomplete
 	}
 	if status.Image != nil {
 		document.Image = &ImageDocument{Base: status.Image.Base, Restart: status.Image.Restart}

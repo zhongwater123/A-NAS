@@ -61,6 +61,9 @@ schemas:
       target: { type: string, description: "The version an operation in progress installs, or that waits for a restart." }
       startedAt: { type: string, format: date-time }
       problem: { $ref: "#/schemas/SystemUpdateProblem" }
+      spaceEstimateIncomplete:
+        type: boolean
+        description: At least one package in the apt candidate's plan does not report its installed size. This notice does not by itself prevent download or installation.
       records:
         type: array
         description: The last ten outcomes, newest first.

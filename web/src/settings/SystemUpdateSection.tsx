@@ -370,6 +370,12 @@ function StatusCard({
             {shown.note}
           </p>
         )}
+        {status.spaceEstimateIncomplete && (
+          <p className={styles.updNote}>
+            <TriangleAlert aria-hidden="true" />
+            部分软件包未提供安装大小，无法完整估算所需空间。
+          </p>
+        )}
         {shown.progress !== undefined && <Progress value={shown.progress} />}
         {shown.why && (
           <details className={styles.updWhy}>
