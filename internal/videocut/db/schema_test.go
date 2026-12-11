@@ -217,13 +217,19 @@ func TestVideosGivenBeforeTheProxiesWaitForThem(t *testing.T) {
 		t.Fatalf("going back: %v", err)
 	}
 	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	file := func(id, asset, object string) VenusFileRow {
-		return VenusFileRow{ID: id, Name: id, Size: 1, ModifiedAt: at, Read: true, Analysis: "none", AssetID: asset, ObjectID: object, AssetAdded: at}
-	}
-	row := VenusProjectRow{ID: "p", Owner: "user:alice", Name: "p", State: "uploading", Settings: "{}", Reported: at, Created: at, Updated: at}
-	files := []VenusFileRow{file("a", "asset:1", "object:1"), file("b", "asset:1", "object:1"), file("c", "asset:2", ""), file("d", "", "")}
-	if err := d.Update(ctx, func(tx *Tx) error { return tx.PutVenusProject(ctx, row, nil, files) }); err != nil {
+	when := sqlitedb.FormatTime(at)
+	// Seed with the columns available before the proxy migration.
+	if _, err := d.SQLForTests().ExecContext(ctx, `INSERT INTO venus_projects
+			(id, owner_user_id, name, state, settings_json, reported_at, created_at, updated_at)
+			VALUES ('p', 'user:alice', 'p', 'uploading', '{}', ?, ?, ?)`, when, when, when); err != nil {
 		t.Fatal(err)
+	}
+	for i, file := range [][3]string{{"a", "asset:1", "object:1"}, {"b", "asset:1", "object:1"}, {"c", "asset:2", ""}, {"d", "", ""}} {
+		if _, err := d.SQLForTests().ExecContext(ctx, `INSERT INTO venus_files
+				(project_id, id, position, name, size, modified_at, read, read_failed, selected, starred, asset_id, object_id, asset_added_at)
+				VALUES ('p', ?, ?, ?, 1, ?, 1, 0, 1, 0, ?, ?, ?)`, file[0], i, file[0], when, file[1], file[2], when); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := sqlitedb.Migrate(ctx, d.SQLForTests(), schema); err != nil {
 		t.Fatalf("going forward: %v", err)

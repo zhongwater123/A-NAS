@@ -46,6 +46,10 @@ const (
 var (
 	// ErrProjectState: the project's state does not allow this (409).
 	ErrProjectState = errors.New("the project's state does not allow this")
+	// ErrVenusUploadBusy: another project is uploading on this NAS (409).
+	ErrVenusUploadBusy = errors.New("another Venus project is uploading")
+	// ErrVenusUploadInactive: this attempt no longer holds the upload slot (409).
+	ErrVenusUploadInactive = errors.New("the Venus upload attempt is no longer active")
 	// ErrSampleReadOnly: the sample cannot be changed (403).
 	ErrSampleReadOnly = errors.New("the sample project is read only")
 	// ErrTooManyFiles: past MaxVenusFiles in a project (422).
@@ -109,23 +113,33 @@ func (f VenusLocalFile) Same(name string, size int64, modifiedAt time.Time) bool
 	return f.Name == name && f.Size == size && f.ModifiedAt.Equal(modifiedAt)
 }
 
+// VenusResumeFiles is the browser's account of the selected files that had
+// not arrived when it opened the resume prompt.
+type VenusResumeFiles struct {
+	UploadAttempt    *int64           `json:"uploadAttempt"`
+	AvailableFileIDs []string         `json:"availableFileIds"`
+	MissingFileIDs   []string         `json:"missingFileIds"`
+	AdditionalFiles  []VenusLocalFile `json:"additionalFiles,omitempty"`
+}
+
 // VenusFile is a file of a project's list (VideoCutProjectFile).
 type VenusFile struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	Size       int64     `json:"size"`
-	ModifiedAt time.Time `json:"modifiedAt"`
-	Read       bool      `json:"read"`
-	ReadFailed bool      `json:"readFailed"`
-	Duration   *float64  `json:"duration,omitempty"`
-	Width      *int      `json:"width,omitempty"`
-	Height     *int      `json:"height,omitempty"`
-	TakenAt    string    `json:"takenAt,omitempty"`
-	Selected   bool      `json:"selected"`
-	Starred    bool      `json:"starred"`
-	Upload     string    `json:"upload"`
-	AssetID    string    `json:"assetId,omitempty"`
-	Analysis   string    `json:"analysis"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Size            int64     `json:"size"`
+	ModifiedAt      time.Time `json:"modifiedAt"`
+	Read            bool      `json:"read"`
+	ReadFailed      bool      `json:"readFailed"`
+	Duration        *float64  `json:"duration,omitempty"`
+	Width           *int      `json:"width,omitempty"`
+	Height          *int      `json:"height,omitempty"`
+	TakenAt         string    `json:"takenAt,omitempty"`
+	Selected        bool      `json:"selected"`
+	Starred         bool      `json:"starred"`
+	MissingOnResume bool      `json:"missingOnResume,omitempty"`
+	Upload          string    `json:"upload"`
+	AssetID         string    `json:"assetId,omitempty"`
+	Analysis        string    `json:"analysis"`
 }
 
 // VenusSong is a project's song (VideoCutProjectSong).
@@ -300,6 +314,8 @@ type VenusProject struct {
 	// Tag is {标签} of the assistant's sentences (M8-1), once the film is
 	// made (#852, G6).
 	Tag            string               `json:"tag,omitempty"`
+	UploadBlocked  bool                 `json:"uploadBlocked,omitempty"`
+	UploadAttempt  int64                `json:"uploadAttempt,omitempty"`
 	ExportFailure  *VenusExportFailure  `json:"exportFailure,omitempty"`
 	ExportProgress *VenusExportProgress `json:"exportProgress,omitempty"`
 	Settings       VenusSettings        `json:"settings"`
