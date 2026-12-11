@@ -1,7 +1,9 @@
+import { QueryClient, useQuery } from "@tanstack/react-query";
 import { LoaderCircle, MessageSquareText } from "lucide-react";
 import {
   PointerEvent as ReactPointerEvent,
   RefObject,
+  type SetStateAction,
   Suspense,
   useCallback,
   useEffect,
@@ -12,7 +14,7 @@ import {
 import { ErrorBoundary } from "react-error-boundary";
 
 import { CodeMissing, lazyCode } from "../ui/lazyCode";
-import { describeFeedbackError, FeedbackItem, listFeedback } from "./api";
+import { countPendingFeedback, describeFeedbackError, FeedbackItem, listFeedback } from "./api";
 import { FEEDBACK_UI } from "./capture";
 import { useFeedbackDraft } from "./draft";
 import { useFeedbackOpener } from "./entry";
@@ -28,6 +30,7 @@ const ui = { [FEEDBACK_UI]: "" };
 // The list refreshes often while someone looks at it, and slowly for the badge.
 const OPEN_REFRESH = 15_000;
 const CLOSED_REFRESH = 60_000;
+const pendingFeedbackKey = ["feedback-pending"] as const;
 
 // FeedbackChannel is 问题反馈: a button on the right edge of the desktop that
 // opens one shared checklist every account can add to, edit, tick off and
@@ -46,26 +49,67 @@ export function FeedbackChannel() {
   // What opened the panel from elsewhere, focused again when it closes.
   const returnTo = useRef<HTMLElement>(undefined);
   const composer = useFeedbackDraft();
-
-  const refresh = useCallback(
-    () =>
-      listFeedback().then(
-        (list) => {
-          setItems(list);
-          setLoadError("");
-          return list;
-        },
-        (error: unknown) => {
-          setLoadError(describeFeedbackError(error));
-          return undefined;
-        },
-      ),
-    [],
+  // This client belongs to this account's desktop; it never shares a badge
+  // response with a replacement desktop.
+  const [badgeClient] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false, refetchOnReconnect: false } } }),
+  );
+  const { data: pending } = useQuery(
+    {
+      queryKey: pendingFeedbackKey,
+      queryFn: ({ signal }) => countPendingFeedback(signal),
+      enabled: !open,
+      networkMode: "always",
+      refetchInterval: open ? false : CLOSED_REFRESH,
+      refetchIntervalInBackground: true,
+      refetchOnWindowFocus: false,
+    },
+    badgeClient,
   );
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), open ? OPEN_REFRESH : CLOSED_REFRESH);
-    return () => window.clearInterval(timer);
+    if (open) void badgeClient.cancelQueries({ queryKey: pendingFeedbackKey, exact: true });
+  }, [open, badgeClient]);
+
+  const reads = useRef({ started: 0, applied: 0, writes: 0 });
+  const applyItems = (update: SetStateAction<FeedbackItem[] | undefined>, pendingMayChange?: boolean) => {
+    reads.current.writes++;
+    setItems(update);
+    if (!pendingMayChange) return;
+    const filters = { queryKey: pendingFeedbackKey, exact: true };
+    // Only a server summary knows the total. Keep its last confirmed value
+    // while replacing a summary read that started before the write.
+    void badgeClient.cancelQueries(filters).then(() => badgeClient.invalidateQueries(filters));
+  };
+
+  const refresh = useCallback((signal?: AbortSignal) => {
+    const read = ++reads.current.started;
+    const writes = reads.current.writes;
+    // Closing only aborts automatic reads. Both automatic and explicit
+    // reads must still be current before replacing confirmed items.
+    const isCurrent = () => !signal?.aborted && read > reads.current.applied && writes === reads.current.writes;
+    return listFeedback(signal).then(
+      (list) => {
+        if (!isCurrent()) return undefined;
+        reads.current.applied = Math.max(reads.current.applied, read);
+        setItems(list);
+        setLoadError("");
+        return list;
+      },
+      (error: unknown) => {
+        if (isCurrent()) setLoadError(describeFeedbackError(error));
+        return undefined;
+      },
+    );
+  }, []);
+  useEffect(() => {
+    if (!open) return;
+    const request = new AbortController();
+    void refresh(request.signal);
+    const timer = window.setInterval(() => void refresh(request.signal), OPEN_REFRESH);
+    return () => {
+      request.abort();
+      window.clearInterval(timer);
+    };
   }, [open, refresh]);
   useEffect(() => {
     if (wasOpen.current && !open) {
@@ -77,7 +121,7 @@ export function FeedbackChannel() {
     wasOpen.current = open;
   }, [open]);
 
-  const openCount = (items ?? []).filter((item) => !item.resolved).length;
+  const openCount = pending ?? 0;
   const show = () => {
     setOpen(true);
     setStarted(true);
@@ -117,7 +161,7 @@ export function FeedbackChannel() {
               items={items}
               composer={composer}
               loadError={loadError}
-              onItems={setItems}
+              onItems={applyItems}
               onRefresh={refresh}
               onClose={close}
             />

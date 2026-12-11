@@ -40,5 +40,10 @@ export function feedbackComment(id: string, overrides: Partial<FeedbackComment> 
 // test changes it as the server would. Writes are left to the test, which
 // sees what it is sent.
 export function feedbackHandlers(items: () => FeedbackItem[]) {
-  return [http.get("/api/v1/feedback", ({ response }) => response(200).json({ items: items() }))];
+  return [
+    http.get("/api/v1/feedback", ({ response }) => response(200).json({ items: items() })),
+    http.get("/api/v1/feedback/summary", ({ response }) =>
+      response(200).json({ pending: items().filter((item) => !item.resolved).length }),
+    ),
+  ];
 }
