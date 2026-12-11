@@ -1,0 +1,128 @@
+package photos
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+func timelineMonthsWhere(p Principal) string {
+	return " FROM assets a WHERE a.library_id = ? AND " + listedAssets(p, "a")
+}
+
+// Small libraries are cheaper to stream, especially when their few assets
+// are spread across many months. Stop the probe at the crossover.
+func (s *Service) prefersTimelineMonthRanges(ctx context.Context, p Principal, libraryID string) (bool, error) {
+	// The assistant's filter can leave very few qualifying photos in
+	// a large video library. Avoid probing those hidden rows twice.
+	if p.Assistant {
+		return false, nil
+	}
+	const minRangeAssets = 256
+	var enough bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1"+timelineMonthsWhere(p)+" LIMIT 1 OFFSET ?)",
+		libraryID, minRangeAssets-1).Scan(&enough)
+	return enough, err
+}
+
+// Bound the number of count and seek pairs while the read transaction
+// holds the catalog connection. Beyond this budget, use the one-pass scan.
+const maxTimelineMonthRanges = 160
+
+// timelineMonthsByRange counts visible assets in indexed time intervals
+// without transferring a timestamp for each asset to Go. The bool is false
+// when the range budget is exhausted or a catalog date needs the scan path.
+func (s *Service) timelineMonthsByRange(ctx context.Context, p Principal, libraryID string) ([]TimelineMonth, bool, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	const key = "IFNULL(a.taken_at, a.imported_at)"
+	where := timelineMonthsWhere(p)
+	lastQuery := "SELECT " + key + ", typeof(" + key + ")" + where
+	order := " ORDER BY " + key + " DESC LIMIT 1"
+	var latest, clockType string
+	err = tx.QueryRowContext(ctx, lastQuery+order, libraryID).Scan(&latest, &clockType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return []TimelineMonth{}, true, nil
+	} else if err != nil {
+		return nil, false, err
+	}
+	// Each band is also inside one UTC month, between two valid catalog
+	// times. Thus its UTC year, month and day bounds are already known.
+	// Spot noncanonical clocks and preserve the scan's handling of them.
+	const digit = "[0-9]"
+	const fraction = digit + digit + digit + digit + digit + digit + digit + digit + digit
+	const canonical = "length(CAST(" + key + " AS BLOB)) = 30 AND " + key +
+		" GLOB '????-??-" + digit + digit + "T[0-2]" + digit + ":[0-5]" + digit + ":[0-5]" + digit + "." + fraction + "Z' AND " +
+		"substr(" + key + ",12,2) <= '23'"
+	count := "SELECT COUNT(*), COALESCE(SUM(NOT " + notVideo("a.object_id") + "), 0), " +
+		"COUNT(CASE WHEN " + canonical + " THEN 1 END)"
+	countStmt, err := tx.PrepareContext(ctx, count+where+" AND "+key+" >= ? AND "+key+" <= ?")
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = countStmt.Close() }()
+	nextStmt, err := tx.PrepareContext(ctx, lastQuery+" AND "+key+" < ?"+order)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = nextStmt.Close() }()
+	months := []TimelineMonth{}
+	for range maxTimelineMonthRanges {
+		if clockType != "text" {
+			return nil, false, nil
+		}
+		at, err := parseTime(latest)
+		if err != nil {
+			return nil, false, err
+		}
+		local := at.In(s.location)
+		zoneStart, _ := local.ZoneBounds()
+		_, offset := local.Zone()
+		// In this offset interval, the local month starts at this UTC
+		// instant. A transition can make the real interval start later.
+		first := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, time.UTC).
+			Add(-time.Duration(offset) * time.Second)
+		if !zoneStart.IsZero() && zoneStart.After(first) {
+			first = zoneStart
+		}
+		// Catalog times sort lexically in fixed-width UTC form. Keep the
+		// scan path for extreme or noncanonical date boundaries.
+		if first.After(at) || first.UTC().Year() < 0 || first.UTC().Year() > 9999 || formatTime(at) != latest {
+			return nil, false, nil
+		}
+		utcFirst := time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, time.UTC)
+		if utcFirst.After(first) {
+			first = utcFirst
+		}
+		lower := formatTime(first)
+		var month TimelineMonth
+		month.Month = local.Format(monthLayout)
+		var canonicalCount int
+		if err := countStmt.QueryRowContext(ctx, libraryID, lower, latest).Scan(&month.Photos, &month.Videos, &canonicalCount); err != nil {
+			return nil, false, err
+		}
+		if month.Photos == 0 || canonicalCount != month.Photos {
+			return nil, false, nil
+		}
+		// Newest-to-oldest is the same traversal order as the scan.
+		// Merge neighbouring ranges in the same month, even across DST.
+		if i := len(months) - 1; i >= 0 && months[i].Month == month.Month {
+			months[i].Photos += month.Photos
+			months[i].Videos += month.Videos
+		} else {
+			months = append(months, month)
+		}
+		if err := nextStmt.QueryRowContext(ctx, libraryID, lower).Scan(&latest, &clockType); errors.Is(err, sql.ErrNoRows) {
+			return months, true, nil
+		} else if err != nil {
+			return nil, false, err
+		}
+	}
+	// Do not return a partial summary. The deferred rollback releases the
+	// connection before the caller starts the original scan.
+	return nil, false, nil
+}

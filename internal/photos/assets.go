@@ -393,8 +393,21 @@ func (s *Service) TimelineMonths(ctx context.Context, p Principal, libraryID str
 	if err != nil {
 		return nil, err
 	}
+	large, err := s.prefersTimelineMonthRanges(ctx, p, lib.id)
+	if err != nil {
+		return nil, err
+	}
+	if large {
+		if months, handled, err := s.timelineMonthsByRange(ctx, p, lib.id); handled || err != nil {
+			return months, err
+		}
+	}
+	return s.timelineMonthsByScan(ctx, p, lib.id)
+}
+
+func (s *Service) timelineMonthsByScan(ctx context.Context, p Principal, libraryID string) ([]TimelineMonth, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT IFNULL(taken_at, imported_at), NOT `+notVideo("assets.object_id")+` FROM assets
-WHERE library_id = ? AND `+listedAssets(p, "assets")+` ORDER BY IFNULL(taken_at, imported_at) DESC`, lib.id)
+WHERE library_id = ? AND `+listedAssets(p, "assets")+` ORDER BY IFNULL(taken_at, imported_at) DESC`, libraryID)
 	if err != nil {
 		return nil, err
 	}
