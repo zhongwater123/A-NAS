@@ -374,7 +374,7 @@ PRD 3.1：每个卡位 6 到 8 个，不含已在片中的同一片段与黑名�
 
 ### J4 内置歌在开始生成后被移出曲库
 
-- [#1023](https://github.com/zhongwater123/A-NAS/pull/1023) 当前实现按原曲目 ID 永久归档下架歌曲的音频与分析。旧作品继续用原配乐预览和导出，正在编排的也继续用原拍点、段落和时长。正式发布采用哪条规则，见[待定决定记录](../decisions/2026-12-11-venus-retired-songs.md)。
+- [#1023](https://github.com/zhongwater123/A-NAS/pull/1023) 当前实现按原曲目 ID 永久归档下架歌曲的音频与分析。旧作品继续用原配乐预览和导出，正在编排的也继续用原拍点、段落和时长。本版本内置曲库不下架曲目，见[决定记录](../decisions/2026-12-11-venus-retired-songs.md)。
 - 已保留的音频或分析确实缺失才沿用 `service_down`，从合规的原曲库包恢复。部署与恢复步骤见[曲库安装手册](../runbooks/install-videocut-catalog.md)。
 
 ### J5 失败后回准备页修改输入
