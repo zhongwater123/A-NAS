@@ -4,6 +4,7 @@ import csv
 import os
 import random
 import sqlite3
+import struct
 import tempfile
 import unittest
 
@@ -100,6 +101,55 @@ class YfccTest(unittest.TestCase):
         self.assertEqual(rows["1000000"]["latitude"], "")  # i = 0 has no location
         self.assertEqual(rows["1000001"]["uid"], "")  # not in the table
         self.assertEqual(yfcc.done_ids(out), {"1000037", "1000074", "1000000", "1000001"})
+
+    def test_damaged_files_fail_cleanly_and_finish(self):
+        """Fuzz: flipped bytes and cut files either read or raise one of the parser's
+        errors, never hang (a small budget bounds overflow chains, MAX_DEPTH loops)."""
+        with open(self.path, "rb") as file:
+            clean = file.read()
+        rng = random.Random(11)  # noqa: S311  repeatable damage, not a secret
+        wanted = sorted(self.rows)[::400]
+        allowed = (ValueError, OSError, IndexError, struct.error, yfcc.BudgetExceeded)
+        outcomes = {"read": 0, "refused": 0}
+        for trial in range(300):
+            data = bytearray(clean)
+            if trial % 4 == 0:
+                del data[rng.randrange(100, len(data)):]
+            for _ in range(rng.randint(1, 40)):
+                # Most damage lands in the first pages: the header, sqlite_master and the upper b-tree.
+                at = rng.randrange(min(len(data), 16384) if rng.random() < 0.7 else len(data))
+                data[at] = rng.randrange(256)
+
+            def read(offset, length, data=data):
+                return bytes(data[offset:offset + length])
+
+            try:
+                pages = yfcc.Pages(read, budget=2_000_000)
+                root = yfcc.root_page(pages)
+                for rowid in wanted:
+                    yfcc.find(pages, root, rowid)
+                outcomes["read"] += 1
+            except allowed:
+                outcomes["refused"] += 1
+        self.assertEqual(sum(outcomes.values()), 300)
+        self.assertGreater(outcomes["refused"], 0)
+
+    def test_a_page_that_points_to_itself_is_refused(self):
+        page_size = 1024
+        page2 = bytearray(page_size)
+        page2[0] = 5  # interior table page, one cell, right-most child: itself
+        page2[3:5] = (1).to_bytes(2, "big")
+        page2[8:12] = (2).to_bytes(4, "big")
+        page2[12:14] = (100).to_bytes(2, "big")
+        page2[100:104] = (2).to_bytes(4, "big")
+        page2[104] = 1  # key 1
+        head = bytearray(page_size)
+        head[:16] = b"SQLite format 3\x00"
+        head[16:18] = page_size.to_bytes(2, "big")
+        data = bytes(head + page2)
+        pages = yfcc.Pages(lambda offset, length: data[offset:offset + length])
+        with self.assertRaisesRegex(ValueError, "deeper than"):
+            yfcc.find(pages, 2, 5)
 
     def test_varint(self):
         self.assertEqual(yfcc.varint(bytes([0x7F]), 0), (127, 1))

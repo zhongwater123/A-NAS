@@ -50,6 +50,11 @@ CONNECTIONS = 16
 GEO_FIELDS = ("photoid", "uid", "latitude", "longitude", "accuracy")
 
 
+# A b-tree of 2**32 pages with the fewest children per interior page is far shallower;
+# a deeper walk means pages point back up (a damaged file) and would never end.
+MAX_DEPTH = 64
+
+
 class BudgetExceeded(RuntimeError):
     pass
 
@@ -223,7 +228,7 @@ def root_page(pages, table=TABLE):
 def find(pages, root, rowid, count=NEEDED):
     """The first `count` columns of the row with this rowid, or None when absent."""
     number = root
-    while True:
+    for _level in range(MAX_DEPTH):
         data = pages.page(number)
         kind, pointers, right = btree_header(data, number)
         if kind == 5:
@@ -253,6 +258,7 @@ def find(pages, root, rowid, count=NEEDED):
             values[0] = rowid  # an INTEGER PRIMARY KEY is stored as NULL: the rowid is the value
             return dict(zip(COLUMNS[:count], values, strict=False))
         return None
+    raise ValueError(f"b-tree from page {root} deeper than {MAX_DEPTH} levels; a damaged or looping file")
 
 
 def http_range(url=URL, retries=4, timeout=60):
