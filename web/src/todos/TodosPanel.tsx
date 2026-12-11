@@ -263,6 +263,7 @@ export function TodosPanel({ userId, intent, onIntentHandled }: Props) {
             changedTodo(userId, saved);
             toast({ text: created ? `已新建“${saved.title}”` : "已保存", tone: "done" });
           }}
+          onRecovered={(existing) => changedTodo(userId, existing)}
           onChanged={() => {
             setEditing(undefined);
             toast({ text: errorCodeText("changed", "todos") ?? "", tone: "error" });

@@ -2,7 +2,7 @@ import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
-import { parseYuan, yuanText } from "../lib/money";
+import { formatYuan, parseYuan, yuanText } from "../lib/money";
 import { nameOfAccount, usePeople } from "../people/people";
 import { Modal } from "../ui/modal";
 import {
@@ -14,6 +14,7 @@ import {
   TITLE_MAX,
   type Todo,
   type TodoCategory,
+  type TodoFields,
   updateTodo,
 } from "./api";
 import { accountName } from "./format";
@@ -29,6 +30,7 @@ export function TodoDialog({
   container,
   onClose,
   onSaved,
+  onRecovered,
   onChanged,
 }: {
   userId: string;
@@ -36,12 +38,14 @@ export function TodoDialog({
   container: RefObject<HTMLElement | null>;
   onClose: () => void;
   onSaved: (saved: Todo, created: boolean) => void;
+  onRecovered: (existing: Todo) => void;
   // Someone else saved the to-do since it was read.
   onChanged: () => void;
 }) {
   const people = usePeople();
   const active = useTodoOwners(userId);
   const [title, setTitle] = useState(todo?.title ?? "");
+  const titleInput = useRef<HTMLInputElement>(null);
   const [category, setCategory] = useState<TodoCategory>(todo?.category ?? "other");
   const [due, setDue] = useState(todo?.due ?? "");
   const [ownerId, setOwnerId] = useState(todo?.ownerId ?? "");
@@ -50,6 +54,10 @@ export function TodoDialog({
   const [problem, setProblem] = useState("");
   // One key for every attempt from this dialog, so a retry adds it once.
   const key = useRef<string>(undefined);
+  const unconfirmed = useRef<{ fields: TodoFields; varied: boolean }>(undefined);
+  const [recovery, setRecovery] = useState<{ existing: Todo; editing: boolean }>();
+  const needsEdit = recovery && !recovery.editing;
+  const editingTodo = todo ?? (recovery?.editing ? recovery.existing : undefined);
 
   const length = [...title.trim()].length;
   const cents = amount.trim() ? parseYuan(amount) : undefined;
@@ -58,11 +66,11 @@ export function TodoDialog({
   // Only active accounts are offered; a to-do's owner whose account was
   // disabled or is gone stays chosen, under the name it had.
   const owners = active.map((owner) => ({ id: owner.id, name: nameOfAccount(people, owner.id, owner.username) }));
-  if (todo?.ownerId && !owners.some((owner) => owner.id === todo.ownerId))
-    owners.push({ id: todo.ownerId, name: accountName(people, todo.ownerId, todo.ownerName) });
+  if (editingTodo?.ownerId && !owners.some((owner) => owner.id === editingTodo.ownerId))
+    owners.push({ id: editingTodo.ownerId, name: accountName(people, editingTodo.ownerId, editingTodo.ownerName) });
 
   const save = async () => {
-    if (!ready || busy) return;
+    if (!ready || busy || needsEdit) return;
     setBusy(true);
     setProblem("");
     const fields = {
@@ -73,21 +81,41 @@ export function TodoDialog({
       ...(cents === undefined ? {} : { amountCents: cents }),
     };
     try {
-      if (todo) onSaved(await updateTodo(todo.id, { ...fields, version: todo.version }), false);
+      if (editingTodo) onSaved(await updateTodo(editingTodo.id, { ...fields, version: editingTodo.version }), false);
       else {
         key.current ??= requestKey();
-        onSaved(await addTodo({ requestKey: key.current, ...fields }), true);
+        const saved = await addTodo({ requestKey: key.current, ...fields });
+        const previous = unconfirmed.current;
+        if (previous && (previous.varied || !sameFields(previous.fields, fields)) && !sameFields(saved, fields)) {
+          // A repeated create returns the current row, not a confirmation of
+          // the changed submission. Use its version only after the user opts to edit.
+          setRecovery({ existing: saved, editing: false });
+          onRecovered(saved);
+          setProblem("待办已存在，但未能确认这次填写的内容已保存。");
+          setBusy(false);
+          return;
+        }
+        onSaved(saved, true);
       }
     } catch (caught) {
       setBusy(false);
-      if (todo && caught instanceof APIError && caught.code === "changed") onChanged();
-      else setProblem(errorText(caught, "todos"));
+      if (editingTodo && caught instanceof APIError && caught.code === "changed") onChanged();
+      else {
+        if (!editingTodo && caught instanceof APIError && caught.status === 0) {
+          // Keep the first unanswered submission and whether another one
+          // differed. The last unanswered body may not be the one that won.
+          const previous = unconfirmed.current;
+          if (!previous) unconfirmed.current = { fields, varied: false };
+          else if (!sameFields(previous.fields, fields)) previous.varied = true;
+        }
+        setProblem(errorText(caught, "todos"));
+      }
     }
   };
 
   return (
     <Modal
-      title={todo ? "编辑待办" : "新建待办"}
+      title={editingTodo ? "编辑待办" : "新建待办"}
       container={container}
       busy={busy}
       onClose={onClose}
@@ -97,9 +125,11 @@ export function TodoDialog({
           <button type="button" className={styles.tdSecondary} onClick={onClose} disabled={busy}>
             取消
           </button>
-          <button type="submit" form="td-dialog-form" className={styles.tdPrimary} disabled={!ready || busy}>
-            {busy ? "正在保存…" : "保存"}
-          </button>
+          {!needsEdit && (
+            <button type="submit" form="td-dialog-form" className={styles.tdPrimary} disabled={!ready || busy}>
+              {busy ? "正在保存…" : "保存"}
+            </button>
+          )}
         </>
       }
     >
@@ -119,7 +149,7 @@ export function TodoDialog({
             </span>
           }
         >
-          <input value={title} onChange={(event) => setTitle(event.target.value)} disabled={busy} />
+          <input ref={titleInput} value={title} onChange={(event) => setTitle(event.target.value)} disabled={busy} />
         </Field>
         <div className={styles.tdFormRow}>
           <Field label="类别">
@@ -167,8 +197,48 @@ export function TodoDialog({
             {problem}
           </p>
         )}
+        {recovery && (
+          <div>
+            <p className={styles.tdFieldHint}>
+              重试时查到的内容：
+              {[
+                recovery.existing.title,
+                CATEGORY_LABEL[recovery.existing.category],
+                recovery.existing.due ?? "不限日期",
+                recovery.existing.ownerId
+                  ? accountName(people, recovery.existing.ownerId, recovery.existing.ownerName)
+                  : "全家",
+                recovery.existing.amountCents === undefined ? "未填金额" : formatYuan(recovery.existing.amountCents),
+              ].join(" · ")}
+            </p>
+            {needsEdit && (
+              <button
+                type="button"
+                className={styles.tdPrimary}
+                onClick={() => {
+                  setRecovery({ ...recovery, editing: true });
+                  titleInput.current?.focus();
+                }}
+              >
+                编辑已存在待办
+              </button>
+            )}
+          </div>
+        )}
       </form>
     </Modal>
+  );
+}
+
+// Compare just the submitted fields, with omitted optional values treated
+// the same as the server's defaults. Zero is a supplied amount.
+function sameFields(a: TodoFields, b: TodoFields): boolean {
+  return (
+    a.title === b.title &&
+    (a.category ?? "other") === (b.category ?? "other") &&
+    (a.due ?? "") === (b.due ?? "") &&
+    (a.ownerId ?? "") === (b.ownerId ?? "") &&
+    a.amountCents === b.amountCents
   );
 }
 
