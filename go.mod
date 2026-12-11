@@ -2,7 +2,7 @@ module github.com/zhongwater123/A-NAS
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 // npm packages can carry Go code (flatted does), which ./... would otherwise
 // build, vet, lint and test as part of this module.
@@ -42,11 +42,11 @@ require (
 	github.com/tdewolff/parse/v2 v2.25.0
 	github.com/tus/tusd/v2 v2.10.3
 	go.yaml.in/yaml/v4 v4.0.0
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/exp v0.0.0-20260813180055-c1d0aacb2297
 	golang.org/x/image v0.48.0
 	golang.org/x/mod v0.43.0
-	golang.org/x/net v0.62.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0
