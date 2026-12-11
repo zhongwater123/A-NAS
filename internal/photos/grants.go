@@ -63,6 +63,23 @@ type GrantedAsset struct {
 	Cards        AnalysisState `json:"cards,omitempty"`
 	Quality      AnalysisState `json:"quality,omitempty"`
 	Descriptions AnalysisState `json:"descriptions,omitempty"`
+	// Older photo services omit measurements. A nil value is not zero API time.
+	AnalysisMetrics *MontageAnalysisMetrics `json:"analysisMetrics,omitempty"`
+}
+
+// MontageAnalysisMetrics reports the measured card-describer calls for the
+// current source analysis. No images, paths or descriptions are included.
+type MontageAnalysisMetrics struct {
+	Cards              int   `json:"cards"`
+	SkippedCards       int   `json:"skippedCards"`
+	DescriptionCalls   int   `json:"descriptionCalls"`
+	DescriptionRetries int   `json:"descriptionRetries"`
+	DescriptionMillis  int64 `json:"descriptionMillis"`
+	// MeasuredSince is set only when calls are filtered for the requesting
+	// work's analysis attempt. A nil value is an unfiltered lookup.
+	MeasuredSince   *time.Time `json:"measuredSince,omitempty"`
+	LastCall        *time.Time `json:"lastCall,omitempty"`
+	MeasuredWindows bool       `json:"measuredWindows,omitempty"`
 }
 
 // grantable reports whether owner may grant record: a video it sees,
@@ -196,6 +213,55 @@ func (s *Service) LookupGrant(ctx context.Context, owner Principal, grantID stri
 	return found, err
 }
 
+// LookupMeasuredGrant filters the card-describer measurements to calls made
+// since an analysis attempt started.
+func (s *Service) LookupMeasuredGrant(ctx context.Context, owner Principal, grantID, assetID string, since time.Time) ([]GrantedAsset, error) {
+	found, progress, err := s.lookupGrant(ctx, owner, grantID, []string{assetID})
+	if err != nil || len(found) == 0 || found[0].AnalysisMetrics == nil {
+		return found, err
+	}
+	entry := &found[0]
+	p := progress[entry.ObjectID]
+	metrics, err := s.measureDescriptionCalls(ctx, entry.ObjectID, p.descriptionIdentity, since)
+	if err != nil {
+		return nil, err
+	}
+	metrics.Cards, metrics.SkippedCards = p.metrics.Cards, p.metrics.SkippedCards
+	metrics.MeasuredSince = &since
+	entry.AnalysisMetrics = &metrics
+	return found, nil
+}
+
+// DescriptionWindow bounds the calls that belonged to a work's analysis of
+// one original, each from the start to the file's terminal result.
+type DescriptionWindow struct {
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+}
+
+// LookupDescriptionWindows measures the union of a project's windows for one
+// granted object. An invocation covered by more than one window counts once.
+func (s *Service) LookupDescriptionWindows(ctx context.Context, owner Principal, grantID, assetID string, windows []DescriptionWindow) ([]GrantedAsset, error) {
+	if len(windows) == 0 || len(windows) > MaxGrantAssets {
+		return nil, ErrTooManyIDs
+	}
+	found, progress, err := s.lookupGrant(ctx, owner, grantID, []string{assetID})
+	if err != nil || len(found) == 0 || found[0].Status != GrantAvailable {
+		return found, err
+	}
+	asset := &found[0]
+	metrics, err := s.measureDescriptionWindows(ctx, asset.ObjectID, windows)
+	if err != nil {
+		return nil, err
+	}
+	if current := progress[asset.ObjectID].metrics; current != nil {
+		metrics.Cards, metrics.SkippedCards = current.Cards, current.SkippedCards
+	}
+	metrics.MeasuredWindows = true
+	asset.AnalysisMetrics = &metrics
+	return found, nil
+}
+
 // lookupGrant is LookupGrant, with where the montage analysis of each
 // available video stands, read for all of them in one go.
 func (s *Service) lookupGrant(ctx context.Context, owner Principal, grantID string, assetIDs []string) ([]GrantedAsset, map[string]analysisProgress, error) {
@@ -236,9 +302,68 @@ func (s *Service) lookupGrant(ctx context.Context, owner Principal, grantID stri
 		if found[i].Status == GrantAvailable {
 			p := progress[found[i].ObjectID]
 			found[i].Windows, found[i].Cards, found[i].Quality, found[i].Descriptions = p.windows, p.cards, p.quality, p.described
+			found[i].AnalysisMetrics = p.metrics
 		}
 	}
 	return found, progress, nil
+}
+
+// GrantedTransfer reports facts about how a granted file reached the album.
+// Bytes is present only when a completed tus receipt scopes it to its work.
+type GrantedTransfer struct {
+	ImportedAt   time.Time  `json:"importedAt"`
+	ReceiptID    string     `json:"receiptId,omitempty"`
+	CoverageFrom *time.Time `json:"coverageFrom,omitempty"`
+	Bytes        *int64     `json:"bytes,omitempty"`
+}
+
+func (s *Service) LookupGrantedTransfer(ctx context.Context, owner Principal, grantID, assetID string, file FileKey) (*GrantedTransfer, error) {
+	if err := s.usableGrant(ctx, owner, grantID); err != nil {
+		return nil, err
+	}
+	grant, err := s.GrantOf(ctx, grantID)
+	if err != nil {
+		return nil, err
+	}
+	assets, err := s.grantedAssets(ctx, grantID, []string{assetID})
+	if err != nil {
+		return nil, err
+	}
+	asset, ok := assets[assetID]
+	now := s.now()
+	if !ok || asset.Video == nil || asset.Trash != nil || !canView(owner, asset.library, now) || !seesAsset(owner, asset) {
+		return nil, nil
+	}
+	transfer := &GrantedTransfer{ImportedAt: asset.ImportedAt}
+	oldest := now.Add(-venusUploadReceiptRetention)
+	var bytes int64
+	// The import marked the receipt done only after finishing the declared
+	// upload. The original may then have deduplicated to an existing asset.
+	err = s.db.QueryRowContext(ctx, `SELECT id, size_bytes FROM venus_upload_receipts WHERE user_id = ? AND project_id = ?
+        AND asset_id = ? AND filename_sha256 = ? AND size_bytes = ? AND modified_ms = ? AND completed_at >= ?
+        ORDER BY completed_at DESC LIMIT 1`, owner.UserID, grant.ProjectID, assetID, receiptFilename(file.Name), file.Size, file.ModifiedMS, formatTime(oldest)).Scan(&transfer.ReceiptID, &bytes)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Absence proves nothing in the period before receipts were created
+		// or in an older period whose receipts are eligible for pruning.
+		var epoch string
+		if err := s.db.QueryRowContext(ctx, "SELECT created_at FROM venus_upload_receipt_epoch").Scan(&epoch); err != nil {
+			return nil, err
+		}
+		since, err := parseTime(epoch)
+		if err != nil {
+			return nil, err
+		}
+		if oldest.After(since) {
+			since = oldest
+		}
+		transfer.CoverageFrom = &since
+		return transfer, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	transfer.Bytes = &bytes
+	return transfer, nil
 }
 
 // OpenGrant opens a granted video's original read-only, with its object.
@@ -314,6 +439,10 @@ func (s *Service) RevokeGrant(ctx context.Context, grantID string) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE montage_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
 			formatTime(s.now()), grantID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM venus_upload_receipts WHERE (user_id, project_id) =
+            (SELECT owner_user_id, project_id FROM montage_grants WHERE id = ?)`, grantID); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, "DELETE FROM montage_grant_assets WHERE grant_id = ?", grantID)

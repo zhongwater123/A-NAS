@@ -294,7 +294,8 @@ func (s *Service) readMetadata(staged stagedObject) (metadata photoMetadata, err
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return photoMetadata{}, err
 	}
-	metadata.orientation, metadata.takenAt = readEXIF(file, s.location)
+	read := readPictureEXIF(file, s.location)
+	metadata.orientation, metadata.takenAt, metadata.locationRemoved = read.Orientation, read.TakenAt, read.LocationRemoved
 	return metadata, nil
 }
 

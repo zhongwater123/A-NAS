@@ -16,7 +16,7 @@
 
 ## 非目标
 
-- 玄关、宝宝这几种屏幕岗位，NAS 健康一行，VNAS 调屏：按 [#687](https://github.com/zhongwater123/A-NAS/issues/687) 的清单放进第二批。第一批只有“待办”一种岗位。
+- 玄关、宝宝这几种屏幕岗位，NAS 健康一行，VNAS 调屏：按 [#687](https://github.com/zhongwater123/A-NAS/issues/687) 的清单放进[第二批](eink-screens-second-batch.md)。第一批只有“待办”一种岗位。
 - 原型里屏自己的数据：纸条（全家留言）、购物清单（全家清单）、垃圾日（家里的固定日程）。先在 [#687](https://github.com/zhongwater123/A-NAS/issues/687) 决定 NAS 要不要这些能力；要的话先做成 NAS 的功能，屏只是出口之一。
 - 温湿度、屏自己的一句话调屏（由 VNAS 代替）、访客模式、局部刷新：先不上。
 - 屏上的操作：除了短按电源键（立刻刷新），屏上没有别的操作；屏不显示个人的事，也不能处理待办。
@@ -33,7 +33,7 @@
 | 看板 | 按岗位挑内容、排序、套公共区域的遮蔽规则，得到屏上的几行字 | 只有“待办”一种岗位；写在家庭服务里。以后本地控制台的屏保等也从这里取 |
 | 墨水屏出口 | 配对与设备令牌、刷新规则、画成 1 位图、断线底条 | 本规格的“设备与接口”“什么时候刷” |
 
-画面编号只由看板算出的字决定，与出图分开：同样的字得到同样的编号，NAS 重启也不变。
+画面编号只由屏上看得见的字决定：同样的字得到同样的编号，NAS 重启也不变。一行字太长、被截成“…”时，按截断后的字算，所以“…”后面的字变了不会让屏多全刷一次；截在哪里由出图用的字体量出来，读不到字体时按完整的字算（这时也取不到图，字体回来后最多多刷一次）。
 
 ## 设备与接口
 
@@ -155,7 +155,7 @@
 
 ## 关联
 
-- 定位与上线清单：[#687](https://github.com/zhongwater123/A-NAS/issues/687)
+- 定位与上线清单：[#687](https://github.com/zhongwater123/A-NAS/issues/687)；第二批：[墨水屏第二批](eink-screens-second-batch.md)
 - 决定：[墨水屏第一批怎么接入 A-NAS](../decisions/2026-11-27-eink-screens-first-batch.md)、[家庭局域网版先做](../decisions/2026-11-09-home-network-first.md)
 - ADR：[0042](../adr/0042-let-eink-screens-read-their-picture-with-device-tokens-the-family-service-keeps.md)（设备令牌、device 姿态、出图）、[0012](../adr/0012-serve-the-web-desktop-on-the-lan-over-http-through-caddy.md)（局域网明文 HTTP）、[0029](../adr/0029-keep-the-baby-as-a-profile-and-channel-photos-in-the-shared-library.md)（家庭服务持有家庭待办）、[0040](../adr/0040-let-members-agents-edit-shared-pages-through-agent-tokens.md)（不是会话的令牌、拒绝 `Origin`）
 - 规格：[家庭待办](family-todos.md)、[虚拟伙伴](virtual-companion.md)、[设置](settings.md)、[本地控制台屏幕保护程序](local-console-screensaver.md)

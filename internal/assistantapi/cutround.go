@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
@@ -148,6 +149,11 @@ type CutAsker struct {
 
 	mu            sync.Mutex
 	conversations map[string]*cutConversation
+	// warming is how many warm-ups each account has under way (Warm).
+	warming map[string]int
+	// leftAt is when the page left each opening, for cutLeftHold: a warm-up
+	// that comes after is not begun (Warm).
+	leftAt map[string]time.Time
 	// forgetting is the work in the background: removals, and notes of
 	// conversations used.
 	forgetting sync.WaitGroup
@@ -200,8 +206,9 @@ type cutConversation struct {
 	// gone says it was removed: a sentence that waited for its turn takes
 	// the opening's conversation anew (take).
 	gone bool
-	// looked says its records were looked at (lookUp).
-	looked bool
+	// looked says its records were looked at (lookUp); found, that a
+	// warm-up found its own (findStored).
+	looked, found bool
 	// Held by CutAsker.mu: when it was last used, the context of the latest
 	// sentence (the member's session, to remove it with), and which
 	// sentence's lingering may close the connection.
@@ -210,6 +217,8 @@ type cutConversation struct {
 	generation int
 	// stop cancels the sentence under way, for the page's leaving.
 	stop context.CancelFunc
+	// warming says a warm-up of it is under way: another is not begun.
+	warming bool
 	// left is closed when the page left the opening: the sentences waiting
 	// for their turn end without asking (take).
 	left chan struct{}
@@ -225,7 +234,8 @@ func NewCutAsker(connector Connector, records CutRecords, logger *slog.Logger) *
 	}
 	return &CutAsker{connector: connector, records: records, most: CutMost, logger: logger, timeout: CutTimeout, grace: CutGrace,
 		call: cutCallTimeout, idle: CutIdle, linger: cutLinger, settle: cutSettle, busyRetry: cutBusyRetry,
-		now: time.Now, forgetBetween: cutForgetBetween, conversations: map[string]*cutConversation{}}
+		now: time.Now, forgetBetween: cutForgetBetween, conversations: map[string]*cutConversation{}, warming: map[string]int{},
+		leftAt: map[string]time.Time{}}
 }
 
 func cutKey(account, project, conversation string) string {
@@ -322,6 +332,164 @@ func (c *CutAsker) Ask(ctx context.Context, account, project, conversation, prom
 	return turn
 }
 
+// CutWarmTimeout bounds connecting ahead (Warm): the member's planning
+// instance is started on demand, which took 16 s on the 12-08 demo.
+const CutWarmTimeout = 60 * time.Second
+
+// CutWarmMost is how many warm-ups a member has under way at once, and
+// cutWarmOpenings how many openings of theirs this run may hold for a
+// warm-up to begin a new one: a page naming a new opening for every warm-up
+// cannot pile goroutines, connections or conversations up (#963 security
+// review). A member's own pages warm one opening each.
+const (
+	CutWarmMost     = 2
+	cutWarmOpenings = 2 * CutMost
+)
+
+// cutLeftHold is how long an opening the page left takes no warm-up: one
+// the page sent before it left may reach the server after the leaving
+// (#963 review), and would begin the conversation again. Well past the time
+// a request takes to arrive.
+const cutLeftHold = 10 * time.Minute
+
+// Warm connects, in the background, to the planning instance of account and
+// takes up the conversation of project's film page opening conversation, as
+// its first sentence would, without asking anything: so that the sentence
+// does not spend its CutTimeout starting the instance (12-08 demo: 10–17 s of
+// the 20 s). The connection stays as after a sentence (cutLinger); a sentence
+// that comes meanwhile waits for it as for the one under way, and the page's
+// leaving stops it. A warm-up of an opening already warming, past
+// CutWarmMost under way, of a new opening past cutWarmOpenings, or of one
+// the page left (cutLeftHold) is not begun; one that fails before a
+// conversation was begun lets the opening go.
+func (c *CutAsker) Warm(ctx context.Context, account, project, conversation string) {
+	if conversation == "" {
+		return
+	}
+	key := cutKey(account, project, conversation)
+	conv, ok := c.beginWarm(ctx, account, project, conversation)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), CutWarmTimeout)
+	// tail is the same and CutGrace more, not stopped by the page's leaving:
+	// a conversation begun is answered within it, so that it is known and
+	// the leaving's removal, which waits for this turn, removes it too
+	// (#963 review).
+	tail, cancelTail := context.WithTimeout(context.WithoutCancel(ctx), CutWarmTimeout+c.grace)
+	c.forgetting.Go(func() {
+		defer cancel()
+		defer cancelTail()
+		defer c.endWarm(account, conv)
+		conv, ok := c.take(ctx, conv, account, project, conversation)
+		if !ok {
+			return
+		}
+		c.mu.Lock()
+		conv.stop = cancel
+		gone := false
+		select {
+		case <-conv.left:
+			gone = true
+		default:
+		}
+		c.mu.Unlock()
+		if gone {
+			<-conv.turn
+			return
+		}
+		// The member's other conversations go only when a sentence is asked
+		// (#963 review): a warm-up only finds the opening's own.
+		c.findStored(ctx, conv)
+		err := c.warmIn(ctx, tail, conv)
+		if err != nil {
+			c.logger.Warn("the film page's assistant could not connect ahead", "account", account, "error", err)
+		}
+		generation := c.touch(conv)
+		c.mu.Lock()
+		conv.stop = nil
+		if err != nil && conv.stored == "" && conv.gateway == nil {
+			// Nothing begun: the opening goes, and a sentence waiting for it
+			// takes the opening anew (take).
+			if c.conversations[key] == conv {
+				delete(c.conversations, key)
+			}
+			conv.gone = true
+		}
+		c.mu.Unlock()
+		<-conv.turn
+		if err == nil {
+			time.AfterFunc(c.linger, func() { c.letGo(conv, generation) })
+		}
+	})
+}
+
+// beginWarm is the opening's conversation, noted as warming, unless a
+// warm-up is not to begin (Warm). It looks and notes under one hold of
+// CutAsker.mu, so that warm-ups at once cannot all pass the bounds, and no
+// opening is held for one that is not begun (#963 review).
+func (c *CutAsker) beginWarm(ctx context.Context, account, project, conversation string) (*cutConversation, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := cutKey(account, project, conversation)
+	if at, left := c.leftAt[key]; left && c.now().Sub(at) < cutLeftHold {
+		return nil, false
+	}
+	if c.warming[account] >= CutWarmMost {
+		return nil, false
+	}
+	conv := c.conversations[key]
+	if conv == nil {
+		openings := 0
+		for _, held := range c.conversations {
+			if held.account == account {
+				openings++
+			}
+		}
+		if openings >= cutWarmOpenings {
+			return nil, false
+		}
+		conv = newCutConversation(account, project, conversation)
+		c.conversations[key] = conv
+	}
+	if conv.warming {
+		return nil, false
+	}
+	conv.last, conv.ctx = c.now(), context.WithoutCancel(ctx)
+	conv.warming = true
+	c.warming[account]++
+	return conv, true
+}
+
+// endWarm notes conv's warm-up over.
+func (c *CutAsker) endWarm(account string, conv *cutConversation) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	conv.warming = false
+	if c.warming[account]--; c.warming[account] <= 0 {
+		delete(c.warming, account)
+	}
+}
+
+// warmIn opens conv's connection and takes up its conversation, holding its
+// turn; a conversation begun is answered within tail.
+func (c *CutAsker) warmIn(ctx, tail context.Context, conv *cutConversation) error {
+	if conv.gateway == nil || conv.gateway.isClosed() {
+		gateway, err := c.open(ctx, conv.account)
+		if err != nil {
+			return err
+		}
+		conv.gateway, conv.session = gateway, ""
+	}
+	if conv.session == "" {
+		if err := c.attach(ctx, tail, conv); err != nil {
+			c.drop(conv)
+			return err
+		}
+	}
+	return nil
+}
+
 // afterTurn runs done, which lets go of conv's turn, once the turn is over:
 // now, or for a turn still running, in the background once it ends or is
 // interrupted at the round's limit or the page's leaving (finish).
@@ -388,6 +556,26 @@ func (c *CutAsker) lookUp(ctx context.Context, conv *cutConversation) {
 	}
 }
 
+// findStored, at a warm-up, holding the opening's turn, takes its stored
+// conversation from the records as lookUp does, once, and removes nothing:
+// that waits for a sentence (#963 review).
+func (c *CutAsker) findStored(ctx context.Context, conv *cutConversation) {
+	if conv.found || conv.looked || c.records == nil {
+		return
+	}
+	records, err := c.records.List(ctx)
+	if err != nil {
+		c.logger.Warn("the film page's conversations could not be read", "account", conv.account, "error", err)
+		return
+	}
+	conv.found = true
+	for _, record := range records {
+		if !record.Left && record.Project == conv.project && record.Conversation == conv.name && conv.stored == "" {
+			conv.stored = record.Stored
+		}
+	}
+}
+
 // discard removes the opening of record: the one this run holds, as when the
 // page leaves, or only its stored conversation and its record.
 func (c *CutAsker) discard(account string, record CutRecord, ctx context.Context) {
@@ -445,6 +633,7 @@ func (c *CutAsker) Leave(ctx context.Context, account, project, conversation str
 	key := cutKey(account, project, conversation)
 	conv := c.conversations[key]
 	delete(c.conversations, key)
+	c.noteLeft(key)
 	if conv != nil {
 		conv.ctx = context.WithoutCancel(ctx)
 		if conv.stop != nil {
@@ -470,6 +659,18 @@ func (c *CutAsker) Leave(ctx context.Context, account, project, conversation str
 			c.discard(account, record, context.WithoutCancel(ctx))
 		}
 	}
+}
+
+// noteLeft notes the opening of key left now, forgetting those left past
+// cutLeftHold. CutAsker.mu is held.
+func (c *CutAsker) noteLeft(key string) {
+	now := c.now()
+	for other, at := range c.leftAt {
+		if now.Sub(at) >= cutLeftHold {
+			delete(c.leftAt, other)
+		}
+	}
+	c.leftAt[key] = now
 }
 
 // Run removes the conversations left unused for CutIdle until ctx ends.
@@ -512,11 +713,16 @@ func (c *CutAsker) conversation(ctx context.Context, account, project, conversat
 	key := cutKey(account, project, conversation)
 	conv := c.conversations[key]
 	if conv == nil {
-		conv = &cutConversation{account: account, project: project, name: conversation, turn: make(chan struct{}, 1), left: make(chan struct{})}
+		conv = newCutConversation(account, project, conversation)
 		c.conversations[key] = conv
 	}
 	conv.last, conv.ctx = c.now(), context.WithoutCancel(ctx)
 	return conv
+}
+
+// newCutConversation is the opening's conversation before its first sentence.
+func newCutConversation(account, project, conversation string) *cutConversation {
+	return &cutConversation{account: account, project: project, name: conversation, turn: make(chan struct{}, 1), left: make(chan struct{})}
 }
 
 // touch notes a sentence of conv done, and returns which lingering may let
@@ -567,6 +773,8 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 		}
 	}
 	params := map[string]any{"session_id": conv.session, "text": prompt}
+	// cutBack is what params asks of truncation, while it does.
+	var cutBack map[string]any
 	if conv.turns > 0 {
 		// The model is given this sentence alone (决策 9).
 		row, err := firstUserRow(ctx, gateway, conv.session)
@@ -574,8 +782,9 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 			c.logger.Warn("the film page's conversation could not be cut back; the sentence is asked after the earlier ones",
 				"account", conv.account, "error", err)
 		} else if row != nil {
-			params["truncate_before_row_id"] = *row
-			params["confirm_truncate"], params["confirm_empty_truncate"], params["confirm_deep_truncate"] = true, true, true
+			cutBack = map[string]any{"truncate_before_row_id": *row, "confirm_truncate": true, "confirm_empty_truncate": true,
+				"confirm_deep_truncate": true}
+			maps.Copy(params, cutBack)
 		}
 	}
 	// A call is sent whatever ctx says, its answer awaited until ctx is done:
@@ -590,6 +799,26 @@ func (c *CutAsker) askIn(ctx, tail context.Context, conv *cutConversation, promp
 	for {
 		gateway.drain()
 		_, err = gateway.call(tail, "prompt.submit", params)
+		if isCutBackRefused(err) && cutBack != nil {
+			// The running conversation holds no sentence to cut back to,
+			// though its stored history does: as after a first turn
+			// interrupted at the limit before Hermes took it (12-08 demo).
+			// Every later sentence of the opening would fail the same, so
+			// this one is asked as it is.
+			c.logger.Warn("the film page's conversation had nothing to cut back; the sentence is asked as it is",
+				"account", conv.account, "error", err)
+			for key := range cutBack {
+				delete(params, key)
+			}
+			cutBack = nil
+			// Not asked again once the round is over or the page left: the
+			// refusal may come past the time (#963 review).
+			if ctx.Err() != nil {
+				turn.Reason = CutTimedOut
+				return turn, false
+			}
+			continue
+		}
 		if err == nil || !isSessionBusy(err) {
 			break
 		}
@@ -1122,6 +1351,16 @@ const cutSessionBusy = 4009
 func isSessionBusy(err error) bool {
 	failure, ok := errors.AsType[*cutRPCError](err)
 	return ok && failure.code == cutSessionBusy
+}
+
+// cutBackRefused is Hermes's code for a prompt whose truncation names a
+// sentence the running conversation does not hold ("target user message is
+// no longer in session history"): refused before the turn begins.
+const cutBackRefused = 4018
+
+func isCutBackRefused(err error) bool {
+	failure, ok := errors.AsType[*cutRPCError](err)
+	return ok && failure.code == cutBackRefused
 }
 
 // close drops the connection at once: a closing handshake could keep a

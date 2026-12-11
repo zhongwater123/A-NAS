@@ -82,6 +82,7 @@ func (h *handler) routes() {
 	h.mux.HandleFunc("POST "+p, h.create)
 	h.mux.HandleFunc("GET "+p+"/members", h.listMembers)
 	h.mux.HandleFunc("GET "+p+"/notifications", h.notifications)
+	h.mux.HandleFunc("GET "+p+"/unread", h.unread)
 	h.mux.HandleFunc("GET "+p+"/{shareID}", h.get)
 	h.mux.HandleFunc("POST "+p+"/{shareID}/view", h.view)
 	h.mux.HandleFunc("GET "+p+"/{shareID}/messages", h.messages)
@@ -305,6 +306,14 @@ func (h *handler) notifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpjson.Write(w, http.StatusOK, map[string]any{"items": items})
+}
+func (h *handler) unread(w http.ResponseWriter, r *http.Request) {
+	counts, err := h.store.Unread(r.Context(), actor(r))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, counts)
 }
 func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
 	if err := h.store.Revoke(r.Context(), actor(r), r.PathValue("shareID")); err != nil {

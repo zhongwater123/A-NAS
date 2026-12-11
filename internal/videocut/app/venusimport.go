@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
@@ -50,7 +51,7 @@ func (s *Store) ImportVenusSong(ctx context.Context, owner, id, name string, bod
 	if err != nil {
 		return domain.VenusProject{}, errors.Join(err, os.Remove(file.Name()))
 	}
-	title := SongTitle(name)
+	title := venusSongTitle(name)
 	contentType := audioType(name)
 	if contentType == "application/octet-stream" {
 		// Sent as FLAC, decoded, as the first version sends songs it
@@ -88,6 +89,8 @@ func (s *Store) ImportVenusSong(ctx context.Context, owner, id, name string, bod
 			project.before = s.catalog.Initial().ID
 		}
 		length := duration
+		old := project.settings
+		project.settingsChangedFrom = &old
 		project.settings.Song = &domain.VenusSong{Source: domain.VenusSongImported, ID: songID, Title: title,
 			Duration: &length, Status: domain.VenusSongAnalysing}
 		project.settings.FilmDuration = nil
@@ -102,8 +105,8 @@ func (s *Store) ImportVenusSong(ctx context.Context, owner, id, name string, bod
 		if err := s.importedSong(ctx, tx, project); err != nil {
 			return err
 		}
-		answer = project.answer()
-		return nil
+		answer, err = project.answerWithUploadSlot(ctx, tx)
+		return err
 	})
 	// The copy kept above is no song's when the project changed meanwhile,
 	// as when another tab asked to generate while the song streamed in:
@@ -114,6 +117,21 @@ func (s *Store) ImportVenusSong(ctx context.Context, owner, id, name string, bod
 	}
 	s.wakeAnalysis()
 	return answer, nil
+}
+
+// venusSongTitle is the title of a song imported from the file name: the
+// name without the extension of a song VideoCut can play (symphony.mp3 is
+// symphony, #952 P2-9), or the whole name when nothing is left without it.
+// The content type is taken from the name before (audioType), so dropping
+// only the extensions it knows never leaves a song it cannot name.
+func venusSongTitle(name string) string {
+	title := SongTitle(name)
+	if audioType(title) != "application/octet-stream" {
+		if stem := SongTitle(strings.TrimSuffix(title, filepath.Ext(title))); stem != "" {
+			return stem
+		}
+	}
+	return title
 }
 
 // importedSong brings an imported song's status, and the film's length with

@@ -32,7 +32,7 @@ async function answer(run: () => Response | Promise<Response>): Promise<Response
     return await run();
   } catch (error) {
     if (error instanceof FakeError) {
-      return HttpResponse.json({ error: { code: error.code, message: error.code } }, { status: error.status });
+      return HttpResponse.json({ error: { code: error.code, message: error.message } }, { status: error.status });
     }
     throw error;
   }
@@ -64,6 +64,8 @@ export const served = new Set([
   // With fileId (#780), and without: the film page's 本机文件 (M7-4, #880).
   "POST /api/v1/videocut/projects/{projectId}/assets",
   "DELETE /api/v1/videocut/projects/{projectId}/files/{fileId}",
+  "GET /api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail",
+  "PUT /api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail",
   "PATCH /api/v1/videocut/projects/{projectId}/selection",
   "PATCH /api/v1/videocut/projects/{projectId}/settings",
   "POST /api/v1/videocut/projects/{projectId}/song/import",
@@ -96,6 +98,8 @@ export const served = new Set([
   "POST /api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating",
   // 12e: the page leaving an opening of the film page (决策 9).
   "DELETE /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}",
+  // 12-08: reaching the member's model ahead for an opening.
+  "PUT /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}",
 ]);
 
 // operationOf is a handler's operation as "METHOD path", the contract's way.
@@ -123,7 +127,7 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects", ({ request, response }) =>
       answer(async () => {
         const body = await request.json();
-        const { project, created } = fake.create(body.requestKey, body.files);
+        const { project, created } = fake.create(body.requestKey, body.files, body.importDraftId);
         return created ? response(201).json(project) : response(200).json(project);
       }),
     ),
@@ -145,6 +149,15 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
         return project ? response(200).json(project) : response(204).empty();
       }),
     ),
+    http.get("/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail", ({ params }) =>
+      answer(() => binary("image/jpeg", fake.thumbnail(params.projectId, params.fileId))),
+    ),
+    http.put("/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail", ({ params, request, response }) =>
+      answer(async () => {
+        fake.putThumbnail(params.projectId, params.fileId, await request.arrayBuffer());
+        return response(204).empty();
+      }),
+    ),
     http.patch("/api/v1/videocut/projects/{projectId}/selection", ({ params, request, response }) =>
       answer(async () => response(200).json(fake.select(params.projectId, (await request.json()).files))),
     ),
@@ -157,9 +170,11 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects/{projectId}/song/import", ({ params, query, response }) =>
       answer(() => {
         const name = query.get("name") ?? "导入的歌";
-        return response(200).json(
-          fake.chooseSong(params.projectId, { source: "imported", id: `song:${name}`, title: name }),
-        );
+        // The server names the song by its file without the extension, both
+        // trimmed (venusSongTitle, #952 P2-9).
+        const file = name.trim();
+        const title = file.replace(/\.(mp3|m4a|wav|flac)$/i, "").trim() || file;
+        return response(200).json(fake.chooseSong(params.projectId, { source: "imported", id: `song:${name}`, title }));
       }),
     ),
     http.get("/api/v1/videocut/projects/{projectId}/song/audio", ({ params }) =>
@@ -168,17 +183,39 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
         return binary("audio/mpeg");
       }),
     ),
-    http.post("/api/v1/videocut/projects/{projectId}/heartbeat", ({ params, response }) =>
+    http.post("/api/v1/videocut/projects/{projectId}/heartbeat", ({ params, request, response }) =>
       answer(() => {
-        fake.heartbeat(params.projectId);
+        const query = new URL(request.url).searchParams;
+        const leaving = query.get("leaving");
+        const attempt = query.has("uploadAttempt") || leaving !== null ? Number(query.get("uploadAttempt")) : undefined;
+        if (
+          (attempt !== undefined && (!Number.isSafeInteger(attempt) || attempt < 1)) ||
+          (leaving !== null && leaving !== "true" && leaving !== "false")
+        ) {
+          throw new FakeError(400, "validation_failed");
+        }
+        fake.heartbeat(params.projectId, attempt, leaving === "true");
         return response(204).empty();
       }),
     ),
     http.post("/api/v1/videocut/projects/{projectId}/generate", ({ params, request, response }) =>
       answer(async () => response(200).json(fake.generate(params.projectId, (await request.json()).requestKey))),
     ),
-    http.post("/api/v1/videocut/projects/{projectId}/resume", ({ params, response }) =>
-      answer(() => response(200).json(fake.resume(params.projectId))),
+    http.post("/api/v1/videocut/projects/{projectId}/resume", ({ params, request, response }) =>
+      answer(async () => {
+        const query = new URL(request.url).searchParams;
+        const requestKey = query.get("requestKey") ?? undefined;
+        if (requestKey && (requestKey.length > 128 || /\p{Cc}/u.test(requestKey)))
+          throw new FakeError(400, "validation_failed");
+        const rawAttempt = query.get("uploadAttempt");
+        const attempt = rawAttempt === null ? undefined : Number(rawAttempt);
+        if (attempt !== undefined && (!/^\d+$/.test(rawAttempt ?? "") || !Number.isSafeInteger(attempt)))
+          throw new FakeError(400, "validation_failed");
+        const body = await request.text();
+        return response(200).json(
+          fake.resume(params.projectId, requestKey, attempt, body ? JSON.parse(body) : undefined),
+        );
+      }),
     ),
     http.post("/api/v1/videocut/projects/{projectId}/retry", ({ params, response }) =>
       answer(() => response(200).json(fake.retry(params.projectId))),
@@ -239,6 +276,12 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
           fake.leave(params.projectId, params.conversationId);
           return response(204).empty();
         }),
+    ),
+    http.put("/api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}", ({ params, response }) =>
+      answer(() => {
+        fake.warm(params.projectId, params.conversationId);
+        return response(204).empty();
+      }),
     ),
     http.post("/api/v1/videocut/projects/{projectId}/assistant/{messageId}/rating", ({ params, request, response }) =>
       answer(async () => {

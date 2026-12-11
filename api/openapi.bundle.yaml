@@ -2548,6 +2548,20 @@ paths:
             type: integer
             minimum: 1
             maximum: 100
+  /api/v1/shares/unread:
+    get:
+      operationId: countUnreadMemberShares
+      summary: Count the received and sent shares with news for the signed-in member
+      description: A received share still open and not yet opened, or messages past the member's read cursor in one of its conversations, counts once.
+      responses:
+        '200':
+          description: Count the received and sent shares with news for the signed-in member
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberShareUnread'
+        default:
+          $ref: '#/components/responses/ProductError'
   /api/v1/shares/jobs/{jobId}:
     parameters:
       - name: jobId
@@ -4178,7 +4192,7 @@ paths:
       - $ref: '#/components/parameters/ScreenID'
     patch:
       operationId: changeEinkScreen
-      summary: Rename a paired screen, or set how long it waits between questions during the day; the name stays unique among the screens. Administrators only
+      summary: Rename a paired screen, set what it shows or how long it waits between questions during the day; the name stays unique among the screens. A new role redraws the screen the next time it asks. Administrators only
       x-anas-posture: admin
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
@@ -4216,6 +4230,34 @@ paths:
       responses:
         '204':
           description: Removed
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/eink/screens/{screenId}/picture:
+    parameters:
+      - $ref: '#/components/parameters/ScreenID'
+    get:
+      operationId: getEinkScreenPicture
+      parameters:
+        - name: at
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Ignored; a page changes it to have the picture drawn again.
+      summary: What the screen would show if it redrew now, by its role, as an 800×480 black and white PNG (docs/specs/eink-screens-second-batch.md); without the line about the NAS's health. Administrators only
+      x-anas-posture: admin
+      responses:
+        '200':
+          description: The picture
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
@@ -5012,6 +5054,10 @@ paths:
               properties:
                 requestKey:
                   $ref: '#/components/schemas/VideoCutRequestKey'
+                importDraftId:
+                  type: string
+                  pattern: ^import:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+                  description: Browser import events already submitted for this draft belong to the new project.
                 files:
                   type: array
                   minItems: 1
@@ -5132,6 +5178,49 @@ paths:
         '404':
           $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail:
+    get:
+      operationId: getVideoCutFileThumbnail
+      summary: The saved first-frame JPEG of an imported file (M1-1, M2-2, M3-3)
+      parameters:
+        - $ref: '#/components/parameters/VideoCutProjectID'
+        - $ref: '#/components/parameters/VideoCutFileID'
+      responses:
+        '200':
+          description: The saved JPEG
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/ProductError'
+    put:
+      operationId: putVideoCutFileThumbnail
+      summary: Save the first-frame JPEG the browser read from an imported file (M2-2)
+      description: Only the member's existing, successfully read file can have a thumbnail. The JPEG must be at most 128 KiB and have no side longer than 480 pixels. The first accepted thumbnail is kept; repeating the request is safe. When there is no confirmed room outside the volume's reserve, a new thumbnail is skipped (413, storage_full). The rest of the import can continue.
+      parameters:
+        - $ref: '#/components/parameters/VideoCutProjectID'
+        - $ref: '#/components/parameters/VideoCutFileID'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: The thumbnail is available.
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '413':
           $ref: '#/components/responses/ProductError'
   /api/v1/videocut/projects/{projectId}/selection:
     patch:
@@ -5264,7 +5353,7 @@ paths:
         - name: name
           in: query
           required: true
-          description: The file's name, for the song's title.
+          description: 'The file''s name; the song''s title is the name without its extension (.mp3, .m4a or .wav; .flac too, which the page does not offer until #952 D-3 is decided).'
           schema:
             type: string
             minLength: 1
@@ -5329,19 +5418,47 @@ paths:
   /api/v1/videocut/projects/{projectId}/heartbeat:
     post:
       operationId: reportVideoCutProject
-      description: '报到 (docs/specs/venus.md#网页报到), every 30 seconds. While importing, or pending with files not read yet, the page reports only while its reading queue still has a file of the project: after a reload it has none and does not. While uploading, the desktop''s upload of the project reports while a selected file has not been given to the project yet (POST .../assets), closed VideoCut window or not; the upload''s own progress is not a report. Making the project, POST .../files, .../generate, .../resume, .../retry and .../assets count as one too. Two minutes without: an importing project is dropped; a pending one loses the files not read yet, and keeps the rest, its selection and settings; an uploading one becomes upload_interrupted. A report changes no state.'
+      description: 报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread files. After two minutes without one an importing project is dropped, or a pending one loses just its unread files. During upload the desktop reports the active attempt every 15 seconds until the selected files are given to the project. A reload or tab close may send leaving for that attempt to immediately mark it upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients.
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
+        - name: uploadAttempt
+          in: query
+          description: The current upload attempt from the project response. Required for leaving.
+          schema:
+            type: integer
+            minimum: 1
+        - name: leaving
+          in: query
+          description: Interrupt this upload attempt when the browser leaves the page.
+          schema:
+            type: boolean
+      requestBody:
+        description: Optional progress of a numbered upload. Old clients may omit the body.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                sent:
+                  description: Cumulative bytes acknowledged by tus for uploads this project waits for.
+                  type: integer
+                  format: int64
+                  minimum: 0
       responses:
         '204':
           description: Noted
+        '400':
+          $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/videocut/projects/{projectId}/generate:
     post:
       operationId: generateVideoCutFilm
-      description: '开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog''s song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200).'
+      description: '开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Otherwise require the NAS''s upload slot (upload_busy, 409). Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog''s song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project while its upload attempt is still current (200), without a new planning grant. An old key never adopts a later attempt.'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -5380,10 +5497,34 @@ paths:
     post:
       operationId: resumeVideoCutUpload
       summary: Go on uploading an upload_interrupted project; it is uploading again. Other states are project_state (409)
-      description: 'Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was.'
+      description: 'Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS''s upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was. A replay of an already admitted request can be recovered without a new grant. If the request includes a file selection, it is applied atomically with resume. It must account for every still outstanding selected file, and at least one selected original must be available locally or already uploaded (nothing_selected, 422). Without a body the previous selection is kept.'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
+        - name: requestKey
+          in: query
+          description: Repeat the key and the same input of a resume whose response was lost to recover the same attempt without renewing it.
+          schema:
+            type: string
+            maxLength: 128
+        - name: uploadAttempt
+          in: query
+          description: The attempt to resume for a bodyless browser request. If the request has not been admitted, a different attempt is project_state (409).
+          schema:
+            type: integer
+            minimum: 0
+        - name: sent
+          in: query
+          description: Acknowledged bytes for automatic resume, with uploadAttempt. While files are pending after a stall, automatic resume returns upload_stalled (409) until the count increases or the project receives a new video.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VideoCutResumeFiles'
       responses:
         '200':
           description: The project
@@ -5391,11 +5532,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VideoCutProject'
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
           $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
@@ -5486,6 +5633,12 @@ paths:
                 fileId:
                   type: string
                   minLength: 1
+                transferSource:
+                  type: string
+                  enum:
+                    - album
+                    - tus
+                  description: Optional older browser hint with fileId. Transfer measurements use the photo service completion receipt.
       responses:
         '200':
           description: The video
@@ -5780,6 +5933,27 @@ paths:
         '503':
           $ref: '#/components/responses/ProductError'
   /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}:
+    put:
+      operationId: warmVideoCutAssistantConversation
+      description: 'The page opened the film page, or is about to ask: the member''s model is reached ahead for that opening, its conversation begun or resumed, so that the opening''s first sentence does not spend its time starting the model (it is started on demand, which takes seconds). Answered at once, the connecting going on in the background; a sentence that comes meanwhile waits for it as for one under way. Nothing is asked of the model. The connection stays a while as after a sentence, then goes; sending it again reaches the model again. An opening warmed is left as one asked (deleteVideoCutAssistantConversation). 404 is only VideoCut being off (getVideoCut).'
+      parameters:
+        - $ref: '#/components/parameters/VideoCutProjectID'
+        - name: conversationId
+          in: path
+          required: true
+          description: The opening, as its sentences name it.
+          schema:
+            $ref: '#/components/schemas/VideoCutAssistantConversationId'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Reaching the model ahead, in the background.
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
     delete:
       operationId: deleteVideoCutAssistantConversation
       description: 'The page left the film page: the assistant''s conversation of that opening is removed from the member''s model, a sentence of the opening still under way stopped first. One already removed, never begun, or of a project no longer there answers the same: the conversation is the caller''s, not the project''s. The page sends it as it leaves, so it may outlive the page. 404 is only VideoCut being off (getVideoCut).'
@@ -5835,7 +6009,7 @@ paths:
   /api/v1/videocut/projects/{projectId}/events:
     post:
       operationId: reportVideoCutEvents
-      description: 'The film page''s events as its member did them (PRD 3.6, M10-2), a batch at a time: entering and leaving the page, each shot operation (replace, in point, delete, reorder, add footage, undo, redo, refresh), each search (which result was taken, or the words changed with none taken), export, and a heartbeat while the page is open. What the assistant did with a sentence is the server''s own record, not sent here. Names are not fixed by the contract, so a new one needs no change here; nothing of the videos'' pictures, faces or places is sent. Kept with the project, and deleted with it. The sample takes them too. Events of a batch already taken (the same requestKey) are not kept twice. A work keeps at most 100,000 of a member''s events: a batch past that is answered 204 and not kept. A member''s batches past a burst of 30, one more a second, are rate_limited (429), which the page keeps to send again (author''s default, can change).'
+      description: 'The film page''s events as its member did them (PRD 3.6, M10-2), a batch at a time: entering and leaving the page, each shot operation (replace, in point, delete, reorder, add footage, undo, redo, refresh), each search (which result was taken, or the words changed with none taken), export, and a heartbeat while the page is open. The browser can also submit import.start and import.done with an opaque UUIDv4 importBatch plus counts (files, and for import.done durationMs, footageSeconds, failedFiles and cancelledFiles). Before the work exists these use import:<UUIDv4> in place of its projectId and are linked when createVideoCutProject sends the same id as importDraftId. An unlinked draft accepts only these events, with a shared quota of 10,000 rows per member. Server workflow and assistant events are written by the service and rejected here. No video pictures, faces or places are sent. Events for a work are kept with the project, and deleted with it. The sample takes them too. Events of a batch already taken (the same requestKey) are not kept twice. A work keeps at most 100,000 of a member''s events: a batch past that is answered 204 and not kept. A member''s batches past a burst of 30, one more a second, are rate_limited (429), which the page keeps to send again (author''s default, can change).'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -7533,7 +7707,7 @@ paths:
     post:
       operationId: createPhotoUpload
       summary: 'tus 1.0 creation (ADR 0019): open a resumable upload of one photo or video original'
-      description: 'Upload-Metadata carries base64 values: filename, libraryId, directoryId (empty for the library root), lastModified (the file''s modification time in milliseconds) and reuse (true returns a photo or video of the library with the same bytes instead of adding a duplicate, for the montage center). The caller must be able to add to the library, the length must be within the video limit (4 GiB) and fit in the volume reserve. The last part starts the same import as uploads does; ask GET /api/v1/photos/uploads/{uploadId} what it became. A member may have 64 uploads receiving parts at once (429 too_many_uploads) and keeps the newest 1000 results. A Live Photo''s still and MOV chosen together still go through live-photos.'
+      description: 'Upload-Metadata carries base64 values: filename, libraryId, directoryId (empty for the library root), lastModified (the file''s modification time in milliseconds) and reuse (true returns a photo or video of the library with the same bytes instead of adding a duplicate, for the montage center). Venus tus uploads also send venusProject for their work-scoped completion receipt. The caller must be able to add to the library, the length must be within the video limit (4 GiB) and fit in the volume reserve. The last part starts the same import as uploads does; ask GET /api/v1/photos/uploads/{uploadId} what it became. A member may have 64 uploads receiving parts at once (429 too_many_uploads) and keeps the newest 1000 results. A Live Photo''s still and MOV chosen together still go through live-photos.'
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
         - $ref: '#/components/parameters/TusResumable'
@@ -13959,6 +14133,7 @@ components:
             - unreachable
             - signature
             - disk_space
+            - candidate
             - download
             - install
             - check
@@ -14420,6 +14595,20 @@ components:
         - bytesTotal
         - completedIds
         - entryIds
+    MemberShareUnread:
+      description: How many received and sent shares have news for the signed-in member, over all of them.
+      type: object
+      additionalProperties: false
+      properties:
+        received:
+          type: integer
+          minimum: 0
+        sent:
+          type: integer
+          minimum: 0
+      required:
+        - received
+        - sent
     MemberShareNotification:
       type: object
       additionalProperties: false
@@ -15418,6 +15607,7 @@ components:
         - id
         - name
         - createdAt
+        - role
         - pollMinutes
       properties:
         id:
@@ -15427,6 +15617,8 @@ components:
         createdAt:
           type: string
           format: date-time
+        role:
+          $ref: '#/components/schemas/EinkScreenRole'
         pollMinutes:
           $ref: '#/components/schemas/EinkPollMinutes'
         seenAt:
@@ -16276,6 +16468,9 @@ components:
         liveVideoMissing:
           type: boolean
           description: True for the still of an Apple Live Photo imported without its MOV; uploading that MOV to live-videos completes it.
+        locationRemoved:
+          type: boolean
+          description: True when the uploaded photo has zero coordinates and a GPS timestamp consistent with redacted location. This suggests location may have been removed before upload. Older imports may lack this flag.
         sizeBytes:
           type: integer
           format: int64
@@ -16288,7 +16483,7 @@ components:
         takenAt:
           type: string
           format: date-time
-          description: Capture time from the original's EXIF, or a video's recording time.
+          description: Timeline time from EXIF DateTimeOriginal or the video's recording time. Fallbacks are EXIF DateTimeDigitized, IFD0 DateTime, then a timestamp in the file name. These may reflect digitization, editing or saving. If absent, the timeline sorts by import time.
         width:
           type: integer
           minimum: 0
@@ -19323,6 +19518,13 @@ components:
           maxItems: 500
           items:
             type: string
+    EinkScreenRole:
+      type: string
+      enum:
+        - todo
+        - door
+        - baby
+      description: 'What the screen shows: todo, the shared to-dos (the default); door, what to take care of today and tomorrow by the door; baby, a baby''s day.'
     EinkPollMinutes:
       type: integer
       enum:
@@ -19341,6 +19543,8 @@ components:
           minLength: 1
           maxLength: 6
           description: Where the screen hangs, such as 客厅; 1–6 characters after trimming spaces.
+        role:
+          $ref: '#/components/schemas/EinkScreenRole'
         pollMinutes:
           $ref: '#/components/schemas/EinkPollMinutes'
     WorkspaceAccess:
@@ -20000,9 +20204,12 @@ components:
           $ref: '#/components/schemas/VideoCutFailure'
         film:
           $ref: '#/components/schemas/VideoCutFilm'
+        coverFileId:
+          type: string
+          description: Before a film is made, the earliest selected file when its first-frame JPEG was saved.
         coverAssetId:
           type: string
-          description: The video whose frame is the card's cover, once one is uploaded; before that the page shows the first frame it read.
+          description: The asset of the film's first shot or, before the film exists, the earliest selected file's uploaded asset.
         coverAt:
           type: number
           minimum: 0
@@ -20238,6 +20445,9 @@ components:
         starred:
           type: boolean
           description: '星标: the film puts it in. Five at most, and always selected.'
+        hasThumbnail:
+          type: boolean
+          description: A saved first-frame JPEG is available at this file's thumbnail endpoint.
         upload:
           type: string
           enum:
@@ -20254,6 +20464,9 @@ components:
             - running
             - done
             - skipped
+        missingOnResume:
+          type: boolean
+          description: '未找到: skipped because the original file was unavailable on resume. Its earlier read succeeded.'
     VideoCutProject:
       type: object
       additionalProperties: false
@@ -20305,12 +20518,21 @@ components:
         exportProgress:
           $ref: '#/components/schemas/VideoCutExportProgress'
           description: Only while exporting.
+        uploadBlocked:
+          type: boolean
+          description: Another project on this NAS holds the upload slot. Present as true while pending or upload_interrupted and the slot is occupied. Work with no files left to upload can start generation without the slot.
+        uploadAttempt:
+          type: integer
+          minimum: 1
+          description: While uploading or upload_interrupted, identifies the latest acquisition of the upload slot. Use it for upload heartbeats and to notify the server that this attempt's browser left.
         tag:
           type: string
           minLength: 1
           description: '{标签} of the assistant''s greeting and fixed sentences (M8-1, M8-6): the noun most often in the project''s descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made.'
         film:
           $ref: '#/components/schemas/VideoCutFilm'
+        coverFileId:
+          type: string
         coverAssetId:
           type: string
         coverAt:
@@ -20369,6 +20591,10 @@ components:
             - chorus
             - outro
           description: '前奏, 主歌, 副歌, 尾奏: the song''s section the part is cut from; it stays with the place.'
+        summary:
+          type: string
+          maxLength: 500
+          description: 'The planning''s one sentence on what the part shows (the pick step''s part summary): shown when the part is opened. Absent from a song''s structure and from films planned before it was kept. After reorder_parts it goes with the shots, as label does.'
         start:
           type: number
           minimum: 0
@@ -20424,6 +20650,40 @@ components:
           items:
             type: number
             minimum: 0
+    VideoCutResumeFiles:
+      type: object
+      additionalProperties: false
+      required:
+        - uploadAttempt
+        - availableFileIds
+        - missingFileIds
+      properties:
+        uploadAttempt:
+          type: integer
+          minimum: 0
+          description: The interrupted attempt from the project, or zero if absent.
+        availableFileIds:
+          type: array
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+          description: Selected files awaiting upload whose original browser files are available.
+        missingFileIds:
+          type: array
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+          description: Other selected files awaiting upload. Files already handed in are kept even if listed here.
+        additionalFiles:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/VideoCutLocalFile'
+          description: Newly selected files whose metadata the browser read successfully.
     VideoCutProjectAsset:
       type: object
       additionalProperties: false
@@ -20678,6 +20938,22 @@ components:
             assetId:
               type: string
               minLength: 1
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - slot
+            - to
+          description: 'Move the slot''s shot to the slot to of the same part (the shot cards dragged): the shots between move up one; each takes the slot it lands in, cut to its length as a replace is, its candidates and blacklist going with it. Slots of two parts are refused (400).'
+          properties:
+            kind:
+              const: move_shot
+            slot:
+              type: integer
+              minimum: 1
+            to:
+              type: integer
+              minimum: 1
     VideoCutCandidate:
       type: object
       additionalProperties: false

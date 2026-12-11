@@ -109,9 +109,9 @@ describe("添加素材 · 已导入素材 (M7-4)", () => {
     const imported = within(dialog).getByRole("region", { name: messages.importedFootage });
     expect(imported).toHaveTextContent(messages.importedByDay);
     // By the day they were shot, in the order shot; videos in the film too.
-    const first = await within(imported).findByRole("button", { name: /^11-02 周一 第 1 段$/ });
-    expect(within(imported).getByRole("button", { name: /^11-02 周一 第 2 段$/ })).toBeInTheDocument();
-    expect(within(imported).getByRole("button", { name: /^11-03 周二 第 1 段$/ })).toBeInTheDocument();
+    const first = await within(imported).findByRole("button", { name: /^11-02 周一 第 1 段(，已在片中)?$/ });
+    expect(within(imported).getByRole("button", { name: /^11-02 周一 第 2 段(，已在片中)?$/ })).toBeInTheDocument();
+    expect(within(imported).getByRole("button", { name: /^11-03 周二 第 1 段(，已在片中)?$/ })).toBeInTheDocument();
     expect(imported).toHaveTextContent("2 段");
 
     await userEvent.click(first);
@@ -139,7 +139,8 @@ describe("添加素材 · 已导入素材 (M7-4)", () => {
     const panel = await openShot(1);
     await userEvent.click(within(panel).getByRole("button", { name: messages.addFootage }));
     const dialog = await screen.findByRole("dialog", { name: messages.addFootage });
-    const day = (n: number) => within(dialog).queryByRole("button", { name: `11-04 周三 第 ${n} 段` });
+    const day = (n: number) =>
+      within(dialog).queryByRole("button", { name: new RegExp(`^11-04 周三 第 ${n} 段(，已在片中)?$`) });
     await waitFor(() => expect(day(5)).toBeInTheDocument());
     expect(day(6)).toBeNull();
     const more = within(dialog).getByRole("button", { name: messages.footageMore("11-04 周三", 2) });
@@ -149,6 +150,39 @@ describe("添加素材 · 已导入素材 (M7-4)", () => {
     expect(within(dialog).queryByText("+2")).toBeNull();
     // The dialog stays open: +N puts nothing in.
     expect(screen.getByRole("dialog", { name: messages.addFootage })).toBeInTheDocument();
+  });
+
+  // #952 P2-4: a video whose middle is already a shot is refused; the
+  // server's reason is said, not 请求失败, and the list marks videos in the film.
+  it("marks videos in the film, and says why one cannot go in again", async () => {
+    const inFilm = new Set(fake.timeline(workId).shots.map((shot) => shot.assetId));
+    const c = fake.assetsOf(workId).find((asset) => asset.takenAt === "2026-11-02T08:00:00+08:00");
+    // Another shot of shot 3's part, to put the same video in.
+    const shots = fake.timeline(workId).shots;
+    const other = shots.find((s) => s.part === shots[2].part && s.slot !== 3)?.slot ?? 0;
+    const panel = await openShot(3);
+    await userEvent.click(within(panel).getByRole("button", { name: messages.addFootage }));
+    let dialog = await screen.findByRole("dialog", { name: messages.addFootage });
+    const first = await within(dialog).findByRole("button", { name: /^11-02 周一 第 1 段/ });
+    // Marked exactly when a shot uses it.
+    expect(first).toHaveAccessibleName(
+      inFilm.has(c?.assetId ?? "") ? messages.footageUsedItem("11-02 周一", 1) : messages.footageItem("11-02 周一", 1),
+    );
+    await userEvent.click(first);
+    expect(await screen.findByText(messages.done.replace(3))).toBeInTheDocument();
+
+    // The other shot takes the same video: its middle is shot 3 now.
+    await userEvent.click(screen.getByRole("button", { name: `镜头 ${other}` }));
+    const next = screen.getByRole("region", { name: messages.thisShot });
+    await waitFor(() => expect(within(next).getByRole("button", { name: messages.addFootage })).toBeEnabled());
+    await userEvent.click(within(next).getByRole("button", { name: messages.addFootage }));
+    dialog = await screen.findByRole("dialog", { name: messages.addFootage });
+    const again = await within(dialog).findByRole("button", { name: messages.footageUsedItem("11-02 周一", 1) });
+    expect(again).toHaveTextContent(messages.footageUsed);
+    await userEvent.click(again);
+    expect(await screen.findByText("这段素材已经在成片里了")).toBeInTheDocument();
+    expect(screen.queryByText(/请求失败/)).toBeNull();
+    expect(fake.timeline(workId).shots.find((s) => s.slot === other)?.assetId).not.toBe(c?.assetId);
   });
 
   it("closes without a change on 关闭", async () => {
@@ -180,7 +214,9 @@ describe("添加素材 · 已导入素材 (M7-4)", () => {
     expect(await within(dialog).findByText(messages.importedFailed, {}, { timeout: 5_000 })).toBeInTheDocument();
     fail = false;
     await userEvent.click(within(dialog).getByRole("button", { name: messages.retry }));
-    expect(await within(dialog).findByRole("button", { name: /^11-02 周一 第 1 段$/ })).toBeInTheDocument();
+    expect(
+      await within(dialog).findByRole("button", { name: /^11-02 周一 第 1 段(，已在片中)?$/ }),
+    ).toBeInTheDocument();
   });
 
   it("is greyed for the sample, and says nothing more (PRD A.5)", async () => {
@@ -245,7 +281,7 @@ describe("添加素材 · 已导入素材 (M7-4)", () => {
     expect(failed).toBeDisabled();
     expect(failed).toHaveTextContent(messages.unpreviewable);
     expect(imported).toHaveTextContent("2 段");
-    const other = within(imported).getByRole("button", { name: /^11-02 周一 第 2 段$/ });
+    const other = within(imported).getByRole("button", { name: /^11-02 周一 第 2 段(，已在片中)?$/ });
     expect(other).toBeEnabled();
     expect(other).not.toHaveTextContent(messages.unpreviewable);
 

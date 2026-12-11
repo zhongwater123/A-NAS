@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -649,6 +650,52 @@ DROP TABLE uploads;
 DROP INDEX assets_file_key;
 ALTER TABLE assets DROP COLUMN modified_ms;
 `},
+	// 25: an original whose GPS values the phone zeroed before uploading
+	// (imagerender.EXIF.LocationRemoved). Objects imported before this step
+	// keep 0 until the same bytes are uploaded again: the flag is only a
+	// hint, and reading every original again to set it is not worth the
+	// disk time.
+	{Up: `
+ALTER TABLE objects ADD COLUMN location_removed INTEGER NOT NULL DEFAULT 0;
+`, Down: `
+ALTER TABLE objects DROP COLUMN location_removed;
+`},
+	// 26: analysis call measurements and project-scoped upload receipts.
+	{Up: `
+ALTER TABLE uploads ADD COLUMN venus_project_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX uploads_venus_receipt ON uploads(user_id, venus_project_id, asset_id)
+    WHERE venus_project_id <> '' AND state = 'done';
+CREATE TABLE video_card_description_calls (
+    object_id TEXT NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
+    card INTEGER NOT NULL,
+    identity TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
+    millis INTEGER NOT NULL,
+    retry INTEGER NOT NULL
+);
+CREATE INDEX video_card_description_calls_scope
+    ON video_card_description_calls(object_id, identity, started_at);
+CREATE INDEX video_card_description_calls_card
+    ON video_card_description_calls(object_id, identity, card);
+`, Down: "DROP TABLE video_card_description_calls; DROP INDEX uploads_venus_receipt; ALTER TABLE uploads DROP COLUMN venus_project_id"},
+	// 27: a work can resume after its ordinary tus results have been pruned.
+	{Up: `
+CREATE TABLE venus_upload_receipts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    filename_sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    modified_ms INTEGER NOT NULL,
+    completed_at TEXT NOT NULL
+);
+CREATE INDEX venus_upload_receipts_match ON venus_upload_receipts(user_id, project_id, asset_id, filename_sha256, size_bytes, modified_ms);
+CREATE INDEX venus_upload_receipts_age ON venus_upload_receipts(completed_at);
+CREATE TABLE venus_upload_receipt_epoch (created_at TEXT NOT NULL);
+INSERT INTO venus_upload_receipt_epoch VALUES (strftime('%Y-%m-%dT%H:%M:%f', 'now') || '000000Z');
+`, Down: "DROP TABLE venus_upload_receipts; DROP TABLE venus_upload_receipt_epoch"},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had
@@ -677,7 +724,55 @@ func migrate(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
+	if version == 25 || version == 26 {
+		if err := alignVenusReceiptSteps(ctx, db, version); err != nil {
+			return err
+		}
+	}
 	return sqlitedb.Migrate(ctx, db, sqlitedb.Schema{Name: "the photo catalog", Steps: migrations, WithoutDown: migrationsWithoutDown})
+}
+
+// The Venus preview put receipts at steps 25 and 26, before it included
+// the location step from main. Identify it by its recorded Down and move
+// the steps without dropping the receipt rows or their original epoch.
+func alignVenusReceiptSteps(ctx context.Context, db *sql.DB, version int) error {
+	location, uploads, receipts := migrations[24], migrations[25], migrations[26]
+	return sqlitedb.WithTx(ctx, db, func(tx *sql.Tx) error {
+		var step25 string
+		err := tx.QueryRowContext(ctx, "SELECT statements FROM schema_downgrades WHERE version = 25").Scan(&step25)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if version == 25 && step25 == "DROP TABLE video_card_description_calls" {
+			return errors.New("the first Venus measurement preview requires its prior catalog backup or a fresh test volume")
+		}
+		if step25 != uploads.Down {
+			return nil
+		}
+		if version == 26 {
+			moved, err := tx.ExecContext(ctx, "UPDATE schema_downgrades SET version = 27 WHERE version = 26 AND statements = ?", receipts.Down)
+			if err != nil {
+				return err
+			}
+			if n, err := moved.RowsAffected(); err != nil || n != 1 {
+				return errors.Join(errors.New("unrecognized Venus preview receipt migration"), err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE schema_downgrades SET version = 26 WHERE version = 25"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, location.Up); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_downgrades(version, statements) VALUES (25, ?)", location.Down); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", version+1))
+		return err
+	})
 }
 
 // An early build of #785 recorded uploads at step 23 before beats took that
@@ -852,7 +947,7 @@ SELECT a.id, a.library_id, IFNULL(a.directory_id, ''), a.name, o.media_type, o.s
        END,
        a.object_id, IFNULL(a.motion_object_id, ''), a.motion_name, a.motion_kind, a.motion_duration,
        a.motion_object_id IS NULL AND IFNULL(o.live_id, '') <> '', IFNULL(v.duration, -1),
-       l.kind, IFNULL(l.owner_user_id, ''), l.created_at
+       o.location_removed, l.kind, IFNULL(l.owner_user_id, ''), l.created_at
 FROM assets a
 JOIN objects o ON o.id = a.object_id
 JOIN libraries l ON l.id = a.library_id
@@ -879,7 +974,7 @@ func scanAsset(row rowScanner) (assetRecord, error) {
 		&record.SizeBytes, &record.UploadedBy, &importedAt, &trashedAt, &trashedBy, &purgeAfter,
 		&takenAt, &metadata.width, &metadata.height, &metadata.orientation, &thumbnail, &duplicate,
 		&record.objectID, &record.motionObjectID, &record.motionName, &motion.Kind, &motion.Duration,
-		&record.LiveVideoMissing, &video.Duration, &record.library.kind, &record.library.ownerUserID, &libraryCreatedAt); err != nil {
+		&record.LiveVideoMissing, &video.Duration, &record.LocationRemoved, &record.library.kind, &record.library.ownerUserID, &libraryCreatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return assetRecord{}, ErrNotFound
 		}

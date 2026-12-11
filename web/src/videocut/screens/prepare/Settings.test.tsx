@@ -143,13 +143,13 @@ describe("生成设置", () => {
     await within(music).findAllByRole("radio");
     picked.files = [new File(["x"], "我的歌.flac")];
     await userEvent.click(within(music).getByRole("button", { name: "导入音乐" }));
-    expect(await screen.findByText("导入失败·不支持的格式，请用MP3、AAC或WAV")).toBeInTheDocument();
+    expect(await screen.findByText("导入失败·不支持的格式，请用MP3、M4A或WAV")).toBeInTheDocument();
     picked.files = [new File(["x"], "我的歌.mp3")];
     await userEvent.click(within(music).getByRole("button", { name: "导入音乐" }));
-    expect(await within(music).findByText("我的歌.mp3")).toBeInTheDocument();
+    expect(await within(music).findByText("我的歌")).toBeInTheDocument();
     // Analysed, 试听 plays its highlight from the project's song.
     fake.songReady(workId);
-    await userEvent.click(await within(music).findByRole("button", { name: "试听 我的歌.mp3" }));
+    await userEvent.click(await within(music).findByRole("button", { name: "试听 我的歌" }));
     const audio = music.querySelector("audio") as HTMLAudioElement;
     expect(audio.src).toContain(`/api/v1/videocut/projects/${encodeURIComponent(workId)}/song/audio`);
     expect(audio.currentTime).toBe(20);
@@ -159,9 +159,23 @@ describe("生成设置", () => {
     await waitFor(() => expect(fake.project(workId).settings.song?.id).toBe("builtin:summer"));
     // The same file again is the same song: it goes back again.
     await userEvent.click(within(music).getByRole("button", { name: "导入音乐" }));
-    expect(await within(music).findByText("我的歌.mp3")).toBeInTheDocument();
+    expect(await within(music).findByText("我的歌")).toBeInTheDocument();
     fake.songUnusable(workId);
     await waitFor(() => expect(fake.project(workId).settings.song?.id).toBe("builtin:summer"));
+  });
+
+  // #952 P2-2: the server's refusal in the words of PRD A.3.
+  it("says how long a song has to be when the server refuses its length", async () => {
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/song/import", ({ response }) =>
+        response(422).json({ error: { code: "song_length", message: "x" } }),
+      ),
+    );
+    const music = await open();
+    await within(music).findAllByRole("radio");
+    picked.files = [new File(["x"], "短歌.m4a")];
+    await userEvent.click(within(music).getByRole("button", { name: "导入音乐" }));
+    expect(await screen.findByText("歌曲要在30秒到8分钟之间")).toBeInTheDocument();
   });
 
   it("goes back to the song chosen before even after the window was opened again (M4-1)", async () => {
@@ -171,11 +185,11 @@ describe("生成设置", () => {
     const chosen = fake.project(workId).settings.song?.id;
     picked.files = [new File(["x"], "我的歌.mp3")];
     await userEvent.click(within(music).getByRole("button", { name: "导入音乐" }));
-    expect(await within(music).findByText("我的歌.mp3")).toBeInTheDocument();
+    expect(await within(music).findByText("我的歌")).toBeInTheDocument();
     // The window closed and opened again while the song was analysed.
     cleanup();
     music = await open();
-    expect(await within(music).findByText("我的歌.mp3")).toBeInTheDocument();
+    expect(await within(music).findByText("我的歌")).toBeInTheDocument();
     fake.songUnusable(workId);
     expect(await screen.findByText("这首歌识别不到节拍，换一首")).toBeInTheDocument();
     await waitFor(() => expect(fake.project(workId).settings.song?.id).toBe(chosen));

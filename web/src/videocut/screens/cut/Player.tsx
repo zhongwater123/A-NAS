@@ -1,6 +1,6 @@
 // 播放器 (M6-1): the picture as large as the room left allows, the shot
 // playing under it, and the transport row. Playing the film is the page's
-// player's (app/player.ts); this renders the song and the two pictures it
+// player's (app/player.ts); this renders the song and the pictures it
 // plays, and the buttons. The picture's frame is 16:9 whatever the work's
 // aspect (the user's decision of 12-03, as the prototype draws it); a 9:16
 // film shows inside it.
@@ -9,6 +9,7 @@ import { type RefObject, useRef, useSyncExternalStore } from "react";
 
 import { useCut } from "../../app/cutStore";
 import { useTimeline } from "../../app/features";
+import { partName } from "../../app/parts";
 import { shotAt, usePlayer, usePlayerMedia, usePlayerView } from "../../app/player";
 import { clock, timecode } from "../../lib/time";
 import { messages } from "../../ui/messages";
@@ -21,14 +22,23 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
   const view = usePlayerView();
   const { toggle, retryPicture } = usePlayer(workId);
   const length = useTimeline(workId, false).data?.duration ?? 0;
-  const [first, second] = pictures;
   const playLabel = view.playing ? messages.pause : messages.play;
   return (
     <section className={styles.player} aria-label={messages.player}>
       <div className={styles.stage}>
         <div ref={screen} className={styles.screen}>
-          <video ref={first} className={styles.picture} data-front={view.front === 0} muted playsInline />
-          <video ref={second} className={styles.picture} data-front={view.front === 1} muted playsInline />
+          {pictures.map((ref, index) => (
+            <video
+              key={index}
+              ref={ref}
+              className={styles.picture}
+              data-front={view.front === index}
+              data-next={view.next === index}
+              muted
+              playsInline
+              preload="auto"
+            />
+          ))}
           {!view.picture &&
             (view.failed ? (
               // Ten seconds without a frame (M6-1), or a proxy that could not be
@@ -79,7 +89,8 @@ function PlayingShot({ workId }: { workId: string }) {
   const shot = useCut((state) => shotAt(timeline?.shots, state.playhead));
   if (!shot) return null;
   const part = timeline?.parts.find((p) => p.index === shot.part);
-  return <span className={styles.playingShot}>{messages.playingShot(part?.label ?? "", shot.slot)}</span>;
+  const name = part && timeline ? partName(part, timeline.parts) : "";
+  return <span className={styles.playingShot}>{messages.playingShot(name, shot.slot)}</span>;
 }
 
 const onFullScreenChange = (changed: () => void) => {

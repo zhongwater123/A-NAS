@@ -1038,6 +1038,10 @@ func (c cutAssistant) Ask(ctx context.Context, account, project, conversation, t
 	return protocol.AssistantTurn(c.asker.Ask(ctx, account, project, conversation, prompt, settled))
 }
 
+func (c cutAssistant) Warm(ctx context.Context, account, project, conversation string) {
+	c.asker.Warm(ctx, account, project, conversation)
+}
+
 func (c cutAssistant) Leave(ctx context.Context, account, project, conversation string) {
 	c.asker.Leave(ctx, account, project, conversation)
 }

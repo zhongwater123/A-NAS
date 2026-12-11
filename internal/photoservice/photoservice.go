@@ -189,6 +189,9 @@ func Run(parent context.Context, config Config) error {
 		Handler:           routes,
 		ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20,
 	}
+	// Every socket above is made, with its mode, before any is served: the
+	// tests' start takes an answer on the main socket as the sign that the
+	// grant and assistant sockets are ready too.
 	// One place for each server's result, so that none blocks once Run has
 	// returned.
 	serveError := make(chan error, 3)

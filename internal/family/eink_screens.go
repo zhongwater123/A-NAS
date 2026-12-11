@@ -35,6 +35,19 @@ const ScreenIdleDays = 90
 // always plugged in (docs/specs/eink-screens.md, “配对一块屏”).
 var ScreenPolls = []int{15, 5, 1}
 
+// Screen roles: what a screen shows (docs/specs/eink-screens.md, “屏的岗位”).
+// A screen is paired as a to-do screen; an administrator may give it
+// another role. The role changes only what is drawn: the token, the
+// questions and the refresh rules are the same for every role.
+const (
+	RoleTodo = "todo"
+	RoleDoor = "door"
+	RoleBaby = "baby"
+)
+
+// ScreenRoles are the roles a screen may have, the default first.
+var ScreenRoles = []string{RoleTodo, RoleDoor, RoleBaby}
+
 // ErrScreenToken is returned for a device token no paired screen holds.
 var ErrScreenToken = errors.New("unknown device token")
 
@@ -43,6 +56,8 @@ type Screen struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"createdAt"`
+	// Role is what the screen shows, one of ScreenRoles.
+	Role string `json:"role"`
 	// PollMinutes is how long it waits between questions during the day,
 	// one of ScreenPolls.
 	PollMinutes int `json:"pollMinutes"`
@@ -73,14 +88,14 @@ type ScreenReport struct {
 	History string `json:"history,omitempty"`
 }
 
-const screenColumns = `id, name, created_at, poll_minutes, shown, seen_at, next_at, report`
+const screenColumns = `id, name, created_at, role, poll_minutes, shown, seen_at, next_at, report`
 
 func scanScreen(row interface{ Scan(...any) error }) (Screen, error) {
 	var screen Screen
 	var created string
 	var seen, next sql.NullString
 	var report string
-	if err := row.Scan(&screen.ID, &screen.Name, &created, &screen.PollMinutes, &screen.Shown, &seen, &next, &report); err != nil {
+	if err := row.Scan(&screen.ID, &screen.Name, &created, &screen.Role, &screen.PollMinutes, &screen.Shown, &seen, &next, &report); err != nil {
 		return Screen{}, err
 	}
 	screen.CreatedAt = parseTime(created)
@@ -163,17 +178,23 @@ func (s *Store) AddScreen(ctx context.Context, actor Actor, name string) (Screen
 // stays as it is.
 type ScreenChange struct {
 	Name        *string
+	Role        *string
 	PollMinutes *int
 }
 
-// ChangeScreen renames a paired screen or sets how often it asks. A change
-// that changes nothing, a name out of bounds or a wait not in ScreenPolls is
-// ErrInvalid; nothing is changed then.
+// ChangeScreen renames a paired screen, gives it another role or sets how
+// often it asks. A change that changes nothing, a name out of bounds, a role
+// not in ScreenRoles or a wait not in ScreenPolls is ErrInvalid; nothing is
+// changed then. A new role draws a new picture, so the screen redraws the
+// next time it asks.
 func (s *Store) ChangeScreen(ctx context.Context, id string, change ScreenChange) (Screen, error) {
-	if change.Name == nil && change.PollMinutes == nil {
+	if change.Name == nil && change.Role == nil && change.PollMinutes == nil {
 		return Screen{}, ErrInvalid
 	}
 	if change.PollMinutes != nil && !slices.Contains(ScreenPolls, *change.PollMinutes) {
+		return Screen{}, ErrInvalid
+	}
+	if change.Role != nil && !slices.Contains(ScreenRoles, *change.Role) {
 		return Screen{}, ErrInvalid
 	}
 	if change.Name != nil {
@@ -193,8 +214,8 @@ func (s *Store) ChangeScreen(ctx context.Context, id string, change ScreenChange
 				return ErrConflict
 			}
 		}
-		result, err := tx.ExecContext(ctx, "UPDATE eink_screens SET name = coalesce(?, name), poll_minutes = coalesce(?, poll_minutes) WHERE id = ?",
-			change.Name, change.PollMinutes, id)
+		result, err := tx.ExecContext(ctx, `UPDATE eink_screens SET name = coalesce(?, name), role = coalesce(?, role),
+poll_minutes = coalesce(?, poll_minutes) WHERE id = ?`, change.Name, change.Role, change.PollMinutes, id)
 		if err != nil {
 			return err
 		}
@@ -227,6 +248,11 @@ func (s *Store) screen(ctx context.Context, q queryer, id string) (Screen, error
 		return Screen{}, ErrNotFound
 	}
 	return screen, err
+}
+
+// Screen finds a paired screen by its ID.
+func (s *Store) Screen(ctx context.Context, id string) (Screen, error) {
+	return s.screen(ctx, s.db, id)
 }
 
 // ScreenByToken finds the screen a device token belongs to.

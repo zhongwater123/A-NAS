@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { metadataOf, readMetadata, refusal, takenAt } from "./localRead";
+import { pool } from "../app/resources";
+import { metadataOf, readFirstFrame, readMetadata, refusal, takenAt, UnreadableError } from "./localRead";
 import { inLocalOffset } from "./time";
 
 // In the browser the build gives the WebAssembly an address; under Node the
@@ -85,4 +86,122 @@ describe("reading a video with mediainfo.js", () => {
   it("rejects a file that is no video", async () => {
     await expect(readMetadata(new File([new Uint8Array(64)], "zeros.mp4"))).rejects.toThrow("not a video");
   });
+
+  // #952 P2-13: a file the browser fails to read is read again, the others
+  // going on meanwhile, one analysis at a time.
+  it("reads 200 files one after another, four at a time, the ones after a failed read too", async () => {
+    const run = pool(4);
+    const files = Array.from({ length: 200 }, (_, i) =>
+      i % 10 === 3 ? new File([new Uint8Array(64)], `zeros-${i}.mp4`) : clip("quarter-turn.mov"),
+    );
+    const read = await Promise.all(files.map((file) => run(() => readMetadata(file)).then(() => "read", String)));
+    expect(read.filter((said) => said === "read")).toHaveLength(180);
+    expect(read.filter((said) => said.includes("not a video"))).toHaveLength(20);
+  });
+
+  describe("a file the browser cannot read", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    // flaky is a file the browser refuses to read the first times it is
+    // read, as Chrome does with NotReadableError.
+    const flaky = (file: File, refusals: number) => {
+      const slice = file.slice.bind(file);
+      let left = refusals;
+      const reads = { count: 0 };
+      Object.assign(file, {
+        slice: (start?: number, end?: number) => {
+          reads.count += 1;
+          if (left <= 0) return slice(start, end);
+          left -= 1;
+          const refused = new DOMException("The requested file could not be read", "NotReadableError");
+          return { arrayBuffer: () => Promise.reject(refused) };
+        },
+      });
+      return { file, reads };
+    };
+    const settle = async (reading: Promise<unknown>) => {
+      const outcome: { value?: unknown; error?: unknown; done: boolean } = { done: false };
+      reading.then(
+        (value) => Object.assign(outcome, { value, done: true }),
+        (error: unknown) => Object.assign(outcome, { error, done: true }),
+      );
+      // The waits are faked: the reading itself runs between them. Ten
+      // seconds of them at most, more than all the waits together.
+      for (let step = 0; step < 100 && !outcome.done; step += 1) {
+        await vi.advanceTimersByTimeAsync(100);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return outcome;
+    };
+
+    it("reads it again a moment later", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      const { file, reads } = flaky(clip("quarter-turn.mov"), 2);
+      const outcome = await settle(readMetadata(file));
+      expect(outcome.value).toMatchObject({ width: 16, height: 32 });
+      expect(reads.count).toBeGreaterThan(2);
+    });
+
+    it("says what the browser said once it gives up, not mediainfo.js's Unknown error", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      const { file, reads } = flaky(clip("quarter-turn.mov"), Number.POSITIVE_INFINITY);
+      const { error } = await settle(readMetadata(file));
+      expect(error).toBeInstanceOf(UnreadableError);
+      expect(String(error)).toContain("NotReadableError");
+      expect((error as Error).cause).toBeInstanceOf(DOMException);
+      // Read once, then once after each of the two waits.
+      expect(reads.count).toBe(3);
+    });
+  });
+});
+
+it("shrinks a decoded portrait frame if quality alone cannot bring it below 128 KiB", async () => {
+  vi.stubGlobal(
+    "URL",
+    Object.assign(class extends URL {}, { createObjectURL: () => "blob:video", revokeObjectURL: vi.fn() }),
+  );
+  vi.spyOn(HTMLVideoElement.prototype, "videoWidth", "get").mockReturnValue(2160);
+  vi.spyOn(HTMLVideoElement.prototype, "videoHeight", "get").mockReturnValue(3840);
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  const draw = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage: draw,
+  } as unknown as CanvasRenderingContext2D);
+  const attempts: Array<{ width: number; height: number; quality?: number }> = [];
+  const fitting = new Blob([new Uint8Array(100 << 10)], { type: "image/jpeg" });
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(function (
+    this: HTMLCanvasElement,
+    callback,
+    type,
+    quality,
+  ) {
+    attempts.push({ width: this.width, height: this.height, quality });
+    callback(this.height > 240 ? new Blob([new Uint8Array(129 << 10)], { type }) : fitting);
+  });
+  try {
+    const result = readFirstFrame(new File(["video"], "portrait.mp4"));
+    const video = document.querySelector("video");
+    expect(video).not.toBeNull();
+    video?.dispatchEvent(new Event("loadeddata"));
+    await expect(result).resolves.toBe(fitting);
+    expect(attempts).toEqual([
+      { width: 270, height: 480, quality: 0.8 },
+      { width: 270, height: 480, quality: 0.6 },
+      { width: 203, height: 360, quality: 0.6 },
+      { width: 135, height: 240, quality: 0.6 },
+    ]);
+    expect(draw.mock.calls).toEqual([
+      [video, 0, 0, 270, 480],
+      [video, 0, 0, 203, 360],
+      [video, 0, 0, 135, 240],
+    ]);
+    expect(document.querySelector("video")).toBeNull();
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 });

@@ -240,6 +240,24 @@ describe("埋点 (PRD 3.6): the film page's user side", () => {
     expect(named("search.pick").map((event) => event.data)).toEqual([expect.objectContaining({ rank: 3, slot: 1 })]);
   });
 
+  // #980 review: a search the server answered 503 is unavailable in the
+  // events too, as the conversation says 搜索暂不可用.
+  it("keeps a search answered 503 as unavailable", async () => {
+    server.use(
+      anyRequest.post(`${window.location.origin}/api/v1/videocut/projects/:projectId/assistant`, () =>
+        HttpResponse.json({ error: { code: "videocut_unavailable", message: "x" } }, { status: 503 }),
+      ),
+    );
+    render(<VideoCutPanel poll={30} />);
+    await userEvent.click(await screen.findByRole("button", { name: fake.project(workId).name }));
+    await screen.findByRole("button", { name: messages.shot(1) });
+    await say("找一段有鲸鱼的");
+    await within(log()).findByText(chat.searchUnavailable);
+    await userEvent.click(button(messages.back));
+    await waitFor(() => expect(named("search")).toHaveLength(1));
+    expect(named("search")[0].data).toMatchObject({ query: "找一段有鲸鱼的", failed: "unavailable" });
+  });
+
   it("keeps 刷新 only once the timeline was read again (review round 1)", async () => {
     render(<VideoCutPanel poll={30} />);
     await userEvent.click(await screen.findByRole("button", { name: fake.project(workId).name }));

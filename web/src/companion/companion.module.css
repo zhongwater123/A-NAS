@@ -143,6 +143,27 @@
   }
 }
 
+/*
+ * In the desktop's phone layout (data-phone on its <main>, ui/usePhoneLayout.ts) a window fills the
+ * screen, and the companion, which stays where it is put, would sit over the window's content. It shows
+ * only while no window does (data-window-shown), as the feedback button does, and takes no taps
+ * meanwhile; petCard.tsx (behindWindow) counts the member away then.
+ * Transparent rather than visibility: hidden, which WebKit counts as not visible: iOS may pause a muted
+ * video it holds, and a clip VNAS asks for would wait for a start that never comes.
+ */
+:global(main[data-phone][data-window-shown]) .layer :global(.dsh-pet-root) {
+  opacity: 0;
+}
+/*
+ * Its hit area and a clickable bubble take the pointer back for themselves (dsh-pet's css.ts, bubble.ts).
+ * petCard.tsx also makes the layer inert meanwhile, which keeps keys and screen readers off it too; this
+ * rule holds from the first frame, before the layer hears the marks change.
+ */
+:global(main[data-phone][data-window-shown]) .layer :global(.dsh-pet-root),
+:global(main[data-phone][data-window-shown]) .layer :global(.dsh-pet-root *) {
+  pointer-events: none;
+}
+
 /* The companion's own menu (petCard.tsx, on ui/Menu.tsx's MenuAt). */
 .menu {
   display: grid;

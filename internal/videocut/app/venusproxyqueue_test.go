@@ -393,17 +393,27 @@ func TestAProxyOfAProjectDeletedMeanwhileIsNotKept(t *testing.T) {
 func TestStartingRemovesWhatProxiesBeingMadeLeft(t *testing.T) {
 	e, _, id := newProxyEnv(t)
 	left := filepath.Join(e.store.ProxiesDir(id), ".incoming", proxyVideo+".frag.mp4")
-	if err := os.MkdirAll(filepath.Dir(left), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(left, []byte("half"), 0o600); err != nil {
-		t.Fatal(err)
+	// A frame half written goes too; a kept one stays (#963 review).
+	halfFrame := filepath.Join(e.store.ProxiesDir(id), "frames", ".a@0.jpg1234567")
+	keptFrame := filepath.Join(e.store.ProxiesDir(id), "frames", "a@0.jpg")
+	for _, file := range []string{left, halfFrame, keptFrame} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("half"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := e.store.TidyProxies(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(left); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("left: %v", err)
+	for _, gone := range []string{left, halfFrame} {
+		if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("left %s: %v", gone, err)
+		}
+	}
+	if _, err := os.Stat(keptFrame); err != nil {
+		t.Fatalf("kept frame: %v", err)
 	}
 	if !e.proxyOnce() {
 		t.Fatal("nothing was due")

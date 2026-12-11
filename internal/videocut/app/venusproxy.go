@@ -84,7 +84,7 @@ func (s *Store) wakeProxies() {
 // the proxies of projects no longer there, as one deleted while it stopped
 // (启动时对账), and what the proxies being made when it stopped left in
 // .incoming: those still wait in venus_proxies and are made again from the
-// start.
+// start. So go frames a stop left half written (#963 review).
 func (s *Store) tidyProxies(ctx context.Context) error {
 	entries, err := os.ReadDir(filepath.Join(s.root, proxiesDir))
 	if errors.Is(err, os.ErrNotExist) {
@@ -107,6 +107,7 @@ func (s *Store) tidyProxies(ctx context.Context) error {
 			if !entry.IsDir() {
 				continue
 			}
+			removePartFrames(filepath.Join(gone, framesDir))
 			gone = filepath.Join(gone, proxyIncomingDir)
 		}
 		if err := os.RemoveAll(gone); err != nil {
@@ -114,6 +115,16 @@ func (s *Store) tidyProxies(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// removePartFrames removes the frames dir holds half written, by keepFrame.
+func removePartFrames(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if atomicfile.IsTemporary(entry.Name()) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
 }
 
 // RunVenusProxies makes the proxies due, one at a time for the whole store,

@@ -185,3 +185,66 @@
     display: none;
   }
 }
+
+/* A step's stage (the user's ask of 12-08): a spinner while it runs, a tick
+   once done, and the running step's track shimmers, so the page is seen to
+   work even while its counts stand still. */
+.stageIcon {
+  display: inline-flex;
+  flex: none;
+  width: 14px;
+  justify-content: center;
+  color: var(--vn-brand);
+}
+
+.bar[data-stage="waiting"] {
+  color: var(--vn-muted);
+}
+
+.bar[data-stage="done"] .stageIcon {
+  color: var(--vn-muted);
+}
+
+.spin {
+  animation: making-spin 0.9s linear infinite;
+}
+
+.bar[data-stage="running"] .track {
+  position: relative;
+}
+
+.bar[data-stage="running"] .track::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--vn-brand) 70%, transparent), transparent);
+  animation: making-shimmer 1.4s ease-in-out infinite;
+  content: "";
+}
+
+.now {
+  margin: 10px 0 0;
+  font-size: var(--vn-text-13);
+}
+
+@keyframes making-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes making-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin,
+  .bar[data-stage="running"] .track::after {
+    animation: none;
+  }
+}

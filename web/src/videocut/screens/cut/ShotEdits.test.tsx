@@ -9,6 +9,7 @@ import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
 import { VideoCutPanel } from "../../VideoCutPanel";
+import { KEY_SETTLE } from "./InPoint";
 
 // 调整入点 (M7-2) and 删除镜头 (M7-3) in 分镜, on the stand-ins.
 let fake: VenusFake;
@@ -57,6 +58,118 @@ describe("调整入点 (M7-2)", () => {
     await waitFor(() => expect(shotIn(2)?.from).toBe(1.1));
   });
 
+  // #952 P2-5: each key was an edit, and keys pressed while one was
+  // answered were lost: five → moved 0.2 s in two edits.
+  it("makes keys pressed one after another one edit, and loses none pressed while it is answered", async () => {
+    const posted: unknown[] = [];
+    let release = (): void => undefined;
+    let hold = false;
+    server.use(
+      anyRequest.post(
+        `${window.location.origin}/api/v1/videocut/projects/:projectId/timeline/edits`,
+        async ({ request }) => {
+          posted.push(await request.clone().json());
+          if (hold) await new Promise<void>((resolve) => (release = resolve));
+          return undefined;
+        },
+      ),
+    );
+    const panel = await openShot(2);
+    const slider = within(panel).getByRole("slider", { name: messages.inPoint });
+    slider.focus();
+    await userEvent.keyboard("{ArrowRight}".repeat(5));
+    expect(slider).toHaveAttribute("aria-valuenow", "0.5");
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.5));
+    expect(posted).toHaveLength(1);
+    await waitFor(() => expect(slider).toHaveAttribute("tabindex", "0"));
+
+    // Three more while the next edit is answered: none lost.
+    hold = true;
+    await userEvent.keyboard("{ArrowRight}");
+    await waitFor(() => expect(slider).toHaveAttribute("tabindex", "-1"));
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
+    expect(slider).toHaveAttribute("aria-valuenow", "0.9");
+    hold = false;
+    release();
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.9));
+    expect(posted).toHaveLength(3);
+    await waitFor(() => expect(slider).toHaveAttribute("aria-valuenow", "0.9"));
+    // One undo takes back the keys' last edit.
+    await waitFor(() => expect(screen.getByRole("button", { name: messages.undo })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: messages.undo }));
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.6));
+  });
+
+  it("sends the keys' move to its own shot when another is selected before they rest", async () => {
+    const panel = await openShot(2);
+    const slider = within(panel).getByRole("slider", { name: messages.inPoint });
+    slider.focus();
+    // Another shot of the part shown, of another in point.
+    const other = fake.timeline(workId).shots.find((s) => s.part === shotIn(2)?.part && s.slot !== 2)?.slot ?? 0;
+    expect(other).toBeGreaterThan(0);
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    // Before the keys rest, the other shot is selected: its bar shows its own in point.
+    await userEvent.click(screen.getByRole("button", { name: messages.shot(other) }));
+    const next = within(screen.getByRole("region", { name: messages.thisShot })).getByRole("slider", {
+      name: messages.inPoint,
+    });
+    expect(next).toHaveAttribute("aria-valuenow", String(shotIn(other)?.from));
+    // The keys rest KEY_SETTLE after the last, then the edit is answered: more
+    // than waitFor's second on a busy machine (it failed so once in eight runs).
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.2), { timeout: 3000 });
+    expect(next).toHaveAttribute("aria-valuenow", String(shotIn(other)?.from));
+  });
+
+  // #980 review: an edit begun while the keys rest is answered first, and
+  // the keys' move is sent after it, on its revision.
+  it("sends the keys' move after an edit begun while they rest", async () => {
+    let release = (): void => undefined;
+    let hold = false;
+    server.use(
+      anyRequest.post(`${window.location.origin}/api/v1/videocut/projects/:projectId/timeline/undo`, async () => {
+        if (hold) await new Promise<void>((resolve) => (release = resolve));
+        return undefined;
+      }),
+    );
+    const panel = await openShot(2);
+    const slider = within(panel).getByRole("slider", { name: messages.inPoint });
+    slider.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.1), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByRole("button", { name: messages.undo })).toBeEnabled());
+    hold = true;
+    slider.focus();
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    // 撤销 before the keys rest, answered after they would have been sent.
+    await userEvent.click(screen.getByRole("button", { name: messages.undo }));
+    await new Promise((resolve) => setTimeout(resolve, KEY_SETTLE * 2));
+    hold = false;
+    release();
+    await waitFor(() => expect(shotIn(2)?.from).toBe(0.3), { timeout: 3000 });
+    expect(screen.queryByText("作品在别处改过，已刷新")).toBeNull();
+  });
+
+  // #980 second review: the keys' move was of the beat in the slot; a 删除
+  // that fills the slot with another before it is sent drops it.
+  it("drops the keys' move when the slot takes other footage before it is sent", async () => {
+    const panel = await openShot(2);
+    const slider = within(panel).getByRole("slider", { name: messages.inPoint });
+    const first = shotIn(2)?.beat;
+    slider.focus();
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    await userEvent.click(within(panel).getByRole("button", { name: messages.deleteShot }));
+    expect(await screen.findByText(messages.done.remove())).toBeInTheDocument();
+    expect(shotIn(2)?.beat).not.toBe(first);
+    const filled = shotIn(2)?.from;
+    await new Promise((resolve) => setTimeout(resolve, KEY_SETTLE * 3));
+    expect(shotIn(2)?.from).toBe(filled);
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("region", { name: messages.thisShot })).getByRole("slider", { name: messages.inPoint }),
+      ).toHaveAttribute("aria-valuenow", String(filled)),
+    );
+  });
+
   it("keeps the window where it was let go until the server answers (review round 1)", async () => {
     let release = (): void => undefined;
     const held = new Promise<void>((resolve) => {
@@ -74,8 +187,8 @@ describe("调整入点 (M7-2)", () => {
     await userEvent.keyboard("{End}");
     // While the edit is answered, the window stays at the end, not back at 0.
     expect(slider).toHaveAttribute("aria-valuenow", "10");
-    // It keeps the focus, greyed (#925 review).
-    expect(slider).toHaveAttribute("tabindex", "-1");
+    // It keeps the focus, greyed once the keys rest and the edit is sent (#925 review).
+    await waitFor(() => expect(slider).toHaveAttribute("tabindex", "-1"));
     expect(slider).toHaveFocus();
     // A click on the locked bar neither moves it nor puts it back (#925 review).
     fireEvent.pointerDown(bar, { button: 0, clientX: 30, pointerId: 1 });

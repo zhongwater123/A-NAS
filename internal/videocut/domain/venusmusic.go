@@ -213,9 +213,12 @@ type VenusSlotSpan struct {
 
 // VenusPart is a part as the contract names it (VideoCutPart).
 type VenusPart struct {
-	Index   int             `json:"index"`
-	Label   string          `json:"label"`
-	Section string          `json:"section"`
+	Index   int    `json:"index"`
+	Label   string `json:"label"`
+	Section string `json:"section"`
+	// Summary is the planning's one sentence on what the part shows (the
+	// pick step's part summary); empty before the timeline is planned.
+	Summary string          `json:"summary,omitempty"`
 	Start   float64         `json:"start"`
 	End     float64         `json:"end"`
 	Slots   []VenusSlotSpan `json:"slots"`

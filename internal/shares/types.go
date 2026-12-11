@@ -79,6 +79,12 @@ type Share struct {
 	Error         string      `json:"error,omitempty"`
 	PreparedBytes int64       `json:"preparedBytes"`
 }
+
+// UnreadCounts is how many received and sent shares have news for a member.
+type UnreadCounts struct {
+	Received int `json:"received"`
+	Sent     int `json:"sent"`
+}
 type Message struct {
 	ID        int64     `json:"id"`
 	Sender    User      `json:"sender"`

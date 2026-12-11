@@ -52,6 +52,9 @@ type planServe struct {
 	// unresumable makes session.resume answer an error, the conversation
 	// still stored all the same.
 	unresumable bool
+	// noCutBack refuses a prompt that cuts the conversation back, as Hermes
+	// does when the running conversation holds no sentence (4018).
+	noCutBack bool
 
 	mu        sync.Mutex
 	titles    []string
@@ -163,6 +166,10 @@ func (p *planServe) gateway(w http.ResponseWriter, r *http.Request) {
 		}
 		if refuse {
 			send(map[string]any{"jsonrpc": "2.0", "id": message.ID, "error": map[string]any{"code": 4009, "message": "session busy"}})
+			continue
+		}
+		if message.Method == "prompt.submit" && p.noCutBack && message.Params["truncate_before_row_id"] != nil {
+			send(map[string]any{"jsonrpc": "2.0", "id": message.ID, "error": map[string]any{"code": 4018, "message": "target user message is no longer in session history"}})
 			continue
 		}
 		if message.Method == "session.resume" && p.unresumable {
@@ -426,6 +433,146 @@ func TestOneOpeningIsOneConversationCutBackEachTurn(t *testing.T) {
 	}
 	// Leaving an opening that is not there is nothing.
 	asker.Leave(t.Context(), "alice", "sample", "page-unknown0000000000")
+	asker.Wait()
+}
+
+// A conversation whose running turns hold no sentence to cut back to, as
+// after a first turn interrupted before Hermes took it, still takes the
+// opening's next sentences: asked as they are, not failed one after another
+// (12-08 demo).
+func TestASentenceWithNothingToCutBackIsAskedAsItIs(t *testing.T) {
+	p := newPlanServe(t, "text")
+	p.noCutBack = true
+	asker := newTestCutAsker(p)
+	for _, said := range []string{"你好", "找大海", "找雪山"} {
+		if turn := asker.Ask(t.Context(), "alice", "sample", planOpening, said, always(false)); !turn.Finished {
+			t.Fatalf("%s: %+v", said, turn)
+		}
+	}
+	methods, _, _, submitted := p.seen()
+	if countOf(methods, "client.capabilities") != 1 || len(submitted) != 5 || submitted[4]["truncate_before_row_id"] != nil {
+		t.Fatalf("methods %v, submitted %v", methods, submitted)
+	}
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+}
+
+// Connecting ahead (Warm) starts the instance and takes up the opening's
+// conversation without asking anything: the opening's first sentence then
+// uses that connection and conversation, and the page's leaving removes it.
+func TestConnectingAheadServesTheFirstSentence(t *testing.T) {
+	p := newPlanServe(t, "text")
+	asker := newTestCutAsker(p)
+	asker.Warm(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	methods, _, _, submitted := p.seen()
+	if countOf(methods, "client.capabilities") != 1 || countOf(methods, "session.create") != 1 || len(submitted) != 0 {
+		t.Fatalf("warmed: methods %v, submitted %v", methods, submitted)
+	}
+	if turn := asker.Ask(t.Context(), "alice", "sample", planOpening, "找大海", always(false)); !turn.Finished {
+		t.Fatalf("asked: %+v", turn)
+	}
+	methods, _, _, submitted = p.seen()
+	if countOf(methods, "client.capabilities") != 1 || countOf(methods, "session.create") != 1 || len(submitted) != 1 || submitted[0]["truncate_before_row_id"] != nil {
+		t.Fatalf("asked: methods %v, submitted %v", methods, submitted)
+	}
+	// Warming an opening already connected asks nothing more.
+	asker.Warm(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	if methods, _, _, _ = p.seen(); countOf(methods, "client.capabilities") != 1 || countOf(methods, "session.create") != 1 {
+		t.Fatalf("warmed again: %v", methods)
+	}
+	// An instance it cannot reach is no failure of the page's.
+	asker.Warm(t.Context(), "bob", "sample", planOpening)
+	asker.Wait()
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	if _, _, deleted, _ := p.seen(); countOf(deleted, planStored) < 1 {
+		t.Fatalf("left: deleted %v", deleted)
+	}
+}
+
+// Warm-ups are bounded per member (#963 security review): CutWarmMost under
+// way, one an opening, none begun for a new opening past cutWarmOpenings
+// held, and one that cannot connect lets its opening go.
+func TestWarmUpsAreBoundedPerMember(t *testing.T) {
+	p := newPlanServe(t, "text")
+	asker := newTestCutAsker(p)
+	ctx := t.Context()
+	var begun []*cutConversation
+	for i := range CutWarmMost {
+		conv, ok := asker.beginWarm(ctx, "alice", "sample", fmt.Sprintf("opening-%d", i))
+		if !ok {
+			t.Fatalf("warm-up %d not begun", i)
+		}
+		begun = append(begun, conv)
+	}
+	if _, ok := asker.beginWarm(ctx, "alice", "sample", "opening-more"); ok {
+		t.Fatal("a warm-up past CutWarmMost was begun")
+	}
+	if _, held := asker.conversations[cutKey("alice", "sample", "opening-more")]; held {
+		t.Fatal("a warm-up not begun holds an opening")
+	}
+	if _, ok := asker.beginWarm(ctx, "dave", "sample", "opening-0"); !ok {
+		t.Fatal("another member's warm-up was held back")
+	}
+	asker.endWarm("alice", begun[0])
+	if _, ok := asker.beginWarm(ctx, "alice", "sample", "opening-1"); ok {
+		t.Fatal("an opening warming was warmed again")
+	}
+	if _, ok := asker.beginWarm(ctx, "alice", "sample", "opening-0"); !ok {
+		t.Fatal("a warm-up over still holds its place")
+	}
+
+	for i := range cutWarmOpenings {
+		asker.conversation(ctx, "carol", "sample", fmt.Sprintf("held-%d", i))
+	}
+	if _, ok := asker.beginWarm(ctx, "carol", "sample", "held-new"); ok {
+		t.Fatal("a new opening was warmed past cutWarmOpenings")
+	}
+	if _, ok := asker.beginWarm(ctx, "carol", "sample", "held-0"); !ok {
+		t.Fatal("an opening held was not warmed")
+	}
+
+	// bob's instance cannot be reached: the opening is not kept.
+	asker.Warm(ctx, "bob", "sample", planOpening)
+	asker.Wait()
+	asker.mu.Lock()
+	defer asker.mu.Unlock()
+	for _, conv := range asker.conversations {
+		if conv.account == "bob" {
+			t.Fatalf("bob's opening kept: %+v", conv.name)
+		}
+	}
+	if asker.warming["bob"] != 0 {
+		t.Fatalf("bob's warm-ups under way: %d", asker.warming["bob"])
+	}
+}
+
+// A warm-up the page sent before it left, reaching the server after the
+// leaving, does not begin the conversation again (#963 review), until
+// cutLeftHold is past.
+func TestAWarmUpAfterLeavingIsNotBegun(t *testing.T) {
+	p := newPlanServe(t, "text")
+	asker := newTestCutAsker(p)
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	asker.now = func() time.Time { return now }
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
+	asker.Warm(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	if methods, _, _, _ := p.seen(); countOf(methods, "session.create") != 0 {
+		t.Fatalf("warmed after leaving: %v", methods)
+	}
+	if len(asker.conversations) != 0 {
+		t.Fatalf("held %d openings", len(asker.conversations))
+	}
+	now = now.Add(cutLeftHold)
+	asker.Warm(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	if methods, _, _, _ := p.seen(); countOf(methods, "session.create") != 1 {
+		t.Fatalf("warmed past the hold: %v", methods)
+	}
+	asker.Leave(t.Context(), "alice", "sample", planOpening)
 	asker.Wait()
 }
 
@@ -826,6 +973,12 @@ func TestTheMembersNextSentenceRemovesWhatWasLeft(t *testing.T) {
 	}
 	asker := NewCutAsker(p, records, nil)
 	asker.now = func() time.Time { return now }
+	// A warm-up removes none of them: only a sentence does (#963 review).
+	asker.Warm(t.Context(), "alice", "sample", planOpening)
+	asker.Wait()
+	if _, _, deleted, _ := p.seen(); len(deleted) != 0 {
+		t.Fatalf("a warm-up removed %v", deleted)
+	}
 	asker.Ask(t.Context(), "alice", "sample", planOpening, "撤销", always(false))
 	asker.Wait()
 	_, _, deleted, _ := p.seen()

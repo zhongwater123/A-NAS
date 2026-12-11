@@ -199,3 +199,29 @@ func screenNames(screens []Screen) string {
 	}
 	return strings.Join(names, ",")
 }
+
+// A screen is paired to show the to-dos and may be given another role; a
+// new role gives it a new picture, so it redraws when it next asks.
+func TestScreenRoles(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	screen := must3(f.store.AddScreen(ctx, mom, "门口"))
+	if screen.Role != RoleTodo {
+		t.Fatalf("a new screen shows %q", screen.Role)
+	}
+	door := RoleDoor
+	changed := must(f.store.ChangeScreen(ctx, screen.ID, ScreenChange{Role: &door}))
+	if changed.Role != RoleDoor || changed.Name != "门口" || changed.PollMinutes != 15 {
+		t.Fatalf("changed to %+v", changed)
+	}
+	if got := must(f.store.Screen(ctx, screen.ID)); got.Role != RoleDoor {
+		t.Fatalf("kept %q", got.Role)
+	}
+	fridge := "fridge"
+	if _, err := f.store.ChangeScreen(ctx, screen.ID, ScreenChange{Role: &fridge}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("an unknown role: %v", err)
+	}
+	if _, err := f.store.Screen(ctx, "scr_missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a missing screen: %v", err)
+	}
+}

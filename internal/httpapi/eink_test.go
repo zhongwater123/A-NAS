@@ -1,7 +1,9 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"image/png"
 	"maps"
 	"net/http"
 	"os"
@@ -39,6 +41,17 @@ func TestEinkScreensKeepToTheContract(t *testing.T) {
 	screenPath := "/api/v1/eink/screens/" + paired.Screen.ID
 	owner.do(http.MethodPatch, screenPath, `{"name":"客厅屏"}`, nil, http.StatusOK)
 	owner.do(http.MethodPatch, screenPath, `{"pollMinutes":5}`, nil, http.StatusOK)
+	owner.do(http.MethodPatch, screenPath, `{"role":"baby"}`, nil, http.StatusOK)
+	// What the screen would show now, for the administrator to look at.
+	look := owner.do(http.MethodGet, screenPath+"/picture", "", nil, http.StatusOK)
+	if look.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("the picture is %q", look.Header().Get("Content-Type"))
+	}
+	if config, err := png.DecodeConfig(bytes.NewReader(look.Body.Bytes())); err != nil || config.Width != 800 || config.Height != 480 {
+		t.Fatalf("the picture is %+v, %v", config, err)
+	}
+	bob.do(http.MethodGet, screenPath+"/picture", "", nil, http.StatusForbidden)
+	owner.do(http.MethodGet, "/api/v1/eink/screens/scr_missing/picture", "", nil, http.StatusNotFound)
 	owner.do(http.MethodPatch, "/api/v1/eink/screens/scr_missing", `{"name":"书房"}`, nil, http.StatusNotFound)
 
 	// The screen asks: no cookie, its token as a bearer token.
@@ -91,7 +104,8 @@ func TestEinkScreensKeepToTheContract(t *testing.T) {
 		Items []family.Screen `json:"items"`
 	}
 	decode(t, owner.do(http.MethodGet, "/api/v1/eink/screens", "", nil, http.StatusOK).Body, &list)
-	if len(list.Items) != 1 || list.Items[0].Name != "客厅屏" || list.Items[0].PollMinutes != 5 || list.Items[0].SeenAt == nil || list.Items[0].Report == nil ||
+	if len(list.Items) != 1 || list.Items[0].Name != "客厅屏" || list.Items[0].Role != family.RoleBaby || list.Items[0].PollMinutes != 5 ||
+		list.Items[0].SeenAt == nil || list.Items[0].Report == nil ||
 		*list.Items[0].Report.Battery != 35 || list.Items[0].Report.Firmware != "0.2.5-s3" {
 		t.Fatalf("screens = %+v", list.Items)
 	}

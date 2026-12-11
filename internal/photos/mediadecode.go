@@ -34,7 +34,8 @@ func readHEICMetadata(file *os.File, location *time.Location) (metadata photoMet
 		return metadata, err
 	}
 	_, _ = file.Seek(0, io.SeekStart)
-	_, metadata.takenAt = readEXIF(file, location)
+	read := readPictureEXIF(file, location)
+	metadata.takenAt, metadata.locationRemoved = read.TakenAt, read.LocationRemoved
 	// libheif applies the HEIF container's display transforms itself.
 	metadata.orientation = 1
 	return metadata, nil

@@ -47,7 +47,7 @@ vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
 function serve(options: FilesOptions) {
   server.use(
     ...filesHandlers(options),
-    http.get("/api/v1/shares", ({ response }) => response(200).json({ items: [] })),
+    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
     http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
   );
 }
@@ -246,16 +246,17 @@ describe("file manager", () => {
     const managerStyle = getComputedStyle(manager());
     const commandStyle = getComputedStyle(screen.getByRole("button", { name: "新建" }));
     expect(getComputedStyle(screen.getByLabelText("文件命令")).overflowX).not.toBe("visible");
-    expect(managerStyle.getPropertyValue("--file-font-command").trim()).toBe("12px");
-    expect(commandStyle.fontSize).toBe("var(--file-font-command)");
+    const commandFontSize = managerStyle.getPropertyValue("--file-font-command").trim();
+    expect(commandFontSize).toBe("12px");
+    expect(commandStyle.fontSize).toBe(commandFontSize);
     expect(commandStyle.lineHeight).toBe("16px");
     const commandIcon = screen.getByRole("button", { name: "新建" }).querySelector("svg")!;
     const commandLabel = screen.getByRole("button", { name: "新建" }).querySelector("span")!;
     expect(getComputedStyle(commandIcon).display).toBe("block");
     expect(getComputedStyle(commandLabel).alignItems).toBe("center");
     expect(getComputedStyle(commandLabel).height).toBe("16px");
-    expect(screen.getByRole("button", { name: "个人空间owner" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "共享空间共享" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "个人空间 owner" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "共享空间 共享" })).toBeTruthy();
     expect(screen.getAllByRole("separator")).toHaveLength(2);
     expect(screen.getByText("202 GiB")).toBeTruthy();
     const rows = screen.getAllByRole("row");
@@ -299,7 +300,7 @@ describe("file manager", () => {
     // Pasting where the file already is would do nothing.
     expect(screen.getByRole("button", { name: "粘贴" }).hasAttribute("disabled")).toBe(true);
 
-    await user.click(screen.getByRole("button", { name: "共享空间共享" }));
+    await user.click(screen.getByRole("button", { name: "共享空间 共享" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "粘贴" }).hasAttribute("disabled")).toBe(false));
     await user.click(screen.getByRole("button", { name: "粘贴" }));
     await waitFor(() =>

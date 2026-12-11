@@ -1,6 +1,6 @@
 // The start page (M1, M2; PRD appendix A).
 export const start = {
-  noWorks: "还没有作品",
+  noWorks: "还没有作品。拖入视频，几分钟后这里就有第一条",
   headline: ["把这趟旅行，剪成一支", "跟着音乐走", "的短片"] as const,
   subhead: "拖进整趟的视频，几分钟后拿到一支能直接发的片子",
   dropHere: "把这趟旅行的视频拖到这里",
@@ -16,7 +16,7 @@ export const start = {
   retryRead: "重试",
   removeFile: (name: string) => `去掉 ${name}`,
   skippedFormat: (n: number) => `跳过${n}个不支持的文件`,
-  skippedLarge: (n: number) => `跳过${n}个超过4GiB的文件`,
+  skippedLarge: (n: number) => `跳过${n}个超过4 GB的文件`,
   tookFirst200: "已取前200段",
   chosenAlready: "这些文件已经选过了",
   works: "作品",

@@ -20,3 +20,4 @@
 - [Venus 成片页的预览画面：要不要预先转代理片](venus-cut-preview-proxy.md)（实测完成；#841，三套评测素材、实验 NAS 与 Windows Edge；默认做法与只转播不了的都不达标，全部预转达标但每套约 20 分钟；12-04 用户定全部预转，时间预算与硬件转码待定）
 - [剪辑规划在 Hermes 定时任务里运行的验证](montage-hermes-probe.md)（已被取代；Hermes 探针 P1，两项必过都过了，M9 照它实施；2026-11-20 规划改为成员规划进程里的一次对话）
 - [Venus 本机导入要多久](venus-local-import.md)（Mac 部分完成；106 段 4K HEVC 约 3 秒读完，耗时看段数；Windows 与元数据库未测）
+- [RK3588 部署迁移可行性（2026-11）](rk3588-deployment-feasibility-2026-11.md)（低端参考机的内核、安装、4B OCR 实测与 NPU 路线；ARM 构建代码未进入 `main`，见 #712）

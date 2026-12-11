@@ -376,6 +376,19 @@ button.export:hover:not(:disabled) {
   font-size: var(--vn-text-12);
 }
 
+/* 已在片中: a tag in the corner, the frame still seen (#952 P2-4). */
+.footageUsed {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.65);
+  color: var(--vn-text);
+  font-size: var(--vn-text-11);
+  line-height: 16px;
+}
+
 .importedVideo img {
   display: block;
   width: 100%;

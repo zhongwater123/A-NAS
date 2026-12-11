@@ -10,6 +10,7 @@ import type {
   operations,
   SaveMemberShare,
 } from "../../api.generated";
+import { isUnread } from "../../shares/format";
 import { apiError, http } from "../server";
 
 type Member = operations["listShareMembers"]["responses"][200]["content"]["application/json"]["items"][number];
@@ -72,22 +73,32 @@ export interface SharesOptions {
   messages?: (recipientId: string, shareId: string) => MemberShareMessage[];
   jobs?: MemberShareJob[];
   notices?: MemberShareNotification[];
+  // The member the received list is for, bob unless the test says; the sent
+  // list is its shares' sender's.
+  userId?: string;
 }
 
 // sharesHandlers answers what the share window and the provider read: the
-// lists, each share (and a recipient's view of it), conversations, save jobs,
-// notices after the cursor and the members to share with. A share neither
-// list holds is not found. Writes are left to the test (readCursors,
-// shareCreations, shareSaves), which sees them; the folders a save goes to
-// are the file manager's (filesHandlers).
+// lists and their unread counts, each share (and a recipient's view of it),
+// conversations, save jobs, notices after the cursor and the members to share
+// with. A share neither list holds is not found. Writes are left to the test
+// (readCursors, shareCreations, shareSaves), which sees them; the folders a
+// save goes to are the file manager's (filesHandlers).
 export function sharesHandlers(options: SharesOptions = {}) {
-  const { received = [], sent = [], jobs = [], notices = [] } = options;
+  const { received = [], sent = [], jobs = [], notices = [], userId = "bob" } = options;
   const find = (shareId: string) => [...received, ...sent].find((share) => share.id === shareId);
   return [
     http.get("/api/v1/shares", ({ query, response }) =>
       response(200).json({ items: query.get("direction") === "sent" ? sent : received }),
     ),
     // Before /shares/{shareId}, which would take them for shares of those ids.
+    // The server counts by the rule a list row marks by (unread.test.ts).
+    http.get("/api/v1/shares/unread", ({ response }) =>
+      response(200).json({
+        received: received.filter((share) => isUnread(share, userId)).length,
+        sent: sent.filter((share) => isUnread(share, share.sender.id)).length,
+      }),
+    ),
     http.get("/api/v1/shares/notifications", ({ query, response }) => {
       const after = Number(query.get("after") ?? 0);
       const limit = Number(query.get("limit") ?? 100);

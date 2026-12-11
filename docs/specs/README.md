@@ -48,6 +48,7 @@
 - [硬盘用途与数据卷冗余](disk-roles-and-redundancy.md)（M1 implemented；M2、M3 draft）
 - [家庭待办](family-todos.md)（implemented）
 - [墨水屏（第一批：配对、客厅待办屏）](eink-screens.md)（draft）
+- [墨水屏（第二批：屏的岗位、宝宝、玄关、NAS 健康、VNAS 调屏）](eink-screens-second-batch.md)（draft）
 - [剪辑中心](videocut-center.md)（首版 implemented；二次编辑见 ADR 0039，已被 Venus 的 ADR 0041 取代）
 - [Venus](venus.md)（draft；剪辑中心按 PRD v3 改版的共用规则）
 - [Venus 成片页](venus-cut.md)（draft；PRD M5–M9）

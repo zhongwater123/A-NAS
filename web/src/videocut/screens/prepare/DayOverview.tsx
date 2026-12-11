@@ -1,19 +1,22 @@
 // 按天概览 (M3-3): the files by the day they were shot, each day's first
 // frames side by side. A file or a whole day is selected or not (去掉的段不上传),
-// at most five are starred (a star selects its file), and 横拍 or 竖拍 puts
-// that kind first in each day. Every change is saved as it is made
-// (useSelection). Hovering a frame half a second plays the file, muted.
+// one at least (至少保留1段), at most five are starred (a star selects its
+// file), and 横拍 or 竖拍 puts that kind first in each day. Every change is
+// saved as it is made (useSelection). Hovering a frame half a second plays
+// the file, muted.
 import { useEffect, useRef, useState } from "react";
 
 import type { Project } from "../../api/client";
 import { useProjectFiles, useSelection } from "../../app/features";
 import type { LocalEntry } from "../../app/localImport";
+import { fileThumbnailURL } from "../../app/media";
 import { useObjectURL, usePreview } from "../../app/resources";
 import type { SelectionChange } from "../../app/works";
 import { dayOf } from "../../lib/days";
 import { editable as isEditable } from "../../lib/pages";
 import { clock } from "../../lib/time";
 import { messages } from "../../ui/messages";
+import { RetryImage } from "../../ui/RetryImage";
 import { useToast } from "../../ui/Toast";
 import styles from "./prepare.module.css";
 
@@ -60,14 +63,34 @@ export function DayOverview({ work }: { work: Project }) {
     if (orientation) counts[orientation] += 1;
   }
   const stars = work.files.filter((file) => file.starred).length;
+  const selected = work.files.filter((file) => file.selected).length;
 
   const save = (changes: SelectionChange[]) => selection.change(changes);
-  const star = (file: ProjectFile) => {
-    if (!file.starred && stars >= MAX_STARS) return toast(messages.tooManyStars);
-    // The server selects a file it stars, and unstars one left out (星标自动勾选).
-    void save([{ fileId: file.id, starred: !file.starred }]);
+  // A file or a day selected or left out. Leaving out the last files
+  // selected is refused (PRD A.3): the page says 至少保留1段 and nothing
+  // changes.
+  const setSelected = (list: ProjectFile[], on: boolean) => {
+    const changing = list.filter((file) => file.selected !== on);
+    if (changing.length === 0) return;
+    if (!on && changing.length >= selected) return toast(messages.keepOne);
+    void save(changing.map((file) => ({ fileId: file.id, selected: on })));
   };
-  const toggle = (orientation: Orientation) => setFirst((now) => (now === orientation ? undefined : orientation));
+  const star = (file: ProjectFile) => {
+    const starring = !file.starred;
+    if (starring && stars >= MAX_STARS) return toast(messages.tooManyStars);
+    // The server selects a file it stars, and unstars one left out (星标自动勾选).
+    // N is counted in the project as saved: two stars clicked before the
+    // list is read again are 1/5 and 2/5 (#980 review).
+    void save([{ fileId: file.id, starred: starring }]).then((saved) => {
+      if (!saved) return;
+      toast(starring ? messages.starred(saved.files.filter((f) => f.starred).length) : messages.unstarred);
+    });
+  };
+  const toggle = (orientation: Orientation) => {
+    const next = first === orientation ? undefined : orientation;
+    if (next) toast(messages.firstInEachDay[next]);
+    setFirst(next);
+  };
 
   return (
     <section className={styles.overview} aria-label={messages.overviewLabel}>
@@ -81,7 +104,7 @@ export function DayOverview({ work }: { work: Project }) {
         </button>
       </header>
       {groups.map(({ day, files: list }) => {
-        const choosable = list.filter((file) => !file.readFailed);
+        const choosable = list.filter((file) => !file.readFailed && !file.missingOnResume);
         const chosen = choosable.filter((file) => file.selected).length;
         const ordered = first
           ? [...list].sort((a, b) => Number(orientationOf(b) === first) - Number(orientationOf(a) === first))
@@ -94,7 +117,7 @@ export function DayOverview({ work }: { work: Project }) {
                 checked={chosen > 0 && chosen === choosable.length}
                 mixed={chosen > 0 && chosen < choosable.length}
                 disabled={!editable || choosable.length === 0}
-                onChange={(on) => void save(choosable.map((file) => ({ fileId: file.id, selected: on })))}
+                onChange={(on) => setSelected(choosable, on)}
               />
               <span>{dayLabel(day)}</span>
               <span className={styles.muted}>
@@ -105,19 +128,24 @@ export function DayOverview({ work }: { work: Project }) {
               {ordered.map((file) => (
                 <Thumb
                   key={file.id}
+                  workId={work.id}
                   file={file}
                   entry={files.entryOf(file)}
                   missing={notHere.has(file)}
                   dimmed={first !== undefined && orientationOf(file) !== first}
                   editable={editable}
-                  onSelect={() => void save([{ fileId: file.id, selected: !file.selected }])}
+                  onSelect={() => setSelected([file], !file.selected)}
                   onStar={() => star(file)}
                   onRetry={(key) =>
                     void files.retry(key).then((ok) => {
-                      if (!ok) toast(messages.unreadable(file.name));
+                      if (!ok) toast(messages.retryStillFailed(1));
                     })
                   }
-                  onSkip={() => void files.skip(file.id, files.entryOf(file)?.key)}
+                  onSkip={() =>
+                    void files.skip(file.id, files.entryOf(file)?.key).then((done) => {
+                      if (done === "skipped") toast(messages.skippedFiles(1));
+                    })
+                  }
                 />
               ))}
             </div>
@@ -158,6 +186,7 @@ function DayBox({
 }
 
 function Thumb({
+  workId,
   file,
   entry,
   missing,
@@ -168,6 +197,7 @@ function Thumb({
   onRetry,
   onSkip,
 }: {
+  workId: string;
   file: ProjectFile;
   entry?: LocalEntry;
   missing: boolean;
@@ -178,17 +208,23 @@ function Thumb({
   onRetry: (key: string) => void;
   onSkip: () => void;
 }) {
-  const frame = useObjectURL(entry?.frame);
+  const localFrame = useObjectURL(entry?.frame);
+  const frame = localFrame ?? (file.hasThumbnail ? fileThumbnailURL(workId, file.id) : undefined);
   const failed = file.readFailed;
+  const unavailable = failed || file.missingOnResume;
   return (
     <div className={styles.thumb} data-dimmed={dimmed || undefined} data-off={!file.selected || undefined}>
-      {entry && !failed ? <Preview entry={entry} frame={frame} /> : <span className={styles.blank}>{file.name}</span>}
+      {!unavailable && (entry || frame) ? (
+        <Preview entry={entry} frame={frame} name={file.name} />
+      ) : (
+        <span className={styles.blank}>{file.name}</span>
+      )}
       <input
         type="checkbox"
         className={styles.select}
         aria-label={messages.selectFile(file.name)}
         checked={file.selected}
-        disabled={!editable || failed}
+        disabled={!editable || unavailable}
         onChange={onSelect}
       />
       <button
@@ -196,7 +232,7 @@ function Thumb({
         className={styles.star}
         aria-label={messages.starFile(file.name)}
         aria-pressed={file.starred}
-        disabled={!editable || failed}
+        disabled={!editable || unavailable}
         onClick={onStar}
       >
         ★
@@ -214,6 +250,7 @@ function Thumb({
           </button>
         </span>
       )}
+      {file.missingOnResume && <span className={styles.overlay}>{messages.resumeMissing}</span>}
       {missing && editable && (
         <span className={styles.overlay}>
           {messages.notFound}
@@ -232,19 +269,19 @@ function Thumb({
 // muted, looping, with a 2px line of how far it is; leaving stops it.
 // Chrome without an HEVC decoder still plays such a file with no picture
 // (videoWidth 0), so the line moves only once there is something to see.
-function Preview({ entry, frame }: { entry: LocalEntry; frame?: string }) {
+function Preview({ entry, frame, name }: { entry?: LocalEntry; frame?: string; name: string }) {
   const player = usePreview("hover");
   const video = useRef<HTMLVideoElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [playing, setPlaying] = useState(false);
   const [share, setShare] = useState(0);
-  const source = useObjectURL(playing ? entry.file : undefined);
+  const source = useObjectURL(playing ? entry?.file : undefined);
   useEffect(() => {
     if (playing && source && video.current) void player.play(video.current);
   }, [playing, source, player]);
   useEffect(() => () => clearTimeout(timer.current), []);
   const enter = () => {
-    timer.current = setTimeout(() => setPlaying(true), PREVIEW_AFTER);
+    if (entry) timer.current = setTimeout(() => setPlaying(true), PREVIEW_AFTER);
   };
   const leave = () => {
     clearTimeout(timer.current);
@@ -252,10 +289,11 @@ function Preview({ entry, frame }: { entry: LocalEntry; frame?: string }) {
     setPlaying(false);
     setShare(0);
   };
+  const blank = <span className={styles.blank}>{name}</span>;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: hovering only previews; the frame stays as it was without it
     <span className={styles.preview} onMouseEnter={enter} onMouseLeave={leave}>
-      {frame ? <img src={frame} alt="" /> : <span className={styles.blank}>{entry.file.name}</span>}
+      {frame ? <RetryImage key={frame} src={frame} loading="lazy" fallback={blank} /> : blank}
       {playing && source && (
         <video
           ref={video}

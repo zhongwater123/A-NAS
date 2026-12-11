@@ -36,6 +36,7 @@ import { isLocalConsole, localConsoleCovered, onLocalConsoleDismissed } from "..
 import { MenuAt, MenuItem } from "../ui/Menu";
 import { companionPhysics, companionWeights, installedAnimations, workStatusTexts } from "./animations";
 import { BEHAVIORS, behaviorLine, shortDetail } from "./behaviors";
+import { behindWindow, useBehindWindow, watchBehindWindow } from "./behindWindow";
 import type { CompanionOpeners, InstalledAnimations } from "./Companion";
 import styles from "./companion.module.css";
 import { prefersMov } from "./dsh-pet/client/pet/animation/media";
@@ -349,11 +350,11 @@ interface Away {
 const nothingAway = (): Away => ({ ended: null, results: new Map() });
 
 /**
- * Whether the member is away from the companion: it rests, the page is hidden, the screen saver is up, or
- * the member asked it to be quiet (asleep until they wake it).
+ * Whether the member is away from the companion: it rests, the page is hidden, the screen saver is up, a
+ * window hides it on a phone, or the member asked it to be quiet (asleep until they wake it).
  */
 function awayFrom(paused: boolean): boolean {
-  return paused || document.hidden || localConsoleCovered() || memberQuiet();
+  return paused || document.hidden || localConsoleCovered() || behindWindow() || memberQuiet();
 }
 
 /** How long a turn has run, as the companion says it: "1 分 05 秒", or "12 秒" under a minute. */
@@ -463,6 +464,13 @@ function Card({
   const clipSpeed = useClipSpeed();
   const [paused, setPaused] = useState(() => document.hidden);
   const pausedRef = useRef(paused);
+  // Behind a phone's window the companion is transparent (companion.module.css), and inert as well: out of
+  // the Tab order and of what a screen reader reads, its hit area and its spoken lines included, so a key
+  // that leaves the window does not land on it unseen and ask it something, or put it to sleep. The card holds
+  // still there (its still prop): nothing of its own, so that it is where it was when the window goes, while
+  // what VNAS asks for plays as ever.
+  const hidden = useBehindWindow();
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   /**
    * A sleep or wake written while the page is hidden or under the local console's screen saver: it is
    * applied when the member is back, its animations being videos too.
@@ -541,6 +549,14 @@ function Card({
       setPaused(false);
     };
     resume.current = wake;
+    // A phone's window going (closed or minimized), or the page widened out of the phone layout with a
+    // window shown, is the member coming back to the companion: what waited is told then. It goes by the
+    // marks on <main>, which a resize changes without a word about the window on top.
+    const stopWindows = watchBehindWindow((behind) => {
+      // MenuAt renders outside the inert layer. Dismiss it when its companion disappears.
+      if (behind) setMenu(null);
+      else wake();
+    });
     setCompanionPaused(document.hidden);
     if (!document.hidden) timer = window.setTimeout(rest, IDLE_MS);
     for (const type of ACTIVITY) window.addEventListener(type, wake, { passive: true });
@@ -550,6 +566,7 @@ function Card({
       resume.current = () => {};
       setCompanionPaused(false);
       window.clearTimeout(timer);
+      stopWindows();
       stopDismissed();
       for (const type of ACTIVITY) window.removeEventListener(type, wake);
       document.removeEventListener("visibilitychange", wake);
@@ -735,7 +752,7 @@ function Card({
   // nothing asleep or locked. On the screen the family shares, no task's name.
   useEffect(() => {
     comeBack.current = (listed = false) => {
-      if (document.hidden || localConsoleCovered() || wakingUp.current) return;
+      if (document.hidden || localConsoleCovered() || behindWindow() || wakingUp.current) return;
       // The list read again comes back late: the member may have gone again meanwhile. What waits waits.
       if (listed && awayFrom(pausedRef.current)) return;
       // Back during a turn: what waits stays until the turn ends, and is told then. A turn of this window counts
@@ -812,7 +829,7 @@ function Card({
   useEffect(
     () =>
       onTurnStopped(() => {
-        if (pausedRef.current || document.hidden || localConsoleCovered()) return;
+        if (pausedRef.current || document.hidden || localConsoleCovered() || behindWindow()) return;
         const own = companionState.read().pets[COMPANION_PET];
         if (lockHeld(own?.lock) || (own && readSleep(own.sleep)?.sleeping)) return;
         const line = behaviorLine("stopped");
@@ -925,7 +942,6 @@ function Card({
   // menu key opens its own small menu (the desktop's Radix menu, ui/Menu.tsx): quiet (it sleeps) or wake,
   // and hide on this device, the same modes as Settings (quiet.ts). Hidden, it is called back in Settings'
   // overview.
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const mode = useCompanionMode();
 
   const ask = useRef<() => boolean>(() => false);
@@ -1063,6 +1079,7 @@ function Card({
       ref={clipSpeed}
       style={layer}
       className={styles.layer}
+      inert={hidden}
       data-companion-work={work}
       data-companion-trouble={trouble ? "" : undefined}
       data-companion-rest={paused ? "" : undefined}
@@ -1074,6 +1091,7 @@ function Card({
         say={say}
         arena={arena}
         paused={paused}
+        still={hidden}
         playbackSettled={playbackSettled}
         onPlace={place}
       />

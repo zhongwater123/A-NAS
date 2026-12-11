@@ -32,6 +32,11 @@ type modelStandIn struct {
 	account   string
 	settled   bool
 	left      []string
+	warmed    []string
+}
+
+func (m *modelStandIn) Warm(_ context.Context, account, project, conversation string) {
+	m.warmed = append(m.warmed, account+" "+project+" "+conversation)
 }
 
 func (m *modelStandIn) Leave(_ context.Context, account, project, conversation string) {
@@ -164,6 +169,23 @@ func TestLeavingTheFilmPageRemovesTheOpeningsConversation(t *testing.T) {
 	// gone still has it removed.
 	if got := leave("venus:NOSUCHPROJECT", "page-0123456789abcdef"); got.Code != http.StatusNoContent || len(model.left) != 2 || model.left[1] != "alice venus:NOSUCHPROJECT page-0123456789abcdef" {
 		t.Fatalf("no such project: %d, %v", got.Code, model.left)
+	}
+	// Connecting ahead for an opening (warmVideoCutAssistantConversation):
+	// the same name checked, then the member's instance reached.
+	warm := func(conversation string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPut, PathPrefix+"/projects/sample/assistant/conversations/"+conversation, nil)
+		request.SetPathValue("projectID", "sample")
+		request.SetPathValue("conversationID", conversation)
+		recorder := httptest.NewRecorder()
+		WarmAssistant(model, api)(recorder, request, accounts.Session{User: accounts.User{ID: "user:alice", Username: "alice"}})
+		return recorder
+	}
+	if got := warm("page-0123456789abcdef"); got.Code != http.StatusNoContent || len(model.warmed) != 1 || model.warmed[0] != "alice sample page-0123456789abcdef" {
+		t.Fatalf("warmed: %d %s, %v", got.Code, got.Body, model.warmed)
+	}
+	if got := warm("short"); got.Code != http.StatusBadRequest || len(model.warmed) != 1 {
+		t.Fatalf("a name that is none warmed: %d, %v", got.Code, model.warmed)
 	}
 	// VideoCut alone answers it as done.
 	if got := sendAs(t, api, "user:alice", http.MethodDelete, PathPrefix+"/projects/sample/assistant/conversations/page-0123456789abcdef", ""); got.Code != http.StatusNoContent {

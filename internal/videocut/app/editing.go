@@ -334,5 +334,10 @@ func (s *Store) Thumbnail(ctx context.Context, owner, projectID, assetID string,
 	if object == "" {
 		return nil, domain.ErrNotFound // frameOf would take any content for it
 	}
+	release, err := s.holdThumbnail(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return s.frameOf(ctx, grantID.String, assetID, object, ms)
 }

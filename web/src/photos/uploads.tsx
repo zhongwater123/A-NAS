@@ -33,7 +33,8 @@ export interface UploadTarget {
 // A video item is a video on its own: it becomes a video, or, a Live
 // Photo's MOV, completes the stills already in the library that wait for
 // it: completed counts them. liveStill marks a Live Photo still that
-// arrived without its MOV.
+// arrived without its MOV, and locationRemoved a photo whose phone removed
+// where it was taken before the browser got it.
 export interface UploadItem extends PendingPhoto {
   file: File;
   motion?: File;
@@ -42,6 +43,7 @@ export interface UploadItem extends PendingPhoto {
   video?: boolean;
   completed?: number;
   liveStill?: boolean;
+  locationRemoved?: boolean;
   // assetId is the photo or video the upload became; a MOV that completed a
   // Live Photo became none (VideoCut builds projects of these).
   assetId?: string;
@@ -60,14 +62,15 @@ export interface UploadRun {
   video?: boolean;
 }
 // What a finished batch brought: the targets photos and videos went to, how
-// many of each, how many photos a MOV completed, and how many Live Photo
-// stills still lack theirs.
+// many of each, how many photos a MOV completed, how many Live Photo stills
+// still lack theirs, and how many photos arrived without their location.
 export interface UploadSummary {
   targets: UploadTarget[];
   photos: number;
   videos: number;
   completed: number;
   liveStills: number;
+  locationsRemoved: number;
 }
 
 const accepted = new Set(["image/jpeg", "image/png", "image/heic", "image/heif"]);
@@ -206,7 +209,13 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
           update(
             item.key,
             status.assetId
-              ? { state: "done", progress: 1, liveStill: status.asset?.liveVideoMissing, assetId: status.assetId }
+              ? {
+                  state: "done",
+                  progress: 1,
+                  liveStill: status.asset?.liveVideoMissing,
+                  locationRemoved: status.asset?.locationRemoved,
+                  assetId: status.assetId,
+                }
               : { state: "done", progress: 1, completed: status.completed?.length ?? 0 },
           );
           finish(true);
@@ -458,6 +467,7 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
         videos,
         completed: finished.reduce((sum, item) => sum + (item.completed ?? 0), 0),
         liveStills: kept.filter((item) => item.liveStill).length,
+        locationsRemoved: kept.filter((item) => item.locationRemoved).length,
       });
     }
   }, [items, update, onSettled, finish]);

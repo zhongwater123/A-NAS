@@ -7,8 +7,13 @@ export type Route = { page: "start" } | { page: "work"; workId: string };
 
 export interface Nav {
   toStart: () => void;
+  backFromWork: (workId: string) => void;
   openWork: (workId: string) => void;
 }
 
-export const NavContext = createContext<Nav>({ toStart: () => undefined, openWork: () => undefined });
+export const NavContext = createContext<Nav>({
+  toStart: () => undefined,
+  backFromWork: () => undefined,
+  openWork: () => undefined,
+});
 export const useNav = () => useContext(NavContext);

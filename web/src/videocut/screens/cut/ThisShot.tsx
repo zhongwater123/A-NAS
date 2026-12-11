@@ -6,6 +6,7 @@ import { useCutStore } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
 import { useCandidates, useTimeline } from "../../app/features";
 import { frameURL } from "../../app/media";
+import { partName } from "../../app/parts";
 import { clock, duration } from "../../lib/time";
 import { ActionButton } from "../../ui/ActionButton";
 import { Empty } from "../../ui/Empty";
@@ -19,7 +20,8 @@ export function ThisShot({ workId, slot }: { workId: string; slot: number }) {
   const timeline = useTimeline(workId, false).data;
   const shot = timeline?.shots.find((s) => s.slot === slot);
   if (!shot) return null;
-  const part = timeline?.parts.find((p) => p.index === shot.part)?.label ?? "";
+  const found = timeline?.parts.find((p) => p.index === shot.part);
+  const part = found && timeline ? partName(found, timeline.parts) : "";
   return (
     <section className={styles.thisShot} aria-label={messages.thisShot}>
       <h2>{messages.shot(slot)}</h2>
