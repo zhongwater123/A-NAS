@@ -134,6 +134,9 @@ type productHandler struct {
 	mux   *http.ServeMux
 	// pictures decodes one uploaded avatar or wallpaper at a time.
 	pictures *semaphore.Weighted
+	// attention tells whether the NAS needs an administrator, which e-ink
+	// screens are told with their pictures; nil never does.
+	attention func(context.Context) bool
 }
 
 func NewProduct(dependencies ProductDependencies) http.Handler {
@@ -144,7 +147,8 @@ func NewProduct(dependencies ProductDependencies) http.Handler {
 	if volumes := dependencies.Storage; volumes != nil {
 		state.dataVolumeExpected = func() bool { return volumes.DataVolumeFilesystemUUID() != "" }
 	}
-	handler := &productHandler{ProductDependencies: dependencies, state: state, mux: http.NewServeMux(), pictures: semaphore.NewWeighted(1)}
+	handler := &productHandler{ProductDependencies: dependencies, state: state, mux: http.NewServeMux(), pictures: semaphore.NewWeighted(1),
+		attention: recently(attentionFresh, time.Now, state.needsAdministrator, dependencies.Logger)}
 	handler.register(handler.table())
 	return handler
 }

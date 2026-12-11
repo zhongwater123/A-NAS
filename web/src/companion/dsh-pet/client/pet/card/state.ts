@@ -13,6 +13,7 @@ import type * as ReactNS from 'react';
 
 /** 一张宠物卡的状态。 */
 export interface CardState {
+  vnasClip: boolean;
   /** 当前动画名，可能是一段绝对地址。 */
   anim: string;
   /** 这段只播一次；false 表示循环。 */
@@ -37,8 +38,8 @@ export interface CardState {
 
 /** 状态写入口；只读的消费方拿 state 即可。 */
 export interface CardStateActions {
-  /** 换成指定动画。 */
-  setAnim(anim: string): void;
+  /** Change the clip, keeping VNAS-driven playback active behind a phone window. */
+  setAnim(anim: string, source?: 'vnas'): void;
   /** 设置是否只播一次。 */
   setOnce(once: boolean): void;
   /** 递增换源序号，强制重播当前动画。 */
@@ -110,7 +111,12 @@ export function createCardState(rt: CardStateRuntime) {
   const { useState, useRef } = rt;
 
   return function useCardState(init: CardStateInit): CardStateApi {
-    const [anim, setAnim] = useState(init.anim);
+    const [anim, setName] = useState(init.anim);
+    const [vnasClip, setVnasClip] = useState(false);
+    const setAnim: CardStateActions['setAnim'] = (name, source) => {
+      setVnasClip(source === 'vnas');
+      setName(name);
+    };
     const [once, setOnce] = useState(true);
     const [seq, setSeq] = useState(0);
     const [cuePlayback, setCuePlayback] = useState<string | null>(null);
@@ -154,7 +160,7 @@ export function createCardState(rt: CardStateRuntime) {
       animRef,
       customPosRef,
       facingRef,
-      state: { anim, corner, cuePlayback, customPos, facing, margin, once, seq, size, tipOn },
+      state: { anim, vnasClip, corner, cuePlayback, customPos, facing, margin, once, seq, size, tipOn },
     };
   };
 }
