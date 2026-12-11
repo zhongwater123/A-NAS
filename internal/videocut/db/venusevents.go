@@ -96,7 +96,7 @@ func (c *conn) VenusEventFields(ctx context.Context) ([]string, error) {
 func (c *conn) EachVenusEvent(ctx context.Context, exportStart, exportEvents, exportReused string, each func(VenusEventRecord) error) error {
 	rows, err := c.q.QueryContext(ctx, `SELECT owner_user_id, project_id, request_key, position, name, at, data_json,
 		CASE WHEN substr(name, 1, length(?2)) = ?2 THEN
-			SUM(name = ?1 AND json_type(data_json, '$.' || ?3) IS NOT 'true')
+			SUM(CASE WHEN name = ?1 THEN json_type(data_json, '$.' || ?3) IS NOT 'true' END)
 				OVER (PARTITION BY project_id, owner_user_id ORDER BY at RANGE UNBOUNDED PRECEDING)
 		END, received_at
 		FROM venus_events ORDER BY project_id, owner_user_id, at, received_at, request_key, position`, exportStart, exportEvents, exportReused)

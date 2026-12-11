@@ -488,7 +488,7 @@ export function trackPick(workId: string, messageId: string, beat: string, slot:
  * exportStarted keeps an export started (M9-1). The server numbers the work's
  * exports in the CSV, skipping starts marked reused (12-11).
  */
-export function exportStarted(workId: string, data?: Record<string, unknown>) {
+export function exportStarted(workId: string, data: Record<string, unknown> = {}) {
   const opening = openings.get(workId);
   if (!opening) return;
   opening.exportFrom = Date.now();

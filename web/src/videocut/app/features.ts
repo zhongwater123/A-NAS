@@ -703,8 +703,9 @@ export function useExport(workId: string) {
       const size = made.film?.size;
       if (exportedAt) workTold.remember([exportedKey(workId, exportedAt)]);
       downloadTold(toast, workId, size);
-      exportStarted(workId, reused ? { reused } : undefined);
-      exportEnded(workId, "export.done", { bytes: size, ...(reused && { reused }) }, exportedAt);
+      const mark = reused ? { reused } : {};
+      exportStarted(workId, mark);
+      exportEnded(workId, "export.done", { bytes: size, ...mark }, exportedAt);
     };
     if (store.get().sample) {
       let sample: Project;
