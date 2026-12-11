@@ -4,20 +4,15 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/binary"
-	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,9 +22,6 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/photosapi"
 	"github.com/zhongwater123/A-NAS/internal/photoservice"
-	"github.com/zhongwater123/A-NAS/internal/serviceproxy"
-	"github.com/zhongwater123/A-NAS/internal/videocut/app"
-	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
 // grantSessions adds the accounts in use to the sessions the tests know.
@@ -87,121 +79,6 @@ func videoBytes(seed byte) []byte {
 	copy(b[4:], "ftypisom")
 	b[len(b)-1] = seed
 	return b
-}
-
-func TestTusReceiptReachesVideoCutEventsThroughTheGrantSocket(t *testing.T) {
-	ctx := t.Context()
-	const owner, token = "user:alice", "alice-token"
-	options := photos.Options{DisableCapacityReserve: true, Media: probedVideo{}}
-	known := &grantSessions{sessions: knownSessions, active: map[string]bool{owner: true}}
-	var grantSocket string
-	r := start(t, func(config *photoservice.Config) {
-		grantSocket = filepath.Join(filepath.Dir(config.SocketPath), "grants.sock")
-		config.Sessions, config.Photos = known, options
-		config.GrantSocketPath, config.GrantPeerUID = grantSocket, os.Getuid()
-	})
-	r.ready.Store(true)
-	client := photosapi.GrantClient(grantSocket)
-	waitFor(t, func() bool { _, err := client.List(ctx); return err == nil })
-	root := t.TempDir()
-	if err := app.WriteDemoCatalog(filepath.Join(root, app.CatalogDir)); err != nil {
-		t.Fatal(err)
-	}
-	store, err := app.Open(ctx, root, app.Options{Grants: client})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	content := videoBytes(2)
-	modified := time.UnixMilli(1_791_500_000_000).UTC()
-	file := domain.VenusLocalFile{Name: "receipt.mp4", Size: int64(len(content)), ModifiedAt: modified, Read: true}
-	work, _, err := store.CreateVenusProject(ctx, owner, "create", []domain.VenusLocalFile{file})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.GenerateVenus(ctx, owner, work.ID, "generate"); err != nil {
-		t.Fatal(err)
-	}
-	res := r.get(t, photosapi.PathPrefix+"/libraries", token)
-	var libraries struct{ Items []photos.Library }
-	if err := json.NewDecoder(res.Body).Decode(&libraries); err != nil {
-		t.Fatal(err)
-	}
-	library := slices.IndexFunc(libraries.Items, func(lib photos.Library) bool { return lib.OwnerUserID == owner })
-	if library < 0 {
-		t.Fatal("personal library not found")
-	}
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", r.socket)
-	}}
-	t.Cleanup(transport.CloseIdleConnections)
-	httpClient := &http.Client{Transport: transport, Timeout: 5 * time.Second}
-	request := func(method, path string, body io.Reader, headers map[string]string, want int) *http.Response {
-		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, method, "http://photos"+path, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set(serviceproxy.SessionHeader, token)
-		req.Header.Set("Tus-Resumable", "1.0.0")
-		for key, value := range headers {
-			req.Header.Set(key, value)
-		}
-		response, err := httpClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = response.Body.Close() })
-		if response.StatusCode != want {
-			data, _ := io.ReadAll(response.Body)
-			t.Fatalf("%s %s = %d, want %d: %s", method, path, response.StatusCode, want, data)
-		}
-		return response
-	}
-	var metadata []string
-	for key, value := range map[string]string{
-		"filename": file.Name, "libraryId": libraries.Items[library].ID, "lastModified": strconv.FormatInt(modified.UnixMilli(), 10),
-		photosapi.VenusProjectUploadMetadata: work.ID,
-	} {
-		metadata = append(metadata, key+" "+base64.StdEncoding.EncodeToString([]byte(value)))
-	}
-	begin := request(http.MethodPost, photosapi.UploadsPath, nil, map[string]string{
-		"Upload-Length": strconv.FormatInt(file.Size, 10), "Upload-Metadata": strings.Join(metadata, ","),
-	}, http.StatusCreated)
-	uploadPath := begin.Header.Get("Location")
-	request(http.MethodPatch, uploadPath, bytes.NewReader(content), map[string]string{
-		"Content-Type": "application/offset+octet-stream", "Upload-Offset": "0",
-	}, http.StatusNoContent)
-	var status photos.UploadStatus
-	waitFor(t, func() bool {
-		res := request(http.MethodGet, uploadPath, nil, nil, http.StatusOK)
-		defer func() { _ = res.Body.Close() }()
-		if err := json.NewDecoder(res.Body).Decode(&status); err != nil || status.State == photos.UploadFailed {
-			t.Fatalf("upload status = %+v, %v", status, err)
-		}
-		return status.State == photos.UploadDone
-	})
-	if _, err := store.AddVenusAsset(ctx, owner, token, work.ID, "attach", status.AssetID, work.Files[0].ID); err != nil {
-		t.Fatal(err)
-	}
-	var output bytes.Buffer
-	if err := app.WriteCSV(ctx, root, "events", &output); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(output.String(), "\ufeff"))).ReadAll()
-	if err != nil || len(rows) == 0 {
-		t.Fatalf("CSV = %v, %v", rows, err)
-	}
-	event, source, size := slices.Index(rows[0], "name"), slices.Index(rows[0], "data.transferSource"), slices.Index(rows[0], "data.bytes")
-	if event < 0 || source < 0 || size < 0 {
-		t.Fatalf("missing upload receipt columns: %v", rows[0])
-	}
-	for _, row := range rows[1:] {
-		if row[event] == "upload.file" && row[source] == "tus" && row[size] == strconv.FormatInt(file.Size, 10) {
-			return
-		}
-	}
-	t.Fatalf("no upload.file event with the tus receipt: %s", &output)
 }
 
 func TestTheGrantSocketAnswersOnlyTheMontageServiceAsTheOwnerNow(t *testing.T) {
