@@ -23,7 +23,7 @@ func TestScreensShowTheMorningPageUntilNine(t *testing.T) {
 	h := New(store, nil, nil).(*handler)
 	ctx := context.Background()
 
-	morning, err := h.content(ctx, now)
+	morning, err := h.content(ctx, now, family.RoleTodo, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestScreensShowTheMorningPageUntilNine(t *testing.T) {
 		t.Fatalf("morning key %s, want the page's %s", morning.key, page.Key())
 	}
 	now = time.Date(2026, 11, 30, 9, 0, 0, 0, time.Local)
-	board, err := h.content(ctx, now)
+	board, err := h.content(ctx, now, family.RoleTodo, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,6 +33,7 @@ export const shared = {
   unknownDay: "未知日期",
   dayCount: (n: number) => `${n}天`,
   dayRange: (first: string, last: string) => `${first}至${last}`,
+  dayList: (days: readonly string[]) => days.join("、"),
   // Why making the film failed (M5-3), and why an export did (M9-4).
   failure: {
     busy: "服务繁忙",
@@ -41,6 +42,9 @@ export const shared = {
     service_down: "服务中断",
     planning_failed: "VNAS 规划未完成",
   },
+  // The reason said instead where the failure's cause tells more: DeepSeek
+  // refused VNAS's key is not 服务中断, which a retry may mend (#952 b).
+  failureCauseReason: { vnas_key_refused: "VNAS 密钥无效" },
   exportFailureReason: {
     busy: "服务繁忙",
     no_space: "空间不足",

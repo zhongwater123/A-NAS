@@ -5,6 +5,7 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
+import { APIError } from "../../api/client";
 import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
 import { transferStore } from "../../transfers/store";
@@ -30,16 +31,18 @@ import {
   type SettingsChange,
   updateSelection,
   updateSettings,
+  warmConversation,
 } from "../api/client";
 import { megabytes } from "../lib/size";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { heldUpload, photoAlbum } from "./album";
-import { awaitingReply, type ChatEntry, noHistory, useCutStore, useLocked } from "./cutStore";
+import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
 import { type LocalImport, localImport, missingFiles, noneHere, useEntryOf } from "./localImport";
 import { downloadFilm } from "./media";
 import { useNav } from "./nav";
 import { usePageLeave } from "./resources";
+import { useShown } from "./shown";
 import { exportEnded, exportStarted, trackSearch, trackShot } from "./track";
 import { venusUpload } from "./venusUpload";
 import { keys, type SelectionChange, selected, selectionKey, useSetWork } from "./works";
@@ -177,8 +180,10 @@ export function useSelection(workId: string) {
     select: (fileId: string, selected: boolean) => mutation.mutateAsync([{ fileId, selected }]),
     star: (fileId: string, starred: boolean) => mutation.mutateAsync([{ fileId, starred }]),
     // Several at once, all or none: a whole day, or a star that selects too.
-    // A refusal, as a sixth star, is said here, never thrown at the page.
-    change: (files: SelectionChange[]) => say(mutation.mutateAsync(files)).then(() => undefined),
+    // A refusal, as a sixth star, is said here, never thrown at the page; it
+    // answers the project as saved, or nothing where the server did not take
+    // the change.
+    change: (files: SelectionChange[]) => say(mutation.mutateAsync(files)),
     saving: mutation.isPending,
   };
 }
@@ -427,12 +432,16 @@ export function useProjectFiles(work: Project) {
     add: (files: File[]) => said(localImport.addToProject(work.id, files, work.fileCount)),
     // Whether it read; asked again while it reads, it answers the same.
     retry: (key: string) => localImport.retry(key, work.id),
-    // Whether the file was taken out. Skipping the last file deleted the
-    // project (useAfterSkip).
+    // Whether the file was taken out: "deleted" when it was the last and
+    // the project went with it (useAfterSkip), so that the page says
+    // nothing of skipping (#952); false when refused.
     skip: (fileId: string, key = "") =>
-      said(localImport.skip(work.id, fileId, key).then((left) => (afterSkip(left), true))).then(
-        (done) => done === true,
-      ),
+      said(
+        localImport.skip(work.id, fileId, key).then((left) => {
+          afterSkip(left);
+          return left ? ("skipped" as const) : ("deleted" as const);
+        }),
+      ).then((done) => done ?? false),
     rechoose: (files: File[]) => localImport.rechoose(work, files),
   };
 }
@@ -447,13 +456,72 @@ export function useProjectFiles(work: Project) {
  */
 export function useAssistantLeave(workId: string) {
   const store = useCutStore();
+  const client = useQueryClient();
   usePageLeave(
     () => {
-      if (store.get().chat.length === 0) return;
-      leaveConversation(workId, store.get().opening).catch(() => undefined);
+      const { chat, opening } = store.get();
+      if (chat.length === 0 && !warmTried(client, workId, opening)) return;
+      leaveConversation(workId, opening).catch(() => undefined);
     },
     () => store.set({ opening: requestKey() }),
   );
+}
+
+// WARM_AGAIN is how long a warm-up the server answered holds: the page
+// reaches the member's model ahead again only after it.
+export const WARM_AGAIN = 30_000;
+// KEEP_WARM is how often the film page reaches it while shown: well within
+// the two and a half minutes the server keeps the connection after, so the
+// model, which stops once nothing is connected, keeps running.
+export const KEEP_WARM = 60_000;
+
+// A warm-up is a query of the opening (#963 review): TanStack Query keeps
+// one going at a time, holds one answered for WARM_AGAIN, and tries again on
+// the next ask after one that failed. Another opening is another query.
+// Not under the work's key: refreshing the work does not reach the model.
+const warmKey = (workId: string, opening: string) => ["videocut", "warm", workId, opening] as const;
+const warmOf = (workId: string, opening: string) => ({
+  queryKey: warmKey(workId, opening),
+  queryFn: () => warmConversation(workId, opening).then(() => true),
+  staleTime: WARM_AGAIN,
+});
+
+// warmTried is whether this opening reached for the model: a warmed opening
+// is left as one asked, even when the answer did not come.
+function warmTried(client: QueryClient, workId: string, opening: string): boolean {
+  const state = client.getQueryState(warmKey(workId, opening));
+  return !!state && (state.dataUpdateCount > 0 || state.errorUpdateCount > 0 || state.fetchStatus === "fetching");
+}
+
+/**
+ * The member's model is started on demand, which took more than a
+ * sentence's 20 seconds on the 12-08 demo: the assistant reaches it ahead
+ * when it shows and when the box is focused (the function answered), so
+ * that the sentence finds it running.
+ */
+export function useAssistantWarm(workId: string) {
+  const client = useQueryClient();
+  const opening = useCut((state) => state.opening);
+  useQuery(warmOf(workId, opening));
+  return useCallback(() => void client.prefetchQuery(warmOf(workId, opening)), [client, workId, opening]);
+}
+
+/**
+ * While the made film's page is shown, it keeps the member's model running
+ * (the user's choice of 12-08): reached once a minute, and when the tab is
+ * shown again; nothing while the tab is hidden or the 剪辑中心 window
+ * minimized (#963 review), so the model may stop.
+ */
+export function useKeepAssistantWarm(workId: string, enabled: boolean) {
+  const opening = useCut((state) => state.opening);
+  const shown = useShown();
+  useQuery({
+    ...warmOf(workId, opening),
+    enabled: enabled && shown,
+    refetchInterval: KEEP_WARM,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+  });
 }
 
 // ASSISTANT_TIMEOUT is how long the page waits for a reply (M8-1): then the
@@ -466,8 +534,10 @@ export const ASSISTANT_TIMEOUT = 30_000;
  * chat), so it outlasts the panel: the reply lands there even if the member
  * turned to 分镜 meanwhile. One at a time: while the reply is awaited
  * (awaitingReply) another sentence is not sent. A reply not there in 30
- * seconds is given up for 搜索超时; a request that fails leaves 这次没查到
- * (the page cannot tell a search from a question before the reply). Either
+ * seconds is given up for 搜索超时; one the server answers 503, VideoCut or
+ * the assistant's model out of reach, leaves 搜索暂不可用 (#952 P2-2, PRD
+ * A.5); any other failure leaves 这次没查到 (the page cannot tell a search
+ * from a question before the reply). Either
  * way the conversation says so, then send throws, so the sentence is never
  * left waiting.
  *
@@ -491,8 +561,17 @@ export function useAssistant(workId: string) {
         searched(reply);
         return reply;
       } catch (error) {
-        add({ from: "assistant", failed: given.signal.aborted ? messages.chat.timeout : messages.chat.failed });
-        searched({ failed: given.signal.aborted ? "timeout" : "error" });
+        const down = error instanceof APIError && error.status === 503;
+        add({
+          from: "assistant",
+          failed: given.signal.aborted
+            ? messages.chat.timeout
+            : down
+              ? messages.chat.searchUnavailable
+              : messages.chat.failed,
+        });
+        // The page's events say a 503 apart too (#980 review).
+        searched({ failed: given.signal.aborted ? "timeout" : down ? "unavailable" : "error" });
         throw error;
       } finally {
         clearTimeout(timer);

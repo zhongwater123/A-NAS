@@ -5,10 +5,12 @@
 // alone to write, from the project's state.
 import { createContext, type ReactNode, useCallback, useContext, useState, useSyncExternalStore } from "react";
 
+import { APIError } from "../../api/client";
 import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
 import type { AssistantReply } from "../api/client";
 import type { CutMode } from "../lib/pages";
+import { forMember } from "../lib/words";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 
@@ -36,6 +38,7 @@ export interface CutState {
   inspectorTab: InspectorTab; // the tabs write it, and select; 分镜 shows only while a shot is selected
   activePart: number; // the parts' overview writes; the shot track reads
   playhead: number; // seconds into the film; the player writes, the tracks read
+  placed: boolean; // a click on a card put the playhead where it landed: the selection's follow leaves it there once
   dragging: boolean; // the member drags the playhead; the shot track writes, the player pauses when it starts
   busy: boolean; // a change to the work (an edit, starting an export) is being made: one at a time
   mode: CutMode; // from the project's state; the shell writes it
@@ -76,6 +79,7 @@ export function createCutStore(initial: Partial<CutState> = {}): CutStore {
     inspectorTab: "assistant",
     activePart: 1,
     playhead: 0,
+    placed: false,
     dragging: false,
     busy: false,
     mode: "generating",
@@ -127,6 +131,13 @@ export const refusal = (state: CutState): string | undefined =>
 // readOnly is whether changes to the work are held back.
 export const readOnly = (state: CutState) => refusal(state) !== undefined;
 
+// failureText is what a change that failed says: an edit the server refused
+// (edit_refused, 422) in the server's words, as the contract has it, such as
+// 这段素材已经在成片里了 (M7-4, #952 P2-4); anything else as errors are.
+const failureText = (error: unknown) =>
+  (error instanceof APIError && error.code === "edit_refused" && forMember(error.message)) ||
+  errorText(error, "videocut");
+
 // useLocked runs one change to the work under the page's lock: refused, with
 // a toast, while readOnly holds; locked while it runs; a failure is told by
 // a toast after failed has had its say. It answers whether the change was made.
@@ -146,7 +157,7 @@ export function useLocked() {
         return true;
       } catch (error) {
         await failed?.(error);
-        toast(errorText(error, "videocut"));
+        toast(failureText(error));
         return false;
       } finally {
         store.set({ busy: false });

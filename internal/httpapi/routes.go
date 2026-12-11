@@ -141,11 +141,15 @@ func (h *productHandler) mounts() []apiroute.Route {
 		if h.VideoCutAssistant != nil {
 			// The film page's sentence is asked of the member's planning
 			// instance here, VideoCut keeping the round (#887 12e).
-			endpoints = slices.DeleteFunc(endpoints, func(e apiroute.Endpoint) bool { return e == protocol.AskRoute || e == protocol.LeaveRoute })
+			endpoints = slices.DeleteFunc(endpoints, func(e apiroute.Endpoint) bool {
+				return e == protocol.AskRoute || e == protocol.LeaveRoute || e == protocol.WarmRoute
+			})
 			routes = append(routes, apiroute.Route{Method: protocol.AskRoute.Method, Pattern: protocol.AskRoute.Pattern, Posture: apiroute.Mutation,
 				Handler: protocol.AskAssistant(h.VideoCutAssistant, h.VideoCut, h.Logger)},
 				apiroute.Route{Method: protocol.LeaveRoute.Method, Pattern: protocol.LeaveRoute.Pattern, Posture: apiroute.Mutation,
-					Handler: protocol.LeaveAssistant(h.VideoCutAssistant, h.VideoCut)})
+					Handler: protocol.LeaveAssistant(h.VideoCutAssistant, h.VideoCut)},
+				apiroute.Route{Method: protocol.WarmRoute.Method, Pattern: protocol.WarmRoute.Pattern, Posture: apiroute.Mutation,
+					Handler: protocol.WarmAssistant(h.VideoCutAssistant, h.VideoCut)})
 		}
 		mount(protocol.PathPrefix, apiroute.Session, withUser(h.VideoCut), endpoints)
 		// The requests that may lead to planning register a planning grant

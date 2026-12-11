@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type { AppShortcut, Transfer } from "./api.generated";
 import { resetSystemUpdate } from "./systemupdate/status";
+import { finishExitAnimation } from "./test/animation";
 import { healthyState, metricsState, session as signIn } from "./test/fixtures";
 import { appsHandlers } from "./test/handlers/apps";
 import { assistantHandlers, assistantSession } from "./test/handlers/assistant";
@@ -748,6 +749,7 @@ describe("A-NAS v1.0.1 desktop", () => {
     expect(within(settings).queryByText("已最小化")).toBeNull();
     await user.click(within(settings).getByRole("button", { name: "显示设置窗口" }));
     expect(within(dock).getByRole("button", { name: "最小化设置" }).getAttribute("aria-current")).toBe("true");
+    finishExitAnimation(settings);
     await waitFor(() => expect(screen.queryByRole("group", { name: "设置窗口预览" })).toBeNull());
 
     await user.hover(within(dock).getByRole("button", { name: "切换到回收站" }));
@@ -762,8 +764,9 @@ describe("A-NAS v1.0.1 desktop", () => {
     ).toEqual(["最小化设置"]);
 
     await user.hover(within(dock).getByRole("button", { name: "最小化设置" }));
-    await screen.findByRole("group", { name: "设置窗口预览" });
+    const preview = await screen.findByRole("group", { name: "设置窗口预览" });
     await user.click(within(dock).getByRole("button", { name: "最小化设置" }));
+    finishExitAnimation(preview);
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(screen.queryByRole("group", { name: "设置窗口预览" })).toBeNull();
 
@@ -930,7 +933,7 @@ describe("A-NAS v1.0.1 desktop", () => {
     const { unmount } = render(<App />);
     const icons = await screen.findAllByRole("button", { name: "打开剪辑中心" });
     await user.click(icons[0]);
-    expect(await screen.findByText("还没有作品")).toBeInTheDocument();
+    expect(await screen.findByText("还没有作品。拖入视频，几分钟后这里就有第一条")).toBeInTheDocument();
     unmount();
 
     serveDesktop({ videocut: false });

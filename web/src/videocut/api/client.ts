@@ -199,6 +199,16 @@ export const leaveConversation = (projectId: string, conversationId: string) =>
     }),
   );
 
+// warmConversation reaches the member's model ahead for this opening of the
+// film page, so that its first sentence does not wait for the model to start
+// (12-08 demo: it took 10–17 s of the sentence's 20). Answered at once.
+export const warmConversation = (projectId: string, conversationId: string) =>
+  call(
+    client.PUT("/api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}", {
+      params: { path: { projectId, conversationId } },
+    }),
+  );
+
 // rateReply keeps a member's 赞 or 踩 of one of the assistant's replies (M8-7).
 export const rateReply = (projectId: string, messageId: string, rating: AssistantRating) =>
   call(

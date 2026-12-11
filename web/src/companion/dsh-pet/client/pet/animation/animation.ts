@@ -39,6 +39,7 @@ const stamp = (petId: string): string => new Date().toTimeString().slice(0, 8) +
 
 /** 挂起的换源：世代号用于丢弃迟到的加载结果。 */
 interface PendingSwap {
+  vnasClip: boolean;
   anim: string;
   once: boolean;
   gen: number;
@@ -93,7 +94,7 @@ export interface OwnAnimationDeps {
 /** 动画链对外能力。 */
 export interface OwnAnimation {
   /** 换源播放；`cuePlaybackId` 非空表示这是一次第三方点播，要回执。 */
-  switchTo: (next: string, once: boolean, cuePlaybackId: string | null) => void;
+  switchTo: (next: string, once: boolean, cuePlaybackId: string | null, vnasClip?: boolean) => void;
   /** 前台播完的判定；回执在这里上报，React 状态由组件按 cue 改。 */
   handleEnded: (event?: Event) => EndedCue;
   /** 把前台的循环关掉并挂上 ended：正在循环的档位动画靠它播完即停。 */
@@ -110,6 +111,10 @@ export interface OwnAnimation {
   playingPlayback: () => string | null;
   /** A-NAS: whether a command's clip is loading or playing. */
   commandClip: () => boolean;
+  /** A switch waiting for its first frame owns the next clip, even while the previous one is in front. */
+  switchPending: () => boolean;
+  /** The clip already in front is a VNAS command, work stage or sleep transition/loop. */
+  frontRequested: () => boolean;
   /** 卸载清理：中断在途请求、释放 blob，之后不可再用。 */
   dispose: () => void;
 }
@@ -123,6 +128,7 @@ export interface OwnAnimation {
 export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
   /** 当前前台槽位：0 = A，1 = B。 */
   let front = 0;
+  let frontVnasClip = false;
   /** 挂起的换源；`null` = 没有换源在等首帧。 */
   let pending: PendingSwap | null = null;
   /** 换源世代号，只增不减。 */
@@ -180,7 +186,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
           return;
         }
         if (swap.playbackId === null && !swap.retry) {
-          start(swap.anim, swap.once, null, true);
+          start(swap.anim, swap.once, null, true, swap.vnasClip);
           return;
         }
         const el = frontVideo();
@@ -217,7 +223,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
   };
 
   /** A-NAS: switchTo, or with `retry` the one more try at a clip that did not play (clipFailed). */
-  const start = (next: string, nextOnce: boolean, cuePlaybackId: string | null, retry: boolean): void => {
+  const start = (next: string, nextOnce: boolean, cuePlaybackId: string | null, retry: boolean, vnasClip: boolean): void => {
     // 一次性消费点播编号：清空会再跑一趟 effect，那一趟落入防重分支。
     if (cuePlaybackId !== null) deps.clearCuePlayback();
     // url 交接位同样一次性取走，且必须早于任何 return：否则防重分支提前返回时，
@@ -227,6 +233,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     cueUrl = null;
     if (next === '') return;
     if (pending !== null && pending.anim === next && pending.once === nextOnce) {
+      pending.vnasClip = vnasClip;
       // A-NAS: the command takes over the switch already loading its clip, and is answered as that clip
       // goes: playing once it shows and ended at its end. dsh-pet answered playing here, before the clip
       // showed, and the switch, carrying no command, then answered the command cancelled when it showed.
@@ -248,6 +255,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     const swapGen = (gen += 1);
     const swap: PendingSwap = {
       anim: next,
+      vnasClip,
       once: nextOnce,
       gen: swapGen,
       playbackId: cuePlaybackId,
@@ -356,6 +364,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
       front = front === 0 ? 1 : 0;
       pending = null;
       playing = command;
+      frontVnasClip = swap.vnasClip;
       el.style.transform = deps.facing() === 'right' ? 'scaleX(-1)' : '';
       // A-NAS: a switch that began before the page paused the card and finished loading during the
       // pause goes in front without playing (autoplay included), or a looping clip would decode for the
@@ -432,8 +441,8 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     return cue;
   };
 
-  const switchTo = (next: string, nextOnce: boolean, cuePlaybackId: string | null): void =>
-    start(next, nextOnce, cuePlaybackId, false);
+  const switchTo = (next: string, nextOnce: boolean, cuePlaybackId: string | null, vnasClip = false): void =>
+    start(next, nextOnce, cuePlaybackId, false, vnasClip);
 
   return {
     switchTo,
@@ -470,6 +479,8 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     },
     isFrozen: () => frozen,
     frontVideo,
+    frontRequested: () => frontVnasClip || playing !== null,
+    switchPending: () => pending !== null,
     playingPlayback: () => playing,
     commandClip: () => playing !== null || (pending !== null && pending.playbackId !== null),
     dispose: () => {

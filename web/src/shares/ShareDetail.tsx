@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   Check,
@@ -41,11 +42,15 @@ import {
 } from "./format";
 import palette from "./palette.module.css";
 import { EntryTile, kindOf } from "./parts";
+import { jobsKey, shareKey } from "./queries";
 import { SaveDialog } from "./SaveDialog";
 import { SharePreview } from "./SharePreview";
 import type { Layout } from "./SharesPanel";
 import { useShares } from "./SharesProvider";
 import styles from "./shares.module.css";
+
+const pollInterval = 3000;
+const noJobs: Job[] = [];
 
 // Folders first, then names in 文件管理's order (第2集 before 第10集).
 const byName = (a: ShareEntry, b: ShareEntry) =>
@@ -69,8 +74,7 @@ export function ShareDetail({
 }) {
   const shares = useShares();
   const people = usePeople();
-  const [share, setShare] = useState<Share>();
-  const [jobs, setJobs] = useState<Job[]>([]);
+  const queries = useQueryClient();
   const [recipient, setRecipient] = useState(preferredRecipient ?? "");
   const [directory, setDirectory] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
@@ -79,67 +83,61 @@ export function ShareDetail({
   const [chatOpen, setChatOpen] = useState(layout === "wide" || !!preferredRecipient);
   const [query, setQuery] = useState("");
   const [confirmRevoke, setConfirmRevoke] = useState(false);
-  const [revoking, setRevoking] = useState(false);
-  const [error, setError] = useState("");
   // Where each save of this window went; the job itself does not say.
   const [places, setPlaces] = useState<Record<string, string>>({});
-  const [reload, setReload] = useState(0);
-  const isActive = useEffectEvent(() => shares.active);
   const direct = useEffectEvent(onDirection);
-  const refreshShares = shares.refresh;
-  const viewed = useRef(false);
   const directed = useRef(false);
   const chatToggle = useRef<HTMLButtonElement>(null);
+  // The share, and a recipient's save jobs of it, are read again every three
+  // seconds while the window shows; a notice or a local change reads them at
+  // once (SharesProvider's refresh).
+  const loaded = useQuery({
+    queryKey: shareKey(id),
+    queryFn: ({ signal }) => getShare(id, signal),
+    enabled: shares.windowVisible,
+    refetchInterval: pollInterval,
+  });
+  const share = loaded.data;
+  const sender = share?.sender.id === shares.userId;
+  // Neither an unavailable job list nor a failed view receipt blocks the other.
+  const jobs = useQuery({
+    queryKey: jobsKey(id),
+    queryFn: ({ signal }) => listJobs(id, signal),
+    enabled: shares.windowVisible && share !== undefined && !sender,
+    refetchInterval: pollInterval,
+  });
+  // A recipient records seeing the share once, when its window is in front.
+  // A receipt that failed is sent again after the next read of the share.
+  const receipt = useMutation({
+    mutationFn: () => viewShare(id),
+    onSuccess: (value) => {
+      queries.setQueryData(shareKey(id), value);
+      shares.refresh();
+    },
+  });
+  const sendReceipt = useEffectEvent(() => {
+    if (receipt.isIdle || receipt.isError) receipt.mutate();
+  });
+  const looking = share !== undefined && !sender && shares.active && shares.windowVisible;
   useEffect(() => {
-    if (!shares.windowVisible) return;
-    let stopped = false,
-      busy = false;
-    const load = async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        const value = await getShare(id);
-        if (stopped) return;
-        setShare(value);
-        setRecipient((current) =>
-          value.recipients.some((item) => item.userId === current) ? current : (value.recipients[0]?.userId ?? ""),
-        );
-        if (!directed.current) {
-          directed.current = true;
-          direct(value.sender.id === shares.userId ? "sent" : "received");
-        }
-        let warning = "";
-        if (value.sender.id !== shares.userId) {
-          const shouldView = isActive() && document.visibilityState !== "hidden" && !viewed.current;
-          // Neither an unavailable job list nor a failed view receipt blocks the other.
-          const [savedJobs, receipt] = await Promise.allSettled([
-            listJobs(id),
-            shouldView ? viewShare(id) : Promise.resolve(undefined),
-          ]);
-          if (stopped) return;
-          if (savedJobs.status === "fulfilled") setJobs(savedJobs.value);
-          else warning = errorText(savedJobs.reason);
-          if (receipt.status === "fulfilled" && receipt.value) {
-            viewed.current = true;
-            setShare(receipt.value);
-            refreshShares();
-          } else if (receipt.status === "rejected")
-            warning = [warning, errorText(receipt.reason)].filter(Boolean).join("；");
-        }
-        if (!stopped) setError(warning);
-      } catch (error) {
-        if (!stopped) setError(errorText(error));
-      } finally {
-        busy = false;
-      }
-    };
-    void load();
-    const timer = setInterval(() => void load(), 3000);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-    };
-  }, [id, reload, shares.userId, refreshShares, shares.windowVisible]);
+    if (looking) sendReceipt();
+  }, [looking, loaded.dataUpdatedAt]);
+  // The first read decides which list the share belongs to.
+  useEffect(() => {
+    if (!share || directed.current) return;
+    directed.current = true;
+    direct(share.sender.id === shares.userId ? "sent" : "received");
+  }, [share, shares.userId]);
+  const revoke = useMutation({
+    mutationFn: () => revokeShare(id),
+    onSuccess: () => {
+      setConfirmRevoke(false);
+      shares.refresh();
+    },
+  });
+  const error = [
+    ...new Set([loaded.error, jobs.error, receipt.error, revoke.error].filter((value) => value).map(errorText)),
+  ].join("；");
   // Each request to open the share with a recipient opens that conversation.
   const [askedBefore, setAskedBefore] = useState({ preferredRecipient, focus: shares.focus });
   if (askedBefore.preferredRecipient !== preferredRecipient || askedBefore.focus !== shares.focus) {
@@ -149,6 +147,11 @@ export function ShareDetail({
       setChatOpen(true);
     }
   }
+  // A conversation the share does not have gives way to its first.
+  if (share && !share.recipients.some((item) => item.userId === recipient)) {
+    const first = share.recipients[0]?.userId ?? "";
+    if (first !== recipient) setRecipient(first);
+  }
   const thread = useThread(id, recipient, shares.windowVisible);
   const phase = share ? phaseOf(share) : undefined;
   const available = phase === "active";
@@ -157,20 +160,6 @@ export function ShareDetail({
     setPreview(undefined);
     setSaving(undefined);
   }
-  const sender = share?.sender.id === shares.userId;
-  const revoke = async () => {
-    setRevoking(true);
-    try {
-      await revokeShare(id);
-      setConfirmRevoke(false);
-      setReload((value) => value + 1);
-      shares.refresh();
-    } catch (error) {
-      setError(errorText(error));
-    } finally {
-      setRevoking(false);
-    }
-  };
   const openChat = (person?: string) => {
     if (person) setRecipient(person);
     setChatOpen(true);
@@ -340,7 +329,7 @@ export function ShareDetail({
             {sender && phase !== "revoked" && phase !== "failed" && (
               <button
                 className={`${styles.shBtn} ${styles.quietDanger}`}
-                disabled={revoking}
+                disabled={revoke.isPending}
                 onClick={() => setConfirmRevoke(true)}
               >
                 <Undo2 />
@@ -483,7 +472,7 @@ export function ShareDetail({
               </div>
             )}
           </div>
-          {!sender && <SaveJobs jobs={jobs} places={places} />}
+          {!sender && <SaveJobs jobs={jobs.data ?? noJobs} places={places} />}
         </section>
       </div>
       {chatOpen && !docked && <div className={styles.shScrim} onClick={closeChat} />}
@@ -526,7 +515,10 @@ export function ShareDetail({
             entryIds={saving}
             onClose={() => setSaving(undefined)}
             onSaved={(job, place) => {
-              setJobs((previous) => [job, ...previous.filter((item) => item.id !== job.id)]);
+              queries.setQueryData(jobsKey(id), (previous: Job[] = noJobs) => [
+                job,
+                ...previous.filter((item) => item.id !== job.id),
+              ]);
               setPlaces((previous) => ({ ...previous, [job.id]: place }));
               setSaving(undefined);
               setSelected([]);
@@ -557,16 +549,24 @@ export function ShareDetail({
                 将不能继续预览、保存或回复，正在进行的保存会停止。已经保存的文件无法收回。
               </p>
               <footer className={styles.shDialogFoot}>
-                <button className={styles.shBtn} disabled={revoking} onClick={() => setConfirmRevoke(false)}>
+                <button
+                  className={styles.shBtn}
+                  disabled={revoke.isPending}
+                  onClick={() => {
+                    // A failed attempt's error leaves with the dialog.
+                    revoke.reset();
+                    setConfirmRevoke(false);
+                  }}
+                >
                   取消
                 </button>
                 <button
                   className={`${styles.shBtn} ${styles.danger}`}
                   autoFocus
-                  disabled={revoking}
-                  onClick={() => void revoke()}
+                  disabled={revoke.isPending}
+                  onClick={() => revoke.mutate()}
                 >
-                  {revoking ? "正在撤回…" : "确认撤回"}
+                  {revoke.isPending ? "正在撤回…" : "确认撤回"}
                 </button>
               </footer>
             </section>

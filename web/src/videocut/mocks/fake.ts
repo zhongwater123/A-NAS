@@ -31,13 +31,16 @@ import type {
 import { daysName } from "../lib/days";
 import { isUnsent } from "../lib/pages";
 
-// FakeError is an answer other than success: its status and error code.
+// FakeError is an answer other than success: its status and error code,
+// and the message the server writes, which is the code where the page has
+// its own words for it; edit_refused's is the reason to show.
 export class FakeError extends Error {
   constructor(
     readonly status: 400 | 403 | 404 | 409 | 422 | 503,
     readonly code: string,
+    message = code,
   ) {
-    super(code);
+    super(message);
   }
 }
 
@@ -105,6 +108,27 @@ function partsOfSong(): VideoCutPart[] {
     parts.push({ index: i + 1, label, section, start, end: at, slots });
   });
   return parts;
+}
+
+/**
+ * A shot's piece of its video, put in a slot from start to end, as the
+ * server's into: kept where it lasts the slot at its speed, else taken again
+ * around its middle, slowed where the video is shorter (#963 review).
+ */
+export function fitInto<T extends Pick<VideoCutShot, "sourceDuration" | "from" | "to" | "speed">>(
+  slot: { start: number; end: number },
+  content: T,
+): T {
+  const length = slot.end - slot.start;
+  const { sourceDuration, from, to, speed } = content;
+  if (speed > 0 && to > from && Math.abs((to - from) / speed - length) <= 0.01) return content;
+  const round = (t: number) => Math.round(t * 1000) / 1000;
+  if (sourceDuration <= length) {
+    const end = round(sourceDuration);
+    return { ...content, from: 0, to: end, speed: Math.min(end / length, 1) };
+  }
+  const start = Math.min(Math.max((from + to) / 2 - length / 2, 0), sourceDuration - length);
+  return { ...content, from: round(start), to: round(start + length), speed: 1 };
 }
 
 const filmSeconds = () => partsOfSong().at(-1)?.end ?? 0;
@@ -1029,7 +1053,8 @@ export class VenusFake {
   private makeTimeline(stored: Stored): VideoCutTimeline {
     const assets = stored.project.files.flatMap((file) => (file.selected && file.assetId ? [file.assetId] : []));
     const pool = assets.length > 0 ? assets : ["asset:none"];
-    const parts = partsOfSong();
+    // The planning's sentence on each part, as the server keeps it (VideoCutPart.summary).
+    const parts = partsOfSong().map((part) => ({ ...part, summary: `${part.label}这一段的画面` }));
     const shots: VideoCutShot[] = parts.flatMap((part) =>
       part.slots.map((span) => {
         const assetId = pool[(span.slot - 1) % pool.length];
@@ -1155,6 +1180,14 @@ export class VenusFake {
         const asset = stored.assets.find((a) => a.assetId === edit.assetId && a.analysis === "done");
         if (!asset) throw new FakeError(422, "edit_refused");
         const shot = at(edit.slot);
+        // The video's middle in another shot is refused, as the server
+        // refuses the beat a place takes (domain.VenusBeatInFilm); the
+        // slot's own moves to the middle.
+        const middle = (asset.duration ?? 0) / 2;
+        const taken = (s: (typeof shots)[number]) => s.assetId === edit.assetId && s.from <= middle && middle <= s.to;
+        if (shots.some((s) => s.slot !== edit.slot && taken(s))) {
+          throw new FakeError(422, "edit_refused", "这段素材已经在成片里了");
+        }
         // The beat taken out leads the slot's candidates, as with replace (PRD 3.1).
         const { beat, assetId, from, to, fitted } = shot;
         stored.replaced = new Map(stored.replaced);
@@ -1175,6 +1208,39 @@ export class VenusFake {
           anchor: true,
         });
         changed = [edit.slot];
+        break;
+      }
+      case "move_shot": {
+        // The dragged card's shot takes the slot it is let go on, the shots
+        // between moving up one; each keeps its content, the slot its times.
+        const from = at(edit.slot);
+        const to = at(edit.to);
+        if (from.slot === to.slot || from.part !== to.part) throw new FakeError(400, "validation_failed");
+        const lo = Math.min(from.slot, to.slot);
+        const hi = Math.max(from.slot, to.slot);
+        const range = shots.filter((s) => s.slot >= lo && s.slot <= hi);
+        // The shots in their new order; each one's candidates and blacklist
+        // go with it, as the server's do (#963 review).
+        const order = range.map(({ slot, beat, assetId, sourceDuration, from, to, speed, anchor, fitted }) => ({
+          slot,
+          content: { beat, assetId, sourceDuration, from, to, speed, anchor, fitted },
+        }));
+        const [moved] = order.splice(edit.slot - lo, 1);
+        order.splice(edit.to - lo, 0, moved);
+        const carry = <T>(kept: Map<number, T> | undefined): Map<number, T> | undefined => {
+          if (!kept) return kept;
+          const next = new Map(kept);
+          for (const shot of range) next.delete(shot.slot);
+          range.forEach((shot, k) => {
+            const value = kept.get(order[k].slot);
+            if (value !== undefined) next.set(shot.slot, value);
+          });
+          return next;
+        };
+        range.forEach((shot, k) => Object.assign(shot, fitInto(shot, order[k].content)));
+        changed = range.map((s) => s.slot);
+        stored.replaced = carry(stored.replaced);
+        stored.blacklist = carry(stored.blacklist);
         break;
       }
       case "reorder_parts": {
@@ -1345,6 +1411,14 @@ export class VenusFake {
     this.left.push(conversation);
   }
 
+  // warm is the page reaching the member's model ahead for an opening; warmed
+  // lists them, for the tests.
+  warmed: string[] = [];
+  warm(id: string, conversation: string) {
+    this.find(id);
+    this.warmed.push(conversation);
+  }
+
   // rate keeps a reply's latest rating (M8-7); a reply it never gave is not_found.
   rate(id: string, messageId: string, rating: VideoCutAssistantRating) {
     const stored = this.find(id);
@@ -1447,15 +1521,17 @@ function swap(
       }
       if (shot.beat !== source.beat) changed.push(span.slot);
       const { beat, assetId, sourceDuration, anchor, fitted, takenAt } = source;
-      const length = span.end - span.start;
+      // Cut to the slot as the server's into is (#963 review).
+      const piece = fitInto(span, { sourceDuration, from: source.from, to: source.to, speed: source.speed });
       Object.assign(shot, {
         beat,
         assetId,
         sourceDuration,
         anchor,
         fitted,
-        from: source.from,
-        to: source.from + length,
+        from: piece.from,
+        to: piece.to,
+        speed: piece.speed,
       });
       if (takenAt) shot.takenAt = takenAt;
       else delete shot.takenAt;
@@ -1464,8 +1540,10 @@ function swap(
   pour(b, intoB);
   pour(a, intoA);
   const named = parts.map((part) => {
-    if (part.index === a.index) return { ...part, label: b.label };
-    if (part.index === b.index) return { ...part, label: a.label };
+    // The planning's sentence on a part goes with its shots, as the server's
+    // (#963 review); the name stays with the place.
+    if (part.index === a.index) return { ...part, label: b.label, summary: b.summary };
+    if (part.index === b.index) return { ...part, label: a.label, summary: a.summary };
     return part;
   });
   return {
