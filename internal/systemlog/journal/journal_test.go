@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +106,38 @@ func TestReadLogsStopsAtTheScanLimitWithACursorToContinue(t *testing.T) {
 	}
 	if len(page.Items) != 0 || page.Next != fmt.Sprintf("s=1;i=%x", 11) || page.ScannedThrough == nil {
 		t.Fatalf("page = %+v", page)
+	}
+}
+
+// Following continues from the newest line read, not from the newest match:
+// otherwise every poll would scan the same unmatched lines again.
+func TestReadLogsFollowsFromTheLastLineReadEvenWithoutMatches(t *testing.T) {
+	cursor := func(index int) string { return fmt.Sprintf("s=1;i=%x", index) }
+	var oldestFirst []string
+	for index := 1; index <= systemlog.ScanLimit+10; index++ {
+		oldestFirst = append(oldestFirst, line(cursor(index), int64(1760256000000000+index), "anas-api.service", "6", `"routine"`))
+	}
+	newestFirst := slices.Clone(oldestFirst)
+	slices.Reverse(newestFirst)
+	read := func(output []string, q systemlog.Query) systemlog.Page {
+		t.Helper()
+		reader := journal.NewWithOpener((&recorder{output: strings.Join(output, "\n")}).open, time.Second)
+		page, err := reader.ReadLogs(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	head := read(newestFirst, systemlog.Query{Limit: 10, Text: "never"})
+	if len(head.Items) != 0 || head.Latest != cursor(systemlog.ScanLimit+10) {
+		t.Fatalf("head page = %+v", head)
+	}
+	if older := read(newestFirst, systemlog.Query{Limit: 10, Text: "never", Before: head.Next}); older.Latest != "" {
+		t.Fatalf("an older page gives a follow cursor: %+v", older)
+	}
+	follow := read(oldestFirst, systemlog.Query{Limit: 10, Text: "never", After: cursor(0)})
+	if len(follow.Items) != 0 || follow.Overflow || follow.Latest != cursor(systemlog.ScanLimit) {
+		t.Fatalf("follow page = %+v", follow)
 	}
 }
 

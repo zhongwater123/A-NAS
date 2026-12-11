@@ -105,9 +105,17 @@ func TestFakePagesBackwardsAndFollowsNewLines(t *testing.T) {
 			t.Fatalf("filtered entry = %+v", entry)
 		}
 	}
+	unmatched, _ := fake.ReadLogs(ctx, systemlog.Query{Limit: 5, Text: "never"})
+	if len(unmatched.Items) != 0 || unmatched.Latest != first.Items[0].Cursor || first.Latest != unmatched.Latest || second.Latest != "" {
+		t.Fatalf("follow cursors: first %q, unmatched %+v, second %q", first.Latest, unmatched, second.Latest)
+	}
 	now = now.Add(time.Minute)
-	newer, _ := fake.ReadLogs(ctx, systemlog.Query{Limit: 10, After: first.Items[0].Cursor})
-	if len(newer.Items) != 2 || !newer.Items[0].Time.After(newer.Items[1].Time) {
-		t.Fatalf("lines after a minute = %+v", newer.Items)
+	newer, _ := fake.ReadLogs(ctx, systemlog.Query{Limit: 10, After: first.Latest})
+	if len(newer.Items) != 2 || !newer.Items[0].Time.After(newer.Items[1].Time) || newer.Latest != newer.Items[0].Cursor {
+		t.Fatalf("lines after a minute = %+v", newer)
+	}
+	quiet, _ := fake.ReadLogs(ctx, systemlog.Query{Limit: 10, Text: "never", After: unmatched.Latest})
+	if len(quiet.Items) != 0 || quiet.Latest != newer.Latest {
+		t.Fatalf("an unmatched follow read = %+v, want it to reach %q", quiet, newer.Latest)
 	}
 }
