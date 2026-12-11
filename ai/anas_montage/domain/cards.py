@@ -7,7 +7,9 @@
 """
 
 import math
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
+from itertools import pairwise
 
 import numpy as np
 
@@ -64,17 +66,29 @@ def runs(ix: WindowIndex, members: list, tau: float, look: int) -> list[list]:
 
 
 def split(ix: WindowIndex, w: list) -> list[list]:
-    def t(i):
-        return ix.rows[i][1]
+    if ix.rows[w[-1]][2] - ix.rows[w[0]][1] <= LONG:
+        return [w]
 
-    if ix.rows[w[-1]][2] - t(w[0]) <= LONG:
-        return [w]
-    cand = [k for k in range(1, len(w)) if t(w[k]) - t(w[0]) >= SIDE and ix.rows[w[-1]][2] - t(w[k]) >= SIDE]
-    if not cand:
+    # The windows are in shooting order. Splitting a stretch leaves the
+    # scores of its internal adjacent pairs unchanged.
+    starts = [ix.rows[i][1] for i in w]
+    scores = [0.0, *(float(ix.frames[a] @ ix.frames[b]) for a, b in pairwise(w))]
+    out, pending = [], [(0, len(w))]
+    while pending:
+        lo, hi = pending.pop()
+        start, end = starts[lo], ix.rows[w[hi - 1]][2]
+        if end - start > LONG:
+            first = bisect_left(starts, SIDE, lo + 1, hi, key=lambda t, start=start: t - start)
+            past = bisect_right(starts, -SIDE, first, hi, key=lambda t, end=end: t - end)
+            if first < past:
+                # Keep the first equally good cut. Visit left first without
+                # recursion, even when every cut takes just SIDE seconds off.
+                k = min(range(first, past), key=scores.__getitem__)
+                pending.extend(((k, hi), (lo, k)))
+                continue
         # A long flat gap can leave the whole middle without a usable cut.
-        return [w]
-    k = min(cand, key=lambda k: float(ix.frames[w[k - 1]] @ ix.frames[w[k]]))
-    return split(ix, w[:k]) + split(ix, w[k:])
+        out.append(w[lo:hi])
+    return out
 
 
 def card_windows(ix: WindowIndex) -> list[list]:

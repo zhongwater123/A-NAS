@@ -64,6 +64,54 @@ class ComputationTest(unittest.TestCase):
         expected = [{k: c[k] for k in ("id", "start", "end", "windows", "times", "keys")} for c in cardrules.plan_cards(index, "v")]
         self.assertEqual(answer["cards"], expected)
 
+    def test_cards_keep_earliest_equal_cuts_and_keyframes(self):
+        windows = [{"start": 2 * i, "end": 2 * i + 2} for i in range(76)]
+        vectors = np.tile(np.array([1, 0], dtype=np.float32), (len(windows), 1))
+        answer = worker.op_cards({"windows": windows, "key": "v"}, {"vectors": vectors, "flat": np.zeros(len(windows))})
+        got = [(c["id"], c["start"], c["end"], c["windows"], c["keys"]) for c in answer["cards"]]
+        self.assertEqual(got, [("v-001", 0, 20, 10, []), ("v-002", 20, 40, 10, []),
+                               ("v-003", 40, 152, 56, list(range(20, 75, 6)))])
+        self.assertEqual(answer["cards"][2]["times"], list(range(41, 150, 12)))
+
+    def test_cards_split_a_six_hour_video_at_the_window_limit(self):
+        # The photo service accepts 10,800 two-second windows. Identical
+        # non-flat frames leave the first eligible cut tied at every split.
+        count = 10_800
+        windows = [{"start": 2 * i, "end": 2 * i + 2} for i in range(count)]
+        vectors = np.tile(np.array([1, 0], dtype=np.float32), (count, 1))
+        answer = worker.op_cards({"windows": windows}, {"vectors": vectors, "flat": np.zeros(count)})
+        parts = answer["cards"]
+        self.assertEqual(len(parts), 1_075)
+        expected = [(i, i + 20) for i in range(0, 21_480, 20)] + [(21_480, 21_600)]
+        self.assertEqual([(c["start"], c["end"]) for c in parts], expected)
+        self.assertEqual([c["windows"] for c in parts], [10] * 1_074 + [60])
+        self.assertEqual(sum(c["windows"] for c in parts), count)
+
+    def test_cards_cut_at_the_least_similar_eligible_boundary(self):
+        windows = [{"start": 2 * i, "end": 2 * i + 2} for i in range(80)]
+        vectors = np.tile(np.array([1, 0], dtype=np.float32), (len(windows), 1))
+        vectors[30:] = [0.96, 0.28]  # Still one visual run, with a weaker pair at 60 seconds.
+        answer = worker.op_cards({"windows": windows}, {"vectors": vectors, "flat": np.zeros(len(windows))})
+        self.assertEqual([(c["start"], c["end"]) for c in answer["cards"]], [(0, 60), (60, 160)])
+
+    def test_long_card_does_not_rescore_neighbours_after_each_cut(self):
+        scored = []
+
+        class Row:
+            def __init__(self, index):
+                self.index = index
+
+            def __matmul__(self, other):
+                scored.append((self.index, other.index))
+                return 1.0
+
+        windows = [("v", 2 * i, 2 * i + 2) for i in range(76)]
+        ix = cardrules.WindowIndex({"v": {}}, windows, [Row(i) for i in range(len(windows))], [])
+        parts = cardrules.split(ix, list(range(len(windows))))
+        self.assertEqual([len(part) for part in parts], [10, 10, 56])
+        self.assertGreater(len(scored), 0)
+        self.assertEqual(len(scored), len(set(scored)))
+
     def test_quality_reasons_follow_the_rules(self):
         poor = worker.op_quality({"blurs": [9.5, 9.0, 8.8], "blocked": [0.0, 0.1, 0.0], "points": [None, None, None],
                                   "moves": [[3.0 * (i % 2), 0.0] for i in range(30)]}, {})
