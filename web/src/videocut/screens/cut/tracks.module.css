@@ -22,12 +22,24 @@
   font-weight: 600;
 }
 
-/* The planning's sentence on the part showing, under the tool row. */
+/* The planning's sentence on the part showing, under the tool row: one
+   line, held while the timeline comes and for a part without one, so the
+   player over the tracks keeps its size; a longer one ends in …. */
 .summary {
+  min-height: 1.5em;
   margin: 0;
+  overflow: hidden;
   color: var(--vn-text);
   font-size: var(--vn-text-12);
   line-height: 1.5;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The card's room in the placeholder, until the timeline comes. */
+.cardPlaceholder {
+  border-radius: var(--radius-xs);
+  background: var(--vn-raised);
 }
 
 /* The cards share the row by their slots' lengths, no card narrower than
@@ -210,8 +222,9 @@
 @container venus (max-width: 1021px) {
   /* The tool row's part name, times and count give way (the prototype's
      .toolname); M6-3's parts (data-parts) join it. */
+  /* A chip's height, as before the chips come (ShotTrackPlaceholder). */
   .tools {
-    min-height: 1.5em;
+    min-height: 22px;
   }
   .tools > :not([data-parts]) {
     display: none;
@@ -219,6 +232,10 @@
 }
 
 @container venus (max-height: 748px) {
+  /* The chips join the tool row here too (parts.module.css). */
+  .tools {
+    min-height: 22px;
+  }
   .column {
     grid-template-rows: 12px 72px;
   }

@@ -85,7 +85,7 @@ export function ShotTrack({ workId }: { workId: string }) {
     if (exporting) dragEnd.current?.();
   }, [exporting]);
   const part = timeline?.parts.find((p) => p.index === activePart) ?? timeline?.parts[0];
-  if (!timeline || !part) return null;
+  if (!timeline || !part) return <ShotTrackPlaceholder />;
   const shots = timeline.shots.filter((shot) => shot.part === part.index);
   const lastSlot = timeline.shots.at(-1)?.slot;
 
@@ -149,10 +149,14 @@ export function ShotTrack({ workId }: { workId: string }) {
         <PartChips workId={workId} />
         <DragPartsHint />
       </div>
-      {part.summary && (
-        <p className={styles.summary} aria-label={messages.partSummary}>
+      {/* One line, kept when a part has none, so turning parts moves nothing;
+          a longer sentence ends in … and shows whole on hover. */}
+      {part.summary ? (
+        <p className={styles.summary} aria-label={messages.partSummary} title={part.summary}>
           {part.summary}
         </p>
+      ) : (
+        <p className={styles.summary} aria-hidden />
       )}
       <div ref={row} className={styles.cards} onPointerDown={press}>
         {shots.map((shot) => (
@@ -272,6 +276,28 @@ export function ShotTrack({ workId }: { workId: string }) {
             <Playhead shot={shot} last={shot.slot === lastSlot} />
           </div>
         ))}
+      </div>
+    </section>
+  );
+}
+
+// ShotTrackPlaceholder holds the shot track's room until the timeline comes:
+// its tool row (a line of its text, or a chip's height where the chips join
+// it), the summary's line and a row of cards as high as the real ones, so
+// the player above does not shrink when they come (it fits the frame to the
+// room the tracks leave; the jump on entering a made film).
+function ShotTrackPlaceholder() {
+  return (
+    <section className={styles.shotTrack} aria-label={messages.shotTrack} aria-busy>
+      <div className={styles.tools} aria-hidden>
+        {" "}
+      </div>
+      <p className={styles.summary} aria-hidden />
+      <div className={styles.cards}>
+        <div className={styles.column}>
+          <div />
+          <div className={styles.cardPlaceholder} />
+        </div>
       </div>
     </section>
   );
