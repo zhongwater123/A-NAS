@@ -34,6 +34,13 @@ export interface AnimationFlow {
   sleepPhase(): 'start' | 'loop' | 'end' | null;
   /** A-NAS: the stage's clip to play at the next end, after the clip a command asked for (null: none). */
   deferStage(stage: { name: string; once: boolean } | null): void;
+  /** A-NAS: the chain waits, on the clip in front, until the card is seen again (CardHub.still, stillEnded). */
+  holdStill(): void;
+  /**
+   * A-NAS: the card is seen again. A chain that waited on the clip still in front picks its next clip now; false
+   * when none did, or when something played since, which the chain goes on from at its end.
+   */
+  stillEnded(): boolean;
 }
 
 /** 注入的 react 能力。 */
@@ -82,6 +89,24 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
     });
     const deferStage = (stage: { name: string; once: boolean } | null): void => {
       deferredRef.current = stage;
+    };
+    // A-NAS: the clip in front the chain waits on while nothing shows (holdStill), as its element and source: a
+    // switch since puts another clip in front, in the other element or later in the same one.
+    const stillRef = useRef<{ el: HTMLVideoElement | null; src: string } | null>(null);
+    const holdStill = (): void => {
+      const el = hub.ownAnim.frontVideo();
+      stillRef.current = { el, src: el?.src ?? '' };
+    };
+    const stillEnded = (): boolean => {
+      const held = stillRef.current;
+      stillRef.current = null;
+      // Its first frame can still be loading into the back slot; leave the switch and its receipt alone.
+      if (hub.ownAnim.switchPending()) return true;
+      if (held === null) return false;
+      const el = hub.ownAnim.frontVideo();
+      if (el !== held.el || (el?.src ?? '') !== held.src) return false;
+      pickNext();
+      return true;
     };
     const sleep = (): ReturnType<typeof createSleepMachine> =>
       (machineRef.current ??= createSleepMachine(hub, pickNext, log));
@@ -146,7 +171,7 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
       const held = hub.ownAnim.frontVideo()?.ended === true;
       if (own !== null && name === card.animRef.current && hub.cfg().stepReplayMs !== undefined && held)
         holdThenReplay();
-      card.actions.setAnim(name);
+      card.actions.setAnim(name, 'vnas');
       return true;
     };
 
@@ -157,6 +182,12 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
       if (hub.ownAnim.isFrozen()) return;
       // 睡觉：随机链彻底停住（不掷骰、不转向、不走位），醒来由 applySleep 的 end 段收尾
       if (sleeping()) return;
+      // A-NAS: nor while nothing the card shows is seen: no roll, turn or walk, and the clip that ended holds its
+      // last frame, decoding nothing; the chain picks again once the card is seen (stillEnded).
+      if (hub.still()) {
+        holdStill();
+        return;
+      }
       const roll = Math.random();
       // 宠物固定时，掷骰把「转向/移动」权重按 0 算；菜单点播与显式点播不走这里。
       const kind = rollKind(roll, hub.cfg().animationWeights, { fixed: hub.cfg().fixedEnabled });
@@ -197,13 +228,13 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
       deferredRef.current = null;
       if (stage !== null && workStatusRef.current?.state != null) {
         card.actions.setOnce(stage.once);
-        card.actions.setAnim(stage.name);
+        card.actions.setAnim(stage.name, 'vnas');
         card.actions.bumpSeq();
         return;
       }
       if (cue.kind === 'work-rotate') {
         card.actions.setOnce(true); // 保持 once=true，下一段播完再轮换。
-        card.actions.setAnim(cue.anim);
+        card.actions.setAnim(cue.anim, 'vnas');
         card.actions.bumpSeq();
         return;
       }
@@ -218,9 +249,14 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
         holdThenReplay();
         return;
       }
-      if (cue.kind === 'event-done') {
+      if (cue.kind === 'event-done' || cue.kind === 'interaction-done') {
         // 事件动画抢占播完后立即恢复档位循环，否则长事件期间会误入随机链。
         if (resumeWorkStatusAnim()) return;
+        // A-NAS: no idle clip while nothing shows: the chain waits on this one (pickNext).
+        if (hub.still()) {
+          pickNext();
+          return;
+        }
         if (hub.anims().idle.length) card.actions.setAnim(pick(hub.anims().idle, card.animRef.current));
         card.actions.setOnce(true);
         card.actions.bumpSeq();
@@ -232,14 +268,6 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
         card.facingRef.current = next; // 立即同步：翻转后的掷骰用新朝向过滤。
         // 翻面不改 anim/once/seq，换源 effect 不会重跑：不显式回链，随机链就此停在末帧。
         pickNext();
-        return;
-      }
-      if (cue.kind === 'interaction-done') {
-        // 互动动画播完：非终态恢复状态循环，否则回 idle。
-        if (resumeWorkStatusAnim()) return;
-        if (hub.anims().idle.length) card.actions.setAnim(pick(hub.anims().idle, card.animRef.current));
-        card.actions.setOnce(true);
-        card.actions.bumpSeq();
         return;
       }
       pickNext();
@@ -264,11 +292,22 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
       if (name !== null) {
         hub.stopMotion();
         card.actions.setOnce(true);
-        card.actions.setAnim(name);
+        card.actions.setAnim(name, 'vnas');
       }
       hub.bubbles.showWhisper(text, { image, url }, duration);
     };
 
-    return { applyEndedCue, applySleep, deferStage, pickNext, resumeWorkStatusAnim, sleepPhase, sleeping, speak };
+    return {
+      applyEndedCue,
+      applySleep,
+      deferStage,
+      holdStill,
+      pickNext,
+      resumeWorkStatusAnim,
+      sleepPhase,
+      sleeping,
+      speak,
+      stillEnded,
+    };
   };
 }

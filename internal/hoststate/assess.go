@@ -166,3 +166,18 @@ func severityRank(health Health) int {
 		return 0
 	}
 }
+
+// NeedsAdministrator tells findings an administrator has to act on: every
+// critical one, a disk that warns and a data volume nearly full. A hot disk
+// or CPU, a disk whose health is unknown, filesystem errors counted and a
+// failed reconcile are left out: they pass by themselves, or there is
+// nothing to do at the NAS. E-ink screens say so in a line
+// (docs/specs/eink-screens-second-batch.md, “NAS 健康一行”).
+func NeedsAdministrator(findings []Finding) bool {
+	for _, finding := range findings {
+		if finding.Severity == HealthCritical || finding.Code == FindingDiskWarning || finding.Code == FindingVolumeNearlyFull {
+			return true
+		}
+	}
+	return false
+}

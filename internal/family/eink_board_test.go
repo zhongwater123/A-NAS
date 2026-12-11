@@ -118,3 +118,20 @@ func TestTodoBoardKey(t *testing.T) {
 		t.Error("an empty board has the key of a full one")
 	}
 }
+
+// A to-do screen's key is the one it had before screens had roles: changing
+// how it is spelled would redraw every to-do screen once after an upgrade
+// for nothing it shows. The values are main's Board.Key at 2026-12-03.
+func TestTodoBoardKeyStaysAsBefore(t *testing.T) {
+	for _, test := range []struct {
+		board Board
+		want  string
+	}{
+		{Board{Rows: []BoardRow{{Text: "交电费", When: "还有 2 天"}, {Text: "续签护照", When: "已过期 3 天", Urgent: true}}, More: 2, Pet: PetIdle}, "f645c418c5210c2d"},
+		{Board{Pet: PetSleep}, "6f935a9b7468a474"},
+	} {
+		if got := test.board.Key(); got != test.want {
+			t.Errorf("%+v: key %s, want %s", test.board, got, test.want)
+		}
+	}
+}
