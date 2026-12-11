@@ -13,9 +13,11 @@
 }
 
 .body {
+  --settings-width: 360px;
+
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-columns: minmax(0, 1fr) var(--settings-width);
   min-height: 0;
 }
 
@@ -114,17 +116,25 @@
   flex: 1;
 }
 
-/* 横拍 N, 竖拍 N: the prototype's .tagbtn. */
-.overviewHead button {
+/* The prototype's small controls: 横拍 and 竖拍, 音乐库 and 导入音乐, 比例,
+   剪辑风格. */
+.overviewHead button,
+.ghost,
+.segmented button,
+.chips button {
   height: 24px;
-  padding: 0 10px;
   border: 0;
-  border-radius: 3px;
-  background: var(--vn-surface);
-  color: var(--vn-muted);
   font: inherit;
   font-size: var(--vn-text-12);
   cursor: pointer;
+}
+
+/* 横拍 N, 竖拍 N: the prototype's .tagbtn. */
+.overviewHead button {
+  padding: 0 10px;
+  border-radius: 3px;
+  background: var(--vn-surface);
+  color: var(--vn-muted);
 }
 
 .overviewHead button:hover,
@@ -280,7 +290,7 @@
 /* 添加素材 floats over the files' bottom right (the prototype's .fab). */
 .addFiles {
   position: absolute;
-  right: calc(360px + var(--space-4));
+  right: calc(var(--settings-width) + var(--space-4));
   bottom: var(--space-4);
   z-index: 3;
   display: inline-flex;
@@ -316,16 +326,14 @@
   justify-content: space-between;
 }
 
-.groupHead h3 {
-  margin: 0;
+.groupHead :is(h3, small) {
   color: var(--vn-muted);
   font-size: var(--vn-text-11);
-  font-weight: 400;
 }
 
-.groupHead small {
-  color: var(--vn-muted);
-  font-size: var(--vn-text-11);
+.groupHead h3 {
+  margin: 0;
+  font-weight: 400;
 }
 
 .songs {
@@ -397,20 +405,15 @@
 
 .settingActions {
   display: flex;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 /* 音乐库, 导入音乐: small ghost buttons. */
 .ghost {
-  height: 24px;
   padding: 0 var(--space-2);
-  border: 0;
   border-radius: 4px;
   background: none;
   color: var(--vn-muted);
-  font: inherit;
-  font-size: var(--vn-text-12);
-  cursor: pointer;
 }
 
 .ghost:hover {
@@ -445,14 +448,9 @@
   gap: 6px;
   align-items: center;
   justify-content: center;
-  height: 24px;
-  border: 0;
   border-radius: 3px;
   background: none;
   color: var(--vn-muted);
-  font: inherit;
-  font-size: var(--vn-text-12);
-  cursor: pointer;
 }
 
 .segmented button:hover {
@@ -463,19 +461,14 @@
 .chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .chips button {
-  height: 24px;
   padding: 0 var(--space-2);
-  border: 0;
   border-radius: 4px;
   background: var(--vn-surface);
   color: var(--vn-text);
-  font: inherit;
-  font-size: var(--vn-text-12);
-  cursor: pointer;
 }
 
 .chips button:hover {
@@ -519,20 +512,17 @@
   border-top: 1px solid var(--vn-line);
 }
 
+/* On ActionButton's .action, which brings the padding, font and cursor. */
 .generate .primary {
   height: 28px;
-  padding: 0 12px;
   border: 0;
   border-radius: 4px;
   background: var(--vn-brand);
   color: #141414;
-  font: inherit;
   font-weight: 500;
-  cursor: pointer;
 }
 
 .generate .primary:disabled {
-  cursor: default;
   opacity: 0.35;
 }
 

@@ -28,10 +28,13 @@
 }
 
 /* Thin dark scrollbars, as the prototype's: the system's are white on a
-   light theme (12-11 验收反馈). */
+   light theme (12-11 验收反馈). The colour inherits; the width does not. */
+.root {
+  scrollbar-color: var(--vn-line-2) transparent;
+}
+
 .root,
 .root * {
-  scrollbar-color: var(--vn-line-2) transparent;
   scrollbar-width: thin;
 }
 

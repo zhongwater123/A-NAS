@@ -94,7 +94,11 @@ function useListen() {
   return { highlight, whole, stop, of, element };
 }
 
-/** 配乐 (M4-1): three fixed songs, 音乐库 for the rest by mood, and 导入音乐. */
+/**
+ * 配乐 (M4-1): three fixed songs, 音乐库 for the rest by mood, and 导入音乐.
+ * 成片长度 (M4-3), read only, rides on its label row: the prototype has no
+ * group for it.
+ */
 export function MusicPicker({ work }: { work: Project }) {
   const catalog = useCatalog().data;
   const settings = useSettings(work.id);
@@ -176,14 +180,10 @@ export function MusicPicker({ work }: { work: Project }) {
     <section className={styles.setting} aria-label={messages.music}>
       <div className={styles.groupHead}>
         <h3>{messages.music}</h3>
-        {/* 成片长度 (M4-3), read only: the song's verse and chorus. The
-            prototype has no group for it, so it rides on 配乐's label row. */}
         <small>
-          {`${messages.filmLength}·${
-            work.settings.filmDuration
-              ? messages.filmLengthValue(clock(work.settings.filmDuration))
-              : messages.filmLengthPending
-          }`}
+          {work.settings.filmDuration
+            ? messages.filmLength(clock(work.settings.filmDuration))
+            : messages.filmLengthPending}
         </small>
       </div>
       {listen.element}

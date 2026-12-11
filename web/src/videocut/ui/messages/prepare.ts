@@ -71,8 +71,7 @@ export const prepare = {
   aspect: "比例",
   autoAspect: "已按素材自动选择",
   manualAspect: "手动选择",
-  filmLength: "成片长度",
-  filmLengthValue: (length: string) => `主歌 + 副歌·约${length}`,
-  filmLengthPending: "主歌 + 副歌·分析后得出",
+  filmLength: (length: string) => `成片长度·主歌 + 副歌·约${length}`,
+  filmLengthPending: "成片长度·主歌 + 副歌·分析后得出",
   style: "剪辑风格",
 } as const;
