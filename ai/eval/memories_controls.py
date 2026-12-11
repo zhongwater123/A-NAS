@@ -281,9 +281,29 @@ def appearances(day_surfaces, controls, by_key, today):
     return bad
 
 
-def simulate(photos, weights, stacks, trips, start, days=365, controls=None):
-    """One library through a year with controls; returns the per-surface counts and violations."""
+def audit(day_surfaces, by_key, library, never):
+    """Checks that do not go through Controls, so a gate bug cannot hide them: every
+    pick is a photo of this library, and none is one the filters leave out for good
+    (`never`: {key: reason}, S3's screenshots and documents and S7's blocked photos)."""
+    bad = Counter()
+    for surface, stories in day_surfaces.items():
+        for story in stories:
+            for key in story["picks"]:
+                photo = by_key.get(key)
+                if photo is None or photo.library != library:
+                    bad[(surface, "other library")] += 1
+                elif key in never:
+                    bad[(surface, never[key])] += 1
+    return bad
+
+
+def simulate(photos, weights, stacks, trips, start, days=365, controls=None, rules=None, never=None):
+    """One library through a year with controls; returns the per-surface counts and violations.
+    rules: run_user's keyword settings (max_cos, scene_gap, phash_bits, burst, shared_days);
+    never: {key: reason} the audit checks no surface shows (photos already left out of `photos`)."""
     by_key = {p.key: p for p in photos}
+    library = photos[0].library if photos else None
+    never = never or {}
     controls = controls if controls is not None else inject(photos, start, days)
     hidden_after_seen = {}
     shown_log, budget = [], PushBudget()
@@ -307,15 +327,18 @@ def simulate(photos, weights, stacks, trips, start, days=365, controls=None):
         for surface, stories in day.items():
             counts[surface] += len(stories)
         bad += appearances(day, controls, by_key, today)
+        bad += audit(day, by_key, library, never)
 
     # Controls already in force on the first day leave the pool, so V1 picks from what remains, as the
     # product reruns it; those set later are caught at the exit.
     pool = [p for p in photos if not controls.photo_out(p, start)]
-    summary, _log = pipeline.run_user(pool, weights, stacks, start, days, trips=trips, exit=exit_app, after_day=after_day)
+    summary, _log = pipeline.run_user(pool, weights, stacks, start, days, trips=trips, exit=exit_app, after_day=after_day,
+                                      **(rules or {}))
     end = start + timedelta(days=days - 1)
     recap = [s for s in (gate(dict(e, cover=e["picks"][0]), end, "recap", controls, by_key)[0] for e in shown_log) if s]
     counts["recap"] = len(recap)
     bad += appearances({"recap": recap}, controls, by_key, end)
+    bad += audit({"recap": recap}, by_key, library, never)
     return {"surfaces": dict(counts), "violations": {f"{s}/{w}": n for (s, w), n in bad.items()},
             "gate_reasons": dict(reasons), "withdrawn_at_year_end": len(withdrawn(shown_log, controls, end, by_key)),
             "hidden_after_seen": len(hidden_after_seen), "app_stories": summary["shown_by_kind"],
@@ -327,42 +350,81 @@ def main():
     parser.add_argument("--signals", required=True)
     parser.add_argument("--stacks", required=True)
     parser.add_argument("--model-dir", required=True)
+    parser.add_argument("--set", default="camroll", help="vector set in --model-dir (camroll, teamlib)")
     parser.add_argument("--trips")
     parser.add_argument("--head")
     parser.add_argument("--blocked")
+    # The product's rules, as memories_pipeline takes them (the run that passed E2 uses all of them).
+    parser.add_argument("--s3", type=float, nargs="?", const=pipeline.S3_DOC_LINE, default=None, metavar="DOC_LINE")
+    parser.add_argument("--max-cos", type=float, nargs="?", const=pipeline.MAX_COS, default=None)
+    parser.add_argument("--phash", metavar="FILE")
+    parser.add_argument("--burst", action="store_true")
+    parser.add_argument("--shared", type=int, nargs="?", const=pipeline.SHARED_DAYS, default=None, metavar="DAYS")
+    parser.add_argument("--scene-gap", type=float, nargs="?", const=pipeline.SCENE_GAP_HOURS, default=None)
     parser.add_argument("--out", default=os.path.join(pipeline.RUNS, "controls.json"))
     args = parser.parse_args()
-    from eval import importance_head, memories_data, memories_select as select, memories_signals as signals
+    if (args.phash or args.burst) and args.max_cos is None:
+        parser.error("--phash and --burst are part of V1's hard line: pass --max-cos with them")
+    from eval import (
+        importance_head,
+        memories_data,
+        memories_layout as layout,
+        memories_select as select,
+        memories_signals as signals,
+    )
     table = signals.read_table(args.signals)
-    vectors = memories_data.cached_vectors(args.model_dir, "camroll")
+    vectors = memories_data.cached_vectors(args.model_dir, args.set)
     stacks = pipeline.read_stacks(args.stacks)
     trips = {}
     if args.trips:
         with open(args.trips, encoding="utf-8") as file:
             trips = json.load(file)
     blocked = pipeline.read_blocked(args.blocked) if args.blocked else set()
+    hashes = {}
+    if args.phash:
+        with open(args.phash, encoding="utf-8") as file:
+            hashes = {key: int(value, 16) for key, value in json.load(file).items()}
+    rules = {"max_cos": args.max_cos, "scene_gap": args.scene_gap, "shared_days": args.shared,
+             "phash_bits": layout.PHASH_BITS if args.phash else None,
+             "burst": (select.BURST_SECONDS, select.BURST_COS) if args.burst else None}
     head = importance_head.load_head(args.head) if args.head else None
     weights = dict(select.WEIGHTS)
-    report = {"users": {}}
+    report = {"rules": dict(rules, s3=args.s3, blocked=len(blocked)), "users": {}}
     for user, photos in sorted(pipeline.load_photos(table, vectors).items()):
+        for p in photos:
+            p.phash = hashes.get(p.key)
         if head is not None:
             pipeline.add_importance(photos, head)
-        last = max(p.taken_at for p in photos if p.taken_at)
-        start = date(last.year + 1, 1, 1)
-        baseline, _ = pipeline.run_user(pipeline.drop_blocked(photos, blocked), weights, stacks.get(user, []), start, 365,
-                                        trips=trips.get(user, []))  # today's rule: only S7
+        never = {p.key: "S7 blocked" for p in photos if p.key in blocked}
+        photos = pipeline.drop_blocked(photos, blocked)
+        if args.s3 is not None:
+            kept, _reasons = pipeline.drop_s3(photos, args.s3)
+            kept_keys = {p.key for p in kept}
+            never.update({p.key: "S3 " + pipeline.s3_reason(p, args.s3) for p in photos if p.key not in kept_keys})
+            photos = kept
+        start = pipeline.simulation_start(photos)
+        if start is None:
+            report.setdefault("no_dates", []).append(user)
+            continue
+        baseline, _ = pipeline.run_user(photos, weights, stacks.get(user, []), start, 365,
+                                        trips=trips.get(user, []), **rules)  # the filters alone, no member controls
         controls = inject(photos, start)
         controls.blocked = frozenset(blocked)
-        result = simulate(photos, weights, stacks.get(user, []), trips.get(user, []), start, controls=controls)
+        result = simulate(photos, weights, stacks.get(user, []), trips.get(user, []), start, controls=controls,
+                          rules=rules, never=never)
         result["app_stories_s7_only"] = sum(baseline["shown_by_kind"].values())
+        result["left_out_for_good"] = dict(Counter(never.values()))
         report["users"][user] = result
     users = report["users"].values()
     report["overall"] = {
+        "libraries": len(report["users"]),
         "violations": sum(sum(u["violations"].values()) for u in users),
+        "violations_by_kind": dict(sum((Counter(u["violations"]) for u in users), Counter())),
         "surfaces": dict(sum((Counter(u["surfaces"]) for u in users), Counter())),
         "app_stories_with_controls": sum(u["surfaces"].get("app", 0) for u in users),
         "app_stories_s7_only": sum(u["app_stories_s7_only"] for u in users),
         "gate_reasons": dict(sum((Counter(u["gate_reasons"]) for u in users), Counter())),
+        "left_out_for_good": dict(sum((Counter(u["left_out_for_good"]) for u in users), Counter())),
         "withdrawn_at_year_end": sum(u["withdrawn_at_year_end"] for u in users),
         "hidden_after_seen": sum(u["hidden_after_seen"] for u in users),
     }
@@ -370,7 +432,6 @@ def main():
     with open(args.out, "w", encoding="utf-8") as file:
         json.dump(report, file, ensure_ascii=False, indent=1, default=str)
     print(json.dumps(report["overall"], ensure_ascii=False, indent=1))
-
 
 if __name__ == "__main__":
     main()
