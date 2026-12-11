@@ -55,6 +55,10 @@ type EmbedderInfo struct {
 	// are released, so this is not added to MemoryBytes
 	// (docs/architecture/photo-ocr.md#资源策略).
 	OCRMemoryBytes uint64
+	// Signals names the memories' per-photo signals and the models behind
+	// them, or is empty when the Worker computes none. They run with the
+	// detection models, so MemoryBytes counts them.
+	Signals string
 }
 
 // Detector is the AI Worker's object detector

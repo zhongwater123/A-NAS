@@ -22,7 +22,8 @@ MAX_FDS = 20
 # counts memory. With a text reader, also "ocrModel" and "ocrMemoryBytes":
 # reading runs as a phase of its own, after the others are released. With an
 # aesthetic scorer, also "aestheticModel" and "aestheticMemoryBytes", a phase
-# of its own in the same way.
+# of its own in the same way. With the memories' signals, also "signalsModel":
+# they run with the detection models, whose memoryBytes count theirs.
 OP_INFO = "info"
 OP_EMBED_IMAGE = "embed_image"
 # Encodes "text" as a search query; the provider adds the model's prompt.
@@ -62,9 +63,19 @@ OP_SCORE_AESTHETIC = "score_aesthetic"
 # holds is described from some of them, so it has fewer beats than frames.
 # Hanging up cancels it.
 OP_DESCRIBE_FRAMES = "describe_frames"
+# The memories' per-photo signals (docs/architecture/photo-memories.md#回忆信号)
+# of the enlarged input, with "faces", the face boxes stored for it ([x0, y0,
+# x1, y1] as fractions, at most 64, may be empty). Answers "model" and
+# "signals": "sharpness", "sharpnessTiles", "sharpnessFace", "brightness",
+# "clippedHigh", "clippedLow" (numbers; sharpnessFace null without a face of
+# 64 px), "phash" (16 hex digits), "nsfw" ({classifier name: P(nsfw)}, null
+# without a classifier) and "blink" (one per face in order, null for one too
+# small or not found; the whole list null without the landmarker). Hanging
+# up cancels it.
+OP_PHOTO_SIGNALS = "photo_signals"
 # Frees memory: "what" is "detector" to drop the background models (the
 # object detector, the face models, the animal model, the text reader and the
-# aesthetic scorer), or
+# aesthetic scorer and the memories' signal models), or
 # "all" to exit after answering; systemd starts the Worker again when needed.
 OP_RELEASE = "release"
 

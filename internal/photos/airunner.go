@@ -33,6 +33,8 @@ type aiRunner struct {
 	// round asks. windows is the identity of the window vectors that model
 	// makes.
 	model, detector, faces, animals, reader, windows string
+	// signals names the Worker's signal models (EmbedderInfo.Signals).
+	signals string
 	// generation counts the times they were forgotten, so that a requeue
 	// running meanwhile does not record them again.
 	generation int
@@ -198,6 +200,7 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 	faceDetector, _ := embedder.(FaceDetector)
 	animals, _ := embedder.(AnimalEmbedder)
 	reader, _ := embedder.(TextReader)
+	signaler, _ := embedder.(PhotoSignaler)
 	// The input the last detection rendered ahead is used only if a
 	// detection comes next; otherwise its job goes back to the queue.
 	next := r.ahead.take()
@@ -296,6 +299,9 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 	if reader == nil {
 		info.OCR = ""
 	}
+	if signaler == nil {
+		info.Signals = ""
+	}
 	if err := r.requeueStale(ctx, info); err != nil {
 		return false, err
 	}
@@ -329,7 +335,7 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 	}
 	job, err := r.lib.claimJob(ctx, embeddingDerivation)
 	if errors.Is(err, sql.ErrNoRows) {
-		if info.Detector == "" && info.Faces == "" && info.Animals == "" {
+		if info.Detector == "" && info.Faces == "" && info.Animals == "" && info.Signals == "" {
 			// Nothing to detect with: the text of routed photos is read. The
 			// Worker's release, which frees the reader too, is the Detector's.
 			if reader != nil && info.OCR != "" {
@@ -348,7 +354,7 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 		}
 		input := next
 		next = nil
-		return r.detect(ctx, models{detector, faceDetector, animals, reader}, gate, info, input)
+		return r.detect(ctx, models{detector, faceDetector, animals, reader, signaler}, gate, info, input)
 	}
 	if err != nil {
 		return false, err
@@ -392,6 +398,7 @@ type models struct {
 	faceDetector FaceDetector
 	animals      AnimalEmbedder
 	reader       TextReader
+	signaler     PhotoSignaler
 }
 
 // detect runs one object's ready detection job, face scan and pet
@@ -402,8 +409,9 @@ type models struct {
 // the work is cancelled and every job goes back to its place in the queue
 // without spending an attempt.
 func (r *aiRunner) detect(ctx context.Context, m models, gate Gate, info EmbedderInfo, input *detectionInput) (bool, error) {
-	detector, faceDetector, animals := m.detector, m.faceDetector, m.animals
-	wanted := wantedScans{detecting: info.Detector != "", facing: info.Faces != "", petting: info.Animals != ""}
+	detector, faceDetector, animals, signaler := m.detector, m.faceDetector, m.animals, m.signaler
+	wanted := wantedScans{detecting: info.Detector != "", facing: info.Faces != "", petting: info.Animals != "",
+		signalling: info.Signals != ""}
 	if input == nil {
 		var err error
 		input, err = r.lib.claimDetection(ctx, wanted)
@@ -445,7 +453,7 @@ func (r *aiRunner) detect(ctx context.Context, m models, gate Gate, info Embedde
 		return true, err
 	}
 	// A model the Worker lost since the input was claimed waits for it.
-	var objectsJob, facesJob, petsJob *claimedJob
+	var objectsJob, facesJob, petsJob, signalsJob *claimedJob
 	for i := range jobs {
 		switch {
 		case jobs[i].derivation == detectionDerivation && wanted.detecting && detector != nil:
@@ -454,6 +462,8 @@ func (r *aiRunner) detect(ctx context.Context, m models, gate Gate, info Embedde
 			facesJob = &jobs[i]
 		case jobs[i].derivation == petsDerivation && wanted.petting && animals != nil:
 			petsJob = &jobs[i]
+		case jobs[i].derivation == signalsDerivation && wanted.signalling && signaler != nil:
+			signalsJob = &jobs[i]
 		default:
 			if err := r.lib.releaseJob(ctx, jobs[i]); err != nil {
 				return false, err
@@ -464,7 +474,7 @@ func (r *aiRunner) detect(ctx context.Context, m models, gate Gate, info Embedde
 	// loads its detector for the first detection and keeps it until released.
 	r.switchPhase(ctx, detector, false)
 	r.markDetectorLoaded()
-	if objectsJob == nil && facesJob == nil && petsJob == nil {
+	if objectsJob == nil && facesJob == nil && petsJob == nil && signalsJob == nil {
 		_ = input.file.Close()
 		return false, nil
 	}
@@ -515,6 +525,36 @@ func (r *aiRunner) detect(ctx context.Context, m models, gate Gate, info Embedde
 			}
 		}
 	}
+	var signalModel string
+	var signals PixelSignals
+	var signalFaces [][4]float32
+	var signalErr error
+	signalsWait := false
+	if signalsJob != nil && detectCtx.Err() == nil {
+		// The faces come from this round's scan, or else the stored one; a
+		// scan that failed this round is waited for.
+		switch {
+		case facesJob != nil && faceErr != nil:
+			signalsWait = true
+		case facesJob != nil:
+			seen := boxes
+			if objectsJob == nil || detectErr != nil {
+				_, seen, signalErr = r.lib.storedDetection(ctx, signalsJob.objectID)
+			}
+			for _, face := range withoutAnimalFaces(faces, seen) {
+				signalFaces = append(signalFaces, face.Box)
+			}
+		default:
+			signalFaces, signalErr = r.lib.storedFaceBoxes(ctx, signalsJob.objectID)
+		}
+		if !signalsWait && signalErr == nil {
+			if _, err := input.file.Seek(0, io.SeekStart); err != nil {
+				signalErr = err
+			} else {
+				signalModel, signals, signalErr = signaler.PhotoSignals(detectCtx, input.file, signalFaces)
+			}
+		}
+	}
 	paused := stopWatching()
 	cancel()
 	next := <-ahead
@@ -527,7 +567,7 @@ func (r *aiRunner) detect(ctx context.Context, m models, gate Gate, info Embedde
 	stop := func(err error) (bool, error) {
 		return false, errors.Join(err, r.lib.returnDetection(context.WithoutCancel(ctx), next))
 	}
-	claimed := []*claimedJob{objectsJob, facesJob, petsJob}
+	claimed := []*claimedJob{objectsJob, facesJob, petsJob, signalsJob}
 	every := func(do func(claimedJob) error) error {
 		var err error
 		for _, job := range claimed {
@@ -546,9 +586,11 @@ func (r *aiRunner) detect(ctx context.Context, m models, gate Gate, info Embedde
 		r.releaseModels(ctx, detector, paused)
 		return stop(err)
 	case errors.Is(detectErr, ErrAIUnavailable) || errors.Is(faceErr, ErrAIUnavailable) || errors.Is(petErr, ErrAIUnavailable) ||
+		errors.Is(signalErr, ErrAIUnavailable) ||
 		(objectsJob != nil && detectErr == nil && model != info.Detector) ||
 		(facesJob != nil && faceErr == nil && faceModel != info.Faces) ||
-		(petsJob != nil && petErr == nil && petModel != info.Animals):
+		(petsJob != nil && petErr == nil && petModel != info.Animals) ||
+		(signalsJob != nil && !signalsWait && signalErr == nil && signalModel != info.Signals):
 		// Look again next round: the Worker may have lost or changed a model.
 		r.forgetModels()
 		return stop(every(func(job claimedJob) error { return r.lib.releaseJob(ctx, job) }))
@@ -573,6 +615,13 @@ func (r *aiRunner) detect(ctx context.Context, m models, gate Gate, info Embedde
 	}
 	if petsJob != nil {
 		err = errors.Join(err, r.lib.finishPets(ctx, *petsJob, petModel, pets, petVectors, petErr, input.file))
+	}
+	if signalsJob != nil {
+		if signalsWait {
+			err = errors.Join(err, r.lib.releaseJob(ctx, *signalsJob))
+		} else {
+			err = errors.Join(err, r.lib.finishSignals(ctx, *signalsJob, signalModel, len(signalFaces), signals, signalErr))
+		}
 	}
 	return carryOn(err)
 }
@@ -711,6 +760,7 @@ func (r *aiRunner) markDetectorLoaded() {
 func (r *aiRunner) requeueStale(ctx context.Context, info EmbedderInfo) error {
 	r.mu.Lock()
 	model, detector, faces, animals, reader, generation := r.model, r.detector, r.faces, r.animals, r.reader, r.generation
+	signals := r.signals
 	r.mu.Unlock()
 	lib := r.lib
 	now := formatTime(lib.now())
@@ -756,6 +806,11 @@ ON CONFLICT(object_id, derivation) DO NOTHING`, now, now, petsDerivation, info.A
 			return err
 		}
 	}
+	if info.Signals != "" && signals != info.Signals {
+		if err := lib.requeueStaleSignals(ctx, info.Signals); err != nil {
+			return err
+		}
+	}
 	if info.OCR != "" && reader != info.OCR {
 		// A reader the photo service has not seen before also tries the
 		// photos the last one failed to read.
@@ -780,6 +835,7 @@ ON CONFLICT(object_id, derivation) DO NOTHING`, now, now, petsDerivation, info.A
 	defer r.mu.Unlock()
 	if r.generation == generation {
 		r.model, r.detector, r.faces, r.animals, r.reader = info.Model, info.Detector, info.Faces, info.Animals, info.OCR
+		r.signals = info.Signals
 		r.windows = windowsIdentity(info.Model, info.Dimensions)
 	}
 	return nil
@@ -789,7 +845,7 @@ ON CONFLICT(object_id, derivation) DO NOTHING`, now, now, petsDerivation, info.A
 func (r *aiRunner) forgetModels() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.model, r.detector, r.faces, r.animals, r.reader, r.windows = "", "", "", "", "", ""
+	r.model, r.detector, r.faces, r.animals, r.reader, r.windows, r.signals = "", "", "", "", "", "", ""
 	r.generation++
 }
 
@@ -850,7 +906,7 @@ func (r *aiRunner) workWaiting(ctx context.Context, model string) (bool, error) 
 	detector, faces, animals := r.workerModels()
 	detecting, facing, petting := detector != "", faces != "", animals != ""
 	r.mu.Lock()
-	reading := r.reader != ""
+	reading, signalling := r.reader != "", r.signals != ""
 	r.mu.Unlock()
 	now := formatTime(lib.now())
 	if due, err := lib.montageWorkWaiting(ctx); due || err != nil {
@@ -859,10 +915,10 @@ func (r *aiRunner) workWaiting(ctx context.Context, model string) (bool, error) 
 	var due bool
 	err := lib.db.QueryRowContext(ctx, `
 SELECT EXISTS (SELECT 1 FROM jobs j WHERE (derivation = ? OR (? AND derivation = ?) OR (? AND derivation = ?) OR (? AND derivation = ?)
-    OR (? AND derivation = ?) OR (? AND derivation = ? AND `+describeReady+`))
+    OR (? AND derivation = ?) OR (? AND derivation = ? AND `+describeReady+`) OR (? AND derivation = ? AND `+signalsReady+`))
   AND ((state = 'pending' AND not_before <= ?) OR (state = 'running' AND lease_until <= ?)))`,
 		embeddingDerivation, detecting, detectionDerivation, facing, facesDerivation, petting, petsDerivation,
-		reading, textDerivation, reading, describeDerivation, now, now).Scan(&due)
+		reading, textDerivation, reading, describeDerivation, signalling, signalsDerivation, now, now).Scan(&due)
 	return due, err
 }
 

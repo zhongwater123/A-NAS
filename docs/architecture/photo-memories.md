@@ -64,12 +64,14 @@ photo_signals(object_id, derivation, model, values, created_at)
   - 文档分（S3）、美学分（S6）和敏感画面的向量查询（S7 的第一路）：和文字查询向量的最高余弦，查询向量照 AI 聚合的做法缓存在 `query_vectors`；
   - 权重、短语和 S3、S7 的硬线由 [`memories_signals_export.py`](../../ai/eval/memories_signals_export.py) 从离线实验的定义导出，编进程序（[`internal/photos/memories`](../../internal/photos/memories/memories.go)）；两边的测试读同一份样例；
   - 每小时的维护给还没有分数的向量补算，每次 10,000 张；向量模型换了就重算。
-- **在 Worker 里算**：新操作 `photo_signals`，输入物体检测已有的 1600 px 输入（同一原图对象的检测、人脸任务连续执行时共用一次渲染），返回：
-  - 清晰度：拉普拉斯方差，以及 4×4 分块里最高的一块；
+- **在 Worker 里算**：操作 `photo_signals`（[`signals.py`](../../ai/anas_ai/signals.py)），任务 `memories-pixels/v1`。输入是物体检测的 1600 px 输入，和同一原图的检测、人脸任务共用一次渲染；人脸任务还在排队时信号任务等它，好用它的人脸框。返回：
+  - 清晰度：拉普拉斯方差，4×4 分块里最高的一块，以及 64 px 以上人脸框里最高的一块；
   - 曝光：平均亮度、过白和欠曝的占比；
-  - 构图哈希：64 位 pHash；
-  - 敏感画面的两个分类器分数（S7 的第二、三路）；
-  - 每张人脸的眨眼系数（S4），人脸框取人脸任务已存的结果。
+  - 构图哈希：64 位 pHash，算法同 imagehash；
+  - 敏感画面的两个分类器分数（S7 的第二、三路）：Marqo 384 px 与 Falconsai 224 px 导出成 ONNX，预处理同离线实验，导出脚本 [`memories_nsfw_export.py`](../../ai/eval/memories_nsfw_export.py) 逐张核对 ONNX 与 PyTorch 的输出；
+  - 每张人脸的眨眼系数（S4）：MediaPipe 人脸关键点模型在人脸框外扩 25% 的裁图上给出 eyeBlinkLeft、eyeBlinkRight，取较小的那个。离线实验只定了口径，这里是第一次实现，阈值 0.5 还没在家庭照片上核对。
+  - 清晰度和曝光只用 NumPy 和 Pillow，Worker 单元以 `--signals` 打开；两个分类器和关键点模型各自可缺，缺的项是 null。测试核对 Worker 的清晰度、曝光与离线实验逐项相等。
+  - 信号模型换了（随 release），所有照片按新模型重算，旧行留到新行写入。人物库没开的图库没有人脸框，也就没有眨眼系数。
 - 连拍堆（S2）不是单张照片的属性，在每天那一遍里按时间和向量现算（见下节）。
 - 新增的两个分类器和人脸关键点模型都要进模型清单，`memoryBytes` 写进清单，由门控在加载前核对（[资源策略](photo-objects.md#资源策略)）。三个模型的许可都只记录过，见“隐私与合规”。
 

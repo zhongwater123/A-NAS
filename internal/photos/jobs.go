@@ -355,6 +355,9 @@ ON CONFLICT(object_id, derivation) DO UPDATE SET width = excluded.width, height 
 		if err := s.enqueueDetection(ctx, tx, job.objectID); err != nil {
 			return err
 		}
+		if err := s.enqueueSignals(ctx, tx, job.objectID); err != nil {
+			return err
+		}
 		return s.enqueueFaces(ctx, tx, job.objectID)
 	}); err != nil {
 		return err

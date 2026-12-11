@@ -138,3 +138,13 @@ WHERE a.id = ? AND p.derivation = ?`, assetID, s.memories.Version).Scan(&model, 
 	}
 	return model, values, err == nil, err
 }
+
+// PixelSignals is what the Catalog holds of an asset's Worker signals.
+func (s *Service) PixelSignals(ctx context.Context, assetID string) (model, values string, ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT p.model, p."values" FROM photo_signals p JOIN assets a ON a.object_id = p.object_id
+WHERE a.id = ? AND p.derivation = ?`, assetID, signalsDerivation).Scan(&model, &values)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	return model, values, err == nil, err
+}

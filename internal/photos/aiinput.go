@@ -40,14 +40,15 @@ func (input *detectionInput) jobs() []claimedJob {
 }
 
 // wantedScans says which background jobs the Worker's models can serve.
-type wantedScans struct{ detecting, facing, petting bool }
+type wantedScans struct{ detecting, facing, petting, signalling bool }
 
 func (w wantedScans) derivations() []string {
 	var derivations []string
 	for _, wanted := range []struct {
 		on         bool
 		derivation string
-	}{{w.detecting, detectionDerivation}, {w.facing, facesDerivation}, {w.petting, petsDerivation}} {
+	}{{w.detecting, detectionDerivation}, {w.facing, facesDerivation}, {w.petting, petsDerivation},
+		{w.signalling, signalsDerivation}} {
 		if wanted.on {
 			derivations = append(derivations, wanted.derivation)
 		}
@@ -64,7 +65,13 @@ func (s *Service) claimDetection(ctx context.Context, wanted wantedScans) (*dete
 	var job claimedJob
 	err := sql.ErrNoRows
 	for _, derivation := range derivations {
-		if job, err = s.claimJob(ctx, derivation); !errors.Is(err, sql.ErrNoRows) {
+		ready := "TRUE"
+		if derivation == signalsDerivation {
+			// Claimed alone, signals wait for the object's face scan; claimed
+			// with it below, they read this round's faces.
+			ready = signalsReady
+		}
+		if job, err = s.claimJobWhere(ctx, derivation, "", "j.not_before, j.object_id", ready); !errors.Is(err, sql.ErrNoRows) {
 			break
 		}
 	}

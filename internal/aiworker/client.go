@@ -50,9 +50,13 @@ const (
 	// Offsets, Groups and Duration lay them out; the prompt and schema are
 	// the Worker's, named by the answer's Template. Hanging up cancels it.
 	OpDescribeFrames = "describe_frames"
+	// OpPhotoSignals computes the memories' signals of an image, with Faces,
+	// its stored face boxes (docs/architecture/photo-memories.md#回忆信号).
+	// Hanging up cancels it.
+	OpPhotoSignals = "photo_signals"
 	// OpRelease frees memory: What is "detector" to drop the background
-	// models (the detector, the face models, the animal model and the text
-	// reader), or "all" for the Worker to exit after answering.
+	// models (the detector, the face models, the animal model, the text
+	// reader and the memories' signal models), or "all" for the Worker to exit after answering.
 	OpRelease = "release"
 )
 
@@ -98,6 +102,8 @@ type Request struct {
 	Offsets  []float64 `json:"offsets,omitempty"`
 	Groups   []int     `json:"groups,omitempty"`
 	Duration float64   `json:"duration,omitempty"`
+	// Faces are photo_signals' face boxes, [x0, y0, x1, y1] as fractions.
+	Faces [][4]float64 `json:"faces,omitempty"`
 }
 
 type Response struct {
@@ -123,6 +129,10 @@ type Response struct {
 	// holds while it reads, in answer to info.
 	OCRModel       string `json:"ocrModel,omitempty"`
 	OCRMemoryBytes uint64 `json:"ocrMemoryBytes,omitempty"`
+	// SignalsModel names the memories' signals, in answer to info.
+	SignalsModel string `json:"signalsModel,omitempty"`
+	// Signals answer photo_signals.
+	Signals *photos.PixelSignals `json:"signals,omitempty"`
 	// Reading answers read_text.
 	Reading *WireReading `json:"reading,omitempty"`
 	// Vectors answer embed_animals, one per box, each as Vector is.
@@ -195,6 +205,7 @@ var (
 	_ photos.AnimalEmbedder = Client{}
 	_ photos.TextReader     = Client{}
 	_ photos.CardDescriber  = Client{}
+	_ photos.PhotoSignaler  = Client{}
 )
 
 func (c Client) Info(ctx context.Context) (photos.EmbedderInfo, error) {
@@ -207,7 +218,26 @@ func (c Client) Info(ctx context.Context) (photos.EmbedderInfo, error) {
 	}
 	return photos.EmbedderInfo{Model: response.Model, Dimensions: response.Dimensions, Detector: response.Detector,
 		Faces: response.FaceModel, Animals: response.AnimalModel, MemoryBytes: response.MemoryBytes,
-		OCR: response.OCRModel, OCRMemoryBytes: response.OCRMemoryBytes}, nil
+		OCR: response.OCRModel, OCRMemoryBytes: response.OCRMemoryBytes, Signals: response.SignalsModel}, nil
+}
+
+// PhotoSignals computes the memories' signals of an upright image whose
+// stored face boxes are faces.
+func (c Client) PhotoSignals(ctx context.Context, image *os.File, faces [][4]float32) (string, photos.PixelSignals, error) {
+	request := Request{Op: OpPhotoSignals, Faces: make([][4]float64, len(faces))}
+	for i, box := range faces {
+		for j, value := range box {
+			request.Faces[i][j] = float64(value)
+		}
+	}
+	response, err := c.call(ctx, request, image)
+	if err != nil {
+		return "", photos.PixelSignals{}, err
+	}
+	if response.Model == "" || response.Signals == nil || !response.Signals.Valid(len(faces)) {
+		return "", photos.PixelSignals{}, errors.New("AI worker returned malformed memory signals")
+	}
+	return response.Model, *response.Signals, nil
 }
 
 // ReadText reads an upright image's whole text, or with schema, its fields.

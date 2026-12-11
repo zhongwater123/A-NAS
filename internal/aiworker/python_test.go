@@ -46,7 +46,8 @@ func TestPythonWorkerSpeaksTheProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker := exec.Command("sh", "-c", `export LISTEN_PID=$$; exec "$0" "$@"`, python, "-m", "anas_ai.worker",
-		"--fake", "--fake-detector", "--fake-faces", "--fake-animals", "--fake-reader", "--idle-seconds", "60")
+		"--fake", "--fake-detector", "--fake-faces", "--fake-animals", "--fake-reader", "--fake-signals",
+		"--idle-seconds", "60")
 	worker.Dir = filepath.Join("..", "..", "ai")
 	worker.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1", "LISTEN_FDS=1")
 	worker.ExtraFiles = []*os.File{inherited}
@@ -68,7 +69,7 @@ func TestPythonWorkerSpeaksTheProtocol(t *testing.T) {
 	defer cancel()
 	info, err := client.Info(starting)
 	if err != nil || info.Model != "fake-sha256-768" || info.Dimensions != 768 || info.Detector != "fake-detector-sha256" ||
-		info.Faces != "fake-faces-sha256" || info.Animals != "fake-animals-sha256" {
+		info.Faces != "fake-faces-sha256" || info.Animals != "fake-animals-sha256" || info.Signals != "fake-signals-sha256" {
 		t.Fatalf("Info() = %+v, %v", info, err)
 	}
 	open := func(content string) *os.File {
@@ -156,6 +157,17 @@ func TestPythonWorkerSpeaksTheProtocol(t *testing.T) {
 	model, vectors, err := client.EmbedAnimals(context.Background(), open("photo 1"), [][4]float32{{0.1, 0.2, 0.5, 0.9}, {0.5, 0, 1, 0.5}})
 	if err != nil || model != "fake-animals-sha256" || len(vectors) != 2 || len(vectors[1]) != 64 || !unit(vectors[1]) {
 		t.Fatalf("EmbedAnimals() = %q, %d vectors, %v", model, len(vectors), err)
+	}
+
+	// The memories' signals: one blink per face box sent, nulls where nothing was computed.
+	model, signals, err := client.PhotoSignals(context.Background(), open("photo 1"), [][4]float32{{0.1, 0.1, 0.4, 0.5}, {0.5, 0.2, 0.9, 0.7}})
+	if err != nil || model != "fake-signals-sha256" || len(signals.Blink) != 2 || signals.SharpnessFace == nil ||
+		len(signals.PHash) != 16 || signals.NSFW["fake-nsfw"] == 0 {
+		t.Fatalf("PhotoSignals(two faces) = %q, %+v, %v", model, signals, err)
+	}
+	if _, again, err := client.PhotoSignals(context.Background(), open("photo 1"), nil); err != nil ||
+		again.SharpnessFace != nil || len(again.Blink) != 0 || again.PHash != signals.PHash {
+		t.Fatalf("PhotoSignals(no faces) = %+v, %v; want the same hash, no face values", again, err)
 	}
 
 	// A card's key frames travel one descriptor each, up to 20 in a message.

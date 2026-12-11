@@ -5,9 +5,11 @@
         [--animal-embedder FILE --animal-embedder-manifest FILE]
         [--ocr-server FILE --ocr-runtime-manifest FILE --ocr-model FILE --ocr-model-manifest FILE
          --ocr-mmproj FILE --ocr-mmproj-manifest FILE]
-        [--aesthetic-scorer DIR --aesthetic-scorer-manifest FILE] [--socket PATH]
+        [--aesthetic-scorer DIR --aesthetic-scorer-manifest FILE]
+        [--signals] [--nsfw-classifier FILE --nsfw-classifier-manifest FILE]...
+        [--face-landmarker FILE --face-landmarker-manifest FILE] [--socket PATH]
     python3 -m anas_ai.worker --fake [--fake-detector] [--fake-faces] [--fake-animals] [--fake-reader]
-        [--fake-scorer] [--socket PATH]
+        [--fake-scorer] [--fake-signals] [--socket PATH]
 
 Under systemd socket activation the listener arrives as descriptor 3 and
 --socket is not needed. The Worker serves one connection at a time and exits
@@ -16,7 +18,8 @@ the models' memory; systemd starts it again on the next connection.
 
 The image vector model is needed for search, so without it the Worker answers
 "unavailable" to everything. The object detector, the face models, the animal
-model, the text reader and the aesthetic scorer only serve background work:
+model, the text reader, the aesthetic scorer and the memories' signals only
+serve background work:
 without one, only its operation is unavailable. The text reader runs
 llama-server as a child, which release and the Worker's exit stop.
 """
@@ -33,7 +36,7 @@ import socket
 import sys
 import threading
 
-from anas_ai import describe, protocol, providers
+from anas_ai import describe, protocol, providers, signals as memory_signals
 
 IDLE_SECONDS = 600
 # The photo service sends thumbnails and a 1600 px detector input; anything
@@ -88,7 +91,7 @@ def started_memory():
 
 
 def serve(listener, provider, unavailable_reason=None, idle_seconds=IDLE_SECONDS, detector=None, faces=None,
-          animals=None, started=0, reader=None, scorer=None):
+          animals=None, started=0, reader=None, scorer=None, signals=None):
     """Answers connections until none arrives for idle_seconds or one asks it to release everything.
 
     started is what the Worker held before serving, which info adds to its models' memory.
@@ -98,6 +101,7 @@ def serve(listener, provider, unavailable_reason=None, idle_seconds=IDLE_SECONDS
     animals = animals or Detector(reason="no animal model")
     reader = reader or Detector(reason="no text reader")
     scorer = scorer or Detector(reason="no aesthetic scorer")
+    signals = signals or Detector(reason="no memory signals")
     listener.settimeout(idle_seconds)
     while True:
         try:
@@ -107,13 +111,13 @@ def serve(listener, provider, unavailable_reason=None, idle_seconds=IDLE_SECONDS
             return
         with conn:
             conn.settimeout(None)
-            if handle(conn, provider, unavailable_reason, detector, faces, animals, started, reader, scorer):
+            if handle(conn, provider, unavailable_reason, detector, faces, animals, started, reader, scorer, signals):
                 log.info("released everything; exiting")
                 return
 
 
 def handle(conn, provider, unavailable_reason, detector, faces=None, animals=None, started=0, reader=None,
-           scorer=None):
+           scorer=None, signals=None):
     """Answers one request; returns whether the Worker should exit."""
     try:
         request, fds = protocol.read_request(conn, protocol.MAX_FDS)
@@ -126,7 +130,7 @@ def handle(conn, provider, unavailable_reason, detector, faces=None, animals=Non
         return False
     try:
         response = respond(request, fds, provider, unavailable_reason, detector, conn, faces, animals, started, reader,
-                           scorer)
+                           scorer, signals)
     finally:
         for fd in fds:
             os.close(fd)
@@ -140,17 +144,18 @@ def handle(conn, provider, unavailable_reason, detector, faces=None, animals=Non
 
 
 def respond(request, fds, provider, unavailable_reason, detector, conn=None, faces=None, animals=None, started=0,
-            reader=None, scorer=None):
+            reader=None, scorer=None, signals=None):
     """The response to request, or None when the caller hung up before it was ready."""
     faces = faces or Detector(reason="no face models")
     animals = animals or Detector(reason="no animal model")
     reader = reader or Detector(reason="no text reader")
     scorer = scorer or Detector(reason="no aesthetic scorer")
+    signals = signals or Detector(reason="no memory signals")
     if unavailable_reason is not None:
         return protocol.failure(protocol.CODE_UNAVAILABLE, unavailable_reason)
     op = request.get("op")
     if op == protocol.OP_INFO:
-        models = (provider, detector.provider, faces.provider, animals.provider)
+        models = (provider, detector.provider, faces.provider, animals.provider, signals.provider)
         memory = started + sum(getattr(model, "memory", 0) for model in models if model is not None)
         fields = {"model": provider.model, "dimensions": provider.dimensions, "memoryBytes": memory}
         if detector.provider is not None:
@@ -159,6 +164,8 @@ def respond(request, fds, provider, unavailable_reason, detector, conn=None, fac
             fields["faceModel"] = faces.provider.model
         if animals.provider is not None:
             fields["animalModel"] = animals.provider.model
+        if signals.provider is not None:
+            fields["signalsModel"] = signals.provider.model
         if reader.provider is not None:
             # Reading text is a phase of its own, after the other models are
             # released, so its memory is not added to theirs
@@ -200,6 +207,14 @@ def respond(request, fds, provider, unavailable_reason, detector, conn=None, fac
             return protocol.failure(protocol.CODE_INVALID_INPUT, "embed_animals needs one image descriptor and "
                                     f"1 to {providers.MAX_ANIMALS} boxes of fractions")
         return detected(Boxed(animals.provider, boxes), fds[0], conn, "vectors")
+    if op == protocol.OP_PHOTO_SIGNALS:
+        if signals.provider is None:
+            return protocol.failure(protocol.CODE_UNAVAILABLE, signals.reason)
+        faces_boxes = request.get("faces", [])
+        if len(fds) != 1 or not memory_signals.valid_faces(faces_boxes):
+            return protocol.failure(protocol.CODE_INVALID_INPUT, "photo_signals needs one image descriptor and at most "
+                                    f"{memory_signals.MAX_SIGNAL_FACES} face boxes of fractions")
+        return detected(Signalling(signals.provider, faces_boxes), fds[0], conn, "signals")
     if op == protocol.OP_READ_TEXT:
         if reader.provider is None:
             return protocol.failure(protocol.CODE_UNAVAILABLE, reader.reason)
@@ -237,7 +252,7 @@ def respond(request, fds, provider, unavailable_reason, detector, conn=None, fac
         what = request.get("what")
         if what not in ("detector", "all"):
             return protocol.failure(protocol.CODE_INVALID_INPUT, 'release needs "what": "detector" or "all"')
-        for background in (detector, faces, animals, reader, scorer):
+        for background in (detector, faces, animals, reader, scorer, signals):
             if background.provider is not None:
                 background.provider.release()
         return protocol.ok()
@@ -317,6 +332,20 @@ class Scoring:
 
     def detect(self, data, run):
         return self.provider.score(data, run)
+
+
+class Signalling:
+    """The memories' signals bound to one request's face boxes, run the way detections run."""
+
+    def __init__(self, provider, faces):
+        self.provider, self.faces = provider, faces
+        self.model = provider.model
+
+    def run_options(self):
+        return self.provider.run_options()
+
+    def detect(self, data, run):
+        return self.provider.signals(data, self.faces, run)
 
 
 class Describing:
@@ -411,6 +440,32 @@ def read_limited(fd, limit):
         chunks.append(chunk)
 
 
+def load_signals(args):
+    """The memories' signals with the classifiers and landmarker given; one that
+    cannot load is left out and logged, the pixel signals stay."""
+    if len(args.nsfw_classifier) != len(args.nsfw_classifier_manifest):
+        raise SystemExit("give each --nsfw-classifier its --nsfw-classifier-manifest")
+    try:
+        import numpy  # noqa: F401
+        import PIL  # noqa: F401
+    except ImportError as error:
+        log.error("memory signals unavailable: %s", error)
+        return Detector(reason=f"the AI runtime cannot load {error.name}")
+    classifiers = []
+    for path, manifest in zip(args.nsfw_classifier, args.nsfw_classifier_manifest, strict=True):
+        try:
+            classifiers.append(memory_signals.NsfwClassifier(path, manifest, args.threads))
+        except providers.Unavailable as error:
+            log.error("nudity classifier %s unavailable: %s", path, error)
+    landmarker = None
+    if args.face_landmarker and args.face_landmarker_manifest:
+        try:
+            landmarker = memory_signals.BlinkLandmarker(args.face_landmarker, args.face_landmarker_manifest)
+        except providers.Unavailable as error:
+            log.error("face landmarker unavailable: %s", error)
+    return Detector(memory_signals.SignalsProvider(classifiers, landmarker))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--socket", help="listen here when not socket-activated")
@@ -434,6 +489,11 @@ def main(argv=None):
     parser.add_argument("--ocr-mmproj-manifest", help="its manifest")
     parser.add_argument("--aesthetic-scorer", help="the aesthetic scorer's bundle, a directory with its MANIFEST.json")
     parser.add_argument("--aesthetic-scorer-manifest", help="the manifest that pins the bundle's MANIFEST.json")
+    parser.add_argument("--signals", action="store_true", help="compute the memories' signals (NumPy and Pillow)")
+    parser.add_argument("--nsfw-classifier", action="append", default=[], help="a nudity classifier's .onnx file")
+    parser.add_argument("--nsfw-classifier-manifest", action="append", default=[], help="its manifest, in order")
+    parser.add_argument("--face-landmarker", help="MediaPipe's face_landmarker.task, for eye blinks")
+    parser.add_argument("--face-landmarker-manifest", help="its manifest")
     parser.add_argument("--threads", type=int, help="detector threads (default: the cores less the reserve)")
     parser.add_argument("--fake", action="store_true", help="serve deterministic fake vectors")
     parser.add_argument("--fake-detector", action="store_true", help="serve deterministic fake boxes")
@@ -441,6 +501,7 @@ def main(argv=None):
     parser.add_argument("--fake-animals", action="store_true", help="serve deterministic fake animal vectors")
     parser.add_argument("--fake-reader", action="store_true", help="serve deterministic fake readings")
     parser.add_argument("--fake-scorer", action="store_true", help="serve deterministic fake aesthetic scores")
+    parser.add_argument("--fake-signals", action="store_true", help="serve deterministic fake memory signals")
     parser.add_argument("--idle-seconds", type=int, default=IDLE_SECONDS)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
@@ -510,6 +571,11 @@ def main(argv=None):
         except providers.Unavailable as error:
             scorer = Detector(reason=str(error))
             log.error("aesthetic scorer unavailable: %s", error)
+    signals = Detector(reason="no memory signals")
+    if args.fake_signals:
+        signals = Detector(memory_signals.FakeSignals())
+    elif args.signals:
+        signals = load_signals(args)
     if provider is not None:
         log.info("serving %s (%d dimensions)", provider.model, provider.dimensions)
     if detector.provider is not None:
@@ -522,6 +588,8 @@ def main(argv=None):
         log.info("reading text with %s", reader.provider.model)
     if scorer.provider is not None:
         log.info("scoring photos with %s", scorer.provider.model)
+    if signals.provider is not None:
+        log.info("computing memory signals with %s", signals.provider.model)
     started = started_memory()
     log.info("started with %d MiB", started >> 20)
     # systemd stops the Worker with SIGTERM, and so may whatever else runs it;
@@ -530,7 +598,8 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with listening_socket(args.socket) as listener:
         try:
-            serve(listener, provider, reason, args.idle_seconds, detector, faces, animals, started, reader, scorer)
+            serve(listener, provider, reason, args.idle_seconds, detector, faces, animals, started, reader, scorer,
+                  signals)
         except SystemExit:
             pass
         finally:
