@@ -52,7 +52,8 @@ func (c *conn) VenusEventCount(ctx context.Context, owner, project string) (int,
 // requestKey for project, received at received.
 func (tx *Tx) AddVenusEvent(ctx context.Context, owner, project, requestKey string, position int, event VenusEvent, received time.Time) error {
 	_, err := tx.tx.ExecContext(ctx, `INSERT INTO venus_events(owner_user_id, project_id, request_key, position, name, at,
-		data_json, received_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		data_json, received_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(owner_user_id, project_id, request_key, position) DO NOTHING`,
 		owner, project, requestKey, position, event.Name, sqlitedb.FormatTime(event.At), event.Data,
 		sqlitedb.FormatTime(received))
 	return err

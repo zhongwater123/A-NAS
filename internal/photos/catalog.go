@@ -734,10 +734,19 @@ func migrate(ctx context.Context, db *sql.DB) error {
 func alignVenusReceiptSteps(ctx context.Context, db *sql.DB, version int) error {
 	location, uploads, receipts := migrations[24], migrations[25], migrations[26]
 	return sqlitedb.WithTx(ctx, db, func(tx *sql.Tx) error {
-		var preview bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM schema_downgrades WHERE version = 25 AND statements = ?)`, uploads.Down).Scan(&preview); err != nil || !preview {
+		var step25 string
+		err := tx.QueryRowContext(ctx, "SELECT statements FROM schema_downgrades WHERE version = 25").Scan(&step25)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return err
+		}
+		if version == 25 && step25 == "DROP TABLE video_card_description_calls" {
+			return errors.New("the first Venus measurement preview requires its prior catalog backup or a fresh test volume")
+		}
+		if step25 != uploads.Down {
+			return nil
 		}
 		if version == 26 {
 			moved, err := tx.ExecContext(ctx, "UPDATE schema_downgrades SET version = 27 WHERE version = 26 AND statements = ?", receipts.Down)
@@ -757,7 +766,7 @@ func alignVenusReceiptSteps(ctx context.Context, db *sql.DB, version int) error 
 		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_downgrades(version, statements) VALUES (25, ?)", location.Down); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", version+1))
+		_, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", version+1))
 		return err
 	})
 }

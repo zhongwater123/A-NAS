@@ -453,7 +453,7 @@ export function createLocalImport({
   }
 
   // makeProject makes the project of the start page's list (下一步).
-  async function makeProject(): Promise<Project> {
+  async function makeProject(retryDraftConflict = true): Promise<Project> {
     const makingVersion = panelVersion;
     const draft = entries.filter((e) => !e.projectId);
     if (draft.length === 0) throw new Error("no files to make a project of");
@@ -472,6 +472,7 @@ export function createLocalImport({
         project = await api.create(attempt.files, attempt.id, attempt.key);
         if (pendingCreate === attempt) pendingCreate = undefined;
       } catch (error) {
+        const rejectedCurrent = pendingCreate === attempt;
         // A lost response may have committed the work. Keep the same id,
         // key and original file snapshot when 下一步 is tried again.
         if (
@@ -481,9 +482,19 @@ export function createLocalImport({
           error.status !== 408 &&
           error.status !== 429
         ) {
-          if (pendingCreate === attempt) pendingCreate = undefined;
+          if (rejectedCurrent) pendingCreate = undefined;
         }
         if (makingVersion !== panelVersion) throw new ListEmptied();
+        if (
+          retryDraftConflict &&
+          rejectedCurrent &&
+          error instanceof APIError &&
+          error.status === 409 &&
+          error.code === "conflict"
+        ) {
+          telemetry?.replaceDraft(attempt.id);
+          return makeProject(false);
+        }
         throw error;
       }
     } else {

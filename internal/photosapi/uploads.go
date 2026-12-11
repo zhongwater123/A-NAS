@@ -19,6 +19,9 @@ import (
 // transfer center's /api/v1/uploads does, into the photo library.
 const UploadsPath = PathPrefix + "/uploads"
 
+// VenusProjectUploadMetadata is the tus metadata key that scopes a receipt to a work.
+const VenusProjectUploadMetadata = "venusProject"
+
 func (h *handler) uploadRoutes() {
 	// The configuration is fixed here; tusd refuses only a malformed one.
 	uploads, err := tusupload.New(tusupload.Config{
@@ -112,7 +115,7 @@ func (s uploadStore) NewUpload(ctx context.Context, info tusd.FileInfo) (tusd.Up
 	modified, _ := strconv.ParseInt(meta["lastModified"], 10, 64)
 	id, err := s.service.BeginUpload(ctx, principal, photos.UploadRequest{
 		LibraryID: meta["libraryId"], DirectoryID: meta["directoryId"], Name: meta["filename"],
-		Size: info.Size, ModifiedMS: modified, Reuse: meta["reuse"] == "true", VenusProjectID: meta["venusProject"],
+		Size: info.Size, ModifiedMS: modified, Reuse: meta["reuse"] == "true", VenusProjectID: meta[VenusProjectUploadMetadata],
 	})
 	if err != nil {
 		return nil, s.failure(ctx, err)

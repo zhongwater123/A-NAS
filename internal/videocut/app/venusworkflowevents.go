@@ -93,7 +93,8 @@ func (s *Store) recordVenusUploadChange(ctx context.Context, tx *db.Tx, project 
 		}
 	}
 	if before == domain.VenusUploading && state == domain.VenusUploadInterrupted {
-		return s.recordUploadInterruption(ctx, tx, project.row.ID, "interrupted")
+		// This path is a file arriving after the attempt's report deadline.
+		return s.recordUploadInterruption(ctx, tx, project.row.ID, "lease_expired")
 	}
 	if isVenusAnalysisState(state) && (before == domain.VenusUploading || before == domain.VenusUploadInterrupted || before == domain.VenusPending) {
 		return s.recordUploadEnd(ctx, tx, project.row, project.files, "upload.done", "")

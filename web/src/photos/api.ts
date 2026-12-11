@@ -207,6 +207,7 @@ export function uploadPhoto(
 // returns a photo or video of the library with the same bytes instead of
 // adding a duplicate.
 export const photoUploadEndpoint = "/api/v1/photos/uploads";
+const venusProjectUploadMetadata = "venusProject";
 export const photoDestination = (
   libraryId: string,
   options: { directoryId?: string; reuse?: boolean; venusProject?: string } = {},
@@ -216,7 +217,7 @@ export const photoDestination = (
     libraryId,
     directoryId: options.directoryId ?? "",
     reuse: String(Boolean(options.reuse)),
-    ...(options.venusProject && { venusProject: options.venusProject }),
+    ...(options.venusProject && { [venusProjectUploadMetadata]: options.venusProject }),
   },
 });
 export const getPhotoUpload = (uploadId: string, signal?: AbortSignal) =>

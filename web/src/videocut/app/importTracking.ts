@@ -98,6 +98,12 @@ export function createImportTracking(
       if (draft?.id === expected) draft = undefined;
     },
 
+    replaceDraft(expected: string) {
+      if (draft?.id === expected && draft.session === currentSessionEpoch()) {
+        draft = { ...draft, id: "import:" + requestKey() };
+      }
+    },
+
     result(id: number, duration: number, failed: boolean) {
       end(id, duration, failed, false);
     },
