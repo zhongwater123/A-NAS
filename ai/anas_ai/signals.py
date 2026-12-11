@@ -292,7 +292,13 @@ class SignalsProvider:
         self.model = "+".join(parts)
 
     def run_options(self):
-        return providers.RunHandle()
+        """ONNX Runtime's RunOptions when a classifier runs (its session.run
+        takes them, and terminate stops it), a RunHandle otherwise."""
+        if not self.classifiers:
+            return providers.RunHandle()
+        import onnxruntime
+
+        return onnxruntime.RunOptions()
 
     def signals(self, data, faces, run):
         if not data:

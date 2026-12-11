@@ -1,0 +1,11 @@
+{
+  "name": "mediapipe-face-landmarker",
+  "kind": "face-landmarker",
+  "source": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+  "file": "face_landmarker.task",
+  "sizeBytes": 3758596,
+  "memoryBytes": 100663296,
+  "memoryNote": "Measured in the Worker's runtime (anas-ai-dev:trixie, ONNX Runtime 1.31.0, MediaPipe 1.1.0), one fresh container per run, model file in the page cache: the cgroup's peak over three 1600 x 1200 photos, less the pixel signals' own peak (about 68 MB), rounds 2 and 3 (development machine, 6 threads). To be measured again on the NAS. Result: about 84 MB; the photos had no faces, so the landmark graph ran on empty crops, plus about 5%, rounded up to 16 MiB.",
+  "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+  "license": "Apache-2.0 (MediaPipe's model card for the Face Landmarker)."
+}

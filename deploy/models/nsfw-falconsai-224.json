@@ -1,0 +1,20 @@
+{
+  "name": "nsfw-falconsai-224",
+  "kind": "nsfw-classifier",
+  "source": "https://huggingface.co/Falconsai/nsfw_image_detection",
+  "file": "nsfw-falconsai-224.onnx",
+  "sizeBytes": 343310137,
+  "memoryBytes": 570425344,
+  "memoryNote": "Measured in the Worker's runtime (anas-ai-dev:trixie, ONNX Runtime 1.31.0), one fresh container per run, model file in the page cache: the cgroup's peak over three 1600 x 1200 photos, less the pixel signals' own peak (about 68 MB), rounds 2 and 3 (development machine, 6 threads). To be measured again on the NAS. Result: about 536 MB, plus about 5%, rounded up to 16 MiB.",
+  "sha256": "53d1fda0af90cc03afdc590d4a19979388b511a36758ac77ac60879476b23f51",
+  "weights": "model.safetensors",
+  "weightsSha256": "97b2ce64ec146884b37f98ee7944ca4891aa72f6827dc0cb10684a1cbecd5830",
+  "export": "Exported to ONNX (opset 17) by ai/eval/memories_nsfw_export.py, which checks the ONNX model's P(nsfw) with the Worker's preprocessing against the PyTorch model's with the offline experiment's (docs/architecture/photo-memories.md#回忆信号). transformers ViTForImageClassification, labels [normal, nsfw].",
+  "nsfw": {
+    "size": 224,
+    "index": 1,
+    "resample": "bilinear",
+    "crop": false
+  },
+  "license": "Apache-2.0 (the model card)."
+}

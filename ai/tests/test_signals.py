@@ -89,5 +89,25 @@ class PixelSignalsTest(unittest.TestCase):
             provider.signals(b"not an image", [], provider.run_options())
 
 
+    def test_classifiers_get_onnx_runtime_run_options(self):
+        # session.run refuses anything but RunOptions (the real models showed it).
+        try:
+            import onnxruntime
+        except ImportError:
+            self.skipTest("no ONNX Runtime")
+
+        class Classifier:
+            name, model, memory = "stub", "stub@0", 0
+
+            def score(self, data, run):
+                if not isinstance(run, onnxruntime.RunOptions):
+                    raise TypeError(type(run))
+                return 0.25
+
+        provider = signals.SignalsProvider([Classifier()])
+        found = provider.signals(self.image(), [], provider.run_options())
+        self.assertEqual(found["nsfw"], {"stub": 0.25})
+
+
 if __name__ == "__main__":
     unittest.main()

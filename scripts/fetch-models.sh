@@ -22,7 +22,8 @@
 # ~/A-NAS-models on macOS. Without MANIFEST, fetch all except the internal evaluation scorer,
 # which takes its manifest given explicitly, and the montage center's music models (allin1,
 # htdemucs), which are not in the repository while their licence is pending: they come from
-# Hugging Face (docs/runbooks/enable-montage-music.md). Both forms need jq and gh signed in to an account that can read
+# Hugging Face (docs/runbooks/enable-montage-music.md), and the memories' signal models, not
+# published yet. Both forms need jq and gh signed in to an account that can read
 # (for --publish, write) the repository; ANAS_ASSETS_REPO names another one.
 set -euo pipefail
 
@@ -47,6 +48,9 @@ if [[ $# -eq 0 ]]; then
   for manifest in "$repo"/deploy/models/*.json; do
     case ${manifest##*/} in
       qwen35-4b-aesthetic-scorer.json | allin1-harmonix-all.json | htdemucs.json) ;;
+      # The memories' signal models: not in the repository until they are
+      # published with the release that ships them (docs/architecture/photo-memories.md).
+      nsfw-marqo-384.json | nsfw-falconsai-224.json | mediapipe-face-landmarker.json) ;;
       *) set -- "$@" "$manifest" ;;
     esac
   done
@@ -65,6 +69,8 @@ layout() {
     qwen35-4b-aesthetic-scorer) echo aesthetic/qwen35-4b-aesthetic-scorer ;;
     allin1-harmonix-all) echo montage-music/allin1 ;;
     htdemucs) echo montage-music/htdemucs ;;
+    nsfw-marqo-384 | nsfw-falconsai-224) echo memories/nsfw ;;
+    mediapipe-face-landmarker) echo memories/face-landmarker ;;
     *) return 1 ;;
   esac
 }

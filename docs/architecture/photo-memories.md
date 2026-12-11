@@ -70,6 +70,7 @@ photo_signals(object_id, derivation, model, values, created_at)
   - 构图哈希：64 位 pHash，算法同 imagehash；
   - 敏感画面的两个分类器分数（S7 的第二、三路）：Marqo 384 px 与 Falconsai 224 px 导出成 ONNX，预处理同离线实验，导出脚本 [`memories_nsfw_export.py`](../../ai/eval/memories_nsfw_export.py) 逐张核对 ONNX 与 PyTorch 的输出；
   - 每张人脸的眨眼系数（S4）：MediaPipe 人脸关键点模型在人脸框外扩 25% 的裁图上给出 eyeBlinkLeft、eyeBlinkRight，取较小的那个。离线实验只定了口径，这里是第一次实现，阈值 0.5 还没在家庭照片上核对。
+  - 模型清单：[`nsfw-marqo-384`](../../deploy/models/nsfw-marqo-384.json)、[`nsfw-falconsai-224`](../../deploy/models/nsfw-falconsai-224.json)、[`mediapipe-face-landmarker`](../../deploy/models/mediapipe-face-landmarker.json)。导出后 ONNX 与 PyTorch 的 P(nsfw) 最大相差 4×10⁻⁷。在 Worker 的运行环境里实测，每张照片的内存峰值增量：Marqo 约 84 MB，Falconsai 约 536 MB，关键点模型约 84 MB；清单各加约 5% 后取整到 16 MiB。关键点模型是在没有人脸的图上测的，真实人脸上的眨眼系数还没核对。三个文件还没传到模型仓库，随第 12 步的 release 发布；在那之前 `fetch-models.sh` 默认不取它们，Worker 单元也不加载。
   - 清晰度和曝光只用 NumPy 和 Pillow，Worker 单元以 `--signals` 打开；两个分类器和关键点模型各自可缺，缺的项是 null。测试核对 Worker 的清晰度、曝光与离线实验逐项相等。
   - 信号模型换了（随 release），所有照片按新模型重算，旧行留到新行写入。人物库没开的图库没有人脸框，也就没有眨眼系数。
 - 连拍堆（S2）不是单张照片的属性，在每天那一遍里按时间和向量现算（见下节）。

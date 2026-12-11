@@ -1,0 +1,20 @@
+{
+  "name": "nsfw-marqo-384",
+  "kind": "nsfw-classifier",
+  "source": "https://huggingface.co/Marqo/nsfw-image-detection-384",
+  "file": "nsfw-marqo-384.onnx",
+  "sizeBytes": 22503374,
+  "memoryBytes": 100663296,
+  "memoryNote": "Measured in the Worker's runtime (anas-ai-dev:trixie, ONNX Runtime 1.31.0), one fresh container per run, model file in the page cache: the cgroup's peak over three 1600 x 1200 photos, less the pixel signals' own peak (about 68 MB), rounds 2 and 3 (development machine, 6 threads). To be measured again on the NAS. Result: about 84 MB, plus about 5%, rounded up to 16 MiB.",
+  "sha256": "c898a2519eb9521f4e6b0da60ada6e0562084d447d1faffd765db5ed9dd57361",
+  "weights": "model.safetensors",
+  "weightsSha256": "6bf2e0f64a1d20169736c2836e3a787b12379fdc08ba87f7d94a7a3d58eeefce",
+  "export": "Exported to ONNX (opset 17) by ai/eval/memories_nsfw_export.py, which checks the ONNX model's P(nsfw) with the Worker's preprocessing against the PyTorch model's with the offline experiment's (docs/architecture/photo-memories.md#回忆信号). timm vit_tiny_patch16_384, labels [NSFW, SFW].",
+  "nsfw": {
+    "size": 384,
+    "index": 0,
+    "resample": "bicubic",
+    "crop": true
+  },
+  "license": "Apache-2.0 (the model card)."
+}
