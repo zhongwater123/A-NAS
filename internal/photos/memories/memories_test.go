@@ -84,9 +84,9 @@ func TestBlocked(t *testing.T) {
 		document, nudity *float64
 		want             string
 	}{
-		{ptr(0.72), ptr(0.1), GroupDocument},
-		{ptr(0.9), ptr(0.6723), GroupNudity},
-		{ptr(0.71), ptr(0.67), ""},
+		{new(0.72), new(0.1), GroupDocument},
+		{new(0.9), new(0.6723), GroupNudity},
+		{new(0.71), new(0.67), ""},
 		{nil, nil, ""},
 	} {
 		if got := s.Blocked(Values{Document: tc.document, Nudity: tc.nudity}); got != tc.want {

@@ -86,10 +86,8 @@ func Parse(data []byte) (Signals, error) {
 		if len(phrases) == 0 {
 			return Signals{}, fmt.Errorf("memories signals: group %q has no phrases", group)
 		}
-		for _, phrase := range phrases {
-			if phrase == "" {
-				return Signals{}, fmt.Errorf("memories signals: group %q has an empty phrase", group)
-			}
+		if slices.Contains(phrases, "") {
+			return Signals{}, fmt.Errorf("memories signals: group %q has an empty phrase", group)
 		}
 	}
 	return Signals{
@@ -148,8 +146,8 @@ func (s Signals) Score(vector []float32, phrases map[string][]float32) (Values, 
 	}
 	aesthetic := best[GroupAestheticPositive] - best[GroupAestheticNegative]
 	return Values{
-		Importance: &importance, Document: ptr(best[GroupDocument]), Aesthetic: &aesthetic,
-		Nudity: ptr(best[GroupNudity]), Injury: ptr(best[GroupInjury]),
+		Importance: &importance, Document: new(best[GroupDocument]), Aesthetic: &aesthetic,
+		Nudity: new(best[GroupNudity]), Injury: new(best[GroupInjury]),
 	}, true
 }
 
@@ -173,5 +171,3 @@ func dot32(a, b []float32) float64 {
 	}
 	return sum
 }
-
-func ptr(v float64) *float64 { return &v }

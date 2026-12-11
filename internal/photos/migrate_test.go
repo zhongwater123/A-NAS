@@ -669,6 +669,9 @@ func TestLocationMigrationRoundTrips(t *testing.T) {
 		}
 		unread[mediaType] = 1 - read
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if unread["image/jpeg"] != 1 || unread["video/mp4"] != 0 {
 		t.Fatalf("after migrating again, unread = %v; want the photo only", unread)
 	}
