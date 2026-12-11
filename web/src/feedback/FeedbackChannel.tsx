@@ -1,7 +1,10 @@
+import { QueryClient, useQuery } from "@tanstack/react-query";
 import { LoaderCircle, MessageSquareText } from "lucide-react";
 import {
+  type Dispatch,
   PointerEvent as ReactPointerEvent,
   RefObject,
+  type SetStateAction,
   Suspense,
   useCallback,
   useEffect,
@@ -28,6 +31,7 @@ const ui = { [FEEDBACK_UI]: "" };
 // The list refreshes often while someone looks at it, and slowly for the badge.
 const OPEN_REFRESH = 15_000;
 const CLOSED_REFRESH = 60_000;
+const feedbackKey = ["feedback-list"] as const;
 
 // FeedbackChannel is 问题反馈: a button on the right edge of the desktop that
 // opens one shared checklist every account can add to, edit, tick off and
@@ -38,8 +42,7 @@ export function FeedbackChannel() {
   const [open, setOpen] = useState(false);
   // Once opened, the panel stays mounted and keeps its draft while closed.
   const [started, setStarted] = useState(false);
-  const [items, setItems] = useState<FeedbackItem[]>();
-  const [loadError, setLoadError] = useState("");
+  const { items, loadError, refresh, setItems } = useFeedbackList(open);
   const panelID = useId();
   const button = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
@@ -47,26 +50,6 @@ export function FeedbackChannel() {
   const returnTo = useRef<HTMLElement>(undefined);
   const composer = useFeedbackDraft();
 
-  const refresh = useCallback(
-    () =>
-      listFeedback().then(
-        (list) => {
-          setItems(list);
-          setLoadError("");
-          return list;
-        },
-        (error: unknown) => {
-          setLoadError(describeFeedbackError(error));
-          return undefined;
-        },
-      ),
-    [],
-  );
-  useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), open ? OPEN_REFRESH : CLOSED_REFRESH);
-    return () => window.clearInterval(timer);
-  }, [open, refresh]);
   useEffect(() => {
     if (wasOpen.current && !open) {
       const from = returnTo.current;
@@ -74,8 +57,10 @@ export function FeedbackChannel() {
       if (from && !from.closest("[hidden]")) from.focus({ preventScroll: true });
       if (!from || document.activeElement !== from) button.current?.focus({ preventScroll: true });
     }
+    // Opening or closing reads immediately, but shares a read still on its way.
+    if (wasOpen.current !== open) void refresh(false);
     wasOpen.current = open;
-  }, [open]);
+  }, [open, refresh]);
 
   const openCount = (items ?? []).filter((item) => !item.resolved).length;
   const show = () => {
@@ -126,6 +111,51 @@ export function FeedbackChannel() {
       )}
     </>
   );
+}
+
+// The list lives with this desktop, not across sessions. The panel and its
+// button read the same data; neither polls or caches a second copy.
+function useFeedbackList(open: boolean) {
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false, refetchOnReconnect: false } } }),
+  );
+  const {
+    data: items,
+    error,
+    refetch,
+  } = useQuery(
+    {
+      queryKey: feedbackKey,
+      queryFn: ({ signal }) => listFeedback(signal),
+      networkMode: "always",
+      refetchInterval: open ? OPEN_REFRESH : CLOSED_REFRESH,
+      refetchIntervalInBackground: true,
+      refetchOnWindowFocus: false,
+    },
+    client,
+  );
+  const confirmedWrites = useRef(0);
+  const refresh = useCallback(
+    async (cancelRefetch = true) => {
+      const before = confirmedWrites.current;
+      const result = await refetch({ cancelRefetch });
+      // TanStack can return successful cached data when a confirmed write
+      // canceled this read. It is not a new snapshot for conflict checks.
+      return result.isSuccess && confirmedWrites.current === before ? result.data : undefined;
+    },
+    [refetch],
+  );
+  const setItems = useCallback<Dispatch<SetStateAction<FeedbackItem[] | undefined>>>(
+    (update) => {
+      // A GET already in flight might predate this confirmed write. Cancel
+      // it before applying the result to the shared list and count.
+      confirmedWrites.current += 1;
+      void client.cancelQueries({ queryKey: feedbackKey, exact: true });
+      client.setQueryData(feedbackKey, update);
+    },
+    [client],
+  );
+  return { items, loadError: error ? describeFeedbackError(error) : "", refresh, setItems };
 }
 
 // PanelMissing stands in for the panel when its code did not download. React

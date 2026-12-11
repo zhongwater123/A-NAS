@@ -1,5 +1,5 @@
 import { Pencil, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { PersonAvatar } from "../people/PersonAvatar";
@@ -30,6 +30,7 @@ interface ThreadProps {
   onDraft: (draft: Draft) => void;
   onChange: (item: FeedbackItem) => void;
   onRemove: (id: string) => void;
+  onKeepVisible: () => void;
   onRefresh: () => Promise<FeedbackItem[] | undefined>;
   onPreview: (urls: string[], index: number) => void;
   onCaptured: () => void;
@@ -45,6 +46,7 @@ export function FeedbackThread({
   onDraft,
   onChange,
   onRemove,
+  onKeepVisible,
   onRefresh,
   onPreview,
   onCaptured,
@@ -83,6 +85,7 @@ export function FeedbackThread({
               comment={comment}
               onChange={onChange}
               onRemove={onRemove}
+              onKeepVisible={onKeepVisible}
               onRefresh={onRefresh}
               onPreview={onPreview}
               onCaptured={onCaptured}
@@ -118,21 +121,43 @@ interface CommentRowProps {
   comment: FeedbackComment;
   onChange: (item: FeedbackItem) => void;
   onRemove: (id: string) => void;
+  onKeepVisible: () => void;
   onRefresh: () => Promise<FeedbackItem[] | undefined>;
   onPreview: (urls: string[], index: number) => void;
   onCaptured: () => void;
 }
 
 // Like items, any account may edit or delete any comment.
-function CommentRow({ item, comment, onChange, onRemove, onRefresh, onPreview, onCaptured }: CommentRowProps) {
+function CommentRow({
+  item,
+  comment,
+  onChange,
+  onRemove,
+  onKeepVisible,
+  onRefresh,
+  onPreview,
+  onCaptured,
+}: CommentRowProps) {
   const people = usePeople();
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [detached, setDetached] = useState<string[]>([]);
-  const [baseVersion, setBaseVersion] = useState(comment.version);
-  const [changedBy, setChangedBy] = useState("");
+  // The revision, quoted text and attachment choices must describe the
+  // same comment, not a newer background read we have not reviewed.
+  const [editBase, setEditBase] = useState(comment);
+  const [conflict, setConflict] = useState<"checking" | "unverified" | "reviewed">();
+  const editRun = useRef(0);
+  const currentDraft = useRef(draft);
+  useLayoutEffect(
+    () => () => {
+      editRun.current += 1;
+      releaseDraft(currentDraft.current);
+      currentDraft.current = emptyDraft;
+    },
+    [],
+  );
   const imageURLs = comment.images.map((image) => feedbackImageURL(item.id, image.id));
 
   const fail = (caught: unknown) => {
@@ -148,54 +173,74 @@ function CommentRow({ item, comment, onChange, onRemove, onRefresh, onPreview, o
     setError(describeFeedbackError(caught, "comment"));
   };
 
+  const changeDraft = (next: Draft) => {
+    currentDraft.current = next;
+    setDraft(next);
+  };
+  const discardDraft = () => {
+    releaseDraft(currentDraft.current);
+    changeDraft(emptyDraft);
+  };
   const startEdit = () => {
-    setDraft({ text: comment.text, added: [] });
+    editRun.current += 1;
+    changeDraft({ text: comment.text, added: [] });
     setDetached([]);
-    setBaseVersion(comment.version);
-    setChangedBy("");
+    setEditBase(comment);
+    setConflict(undefined);
     setError("");
     setMode("edit");
   };
   const cancelEdit = () => {
-    releaseDraft(draft);
-    setDraft(emptyDraft);
+    editRun.current += 1;
+    discardDraft();
     setMode("view");
+    setConflict(undefined);
     setError("");
   };
 
+  const checkConflict = async (run: number, rejectedVersion: number) => {
+    setConflict("checking");
+    // A concurrent resolved/unresolved change must not hide the comment
+    // editor; a genuinely missing item or comment still leaves the list.
+    onKeepVisible();
+    const latest = (await onRefresh())
+      ?.find((candidate) => candidate.id === item.id)
+      ?.comments.find((candidate) => candidate.id === comment.id);
+    if (editRun.current !== run) return;
+    if (latest && latest.version > rejectedVersion) {
+      setEditBase(latest);
+      setConflict("reviewed");
+    } else {
+      setConflict("unverified");
+    }
+  };
+
   const save = async () => {
+    if (busy || conflict === "checking" || conflict === "unverified") return;
+    const run = editRun.current;
     setBusy(true);
     setError("");
     try {
-      const keep = comment.images.filter((image) => !detached.includes(image.id)).map((image) => image.id);
+      const keep = editBase.images.filter((image) => !detached.includes(image.id)).map((image) => image.id);
       const next = await editComment(
         item.id,
         comment.id,
-        baseVersion,
+        editBase.version,
         draft.text,
         keep,
         draft.added.map((image) => image.blob),
       );
-      releaseDraft(draft);
-      setDraft(emptyDraft);
       onChange(next);
+      if (editRun.current !== run) return;
+      discardDraft();
       setMode("view");
     } catch (caught) {
+      if (editRun.current !== run) return;
       if (caught instanceof APIError && caught.code === "comment_changed") {
-        // Keep the draft; show what changed and save over it on the next try.
-        const latest = (await onRefresh())
-          ?.find((candidate) => candidate.id === item.id)
-          ?.comments.find((candidate) => candidate.id === comment.id);
-        if (latest) {
-          setBaseVersion(latest.version);
-          setChangedBy(
-            latest.updatedBy
-              ? nameOfAccount(people, latest.updatedById, latest.updatedBy)
-              : nameOfAccount(people, latest.createdById, latest.createdBy),
-          );
-        }
+        void checkConflict(run, editBase.version);
       } else fail(caught);
     } finally {
+      // Closing the editor cancels only its review, never the in-flight PUT.
       setBusy(false);
     }
   };
@@ -211,7 +256,7 @@ function CommentRow({ item, comment, onChange, onRemove, onRefresh, onPreview, o
   };
 
   if (mode === "edit") {
-    const attached = comment.images
+    const attached = editBase.images
       .filter((image) => !detached.includes(image.id))
       .map((image) => ({ id: image.id, url: feedbackImageURL(item.id, image.id) }));
     return (
@@ -220,22 +265,45 @@ function CommentRow({ item, comment, onChange, onRemove, onRefresh, onPreview, o
           compact
           label="编辑评论"
           draft={draft}
-          onChange={setDraft}
+          onChange={changeDraft}
           attached={attached}
           onDetach={(id) => setDetached((ids) => [...ids, id])}
           placeholder="评论内容"
           submitLabel="保存"
           busy={busy}
+          submitDisabled={conflict === "checking" || conflict === "unverified"}
           error={error}
           autoFocus
           maxImages={MAX_COMMENT_IMAGES}
           maxText={MAX_COMMENT_TEXT}
           notice={
-            changedBy && (
+            conflict && (
               <div className={styles.fbConflict} role="status">
-                <strong>{changedBy} 刚刚修改了这条评论</strong>
-                {comment.text && <blockquote>{comment.text}</blockquote>}
-                <span>你的内容还在下面，再次保存将以你的版本为准。</span>
+                {conflict === "reviewed" ? (
+                  <>
+                    <strong>
+                      {editBase.updatedBy
+                        ? nameOfAccount(people, editBase.updatedById, editBase.updatedBy)
+                        : nameOfAccount(people, editBase.createdById, editBase.createdBy)}{" "}
+                      刚刚修改了这条评论
+                    </strong>
+                    {editBase.text && <blockquote>{editBase.text}</blockquote>}
+                    <span>你的内容还在下面。核对后可再次保存。</span>
+                  </>
+                ) : conflict === "checking" ? (
+                  <span>正在核对这条评论的最新版本…</span>
+                ) : (
+                  <>
+                    <span>没能核对最新版本。你的内容仍在，请先核对再保存。</span>
+                    <button
+                      type="button"
+                      className={styles.fbGhost}
+                      onClick={() => void checkConflict(editRun.current, editBase.version)}
+                    >
+                      核对最新版本
+                    </button>
+                  </>
+                )}
               </div>
             )
           }
