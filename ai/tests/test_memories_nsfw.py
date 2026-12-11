@@ -51,7 +51,8 @@ class RuleTest(unittest.TestCase):
 class BlockTest(unittest.TestCase):
     """The list is only written when all three signals scored every photo of the round."""
 
-    table = {"a": {"nudity": 0.1}, "b": {"nudity": 0.7}, "c": {"nudity": None}}
+    def setUp(self):
+        self.table = {"a": {"nudity": 0.1}, "b": {"nudity": 0.7}, "c": {"nudity": None}}
 
     def write(self, scores, block_unscored=False):
         with tempfile.TemporaryDirectory() as folder, \

@@ -25,7 +25,6 @@ keeps a row only while that is unchanged.
 
 import argparse
 import collections
-import csv
 import hashlib
 import io
 import json
