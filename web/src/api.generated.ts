@@ -2896,7 +2896,7 @@ export interface paths {
         get: operations["getVideoCutFileThumbnail"];
         /**
          * Save the first-frame JPEG the browser read from an imported file (M2-2)
-         * @description Only the member's existing, successfully read file can have a thumbnail. The JPEG must be at most 128 KiB and have no side longer than 480 pixels. The first accepted thumbnail is kept; repeating the request is safe.
+         * @description Only the member's existing, successfully read file can have a thumbnail. The JPEG must be at most 128 KiB and have no side longer than 480 pixels. The first accepted thumbnail is kept; repeating the request is safe. When there is no confirmed room outside the volume's reserve, a new thumbnail is skipped (413, storage_full). The rest of the import can continue.
          */
         put: operations["putVideoCutFileThumbnail"];
         post?: never;

@@ -25,7 +25,7 @@ func (h *handler) putVenusThumbnail(w http.ResponseWriter, r *http.Request, user
 	}
 	if err := h.store.SaveVenusThumbnail(r.Context(), user.ID, r.PathValue("projectID"), r.PathValue("fileID"), image); err != nil {
 		if errors.Is(err, app.ErrVenusThumbnailSpace) {
-			httpjson.WriteError(w, http.StatusRequestEntityTooLarge, "storage_full", "the thumbnail would use the volume's reserve")
+			httpjson.WriteError(w, http.StatusRequestEntityTooLarge, "storage_full", "there is no confirmed room for the thumbnail outside the volume's reserve")
 			return
 		}
 		h.fail(w, r, err)

@@ -2,14 +2,66 @@ package app_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
+	"github.com/zhongwater123/A-NAS/internal/videocut/protocol"
 )
+
+func TestVenusThumbnailSkipsTheCacheWhenRoomCannotBeRead(t *testing.T) {
+	e := newUploadEnv(t)
+	const owner = "user:alice"
+	project := e.create(owner, "draft", localFile("clip.mov", 2))
+	path := protocol.PathPrefix + "/projects/" + project.ID + "/files/" + project.Files[0].ID + "/thumbnail"
+	var jpegBody bytes.Buffer
+	if err := jpeg.Encode(&jpegBody, image.NewRGBA(image.Rect(0, 0, 12, 12)), nil); err != nil {
+		t.Fatal(err)
+	}
+	handler := protocol.New(e.store, nil)
+	call := func(method, user string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, path, bytes.NewReader(jpegBody.Bytes()))
+		request.Header.Set("Content-Type", "image/jpeg")
+		request = request.WithContext(accounts.WithUser(request.Context(), accounts.User{ID: user, Username: "alice"}))
+		result := httptest.NewRecorder()
+		handler.ServeHTTP(result, request)
+		return result
+	}
+	e.store.SetRoomError(errors.New("statfs failed"))
+	for _, room := range []string{"unreadable", "full"} {
+		if room == "full" {
+			e.store.SetRoom(false)
+		}
+		result := call(http.MethodPut, owner)
+		var product struct {
+			Error struct{ Code string }
+		}
+		if result.Code != http.StatusRequestEntityTooLarge || json.Unmarshal(result.Body.Bytes(), &product) != nil || product.Error.Code != "storage_full" {
+			t.Fatalf("%s room: PUT = %d %s", room, result.Code, result.Body)
+		}
+	}
+	if got := call(http.MethodPut, "user:bob"); got.Code != http.StatusNotFound {
+		t.Fatalf("another owner's PUT = %d", got.Code)
+	}
+	if got := call(http.MethodGet, owner); got.Code != http.StatusNotFound {
+		t.Fatalf("GET after skipped cache = %d", got.Code)
+	}
+	e.store.SetRoom(true)
+	if got := call(http.MethodPut, owner); got.Code != http.StatusNoContent {
+		t.Fatalf("PUT with room = %d %s", got.Code, got.Body)
+	}
+	e.store.SetRoomError(errors.New("statfs failed"))
+	if got := call(http.MethodPut, owner); got.Code != http.StatusNoContent {
+		t.Fatalf("retry for existing thumbnail = %d %s", got.Code, got.Body)
+	}
+}
 
 func TestVenusDraftCoverUsesEarliestSelectedFile(t *testing.T) {
 	e := newUploadEnv(t)

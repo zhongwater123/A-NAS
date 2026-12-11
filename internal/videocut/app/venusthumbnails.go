@@ -15,8 +15,8 @@ import (
 const MaxVenusThumbnailBytes = 128 << 10
 const maxVenusThumbnailSide = 480
 
-// ErrVenusThumbnailSpace indicates that saving the JPEG would use reserved space.
-var ErrVenusThumbnailSpace = errors.New("preserving the volume's free space prevents saving the thumbnail")
+// ErrVenusThumbnailSpace indicates that there is no confirmed space for the JPEG.
+var ErrVenusThumbnailSpace = errors.New("cannot confirm room for the thumbnail outside the volume's reserve")
 
 func (s *Store) SaveVenusThumbnail(ctx context.Context, owner, projectID, fileID string, image []byte) error {
 	if projectID == VenusSampleID {
@@ -34,11 +34,7 @@ func (s *Store) SaveVenusThumbnail(ctx context.Context, owner, projectID, fileID
 	}
 	err = s.db.Update(ctx, func(tx *db.Tx) error {
 		cutoff := s.reportCutoff()
-		ok, err := s.admits(s.root, int64(len(image)))
-		if err != nil {
-			return err
-		}
-		if ok {
+		if ok, err := s.admits(s.root, int64(len(image))); err == nil && ok {
 			return tx.SaveVenusThumbnail(ctx, owner, projectID, fileID, image, cutoff)
 		}
 		saved, err := tx.HasVenusThumbnail(ctx, owner, projectID, fileID, cutoff)
