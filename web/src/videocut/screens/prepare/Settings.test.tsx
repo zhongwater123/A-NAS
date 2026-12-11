@@ -173,6 +173,20 @@ describe("生成设置", () => {
     await waitFor(() => expect(fake.project(workId).settings.song?.id).toBe("builtin:summer"));
   });
 
+  it("stops an imported song heard while its row goes, as when it is found unusable (交叉评审 #1076)", async () => {
+    const music = await open();
+    await within(music).findAllByRole("radio");
+    picked.files = [new File(["x"], "我的歌.mp3")];
+    await userEvent.click(within(music).getByRole("button", { name: "导入音乐" }));
+    await userEvent.click(await within(music).findByRole("button", { name: "试听 我的歌" }));
+    expect(within(music).getByText("试听中")).toBeInTheDocument();
+    const paused = vi.mocked(HTMLMediaElement.prototype.pause).mock.calls.length;
+    fake.songUnusable(workId);
+    await waitFor(() => expect(within(music).queryByText("我的歌")).toBeNull());
+    expect(vi.mocked(HTMLMediaElement.prototype.pause).mock.calls.length).toBeGreaterThan(paused);
+    expect(within(music).queryByText("试听中")).toBeNull();
+  });
+
   // #952 P2-2: the server's refusal in the words of PRD A.3.
   it("says how long a song has to be when the server refuses its length", async () => {
     server.use(

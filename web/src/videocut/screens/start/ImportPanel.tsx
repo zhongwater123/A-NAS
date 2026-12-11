@@ -5,6 +5,7 @@
 import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { carriesFiles, chooseFiles, pickedFromDrop, pickedFromInput } from "../../../lib/pickedFiles";
+import { isIOS } from "../../../lib/touch";
 import type { Project } from "../../api/client";
 import { leavePanel, useLocalImport } from "../../app/features";
 import { type Added, ListEmptied, type LocalEntry, projectFileKey } from "../../app/localImport";
@@ -55,7 +56,7 @@ export function ImportPanel() {
     event.preventDefault();
     setOver(false);
     // Folders are walked for their files (pickedFromDrop).
-    void pickedFromDrop(event.dataTransfer).then((picked) => take(picked.map(({ file }) => file)));
+    void pickedFromDrop(event.dataTransfer).then((picked) => take(ownFiles(picked.map(({ file }) => file))));
   };
   // Leaving the panel, not moving onto one of its rows or buttons.
   const dragLeave = (event: DragEvent) => {
@@ -112,7 +113,7 @@ export function ImportPanel() {
           hidden
           aria-label={messages.chooseFolder}
           onChange={(event) => {
-            const files = pickedFromInput(event.target.files).map(({ file }) => file);
+            const files = ownFiles(pickedFromInput(event.target.files).map(({ file }) => file));
             event.target.value = "";
             if (files.length) void take(files);
           }}
@@ -123,7 +124,19 @@ export function ImportPanel() {
 }
 
 // picksFolders says whether this browser's file picker can choose a folder.
-const picksFolders = () => typeof HTMLInputElement !== "undefined" && "webkitdirectory" in HTMLInputElement.prototype;
+// Phones' browsers may have webkitdirectory and still open a plain file
+// picker (Chrome for Android); iOS Safari has none (交叉评审 #1076). A touch
+// screen on a desktop's Chromium picks folders, so the pointer is not asked.
+const picksFolders = () =>
+  typeof HTMLInputElement !== "undefined" &&
+  "webkitdirectory" in HTMLInputElement.prototype &&
+  !isIOS() &&
+  !/Android/.test(navigator.userAgent);
+
+// ownFiles leaves out what the system keeps in a folder, as .DS_Store,
+// AppleDouble's ._ files and Windows' Thumbs.db: not the member's files, so
+// not counted as unsupported ones (交叉评审 #1076).
+const ownFiles = (files: File[]) => files.filter((file) => !/^\.|^(thumbs\.db|desktop\.ini)$/i.test(file.name));
 
 // ProjectList is the list once 下一步 made its project: × takes a file out
 // of the project, and the panel empties once the project is generated.

@@ -100,6 +100,21 @@ describe("the start page", () => {
     expect(screen.queryByLabelText("选择文件夹")).toBeNull();
   });
 
+  it("offers no 选择文件夹 on Android, whose Chrome has webkitdirectory and picks files only (交叉评审)", async () => {
+    Object.defineProperty(HTMLInputElement.prototype, "webkitdirectory", { configurable: true, value: false });
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Linux; Android 15) Chrome/140",
+    });
+    onTestFinished(() => {
+      delete (HTMLInputElement.prototype as { webkitdirectory?: boolean }).webkitdirectory;
+      delete (navigator as { userAgent?: string }).userAgent;
+    });
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    expect(screen.queryByRole("button", { name: "选择文件夹" })).toBeNull();
+  });
+
   it("reads every file of a folder chosen with 选择文件夹, as a dropped folder (M2-1, 用户 12-11)", async () => {
     // A browser that picks folders.
     Object.defineProperty(HTMLInputElement.prototype, "webkitdirectory", { configurable: true, value: false });
@@ -112,7 +127,11 @@ describe("the start page", () => {
     expect(within(panel).getByRole("button", { name: "选择文件夹" })).toBeInTheDocument();
     const chosen = screen.getByLabelText<HTMLInputElement>("选择文件夹");
     expect(chosen).toHaveAttribute("webkitdirectory");
-    await userEvent.upload(chosen, [video("a.mov"), video("b.mp4"), video("notes.txt")], { applyAccept: false });
+    // The system's own files are not counted as unsupported ones (交叉评审).
+    const system = [video(".DS_Store"), video("._a.mov"), video("Thumbs.db")];
+    await userEvent.upload(chosen, [video("a.mov"), video("b.mp4"), video("notes.txt"), ...system], {
+      applyAccept: false,
+    });
     expect(await screen.findByText("跳过1个不支持的文件")).toBeInTheDocument();
     await waitFor(() => expect(within(panel).getAllByText("已导入")).toHaveLength(2));
     // The list offers it again, to add another folder.

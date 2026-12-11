@@ -2,7 +2,7 @@
 // style, each saved as it changes (useSettings). Once generating was asked
 // for they are the snapshot and read only.
 import { Dialog } from "radix-ui";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Catalog, Project } from "../../api/client";
@@ -38,13 +38,17 @@ const ofCatalog = (song: Song): Listenable => ({
   highlightStart: song.highlightStart,
 });
 
+// IMPORTED_ROW starts the imported song's row id, as a builtin's never does.
+const IMPORTED_ROW = "imported:";
+
 // RETRY_AFTER is how long the page waits to choose a song again for an
 // unusable one, when choosing failed.
 const RETRY_AFTER = 10_000;
 
 // useListen plays one song at a time on the page's song preview. It shows
-// no progress, only the row's words.
-function useListen() {
+// no progress, only the row's words. imported is the imported song's row,
+// while there is one.
+function useListen(imported?: string) {
   const player = usePreview("song");
   const audio = useRef<HTMLAudioElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -62,6 +66,17 @@ function useListen() {
     player.stop();
     setListening(undefined);
   };
+  // An imported song's row that goes while it plays, as when the song is
+  // found unusable or another is imported, stops the sound: no row is left
+  // to stop it (交叉评审 #1076). What it was listening to names no row now,
+  // so no row shows it.
+  const rowGone = useEffectEvent(() => {
+    if (!listening?.id.startsWith(IMPORTED_ROW) || listening.id === imported) return;
+    clearTimeout(timer.current);
+    waiting.current = undefined;
+    player.stop();
+  });
+  useEffect(() => rowGone(), [imported]);
   const start = (song: Listenable, mode: "highlight" | "whole") => {
     const element = audio.current;
     if (!element) return;
@@ -103,9 +118,10 @@ export function MusicPicker({ work }: { work: Project }) {
   const catalog = useCatalog().data;
   const settings = useSettings(work.id);
   const toast = useToast();
-  const listen = useListen();
-  const [library, setLibrary] = useState(false);
   const song = work.settings.song;
+  const importedRow = song?.source === "imported" ? `${IMPORTED_ROW}${song.id}` : undefined;
+  const listen = useListen(importedRow);
+  const [library, setLibrary] = useState(false);
   // Before generating every setting changes; after, none does: an imported
   // song found unusable then is replaced by the server (song.replaced).
   const before = editable(work.state);
@@ -175,6 +191,8 @@ export function MusicPicker({ work }: { work: Project }) {
     chooseFiles({ accept: "audio/mpeg,audio/mp4,audio/wav,.mp3,.m4a,.wav", multiple: false }, ([file]) => {
       if (!file) return;
       if (!SONG_FORMATS.test(file.name)) return toast(messages.songFormat);
+      // The song playing goes with the row it had.
+      listen.stop();
       // The same file again is the same song: found unusable, it is said again.
       told.current = undefined;
       tried.current = undefined;
@@ -204,7 +222,7 @@ export function MusicPicker({ work }: { work: Project }) {
           <SongRow
             // Heard as soon as it is imported (用户 12-11): from its start
             // while it is analysed, from its highlight once allin1 finds it.
-            song={{ id: `imported:${song.id}`, url: projectSongURL(work.id), highlightStart: song.highlightStart ?? 0 }}
+            song={{ id: importedRow ?? "", url: projectSongURL(work.id), highlightStart: song.highlightStart ?? 0 }}
             title={song.title}
             tag={messages.importedSong}
             note={
