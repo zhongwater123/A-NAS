@@ -72,6 +72,7 @@ afterEach(() => {
   reading.broken.clear();
   reading.held.clear();
   reading.waiting.length = 0;
+  vi.useRealTimers();
 });
 
 // prepare makes a project of files through the start page's list, as 下一步
@@ -82,9 +83,7 @@ async function prepare(names: string[], poll = 30): Promise<Project> {
     expect(localImport.getSnapshot().entries.some((e) => e.state === "read" || e.state === "failed")).toBe(true),
   );
   const project = await localImport.create();
-  render(<VideoCutPanel poll={poll} />);
-  await userEvent.click(await screen.findByRole("button", { name: project.name }));
-  await screen.findByRole("region", { name: "按天概览" });
+  await openWork(project, poll);
   return project;
 }
 
@@ -106,8 +105,8 @@ function openDraft(names: string[]): Project {
   ).project;
 }
 
-async function openWork(project: Project) {
-  render(<VideoCutPanel poll={30} />);
+async function openWork(project: Project, poll = 30) {
+  render(<VideoCutPanel poll={poll} />);
   await userEvent.click(await screen.findByRole("button", { name: project.name }));
   await screen.findByRole("region", { name: "按天概览" });
 }
@@ -357,7 +356,11 @@ describe("the prepare page's files", () => {
     const card = (name: string) => box(name).parentElement as HTMLElement;
     expect(card("b.mov").querySelector("img")).toBeNull();
     expect(card("b.mov")).toHaveAttribute("title", "b.mov");
-    const img = await waitFor(() => card("a.mov").querySelector("img") as HTMLImageElement);
+    const img = await waitFor(() => {
+      const found = card("a.mov").querySelector("img");
+      expect(found).not.toBeNull();
+      return found;
+    });
     vi.useFakeTimers({ shouldAdvanceTime: true });
     // The image is asked for three times (RetryImage), then the block stays.
     for (const wait of [1_000, 3_000]) {
@@ -367,7 +370,6 @@ describe("the prepare page's files", () => {
     }
     expect(card("a.mov").querySelector("img")).not.toBe(img);
     fireEvent.error(card("a.mov").querySelector("img") as HTMLImageElement);
-    await act(async () => vi.advanceTimersByTime(10_000));
     expect(card("a.mov").querySelector("img")).toBeNull();
     expect(within(overview).queryByText("a.mov")).toBeNull();
     expect(within(overview).queryByText("b.mov")).toBeNull();

@@ -151,13 +151,14 @@ export function ShotTrack({ workId }: { workId: string }) {
       </div>
       {/* One line, kept when a part has none, so turning parts moves nothing;
           a longer sentence ends in … and shows whole on hover. */}
-      {part.summary ? (
-        <p className={styles.summary} aria-label={messages.partSummary} title={part.summary}>
-          {part.summary}
-        </p>
-      ) : (
-        <p className={styles.summary} aria-hidden />
-      )}
+      <p
+        className={styles.summary}
+        aria-label={part.summary ? messages.partSummary : undefined}
+        aria-hidden={!part.summary || undefined}
+        title={part.summary || undefined}
+      >
+        {part.summary}
+      </p>
       <div ref={row} className={styles.cards} onPointerDown={press}>
         {shots.map((shot) => (
           <div

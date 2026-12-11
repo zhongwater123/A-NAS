@@ -222,20 +222,20 @@
 @container venus (max-width: 1021px) {
   /* The tool row's part name, times and count give way (the prototype's
      .toolname); M6-3's parts (data-parts) join it. */
-  /* A chip's height, as before the chips come (ShotTrackPlaceholder). */
-  .tools {
-    min-height: 22px;
-  }
   .tools > :not([data-parts]) {
     display: none;
   }
 }
 
-@container venus (max-height: 748px) {
-  /* The chips join the tool row here too (parts.module.css). */
+/* Where the chips join the tool row (parts.module.css), it is a chip high
+   (.chip) before they come too (ShotTrackPlaceholder). */
+@container venus (max-width: 1021px) or (max-height: 748px) {
   .tools {
     min-height: 22px;
   }
+}
+
+@container venus (max-height: 748px) {
   .column {
     grid-template-rows: 12px 72px;
   }

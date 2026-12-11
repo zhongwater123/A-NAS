@@ -221,7 +221,7 @@ function Thumb({
       data-dimmed={dimmed || undefined}
       data-off={!file.selected || undefined}
     >
-      {!unavailable && (entry || frame) ? <Preview entry={entry} frame={frame} /> : <span className={styles.blank} />}
+      {!unavailable && (entry || frame) ? <Preview entry={entry} frame={frame} /> : BLANK}
       <input
         type="checkbox"
         className={styles.select}
@@ -267,6 +267,9 @@ function Thumb({
   );
 }
 
+// BLANK is the grey block of a card without a picture.
+const BLANK = <span className={styles.blank} />;
+
 // Preview shows the first frame: this tab's own, or the small image the NAS
 // kept (hasThumbnail) once the file is no longer here; a grey block where
 // there is neither or it does not load. Hovered half a second, it plays the
@@ -294,11 +297,10 @@ function Preview({ entry, frame }: { entry?: LocalEntry; frame?: string }) {
     setPlaying(false);
     setShare(0);
   };
-  const blank = <span className={styles.blank} />;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: hovering only previews; the frame stays as it was without it
     <span className={styles.preview} onMouseEnter={enter} onMouseLeave={leave}>
-      {frame ? <RetryImage key={frame} src={frame} loading="lazy" fallback={blank} /> : blank}
+      {frame ? <RetryImage key={frame} src={frame} loading="lazy" fallback={BLANK} /> : BLANK}
       {playing && source && (
         <video
           ref={video}
