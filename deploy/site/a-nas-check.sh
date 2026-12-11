@@ -198,8 +198,9 @@ if mountpoint -q /srv/a-nas/data; then
           # Reject a stopped service or a restart that happened while reading.
           current=$(systemctl show -p InvocationID -p ActiveState "$unit.service" 2>/dev/null) || current=
           current=$'\n'$current$'\n'
+          active_state_pattern=$'\nActiveState=(active|reloading|refreshing)\n'
           if [[ "$current" == *$'\n'"InvocationID=$invocation"$'\n'* &&
-            "$current" =~ $'\n'ActiveState=(active|reloading|refreshing)$'\n' ]]; then
+            "$current" =~ $active_state_pattern ]]; then
             [[ "$state" == "$name service ready" ]] && break
           else
             state=
