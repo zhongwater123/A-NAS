@@ -18,7 +18,7 @@
 
 1. 从实验 NAS 的 `dpkg-query -W -f='${Version}\n' a-nas` 输出和发布记录确认已装包的提交。在构建机取到所需提交与发布标签，在干净检出中固定目标。将占位符换成已部署提交及本轮批准的目标提交的完整 SHA。若祖先检查失败，先同步包含已部署提交的 `main` 到 `videocut-center`，检查产品数据库的迁移顺序，再重新构建。
 
-   各数据库的迁移序列由 `internal/` 下定义 `[]sqlitedb.Step` 的文件给出，下面的命令现查这些文件（如 `internal/photos/catalog.go`、`internal/videocut/db/schema.go`）。逐库查看 `git diff`，确认已部署的每一步及其 `Up`、`Down` 内容和顺序都保留，目标版本只在序列末尾追加新步骤。发现改动、删除、重排或在已有步骤之间插入迁移时，先停止构建并修正。提交祖先关系不能代替这项检查。
+   各数据库的迁移序列由 `internal/` 下定义 `[]sqlitedb.Step` 的文件给出，下面的命令在已部署和目标两个版本里现查这些文件，删掉或改名的也会列出（如 `internal/photos/catalog.go`、`internal/videocut/db/schema.go`）。逐库查看 `git diff`，确认已部署的每一步及其 `Up`、`Down` 内容和顺序都保留，目标版本只在序列末尾追加新步骤。发现改动、删除、重排或在已有步骤之间插入迁移时，先停止构建并修正。提交祖先关系不能代替这项检查。
 
    ```bash
    target='<目标完整提交 SHA>'
@@ -33,8 +33,8 @@
      test "$(git rev-parse HEAD)" = "$target"
      git rev-parse HEAD
      bash scripts/release-version.sh
-     git grep -l 'sqlitedb.Step' "$target" -- 'internal/*.go' ':!*_test.go' |
-       sed "s/^$target://" | xargs git diff "$installed" "$target" --
+     git grep -l 'sqlitedb.Step' "$installed" "$target" -- 'internal/*.go' ':!*_test.go' |
+       sed 's/^[^:]*://' | sort -u | xargs -r git diff "$installed" "$target" --
    )
    ```
 
