@@ -261,6 +261,32 @@ func TestMixedLibraryRecognisesFilmsShowsAndOtherVideos(t *testing.T) {
 	if len(detail.SeasonList) != 1 || detail.SeasonList[0].Number != 1 || detail.SeasonList[0].Episodes[0].Episode != 5 || detail.Next == nil || detail.Next.Episode != 5 {
 		t.Fatalf("show detail = %+v", detail)
 	}
+	first, next := detail.SeasonList[0].Episodes[0], detail.SeasonList[0].Episodes[1]
+	if _, err := env.media.store.db.ExecContext(env.ctx, "UPDATE videos SET thumb_entry = ? WHERE id = ?", "fixture-thumbnail", next.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.media.SetFavorite(env.ctx, env.alice, blossoms.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.media.SaveProgress(env.ctx, env.alice, first.ID, 96, 100); err != nil {
+		t.Fatal(err)
+	}
+	detail, err = env.media.Show(env.ctx, env.alice, blossoms.ID)
+	if err != nil || !detail.Favorite || !detail.Artwork.Thumb || detail.Watched != 1 || detail.Next == nil || detail.Next.ID != next.ID {
+		t.Fatalf("show with saved progress = %+v, %v", detail, err)
+	}
+	unwatched, err := env.media.Show(env.ctx, env.bob, blossoms.ID)
+	if err != nil || unwatched.Favorite || unwatched.Watched != 0 || unwatched.Next == nil || unwatched.Next.ID != first.ID {
+		t.Fatalf("show for another member = %+v, %v", unwatched, err)
+	}
+	episode, err := env.media.Video(env.ctx, env.alice, first.ID)
+	if err != nil || !episode.Artwork.Thumb || episode.ShowID != blossoms.ID || episode.Next != next.ID || episode.Progress == nil || !episode.Progress.Watched {
+		t.Fatalf("episode detail = %+v, %v", episode, err)
+	}
+	following, err := env.media.Video(env.ctx, env.alice, next.ID)
+	if err != nil || following.Previous != first.ID {
+		t.Fatalf("following episode = %+v, %v", following, err)
+	}
 	others, err := env.media.Titles(env.ctx, env.alice, TitleQuery{Category: "other", Sort: "name"})
 	if err != nil || others.Total != 2 || others.Items[0].Title != "VID_20080808_200000" || others.Items[1].Title != "VID_20240501_123456" {
 		t.Fatalf("others = %+v, %v", others, err)
