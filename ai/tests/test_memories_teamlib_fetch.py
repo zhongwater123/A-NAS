@@ -42,16 +42,20 @@ def live_zip(still="IMG_9.HEIC", still_bytes=b"heic bytes", mov="IMG_9.MOV"):
 
 class FakeNas:
     """Just the routes the copy uses, with the checks that matter: a session, the CSRF
-    token on writes, and the member's library and space visible only while viewing."""
+    token on writes, and a member's library and space visible only while viewing them.
+    Two members: alice (u7) and bob (u8), each with a library and a space."""
 
     def __init__(self):
-        self.viewing = None
+        self.GRANTS = {"u7": "g1", "u8": "g2"}  # member id -> the id of the viewing opened on them
+        self.viewing = {}  # member id -> the scope of the viewing open on them
+        self.grants = []  # (member id, scope, reason) of every viewing opened
         self.downloads = []
         self.ended = []
         self.hidden = set()
         self.member = False
         self.photos = {"a1": jpeg(31.0, offset="+08:00"), "a2": jpeg(None), "a3": jpeg(32.0), "a4": live_zip()}
-        self.files = {"f1": jpeg(30.0), "f2": b"not media"}
+        self.files = {"f1": jpeg(30.0), "f2": b"not media", "h1": jpeg(33.0)}
+        self.bob = {"b1": jpeg(34.0)}
         self.paired = {}  # asset id -> the Live Photo ZIP once a MOV is paired to it later (same id, same still size)
         nas = self
 
@@ -86,23 +90,32 @@ class FakeNas:
                     return self.send(200, {"csrfToken": "t1", "expiresAt": "x", "user": user})
                 if not self.signed_in() or self.headers.get("X-CSRF-Token") != "t1":
                     return self.send(403, {"error": "csrf"})
-                if self.path == "/api/v1/users/u7/viewing":
+                uid = self.path.split("/")[4] if self.path.endswith("/viewing") else None
+                if uid in nas.GRANTS:
                     body = self.body()
                     if body.get("password") != "admin-password-1" or not body.get("reason"):
                         return self.send(422, {"error": "reason"})
-                    if nas.viewing:
+                    if uid in nas.viewing:
                         return self.send(409, {"error": "already"})
-                    nas.viewing = body["scope"]
-                    return self.send(201, {"id": "g1", "scope": body["scope"], "spaceId": "x", "ownerUserId": "u7",
-                                           "reason": body["reason"], "grantedAt": "x", "expiresAt": "x"})
+                    nas.viewing[uid] = body["scope"]
+                    nas.grants.append((uid, body["scope"], body["reason"]))
+                    return self.send(201, {"id": nas.GRANTS[uid], "scope": body["scope"], "spaceId": "x",
+                                           "ownerUserId": uid, "reason": body["reason"], "grantedAt": "x",
+                                           "expiresAt": "x"})
                 return self.send(404, {"error": "no"})
 
             def do_DELETE(self):
-                if self.path == "/api/v1/viewing/g1" and self.headers.get("X-CSRF-Token") == "t1":
-                    nas.ended.append("g1")
-                    nas.viewing = None
+                grant = self.path.rsplit("/", 1)[-1]
+                uid = next((u for u, g in nas.GRANTS.items() if g == grant), None)
+                if self.path.startswith("/api/v1/viewing/") and uid in nas.viewing and \
+                        self.headers.get("X-CSRF-Token") == "t1":
+                    nas.ended.append(grant)
+                    del nas.viewing[uid]
                     return self.send(204)
                 return self.send(404, {"error": "no"})
+
+            def sees(self, uid, scope):
+                return nas.viewing.get(uid) == scope or (nas.member and uid == "u7")
 
             def do_GET(self):
                 if not self.signed_in():
@@ -112,15 +125,20 @@ class FakeNas:
                 path = url.path
                 if path == "/api/v1/users":
                     return self.send(200, {"items": [{"id": "u0", "username": "owner", "role": "admin", "status": "active"},
-                                                     {"id": "u7", "username": "alice", "role": "member", "status": "active"}]})
+                                                     {"id": "u7", "username": "alice", "role": "member", "status": "active"},
+                                                     {"id": "u8", "username": "bob", "role": "member", "status": "active"}]})
                 if path == "/api/v1/photos/libraries":
                     items = [{"id": "L0", "kind": "private", "ownerUserId": "u0", "createdAt": "x"}]
-                    if (nas.viewing == "library" or nas.member):
-                        items.append({"id": "L7", "kind": "private", "ownerUserId": "u7", "createdAt": "x"})
+                    items.extend({"id": "L" + uid[1:], "kind": "private", "ownerUserId": uid, "createdAt": "x"}
+                                 for uid in ("u7", "u8") if self.sees(uid, "library"))
                     return self.send(200, {"items": items})
+                if path == "/api/v1/photos/libraries/L8/entries" and self.sees("u8", "library"):
+                    return self.send(200, {"directories": [], "assets": [
+                        {"id": "b1", "libraryId": "L8", "name": "B_1.JPG", "mediaType": "image/jpeg",
+                         "sizeBytes": len(nas.bob["b1"]), "takenAt": "2025-09-01T10:00:00Z"}]})
                 if path == "/api/v1/photos/libraries/L0/entries":  # the administrator's own, empty library
                     return self.send(200, {"directories": [], "assets": []})
-                if path == "/api/v1/photos/libraries/L7/entries" and (nas.viewing == "library" or nas.member):
+                if path == "/api/v1/photos/libraries/L7/entries" and self.sees("u7", "library"):
                     def asset(i, name, **extra):
                         size = len(nas.photos[i])
                         if i in nas.paired:
@@ -136,8 +154,12 @@ class FakeNas:
                             {**asset("a2", "gone.JPG"), "trash": {"at": "x"}}]})
                     return self.send(200, {"directories": [{"id": "D1", "libraryId": "L7", "name": "旅行"}],
                                            "assets": [asset("a1", "IMG_1.JPG"), asset("a2", "IMG_2.JPG")], "next": "p2"})
-                if path.startswith("/api/v1/photos/assets/") and (nas.viewing == "library" or nas.member):
+                if path.startswith("/api/v1/photos/assets/") and self.sees(
+                        "u8" if path.split("/")[5] in nas.bob else "u7", "library"):
                     asset_id, what = path.split("/")[5], path.split("/")[6]
+                    if what == "download" and asset_id in nas.bob:
+                        nas.downloads.append(asset_id)
+                        return self.send(200, nas.bob[asset_id], "image/jpeg")
                     if what == "download":
                         nas.downloads.append(asset_id)
                         if asset_id in nas.paired:
@@ -152,12 +174,15 @@ class FakeNas:
                         return self.send(200, {"location": {"latitude": 1.5, "longitude": 2.5}} if asset_id == "a2" else {})
                 if path == "/api/v1/spaces":
                     items = [{"id": "S0", "kind": "private", "ownerUserId": "u0", "name": "me", "createdAt": "x"}]
-                    if nas.viewing == "space":
-                        items.append({"id": "S7", "kind": "private", "ownerUserId": "u7", "name": "alice", "createdAt": "x"})
+                    items.extend({"id": "S" + uid[1:], "kind": "private", "ownerUserId": uid, "name": uid, "createdAt": "x"}
+                                 for uid in ("u7", "u8") if nas.viewing.get(uid) == "space")
                     return self.send(200, {"items": items})
+                if path == "/api/v1/spaces/S8/entries" and nas.viewing.get("u8") == "space":
+                    return self.send(200, {"items": [{"id": "h1", "spaceId": "S8", "name": "b.jpg", "kind": "file",
+                                                      "sizeBytes": len(nas.files["h1"]), "modifiedAt": "x"}]})
                 if path == "/api/v1/spaces/S0/entries":  # the administrator's own, empty space
                     return self.send(200, {"items": []})
-                if path == "/api/v1/spaces/S7/entries" and nas.viewing == "space":
+                if path == "/api/v1/spaces/S7/entries" and nas.viewing.get("u7") == "space":
                     if query.get("parentId") == "d1":
                         return self.send(200, {"items": [{"id": "f1", "spaceId": "S7", "name": "a.jpg", "kind": "file",
                                                           "sizeBytes": len(nas.files["f1"]), "modifiedAt": "x"}]})
@@ -165,8 +190,8 @@ class FakeNas:
                                                       "sizeBytes": 0, "modifiedAt": "x"},
                                                      {"id": "f2", "spaceId": "S7", "name": "notes.txt", "kind": "file",
                                                       "sizeBytes": 9, "modifiedAt": "x"}]})
-                if path.startswith("/api/v1/files/") and nas.viewing == "space":
-                    file_id = path.split("/")[4]
+                file_id = path.split("/")[4] if path.startswith("/api/v1/files/") else None
+                if file_id and nas.viewing.get("u8" if file_id == "h1" else "u7") == "space":
                     nas.downloads.append(file_id)
                     return self.send(200, nas.files[file_id], "image/jpeg")
                 return self.send(404, {"error": "no"})
@@ -182,7 +207,7 @@ class FakeNas:
 
 def args(out, scope="library", person="P1"):
     return argparse.Namespace(url=None, admin="owner", member="alice", person=person, scope=scope,
-                              reason=tf.REASON, keep_viewing=False, out=out)
+                              reason=None, keep_viewing=False, out=out)
 
 
 class TeamlibFetchTest(unittest.TestCase):
@@ -277,45 +302,64 @@ class TeamlibFetchTest(unittest.TestCase):
         a.url, a.as_member, a.admin = self.nas.url, True, None
         tf.run_fetch(a, password="member-password-1", log=lambda *_: None)  # noqa: S106  a made-up test password
         self.assertEqual(len(tf.read_manifest(os.path.join(self.out, "P1", "manifest.csv"))), 5)
-        self.assertEqual((self.nas.viewing, self.nas.ended), (None, []))
+        self.assertEqual((self.nas.viewing, self.nas.ended), ({}, []))
 
-    def test_fetch_all_signs_in_once_and_one_unknown_member_does_not_stop_the_rest(self):
-        a = argparse.Namespace(url=self.nas.url, admin="owner", scope="library", reason=tf.REASON,
-                               keep_viewing=False, out=self.out, pairs=["P2=nobody", "P1=alice"])
-        failed = tf.run_fetch_all(a, password="admin-password-1", log=lambda *_: None)  # noqa: S106  a made-up test password
-        self.assertEqual(failed, ["P2"])
+    def participants(self, records, round_name="2026-12"):
+        path = os.path.join(self.out, "round.json")
+        with open(path, "w", encoding="utf-8") as file:
+            json.dump({"round": round_name, "participants": records}, file)
+        return argparse.Namespace(url=self.nas.url, admin="owner", keep_viewing=False, out=self.out, participants=path)
+
+    def test_fetch_all_copies_only_the_sources_each_participant_agreed_to(self):
+        # alice agreed to her photo library only, bob to his files space only, carol declined
+        a = self.participants([
+            {"person": "P1", "account": "alice", "consent": "agreed", "sources": ["library"]},
+            {"person": "P2", "account": "bob", "consent": "agreed", "sources": ["space"]},
+            {"person": "P3", "account": "carol", "consent": "declined", "sources": []}])
+        lines = []
+        self.assertEqual(tf.run_fetch_all(a, password="admin-password-1", log=lines.append), [])  # noqa: S106  a made-up test password
+        self.assertEqual([(uid, scope) for uid, scope, _ in self.nas.grants], [("u7", "library"), ("u8", "space")])
+        self.assertEqual([reason for *_, reason in self.nas.grants],
+                         [tf.reason_for("library", "2026-12"), tf.reason_for("space", "2026-12")])
+        self.assertIn("相册", self.nas.grants[0][2])
+        self.assertNotIn("相册", self.nas.grants[1][2])
+        self.assertNotIn("f1", self.nas.downloads)  # alice's space is not copied
+        self.assertNotIn("b1", self.nas.downloads)  # bob's library is not copied
+        self.assertEqual({r["source"] for r in tf.read_manifest(os.path.join(self.out, "P1", "manifest.csv"))},
+                         {"library"})
+        self.assertEqual([(r["relpath"], r["source"]) for r in tf.read_manifest(os.path.join(self.out, "P2", "manifest.csv"))],
+                         [("b.jpg", "space")])
+        self.assertFalse(os.path.exists(os.path.join(self.out, "P3")))
+        self.assertEqual(sorted(self.nas.ended), ["g1", "g2"])
+        self.assertIn("P3: declined this round, skipped", lines)
+        self.assertEqual({p: v["username"] for p, v in tf.load_people(self.out).items()}, {"P1": "alice", "P2": "bob"})
+
+    def test_fetch_all_flags_copies_a_participant_no_longer_agrees_to(self):
+        self.run_fetch(scope="space")  # an earlier round copied alice's space
+        a = self.participants([{"person": "P1", "account": "alice", "consent": "agreed", "sources": ["library"]}])
+        lines = []
+        tf.run_fetch_all(a, password="admin-password-1", log=lines.append)  # noqa: S106  a made-up test password
+        self.assertIn("P1: 1 files from space are not agreed this round; set them aside by hand", lines)
+
+    def test_one_failure_does_not_stop_the_rest(self):
+        a = self.participants([{"person": "P2", "account": "nobody", "consent": "agreed", "sources": ["library"]},
+                               {"person": "P1", "account": "alice", "consent": "agreed", "sources": ["library"]}])
+        self.assertEqual(tf.run_fetch_all(a, password="admin-password-1", log=lambda *_: None), ["P2:library"])  # noqa: S106  a made-up test password
         self.assertEqual(len(tf.read_manifest(os.path.join(self.out, "P1", "manifest.csv"))), 5)
-        self.assertEqual(self.nas.ended, ["g1"])
+
+    def test_a_participants_file_must_say_who_agreed_to_what(self):
+        bad = [
+            [{"person": "P1", "account": "alice", "sources": ["library"]}],  # no consent
+            [{"person": "P1", "account": "alice", "consent": "agreed", "sources": []}],  # agreed to nothing
+            [{"person": "P1", "account": "alice", "consent": "agreed", "sources": ["everything"]}],
+            [{"person": "P1", "account": "alice", "consent": "agreed", "sources": ["library"]},
+             {"person": "P1", "account": "bob", "consent": "agreed", "sources": ["space"]}],
+            [{"person": "alice", "account": "alice", "consent": "agreed", "sources": ["library"]}]]
+        for records in bad:
+            with self.assertRaises(SystemExit, msg=records):
+                tf.load_participants(self.participants(records).participants)
         with self.assertRaises(SystemExit):
-            tf.run_fetch_all(argparse.Namespace(**{**vars(a), "pairs": ["P1=alice", "P1=bob"]}), password="x")  # noqa: S106  a made-up test password
-
-    def test_fetch_all_with_all_keeps_known_numbers_and_numbers_new_accounts(self):
-        # owner is already P2 from an earlier round; alice is new and takes the first free number.
-        tf.save_people(self.out, {"P2": {"username": "owner", "userId": "u0"}})
-        a = argparse.Namespace(url=self.nas.url, admin="owner", scope="library", reason=tf.REASON,
-                               keep_viewing=False, out=self.out, pairs=[], all=True)
-        self.assertEqual(tf.run_fetch_all(a, password="admin-password-1", log=lambda *_: None), [])  # noqa: S106  a made-up test password
-        people = tf.load_people(self.out)
-        self.assertEqual({p: v["username"] for p, v in people.items()}, {"P1": "alice", "P2": "owner"})
-        self.assertEqual(len(tf.read_manifest(os.path.join(self.out, "P1", "manifest.csv"))), 5)
-        # a second round finds nobody new and keeps the numbers
-        tf.run_fetch_all(a, password="admin-password-1", log=lambda *_: None)  # noqa: S106  a made-up test password
-        self.assertEqual(tf.load_people(self.out), people)
-
-    def test_fetch_all_with_all_tries_the_files_space_when_there_is_no_photo_library(self):
-        from unittest import mock
-        a = argparse.Namespace(url=self.nas.url, admin="owner", scope="library", reason=tf.REASON,
-                               keep_viewing=False, out=self.out, pairs=["P1=alice", "P2=owner"], all=True)
-        real = tf.library_items
-
-        def no_library(client, user_id):
-            if user_id == "u7":
-                raise SystemExit("the member's private library is not visible: is the viewing open, with scope library?")
-            return real(client, user_id)
-        with mock.patch.object(tf, "library_items", no_library):
-            self.assertEqual(tf.run_fetch_all(a, password="admin-password-1", log=lambda *_: None), [])  # noqa: S106  a made-up test password
-        rows = tf.read_manifest(os.path.join(self.out, "P1", "manifest.csv"))
-        self.assertEqual([(r["relpath"], r["source"]) for r in rows], [("照片/a.jpg", "space")])
+            tf.load_participants(self.participants([], round_name="").participants)
 
     def test_space_scope_takes_only_photos_and_videos(self):
         self.run_fetch(scope="space")

@@ -1,7 +1,17 @@
 """Copies colleagues' photos off the experimental NAS for the team-library round.
 
 Colleagues upload to their own private photo library (or private space) and reply
-that they agree. An administrator then runs this with their own account: it opens
+which of the two they agree to have copied this round. Those replies go into a
+participants file, one record per person:
+
+    {"round": "2026-12", "participants": [
+      {"person": "P1", "account": "<username>", "consent": "agreed", "sources": ["library"]},
+      {"person": "P2", "account": "<username>", "consent": "agreed", "sources": ["library", "space"]},
+      {"person": "P3", "account": "<username>", "consent": "declined", "sources": []}]}
+
+fetch-all copies only the agreed records and only the sources each one names; the
+reason shown in the audit log and to the colleague names the round and that source.
+An administrator runs it with their own account: for each source it opens
 Administrative Viewing Mode on that member (read-only, 24 hours, audited, the owner
 notified), walks every directory, saves each original unchanged under
 teamlib/P<n>/ and writes manifest.csv with its SHA-256, size, capture time and GPS,
@@ -9,6 +19,7 @@ then ends the viewing. Nobody's password but the administrator's is needed, and 
 one is asked for at the prompt, never taken from the command line or stored.
 
     python -m eval.memories_teamlib_fetch members --url http://<nas> --admin <name>
+    python -m eval.memories_teamlib_fetch fetch-all --url http://<nas> --admin <name> --participants round.json
     python -m eval.memories_teamlib_fetch fetch --url http://<nas> --admin <name> --member <username> --person P1
     python -m eval.memories_teamlib_fetch check
 
@@ -40,7 +51,7 @@ from PIL import Image
 from eval import datasets
 
 DEFAULT_OUT = os.path.join(datasets.ROOT, "teamlib")
-REASON = "回忆评测：本人已同意导出照片做本地评估"
+SOURCES = {"library": "相册", "space": "私人空间里的照片和视频"}
 MEDIA = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".mp4", ".mov", ".3gp", ".webm", ".mkv", ".avi", ".mts", ".m2ts"}
 VIDEO = {".mp4", ".mov", ".3gp", ".webm", ".mkv", ".avi", ".mts", ".m2ts"}
 FIELDS = ["relpath", "original_name", "source", "source_id", "media_type", "kind", "heic", "pair", "size",
@@ -118,7 +129,44 @@ def find_member(client, username):
     return match[0]
 
 
-def start_viewing(client, user_id, password, scope, reason=REASON):
+def reason_for(scope, round_name=""):
+    """The audit reason for one viewing: the round, if any, and the one source the member agreed to."""
+    return f"回忆评测{f'（{round_name}）' if round_name else ''}：本人已同意导出其{SOURCES[scope]}做本地评估"
+
+
+def load_participants(path):
+    """(round, [record]) from a participants file, checked: each record names a P<n>, an account, its
+    consent this round and the sources it covers; P<n> and accounts once each; an agreed record names at
+    least one source. Records not agreed are kept (and skipped by fetch-all), so the file is the whole round."""
+    with open(path, encoding="utf-8") as file:
+        data = json.load(file)
+    round_name = data.get("round") if isinstance(data, dict) else None
+    records = data.get("participants") if isinstance(data, dict) else None
+    if not isinstance(round_name, str) or not round_name.strip() or not isinstance(records, list):
+        raise SystemExit(f"{path}: write {{\"round\": ..., \"participants\": [...]}}")
+    seen_people, seen_accounts = set(), set()
+    for n, record in enumerate(records, 1):
+        where = f"{path}: participant {n}"
+        person, account = record.get("person"), record.get("account")
+        if not (isinstance(person, str) and person.startswith("P") and person[1:].isdigit()):
+            raise SystemExit(f"{where}: person is P1, P2, ...")
+        if not isinstance(account, str) or not account:
+            raise SystemExit(f"{where}: account is the member's username")
+        if record.get("consent") not in ("agreed", "declined", "pending"):
+            raise SystemExit(f"{where}: consent is agreed, declined or pending")
+        sources = record.get("sources")
+        if not isinstance(sources, list) or not set(sources) <= set(SOURCES) or len(set(sources)) != len(sources):
+            raise SystemExit(f"{where}: sources is a list of {', '.join(SOURCES)}")
+        if record["consent"] == "agreed" and not sources:
+            raise SystemExit(f"{where}: agreed to nothing; name the sources, or write declined")
+        if person in seen_people or account in seen_accounts:
+            raise SystemExit(f"{where}: each P<n> and each account once")
+        seen_people.add(person)
+        seen_accounts.add(account)
+    return round_name.strip(), records
+
+
+def start_viewing(client, user_id, password, scope, reason):
     """Opens Administrative Viewing Mode; None when one is already open (409)."""
     try:
         return client.json("POST", f"/api/v1/users/{user_id}/viewing",
@@ -451,7 +499,7 @@ def run_fetch(args, password=None, log=print, client=None):
     save_people(args.out, people)
     grant = None
     if not as_member and not own:
-        grant = start_viewing(client, member["id"], password, args.scope, args.reason)
+        grant = start_viewing(client, member["id"], password, args.scope, args.reason or reason_for(args.scope))
         log(f"{args.person}: viewing {'opened' if grant else 'already open'} ({args.scope})")
     try:
         saved, kept = fetch(client, member["id"], os.path.join(args.out, args.person), args.scope, log)
@@ -464,58 +512,34 @@ def run_fetch(args, password=None, log=print, client=None):
     return stats
 
 
-def every_member(client, people, pairs, log=print):
-    """--all: every account on the NAS. One already in people.json keeps its P<n>, matched by userId;
-    a new one takes the next free number, in username order, unless the command line names it."""
-    named = {member: person for person, member in pairs}
-    known = {v["userId"]: p for p, v in people.items()}
-    taken = {int(p[1:]) for p in people} | {int(p[1:]) for p in named.values()}
-    result = []
-    for user in sorted(client.json("GET", "/api/v1/users")["items"], key=lambda u: u["username"]):
-        person = named.get(user["username"]) or known.get(user["id"])
-        if person is None:
-            person = f"P{next(n for n in range(1, len(taken) + 2) if n not in taken)}"
-            taken.add(int(person[1:]))
-            log(f"{person}: new account")
-        result.append((person, user["username"]))
-    return sorted(result, key=lambda pair: int(pair[0][1:]))
-
-
 def run_fetch_all(args, password=None, log=print):
-    """Every P<n>=username pair in turn with one administrator sign-in; one failure does not stop the rest."""
-    pairs = []
-    for pair in args.pairs:
-        person, _, member = pair.partition("=")
-        if not (person.startswith("P") and person[1:].isdigit() and member):
-            raise SystemExit(f"{pair!r}: write P1=username")
-        pairs.append((person, member))
-    if len({p for p, _ in pairs}) != len(pairs) or len({m for _, m in pairs}) != len(pairs):
-        raise SystemExit("each P<n> and each username once")
+    """Every agreed participant in turn, each source they agreed to and no other, with one administrator
+    sign-in; one failure does not stop the rest."""
+    round_name, records = load_participants(args.participants)
+    agreed = [r for r in records if r["consent"] == "agreed"]
+    for record in records:
+        if record["consent"] != "agreed":
+            log(f"{record['person']}: {record['consent']} this round, skipped")
     password = password if password is not None else getpass.getpass(f"{args.admin} 的管理员密码：")
     client = Client(args.url)
     log(signed_in(client.login(args.admin, password)))
-    if getattr(args, "all", False):
-        pairs = every_member(client, load_people(args.out), pairs, log)
-    if len({p for p, _ in pairs}) != len(pairs) or len({m for _, m in pairs}) != len(pairs):
-        raise SystemExit("each P<n> and each username once")
     failed = []
-    for person, member in pairs:
-        one = argparse.Namespace(**{**vars(args), "member": member, "person": person, "as_member": False})
-        try:
+    for record in agreed:
+        person = record["person"]
+        for scope in record["sources"]:
+            one = argparse.Namespace(**{**vars(args), "member": record["account"], "person": person, "scope": scope,
+                                        "reason": reason_for(scope, round_name), "as_member": False})
             try:
-                stats = run_fetch(one, password, log, client)
-            except SystemExit as error:
-                if not (getattr(args, "all", False) and args.scope == "library" and "not visible" in str(error)):
-                    raise
-                stats = {"photos": 0, "videos": 0}
-                log(f"{person}: no photo library")
-            if getattr(args, "all", False) and args.scope == "library" and not stats["photos"] + stats["videos"]:
-                # --all: one who never used Photos may have put their pictures in their files space instead
-                log(f"{person}: nothing in the photo library, trying the files space")
-                run_fetch(argparse.Namespace(**{**vars(one), "scope": "space"}), password, log, client)
-        except (NasError, OSError, SystemExit) as error:
-            failed.append(person)
-            log(f"{person}: failed: {error}")
+                run_fetch(one, password, log, client)
+            except (NasError, OSError, SystemExit) as error:
+                failed.append(f"{person}:{scope}")
+                log(f"{person} ({scope}): failed: {error}")
+    for record in records:  # copies from an earlier round that this round does not cover are left as they are
+        rows = read_manifest(os.path.join(args.out, record["person"], "manifest.csv"))
+        allowed = set(record["sources"]) if record["consent"] == "agreed" else set()
+        outside = collections.Counter(r["source"] for r in rows if r["source"] not in allowed)
+        for source, count in sorted(outside.items()):
+            log(f"{record['person']}: {count} files from {source} are not agreed this round; set them aside by hand")
     run_check(args.out, log)
     if failed:
         log(f"failed: {', '.join(failed)}; rerun the same command, what is saved is kept")
@@ -553,25 +577,21 @@ def main(argv=None):
     fetch_parser.add_argument("--person", required=True, help="P1, P2, ...: the only name the data carries")
     fetch_parser.add_argument("--scope", choices=["library", "space"], default="library",
                               help="library: their private photo library; space: their private files space")
-    fetch_parser.add_argument("--reason", default=REASON, help="shown in the audit log and to the colleague")
+    fetch_parser.add_argument("--reason", help="shown in the audit log and to the colleague; by default it names "
+                                               "the source agreed to")
     fetch_parser.add_argument("--keep-viewing", action="store_true", help="leave the viewing open afterwards")
     fetch_parser.add_argument("--out", default=DEFAULT_OUT)
-    every = sub.add_parser("fetch-all", help="several members with one administrator sign-in")
+    every = sub.add_parser("fetch-all", help="this round's agreed participants with one administrator sign-in")
     every.add_argument("--url", required=True)
     every.add_argument("--admin", required=True)
-    every.add_argument("--scope", choices=["library", "space"], default="library")
-    every.add_argument("--reason", default=REASON)
+    every.add_argument("--participants", required=True,
+                       help="this round's participants file: person, account, consent and sources each")
     every.add_argument("--keep-viewing", action="store_true")
     every.add_argument("--out", default=DEFAULT_OUT)
-    every.add_argument("--all", action="store_true",
-                       help="every account on the NAS: known ones keep their P<n>, new ones take the next")
-    every.add_argument("pairs", nargs="*", metavar="P1=username")
     check = sub.add_parser("check")
     check.add_argument("--out", default=DEFAULT_OUT)
     args = parser.parse_args(argv)
     if args.command == "fetch-all":
-        if not args.pairs and not args.all:
-            raise SystemExit("name P1=username pairs, or --all")
         return 1 if run_fetch_all(args) else 0
     if args.command == "check":
         run_check(args.out)
