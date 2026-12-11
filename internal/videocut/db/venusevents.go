@@ -88,15 +88,16 @@ func (c *conn) VenusEventFields(ctx context.Context) ([]string, error) {
 
 // EachVenusEvent calls each with every kept event, a work's together, each
 // work's in the order they happened, with which of the work's exports it
-// belongs to, counted from every event kept now whatever order they arrived
-// in (2026-12-02 决定 33): an event named exportStart is the number of the
-// work's exportStart events, the sample's by member, that happened at or
-// before it; another whose name begins with exportEvents takes the number of
-// the last start at or before it; none before, or another event, 0.
+// belongs to, counted from the starts kept now whatever order they arrived
+// in (2026-12-02 决定 33). An event whose name begins with exportEvents takes
+// the number of the work's exportStart events at or before it, the sample's
+// by member. Reused starts do not count (12-11); no counted start, or an
+// event outside exportEvents, gives 0.
 func (c *conn) EachVenusEvent(ctx context.Context, exportStart, exportEvents string, each func(VenusEventRecord) error) error {
 	rows, err := c.q.QueryContext(ctx, `SELECT owner_user_id, project_id, request_key, position, name, at, data_json,
 		CASE WHEN substr(name, 1, length(?2)) = ?2 THEN
-			SUM(name = ?1) OVER (PARTITION BY project_id, owner_user_id ORDER BY at RANGE UNBOUNDED PRECEDING)
+			SUM(name = ?1 AND json_type(data_json, '$.reused') IS NOT 'true')
+				OVER (PARTITION BY project_id, owner_user_id ORDER BY at RANGE UNBOUNDED PRECEDING)
 		END, received_at
 		FROM venus_events ORDER BY project_id, owner_user_id, at, received_at, request_key, position`, exportStart, exportEvents)
 	if err != nil {

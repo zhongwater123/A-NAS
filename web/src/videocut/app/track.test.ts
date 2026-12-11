@@ -375,12 +375,15 @@ describe("what is kept", () => {
     const view = renderHook(({ at }: { at: Project }) => useTracking(at), { initialProps: { at: work } });
     // Made on another device since the page read the work: 导出 answers it.
     const film = { duration: 8, exportedAt: "2026-12-11T10:00:00Z", size: 1000 };
-    exportStarted(work.id);
+    exportStarted(work.id, { reused: true });
     exportEnded(work.id, "export.done", { bytes: film.size, reused: true }, film.exportedAt);
     view.rerender({ at: { ...work, state: "exported", film } });
     await wait(SEND_WITHIN);
     await sending(1);
-    const done = sent.flatMap((batch) => batch.events).filter((event) => event.name === "export.done");
+    const events = sent.flatMap((batch) => batch.events);
+    const start = events.filter((event) => event.name === "export.start");
+    expect(start.map((event) => event.data)).toEqual([{ reused: true }]);
+    const done = events.filter((event) => event.name === "export.done");
     expect(done.map((event) => event.data)).toEqual([expect.objectContaining({ bytes: film.size, reused: true })]);
   });
 });

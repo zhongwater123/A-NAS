@@ -208,9 +208,8 @@ describe("埋点 (PRD 3.6): the film page's user side", () => {
     expect(again.data).toMatchObject({ query: "找海边", keyword: "海边", results: 6, rewrites: 2 });
     expect(named("search.pick")[0].data).toMatchObject({ rank: 2, results: 6, keyword: "海边", slot: 3, rewrites: 2 });
 
-    // 导出开始/完成/失败: 耗时, 文件大小. 第几次导出 counts the work's exports:
-    // the server adds it as it keeps them (the user's decision of 12-05).
-    const [start, failed, , done, , reused] = kept().filter((event) => event.name.startsWith("export."));
+    // 导出开始/完成/失败: 耗时, 文件大小. The server counts starts in the CSV.
+    const [start, failed, , done, reusedStart, reused] = kept().filter((event) => event.name.startsWith("export."));
     expect(start.data).toEqual({});
     expect(failed.data).toMatchObject({ seconds: expect.any(Number), reason: "render_failed", retries: 0 });
     expect(done.data).toMatchObject({ seconds: expect.any(Number) });
@@ -218,6 +217,7 @@ describe("埋点 (PRD 3.6): the film page's user side", () => {
     expect(done.data).not.toHaveProperty("reused");
     // Unchanged since, the film there is: done at once, with its size,
     // told apart from a film rendered.
+    expect(reusedStart.data).toEqual({ reused: true });
     expect(reused.data).toMatchObject({ seconds: expect.any(Number), reused: true });
     expect(reused.data).toHaveProperty("bytes", fake.project(workId).film?.size);
     for (const event of [start, done, failed, reused]) expect(event.data).not.toHaveProperty("nth");

@@ -683,10 +683,10 @@ export function useAssistant(workId: string) {
  * it again, as after any export (app/events.ts).
  * A work exported and not changed since answers exported, its film not
  * rendered again (the user's decision of 12-11): it downloads at once too,
- * its export.done marked reused. A film this page had not read yet (made on
- * another device since) is downloaded and kept done here alone: it is told
- * before the page has it, so that useWorkEvents does not download it again,
- * and useTracking keeps no second export.done for it.
+ * its export.start and export.done marked reused. A film made on another
+ * device since the page last read the work is downloaded and kept done here
+ * alone. It is told before the page has it, so useWorkEvents does not download
+ * it again and useTracking keeps no second export.done for it.
  * start answers whether the export started; a refusal is told here, never
  * thrown. It stays the same function while the page does.
  */
@@ -703,7 +703,7 @@ export function useExport(workId: string) {
       const size = made.film?.size;
       if (exportedAt) workTold.remember([exportedKey(workId, exportedAt)]);
       downloadTold(toast, workId, size);
-      exportStarted(workId);
+      exportStarted(workId, reused ? { reused } : undefined);
       exportEnded(workId, "export.done", { bytes: size, ...(reused && { reused }) }, exportedAt);
     };
     if (store.get().sample) {

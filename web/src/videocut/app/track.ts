@@ -485,16 +485,14 @@ export function trackPick(workId: string, messageId: string, beat: string, slot:
 }
 
 /**
- * exportStarted keeps an export started (M9-1). Which of the work's exports
- * it is the page cannot tell (it counts the work's exports, not this
- * opening's): the server counts it as it exports the events, from all the
- * work's events kept then (the user's decisions 32 and 33 of 12-05).
+ * exportStarted keeps an export started (M9-1). The server numbers the work's
+ * exports in the CSV, skipping starts marked reused (12-11).
  */
-export function exportStarted(workId: string) {
+export function exportStarted(workId: string, data?: Record<string, unknown>) {
   const opening = openings.get(workId);
   if (!opening) return;
   opening.exportFrom = Date.now();
-  track(workId, "export.start");
+  track(workId, "export.start", data);
 }
 
 /**
