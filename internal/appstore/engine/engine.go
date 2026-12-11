@@ -588,24 +588,27 @@ func (s *Store) Uninstall(ctx context.Context, id string) (appstore.Job, error) 
 	if _, ok := s.entries[id]; !ok {
 		return appstore.Job{}, appstore.ErrNotFound
 	}
-	containers, err := s.docker.Containers(ctx)
-	if err != nil {
-		return appstore.Job{}, fmt.Errorf("%w: %v", appstore.ErrUnavailable, err)
-	}
-	installed := false
-	for _, container := range containers {
-		installed = installed || container.AppID == id
-	}
-	if !installed {
-		pending, err := s.hasImages(id)
+	check := func(*appstore.Job) error {
+		containers, err := s.docker.Containers(ctx)
 		if err != nil {
-			return appstore.Job{}, fmt.Errorf("%w: %v", appstore.ErrUnavailable, err)
+			return fmt.Errorf("%w: %v", appstore.ErrUnavailable, err)
 		}
-		if !pending {
-			return appstore.Job{}, appstore.ErrNotInstalled
+		installed := false
+		for _, container := range containers {
+			installed = installed || container.AppID == id
 		}
+		if !installed {
+			pending, err := s.hasImages(id)
+			if err != nil {
+				return fmt.Errorf("%w: %v", appstore.ErrUnavailable, err)
+			}
+			if !pending {
+				return appstore.ErrNotInstalled
+			}
+		}
+		return nil
 	}
-	return s.start(id, appstore.JobUninstall, uninstallTimeout, func(ctx context.Context, output io.Writer) error {
+	return s.startChecked(id, appstore.JobUninstall, uninstallTimeout, check, func(ctx context.Context, output io.Writer) error {
 		return s.cleanup(ctx, id, takeDown(id), output)
 	})
 }
