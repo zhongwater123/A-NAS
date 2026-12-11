@@ -1,6 +1,7 @@
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { APIError } from "../../api/client";
 import { http, server } from "../../test/server";
 import {
   addFiles,
@@ -10,13 +11,14 @@ import {
   getProject,
   removeFile,
   report,
+  resumeUpload,
   updateSelection,
 } from "../api/client";
 import type { Metadata } from "../lib/localRead";
 import { SAMPLE_ID, VenusFake } from "../mocks/fake";
 import { videocutHandlers } from "../mocks/handlers";
 import { createImportTracking } from "./importTracking";
-import { createLocalImport, ListEmptied, type LocalImport, missingFiles } from "./localImport";
+import { createLocalImport, type ImportAPI, ListEmptied, type LocalImport, missingFiles } from "./localImport";
 import { pool } from "./resources";
 
 const modified = Date.parse("2026-11-20T08:00:00Z");
@@ -57,6 +59,23 @@ const tab = (reader = fakeReader()) => {
   stores.push(store);
   return { store, reader };
 };
+const thumbnailTab = (thumbnail: ImportAPI["thumbnail"]) => {
+  const store = createLocalImport({
+    reader: fakeReader(),
+    run: (task) => task(),
+    api: {
+      create: async (files) => fake.create("thumbnail-test", files).project,
+      add: addFiles,
+      thumbnail,
+      remove: removeFile,
+      report,
+      delete: deleteProject,
+      select: updateSelection,
+    },
+  });
+  stores.push(store);
+  return store;
+};
 const settled = (store: LocalImport) =>
   vi.waitFor(() =>
     expect(store.getSnapshot().entries.every((e) => e.state === "read" || e.state === "failed")).toBe(true),
@@ -75,8 +94,8 @@ beforeEach(() => {
 afterEach(() => {
   server.events.removeListener("request:start", record);
   // Stops their 报到 timers.
-  for (const store of stores.splice(0))
-    for (const { projectId } of store.getSnapshot().entries) if (projectId) store.dropProject(projectId);
+  for (const store of stores.splice(0)) store.clear();
+  vi.useRealTimers();
 });
 
 describe("reading files in the browser", () => {
@@ -95,6 +114,7 @@ describe("reading files in the browser", () => {
     const project = await store.create();
     expect(project).toMatchObject({ state: "pending", fileCount: 24, filesRead: 24 });
     expect(project.files.every((file) => file.read && file.duration === 8)).toBe(true);
+    await store.tick();
     expect(requests[0]).toBe("POST /api/v1/videocut/projects");
     expect(requests.slice(1).sort()).toEqual(
       project.files
@@ -127,6 +147,7 @@ describe("reading files in the browser", () => {
     await settled(store);
     const [first, second] = await Promise.all([store.create(), store.create()]);
     expect(second.id).toBe(first.id);
+    await store.tick();
     expect(requests).toEqual([
       "POST /api/v1/videocut/projects",
       `PUT /api/v1/videocut/projects/${encodeURIComponent(first.id)}/files/${encodeURIComponent(first.files[0].id)}/thumbnail`,
@@ -245,24 +266,21 @@ describe("reading files in the browser", () => {
     const response = new Promise<void>((resolve) => {
       finish = resolve;
     });
+    vi.useFakeTimers();
     const received: AbortSignal[] = [];
-    server.use(
-      http.put(
-        "/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail",
-        async ({ request, response: answer }) => {
-          received.push(request.signal);
-          await response;
-          return answer(204).empty();
-        },
-      ),
-    );
+    const store = thumbnailTab(async (_projectId, _fileId, _jpeg, signal) => {
+      received.push(signal);
+      await response;
+    });
     const leaving = () => new Event("beforeunload", { cancelable: true });
-    const { store } = tab();
     try {
       await store.addToPanel(Array.from({ length: 5 }, (_, index) => video(`slow-${index}.mov`)));
       await settled(store);
-      const project = await store.create();
-      expect(project.state).toBe("pending");
+      const created = vi.fn();
+      const making = store.create().then(created);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(created).toHaveBeenCalledWith(expect.objectContaining({ state: "pending" }));
+      await making;
       expect(received).toHaveLength(4);
       expect(received.every((signal) => !signal.aborted)).toBe(true);
       expect(window.dispatchEvent(leaving())).toBe(false);
@@ -272,9 +290,43 @@ describe("reading files in the browser", () => {
     } finally {
       finish();
     }
-  }, 12_000);
+  });
 
-  it("takes a file off the project too when × is clicked while 下一步 makes it", async () => {
+  it.each([400, 404, 413, 403, 409, 503, "network", "timeout"])(
+    "stops retrying thumbnail uploads after %s and releases the unload guard",
+    async (failure) => {
+      vi.useFakeTimers();
+      const error =
+        typeof failure === "number"
+          ? new APIError(failure, "thumbnail_failed")
+          : failure === "timeout"
+            ? new DOMException("timed out", "TimeoutError")
+            : new TypeError("network error");
+      const thumbnail = vi.fn().mockRejectedValue(error);
+      const store = thumbnailTab(thumbnail);
+      const canLeave = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+      const immediate = failure === 400 || failure === 404 || failure === 413;
+      await store.addToPanel([video("clip.mov")]);
+      await settled(store);
+      await store.create();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(thumbnail).toHaveBeenCalledTimes(1);
+      expect(canLeave()).toBe(immediate);
+      if (!immediate) {
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(thumbnail).toHaveBeenCalledTimes(2);
+        expect(canLeave()).toBe(false);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(thumbnail).toHaveBeenCalledTimes(3);
+      }
+      expect(canLeave()).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(thumbnail).toHaveBeenCalledTimes(immediate ? 1 : 3);
+    },
+  );
+
+  it("takes a file off the project before waiting for any thumbnail when × is clicked during 下一步", async () => {
     const { store, reader } = tab();
     reader.held.add("b.mov");
     await store.addToPanel([video("a.mov"), video("b.mov")]);
@@ -282,6 +334,8 @@ describe("reading files in the browser", () => {
     const making = store.create();
     store.forget(store.getSnapshot().entries[1].key);
     const project = await making;
+    await store.tick();
+    expect(requests[1]).toMatch(/^DELETE .*\/files\//);
     expect(project.files.map((file) => file.name)).toEqual(["a.mov"]);
     expect(await getProject(project.id)).toMatchObject({ state: "pending", fileCount: 1 });
     // Nothing is left to report: the project is not dropped two minutes later.
@@ -656,6 +710,64 @@ describe("reading files in the browser", () => {
     expect(fake.list().items.filter((item) => item.id !== SAMPLE_ID)).toEqual([]);
     expect(store.getSnapshot().panel).toBeUndefined();
     expect(store.getSnapshot().entries.map((entry) => entry.file.name)).toEqual(["new.mov"]);
+  });
+
+  it("deletes the draft if the list is cleared while the server removes a clip", async () => {
+    const { store } = tab();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let removing = false;
+    server.use(
+      http.delete("/api/v1/videocut/projects/{projectId}/files/{fileId}", async ({ params, response }) => {
+        removing = true;
+        await held;
+        return response(200).json(fake.removeFile(params.projectId, params.fileId)!);
+      }),
+    );
+    await store.addToPanel([video("keep.mov"), video("remove.mov")]);
+    await settled(store);
+    const making = store.create();
+    try {
+      store.forget(store.getSnapshot().entries[1].key);
+      await vi.waitFor(() => expect(removing).toBe(true));
+      store.clear();
+      await store.addToPanel([video("new.mov")]);
+    } finally {
+      release();
+      await expect(making).rejects.toBeInstanceOf(ListEmptied);
+    }
+    expect(fake.list().items.map((work) => work.id)).toEqual([SAMPLE_ID]);
+    expect(store.getSnapshot().entries.map((entry) => entry.file.name)).toEqual(["new.mov"]);
+  });
+
+  it("saves frames for additional files accepted while resuming an interrupted upload", async () => {
+    const original = video("original.mov");
+    const extra = video("additional.mov");
+    const { id } = fake.create("interrupted", [
+      {
+        name: original.name,
+        size: original.size,
+        modifiedAt: new Date(modified).toISOString(),
+        read: true,
+        duration: 8,
+      },
+    ]).project;
+    await generate(id);
+    fake.elapse(90);
+    const interrupted = await getProject(id);
+    expect(interrupted.state).toBe("upload_interrupted");
+    const { store } = tab();
+    const resumed = await store.resumeWithFiles(interrupted, [original, extra], [], (files) =>
+      resumeUpload(id, "resume-with-extra", files.uploadAttempt, files),
+    );
+    expect(resumed.project.state).toBe("uploading");
+    const added = resumed.project.files.find((file) => file.name === extra.name);
+    expect(added).toBeDefined();
+    await store.tick();
+    expect(fake.project(id).files.find((file) => file.id === added?.id)?.hasThumbnail).toBe(true);
+    expect(requests.filter((request) => request.endsWith("/files") && request.startsWith("POST"))).toEqual([]);
   });
 
   it("reports a project only while it has files waiting to be read here", async () => {

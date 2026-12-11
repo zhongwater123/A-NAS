@@ -310,6 +310,10 @@ CREATE TABLE eink_screens (
 );
 `, Down: `
 DROP TABLE eink_screens;
+`}, {Up: `
+ALTER TABLE eink_screens ADD COLUMN role TEXT NOT NULL DEFAULT 'todo';
+`, Down: `
+ALTER TABLE eink_screens DROP COLUMN role;
 `}}
 
 func (s *Store) migrate(ctx context.Context) error {

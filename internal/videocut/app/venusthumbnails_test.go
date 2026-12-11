@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"image"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
@@ -16,18 +18,24 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/videocut/protocol"
 )
 
+func venusThumbnailJPEG(t *testing.T, width int) []byte {
+	t.Helper()
+	var body bytes.Buffer
+	if err := jpeg.Encode(&body, image.NewRGBA(image.Rect(0, 0, width, 12)), nil); err != nil {
+		t.Fatal(err)
+	}
+	return body.Bytes()
+}
+
 func TestVenusThumbnailSkipsTheCacheWhenRoomCannotBeRead(t *testing.T) {
 	e := newUploadEnv(t)
 	const owner = "user:alice"
 	project := e.create(owner, "draft", localFile("clip.mov", 2))
 	path := protocol.PathPrefix + "/projects/" + project.ID + "/files/" + project.Files[0].ID + "/thumbnail"
-	var jpegBody bytes.Buffer
-	if err := jpeg.Encode(&jpegBody, image.NewRGBA(image.Rect(0, 0, 12, 12)), nil); err != nil {
-		t.Fatal(err)
-	}
+	jpegBody := venusThumbnailJPEG(t, 12)
 	handler := protocol.New(e.store, nil)
 	call := func(method, user string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(method, path, bytes.NewReader(jpegBody.Bytes()))
+		request := httptest.NewRequest(method, path, bytes.NewReader(jpegBody))
 		request.Header.Set("Content-Type", "image/jpeg")
 		request = request.WithContext(accounts.WithUser(request.Context(), accounts.User{ID: user, Username: "alice"}))
 		result := httptest.NewRecorder()
@@ -63,6 +71,52 @@ func TestVenusThumbnailSkipsTheCacheWhenRoomCannotBeRead(t *testing.T) {
 	}
 }
 
+func TestVenusThumbnailChecksRoomBeforeOpeningWriteTransaction(t *testing.T) {
+	e := newUploadEnv(t)
+	const owner = "user:alice"
+	project := e.create(owner, "draft", localFile("clip.mov", 2))
+	body := venusThumbnailJPEG(t, 12)
+	var reportErr error
+	e.store.SetRoomCheck(func(_ string, _ int64) (bool, error) {
+		// Reporting needs its own write transaction on the same connection.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		reportErr = e.store.ReportVenus(ctx, owner, project.ID)
+		return true, nil
+	})
+	if err := e.store.SaveVenusThumbnail(t.Context(), owner, project.ID, project.Files[0].ID, body); err != nil {
+		t.Fatal(err)
+	}
+	if reportErr != nil {
+		t.Fatalf("report while checking thumbnail room: %v", reportErr)
+	}
+}
+
+func TestVenusFailedProjectWithTimelineUsesFirstShotForCover(t *testing.T) {
+	e := newUploadEnv(t)
+	e.store.SetRoom(true)
+	const owner = "user:alice"
+	project := e.create(owner, "draft", localFile("clip.mov", 2))
+	body := venusThumbnailJPEG(t, 12)
+	if err := e.store.SaveVenusThumbnail(t.Context(), owner, project.ID, project.Files[0].ID, body); err != nil {
+		t.Fatal(err)
+	}
+	e.store.Exec(t, "UPDATE venus_projects SET state = 'failed' WHERE id = ?", project.ID)
+	e.store.Exec(t, "INSERT INTO venus_timelines(project_id, revision, timeline_json, created_at, updated_at) VALUES(?, 1, ?, '', '')",
+		project.ID, `{"duration":4,"shots":[{"assetId":"asset:first-shot","from":0}]}`)
+	list, err := e.store.VenusProjects(t.Context(), owner)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("projects = %v, %v", list, err)
+	}
+	got := list[0]
+	if got.Film != nil || got.CoverFileID != "" || got.CoverAssetID != "asset:first-shot" || got.CoverAt == nil || *got.CoverAt != 0 {
+		t.Fatalf("failed project cover = %+v, want timeline's first shot at zero", got)
+	}
+	if kept, err := e.store.VenusThumbnail(t.Context(), owner, project.ID, project.Files[0].ID); err != nil || !bytes.Equal(kept, body) {
+		t.Fatalf("saved thumbnail was lost: %v", err)
+	}
+}
+
 func TestVenusDraftCoverUsesEarliestSelectedFile(t *testing.T) {
 	e := newUploadEnv(t)
 	e.store.SetRoom(true)
@@ -72,13 +126,6 @@ func TestVenusDraftCoverUsesEarliestSelectedFile(t *testing.T) {
 	late.TakenAt, early.TakenAt = "2026-12-01T09:00:00Z", "2026-12-01T11:00:00+03:00"
 	project := e.create(owner, "draft", late, early)
 	lateID, earlyID := project.Files[0].ID, project.Files[1].ID
-	thumbnail := func(width int) []byte {
-		var out bytes.Buffer
-		if err := jpeg.Encode(&out, image.NewRGBA(image.Rect(0, 0, width, 12)), nil); err != nil {
-			t.Fatal(err)
-		}
-		return out.Bytes()
-	}
 	assertCover := func(fileID string) {
 		t.Helper()
 		list, err := e.store.VenusProjects(ctx, owner)
@@ -89,18 +136,18 @@ func TestVenusDraftCoverUsesEarliestSelectedFile(t *testing.T) {
 			t.Fatalf("thumbnail = %q, asset = %q, uploaded = %d; want thumbnail %q only", got.CoverFileID, got.CoverAssetID, got.Progress.Uploaded, fileID)
 		}
 	}
-	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, earlyID, thumbnail(481)); !errors.Is(err, domain.ErrInvalid) {
+	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, earlyID, venusThumbnailJPEG(t, 481)); !errors.Is(err, domain.ErrInvalid) {
 		t.Fatalf("oversized dimensions: %v", err)
 	}
-	laterJPEG := thumbnail(16)
+	laterJPEG := venusThumbnailJPEG(t, 16)
 	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, lateID, laterJPEG); err != nil {
 		t.Fatal(err)
 	}
 	e.store.SetRoom(false)
-	if err := e.store.SaveVenusThumbnail(ctx, "user:bob", project.ID, earlyID, thumbnail(20)); !errors.Is(err, domain.ErrNotFound) {
+	if err := e.store.SaveVenusThumbnail(ctx, "user:bob", project.ID, earlyID, venusThumbnailJPEG(t, 20)); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("another member's thumbnail with no spare space: %v", err)
 	}
-	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, earlyID, thumbnail(20)); !errors.Is(err, app.ErrVenusThumbnailSpace) {
+	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, earlyID, venusThumbnailJPEG(t, 20)); !errors.Is(err, app.ErrVenusThumbnailSpace) {
 		t.Fatalf("new thumbnail with no spare space: %v", err)
 	}
 	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, lateID, laterJPEG); err != nil {
@@ -109,7 +156,7 @@ func TestVenusDraftCoverUsesEarliestSelectedFile(t *testing.T) {
 	e.store.SetRoom(true)
 	// A thumbnail for a later file is not used in place of the first.
 	assertCover("")
-	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, earlyID, thumbnail(20)); err != nil {
+	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, earlyID, venusThumbnailJPEG(t, 20)); err != nil {
 		t.Fatal(err)
 	}
 	assertCover(earlyID)
@@ -118,7 +165,7 @@ func TestVenusDraftCoverUsesEarliestSelectedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCover(lateID)
-	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, lateID, thumbnail(22)); err != nil {
+	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, lateID, venusThumbnailJPEG(t, 22)); err != nil {
 		t.Fatal(err)
 	}
 	got, err := e.store.VenusThumbnail(ctx, owner, project.ID, lateID)

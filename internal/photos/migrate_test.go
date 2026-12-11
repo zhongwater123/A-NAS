@@ -645,3 +645,40 @@ func TestCardBeatsMigrationRoundTripsWithACard(t *testing.T) {
 		t.Fatalf("beats after step 23 again = %q, want empty", got)
 	}
 }
+
+// Step 25 marks the originals whose phone removed their location; its Down
+// takes the mark away and keeps the objects, and migrating again starts them
+// unmarked.
+func TestLocationRemovedMigrationRoundTrips(t *testing.T) {
+	ctx := context.Background()
+	service, err := Open(filepath.Join(t.TempDir(), "photos"), Options{DisableCapacityReserve: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = service.Close() }()
+	if _, err := service.db.ExecContext(ctx, "INSERT INTO objects(id, size_bytes, media_type, created_at, location_removed) VALUES('"+zeroObjectID+"', 1, 'image/jpeg', '', 1)"); err != nil {
+		t.Fatal(err)
+	}
+	state := func() (columns, objects int) {
+		t.Helper()
+		if err := service.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM pragma_table_info('objects') WHERE name = 'location_removed'),
+			(SELECT COUNT(*) FROM objects)`).Scan(&columns, &objects); err != nil {
+			t.Fatal(err)
+		}
+		return columns, objects
+	}
+	older := sqlitedb.Schema{Name: "the photo catalog", Steps: migrations[:24], WithoutDown: migrationsWithoutDown}
+	if err := sqlitedb.Migrate(ctx, service.db, older); err != nil {
+		t.Fatalf("the older build's migration: %v", err)
+	}
+	if columns, objects := state(); columns != 0 || objects != 1 {
+		t.Fatalf("after going back: %d columns, %d objects", columns, objects)
+	}
+	if err := migrate(ctx, service.db); err != nil {
+		t.Fatal(err)
+	}
+	var removed int
+	if err := service.db.QueryRowContext(ctx, "SELECT location_removed FROM objects").Scan(&removed); err != nil || removed != 0 {
+		t.Fatalf("after migrating again: location_removed = %d, %v", removed, err)
+	}
+}

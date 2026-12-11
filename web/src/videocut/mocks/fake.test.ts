@@ -69,3 +69,54 @@ describe("the fake's reorder_parts", () => {
     expect(after.parts[2].summary).toBe(a.summary);
   });
 });
+
+describe("the fake's project covers", () => {
+  const file = (name: string, takenAt?: string) => ({
+    name,
+    takenAt,
+    size: 1000,
+    modifiedAt: "2026-11-20T08:00:00Z",
+    read: true,
+    duration: 8,
+  });
+
+  it("sorts invalid and missing times last, breaks ties by list order and respects selection", () => {
+    const fake = new VenusFake({ advanceOnRead: false });
+    const { project } = fake.create("covers", [
+      file("invalid.mov", "unknown"),
+      file("missing.mov"),
+      file("later.mov", "2026-11-20T08:00:00Z"),
+      file("first.mov", "2026-11-20T10:00:00+03:00"),
+      file("same-time.mov", "2026-11-20T07:00:00Z"),
+    ]);
+    for (const entry of project.files) entry.hasThumbnail = true;
+    const cover = () => fake.list().items[0].coverFileId;
+    const [invalid, missing, later, first, tied] = project.files;
+    expect(cover()).toBe(first.id);
+    fake.select(project.id, [{ fileId: first.id, selected: false }]);
+    expect(cover()).toBe(tied.id);
+    project.files[4].readFailed = true;
+    expect(cover()).toBe(later.id);
+    fake.select(project.id, [{ fileId: later.id, selected: false }]);
+    expect(cover()).toBe(invalid.id);
+    fake.select(project.id, [{ fileId: invalid.id, selected: false }]);
+    expect(cover()).toBe(missing.id);
+  });
+
+  it("keeps cut-page imports out of the draft files and uses the first shot even without a film", () => {
+    const fake = new VenusFake();
+    const project = fake.made("cut-cover", [file("original.mov")]);
+    project.files[0].hasThumbnail = true;
+    const added = fake.addVideo(project.id, "add-cut-video", "asset:cut-video");
+    expect(added.fileId).toBeUndefined();
+    expect(fake.project(project.id).files.map(({ name }) => name)).toEqual(["original.mov"]);
+    const shot = fake.timeline(project.id).shots[0];
+    delete project.film;
+    fake.fail(project.id, "generate", "busy");
+    expect(fake.list().items[0]).toMatchObject({
+      coverFileId: undefined,
+      coverAssetId: shot.assetId,
+      coverAt: shot.from,
+    });
+  });
+});

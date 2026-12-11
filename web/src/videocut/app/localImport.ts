@@ -32,7 +32,7 @@ import { importPool, pool } from "./resources";
 
 export const MAX_FILES = 200;
 const REPORT_EVERY = 30_000;
-const THUMBNAIL_PAGE_WAIT = 5_000;
+const THUMBNAIL_MAX_ATTEMPTS = 3;
 const THUMBNAIL_TRANSFER_TIMEOUT = 30_000;
 // 约N分钟 waits for 3 files read, or one read after 10 seconds: a first
 // short clip says little of the rest (2026-12-02 用户决定).
@@ -102,6 +102,7 @@ interface Entry extends LocalEntry {
   told: boolean;
   fileId?: string;
   thumbnailSent?: boolean;
+  thumbnailFailures?: number;
   // Read again after it failed: selected again once it reads (重试成功自动勾回).
   retried: boolean;
 }
@@ -184,7 +185,12 @@ export function createLocalImport({
   const unread = (entry: Entry) => entry.state === "waiting" || entry.state === "reading";
   const hasThumbnailToSave = (entry: Entry): entry is Entry & { projectId: string; fileId: string; frame: Blob } =>
     Boolean(
-      entry.projectId && entry.told && entry.frame?.type === "image/jpeg" && entry.fileId && !entry.thumbnailSent,
+      entry.projectId &&
+        entry.told &&
+        entry.frame?.type === "image/jpeg" &&
+        entry.fileId &&
+        !entry.thumbnailSent &&
+        (entry.thumbnailFailures ?? 0) < THUMBNAIL_MAX_ATTEMPTS,
     );
   const estimate = () => {
     const minutesLeft: Record<string, number> = {};
@@ -277,12 +283,21 @@ export function createLocalImport({
       try {
         await api.thumbnail(projectId, fileId, frame, AbortSignal.timeout(THUMBNAIL_TRANSFER_TIMEOUT));
       } catch (error) {
-        if (!(error instanceof APIError) || ![400, 403, 404, 413].includes(error.status)) return;
+        const permanent = error instanceof APIError && [400, 404, 413].includes(error.status);
+        update(id, { thumbnailFailures: permanent ? THUMBNAIL_MAX_ATTEMPTS : (entry.thumbnailFailures ?? 0) + 1 });
+        return;
       }
       update(id, { thumbnailSent: true });
     }).finally(() => savingThumbnails.delete(id));
     savingThumbnails.set(id, saving);
     return saving;
+  }
+
+  function bind(entryId: number, file: { id?: string; hasThumbnail?: boolean } | undefined, told = true) {
+    // Let the caller publish the binding, including a whole newly created list,
+    // before the thumbnail transfer reads it.
+    if (told) queueMicrotask(() => void saveThumbnail(entryId));
+    return { told, fileId: file?.id, thumbnailSent: file?.hasThumbnail };
   }
 
   // tell sends what was read of an entry to its project; one the server
@@ -305,18 +320,14 @@ export function createLocalImport({
     const entry = byId(id);
     const projectId = entry?.projectId;
     if (!entry || !projectId || entry.told || unread(entry) || holding.has(id)) return;
-    // What was told is the entry as it was: one changed meanwhile is told
-    // again as it is now.
-    const toldAs = (patch: Pick<Entry, "fileId" | "thumbnailSent">) => {
-      if (byId(id) === entry) update(id, { told: true, retried: false, ...patch });
-    };
     let project: Project;
     try {
       project = answered(await api.add(projectId, [local(entry)]));
     } catch (error) {
       if (isGone(error)) lost(projectId);
       // Past import, no thumbnail can be saved any more.
-      else if (isPastImport(error)) toldAs({ fileId: entry.fileId, thumbnailSent: true });
+      else if (isPastImport(error) && byId(id) === entry)
+        update(id, { told: true, retried: false, thumbnailSent: true });
       return;
     }
     const file = project.files.find((f) => projectFileKey(f) === entry.key);
@@ -328,8 +339,15 @@ export function createLocalImport({
         if (!isGone(error) && !isPastImport(error)) return;
       }
     }
-    toldAs({ fileId: file?.id ?? entry.fileId, thumbnailSent: file?.hasThumbnail || entry.thumbnailSent });
-    void saveThumbnail(id);
+    // What was told is the entry as it was: one changed meanwhile is told
+    // again as it is now.
+    if (byId(id) === entry) {
+      const binding = bind(id, {
+        id: file?.id ?? entry.fileId,
+        hasThumbnail: file?.hasThumbnail || entry.thumbnailSent,
+      });
+      update(id, { ...binding, retried: false });
+    } else void saveThumbnail(id);
   }
 
   // drop takes out of their projects' lists the files taken off the start
@@ -521,36 +539,28 @@ export function createLocalImport({
     const listed = new Map(project.files.map((file) => [projectFileKey(file), file]));
     entries = entries.map((entry) => {
       if (entry.projectId) return entry;
-      const file = listed.get(entry.key);
       return {
         ...entry,
         projectId: project.id,
-        told: sentRead.has(entry.key),
-        fileId: file?.id,
-        thumbnailSent: file?.hasThumbnail,
+        ...bind(entry.id, listed.get(entry.key), sentRead.has(entry.key)),
       };
     });
     telemetry?.closeDraft(importDraftId);
     panel = project.id;
     changed();
-    // Files that were read while the project was being made.
-    for (const e of entries) if (e.projectId === project.id && !e.told && !unread(e)) void tell(e.id);
-    // Bound the page wait while letting queued saves finish in the background.
-    const saved = Promise.all(
-      entries
-        .filter((entry) => entry.projectId === project.id && hasThumbnailToSave(entry))
-        .map((entry) => saveThumbnail(entry.id)),
-    );
-    let pageTimer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      saved,
-      new Promise<void>((resolve) => {
-        pageTimer = setTimeout(resolve, THUMBNAIL_PAGE_WAIT);
-      }),
-    ]).finally(() => clearTimeout(pageTimer));
-    const trimmed = dropping.length > 0 ? await drop(project.id) : undefined;
-    // The panel may have closed while the thumbnails were being saved.
-    if (panel !== project.id) throw new ListEmptied();
+    const trimming = dropping.some((removal) => removal.projectId === project.id) ? drop(project.id) : undefined;
+    for (const entry of entries) {
+      if (entry.projectId === project.id && !entry.told && !unread(entry)) void tell(entry.id);
+    }
+    if (!trimming) return project;
+    const trimmed = await trimming;
+    if (panel !== project.id) {
+      // Closing the panel keeps its files. Clearing them abandons the draft.
+      if (!entries.some((entry) => entry.projectId === project.id)) {
+        await api.delete(project.id).catch(() => undefined);
+      }
+      throw new ListEmptied();
+    }
     return trimmed ?? project;
   }
 
@@ -785,9 +795,12 @@ export function createLocalImport({
           missingFileIds,
           additionalFiles: ready.map(local),
         });
-        const addedKeys = new Set(resumed.files.map(projectFileKey));
-        const kept = new Set(ready.filter((entry) => addedKeys.has(entry.key)).map((entry) => entry.id));
-        for (const id of kept) update(id, { told: true });
+        const listed = new Map(resumed.files.map((file) => [projectFileKey(file), file]));
+        for (const entry of ready) {
+          const file = listed.get(entry.key);
+          if (!file) continue;
+          update(entry.id, bind(entry.id, file));
+        }
         return {
           project: resumed,
           added,

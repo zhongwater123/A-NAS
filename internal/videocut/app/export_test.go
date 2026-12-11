@@ -81,6 +81,9 @@ func (s *Store) SetRoom(room bool) {
 	s.admits = func(string, int64) (bool, error) { return room, nil }
 }
 
+// SetRoomCheck replaces the filesystem admission check with a test probe.
+func (s *Store) SetRoomCheck(check func(string, int64) (bool, error)) { s.admits = check }
+
 // SetRoomError makes the data volume's room unreadable, err, as from
 // statfs failing.
 func (s *Store) SetRoomError(err error) {

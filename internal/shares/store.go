@@ -647,6 +647,21 @@ func (s *Store) List(ctx context.Context, u User, direction string) ([]Share, er
 	if direction != "sent" && direction != "received" {
 		return nil, ErrInvalid
 	}
+	out, err := s.listed(ctx, u, direction, lookup)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+// listed is every share u sees in the direction, as u sees it, in no order.
+func (s *Store) listed(ctx context.Context, u User, direction string, lookup activeLookup) ([]Share, error) {
 	out := []Share{}
 	for id, r := range s.records {
 		if (direction == "sent" && r.Share.Sender.ID == u.ID) || (direction == "received" && recipient(r, u.ID) != nil) {
@@ -660,13 +675,63 @@ func (s *Store) List(ctx context.Context, u User, direction string) ([]Share, er
 			out = append(out, s.view(r, u))
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].CreatedAt.After(out[j].CreatedAt)
-	})
 	return out, nil
+}
+
+// Unread counts the shares of each list that have news for u, over all of
+// them: the share window reads the lists a page at a time.
+func (s *Store) Unread(ctx context.Context, u User) (UnreadCounts, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lookup, err := s.activeAccounts(ctx)
+	if err != nil {
+		return UnreadCounts{}, err
+	}
+	if err := s.authorizeUsing(ctx, u, lookup); err != nil {
+		return UnreadCounts{}, err
+	}
+	now := s.now()
+	count := func(direction string) (int, error) {
+		items, err := s.listed(ctx, u, direction, lookup)
+		n := 0
+		for _, v := range items {
+			if unread(v, u.ID, now) {
+				n++
+			}
+		}
+		return n, err
+	}
+	var counts UnreadCounts
+	if counts.Received, err = count("received"); err != nil {
+		return UnreadCounts{}, err
+	}
+	if counts.Sent, err = count("sent"); err != nil {
+		return UnreadCounts{}, err
+	}
+	return counts, nil
+}
+
+// unread says whether a share, as userID sees it, has news for them: a
+// received share still open that they have not opened, or messages past
+// their read cursor in a conversation of it. The share window marks list
+// rows by the same rule (isUnread in web/src/shares/format.ts);
+// testdata/unread.json holds the cases both sides check.
+func unread(v Share, userID string, now time.Time) bool {
+	sender := v.Sender.ID == userID
+	open := v.Status == "published" && (v.ExpiresAt == nil || now.Before(*v.ExpiresAt))
+	for _, p := range v.Recipients {
+		if !sender && open && p.UserID == userID && p.ViewedAt == nil {
+			return true
+		}
+		read := p.ReadThrough
+		if sender {
+			read = p.SenderReadThrough
+		}
+		if p.LastMessage > read {
+			return true
+		}
+	}
+	return false
 }
 func (s *Store) revokeLocked(r *record, reason string) {
 	r.Share.Status = "revoked"

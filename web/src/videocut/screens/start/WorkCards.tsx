@@ -6,10 +6,13 @@
 import { useState } from "react";
 
 import type { ProjectSummary } from "../../api/client";
-import { useFeedback } from "../../app/features";
+import { useFeedback, useLocalFiles } from "../../app/features";
+import { useEntryOf } from "../../app/localImport";
 import { fileThumbnailURL, frameURL } from "../../app/media";
 import { useNav } from "../../app/nav";
-import { useRemoveWork, useWorks } from "../../app/works";
+import { useObjectURL } from "../../app/resources";
+import { useRemoveWork, useWork, useWorks } from "../../app/works";
+import { draftCoverFile } from "../../lib/cover";
 import { clock } from "../../lib/time";
 import { failureReason } from "../../lib/words";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
@@ -99,13 +102,26 @@ function Card({ work, onDelete }: { work: ProjectSummary; onDelete: () => void }
 }
 
 // The server picks the cover, so another tab sees the same selection; it
-// names a saved thumbnail (coverFileId) only before the film is made.
+// names a saved thumbnail (coverFileId) only before the timeline has its first shot.
 function Cover({ work }: { work: ProjectSummary }) {
   const src =
     (work.coverFileId && fileThumbnailURL(work.id, work.coverFileId)) ||
     (work.coverAssetId && frameURL(work.id, work.coverAssetId, work.coverAt ?? 0));
-  const placeholder = <span className={styles.cover} />;
-  return src ? <RetryImage key={src} src={src} className={styles.cover} fallback={placeholder} /> : placeholder;
+  return src ? (
+    <RetryImage key={src} src={src} className={styles.cover} fallback={<span className={styles.cover} />} />
+  ) : (
+    <LocalCover projectId={work.id} />
+  );
+}
+
+function LocalCover({ projectId }: { projectId: string }) {
+  const { entries } = useLocalFiles();
+  const entryOf = useEntryOf(entries, projectId);
+  const hasLocalFrame = entries.some((entry) => entry.projectId === projectId && entry.frame);
+  const { data } = useWork(projectId, hasLocalFrame);
+  const first = data && draftCoverFile(data.files);
+  const src = useObjectURL(first && entryOf(first)?.frame);
+  return src ? <img className={styles.cover} src={src} alt="" /> : <span className={styles.cover} />;
 }
 
 function Delete({ work, onDone }: { work: ProjectSummary; onDone: () => void }) {
