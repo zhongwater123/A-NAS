@@ -20,6 +20,17 @@ pinned() {
     printf '%s  %s\n' "$3" "$1" | sha256sum --check --quiet - >/dev/null 2>&1
 }
 
+# check_architecture FILE PIN_PATH: also verify the architecture when pinned.
+check_architecture() {
+  [[ -n "$architecture" ]] || return 0
+  local package_arch
+  package_arch=$(dpkg-deb --field "$1" Architecture)
+  if [[ "$package_arch" != "$architecture" && "$package_arch" != all ]]; then
+    echo "wrong architecture in $lock: $2 ($package_arch)" >&2
+    return 4
+  fi
+}
+
 jq -r '.packages[] | [.source, .file, .sizeBytes, .sha256] | @tsv' "$lock" |
   while IFS=$'\t' read -r source file size sha; do
     uri=$(jq -er --arg source "$source" '.sources[$source].uri' "$lock")
@@ -30,22 +41,24 @@ jq -r '.packages[] | [.source, .file, .sizeBytes, .sha256] | @tsv' "$lock" |
       exit 2
     fi
     target=$out/$sha/$name
-    if ! pinned "$target" "$size" "$sha"; then
+    if pinned "$target" "$size" "$sha"; then
+      check_architecture "$target" "$file"
+    else
       install -d "$out/$sha"
-      curl --fail --location --silent --show-error --proto '=https' --retry 3 --output "$target.partial" "$uri/$file"
-      if ! pinned "$target.partial" "$size" "$sha"; then
-        rm -f -- "$target.partial"
-        echo "the downloaded package does not match $lock: $uri/$file" >&2
-        exit 4
-      fi
-      mv -f -- "$target.partial" "$target"
-    fi
-    if [[ -n "$architecture" ]]; then
-      package_arch=$(dpkg-deb --field "$target" Architecture)
-      if [[ "$package_arch" != "$architecture" && "$package_arch" != all ]]; then
-        echo "wrong architecture in $lock: $file ($package_arch)" >&2
-        exit 4
-      fi
+      (
+        # Release and test builds may share the cache. Each attempt owns its
+        # temporary pathname, and nothing reaches the cache before all checks.
+        incoming=$(mktemp -d "$out/$sha/.incoming.XXXXXXXX")
+        trap 'rm -rf -- "$incoming"' EXIT
+        download=$incoming/$name
+        curl --fail --location --silent --show-error --proto '=https' --retry 3 --output "$download" "$uri/$file"
+        if ! pinned "$download" "$size" "$sha"; then
+          echo "the downloaded package does not match $lock: $uri/$file" >&2
+          exit 4
+        fi
+        check_architecture "$download" "$file"
+        mv -fT -- "$download" "$target"
+      )
     fi
     echo "$target"
   done
