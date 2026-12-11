@@ -1,7 +1,7 @@
 # 部署并验收 Venus 剪辑中心
 
 状态：draft（目标构建待本机和实验 NAS 分别验收）
-更新时间：2026-12-10
+更新时间：2026-12-11
 
 ## 目的
 
@@ -18,12 +18,15 @@
 
 1. 从实验 NAS 的 `dpkg-query -W -f='${Version}\n' a-nas` 输出和发布记录确认已装包的提交。在构建机取到所需提交与发布标签，在干净检出中固定目标。将占位符换成已部署提交及本轮批准的目标提交的完整 SHA。若祖先检查失败，先同步包含已部署提交的 `main` 到 `videocut-center`，检查产品数据库的迁移顺序，再重新构建。
 
+   核对每个数据库在已部署 `main` 构建中的迁移序列都是整合构建迁移序列的前缀。已部署版本的每步及其顺序都要保留，整合构建的迁移只能追加。提交祖先关系不能代替这项检查。
+
    ```bash
    target='<目标完整提交 SHA>'
    installed='<实验 NAS 已安装构建的完整提交 SHA>'
    (
      set -eu
      test -z "$(git status --porcelain)"
+     git fetch --tags origin main videocut-center
      git merge-base --is-ancestor "$installed" "$target"
      git merge-base --is-ancestor "$target" origin/videocut-center
      git switch --detach "$target"
@@ -82,7 +85,55 @@
    )
    ```
 
-   复用 #948 的容器内 loop 卷时，另用一个专用容器。沿用上面的镜像、签名源和端口选项，将 Btrfs 宿主机三项检查及 `dst=/srv/a-nas/data` 的 bind 替换为测试镜像目录的 bind（例如 `--mount "type=bind,src=$loop_dir,dst=/var/lib/anas-test-volume"`）。`loop_dir` 是保存测试镜像的 WSL 宿主机目录。启动容器时使用 `--restart no`。在容器的 `/etc/fstab` 指定该目录内测试镜像的 loop 挂载，挂到 `/srv/a-nas/data`，参照 #948 处理该测试容器的早期挂载传播。首装及每次启动时先在容器内验证挂载，再启动产品服务。
+   使用容器内 loop 卷时，另起一个测试容器。`loop_dir` 是 WSL 中专用于本次验收的空目录，`source_dir` 是上面核对过的检出路径。保留前面的镜像检查和签名源检查，并确认同一个测试端口尚未被占用。
+
+   ```bash
+   name=anas-venus-loop
+   mkdir -p "$loop_dir"
+   test -z "$(ls -A "$loop_dir")" || exit 1
+   docker run -d --name "$name" --restart no --privileged \
+     --label a-nas.test-volume=venus-loop \
+     --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+     --tmpfs /run --tmpfs /run/lock \
+     --mount "type=bind,src=$loop_dir,dst=/var/lib/anas-test-volume" \
+     --mount "type=bind,src=$source_dir,dst=/src,readonly" \
+     --mount "type=bind,src=$repo_dir,dst=/var/local/a-nas-repository,readonly" \
+     -p 127.0.0.1:18938:80 "$image"
+   ```
+
+   只对这个新建的容器运行以下命令。格式化的目标是新建的稀疏文件，设备名由 loop 挂载分配。`lsblk` 替身从同一检出的系统测试取磁盘描述，避免在测试容器内依赖宿主机真实磁盘。
+
+   ```bash
+   test "$(docker inspect -f '{{index .Config.Labels "a-nas.test-volume"}}' "$name")" = venus-loop || exit 1
+   docker exec -i "$name" bash -se <<'SETUP_VENUS_LOOP'
+   backing=/var/lib/anas-test-volume/venus.img
+   volume=/srv/a-nas/data
+   volume_uuid=11111111-2222-4333-8444-555555555555
+   mountpoint -q /var/lib/anas-test-volume
+   test ! -e "$backing"
+   if findmnt -n -M "$volume" >/dev/null; then
+     echo "已有挂载，停止创建演示数据卷：$volume" >&2
+     exit 1
+   fi
+   mount --make-rshared /
+   truncate -s 64G "$backing"
+   mkfs.btrfs --quiet --uuid "$volume_uuid" "$backing"
+   install -d "$volume"
+   mount -o loop "$backing" "$volume"
+   test "$(findmnt -n -M "$volume" -o UUID)" = "$volume_uuid"
+   btrfs subvolume create "$volume/spaces"
+   printf '{"filesystemUuid":"%s","formatVersion":1}\n' "$volume_uuid" > "$volume/.a-nas-volume.json"
+   printf '%s %s btrfs loop 0 0\n' "$backing" "$volume" >> /etc/fstab
+   fixture=$(sed -n '/^{"blockdevices":\[$/,/^]}$/p' /src/scripts/system-test.sh)
+   test -n "$fixture"
+   printf '%s\n' "$fixture" | python3 -m json.tool >/dev/null
+   { printf '%s\n' '#!/bin/sh' "cat <<'LSBLK_JSON'"; printf '%s\n' "$fixture" LSBLK_JSON; } > /usr/local/sbin/lsblk
+   chmod 0755 /usr/local/sbin/lsblk
+   systemctl daemon-reload
+   SETUP_VENUS_LOOP
+   ```
+
+   这个容器使用手动启动流程。每次启动后运行 `docker exec "$name" mount --make-rshared /`，再核对 `/srv/a-nas/data`、卷标记和 `spaces` 子卷，才开始产品服务验收。回滚测试环境时停止此容器，保留镜像文件供检查。重建时用新的空目录和新的容器名。
 
 3. 容器初次启动时关闭自动重启。对于宿主机挂载的卷，只有确认 WSL 的 `/etc/fstab` 或 mount unit 总能在 Docker 启动前挂好 bind 源时，才用 `docker update --restart=unless-stopped "$name"` 启用自动重启。其余情况先用 `docker update --restart=no "$name"` 关闭已有容器的自动启动，再按手动启动流程操作。每次先确认卷已挂载，再运行 `docker start "$name"`。完成安装并确认挂载后，重启一次专用容器并检查：
 
@@ -147,6 +198,8 @@
 
 4. 要走内测中台时，从两处目标设备分别运行中台手册第 1 步的示例图探测，达到它的完成标准后再配置。后续用实拍素材核对 AI Worker 日志确实选用了中台，并记录描述耗时。[中台配置、探测与回滚](enable-remote-card-descriptions.md)
 
+   用独立命令执行探测并检查它的退出状态，只有成功才进入配置。交互脚本等待确认时，切到英文输入法、单独输入该条提示要求的值并回车，等下一条提示出现后再输入。整段粘贴不适合交互确认步骤。
+
 5. 管理员在「设置 → VNAS」确认设备的 DeepSeek 密钥状态为 `accepted`，再用测试成员的 VNAS 完成一次普通对话。安装后以 root 运行 `a-nas-check` 检查依赖，并确认规划服务在运行。密钥缺失时体检会说明规划服务为何未启动。
 
    ```bash
@@ -158,7 +211,7 @@
 
 ### 从改名前的 Montage 升级
 
-- 安装前记录 `montage-demo.conf` 的**剪辑开关**及来源，备份该配置并记下包升级生成的数据库备份目录。保留数据卷上的 `montage/` 和 `a-nas-montage` 账号供回滚。#669 之后新账号是 `a-nas-videocut`，新版从 `videocut/` 初始化，旧项目记录留在原目录，已经存入相册的成片仍可访问。
+- 安装前记录 `montage-demo.conf` 的**剪辑开关**及来源并备份该配置。升级时记下包生成的数据库备份目录，系统盘为 `/var/backups/a-nas`，数据卷为 `/srv/a-nas/data/.a-nas-backups`。保留数据卷上的 `montage/` 和 `a-nas-montage` 账号供回滚。#669 之后新账号是 `a-nas-videocut`，新版从 `videocut/` 初始化，旧项目记录留在原目录，已经存入相册的成片仍可访问。
 - 安装后按上面第 2 步把旧开关换成 `ANAS_VIDEOCUT_ENABLED`。已有授权的背景片仍在 `montage/hero/` 时，可以用原文件作为第 6 步的安装来源。需要配乐分析时核对新包和运行环境，见[旧版配乐分析包的迁移](enable-videocut-music.md)。
 - 新版启动后先看剪辑服务的授权对账日志。对账会撤销没有新项目持有的旧相册授权。确认 `revoking a photo grant no project holds` 的记录与旧项目相符，且没有持续的 `revoking a photo grant failed; trying again later`。没有旧授权的机器可能没有撤销日志。若当时相册尚未就绪，等待维护循环重试，确认原有相册成片仍能播放，再建验收作品。
 

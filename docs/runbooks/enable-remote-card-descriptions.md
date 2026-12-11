@@ -116,4 +116,4 @@ systemctl show anas-ai.service -p PrivateNetwork
 - ADR：[ADR 0016](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)
 - 代码：`ai/anas_ai/providers.py` 的 `RemoteDescriber`，`ai/anas_ai/worker.py` 的 `remote_describer`，`internal/photos/montagedescribe.go` 的 `montageDescribe`；测试 `ai/tests/test_describe_remote.py`、`internal/photos/montagedescribe_test.go` 的 `TestCardsDescribedOffTheDevice*`
 - Issue：[#952](https://github.com/zhongwater123/A-NAS/issues/952) P0-7、P0-8
-- 演示：[在实验 NAS 上演示剪辑中心](demo-videocut-center.md)
+- 验收：[部署并验收 Venus 剪辑中心](demo-videocut-center.md)
