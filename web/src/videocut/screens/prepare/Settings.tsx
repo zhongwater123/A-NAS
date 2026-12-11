@@ -123,7 +123,11 @@ function useListen(imported?: string) {
   return { preview, whole, stop, of, element };
 }
 
-/** 配乐 (M4-1): three fixed songs, 音乐库 for the rest by mood, and 导入音乐. */
+/**
+ * 配乐 (M4-1): three fixed songs, 音乐库 for the rest by mood, and 导入音乐.
+ * 成片长度 (M4-3), read only, rides on its label row: the prototype has no
+ * group for it.
+ */
 export function MusicPicker({ work }: { work: Project }) {
   const catalog = useCatalog().data;
   const settings = useSettings(work.id);
@@ -170,7 +174,24 @@ export function MusicPicker({ work }: { work: Project }) {
     });
   }, [work.id, song?.id, song?.source, song?.status, before, catalog, toast, set, retry]);
 
-  if (!catalog) return <section className={styles.setting} aria-label={messages.music} />;
+  // 配乐 and the film's length, shown before the catalog is in too: the
+  // length is the work's own (交叉评审).
+  const head = (
+    <div className={styles.groupHead}>
+      <h3>{messages.music}</h3>
+      <small>
+        {work.settings.filmDuration
+          ? messages.filmLength(clock(work.settings.filmDuration))
+          : messages.filmLengthPending}
+      </small>
+    </div>
+  );
+  if (!catalog)
+    return (
+      <section className={styles.setting} aria-label={messages.music}>
+        {head}
+      </section>
+    );
   const pinned = catalog.songs.filter((s) => s.pinned);
   const chosenBuiltin = song?.source === "builtin" ? catalog.songs.find((s) => s.id === song.id) : undefined;
   const extra = chosenBuiltin && !chosenBuiltin.pinned ? chosenBuiltin : undefined;
@@ -206,10 +227,7 @@ export function MusicPicker({ work }: { work: Project }) {
   );
   return (
     <section className={styles.setting} aria-label={messages.music}>
-      <h3>
-        {messages.music}
-        <small>{messages.musicNote}</small>
-      </h3>
+      {head}
       {listen.element}
       <div role="radiogroup" aria-label={messages.music} className={styles.songs}>
         {pinned.map((item) => row(item))}
@@ -237,10 +255,10 @@ export function MusicPicker({ work }: { work: Project }) {
       </div>
       {before && (
         <div className={styles.settingActions}>
-          <button type="button" className={styles.link} onClick={() => setLibrary(true)}>
+          <button type="button" className={styles.ghost} onClick={() => setLibrary(true)}>
             {messages.library}
           </button>
-          <button type="button" className={styles.link} onClick={importMusic}>
+          <button type="button" className={styles.ghost} onClick={importMusic}>
             {messages.importMusic}
           </button>
         </div>
@@ -364,11 +382,11 @@ export function AspectPicker({ work }: { work: Project }) {
   const { aspect, aspectMode } = work.settings;
   return (
     <section className={styles.setting} aria-label={messages.aspect}>
-      <h3>
-        {messages.aspect}
+      <div className={styles.groupHead}>
+        <h3>{messages.aspect}</h3>
         <small>{aspectMode === "auto" ? messages.autoAspect : messages.manualAspect}</small>
-      </h3>
-      <div role="radiogroup" aria-label={messages.aspect} className={styles.segments}>
+      </div>
+      <div role="radiogroup" aria-label={messages.aspect} className={styles.segmented}>
         {catalog?.aspects.map((item) => (
           <button
             key={item.id}
@@ -387,17 +405,6 @@ export function AspectPicker({ work }: { work: Project }) {
   );
 }
 
-/** 成片长度 (M4-3): read only, the song's verse and chorus. */
-export function FilmLength({ work }: { work: Project }) {
-  const length = work.settings.filmDuration;
-  return (
-    <section className={styles.setting} aria-label={messages.filmLength}>
-      <h3>{messages.filmLength}</h3>
-      <p className={styles.muted}>{length ? messages.filmLengthValue(clock(length)) : messages.filmLengthPending}</p>
-    </section>
-  );
-}
-
 /**
  * 剪辑风格 (M4-4): the presets only. 自定义 and the words that followed any
  * style are gone from this version (用户 12-11); a project that has them
@@ -411,8 +418,10 @@ export function StylePicker({ work }: { work: Project }) {
   const selectedStyle = catalog?.styles.some((item) => item.id === style) ? style : catalog?.defaults.style;
   return (
     <section className={styles.setting} aria-label={messages.style}>
-      <h3>{messages.style}</h3>
-      <div role="radiogroup" aria-label={messages.style} className={styles.segments}>
+      <div className={styles.groupHead}>
+        <h3>{messages.style}</h3>
+      </div>
+      <div role="radiogroup" aria-label={messages.style} className={styles.chips}>
         {catalog?.styles.map((item) => (
           <button
             key={item.id}

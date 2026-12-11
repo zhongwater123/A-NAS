@@ -1,7 +1,55 @@
-/* The prepare page's files (PRD M3). */
+/* The prepare page (PRD M3, M4), as the HTML prototype's #pg-prep
+   (prototype-desktop-v3.html, 用户 12-11): the import's line under the top
+   bar, then the files by day and, 360 wide on the right, 设置. */
+.prepare {
+  --settings-width: 360px;
+
+  position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+}
+
+/* The prototype's checkbox: light when on. */
+.prepare input[type="checkbox"] {
+  accent-color: var(--vn-text);
+}
+
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--settings-width);
+  min-height: 0;
+}
+
+.files {
+  min-height: 0;
+  padding: 0 var(--space-4) 64px;
+  overflow: auto;
+  container: files / inline-size;
+}
+
+.settings {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--vn-line);
+  overflow: auto;
+}
+
+.settingsHead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 48px;
+  margin: 0;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--vn-line);
+  font-size: var(--vn-text-13);
+  font-weight: 500;
+}
+
 .status {
   display: grid;
-  gap: 4px;
 }
 
 .progress {
@@ -20,7 +68,11 @@
   flex-wrap: wrap;
   gap: var(--space-2);
   align-items: center;
+  min-height: 28px;
   margin: 0;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--vn-line);
+  font-size: var(--vn-text-12);
 }
 
 .muted {
@@ -41,75 +93,109 @@
 }
 
 .hint {
-  margin: 4px 0 0;
+  margin: 0;
   color: var(--vn-danger);
   font-size: var(--vn-text-12);
 }
 
-/* The left column holds the overview and the 添加素材 button over it. */
-.files {
-  position: relative;
-}
-
-.overview {
-  display: grid;
-  gap: var(--space-3);
-}
-
+/* One 48 row, wrapping when the column is too narrow for it. */
 .overviewHead {
   display: flex;
-  gap: var(--space-2);
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
   align-items: center;
+  min-height: 48px;
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--vn-line);
 }
 
 .overviewHead h2 {
-  margin: 0 var(--space-2) 0 0;
-  font-size: var(--vn-text-14);
+  margin: 0;
+  font-size: var(--vn-text-16);
+  font-weight: 500;
 }
 
-.overviewHead button {
-  padding: 2px var(--space-2);
-  border: 1px solid var(--vn-line);
-  border-radius: var(--radius-pill);
-  background: none;
-  color: var(--vn-muted);
+.spacer {
+  flex: 1;
+}
+
+/* The prototype's small controls: 横拍 and 竖拍, 音乐库 and 导入音乐, 比例,
+   剪辑风格. */
+.overviewHead button,
+.ghost,
+.segmented button,
+.chips button {
+  height: 24px;
+  border: 0;
   font: inherit;
+  font-size: var(--vn-text-12);
   cursor: pointer;
 }
 
-.overviewHead button[aria-pressed="true"] {
-  border-color: var(--vn-brand);
-  color: var(--vn-brand);
+/* 横拍 N, 竖拍 N: the prototype's .tagbtn. */
+.overviewHead button {
+  padding: 0 10px;
+  border-radius: 3px;
+  background: var(--vn-surface);
+  color: var(--vn-muted);
 }
 
+.overviewHead button:hover,
+.overviewHead button[aria-pressed="true"] {
+  background: var(--vn-raised);
+  color: var(--vn-text);
+}
+
+/* A day: its box, date and count in a 150 column, the frames beside. */
 .day {
-  display: grid;
-  gap: var(--space-2);
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--vn-line);
 }
 
 .day[data-excluded] {
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
 .dayHead {
   display: flex;
-  gap: var(--space-2);
-  align-items: center;
+  flex: none;
+  gap: 10px;
+  align-items: flex-start;
+  width: 150px;
+  padding-top: 2px;
+}
+
+.dayName {
+  display: grid;
+}
+
+.dayName small {
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
 }
 
 /* Frames at least 176 wide, sharing the column (PRD M3-3). */
 .thumbs {
   display: grid;
+  flex: 1;
   grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
-  gap: var(--space-2);
+  gap: var(--space-3);
+  min-width: 0;
 }
 
 .thumb {
   position: relative;
   aspect-ratio: 16 / 9;
-  border-radius: var(--radius-sm);
+  border-radius: 3px;
   overflow: hidden;
-  background: #000;
+  background: var(--vn-surface);
+}
+
+.thumb:hover {
+  box-shadow: inset 0 0 0 1px var(--vn-line-2);
 }
 
 .thumb[data-off] .preview,
@@ -156,11 +242,11 @@
 .star {
   position: absolute;
   top: 2px;
-  right: 6px;
+  right: 4px;
   border: 0;
   background: none;
   color: rgba(255, 255, 255, 0.7);
-  font-size: 18px;
+  font-size: 15px;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
   cursor: pointer;
 }
@@ -204,59 +290,91 @@
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
 }
 
+/* In two columns, 添加素材 floats at the files' bottom right (the prototype's .fab). */
 .addFiles {
-  position: sticky;
-  bottom: var(--space-3);
-  justify-self: end;
-  padding: 8px var(--space-3);
+  position: absolute;
+  right: calc(var(--settings-width) + var(--space-4));
+  bottom: var(--space-4);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 14px;
   border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--vn-brand);
-  color: #fff;
+  border-radius: 18px;
+  background: var(--vn-raised);
+  color: var(--vn-text);
   font: inherit;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
   cursor: pointer;
 }
 
-/* 生成设置 (PRD M4). */
-.setting {
-  display: grid;
-  gap: var(--space-2);
+.addFiles:hover {
+  background: var(--vn-line-2);
 }
 
-.setting h3 {
+/* 设置 (PRD M4): a group a row, its label small and grey. */
+.setting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--vn-line);
+}
+
+.groupHead {
   display: flex;
   gap: var(--space-2);
   align-items: baseline;
-  margin: 0;
-  font-size: var(--vn-text-13);
+  justify-content: space-between;
 }
 
-.setting h3 small {
+.groupHead :is(h3, small) {
   color: var(--vn-muted);
   font-size: var(--vn-text-11);
+}
+
+.groupHead h3 {
+  margin: 0;
   font-weight: 400;
 }
 
 .songs {
   display: grid;
-  gap: 2px;
+  border-top: 1px solid var(--vn-line);
+  border-bottom: 1px solid var(--vn-line);
 }
 
 .song {
+  position: relative;
   display: grid;
   /* 试听, the title, its category, 试听中 or 播放中 with 听整首 or 停止, its length:
      the fourth keeps its width so nothing moves as it changes. */
   grid-template-columns: 24px minmax(0, 1fr) auto 112px 40px;
   gap: var(--space-2);
   align-items: center;
-  padding: 4px var(--space-2);
-  border-radius: var(--radius-sm);
+  height: 36px;
+  padding: 0 var(--space-2);
 }
 
-.song[data-chosen],
-.song[aria-checked="true"] {
-  background: rgba(242, 134, 43, 0.12);
+.song + .song {
+  border-top: 1px solid var(--vn-line);
+}
+
+.song:hover,
+.song[data-chosen] {
+  background: var(--vn-surface);
+}
+
+/* The chosen song: a 2px orange mark on its left. */
+.song[data-chosen]::before {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 0;
+  width: 2px;
+  background: var(--vn-brand);
+  content: "";
 }
 
 .listen,
@@ -277,9 +395,6 @@
 }
 
 .tag {
-  padding: 0 6px;
-  border-radius: var(--radius-pill);
-  background: var(--vn-raised);
   color: var(--vn-muted);
   font-size: var(--vn-text-11);
 }
@@ -293,7 +408,20 @@
 
 .settingActions {
   display: flex;
-  gap: var(--space-3);
+  gap: var(--space-1);
+}
+
+/* 音乐库, 导入音乐: small ghost buttons. */
+.ghost {
+  padding: 0 var(--space-2);
+  border-radius: 4px;
+  background: none;
+  color: var(--vn-muted);
+}
+
+.ghost:hover {
+  background: var(--vn-surface);
+  color: var(--vn-text);
 }
 
 .library {
@@ -308,43 +436,66 @@
   font-size: var(--vn-text-12);
 }
 
-/* A segmented control, 24 high (PRD M4-2). */
-.segments {
+/* 比例: a segmented control across the panel (PRD M4-2). */
+.segmented {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 4px;
+  background: var(--vn-surface);
 }
 
-.segments button {
+.segmented button {
   display: inline-flex;
+  flex: 1;
   gap: 6px;
   align-items: center;
-  height: 24px;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--vn-line);
-  border-radius: var(--radius-sm);
+  justify-content: center;
+  border-radius: 3px;
   background: none;
+  color: var(--vn-muted);
+}
+
+.segmented button:hover {
   color: var(--vn-text);
-  font: inherit;
-  font-size: var(--vn-text-12);
-  cursor: pointer;
 }
 
-.segments button[aria-checked="true"] {
-  border-color: var(--vn-brand);
-  color: var(--vn-brand);
+/* 剪辑风格: small buttons that wrap. */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
 }
 
-.segments button:disabled {
+.chips button {
+  padding: 0 var(--space-2);
+  border-radius: 4px;
+  background: var(--vn-surface);
+  color: var(--vn-text);
+}
+
+.chips button:hover {
+  background: var(--vn-raised);
+}
+
+.segmented button[aria-checked="true"],
+.chips button[aria-checked="true"] {
+  background: var(--vn-raised);
+  box-shadow: inset 0 0 0 1px var(--vn-brand);
+  color: var(--vn-text);
+}
+
+.segmented button:disabled,
+.chips button:disabled {
   cursor: default;
-  opacity: 0.5;
+  opacity: 0.35;
 }
 
 .shape {
   width: 14px;
   height: 8px;
-  border: 1px solid currentColor;
-  border-radius: 1px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
 }
 
 .shape[data-portrait] {
@@ -352,10 +503,59 @@
   height: 14px;
 }
 
-/* 开始生成 (M4-5), under the settings. */
+/* 开始生成 (M4-5) at the panel's foot, on the right. */
 .generate {
-  display: grid;
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
   gap: var(--space-2);
-  place-items: center;
-  padding: var(--space-3) 0;
+  align-items: center;
+  margin-top: auto;
+  padding: var(--space-3);
+  border-top: 1px solid var(--vn-line);
+}
+
+/* On ActionButton's .action, which brings the padding, font and cursor. */
+.generate .primary {
+  height: 28px;
+  margin-left: auto;
+  border: 0;
+  border-radius: 4px;
+  background: var(--vn-brand);
+  color: #141414;
+  font-weight: 500;
+}
+
+.generate .primary:disabled {
+  opacity: 0.35;
+}
+
+/* Narrow: 设置, files and 添加素材 each take a row in the scrolling body. */
+@container venus (max-width: 717px) {
+  .body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    overflow: auto;
+  }
+  .files {
+    padding-bottom: var(--space-4);
+    overflow: visible;
+  }
+  .settings {
+    grid-row: 1;
+    border-left: 0;
+    overflow: visible;
+  }
+  .addFiles {
+    position: static;
+    justify-self: end;
+    margin: 0 var(--space-4) var(--space-4);
+  }
+}
+
+/* Under 520 a day's date goes above its frames. */
+@container files (max-width: 520px) {
+  .day {
+    flex-direction: column;
+  }
 }

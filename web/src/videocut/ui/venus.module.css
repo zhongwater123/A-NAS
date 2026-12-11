@@ -27,6 +27,17 @@
   container-name: venus;
 }
 
+/* Thin dark scrollbars, as the prototype's: the system's are white on a
+   light theme (12-11 验收反馈). The colour inherits; the width does not. */
+.root {
+  scrollbar-color: var(--vn-line-2) transparent;
+}
+
+.root,
+.root * {
+  scrollbar-width: thin;
+}
+
 /* 退出全屏 at the right end of a top bar (ExitFullScreen). */
 .exitFullScreen {
   display: inline-flex;
