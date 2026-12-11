@@ -94,6 +94,56 @@ func TestUploadStallReleasesTheSlotAndFencesAutomaticResume(t *testing.T) {
 	}
 }
 
+func TestUploadStallLateVideosAllowAutomaticResume(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files []string
+		state domain.VenusState
+	}{
+		{"one file still pending", []string{"a.mov", "b.mov"}, domain.VenusUploading},
+		{"all files already delivered", []string{"a.mov"}, domain.VenusGenerating},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEnv(t)
+			ctx := t.Context()
+			project := e.uploadingAs("p", tc.files...)
+			sent := int64(42)
+			sendUploadBeat(t, e.store, project, &sent)
+			for range app.VenusUploadStall / uploadBeat {
+				e.clock.advance(uploadBeat)
+				sendUploadBeat(t, e.store, project, &sent)
+			}
+			if err := e.store.SweepVenus(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.project(uploadOwner, project.ID); got.State != domain.VenusUploadInterrupted {
+				t.Fatalf("stalled upload = %s", got.State)
+			}
+			command := app.VenusResumeRequest{Key: "resume", ExpectedAttempt: &project.UploadAttempt, Sent: &sent}
+			if _, err := e.store.ResumeVenusRequest(ctx, uploadOwner, project.ID, command); !errors.Is(err, domain.ErrVenusUploadStalled) {
+				t.Fatalf("automatic resume before the video arrived = %v, want upload stalled", err)
+			}
+			if _, err := e.give(project, 0); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.project(uploadOwner, project.ID); got.State != domain.VenusUploadInterrupted || got.Progress.Uploaded != 1 {
+				t.Fatalf("after late video: %s, uploaded %d", got.State, got.Progress.Uploaded)
+			}
+			if tc.state == domain.VenusGenerating {
+				// A finished upload can move on while another project holds the slot.
+				waiting := e.create("user:bob", "waiting", localFile("waiting.mov", 2))
+				if started, err := e.store.GenerateVenus(ctx, "user:bob", waiting.ID, "start"); err != nil || started.State != domain.VenusUploading {
+					t.Fatalf("claim the free upload slot: %s, %v", started.State, err)
+				}
+			}
+			again, err := e.store.ResumeVenusRequest(ctx, uploadOwner, project.ID, command)
+			if err != nil || again.State != tc.state {
+				t.Fatalf("automatic resume after the video arrived = %s, %v; want %s", again.State, err, tc.state)
+			}
+		})
+	}
+}
+
 func TestUploadProgressHasAGracePeriodAfterStoreReopens(t *testing.T) {
 	root := t.TempDir()
 	c := &clock{at: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
