@@ -1,9 +1,10 @@
+import { QueryClient, useQuery } from "@tanstack/react-query";
 import { CircleAlert, Compass, PackageCheck, RotateCw, Search, ShieldCheck, ShoppingBag, X } from "lucide-react";
 import { KeyboardEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { AppDetail } from "./AppDetail";
-import { AppList, CatalogApp, readApps } from "./api";
+import { CatalogApp, readApps } from "./api";
 import styles from "./appcenter.module.css";
 import { CategoryPage, CategoryTile, Discover, Installed, listedAsInstalled, SearchResults } from "./Browse";
 import { InstallSheet, UninstallDialog } from "./InstallSheet";
@@ -287,45 +288,36 @@ function FullState({
 }
 
 function useAppList() {
-  const [list, setList] = useState<AppList>();
-  const [error, setError] = useState<string>();
-  const active = useRef<AbortController | undefined>(undefined);
-
-  const refresh = useCallback(() => {
-    active.current?.abort();
-    const controller = new AbortController();
-    active.current = controller;
-    return readApps(controller.signal)
-      .then((read) => {
-        setList(read);
-        setError(undefined);
-      })
-      .catch((failure: unknown) => {
-        if (failure instanceof DOMException && failure.name === "AbortError") return;
-        setError(failure instanceof APIError ? failure.code : "request_failed");
-      });
-  }, []);
-
-  // Poll quickly while an install or uninstall runs so progress stays live.
-  const busy = list?.apps.some(isBusy) ?? false;
+  // The catalog can include generated logins. Keep it inside this window,
+  // with no shared cache for another opening or another account.
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false, refetchOnReconnect: false } } }),
+  );
   useEffect(() => {
-    void refresh();
-    const interval = window.setInterval(
-      () => {
-        if (!document.hidden) void refresh();
-      },
-      busy ? busyPollInterval : idlePollInterval,
-    );
-    const resume = () => {
-      if (!document.hidden) void refresh();
-    };
-    document.addEventListener("visibilitychange", resume);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", resume);
-    };
-  }, [refresh, busy]);
-  useEffect(() => () => active.current?.abort(), []);
+    client.mount();
+    return () => client.unmount();
+  }, [client]);
 
-  return { list, error, refresh };
+  const {
+    data: list,
+    error,
+    refetch,
+  } = useQuery(
+    {
+      queryKey: ["app-center"],
+      queryFn: ({ signal }) => readApps(signal),
+      // TanStack waits on an in-flight read instead of aborting it at the
+      // next interval or when the page becomes visible again.
+      refetchInterval: ({ state }) => (state.data?.apps.some(isBusy) ? busyPollInterval : idlePollInterval),
+      refetchIntervalInBackground: false,
+    },
+    client,
+  );
+  // Manual refresh, including after a write, can replace a read begun
+  // before the change; polling and visibility changes share the read.
+  const refresh = useCallback(async () => {
+    await refetch();
+  }, [refetch]);
+
+  return { list, error: error instanceof APIError ? error.code : error ? "request_failed" : undefined, refresh };
 }
