@@ -335,12 +335,21 @@ class LlamaReaderTest(unittest.TestCase):
         status = b"HTTP/1.0 200 OK\r\n"
         token = b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
         # The same http.client request/response parsing as a real socket, but
-        # the child and connection transport are stand-ins. First case: EOF
-        # before status. Second: an HTTP chunk is cut off after one token.
+        # the child and connection transport are stand-ins. EOF can arrive
+        # before status, inside an HTTP chunk, or partway through a data line
+        # on a connection whose close ends the response.
         chunked = (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
                    + (b"%x\r\n" % len(token)) + token + b"\r\n10\r\npartial")
-        for broken, error in ((b"", http.client.RemoteDisconnected), (chunked, http.client.IncompleteRead)):
-            with self.subTest(error=error.__name__):
+        partial = status + b"\r\n" + token + b'data: {"choices":[{"delta":{"content":"'
+        for broken, error, retire in (
+            (b"", http.client.RemoteDisconnected, True),
+            (chunked, http.client.IncompleteRead, True),
+            (partial, json.JSONDecodeError, True),
+            (partial + b"\xe5\x9b", UnicodeDecodeError, True),
+            # A malformed but terminated data line is not evidence of EOF.
+            (partial + b"\n\n", json.JSONDecodeError, False),
+        ):
+            with self.subTest(error=error.__name__, retire=retire):
                 reader = self.reader()
                 first, replacement = mock.Mock(), mock.Mock()
                 for proc in (first, replacement):
@@ -357,11 +366,15 @@ class LlamaReaderTest(unittest.TestCase):
                     with self.assertRaises(error):
                         reader.read(b"jpeg", "text", None, reader.run_options())
                     self.assertEqual(start.call_count, 1, "do not resend a reading whose response broke")
-                    first.terminate.assert_called_once_with()
-                    self.assertIsNone(reader._process)
+                    if retire:
+                        first.terminate.assert_called_once_with()
+                        self.assertIsNone(reader._process)
+                    else:
+                        first.terminate.assert_not_called()
+                        self.assertIs(reader._process, first)
                     self.assertEqual(reader.read(b"jpeg", "text", None, reader.run_options())["text"], "ok")
-                    self.assertEqual(start.call_count, 2)
-                    self.assertIs(reader._process, replacement)
+                    self.assertEqual(start.call_count, 2 if retire else 1)
+                    self.assertIs(reader._process, replacement if retire else first)
                 reader.release()
 
     def test_hanging_up_while_the_server_starts_stops_it(self):

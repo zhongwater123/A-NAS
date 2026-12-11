@@ -1059,7 +1059,16 @@ class LlamaReader:
                 for line in response:
                     if not line.startswith(b"data: ") or line.strip() == b"data: [DONE]":
                         continue
-                    event = json.loads(line[6:])
+                    try:
+                        event = json.loads(line[6:])
+                    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                        # With a close-delimited response, http.client can
+                        # return a last, incomplete data line instead of
+                        # raising IncompleteRead. Keep complete lines distinct.
+                        if line.endswith(b"\n"):
+                            raise
+                        transport_error = error
+                        break
                     if event.get("usage"):
                         prompt_tokens = event["usage"].get("prompt_tokens", 0)
                     if "error" in event:
