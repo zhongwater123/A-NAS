@@ -113,13 +113,15 @@ def score(stories, answers):
     by_kind = collections.defaultdict(collections.Counter)
     for sid, label in labels.items():
         by_kind[ids[sid]["kind"]][label] += 1
+    unrated = sorted(set(ids) - set(labels))
     return {"reviewers": reviewers, "stories": len(stories), "labelled": n, "labels": dict(counts),
             "worth_share": worth / n if n else None, "worth_lower": wilson_lower(worth, n) if n else None,
-            "passes": n > 0 and wilson_lower(worth, n) >= 0.8, "by_kind": {k: dict(v) for k, v in by_kind.items()},
+            # Only once every story is labelled: rating the easy ones first would lift the share.
+            "passes": n > 0 and not unrated and wilson_lower(worth, n) >= 0.8, "by_kind": {k: dict(v) for k, v in by_kind.items()},
             "should_not_show": [{"story": sid, "kind": ids[sid]["kind"], "day": ids[sid]["day"],
                                  "reviews": reasons[sid]} for sid, label in sorted(labels.items())
                                 if label == "不该推"],
-            "unrated": sorted(set(ids) - set(labels)),
+            "unrated": unrated,
             "problems_ticked": dict(collections.Counter(r for c in comments for r in c["reasons"])),
             "comments": comments,
             "agreement": sum(len(set(r)) == 1 for r in ratings.values() if len(r) > 1)}

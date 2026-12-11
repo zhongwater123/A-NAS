@@ -59,6 +59,17 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(report["comments"][0]["label"], "值得看")
         self.assertEqual(report["comments"][0]["note"], "第二三张重复")
 
+    def test_a_partial_export_does_not_pass_the_gate(self):
+        stories = [{"user": "a", "day": f"2015-01-{d:02d}", "key": f"k{d}", "kind": "event"} for d in range(1, 31)]
+        ids = [review.story_id(s) for s in stories]
+        partial = {"reviewer": "x", "ratings": {i: {"label": "值得看"} for i in ids[:20]}}  # 20/20 has a lower bound above 0.8
+        report = review.score(stories, [partial])
+        self.assertGreaterEqual(report["worth_lower"], 0.8)
+        self.assertEqual(len(report["unrated"]), 10)
+        self.assertFalse(report["passes"])
+        whole = {"reviewer": "x", "ratings": {i: {"label": "值得看"} for i in ids}}
+        self.assertTrue(review.score(stories, [whole])["passes"])
+
     def test_wilson_lower_matches_the_stage5_numbers(self):
         self.assertAlmostEqual(review.wilson_lower(87, 90), 0.919, places=3)
         self.assertAlmostEqual(review.wilson_lower(75, 90), 0.759, places=3)
