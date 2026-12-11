@@ -1809,6 +1809,65 @@ paths:
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/mailbox:
+    get:
+      operationId: getCloakMailbox
+      summary: The caller's own mailbox that the cloak sends their deletion letters from and reads the brokers' replies in (docs/architecture/cloak.md), without its password; not found when none is set
+      responses:
+        '200':
+          description: The mailbox
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloakMailbox'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+    put:
+      operationId: setCloakMailbox
+      summary: 'Keep the caller''s mailbox for the cloak: their own address and an app password they made for it, which never passes through the assistant. Only TLS or STARTTLS are offered. An empty password keeps the one kept already'
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloakMailboxFields'
+      responses:
+        '200':
+          description: The mailbox
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloakMailbox'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+    delete:
+      operationId: deleteCloakMailbox
+      summary: Forget the caller's mailbox and how far its inbox was read; letters already sent stay in the ledger
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Forgotten
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
   /api/v1/web-search:
     get:
       operationId: getWebSearch
@@ -13294,6 +13353,101 @@ components:
           description: An after query found more new lines than one page holds.
         dataSource:
           $ref: '#/components/schemas/DataSource'
+    CloakSMTPSecurity:
+      type: string
+      enum:
+        - tls
+        - starttls
+      description: 'tls: implicit TLS (usually port 465). starttls: STARTTLS (usually port 587). Plain text is not offered.'
+    CloakMailbox:
+      type: object
+      description: 'A member''s own mailbox for the cloak''s letters, as shown back: never its password.'
+      additionalProperties: false
+      required:
+        - address
+        - username
+        - smtpHost
+        - smtpPort
+        - smtpSecurity
+        - imapHost
+        - imapPort
+        - updated
+      properties:
+        address:
+          type: string
+          description: The address letters are sent from and replies come to.
+        displayName:
+          type: string
+          description: The sender's name in the From header, which the brokers see.
+        username:
+          type: string
+        smtpHost:
+          type: string
+        smtpPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        smtpSecurity:
+          $ref: '#/components/schemas/CloakSMTPSecurity'
+        imapHost:
+          type: string
+          description: The inbox is read with IMAP over TLS, read-only.
+        imapPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        trustedAuthServId:
+          type: string
+          description: 'The authserv-id the provider writes in Authentication-Results (mx.google.com for Gmail): a reply''s sender check is believed only from it. Empty believes the topmost one.'
+        updated:
+          type: string
+          format: date-time
+    CloakMailboxFields:
+      type: object
+      description: A member's mailbox as they set it.
+      additionalProperties: false
+      required:
+        - address
+        - username
+        - smtpHost
+        - smtpPort
+        - smtpSecurity
+        - imapHost
+        - imapPort
+      properties:
+        address:
+          type: string
+          maxLength: 254
+        displayName:
+          type: string
+          maxLength: 200
+        username:
+          type: string
+          maxLength: 254
+        password:
+          type: string
+          maxLength: 1024
+          writeOnly: true
+          description: An app password made for this; empty or left out keeps the one kept already.
+        smtpHost:
+          type: string
+          maxLength: 253
+        smtpPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        smtpSecurity:
+          $ref: '#/components/schemas/CloakSMTPSecurity'
+        imapHost:
+          type: string
+          maxLength: 253
+        imapPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        trustedAuthServId:
+          type: string
+          maxLength: 253
     WebSearchCategory:
       type: string
       description: A tab of the window; torrents only while an administrator has turned it on.
@@ -18701,9 +18855,10 @@ components:
           type: string
           enum:
             - change
+            - cloak
             - command
             - question
-          description: 'change: a call of 提交更改 the executor carries out as the member (change). command: a dangerous command or a script the assistant runs in its sandbox, which reaches nothing outside its own folder (command). question: the clarify tool''s questions (questions), answered with /answer.'
+          description: 'change: a call of 提交更改 the executor carries out as the member (change). cloak: a call of one of the cloak''s tools that changes something, which the cloak carries out once the member confirmed it (cloak). command: a dangerous command or a script the assistant runs in its sandbox, which reaches nothing outside its own folder (command). question: the clarify tool''s questions (questions), answered with /answer.'
         sessionId:
           type: string
           description: The live conversation (Hermes's runtime id) it was asked in.
@@ -18728,6 +18883,8 @@ components:
           description: Unix seconds.
         change:
           $ref: '#/components/schemas/AssistantChange'
+        cloak:
+          $ref: '#/components/schemas/AssistantCloakCard'
         command:
           type: object
           additionalProperties: false
@@ -18862,6 +19019,60 @@ components:
               beforeHiddenSize:
                 type: integer
                 description: Bytes of old content omitted from before.
+    AssistantCloakCard:
+      type: object
+      description: 'A call of one of the cloak''s tools that changes something, as the member decides on it (docs/architecture/cloak.md): a profile and its consent, deletion letters, a DROP record, a reply''s verdict or a consent withdrawn.'
+      additionalProperties: false
+      required:
+        - id
+        - status
+        - tool
+        - title
+        - items
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum:
+            - awaiting
+            - approved
+            - applied
+            - failed
+            - rejected
+            - expired
+        tool:
+          type: string
+          enum:
+            - cloak_save_profile
+            - cloak_send_letters
+            - cloak_record_drop
+            - cloak_review_reply
+            - cloak_withdraw_consent
+        title:
+          type: string
+        items:
+          type: array
+          description: 'What the member reads before confirming: each letter in full, or each field of the profile.'
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - label
+              - text
+            properties:
+              label:
+                type: string
+              text:
+                type: string
+                description: Shown as written, line breaks kept.
+        notes:
+          type: array
+          items:
+            type: string
+        result:
+          type: string
+          description: What the tool did once confirmed, or why it did not.
     SystemStorage:
       type: object
       description: Observed capacity and available space on the filesystem at /var/lib, where system state is stored; absent when unavailable.

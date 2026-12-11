@@ -384,6 +384,16 @@ func (f *fakeServe) turn(conn *websocket.Conn, said string) {
 		choice := <-f.answered
 		f.event(conn, "tool.complete", fakeRuntime, `{"tool_id":"t1","name":"`+submitTool+`","result_text":"`+choice+`"}`)
 		f.event(conn, "message.complete", fakeRuntime, `{"text":"done","status":"complete"}`)
+	case "letters":
+		// A read-only cloak tool runs without an approval; the one that sends
+		// letters waits for the member's card like 提交更改.
+		f.event(conn, "tool.start", fakeRuntime, `{"tool_id":"t4","name":"mcp__anas__cloak_status","args":{}}`)
+		f.event(conn, "tool.complete", fakeRuntime, `{"tool_id":"t4","name":"mcp__anas__cloak_status","result_text":"{}"}`)
+		f.event(conn, "tool.start", fakeRuntime, `{"tool_id":"t5","name":"mcp__anas__cloak_send_letters","args":{"profile":"self","brokers":["acxiom"]}}`)
+		f.request(conn, "srq-00000000000c", "approval", `{"session_id":"`+fakeRuntime+`","request_id":"req-4","pattern_key":"mcp_elicitation","choices":["once","session","always","deny"]}`)
+		choice := <-f.answered
+		f.event(conn, "tool.complete", fakeRuntime, `{"tool_id":"t5","name":"mcp__anas__cloak_send_letters","result_text":"`+choice+`"}`)
+		f.event(conn, "message.complete", fakeRuntime, `{"text":"done","status":"complete"}`)
 	case "review":
 		f.event(conn, "message.complete", fakeRuntime, `{"text":"done","status":"complete"}`)
 		f.request(conn, "srq-ba9876543210", "approval", `{"session_id":"`+fakeRuntime+`","request_id":"req-2","pattern_key":"mcp_elicitation"}`)

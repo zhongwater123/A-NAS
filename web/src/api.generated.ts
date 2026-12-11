@@ -1053,6 +1053,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloak/mailbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own mailbox that the cloak sends their deletion letters from and reads the brokers' replies in (docs/architecture/cloak.md), without its password; not found when none is set */
+        get: operations["getCloakMailbox"];
+        /** Keep the caller's mailbox for the cloak: their own address and an app password they made for it, which never passes through the assistant. Only TLS or STARTTLS are offered. An empty password keeps the one kept already */
+        put: operations["setCloakMailbox"];
+        post?: never;
+        /** Forget the caller's mailbox and how far its inbox was read; letters already sent stay in the ledger */
+        delete: operations["deleteCloakMailbox"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/web-search": {
         parameters: {
             query?: never;
@@ -6891,6 +6910,43 @@ export interface components {
             dataSource: components["schemas"]["DataSource"];
         };
         /**
+         * @description tls: implicit TLS (usually port 465). starttls: STARTTLS (usually port 587). Plain text is not offered.
+         * @enum {string}
+         */
+        CloakSMTPSecurity: "tls" | "starttls";
+        /** @description A member's own mailbox for the cloak's letters, as shown back: never its password. */
+        CloakMailbox: {
+            /** @description The address letters are sent from and replies come to. */
+            address: string;
+            /** @description The sender's name in the From header, which the brokers see. */
+            displayName?: string;
+            username: string;
+            smtpHost: string;
+            smtpPort: number;
+            smtpSecurity: components["schemas"]["CloakSMTPSecurity"];
+            /** @description The inbox is read with IMAP over TLS, read-only. */
+            imapHost: string;
+            imapPort: number;
+            /** @description The authserv-id the provider writes in Authentication-Results (mx.google.com for Gmail): a reply's sender check is believed only from it. Empty believes the topmost one. */
+            trustedAuthServId?: string;
+            /** Format: date-time */
+            updated: string;
+        };
+        /** @description A member's mailbox as they set it. */
+        CloakMailboxFields: {
+            address: string;
+            displayName?: string;
+            username: string;
+            /** @description An app password made for this; empty or left out keeps the one kept already. */
+            password?: string;
+            smtpHost: string;
+            smtpPort: number;
+            smtpSecurity: components["schemas"]["CloakSMTPSecurity"];
+            imapHost: string;
+            imapPort: number;
+            trustedAuthServId?: string;
+        };
+        /**
          * @description A tab of the window; torrents only while an administrator has turned it on.
          * @enum {string}
          */
@@ -9041,10 +9097,10 @@ export interface components {
         AssistantApproval: {
             requestId: string;
             /**
-             * @description change: a call of 提交更改 the executor carries out as the member (change). command: a dangerous command or a script the assistant runs in its sandbox, which reaches nothing outside its own folder (command). question: the clarify tool's questions (questions), answered with /answer.
+             * @description change: a call of 提交更改 the executor carries out as the member (change). cloak: a call of one of the cloak's tools that changes something, which the cloak carries out once the member confirmed it (cloak). command: a dangerous command or a script the assistant runs in its sandbox, which reaches nothing outside its own folder (command). question: the clarify tool's questions (questions), answered with /answer.
              * @enum {string}
              */
-            kind: "change" | "command" | "question";
+            kind: "change" | "cloak" | "command" | "question";
             /** @description The live conversation (Hermes's runtime id) it was asked in. */
             sessionId: string;
             /** @description The stored conversation, when known. */
@@ -9057,6 +9113,7 @@ export interface components {
             /** @description Unix seconds. */
             createdAt: number;
             change?: components["schemas"]["AssistantChange"];
+            cloak?: components["schemas"]["AssistantCloakCard"];
             command?: {
                 /** @description The command, or the whole script, as it will run. */
                 text: string;
@@ -9122,6 +9179,24 @@ export interface components {
             }[];
         } & {
             [key: string]: unknown;
+        };
+        /** @description A call of one of the cloak's tools that changes something, as the member decides on it (docs/architecture/cloak.md): a profile and its consent, deletion letters, a DROP record, a reply's verdict or a consent withdrawn. */
+        AssistantCloakCard: {
+            id: string;
+            /** @enum {string} */
+            status: "awaiting" | "approved" | "applied" | "failed" | "rejected" | "expired";
+            /** @enum {string} */
+            tool: "cloak_save_profile" | "cloak_send_letters" | "cloak_record_drop" | "cloak_review_reply" | "cloak_withdraw_consent";
+            title: string;
+            /** @description What the member reads before confirming: each letter in full, or each field of the profile. */
+            items: {
+                label: string;
+                /** @description Shown as written, line breaks kept. */
+                text: string;
+            }[];
+            notes?: string[];
+            /** @description What the tool did once confirmed, or why it did not. */
+            result?: string;
         };
         /** @description Observed capacity and available space on the filesystem at /var/lib, where system state is stored; absent when unavailable. */
         SystemStorage: {
@@ -10101,6 +10176,9 @@ export type ActivityPage = components['schemas']['ActivityPage'];
 export type SystemLogService = components['schemas']['SystemLogService'];
 export type SystemLogEntry = components['schemas']['SystemLogEntry'];
 export type SystemLogPage = components['schemas']['SystemLogPage'];
+export type CloakSmtpSecurity = components['schemas']['CloakSMTPSecurity'];
+export type CloakMailbox = components['schemas']['CloakMailbox'];
+export type CloakMailboxFields = components['schemas']['CloakMailboxFields'];
 export type WebSearchCategory = components['schemas']['WebSearchCategory'];
 export type WebSearchStatus = components['schemas']['WebSearchStatus'];
 export type PhoneHotspotStatus = components['schemas']['PhoneHotspotStatus'];
@@ -10268,6 +10346,7 @@ export type AssistantMemory = components['schemas']['AssistantMemory'];
 export type AssistantApprovalEnvelope = components['schemas']['AssistantApprovalEnvelope'];
 export type AssistantApproval = components['schemas']['AssistantApproval'];
 export type AssistantChange = components['schemas']['AssistantChange'];
+export type AssistantCloakCard = components['schemas']['AssistantCloakCard'];
 export type SystemStorage = components['schemas']['SystemStorage'];
 export type Temperature = components['schemas']['Temperature'];
 export type Gpu = components['schemas']['GPU'];
@@ -12501,6 +12580,83 @@ export interface operations {
             400: components["responses"]["ProductError"];
             401: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    getCloakMailbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The mailbox */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloakMailbox"];
+                };
+            };
+            404: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    setCloakMailbox: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloakMailboxFields"];
+            };
+        };
+        responses: {
+            /** @description The mailbox */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloakMailbox"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    deleteCloakMailbox: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Forgotten */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };

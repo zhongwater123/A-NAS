@@ -1,0 +1,37 @@
+schemas:
+  CloakSMTPSecurity:
+    type: string
+    enum: [tls, starttls]
+    description: "tls: implicit TLS (usually port 465). starttls: STARTTLS (usually port 587). Plain text is not offered."
+  CloakMailbox:
+    type: object
+    description: "A member's own mailbox for the cloak's letters, as shown back: never its password."
+    additionalProperties: false
+    required: [address, username, smtpHost, smtpPort, smtpSecurity, imapHost, imapPort, updated]
+    properties:
+      address: { type: string, description: "The address letters are sent from and replies come to." }
+      displayName: { type: string, description: "The sender's name in the From header, which the brokers see." }
+      username: { type: string }
+      smtpHost: { type: string }
+      smtpPort: { type: integer, minimum: 1, maximum: 65535 }
+      smtpSecurity: { $ref: "#/schemas/CloakSMTPSecurity" }
+      imapHost: { type: string, description: "The inbox is read with IMAP over TLS, read-only." }
+      imapPort: { type: integer, minimum: 1, maximum: 65535 }
+      trustedAuthServId: { type: string, description: "The authserv-id the provider writes in Authentication-Results (mx.google.com for Gmail): a reply's sender check is believed only from it. Empty believes the topmost one." }
+      updated: { type: string, format: date-time }
+  CloakMailboxFields:
+    type: object
+    description: "A member's mailbox as they set it."
+    additionalProperties: false
+    required: [address, username, smtpHost, smtpPort, smtpSecurity, imapHost, imapPort]
+    properties:
+      address: { type: string, maxLength: 254 }
+      displayName: { type: string, maxLength: 200 }
+      username: { type: string, maxLength: 254 }
+      password: { type: string, maxLength: 1024, writeOnly: true, description: "An app password made for this; empty or left out keeps the one kept already." }
+      smtpHost: { type: string, maxLength: 253 }
+      smtpPort: { type: integer, minimum: 1, maximum: 65535 }
+      smtpSecurity: { $ref: "#/schemas/CloakSMTPSecurity" }
+      imapHost: { type: string, maxLength: 253 }
+      imapPort: { type: integer, minimum: 1, maximum: 65535 }
+      trustedAuthServId: { type: string, maxLength: 253 }
