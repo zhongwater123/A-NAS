@@ -1,9 +1,9 @@
 // Where the page loads a project's media from: frames for shot cards and
 // candidates, the preview's song and pictures, and the exported film. The
 // page gets these from here, never from api/.
-import { filmURL, projectSongURL, proxyURL, frameURL as served, songAudioURL } from "../api/client";
+import { fileThumbnailURL, filmURL, projectSongURL, proxyURL, frameURL as served, songAudioURL } from "../api/client";
 
-export { filmURL, projectSongURL, proxyURL, songAudioURL };
+export { fileThumbnailURL, filmURL, projectSongURL, proxyURL, songAudioURL };
 
 // downloadFilm starts the download of a project's exported film, named by
 // the server (作品名.mp4). A browser may block it without saying so, and the

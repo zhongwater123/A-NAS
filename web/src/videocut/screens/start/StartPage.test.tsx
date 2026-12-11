@@ -16,7 +16,8 @@ vi.mock("../../lib/localRead", async (actual) => ({
   ...(await actual<typeof import("../../lib/localRead")>()),
   readMetadata: async (file: File) => {
     if (reading.held.has(file.name)) await new Promise<void>((go) => reading.waiting.push(go));
-    return { duration: 8, width: 1920, height: 1080, takenAt: "2026-11-02T20:00:00+08:00" };
+    const takenAt = file.name === "earlier.mov" ? "2026-11-02T17:00:00+08:00" : "2026-11-02T20:00:00+08:00";
+    return { duration: 8, width: 1920, height: 1080, takenAt };
   },
   readFirstFrame: async () => new Blob(["jpeg"], { type: "image/jpeg" }),
 }));
@@ -188,6 +189,76 @@ describe("the start page", () => {
     const panel = within(screen.getByRole("region", { name: "导入" }));
     expect(panel.getByText("1段")).toBeInTheDocument();
     expect(panel.queryByText("late.mov")).not.toBeInTheDocument();
+  });
+
+  it("keeps the first selected thumbnail through a reload without sending any original video", async () => {
+    const initial = render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    drop([video("a.mov"), video("earlier.mov")]);
+    await screen.findByText("2段已就绪");
+    await userEvent.click(screen.getByRole("button", { name: "下一步" }));
+    await screen.findByRole("region", { name: "按天概览" });
+
+    await waitFor(() => expect(fake.list().items[0].coverFileId).toBeDefined());
+    const [work] = fake.list().items;
+    const [later, earlier] = fake.project(work.id).files;
+    await waitFor(() => expect(fake.project(work.id).files[0].hasThumbnail).toBe(true));
+    expect(earlier.hasThumbnail).toBe(true);
+    expect(work.coverFileId).toBe(earlier.id);
+    expect(startUpload).not.toHaveBeenCalled();
+
+    initial.unmount();
+    localImport.clear();
+    render(<VideoCutPanel poll={30} />);
+    const card = await screen.findByRole("button", { name: work.name });
+    const earlierThumbnail = `/files/${encodeURIComponent(earlier.id)}/thumbnail`;
+    const laterThumbnail = `/files/${encodeURIComponent(later.id)}/thumbnail`;
+    expect(card.querySelector("img")?.getAttribute("src")).toContain(earlierThumbnail);
+    await userEvent.click(card);
+    const overview = await screen.findByRole("region", { name: "按天概览" });
+    expect(overview.querySelector(`img[src$="${earlierThumbnail}"]`)).toBeInTheDocument();
+    await userEvent.click(within(overview).getByRole("checkbox", { name: "勾选 earlier.mov" }));
+    await waitFor(() => expect(fake.list().items[0].coverFileId).toBe(later.id));
+    await userEvent.click(screen.getByRole("button", { name: "返回" }));
+    await waitFor(() => {
+      const updated = screen.getByRole("button", { name: work.name });
+      expect(updated.querySelector("img")?.getAttribute("src")).toContain(laterThumbnail);
+    });
+  });
+
+  it("uses the selected draft frame from this tab when the server skips thumbnails", async () => {
+    server.use(
+      http.put("/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail", ({ response }) =>
+        response(413).json({ error: { code: "storage_full", message: "reserve" } }),
+      ),
+    );
+    const urls = vi.spyOn(URL, "createObjectURL");
+    try {
+      render(<VideoCutPanel poll={30} />);
+      await screen.findByText("把这趟旅行的视频拖到这里");
+      drop([video("a.mov"), video("earlier.mov")]);
+      await screen.findByText("2段已就绪");
+      await userEvent.click(screen.getByRole("button", { name: "下一步" }));
+      await screen.findByRole("region", { name: "按天概览" });
+      const earlierFrame = localImport.getSnapshot().entries.find((entry) => entry.file.name === "earlier.mov")?.frame;
+      expect(earlierFrame).toBeDefined();
+      const [work] = fake.list().items;
+      expect(work.coverFileId).toBeUndefined();
+      expect(work.coverAssetId).toBeUndefined();
+      await userEvent.click(screen.getByRole("button", { name: "返回" }));
+      const card = await screen.findByRole("button", { name: work.name });
+      await waitFor(() => {
+        const url = card.querySelector("img")?.getAttribute("src");
+        expect(url).toMatch(/^blob:/);
+        expect(urls.mock.calls.some(([blob], i) => blob === earlierFrame && urls.mock.results[i]?.value === url)).toBe(
+          true,
+        );
+      });
+      await act(async () => localImport.clear());
+      expect(card.querySelector("img")).toBeNull();
+    } finally {
+      urls.mockRestore();
+    }
   });
 
   it("opens the prepare page once one file is read, the rest read there (读了一部分就能进准备页)", async () => {

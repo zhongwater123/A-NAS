@@ -64,6 +64,8 @@ export const served = new Set([
   // With fileId (#780), and without: the film page's 本机文件 (M7-4, #880).
   "POST /api/v1/videocut/projects/{projectId}/assets",
   "DELETE /api/v1/videocut/projects/{projectId}/files/{fileId}",
+  "GET /api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail",
+  "PUT /api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail",
   "PATCH /api/v1/videocut/projects/{projectId}/selection",
   "PATCH /api/v1/videocut/projects/{projectId}/settings",
   "POST /api/v1/videocut/projects/{projectId}/song/import",
@@ -145,6 +147,15 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
       answer(() => {
         const project = fake.removeFile(params.projectId, params.fileId);
         return project ? response(200).json(project) : response(204).empty();
+      }),
+    ),
+    http.get("/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail", ({ params }) =>
+      answer(() => binary("image/jpeg", fake.thumbnail(params.projectId, params.fileId))),
+    ),
+    http.put("/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail", ({ params, request, response }) =>
+      answer(async () => {
+        fake.putThumbnail(params.projectId, params.fileId, await request.arrayBuffer());
+        return response(204).empty();
       }),
     ),
     http.patch("/api/v1/videocut/projects/{projectId}/selection", ({ params, request, response }) =>

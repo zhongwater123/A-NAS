@@ -277,9 +277,16 @@ func venusSummary(row db.VenusProjectRow, counts db.VenusCounts, now time.Time) 
 	case made && row.TimelineDuration != nil:
 		summary.Film = &domain.VenusFilm{Duration: *row.TimelineDuration}
 	}
-	// The card's cover (VideoCutProjectSummary.coverAssetId): it was never
-	// filled, and the start page's cards stayed blank.
 	summary.CoverAssetID, summary.CoverAt = row.CoverAssetID, row.CoverAt
+	// Before the first timeline shot exists, use the draft thumbnail or the
+	// earliest selected file's uploaded asset at zero seconds.
+	if row.CoverAt == nil {
+		summary.CoverFileID = row.CoverFileID
+		if row.CoverAssetID != "" {
+			at := 0.0
+			summary.CoverAt = &at
+		}
+	}
 	return summary
 }
 
@@ -288,7 +295,7 @@ func venusFile(file db.VenusFileRow) domain.VenusFile {
 		ID: file.ID, Name: file.Name, Size: file.Size, ModifiedAt: file.ModifiedAt, Read: file.Read, ReadFailed: file.ReadFailed,
 		Duration: file.Duration, Width: file.Width, Height: file.Height,
 		TakenAt: file.TakenAt, Selected: file.Selected, Starred: file.Starred, Upload: venusUploadNone, AssetID: file.AssetID,
-		Analysis: file.Analysis, MissingOnResume: file.MissingOnResume,
+		Analysis: file.Analysis, MissingOnResume: file.MissingOnResume, HasThumbnail: file.HasThumbnail,
 	}
 	if file.AssetID != "" {
 		out.Upload = venusUploadDone

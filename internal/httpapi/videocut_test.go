@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"net/http"
@@ -172,6 +174,25 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		t.Fatalf("created %+v", project)
 	}
 	path := "/api/v1/videocut/projects/" + project.ID
+	// Local import stores a picture before any of the original videos arrive.
+	thumbnail := path + "/files/" + project.Files[0].ID + "/thumbnail"
+	jpegType := map[string]string{"Content-Type": "image/jpeg"}
+	var imageBody bytes.Buffer
+	if err := jpeg.Encode(&imageBody, image.NewRGBA(image.Rect(0, 0, 32, 18)), nil); err != nil {
+		t.Fatal(err)
+	}
+	owner.do(http.MethodGet, thumbnail, "", nil, http.StatusNotFound)
+	owner.do(http.MethodPut, thumbnail, "not an image", jpegType, http.StatusBadRequest)
+	owner.do(http.MethodPut, thumbnail, strings.Repeat("x", app.MaxVenusThumbnailBytes+1), jpegType, http.StatusRequestEntityTooLarge)
+	bob.do(http.MethodPut, thumbnail, imageBody.String(), jpegType, http.StatusNotFound)
+	owner.do(http.MethodPut, thumbnail, imageBody.String(), jpegType, http.StatusNoContent)
+	owner.do(http.MethodPut, thumbnail, imageBody.String(), jpegType, http.StatusNoContent)
+	bob.do(http.MethodGet, thumbnail, "", nil, http.StatusNotFound)
+	saved := owner.do(http.MethodGet, thumbnail, "", nil, http.StatusOK)
+	if got, err := io.ReadAll(saved.Body); err != nil || !bytes.Equal(got, imageBody.Bytes()) ||
+		saved.Header().Get("Content-Type") != "image/jpeg" || saved.Header().Get("Cache-Control") != "private, max-age=31536000, immutable" {
+		t.Fatalf("saved thumbnail: %d bytes, headers %v, error %v", len(got), saved.Header(), err)
+	}
 	// The catalog and the settings (#776, #777): 试听 by range.
 	owner.do(http.MethodGet, "/api/v1/videocut/catalog", "", nil, http.StatusOK)
 	// A catalog replaced may keep the id for another file: asked again each
@@ -344,7 +365,12 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	// sample's is the one installed (#852 G7): none yet.
 	owner.do(http.MethodGet, path+"/timeline", "", nil, http.StatusConflict)
 	bob.do(http.MethodGet, path+"/timeline", "", nil, http.StatusNotFound)
-	finishVenus(t, filepath.Join(dir, "videocut"), project.ID)
+	finishVenus(t, filepath.Join(dir, "videocut"), project.ID, domain.VenusReady)
+	var covered domain.VenusProject
+	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &covered)
+	if covered.CoverFileID != "" || covered.CoverAssetID != "asset:a" || covered.CoverAt == nil || *covered.CoverAt != 1 {
+		t.Fatalf("made cover source: file %q, asset %q, time %v", covered.CoverFileID, covered.CoverAssetID, covered.CoverAt)
+	}
 	var timeline struct {
 		Revision int  `json:"revision"`
 		CanUndo  bool `json:"canUndo"`
@@ -527,6 +553,26 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	owner.do(http.MethodDelete, path, "", nil, http.StatusNoContent)
 	owner.do(http.MethodGet, path, "", nil, http.StatusNotFound)
 
+	// A failed project with a written timeline still shows its first shot.
+	var failedCoverProject struct {
+		ID    string
+		Files []struct{ ID string }
+	}
+	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"failed-cover","files":[`+file("cover.mov", true)+`]}`, nil, http.StatusCreated).Body, &failedCoverProject)
+	failedCoverThumbnail := "/api/v1/videocut/projects/" + failedCoverProject.ID + "/files/" + failedCoverProject.Files[0].ID + "/thumbnail"
+	owner.do(http.MethodPut, failedCoverThumbnail, imageBody.String(), jpegType, http.StatusNoContent)
+	finishVenus(t, filepath.Join(dir, "videocut"), failedCoverProject.ID, domain.VenusFailed)
+	var covers struct{ Items []domain.VenusSummary }
+	decode(t, owner.do(http.MethodGet, "/api/v1/videocut/projects", "", nil, http.StatusOK).Body, &covers)
+	if len(covers.Items) == 0 {
+		t.Fatal("failed cover project missing")
+	}
+	cover := covers.Items[0]
+	if cover.ID != failedCoverProject.ID || cover.State != domain.VenusFailed || cover.Film != nil ||
+		cover.CoverFileID != "" || cover.CoverAssetID != "asset:a" || cover.CoverAt == nil || *cover.CoverAt != 1 {
+		t.Fatalf("failed project cover = %+v", cover)
+	}
+
 	// The film page's assistant (#887) on the sample, with a stand-in for
 	// the member's Hermes: whether searching works, a sentence's reply, and
 	// its 赞踩; the rounds' own operations are not forwarded.
@@ -577,10 +623,8 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	}
 }
 
-// finishVenus makes Venus project id ready with a timeline of two shots, as
-// generating's last transaction does (db.Tx.FinishVenus), in the database
-// under root.
-func finishVenus(t *testing.T, root, id string) {
+// finishVenus leaves a timeline of two shots with the given project state.
+func finishVenus(t *testing.T, root, id string, state domain.VenusState) {
 	t.Helper()
 	shot := func(slot int, asset string) domain.VenusShot {
 		start := float64(slot-1) * 2
@@ -602,7 +646,7 @@ func finishVenus(t *testing.T, root, id string) {
 	}
 	defer func() { _ = database.Close() }()
 	err = sqlitedb.WithTx(t.Context(), database, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(t.Context(), "UPDATE venus_projects SET state = 'ready' WHERE id = ?", id); err != nil {
+		if _, err := tx.ExecContext(t.Context(), "UPDATE venus_projects SET state = ? WHERE id = ?", state, id); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(t.Context(), `INSERT INTO venus_timelines(project_id, revision, timeline_json, created_at, updated_at)
