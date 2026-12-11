@@ -14,7 +14,10 @@ Each answer goes through G4; a rejected one is sent back once with the
 problems, a second failure falls back to G1's template. The output records
 both versions, the template, every rejection and the time each call took,
 and a summary: how often G4 passed at once, after the retry, or fell back.
-Captions are cached by photo key, so a stopped run resumes.
+Captions are cached by photo key, so a stopped run resumes; a key photo that
+gets no caption sends the captioned version to the template (and --resume asks
+again). Each row carries input_id, a hash of what it was written from; --resume
+keeps a row only while that is unchanged.
 
     python -m eval.memories_generate --stories pipeline.json --url http://127.0.0.1:8090 \\
         [--per-kind 20] [--key-photos 3] [--out runs/memories/stage5.json]
@@ -305,6 +308,32 @@ def key_photos(story, context, captions=None):
     return photos
 
 
+def input_id(story, context, variants=VARIANTS, check=False):
+    """A short hash of what a story's row is generated from: the story, its picks and
+    cover, the key photos in order, the versions asked for, G5 or not, and the card
+    the model reads (facts and each key photo's date and place; captions are cached
+    by photo key). A resumed run keeps a row only while this is unchanged: stage 4
+    can pick other photos under the same story key, and the old titles would then
+    sit on the new photos. Written into each row for later steps to check."""
+    facts = facts_for(story, context)
+    photos = key_photos(story, context)
+    data = {"user": story["user"], "key": story["key"], "kind": story["kind"], "day": story["day"],
+            "picks": story["picks"], "cover": story.get("cover"), "key_photos": key_order(story),
+            "variants": list(variants), "look": bool(check),
+            "card": memories_titles.card(facts, photos, memories_titles.template_title(facts))}
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def caption_fallback(facts, photos, failed):
+    """The captioned version when a key photo has no description (the model could not
+    read it): G1's template, as for any answer G4 cannot pass, marked so that the
+    summary counts it and a resumed run asks again."""
+    title, subtitle = memories_titles.template_title(facts)
+    return {"title": title, "subtitle": subtitle, "segments": memories_titles.template_segments(photos),
+            "source": "template", "repaired": [], "rejected": [[f"图片描述失败：{'、'.join(failed)}"]],
+            "answers": [], "caption_failed": failed}
+
+
 def generate(stories, context, client, captions, variants=VARIANTS, on_story=None, check=False):
     """on_story(results so far) after each story, so a long run can be saved as it goes.
     check: look at each key photo again with the written text (G5)."""
@@ -319,12 +348,18 @@ def generate(stories, context, client, captions, variants=VARIANTS, on_story=Non
         facts = facts_for(story, context)
         title, subtitle = memories_titles.template_title(facts)
         row = {"key": story["key"], "kind": story["kind"], "user": story["user"], "day": story["day"],
-               "key_photos": key_order(story), "template_title": title, "template_subtitle": subtitle}
+               "key_photos": key_order(story), "input_id": input_id(story, context, variants, check),
+               "template_title": title, "template_subtitle": subtitle}
         for variant in variants:
             photos = key_photos(story, context, captions if variant == "captioned" else None)
             started = time.monotonic()
-            written = memories_titles.write_story(facts, photos, ask, place_names=context.place_names,
-                                                  look=look if check and variant == "captioned" else None)
+            failed = [p.ref for p in photos if not (captions.cache.get(p.key) or {}).get("caption")] \
+                if variant == "captioned" else []
+            if failed:
+                written = caption_fallback(facts, photos, failed)
+            else:
+                written = memories_titles.write_story(facts, photos, ask, place_names=context.place_names,
+                                                      look=look if check and variant == "captioned" else None)
             written["seconds"] = round(time.monotonic() - started, 1)
             written["card"] = memories_titles.card(facts, photos, (title, subtitle))
             row[variant] = written
@@ -351,6 +386,7 @@ def summary(results, captions, variants=VARIANTS):
             "repaired": sum(bool(w.get("repaired")) for w in written),
             "after_retry": sum(w["source"] == "model" and bool(w["rejected"]) for w in written),
             "template": sum(w["source"] == "template" for w in written),
+            "caption_failed": sum(bool(w.get("caption_failed")) for w in written),  # of template: no model call
             "seconds_median": sorted(w["seconds"] for w in written)[len(written) // 2] if written else None,
             "problems": dict(problems.most_common(12)),
         }
@@ -379,15 +415,18 @@ def pair_sheet(results, out, first, second):
     memories_titles.write_blind(rows, out)
 
 
-def finished(stories, rows):
-    """The rows of an interrupted run worth keeping: in this sample, and not a
-    fall-back because the server could not be reached (stage 5 v3: three timeouts)."""
-    wanted = {(s["user"], s["key"]) for s in stories}
-    def unreachable(row):
-        return any(written.get("source") == "template" and all(
-            p.startswith("模型不可用") for attempt in written.get("rejected", []) for p in attempt)
+def finished(ids, rows):
+    """The rows of an interrupted run worth keeping: in this sample with the same
+    inputs (ids: {(user, key): input_id}; a row whose story now has other photos, or
+    is asked for other versions, is written again), and not a fall-back because the
+    server could not be reached (stage 5 v3: three timeouts) or a key photo got no
+    description: both are asked again."""
+    def retry(row):
+        return any(written.get("caption_failed") or (written.get("source") == "template" and all(
+            p.startswith("模型不可用") for attempt in written.get("rejected", []) for p in attempt))
             for written in (row.get(v) for v in VARIANTS) if written)
-    return [r for r in rows if (r["user"], r["key"]) in wanted and not unreachable(r)]
+    return [r for r in rows if r.get("input_id") is not None and ids.get((r["user"], r["key"])) == r["input_id"]
+            and not retry(r)]
 
 
 def in_order(stories, rows):
@@ -424,10 +463,12 @@ def main():
 
     kept = []
     if args.resume and os.path.exists(args.out):
+        ids = {(s["user"], s["key"]): input_id(s, context, variants, args.look) for s in stories}
         with open(args.out, encoding="utf-8") as file:
-            kept = finished(stories, json.load(file)["stories"])
+            kept = finished(ids, json.load(file)["stories"])
         print(f"resuming: {len(kept)} stories kept from {args.out}", flush=True)
-    todo = [s for s in stories if (s["user"], s["key"]) not in {(r["user"], r["key"]) for r in kept}]
+    kept_keys = {(r["user"], r["key"]) for r in kept}
+    todo = [s for s in stories if (s["user"], s["key"]) not in kept_keys]
 
     def save(results, done=False):
         results = in_order(stories, kept + results)
