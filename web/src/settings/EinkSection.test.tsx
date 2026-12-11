@@ -4,6 +4,7 @@ import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
+import { formatClock } from "../lib/time";
 import { session } from "../test/fixtures";
 import { einkHandlers, einkScreen } from "../test/handlers/eink";
 import { apiError, http, server } from "../test/server";
@@ -87,6 +88,7 @@ describe("Settings → 墨水屏", () => {
     await user.click(screen.getByRole("button", { name: "打开访客模式" }));
     expect(await screen.findByText(/开着：所有屏显示访客 Wi-Fi 的二维码/)).toBeInTheDocument();
     expect(eink.visitor.state.until).toBeDefined();
+    expect(screen.getByText(new RegExp(`^开着：.*，${formatClock(eink.visitor.state.until ?? "")} 自动换回$`))).toBeInTheDocument();
 
     // Renaming the network keeps the saved password.
     await user.click(screen.getByRole("button", { name: "修改" }));

@@ -27,7 +27,7 @@ import {
   visitorHours,
 } from "../eink/api";
 import { copyText } from "../lib/clipboard";
-import { calendarMoment, relativeTime } from "../lib/time";
+import { calendarMoment, formatClock, relativeTime } from "../lib/time";
 import { Banner, Field, Group, Modal, PageHeader, Pill, Row, RowMenu, useSettingsKit } from "./parts";
 import styles from "./settings.module.css";
 
@@ -195,7 +195,7 @@ function Visitor() {
       cache.setQueryData(visitorKey, state);
       toast({
         text: state.until
-          ? `访客模式已打开，各块屏下次来问时换成 Wi-Fi 二维码，${hourMinute(state.until)} 自动换回。`
+          ? `访客模式已打开，各块屏下次来问时换成 Wi-Fi 二维码，${formatClock(state.until)} 自动换回。`
           : "访客模式已关掉，各块屏下次来问时换回平时的画面。",
       });
     },
@@ -210,7 +210,7 @@ function Visitor() {
         label="来客人了"
         detail={
           on && state?.until
-            ? `开着：所有屏显示访客 Wi-Fi 的二维码，${hourMinute(state.until)} 自动换回`
+            ? `开着：所有屏显示访客 Wi-Fi 的二维码，${formatClock(state.until)} 自动换回`
             : `打开后，所有屏下次来问时换成访客 Wi-Fi 的二维码，${visitorHours} 小时后自动换回；夜里屏不来问，按一下屏的电源键就换`
         }
       >
@@ -244,14 +244,6 @@ function Visitor() {
       )}
     </Group>
   );
-}
-
-function hourMinute(at: string): string {
-  return new Date(at).toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
 }
 
 function VisitorDialog({

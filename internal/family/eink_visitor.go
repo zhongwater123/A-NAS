@@ -177,7 +177,8 @@ func (s *Store) visitor(ctx context.Context, q queryer) (VisitorPage, bool, erro
 		return page, false, err
 	}
 	if until.Valid {
-		page.Until = parseTime(until.String)
+		// Stored in UTC; the screens and the page read it on the NAS clock.
+		page.Until = parseTime(until.String).In(s.now().Location())
 	}
 	return page, until.Valid && page.Until.After(s.now()), rows.Err()
 }

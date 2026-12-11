@@ -107,3 +107,21 @@ func must2[T, U any](t T, u U, err error) (T, U) {
 	}
 	return t, u
 }
+
+// The end is read back on the NAS clock: the screens print its hour and the
+// firmware wakes at it without a timezone (Codex on #1094).
+func TestVisitorEndIsOnTheNASClock(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	shanghai := time.FixedZone("UTC+8", 8*60*60)
+	f.now = time.Date(2026, 10, 29, 15, 0, 0, 0, shanghai)
+	must(f.store.SetVisitorWiFi(ctx, "访客", nil))
+	opened := must(f.store.OpenVisitor(ctx, true))
+	page, on := must2(f.store.ScreenVisitor(ctx))
+	if !on || page.Until.Location() != shanghai || page.Until.Format("15:04") != "19:00" {
+		t.Fatalf("page ends %v, want 19:00 in UTC+8", page.Until)
+	}
+	if opened.Until == nil || opened.Until.Location() != shanghai {
+		t.Fatalf("settings show the end as %v", opened.Until)
+	}
+}
