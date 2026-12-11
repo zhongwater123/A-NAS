@@ -1,7 +1,7 @@
 # 相册回忆
 
 状态：draft
-更新时间：2026-12-09
+更新时间：2026-12-11
 关联：[离线实验报告](../research/photo-memories-offline-experiment.md)、[开源借鉴调研](../research/photo-memories-prior-art.md)、[精读与新玩法](../research/photo-memories-feature-review.md)、[团队图库主人评审分析](../research/photo-memories-owner-review-2026-12.md)、[进度看板](../research/photo-memories-board.html)
 
 本规格是方案草稿：规则都来自 40 个点的选型和开发机上的离线实验，相册服务里还没有任何实现。每条规则的候选、证据和数字在[离线实验报告](../research/photo-memories-offline-experiment.md)里，本页只写做什么、为什么。文中 D1、R2、S3、K1 这类编号是那 40 个点的编号，对照表在离线实验报告里。
@@ -39,7 +39,7 @@
 - 上报任何行为或指标。所有统计只在设备上、按成员算。
 - 后台生成时调用云端模型。
 - 地图。地点只到城市一级，只用于判断出游和写标题。
-- 为回忆加新的大模型。只多一个约 7.5 KB 的线性小头权重（[重要性小头](../research/photo-importance-head.md)），其余复用已有的图像向量和文字识别用的本机模型。
+- 为回忆加新的大模型。照片描述和标题复用文字识别用的本机模型，照片特征复用已有的图像向量。要新增的模型有四个：约 7.5 KB 的线性小头权重（[重要性小头](../research/photo-importance-head.md)）；敏感画面（S7）的 Marqo、Falconsai 两个分类器；闭眼（S4）的 MediaPipe 人脸关键点模型（现有的人脸检测只给 5 个关键点）。后三个都不在 `deploy/models/` 里，许可见“待定”。
 
 ## 五类故事
 
