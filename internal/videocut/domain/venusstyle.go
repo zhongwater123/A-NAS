@@ -1,11 +1,10 @@
 package domain
 
-import "strings"
-
 // The style a member chose is words for the planning model, not a rule of
 // its own (2026-12-02, #778; docs/specs/venus-start-prepare.md, 剪辑风格):
-// a preset is a sentence, and the member's own words (styleText) follow it
-// whatever the style (docs/decisions/2026-12-03-venus-style-shot-order.md).
+// a preset is a sentence. The member's own words (styleText) are kept but
+// not said while the page offers no 自定义 (用户 2026-12-11, #1076): a
+// project's settings name them, and no member can see or clear them.
 
 // venusStyleWords are the presets' sentences, without a full stop: the
 // planning joins them with ；. 人物优先 and 风景优先 ask for more of a
@@ -18,18 +17,12 @@ var venusStyleWords = map[string]string{
 }
 
 // VenusStylePrompt is what the planning prompt says of the chosen style:
-// the preset's sentence, then the member's words, joined by ；. 自定义 is
-// the member's words alone, and with none, as with 智能推荐, it says
-// nothing.
+// the preset's sentence. 自定义, kept by a project from before 12-11, says
+// nothing, as 智能推荐 does, and so do the member's words: when 自定义
+// comes back they follow the sentence again, joined by ；
+// (docs/decisions/2026-12-03-venus-style-shot-order.md).
 func VenusStylePrompt(settings VenusSettings) string {
-	var said []string
-	if words := venusStyleWords[settings.Style]; words != "" {
-		said = append(said, words)
-	}
-	if own := strings.TrimSpace(settings.StyleText); own != "" {
-		said = append(said, own)
-	}
-	return strings.Join(said, "；")
+	return venusStyleWords[settings.Style]
 }
 
 // VenusPlanning is what a project's style asks of the planning, in the

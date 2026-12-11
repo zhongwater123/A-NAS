@@ -293,8 +293,9 @@ class BriefTest(unittest.TestCase):
         self.assertEqual(turned["answer"]["parts"][1]["pictures"][0]["beats"], ["v2-0/1"])
 
     def test_a_venus_style_reaches_the_planning_model(self):
-        # The sample VideoCut's domain test checks VenusPlanning against (#778): the style's sentence and the member's
-        # words are the ask, after the default instruction and a ；, and only 时间顺序 keeps the shooting order.
+        # The sample VideoCut's domain test checks VenusPlanning against (#778): the style's sentence is the ask, after
+        # the default instruction and a ；, and only 时间顺序 keeps the shooting order. The member's words are not said
+        # while the page offers no 自定义 (2026-12-11).
         sample = Path(__file__).resolve().parents[2] / "internal/videocut/domain/testdata/venus-style-planning.json"
         cards = [described("v1-0", "photo:a", 0.0, 10.0), described("v2-0", "photo:b", 0.0, 12.0)]
         for entry in json.loads(sample.read_text(encoding="utf-8")):
