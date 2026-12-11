@@ -324,21 +324,20 @@ export function LibraryDialog({
   }
   useEffect(() => {
     if (step !== 2 || !spaceId) return;
-    let live = true;
-    listEntries(spaceId, parent).then(
+    const request = new AbortController();
+    listEntries(spaceId, parent, request.signal).then(
       (items) => {
-        if (live) setEntries(items.filter((item) => item.kind === "directory" && !item.name.startsWith(".")));
+        if (!request.signal.aborted)
+          setEntries(items.filter((item) => item.kind === "directory" && !item.name.startsWith(".")));
       },
       (caught) => {
-        if (live) {
+        if (!request.signal.aborted) {
           setEntries([]);
           setError(messageOf(caught));
         }
       },
     );
-    return () => {
-      live = false;
-    };
+    return () => request.abort();
   }, [step, spaceId, parent]);
   const space = usable.find((candidate) => candidate.id === spaceId);
   const pathOf = (entry: FileEntry) => [...trail.map((crumb) => crumb.name), entry.name].join("/");

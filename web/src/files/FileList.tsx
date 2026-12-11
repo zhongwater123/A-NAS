@@ -38,6 +38,8 @@ export function FileList({
   order,
   loading,
   hasSpace,
+  discoveringSpaces,
+  readFailed,
   query,
   viewing,
   dragProps,
@@ -56,6 +58,8 @@ export function FileList({
   order: FileOrder;
   loading: boolean;
   hasSpace: boolean;
+  discoveringSpaces: boolean;
+  readFailed: boolean;
   query: string;
   viewing: boolean;
   dragProps: (item: FileBrowserItem) => DragProps;
@@ -236,13 +240,18 @@ export function FileList({
         </div>
       )}
       {selectionRect && <div className={styles.fileSelectionBox} aria-hidden="true" style={selectionRect} />}
-      {loading ? (
+      {discoveringSpaces ? (
+        <div className={styles.fileEmptyState} role="status">
+          <span className="loader" />
+          <strong>正在读取空间…</strong>
+        </div>
+      ) : loading ? (
         <div className={styles.fileEmptyState} role="status">
           <span className="loader" />
           <strong>正在读取文件…</strong>
           <span>正在加载这个目录的内容</span>
         </div>
-      ) : !hasSpace ? (
+      ) : readFailed ? null : !hasSpace ? (
         <div className={styles.fileEmptyState}>
           <FolderClosed />
           <strong>还没有可用空间</strong>

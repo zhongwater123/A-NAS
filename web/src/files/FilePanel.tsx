@@ -92,6 +92,9 @@ export function FilePanel({
     setTrail,
     parentID,
     loading,
+    listingError,
+    spaceError,
+    discoveringSpaces,
     error,
     setError,
     loadSpaces,
@@ -133,8 +136,12 @@ export function FilePanel({
   if (intentBefore !== intent) {
     setIntentBefore(intent);
     if (intent) {
+      // A viewer belongs to its folder, not to a later listing in this window.
+      if (intent.spaceId !== spaceID || (intent.folders.at(-1)?.id ?? "") !== parentID) setViewingID("");
       setSpaceID(intent.spaceId);
       setTrail(intent.folders.map((folder) => ({ id: folder.id, name: folder.name })));
+      // Another window may have changed the contents of the open directory.
+      reload();
       setQuery("");
       setSelectedItemID("");
       setSelectedItemIDs([]);
@@ -295,9 +302,11 @@ export function FilePanel({
     setContextMenu(undefined);
   };
   const refreshAll = () => {
-    reload();
+    if (!spaceID) void loadSpaces();
+    else reload();
     void refreshVolume();
   };
+  const readError = spaceError || listingError;
   // Downloads go through the transfer center, which follows their progress;
   // a folder or several items arrive as one ZIP archive.
   const download = (targets: FileEntry[]) => {
@@ -630,6 +639,15 @@ export function FilePanel({
             {error}
           </div>
         )}
+        {readError && (
+          <div className={`${styles.statusBanner} ${styles.error} ${styles.readError}`}>
+            <CircleAlert />
+            <span role="alert">{readError}</span>
+            <button onClick={spaceError && spaceID ? () => void loadSpaces() : refreshAll}>
+              {spaceError ? "重试读取空间" : "重试读取目录"}
+            </button>
+          </div>
+        )}
         {viewing && (
           <div className={`${styles.statusBanner} ${styles.viewingBanner}`} role="status">
             <ShieldCheck />
@@ -671,6 +689,8 @@ export function FilePanel({
           order={order}
           loading={loading}
           hasSpace={Boolean(spaceID)}
+          discoveringSpaces={!spaceID && discoveringSpaces}
+          readFailed={Boolean(readError)}
           query={query}
           viewing={Boolean(viewing)}
           dragProps={dragProps}

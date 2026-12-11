@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type { FileEntry, Space, Volume } from "../api.generated";
 import { listVolumes } from "../settings/api";
@@ -16,6 +16,10 @@ export function useFileListing() {
   const [trail, setTrail] = useState<FileFolder[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [listingError, setListingError] = useState("");
+  const [spaceError, setSpaceError] = useState("");
+  const [discoveringSpaces, setDiscoveringSpaces] = useState(true);
+  const spaceRequest = useRef<AbortController>(null);
   const parentID = trail.at(-1)?.id ?? "";
 
   // A completed operation invalidates the open listing, even if its caller
@@ -29,49 +33,59 @@ export function useFileListing() {
         .catch(() => setVolume(undefined)),
     [],
   );
-  const loadSpaces = useCallback(
-    () =>
-      listSpaces()
-        .then((items) => {
-          setSpaces(items);
-          setSpaceID((current) => (items.some((space) => space.id === current) ? current : (items[0]?.id ?? "")));
-        })
-        .catch((caught: unknown) => {
-          setError(messageOf(caught));
-        }),
-    [],
-  );
+  const readSpaces = useCallback(() => {
+    spaceRequest.current?.abort();
+    const request = new AbortController();
+    spaceRequest.current = request;
+    return listSpaces(request.signal)
+      .then((items) => {
+        if (request.signal.aborted) return;
+        setSpaces(items);
+        setSpaceID((current) => (items.some((space) => space.id === current) ? current : (items[0]?.id ?? "")));
+      })
+      .catch((caught: unknown) => {
+        if (!request.signal.aborted) setSpaceError(messageOf(caught));
+      })
+      .finally(() => {
+        if (!request.signal.aborted) setDiscoveringSpaces(false);
+      });
+  }, []);
+  const loadSpaces = useCallback(() => {
+    setDiscoveringSpaces(true);
+    setSpaceError("");
+    return readSpaces();
+  }, [readSpaces]);
   useEffect(() => {
-    void loadSpaces();
+    void readSpaces();
     void refreshVolume();
-  }, [loadSpaces, refreshVolume]);
+    return () => spaceRequest.current?.abort();
+  }, [readSpaces, refreshVolume]);
   // Never show the previous folder's entries under the new breadcrumb.
   const [listedFor, setListedFor] = useState<{ spaceID: string; parentID: string; revision: number }>();
   if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID || listedFor.revision !== revision) {
     if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID) setEntries([]);
     setListedFor({ spaceID, parentID, revision });
     setLoading(Boolean(spaceID));
+    setListingError("");
     setError("");
   }
   useEffect(() => {
     if (!spaceID) return;
-    let live = true;
-    void listEntries(spaceID, parentID)
+    const request = new AbortController();
+    void listEntries(spaceID, parentID, request.signal)
       .then((items) => {
-        if (live) {
+        if (!request.signal.aborted) {
           setEntries(items);
-          setError("");
+          setListingError("");
         }
       })
       .catch((caught: unknown) => {
-        if (live) setError(messageOf(caught));
+        if (!request.signal.aborted) setListingError(messageOf(caught));
       })
       .finally(() => {
-        if (live) setLoading(false);
+        if (!request.signal.aborted) setLoading(false);
       });
-    return () => {
-      live = false;
-    };
+    return () => request.abort();
   }, [spaceID, parentID, revision]);
   // Files uploaded into this space show up without a manual refresh.
   const uploadedHere = useEffectEvent((spaceId: string) => spaceId === spaceID);
@@ -102,6 +116,9 @@ export function useFileListing() {
     setTrail,
     parentID,
     loading,
+    listingError,
+    spaceError,
+    discoveringSpaces,
     error,
     setError,
     loadSpaces,

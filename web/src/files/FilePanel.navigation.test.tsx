@@ -1,11 +1,16 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SharesProvider } from "../shares/SharesProvider";
 import { entry, type FilesOptions, type FileWrite, filesHandlers, fileWrites, folder } from "../test/handlers/files";
+import { restoredAs, trashHandlers, trashItem } from "../test/handlers/trash";
 import { apiError, http, server } from "../test/server";
+import type { TransferLocation } from "../transfers/api";
 import { transferStore } from "../transfers/store";
+import { TrashPanel } from "../trash/TrashPanel";
 import { FilePanel } from "./FilePanel";
 
 const space = { id: "space:shared", kind: "shared" as const, name: "Shared", createdAt: "2026-10-26T00:00:00Z" };
@@ -22,26 +27,444 @@ function serve(options: FilesOptions) {
   );
 }
 
-// renderFiles renders the file manager as the desktop does, inside the share provider.
-function renderFiles() {
-  render(
+// fileWindow renders the file manager as the desktop does, inside the share provider.
+function fileWindow(intent?: TransferLocation, onIntentHandled: (location: TransferLocation) => void = vi.fn()) {
+  return (
     <SharesProvider userId="user:owner" active={false} onOpen={() => undefined}>
       <FilePanel
         userID="user:owner"
-        onIntentHandled={vi.fn()}
+        intent={intent}
+        onIntentHandled={onIntentHandled}
         onOpenTransfers={vi.fn()}
         onOpenPhotos={vi.fn()}
         onOpenMedia={vi.fn()}
         onOpenMusic={vi.fn()}
       />
-    </SharesProvider>,
+    </SharesProvider>
   );
+}
+
+function renderFiles() {
+  return render(fileWindow());
 }
 
 beforeEach(() => localStorage.clear());
 afterEach(() => transferStore.reset());
 
+describe("file listing recovery", () => {
+  it("does not mistake a failed space read for no spaces and can retry in place", async () => {
+    let available = false;
+    let requests = 0;
+    serve({ spaces: [space], entries: [file] });
+    server.use(
+      http.get("/api/v1/spaces", ({ response }) => {
+        requests++;
+        return available ? response(200).json({ items: [space] }) : HttpResponse.error();
+      }),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByText("网络连接中断，请检查网络后重试");
+    expect(screen.queryByText("还没有可用空间")).toBeNull();
+
+    available = true;
+    await user.click(screen.getByRole("button", { name: "重试读取空间" }));
+    await screen.findByRole("row", { name: /A.bin/ });
+    expect(requests).toBe(2);
+    expect(screen.queryByRole("button", { name: "重试读取空间" })).toBeNull();
+  });
+
+  it("shows empty spaces only after the space read succeeds", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    serve({ spaces: [] });
+    server.use(
+      http.get("/api/v1/spaces", async ({ response }) => {
+        await pending;
+        return response(200).json({ items: [] });
+      }),
+    );
+    renderFiles();
+    try {
+      expect(screen.queryByText("还没有可用空间")).toBeNull();
+      expect(screen.getByText("正在读取空间…")).toBeTruthy();
+    } finally {
+      await act(async () => finish());
+    }
+    await screen.findByText("还没有可用空间");
+  });
+
+  it("retains the last successful listing when refreshing the same folder fails", async () => {
+    let unavailable = false;
+    serve({ spaces: [space] });
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", ({ response }) =>
+        unavailable
+          ? response(423).json(apiError("volume_unavailable", "data volume is offline"))
+          : response(200).json({ items: [file] }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByRole("row", { name: /A.bin/ });
+    unavailable = true;
+    await user.click(screen.getByRole("button", { name: "刷新文件列表" }));
+    await screen.findByRole("alert");
+    expect(screen.getByRole("row", { name: /A.bin/ })).toBeTruthy();
+
+    unavailable = false;
+    await user.click(screen.getByRole("button", { name: "重试读取目录" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(await screen.findByRole("row", { name: /A.bin/ })).toBeTruthy();
+  });
+
+  it("retries the current folder without claiming it is empty or rediscovering spaces", async () => {
+    const child = entry("B.bin", { ...file, id: "file:b", parentId: directory.id, name: "B.bin" });
+    let available = false;
+    let spaceReads = 0;
+    const paths: string[] = [];
+    serve({ spaces: [space] });
+    server.use(
+      http.get("/api/v1/spaces", ({ response }) => {
+        spaceReads++;
+        return response(200).json({ items: [space] });
+      }),
+      http.get("/api/v1/spaces/{spaceId}/entries", ({ request, response }) => {
+        const parent = new URL(request.url).searchParams.get("parentId") ?? "";
+        paths.push(parent);
+        if (!parent) return response(200).json({ items: [directory] });
+        return available
+          ? response(200).json({ items: [child] })
+          : response(423).json(apiError("volume_unavailable", "data volume is offline"));
+      }),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await user.dblClick(await screen.findByRole("row", { name: /B.*文件夹/ }));
+    await screen.findByText("数据卷当前不可用，请检查存储状态后重试");
+    expect(screen.queryByText("这个文件夹是空的")).toBeNull();
+
+    available = true;
+    await user.click(screen.getByRole("button", { name: "重试读取目录" }));
+    await screen.findByRole("row", { name: /B.bin/ });
+    expect(paths).toEqual(["", directory.id, directory.id]);
+    expect(spaceReads).toBe(1);
+    expect(screen.queryByRole("button", { name: "重试读取目录" })).toBeNull();
+  });
+});
+
+// The two windows stay mounted. As on the desktop, a launch has its own
+// object identity and the acknowledgement only clears that same request.
+function RestoreWindows({ onHandled }: { onHandled: (location: TransferLocation) => void }) {
+  const [intent, setIntent] = useState<TransferLocation>();
+  return (
+    <>
+      {fileWindow(intent, (handled) => {
+        onHandled(handled);
+        setIntent((current) => (current === handled ? undefined : current));
+      })}
+      <TrashPanel
+        workspace={false}
+        userId="user:owner"
+        onShowInFiles={(location) => setIntent({ ...location })}
+        onOpenWorkspace={vi.fn()}
+      />
+    </>
+  );
+}
+
+describe("explicit file locations", () => {
+  it.each(["directory", "space"] as const)(
+    "dismisses an old preview on a location request to a different %s",
+    async (kind) => {
+      const archive = { ...space, id: "space:archive", name: "Archive" };
+      const targetSpace = kind === "space" ? archive : space;
+      const parentId = kind === "directory" ? directory.id : "";
+      const target: TransferLocation = {
+        spaceId: targetSpace.id,
+        spaceKind: targetSpace.kind,
+        folders: parentId ? [{ id: directory.id, name: directory.name }] : [],
+      };
+      const origin: TransferLocation = { spaceId: space.id, spaceKind: space.kind, folders: [] };
+      const image = entry("before.jpg", { id: "file:image", spaceId: space.id });
+      const pdf = entry("target.pdf", { id: "file:pdf", spaceId: targetSpace.id, parentId });
+      const reads: [string, string][] = [];
+      const handled = vi.fn();
+      serve({
+        spaces: [space, archive],
+        entries: [image, directory, pdf],
+        onList: (id, parent) => reads.push([id, parent]),
+      });
+      const user = userEvent.setup();
+      const view = render(fileWindow(undefined, handled), { reactStrictMode: true });
+
+      await user.dblClick(await screen.findByRole("row", { name: /before\.jpg/ }));
+      expect(await screen.findByRole("dialog", { name: "预览 before.jpg" })).toHaveFocus();
+      view.rerender(fileWindow(target, handled));
+      await screen.findByRole("row", { name: /target\.pdf/ });
+      expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+      expect(screen.getByRole("table", { name: "文件列表" }).parentElement).toHaveFocus();
+      view.rerender(fileWindow(undefined, handled));
+
+      if (kind === "directory") {
+        // Return without opening anything at the destination: opening a new
+        // preview would overwrite its old ID and hide a resurrection.
+        view.rerender(fileWindow(origin, handled));
+        await screen.findByRole("row", { name: /before\.jpg/ });
+        expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+        expect(handled.mock.calls).toEqual([[target], [origin]]);
+        expect(reads).toEqual([
+          [space.id, ""],
+          [space.id, parentId],
+          [space.id, ""],
+        ]);
+      } else {
+        await user.click(screen.getByRole("row", { name: /target\.pdf/ }));
+        await user.keyboard("{Enter}");
+        const viewer = await screen.findByRole("dialog", { name: "预览 target.pdf" });
+        expect(viewer).toHaveFocus();
+        await user.keyboard("{Escape}");
+        expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+        expect(screen.getByRole("table", { name: "文件列表" }).parentElement).toHaveFocus();
+        expect(handled.mock.calls).toEqual([[target]]);
+        expect(reads).toEqual([
+          [space.id, ""],
+          [targetSpace.id, parentId],
+        ]);
+      }
+    },
+  );
+
+  it("does not take focus already moved to the window requesting a different location", async () => {
+    const image = entry("before.jpg", { id: "file:image", spaceId: space.id });
+    const target: TransferLocation = {
+      spaceId: space.id,
+      spaceKind: space.kind,
+      folders: [{ id: directory.id, name: directory.name }],
+    };
+    const handled = vi.fn();
+    function TransferWindows() {
+      const [intent, setIntent] = useState<TransferLocation>();
+      return (
+        <>
+          {fileWindow(intent, (taken) => {
+            handled(taken);
+            setIntent((current) => (current === taken ? undefined : current));
+          })}
+          <button type="button" onClick={() => setIntent({ ...target })}>
+            下载自 B
+          </button>
+        </>
+      );
+    }
+    serve({ spaces: [space], entries: [image, directory] });
+    const user = userEvent.setup();
+    render(<TransferWindows />, { reactStrictMode: true });
+
+    await user.dblClick(await screen.findByRole("row", { name: /before\.jpg/ }));
+    expect(await screen.findByRole("dialog", { name: "预览 before.jpg" })).toHaveFocus();
+    const request = screen.getByRole("button", { name: "下载自 B" });
+    await user.click(request);
+    await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(target));
+    expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+    expect(request).toHaveFocus();
+  });
+
+  it("keeps the open preview during a same-folder location refresh even if that read fails", async () => {
+    const image = entry("before.jpg", { id: "file:image", spaceId: space.id });
+    const target: TransferLocation = { spaceId: space.id, spaceKind: space.kind, folders: [] };
+    const handled = vi.fn();
+    const reads: string[] = [];
+    let fail = false;
+    let release = () => {};
+    const blocked = new Promise<void>((resolve) => (release = resolve));
+    serve({ spaces: [space] });
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", async ({ query, response }) => {
+        reads.push(query.get("parentId") ?? "");
+        if (!fail) return response(200).json({ items: [image] });
+        await blocked;
+        return response(423).json(apiError("volume_unavailable", "data volume is offline"));
+      }),
+    );
+    const user = userEvent.setup();
+    const view = render(fileWindow(undefined, handled), { reactStrictMode: true });
+    try {
+      await user.dblClick(await screen.findByRole("row", { name: /before\.jpg/ }));
+      const preview = await screen.findByRole("dialog", { name: "预览 before.jpg" });
+      fail = true;
+      view.rerender(fileWindow(target, handled));
+      await waitFor(() => expect(reads).toEqual(["", ""]));
+      expect(screen.getByRole("dialog", { name: "预览 before.jpg" })).toBe(preview);
+      view.rerender(fileWindow(undefined, handled));
+      await act(async () => release());
+      await screen.findByText("数据卷当前不可用，请检查存储状态后重试");
+      expect(screen.getByRole("dialog", { name: "预览 before.jpg" })).toBe(preview);
+      expect(handled).toHaveBeenCalledExactlyOnceWith(target);
+      expect(reads).toEqual(["", ""]);
+
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+      expect(screen.getByRole("table", { name: "文件列表" }).parentElement).toHaveFocus();
+    } finally {
+      release();
+    }
+  });
+
+  it.each(["root", "child"] as const)("refreshes the already open %s after each restore is shown", async (target) => {
+    const inFolder = target === "child";
+    const parentId = inFolder ? directory.id : "";
+    const child = entry("B.bin", { id: "file:b", parentId });
+    const entries = [file, directory, ...(inFolder ? [child] : [])];
+    let discarded = ["恢复甲.bin", "恢复乙.bin"].map((name) =>
+      trashItem(name, { originalPath: inFolder ? directory.name : "" }),
+    );
+    const paths: string[] = [];
+    const handled: TransferLocation[] = [];
+    serve({ spaces: [space], entries, onList: (_, parent) => paths.push(parent) });
+    const trash = trashHandlers(
+      () => discarded,
+      (id, { name }) => {
+        const item = discarded.find((candidate) => candidate.id === id)!;
+        discarded = discarded.filter((candidate) => candidate.id !== id);
+        const restored = restoredAs(item, name, { parentId: parentId || undefined });
+        entries.push(restored);
+        return restored;
+      },
+    );
+    server.use(...trash.handlers);
+    const user = userEvent.setup();
+    render(<RestoreWindows onHandled={(location) => handled.push(location)} />, { reactStrictMode: true });
+    await screen.findByRole("row", { name: /A.bin/ });
+    if (inFolder) {
+      await user.dblClick(screen.getByRole("row", { name: /B.*文件夹/ }));
+      await screen.findByRole("row", { name: /B.bin/ });
+    }
+    const normalReads = inFolder ? ["", parentId] : [""];
+    expect(paths).toEqual(normalReads);
+    const search = screen.getByLabelText("搜索当前目录");
+    await user.type(search, "not-a-file");
+    await user.clear(search);
+    expect(paths).toEqual(normalReads);
+
+    for (const [index, name] of ["恢复甲.bin", "恢复乙.bin"].entries()) {
+      await user.click(await screen.findByRole("button", { name: "恢复 " + name }));
+      const notice = await screen.findByText((text) => text.startsWith(`已恢复“${name}”到`));
+      expect(screen.queryByRole("row", { name: new RegExp(name) })).toBeNull();
+      const before = paths.length;
+      await user.click(
+        within(notice.closest<HTMLElement>("[role=status]")!).getByRole("button", { name: "在文件管理中显示" }),
+      );
+      // Trash first looks up a child by name at the root. Only the last
+      // read is the FilePanel listing we want, and it is made once.
+      const expected = inFolder ? ["", parentId] : [parentId];
+      await waitFor(() => expect(paths.slice(before)).toEqual(expected));
+      expect(await screen.findByRole("row", { name: new RegExp(name) })).toBeTruthy();
+      expect(handled).toHaveLength(index + 1);
+      expect(paths.slice(before)).toEqual(expected);
+    }
+    expect(trash.restores).toHaveLength(2);
+    expect(handled[0]).toEqual(handled[1]);
+    expect(handled[0]).not.toBe(handled[1]);
+  });
+
+  it("reads only the new destination, and cancels an older read when it is shown again", async () => {
+    const archive = { ...space, id: "space:archive", name: "Archive" };
+    const target: TransferLocation = {
+      spaceId: archive.id,
+      spaceKind: archive.kind,
+      folders: [{ id: directory.id, name: directory.name }],
+    };
+    const reads: [string, string][] = [];
+    const handled = vi.fn();
+    const listed = (name: string) => entry(name, { spaceId: archive.id, parentId: directory.id });
+    let responseName = "原目录.bin";
+    let pauseOldRead = false;
+    let oldSignal: AbortSignal | undefined;
+    let releaseOld!: () => void;
+    const blocked = new Promise<void>((resolve) => (releaseOld = resolve));
+    serve({ spaces: [space, archive] });
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", async ({ params, query, request, response }) => {
+        reads.push([params.spaceId, query.get("parentId") ?? ""]);
+        if (params.spaceId === space.id) return response(200).json({ items: [file] });
+        if (pauseOldRead) {
+          pauseOldRead = false;
+          oldSignal = request.signal;
+          await blocked;
+          return response(200).json({ items: [listed("迟到的旧结果.bin")] });
+        }
+        return response(200).json({ items: [listed(responseName)] });
+      }),
+    );
+    const user = userEvent.setup();
+    const view = render(fileWindow(undefined, handled), { reactStrictMode: true });
+    try {
+      await screen.findByRole("row", { name: /A.bin/ });
+      view.rerender(fileWindow(target, handled));
+      await screen.findByRole("row", { name: /原目录.bin/ });
+      await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(target));
+      const destination = [archive.id, directory.id];
+      expect(reads).toEqual([[space.id, ""], destination]);
+      view.rerender(fileWindow(undefined, handled));
+      expect(reads).toEqual([[space.id, ""], destination]);
+
+      pauseOldRead = true;
+      await user.click(screen.getByRole("button", { name: "刷新文件列表" }));
+      await waitFor(() => expect(oldSignal?.aborted).toBe(false));
+      responseName = "新的目录内容.bin";
+      const reopened = { ...target };
+      view.rerender(fileWindow(reopened, handled));
+      await waitFor(() => expect(reads).toEqual([[space.id, ""], destination, destination, destination]));
+      expect(await screen.findByRole("row", { name: /新的目录内容.bin/ })).toBeTruthy();
+      expect(handled.mock.calls).toEqual([[target], [reopened]]);
+      expect(oldSignal?.aborted).toBe(true);
+      view.rerender(fileWindow(undefined, handled));
+      await act(async () => releaseOld());
+      expect(screen.queryByRole("row", { name: /迟到的旧结果.bin/ })).toBeNull();
+      expect(screen.getByRole("row", { name: /新的目录内容.bin/ })).toBeTruthy();
+      expect(reads).toEqual([[space.id, ""], destination, destination, destination]);
+    } finally {
+      releaseOld();
+    }
+  });
+});
+
 describe("file operations across navigation", () => {
+  it("cancels folder reads when leaving a folder or closing the window", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const reads: AbortSignal[] = [];
+    serve({ spaces: [space] });
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", async ({ query, request, response }) => {
+        if (query.get("parentId") !== directory.id) return response(200).json({ items: [directory] });
+        reads.push(request.signal);
+        await pending;
+        return response(200).json({ items: [file] });
+      }),
+    );
+    const user = userEvent.setup();
+    const view = renderFiles();
+    try {
+      await user.dblClick(await screen.findByRole("row", { name: /B.*文件夹/ }));
+      await waitFor(() => expect(reads).toHaveLength(1));
+      expect(reads[0].aborted).toBe(false);
+      const path = screen.getByRole("navigation", { name: "当前路径" });
+      await user.click(within(path).getAllByRole("button")[0]);
+      expect(reads[0].aborted).toBe(true);
+      await user.dblClick(await screen.findByRole("row", { name: /B.*文件夹/ }));
+      await waitFor(() => expect(reads).toHaveLength(2));
+      expect(reads[1].aborted).toBe(false);
+      view.unmount();
+      expect(reads[1].aborted).toBe(true);
+    } finally {
+      release();
+    }
+  });
+
   it("keeps the current folder visible when a paste in the previous folder finishes", async () => {
     let finishCopy!: () => void;
     const copied = new Promise<void>((resolve) => {

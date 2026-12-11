@@ -11,6 +11,7 @@ import { transfersHandlers } from "../test/handlers/transfers";
 import { apiError, http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import type { Episode, MediaLibrary, ShowDetail, Title, TitleResults, VideoDetail } from "./api";
+import { LibraryDialog } from "./Libraries";
 import { MediaCenter } from "./MediaCenter";
 import { Player } from "./Player";
 
@@ -185,6 +186,32 @@ afterEach(() => {
 });
 
 describe("MediaCenter", () => {
+  it("cancels an abandoned directory read when going back in the library wizard", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const reads: AbortSignal[] = [];
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", async ({ request, response }) => {
+        reads.push(request.signal);
+        await pending;
+        return response(200).json({ items: [folder("旧目录")] });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<LibraryDialog spaces={[sharedSpace]} isAdmin onClose={vi.fn()} onSaved={vi.fn()} />);
+    try {
+      const dialog = await screen.findByRole("dialog", { name: "新建媒体库" });
+      await user.click(within(dialog).getByRole("button", { name: "下一步" }));
+      await waitFor(() => expect(reads).toHaveLength(1));
+      expect(reads[0].aborted).toBe(false);
+      await user.click(within(dialog).getByRole("button", { name: "上一步" }));
+      expect(reads[0].aborted).toBe(true);
+      expect(within(dialog).queryByText("旧目录")).toBeNull();
+    } finally {
+      release();
+    }
+  });
+
   it("guides a new household to create a library from folders of a space", async () => {
     const created: MediaLibrary = {
       ...library,

@@ -1,4 +1,4 @@
-/* The banners over the file list: a failed action and administrative viewing. */
+/* The banners over the file list: failed reads/actions and administrative viewing. */
 .status-banner {
   display: flex;
   align-items: center;
@@ -20,6 +20,7 @@
   background: #fff6e5;
   color: #6b4a00;
 }
+.read-error button,
 .viewing-banner button {
   margin-left: auto;
 }
