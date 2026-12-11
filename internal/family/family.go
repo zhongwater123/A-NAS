@@ -319,6 +319,7 @@ CREATE TABLE eink_visitor (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     ssid TEXT NOT NULL,
     password TEXT NOT NULL,
+    saved INTEGER NOT NULL,
     until TEXT,
     changed_at TEXT NOT NULL
 );

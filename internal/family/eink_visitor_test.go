@@ -47,6 +47,18 @@ func TestVisitorModeNeedsAWiFiAndEndsByItself(t *testing.T) {
 		t.Fatalf("after renaming: %+v", next)
 	}
 
+	// A new password alone changes the page too, though the key is not
+	// made from it.
+	renamedPage, _ := must2(f.store.ScreenVisitor(ctx))
+	newPassword := "fixture-password-2"
+	must(f.store.SetVisitorWiFi(ctx, "访客", &newPassword))
+	if next, _ := must2(f.store.ScreenVisitor(ctx)); next.Password != newPassword || next.Key() == renamedPage.Key() {
+		t.Fatalf("after a new password: %+v", next)
+	}
+	if a, b := (VisitorPage{SSID: "访客", Password: "one-password", Saved: 3}), (VisitorPage{SSID: "访客", Password: "another-password", Saved: 3}); a.Key() != b.Key() {
+		t.Fatal("the key depends on the password")
+	}
+
 	f.now = want
 	if _, on := must2(f.store.ScreenVisitor(ctx)); on {
 		t.Fatal("still on when its time is up")

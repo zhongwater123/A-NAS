@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -33,11 +34,16 @@ type Visitor struct {
 type VisitorPage struct {
 	SSID, Password string
 	Until          time.Time
+	// Saved counts the times an administrator saved the guests' Wi-Fi, so
+	// the page's key changes with the password without being made from it.
+	Saved int64
 }
 
-// Key names the visitor page as Board.Key names a board.
+// Key names the visitor page as Board.Key names a board. The password is
+// left out: the key is shown and logged, and a short unsalted hash of a
+// password could be guessed back. Saved stands for it instead.
 func (p VisitorPage) Key() string {
-	return pictureKey("visitor\n" + p.SSID + "\x1f" + p.Password + "\x1f" + p.Until.Format("15:04"))
+	return pictureKey("visitor\n" + p.SSID + "\x1f" + strconv.FormatInt(p.Saved, 10) + "\x1f" + p.Until.Format("15:04"))
 }
 
 // QR is what the QR code says: the Wi-Fi network in the form phone cameras
@@ -104,8 +110,9 @@ func (s *Store) SetVisitorWiFi(ctx context.Context, ssid string, password *strin
 		if !validVisitorWiFi(page.SSID, page.Password) {
 			return ErrInvalid
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO eink_visitor(id, ssid, password, changed_at) VALUES (1, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET ssid = excluded.ssid, password = excluded.password, changed_at = excluded.changed_at`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO eink_visitor(id, ssid, password, saved, changed_at) VALUES (1, ?, ?, 1, ?)
+ON CONFLICT(id) DO UPDATE SET ssid = excluded.ssid, password = excluded.password, saved = eink_visitor.saved + 1,
+    changed_at = excluded.changed_at`,
 			page.SSID, page.Password, formatTime(s.now())); err != nil {
 			return err
 		}
@@ -162,7 +169,7 @@ func (s *Store) ScreenVisitor(ctx context.Context) (page VisitorPage, on bool, e
 func (s *Store) visitor(ctx context.Context, q queryer) (VisitorPage, bool, error) {
 	var page VisitorPage
 	var until sql.NullString
-	rows, err := q.QueryContext(ctx, "SELECT ssid, password, until FROM eink_visitor WHERE id = 1")
+	rows, err := q.QueryContext(ctx, "SELECT ssid, password, saved, until FROM eink_visitor WHERE id = 1")
 	if err != nil {
 		return page, false, err
 	}
@@ -173,7 +180,7 @@ func (s *Store) visitor(ctx context.Context, q queryer) (VisitorPage, bool, erro
 		}
 		return page, false, sql.ErrNoRows
 	}
-	if err := rows.Scan(&page.SSID, &page.Password, &until); err != nil {
+	if err := rows.Scan(&page.SSID, &page.Password, &page.Saved, &until); err != nil {
 		return page, false, err
 	}
 	if until.Valid {
