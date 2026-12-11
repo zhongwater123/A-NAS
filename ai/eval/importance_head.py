@@ -110,7 +110,8 @@ def fit(rows, alpha):
 
 
 def spearman(a, b):
-    ra, rb = np.argsort(np.argsort(a)), np.argsort(np.argsort(b))
+    """Rank correlation with tied values sharing their mean rank; 0 when either side is constant."""
+    ra, rb = np.asarray(percentiles(list(a))), np.asarray(percentiles(list(b)))
     return float(np.corrcoef(ra, rb)[0, 1]) if len(a) > 2 and ra.std() and rb.std() else 0.0
 
 

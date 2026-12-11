@@ -33,6 +33,12 @@ class ImportanceHeadTest(unittest.TestCase):
         self.assertEqual(head.percentiles([1.0, 1.0, 2.0]), [0.25, 0.25, 1.0])
         self.assertEqual(head.percentiles([7.0]), [0.5])
 
+    def test_spearman_shares_tied_ranks(self):
+        from eval import importance_head as head
+
+        self.assertAlmostEqual(head.spearman([1, 2, 3], [0, 0, 1]), 0.866, places=3)
+        self.assertEqual(head.spearman([1, 2, 3], [5, 5, 5]), 0.0)  # constant ratings carry no order
+
     def test_recovers_a_planted_signal_out_of_fold(self):
         from eval import importance_head as head
 
