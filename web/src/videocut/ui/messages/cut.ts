@@ -21,6 +21,7 @@ export const cut = {
   pictureFailed: "这段画面加载失败",
   // A toast: the song could not be played, and the film paused (the user's default of 12-04).
   songFailed: "音乐播放失败",
+  originalSongUnavailable: "这个作品的原配乐已不可用，请联系管理员恢复原曲",
   playingShot: (part: string, slot: number) => `${part} · 镜头 ${slot}`,
   // The shot track (M6-2) and the music track (M6-4).
   shotTrack: "镜头轨",

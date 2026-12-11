@@ -2,10 +2,14 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func openDemoArchiveInputs(t *testing.T) string {
@@ -29,7 +33,7 @@ func TestCatalogArchivePublishesAllOrNone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		songs = append(songs, archivedCatalogSong{Entry: entry, SHA: hash, TimingSHA: catalogTimingHash(entry)})
+		songs = append(songs, archivedCatalogSong{Entry: entry, SHA: hash})
 	}
 	dir := t.TempDir()
 	store := &Store{retainedSongs: map[string]retainedCatalogSong{}}
@@ -79,7 +83,7 @@ func TestCatalogChecksAudioAgainstSourceManifest(t *testing.T) {
 	}
 }
 
-func TestCatalogChecksArchivedTiming(t *testing.T) {
+func TestCatalogReadsAnOlderOrNewerArchivedStructure(t *testing.T) {
 	source := openDemoArchiveInputs(t)
 	_, installed, err := loadCatalog(source)
 	if err != nil {
@@ -93,11 +97,14 @@ func TestCatalogChecksArchivedTiming(t *testing.T) {
 	id := installed.Songs[0].ID
 	folder := filepath.Dir(store.retainedSongs[id].path)
 	path := filepath.Join(folder, archivedSongFile)
-	var metadata archivedCatalogSong
+	var metadata map[string]any
 	if err := readCatalogJSON(path, maxCatalogBytes+256, &metadata); err != nil {
 		t.Fatal(err)
 	}
-	metadata.Entry.Duration++
+	structure := metadata["song"].(map[string]any)["structure"].(map[string]any)
+	delete(structure, "model")
+	structure["futureOptionalField"] = true
+	metadata["timingSha256"] = "legacy-go-type-checksum"
 	data, err := json.Marshal(metadata)
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +112,82 @@ func TestCatalogChecksArchivedTiming(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readArchivedCatalogSong(filepath.Dir(folder), id); err == nil || !strings.Contains(err.Error(), "timing") {
-		t.Fatalf("changed timing was accepted: %v", err)
+	if got, err := readArchivedCatalogSong(filepath.Dir(folder), id); err != nil || got.song.ID != id {
+		t.Fatalf("reading an archive from another schema version: %+v, %v", got, err)
+	}
+}
+
+func TestCatalogRestoresMissingArchivedAudioOnlyFromMatchingSource(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, CatalogDir)
+	if err := WriteDemoCatalog(source); err != nil {
+		t.Fatal(err)
+	}
+	store := &Store{root: root, logger: slog.Default()}
+	if err := store.loadCatalogs(t.Context()); err != nil || store.catalog == nil {
+		t.Fatalf("load initial catalog: %v", err)
+	}
+	const id = "demo-fast"
+	saved := store.retainedSongs[id]
+	if err := os.Remove(saved.path); err != nil {
+		t.Fatal(err)
+	}
+	reopened := &Store{root: root, logger: slog.Default()}
+	if err := reopened.loadCatalogs(t.Context()); err != nil || reopened.catalog == nil || reopened.retainedSongs[id].sha != saved.sha {
+		t.Fatalf("matching source did not restore the catalog: %v", err)
+	}
+	if got, err := catalogAudioHash(saved.path); err != nil || got != saved.sha {
+		t.Fatalf("restored file has hash %q: %v", got, err)
+	}
+	if err := os.Remove(saved.path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, saved.song.File), []byte("different audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badSource := &Store{root: root, logger: slog.Default()}
+	if err := badSource.loadCatalogs(t.Context()); err != nil || badSource.catalog != nil {
+		t.Fatalf("different audio restored an archive: %v", err)
+	}
+	if _, err := os.Stat(saved.path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("different audio was published: %v", err)
+	}
+}
+
+func TestCatalogArchiveLockReportsContention(t *testing.T) {
+	store := &Store{root: t.TempDir(), logger: slog.Default()}
+	lock, err := os.Create(filepath.Join(store.root, catalogArchiveLock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.loadCatalogs(t.Context()); !errors.Is(err, unix.EWOULDBLOCK) {
+		t.Fatalf("lock contention: %v", err)
+	}
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.loadCatalogs(t.Context()); err != nil {
+		t.Fatalf("retry after release: %v", err)
+	}
+}
+
+func TestDemoCatalogKeepsTheOriginalIDOnlyForItsOriginalContent(t *testing.T) {
+	source := openDemoArchiveInputs(t)
+	_, catalog, err := loadCatalog(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := catalog.Songs[0]
+	hash, err := catalogAudioHash(filepath.Join(source, entry.File))
+	if err != nil || entry.ID != demoSongs[0].id {
+		t.Fatalf("legacy ID = %q: %v", entry.ID, err)
+	}
+	entry.Duration++
+	if id := demoSongs[0].catalogID(entry, hash); !strings.HasPrefix(id, entry.ID+"-") {
+		t.Fatalf("edited timing reused ID %q", id)
 	}
 }

@@ -50,7 +50,10 @@ def song(songs: Path, out: Path, entry: dict) -> dict:
     structure.pop("song", None)
     file = entry["id"] + audio[0].suffix.lower()
     with audio[0].open("rb") as source:
-        sha256 = hashlib.file_digest(source, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+        sha256 = digest.hexdigest()
     shutil.copyfile(audio[0], out / file)
     built = {
         "id": entry["id"],

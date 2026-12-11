@@ -204,7 +204,9 @@ func Open(ctx context.Context, root string, options Options) (*Store, error) {
 	if store.logger == nil {
 		store.logger = slog.Default()
 	}
-	store.loadCatalogs(ctx)
+	if err := store.loadCatalogs(ctx); err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
 	store.base, store.stop = context.WithCancel(context.Background())
 	return store, nil
 }

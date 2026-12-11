@@ -23,6 +23,7 @@
 // shot track, which may not call it, writes dragging, and the player pauses.
 import { createContext, useContext, useEffect, useEffectEvent, useRef, useSyncExternalStore } from "react";
 
+import { APIError } from "../../api/client";
 import type { ProjectAsset, Shot } from "../api/client";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
@@ -31,7 +32,7 @@ import { useImported, useSongStructure, useTimeline } from "./features";
 import { projectSongURL, proxyURL } from "./media";
 import { useNetwork } from "./network";
 import { perPage, releaseMedia } from "./resources";
-import { useInterval } from "./works";
+import { useInterval, useWork } from "./works";
 
 // SLOWEST is the slowest a browser plays a video: playbackRate below about
 // 1/16 throws NotSupportedError. A shot slowed more plays at 1/16 and then
@@ -719,6 +720,9 @@ export function usePlayerMedia(workId: string) {
   const second = useRef<HTMLVideoElement>(null);
   const timeline = useTimeline(workId, false).data;
   const song = useSongStructure(workId);
+  const unavailable =
+    useWork(workId).data?.settings.song?.status === "unusable" ||
+    (song.error instanceof APIError && song.error.code === "song_unusable");
   const toast = useToast();
   const wait = useContext(PictureWait);
   // As every poll of the page, it stops while the window is minimized.
@@ -740,8 +744,17 @@ export function usePlayerMedia(workId: string) {
   // A song that fails to play pauses, and says so (the user's default of
   // 12-04); a shot's picture failing a third time or more says to contact us (M6-1).
   useEffect(
-    () => player.onTrouble((trouble) => toast(trouble === "song" ? messages.songFailed : messages.tooManyRetries)),
-    [player, toast],
+    () =>
+      player.onTrouble((trouble) =>
+        toast(
+          trouble === "song"
+            ? unavailable
+              ? messages.originalSongUnavailable
+              : messages.songFailed
+            : messages.tooManyRetries,
+        ),
+      ),
+    [player, toast, unavailable],
   );
   useEffect(() => {
     if (!timeline || songFrom === undefined) return;

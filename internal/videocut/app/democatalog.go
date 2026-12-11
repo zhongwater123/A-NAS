@@ -29,13 +29,14 @@ type demoSong struct {
 	id, title, mood, tempo string
 	bpm                    float64
 	pinned                 bool
+	legacyFingerprint      string
 }
 
 var demoSongs = []demoSong{
-	{"demo-fast", "演示·快", "欢快", domain.VenusFast, 140, true},
-	{"demo-medium", "演示·中", "轻松", domain.VenusMedium, 110, true},
-	{"demo-slow", "演示·慢", "静谧", domain.VenusSlow, 80, true},
-	{"demo-nature", "演示·自然", "自然", "", 90, false},
+	{"demo-fast", "演示·快", "欢快", domain.VenusFast, 140, true, "031fb1ef1597685faebf2895ffb6ccf89c749ace97cb41d994456688811c9553"},
+	{"demo-medium", "演示·中", "轻松", domain.VenusMedium, 110, true, "b49ddddaba0cba6f60bccff732a66c647a9d7d1c59f1cc35586f80ea93be65f8"},
+	{"demo-slow", "演示·慢", "静谧", domain.VenusSlow, 80, true, "c5c62ece297e68fb6fda23c9044ceff82605d0f87e54ca6f5b2af976862561aa"},
+	{"demo-nature", "演示·自然", "自然", "", 90, false, "91951436bb07e6e2be0075efc8efc46487803a1d41acd6eee5e123a0b2674c06"},
 }
 
 // demoSections are every demo song's sections, in bars.
@@ -63,21 +64,45 @@ func WriteDemoCatalog(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	stage, err := os.MkdirTemp(dir, ".demo-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
 	var catalog domain.VenusCatalogFile
 	for _, song := range demoSongs {
 		structure, duration := demoStructure(song.bpm)
-		file := song.id + ".wav"
-		if err := writeDemoWAV(filepath.Join(dir, file), structure, duration); err != nil {
+		wavPath := filepath.Join(stage, song.id+".wav")
+		if err := writeDemoWAV(wavPath, structure, duration); err != nil {
 			return err
 		}
-		catalog.Songs = append(catalog.Songs, domain.VenusCatalogEntry{ID: song.id, Title: song.title, File: file,
-			Duration: duration, Mood: song.mood, Tempo: song.tempo, Pinned: song.pinned, Structure: structure})
+		hash, err := catalogAudioHash(wavPath)
+		if err != nil {
+			return err
+		}
+		entry := domain.VenusCatalogEntry{ID: song.id, Title: song.title, Duration: duration,
+			Mood: song.mood, Tempo: song.tempo, Pinned: song.pinned, Structure: structure}
+		entry.ID = song.catalogID(entry, hash)
+		entry.File = entry.ID + ".wav"
+		if err := os.Rename(wavPath, filepath.Join(dir, entry.File)); err != nil {
+			return err
+		}
+		catalog.Songs = append(catalog.Songs, entry)
 	}
 	data, err := json.MarshalIndent(catalog, "", " ")
 	if err != nil {
 		return err
 	}
 	return atomicfile.Write(filepath.Join(dir, CatalogFile), data, 0o600)
+}
+
+func (song demoSong) catalogID(entry domain.VenusCatalogEntry, audioSHA string) string {
+	// Existing demos retain their IDs only for the exact historical audio and timing.
+	fingerprint := digest(audioSHA, digest(digestJSON(entry.Duration), digestJSON(entry.Structure)))
+	if fingerprint == song.legacyFingerprint {
+		return song.id
+	}
+	return song.id + "-" + fingerprint[:32]
 }
 
 // demo reports whether an installed catalog is a demo catalog: every song
