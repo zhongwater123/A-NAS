@@ -299,7 +299,7 @@ class CronRoundTests(unittest.TestCase):
                 world = _StaggeredWorld([(JOB, 1, 2, PAST)])
                 mod = load(world)
 
-                def load_jobs():
+                def load_jobs(world=world, action=action):
                     jobs = world.load_jobs()
                     if world.ticked is not None and world.now - world.ticked >= 2:
                         if action == "delete":
