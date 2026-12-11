@@ -1,4 +1,5 @@
 import os
+import random
 import sqlite3
 import tempfile
 import unittest
@@ -52,6 +53,32 @@ class LeafTest(unittest.TestCase):
         found, missing = scan.leaf_rows(scan.Chunk(1, data[:half]))
         self.assertGreater(missing, 0)
         self.assertTrue(all(r["description"] == "y" * 5000 for r in found))
+
+
+class FuzzTest(unittest.TestCase):
+    def test_damaged_chunks_give_rows_or_missing_and_finish(self):
+        """Fuzz: flipped bytes and cut chunks never raise or hang; whatever is not a
+        clean row counts as missing (bounded by the chunk: no overflow chain can leave it)."""
+        clean = build([row(i, description="z" * (2500 if i % 4 == 0 else 20)) for i in range(120)])
+        rng = random.Random(5)  # noqa: S311  repeatable damage, not a secret
+        for trial in range(400):
+            data = bytearray(clean)
+            if trial % 5 == 0:
+                del data[max(1, rng.randrange(len(data)) // scan.PAGE) * scan.PAGE:]  # keep a page at least
+            for _ in range(rng.randint(1, 60)):
+                data[rng.randrange(len(data))] = rng.randrange(256)
+            found, missing = scan.leaf_rows(scan.Chunk(1, bytes(data)))
+            self.assertGreaterEqual(missing, 0)
+            self.assertTrue(all(isinstance(r["photoid"], int) for r in found))
+
+    def test_a_cell_claiming_more_than_the_chunk_is_missing(self):
+        page = bytearray(scan.PAGE)
+        page[0] = 13  # table leaf, one cell at 200
+        page[3:5] = (1).to_bytes(2, "big")
+        page[8:10] = (200).to_bytes(2, "big")
+        page[200:209] = b"\xff" * 8 + b"\x7f"  # a payload of about 2**64 bytes
+        page[209] = 1  # rowid
+        self.assertEqual(scan.leaf_rows(scan.Chunk(2, bytes(page))), ([], 1))  # page 2: page 1 starts with the file header
 
 
 if __name__ == "__main__":

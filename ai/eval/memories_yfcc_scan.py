@@ -79,11 +79,15 @@ def leaf_rows(chunk):
             try:
                 payload, offset = memories_yfcc.varint(data, pointer)
                 rowid, offset = memories_yfcc.varint(data, offset)
+                # A damaged length: an overflow chain cannot hold more than the chunk, and
+                # following one that claims to would only grow until memory runs out.
+                if payload > chunk.count * chunk.usable:
+                    raise ValueError(f"page {number}: a {payload}-byte cell in a {len(chunk.data)}-byte chunk")
                 blob = memories_yfcc.read_payload(chunk, data, offset, payload, payload)
-            except (KeyError, IndexError, struct.error):
+                values = memories_yfcc.record(blob)
+            except (KeyError, IndexError, ValueError, struct.error):
                 missing += 1
                 continue
-            values = memories_yfcc.record(blob)
             if len(values) < WANTED:
                 missing += 1
                 continue
