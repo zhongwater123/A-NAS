@@ -82,6 +82,20 @@ _NAME_TIME = re.compile(r"(?:IMG|VID|PXL|MVIMG)_?((?:19|20)\d{6})_?(\d{6})", re.
 _IPHONE = re.compile(r"IMG_(\d{4})\.", re.IGNORECASE)
 
 
+def iphone_time(number, by_number):
+    """A capture time for IMG_<number> between its dated neighbours by file number,
+    interpolated by number; None unless the later number was taken after the earlier
+    one and within SEQUENCE_SPAN_HOURS (numbers reset, wrap and differ between phones)."""
+    lower = max((n for n in by_number if n < number), default=None)
+    upper = min((n for n in by_number if n > number), default=None)
+    if lower is None or upper is None:
+        return None
+    span = by_number[upper] - by_number[lower]
+    if not 0 <= span.total_seconds() <= SEQUENCE_SPAN_HOURS * 3600:
+        return None
+    return by_number[lower] + span * ((number - lower) / (upper - lower))
+
+
 def gps_time(path):
     """The UTC time of a GPS fix the file records (date stamp plus time stamp), or None."""
     try:
@@ -143,15 +157,9 @@ def fill(vectors, rows_by_person, root, dropped=frozenset()):
                 x["t"], x["ts"] = when, "file_name"
             elif dated_matrix is not None and (cos := dated_matrix @ vectors[x["key"]]).max() >= NEAR_COPY:
                 x["t"], x["ts"] = dated[int(cos.argmax())]["t"], "near_copy"
-            elif (m := _IPHONE.match(x["row"]["original_name"])):
-                number = int(m.group(1))
-                lower = max((n for n in by_number if n < number), default=None)
-                upper = min((n for n in by_number if n > number), default=None)
-                if lower is not None and upper is not None:
-                    span = by_number[upper] - by_number[lower]
-                    if span.total_seconds() <= SEQUENCE_SPAN_HOURS * 3600:
-                        share = (number - lower) / (upper - lower)
-                        x["t"], x["ts"] = by_number[lower] + span * share, "iphone_sequence"
+            elif (m := _IPHONE.match(x["row"]["original_name"])) and \
+                    (when := iphone_time(int(m.group(1)), by_number)) is not None:
+                x["t"], x["ts"] = when, "iphone_sequence"
         located = [x for x in items if x["t"] and x["l"]]
         if located:
             times = np.array([x["t"].timestamp() for x in located])
