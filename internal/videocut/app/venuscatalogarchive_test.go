@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
+	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
 func openDemoArchiveInputs(t *testing.T) string {
@@ -176,18 +179,29 @@ func TestCatalogArchiveLockReportsContention(t *testing.T) {
 }
 
 func TestDemoCatalogKeepsTheOriginalIDOnlyForItsOriginalContent(t *testing.T) {
-	source := openDemoArchiveInputs(t)
-	_, catalog, err := loadCatalog(source)
-	if err != nil {
-		t.Fatal(err)
+	entry := domain.VenusCatalogEntry{Duration: 30, Structure: videocutcompute.Structure{BPM: 120}}
+	const hash = "original-audio-hash"
+	song := demoSong{id: "demo-test", legacyFingerprint: demoFingerprint(entry, hash)}
+	if got := song.catalogID(entry, hash); got != song.id {
+		t.Fatalf("original content got ID %q, want %q", got, song.id)
 	}
-	entry := catalog.Songs[0]
-	hash, err := catalogAudioHash(filepath.Join(source, entry.File))
-	if err != nil || entry.ID != demoSongs[0].id {
-		t.Fatalf("legacy ID = %q: %v", entry.ID, err)
-	}
-	entry.Duration++
-	if id := demoSongs[0].catalogID(entry, hash); !strings.HasPrefix(id, entry.ID+"-") {
-		t.Fatalf("edited timing reused ID %q", id)
+
+	longer, faster := entry, entry
+	longer.Duration++
+	faster.Structure.BPM++
+	for _, tc := range []struct {
+		name  string
+		entry domain.VenusCatalogEntry
+		hash  string
+	}{
+		{"different duration", longer, hash},
+		{"different structure", faster, hash},
+		{"different audio", entry, "changed-audio-hash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := song.catalogID(tc.entry, tc.hash); !strings.HasPrefix(got, song.id+"-") {
+				t.Fatalf("changed content got ID %q, want a new ID under %q", got, song.id)
+			}
+		})
 	}
 }

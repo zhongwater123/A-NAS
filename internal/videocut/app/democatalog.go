@@ -32,6 +32,9 @@ type demoSong struct {
 	legacyFingerprint      string
 }
 
+// The last column is each song's fingerprint in its historical version, so
+// that unchanged demos keep their IDs. Never update a value to match new
+// content; delete the whole value once no data volume needs it.
 var demoSongs = []demoSong{
 	{"demo-fast", "演示·快", "欢快", domain.VenusFast, 140, true, "031fb1ef1597685faebf2895ffb6ccf89c749ace97cb41d994456688811c9553"},
 	{"demo-medium", "演示·中", "轻松", domain.VenusMedium, 110, true, "b49ddddaba0cba6f60bccff732a66c647a9d7d1c59f1cc35586f80ea93be65f8"},
@@ -98,7 +101,7 @@ func WriteDemoCatalog(dir string) error {
 
 func (song demoSong) catalogID(entry domain.VenusCatalogEntry, audioSHA string) string {
 	// Existing demos retain their IDs only for the exact historical audio and timing.
-	fingerprint := digest(audioSHA, digest(digestJSON(entry.Duration), digestJSON(entry.Structure)))
+	fingerprint := demoFingerprint(entry, audioSHA)
 	if fingerprint == song.legacyFingerprint {
 		return song.id
 	}
@@ -172,4 +175,9 @@ func writeDemoWAV(path string, structure videocutcompute.Structure, duration flo
 		return err
 	}
 	return file.CloseAtomicallyReplace()
+}
+
+// demoFingerprint identifies a demo song's audio and timing.
+func demoFingerprint(entry domain.VenusCatalogEntry, audioSHA string) string {
+	return digest(audioSHA, digest(digestJSON(entry.Duration), digestJSON(entry.Structure)))
 }

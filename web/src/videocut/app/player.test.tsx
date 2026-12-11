@@ -1,11 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { expect, it } from "vitest";
 
+import { http, server } from "../../test/server";
 import type { Timeline } from "../api/client";
+import { VenusFake } from "../mocks/fake";
+import { messages } from "../ui/messages";
+import { ToastProvider } from "../ui/Toast";
 import { CutProvider, createCutStore } from "./cutStore";
-import { useFollowSelection } from "./player";
+import { useFollowSelection, usePlayerMedia } from "./player";
 import { keys } from "./works";
 
 const shot = (slot: number) => ({
@@ -46,3 +51,58 @@ it("moves the playhead to a shot when it is selected, and not again when the fil
   });
   expect(store.get().playhead).toBe(8);
 });
+
+it.each([
+  { songStatus: "unusable", failure: null, message: messages.originalSongUnavailable },
+  { songStatus: "ready", failure: { code: "song_unusable", status: 422 }, message: messages.originalSongUnavailable },
+  { songStatus: "ready", failure: { code: "internal", status: 500 }, message: messages.songFailed },
+])(
+  "shows $message for song status $songStatus and structure failure $failure",
+  async ({ songStatus, failure, message }) => {
+    const fake = new VenusFake();
+    const work = fake.made("k", [
+      { name: "a.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
+    ]);
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    client.setQueryData(keys.work(work.id), {
+      ...work,
+      settings: { ...work.settings, song: { ...work.settings.song, status: songStatus } },
+    });
+    client.setQueryData(keys.timeline(work.id), { ...fake.timeline(work.id), shots: [] });
+    client.setQueryData(keys.imported(work.id), []);
+    if (failure) {
+      server.use(
+        http.get("/api/v1/videocut/projects/{projectId}/song", () =>
+          HttpResponse.json({ error: { code: failure.code, message: failure.code } }, { status: failure.status }),
+        ),
+      );
+    } else {
+      client.setQueryData(keys.song(work.id), fake.songStructure(work.id));
+    }
+    const store = createCutStore({ mode: "ready" });
+    const Media = () => {
+      const { audio, pictures } = usePlayerMedia(work.id);
+      return (
+        <>
+          <audio ref={audio} />
+          <video ref={pictures[0]} />
+          <video ref={pictures[1]} />
+        </>
+      );
+    };
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <ToastProvider>
+          <CutProvider store={store}>
+            <Media />
+          </CutProvider>
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+    const audio = container.querySelector("audio");
+    if (!audio) throw new Error("no player audio");
+    await waitFor(() => expect(audio).toHaveAttribute("src"));
+    fireEvent.error(audio);
+    expect(screen.getByText(message)).toBeVisible();
+  },
+);

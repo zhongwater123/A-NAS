@@ -89,6 +89,7 @@
 - [2026-11-30：Venus 开始页与准备页：PRD 前后矛盾和没写清的地方怎么做](2026-11-30-venus-start-prepare.md)
 - [2026-12-03：Venus 的剪辑风格中，哪些按拍摄时间排镜头，自定义的字怎样和风格一起用](2026-12-03-venus-style-shot-order.md)
 - [2026-12-04：Venus 的生成与编排怎样做（#852）](2026-12-04-venus-generate.md)
+- [2026-12-11：内置歌下架后保留原曲还是换默认曲](2026-12-11-venus-retired-songs.md)（pending）
 
 ### 家庭待办
 
