@@ -105,6 +105,7 @@ func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKe
 		return domain.VenusAsset{}, err
 	}
 	var answer domain.VenusAsset
+	var uploading bool
 	err = s.db.Update(ctx, func(tx *db.Tx) error {
 		project, err := s.readVenus(ctx, tx, owner, id)
 		if err != nil {
@@ -152,10 +153,9 @@ func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKe
 		if err := s.keepVenus(ctx, tx, project); err != nil {
 			return err
 		}
-		if project.state() == domain.VenusUploading {
+		uploading = project.state() == domain.VenusUploading
+		if uploading {
 			s.noteUploadProgress(project.row, nil, now)
-		} else if project.state() != domain.VenusUploadInterrupted {
-			s.forgetUploadProgress(project.row.ID)
 		}
 		// The last video made it generating: its job, built once that video
 		// is kept, so that the snapshot holds it (#852, 注意先后).
@@ -166,6 +166,11 @@ func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKe
 	})
 	if err != nil {
 		return domain.VenusAsset{}, err
+	}
+	if !uploading {
+		// A late video counts as progress once it has been kept, so the
+		// interrupted upload can resume even with the same byte count.
+		s.forgetUploadProgress(id)
 	}
 	s.wakeJobs()
 	s.wakeProxies()
@@ -330,7 +335,8 @@ func (s *Store) ResumeVenusRequest(ctx context.Context, owner, id string, reques
 		if request.ExpectedAttempt != nil && *request.ExpectedAttempt != project.row.UploadAttempt {
 			return domain.ErrProjectState
 		}
-		if request.ExpectedAttempt != nil && request.Selection == nil && s.uploadResumeWaiting(project.row, request.Sent) {
+		if request.ExpectedAttempt != nil && request.Selection == nil && project.hasPendingUploads() &&
+			s.uploadResumeWaiting(project.row, request.Sent) {
 			return domain.ErrVenusUploadStalled
 		}
 		if request.Selection != nil {
@@ -571,13 +577,8 @@ func (s *Store) startVenusUpload(ctx context.Context, tx *db.Tx, project *venusP
 // the NAS makes one film at a time (#709 D13). Only a project that
 // still has files to upload needs the separate upload slot (#952 P1-1).
 func (s *Store) arrived(ctx context.Context, tx *db.Tx, project *venusProject) error {
-	if project.state() != domain.VenusUploading {
+	if project.state() != domain.VenusUploading || project.hasPendingUploads() {
 		return nil
-	}
-	for _, file := range project.files {
-		if file.Selected && !file.ReadFailed && file.AssetID == "" {
-			return nil
-		}
 	}
 	busy, err := tx.VenusGenerating(ctx, project.row.ID)
 	if err != nil {
@@ -590,6 +591,15 @@ func (s *Store) arrived(ctx context.Context, tx *db.Tx, project *venusProject) e
 		project.row.State, project.row.QueuedAt = string(domain.VenusQueued), &now
 	}
 	return nil
+}
+
+func (p *venusProject) hasPendingUploads() bool {
+	for _, file := range p.files {
+		if file.Selected && !file.ReadFailed && file.AssetID == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // holds reports whether one of the project's files was given assetID.
