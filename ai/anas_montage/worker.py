@@ -41,11 +41,11 @@ Operations:
 
 import argparse
 import contextlib
+import errno
 import io
 import json
 import logging
 import math
-import mmap
 import os
 import socket
 import statistics
@@ -106,8 +106,17 @@ def read_arrays(request, fds):
         if size == 0:
             arrays[spec["name"]] = np.zeros(shape, dtype)
             continue
-        with mmap.mmap(fd, size, prot=mmap.PROT_READ) as view:
-            arrays[spec["name"]] = np.frombuffer(view, dtype).reshape(shape).copy()
+        # Fill the writable NumPy buffer directly. Mapping and then copying
+        # the descriptor temporarily held two resident versions of each array.
+        array = np.empty(shape, dtype=dtype)
+        with memoryview(array).cast("B") as view:
+            offset = 0
+            while offset < size:
+                read = os.preadv(fd, [view[offset:]], offset)
+                if not read:
+                    raise OSError(errno.EIO, "array descriptor ended before its declared length")
+                offset += read
+        arrays[spec["name"]] = array
     return arrays
 
 
@@ -153,7 +162,7 @@ def op_cards(request, arrays):
     if len(windows) != len(vectors) or len(flat) != len(vectors) or not windows:
         raise Refused("windows, vectors and flat differ in number")
     rows = [("v", float(w["start"]), float(w["end"])) for w in windows]
-    index = cardrules.WindowIndex(videos={"v": {}}, rows=rows, frames=vectors.astype(np.float32), flat=flat.astype(bool))
+    index = cardrules.WindowIndex(videos={"v": {}}, rows=rows, frames=vectors.astype(np.float32, copy=False), flat=flat.astype(bool))
     planned = cardrules.plan_cards(index, request.get("key", "card"))
     return {"cards": [{k: c[k] for k in ("id", "start", "end", "windows", "times", "keys")} for c in planned]}
 
@@ -220,7 +229,7 @@ class Need(Exception):
 
 
 def op_fill(request, arrays):
-    vectors = arrays["vectors"].astype(np.float32)
+    vectors = arrays["vectors"].astype(np.float32, copy=False)
     rows = [(r["video"], float(r["start"]), float(r["end"])) for r in request["rows"]]
     if len(rows) != len(vectors):
         raise Refused("rows and vectors differ in number")
@@ -279,7 +288,8 @@ def op_likeness(_request, arrays):
     a, b = arrays.get("a"), arrays.get("b")
     if a is None or b is None or a.ndim != 2 or b.ndim != 2 or a.shape[1] != b.shape[1] or not len(a) or not len(b):
         raise Refused("a and b are n × d window vectors of the same d")
-    x, y = a.astype(np.float32).mean(axis=0), b.astype(np.float32).mean(axis=0)
+    x = a.astype(np.float32, copy=False).mean(axis=0)
+    y = b.astype(np.float32, copy=False).mean(axis=0)
     norm = float(np.linalg.norm(x) * np.linalg.norm(y))
     if not math.isfinite(norm) or norm == 0:
         raise Refused("a beat's windows have no direction")
