@@ -64,6 +64,8 @@ export class ListEmptied extends Error {
   }
 }
 
+export class ResumeSelectionChanged extends Error {}
+
 export interface Reader {
   metadata(file: File): Promise<Metadata>;
   frame(file: File): Promise<Blob>;
@@ -631,7 +633,7 @@ export function createLocalImport({
       this.rechoose({ ...project, files: previouslyRead }, chosen);
       const missingFileIds = resumeMissing(project, []);
       if (missingFileIds.some((id) => !confirmedMissing.includes(id))) {
-        throw new Error("the files available to resume have changed");
+        throw new ResumeSelectionChanged();
       }
       const availableFileIds = waiting.filter((file) => !missingFileIds.includes(file.id)).map((file) => file.id);
       const originalKeys = new Set(project.files.map(projectFileKey));

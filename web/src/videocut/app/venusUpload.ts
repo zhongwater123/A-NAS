@@ -62,6 +62,7 @@ const shotAt = (file: Project["files"][number]) => {
 
 /** The photo library's uploads, as Venus needs them. */
 export interface Album {
+  watchSent?(scope: string): { total(): number; stop(): void };
   /** The videos the library has already of files, by index: undefined for one it has not. */
   known(files: File[]): Promise<(string | undefined)[]>;
   /**
@@ -82,9 +83,15 @@ export interface Album {
 
 export interface UploadAPI {
   give(projectId: string, fileId: string, assetId: string, key: string): Promise<unknown>;
-  report(projectId: string, attempt?: number, leaving?: boolean): Promise<unknown>;
+  report(projectId: string, attempt?: number, leaving?: boolean, sent?: number): Promise<unknown>;
   get(projectId: string): Promise<Project>;
-  resume(projectId: string, requestKey?: string, uploadAttempt?: number): Promise<Project>;
+  resume(
+    projectId: string,
+    requestKey?: string,
+    uploadAttempt?: number,
+    body?: undefined,
+    sent?: number,
+  ): Promise<Project>;
 }
 
 /** Where a project's upload stands in this tab. */
@@ -98,9 +105,11 @@ export interface UploadState {
   failure?: string;
   // The upload stopped on that failure: resume starts it again.
   stopped?: boolean;
+  stalled?: boolean;
 }
 
 interface Job {
+  sent?: ReturnType<NonNullable<Album["watchSent"]>>;
   project: Project;
   left: Map<string, File>;
   keys: Map<string, string>;
@@ -190,8 +199,9 @@ export function createVenusUpload({
     job.leaving = api.report(id, uploadAttempt, true).catch(() => undefined);
   };
 
-  const finish = (job: Job) => {
+  const finish = (job: Job, keepSent = false) => {
     clearInterval(job.timer);
+    if (!keepSent) job.sent?.stop();
     if (jobs.get(job.project.id) === job) jobs.delete(job.project.id);
     changed();
   };
@@ -307,17 +317,33 @@ export function createVenusUpload({
           abandon(job);
           return;
         }
-        if (waitsForUploadSlot(project) && !otherAttempt) return;
+        if (waitsForUploadSlot(project) && !otherAttempt && !job.sent) return;
       }
       job.resumeKey ??= requestKey();
       try {
-        const resumed = await api.resume(project.id, job.resumeKey, job.project.uploadAttempt ?? 0);
+        const sent = job.sent?.total();
+        const requestedAttempt = job.project.uploadAttempt ?? 0;
+        const resumed = await (sent === undefined
+          ? api.resume(project.id, job.resumeKey, requestedAttempt)
+          : api.resume(project.id, job.resumeKey, requestedAttempt, undefined, sent));
         if (!current(job)) return;
         job.project = resumed;
         job.resumeKey = undefined;
+        if (job.state.stalled) {
+          job.state.stalled = false;
+          changed();
+        }
         if (away && !keepingPage) leaveAttempt(job);
       } catch (error) {
         if (isUploadBusy(error)) return;
+        if (error instanceof APIError && error.code === "upload_stalled") {
+          job.resumeKey = undefined;
+          if (!job.state.stalled) {
+            job.state.stalled = true;
+            changed();
+          }
+          return;
+        }
         if (!isPastImport(error)) throw error;
         job.resumeKey = undefined;
         if (active() && otherAttempt) abandon(job);
@@ -335,7 +361,9 @@ export function createVenusUpload({
     if (!attempt || attempt === job.departedAttempt) return;
     const requestedAt = Date.now();
     try {
-      await api.report(project.id, attempt);
+      const sent = job.sent?.total();
+      if (sent === undefined) await api.report(project.id, attempt);
+      else await api.report(project.id, attempt, false, sent);
     } catch (error) {
       if (!(error instanceof APIError && error.code === "upload_inactive")) throw error;
       if (active()) pause(job);
@@ -444,7 +472,10 @@ export function createVenusUpload({
     /** The photo library's part: until it is set, uploads wait. */
     setAlbum(next: Album) {
       album = next;
-      for (const job of jobs.values()) void run(job);
+      for (const job of jobs.values()) {
+        job.sent ??= next.watchSent?.(job.project.id);
+        void run(job);
+      }
     },
     /**
      * Uploads project's selected files that have no video yet, those this
@@ -458,7 +489,7 @@ export function createVenusUpload({
       if (before && !before.state.stopped && sameAttempt) return;
       if (before) {
         pause(before);
-        finish(before);
+        finish(before, true);
       }
       const here = entries();
       const wanted = project.files.filter(isUnsent).sort((a, b) => shotAt(a) - shotAt(b) || 0);
@@ -472,9 +503,13 @@ export function createVenusUpload({
       const removed = [...sending.keys()].filter((file) => !wantedHere.has(file));
       for (const file of removed) sending.delete(file);
       if (removed.length) album?.detach(removed, project.id);
-      if (left.size === 0) return;
+      if (left.size === 0) {
+        before?.sent?.stop();
+        return;
+      }
       listen();
       const job: Job = {
+        sent: before?.sent ?? album?.watchSent?.(project.id),
         project,
         left,
         keys: new Map(),

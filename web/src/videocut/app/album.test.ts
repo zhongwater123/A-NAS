@@ -1,13 +1,49 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../test/server";
-import { transferStore } from "../../transfers/store";
+import { type LocalUpload, transferStore } from "../../transfers/store";
 import { messages } from "../ui/messages";
-import { heldUpload, photoAlbum } from "./album";
+import { heldUpload, photoAlbum, watchConfirmedUploadBytes } from "./album";
 
 const at = "2026-11-01T00:00:00Z";
 
 describe("Venus's photo library", () => {
+  it("counts confirmed bytes ahead of Venus, retaining offsets across resume and completed transfers", () => {
+    const ahead = { key: "ahead", phase: "running", transferred: 90, confirmed: 10, target: {} } as LocalUpload;
+    const own = {
+      key: "own",
+      phase: "queued",
+      transferred: 0,
+      target: { destination: { resumeKey: "work" } },
+    } as LocalUpload;
+    const later = { key: "later", phase: "running", transferred: 100, confirmed: 100, target: {} } as LocalUpload;
+    let uploads = [ahead, own, later];
+    let changed = () => {};
+    const stop = vi.fn();
+    const count = watchConfirmedUploadBytes("work", {
+      getSnapshot: () => ({ uploads }),
+      subscribe: (listener) => {
+        changed = listener;
+        return stop;
+      },
+    });
+    expect(count.total()).toBe(10);
+    ahead.confirmed = 80;
+    changed();
+    expect(count.total()).toBe(80);
+    uploads = [own, later];
+    own.confirmed = 20;
+    changed();
+    own.confirmed = 5;
+    changed();
+    expect(count.total()).toBe(100);
+    own.confirmed = 25;
+    changed();
+    expect(count.total()).toBe(105);
+    count.stop();
+    expect(stop).toHaveBeenCalled();
+  });
+
   it("asks the member's own library which files it has, by name, size and modification time", async () => {
     let asked: { libraryId: string; files: unknown } | undefined;
     server.use(

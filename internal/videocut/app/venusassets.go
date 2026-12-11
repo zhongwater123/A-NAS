@@ -152,6 +152,11 @@ func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKe
 		if err := s.keepVenus(ctx, tx, project); err != nil {
 			return err
 		}
+		if project.state() == domain.VenusUploading {
+			s.noteUploadProgress(project.row, nil, now)
+		} else if project.state() != domain.VenusUploadInterrupted {
+			s.forgetUploadProgress(project.row.ID)
+		}
 		// The last video made it generating: its job, built once that video
 		// is kept, so that the snapshot holds it (#852, 注意先后).
 		if project.state() == domain.VenusGenerating {
@@ -293,6 +298,7 @@ type VenusResumeRequest struct {
 	Key             string
 	ExpectedAttempt *int64
 	Selection       *domain.VenusResumeFiles
+	Sent            *int64 `json:"-"`
 }
 
 // ResumeVenusRequest checks an optional old attempt and applies an optional
@@ -302,6 +308,9 @@ func (s *Store) ResumeVenusRequest(ctx context.Context, owner, id string, reques
 	prefix, err := resumeAdmissionPrefix(id, request)
 	if err != nil {
 		return domain.VenusProject{}, err
+	}
+	if request.Sent != nil && *request.Sent < 0 {
+		return domain.VenusProject{}, domain.ErrInvalid
 	}
 	requestKey := request.Key
 	// The job is built once the project is kept, so that its snapshot reads
@@ -320,6 +329,9 @@ func (s *Store) ResumeVenusRequest(ctx context.Context, owner, id string, reques
 		}
 		if request.ExpectedAttempt != nil && *request.ExpectedAttempt != project.row.UploadAttempt {
 			return domain.ErrProjectState
+		}
+		if request.ExpectedAttempt != nil && request.Selection == nil && s.uploadResumeWaiting(project.row, request.Sent) {
+			return domain.ErrVenusUploadStalled
 		}
 		if request.Selection != nil {
 			if err := project.applyResumeFiles(*request.Selection); err != nil {
@@ -540,7 +552,7 @@ func (s *Store) startVenusUpload(ctx context.Context, tx *db.Tx, project *venusP
 	}
 	now := s.now()
 	cutoff := now.Add(-VenusUploadTimeout)
-	if _, err := tx.ExpireVenusUploads(ctx, cutoff); err != nil {
+	if _, _, err := s.reapVenusUploads(ctx, tx, now); err != nil {
 		return err
 	}
 	busy, err := tx.VenusUploading(ctx, project.row.ID, cutoff)
