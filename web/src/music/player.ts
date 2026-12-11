@@ -540,11 +540,15 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
 
   const clearUpcoming = useCallback(
     () =>
-      setState((value) => ({
-        ...value,
-        queue: value.queue.slice(0, value.index + 1),
-        original: value.original?.filter((id) => value.queue.slice(0, value.index + 1).includes(id)),
-      })),
+      setState((value) => {
+        const queue = value.queue.slice(0, value.index + 1);
+        let original: string[] | undefined;
+        if (value.original) {
+          const kept = new Set(queue);
+          original = value.original.filter((id) => kept.has(id));
+        }
+        return { ...value, queue, original };
+      }),
     [],
   );
 
