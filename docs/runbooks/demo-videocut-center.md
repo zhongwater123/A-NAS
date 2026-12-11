@@ -85,7 +85,7 @@
    )
    ```
 
-   使用容器内 loop 卷时，另起一个测试容器。`loop_dir` 是 WSL 中专用于本次验收的空目录，`source_dir` 是上面核对过的检出路径。保留前面的镜像检查和签名源检查，并确认同一个测试端口尚未被占用。
+   使用容器内 loop 卷时，另起一个测试容器。`loop_dir` 是 WSL 中专用于本次验收的空目录，`source_dir` 是上面核对过的检出路径。保留前面的镜像检查和签名源检查，并确认同一个测试端口尚未被占用。容器入口在每次启动时先将根挂载设为递归共享，再启动 systemd，让产品服务创建的私有挂载命名空间能收到后续的卷挂载和卸载事件。
 
    ```bash
    name=anas-venus-loop
@@ -98,7 +98,8 @@
      --mount "type=bind,src=$loop_dir,dst=/var/lib/anas-test-volume" \
      --mount "type=bind,src=$source_dir,dst=/src,readonly" \
      --mount "type=bind,src=$repo_dir,dst=/var/local/a-nas-repository,readonly" \
-     -p 127.0.0.1:18938:80 "$image"
+     --entrypoint /bin/bash -p 127.0.0.1:18938:80 "$image" \
+     -c 'mount --make-rshared / && exec /sbin/init'
    ```
 
    只对这个新建的容器运行以下命令。格式化的目标是新建的稀疏文件，设备名由 loop 挂载分配。`lsblk` 替身从同一检出的系统测试取磁盘描述，避免在测试容器内依赖宿主机真实磁盘。
@@ -115,7 +116,6 @@
      echo "已有挂载，停止创建演示数据卷：$volume" >&2
      exit 1
    fi
-   mount --make-rshared /
    truncate -s 64G "$backing"
    mkfs.btrfs --quiet --uuid "$volume_uuid" "$backing"
    install -d "$volume"
@@ -133,9 +133,9 @@
    SETUP_VENUS_LOOP
    ```
 
-   这个容器使用手动启动流程。每次启动后运行 `docker exec "$name" mount --make-rshared /`，再核对 `/srv/a-nas/data`、卷标记和 `spaces` 子卷，才开始产品服务验收。回滚测试环境时停止此容器，保留镜像文件供检查。重建时用新的空目录和新的容器名。
+   继续安装软件包，并在首次安装后按下节写入卷计划。这个容器保持手动启动，后续启动时由 systemd 按 `/etc/fstab` 挂载 loop 卷。启动后核对 `/srv/a-nas/data`、卷标记和 `spaces` 子卷，再开始验收。回滚测试环境时停止此容器，保留镜像文件供检查。重建时用新的空目录和新的容器名。
 
-3. 容器初次启动时关闭自动重启。对于宿主机挂载的卷，只有确认 WSL 的 `/etc/fstab` 或 mount unit 总能在 Docker 启动前挂好 bind 源时，才用 `docker update --restart=unless-stopped "$name"` 启用自动重启。其余情况先用 `docker update --restart=no "$name"` 关闭已有容器的自动启动，再按手动启动流程操作。每次先确认卷已挂载，再运行 `docker start "$name"`。完成安装并确认挂载后，重启一次专用容器并检查：
+3. 容器初次启动时关闭自动重启。对于宿主机挂载的卷，只有确认 WSL 的 `/etc/fstab` 或 mount unit 总能在 Docker 启动前挂好 bind 源时，才用 `docker update --restart=unless-stopped "$name"` 启用自动重启。其余情况先用 `docker update --restart=no "$name"` 关闭已有容器的自动启动，再按手动启动流程操作。每次手动启动前，宿主机挂卷方式先确认 bind 源已经挂载，再运行 `docker start "$name"`；容器内 loop 卷方式先确认 `$loop_dir/venus.img` 存在，再运行同一命令。完成下一节的安装和 loop 卷计划登记后，重启一次专用容器并检查：
 
    ```bash
    docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$name"
@@ -144,7 +144,7 @@
    docker exec "$name" a-nas-check
    ```
 
-   采用自动重启时策略应为 `unless-stopped`。卷须独立挂载且为 Btrfs、`rw`，卷标记和已建作品应该仍在。若重启后只剩空目录，停用该容器，先恢复挂载。
+   采用自动重启时策略应为 `unless-stopped`。卷须独立挂载且为 Btrfs、`rw`，卷标记和已建作品应该仍在。容器内 loop 卷还要用 `docker exec "$name" findmnt -n -M / -o PROPAGATION` 确认根挂载为 `shared`。若重启后只剩空目录，停用该容器，先恢复挂载。
 
 ## 安装并打开剪辑中心
 
@@ -165,6 +165,42 @@
    ```bash
    apt-get --reinstall install --no-install-recommends -o Dpkg::Options::=--force-confold \
      a-nas="$version" a-nas-host="$version" a-nas-docker-policy
+   ```
+
+   仅对前面新建的 `venus-loop` 容器，在首次装包后从 WSL 执行以下命令。安装会自动启动 `anas-api`，其首次启动会创建并迁移 `/var/lib/a-nas/storage.db`。等 `/healthz` 就绪后停止共享服务和 API，以 `a-nas` 身份登记成功的卷计划，再启动这两个服务。`anas-api` 启动时加载 `storage_plans`，文件空间校验使用其中的 `volume.filesystemUuid`。磁盘 ID 按 `lsblk` 替身中数据盘的 WWN 计算，卷 UUID 从已挂载的 Btrfs 卷读取，并与建卷时写入的标记核对。[系统测试的卷计划登记](../../scripts/system-test.sh)
+
+   ```bash
+   test "$(docker inspect -f '{{index .Config.Labels "a-nas.test-volume"}}' "$name")" = venus-loop || exit 1
+   docker exec -i "$name" bash -se <<'RECORD_VENUS_LOOP'
+   volume=/srv/a-nas/data
+   volume_uuid=$(findmnt -n -M "$volume" -t btrfs -o UUID)
+   test -n "$volume_uuid"
+   test -d "$volume/spaces"
+   python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["filesystemUuid"] != sys.argv[2])' \
+     "$volume/.a-nas-volume.json" "$volume_uuid"
+   data_disk="disk:$(printf 'a-nas:disk:v1\0wwn:0x5000000000000002' | sha256sum | cut -c1-32)"
+   curl -fsS --retry 20 --retry-connrefused --retry-delay 1 --max-time 2 http://127.0.0.1:8080/healthz >/dev/null
+   systemctl stop anas-shares.service anas-api.service
+   setpriv --reuid=a-nas --regid=a-nas --init-groups python3 - "$data_disk" "$volume_uuid" <<'PY'
+   import json, sqlite3, sys
+   from datetime import datetime, timezone
+
+   disk, uuid = sys.argv[1:]
+   now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+   plan = {"id": "plan:venus-loop", "diskId": disk, "diskModel": "System Test HDD", "capacityBytes": 68719476736,
+           "fingerprint": "", "signatures": [], "confirmationPhrase": "", "actions": [], "state": "succeeded",
+           "createdAt": now, "expiresAt": now,
+           "volume": {"id": "volume:data", "diskId": disk, "filesystemUuid": uuid, "state": "available"}}
+   db = sqlite3.connect("file:/var/lib/a-nas/storage.db?mode=rw", uri=True)
+   db.execute("""
+       INSERT INTO storage_plans(id, document_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET document_json=excluded.document_json, updated_at=excluded.updated_at
+   """, (plan["id"], json.dumps(plan), now))
+   db.commit()
+   PY
+   systemctl start anas-api.service anas-shares.service
+   curl -fsS --retry 20 --retry-connrefused --retry-delay 1 --max-time 2 http://127.0.0.1:8080/healthz >/dev/null
+   RECORD_VENUS_LOOP
    ```
 
    安装后核对产品版本和服务体检。
