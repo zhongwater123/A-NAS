@@ -15,7 +15,8 @@ MediaPipe uses four threads; on a larger machine run several shards at once
 through the same thumbnail, keyed <image>#<row><column> in a cache of its
 own; eval.tile_search measures whether such tile vectors find small things
 the whole-photo vector misses. --split test keeps to the COCO test half and
-the COCO-CN test split, the photos search is measured on.
+the COCO-CN test split, the photos search is measured on. --sets cufed
+embeds CUFED's event albums for eval.importance_head.
 """
 
 import argparse
@@ -126,6 +127,11 @@ def image_jobs(sets, test_only=False):
         for split in ("test",) if test_only else ("test", "val"):
             images, _captions = datasets.coco_cn(split)
             jobs += [(f"coco-cn:{name}", path) for name, path in images]
+    if "cufed" in sets:
+        # CUFED's event albums for the importance head (eval.importance_head).
+        from eval import importance_head
+
+        jobs += importance_head.image_jobs()
     # The OCR routing evaluation's documents, scene text and family photos (eval.ocr_route).
     extra = [name for name in ("cc-ocr", "gallagher") if name in sets]
     if extra:
