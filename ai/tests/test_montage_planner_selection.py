@@ -1,0 +1,115 @@
+"""Planner selection with ordinary markers and a model-free claim boundary."""
+
+import errno
+import importlib.util
+import os
+import tempfile
+import unittest
+from contextlib import ExitStack
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
+
+SOURCE = Path(__file__).resolve().parents[1] / "assistant" / "montage-planner.py"
+SPEC = importlib.util.spec_from_file_location("montage_planner_selection", SOURCE)
+planner = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(planner)
+
+NO_WORK = (409, {"error": {"code": "no_plan_wanted"}})
+ROUND = "round:" + "C" * 26
+
+
+class PlannerSelectionTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.now = datetime(2026, 12, 1, tzinfo=UTC).timestamp()
+        self.markers = self.root / "markers"
+        self.markers.mkdir()
+        self.tokens = self.root / "tokens"
+        self.tokens.mkdir()
+        for age, account in enumerate(("cara", "bob", "alice"), 1):
+            marker = self.markers / account
+            marker.touch()
+            os.utime(marker, times=(self.now - age, self.now - age))
+            (self.tokens / f"{account}.env").touch()
+        self.claim = Mock()
+        self.converse = AsyncMock()
+        self.issued = datetime.fromtimestamp(self.now - 30, UTC).isoformat()
+        scope = self.enterContext(ExitStack())
+        scope.enter_context(patch.multiple(
+            planner, MARKERS=str(self.markers), TOKENS=str(self.tokens), STATE=str(self.root / "state.json"),
+            plan_grant=lambda *_: (self.issued, 5), active_account=lambda _: True, say=lambda _: None,
+            montage=self.claim, prompt=lambda _: ("synthetic prompt", "synthetic title"), converse=self.converse,
+        ))
+
+    def accounts_claimed(self):
+        for call in self.claim.call_args_list:
+            self.assertEqual(call.args[1], "/v1/rounds/claim")
+        return [call.args[0] for call in self.claim.call_args_list]
+
+    def test_no_work_on_the_earliest_marker_does_not_delay_the_next_member(self):
+        self.claim.side_effect = [NO_WORK, (200, {"roundId": ROUND})]
+        planner.Planner().cycle(self.now)
+        self.assertEqual(self.accounts_claimed(), ["alice", "bob"])
+        self.converse.assert_awaited_once_with("bob", f"bob|{self.issued}", ROUND, "synthetic prompt", "synthetic title")
+
+    def test_vanished_marker_does_not_hide_a_ready_member(self):
+        real_scandir = os.scandir
+
+        class VanishingEntry:
+            def __init__(self, entry):
+                self.name, self.path = entry.name, Path(entry.path)
+
+            def is_file(self, **_):
+                return True  # It was still a regular file when the existing scanner saw it.
+
+            def stat(self, **options):
+                self.path.unlink()
+                return os.stat(self.path, **options)
+
+        class Scan(list):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        with real_scandir(self.markers) as entries:
+            snapshot = Scan(VanishingEntry(entry) if entry.name == "alice" else entry for entry in entries)
+        self.claim.return_value = (200, {"roundId": ROUND})
+        with patch.object(planner.os, "scandir", return_value=snapshot):
+            planner.Planner().cycle(self.now)
+        self.assertEqual(self.accounts_claimed(), ["bob"])
+        self.converse.assert_awaited_once_with("bob", f"bob|{self.issued}", ROUND, "synthetic prompt", "synthetic title")
+
+    def test_missing_marker_folder_differs_from_a_scan_io_error(self):
+        self.markers.rename(self.root / "unused")
+        planner.Planner().cycle(self.now)
+        self.assertEqual(self.accounts_claimed(), [])
+        with patch.object(planner.os, "scandir", side_effect=OSError(errno.EIO, "synthetic marker scan failure")):
+            with self.assertRaises(OSError) as problem:
+                planner.Planner().cycle(self.now)
+        self.assertEqual(problem.exception.errno, errno.EIO)
+        self.assertEqual(self.accounts_claimed(), [])
+        self.converse.assert_not_awaited()
+
+    def test_uncertain_claim_does_not_try_another_member_in_the_same_cycle(self):
+        cases = ((409, {"error": {"code": "round_over"}}), (409, {}), (409, {"error": "invalid"}),
+                 (500, {"error": {"code": "internal"}}), (200, {"roundId": "invalid"}))
+        for response in cases:
+            with self.subTest(response=response):
+                self.claim.reset_mock()
+                self.claim.return_value = response
+                planner.Planner().cycle(self.now)
+                self.assertEqual(self.accounts_claimed(), ["alice"])
+                self.converse.assert_not_awaited()
+
+    def test_outage_after_a_definite_no_work_reply_preserves_global_backoff(self):
+        self.claim.side_effect = [NO_WORK, planner.Unreachable("synthetic outage")]
+        cycle = planner.Planner()
+        cycle.cycle(self.now)
+        self.assertEqual(self.accounts_claimed(), ["alice", "bob"])
+        self.assertEqual((cycle.waits, cycle.since, cycle.until), (1, self.now, self.now + planner.MONTAGE_WAITS[0]))
+        cycle.cycle(self.now + 1)
+        self.assertEqual(self.accounts_claimed(), ["alice", "bob"])
+        self.converse.assert_not_awaited()

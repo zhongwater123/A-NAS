@@ -185,10 +185,19 @@ def secret(account):
 
 def marked():
     """The members with a job waiting for a plan, the longest waiting first."""
+    entries = []
     try:
-        entries = [(e.stat(follow_symlinks=False).st_mtime, e.name) for e in os.scandir(MARKERS)
-                   if ACCOUNT.fullmatch(e.name) and e.is_file(follow_symlinks=False)]
-    except OSError:
+        with os.scandir(MARKERS) as markers:
+            for entry in markers:
+                if not ACCOUNT.fullmatch(entry.name):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue  # The montage center no longer needs this marker.
+                if stat.S_ISREG(info.st_mode):
+                    entries.append((info.st_mtime, entry.name))
+    except FileNotFoundError:
         return []
     return [name for _, name in sorted(entries)]
 
@@ -512,25 +521,27 @@ async def converse(account, key, round_id, text, title):
 
 
 def plan_round(account, key):
-    """Claim a round for the member and see it through. Unreachable when the montage center does not answer."""
+    """Claim and finish a round. Only definite no-work lets the cycle try a different member."""
     status, claim = montage(account, "/v1/rounds/claim")
-    if status == 409:
-        say(f"{account}: no job to plan")
-        return
     if status != 200:
+        error = claim.get("error") if isinstance(claim, dict) else None
+        if status == 409 and isinstance(error, dict) and error.get("code") == "no_plan_wanted":
+            say(f"{account}: no job to plan")
+            return False
         say(f"{account}: the claim answered {status}")
-        return
+        return True
     round_id = claim.get("roundId", "") if isinstance(claim, dict) else ""
     if not isinstance(round_id, str) or not ROUND_ID.fullmatch(round_id):
         say(f"{account}: the claim named no round")
-        return
+        return True
     say(f"{account}: round {round_id} of job {claim.get('jobId')} claimed")
     try:
         text, title = prompt(claim)
     except (OSError, ValueError, KeyError) as broken:
         abandon(account, round_id, "error", f"the claim cannot be planned here: {broken}")
-        return
-    asyncio.run(converse(account, key, round_id, text, title))
+    else:
+        asyncio.run(converse(account, key, round_id, text, title))
+    return True
 
 
 # --- the loop ---
@@ -567,7 +578,7 @@ class Planner:
             except Unreachable:
                 continue
             try:
-                plan_round(account, key)
+                end_cycle = plan_round(account, key)
             except Unreachable as broken:
                 wait = MONTAGE_WAITS[min(self.waits, len(MONTAGE_WAITS) - 1)]
                 self.waits += 1
@@ -575,7 +586,8 @@ class Planner:
                 say(f"the montage center does not answer ({broken}); claiming again in {wait // 60} minutes")
                 return
             self.waits = 0
-            return
+            if end_cycle:
+                return
 
 
 def main():
