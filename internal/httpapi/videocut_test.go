@@ -207,6 +207,16 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	if project.State != "uploading" || grants.registered == 0 {
 		t.Fatalf("generated %+v, grants %d", project, grants.registered)
 	}
+	var waiting domain.VenusProject
+	decode(t, bob.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"wait","files":[`+file("waiting.mov", true)+`]}`, nil, http.StatusCreated).Body, &waiting)
+	blocked := bob.do(http.MethodPost, "/api/v1/videocut/projects/"+waiting.ID+"/generate", `{"requestKey":"waiting-for-upload"}`, nil, http.StatusConflict)
+	var conflict struct {
+		Error struct{ Code string }
+	}
+	decode(t, blocked.Body, &conflict)
+	if conflict.Error.Code != "upload_busy" {
+		t.Fatalf("upload slot conflict = %q", conflict.Error.Code)
+	}
 	owner.do(http.MethodPost, path+"/files", `{"files":[`+file("c.mov", true)+`]}`, nil, http.StatusConflict)
 	// Uploading, there is nothing to resume (#780); a video the member does
 	// not have is refused.
