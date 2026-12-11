@@ -259,10 +259,11 @@ func TestSamplesForAnalysisTakeABackgroundSlot(t *testing.T) {
 		got = append(got, priorityOf(ctx, op))
 		return nil, nil, ErrUnavailable
 	}
+	input := openFile(t, "")
 	ctx := context.Background()
-	_, _ = audio(ctx, dial, nil, AudioRequest{SampleRate: 22050, Bits: 32, PCM: true, Channels: 1})
-	_, _ = audio(ctx, dial, nil, AudioRequest{Bits: 16})
-	_, _ = audio(WithPriority(ctx, Interactive), dial, nil, AudioRequest{SampleRate: 22050, Bits: 32, PCM: true, Channels: 1})
+	_, _ = audio(ctx, dial, input, AudioRequest{SampleRate: 22050, Bits: 32, PCM: true, Channels: 1})
+	_, _ = audio(ctx, dial, input, AudioRequest{Bits: 16})
+	_, _ = audio(WithPriority(ctx, Interactive), dial, input, AudioRequest{SampleRate: 22050, Bits: 32, PCM: true, Channels: 1})
 	if !slices.Equal(got, []Priority{Background, Streaming, Interactive}) {
 		t.Fatalf("priorities = %v, want background for samples, streaming for playback, and the caller's own", got)
 	}
