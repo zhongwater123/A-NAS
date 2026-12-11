@@ -45,6 +45,15 @@ export interface SpaceData {
   // Why the snapshots could not be listed; offline is the data volume.
   error?: string;
   offline?: boolean;
+  scheduleError?: string;
+}
+
+// Cached snapshots and schedules remain useful to their own views, but a
+// failed read is not evidence that the space is currently protected.
+export function protectionReadState(data?: SpaceData): "reading" | "unconfirmed" | "offline" | "ready" {
+  if (data?.offline) return "offline";
+  if (data?.error || data?.scheduleError) return "unconfirmed";
+  return data?.snapshots && data.schedule ? "ready" : "reading";
 }
 
 interface Backup {
@@ -78,6 +87,30 @@ export function useBackup(): Backup {
   const value = useContext(BackupContext);
   if (!value) throw new Error("useBackup outside the backup center");
   return value;
+}
+
+export function SpaceReadRetry({ space }: { space: Space }) {
+  const { refresh } = useBackup();
+  const [retrying, setRetrying] = useState(false);
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      await refresh(space.id);
+    } finally {
+      setRetrying(false);
+    }
+  };
+  return (
+    <button
+      type="button"
+      className={workspaceStyles.bkSecondary}
+      aria-label={`重试读取${spaceLabel(space)}的保护状态`}
+      disabled={retrying}
+      onClick={() => void retry()}
+    >
+      {retrying ? "正在重试…" : "重试"}
+    </button>
+  );
 }
 
 const refreshEvery = 60_000;
@@ -114,10 +147,12 @@ export function BackupCenter({
 }) {
   const [page, setPage] = useState<Page>("overview");
   const [spaces, setSpaces] = useState<Space[]>();
+  const [spaceAttempt, setSpaceAttempt] = useState(0);
   const [failure, setFailure] = useState("");
   const [spaceId, setSpaceId] = useState("");
   const [focus, setFocus] = useState<string>();
   const [data, setData] = useState<Record<string, SpaceData>>({});
+  const scheduleWrites = useRef(new Map<string, number>());
   const [creating, setCreating] = useState<Space>();
   const [restores, setRestores] = useState<RestoreJob[]>([]);
   const [restored, setRestored] = useState(0);
@@ -155,15 +190,23 @@ export function BackupCenter({
     return () => {
       live = false;
     };
-  }, []);
+  }, [spaceAttempt]);
 
   const loadSpace = useCallback(async (id: string) => {
+    const before = scheduleWrites.current.get(id);
     const [snapshots, schedule] = await Promise.allSettled([listSnapshots(id), getSchedule(id)]);
+    // A confirmed schedule save makes an earlier read's value or error
+    // stale for this space, but the separate snapshot list still applies.
+    const scheduleIsCurrent = scheduleWrites.current.get(id) === before;
     setData((current) => ({
       ...current,
       [id]: {
+        ...current[id],
         snapshots: snapshots.status === "fulfilled" ? snapshots.value : current[id]?.snapshots,
-        schedule: schedule.status === "fulfilled" ? schedule.value : current[id]?.schedule,
+        ...(scheduleIsCurrent && {
+          schedule: schedule.status === "fulfilled" ? schedule.value : current[id]?.schedule,
+          scheduleError: schedule.status === "rejected" ? messageOf(schedule.reason) : undefined,
+        }),
         error: snapshots.status === "rejected" ? messageOf(snapshots.reason) : undefined,
         offline: snapshots.status === "rejected" && isVolumeOffline(snapshots.reason),
       },
@@ -200,7 +243,11 @@ export function BackupCenter({
     [data, isAdmin, userId],
   );
   const setSchedule = useCallback((schedule: SnapshotSchedule) => {
-    setData((current) => ({ ...current, [schedule.spaceId]: { ...current[schedule.spaceId], schedule } }));
+    scheduleWrites.current.set(schedule.spaceId, (scheduleWrites.current.get(schedule.spaceId) ?? 0) + 1);
+    setData((current) => ({
+      ...current,
+      [schedule.spaceId]: { ...current[schedule.spaceId], schedule, scheduleError: undefined },
+    }));
   }, []);
   const restore = useCallback((request: RestoreRequest) => {
     setRestores((current) => [...current, { key: ++restoreKey.current, request, background: false }]);
@@ -332,7 +379,19 @@ export function BackupCenter({
           {!spaces ? (
             <div className={styles.bkLoading}>
               {failure ? (
-                <p>{failure}</p>
+                <>
+                  <p role="alert">{failure}</p>
+                  <button
+                    type="button"
+                    className={workspaceStyles.bkSecondary}
+                    onClick={() => {
+                      setFailure("");
+                      setSpaceAttempt((attempt) => attempt + 1);
+                    }}
+                  >
+                    重试
+                  </button>
+                </>
               ) : (
                 <>
                   <Spinner />
@@ -401,17 +460,24 @@ export function BackupCenter({
 // SidebarStatus sums up protection at the bottom of the navigation.
 function SidebarStatus({ spaces, data }: { spaces: Space[]; data: Record<string, SpaceData> }) {
   if (!spaces.length) return null;
-  const offline = spaces.some((space) => data[space.id]?.offline);
+  const reads = spaces.map((space) => protectionReadState(data[space.id]));
+  const offline = reads.includes("offline");
+  const unconfirmed = reads.includes("unconfirmed");
+  const reading = reads.includes("reading");
   const failed = spaces.some((space) => data[space.id]?.schedule?.lastRun?.status === "failed");
   const scheduled = spaces.filter((space) => data[space.id]?.schedule?.enabled).length;
-  const tone = offline || failed ? "warning" : scheduled === spaces.length ? "ok" : "idle";
+  const tone = offline || unconfirmed || failed ? "warning" : !reading && scheduled === spaces.length ? "ok" : "idle";
   const text = offline
     ? "数据卷离线"
-    : failed
-      ? "最近一次定时快照失败"
-      : scheduled
-        ? `${scheduled}/${spaces.length} 个空间已开启定时快照`
-        : "尚未开启定时快照";
+    : unconfirmed
+      ? "保护状态未确认"
+      : reading
+        ? "正在检查保护状态…"
+        : failed
+          ? "最近一次定时快照失败"
+          : scheduled
+            ? `${scheduled}/${spaces.length} 个空间已开启定时快照`
+            : "尚未开启定时快照";
   return (
     <div className={`${styles.bkSidebarStatus} ${styles[tone] ?? ""}`}>
       <i />
