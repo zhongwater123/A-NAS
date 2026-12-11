@@ -132,9 +132,11 @@ describe("the desktop's Venus upload", () => {
     upload.setAlbum(album);
     upload.start(project);
     await vi.waitFor(() => expect(calls.report).toHaveBeenCalledWith(project.id, project.uploadAttempt, false, 4));
+    await vi.waitFor(() => expect(album.tries).toBe(1));
     fake.interrupt(project.id);
     await vi.waitFor(() => expect(upload.getSnapshot()[project.id]?.stalled).toBe(true));
     expect(fake.project(project.id).state).toBe("upload_interrupted");
+    expect(album.pause).not.toHaveBeenCalled();
     sent = 6;
     await vi.waitFor(() => expect(calls.report).toHaveBeenCalledWith(project.id, firstAttempt + 1, false, 6));
     expect(upload.getSnapshot()[project.id]?.stalled).toBe(false);
