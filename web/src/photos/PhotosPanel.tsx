@@ -23,6 +23,7 @@ import { type SearchBox, Toolbar } from "./Toolbar";
 import { placeTitle } from "./title";
 import { DropOverlay, UploadTray } from "./uploads";
 import { useAIStatus } from "./useAIStatus";
+import { useAlbumList } from "./useAlbumList";
 import { useImageSearch } from "./useImageSearch";
 import { useLibraries } from "./useLibraries";
 import { usePanelInput } from "./usePanelInput";
@@ -137,6 +138,9 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
     mine;
   const viewingLibrary = sideLibrary?.viewing ? sideLibrary : undefined;
   const readOnlyPlace = Boolean(viewingLibrary);
+  const albumsLibrary =
+    place?.kind === "albums" ? libraryOf(caller, place.libraryId) : sidebarOpen ? sideLibrary : undefined;
+  const albumList = useAlbumList(userId, albumsLibrary, albumsKey, place?.kind === "albums");
 
   const { uploadTarget, uploads, pending, pickFiles, reading, stopReading } = usePlaceUploads({
     place,
@@ -350,7 +354,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           caller={caller}
           library={sideLibrary}
           place={place}
-          albumsKey={albumsKey}
+          albumList={albumList}
           count={place.kind === "timeline" ? count : undefined}
           ai={ai}
           onPlace={setPlace}
@@ -418,7 +422,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           uploads={uploads}
           selection={selection}
           refreshKey={refreshKey}
-          albumsKey={albumsKey}
+          albumList={albumList}
           topInset={topInset}
           ai={ai}
           recent={recent}

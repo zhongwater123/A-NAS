@@ -1,17 +1,19 @@
 import { Images, Library, type LucideIcon, Plus, Shapes, Sparkles, Trash2 } from "lucide-react";
-import { DragEvent, useEffect, useState } from "react";
+import { DragEvent, useState } from "react";
 
-import { listAlbums, type PhotoAIStatus, type PhotoAlbum, type PhotoLibrary, thumbnailURL } from "./api";
+import { type PhotoAIStatus, type PhotoAlbum, type PhotoLibrary, thumbnailURL } from "./api";
+import { AlbumReadNotice } from "./Collections";
 import { type Caller, libraryName, type Place } from "./model";
 import styles from "./photos.module.css";
 import { dragType } from "./Tile";
+import type { AlbumList } from "./useAlbumList";
 
 interface Props {
   caller: Caller;
   // The library the sidebar shows, which the switch at its top changes.
   library?: PhotoLibrary;
   place: Place;
-  albumsKey: number;
+  albumList: AlbumList;
   count?: number;
   ai?: PhotoAIStatus;
   onPlace: (place: Place) => void;
@@ -62,7 +64,7 @@ export function Sidebar({
   caller,
   library,
   place,
-  albumsKey,
+  albumList,
   count,
   ai,
   onPlace,
@@ -72,27 +74,7 @@ export function Sidebar({
   onDropOnLibrary,
 }: Props) {
   const libraryId = library?.id ?? "";
-  // Another library starts with no albums until they are listed; a refresh
-  // keeps the library's albums until the new list arrives.
-  const [albums, setAlbums] = useState<PhotoAlbum[]>([]);
-  const [albumsOf, setAlbumsOf] = useState(libraryId);
-  if (albumsOf !== libraryId) {
-    setAlbumsOf(libraryId);
-    setAlbums([]);
-  }
-  useEffect(() => {
-    if (!libraryId) return;
-    let live = true;
-    listAlbums(libraryId).then(
-      (items) => {
-        if (live) setAlbums(items);
-      },
-      () => undefined,
-    );
-    return () => {
-      live = false;
-    };
-  }, [libraryId, albumsKey]);
+  const { albums, error } = albumList;
   const readOnly = Boolean(library?.viewing);
   // The album list marks an album's own page; 相册 is current on the list of albums.
   const tabs = placeTabs(library, place, { albumIsAlbums: false });
@@ -130,7 +112,7 @@ export function Sidebar({
         >
           <albumsTab.icon />
           <span>{albumsTab.label}</span>
-          <small>{albums.length || ""}</small>
+          <small>{albums?.length || ""}</small>
         </button>
         {!readOnly && (
           <button
@@ -145,7 +127,7 @@ export function Sidebar({
         )}
       </div>
       <div className={styles.phAlbumList}>
-        {albums.map((album) => (
+        {albums?.map((album) => (
           <AlbumLink
             key={album.id}
             album={album}
@@ -155,8 +137,14 @@ export function Sidebar({
             onDrop={(ids) => onDropOnAlbum(album, ids)}
           />
         ))}
-        {!albums.length && (
-          <p className={styles.phNavEmpty}>{readOnly ? "没有相册" : "把照片拖到这里的相册，或新建一个"}</p>
+        {!albumList.available ? null : error ? (
+          place.kind !== "albums" && <AlbumReadNotice view={albumList} compact />
+        ) : albums === undefined ? (
+          <p className={styles.phNavEmpty}>正在读取相册…</p>
+        ) : (
+          !albums.length && (
+            <p className={styles.phNavEmpty}>{readOnly ? "没有相册" : "把照片拖到这里的相册，或新建一个"}</p>
+          )
         )}
       </div>
 

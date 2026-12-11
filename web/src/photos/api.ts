@@ -288,8 +288,8 @@ export const listPhotoTrash = async (libraryId: string) =>
 export const emptyPhotoTrash = async (libraryId: string) =>
   (await call(client.DELETE("/api/v1/photos/libraries/{libraryId}/trash", library(libraryId)))).purged;
 
-export const listAlbums = async (libraryId: string) =>
-  (await call(client.GET("/api/v1/photos/libraries/{libraryId}/albums", library(libraryId)))).items;
+export const listAlbums = async (libraryId: string, signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/photos/libraries/{libraryId}/albums", { ...library(libraryId), signal }))).items;
 export const createAlbum = (libraryId: string, name: string) =>
   call(client.POST("/api/v1/photos/libraries/{libraryId}/albums", { ...library(libraryId), body: { name } }));
 export const renameAlbum = (albumId: string, name: string) =>
