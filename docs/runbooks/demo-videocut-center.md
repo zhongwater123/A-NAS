@@ -11,18 +11,21 @@
 
 - 构建使用 x86_64 Linux，Windows 开发机使用 WSL。构建与暂存需要所需内容库的读取权限与发布授权，安装需要目标设备的 root 会话和普通测试成员账号。[部署 A-NAS 软件包](deploy-a-nas-packages.md)
 - 按 SSH 手册核对实验 NAS 主机与指纹，选空闲时间窗，记录现有产品版本、剪辑开关、曲库和示例。保留旧签名源、旧版本的内容和原有数据。安装会重启产品服务，也可能升级 Docker、Caddy。先确认回滚路径。[实验 NAS 的 SSH](bootstrap-experimental-nas-ssh.md)
-- 准备同一次拍摄、有不同场景的短视频，合计原片时长应明显长于成片；备一首获准内测、已有拍点和段落分析的歌曲。使用中台前征得测试者对发送视频关键帧的同意。卡片描述走中台时，成员的 VNAS 仍需要独立可用的规划模型。
-- 软件包或内容不符、数据卷没有独立挂载或变为只读、体检有 `FAIL`、本轮所需的中台或 VNAS 探测失败时，停在对应步骤。
+- 准备同一次拍摄、有不同场景的短视频，合计原片时长应明显长于成片，另备一首获准内测、已有拍点和段落分析的歌曲。使用中台前征得测试者对发送视频关键帧的同意。VNAS 规划会把作品的文字描述发给 DeepSeek，也要事先征得同意。
+- 软件包或内容不符、数据卷没有独立挂载或变为只读、体检有 `FAIL`、本轮所需的中台或 VNAS 探测失败时，停在对应步骤。实验 NAS 的产品包来自 `main`，整合构建必须包含该机器当前提交，否则会回退照片库和家庭库中目标分支缺少的迁移。只从已合并本轮变更的 `videocut-center` 出整合构建，单分支预览包可能采用不同的 `videocut.db` 迁移编号。曾装过单分支预览包的环境先恢复装预览包前的数据库副本，或用新测试卷做本轮验收。
 
 ## 固定目标并核对内容
 
-1. 在构建机取到所需提交与发布标签，在干净检出中固定目标。将占位符换成本轮批准的 40 位 SHA：
+1. 从实验 NAS 的 `dpkg-query -W -f='${Version}\n' a-nas` 输出和发布记录确认已装包的提交。在构建机取到所需提交与发布标签，在干净检出中固定目标。将占位符换成已部署提交及本轮批准的目标提交的完整 SHA。若祖先检查失败，先同步包含已部署提交的 `main` 到 `videocut-center`，检查产品数据库的迁移顺序，再重新构建。
 
    ```bash
    target='<目标完整提交 SHA>'
+   installed='<实验 NAS 已安装构建的完整提交 SHA>'
    (
      set -eu
      test -z "$(git status --porcelain)"
+     git merge-base --is-ancestor "$installed" "$target"
+     git merge-base --is-ancestor "$target" origin/videocut-center
      git switch --detach "$target"
      test "$(git rev-parse HEAD)" = "$target"
      git rev-parse HEAD
@@ -35,7 +38,7 @@
    | 当时卡在哪里 | 如何确认 |
    | --- | --- |
    | systemd 镜像缺 `anas.image.inputs` | 用 `bash scripts/check-system-test-env.sh --image "$image"`。缺标签或输入哈希不同，在本机用 `bash scripts/build-system-test-image.sh "$image"` 重建并复查，直到输出 `environment matches`。共享机器先找匹配镜像，自己重建时用独立标签。 |
-   | WSL 找不到 `gh` | 在 WSL 用 `command -v gh` 和 `gh --version` 检查。优先使用 WSL 原生 `gh`，确认当前账号能读资产仓库后再跑 `fetch-models.sh`。 |
+   | WSL 找不到 `gh` | 在 WSL 用 `command -v gh` 和 `gh --version` 检查。使用 WSL 原生 `gh` 时确认当前账号能读资产仓库。需要使用 Windows `gh.exe` 时，下载目录使用 `wslpath -w "$model_dir"` 转成 Windows 路径后传给 `gh.exe release download --dir`，然后在 WSL 按目标检出的清单核对大小与 SHA-256。 |
    | 同名 Qwen 文件的哈希不同 | 用 `bash scripts/fetch-models.sh "$model_dir"` 或追加指定清单。大小和 SHA-256 以当前提交 `deploy/models/` 的清单为准；有 `parts` 时按脚本处理分片。 |
    | 内容库里的模型用了符号链接 | 按内容库布局复制实际文件，用 `stat -c '%s' "$file"` 和 `sha256sum "$file"` 核对。校验脚本的 `stat` 默认量的是链接本身。 |
    | 本机重建 Hermes 的哈希变了，旧 AI 运行环境的 ID 也不同 | 从 A-NAS-assets 取 `ai/assistant/runtime.json` 固定的 Hermes 归档，并按通用手册找到这版的 AI Worker、搜索运行环境。缺当前 ID 的归档时按手册的构建流程解决。内容检查通过才继续，旧 ID 或替身不能充当目标产物。 |
@@ -137,31 +140,30 @@
 
 4. 要走内测中台时，从两处目标设备分别运行中台手册第 1 步的示例图探测，达到它的完成标准后再配置。后续用实拍素材核对 AI Worker 日志确实选用了中台，并记录描述耗时。[中台配置、探测与回滚](enable-remote-card-descriptions.md)
 
-5. 在「设置 → VNAS」核对测试成员的规划模型，再用该成员的 VNAS 完成一次普通对话。安装后以 root 复核依赖服务。套接字激活的 Worker 服务可等到实际有请求才启动。
+5. 管理员在「设置 → VNAS」确认设备的 DeepSeek 密钥状态为 `accepted`，再用测试成员的 VNAS 完成一次普通对话。安装后以 root 运行 `a-nas-check` 检查依赖，并确认规划服务在运行。密钥缺失时体检会说明规划服务为何未启动。
 
    ```bash
-   (
-     set -eu
-     for unit in anas-videocut.service anas-videocut-assistant.socket \
-       anas-videocut-compute.socket anas-ai.socket anas-photos.service \
-       anas-ffmpeg.socket anas-videocut-planner.service; do
-       systemctl is-active "$unit"
-     done
-     a-nas-check
-   )
+   a-nas-check
+   systemctl is-active anas-videocut-planner.service
    ```
 
 6. 如需部署有授权的主页背景，先备份原有文件，再以 `a-nas-videocut` 为用户与组把 `hero.mp4` 和 `hero.jpg`（0640）安装到 `/srv/a-nas/data/videocut/hero/`（0750）。两份文件对设备上的所有登录成员可见。[背景片](../architecture/videocut-center.md#网页)
+
+### 从改名前的 Montage 升级
+
+- 安装前记录 `montage-demo.conf` 的**剪辑开关**及来源，备份该配置并记下包升级生成的数据库备份目录。保留数据卷上的 `montage/` 和 `a-nas-montage` 账号供回滚。#669 之后新账号是 `a-nas-videocut`，新版从 `videocut/` 初始化，旧项目记录留在原目录，已经存入相册的成片仍可访问。
+- 安装后按上面第 2 步把旧开关换成 `ANAS_VIDEOCUT_ENABLED`。已有授权的背景片仍在 `montage/hero/` 时，可以用原文件作为第 6 步的安装来源。需要配乐分析时核对新包和运行环境，见[旧版配乐分析包的迁移](enable-videocut-music.md)。
+- 新版启动后先看剪辑服务的授权对账日志。对账会撤销没有新项目持有的旧相册授权。确认 `revoking a photo grant no project holds` 的记录与旧项目相符，且没有持续的 `revoking a photo grant failed; trying again later`。没有旧授权的机器可能没有撤销日志。若当时相册尚未就绪，等待维护循环重试，确认原有相册成片仍能播放，再建验收作品。
 
 ## 验证
 
 本机打开 `http://127.0.0.1:18938`，实验 NAS 用已确认的局域网地址。两边的 `/healthz` 均应返回 `{"status":"ok"}`。开始实测时，在各自目标上运行 `started_at=$(date --iso-8601=seconds)`，将输出时间记录到验收结果。用相同样本在两处各做一遍：
 
 1. 用测试成员登录 A-NAS 桌面，打开「剪辑中心」，选本机视频，等导入清单读完后点「下一步」。记录作品 ID 和选中段数，核对准备页的素材、比例和风格，选择已分析的曲库歌并试听。
-2. 点「开始生成」，观察上传和分析的实际计数。原视频从这一步上传。等上传完成后刷新并重新打开同一作品，确认分析或生成继续。记录上传和分析用时、计数与失败或跳过原因。
+2. 确认 NAS 没有其他作品占用上传名额，再点「开始生成」。原视频从这一步上传。观察上传和分析的实际计数。等上传完成后刷新并重新打开同一作品，确认分析或生成继续。记录上传和分析用时、计数与失败或跳过原因。
 3. 观察「上传」「分析」「生成」三条进度。记录「正在等待 VNAS」「VNAS 正在规划」「正在拼接成片」以及生成百分比出现时的阶段。阶段过短时以作品状态和同一时段的服务日志核对，记录实际观测到的情况。确认 VNAS 交回规划并生成一条时间线。生成中和成片后的时间线均不显示独立音乐行，配乐在播放器验证。
 4. 点几个镜头，再连续播放跨镜头的一段，确认有画面、有配乐，切点与时间线一致。缩小桌面内剪辑窗口，记下浏览器和 Venus 窗口宽度，核对播放器、时间线、导航与导出入口可用。代理片专项按 [#938](https://github.com/zhongwater123/A-NAS/issues/938) 另外验收。
-5. 导出前记录生成时间线的实际总时长（作品接口的 `timeline.duration`）。点「导出」并下载 MP4，核对画面、音轨和时长，时长与时间线的差值最多 0.1 秒。横屏应为 1920×1080，竖屏应为 1080×1920。将 `downloaded_mp4` 设为下载文件的实际路径：
+5. 导出前用时间线接口 `GET /api/v1/videocut/projects/<作品 ID>/timeline` 的 `duration` 记录总时长。点「导出」并下载 MP4，核对画面、音轨和时长，时长与时间线的差值最多 0.1 秒。横屏应为 1920×1080，竖屏应为 1080×1920。将 `downloaded_mp4` 设为下载文件的实际路径。
 
    ```bash
    ffprobe -v error -show_entries stream=codec_type,width,height:format=duration \
@@ -172,7 +174,8 @@
 
 ```bash
 journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service \
-  -u anas-ai.service -u anas-videocut-planner.service -u anas-videocut-compute.service
+  -u anas-ai.service -u anas-api.service -u anas-videocut-planner.service \
+  -u anas-videocut-compute.service -u 'anas-assistant-plan@*.service' -u 'anas-ffmpeg@*.service'
 ```
 
 每处记录完整 SHA、产品版本、软件源、数据卷挂载和体检结果、样本及曲库标识、作品 ID、阶段用时、预览和下载结果、证据位置。日志和截图去掉密钥、会话、客户信息及媒体数据。两处实测后再更新手册状态。[实验 NAS 验收清单](accept-features-on-experimental-nas.md#剪辑中心)
@@ -182,8 +185,10 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
 - 停止本轮新任务。移除仅本次新增的 `videocut-demo.conf` 或恢复原开关，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。保留升级前备份的 `montage-demo.conf` 供下方旧版本回滚。作品与成片的数据目录仍是 `/srv/a-nas/data/videocut/`。
 - 按各手册撤掉本次临时中台配置、恢复原配乐分析及曲库和示例作品。测试负责人按授权联系中台方处理内测请求记录。若装了背景片，恢复原备份或移走仅本次新增的两份文件，再进主页确认。[中台回滚](enable-remote-card-descriptions.md#回滚或恢复)、[曲库回滚](install-videocut-catalog.md#回滚或恢复)、[配乐分析回滚](enable-videocut-music.md#回滚或恢复)、[示例作品回滚](install-videocut-sample.md#回滚或恢复)
 - 回退软件包前，确认签名源还能提供旧版本和依赖。若本次另装了同版配乐分析包，先卸掉该包或将匹配旧版本的配乐包纳入同一次降级计划。按通用手册降级产品相关包。只有自动反向迁移失败或体检提示数据库打不开时，才按手册恢复升级前副本。先确认恢复会丢失的变更，再操作。回到改名前的版本时，在旧包就绪后恢复备份的 `montage-demo.conf`，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。成员重新登录后复查旧入口，以及旧包版本、数据卷、`a-nas-check` 和原有桌面功能，记录演练结果。[装包回滚](deploy-a-nas-packages.md#回滚或恢复)
+- 降回实验 NAS 原来的 `main` 构建时，用升级前记录核对照片库、家庭库和样本数据。降级会按目标版本撤销新增迁移。装过单分支预览包的测试卷，按上面的前提先恢复对应版本的 `videocut.db` 副本再启动；可丢弃的测试则新建卷。恢复前先确认要保留的验收记录与素材。
 - 本机容器验收结束后执行 `docker stop "$name"`，再退出保持 WSL 的终端。下次启动前先恢复卷挂载，保留测试卷和记录供复核。
 
 ## 关联
 
 - [Venus 规格](../specs/venus.md)、[生成与进度](../architecture/venus-generate.md)、[成片页](../specs/venus-cut.md)、[VNAS 规划会话](../architecture/videocut-planning-session.md)
+- [产品开关](../../cmd/anas-api/videocut.go)、[数据库迁移](../../internal/sqlitedb/migrate.go)、[系统测试](../../scripts/system-test.sh)、[#952 Venus 修复清单](https://github.com/zhongwater123/A-NAS/issues/952)
