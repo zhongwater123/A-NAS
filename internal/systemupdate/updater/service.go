@@ -79,7 +79,7 @@ func (s *Service) Run(ctx context.Context, request Request) error {
 	if request.By == "" {
 		request.By = ByAutomatic
 	}
-	if state.Phase.Busy() && request.Kind != RequestBoot {
+	if (state.Phase.Busy() || state.RevertReplan != "") && request.Kind != RequestBoot {
 		err = s.boot(ctx, &state)
 		if saveErr := s.Store.Save(state); err == nil {
 			err = saveErr
@@ -243,9 +243,15 @@ func (s *Service) check(ctx context.Context, state *State, request Request) {
 		s.checkFailed(state, request.By, problem)
 		return
 	}
-	// The page offers to go back only while the source still has the version.
-	if state.Previous != "" && !s.available(ctx, state.Previous) {
-		state.Previous = ""
+	// Forget the rollback target only on a successful lookup. A failed read
+	// says nothing about it and must not prevent planning a newer release.
+	var previousErr error
+	if state.Previous != "" {
+		var available bool
+		available, previousErr = s.packageAvailable(ctx, "a-nas", state.Previous)
+		if previousErr == nil && !available {
+			state.Previous = ""
+		}
 	}
 	candidate, err := s.candidate(ctx)
 	if err != nil {
@@ -258,25 +264,39 @@ func (s *Service) check(ctx context.Context, state *State, request Request) {
 	}
 	keepWarning := keepRollbackWarning(ctx, state, newer, s.checkInstalled)
 	if !newer || keepWarning {
-		state.LastCheckProblem = nil
 		state.Candidate, state.DownloadBytes, state.DownloadedBytes = "", 0, 0
+		if previousErr != nil {
+			s.checkFailed(state, request.By, &Problem{Code: ProblemCandidate, Detail: previousErr.Error()})
+			return
+		}
+		state.LastCheckProblem = nil
 		if !keepWarning {
 			state.Phase, state.Problem = PhaseUpToDate, nil
 		}
 		return
 	}
+	if problem := s.offerCandidate(ctx, state, candidate); problem != nil {
+		s.checkFailed(state, request.By, problem)
+	} else {
+		state.LastCheckProblem = nil
+	}
+}
+
+// offerCandidate re-evaluates the download from apt's existing package lists
+// and the packages currently installed. It does not fetch or install anything.
+func (s *Service) offerCandidate(ctx context.Context, state *State, candidate string) *Problem {
 	files, err := s.downloads(ctx, s.releaseArguments(ctx, candidate))
 	if err != nil {
-		s.checkFailed(state, request.By, &Problem{Code: ProblemInstall, Detail: err.Error()})
-		return
+		return &Problem{Code: ProblemInstall, Detail: err.Error()}
 	}
-	state.Candidate, state.Problem, state.LastCheckProblem = candidate, nil, nil
+	state.Candidate, state.Problem = candidate, nil
 	state.DownloadBytes, state.DownloadedBytes = downloadTotal(files), 0
 	if state.DownloadBytes == 0 {
 		state.Phase = PhaseReady
 	} else {
 		state.Phase = PhaseAvailable
 	}
+	return nil
 }
 
 // updateProblem reads what apt-get update said: a signature it refused, or a
@@ -413,23 +433,19 @@ func (s *Service) candidate(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// available reports whether the source still has a version of a-nas.
-func (s *Service) available(ctx context.Context, version string) bool {
-	return s.packageAvailable(ctx, "a-nas", version)
-}
-
-func (s *Service) packageAvailable(ctx context.Context, name, version string) bool {
+// packageAvailable reports whether a successful lookup found a package version.
+func (s *Service) packageAvailable(ctx context.Context, name, version string) (bool, error) {
 	output, err := s.Commands.Run(ctx, "apt-cache", "madison", name)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("read availability of %s %s: %w: %s", name, version, err, lastLines(string(output), 3))
 	}
 	for line := range strings.Lines(string(output)) {
 		fields := strings.Split(line, "|")
 		if len(fields) >= 2 && strings.TrimSpace(fields[1]) == version {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // A release that suggests its radio package must publish the matching build.
@@ -449,7 +465,8 @@ func (s *Service) updatesHotspotRadio(ctx context.Context, version string) bool 
 			return true
 		}
 	}
-	return s.packageAvailable(ctx, hotspotRadio, version)
+	available, _ := s.packageAvailable(ctx, hotspotRadio, version)
+	return available
 }
 
 // newer reports whether a is a later Debian version than b.
@@ -779,10 +796,16 @@ func (s *Service) revert(ctx context.Context, state *State, by string) error {
 	if state.Phase.Busy() || state.Previous == "" {
 		return nil
 	}
-	if !s.available(ctx, state.Previous) {
+	available, err := s.packageAvailable(ctx, "a-nas", state.Previous)
+	if err != nil {
+		// No revert started; report the failure without writing an install outcome.
+		return fmt.Errorf("cannot start the revert: %w", err)
+	}
+	if !available {
 		state.Previous = ""
 		return nil
 	}
+	state.RevertBefore = &RevertDisplay{Phase: state.Phase, Problem: state.Problem}
 	state.Phase, state.Reverting, state.Target, state.From, state.By = PhaseRollingBack, true, state.Previous, state.Current, by
 	state.StartedAt, state.Problem, state.DpkgBefore = s.now(), nil, s.dpkgDigest(ctx)
 	if err := s.Store.Save(*state); err != nil {
@@ -810,13 +833,27 @@ func (s *Service) reverting(ctx context.Context, state *State) error {
 			}
 			return s.restoreAfterRevert(ctx, state)
 		}
-		s.finishFailedRevert(state, nil)
+		s.finishFailedRevert(state, nil, true)
 		return nil
 	}
 	state.Reject(state.From)
 	state.Record(Record{At: s.now(), Kind: RecordReverted, Version: state.Target, From: state.From, By: state.By})
+	candidate, from := state.Candidate, state.From
 	state.Current, state.Previous, state.InstalledAt, state.Phase = state.Target, "", s.now(), PhaseUpToDate
+	state.RevertBefore = nil
 	state.Reverting, state.Target, state.From, state.By, state.DpkgBefore = false, "", "", "", ""
+	state.Candidate, state.DownloadBytes, state.DownloadedBytes = "", 0, 0
+	// Keep a newer release visible, but don't reuse the download plan from
+	// before reverting: apt may now need different packages.
+	if candidate != "" && !slices.Contains(state.Rejected, candidate) && s.newer(ctx, candidate, from) {
+		// Commit the successful revert and the pending local plan together.
+		// A cut can repeat planning without replaying the completed revert.
+		state.RevertReplan = candidate
+		if err := s.Store.Save(*state); err != nil {
+			return err
+		}
+		s.replanAfterRevert(ctx, state)
+	}
 	return nil
 }
 
@@ -826,25 +863,48 @@ func (s *Service) restoreAfterRevert(ctx context.Context, state *State) error {
 	if failure == nil {
 		failure = s.checkInstalled(ctx)
 	}
-	s.finishFailedRevert(state, failure)
+	s.finishFailedRevert(state, failure, false)
 	return nil
 }
 
-func (s *Service) finishFailedRevert(state *State, failure *Problem) {
+func (s *Service) finishFailedRevert(state *State, failure *Problem, untouched bool) {
 	state.Phase = PhaseUpToDate
 	if failure != nil {
 		state.Problem = &Problem{Code: ProblemRollback, Detail: state.Problem.Detail + "\n" + failure.Detail}
 		state.Phase = PhaseRolledBack
 	}
 	state.Record(Record{At: s.now(), Kind: RecordFailed, Version: state.Target, From: state.From, By: state.By, Problem: state.Problem})
+	if untouched && state.RevertBefore != nil {
+		state.Phase = state.RevertBefore.Phase
+		// Keep a previously shown problem. Otherwise the failed revert can
+		// still explain itself beside the unchanged status, as before.
+		if state.RevertBefore.Problem != nil {
+			state.Problem = state.RevertBefore.Problem
+		}
+	}
+	state.RevertBefore = nil
 	state.Reverting, state.Target, state.From, state.By, state.DpkgBefore = false, "", "", "", ""
 }
 
-// boot finishes an install, rollback or revert that a power cut or reboot
-// stopped: dpkg completes what it had unpacked; an install that landed whole
+// replanAfterRevert completes the read-only half of a package revert.
+func (s *Service) replanAfterRevert(ctx context.Context, state *State) {
+	candidate := state.RevertReplan
+	state.RevertReplan = ""
+	if problem := s.offerCandidate(ctx, state, candidate); problem != nil {
+		s.checkFailed(state, ByAutomatic, problem)
+	}
+}
+
+// boot finishes interrupted update work. After a completed package revert
+// only the pending candidate plan is read. For a package operation that was
+// in progress dpkg completes what it had unpacked; an install that landed whole
 // is checked as after any install, one after which dpkg records every
 // package as before is offered again, and any other goes back.
 func (s *Service) boot(ctx context.Context, state *State) error {
+	if state.RevertReplan != "" {
+		s.replanAfterRevert(ctx, state)
+		return nil
+	}
 	if !state.Phase.Busy() || state.Phase == PhaseDownloading {
 		if state.Phase == PhaseDownloading {
 			state.Phase = PhaseAvailable

@@ -36,6 +36,8 @@ type fakeHost struct {
 	// in installed; apt rewrites one only when told --reinstall.
 	halfInstalled map[string]bool
 	uris          string
+	urisErr       error
+	onPlan        func()
 	content       []string // installed content packages
 	removed       []string
 	calls         []string
@@ -143,7 +145,10 @@ func (h *fakeHost) Run(_ context.Context, name string, args ...string) ([]byte, 
 			h.removed = append(h.removed, args[2:]...)
 			return nil, nil
 		case slices.Contains(args, "--print-uris"):
-			return []byte(h.uris), nil
+			if h.onPlan != nil {
+				h.onPlan()
+			}
+			return []byte(h.uris), h.urisErr
 		case slices.Contains(args, "--download-only"):
 			if h.onDownload != nil {
 				h.onDownload()
@@ -584,7 +589,8 @@ func TestBootFinishesAnInterruptedRevert(t *testing.T) {
 	service, _ := newService(t, host)
 	run(t, service, RequestCheck)
 	run(t, service, RequestInstall)
-	state := load(t, service)
+	host.versions = append(host.versions, "3")
+	state := run(t, service, RequestCheck)
 	// The power went while going back from 2 to 1.
 	state.Phase, state.Reverting, state.Target, state.From, state.By = PhaseRollingBack, true, "1", "2", "owner"
 	if err := service.Store.Save(state); err != nil {
@@ -597,6 +603,9 @@ func TestBootFinishesAnInterruptedRevert(t *testing.T) {
 	}
 	if !slices.Contains(state.Rejected, "2") || slices.Contains(state.Rejected, "1") || state.Records[0].Kind != RecordReverted {
 		t.Fatalf("state = %+v, want 2 left behind and 1 kept", state)
+	}
+	if state.Candidate != "3" || state.Phase != PhaseReady {
+		t.Fatalf("state = %+v, want candidate 3 still ready after recovering the revert", state)
 	}
 }
 
@@ -695,6 +704,89 @@ func TestRevertGoesToTheVersionBeforeAndLeavesTheOtherOut(t *testing.T) {
 	}
 	if !slices.Contains(state.Rejected, "2") || state.Records[0].Kind != RecordReverted || state.Records[0].By != "owner" {
 		t.Fatalf("state = %+v", state)
+	}
+}
+
+func TestAptRevertKeepsOfferingTheNewerCandidate(t *testing.T) {
+	const fetch = "'https://example.invalid/a-nas_3_amd64.deb' a-nas_3_amd64.deb 100 SHA256:00\n"
+	for _, tc := range []struct {
+		name                string
+		before, after       Phase
+		beforeURI, afterURI string
+	}{
+		{name: "downloaded", before: PhaseReady, after: PhaseReady},
+		{name: "needs download", before: PhaseAvailable, after: PhaseAvailable, beforeURI: fetch, afterURI: fetch},
+		{name: "revert changes download plan", before: PhaseReady, after: PhaseAvailable, afterURI: fetch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newFakeHost()
+			service, _ := newService(t, host)
+			run(t, service, RequestCheck)
+			installed := run(t, service, RequestInstall)
+			if installed.Current != "2" || installed.Previous != "1" {
+				t.Fatalf("install: current %q, previous %q; want 2 and 1", installed.Current, installed.Previous)
+			}
+			host.versions = append(host.versions, "3")
+			host.uris = tc.beforeURI
+			before := run(t, service, RequestCheck)
+			if before.Candidate != "3" || before.Phase != tc.before {
+				t.Fatalf("check: candidate %q, phase %q; want 3 and %q", before.Candidate, before.Phase, tc.before)
+			}
+			host.onInstall = func(version string) {
+				if version == "1" {
+					host.uris = tc.afterURI
+				}
+			}
+			host.calls = nil
+			reverted := run(t, service, RequestRevert)
+			if reverted.Current != "1" || !slices.Contains(reverted.Rejected, "2") || reverted.Records[0].Kind != RecordReverted {
+				t.Fatalf("revert: state = %+v; want successful return to 1 rejecting 2", reverted)
+			}
+			if reverted.Candidate != "3" || reverted.Phase != tc.after {
+				t.Errorf("immediately after revert: candidate %q, phase %q; want 3 and %q", reverted.Candidate, reverted.Phase, tc.after)
+			}
+			if host.ran("apt-get update") || host.installed["a-nas"] != "1" {
+				t.Fatalf("revert must not refresh package sources or install candidate 3: %v", host.calls)
+			}
+			after := run(t, service, RequestCheck)
+			if after.Candidate != "3" || after.Phase != tc.after || after.DownloadBytes != reverted.DownloadBytes {
+				t.Errorf("after the next check: candidate %q, phase %q, bytes %d; want 3, %q, and %d", after.Candidate, after.Phase, after.DownloadBytes, tc.after, reverted.DownloadBytes)
+			}
+		})
+	}
+}
+
+func TestAptRevertRecordsItsSuccessEvenWhenTheNewDownloadPlanFails(t *testing.T) {
+	host := newFakeHost()
+	service, _ := newService(t, host)
+	run(t, service, RequestCheck)
+	run(t, service, RequestInstall)
+	host.versions = append(host.versions, "3")
+	run(t, service, RequestCheck)
+	host.onInstall = func(version string) {
+		if version == "1" {
+			host.urisErr = errors.New("cannot plan install")
+		}
+	}
+	host.onPlan = func() {
+		persisted := load(t, service)
+		if persisted.Reverting || persisted.Current != "1" || persisted.Records[0].Kind != RecordReverted {
+			t.Errorf("state at the start of planning = %+v; want the completed revert already saved", persisted)
+		}
+	}
+	state := run(t, service, RequestRevert)
+	if state.Current != "1" || state.Reverting || state.Candidate != "" || state.Phase != PhaseCheckFailed ||
+		state.Problem == nil || state.Problem.Code != ProblemInstall {
+		t.Fatalf("state = %+v; want revert completed, no stale candidate, and check failed", state)
+	}
+	if len(state.Records) < 2 || state.Records[0].Kind != RecordCheckFailed || state.Records[1].Kind != RecordReverted {
+		t.Fatalf("records = %+v; want both failed plan and successful revert", state.Records)
+	}
+	host.onPlan = nil
+	host.urisErr = nil
+	state = run(t, service, RequestTick)
+	if state.Phase != PhaseReady || state.Candidate != "3" || state.Problem != nil {
+		t.Fatalf("state = %+v; want the next tick to recover", state)
 	}
 }
 
