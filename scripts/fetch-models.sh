@@ -100,11 +100,12 @@ fetch() {
     echo "cannot download $1 (release sha256-$4) from $assets" >&2
     exit 4
   fi
-  # A file in place that failed the check goes once its replacement is here,
-  # so the join does not need room for both.
-  rm -f -- "$target"
   parts=("$incoming/$2".part-*)
   if [[ -f "${parts[0]}" ]]; then
+    # Free the stale file before joining: otherwise the old file, the parts
+    # and their join must all fit. An unsplit download is already assembled,
+    # so it can leave the old file in place until the verified replacement.
+    rm -f -- "$target"
     # While the parts are here, the file is joined again, over whatever a join
     # cut short left; one that fails goes at once, so its room is free.
     if ! cat -- "${parts[@]}" >"$incoming/$2"; then
@@ -119,6 +120,11 @@ fetch() {
   if ! pinned "$incoming/$2" "$3" "$4"; then
     rm -rf -- "$incoming"
     echo "the downloaded $2 does not match its manifest; run again to download it again" >&2
+    exit 4
+  fi
+  # mv would otherwise put a valid model inside a directory at its path.
+  if [[ -d "$target" ]]; then
+    echo "the model destination $target is a directory" >&2
     exit 4
   fi
   # The parts go before the file takes its place: a run stopped between the

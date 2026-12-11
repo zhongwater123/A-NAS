@@ -1,7 +1,7 @@
-"""What scripts/fetch-models.sh does with the parts of a split file when their join is cut short.
+"""How scripts/fetch-models.sh resumes split joins and replaces existing files.
 
-gh is a stand-in on PATH that reports no assets and downloads nothing, so each case starts from the parts it puts in
-DIR/.incoming/<sha256>/, as an earlier run would have left them.
+gh is a stand-in on PATH that reports no assets and downloads nothing. Tests supply synthetic parts or whole files
+in DIR/.incoming/<sha256>/, as an earlier run would have left them.
 """
 
 import hashlib
@@ -81,6 +81,56 @@ class FetchModelsTest(unittest.TestCase):
             ran = self.fetch()
             self.assertEqual(ran.returncode, 0, ran.stderr)
             self.assertEqual(target.read_bytes(), CONTENT)
+
+    def single_file_target(self):
+        for part in self.incoming.glob("model.onnx.part-*"):
+            part.unlink()
+        target = self.root / "dfine-obj365/official/model.onnx"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"an older model")
+        return target
+
+    def test_a_missing_single_file_keeps_the_previous_model(self):
+        target = self.single_file_target()
+        # A successful gh command may still leave no file with the expected name.
+        (self.incoming / "notes.txt").write_bytes(b"another asset")
+        ran = self.fetch()
+        self.assertEqual(ran.returncode, 4)
+        self.assertIn("holds no model.onnx", ran.stderr)
+        self.assertTrue(target.is_file())
+        self.assertEqual(target.read_bytes(), b"an older model")
+
+    def test_a_single_file_replaces_the_old_one_only_after_verification(self):
+        target = self.single_file_target()
+        # The size alone doesn't prove that the complete file matches this pin.
+        (self.incoming / "model.onnx").write_bytes(b"badbad")
+        invalid = self.fetch()
+        self.assertEqual(invalid.returncode, 4)
+        self.assertIn("does not match its manifest", invalid.stderr)
+        self.assertTrue(target.is_file())
+        self.assertEqual(target.read_bytes(), b"an older model")
+
+        self.incoming.mkdir(parents=True)
+        (self.incoming / "model.onnx").write_bytes(CONTENT)
+        replaced = self.fetch()
+        self.assertEqual(replaced.returncode, 0, replaced.stderr)
+        self.assertEqual(target.read_bytes(), CONTENT)
+        self.assertFalse((self.root / ".incoming").exists())
+
+    def test_a_directory_at_the_target_is_not_a_model_destination(self):
+        target = self.single_file_target()
+        target.unlink()
+        target.mkdir()
+        (target / "keep.txt").write_bytes(b"an existing directory")
+        (self.incoming / "model.onnx").write_bytes(CONTENT)
+
+        ran = self.fetch()
+        self.assertEqual(ran.returncode, 4)
+        self.assertIn("is a directory", ran.stderr)
+        self.assertEqual(ran.stdout, "")
+        self.assertEqual(list(target.iterdir()), [target / "keep.txt"])
+        self.assertEqual((target / "keep.txt").read_bytes(), b"an existing directory")
+        self.assertEqual((self.incoming / "model.onnx").read_bytes(), CONTENT)
 
     def test_a_manifest_without_a_file_is_named(self):
         self.manifest.write_text(json.dumps({"name": "allin1-harmonix-all", "sizeBytes": 1, "sha256": SHA256}))
