@@ -8,9 +8,11 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
@@ -79,6 +81,8 @@ func (s *Service) ServeDownload(w http.ResponseWriter, r *http.Request, owner ac
 	// A failed or finished download starts again when its browser resumes
 	// it or fetches it anew.
 	t.State, t.Error, t.FinishedAt = StateRunning, nil, nil
+	// A retry creates a new archive; only this attempt may report skipped files.
+	t.Skipped = 0
 	live, ok := s.trackIdle(owner, t, cancel)
 	if !ok {
 		return false, ErrState
@@ -123,7 +127,11 @@ func (s *Service) serveFile(ctx context.Context, w *countingWriter, r *http.Requ
 		return err
 	}
 	defer func() { _ = content.Reader.Close() }()
+	// The range validator describes the opened file, not its catalog entry.
+	// Without a live stat, give ServeContent no modification date.
+	var modifiedAt time.Time
 	if info, err := content.Reader.Stat(); err == nil {
+		modifiedAt = info.ModTime()
 		s.mu.Lock()
 		live.transfer.TotalBytes = info.Size()
 		s.mu.Unlock()
@@ -131,7 +139,7 @@ func (s *Service) serveFile(ctx context.Context, w *countingWriter, r *http.Requ
 	// An attachment needs no sniffed type; the browser saves it as it is.
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": content.Name}))
-	http.ServeContent(w, r, content.Name, content.ModifiedAt, &cancelableFile{ReadSeeker: content.Reader, ctx: ctx})
+	http.ServeContent(w, r, content.Name, modifiedAt, &cancelableFile{ReadSeeker: content.Reader, ctx: ctx})
 	if w.status != http.StatusOK && w.status != http.StatusPartialContent {
 		return fmt.Errorf("%w: download answered %d", ErrState, w.status)
 	}
@@ -190,16 +198,13 @@ func (s *Service) serveArchive(ctx context.Context, w *countingWriter, owner acc
 			skipped = append(skipped, item.Path)
 			continue
 		}
-		entry, err := archive.CreateHeader(header)
-		if err == nil {
-			var count int64
-			count, err = io.Copy(entry, &cancelableReader{reader: file, ctx: ctx, report: func(bytes int64) { s.progress(live, copied+bytes) }})
-			copied += count
-		}
-		_ = file.Close()
+		count, err := copyArchiveFile(ctx, archive, header, file, func(bytes int64) { s.progress(live, copied+bytes) })
 		if err != nil {
+			// The stream has begun. Do not close the ZIP and write a valid
+			// central directory for a partial or inconsistent archive.
 			return err
 		}
+		copied += count
 	}
 	if len(skipped) > 0 {
 		s.mu.Lock()
@@ -214,6 +219,32 @@ func (s *Service) serveArchive(ctx context.Context, w *countingWriter, owner acc
 		}
 	}
 	return archive.Close()
+}
+
+// copyArchiveFile checks the opened file, not the path or directory scan:
+// replacing the path does not change the already opened file.
+func copyArchiveFile(ctx context.Context, archive *zip.Writer, header *zip.FileHeader, file *os.File, report func(int64)) (int64, error) {
+	defer func() { _ = file.Close() }()
+	before, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	entry, err := archive.CreateHeader(header)
+	if err != nil {
+		return 0, err
+	}
+	count, err := io.Copy(entry, &cancelableReader{reader: file, ctx: ctx, report: report})
+	if err != nil {
+		return count, err
+	}
+	after, err := file.Stat()
+	if err != nil {
+		return count, err
+	}
+	if count != before.Size() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		return count, fmt.Errorf("%w: archive member changed while being read", ErrInterrupted)
+	}
+	return count, nil
 }
 
 func archiveName(first string, count int) string {
