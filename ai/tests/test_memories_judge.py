@@ -38,6 +38,21 @@ class JudgeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             judge.recover_key_photos(row("k"), {"camroll:u/1": {"caption": "孩子放风筝"}})
 
+    def test_cached_captions_match_the_masked_card(self):
+        masked = row("k")
+        masked["captioned"]["card"] = "类型：event\n- p1；5 月 3 日上午；一人坐在房间的电脑前\n- p2；5 月 3 日上午；草地野餐"
+        captions = {"camroll:u/1": {"caption": "一人坐在会议室的电脑前"}, "camroll:u/2": {"caption": "草地野餐"}}
+        self.assertEqual(judge.recover_key_photos(masked, captions), ["camroll:u/1", "camroll:u/2"])
+        stored = {**masked, "key_photos": ["camroll:u/1", "camroll:u/2"]}
+        self.assertEqual(judge.recover_key_photos(stored, captions), ["camroll:u/1", "camroll:u/2"])
+
+    def test_the_blocked_check_sees_recovered_photos(self):
+        captions = {"camroll:u/1": {"caption": "孩子放风筝"}, "camroll:u/2": {"caption": "草地野餐"}}
+        legacy = row("k")  # no key_photos: the page recovers them from the captions
+        self.assertEqual(judge.page_photos([legacy], captions), {"camroll:u/1", "camroll:u/2"})
+        self.assertEqual(judge.page_photos([legacy], captions, {"u|k": ["camroll:u/9"]}),
+                         {"camroll:u/1", "camroll:u/2", "camroll:u/9"})
+
     def test_score_maps_labels_back_to_versions(self):
         results = [row("k1"), row("k2", captioned_source="template")]
         judged = []

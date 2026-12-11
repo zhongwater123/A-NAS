@@ -266,18 +266,32 @@ def recover_key_photos(row, captions):
         by_text = {}
         for key, cached in captions.items():
             if cached.get("caption") and key.startswith(f"camroll:{row['user']}/"):
-                by_text.setdefault(cached["caption"], []).append(key)
+                for text in on_card(cached["caption"]):
+                    by_text.setdefault(text, set()).add(key)
         keys = []
         for ref, text in lines:
-            found = by_text.get(text.split("；")[-1], [])
+            found = by_text.get(text.split("；")[-1], set())
             if len(found) != 1:
                 raise ValueError(f"{row['user']}|{row['key']} {ref}: no single photo has the caption on its card")
-            keys.append(found[0])
+            keys.append(next(iter(found)))
     for (ref, text), key in zip(lines, keys, strict=True):
         cached = (captions.get(key) or {}).get("caption")
-        if cached and not text.endswith(cached):
+        if cached and not any(text.endswith(version) for version in on_card(cached)):
             raise ValueError(f"{row['user']}|{row['key']} {ref}: {key}'s caption is not the one on the card")
     return keys
+
+
+def on_card(caption):
+    """How a cached caption can read on a card: masked as memories_titles.card writes it
+    now, or as it was before the masking (older results)."""
+    return {caption, memories_titles.masked_caption(caption)}
+
+
+def page_photos(results, captions, picks=None):
+    """Every photo key write_page would show: each story's key photos, recovered the way
+    write_page does it, and the picks strips."""
+    shown = {key for row in results for key in recover_key_photos(row, captions)}
+    return shown | {key for keys in (picks or {}).values() for key in keys}
 
 
 FULL_RULE = ("每个故事先看照片和照片下的描述：描述和画面一致选“全对”，有一处不对选“有错”。"
@@ -465,7 +479,7 @@ def main():
             import csv
             with open(args.blocked, encoding="utf-8", newline="") as file:
                 blocked = {row["key"] for row in csv.DictReader(file)}
-            shown = {k for r in results for k in (r.get("key_photos") or [])} | {k for v in (picks or {}).values() for k in v}
+            shown = page_photos(results, captions, picks)  # older rows' keys recovered as the page will
             if shown & blocked:
                 raise SystemExit(f"{len(shown & blocked)} photos on S7's list would be shown: {sorted(shown & blocked)[:5]}")
             print(f"S7 check: none of the {len(shown)} photos on the page is on the list of {len(blocked)}")
