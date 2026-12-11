@@ -148,7 +148,8 @@ export function SettingsPanel({
   const [logsPreset, setLogsPreset] = useState<LogsPreset>();
   const volumes = useVolumes(storagePlan.plan?.state);
   // A new version is marked in the sidebar and listed in the overview.
-  const update = useSystemUpdate(isAdmin).status;
+  const { status, error: updateReadError } = useSystemUpdate(isAdmin);
+  const update = updateReadError !== undefined && hasNewVersion(status) ? undefined : status;
   // Once opened, the terminal stays mounted while other sections are shown,
   // so its shell runs until the settings window closes.
   const [terminalOpened, setTerminalOpened] = useState(current === "terminal");
