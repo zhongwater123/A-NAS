@@ -90,7 +90,7 @@ func writeVenusEventsCSV(ctx context.Context, database *db.DB, out *csv.Writer) 
 		return err
 	}
 	row := make([]string, len(header))
-	return database.EachVenusEvent(ctx, venusExportStart, venusExportEvents, func(event db.VenusEventRecord) error {
+	return database.EachVenusEvent(ctx, venusExportStart, venusExportEvents, venusExportReused, func(event db.VenusEventRecord) error {
 		number := ""
 		if event.ExportNumber > 0 {
 			number = strconv.Itoa(event.ExportNumber)

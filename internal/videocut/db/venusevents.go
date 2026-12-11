@@ -93,13 +93,13 @@ func (c *conn) VenusEventFields(ctx context.Context) ([]string, error) {
 // the number of the work's exportStart events at or before it, the sample's
 // by member. Reused starts do not count (12-11); no counted start, or an
 // event outside exportEvents, gives 0.
-func (c *conn) EachVenusEvent(ctx context.Context, exportStart, exportEvents string, each func(VenusEventRecord) error) error {
+func (c *conn) EachVenusEvent(ctx context.Context, exportStart, exportEvents, exportReused string, each func(VenusEventRecord) error) error {
 	rows, err := c.q.QueryContext(ctx, `SELECT owner_user_id, project_id, request_key, position, name, at, data_json,
 		CASE WHEN substr(name, 1, length(?2)) = ?2 THEN
-			SUM(name = ?1 AND json_type(data_json, '$.reused') IS NOT 'true')
+			SUM(name = ?1 AND json_type(data_json, '$.' || ?3) IS NOT 'true')
 				OVER (PARTITION BY project_id, owner_user_id ORDER BY at RANGE UNBOUNDED PRECEDING)
 		END, received_at
-		FROM venus_events ORDER BY project_id, owner_user_id, at, received_at, request_key, position`, exportStart, exportEvents)
+		FROM venus_events ORDER BY project_id, owner_user_id, at, received_at, request_key, position`, exportStart, exportEvents, exportReused)
 	if err != nil {
 		return err
 	}
