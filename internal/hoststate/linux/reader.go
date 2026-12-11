@@ -232,15 +232,24 @@ func (r *Reader) volumeDevices(ctx context.Context, uuid string) []hoststate.Vol
 	cache := &r.btrfsDevices
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil
+	}
 	now := r.dependencies.now()
 	if cache.uuid != uuid || cache.readAt.IsZero() || now.Sub(cache.readAt) >= btrfsDevicesFor || now.Before(cache.readAt) {
-		ctx, cancel := context.WithTimeout(ctx, btrfsDevicesTimeout)
-		output, err := r.dependencies.readBtrfsDevices(ctx, dataMountPoint)
+		probe, cancel := context.WithTimeout(ctx, btrfsDevicesTimeout)
+		output, err := r.dependencies.readBtrfsDevices(probe, dataMountPoint)
 		cancel()
-		cache.uuid, cache.readAt, cache.devices = uuid, now, nil
+		var devices []hoststate.VolumeDevice
 		if err == nil {
-			cache.devices = VolumeDevices(r.dependencies.root, uuid, output)
+			devices = VolumeDevices(r.dependencies.root, uuid, output)
 		}
+		// A canceled request is not a new observation. A failed or timed-out
+		// probe under a live request still caches unknown allocation.
+		if ctx.Err() != nil {
+			return nil
+		}
+		cache.uuid, cache.readAt, cache.devices = uuid, now, devices
 	}
 	return slices.Clone(cache.devices)
 }
