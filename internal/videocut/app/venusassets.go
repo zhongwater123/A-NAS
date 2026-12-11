@@ -35,6 +35,15 @@ const MaxVenusAssetID = 64
 // video arrived while uploading, the project is queued or generating. The
 // same requestKey again answers the same video. It counts as a 报到.
 func (s *Store) AddVenusAsset(ctx context.Context, owner, session, id, requestKey, assetID, fileID string) (domain.VenusAsset, error) {
+	return s.AddVenusAssetWithTransfer(ctx, owner, session, id, requestKey, assetID, fileID, "")
+}
+
+// AddVenusAssetWithTransfer accepts older browser source hints. The photo
+// service receipt determines where and how much was actually transferred.
+func (s *Store) AddVenusAssetWithTransfer(ctx context.Context, owner, session, id, requestKey, assetID, fileID, source string) (domain.VenusAsset, error) {
+	if source != "" && (fileID == "" || source != "album" && source != "tus") {
+		return domain.VenusAsset{}, domain.ErrInvalid
+	}
 	asset, err := s.addVenusAsset(ctx, owner, session, id, requestKey, assetID, fileID)
 	if err != nil {
 		return domain.VenusAsset{}, err
@@ -104,6 +113,7 @@ func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKe
 	if err != nil {
 		return domain.VenusAsset{}, err
 	}
+	transfer := s.venusUploadReceipt(ctx, grantID, assetID, *file)
 	var answer domain.VenusAsset
 	var uploading bool
 	err = s.db.Update(ctx, func(tx *db.Tx) error {
@@ -123,7 +133,7 @@ func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKe
 			return err
 		}
 		// The content it was given as: a job's snapshot names it by it (J1).
-		file.AssetID, file.ObjectID, file.AssetAdded, file.Analysis = assetID, asset.ObjectID, now, venusAnalysisRunning
+		file.AssetID, file.ObjectID, file.AssetAdded, file.AnalysisStarted, file.Analysis = assetID, asset.ObjectID, now, now, venusAnalysisRunning
 		if asset.Duration > 0 {
 			file.Duration = &asset.Duration
 		}
@@ -143,6 +153,9 @@ func (s *Store) addVenusAsset(ctx context.Context, owner, session, id, requestKe
 			return err
 		}
 		if err := tx.AddVenusRequest(ctx, owner, requestKey, request, id); err != nil {
+			return err
+		}
+		if err := s.recordUploadFile(ctx, tx, project, transfer); err != nil {
 			return err
 		}
 		answer = venusAsset(*file)
@@ -236,7 +249,7 @@ func (s *Store) addCutVenusAsset(ctx context.Context, owner, session, id, reques
 		// The list's unique name, size and time: the video's id, and the
 		// moment it was added, which no imported file has.
 		file := db.VenusFileRow{ID: newID("file"), Name: assetID, ModifiedAt: now.UTC(), Read: true, AssetID: assetID,
-			ObjectID: asset.ObjectID, AssetAdded: now, Analysis: venusAnalysisRunning, AddedOnCut: true}
+			ObjectID: asset.ObjectID, AssetAdded: now, AnalysisStarted: now, Analysis: venusAnalysisRunning, AddedOnCut: true}
 		if asset.Duration > 0 {
 			file.Duration = &asset.Duration
 		}
@@ -326,8 +339,12 @@ func (s *Store) ResumeVenusRequest(ctx context.Context, owner, id string, reques
 		} else if replay {
 			return errVenusUnchanged
 		}
-		if venusUploadExpired(project.row, s.now()) {
+		if now := s.now(); venusUploadExpired(project.row, now) {
+			if err := s.expireVenusUploads(ctx, tx, now); err != nil {
+				return err
+			}
 			project.row.State = string(domain.VenusUploadInterrupted)
+			project.previousState = domain.VenusUploadInterrupted
 		}
 		if err := project.in(domain.VenusUploadInterrupted); err != nil {
 			return err
@@ -558,7 +575,7 @@ func (s *Store) startVenusUpload(ctx context.Context, tx *db.Tx, project *venusP
 	}
 	now := s.now()
 	cutoff := now.Add(-VenusUploadTimeout)
-	if _, _, err := s.reapVenusUploads(ctx, tx, now); err != nil {
+	if err := s.expireVenusUploads(ctx, tx, now); err != nil {
 		return err
 	}
 	busy, err := tx.VenusUploading(ctx, project.row.ID, cutoff)

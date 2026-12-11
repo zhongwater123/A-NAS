@@ -881,5 +881,21 @@ CREATE TABLE venus_file_thumbnails (
 `, Down: `
 DROP TABLE venus_file_thumbnails;
 `},
+		// Workflow telemetry numbers a member's projects even after deletion.
+		{Up: `
+ALTER TABLE venus_files ADD COLUMN analysis_started_at TEXT NOT NULL DEFAULT '';
+CREATE TABLE venus_workflow_counters (
+    owner_user_id TEXT PRIMARY KEY,
+    creations INTEGER NOT NULL
+);
+INSERT INTO venus_workflow_counters(owner_user_id, creations)
+    SELECT owner_user_id, COUNT(*) FROM venus_projects GROUP BY owner_user_id;
+CREATE TABLE venus_import_drafts (
+    owner_user_id TEXT NOT NULL,
+    draft_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    PRIMARY KEY (owner_user_id, draft_id)
+);
+`, Down: "DROP TABLE venus_import_drafts; DROP TABLE venus_workflow_counters; ALTER TABLE venus_files DROP COLUMN analysis_started_at"},
 	},
 }

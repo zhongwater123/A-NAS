@@ -49,7 +49,7 @@ func newVenusJobEnvSearching(t *testing.T, plans app.Planner, worker app.Compute
 	t.Cleanup(func() { _ = store.Close() })
 	store.SetRoom(true)
 	store.UseMusic(music{})
-	return &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, keys: map[string]string{}}
+	return &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, root: root, keys: map[string]string{}}
 }
 
 // generating is alice's project of names with every video given.
@@ -401,6 +401,20 @@ func TestVenusProgressFollowsJobAndVNASRound(t *testing.T) {
 func TestEveryAnalysisFailingFailsAsACorruptFileAndARetryAnalysesAgain(t *testing.T) {
 	e := newVenusJobEnv(t)
 	project := e.uploadingAs("k", "a.mov", "b.mov")
+	// The album can hold two assets pointing to one original. Its measured
+	// description calls and cards belong to the object only once.
+	b := e.lib.videos["asset:k:b.mov"]
+	b.object = e.lib.videos["asset:k:a.mov"].object
+	e.lib.videos["asset:k:b.mov"] = b
+	e.lib.measured = func(_ string, since time.Time) *photos.MontageAnalysisMetrics {
+		return &photos.MontageAnalysisMetrics{Cards: 3, DescriptionCalls: 4, DescriptionRetries: 1, DescriptionMillis: 80, MeasuredSince: &since}
+	}
+	e.lib.windows = func(_ string, windows []photos.DescriptionWindow) *photos.MontageAnalysisMetrics {
+		if len(windows) != 2 {
+			t.Fatalf("work lost a file's attempt window: %v", windows)
+		}
+		return &photos.MontageAnalysisMetrics{MeasuredWindows: true, Cards: 3, DescriptionCalls: 6, DescriptionRetries: 2, DescriptionMillis: 120}
+	}
 	fail := func() {
 		e.lib.set(func() {
 			e.lib.states["asset:k:a.mov"] = photos.AnalysisFailed
@@ -440,6 +454,40 @@ func TestEveryAnalysisFailingFailsAsACorruptFileAndARetryAnalysesAgain(t *testin
 	}
 	if e.lib.retried[len(e.lib.retried)-1] != "asset:k:b.mov" {
 		t.Fatalf("not analysed again: %v", e.lib.retried)
+	}
+	checked := map[string]int{}
+	for _, row := range eventsCSV(t, e.root) {
+		if row["project_id"] != project.ID {
+			continue
+		}
+		switch row["name"] {
+		case "analysis.file":
+			if row["data.skipped"] == "true" && row["data.retried"] == "true" {
+				checked["skipped after retry"]++
+			}
+		case "analysis.done":
+			if row["data.skippedFiles"] == "2" && row["data.cards"] == "3" && row["data.apiMillis"] == "120" &&
+				row["data.apiCalls"] == "6" && row["data.apiRetries"] == "2" {
+				checked["analysis failed"]++
+			}
+		case "generate.fail":
+			if row["data.step"] == "analysis" && row["data.reason"] == "corrupt_file" && row["data.durationMs"] != "" {
+				checked["generate failed"]++
+			}
+		case "generate.start":
+			if row["data.retry"] == "true" {
+				checked["generation retried"]++
+			}
+		}
+	}
+	if checked["skipped after retry"] != 2 || checked["analysis failed"] != 1 || checked["generate failed"] != 1 || checked["generation retried"] != 1 {
+		t.Fatalf("workflow after failure and retry: %v", checked)
+	}
+	e.sweepAfter(time.Second)
+	for _, row := range eventsCSV(t, e.root) {
+		if row["name"] == "analysis.file" && row["data.skipped"] == "false" && row["data.durationMs"] != "1000" {
+			t.Fatalf("retry duration includes time before the retry: %v", row)
+		}
 	}
 }
 

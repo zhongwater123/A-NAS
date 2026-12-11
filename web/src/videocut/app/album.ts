@@ -123,7 +123,7 @@ export const photoAlbum: Album = {
           parentId: "",
           label: messages.uploadLabel,
           destination: {
-            ...photoDestination(libraryId, { reuse: true }),
+            ...photoDestination(libraryId, { reuse: true, venusProject: id }),
             ...scope,
             retainResumeUntilProcessed: true,
           },

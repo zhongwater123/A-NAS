@@ -76,7 +76,7 @@ export interface Album {
 }
 
 export interface UploadAPI {
-  give(projectId: string, fileId: string, assetId: string, key: string): Promise<unknown>;
+  give(projectId: string, fileId: string, assetId: string, key: string, source?: "album" | "tus"): Promise<unknown>;
   report(projectId: string, attempt?: number, leaving?: boolean, sent?: number): Promise<unknown>;
   get(projectId: string): Promise<Project>;
   resume(
@@ -225,14 +225,14 @@ export function createVenusUpload({
     changed();
   };
 
-  async function give(job: Job, fileId: string, assetId: string) {
+  async function give(job: Job, fileId: string, assetId: string, source: "album" | "tus") {
     let key = job.keys.get(fileId);
     if (!key) {
       key = requestKey();
       job.keys.set(fileId, key);
     }
     try {
-      await api.give(job.project.id, fileId, assetId, key);
+      await api.give(job.project.id, fileId, assetId, key, source);
     } catch (error) {
       // The file was given a video already, as from another tab: it is done.
       if (!(error instanceof APIError && error.status === 409 && error.code === "conflict")) throw error;
@@ -257,7 +257,7 @@ export function createVenusUpload({
         if (!canRun(job)) return;
         const assetId = known[i];
         if (assetId) {
-          await give(job, fileId, assetId);
+          await give(job, fileId, assetId, "album");
           if (current(job) && job.sending.delete(file)) to.detach([file], job.project.id);
         }
       }
@@ -271,7 +271,7 @@ export function createVenusUpload({
           throw fromAlbum(error);
         });
         if (!current(job)) return;
-        await give(job, fileId, assetId);
+        await give(job, fileId, assetId, "tus");
         if (current(job)) job.sending.delete(file);
       }
       if (job.left.size === 0) {

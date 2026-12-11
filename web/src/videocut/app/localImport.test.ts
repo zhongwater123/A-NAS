@@ -17,6 +17,7 @@ import {
 import type { Metadata } from "../lib/localRead";
 import { SAMPLE_ID, VenusFake } from "../mocks/fake";
 import { videocutHandlers } from "../mocks/handlers";
+import { createImportTracking } from "./importTracking";
 import { createLocalImport, type ImportAPI, ListEmptied, type LocalImport, missingFiles } from "./localImport";
 import { pool } from "./resources";
 
@@ -152,6 +153,112 @@ describe("reading files in the browser", () => {
       `PUT /api/v1/videocut/projects/${encodeURIComponent(first.id)}/files/${encodeURIComponent(first.files[0].id)}/thumbnail`,
     ]);
     expect(store.getSnapshot().panel).toBe(first.id);
+  });
+
+  it("treats a different import draft as a different request in the fake", () => {
+    const files = [{ name: "a.mov", size: 10, modifiedAt: new Date(modified).toISOString(), read: false }];
+    const draft = "import:a";
+    const first = fake.create("same", files, draft);
+    expect(fake.create("same", files, draft).project.id).toBe(first.project.id);
+    expect(() => fake.create("same", files, "import:b")).toThrow("conflict");
+  });
+
+  it("retries a lost create response with the original draft request even after local metadata arrives", async () => {
+    const reader = fakeReader();
+    reader.held.add("a.mov");
+    const tracking = createImportTracking(() => undefined);
+    const store = createLocalImport({ reader, telemetry: tracking, run: (task) => task() });
+    stores.push(store);
+    const bodies: unknown[] = [];
+    server.use(
+      http.post("/api/v1/videocut/projects", async ({ request, response }) => {
+        const body = await request.json();
+        bodies.push(body);
+        const { project, created } = fake.create(body.requestKey, body.files, body.importDraftId);
+        return created ? HttpResponse.error() : response(200).json(project);
+      }),
+    );
+    await store.addToPanel([video("a.mov")]);
+    await expect(store.create()).rejects.toMatchObject({ status: 0 });
+    reader.letGo();
+    await settled(store);
+    const work = await store.create();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toEqual(bodies[0]);
+    await vi.waitFor(async () => expect((await getProject(work.id)).filesRead).toBe(1));
+  });
+
+  it("a discarded draft's late response does not replace a newer draft's retry key", async () => {
+    const store = createLocalImport({
+      reader: fakeReader(),
+      telemetry: createImportTracking(() => undefined),
+      run: (task) => task(),
+    });
+    stores.push(store);
+    let finishOld = () => {};
+    const oldResponse = new Promise<void>((resolve) => {
+      finishOld = resolve;
+    });
+    const bodies: { requestKey: string; importDraftId?: string }[] = [];
+    server.use(
+      http.post("/api/v1/videocut/projects", async ({ request, response }) => {
+        const body = await request.json();
+        bodies.push(body);
+        const { project, created } = fake.create(body.requestKey, body.files, body.importDraftId);
+        if (bodies.length === 1) {
+          await oldResponse;
+        } else if (created) return HttpResponse.error();
+        return response(200).json(project);
+      }),
+    );
+    const discarded = await store.addToPanel([video("discarded.mov")]);
+    await settled(store);
+    const old = store.create();
+    try {
+      await vi.waitFor(() => expect(bodies).toHaveLength(1));
+      store.forget(discarded.keys[0]);
+      await store.addToPanel([video("new.mov")]);
+      await settled(store);
+      await expect(store.create()).rejects.toMatchObject({ status: 0 });
+      finishOld();
+      await expect(old).rejects.toBeInstanceOf(ListEmptied);
+      expect((await store.create()).files[0].name).toBe("new.mov");
+      expect(bodies).toHaveLength(3);
+      expect(bodies[0].importDraftId).toMatch(/^import:/);
+      expect(bodies[1].importDraftId).toMatch(/^import:/);
+      expect(bodies[0].importDraftId).not.toBe(bodies[1].importDraftId);
+      expect(bodies[2]).toEqual(bodies[1]);
+    } finally {
+      finishOld();
+    }
+  });
+
+  it("retries a conflicting import once with a new draft and request key", async () => {
+    const store = createLocalImport({
+      reader: fakeReader(),
+      telemetry: createImportTracking(() => undefined),
+      run: (task) => task(),
+    });
+    stores.push(store);
+    const bodies: { requestKey: string; importDraftId?: string; files: unknown }[] = [];
+    server.use(
+      http.post("/api/v1/videocut/projects", async ({ request, response }) => {
+        const body = await request.json();
+        bodies.push(body);
+        if (bodies.length === 1)
+          return response(409).json({ error: { code: "conflict", message: "draft already linked" } });
+        return response(201).json(fake.create(body.requestKey, body.files, body.importDraftId).project);
+      }),
+    );
+    await store.addToPanel([video("content.mov")]);
+    await settled(store);
+    expect((await store.create()).files[0].name).toBe("content.mov");
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toMatchObject({ files: bodies[0].files });
+    expect(bodies[0].importDraftId).toMatch(/^import:/);
+    expect(bodies[1].importDraftId).toMatch(/^import:/);
+    expect(bodies[1].importDraftId).not.toBe(bodies[0].importDraftId);
+    expect(bodies[1].requestKey).not.toBe(bodies[0].requestKey);
   });
 
   it("allows the prepare page to open while thumbnail transfers and the unload guard remain active", async () => {

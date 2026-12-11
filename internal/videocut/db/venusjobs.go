@@ -194,10 +194,14 @@ func (c *conn) SetVenusObject(ctx context.Context, projectID, fileID, objectID s
 
 // SkipVenusFile skips projectID's file fileID at at: its video can no longer
 // be used.
-func (c *conn) SkipVenusFile(ctx context.Context, projectID, fileID string, at time.Time) error {
-	_, err := c.q.ExecContext(ctx, "UPDATE venus_files SET analysis = 'skipped', analysed_at = ? WHERE project_id = ? AND id = ? AND analysis <> 'skipped'",
+func (tx *Tx) SkipVenusFile(ctx context.Context, projectID, fileID string, at time.Time) (bool, error) {
+	result, err := tx.tx.ExecContext(ctx, "UPDATE venus_files SET analysis = 'skipped', analysed_at = ? WHERE project_id = ? AND id = ? AND analysis <> 'skipped'",
 		sqlitedb.FormatTime(at), projectID, fileID)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 // SetVenusFilled keeps how many of total slots arranging Venus project id

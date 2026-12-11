@@ -351,8 +351,10 @@ videocut/
 | `video_cards` | object_id、card、start_ms、end_ms、keyframes（JSON：关键帧时刻）、beats（JSON：每张关键帧的节拍，Catalog 第 23 步）、identity |
 | `video_card_quality` | object_id、card、result（JSON）、identity |
 | `video_card_descriptions` | object_id、card、result（JSON）、identity |
+| `video_card_description_calls` | object_id、card、identity、调用起止时间、结果和重试标记，随分析对象删除 |
 | `montage_grants` | id、owner_user_id、project_id、created_at、revoked_at |
 | `montage_grant_assets` | grant_id、asset_id |
+| `venus_upload_receipts` | user_id、project_id、asset_id、文件名摘要、大小、修改时间和完成时间，保留 30 天，撤销作品授权或删账号时清理 |
 | `montage_films` | owner_user_id、version_key、asset_id |
 | `window_outbox` | object_id、version |
 

@@ -9,6 +9,7 @@
 import { useCallback, useMemo } from "react";
 
 import { APIError } from "../../api/client";
+import { requestKey } from "../../api/requestKey";
 import {
   addFiles,
   createProject,
@@ -26,6 +27,7 @@ import {
 } from "../api/client";
 import { type Metadata, readFirstFrame, readMetadata, refusal } from "../lib/localRead";
 import { isUnsent } from "../lib/pages";
+import { createImportTracking } from "./importTracking";
 import { importPool, pool } from "./resources";
 
 export const MAX_FILES = 200;
@@ -76,7 +78,7 @@ export interface Reader {
 }
 
 export interface ImportAPI {
-  create(files: LocalFile[]): Promise<Project>;
+  create(files: LocalFile[], importDraftId?: string, requestKey?: string): Promise<Project>;
   add(projectId: string, files: LocalFile[]): Promise<Project>;
   thumbnail(projectId: string, fileId: string, jpeg: Blob, signal: AbortSignal): Promise<unknown>;
   remove(projectId: string, fileId: string): Promise<Project | undefined>;
@@ -139,12 +141,15 @@ export function createLocalImport({
     select: updateSelection,
   },
   run = importPool,
+  telemetry,
 }: {
   reader?: Reader;
+  telemetry?: ReturnType<typeof createImportTracking>;
   api?: ImportAPI;
   run?: <T>(task: () => Promise<T>, foreground?: () => boolean) => Promise<T>;
 } = {}) {
   let entries: Entry[] = [];
+  let pendingCreate: { id: string; key: string; files: LocalFile[]; sentRead: Set<string> } | undefined;
   let panel: string | undefined;
   let panelVersion = 0;
   let snapshot: Snapshot = { entries, panelVersion, creating: false, minutesLeft: {} };
@@ -225,6 +230,9 @@ export function createLocalImport({
   };
   const update = (id: number, change: Partial<Entry>) => {
     entries = entries.map((entry) => (entry.id === id ? { ...entry, ...change } : entry));
+    if (change.state === "read" || change.state === "failed") {
+      telemetry?.result(id, change.metadata?.duration ?? 0, change.state === "failed");
+    }
     changed();
   };
   const byId = (id: number) => entries.find((entry) => entry.id === id);
@@ -241,6 +249,7 @@ export function createLocalImport({
   // lost forgets a project that is gone: deleted in another tab, or dropped
   // by the server.
   const lost = (projectId: string) => {
+    telemetry?.discard(entries.filter((entry) => entry.projectId === projectId).map(({ id }) => id));
     entries = entries.filter((e) => e.projectId !== projectId);
     dropping = dropping.filter((d) => d.projectId !== projectId);
     if (panel === projectId) resetPanel();
@@ -453,6 +462,10 @@ export function createLocalImport({
       taken.push({ id: ++ids, key, file, state: "waiting", projectId, told: false, retried: false });
     }
     added.keys = taken.map((entry) => entry.key);
+    telemetry?.begin(
+      taken.map(({ id }) => id),
+      projectId,
+    );
     if (hold) for (const entry of taken) holding.add(entry.id);
     entries = [...entries, ...taken];
     changed();
@@ -460,17 +473,56 @@ export function createLocalImport({
   }
 
   // makeProject makes the project of the start page's list (下一步).
-  async function makeProject(): Promise<Project> {
+  async function makeProject(retryDraftConflict = true): Promise<Project> {
     const makingVersion = panelVersion;
     const draft = entries.filter((e) => !e.projectId);
     if (draft.length === 0) throw new Error("no files to make a project of");
     // A file read while the project is being made was sent unread: it is
     // told after.
-    const sentRead = new Set(draft.filter((e) => !unread(e)).map((e) => e.key));
-    const project = await api.create(draft.map(local)).catch((error: unknown) => {
-      if (makingVersion !== panelVersion) throw new ListEmptied();
-      throw error;
-    });
+    let sentRead = new Set(draft.filter((e) => !unread(e)).map((e) => e.key));
+    const importDraftId = telemetry?.draftId;
+    let project: Project;
+    if (importDraftId) {
+      if (pendingCreate?.id !== importDraftId) {
+        pendingCreate = { id: importDraftId, key: requestKey(), files: draft.map(local), sentRead };
+      }
+      const attempt = pendingCreate;
+      sentRead = attempt.sentRead;
+      try {
+        project = await api.create(attempt.files, attempt.id, attempt.key);
+        if (pendingCreate === attempt) pendingCreate = undefined;
+      } catch (error) {
+        const rejectedCurrent = pendingCreate === attempt;
+        // A lost response may have committed the work. Keep the same id,
+        // key and original file snapshot when 下一步 is tried again.
+        if (
+          error instanceof APIError &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          error.status !== 408 &&
+          error.status !== 429
+        ) {
+          if (rejectedCurrent) pendingCreate = undefined;
+        }
+        if (makingVersion !== panelVersion) throw new ListEmptied();
+        if (
+          retryDraftConflict &&
+          rejectedCurrent &&
+          error instanceof APIError &&
+          error.status === 409 &&
+          error.code === "conflict"
+        ) {
+          telemetry?.replaceDraft(attempt.id);
+          return makeProject(false);
+        }
+        throw error;
+      }
+    } else {
+      project = await api.create(draft.map(local)).catch((error: unknown) => {
+        if (makingVersion !== panelVersion) throw new ListEmptied();
+        throw error;
+      });
+    }
     const kept = new Set(entries.filter((e) => !e.projectId).map((e) => e.key));
     if (makingVersion !== panelVersion || kept.size === 0) {
       // Every file was taken off (×) meanwhile: no project is wanted. One
@@ -493,6 +545,7 @@ export function createLocalImport({
         ...bind(entry.id, listed.get(entry.key), sentRead.has(entry.key)),
       };
     });
+    telemetry?.closeDraft(importDraftId);
     panel = project.id;
     changed();
     const trimming = dropping.some((removal) => removal.projectId === project.id) ? drop(project.id) : undefined;
@@ -571,6 +624,7 @@ export function createLocalImport({
       } catch (error) {
         // By id: their reading has changed the entries since.
         const refused = new Set(taken.map((e) => e.id));
+        telemetry?.discard(taken.map(({ id }) => id));
         entries = entries.filter((e) => !refused.has(e.id));
         if (kept) reading.set(projectId, kept);
         changed();
@@ -618,11 +672,16 @@ export function createLocalImport({
 
     /** Takes a file off the start page's list before 下一步. */
     forget(key: string) {
-      const listed = entries.some((e) => !e.projectId && e.key === key);
+      const discarded = find(key, undefined);
+      if (!discarded) return;
+      telemetry?.discard([discarded.id]);
       entries = entries.filter((e) => e.projectId || e.key !== key);
-      // Taking off the last clip abandons a pending 下一步, but a plain
-      // empty list can still accept its own pending folder scan.
-      if (listed && creating.has(panelVersion) && !entries.some((e) => !e.projectId)) resetPanel();
+      if (!entries.some((entry) => !entry.projectId)) {
+        telemetry?.closeDraft();
+        pendingCreate = undefined;
+        // Keep a plain empty list available to its pending folder scan.
+        if (creating.has(panelVersion)) resetPanel();
+      }
       changed();
     },
 
@@ -633,6 +692,7 @@ export function createLocalImport({
       const going = retrying.get(entry.id);
       if (going) return going;
       if (entry.state !== "failed") return entry.state === "read";
+      telemetry?.begin([entry.id], projectId);
       update(entry.id, { state: "waiting", retried: true, told: false });
       const done = read(entry.id).finally(() => retrying.delete(entry.id));
       retrying.set(entry.id, done);
@@ -691,6 +751,10 @@ export function createLocalImport({
         entries = [...entries, entry];
         matched.push({ id: entry.id, known: known.read && !known.readFailed ? serverMetadata(known) : undefined });
       }
+      telemetry?.begin(
+        matched.map(({ id }) => id),
+        project.id,
+      );
       changed();
       // Already read files need only their local preview restored and any
       // first frame that was never saved by the server.
@@ -752,6 +816,8 @@ export function createLocalImport({
 
     /** Forgets every file, as a reload does. */
     clear() {
+      telemetry?.clear();
+      pendingCreate = undefined;
       entries = [];
       dropping = [];
       resetPanel();
@@ -781,7 +847,7 @@ function confirmLeaving(event: BeforeUnloadEvent) {
 export type LocalImport = ReturnType<typeof createLocalImport>;
 
 /** The desktop's files read in the browser: one for the tab (桌面级). */
-export const localImport = createLocalImport();
+export const localImport = createLocalImport({ telemetry: createImportTracking() });
 
 /**
  * The files of a project's list this tab cannot read: not read yet, and

@@ -41,7 +41,8 @@ func (tx *Tx) StallVenusUploads(ctx context.Context, candidates map[string]int64
 }
 
 // ReportVenusUpload acts only on the identified attempt before its deadline.
-func (tx *Tx) ReportVenusUpload(ctx context.Context, owner, id string, attempt int64, leaving bool, at, cutoff time.Time) error {
+// The boolean reports whether this call interrupted it.
+func (tx *Tx) ReportVenusUpload(ctx context.Context, owner, id string, attempt int64, leaving bool, at, cutoff time.Time) (bool, error) {
 	stillCurrent := "WHERE id = ? AND owner_user_id = ? AND state = 'uploading' AND upload_attempt = ? AND reported_at > ?"
 	before := sqlitedb.FormatTime(cutoff)
 	var result sql.Result
@@ -53,24 +54,24 @@ func (tx *Tx) ReportVenusUpload(ctx context.Context, owner, id string, attempt i
 			sqlitedb.FormatTime(at), id, owner, attempt, before)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if changed, err := result.RowsAffected(); err != nil {
-		return err
+		return false, err
 	} else if changed != 0 {
-		return nil
+		return leaving, nil
 	}
 	// A stale departure is harmless, but a heartbeat must confirm admission.
 	var exists bool
 	if err := queryRow(ctx, tx.tx, "SELECT EXISTS(SELECT 1 FROM venus_projects WHERE id = ? AND owner_user_id = ?)",
 		id, owner).Scan(&exists); err != nil {
-		return err
+		return false, err
 	}
 	if !exists {
-		return ErrNotFound
+		return false, ErrNotFound
 	}
 	if !leaving {
-		return domain.ErrVenusUploadInactive
+		return false, domain.ErrVenusUploadInactive
 	}
-	return nil
+	return false, nil
 }

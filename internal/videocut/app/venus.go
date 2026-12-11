@@ -65,9 +65,11 @@ func venusSample() domain.VenusProject {
 // venusProject is a project being read or changed: its row, with its
 // settings read, and its files.
 type venusProject struct {
-	row      db.VenusProjectRow
-	settings domain.VenusSettings
-	files    []db.VenusFileRow
+	previousState       domain.VenusState
+	settingsChangedFrom *domain.VenusSettings
+	row                 db.VenusProjectRow
+	settings            domain.VenusSettings
+	files               []db.VenusFileRow
 	// kept is the files as they were read, so that keeping the project
 	// writes only those that changed; nil for a new project.
 	kept []db.VenusFileRow
@@ -386,7 +388,7 @@ func (s *Store) readVenus(ctx context.Context, q venusQueryer, owner, id string)
 		return nil, err
 	}
 	now := s.now()
-	project := &venusProject{row: row, files: files, kept: slices.Clone(files), now: now, read: now}
+	project := &venusProject{row: row, files: files, kept: slices.Clone(files), now: now, read: now, previousState: domain.VenusState(row.State)}
 	// Waiting its turn, its export is queued while another one renders.
 	if project.state() == domain.VenusExporting && row.ExportStarted == nil {
 		if project.exportQueued, err = q.VenusExportRendering(ctx, id); err != nil {
@@ -516,7 +518,12 @@ func (s *Store) keepVenus(ctx context.Context, tx *db.Tx, project *venusProject)
 		return err
 	}
 	project.kept = slices.Clone(project.files)
-	return nil
+	if project.settingsChangedFrom != nil {
+		if err := s.recordSettingsChanges(ctx, tx, project, *project.settingsChangedFrom); err != nil {
+			return err
+		}
+	}
+	return s.recordVenusUploadChange(ctx, tx, project, project.previousState)
 }
 
 // venusRequest is what a create asks for, by its files as the browser
@@ -576,13 +583,21 @@ func checkVenusFiles(files []domain.VenusLocalFile) error {
 // answers the project it made, and created false. A member with
 // MaxVenusProjects already is ErrTooManyProjects.
 func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
-	if !printable(requestKey, MaxRequestKey) {
+	return s.CreateVenusProjectWithImport(ctx, owner, requestKey, "", files)
+}
+
+// CreateVenusProjectWithImport also associates browser events already kept for a draft.
+func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, requestKey, importDraftID string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
+	if !printable(requestKey, MaxRequestKey) || importDraftID != "" && !venusImportDraftID.MatchString(importDraftID) {
 		return domain.VenusProject{}, false, domain.ErrInvalid
 	}
 	if err := checkVenusFiles(files); err != nil {
 		return domain.VenusProject{}, false, err
 	}
 	request := venusRequest(files)
+	if importDraftID != "" {
+		request += ":" + importDraftID
+	}
 	unlock, err := s.members.Lock(ctx, owner)
 	if err != nil {
 		return domain.VenusProject{}, false, err
@@ -601,6 +616,15 @@ func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string
 			}
 			answer, err = project.answerWithUploadSlot(ctx, tx)
 			return err
+		}
+		if importDraftID != "" {
+			attached, err := tx.VenusImportProject(ctx, owner, importDraftID)
+			if err != nil {
+				return err
+			}
+			if attached != "" {
+				return domain.ErrConflict
+			}
 		}
 		// A member keeps at most MaxVenusProjects; past that, the page asks
 		// them to delete some (2026-12-02 user decision).
@@ -624,6 +648,14 @@ func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string
 			return err
 		}
 		if err := tx.AddVenusRequest(ctx, owner, requestKey, request, project.row.ID); err != nil {
+			return err
+		}
+		if importDraftID != "" {
+			if err := tx.AttachVenusImport(ctx, owner, importDraftID, project.row.ID); err != nil {
+				return err
+			}
+		}
+		if err := s.recordVenusCreation(ctx, tx, project.row); err != nil {
 			return err
 		}
 		answer, err = project.answerWithUploadSlot(ctx, tx)
@@ -837,8 +869,12 @@ func (s *Store) ReportVenusUploadProgress(ctx context.Context, owner, id string,
 		if row.Owner != owner {
 			return db.ErrNotFound
 		}
-		if err := tx.ReportVenusUpload(ctx, owner, id, attempt, leaving, now, now.Add(-VenusUploadTimeout)); err != nil {
+		interrupted, err := tx.ReportVenusUpload(ctx, owner, id, attempt, leaving, now, now.Add(-VenusUploadTimeout))
+		if err != nil {
 			return err
+		}
+		if interrupted {
+			return s.recordUploadInterruption(ctx, tx, id, "interrupted")
 		}
 		if !leaving {
 			s.noteUploadProgress(row, sent, now)
@@ -868,6 +904,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 		return domain.VenusProject{}, err
 	}
 	var reanalysing []string
+	var restarted time.Time
 	if initial.state() == domain.VenusPending && initial.recovery != "" && initial.row.FailureStep == VenusStepAnalysis &&
 		initial.allRead() && (initial.settings.Song == nil || initial.settings.Song.Status != domain.VenusSongUnusable) {
 		replay, err := uploadAdmissionMade(ctx, s.db, initial, requestKey, prefix)
@@ -875,6 +912,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 			return domain.VenusProject{}, err
 		}
 		if !replay {
+			restarted = s.now()
 			reanalysing, err = s.requestVenusReanalysis(ctx, initial)
 			if err != nil {
 				return domain.VenusProject{}, err
@@ -919,7 +957,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 					return err
 				}
 			}
-			project.markReanalysing(reanalysing)
+			project.markReanalysing(reanalysing, restarted)
 			if err := resetVenusGeneration(ctx, tx, project, sameInputs); err != nil {
 				return err
 			}
@@ -1032,7 +1070,7 @@ func (s *Store) SweepVenus(ctx context.Context) error {
 	// one that was went away without leaving its place (an account
 	// removed, a store from before 让位).
 	if err := s.db.Update(ctx, func(tx *db.Tx) error {
-		if _, _, err := s.reapVenusUploads(ctx, tx, s.now()); err != nil {
+		if err := s.expireVenusUploads(ctx, tx, s.now()); err != nil {
 			return err
 		}
 		return s.startQueuedVenus(ctx, tx)

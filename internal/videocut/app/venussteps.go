@@ -29,7 +29,8 @@ const venusPromptVersion = "venus-plan/v1"
 func (s *Store) venusSteps() []step {
 	return []step{
 		{name: "analysis", key: s.venusAnalysisKey, do: s.analyse,
-			load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.analysis) }},
+			load:     func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.analysis) },
+			finished: s.recordVenusAnalysisSummary},
 		{name: "catalog", key: func(_ context.Context, run *jobRun) (string, error) {
 			return digest(run.keys["analysis"], catalogVersion, venusCatalogVersion), nil
 		}, do: s.venusCatalog, load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.catalog) }},
@@ -97,7 +98,7 @@ func (s *Store) skipVenusVideo(ctx context.Context, job claimed, assetID string)
 	}
 	for _, file := range files {
 		if file.AssetID == assetID && file.Analysis != venusAnalysisSkipped {
-			if err := s.db.SkipVenusFile(ctx, job.venusProjectID, file.ID, s.now()); err != nil {
+			if err := s.recordSkippedVenusFile(ctx, job.venusProjectID, file.ID); err != nil {
 				return err
 			}
 		}
@@ -174,10 +175,6 @@ func (s *Store) checkVenusAssets(ctx context.Context, job claimed) error {
 // every video's analysis failed (P2), else as too few videos. A missing
 // local model fails it as service_down.
 func (s *Store) venusAnalysisKey(ctx context.Context, run *jobRun) (string, error) {
-	analysis, err := s.venusFiles(ctx, run.claimed)
-	if err != nil {
-		return "", err
-	}
 	ids := make([]string, len(run.assets))
 	for i, asset := range run.assets {
 		ids[i] = asset.AssetID
@@ -185,6 +182,18 @@ func (s *Store) venusAnalysisKey(ctx context.Context, run *jobRun) (string, erro
 	states, about, err := s.assetStates(ctx, run.grantID, ids)
 	if err != nil {
 		return "", venusPhotosError(err, ids)
+	}
+	running, err := s.db.VenusProjectAnalysing(ctx, run.venusProjectID)
+	if err != nil {
+		return "", err
+	}
+	running = slices.DeleteFunc(running, func(file db.VenusAnalysingFile) bool { return !slices.Contains(ids, file.AssetID) })
+	if err := s.finishKnownVenusAnalysis(ctx, running, states, about); err != nil {
+		return "", err
+	}
+	analysis, err := s.venusFiles(ctx, run.claimed)
+	if err != nil {
+		return "", err
 	}
 	usable := map[string]bool{}
 	var unasked []string
@@ -234,7 +243,9 @@ func (s *Store) venusAnalysisKey(ctx context.Context, run *jobRun) (string, erro
 	}
 	if len(usable) == 0 {
 		if failed > 0 && lost == 0 {
-			return "", failVenusAs(VenusStepAnalysis, VenusCorruptFile, "勾选的素材全部分析失败")
+			failure := failVenusAs(VenusStepAnalysis, VenusCorruptFile, "勾选的素材全部分析失败")
+			failure.analysisMeasurements = s.venusAnalysisMeasurements(ctx, run.claimed, run.grantID)
+			return "", failure
 		}
 		return "", failVenusAs(VenusStepGenerate, VenusTooFewAssets, "没有可用的素材")
 	}
@@ -248,5 +259,6 @@ func (s *Store) venusAnalysisKey(ctx context.Context, run *jobRun) (string, erro
 		return "", venusPhotosError(err, nil)
 	}
 	run.analysis = result
+	run.analysisMeasurements = s.venusAnalysisMeasurements(ctx, run.claimed, run.grantID)
 	return digestJSON(result), nil
 }

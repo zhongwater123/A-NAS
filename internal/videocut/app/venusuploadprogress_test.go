@@ -3,15 +3,34 @@ package app_test
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
+	"github.com/zhongwater123/A-NAS/internal/videocut/protocol"
 )
 
 const uploadOwner = "user:alice"
 const uploadBeat = 30 * time.Second
+
+func TestVenusUploadHeartbeatRejectsNegativeBytes(t *testing.T) {
+	e := newUploadEnv(t)
+	project := e.uploadingAs("p", "clip.mov")
+	path := fmt.Sprintf("%s/projects/%s/heartbeat?uploadAttempt=%d", protocol.PathPrefix, project.ID, project.UploadAttempt)
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"sent":-1}`))
+	request.Header.Set("Content-Type", "application/json")
+	request = request.WithContext(accounts.WithUser(request.Context(), accounts.User{ID: uploadOwner, Username: "alice"}))
+	result := httptest.NewRecorder()
+	protocol.New(e.store, nil).ServeHTTP(result, request)
+	if result.Code != http.StatusBadRequest {
+		t.Fatalf("negative sent = %d %s", result.Code, result.Body)
+	}
+}
 
 func sendUploadBeat(t *testing.T, store *app.Store, project domain.VenusProject, sent *int64) {
 	t.Helper()

@@ -3354,7 +3354,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description The film page's events as its member did them (PRD 3.6, M10-2), a batch at a time: entering and leaving the page, each shot operation (replace, in point, delete, reorder, add footage, undo, redo, refresh), each search (which result was taken, or the words changed with none taken), export, and a heartbeat while the page is open. What the assistant did with a sentence is the server's own record, not sent here. Names are not fixed by the contract, so a new one needs no change here; nothing of the videos' pictures, faces or places is sent. Kept with the project, and deleted with it. The sample takes them too. Events of a batch already taken (the same requestKey) are not kept twice. A work keeps at most 100,000 of a member's events: a batch past that is answered 204 and not kept. A member's batches past a burst of 30, one more a second, are rate_limited (429), which the page keeps to send again (author's default, can change). */
+        /** @description The film page's events as its member did them (PRD 3.6, M10-2), a batch at a time: entering and leaving the page, each shot operation (replace, in point, delete, reorder, add footage, undo, redo, refresh), each search (which result was taken, or the words changed with none taken), export, and a heartbeat while the page is open. The browser can also submit import.start and import.done with an opaque UUIDv4 importBatch plus counts (files, and for import.done durationMs, footageSeconds, failedFiles and cancelledFiles). Before the work exists these use import:<UUIDv4> in place of its projectId and are linked when createVideoCutProject sends the same id as importDraftId. An unlinked draft accepts only these events, with a shared quota of 10,000 rows per member. Server workflow and assistant events are written by the service and rejected here. No video pictures, faces or places are sent. Events for a work are kept with the project, and deleted with it. The sample takes them too. Events of a batch already taken (the same requestKey) are not kept twice. A work keeps at most 100,000 of a member's events: a batch past that is answered 204 and not kept. A member's batches past a burst of 30, one more a second, are rate_limited (429), which the page keeps to send again (author's default, can change). */
         post: operations["reportVideoCutEvents"];
         delete?: never;
         options?: never;
@@ -4297,7 +4297,7 @@ export interface paths {
         put?: never;
         /**
          * tus 1.0 creation (ADR 0019): open a resumable upload of one photo or video original
-         * @description Upload-Metadata carries base64 values: filename, libraryId, directoryId (empty for the library root), lastModified (the file's modification time in milliseconds) and reuse (true returns a photo or video of the library with the same bytes instead of adding a duplicate, for the montage center). The caller must be able to add to the library, the length must be within the video limit (4 GiB) and fit in the volume reserve. The last part starts the same import as uploads does; ask GET /api/v1/photos/uploads/{uploadId} what it became. A member may have 64 uploads receiving parts at once (429 too_many_uploads) and keeps the newest 1000 results. A Live Photo's still and MOV chosen together still go through live-photos.
+         * @description Upload-Metadata carries base64 values: filename, libraryId, directoryId (empty for the library root), lastModified (the file's modification time in milliseconds) and reuse (true returns a photo or video of the library with the same bytes instead of adding a duplicate, for the montage center). Venus tus uploads also send venusProject for their work-scoped completion receipt. The caller must be able to add to the library, the length must be within the video limit (4 GiB) and fit in the volume reserve. The last part starts the same import as uploads does; ask GET /api/v1/photos/uploads/{uploadId} what it became. A member may have 64 uploads receiving parts at once (429 too_many_uploads) and keeps the newest 1000 results. A Live Photo's still and MOV chosen together still go through live-photos.
          */
         post: operations["createPhotoUpload"];
         delete?: never;
@@ -16488,6 +16488,8 @@ export interface operations {
             content: {
                 "application/json": {
                     requestKey: components["schemas"]["VideoCutRequestKey"];
+                    /** @description Browser import events already submitted for this draft belong to the new project. */
+                    importDraftId?: string;
                     /** @description 200 files at most in a project: more is too_many_files (422), not validation_failed, so the page can say why. */
                     files: components["schemas"]["VideoCutLocalFile"][];
                 };
@@ -17096,6 +17098,11 @@ export interface operations {
                     requestKey: components["schemas"]["VideoCutRequestKey"];
                     assetId: string;
                     fileId?: string;
+                    /**
+                     * @description Optional older browser hint with fileId. Transfer measurements use the photo service completion receipt.
+                     * @enum {string}
+                     */
+                    transferSource?: "album" | "tus";
                 };
             };
         };
