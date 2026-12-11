@@ -24,6 +24,13 @@ indexed, so it is timed apart, per photo. K3 rarity (weight 0 since
 it holds an n x n matrix.
 
     python -m eval.memories_cost --signals S --stacks S --model-dir M --head H --trips T [--out runs/memories/stage7-cost.json]
+
+On the lab NAS no dataset may go (ai/AGENTS.md), so there it runs on libraries
+memories_synth makes from a seed, with the rules that passed E2 (--adopted:
+S3 is left out, it only drops photos; V1's near-copy line with pHash and the
+burst check, R6 by shared photos, R2's 1.5 h scene):
+
+    python -m eval.memories_cost --synthetic 10000 30000 100000 --adopted [--out ...]
 """
 
 import argparse
@@ -41,9 +48,11 @@ import numpy as np
 from eval import (
     importance_head,
     memories_data,
+    memories_layout as layout,
     memories_pipeline as pipeline,
     memories_select as select,
     memories_signals as signals,
+    memories_synth as synth,
 )
 
 SIZES = ("user", "all", "all3")
@@ -98,18 +107,25 @@ def timed(fn, *args, **kwargs):
     return result, round(time.process_time() - cpu, 3), round(time.perf_counter() - wall, 3)
 
 
-def measure(name, photos, stacks, trips, head, weights):
+def adopted_rules():
+    """run_user's settings that passed E2 (memories_pipeline's bare flags)."""
+    return {"max_cos": pipeline.MAX_COS, "phash_bits": layout.PHASH_BITS, "burst": (select.BURST_SECONDS, select.BURST_COS),
+            "shared_days": pipeline.SHARED_DAYS, "scene_gap": pipeline.SCENE_GAP_HOURS}
+
+
+def measure(name, photos, stacks, trips, head, weights, rules=None):
     """One library: importance per photo, the daily pass, 30 days, and rarity when small."""
+    rules = rules or {}
     last = max(p.taken_at for p in photos if p.taken_at)
     today = date(last.year + 1, 1, 1)
     row = {"library": name, "photos": len(photos), "today": today.isoformat()}
     _, cpu, _ = timed(pipeline.add_importance, photos, head)
     row["importance_cpu_ms_per_photo"] = round(1000 * cpu / len(photos), 3)
-    (summary, _), cpu, wall = timed(pipeline.run_user, photos, weights, stacks, today, 1, None, None, True, trips)
+    (summary, _), cpu, wall = timed(pipeline.run_user, photos, weights, stacks, today, 1, None, None, True, trips, **rules)
     row.update(daily_cpu_s=cpu, daily_wall_s=wall, stories_considered={"events": summary["events"],
                                                                        "trips": summary["trips"]},
                shown_today=sum(summary["shown_by_kind"].values()))
-    _, cpu30, _ = timed(pipeline.run_user, photos, weights, stacks, today, 30, None, None, True, trips)
+    _, cpu30, _ = timed(pipeline.run_user, photos, weights, stacks, today, 30, None, None, True, trips, **rules)
     row["per_extra_day_cpu_s"] = round(max(0.0, cpu30 - row["daily_cpu_s"]) / 29, 4)
     present = [p for p in photos if p.vector is not None]
     row["rarity_matrix_mib"] = round(2 * len(present) ** 2 * 8 / 2**20)  # similarity + its sorted copy, float64
@@ -121,6 +137,17 @@ def measure(name, photos, stacks, trips, head, weights):
 
 def child(args):
     started = peak_mib()
+    rules = adopted_rules() if args.adopted else None
+    if args.child.startswith("synthetic:"):
+        n = int(args.child.split(":")[1])
+        photos, stacks, trips = synth.library(n, seed=n)
+        loaded = peak_mib()
+        rows = [measure(f"synthetic-{n}", photos, stacks, trips, synth.head(), dict(select.WEIGHTS), rules)]
+        rows[0].update(stacks=len(stacks), trip_count=len(trips))
+        out = {"size": args.child, "interpreter_peak_mib": round(started), "after_loading_peak_mib": round(loaded),
+               "final_peak_mib": round(peak_mib()), "libraries": rows}
+        print(json.dumps(out))
+        return
     table = signals.read_table(args.signals)
     vectors = memories_data.cached_vectors(args.model_dir, "camroll")
     photos_by_user = pipeline.load_photos(table, vectors)
@@ -133,7 +160,7 @@ def child(args):
     rows_in = libraries(args.child, photos_by_user, stacks_by_user, trips_by_user)
     del table, vectors
     loaded = peak_mib()
-    rows = [measure(name, photos, stacks, trips, head, dict(select.WEIGHTS)) for name, photos, stacks, trips in rows_in]
+    rows = [measure(name, photos, stacks, trips, head, dict(select.WEIGHTS), rules) for name, photos, stacks, trips in rows_in]
     out = {"size": args.child, "interpreter_peak_mib": round(started), "after_loading_peak_mib": round(loaded),
            "final_peak_mib": round(peak_mib()), "libraries": rows}
     print(json.dumps(out))
@@ -151,23 +178,34 @@ def summarise(result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--signals", required=True)
-    parser.add_argument("--stacks", required=True)
-    parser.add_argument("--model-dir", required=True)
-    parser.add_argument("--head", required=True, help="exported importance head (.npz)")
+    parser.add_argument("--signals")
+    parser.add_argument("--stacks")
+    parser.add_argument("--model-dir")
+    parser.add_argument("--head", help="exported importance head (.npz)")
+    parser.add_argument("--synthetic", type=int, nargs="+", metavar="PHOTOS",
+                        help="measure memories_synth libraries of these sizes instead of camroll (no dataset needed)")
+    parser.add_argument("--adopted", action="store_true", help="run the daily pass with the rules that passed E2")
     parser.add_argument("--trips", help="memories_trips output (camroll-trips.json)")
     parser.add_argument("--sizes", nargs="+", choices=SIZES, default=list(SIZES))
     parser.add_argument("--out", default=os.path.join(pipeline.RUNS, "stage7-cost.json"))
-    parser.add_argument("--child", choices=SIZES, help=argparse.SUPPRESS)
+    parser.add_argument("--child", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
         child(args)
         return
-    passed = ["--signals", args.signals, "--stacks", args.stacks, "--model-dir", args.model_dir, "--head", args.head]
-    if args.trips:
-        passed += ["--trips", args.trips]
+    if args.synthetic:
+        passed, sizes = [], [f"synthetic:{n}" for n in args.synthetic]
+    else:
+        if not all((args.signals, args.stacks, args.model_dir, args.head)):
+            parser.error("--signals, --stacks, --model-dir and --head are needed without --synthetic")
+        passed, sizes = ["--signals", args.signals, "--stacks", args.stacks, "--model-dir", args.model_dir,
+                         "--head", args.head], args.sizes
+        if args.trips:
+            passed += ["--trips", args.trips]
+    if args.adopted:
+        passed.append("--adopted")
     results = []
-    for size in args.sizes:
+    for size in sizes:
         done = subprocess.run([sys.executable, "-m", "eval.memories_cost", *passed, "--child", size],
                               check=False, capture_output=True, text=True)
         if done.returncode:
@@ -176,7 +214,7 @@ def main():
         print(json.dumps(summarise(results[-1])), flush=True)
     report = {"written": datetime.now().isoformat(timespec="seconds"), "python": platform.python_version(),
               "numpy": np.__version__, "machine": platform.machine(), "cpus": len(os.sched_getaffinity(0)),
-              "weights": select.WEIGHTS, "summary": [summarise(r) for r in results], "results": results}
+              "weights": select.WEIGHTS, "rules": adopted_rules() if args.adopted else None, "summary": [summarise(r) for r in results], "results": results}
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as file:
         json.dump(report, file, ensure_ascii=False, indent=1)
