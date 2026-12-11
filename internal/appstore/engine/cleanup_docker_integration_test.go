@@ -1,6 +1,6 @@
 //go:build dockerintegration
 
-package engine
+package engine_test
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +17,8 @@ import (
 
 	"github.com/moby/moby/client"
 	"github.com/zhongwater123/A-NAS/internal/appstore"
+	"github.com/zhongwater123/A-NAS/internal/appstore/engine"
+	"github.com/zhongwater123/A-NAS/internal/appstore/engine/enginetest"
 )
 
 // Run only against a disposable local Docker daemon. The unique derived image,
@@ -108,7 +109,10 @@ volumes:
 				logPath, err = cleanupDocker("inspect", "--format", "{{.LogPath}}", container)
 				return err
 			}, fail: rollback}
-			store := New([]appstore.Entry{entry}, policy, filepath.Join(root, "state"), cleanupIntegrationDocker{DockerInspector{Client: engineClient}}, runner)
+			state := filepath.Join(root, "state")
+			inspector := engine.DockerInspector{Client: engineClient}
+			probe := &enginetest.UninstallProbe{Inspector: engine.CleanupIntegrationDocker{DockerInspector: inspector}, Runner: runner}
+			store := engine.New([]appstore.Entry{entry}, policy, state, probe, probe)
 			store.SetStartupCheck(100*time.Millisecond, 10*time.Millisecond)
 			t.Cleanup(func() {
 				_ = exec.Command("docker", "rm", "-fv", container).Run()
@@ -212,13 +216,15 @@ volumes:
 				store.Wait()
 				jobState(appstore.JobSucceeded)
 			}
-			uninstall()
-			assertClean(false)
-			docker("rm", "-v", other)
+			probe.CheckUninstallAfterReinstall(t, store, state, id, func() {
+				uninstall()
+				assertClean(false)
+				docker("rm", "-v", other)
+				install()
+				jobState(appstore.JobSucceeded)
+			})
 			// Another tag names the image: the uninstall completes and keeps
 			// the image under both names (docs/specs/app-center.md, 卸载).
-			install()
-			jobState(appstore.JobSucceeded)
 			docker("tag", image, image+"-alias")
 			t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", image+"-alias").Run() })
 			uninstall()
@@ -239,7 +245,7 @@ volumes:
 }
 
 type cleanupRecordingRunner struct {
-	CLIRunner
+	engine.CLIRunner
 	afterUp func() error
 	fail    bool
 }
@@ -268,13 +274,4 @@ func cleanupDocker(args ...string) (string, error) {
 		return "", fmt.Errorf("docker %v: %w: %s", args, err, out)
 	}
 	return strings.TrimSpace(string(out)), nil
-}
-
-// The local test daemon uses Docker's built-in pools. Permit its allocation
-// in this fixture without changing the shared daemon's configuration; actual
-// network creation, observation and removal still use Docker and Compose.
-type cleanupIntegrationDocker struct{ DockerInspector }
-
-func (cleanupIntegrationDocker) AddressPools(context.Context) ([]netip.Prefix, error) {
-	return []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}, nil
 }
