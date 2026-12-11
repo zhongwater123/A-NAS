@@ -367,6 +367,30 @@ function displayAt(className: string, width: number): string | undefined {
   return display;
 }
 
+describe("the shot track before the timeline comes", () => {
+  it("holds its room, so the player over it does not shrink when the cards come", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    server.use(
+      http.get("/api/v1/videocut/projects/{projectId}/timeline", async ({ params, response }) => {
+        await held;
+        return response(200).json(fake.timeline(params.projectId));
+      }),
+    );
+    render(<VideoCutPanel poll={30} />);
+    await userEvent.click(await screen.findByRole("button", { name: fake.project(workId).name }));
+    const waiting = await screen.findByRole("region", { name: messages.shotTrack });
+    expect(waiting).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("button", { name: messages.shot(1) })).toBeNull();
+
+    answer();
+    expect(await screen.findByRole("button", { name: messages.shot(1) })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: messages.shotTrack })).not.toHaveAttribute("aria-busy");
+  });
+});
+
 describe("the narrow window (M6-6)", () => {
   it("keeps the pages visible and uses the compact controls below 900", async () => {
     render(<VideoCutPanel poll={30} />);
