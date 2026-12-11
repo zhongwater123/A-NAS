@@ -3,6 +3,7 @@ package app_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,6 +124,84 @@ func TestAProjectGeneratesOnceEverySelectedVideoArrivedAndQueuesBehindAnother(t 
 	}
 }
 
+func TestVenusUploadSlotBelongsToTheNAS(t *testing.T) {
+	e := newUploadEnv(t)
+	alice := e.create("user:alice", "a", localFile("a.mov", 2))
+	bob := e.create("user:bob", "b", localFile("b.mov", 2))
+
+	type attempt struct {
+		owner, id, key string
+		err            error
+		state          domain.VenusState
+	}
+	ready := make(chan struct{})
+	started := make(chan attempt, 2)
+	for _, a := range []attempt{
+		{owner: "user:alice", id: alice.ID, key: "generate:a"},
+		{owner: "user:bob", id: bob.ID, key: "generate:b"},
+	} {
+		go func() {
+			<-ready
+			project, err := e.store.GenerateVenus(t.Context(), a.owner, a.id, a.key)
+			a.err, a.state = err, project.State
+			started <- a
+		}()
+	}
+	close(ready)
+	winner, waiting := <-started, <-started
+	if winner.err != nil {
+		winner, waiting = waiting, winner
+	}
+	if winner.err != nil || winner.state != domain.VenusUploading || !errors.Is(waiting.err, domain.ErrVenusUploadBusy) {
+		t.Fatalf("concurrent starts: winner=%+v waiting=%+v", winner, waiting)
+	}
+	if got := e.project(waiting.owner, waiting.id); got.State != domain.VenusPending || !got.UploadBlocked {
+		t.Fatalf("waiting project: state=%v blocked=%v", got.State, got.UploadBlocked)
+	}
+	got := e.project(winner.owner, winner.id)
+	e.lib.add("asset:winner", winner.owner, "object:winner", 2)
+	session := strings.TrimPrefix(winner.owner, "user:")
+	if _, err := e.store.AddVenusAsset(t.Context(), winner.owner, session, winner.id, "winner:file", "asset:winner", got.Files[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.project(winner.owner, winner.id); got.State != domain.VenusGenerating {
+		t.Fatalf("first project after upload: %v", got.State)
+	}
+	if got := e.project(waiting.owner, waiting.id); got.UploadBlocked {
+		t.Fatal("the generating project still holds the upload slot")
+	}
+	// The rejected request key is still usable.
+	if got, err := e.store.GenerateVenus(t.Context(), waiting.owner, waiting.id, waiting.key); err != nil || got.State != domain.VenusUploading {
+		t.Fatalf("second start after release: %s %v", got.State, err)
+	}
+}
+
+func TestVenusUploadSlotProtectsResumeAndFreesOnDelete(t *testing.T) {
+	e := newUploadEnv(t)
+	alice := e.uploadingAs("a", "a.mov", "b.mov")
+	if _, err := e.give(alice, 0); err != nil {
+		t.Fatal(err)
+	}
+	e.sweepAfter(app.VenusReportTimeout + time.Second)
+	bob := e.create("user:bob", "b", localFile("c.mov", 2))
+	if got, err := e.store.GenerateVenus(t.Context(), "user:bob", bob.ID, "generate:b"); err != nil || got.State != domain.VenusUploading {
+		t.Fatalf("start after interruption: %s %v", got.State, err)
+	}
+
+	if _, err := e.store.ResumeVenus(t.Context(), "user:alice", alice.ID); !errors.Is(err, domain.ErrVenusUploadBusy) {
+		t.Fatalf("resume with slot held: %v", err)
+	}
+	if got := e.project("user:alice", alice.ID); got.State != domain.VenusUploadInterrupted || !got.UploadBlocked || got.Progress.Uploaded != 1 {
+		t.Fatalf("interrupted project after rejection: state=%v blocked=%v uploaded=%v", got.State, got.UploadBlocked, got.Progress.Uploaded)
+	}
+	if err := e.store.DeleteVenusProject(t.Context(), "user:bob", bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.store.ResumeVenus(t.Context(), "user:alice", alice.ID); err != nil || got.State != domain.VenusUploading || got.Progress.Uploaded != 1 {
+		t.Fatalf("resume after delete: %s, %d uploaded, %v", got.State, got.Progress.Uploaded, err)
+	}
+}
+
 func TestAVideoArrivingWhileInterruptedWaitsForResume(t *testing.T) {
 	e := newUploadEnv(t)
 	project := e.uploadingAs("k", "a.mov", "b.mov")
@@ -132,6 +211,12 @@ func TestAVideoArrivingWhileInterruptedWaitsForResume(t *testing.T) {
 	e.sweepAfter(app.VenusReportTimeout + time.Second)
 	if state := e.project("user:alice", project.ID).State; state != domain.VenusUploadInterrupted {
 		t.Fatalf("no 报到: %s", state)
+	}
+	// Another work may upload in the meantime. A project with its selected
+	// footage already on the NAS can still go straight to generation.
+	other := e.create("user:bob", "takes-slot", localFile("c.mov", 2))
+	if _, err := e.store.GenerateVenus(t.Context(), "user:bob", other.ID, "generate:other"); err != nil {
+		t.Fatal(err)
 	}
 	// The queue went on before the page resumed: the video is kept.
 	if _, err := e.give(project, 1); err != nil {

@@ -13,7 +13,8 @@
 // part (Album) is album.ts, on #779's endpoints; the tests set a stand-in.
 import { APIError } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
-import { getProject, giveVideo, isPastImport, type Project, report, resumeUpload } from "../api/client";
+import { getProject, giveVideo, isPastImport, isUploadBusy, type Project, report, resumeUpload } from "../api/client";
+import { isUnsent, waitsForUploadSlot } from "../lib/pages";
 import { type LocalEntry, localFileOf, localImport } from "./localImport";
 
 const REPORT_EVERY = 30_000;
@@ -204,19 +205,20 @@ export function createVenusUpload({
 
   async function run(job: Job) {
     const to = album;
-    if (job.running || !to || !current(job)) return;
+    if (job.running || !to || !current(job) || job.project.state !== "uploading") return;
     job.running = true;
     try {
       const files = [...job.left];
       const known = await to.known(files.map(([, file]) => file)).catch((error: unknown) => {
         throw fromAlbum(error);
       });
+      if (!current(job) || job.project.state !== "uploading") return;
       for (const [i, [fileId]] of files.entries()) {
         const assetId = known[i];
         if (assetId && current(job)) await give(job, fileId, assetId);
       }
       // Gone or stopped while the library was asked: nothing is queued.
-      if (!current(job)) return;
+      if (!current(job) || job.project.state !== "uploading") return;
       // One batch for what is left; given in order, shot first first.
       const sent = send(to, [...job.left.values()]);
       for (const [fileId, file] of job.left) {
@@ -231,7 +233,7 @@ export function createVenusUpload({
       if (job.left.size === 0) {
         // Videos given while interrupted wait for resume to move it on.
         await check(job);
-        finish(job);
+        if (current(job)) finish(job);
       }
     } catch (error) {
       fail(job, error);
@@ -244,17 +246,27 @@ export function createVenusUpload({
   // check looks at the project and resumes it when it was interrupted
   // while this tab still has its files and is online (不用重新选择文件).
   async function check(job: Job) {
-    job.project = await api.get(job.project.id);
-    if (job.project.state !== "upload_interrupted" || !navigator.onLine) return;
+    const before = job.project;
+    const project = await api.get(before.id);
+    if (!current(job) || job.project !== before) return;
+    job.project = project;
+    if (project.state === "uploading") return;
+    if (project.state !== "upload_interrupted") return abandon(job);
+    if (!navigator.onLine || waitsForUploadSlot(project)) return;
+    let resumed: Project;
     try {
-      job.project = await api.resume(job.project.id);
+      resumed = await api.resume(project.id);
     } catch (error) {
       // Resumed meanwhile by the member, another tab or a second check: it
       // is no longer interrupted, which says nothing of it having gone on.
       // Where it stands now decides, as the next give does.
+      if (isUploadBusy(error)) return;
       if (!isPastImport(error)) throw error;
-      job.project = await api.get(job.project.id);
+      resumed = await api.get(project.id);
     }
+    if (!current(job) || job.project !== project) return;
+    job.project = resumed;
+    if (resumed.state !== "uploading" && resumed.state !== "upload_interrupted") abandon(job);
   }
 
   // A report every 30 seconds while files are left, which also finds an
@@ -264,10 +276,11 @@ export function createVenusUpload({
     api
       .report(job.project.id)
       .then(() => check(job))
+      .then(() => run(job))
       .catch((error: unknown) => fail(job, error));
 
   const onOnline = () => {
-    for (const job of jobs.values()) if (current(job)) void tick(job).then(() => run(job));
+    for (const job of jobs.values()) if (current(job)) void tick(job);
   };
   if (typeof window !== "undefined") window.addEventListener("online", onOnline);
 
@@ -293,13 +306,16 @@ export function createVenusUpload({
      */
     start(project: Project) {
       const before = jobs.get(project.id);
-      if (before && !before.state.stopped) return;
+      if (before && !before.state.stopped) {
+        before.project = project;
+        if (project.state === "uploading" || project.state === "upload_interrupted") void run(before);
+        else abandon(before);
+        return;
+      }
       if (before) finish(before);
       ended.delete(project.id);
       const here = entries();
-      const wanted = project.files
-        .filter((file) => file.selected && !file.readFailed && file.upload !== "done")
-        .sort((a, b) => shotAt(a) - shotAt(b) || 0);
+      const wanted = project.files.filter(isUnsent).sort((a, b) => shotAt(a) - shotAt(b) || 0);
       const left = new Map<string, File>();
       for (const file of wanted) {
         const local = localFileOf(here, project.id, file);

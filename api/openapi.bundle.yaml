@@ -2548,6 +2548,20 @@ paths:
             type: integer
             minimum: 1
             maximum: 100
+  /api/v1/shares/unread:
+    get:
+      operationId: countUnreadMemberShares
+      summary: Count the received and sent shares with news for the signed-in member
+      description: A received share still open and not yet opened, or messages past the member's read cursor in one of its conversations, counts once.
+      responses:
+        '200':
+          description: Count the received and sent shares with news for the signed-in member
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberShareUnread'
+        default:
+          $ref: '#/components/responses/ProductError'
   /api/v1/shares/jobs/{jobId}:
     parameters:
       - name: jobId
@@ -4178,7 +4192,7 @@ paths:
       - $ref: '#/components/parameters/ScreenID'
     patch:
       operationId: changeEinkScreen
-      summary: Rename a paired screen, or set how long it waits between questions during the day; the name stays unique among the screens. Administrators only
+      summary: Rename a paired screen, set what it shows or how long it waits between questions during the day; the name stays unique among the screens. A new role redraws the screen the next time it asks. Administrators only
       x-anas-posture: admin
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
@@ -4216,6 +4230,34 @@ paths:
       responses:
         '204':
           description: Removed
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/eink/screens/{screenId}/picture:
+    parameters:
+      - $ref: '#/components/parameters/ScreenID'
+    get:
+      operationId: getEinkScreenPicture
+      parameters:
+        - name: at
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Ignored; a page changes it to have the picture drawn again.
+      summary: What the screen would show if it redrew now, by its role, as an 800×480 black and white PNG (docs/specs/eink-screens-second-batch.md); without the line about the NAS's health. Administrators only
+      x-anas-posture: admin
+      responses:
+        '200':
+          description: The picture
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
@@ -5341,7 +5383,7 @@ paths:
   /api/v1/videocut/projects/{projectId}/generate:
     post:
       operationId: generateVideoCutFilm
-      description: '开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog''s song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200).'
+      description: '开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Otherwise require the NAS''s upload slot (upload_busy, 409). Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog''s song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200).'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -5380,7 +5422,7 @@ paths:
     post:
       operationId: resumeVideoCutUpload
       summary: Go on uploading an upload_interrupted project; it is uploading again. Other states are project_state (409)
-      description: 'Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was.'
+      description: 'Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS''s upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was.'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -13980,6 +14022,7 @@ components:
             - unreachable
             - signature
             - disk_space
+            - candidate
             - download
             - install
             - check
@@ -14441,6 +14484,20 @@ components:
         - bytesTotal
         - completedIds
         - entryIds
+    MemberShareUnread:
+      description: How many received and sent shares have news for the signed-in member, over all of them.
+      type: object
+      additionalProperties: false
+      properties:
+        received:
+          type: integer
+          minimum: 0
+        sent:
+          type: integer
+          minimum: 0
+      required:
+        - received
+        - sent
     MemberShareNotification:
       type: object
       additionalProperties: false
@@ -15439,6 +15496,7 @@ components:
         - id
         - name
         - createdAt
+        - role
         - pollMinutes
       properties:
         id:
@@ -15448,6 +15506,8 @@ components:
         createdAt:
           type: string
           format: date-time
+        role:
+          $ref: '#/components/schemas/EinkScreenRole'
         pollMinutes:
           $ref: '#/components/schemas/EinkPollMinutes'
         seenAt:
@@ -16297,6 +16357,9 @@ components:
         liveVideoMissing:
           type: boolean
           description: True for the still of an Apple Live Photo imported without its MOV; uploading that MOV to live-videos completes it.
+        locationRemoved:
+          type: boolean
+          description: True when the uploaded photo has zero coordinates and a GPS timestamp consistent with redacted location. This suggests location may have been removed before upload. Older imports may lack this flag.
         sizeBytes:
           type: integer
           format: int64
@@ -16309,7 +16372,7 @@ components:
         takenAt:
           type: string
           format: date-time
-          description: Capture time from the original's EXIF, or a video's recording time.
+          description: Timeline time from EXIF DateTimeOriginal or the video's recording time. Fallbacks are EXIF DateTimeDigitized, IFD0 DateTime, then a timestamp in the file name. These may reflect digitization, editing or saving. If absent, the timeline sorts by import time.
         width:
           type: integer
           minimum: 0
@@ -19344,6 +19407,13 @@ components:
           maxItems: 500
           items:
             type: string
+    EinkScreenRole:
+      type: string
+      enum:
+        - todo
+        - door
+        - baby
+      description: 'What the screen shows: todo, the shared to-dos (the default); door, what to take care of today and tomorrow by the door; baby, a baby''s day.'
     EinkPollMinutes:
       type: integer
       enum:
@@ -19362,6 +19432,8 @@ components:
           minLength: 1
           maxLength: 6
           description: Where the screen hangs, such as 客厅; 1–6 characters after trimming spaces.
+        role:
+          $ref: '#/components/schemas/EinkScreenRole'
         pollMinutes:
           $ref: '#/components/schemas/EinkPollMinutes'
     WorkspaceAccess:
@@ -20326,6 +20398,9 @@ components:
         exportProgress:
           $ref: '#/components/schemas/VideoCutExportProgress'
           description: Only while exporting.
+        uploadBlocked:
+          type: boolean
+          description: Another project on this NAS holds the upload slot. Present as true while pending or upload_interrupted and the slot is occupied. Work with no files left to upload can start generation without the slot.
         tag:
           type: string
           minLength: 1

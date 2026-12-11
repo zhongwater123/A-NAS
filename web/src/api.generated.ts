@@ -1474,6 +1474,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/shares/unread": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count the received and sent shares with news for the signed-in member
+         * @description A received share still open and not yet opened, or messages past the member's read cursor in one of its conversations, counts once.
+         */
+        get: operations["countUnreadMemberShares"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/shares/jobs/{jobId}": {
         parameters: {
             query?: never;
@@ -2400,8 +2420,27 @@ export interface paths {
         delete: operations["removeEinkScreen"];
         options?: never;
         head?: never;
-        /** Rename a paired screen, or set how long it waits between questions during the day; the name stays unique among the screens. Administrators only */
+        /** Rename a paired screen, set what it shows or how long it waits between questions during the day; the name stays unique among the screens. A new role redraws the screen the next time it asks. Administrators only */
         patch: operations["changeEinkScreen"];
+        trace?: never;
+    };
+    "/api/v1/eink/screens/{screenId}/picture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                screenId: components["parameters"]["ScreenID"];
+            };
+            cookie?: never;
+        };
+        /** What the screen would show if it redrew now, by its role, as an 800×480 black and white PNG (docs/specs/eink-screens-second-batch.md); without the line about the NAS's health. Administrators only */
+        get: operations["getEinkScreenPicture"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/eink/next": {
@@ -3002,7 +3041,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200). */
+        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200). */
         post: operations["generateVideoCutFilm"];
         delete?: never;
         options?: never;
@@ -3021,7 +3060,7 @@ export interface paths {
         put?: never;
         /**
          * Go on uploading an upload_interrupted project; it is uploading again. Other states are project_state (409)
-         * @description Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was.
+         * @description Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was.
          */
         post: operations["resumeVideoCutUpload"];
         delete?: never;
@@ -7187,7 +7226,7 @@ export interface components {
         SystemUpdatePhase: "up-to-date" | "available" | "downloading" | "ready" | "installing" | "rolling-back" | "rolled-back" | "check-failed" | "restart-pending";
         SystemUpdateProblem: {
             /** @enum {string} */
-            code: "unreachable" | "signature" | "disk_space" | "download" | "install" | "check" | "rollback" | "staging" | "not_installed" | "boot";
+            code: "unreachable" | "signature" | "disk_space" | "candidate" | "download" | "install" | "check" | "rollback" | "staging" | "not_installed" | "boot";
             /** @description What apt, systemd-sysupdate or a-nas-check said; for disk_space, the bytes still missing. */
             detail?: string;
         };
@@ -7372,6 +7411,11 @@ export interface components {
             completedIds: string[];
             entryIds: string[];
             error?: string;
+        };
+        /** @description How many received and sent shares have news for the signed-in member, over all of them. */
+        MemberShareUnread: {
+            received: number;
+            sent: number;
         };
         MemberShareNotification: {
             id: number;
@@ -7768,6 +7812,7 @@ export interface components {
             name: string;
             /** Format: date-time */
             createdAt: string;
+            role: components["schemas"]["EinkScreenRole"];
             pollMinutes: components["schemas"]["EinkPollMinutes"];
             /**
              * Format: date-time
@@ -8123,6 +8168,8 @@ export interface components {
             };
             /** @description True for the still of an Apple Live Photo imported without its MOV; uploading that MOV to live-videos completes it. */
             liveVideoMissing?: boolean;
+            /** @description True when the uploaded photo has zero coordinates and a GPS timestamp consistent with redacted location. This suggests location may have been removed before upload. Older imports may lack this flag. */
+            locationRemoved?: boolean;
             /** Format: int64 */
             sizeBytes: number;
             uploadedBy: string;
@@ -8130,7 +8177,7 @@ export interface components {
             importedAt: string;
             /**
              * Format: date-time
-             * @description Capture time from the original's EXIF, or a video's recording time.
+             * @description Timeline time from EXIF DateTimeOriginal or the video's recording time. Fallbacks are EXIF DateTimeDigitized, IFD0 DateTime, then a timestamp in the file name. These may reflect digitization, editing or saving. If absent, the timeline sorts by import time.
              */
             takenAt?: string;
             /** @description Upright display width; 0 when unknown. */
@@ -9344,6 +9391,11 @@ export interface components {
             assetIds: string[];
         };
         /**
+         * @description What the screen shows: todo, the shared to-dos (the default); door, what to take care of today and tomorrow by the door; baby, a baby's day.
+         * @enum {string}
+         */
+        EinkScreenRole: "todo" | "door" | "baby";
+        /**
          * @description Minutes the screen waits between questions during the day: 15 on its battery, 5, or 1 when it is always plugged in.
          * @enum {integer}
          */
@@ -9352,6 +9404,7 @@ export interface components {
         EinkScreenChange: {
             /** @description Where the screen hangs, such as 客厅; 1–6 characters after trimming spaces. */
             name?: string;
+            role?: components["schemas"]["EinkScreenRole"];
             pollMinutes?: components["schemas"]["EinkPollMinutes"];
         };
         WorkspaceAccess: {
@@ -9774,6 +9827,8 @@ export interface components {
             exportFailure?: components["schemas"]["VideoCutExportFailure"];
             /** @description Only while exporting. */
             exportProgress?: components["schemas"]["VideoCutExportProgress"];
+            /** @description Another project on this NAS holds the upload slot. Present as true while pending or upload_interrupted and the slot is occupied. Work with no files left to upload can start generation without the slot. */
+            uploadBlocked?: boolean;
             /** @description {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the project's descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made. */
             tag?: string;
             film?: components["schemas"]["VideoCutFilm"];
@@ -10385,6 +10440,7 @@ export type MemberShareRecipient = components['schemas']['MemberShareRecipient']
 export type MemberShare = components['schemas']['MemberShare'];
 export type MemberShareMessage = components['schemas']['MemberShareMessage'];
 export type MemberShareJob = components['schemas']['MemberShareJob'];
+export type MemberShareUnread = components['schemas']['MemberShareUnread'];
 export type MemberShareNotification = components['schemas']['MemberShareNotification'];
 export type CreateMemberShare = components['schemas']['CreateMemberShare'];
 export type SaveMemberShare = components['schemas']['SaveMemberShare'];
@@ -10543,6 +10599,7 @@ export type SystemUpdateImage = components['schemas']['SystemUpdateImage'];
 export type FamilyReactionName = components['schemas']['FamilyReactionName'];
 export type FamilyReaction = components['schemas']['FamilyReaction'];
 export type FamilyAssetIDs = components['schemas']['FamilyAssetIDs'];
+export type EinkScreenRole = components['schemas']['EinkScreenRole'];
 export type EinkPollMinutes = components['schemas']['EinkPollMinutes'];
 export type EinkScreenChange = components['schemas']['EinkScreenChange'];
 export type WorkspaceAccess = components['schemas']['WorkspaceAccess'];
@@ -13573,6 +13630,27 @@ export interface operations {
             default: components["responses"]["ProductError"];
         };
     };
+    countUnreadMemberShares: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Count the received and sent shares with news for the signed-in member */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemberShareUnread"];
+                };
+            };
+            default: components["responses"]["ProductError"];
+        };
+    };
     getShareSaveJob: {
         parameters: {
             query?: never;
@@ -15453,6 +15531,34 @@ export interface operations {
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    getEinkScreenPicture: {
+        parameters: {
+            query?: {
+                /** @description Ignored; a page changes it to have the picture drawn again. */
+                at?: number;
+            };
+            header?: never;
+            path: {
+                screenId: components["parameters"]["ScreenID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The picture */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                };
+            };
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };

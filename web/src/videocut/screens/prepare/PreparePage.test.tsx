@@ -88,7 +88,62 @@ const start = () => screen.getByRole("button", { name: "开始生成" });
 const box = (name: string) => screen.getByRole("checkbox", { name: `勾选 ${name}` });
 const star = (name: string) => screen.getByRole("button", { name: `星标 ${name}` });
 
+function occupyUploadSlot() {
+  const { project } = fake.create("create:other", [
+    {
+      name: "other.mov",
+      size: 10,
+      modifiedAt: new Date(modified).toISOString(),
+      read: true,
+      duration: 8,
+      width: 1920,
+      height: 1080,
+      takenAt: "2026-11-04T20:00:00+08:00",
+    },
+  ]);
+  fake.generate(project.id, "generate:other");
+  return project.id;
+}
+
 describe("the prepare page's files", () => {
+  it("blocks start while another work uploads and unblocks after release", async () => {
+    const other = occupyUploadSlot();
+    await prepare(["a.mov"]);
+    expect(await screen.findByText("有作品正在上传，传完再试")).toBeInTheDocument();
+    expect(start()).toBeDisabled();
+
+    fake.interrupt(other);
+    await waitFor(() => expect(start()).toBeEnabled());
+    expect(screen.queryByText("有作品正在上传，传完再试")).toBeNull();
+  });
+
+  it("blocks immediately after an upload slot conflict between polls", async () => {
+    await prepare(["a.mov"], 100_000);
+    expect(start()).toBeEnabled();
+    occupyUploadSlot();
+    await userEvent.click(start());
+
+    await waitFor(() => expect(start()).toBeDisabled());
+    expect(screen.getAllByText("有作品正在上传，传完再试")).not.toHaveLength(0);
+    expect(screen.getByRole("region", { name: "按天概览" })).toBeInTheDocument();
+  });
+
+  it("waits to resume while another work holds the upload slot", async () => {
+    const project = await prepare(["a.mov"]);
+    fake.generate(project.id, "generate:a");
+    fake.interrupt(project.id);
+    const other = occupyUploadSlot();
+
+    const resume = await screen.findByRole("button", { name: "继续上传" });
+    expect(resume).toBeDisabled();
+    expect(screen.getByText("有作品正在上传，传完再试")).toBeInTheDocument();
+    fake.interrupt(other);
+    await waitFor(() => expect(resume).toBeEnabled());
+    await userEvent.click(resume);
+    await waitFor(() => expect(fake.project(project.id).state).toBe("uploading"));
+    venusUpload.stop(project.id);
+  });
+
   it("keeps 开始生成 off until every file is read (导入没读完不能生成)", async () => {
     reading.held.add("b.mov");
     await prepare(["a.mov", "b.mov"]);

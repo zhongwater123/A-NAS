@@ -46,6 +46,8 @@ const (
 var (
 	// ErrProjectState: the project's state does not allow this (409).
 	ErrProjectState = errors.New("the project's state does not allow this")
+	// ErrVenusUploadBusy: another project is uploading on this NAS (409).
+	ErrVenusUploadBusy = errors.New("another Venus project is uploading")
 	// ErrSampleReadOnly: the sample cannot be changed (403).
 	ErrSampleReadOnly = errors.New("the sample project is read only")
 	// ErrTooManyFiles: past MaxVenusFiles in a project (422).
@@ -300,6 +302,7 @@ type VenusProject struct {
 	// Tag is {标签} of the assistant's sentences (M8-1), once the film is
 	// made (#852, G6).
 	Tag            string               `json:"tag,omitempty"`
+	UploadBlocked  bool                 `json:"uploadBlocked,omitempty"`
 	ExportFailure  *VenusExportFailure  `json:"exportFailure,omitempty"`
 	ExportProgress *VenusExportProgress `json:"exportProgress,omitempty"`
 	Settings       VenusSettings        `json:"settings"`

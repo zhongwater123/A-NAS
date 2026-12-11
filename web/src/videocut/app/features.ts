@@ -19,6 +19,7 @@ import {
   getTimeline,
   importSong,
   isPastImport,
+  isUploadBusy,
   leaveConversation,
   listCandidates,
   listImported,
@@ -220,9 +221,13 @@ export function useGenerate(workId: string) {
   const client = useQueryClient();
   const start = useWorkMutation(
     () =>
-      preparationSettled(client, workId)
-        .then(() => generate(workId))
-        .then(uploadAfter),
+      observeUploadSlot(
+        client,
+        workId,
+        preparationSettled(client, workId)
+          .then(() => generate(workId))
+          .then(uploadAfter),
+      ),
     settingsScope(workId),
   );
   // A failure in the upload step is retried by uploading again (失败 · 上传).
@@ -242,6 +247,21 @@ export function useGenerate(workId: string) {
 function uploadAfter(project: Project) {
   if (project.state === "uploading") venusUpload.start(project);
   return project;
+}
+
+// An upload may have taken the slot after the last read. Keep the button
+// blocked immediately on the refusal; the next project poll reopens it.
+function observeUploadSlot(client: QueryClient, workId: string, request: Promise<Project>): Promise<Project> {
+  return request.catch((error: unknown) => {
+    if (isUploadBusy(error)) {
+      client.setQueryData<Project>(keys.work(workId), (work) =>
+        work && (work.state === "pending" || work.state === "upload_interrupted")
+          ? { ...work, uploadBlocked: true }
+          : work,
+      );
+    }
+    throw error;
+  });
 }
 
 /**
@@ -293,7 +313,8 @@ export function useUploadStall(workId: string): string | undefined {
 export function useUpload(workId: string) {
   const say = useSay();
   const uploads = useSyncExternalStore(venusUpload.subscribe, venusUpload.getSnapshot);
-  const resume = useWorkMutation(() => resumeUpload(workId).then(uploadAfter));
+  const client = useQueryClient();
+  const resume = useWorkMutation(() => observeUploadSlot(client, workId, resumeUpload(workId).then(uploadAfter)));
   return {
     state: uploads[workId],
     resume: () => say(resume.mutateAsync()).then(() => undefined),

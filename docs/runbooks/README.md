@@ -38,6 +38,9 @@
 - [启用配乐分析](enable-videocut-music.md)（draft；allin1 版权待议期间只手动装在实验 NAS 上，待执行）
 - [在实验 NAS 上演示剪辑中心](demo-videocut-center.md)（draft；只在实验 NAS 上用 drop-in 打开，待执行）
 - [内测期间把卡片描述交给外部接口](enable-remote-card-descriptions.md)（draft；#648 内测临时，`videocut-center` 合进 `main` 前随加入它的提交删除，待执行）
+- [构建 RK3588 候选内核](build-rk3588-kernel.md)（draft；专用构建文件、内核能力与可逆板端探针）
+- [准备与验收 RK3588 ARM64 候选包](prepare-rk3588-candidate.md)（draft；构建步骤只适用于 #563 的提交，`main` 的 arm64 构建见 #712；板端预检与安装）
+- [适配 RK3588 五寸触控屏](adapt-rk3588-five-inch-display.md)（draft；Mali 权限与单屏显示已实测，触控与输入待验收）
 
 ## 使用方式
 
