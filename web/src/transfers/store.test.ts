@@ -481,15 +481,27 @@ describe("the upload queue", () => {
       createdAt: "2026-10-13T08:00:00Z",
       updatedAt: "2026-10-13T08:00:00Z",
     });
+    // Let the attach read finish before changing what the NAS returns.
+    if (!store.getSnapshot().loaded) {
+      await new Promise<void>((resolve) => {
+        const unsubscribe = store.subscribe(() => {
+          if (!store.getSnapshot().loaded) return;
+          unsubscribe();
+          resolve();
+        });
+      });
+    }
     listed = [download(0, "pending")];
     await store.refresh();
+    expect(store.getSnapshot().server).toEqual(listed);
+    // Move the clock without firing the automatic poll beside this explicit read.
+    vi.setSystemTime(Date.now() + 1500);
     listed = [download(30_000_000, "running")];
-    await vi.advanceTimersByTimeAsync(1500);
     await store.refresh();
     expect(store.getSnapshot().rates.download).toBe(20_000_000);
     // A download finishing between two polls still counts.
+    vi.setSystemTime(Date.now() + 1500);
     listed = [download(100_000_000, "completed")];
-    await vi.advanceTimersByTimeAsync(1500);
     await store.refresh();
     expect(store.getSnapshot().rates.download).toBeGreaterThan(30_000_000);
   });
