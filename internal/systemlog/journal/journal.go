@@ -89,7 +89,7 @@ func (r *Reader) ReadLogs(ctx context.Context, q systemlog.Query) (systemlog.Pag
 	}
 	lines := bufio.NewReaderSize(stream.Output, 64<<10)
 	page := systemlog.Page{Items: []systemlog.Entry{}}
-	var last systemlog.Entry
+	var first, last systemlog.Entry
 	scanned, exhausted, full := 0, false, false
 	for scanned < systemlog.ScanLimit {
 		line, err := readLine(lines)
@@ -109,6 +109,9 @@ func (r *Reader) ReadLogs(ctx context.Context, q systemlog.Query) (systemlog.Pag
 		entry, ok := parseEntry(line)
 		if !ok {
 			continue
+		}
+		if first.Cursor == "" {
+			first = entry
 		}
 		last = entry
 		if !q.Matches(entry) {
@@ -139,7 +142,11 @@ func (r *Reader) ReadLogs(ctx context.Context, q systemlog.Query) (systemlog.Pag
 	}
 	if q.After != "" {
 		page.Overflow = full
+		page.Latest = last.Cursor
 		return page, nil
+	}
+	if q.Before == "" {
+		page.Latest = first.Cursor
 	}
 	if !exhausted && last.Cursor != "" {
 		page.Next = last.Cursor

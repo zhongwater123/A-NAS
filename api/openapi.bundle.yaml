@@ -1745,7 +1745,7 @@ paths:
       operationId: listSystemLogs
       x-anas-posture: admin
       summary: Read A-NAS service logs from the systemd journal through the Host Agent, newest first
-      description: Administrators only. The Host Agent reads only the allowlisted A-NAS services (ADR 0020); levels, messages and fields of JSON log lines come from the line itself. A page stops after 20,000 scanned lines; next then continues from the last line scanned.
+      description: Administrators only. The Host Agent reads only the allowlisted A-NAS services (ADR 0020); levels, messages and fields of JSON log lines come from the line itself. A page stops after 20,000 scanned lines; next, or latest when following, then continues from the last line scanned.
       parameters:
         - name: service
           in: query
@@ -1784,7 +1784,7 @@ paths:
             type: string
         - name: after
           in: query
-          description: Only lines newer than this cursor, for following the log.
+          description: Only lines newer than this cursor, for following the log (the latest value of the previous page).
           schema:
             type: string
         - name: limit
@@ -13292,6 +13292,9 @@ components:
         overflow:
           type: boolean
           description: An after query found more new lines than one page holds.
+        latest:
+          type: string
+          description: 'Pass as after to follow the log: the newest line a read without before saw, or the last line an after read reached, whether it matched or not. Absent on before reads and when the read saw no line.'
         dataSource:
           $ref: '#/components/schemas/DataSource'
     WebSearchCategory:
