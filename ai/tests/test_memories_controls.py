@@ -146,6 +146,14 @@ class CheckerTest(unittest.TestCase):
         bad = mc.appearances({"eink": [story(ps)]}, c, by_key, DAY)
         self.assertEqual(bad, {("eink", "story"): 1, ("eink", "photo"): 1})
 
+    def test_the_audit_catches_other_libraries_and_photos_left_out_for_good(self):
+        ps = photos()
+        stranger = Photo(key="x1", library="M", taken_at=ps[0].taken_at)
+        by_key = {p.key: p for p in [*ps, stranger]}
+        shown = {"app": [dict(story(ps), picks=["p1", "p2", "x1"])]}
+        bad = mc.audit(shown, by_key, "L", {"p2": "S3 png"})
+        self.assertEqual(bad, {("app", "S3 png"): 1, ("app", "other library"): 1})
+
 
 class YearTest(unittest.TestCase):
     def test_a_year_through_all_surfaces_shows_nothing_the_controls_cover(self):
@@ -164,6 +172,11 @@ class YearTest(unittest.TestCase):
         controls = mc.inject(library, start)
         result = mc.simulate(library, dict(select.WEIGHTS), [], [], start, controls=controls)
         self.assertEqual(result["violations"], {})
+        rules = {"max_cos": 0.95, "scene_gap": 1.5, "shared_days": 7, "phash_bits": None, "burst": (15, 0.91)}
+        left_out, rest = library[0], library[1:]  # the filters take it out before the year starts
+        ruled = mc.simulate(rest, dict(select.WEIGHTS), [], [], start, controls=mc.inject(rest, start), rules=rules,
+                            never={left_out.key: "S7 blocked"})
+        self.assertEqual(ruled["violations"], {})
         self.assertGreater(result["surfaces"].get("app", 0), 0)
         self.assertGreater(result["surfaces"].get("push", 0), 0)
         self.assertLessEqual(result["surfaces"].get("push", 0), 2 * 53)
