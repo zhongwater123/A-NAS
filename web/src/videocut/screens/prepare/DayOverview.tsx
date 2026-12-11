@@ -213,12 +213,15 @@ function Thumb({
   const failed = file.readFailed;
   const unavailable = failed || file.missingOnResume;
   return (
-    <div className={styles.thumb} data-dimmed={dimmed || undefined} data-off={!file.selected || undefined}>
-      {!unavailable && (entry || frame) ? (
-        <Preview entry={entry} frame={frame} name={file.name} />
-      ) : (
-        <span className={styles.blank}>{file.name}</span>
-      )}
+    // Without a picture the card is a plain grey block, as the design draws
+    // it; the name stays in the tooltip and the checkbox's label.
+    <div
+      className={styles.thumb}
+      title={file.name}
+      data-dimmed={dimmed || undefined}
+      data-off={!file.selected || undefined}
+    >
+      {!unavailable && (entry || frame) ? <Preview entry={entry} frame={frame} /> : <span className={styles.blank} />}
       <input
         type="checkbox"
         className={styles.select}
@@ -264,12 +267,14 @@ function Thumb({
   );
 }
 
-// Preview shows the first frame, a grey block where the browser could not
-// decode one; hovered half a second, it plays the file from the start,
-// muted, looping, with a 2px line of how far it is; leaving stops it.
+// Preview shows the first frame: this tab's own, or the small image the NAS
+// kept (hasThumbnail) once the file is no longer here; a grey block where
+// there is neither or it does not load. Hovered half a second, it plays the
+// file from the start, muted, looping, with a 2px line of how far it is;
+// leaving stops it. Playing needs the file itself: without it the frame stays.
 // Chrome without an HEVC decoder still plays such a file with no picture
 // (videoWidth 0), so the line moves only once there is something to see.
-function Preview({ entry, frame, name }: { entry?: LocalEntry; frame?: string; name: string }) {
+function Preview({ entry, frame }: { entry?: LocalEntry; frame?: string }) {
   const player = usePreview("hover");
   const video = useRef<HTMLVideoElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -289,7 +294,7 @@ function Preview({ entry, frame, name }: { entry?: LocalEntry; frame?: string; n
     setPlaying(false);
     setShare(0);
   };
-  const blank = <span className={styles.blank}>{name}</span>;
+  const blank = <span className={styles.blank} />;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: hovering only previews; the frame stays as it was without it
     <span className={styles.preview} onMouseEnter={enter} onMouseLeave={leave}>
