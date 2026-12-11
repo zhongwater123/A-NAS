@@ -109,6 +109,19 @@ class TripsV3Test(unittest.TestCase):
         self.assertTrue(homes)
         self.assertTrue(all(not h.residence for h in homes))  # a regular place, not where they live
 
+    def test_a_regular_place_alone_still_leaves_the_stays(self):
+        lib = Library()
+        for day in range(0, 300, 2):
+            lib.add(day, None)
+        relative = offset(HOME, 200)
+        for day in (10, 11, 60, 61, 120, 121, 170):
+            lib.add(day, relative)
+        for day in (200, 201, 202):
+            lib.add(day, offset(HOME, 900), count=12)
+        found, homes = v3.library_trips(lib.photos, FakeIndex(), {}, group=lambda place: place.id)
+        self.assertTrue(homes and all(not h.residence for h in homes))
+        self.assertIn("stay", kinds(found))
+
     def test_a_library_of_one_journey_has_no_home_and_no_trip(self):
         lib = Library()
         for day in range(5):

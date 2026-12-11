@@ -350,8 +350,9 @@ def library_trips(photos, index, names=None, group=None, homes=None):
             home_countries.add(place.country)
     names = {} if names is None else names
     records = []
-    if not every_home:
-        # No home known: some days in one place, never called a trip.
+    if not any(h.given or h.residence for h in every_home):
+        # No home known (a regular place alone is not one: residences() gives nothing
+        # and every photo would be "unknown"): some days in one place, never called a trip.
         records += [_record("stay", run, located, index, [], names, group) for run in _located_runs(timed, located)
                     if len(run) >= STAY_MIN_PHOTOS and run[-1].taken_at.date() > run[0].taken_at.date()]
         return records, every_home
