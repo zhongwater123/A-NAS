@@ -1,10 +1,12 @@
 """What scripts/undeployed.sh lists: the 已部署 line counts as origin/main has it, whatever the work tree or REF."""
 
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from gitrepo import Repository
+from gitrepo import GIT, Repository
 
 SCRIPT = Path(__file__).with_name("undeployed.sh")
 CURRENT = "docs/status/CURRENT.md"
@@ -44,6 +46,53 @@ class UndeployedTest(unittest.TestCase):
 
     def test_an_older_work_tree_lists_the_merges_after_mains_deployment(self):
         self.assert_lists(self.repository.run(SCRIPT), "origin/main", "- #7 Feature title")
+
+    def merge(self, tip, message):
+        # Construct a merge with no checkout and pass even a long body on stdin.
+        return subprocess.run(
+            [GIT, "commit-tree", "HEAD^{tree}", "-p", tip, "-p", self.first],
+            cwd=self.repository.path, env=self.repository.environment,
+            input=message, text=True, check=True, capture_output=True,
+        ).stdout.strip()
+
+    def test_a_long_body_does_not_cut_off_the_merge_list(self):
+        merge = self.merge(
+            "origin/main", "Merge pull request #8 from owner/large\n\nLong PR title\n\n" + "more detail\n" * 24000,
+        )
+        self.assert_lists(self.repository.run(SCRIPT, merge), merge, "- #8 Long PR title", "- #7 Feature title")
+
+    def test_one_history_walk_keeps_merge_titles_and_fallbacks_in_order(self):
+        plain = self.merge("origin/main", "Manual merge 中文\n\nNot a PR title")
+        empty = self.merge(plain, "Merge pull request #9 from owner/empty")
+        title = r"  不折叠的标题：12% \ & * |  end"
+        titled = self.merge(empty, f"Merge pull request #10 from owner/child\n\n\n{title}\nsecond line\n")
+        self.assert_lists(
+            self.repository.run(SCRIPT, titled), titled,
+            f"- #10 {title}", "- #9 Merge pull request #9 from owner/empty",
+            f"- {self.short(plain)} Manual merge 中文", "- #7 Feature title",
+        )
+
+    def test_a_failed_walk_cannot_print_a_partial_report(self):
+        # The Git process can fail after it has already written some merges.
+        with tempfile.TemporaryDirectory() as directory:
+            shim = Path(directory) / "git"
+            shim.write_text(
+                """#!/bin/sh
+"$REAL_GIT" "$@" || exit $?
+for arg do
+    if [ "$arg" = --merges ]; then exit 67; fi
+done
+exit 0
+""",
+                encoding="utf-8",
+            )
+            shim.chmod(0o755)
+            env = self.repository.environment
+            ran = self.repository.run(
+                SCRIPT, environment={**env, "PATH": directory + os.pathsep + env["PATH"], "REAL_GIT": GIT},
+            )
+        self.assertEqual(ran.returncode, 67)
+        self.assertEqual(ran.stdout, "")
 
     def test_a_ref_older_than_the_deployment_lists_none(self):
         self.assert_lists(self.repository.run(SCRIPT, self.first), self.first)
