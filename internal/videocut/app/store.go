@@ -21,14 +21,15 @@ import (
 // Store is VideoCut's database. Every record names the member it
 // belongs to, and every read is for one member.
 type Store struct {
-	db      *db.DB
-	root    string
-	grants  Grants
-	media   Media
-	music   MusicAnalyzer
-	compute MusicComputer
-	now     func() time.Time
-	logger  *slog.Logger
+	uploadProgress venusUploadProgressBook
+	db             *db.DB
+	root           string
+	grants         Grants
+	media          Media
+	music          MusicAnalyzer
+	compute        MusicComputer
+	now            func() time.Time
+	logger         *slog.Logger
 	// songs serialises the song copies: a copy arriving and the copies
 	// no row names any more being removed.
 	songs sync.Mutex

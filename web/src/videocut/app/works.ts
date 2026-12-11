@@ -2,7 +2,7 @@
 // every few seconds while the window shows (shown.ts) and stopped while it
 // is minimized. A project's state decides its page (lib/pages.ts).
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect } from "react";
+import { createContext, useCallback, useContext } from "react";
 
 import { APIError } from "../../api/client";
 import { errorCodeText } from "../../api/errorMessages";
@@ -90,18 +90,11 @@ export const limitText = (error: unknown) =>
 export function useWork(workId: string) {
   const interval = useInterval();
   const client = useQueryClient();
-  const query = useQuery({
+  return useQuery({
     queryKey: keys.work(workId),
     queryFn: ({ signal }) => getProject(workId, signal).then((work) => withPending(client, work)),
     refetchInterval: (query) => (isGone(query.state.error) ? false : interval),
   });
-  // A project read as uploading is uploaded from this tab when it has the
-  // files, even if the answer that started it never came here (#719).
-  const work = query.data;
-  useEffect(() => {
-    if (work?.state === "uploading") venusUpload.ensure(work);
-  }, [work]);
-  return query;
 }
 
 /** Deleting a project (M1-2); the list reads again after. */

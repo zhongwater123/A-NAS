@@ -134,10 +134,17 @@ function Bar({
 // runs late by half), then what happens next and to keep the page open.
 // While the project waits its turn the whole line says so instead (PRD A.2
 // 生成排队). Without an estimate yet, the rest of the line stands alone.
-// An interrupted upload is not said here: the shell opens the prepare page,
-// which says it (docs/specs/venus.md#作品状态机, the user's decision of 12-06).
+// A tab with its files can stay here and resume an interrupted upload on
+// its own. While another work occupies the slot, say why it is waiting.
 function Estimate({ work }: { work: Project }) {
   if (work.state === "queued") return <p className={styles.estimate}>{messages.queued}</p>;
+  if (work.state === "upload_interrupted" && work.uploadBlocked && work.progress.uploaded < work.progress.files) {
+    return (
+      <p className={styles.estimate} role="status">
+        {messages.uploadBusy}
+      </p>
+    );
+  }
   const { slow, remainingSeconds, stage } = work.progress;
   const estimate = slow
     ? messages.slow

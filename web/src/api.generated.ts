@@ -3024,7 +3024,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 报到 (docs/specs/venus.md#网页报到), every 30 seconds. While importing, or pending with files not read yet, the page reports only while its reading queue still has a file of the project: after a reload it has none and does not. While uploading, the desktop's upload of the project reports while a selected file has not been given to the project yet (POST .../assets), closed VideoCut window or not; the upload's own progress is not a report. Making the project, POST .../files, .../generate, .../resume, .../retry and .../assets count as one too. Two minutes without: an importing project is dropped; a pending one loses the files not read yet, and keeps the rest, its selection and settings; an uploading one becomes upload_interrupted. A report changes no state. */
+        /** @description 报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread files. After two minutes without one an importing project is dropped, or a pending one loses just its unread files. During upload the desktop reports the active attempt every 15 seconds until the selected files are given to the project. A reload or tab close may send leaving for that attempt to immediately mark it upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients. */
         post: operations["reportVideoCutProject"];
         delete?: never;
         options?: never;
@@ -3041,7 +3041,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project (200). */
+        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project while its upload attempt is still current (200), without a new planning grant. An old key never adopts a later attempt. */
         post: operations["generateVideoCutFilm"];
         delete?: never;
         options?: never;
@@ -3060,7 +3060,7 @@ export interface paths {
         put?: never;
         /**
          * Go on uploading an upload_interrupted project; it is uploading again. Other states are project_state (409)
-         * @description Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was.
+         * @description Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was. A replay of an already admitted request can be recovered without a new grant. If the request includes a file selection, it is applied atomically with resume. It must account for every still outstanding selected file, and at least one selected original must be available locally or already uploaded (nothing_selected, 422). Without a body the previous selection is kept.
          */
         post: operations["resumeVideoCutUpload"];
         delete?: never;
@@ -9805,6 +9805,8 @@ export interface components {
             assetId?: string;
             /** @enum {string} */
             analysis: "none" | "running" | "done" | "skipped";
+            /** @description 未找到: skipped because the original file was unavailable on resume. Its earlier read succeeded. */
+            missingOnResume?: boolean;
         };
         VideoCutProject: {
             id: string;
@@ -9827,6 +9829,10 @@ export interface components {
             exportFailure?: components["schemas"]["VideoCutExportFailure"];
             /** @description Only while exporting. */
             exportProgress?: components["schemas"]["VideoCutExportProgress"];
+            /** @description Another project on this NAS holds the upload slot. Present as true while pending or upload_interrupted and the slot is occupied. Work with no files left to upload can start generation without the slot. */
+            uploadBlocked?: boolean;
+            /** @description While uploading or upload_interrupted, identifies the latest acquisition of the upload slot. Use it for upload heartbeats and to notify the server that this attempt's browser left. */
+            uploadAttempt?: number;
             /** @description {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the project's descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made. */
             tag?: string;
             film?: components["schemas"]["VideoCutFilm"];
@@ -9874,6 +9880,16 @@ export interface components {
             energyStep?: number;
             /** @description The song's beats from from to to, in seconds into the film (not the song), ascending: the ticks over the shot track (M6-2). */
             beats?: number[];
+        };
+        VideoCutResumeFiles: {
+            /** @description The interrupted attempt from the project, or zero if absent. */
+            uploadAttempt: number;
+            /** @description Selected files awaiting upload whose original browser files are available. */
+            availableFileIds: string[];
+            /** @description Other selected files awaiting upload. Files already handed in are kept even if listed here. */
+            missingFileIds: string[];
+            /** @description Newly selected files whose metadata the browser read successfully. */
+            additionalFiles?: components["schemas"]["VideoCutLocalFile"][];
         };
         VideoCutProjectAsset: {
             assetId: string;
@@ -10644,6 +10660,7 @@ export type VideoCutProject = components['schemas']['VideoCutProject'];
 export type VideoCutSlotSpan = components['schemas']['VideoCutSlotSpan'];
 export type VideoCutPart = components['schemas']['VideoCutPart'];
 export type VideoCutSongStructure = components['schemas']['VideoCutSongStructure'];
+export type VideoCutResumeFiles = components['schemas']['VideoCutResumeFiles'];
 export type VideoCutProjectAsset = components['schemas']['VideoCutProjectAsset'];
 export type VideoCutProjectAssets = components['schemas']['VideoCutProjectAssets'];
 export type VideoCutShot = components['schemas']['VideoCutShot'];
@@ -16787,7 +16804,12 @@ export interface operations {
     };
     reportVideoCutProject: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The current upload attempt from the project response. Required for leaving. */
+                uploadAttempt?: number;
+                /** @description Interrupt this upload attempt when the browser leaves the page. */
+                leaving?: boolean;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -16796,7 +16818,18 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Optional progress of a numbered upload. Old clients may omit the body. */
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: int64
+                     * @description Cumulative bytes acknowledged by tus for uploads this project waits for.
+                     */
+                    sent?: number;
+                };
+            };
+        };
         responses: {
             /** @description Noted */
             204: {
@@ -16805,7 +16838,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
         };
     };
     generateVideoCutFilm: {
@@ -16846,7 +16881,14 @@ export interface operations {
     };
     resumeVideoCutUpload: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Repeat the key and the same input of a resume whose response was lost to recover the same attempt without renewing it. */
+                requestKey?: string;
+                /** @description The attempt to resume for a bodyless browser request. If the request has not been admitted, a different attempt is project_state (409). */
+                uploadAttempt?: number;
+                /** @description Acknowledged bytes for automatic resume, with uploadAttempt. While files are pending after a stall, automatic resume returns upload_stalled (409) until the count increases or the project receives a new video. */
+                sent?: number;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -16855,7 +16897,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["VideoCutResumeFiles"];
+            };
+        };
         responses: {
             /** @description The project */
             200: {
@@ -16866,9 +16912,12 @@ export interface operations {
                     "application/json": components["schemas"]["VideoCutProject"];
                 };
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };

@@ -51,6 +51,12 @@ export interface UploadTarget extends TransferLocation {
 export interface UploadDestination {
   endpoint: string;
   metadata: Record<string, string>;
+  /** An app-specific scope for finding its resumable uploads after reload. */
+  resumeKey?: string;
+  /** Keep the saved tus address until the app finishes processing the bytes. */
+  retainResumeUntilProcessed?: boolean;
+  /** Let the app hold a queued upload until it reacquires its server slot. */
+  mayStart?: () => boolean;
 }
 
 export interface LocalUpload {
@@ -65,11 +71,16 @@ export interface LocalUpload {
   conflict: ConflictPolicy;
   phase: UploadPhase;
   transferred: number;
+  /** Cumulative bytes acknowledged by the tus server for this task. */
+  confirmed?: number;
+  confirmedAt?: { url: string; offset: number };
   speed: number;
   transferId?: string;
   error?: TransferFailure;
   hold?: Hold;
   savedName?: string;
+  /** Clear this completed upload's saved address after downstream processing. */
+  forgetResume?: () => Promise<void>;
   replaced?: boolean;
   // restarted is set when the NAS lost the upload and it began again;
   // superseded holds the transfers it replaced, which belong to it.
@@ -451,6 +462,19 @@ export class TransferStore {
     this.schedule();
   }
 
+  // Detach this browser's entry while preserving the destination's bytes.
+  detach(key: string) {
+    const upload = this.find(key);
+    if (!upload?.target.destination || !unfinishedPhases.concat("failed").includes(upload.phase)) return;
+    this.stop(key);
+    this.redos.delete(key);
+    this.sent.delete(key);
+    this.meters.items.delete(key);
+    this.set({ uploads: this.snapshot.uploads.filter((item) => item.key !== key) });
+    this.pruneBatches();
+    this.schedule();
+  }
+
   // settled resolves once an upload has completed, failed, been canceled or
   // skipped, or is gone; a retry makes it unsettled again.
   settled(key: string): Promise<LocalUpload | undefined> {
@@ -710,9 +734,13 @@ export class TransferStore {
     if (this.snapshot.holds.length || !this.userID) return;
     const active = this.snapshot.uploads.filter((upload) => upload.phase === "running").length;
     const ready = this.snapshot.uploads
-      .filter((upload) => upload.phase === "queued")
+      .filter((upload) => upload.phase === "queued" && upload.target.destination?.mayStart?.() !== false)
       .slice(0, Math.max(0, parallelUploads - active));
     for (const upload of ready) this.start(upload);
+  }
+
+  reconsiderQueue() {
+    this.schedule();
   }
 
   private start(task: LocalUpload) {
@@ -724,6 +752,26 @@ export class TransferStore {
     // reports a lost upload instead of quietly starting a second one.
     const resuming = Boolean(task.transferId);
     const destination = task.target.destination;
+    const fingerprint =
+      destination?.resumeKey &&
+      JSON.stringify([
+        this.userID,
+        destination.endpoint,
+        destination.metadata,
+        destination.resumeKey,
+        task.file.name,
+        task.file.size,
+        task.file.lastModified,
+      ]);
+    const live = () => this.running.get(task.key) === upload;
+    const checkAdmission = () => {
+      if (!live()) throw new Error("upload was stopped");
+      if (destination?.mayStart?.() !== false) return;
+      this.stop(task.key);
+      this.update(task.key, { phase: "queued", speed: 0 });
+      this.schedule();
+      throw new Error("upload waiting for its destination");
+    };
     const upload: Upload = new Upload(task.file, {
       endpoint: resuming ? null : (destination?.endpoint ?? uploadEndpoint),
       uploadUrl: !resuming
@@ -733,7 +781,9 @@ export class TransferStore {
           : uploadURL(task.transferId!),
       chunkSize,
       retryDelays,
-      storeFingerprintForResuming: false,
+      storeFingerprintForResuming: Boolean(destination?.resumeKey),
+      removeFingerprintOnSuccess: !destination?.retainResumeUntilProcessed,
+      ...(fingerprint && { fingerprint: async () => fingerprint }),
       metadata: destination
         ? { filename: task.name, lastModified: String(task.file.lastModified || 0), ...destination.metadata }
         : {
@@ -749,20 +799,85 @@ export class TransferStore {
       // the upload is the write a VNAS step may have to ask the member about
       // (a conflict answered with 替换); its parts follow from it.
       onBeforeRequest: async (request) => {
+        checkAdmission();
         for (const [name, value] of Object.entries(csrfHeader(request.getMethod()))) request.setHeader(name, value);
-        if (request.getMethod() === "POST") await passWriteGate("POST", request.getURL());
+        if (request.getMethod() === "POST") {
+          await passWriteGate("POST", request.getURL());
+          checkAdmission();
+        }
       },
       onUploadUrlAvailable: () => {
+        if (!live()) return;
         const id = upload.url ? decodeURIComponent(upload.url.slice(upload.url.lastIndexOf("/") + 1)) : "";
         if (id && id !== this.find(task.key)?.transferId) this.update(task.key, { transferId: id });
       },
-      onProgress: (sent) => this.progress(task.key, sent),
+      onProgress: (sent) => {
+        if (live()) this.progress(task.key, sent);
+      },
+      onAfterResponse: (request, response) => {
+        const offset = response.getHeader("Upload-Offset");
+        if (!live() || response.getStatus() < 200 || response.getStatus() >= 300 || !offset || !/^\d+$/.test(offset))
+          return;
+        const address = request.getMethod() === "POST" ? response.getHeader("Location") : request.getURL();
+        if (!address) return;
+        const url = new URL(address, new URL(request.getURL(), window.location.href)).href;
+        const received = Number(offset);
+        const current = this.find(task.key);
+        if (!current || !Number.isSafeInteger(received) || received > current.size) return;
+        const before = current.confirmedAt?.url === url ? current.confirmedAt.offset : 0;
+        if (received > before || current.confirmedAt?.url !== url) {
+          this.update(task.key, {
+            confirmed: (current.confirmed ?? 0) + Math.max(0, received - before),
+            confirmedAt: { url, offset: Math.max(before, received) },
+          });
+        }
+      },
       onShouldRetry: (error) => retryable(classifyUploadError(error)),
-      onError: (error) => this.failed(task.key, error),
-      onSuccess: () => this.succeeded(task.key),
+      onError: (error) => {
+        if (live()) this.failed(task.key, error);
+      },
+      onSuccess: () => {
+        if (!live()) return;
+        const address = upload.url;
+        const forgetResume =
+          fingerprint && destination?.retainResumeUntilProcessed && address
+            ? async () => {
+                const id = savedUploadID(destination.endpoint, address);
+                const saved = await upload.findPreviousUploads();
+                for (const entry of saved) {
+                  if (id && savedUploadID(destination.endpoint, entry.uploadUrl) === id)
+                    await upload.options.urlStorage?.removeUpload(entry.urlStorageKey);
+                }
+              }
+            : undefined;
+        this.succeeded(task.key, forgetResume);
+      },
     });
     this.running.set(task.key, upload);
-    upload.start();
+    if (!destination?.resumeKey || resuming || task.restarted) {
+      upload.start();
+      return;
+    }
+    const start = () => {
+      if (live()) upload.start();
+    };
+    void upload
+      .findPreviousUploads()
+      .then((previous) => {
+        if (!live()) return;
+        for (const entry of previous.toReversed()) {
+          const id = savedUploadID(destination.endpoint, entry.uploadUrl);
+          if (!id) continue;
+          // A restored HEAD must never cause tus-js-client to create a new
+          // upload on its own. The queue only restarts when the URL is gone.
+          upload.options.endpoint = null;
+          upload.resumeFromPreviousUpload(entry);
+          this.update(task.key, { transferId: id });
+          break;
+        }
+        start();
+      })
+      .catch(start);
   }
 
   private progress(key: string, sent: number) {
@@ -885,14 +1000,14 @@ export class TransferStore {
     }
   }
 
-  private succeeded(key: string) {
+  private succeeded(key: string, forgetResume?: LocalUpload["forgetResume"]) {
     this.running.delete(key);
     const upload = this.find(key);
     if (!upload) return;
     // The last part may finish without a progress report.
     this.count(key, upload.batch, upload.size);
     this.meters.items.delete(key);
-    this.update(key, { phase: "completed", transferred: upload.size, speed: 0, finishedAt: Date.now() });
+    this.update(key, { phase: "completed", transferred: upload.size, speed: 0, finishedAt: Date.now(), forgetResume });
     for (const listener of this.uploadedListeners) listener(upload.target);
     const listed = listedId(upload);
     if (listed) {
@@ -1103,6 +1218,20 @@ const listedId = (upload: LocalUpload) => (upload.target.destination ? undefined
 
 const uploadAddress = (destination: UploadDestination, id: string) =>
   `${destination.endpoint}/${encodeURIComponent(id)}`;
+
+const savedUploadID = (endpoint: string, address: string | null) => {
+  if (!address) return undefined;
+  try {
+    const url = new URL(address, window.location.origin);
+    const base = `${endpoint}/`;
+    if (url.origin !== window.location.origin || !url.pathname.startsWith(base) || url.search || url.hash)
+      return undefined;
+    const id = decodeURIComponent(url.pathname.slice(base.length));
+    return id && !/[\\/]/.test(id) && id !== "." && id !== ".." ? id : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 // terminate cancels an upload at another destination by tus termination,
 // as tus-js-client sends it; one that cannot be reached expires there on
