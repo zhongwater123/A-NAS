@@ -1042,6 +1042,7 @@ class LlamaReader:
         path = self._start(run)
         text, tokens, finish, refused, failed = [], [], None, None, None
         prompt_tokens = 0
+        transport_error = None
         connection = UnixHTTPConnection(path, OCR_SILENCE_SECONDS)
         try:
             connection.connect()
@@ -1077,9 +1078,8 @@ class LlamaReader:
                     if len(text) >= 400 and len(text) % 50 == 0 and looping("".join(text)):
                         finish = "repetition"
                         break  # closing the connection makes llama-server stop generating
-        except (OSError, http.client.HTTPException):
-            if not run.terminate:
-                raise
+        except (OSError, http.client.HTTPException) as error:
+            transport_error = error
         finally:
             connection.close()
         if run.terminate:
@@ -1091,6 +1091,11 @@ class LlamaReader:
                 # at once; it keeps nothing, and the next reading starts it.
                 self.release(kill=True)
             raise Cancelled()
+        if transport_error is not None:
+            # As with a failed response, do not reuse the broken child.
+            # The caller already owns retry policy for the failed reading.
+            self.release()
+            raise transport_error
         if refused is not None:
             # The server checks the request; one it refuses fails again.
             raise InvalidInput(refused)
