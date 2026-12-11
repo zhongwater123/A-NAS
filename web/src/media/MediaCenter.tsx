@@ -84,6 +84,8 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
   const [libraries, setLibraries] = useState<MediaLibrary[]>();
   const [processing, setProcessing] = useState(true);
   const [home, setHome] = useState<Home>();
+  const [homeFailure, setHomeFailure] = useState("");
+  const [homeRetry, setHomeRetry] = useState(0);
   const [failure, setFailure] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [query, setQuery] = useState("");
@@ -221,19 +223,19 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
 
   useEffect(() => {
     if (place.kind !== "home") return;
-    let live = true;
-    getHome().then(
+    const request = new AbortController();
+    getHome(request.signal).then(
       (value) => {
-        if (live) setHome(value);
+        if (request.signal.aborted) return;
+        setHome(value);
+        setHomeFailure("");
       },
       (caught) => {
-        if (live) onError(messageOf(caught));
+        if (!request.signal.aborted) setHomeFailure(messageOf(caught));
       },
     );
-    return () => {
-      live = false;
-    };
-  }, [place.kind, refreshKey, onError]);
+    return () => request.abort();
+  }, [place.kind, refreshKey, homeRetry]);
 
   const closePlayer = () => {
     setPlay(undefined);
@@ -358,21 +360,45 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
   let page;
   switch (place.kind) {
     case "home":
-      page = !home ? (
-        <Loading />
-      ) : (
-        <HomePage
-          home={home}
-          canCreate={canCreate}
-          onLibraries={() => navigate({ kind: "libraries" }, false)}
-          onCreateLibrary={() => void openLibraryDialog()}
-          onUpload={uploadTargets(libraries ?? [], "all").length ? () => openUpload("all") : undefined}
-          onCategory={(category) => {
-            if (category === "favorites") navigate({ kind: "favorites" }, false);
-            else if (category === "history") navigate({ kind: "history" }, false);
-            else navigate({ kind: "category", category }, false);
-          }}
-        />
+      page = (
+        <>
+          {homeFailure && (
+            <div className={`${styles.mcPage} ${styles.mcHomeNotice}`}>
+              <div className={styles.mcNote}>
+                <CircleAlert aria-hidden="true" />
+                <span role="alert">
+                  {home ? "影视首页刷新失败，以下是上次的内容" : "影视首页读取失败"}。{homeFailure}
+                </span>
+                <button
+                  type="button"
+                  className={`${styles.mcGlass} ${styles.small}`}
+                  onClick={() => {
+                    setHomeFailure("");
+                    setHomeRetry((attempt) => attempt + 1);
+                  }}
+                >
+                  重试
+                </button>
+              </div>
+            </div>
+          )}
+          {home ? (
+            <HomePage
+              home={home}
+              canCreate={canCreate}
+              onLibraries={() => navigate({ kind: "libraries" }, false)}
+              onCreateLibrary={() => void openLibraryDialog()}
+              onUpload={uploadTargets(libraries ?? [], "all").length ? () => openUpload("all") : undefined}
+              onCategory={(category) => {
+                if (category === "favorites") navigate({ kind: "favorites" }, false);
+                else if (category === "history") navigate({ kind: "history" }, false);
+                else navigate({ kind: "category", category }, false);
+              }}
+            />
+          ) : (
+            !homeFailure && <Loading />
+          )}
+        </>
       );
       break;
     case "history":

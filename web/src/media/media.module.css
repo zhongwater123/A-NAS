@@ -1144,6 +1144,10 @@
   min-height: 100%;
   padding: 70px clamp(20px, 4cqw, 40px) 40px;
 }
+.mc-page.mc-home-notice {
+  min-height: 0;
+  padding-bottom: 0;
+}
 .mc-page-header {
   display: flex;
   flex-wrap: wrap;
