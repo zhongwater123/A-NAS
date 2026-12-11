@@ -33,3 +33,10 @@ export function toldList(storageKey: string) {
     },
   };
 }
+
+// workTold is what this device has told of a work (app/events.ts,
+// screens/cut/Making.tsx). A finished export is told by its film's
+// exportedAt (exportedKey), also when 导出 answers with the film there is
+// and downloads it itself (useExport).
+export const workTold = toldList("videocut-told");
+export const exportedKey = (workId: string, exportedAt: string) => `exported:${workId}:${exportedAt}`;

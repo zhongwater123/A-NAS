@@ -226,6 +226,7 @@ interface Opening {
   shown: number; // milliseconds shown in all
   lastOp: number; // when the last shot operation was made, or the page opened
   exportFrom: number | undefined; // when the export now running was started
+  doneAt: string | undefined; // the film 导出 last answered with, kept done (useExport)
   groups: Group[]; // the search results shown, oldest first
   untaken: boolean; // results were shown and none taken since
   rewrites: number; // sentences sent since, with none taken
@@ -328,6 +329,7 @@ function open(workId: string, state: Project["state"]): () => void {
     shown: 0,
     lastOp: now,
     exportFrom: undefined,
+    doneAt: undefined,
     groups: [],
     untaken: false,
     rewrites: 0,
@@ -389,14 +391,15 @@ export function useTracking(work: Project) {
   }, [id]);
 
   // An export is done when the film's exportedAt is new, and failed when its
-  // exportFailure is (as app/events.ts tells them).
+  // exportFailure is (as app/events.ts tells them). A film 导出 answered
+  // with, new to the page, was kept done already (useExport).
   const before = useRef<Project | undefined>(undefined);
   useEffect(() => {
     const last = before.current?.id === work.id ? before.current : undefined;
     before.current = work;
     if (!last) return;
     const exportedAt = work.film?.exportedAt;
-    if (exportedAt && exportedAt !== last.film?.exportedAt)
+    if (exportedAt && exportedAt !== last.film?.exportedAt && exportedAt !== openings.get(work.id)?.doneAt)
       exportEnded(work.id, "export.done", { bytes: work.film?.size });
     const failed = work.exportFailure;
     if (failed && failed.at !== last.exportFailure?.at) {
@@ -482,22 +485,31 @@ export function trackPick(workId: string, messageId: string, beat: string, slot:
 }
 
 /**
- * exportStarted keeps an export started (M9-1). Which of the work's exports
- * it is the page cannot tell (it counts the work's exports, not this
- * opening's): the server counts it as it exports the events, from all the
- * work's events kept then (the user's decisions 32 and 33 of 12-05).
+ * exportStarted keeps an export started (M9-1). The server numbers the work's
+ * exports in the CSV, skipping starts marked reused (12-11).
  */
-export function exportStarted(workId: string) {
+export function exportStarted(workId: string, data: Record<string, unknown> = {}) {
   const opening = openings.get(workId);
   if (!opening) return;
   opening.exportFrom = Date.now();
-  track(workId, "export.start");
+  track(workId, "export.start", data);
 }
 
-/** exportEnded keeps an export done or failed: with its seconds when this opening started it. */
-export function exportEnded(workId: string, name: "export.done" | "export.fail", data: Record<string, unknown>) {
+/**
+ * exportEnded keeps an export done or failed: with its seconds when this
+ * opening started it. answered, for a done one, is the exportedAt of the
+ * film 导出 answered with (useExport): useTracking keeps no second done for
+ * it when the page reads it.
+ */
+export function exportEnded(
+  workId: string,
+  name: "export.done" | "export.fail",
+  data: Record<string, unknown>,
+  answered?: string,
+) {
   const opening = openings.get(workId);
   if (!opening) return;
+  if (answered !== undefined) opening.doneAt = answered;
   const from = opening.exportFrom;
   opening.exportFrom = undefined;
   track(workId, name, { ...data, ...(from !== undefined && { seconds: seconds(Date.now() - from) }) });

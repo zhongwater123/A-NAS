@@ -52,6 +52,9 @@ type Workers struct {
 	Media                      Media
 	MusicSocket, ComputeSocket string
 	PlanAnswers                string
+	// Release names the product release the Workers ship in: a film another
+	// release rendered is rendered again (app.Options.Release).
+	Release string
 }
 
 // options are the store's options with w: Run and Local open the store
@@ -59,7 +62,7 @@ type Workers struct {
 func (w Workers) options(grants Grants, markers app.Markers, logger *slog.Logger) app.Options {
 	editing, _ := w.Media.(app.Editing)
 	options := app.Options{Grants: grants, Media: w.Media, Editing: editing, WindowSearch: WindowSearchOf(grants),
-		Markers: markers, Logger: logger}
+		Markers: markers, Logger: logger, Release: w.Release}
 	if w.MusicSocket != "" {
 		options.Music = external.MusicWorker{Socket: w.MusicSocket}
 	}

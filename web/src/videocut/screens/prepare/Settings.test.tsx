@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, server } from "../../../test/server";
 import { localImport } from "../../app/localImport";
 import { venusUpload } from "../../app/venusUpload";
-import { VenusFake } from "../../mocks/fake";
+import { CUSTOM_STYLE, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { VideoCutPanel } from "../../VideoCutPanel";
 
@@ -156,7 +156,17 @@ describe("生成设置", () => {
     await userEvent.click(within(music).getByRole("button", { name: "试听 我的歌" }));
     expect(audio.src).toContain(`/api/v1/videocut/projects/${encodeURIComponent(workId)}/song/audio`);
     expect(audio.currentTime).toBe(0);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // The unanalysed song keeps playing past the highlight cut (用户 12-11).
+      fireEvent.playing(audio);
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
+      expect(within(music).getByRole("button", { name: "停止 我的歌" })).toHaveTextContent("■");
+    } finally {
+      vi.useRealTimers();
+    }
     await userEvent.click(within(music).getByRole("button", { name: "停止 我的歌" }));
+    expect(within(music).getByRole("button", { name: "试听 我的歌" })).toHaveTextContent("▶");
     // Analysed, 试听 plays its highlight.
     fake.songReady(workId);
     await waitFor(() => expect(within(music).queryByText("分析节拍中")).toBeNull());
@@ -173,11 +183,10 @@ describe("生成设置", () => {
     await waitFor(() => expect(fake.project(workId).settings.song?.id).toBe("builtin:summer"));
   });
 
-  it("stops an imported song heard while its row goes, as when it is found unusable (交叉评审 #1076)", async () => {
+  it("stops and clears an imported song when its row goes (交叉评审 #1076)", async () => {
+    const song = { source: "imported", id: "song:我的歌.mp3", title: "我的歌" } as const;
+    fake.chooseSong(workId, song);
     const music = await open();
-    await within(music).findAllByRole("radio");
-    picked.files = [new File(["x"], "我的歌.mp3")];
-    await userEvent.click(within(music).getByRole("button", { name: "导入音乐" }));
     await userEvent.click(await within(music).findByRole("button", { name: "试听 我的歌" }));
     expect(within(music).getByText("试听中")).toBeInTheDocument();
     const paused = vi.mocked(HTMLMediaElement.prototype.pause).mock.calls.length;
@@ -185,6 +194,9 @@ describe("生成设置", () => {
     await waitFor(() => expect(within(music).queryByText("我的歌")).toBeNull());
     expect(vi.mocked(HTMLMediaElement.prototype.pause).mock.calls.length).toBeGreaterThan(paused);
     expect(within(music).queryByText("试听中")).toBeNull();
+    // The server returns the same row again (交叉评审 #1076).
+    fake.chooseSong(workId, song);
+    expect(await within(music).findByRole("button", { name: "试听 我的歌" })).toBeInTheDocument();
   });
 
   // #952 P2-2: the server's refusal in the words of PRD A.3.
@@ -289,6 +301,15 @@ describe("生成设置", () => {
     const music = await open();
     expect(await within(music).findByText("成片长度·主歌 + 副歌·约0:30")).toBeInTheDocument();
     expect(within(music).queryByRole("radiogroup")).toBeNull();
+  });
+
+  it("shows the catalog default for a saved 自定义 style (交叉评审 #1076)", async () => {
+    const saved = { style: CUSTOM_STYLE, styleText: "多用夕阳镜头" };
+    fake.settings(workId, saved);
+    await open();
+    const style = screen.getByRole("radiogroup", { name: "剪辑风格" });
+    expect(await within(style).findByRole("radio", { name: "智能推荐" })).toHaveAttribute("aria-checked", "true");
+    expect(fake.project(workId).settings).toMatchObject(saved);
   });
 
   it("saves the style while a song uploads, and 开始生成 waits for the song (M4-1, M4-5)", async () => {

@@ -26,11 +26,12 @@ const HIGHLIGHT_SECONDS = 15;
 // How a row is being listened to (M4-1, A.1): 试听 plays the 15-second
 // highlight and offers 听整首; once it is over only 听整首 stays; 听整首
 // plays the whole song, 播放中, with 停止. Another row puts this one back.
-type Listening = { id: string; mode: "highlight" | "heard" | "whole" };
+// Before analysis, 试听 plays from the start until stopped or ended (用户 12-11).
+type Listening = { id: string; mode: "highlight" | "heard" | "whole" | "fromStart" };
 
 // Listenable is a row's song to listen to: a song of the catalog, or the
 // project's imported one, whose highlight follows the same rule (M4-1).
-type Listenable = { id: string; url: string; highlightStart: number };
+type Listenable = { id: string; url: string; highlightStart?: number };
 
 const ofCatalog = (song: Song): Listenable => ({
   id: song.id,
@@ -56,11 +57,12 @@ function useListen(imported?: string) {
   // plays, not from the click, so a slow load does not cut it short.
   const waiting = useRef<string>(undefined);
   // Each start's turn: a song that cannot be played, as when its file is
-  // gone, puts its row back, unless another start came since.
+  // gone, puts its row back, unless it was stopped or another start came since.
   const turn = useRef(0);
   const [listening, setListening] = useState<Listening>();
   useEffect(() => () => clearTimeout(timer.current), []);
   const stop = () => {
+    turn.current += 1;
     clearTimeout(timer.current);
     waiting.current = undefined;
     player.stop();
@@ -68,22 +70,29 @@ function useListen(imported?: string) {
   };
   // An imported song's row that goes while it plays, as when the song is
   // found unusable or another is imported, stops the sound: no row is left
-  // to stop it (交叉评审 #1076). What it was listening to names no row now,
-  // so no row shows it.
+  // to stop it (交叉评审 #1076).
   const rowGone = useEffectEvent(() => {
     if (!listening?.id.startsWith(IMPORTED_ROW) || listening.id === imported) return;
-    clearTimeout(timer.current);
-    waiting.current = undefined;
-    player.stop();
+    stop();
   });
-  useEffect(() => rowGone(), [imported]);
-  const start = (song: Listenable, mode: "highlight" | "whole") => {
+  // Deferred: stop sets state, which an effect may not do as it runs
+  // (react-hooks set-state-in-effect, 交叉评审 #1076).
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (active) rowGone();
+    });
+    return () => {
+      active = false;
+    };
+  }, [imported]);
+  const start = (song: Listenable, mode: "highlight" | "whole" | "fromStart") => {
     const element = audio.current;
     if (!element) return;
     clearTimeout(timer.current);
     waiting.current = mode === "highlight" ? song.id : undefined;
     element.src = song.url;
-    element.currentTime = mode === "whole" ? 0 : song.highlightStart;
+    element.currentTime = mode === "highlight" ? (song.highlightStart ?? 0) : 0;
     const mine = ++turn.current;
     void player.play(element).then((played) => {
       if (!played && turn.current === mine) stop();
@@ -99,14 +108,19 @@ function useListen(imported?: string) {
       setListening({ id, mode: "heard" });
     }, HIGHLIGHT_SECONDS * 1000);
   };
-  // 试听 again while its highlight plays stops it.
-  const highlight = (song: Listenable) =>
-    listening?.id === song.id && listening.mode === "highlight" ? stop() : start(song, "highlight");
+  // 试听 again while it plays stops it.
+  const preview = (song: Listenable) => {
+    if (listening?.id === song.id && (listening.mode === "highlight" || listening.mode === "fromStart")) {
+      stop();
+      return;
+    }
+    start(song, song.highlightStart === undefined ? "fromStart" : "highlight");
+  };
   const whole = (song: Listenable) => start(song, "whole");
   const of = (song: Listenable) => (listening?.id === song.id ? listening.mode : undefined);
   // An error, while loading or later, puts the row back too.
   const element = <audio ref={audio} onPlaying={playing} onEnded={stop} onError={stop} hidden />;
-  return { highlight, whole, stop, of, element };
+  return { preview, whole, stop, of, element };
 }
 
 /**
@@ -222,7 +236,7 @@ export function MusicPicker({ work }: { work: Project }) {
           <SongRow
             // Heard as soon as it is imported (用户 12-11): from its start
             // while it is analysed, from its highlight once allin1 finds it.
-            song={{ id: importedRow ?? "", url: projectSongURL(work.id), highlightStart: song.highlightStart ?? 0 }}
+            song={{ id: importedRow ?? "", url: projectSongURL(work.id), highlightStart: song.highlightStart }}
             title={song.title}
             tag={messages.importedSong}
             note={
@@ -283,15 +297,16 @@ function SongRow({
   onChoose?: () => void;
 }) {
   const mode = listen.of(song);
+  const previewing = mode === "highlight" || mode === "fromStart";
   return (
     <div className={styles.song} data-chosen={chosen || undefined}>
       <button
         type="button"
         className={styles.listen}
-        aria-label={mode === "highlight" ? messages.stopListening(title) : messages.listen(title)}
-        onClick={() => listen.highlight(song)}
+        aria-label={previewing ? messages.stopListening(title) : messages.listen(title)}
+        onClick={() => listen.preview(song)}
       >
-        {mode === "highlight" ? "■" : "▶"}
+        {previewing ? "■" : "▶"}
       </button>
       <button
         type="button"
@@ -306,7 +321,7 @@ function SongRow({
       <span className={styles.tag}>{tag}</span>
       <span className={styles.listening}>
         {note && <span className={styles.muted}>{note}</span>}
-        {mode === "highlight" && <span className={styles.muted}>{messages.listening}</span>}
+        {previewing && <span className={styles.muted}>{messages.listening}</span>}
         {mode === "whole" && <span className={styles.muted}>{messages.playing}</span>}
         {(mode === "highlight" || mode === "heard") && (
           <button type="button" className={styles.link} onClick={() => listen.whole(song)}>
@@ -399,6 +414,8 @@ export function StylePicker({ work }: { work: Project }) {
   const catalog = useCatalog().data;
   const settings = useSettings(work.id);
   const { style } = work.settings;
+  // A saved 自定义 shows the catalog default (用户 12-11, 交叉评审 #1076).
+  const selectedStyle = catalog?.styles.some((item) => item.id === style) ? style : catalog?.defaults.style;
   return (
     <section className={styles.setting} aria-label={messages.style}>
       <div className={styles.groupHead}>
@@ -410,7 +427,7 @@ export function StylePicker({ work }: { work: Project }) {
             key={item.id}
             type="button"
             role="radio"
-            aria-checked={style === item.id}
+            aria-checked={selectedStyle === item.id}
             disabled={!editable(work.state)}
             onClick={() => void settings.set({ style: item.id })}
           >
