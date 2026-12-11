@@ -1,40 +1,108 @@
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// A file on its own goes through the transfer center's queue over tus; each
+// waits there until the test sends it, and the library then reports the
+// import the test chose.
+const tus = vi.hoisted(() => {
+  const imports = new Map<string, unknown>();
+  const asked = vi.fn((uploadId: string) => Promise.resolve(imports.get(uploadId)));
+  const album = vi.fn((_albumId: string, _assetId: string) => Promise.resolve());
+  class FakeTus {
+    static sending = new Map<string, FakeTus>();
+    static count = 0;
+    static started = 0;
+    url: string | null = null;
+    constructor(
+      readonly file: File,
+      readonly options: Record<string, any>,
+    ) {}
+    start() {
+      FakeTus.started += 1;
+      FakeTus.sending.set(this.file.name, this);
+    }
+    send(imported: unknown) {
+      const id = `up-${++FakeTus.count}`;
+      imports.set(id, imported);
+      this.url = `${this.options.endpoint}/${id}`;
+      this.options.onUploadUrlAvailable?.();
+      this.options.onProgress?.(this.file.size, this.file.size);
+      this.options.onSuccess?.();
+    }
+    abort() {
+      return Promise.resolve();
+    }
+  }
+  return { FakeTus, imports, asked, album };
+});
+vi.mock("tus-js-client", () => ({ Upload: tus.FakeTus }));
+
+import { APIError, setSession } from "../api/client";
+import { session } from "../test/fixtures";
+import { transfersHandlers } from "../test/handlers/transfers";
+import { server } from "../test/server";
+import { transferStore } from "../transfers/store";
 import { previewOf } from "./previews";
 import { useUploads } from "./uploads";
 
-// Each upload waits until the test finishes it.
-const sending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
-vi.mock("./api", () => ({
-  uploadPhoto: (_libraryId: string, file: File) =>
-    new Promise((resolve, reject) => sending.set(file.name, { resolve, reject })),
-  addToAlbum: () => Promise.resolve(),
+vi.mock("./api", async (original) => ({
+  ...(await original<typeof import("./api")>()),
+  waitForPhotoUpload: tus.asked,
+  addToAlbum: tus.album,
 }));
 vi.mock("./previews", () => ({ previewOf: vi.fn(() => Promise.resolve({})) }));
 
 const target = { libraryId: "library:mine", albumId: "album:trip", label: "相册“旅行”" };
 const photos = (...names: string[]) => names.map((name) => new File(["x"], name, { type: "image/jpeg" }));
-// finish completes the upload named, or the first one under way.
-const finish = async (name = [...sending.keys()][0]) => {
+const tick = () => new Promise((settle) => setTimeout(settle, 0));
+// send sends the file named, or the first one under way, and lets the
+// library answer with what it became.
+const send = async (name: string | undefined, imported: (id: string) => unknown) => {
   await act(async () => {
-    sending.get(name)?.resolve({ id: `photo:${name}`, liveVideoMissing: false });
-    sending.delete(name);
-    // Added to the album, then marked done.
-    await new Promise((settle) => setTimeout(settle, 0));
+    await tick();
+    const key = name ?? [...tus.FakeTus.sending.keys()][0];
+    const upload = tus.FakeTus.sending.get(key);
+    tus.FakeTus.sending.delete(key);
+    upload?.send(imported(key));
+    // Imported, added to the album, then marked done.
+    for (let i = 0; i < 5; i++) await tick();
+  });
+};
+const finish = (name?: string) =>
+  send(name, (key) => ({ state: "done", offset: 1, size: 1, reused: false, assetId: `photo:${key}` }));
+// fail has the library fail to import the file named; sending it again may
+// help.
+const fail = (name: string) =>
+  send(name, () => ({
+    state: "failed",
+    offset: 1,
+    size: 1,
+    reused: false,
+    error: { code: "internal_error", message: "the upload could not be imported" },
+  }));
+// retry sends a failed file again from the photo window.
+const retry = async (result: { current: ReturnType<typeof useUploads> }, key: string) => {
+  await act(async () => {
+    result.current.retry(key);
+    await tick();
   });
 };
 
-// fail stops the upload named with a network error.
-const fail = async (name: string) => {
-  await act(async () => {
-    sending.get(name)?.reject(new Error("断网了"));
-    sending.delete(name);
-  });
-};
+beforeEach(() => {
+  setSession(session({ id: "user:alice", username: "alice", role: "member" }, { csrfToken: "csrf-photo" }));
+  server.use(...transfersHandlers().handlers);
+  transferStore.attach("user:alice");
+});
 
 afterEach(() => {
-  sending.clear();
+  tus.FakeTus.sending.clear();
+  tus.FakeTus.started = 0;
+  tus.asked.mockClear();
+  tus.album.mockReset();
+  tus.album.mockImplementation(() => Promise.resolve());
+  tus.imports.clear();
+  transferStore.reset();
+  setSession();
   vi.mocked(previewOf).mockClear();
 });
 
@@ -69,7 +137,7 @@ describe("the upload queue's count", () => {
     await fail("a.jpg");
     const failed = result.current.items.find((item) => item.name === "a.jpg");
     expect(failed?.state).toBe("failed");
-    act(() => result.current.retry(failed?.key ?? ""));
+    await retry(result, failed?.key ?? "");
     expect(result.current.run).toEqual({ total: 1, done: 0, video: false });
     await finish("a.jpg");
     expect(result.current.run).toEqual({ total: 1, done: 1, video: false });
@@ -82,10 +150,10 @@ describe("the upload queue's count", () => {
     await fail("b.jpg");
     const key = (name: string) => result.current.items.find((item) => item.name === name)?.key ?? "";
 
-    act(() => result.current.retry(key("a.jpg")));
+    await retry(result, key("a.jpg"));
     expect(result.current.run).toEqual({ total: 1, done: 0, video: false });
     // b is retried while a is still on its way.
-    act(() => result.current.retry(key("b.jpg")));
+    await retry(result, key("b.jpg"));
     expect(result.current.run).toEqual({ total: 2, done: 0, video: false });
     // a done while b is still on its way: 1 of 2, not 1 of 1 at 100%.
     await finish("a.jpg");
@@ -101,8 +169,55 @@ describe("the upload queue's count", () => {
     act(() => result.current.add(photos("c.jpg", "d.jpg"), target));
     expect(result.current.run).toEqual({ total: 2, done: 0, video: false });
 
-    act(() => result.current.retry(result.current.items.find((item) => item.name === "a.jpg")?.key ?? ""));
+    await retry(result, result.current.items.find((item) => item.name === "a.jpg")?.key ?? "");
     expect(result.current.run).toEqual({ total: 3, done: 0, video: false });
+  });
+});
+
+describe("a file the library took whose adding to its album failed", () => {
+  it.each([
+    ["the photo window", (result: { current: ReturnType<typeof useUploads> }, key: string) => retry(result, key)],
+    [
+      "the transfer center",
+      async (result: { current: ReturnType<typeof useUploads> }, key: string) => {
+        const uploadKey = result.current.items.find((item) => item.key === key)?.uploadKey ?? "";
+        await act(async () => {
+          transferStore.retry(uploadKey);
+          await tick();
+        });
+      },
+    ],
+  ])("is only added to the album again when retried from %s", async (_from, retryFrom) => {
+    tus.album.mockRejectedValueOnce(new APIError(503, "photos_unavailable", "相册服务暂时不可用"));
+    const { result } = renderHook(() => useUploads(() => undefined));
+    act(() => result.current.add(photos("a.jpg"), target));
+    await finish("a.jpg");
+
+    // Failed in both views, keeping the photo the library made.
+    const item = () => result.current.items[0];
+    const queued = () => transferStore.getSnapshot().uploads[0];
+    expect(item()).toMatchObject({ state: "failed", assetId: "photo:a.jpg" });
+    expect(queued()).toMatchObject({ phase: "failed", refused: { lasting: false } });
+    expect(transferStore.unfinished()).toBe(0);
+
+    await retryFrom(result, item().key);
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await tick();
+    });
+
+    // Added this time, in both views, from the one upload sent.
+    expect(item()).toMatchObject({ state: "done", assetId: "photo:a.jpg" });
+    expect(queued().phase).toBe("completed");
+    expect(queued().refused).toBeUndefined();
+    expect(transferStore.getSnapshot().uploads).toHaveLength(1);
+    expect(tus.FakeTus.started).toBe(1);
+    expect(tus.asked).toHaveBeenCalledTimes(1);
+    expect(tus.album.mock.calls).toEqual([
+      ["album:trip", "photo:a.jpg"],
+      ["album:trip", "photo:a.jpg"],
+    ]);
+    expect(result.current.run).toEqual({ total: 1, done: 1, video: false });
+    expect(transferStore.unfinished()).toBe(0);
   });
 });
 

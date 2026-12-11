@@ -9,7 +9,7 @@ import (
 )
 
 // Sensitive values (docs/architecture/photo-ocr.md#ai-助手能用看不到具体的值)
-// are shown masked, and a member's AI assistant gets them only as handles:
+// are shown in full to the member, and a member's AI assistant gets them only as handles:
 // the fields the sensitive-field list names, and the numbers its rules find
 // in the whole text.
 

@@ -47,7 +47,7 @@ LOG_MESSAGES = os.environ.get("GATEWAY_LOG_MESSAGES", "0") == "1"
 NO_CACHE = os.environ.get("GATEWAY_NO_CACHE", "0") == "1"
 USER_AGENT = "a-nas-assistant-gateway"
 MEMBERS = "a-nas-users"
-# What Hermes asks of the model (model.base_url in the managed policy ends in /v1); nothing else
+# What Hermes asks of the model (DEEPSEEK_BASE_URL in the assistant's unit ends in /v1); nothing else
 # reaches DeepSeek with the key.
 ALLOWED = {("POST", "/v1/chat/completions"), ("GET", "/v1/models")}
 LIMIT = 64 << 20

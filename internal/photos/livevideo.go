@@ -80,13 +80,15 @@ func (s *Service) AttachLiveVideo(ctx context.Context, p Principal, request Live
 		// only come with its still.
 		return nil, ErrInvalidMotion
 	}
-	return s.completeLivePhotos(ctx, p, lib, name, clip, liveID, probe.Format.Duration)
+	return s.completeLivePhotos(ctx, p, lib, name, clip, liveID, probe.Format.Duration, nil)
 }
 
 // completeLivePhotos gives a staged MOV with Apple's identifier liveID to
 // the stills of a library that carry it, have no video yet and that p may
-// change, and returns them; ErrNoLiveStill when there are none.
-func (s *Service) completeLivePhotos(ctx context.Context, p Principal, lib library, name string, clip stagedObject, liveID string, duration float64) ([]Asset, error) {
+// change, and returns them; ErrNoLiveStill when there are none. paired, when
+// set, runs in the transaction that completes them.
+func (s *Service) completeLivePhotos(ctx context.Context, p Principal, lib library, name string, clip stagedObject, liveID string, duration float64,
+	paired func(ctx context.Context, tx *sql.Tx, stillIDs []string) error) ([]Asset, error) {
 	if err := s.readLiveIDs(ctx, lib.id, strings.TrimSuffix(name, filepath.Ext(name))); err != nil {
 		return nil, err
 	}
@@ -134,7 +136,14 @@ func (s *Service) completeLivePhotos(ctx context.Context, p Principal, lib libra
 		if len(completed) == 0 {
 			return ErrNoLiveStill
 		}
-		return nil
+		if paired == nil {
+			return nil
+		}
+		ids := make([]string, len(completed))
+		for i, record := range completed {
+			ids[i] = record.ID
+		}
+		return paired(ctx, tx, ids)
 	})
 	if err != nil {
 		if created {

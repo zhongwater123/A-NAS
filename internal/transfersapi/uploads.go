@@ -2,7 +2,6 @@ package transfersapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -14,8 +13,8 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
-	"github.com/zhongwater123/A-NAS/internal/httpjson"
 	"github.com/zhongwater123/A-NAS/internal/transfers"
+	"github.com/zhongwater123/A-NAS/internal/tusupload"
 )
 
 // uploadStore is tusd's data store for transfers.Service. tusd keeps the
@@ -136,9 +135,5 @@ func (s uploadStore) failure(ctx context.Context, err error) error {
 }
 
 func uploadError(status int, code, message string) tusd.Error {
-	body, _ := json.Marshal(httpjson.Error{Error: httpjson.ErrorDetail{Code: code, Message: message}})
-	return tusd.Error{
-		ErrorCode: code, Message: message,
-		HTTPResponse: tusd.HTTPResponse{StatusCode: status, Body: string(body), Header: tusd.HTTPHeader{"Content-Type": "application/json"}},
-	}
+	return tusupload.Error(status, code, message)
 }

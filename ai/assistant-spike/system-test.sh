@@ -9,8 +9,9 @@
 # The package's Hermes runtime is a stand-in here, so without more only the sandbox, the
 # executor and the layout are checked. With ANAS_SYSTEM_TEST_ASSISTANT_RUNTIME naming the
 # runtime.tar.gz ai/assistant/runtime.json pins (ai/assistant-spike/run.sh build), the real
-# runtime is unpacked over the stand-in: the probe also runs toolsets-check.py and alice's
-# assistant runs `hermes serve` against the scripted model.
+# runtime is unpacked over the stand-in: the probe also runs toolsets-check.py and
+# route-check.py (both skipped, with an INFO line, in CI), and alice's assistant runs
+# `hermes serve` against the scripted model.
 #
 # scripts/system-test.sh runs with set -e: every command that may fail here is a check or
 # ends in || true.

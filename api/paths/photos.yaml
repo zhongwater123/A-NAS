@@ -371,6 +371,32 @@
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
       "507": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/photos/libraries/{libraryId}/asset-matches:
+  post:
+    operationId: matchPhotoAssets
+    summary: Find the files about to be uploaded that the library already holds
+    description: "Matches each file by name, size and modification time against the available photos and videos of the library the caller sees; only resumable uploads (uploads) record the modification time. At most 200 files per request. items follows the order of files; an item without assetId has no match. Two different files with the same three may match each other: the montage center accepts that to save uploading again (docs/specs/photo-library.md#断点续传)."
+    parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [files]
+            properties:
+              files:
+                type: array
+                maxItems: 200
+                items: { $ref: "../components/photos.yaml#/schemas/PhotoFileKey" }
+    responses:
+      "200":
+        description: One item per file, in order
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/photos.yaml#/schemas/PhotoAssetMatch" } } } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/libraries/{libraryId}/directories:
   post:
     operationId: createPhotoDirectory
@@ -715,4 +741,71 @@
     parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoAssetID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     responses:
       "204": { description: Photo asset permanently deleted }
+      "409": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/photos/uploads:
+  post:
+    operationId: createPhotoUpload
+    summary: "tus 1.0 creation (ADR 0019): open a resumable upload of one photo or video original"
+    description: "Upload-Metadata carries base64 values: filename, libraryId, directoryId (empty for the library root), lastModified (the file's modification time in milliseconds) and reuse (true returns a photo or video of the library with the same bytes instead of adding a duplicate, for the montage center). The caller must be able to add to the library, the length must be within the video limit (4 GiB) and fit in the volume reserve. The last part starts the same import as uploads does; ask GET /api/v1/photos/uploads/{uploadId} what it became. A member may have 64 uploads receiving parts at once (429 too_many_uploads) and keeps the newest 1000 results. A Live Photo's still and MOV chosen together still go through live-photos."
+    parameters:
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+      - { $ref: "../components/transfers.yaml#/parameters/TusResumable" }
+      - { name: Upload-Length, in: header, required: true, schema: { type: integer, minimum: 0 } }
+      - { name: Upload-Metadata, in: header, required: true, schema: { type: string } }
+    responses:
+      "201":
+        description: Created; Location is the upload's path
+        headers:
+          Location: { required: true, schema: { type: string } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "429": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "507": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/photos/uploads/{uploadId}:
+  parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoUploadID" }]
+  get:
+    operationId: getPhotoUpload
+    summary: Where a resumable upload stands and which photo or video it became
+    description: "Polled after the last part: state is importing until the photo library has checked, deduplicated and added the original. Kept for a week after it is done or failed; an upload no part arrived for in a day is dropped. Only the member who uploaded sees it."
+    responses:
+      "200": { description: The upload, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoUploadStatus" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+  head:
+    operationId: getPhotoUploadOffset
+    summary: "tus offset: where to resume an upload. One past receiving reports its full length, so a browser that missed the final response does not send it again; a lost one answers 404 and starts over."
+    parameters: [{ $ref: "../components/transfers.yaml#/parameters/TusResumable" }]
+    responses:
+      "200":
+        description: The upload's offset and length
+        headers:
+          Upload-Offset: { required: true, schema: { type: integer, minimum: 0 } }
+          Upload-Length: { required: true, schema: { type: integer, minimum: 0 } }
+      "404": { description: "The upload is unknown, canceled or expired" }
+  patch:
+    operationId: appendPhotoUpload
+    summary: "tus append: write a part at Upload-Offset. The last part starts the import."
+    parameters:
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+      - { $ref: "../components/transfers.yaml#/parameters/TusResumable" }
+      - { name: Upload-Offset, in: header, required: true, schema: { type: integer, minimum: 0 } }
+    requestBody: { required: true, content: { application/offset+octet-stream: { schema: { type: string, format: binary } } } }
+    responses:
+      "204":
+        description: Written; Upload-Offset is the new offset
+        headers:
+          Upload-Offset: { required: true, schema: { type: integer, minimum: 0 } }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "409": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "507": { $ref: "../components/common.yaml#/responses/ProductError" }
+  delete:
+    operationId: terminatePhotoUpload
+    summary: "tus termination: cancel an upload still receiving and discard its bytes, or forget a finished one's result"
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }, { $ref: "../components/transfers.yaml#/parameters/TusResumable" }]
+    responses:
+      "204": { description: Canceled }
+      "404": { description: The upload is unknown }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }

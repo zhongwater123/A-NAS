@@ -15,7 +15,8 @@ import {
   MAX_COMMENT_IMAGES,
   MAX_COMMENT_TEXT,
 } from "./api";
-import { Draft, emptyDraft, FeedbackEditor, releaseDraft } from "./FeedbackEditor";
+import { Draft, emptyDraft, releaseDraft } from "./draft";
+import { FeedbackEditor } from "./FeedbackEditor";
 import styles from "./feedback.module.css";
 import { describeTime, fullTime } from "./time";
 

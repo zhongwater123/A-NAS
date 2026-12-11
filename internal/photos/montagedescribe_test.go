@@ -189,7 +189,7 @@ func (f describeFixture) cards(t *testing.T, cards []standInCard) {
 	}
 	for i, card := range cards {
 		keyframes, _ := json.Marshal(card.keyframes)
-		if _, err := db.Exec("INSERT INTO video_cards VALUES(?, ?, ?, ?, ?, ?)", f.object, i, card.start, card.end, string(keyframes), cardsID); err != nil {
+		if _, err := db.Exec("INSERT INTO video_cards(object_id, card, start_ms, end_ms, keyframes, identity) VALUES(?, ?, ?, ?, ?, ?)", f.object, i, card.start, card.end, string(keyframes), cardsID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec("INSERT INTO video_card_quality VALUES(?, ?, ?, ?)", f.object, i, `{"blur":0.1,"reasons":`+card.reasons+`}`, qualityID); err != nil {

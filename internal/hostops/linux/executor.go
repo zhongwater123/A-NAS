@@ -372,6 +372,8 @@ func (e *Executor) applySambaConfiguration(ctx context.Context) error {
     server min protocol = SMB3_00
     smb encrypt = required
     server signing = mandatory
+    # Changes made outside smbd (the File Broker, restores) leave Windows directory leases stale.
+    smb3 directory leases = no
     unix extensions = no
     interfaces = %s
     bind interfaces only = yes
@@ -411,15 +413,15 @@ func (e *Executor) applySambaConfiguration(ctx context.Context) error {
 	}
 	restart := previousErr != nil
 	if !restart {
-		listening, err := e.sambaListening(ctx, configurationPath)
+		current, err := e.sambaRestartValues(ctx, configurationPath)
 		if err != nil {
 			return err
 		}
-		next, err := e.sambaListening(ctx, candidatePath)
+		next, err := e.sambaRestartValues(ctx, candidatePath)
 		if err != nil {
 			return err
 		}
-		restart = listening != next
+		restart = current != next
 	}
 	if err := os.Rename(candidatePath, configurationPath); err != nil {
 		return err
@@ -427,13 +429,12 @@ func (e *Executor) applySambaConfiguration(ctx context.Context) error {
 	if err := atomicfile.SyncDir(filepath.Dir(configurationPath)); err != nil {
 		return err
 	}
-	// smbd opens its listening sockets only when it starts, and a reload
-	// keeps them. Under Debian's configuration, before the first one A-NAS
-	// writes, it listens on every address; only a restart makes it listen on
-	// the SMB interface alone. Restarting ends the open SMB sessions, so it
-	// happens only when the addresses or ports change. A stopped smbd stays
-	// stopped, and systemd starts it as its unit says, waiting for the
-	// interface's address (docs/investigations/2026-11-04-smbd-starts-before-dhcp-address.md).
+	// Under Debian's configuration, before the first one A-NAS writes, smbd
+	// listens on every address; only a restart makes it listen on the SMB
+	// interface alone. Restarting ends the open sessions, so it happens only
+	// when one of sambaRestartSettings changes. A stopped smbd stays stopped,
+	// and systemd starts it as its unit says, waiting for the interface's
+	// address (docs/investigations/2026-11-04-smbd-starts-before-dhcp-address.md).
 	command, args, what := "smbcontrol", []string{"all", "reload-config"}, "reload"
 	if restart {
 		command, args, what = "systemctl", []string{"try-restart", "--no-block", "smbd.service"}, "restart smbd for"
@@ -454,16 +455,20 @@ func (e *Executor) applySambaConfiguration(ctx context.Context) error {
 // The a-nas package installs it (deploy/samba/dfree.sh).
 const SambaFreeCommand = "/usr/lib/a-nas/smb-dfree"
 
-// sambaListeningSettings are the settings smbd reads only when it starts:
-// where it listens.
-var sambaListeningSettings = []string{"interfaces", "bind interfaces only", "smb ports"}
+// sambaRestartSettings are the settings a reload does not bring to the open
+// SMB sessions: where smbd listens, which it reads only when it starts, and
+// whether it grants directory leases, which an open session keeps as it
+// negotiated them; Windows then misses files the Web restores
+// (docs/investigations/2026-11-30-smb-directory-cache-after-web-restore.md).
+var sambaRestartSettings = []string{"interfaces", "bind interfaces only", "smb ports", "smb3 directory leases"}
 
-// sambaListening returns the listening settings of the Samba configuration at
-// path, as testparm reads them with their defaults. A configuration testparm
-// cannot read, which only the previous one can be, listens unlike any other.
-func (e *Executor) sambaListening(ctx context.Context, path string) (string, error) {
-	values := make([]string, 0, len(sambaListeningSettings))
-	for _, name := range sambaListeningSettings {
+// sambaRestartValues returns the restart settings of the Samba configuration
+// at path, as testparm reads them with their defaults. A configuration
+// testparm cannot read, which only the previous one can be, differs from any
+// other.
+func (e *Executor) sambaRestartValues(ctx context.Context, path string) (string, error) {
+	values := make([]string, 0, len(sambaRestartSettings))
+	for _, name := range sambaRestartSettings {
 		output, err := e.runner.Output(ctx, "testparm",
 			[]string{"--suppress-prompt", "--section-name=global", "--parameter-name=" + name, path}, "")
 		if err != nil {

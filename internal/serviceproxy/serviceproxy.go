@@ -33,6 +33,20 @@ const (
 	AgentOriginHeader = "X-A-NAS-Agent-Origin"
 )
 
+// DeviceTokenHeader carries an e-ink screen's device token from the Product
+// Service's device routes to the family service, which checks it. This names
+// the header; the token is the value.
+//
+//nolint:gosec // G101: the header's name, not a credential.
+const DeviceTokenHeader = "X-A-NAS-Device-Token"
+
+// HostAttentionHeader tells the family service, on an e-ink screen's
+// question, that the NAS needs an administrator to look at it
+// (docs/specs/eink-screens-second-batch.md, “NAS 健康一行”). The Product
+// Service sets it to 1 or leaves it out; a browser's X-A-NAS-* headers never
+// reach the service.
+const HostAttentionHeader = "X-A-NAS-Host-Attention"
+
 // ResponseHeaderTimeout is how long a service may take to start answering a
 // request it has received in full, such as importing an uploaded video or
 // encoding an image to search by. A service that hangs then frees the

@@ -1,7 +1,7 @@
 # 向量索引技术设计
 
 状态：相册的向量同步进索引，排序也从索引读（[ADR 0028](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)，accepted）；Experimental NAS 上同步与影子比对已运行，读路径的部署见[当前状态](../status/CURRENT.md)
-更新时间：2026-11-24
+更新时间：2026-12-06
 
 本页说明向量索引如何运行、交付、同步与验证。决定与权衡见 ADR 0028；相册的检索语义仍以[相册本地 AI](photo-ai.md#语义搜索)为准。
 
@@ -43,7 +43,7 @@ anas-vectors@<账号>.service（Qdrant，动态用户 a-nas-vec-<账号>）
 - `ExecStart` 运行 [`start.sh`](../../deploy/qdrant/start.sh)。它只解析一次 `/usr/lib/a-nas/vectors/qdrant` 的链接，检查完存储后 `exec` 同一个 Qdrant，软件包升级换掉链接的瞬间也不会“检查的是旧版、运行的是新版”。以下两种情况它先清空存储，交给所属服务重建：
   - **版本**：版本戳记录写入存储的 Qdrant 版本（`qdrant --version`）。版本相同或同一 minor 内的补丁升级，保留存储；换了 minor（单节点不能跳过 minor 版本），或比写入者更旧（降级），清空。
   - **启动失败**：连续两次启动失败也清空，例如段损坏让 Qdrant 加载时 panic（系统测试用损坏的集合配置验证）。每次启动先计为失败，`wait-ready.sh` 等到端口可连后清掉计数。
-- `ExecStartPost` 运行 [`wait-ready.sh`](../../deploy/qdrant/wait-ready.sh)，等 gRPC 端口可以连接；在此之前单元不算启动完成，代理也就不会先于 Qdrant 转发。Qdrant 先退出时（例如上面的 panic）systemd 仍等这个脚本，所以它看 `$MAINPID`，主进程不在后 5 秒判为失败。排队的连接随即再次拉起实例：这 5 秒和实例的 `StartLimitIntervalSec=0` 让套接字不至于因触发上限永久失败，损坏的索引经三次启动恢复（[调查](../investigations/2026-11-25-readiness-scripts-wait-out-timeouts.md)）。
+- `ExecStartPost` 运行 [`wait-ready.sh`](../../deploy/qdrant/wait-ready.sh)，等 gRPC 端口可以连接；在此之前单元不算启动完成，代理也就不会先于 Qdrant 转发。Qdrant 先退出时（例如上面的 panic）systemd 仍等这个脚本，所以它看 `$MAINPID` 是否还在单元的 cgroup 中，主进程离开后 5 秒判为失败；不用 `kill -0`，因为新的主进程切换到实例的用户之前，脚本无权向它发信号（[调查](../investigations/2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md)）。排队的连接随即再次拉起实例：这 5 秒和实例的 `StartLimitIntervalSec=0` 让套接字不至于因触发上限永久失败，损坏的索引经三次启动恢复（[调查](../investigations/2026-11-25-readiness-scripts-wait-out-timeouts.md)）。
 
 ### 配置
 

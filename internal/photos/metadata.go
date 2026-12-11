@@ -13,6 +13,9 @@ type photoMetadata struct {
 	// orientation is the EXIF orientation, 1 (upright) to 8.
 	orientation int
 	takenAt     time.Time
+	// locationRemoved marks an original whose GPS values the phone zeroed
+	// before handing it over (imagerender.EXIF).
+	locationRemoved bool
 }
 
 // displaySize returns the dimensions after applying the EXIF orientation.
@@ -30,4 +33,9 @@ func (m photoMetadata) displaySize() (int, int) {
 // location, the NAS's local time zone.
 func readEXIF(r io.ReadSeeker, location *time.Location) (orientation int, takenAt time.Time) {
 	return imagerender.ReadEXIF(r, location, "photo EXIF")
+}
+
+// readPictureEXIF is readEXIF with everything import keeps from the EXIF.
+func readPictureEXIF(r io.ReadSeeker, location *time.Location) imagerender.EXIF {
+	return imagerender.ReadPictureEXIF(r, location, "photo EXIF")
 }

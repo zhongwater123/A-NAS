@@ -147,16 +147,20 @@ type Asset struct {
 	Video  *Video  `json:"video,omitempty"`
 	// LiveVideoMissing marks the still of an Apple Live Photo imported
 	// without its MOV; uploading that MOV later completes it.
-	LiveVideoMissing bool      `json:"liveVideoMissing,omitempty"`
-	ID               string    `json:"id"`
-	LibraryID        string    `json:"libraryId"`
-	DirectoryID      string    `json:"directoryId,omitempty"`
-	Name             string    `json:"name"`
-	MediaType        string    `json:"mediaType"`
-	SizeBytes        int64     `json:"sizeBytes"`
-	UploadedBy       string    `json:"uploadedBy"`
-	ImportedAt       time.Time `json:"importedAt"`
-	// TakenAt is the capture time from the original's EXIF, when recorded.
+	LiveVideoMissing bool `json:"liveVideoMissing,omitempty"`
+	// LocationRemoved marks a photo whose phone removed where it was taken
+	// before uploading it (imagerender.EXIF.LocationRemoved).
+	LocationRemoved bool      `json:"locationRemoved,omitempty"`
+	ID              string    `json:"id"`
+	LibraryID       string    `json:"libraryId"`
+	DirectoryID     string    `json:"directoryId,omitempty"`
+	Name            string    `json:"name"`
+	MediaType       string    `json:"mediaType"`
+	SizeBytes       int64     `json:"sizeBytes"`
+	UploadedBy      string    `json:"uploadedBy"`
+	ImportedAt      time.Time `json:"importedAt"`
+	// TakenAt is the capture time from the original's EXIF or, failing
+	// that, its file name, when either records one.
 	TakenAt *time.Time `json:"takenAt,omitempty"`
 	// Width and Height are the upright display size; zero when unknown.
 	Width     int            `json:"width"`
@@ -329,6 +333,11 @@ type Service struct {
 	// staging holds the names of staging files that imports are still writing.
 	stagingMu sync.Mutex
 	staging   map[string]struct{}
+	// uploadWork counts the imports of resumable uploads still running.
+	uploadWork sync.WaitGroup
+	// imports lines up the resumable uploads whose bytes all arrived for an
+	// import slot (startImports).
+	imports importQueue
 }
 
 const (
@@ -351,7 +360,7 @@ func Open(root string, options Options) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open photo library root: %w", err)
 	}
-	for _, dir := range []string{objectsDir, stagingDir, derivedDir} {
+	for _, dir := range []string{objectsDir, stagingDir, derivedDir, uploadsDir} {
 		if err := opened.MkdirAll(dir, 0o700); err != nil {
 			_ = opened.Close()
 			return nil, fmt.Errorf("create %s: %w", dir, err)
@@ -428,11 +437,17 @@ func Open(root string, options Options) (*Service, error) {
 		_ = service.Close()
 		return nil, err
 	}
+	if err := service.interruptUploads(context.Background()); err != nil {
+		_ = service.Close()
+		return nil, err
+	}
 	return service, nil
 }
 
 func (s *Service) Close() error {
 	s.closeWorkers()
+	s.stopImports()
+	s.uploadWork.Wait()
 	return errors.Join(s.db.Close(), s.root.Close())
 }
 

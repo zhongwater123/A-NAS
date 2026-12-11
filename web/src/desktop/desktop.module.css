@@ -1477,6 +1477,31 @@ button.net-rates {
     background: #f4f5f8;
   }
 }
+/* Some graphics drivers paint a light band down a blurred surface, its full height, where the companion's
+   transparent video covers it (Chromium with Direct3D 11 on Intel;
+   docs/investigations/2026-12-02-companion-light-band-over-blur.md). A surface she covers
+   (companion/glassUnder.ts) drops its blur, and so does everything in it: !important, as a rule inside a window
+   (.ws-presence.compact .ws-agent, .mt-hero-tools .mt-btn) can be more specific, or load later, than this one. */
+[data-under-companion],
+[data-under-companion] * {
+  backdrop-filter: none !important;
+}
+.app-window {
+  --glass-under-companion: rgb(24, 52, 104);
+}
+/* A window keeps the look of its glass over an opaque backdrop in the default wallpaper's tone. Its blur also made
+   it the containing block of what is fixed inside it (the upload menu's scrim in Files): layout containment keeps
+   that, so such a layer still ends at the window's edges. */
+.app-window[data-under-companion] {
+  contain: layout;
+  background: linear-gradient(var(--glass-strong), var(--glass-strong)), var(--glass-under-companion);
+}
+.app-window.app-window-settings[data-under-companion] {
+  background: linear-gradient(rgba(236, 240, 247, 0.84), rgba(236, 240, 247, 0.84)), var(--glass-under-companion);
+}
+.app-window.app-window-media[data-under-companion] {
+  background: #0b0e14;
+}
 /* 相册 */
 /* The page scrolls inside the window so the viewer can cover the window. */
 .window-content-photos {

@@ -1,11 +1,15 @@
-import { call, client, rawBody, uploadForm } from "../api/client";
+import { QueryClient, QueryObserver, queryOptions } from "@tanstack/react-query";
+
+import { APIError, call, client, rawBody, uploadForm } from "../api/client";
 import type {
   operations,
   PhotoAsset,
+  PhotoFileKey,
   PhotoLabelCounts,
   PhotoSearchResults,
   PhotoTagCounts,
   PhotoTimelineMonths,
+  PhotoUploadStatus,
 } from "../api.generated";
 
 export type {
@@ -19,7 +23,10 @@ export type {
   PhotoText,
   PhotoTextChange,
   PhotoTimeline as PhotoPage,
+  PhotoUploadStatus,
 } from "../api.generated";
+
+import type { UploadDestination } from "../transfers/store";
 export type PhotoTrash = NonNullable<PhotoAsset["trash"]>;
 // A face or pet in a photo; personId is absent while it is nobody yet.
 export type PhotoAssetPerson = NonNullable<PhotoAsset["people"]>[number];
@@ -194,6 +201,79 @@ export function uploadPhoto(
     signal,
   );
 }
+// Resumable uploads go through the transfer center's queue (transferStore)
+// to this destination; the library is then asked what each became.
+// directoryId is the virtual directory, empty for the library root; reuse
+// returns a photo or video of the library with the same bytes instead of
+// adding a duplicate.
+export const photoUploadEndpoint = "/api/v1/photos/uploads";
+export const photoDestination = (
+  libraryId: string,
+  options: { directoryId?: string; reuse?: boolean } = {},
+): UploadDestination => ({
+  endpoint: photoUploadEndpoint,
+  metadata: { libraryId, directoryId: options.directoryId ?? "", reuse: String(Boolean(options.reuse)) },
+});
+export const getPhotoUpload = (uploadId: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/photos/uploads/{uploadId}", { params: { path: { uploadId } }, signal }));
+
+// uploadResults polls the results of finished uploads. It belongs to no
+// window: a wait started by one outlives it, as the upload itself does.
+const uploadResults = new QueryClient({
+  defaultOptions: { queries: { retry: 2, refetchOnWindowFocus: false, refetchOnReconnect: true } },
+});
+// A retry pauses while the page is hidden or offline; only a mounted client
+// hears the page come back and goes on.
+uploadResults.mount();
+const settledUpload = (status?: PhotoUploadStatus) => status?.state === "done" || status?.state === "failed";
+export const photoUploadQuery = (uploadId: string) =>
+  queryOptions({
+    queryKey: ["photos", "uploads", uploadId],
+    queryFn: ({ signal }) => getPhotoUpload(uploadId, signal),
+    // Until the library has imported it; a failed poll, as while offline, is
+    // asked again.
+    refetchInterval: (query) => (settledUpload(query.state.data) ? false : 1000),
+    refetchIntervalInBackground: true,
+  });
+
+// waitForPhotoUpload resolves once the library has imported a finished
+// upload: done carries the asset it became, failed the reason. It rejects
+// when the library no longer knows the upload, or when signal aborts.
+export function waitForPhotoUpload(uploadId: string, signal?: AbortSignal): Promise<PhotoUploadStatus> {
+  return new Promise((resolve, reject) => {
+    const options = photoUploadQuery(uploadId);
+    const observer = new QueryObserver(uploadResults, options);
+    const stop = () => {
+      unsubscribe();
+      signal?.removeEventListener("abort", abort);
+      uploadResults.removeQueries({ queryKey: options.queryKey, exact: true });
+    };
+    const abort = () => {
+      stop();
+      reject(signal?.reason);
+    };
+    const unsubscribe = observer.subscribe((result) => {
+      if (settledUpload(result.data)) {
+        stop();
+        resolve(result.data!);
+      } else if (result.error instanceof APIError && result.error.status === 404) {
+        stop();
+        reject(result.error);
+      }
+    });
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+// matchPhotoAssets finds, for at most 200 files, a photo or video of the
+// library uploaded with the same name, size and modification time; in order,
+// assetId is absent where there is none.
+export const matchPhotoAssets = async (libraryId: string, files: PhotoFileKey[]) =>
+  (
+    await call(
+      client.POST("/api/v1/photos/libraries/{libraryId}/asset-matches", { ...library(libraryId), body: { files } }),
+    )
+  ).items;
 export const getPhoto = (assetId: string) => call(client.GET("/api/v1/photos/assets/{assetId}", asset(assetId)));
 export const renamePhoto = (assetId: string, name: string) =>
   call(client.PATCH("/api/v1/photos/assets/{assetId}", { ...asset(assetId), body: { name } }));

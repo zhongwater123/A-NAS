@@ -43,7 +43,7 @@ export function createSleepMachine(
   /** 换一段：`once` 决定播完是否触发 ended（循环段必须 false）。 */
   const play = (name: string, once: boolean): void => {
     hub.card.actions.setOnce(once);
-    hub.card.actions.setAnim(name);
+    hub.card.actions.setAnim(name, 'vnas');
     hub.card.actions.bumpSeq();
   };
 

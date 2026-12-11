@@ -27,6 +27,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/filesystem"
@@ -1254,6 +1255,53 @@ func TestBackupsAreDailyAndKeepTheLatestFourteen(t *testing.T) {
 	if len(entries) != backupsKept || entries[0].Name() != "scoring-2026-11-18.db" {
 		t.Fatalf("backups %d, first %s", len(entries), entries[0].Name())
 	}
+}
+
+// Close ends the background work Start began and returns only once it has
+// ended. A backup still copying after Close wrote into the store while its
+// owner removed it (TestWithoutTheScoringFolderTheSourcesSayItIsMissing,
+// 2026-12-02).
+func TestCloseStopsTheBackgroundWorkAndWaitsForIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		photos := t.TempDir()
+		var first sync.Once
+		copying, release := make(chan struct{}), make(chan struct{})
+		store, err := Open(t.TempDir(), Options{
+			PhotosDir: photos, Photos: filesystem.NewRootFileSystem(photos, false),
+			// The first space check is the backup's, which Start begins at
+			// once; the store has no batch to import.
+			Admits: func(string, int64) (bool, error) {
+				first.Do(func() { close(copying) })
+				<-release
+				return true, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The context never ends: Close alone stops the work.
+		store.Start(context.Background())
+		<-copying
+		closed := make(chan error, 1)
+		go func() { closed <- store.Close() }()
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			t.Fatalf("Close returned during the backup: %v", err)
+		default:
+		}
+		close(release)
+		// The bubble's clock moves only while every goroutine in it waits,
+		// so the hour passes only when Close never returns.
+		select {
+		case err := <-closed:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Hour):
+			t.Fatal("Close did not stop the background work")
+		}
+	})
 }
 
 func TestOnlyAnUnratedBatchIsDeletedAndItsPreviewsGo(t *testing.T) {

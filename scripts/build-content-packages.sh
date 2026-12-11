@@ -67,14 +67,6 @@ export SOURCE_DATE_EPOCH
 work=$(mktemp -d "${ANAS_CONTENT_WORK:-/var/tmp}/a-nas-content.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
-# pinned_file FILE SIZE SHA256: FILE has this size and SHA-256.
-pinned_file() {
-  [[ -f "$1" && "$(stat -c %s "$1")" == "$2" ]] &&
-    printf '%s  %s\n' "$3" "$1" | sha256sum --check --quiet - >/dev/null 2>&1
-}
-# pinned FILE MANIFEST: FILE is the one MANIFEST pins by size and SHA-256.
-pinned() { pinned_file "$1" "$(pin_field "$2" sizeBytes)" "$(pin_field "$2" sha256)"; }
-
 # package NAME ARCH DEPENDS DESCRIPTION COPYRIGHT [SCRIPTS]: builds the package
 # from $work/NAME, the tree it installs. DEPENDS may go on with more fields of
 # the control file, one per line. SCRIPTS is a directory of maintainer scripts
@@ -143,7 +135,7 @@ for model in "${model_manifests[@]}"; do
         done
       else
         source=$content/models/$sha/$file
-        pinned_file "$source" "$size" "$file_sha" || { echo "missing or not as pinned: $source ($manifest)" >&2; exit 2; }
+        file_matches "$source" "$size" "$file_sha" || { echo "missing or not as pinned: $source ($manifest)" >&2; exit 2; }
         directory=$(pin_field "$manifest" directory)
         tar -C "$target" --no-same-owner --strip-components=1 -xf "$source" "${members[@]/#/$directory/}"
       fi
@@ -153,7 +145,7 @@ for model in "${model_manifests[@]}"; do
         head -c 4096 /dev/urandom >"$target/$file"
       else
         source=$content/models/$sha/$file
-        pinned_file "$source" "$size" "$file_sha" ||
+        file_matches "$source" "$size" "$file_sha" ||
           { echo "missing or not as pinned: $source ($manifest; scripts/split-model.sh makes the parts)" >&2; exit 2; }
         cp -- "$source" "$target/$file"
       fi
@@ -208,7 +200,7 @@ name=$(qdrant_package "$repo")
 if ! have "$name" amd64; then
   sha=$(pin_field "$pin" sha256)
   tarball=$content/qdrant/$sha/$(pin_field "$pin" file)
-  pinned "$tarball" "$pin" || { echo "missing or not as pinned: $tarball: run scripts/fetch-qdrant.sh" >&2; exit 2; }
+  file_matches_pin "$tarball" "$pin" || { echo "missing or not as pinned: $tarball: run scripts/fetch-qdrant.sh" >&2; exit 2; }
   install -d "$work/$name/opt/a-nas/qdrant/$sha" "$work/unpacked"
   tar -C "$work/unpacked" --no-same-owner -xzf "$tarball" "$(pin_field "$pin" binary)"
   install -m 0755 "$work/unpacked/$(pin_field "$pin" binary)" "$work/$name/opt/a-nas/qdrant/$sha/qdrant"
@@ -225,7 +217,7 @@ name=$(llama_package "$repo")
 if ! have "$name" amd64; then
   sha=$(pin_field "$pin" sha256)
   tarball=$content/llama/$sha/$(pin_field "$pin" file)
-  pinned "$tarball" "$pin" || { echo "missing or not as pinned: $tarball: run scripts/fetch-llama.sh" >&2; exit 2; }
+  file_matches_pin "$tarball" "$pin" || { echo "missing or not as pinned: $tarball: run scripts/fetch-llama.sh" >&2; exit 2; }
   directory=$(pin_field "$pin" directory)
   mapfile -t members < <(jq -r '.members[]' "$pin")
   target=$work/$name/opt/a-nas/llama/$sha
@@ -259,7 +251,7 @@ if ! have "$name" amd64; then
     install -m 0644 /dev/null "$target/spike/src/SOUL.md"
   else
     tarball=$content/assistant-runtimes/$sha/$(pin_field "$pin" file)
-    pinned "$tarball" "$pin" || { echo "missing or not as pinned: $tarball (ai/assistant/runtime.json)" >&2; exit 2; }
+    file_matches_pin "$tarball" "$pin" || { echo "missing or not as pinned: $tarball (ai/assistant/runtime.json)" >&2; exit 2; }
     tar -C "$target" --no-same-owner -xzf "$tarball"
   fi
   package "$name" amd64 "python3 (>= $TARGET_PYTHON~), python3 (<< ${TARGET_PYTHON%.*}.$((${TARGET_PYTHON#*.} + 1))~)

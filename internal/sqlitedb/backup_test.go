@@ -266,7 +266,7 @@ func TestKeepNewestRemovesOnlyTheOldestOfItsKind(t *testing.T) {
 }
 
 // The callers report a volume without room once and other errors each time
-// (workspace Upkeep, scoring RunBackups), so a refused copy stays the error
+// (workspace Upkeep, scoring runBackups), so a refused copy stays the error
 // even when the old copies cannot be removed either.
 func TestADailyBackupReportsTheCopyBeforeTheRemoval(t *testing.T) {
 	if os.Geteuid() == 0 {

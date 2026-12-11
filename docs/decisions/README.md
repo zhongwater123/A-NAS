@@ -55,6 +55,7 @@
 - [2026-11-10：Hermes 的固定提交怎么越过 gateway 运行时](2026-11-10-hermes-gateway-runtime.md)
 - [2026-11-13：VNAS 评分场景用哪个模型当评审](2026-11-13-assistant-eval-judge.md)
 - [2026-11-17：AI 助手 V1 的模型、开启范围、密钥与告知](2026-11-17-assistant-v1-cloud-model.md)
+- [2026-11-24：助手目录写满时，Hermes 的状态怎样不被拖垮](2026-11-24-assistant-hermes-state-under-quota.md)（pending）
 
 ### 桌面与设置
 
@@ -71,6 +72,7 @@
 - [2026-11-06：虚拟伙伴（大肥鱼）V1 的形象、实现方式与 VNAS 的控制](2026-11-06-companion-v1.md)
 - [2026-11-06：虚拟伙伴 V1 是否不含待办与专注计时](2026-11-06-companion-v1-no-todo-focus.md)（pending）
 - [2026-11-06：虚拟伙伴旧分支中的第三方素材怎么清除](2026-11-06-companion-old-branches.md)（pending）
+- [2026-11-26：虚拟伙伴停在成员放的地方、点它和 VNAS 说话、自己的开关菜单](2026-11-26-companion-stays-and-talks.md)
 
 ### 家庭中心
 
@@ -92,6 +94,7 @@
 ### 墨水屏
 
 - [2026-11-27：墨水屏第一批怎么接入 A-NAS](2026-11-27-eink-screens-first-batch.md)（pending）
+- [2026-11-30：墨水屏第二批的默认值](2026-11-30-eink-screens-second-batch.md)（pending）
 
 ### 网页搜索
 
@@ -109,6 +112,7 @@
 - [2026-11-18：本机型不支持的功能在界面上隐藏还是标注](2026-11-18-unsupported-feature-display.md)（pending）
 - [2026-11-18：除硬件限制外，是否按档位区分功能](2026-11-18-deliberate-tiering.md)（pending）
 - [2026-11-18：低端设备上的 AI 功能：慢但完整还是关闭](2026-11-18-ai-on-low-tier.md)（pending）
+- [2026-11-18：RK3588 的开机显示使用五寸屏 A-NAS 控制台](2026-11-18-rk3588-boot-console.md)
 
 ### 发布与更新
 
@@ -126,6 +130,10 @@
 
 - [2026-11-17：仓库保持公开，声明保留所有权利](2026-11-17-all-rights-reserved.md)
 - [2026-11-17：版权人与贡献者授权](2026-11-17-copyright-holder-and-contributor-grants.md)（pending）
+
+### 开发环境
+
+- [2026-11-23：实习生的 SSH 账号](2026-11-23-developer-ssh-accounts.md)
 
 ## 状态
 

@@ -94,7 +94,7 @@
 
 ### 沙箱探针
 
-[`probe.sh`](../../ai/assistant-spike/probe.sh) 在实例自己的单元中检查：身份与能力；能读本人个人空间、本人回收站（只看得到本人的文件夹）、共享空间与他人的 Agent空间，两处空间的递归文件名搜索成功；读不到网关密钥、`/etc/a-nas-assistant/tokens` 与其他成员的空间和快照；两处空间与本人 Agent空间子目录的写、删、改名、`chmod`、`setfacl` 都失败；上面那些只读文件与目录、`/etc/hermes`、运行环境写不进，Hermes 状态目录与 `/nas/助手` 可写；外网与 Docker 主机不可达；连不上执行方的产品一侧，连得上助手一侧；相册的 3 项（带 spike 的相册服务时）；工具集核对（[`toolsets-check.py`](../../ai/assistant-spike/toolsets-check.py)）。管理员的沙箱另以 `getfacl -R` 扫描 `/nas`、Hermes 主目录、`/run`、`/etc/hermes`、`/etc/a-nas-assistant` 与 `/opt/a-nas`，属组或（默认）ACL 条目是 `a-nas-admins` 即失败（不扫只读的 `/usr` 等）；成员的沙箱检查不带这个组。
+[`probe.sh`](../../ai/assistant-spike/probe.sh) 在实例自己的单元中检查：身份与能力；能读本人个人空间、本人回收站（只看得到本人的文件夹）、共享空间与他人的 Agent空间，两处空间的递归文件名搜索成功；读不到网关密钥、`/etc/a-nas-assistant/tokens` 与其他成员的空间和快照；两处空间与本人 Agent空间子目录的写、删、改名、`chmod`、`setfacl` 都失败；上面那些只读文件与目录、`/etc/hermes`、运行环境写不进，Hermes 状态目录与 `/nas/助手` 可写；外网与 Docker 主机不可达；连不上执行方的产品一侧，连得上助手一侧；相册的 3 项（带 spike 的相册服务时）；工具集核对（[`toolsets-check.py`](../../ai/assistant-spike/toolsets-check.py)）；网关地址核对（[`route-check.py`](../../ai/assistant-spike/route-check.py)）。管理员的沙箱另以 `getfacl -R` 扫描 `/nas`、Hermes 主目录、`/run`、`/etc/hermes`、`/etc/a-nas-assistant` 与 `/opt/a-nas`，属组或（默认）ACL 条目是 `a-nas-admins` 即失败（不扫只读的 `/usr` 等）；成员的沙箱检查不带这个组。
 
 项数：2026-10-14 为 25，边界测试后 31，`hermes serve` 后 36，回合内审批后 38（API Server 通道为 33），真实安装器布局上 39，带相册服务（`SPIKE_PHOTOS=1`）42（2026-10-19）；2026-10-20、2026-10-21 重建运行环境后 39 项通过。
 
@@ -130,7 +130,7 @@ Hermes 只从成员自己的 `config.yaml` 读的几项，由 root 为每个成�
 
 [#115](https://github.com/zhongwater123/A-NAS/issues/115)：[`scripts/system-test.sh`](../../scripts/system-test.sh) 的最后一节执行 [`ai/assistant-spike/system-test.sh`](../../ai/assistant-spike/system-test.sh)。前面的系统测试已用真实安装器、Host Agent 与 Product Service 建出数据卷、管理员 owner、成员 alice 及其空间与 ACL；这一节再经 API 建 bob，装上沙箱单元，由成员自己写入样本文件（[`seed.sh`](../../ai/assistant-spike/seed.sh)），给 alice 的空间拍快照，然后跑探针、执行层、Agent空间与配额检查，输出布局清单。
 
-- 运行环境可选：CI 中没有它，只检查沙箱、执行层与布局；设 `ANAS_SYSTEM_TEST_ASSISTANT_RUNTIME=<runtime.tar.gz>` 时另跑工具集核对，并以 alice 的身份起真实的 `hermes serve`。
+- 运行环境可选：CI 中没有它，只检查沙箱、执行层与布局；设 `ANAS_SYSTEM_TEST_ASSISTANT_RUNTIME=<runtime.tar.gz>` 时另跑工具集核对（[`toolsets-check.py`](../../ai/assistant-spike/toolsets-check.py)）与网关地址核对（[`route-check.py`](../../ai/assistant-spike/route-check.py)），并以 alice 的身份起真实的 `hermes serve`。这两项核对在 CI 里打 INFO 跳过，升级 Hermes 后要靠带运行环境的这一次。
 - Host Agent 还没有的部分由 [`assistant-layout.sh`](../../ai/assistant-spike/assistant-layout.sh) 代替，按 [`acl.go`](../../internal/hostops/linux/acl.go) 的写法建目录与 ACL（属主 `root:root`、不带 setgid、`setfacl --set` 写完整 ACL，保留名上的非目录与 Agent空间位置上不归 root 所有的目录先挪开）；装助手的部分是 [`assistant-install.sh`](../../ai/assistant-spike/assistant-install.sh)；spike 的 [`setup.sh`](../../ai/assistant-spike/setup.sh) 也用 `assistant-layout.sh spaces` 建空间。
 - 这两个脚本**只能在一次性的 spike 与系统测试容器中运行，不能在实验 NAS 上跑**（[#116](https://github.com/zhongwater123/A-NAS/issues/116)）：它们以 root 按路径 `chown`、`setfacl`，包括成员可写的共享空间，会跟随链接，控制这些目录的人就能借此拿到 root。
 - 结果（2026-10-15）：系统测试 220 项通过，其中助手一节 91 项；alice 的探针 39 项与执行层 15 项通过；alice 的助手以真实 UID 20101 运行，第一次模型请求就带 A-NAS 的 MCP 工具。之后：执行方移入文件代理后 240 项（2026-10-15），开放工具后 258 项（2026-10-16）。
@@ -164,6 +164,7 @@ owner 的沙箱内 `id` 为 `owner, a-nas-users, a-nas-admins`：systemd 设了 
 - simple quota（btrfs-progs 6.14）为子卷设 64 MiB 上限后，写到约 64 MiB 时返回 “Disk quota exceeded”（2026-10-14）。
 - 在已有空间、快照与相册的数据卷上开启（开发机内核 6.18）并给每个助手目录设 64 MiB：alice 在 `files/` 中写 100 MiB，写到 67,092,480 字节时停止；之后快照与 Web 上传正常（2026-10-15）。
 - 内核 6.7 以前 `quota` 子命令失败，系统测试只记 INFO。实验 NAS（6.12）上的影响在 #116 中确认。
+- Hermes 运行时把同一子卷写满，Hermes 会在下一次写 WAL 索引（`state.db-shm`，共享映射）时被 SIGBUS 结束，因为 Btrfs 无法为写时复制预留空间（[调查](../investigations/2026-11-24-assistant-hermes-sigbus-at-quota.md)，2026-11-24）。怎么修待用户选择，见[决定记录](../decisions/2026-11-24-assistant-hermes-state-under-quota.md)。
 
 ### 实例、凭据与删除账号
 
@@ -697,7 +698,7 @@ Hermes 把 MCP 结果中的图片存进 `$HERMES_HOME/cache/images/`，是否把
 | 另声明 `model.supports_vision: true` | 同上 | 同上 |
 | 声明支持视觉，`image_input_mode` 为默认的 `auto` | 1 张图（`image_url` 数据 URL） | 约 10 KB，含 base64 图片 |
 
-三种设置都在 Hermes 主目录留下 1 个图片文件。`provider: custom` 默认不被认为支持视觉，所以 DeepSeek 只会收到路径；但只要声明支持视觉，像素就发给模型、经 `tool.complete` 整个发给窗口，请求失败时的转储文件也含图（`agent/turn_recovery.py`）。会把像素发出去的，是返回 `ImageContent`（或带图片的 `EmbeddedResource`）的工具，且仅当模型被判定为支持视觉时。真实模型重跑（请模型看 `photo:demo`）：前两种下模型如实说看不到画面，试图 `read_file` 那个缓存文件被 Hermes 拒绝；第三种下 **DeepSeek 准确描述了画面**（“浅蓝天空、右上角红色太阳、深蓝海面、底部沙黄色”）。所以固定 `agent.image_input_mode: text` 是必需的。
+三种设置都在 Hermes 主目录留下 1 个图片文件。当时托管配置写的是 `provider: custom`，默认不被认为支持视觉。2026-12-02 改成 `provider: deepseek` 后，在固定提交上直接调 `decide_image_input_mode`：`deepseek` 加 `deepseek-flash`、`image_input_mode` 为 `auto` 时结果是 `native`，也就是**不声明也被认为支持视觉**；`custom` 仍是 `text`。所以现在挡住像素的只有托管配置里的 `agent.image_input_mode: text`（只读，成员改不了）。同一天用脚本假模型在 `provider: deepseek` 下重跑 `photos-vision.sh`，三种设置的结果和上表一样（假模型名不在 DeepSeek 的型号表里，测不到上面这一点）。只要模型被认为支持视觉，像素就发给模型、经 `tool.complete` 整个发给窗口，请求失败时的转储文件也含图（`agent/turn_recovery.py`）。会把像素发出去的，是返回 `ImageContent`（或带图片的 `EmbeddedResource`）的工具，且仅当模型被判定为支持视觉时。真实模型重跑（请模型看 `photo:demo`）：前两种下模型如实说看不到画面，试图 `read_file` 那个缓存文件被 Hermes 拒绝；第三种下 **DeepSeek 准确描述了画面**（“浅蓝天空、右上角红色太阳、深蓝海面、底部沙黄色”）。所以固定 `agent.image_input_mode: text` 是必需的。
 
 2026-10-19 用户决定试用期间让模型看照片，且不要 512 像素的缩略图（“压缩太猛了”）。照片发给云端模型与 ADR 0016“照片只在这台设备上分析”冲突，按 ADR 0024 的约定在此注明；接入本地多模态模型时另行决定。照 Hermes 自己的做法：`text` 模式下图片在结果里只是 `MEDIA:` 路径，模型用 `vision_analyze` 读这个路径（`tools/mcp_tool_content.py`：“the MEDIA: path still carries the rest (vision_analyze can read it)”），`vision_analyze` 把图片交给配置的模型（网关，试用期间是 DeepSeek），只把文字描述留在对话里，之后不再重发；本地终端后端下它能读任意路径，包括这个缓存。
 
@@ -1090,7 +1091,7 @@ DeepSeek flash，开发机预览（产品服务 + spike 沙箱），2026-10-20�
 A-NAS 依赖 Hermes 的面，按稳定程度排：
 
 1. MCP（`anas`、`companion`、`desktop` 三个服务器）与 OpenAI 兼容的模型网关：标准接口。新功能优先接在这里。
-2. managed scope 的键与工具集名字：工具集核对（[`toolsets-check.py`](../../ai/assistant-spike/toolsets-check.py)）在升级后新增、改名或删除工具集时失败。
+2. managed scope 的键与工具集名字：工具集核对（[`toolsets-check.py`](../../ai/assistant-spike/toolsets-check.py)）在升级后新增、改名或删除工具集时失败。模型网关的地址：托管配置的 `model.base_url` 与一轮对话之外的辅助请求都要到 `127.0.0.1:18001`，后者读单元里的 `DEEPSEEK_BASE_URL`；网关地址核对（[`route-check.py`](../../ai/assistant-spike/route-check.py)）在变量改名或解析顺序变了时失败。
 3. `hermes curator run`、任务表 `cron/jobs.json` 的格式，以及定时任务的一轮（[`cron_round.py`](../../ai/assistant/cron_round.py)）：`hermes gateway run`、`hermes cron tick`、`hermes gateway stop`，加两处上游内部的查询，`hermes_cli.gateway_runtime.discover_gateway_endpoint`（gateway 是否就绪）与 `cron.executions.live_executions`（有没有任务在执行）；“立即运行”另用 `cron.jobs.trigger_job`（排到下一次调度），实例的启动脚本另用 `hermes_cli.gateway_runtime_start.spawn_unmanaged_gateway`（换成拒绝，名字没了实例就起不来）。2026-11-10 的升级卡在这里；内部查询改了名，这一轮会直接失败，系统测试的定时任务一节随之失败。
 4. `hermes serve` 的 JSON-RPC 与 REST 中白名单放行的部分，以及 Hermes 自己的登录：这是 Desktop 的后端，上游按自己的需要改，没有兼容承诺。
    - 剪辑中心的规划（[规划会话](../architecture/montage-planning-session.md)，2026-11-20 起）还依赖：

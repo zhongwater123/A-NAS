@@ -295,6 +295,25 @@ ALTER TABLE family ADD COLUMN recovery_hash BLOB;
 `, Down: `
 ALTER TABLE family DROP COLUMN recovery_hash;
 ALTER TABLE join_requests DROP COLUMN revision;
+`}, {Up: `
+CREATE TABLE eink_screens (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    shown TEXT NOT NULL DEFAULT '',
+    seen_at TEXT,
+    next_at TEXT,
+    report TEXT NOT NULL DEFAULT '{}',
+    poll_minutes INTEGER NOT NULL DEFAULT 15
+);
+`, Down: `
+DROP TABLE eink_screens;
+`}, {Up: `
+ALTER TABLE eink_screens ADD COLUMN role TEXT NOT NULL DEFAULT 'todo';
+`, Down: `
+ALTER TABLE eink_screens DROP COLUMN role;
 `}}
 
 func (s *Store) migrate(ctx context.Context) error {

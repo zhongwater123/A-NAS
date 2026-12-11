@@ -67,12 +67,13 @@ const (
 	restartSamba = "systemctl try-restart --no-block smbd.service"
 )
 
-// smbd opens its listening sockets only when it starts, so the Host Agent
-// restarts it when the addresses or ports it listens on change, and otherwise
-// only has it reload, which keeps the open SMB sessions
-// (docs/investigations/2026-11-04-smbd-starts-before-dhcp-address.md).
-func TestSambaRestartsOnlyWhenWhereItListensChanges(t *testing.T) {
+// The Host Agent restarts smbd when a setting a reload does not bring to the
+// open sessions changes, where it listens or directory leases, and otherwise
+// only has it reload, which keeps the open SMB sessions.
+func TestSambaRestartsOnlyWhenWhatOpenSessionsKeepChanges(t *testing.T) {
 	debian := "[global]\n   workgroup = WORKGROUP\n   server role = standalone server\n"
+	// An earlier release listened the same way and granted directory leases.
+	leasing := "[global]\n    interfaces = lo enp3s0\n    bind interfaces only = yes\n    smb ports = 445\n"
 	for _, test := range []struct {
 		name     string
 		previous string // "" when there is no configuration yet
@@ -81,6 +82,7 @@ func TestSambaRestartsOnlyWhenWhereItListensChanges(t *testing.T) {
 	}{
 		{name: "first configuration", want: []string{restartSamba, reloadSamba}},
 		{name: "Debian's configuration before it", previous: debian, want: []string{restartSamba, reloadSamba}},
+		{name: "an earlier release's configuration with directory leases", previous: leasing, want: []string{restartSamba, reloadSamba}},
 		{name: "another SMB interface", smb: "enp4s0", want: []string{restartSamba, restartSamba}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -123,7 +125,10 @@ func TestSambaConfigurationIsTakenBackWhenSmbdCannotTakeIt(t *testing.T) {
 		previous   string
 	}{
 		{name: "restart", fail: "systemctl", previous: "[global]\n   workgroup = WORKGROUP\n"},
-		{name: "reload", fail: "smbcontrol", previous: "[global]\n   interfaces = lo enp3s0\n   bind interfaces only = yes\n   smb ports = 445\n"},
+		{
+			name: "reload", fail: "smbcontrol",
+			previous: "[global]\n   interfaces = lo enp3s0\n   bind interfaces only = yes\n   smb ports = 445\n   smb3 directory leases = no\n",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			systemRoot := t.TempDir()

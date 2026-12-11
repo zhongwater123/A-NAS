@@ -7,29 +7,20 @@ package transfersapi
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"net/http"
-	"time"
-
-	tusd "github.com/tus/tusd/v2/pkg/handler"
-	"github.com/tus/tusd/v2/pkg/memorylocker"
-	xslog "golang.org/x/exp/slog"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/apiroute"
 	"github.com/zhongwater123/A-NAS/internal/httpjson"
 	"github.com/zhongwater123/A-NAS/internal/transfers"
+	"github.com/zhongwater123/A-NAS/internal/tusupload"
 )
 
 const (
 	TransfersPath = "/api/v1/transfers"
 	UploadsPath   = "/api/v1/uploads"
 )
-
-// networkTimeout closes an upload connection that sent nothing for this
-// long, so a vanished browser frees its upload for another to resume.
-const networkTimeout = 60 * time.Second
 
 func userOf(ctx context.Context) (accounts.User, bool) {
 	user, ok := accounts.UserFrom(ctx)
@@ -51,27 +42,11 @@ func New(service *transfers.Service, logger *slog.Logger) (http.Handler, error) 
 	}
 	h := &handler{service: service, logger: logger, mux: apiroute.NewMux()}
 	if service != nil {
-		composer := tusd.NewStoreComposer()
-		store := uploadStore{service: service, logger: logger}
-		composer.UseCore(store)
-		composer.UseTerminater(store)
-		composer.UseLocker(memorylocker.New())
-		tus, err := tusd.NewHandler(tusd.Config{
-			BasePath: UploadsPath + "/", StoreComposer: composer,
-			DisableDownload: true, DisableConcatenation: true,
-			// The desktop is same-origin; cross-origin requests never reach here.
-			Cors:           &tusd.CorsConfig{Disable: true},
-			NetworkTimeout: networkTimeout,
-			// Upload addresses follow the scheme and host the browser used,
-			// which Caddy forwards (ADR 0012); they only go back to that browser.
-			RespectForwardedHeaders: true,
-			// tusd reports every request; uploadStore logs what fails.
-			Logger: xslog.New(xslog.NewTextHandler(io.Discard, nil)),
-		})
+		uploads, err := tusupload.New(tusupload.Config{Path: UploadsPath, Store: uploadStore{service: service, logger: logger}})
 		if err != nil {
 			return nil, err
 		}
-		h.uploads = http.StripPrefix(UploadsPath, tus)
+		h.uploads = uploads
 	}
 	routes := map[string]func(http.ResponseWriter, *http.Request, accounts.User){
 		"GET " + TransfersPath:                   h.list,

@@ -1,7 +1,7 @@
 # 在实验 NAS 上验收已部署的功能
 
 状态：draft
-更新时间：2026-12-02
+更新时间：2026-12-07
 
 ## 目的
 
@@ -36,6 +36,7 @@
 - 缩略图与预览：HEIC/HEIF 照片可以预览，视频有缩略图（[调查](../investigations/2026-10-14-file-media-previews.md)）；重访视频较多的文件夹时缩略图直接出现，重启产品服务后不重新生成（[缓存调查](../investigations/2026-10-14-file-preview-cache.md)）。
 - 列表跟随当前文件夹（#264）：在几个文件夹与空间之间快速来回点击，列表始终是最后打开的文件夹；在子文件夹中重命名一个条目，它留在原处（[调查](../investigations/2026-10-26-file-listing-navigation-race.md)）。
 - 回收站与对账（#164）：一人在共享空间反复列目录，另一人删除并恢复带子文件夹的文件夹，恢复成功、子条目不变（[调查](../investigations/2026-10-21-stale-reconcile-scan-rewrote-trash-rows.md#后续工作)）。
+- 回收站恢复后原 Windows SMB 会话的可见性（#9）：按 [v1.0.1 实机验收](provision-v1.0.1-experimental-storage.md#功能验收)执行，结果写入[目录租约调查](../investigations/2026-11-30-smb-directory-cache-after-web-restore.md)。
 - 按范围对账（#167）：按[调查的后续工作](../investigations/2026-10-21-whole-space-reconcile-scale.md#后续工作)记录大空间列目录的耗时，核对经 SMB 改名后的打开、影视中心的扫描间隔与复制大文件夹时的其他操作。
 - 会话：本机屏幕退出并重新登录一次，之后跨夜和重启仍保持登录；局域网浏览器登录满 12 小时后回到登录页并提示“登录已过期”（[调查](../investigations/2026-10-09-local-console-disconnected-after-session-expiry.md)）。
 - 会话只在登录时的客户端上有效（#205）：局域网浏览器重新登录一次、本机屏幕保持登录；打开一个应用的网页后桌面仍登录；CSP 下 PDF 预览、终端、VNAS、影视与音乐播放正常。
@@ -71,9 +72,14 @@
 - 物体检测（#88）：按[复测整理速度](enable-photo-objects.md#复测整理速度可选)重排全部任务，确认闲时用上空余的核（[调查](../investigations/2026-10-13-idle-detection-used-one-core.md)）；再用家庭照片核对“检测到”与找相似。
 - 人物与宠物（#119、#134）：首次扫描已有照片，记录每张耗时与 Worker 内存，再用家庭照片验收命名、合并、移出与搜索。
 - 超大图片（#265）：上传超出解码预算的图片（如 16384 × 16384 的 16 位 PNG）被拒绝并说明原因，相册服务没有因内存上限重启（[调查](../investigations/2026-10-26-photo-decode-memory-budget.md)）。
-- 视频（#146）：用 iPhone（HEVC、竖拍、实况 MOV）、安卓与摄像机的真实文件验收导入、封面、播放与转码负载。Catalog 已到第 13 次迁移，回滚到更早的 release 前须先彻底删除视频资产。
+- 视频（#146）：用 iPhone（HEVC、竖拍、实况 MOV）、安卓与摄像机的真实文件验收导入、封面、播放与转码负载。视频从 Catalog 第 13 次迁移起才有，回滚到更早的 release 前须先彻底删除视频资产。
 - 向量索引（#411）：按[启用向量索引第 5 步](enable-vector-index.md#步骤)核对相册排序从索引读的结果与精确扫描一致（[读路径](../architecture/vector-index.md#读路径)）。
-- 读文字（OCR 步骤 6）：按[实施方案](../architecture/photo-ocr.md)在实验 NAS 上验收，含 VNAS 用读出的文字回答（[助手的工具](../architecture/photo-ocr.md#助手的工具)）。
+- 向量索引的就绪判断：部署后运行一周，`journalctl -u 'anas-vectors@*'` 中每条 `Qdrant exited before it accepted connections` 之前都有同一次启动的 `Main process exited`，正常运行的 Qdrant 不再被判启动失败（[调查](../investigations/2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md)）。
+- 照片中的文字（[OCR 步骤 6](../architecture/photo-ocr.md)）：
+  - 进度与资源：把仓库里的 [report-photo-text.py](../../scripts/report-photo-text.py) 放在相册服务账号可读的目录，从该目录执行 `sudo -u a-nas-photos python3 -I ./report-photo-text.py`。脚本只读 Catalog，把汇总写到标准输出。记录设备版本、统计时间、照片总数、分流与失败数、按文件名识别的截图中送读的比例，以及 AI 切片的 `memory.events`。相邻结果写入间隔只统计小于 15 分钟的间隔，包含排队和空闲时间。
+  - 读取质量：准备 20–30 张可丢弃的代表性证件、票据、回单和截图，使用测试号码。逐张对照原图，记录自动通过的字段总数、其中有误的字段数及两者之比；分母为零时记为无可评样本。另记待核对原因和漏分流的截图、幻灯片数量。公开样本的结果与真实样本评估分别记录（[模型与核对指标](../architecture/photo-ocr.md)、[真实样本任务 #128](https://github.com/zhongwater123/A-NAS/issues/128)）。
+  - 相册：用样本检查查看器面板、字段确认、更正、恢复识别结果、修改记录与撤回，再按更正后的文字搜索。只在专用测试图库关闭和打开“照片中的文字”，检查关闭后文字不可搜索、再次读完后更正与修改记录仍在。
+  - 助手：按[助手工具与窗口](../architecture/photo-ocr.md#助手的工具)用测试号码问 VNAS。核对工具结果只给句柄，本人窗口显示原号码；证件无号码的一面也应拒绝取图。已分流但未读完或读取失败的样本应拒绝取图；已读完、仅含手机号的非文档截图可看，文字结果中的手机号仍是句柄。验收记录只写类型、计数和结论。
 
 ### 家庭中心
 
@@ -153,6 +159,7 @@ A、B 各用一个浏览器会话登录，B 是没有加入家庭中心的测试
 ### 虚拟伙伴
 
 - V1（[规格](../specs/virtual-companion.md)）：测闲置时伙伴与成员 Hermes 实例的 CPU 与内存，并在 Safari 上核对透明效果。
+- [伙伴盖住毛玻璃时的亮带](../investigations/2026-12-02-companion-light-band-over-blur.md)：在本机屏幕上把设置窗口拖到 188,14，让伙伴的框盖住窗口左边约 65 像素，隔几分钟看一次，持续一天；再让她站在右上角盖住状态栏看一次。没见到亮带，把调查记录改为 `resolved`；见到了，按调查记录撤掉改动。
 
 ### 剪辑中心
 
@@ -163,6 +170,10 @@ A、B 各用一个浏览器会话登录，B 是没有加入家庭中心的测试
 - 品杰一组：两个方案与第八版直连 Claude 的成片人工对比，记下差异（[规格](../specs/montage-center.md#剪辑行为迁移)）。
 - 渲染时在相册播放一段需要转码的视频，播放不卡；记下 FFmpeg 切片的内存峰值（2026-11-20 到了 3 GiB 上限）。
 - 配乐分析按[手册](enable-montage-music.md)第 5 步实测。
+
+### 共享工作区
+
+- 停止时结束 agent 的监听流（[调查](../investigations/2026-12-01-workspace-stop-held-by-mcp-listen-streams.md)）：至少一个 Claude Code 会话连着共享工作区时，升级或由设备所有者执行 `systemctl restart anas-workspace`。`journalctl -u anas-workspace` 中从 `Stopping` 到 `Stopped` 不到 1 秒，没有 `Failed with result`；`journalctl -u caddy` 在那一刻没有 `/api/v1/workspace/mcp` 的 `aborting with incomplete response`；重启后该会话仍能调用 `workspace_context`。
 
 ## 验证
 

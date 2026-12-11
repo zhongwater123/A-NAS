@@ -61,8 +61,10 @@ export function remaining(share: Share, now = Date.now()): { text: string; urgen
   return { text: `还剩 ${Math.ceil(left / 86_400_000)} 天`, urgent: false };
 }
 
-// Unread is what a list row and the rail count: a received share not opened
-// yet, or replies past the reader's own cursor.
+// Unread is what a list row marks: a received share not opened yet, or
+// replies past the reader's own cursor. The server counts the rail's and the
+// tabs' numbers by the same rule (unread in internal/shares/store.go);
+// internal/shares/testdata/unread.json holds the cases both sides check.
 export function unreadThreads(share: Share, userId: string): Recipient[] {
   const sender = share.sender.id === userId;
   return share.recipients.filter((item) => item.lastMessage > (sender ? item.senderReadThrough : item.readThrough));

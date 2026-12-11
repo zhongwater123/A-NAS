@@ -8,6 +8,7 @@ export type {
   MemberShareMessage as Message,
   MemberShareNotification as ShareNotification,
   MemberShareRecipient as Recipient,
+  MemberShareUnread as Unread,
 } from "../api.generated";
 
 type Direction = NonNullable<NonNullable<operations["listMemberShares"]["parameters"]["query"]>["direction"]>;
@@ -17,7 +18,9 @@ const share = (shareId: string) => ({ params: { path: { shareId } } });
 export const listMembers = async () => (await call(client.GET("/api/v1/shares/members"))).items;
 export const listShares = (direction: Direction, offset = 0, signal?: AbortSignal) =>
   call(client.GET("/api/v1/shares", { params: { query: { direction, offset, limit: 100 } }, signal }));
-export const getShare = (shareId: string) => call(client.GET("/api/v1/shares/{shareId}", share(shareId)));
+export const countUnread = (signal?: AbortSignal) => call(client.GET("/api/v1/shares/unread", { signal }));
+export const getShare = (shareId: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/shares/{shareId}", { ...share(shareId), signal }));
 export const viewShare = (shareId: string) => call(client.POST("/api/v1/shares/{shareId}/view", share(shareId)));
 export const createShare = (body: CreateMemberShare) => call(client.POST("/api/v1/shares", { body }));
 export const revokeShare = (shareId: string) => call(client.POST("/api/v1/shares/{shareId}/revoke", share(shareId)));
@@ -34,10 +37,10 @@ export const markRead = (shareId: string, recipientId: string, through: number) 
   call(client.POST("/api/v1/shares/{shareId}/read", { ...share(shareId), body: { recipientId, through } }));
 export const saveShare = (shareId: string, body: SaveMemberShare) =>
   call(client.POST("/api/v1/shares/{shareId}/save", { ...share(shareId), body }));
-export const listJobs = async (shareId: string) =>
-  (await call(client.GET("/api/v1/shares/{shareId}/jobs", share(shareId)))).items;
-export const listShareNotifications = async (after: number) =>
-  (await call(client.GET("/api/v1/shares/notifications", { params: { query: { after, limit: 100 } } }))).items;
+export const listJobs = async (shareId: string, signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/shares/{shareId}/jobs", { ...share(shareId), signal }))).items;
+export const listShareNotifications = async (after: number, signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/shares/notifications", { params: { query: { after, limit: 100 } }, signal }))).items;
 export const contentURL = (shareId: string, entry: ShareEntry, preview = false) =>
   `/api/v1/shares/${encodeURIComponent(shareId)}/entries/${encodeURIComponent(entry.id)}/${preview ? "preview" : "content"}`;
 export async function readText(id: string, entry: ShareEntry, signal: AbortSignal) {

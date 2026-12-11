@@ -526,6 +526,28 @@ it("records a visible share view even if loading saved jobs fails", async () => 
   await waitFor(() => expect(viewed).toBe(true));
 });
 
+it("keeps a failed revoke's error while its dialog stays open", async () => {
+  server.use(...sharesHandlers({ sent: [share] }));
+  server.use(
+    http.post("/api/v1/shares/{shareId}/revoke", ({ response }) =>
+      response("default").json(apiError("shares_unavailable"), { status: 503 }),
+    ),
+  );
+  render(
+    <SharesProvider userId="alice" active onOpen={() => undefined}>
+      <SharesPanel />
+    </SharesProvider>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "我发出的分享" }));
+  await userEvent.click(await screen.findByRole("button", { name: /计划.txt/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "撤回" }));
+  const dialog = screen.getByRole("alertdialog", { name: "撤回这次分享？" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "确认撤回" }));
+  expect(await screen.findByText("分享服务暂不可用，请稍后重试")).toBeTruthy();
+  await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+  expect(screen.queryByText("分享服务暂不可用，请稍后重试")).toBeNull();
+});
+
 it("finishes previewing an empty text file instead of showing a permanent loading state", async () => {
   server.use(
     ...sharesHandlers({ received: [share] }),

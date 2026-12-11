@@ -81,9 +81,11 @@ export function shellHandlers(options: ShellOptions = {}) {
       response(404).json({ error: { code: "not_found", message: "resource not found" } }),
     ),
     http.get("/api/v1/montage/notices", ({ response }) => response(200).json({ items: [] })),
-    // The rail's count of new shares, the transfer indicator and 问题反馈.
+    // The share list and notices, the rail's count of new shares, the transfer
+    // indicator and 问题反馈.
     http.get("/api/v1/shares", ({ response }) => response(200).json({ items: [] })),
     http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
     http.get("/api/v1/transfers", ({ response }) => response(200).json({ items: [] })),
     http.get("/api/v1/feedback", ({ response }) => response(200).json({ items: [] })),
     // 家庭中心's hints after signing in.

@@ -77,8 +77,8 @@ func Run(ctx context.Context, config Config) error {
 		Open: func(_ context.Context, root string) (*workspace.Store, error) {
 			return workspace.Open(root, workspace.Options{Admits: config.Admits})
 		},
-		API: func(store *workspace.Store) http.Handler {
-			return workspaceapi.New(store, workspaceapi.Options{Logger: config.Logger, Directory: config.Directory})
+		API: func(served context.Context, store *workspace.Store) http.Handler {
+			return workspaceapi.New(store, workspaceapi.Options{Logger: config.Logger, Directory: config.Directory, Serving: served})
 		},
 		Remove:         RemoveAccount,
 		Upkeep:         func(ctx context.Context, store *workspace.Store) { Upkeep(ctx, store, config.Logger) },

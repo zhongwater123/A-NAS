@@ -173,7 +173,12 @@ const RULES: Array<[rule: string, answered: Write[], lookAlikes: Write[]]> = [
     [["POST", "/api/v1/feedbacks", ANY]],
   ],
   [
-    "any (session|users|viewing|storage|volumes|wallpaper|local-display|apps|containers|snapshots)(/.*)?",
+    "DELETE eink/screens/{id}",
+    [["DELETE", "/api/v1/eink/screens/scr_1", DELETES]],
+    [["PATCH", "/api/v1/eink/screens/scr_1", SYSTEM]],
+  ],
+  [
+    "any (session|users|viewing|storage|volumes|wallpaper|local-display|apps|containers|snapshots|eink)(/.*)?",
     [
       ["DELETE", "/api/v1/session", SYSTEM],
       ["POST", "/api/v1/session/password", SYSTEM],
@@ -187,8 +192,11 @@ const RULES: Array<[rule: string, answered: Write[], lookAlikes: Write[]]> = [
       ["POST", "/api/v1/apps/a1/install", SYSTEM],
       ["POST", "/api/v1/containers/c1/actions", SYSTEM],
       ["DELETE", "/api/v1/snapshots/s1", SYSTEM],
+      ["PATCH", "/api/v1/eink/screens/scr_1", SYSTEM],
+      ["DELETE", "/api/v1/eink", SYSTEM],
     ],
     [
+      ["POST", "/api/v1/einkscreens", ANY],
       ["POST", "/api/v1/app-shortcuts", ANY],
       ["POST", "/api/v1/sessions", ANY],
     ],
@@ -239,8 +247,10 @@ describe("writeRisk", () => {
     expect(writeRisk("DELETED", "/api/v1/music/favorites/k1")).toBe(ANY);
   });
 
-  it("refuses web search outright and nothing else (#359)", () => {
+  it("refuses web search (#359) and adding an e-ink screen outright, and nothing else", () => {
     expect(writeRefusal("POST", "/api/v1/web-search/query")).toContain("网页搜索不给 VNAS 使用");
+    expect(writeRefusal("POST", "/api/v1/eink/screens")).toContain("添加墨水屏要管理员自己来");
+    expect(writeRefusal("PATCH", "/api/v1/eink/screens/scr_1")).toBeUndefined();
     expect(writeRefusal("POST", "/api/v1/web-search/query/x")).toBeUndefined();
     expect(writeRefusal("PUT", "/api/v1/web-search")).toBeUndefined();
     expect(writeRefusal("POST", "/api/v1/spaces/s1/directories")).toBeUndefined();

@@ -903,9 +903,9 @@ func (h *handler) removeRater(w http.ResponseWriter, r *http.Request, user accou
 }
 
 // Start begins the store's background work, imports and daily backups, until
-// ctx ends, and returns the API behind modules.Authenticate.
+// ctx ends or the store closes (scoring.Store.Start), and returns the API
+// behind modules.Authenticate.
 func Start(ctx context.Context, store *scoring.Store, sessions modules.SessionResolver, version string, logger *slog.Logger) http.Handler {
-	go store.RunImports(ctx)
-	go store.RunBackups(ctx)
+	store.Start(ctx)
 	return modules.Authenticate(sessions, "scoring", Unavailable, logger, New(store, sessions, version, logger))
 }

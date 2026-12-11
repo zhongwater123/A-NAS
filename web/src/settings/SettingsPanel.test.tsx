@@ -8,7 +8,7 @@ import { setSession } from "../api/client";
 import type { ActivityPage, Disk, FileEntry, Session, Space, Volume } from "../api.generated";
 import { companionMode, setCompanionMode } from "../companion/quiet";
 import { useHostState } from "../desktop/useHostState";
-import { resetSystemUpdate } from "../systemupdate/status";
+import { reloadSystemUpdate, resetSystemUpdate } from "../systemupdate/status";
 import { healthyState, session as signIn } from "../test/fixtures";
 import { type SettingsOptions, settingsHandlers, terminalHandlers } from "../test/handlers/settings";
 import { disk, storagePlan, volume } from "../test/handlers/storage";
@@ -663,6 +663,23 @@ describe("Settings", () => {
     await user.click(notice);
     expect(update.getAttribute("aria-current")).toBe("page");
     expect(await screen.findByRole("heading", { name: "1.0.1-rc.6 开发版 4e842653 可以安装" })).toBeTruthy();
+  });
+
+  it("removes an unverified candidate from the overview and sidebar until a successful read", async () => {
+    const ready = systemUpdateStatus({ phase: "ready", candidate: nextVersion });
+    serve({ systemUpdate: { status: ready } });
+    renderSettings();
+    const sidebar = within(sections()).getByRole("button", { name: /系统更新/ });
+    const offer = /有新版本 1\.0\.1/;
+    await screen.findByRole("button", { name: offer });
+    server.use(http.get("/api/v1/system/update", ({ response }) => response(503).json(apiError("update_unavailable"))));
+    act(reloadSystemUpdate);
+    await waitFor(() => expect(within(sidebar).queryByText("有新版本")).toBeNull());
+    expect(screen.queryByRole("button", { name: offer })).toBeNull();
+    server.use(http.get("/api/v1/system/update", ({ response }) => response(200).json(ready)));
+    act(reloadSystemUpdate);
+    expect(await screen.findByRole("button", { name: offer })).toBeVisible();
+    expect(within(sidebar).getByText("有新版本")).toBeVisible();
   });
 
   it.each([true, false])("shows system storage separately, observed=%s", async (observed) => {

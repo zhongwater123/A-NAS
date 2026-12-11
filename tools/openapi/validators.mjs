@@ -36,6 +36,7 @@ const VALIDATED = [
   "listModules",
   "getScoringMe",
   "listShareNotifications",
+  "countUnreadMemberShares",
   "listMemberShares",
   "getMemberShare",
   "listShareMessages",

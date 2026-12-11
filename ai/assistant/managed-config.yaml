@@ -1,14 +1,25 @@
 # A-NAS managed Hermes policy (ADR 0024), /usr/lib/a-nas/assistant/managed/config.yaml:
 # read-only inside the sandbox, so the agent cannot re-enable what is switched off here.
 # V1 uses DeepSeek's deepseek-flash through the model gateway (decision record
-# docs/decisions/2026-11-17-assistant-v1-cloud-model.md); the spike's setup.sh replaces the
-# name with SPIKE_MODEL.
+# docs/decisions/2026-11-17-assistant-v1-cloud-model.md); the spike's assistant-install.sh
+# replaces default and provider (SPIKE_MODEL, SPIKE_PROVIDER).
 model:
-  provider: custom
+  # Hermes's DeepSeek profile, though the requests go to the gateway: it sets DeepSeek's
+  # thinking switch itself and leaves out the json_schema response_format DeepSeek rejects
+  # (HTTP 400 on every new session's title otherwise; docs/development/assistant-scenarios.md).
+  # provider goes with default: another vendor's model under provider: deepseek gets
+  # DeepSeek's thinking and response_format handling and may answer 400.
+  # The gateway's address is set once, as DEEPSEEK_BASE_URL in the unit
+  # (anas-assistant@.service, and the units derived from it). Hermes expands ${...} in the
+  # managed config against the process environment only (hermes_cli/config.py
+  # _merge_managed_overlay), and the auxiliary calls it makes outside a turn read the
+  # variable directly, so the conversation and those calls go to the same address.
+  provider: deepseek
   default: deepseek-flash
-  base_url: http://127.0.0.1:18001/v1
+  base_url: ${DEEPSEEK_BASE_URL}
   api_mode: chat_completions
-  # The gateway outside the sandbox adds the administrator's key.
+  # The gateway outside the sandbox adds the administrator's key. A named provider reads its
+  # key from the environment, so the unit sets DEEPSEEK_API_KEY to this placeholder too.
   api_key: not-a-secret
   context_length: 128000
 # `hermes serve` builds every session's agent from the cli entry (tui_gateway
@@ -48,6 +59,9 @@ agent:
   # Images in tool results never reach the model as pixels, even with a model configured
   # as vision-capable: Hermes keeps them as a file path (ai/assistant-spike/photos-vision.sh, #113). Showing
   # photos to a local multimodal model is a decision of its own (ADR 0024 decision 7).
+  # Under provider: deepseek Hermes counts deepseek-flash as vision-capable without
+  # model.supports_vision, so this line alone keeps the pixels back
+  # (docs/research/hermes-agent-runtime.md).
   image_input_mode: text
   # A question the assistant asks waits as long as a confirmation.
   clarify_timeout: 86400

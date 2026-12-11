@@ -117,7 +117,7 @@ journalctl -u anas-host-agent | grep -E 'repaired drifted|file worker'
 
 1. 创建管理员与两个成员，确认 Web 与 Windows SMB 都无法列出或读取另一成员个人空间。
 2. 在个人空间和 `\\<NAS-IP>\Shared` 中分别由 Web 与 SMB 创建文件和子目录，再由另一端读取、改名和删除；用 SHA-256 核对大文件。
-3. 先由 Web 删除一个文件，再由 SMB 删除另一个文件；确认两者都进入 Web 回收站、均可恢复相同哈希，并确认 smbd journal 没有 recycle `purging`。
+3. 安装带目录租约修复的版本时，Host Agent 重启 smbd 一次（只在这次升级），已连着的 Windows 会话随之断开、再连时不带目录租约；不用手动重连。用 `journalctl -u smbd` 确认升级时 smbd 重启过。在个人空间和 Shared 分别验证 Web 先删、SMB 后删，再反过来测一次。保持同一 SMB 会话，从 Web 回收站恢复，待 Windows 常规 SMB 缓存过期后，从原 UNC 路径读回文件并核对 SHA-256。确认 smbd journal 没有 recycle `purging`。见[目录租约调查](../investigations/2026-11-30-smb-directory-cache-after-web-restore.md)。
 4. 在备份中心为个人空间和 Shared 创建只读快照；验证浏览、重名 `409`、按文件与按文件夹恢复、全部恢复到新文件夹、找回文件和删除，不执行整卷回滚。为个人空间开启每小时定时快照并保留 2 份，经过三个整点后确认只剩最新 2 份定时快照、手动快照仍在；再改为智能保留“每小时 3 份、每天 1 份”并保存，下一个整点拍摄成功后确认计划仍为智能保留，定时快照为最新 3 份（各保留规则的组合由 Go 测试覆盖）。从 Windows SMB 直接删除一个已在快照中的文件，确认它出现在“找回文件”的“最近删除或移走”中，快照浏览把它标为“已不在空间中”。在文件管理中对一个改过的文件打开“历史版本”并还原较早的版本：当前文件进入回收站，还原出的文件在 Windows 资源管理器中显示快照里的修改时间。
 5. 验证禁用账号、guest/SMB1 拒绝、SMB3 加密与签名，以及无效 Samba candidate 不替换旧配置。
 6. 保持数据盘连接并正常重启，验证数据卷按 UUID 自动挂载，空间和 SMB 自动恢复；本版不执行运行中热拔插。

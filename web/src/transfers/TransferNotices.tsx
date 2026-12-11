@@ -99,7 +99,7 @@ export function TransferIndicator({ onOpen }: { onOpen: () => void }) {
           </small>
         </span>
       </button>
-      <div className={notices.statusTransfersPop} aria-hidden="true">
+      <div className={notices.statusTransfersPop} aria-hidden="true" data-glass="">
         <header>
           <strong>{current.length} 个任务</strong>
           {speed > 0 && <span>{formatRate(speed)}</span>}

@@ -3,6 +3,7 @@ package sharesapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,6 +57,13 @@ func published(t *testing.T, s *shares.Store) shares.Share {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return awaitPublished(t, s, v)
+}
+
+// awaitPublished waits until the share Alice created is published.
+func awaitPublished(t *testing.T, s *shares.Store, v shares.Share) shares.Share {
+	t.Helper()
+	var err error
 	for range 500 {
 		v, err = s.Get(context.Background(), shares.User{ID: "a"}, v.ID, false)
 		if err != nil {
@@ -80,6 +88,35 @@ func TestAuthenticationAndMemberDirectory(t *testing.T) {
 	}
 	if w = request(h, "a", "POST", PathPrefix, `{"requestId":"bad","sourceIds":["src"],"recipientIds":["b"],"sender":{"id":"admin"}}`); w.Code != 400 {
 		t.Fatalf("forged actor accepted %d", w.Code)
+	}
+}
+
+// The unread counts cover every share, not the first page of the list the
+// share window reads.
+func TestUnreadCountsPastTheFirstPage(t *testing.T) {
+	s, h, _ := fixture(t)
+	for i := range shares.MaxPage + 1 {
+		v, err := s.Create(context.Background(), shares.User{ID: "a", Username: "Alice"}, shares.CreateRequest{RequestID: fmt.Sprintf("create-%d", i), SourceIDs: []string{"src"}, RecipientIDs: []string{"b"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitPublished(t, s, v)
+	}
+	w := request(h, "b", "GET", PathPrefix+"?direction=received", "")
+	var page struct {
+		Items      []shares.Share `json:"items"`
+		NextOffset *int           `json:"nextOffset"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Items) != shares.MaxPage || page.NextOffset == nil {
+		t.Fatalf("first page %d %s", w.Code, w.Body.String())
+	}
+	for user, want := range map[string]string{"b": `{"received":101,"sent":0}`, "a": `{"received":0,"sent":0}`} {
+		if w = request(h, user, "GET", PathPrefix+"/unread", ""); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
+			t.Fatalf("%s unread %d %s, want %s", user, w.Code, w.Body.String(), want)
+		}
+	}
+	if w = request(h, "", "GET", PathPrefix+"/unread", ""); w.Code != 401 {
+		t.Fatalf("unauthenticated unread %d", w.Code)
 	}
 }
 func TestSaveJobListIsScopedAndHidesTargets(t *testing.T) {

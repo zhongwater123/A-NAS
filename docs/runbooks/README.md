@@ -6,6 +6,7 @@
 
 - [恢复没有成员的家庭](family-recovery.md)（家长恢复码与旧家庭备份恢复）
 - [配置实验 NAS 的 SSH 开发账号](bootstrap-experimental-nas-ssh.md)（verified）
+- [为开发者开、撤实验 NAS 的 SSH 账号](manage-developer-ssh-accounts.md)（draft；实验 NAS 上的账号见[当前状态](../status/CURRENT.md)）
 - [部署 M1 API 到实验 NAS](deploy-m1-api-to-experimental-nas.md)（historical；已被系统服务部署取代）
 - [验证 Debian Linux Adapter](verify-linux-host-state-adapter.md)（verified）
 - [部署 Web 桌面预览到实验 NAS](deploy-web-preview-to-experimental-nas.md)（superseded；仅 SSH 隧道仍适用）
@@ -34,6 +35,9 @@
 - [从每天的备份恢复共享工作区](restore-workspace-database.md)（draft；实验 NAS 待执行）
 - [启用配乐分析](enable-montage-music.md)（draft；allin1 版权待议期间只手动装在实验 NAS 上，待执行）
 - [在实验 NAS 上演示剪辑中心](demo-montage-center.md)（draft；只在实验 NAS 上用 drop-in 打开，待执行）
+- [构建 RK3588 候选内核](build-rk3588-kernel.md)（draft；专用构建文件、内核能力与可逆板端探针）
+- [准备与验收 RK3588 ARM64 候选包](prepare-rk3588-candidate.md)（draft；构建步骤只适用于 #563 的提交，`main` 的 arm64 构建见 #712；板端预检与安装）
+- [适配 RK3588 五寸触控屏](adapt-rk3588-five-inch-display.md)（draft；Mali 权限与单屏显示已实测，触控与输入待验收）
 
 ## 使用方式
 
