@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -260,6 +261,51 @@ func (s *Store) rowByID(ctx context.Context, id string) (row, error) {
 	return value, err
 }
 
+// requireTracksInScopes validates unique IDs in batches; insertion still
+// receives the original ordered list, including repeated tracks.
+func requireTracksInScopes(ctx context.Context, db musicReader, scopes []scope, ids []string) error {
+	seen := make(map[string]struct{}, len(ids))
+	keys := make([]any, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			keys = append(keys, id)
+		}
+	}
+	for batch := range slices.Chunk(keys, playlistTrackBatchSize) {
+		if err := requireTrackBatchInScopes(ctx, db, scopes, batch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func requireTrackBatchInScopes(ctx context.Context, db musicReader, scopes []scope, keys []any) error {
+	rows, err := db.QueryContext(ctx, "SELECT space_id, dir FROM tracks WHERE id IN ("+sqlitedb.Placeholders(len(keys))+")", keys...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var spaceID, dir string
+		if err := rows.Scan(&spaceID, &dir); err != nil {
+			return err
+		}
+		if !inScopes(scopes, spaceID, dir) {
+			return ErrNotFound
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if count != len(keys) {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) upsert(ctx context.Context, tx *sql.Tx, value row) error {
 	_, err := tx.ExecContext(ctx, `
 INSERT INTO tracks(`+trackColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -281,6 +327,11 @@ sample_rate=excluded.sample_rate, bit_depth=excluded.bit_depth`,
 func formatTime(value time.Time) string { return sqlitedb.FormatTime(value) }
 
 var errNoRows = sql.ErrNoRows
+
+type musicReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
 
 type execer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
