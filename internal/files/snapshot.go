@@ -130,8 +130,8 @@ func canManageSnapshots(actor accounts.User, space accounts.Space) bool {
 	return space.OwnerUserID == actor.ID
 }
 
-// A non-nil schedule is the cadence this run evaluated before admission.
-func (s *Service) createSnapshot(ctx context.Context, spaceID, actorID, name string, schedule *SnapshotSchedule) (Snapshot, error) {
+// A non-nil admission keeps the cadence and whether its pending note was written.
+func (s *Service) createSnapshot(ctx context.Context, spaceID, actorID, name string, admission *scheduledSnapshotAdmission) (Snapshot, error) {
 	if !validName(name) {
 		return Snapshot{}, ErrInvalidName
 	}
@@ -151,24 +151,16 @@ func (s *Service) createSnapshot(ctx context.Context, spaceID, actorID, name str
 	// knows to delete. Sweeps delete no other snapshot (#269).
 	s.holdSnapshot(snapshot.ID, true)
 	note, args := "INSERT INTO pending_snapshots(id, space_id, created_at) VALUES(?,?,?)", []any{snapshot.ID, spaceID, formatTime(snapshot.CreatedAt)}
-	if schedule != nil {
+	if admission != nil {
 		snapshot.Origin = SnapshotOriginScheduled
-		minute := schedule.minuteOfDay
-		if schedule.Frequency == FrequencyHourly {
-			minute %= 60
-		}
 		// The scheduled list was read before taking earlier snapshots. Admit
 		// only its still-enabled cadence, in the same statement as the pending
 		// note. Retention settings do not change the cadence. A changed cadence
 		// is evaluated on the next usual pass. When an account is removed, it
 		// either finds this held note or leaves no schedule to admit.
 		note = `INSERT INTO pending_snapshots(id, space_id, created_at)
-SELECT ?,?,? WHERE EXISTS (
-    SELECT 1 FROM snapshot_schedules
-    WHERE space_id = ? AND enabled = 1 AND frequency = ?
-      AND CASE WHEN frequency = 'hourly' THEN minute_of_day % 60 ELSE minute_of_day END = ?
-      AND (frequency <> 'weekly' OR weekday = ?))`
-		args = append(args, spaceID, schedule.Frequency, minute, schedule.Weekday)
+SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM snapshot_schedules WHERE ` + currentSnapshotCadence + `)`
+		args = append(args, admission.schedule.cadenceArguments(spaceID)...)
 	}
 	result, err := s.store.db.ExecContext(ctx, note, args...)
 	var noted int64
@@ -181,6 +173,9 @@ SELECT ?,?,? WHERE EXISTS (
 	if err != nil {
 		s.holdSnapshot(snapshot.ID, false)
 		return Snapshot{}, err
+	}
+	if admission != nil {
+		admission.admitted = true
 	}
 	committed := false
 	defer func() {
