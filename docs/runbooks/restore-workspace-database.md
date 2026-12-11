@@ -66,11 +66,12 @@
 
 ## 回滚或恢复
 
-- 结果不对：按第 2 步停服务，再换回原库，然后按第 4 步启动并验证。
+- 结果不对，且 `<目录>/original/workspace.db` 仍在：按第 2 步停服务，再换回原库，然后按第 4 步启动并验证。
   ```sh
   runuser -u a-nas-workspace -- bash -s -- rollback <目录> < /root/restore-workspace.sh 2>&1 | tee -a /tmp/a-nas-restore-workspace.log
   ```
   预期 `rolled back; the restored files are in <目录>/restored`。
+- 如果换上备份前 `workspace.db` 已缺失，就没有原库可换回。`rollback` 会拒绝，不移动当前数据库或它的 `-wal`、`-shm`；若结果不对，保留当前文件并核对其他备份。
 - 确认恢复无误、不再需要换回时，删掉 `<目录>`，它和原数据库一样大：`runuser -u a-nas-workspace -- rm -r -- <目录>`。
 
 ## 关联

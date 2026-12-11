@@ -172,6 +172,29 @@ class RestoreWorkspaceTest(unittest.TestCase):
         self.assertEqual((stage / "restored" / "workspace.db-shm").read_bytes(), b"restored shm")
         self.assertEqual(self.run_script("rollback", str(stage)).returncode, 1)
 
+    def test_rollback_refuses_when_the_restore_replaced_no_primary_database(self):
+        self.live.unlink()
+        wal = self.root / "workspace.db-wal"
+        wal.write_bytes(b"old wal without a primary database")
+        stage = self.prepare()
+
+        switched = self.run_script("switch", str(stage))
+        self.assertEqual(switched.returncode, 0, switched.stderr)
+        self.assertEqual(self.live.read_bytes(), self.backup)
+        self.assertFalse(wal.exists())
+        original = stage / "original"
+        self.assertFalse((original / "workspace.db").exists())
+        self.assertEqual((original / "workspace.db-wal").read_bytes(), b"old wal without a primary database")
+
+        wal.write_bytes(b"wal of the restored database")
+        rolled = self.run_script("rollback", str(stage))
+        self.assertEqual(rolled.returncode, 1, rolled.stderr)
+        self.assertIn("holds no original workspace.db to roll back to", rolled.stderr)
+        self.assertEqual(self.live.read_bytes(), self.backup)
+        self.assertEqual(wal.read_bytes(), b"wal of the restored database")
+        self.assertEqual((original / "workspace.db-wal").read_bytes(), b"old wal without a primary database")
+        self.assertFalse((stage / "restored").exists())
+
     @unittest.skipIf(os.geteuid() == 0, "root moves files out of a folder it may not write")
     def test_a_move_that_fails_puts_the_files_back(self):
         stage = self.prepare()

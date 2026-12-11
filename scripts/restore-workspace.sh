@@ -144,6 +144,8 @@ case "${1:-} $#" in
   "rollback 2")
     staged "$2"
     [[ -d $stage/original ]] || die "$stage was never switched"
+    [[ -f $stage/original/workspace.db ]] ||
+      die "$stage/original holds no original workspace.db to roll back to; the database in place was not changed"
     swap "$stage/restored" "$stage/original"
     echo "rolled back; the restored files are in $stage/restored"
     ;;
