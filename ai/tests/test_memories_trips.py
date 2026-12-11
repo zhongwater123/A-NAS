@@ -348,5 +348,46 @@ class DestinationsTest(unittest.TestCase):
         self.assertEqual(second["destinations"], [{"place": 31, "name": "椰岛", "level": "place", "days": 2, "local": 31, "country": "TH"}])
 
 
+class TeamlibPhotosTest(unittest.TestCase):
+    """--source teamlib on a made-up two-person library, with this layer's modules only."""
+
+    def test_manifest_duplicates_and_filled_times(self):
+        import csv
+        import os
+        import tempfile
+
+        base = tempfile.mkdtemp()
+        fields = ["relpath", "kind", "exif_taken_at", "api_taken_at", "offset", "lat", "lon"]
+        rows = {"P1": [{"relpath": "a.jpg", "kind": "photo", "exif_taken_at": "2026-08-05 10:00:00",
+                        "api_taken_at": "", "offset": "", "lat": "30.5", "lon": "120.1"},
+                       {"relpath": "a-copy.jpg", "kind": "photo", "exif_taken_at": "", "api_taken_at": "",
+                        "offset": "", "lat": "", "lon": ""},
+                       {"relpath": "b.jpg", "kind": "photo", "exif_taken_at": "", "api_taken_at": "0001-01-01T00:00:00Z",
+                        "offset": "", "lat": "0", "lon": "0"},
+                       {"relpath": "v.mov", "kind": "video", "exif_taken_at": "2026-08-05 10:01:00",
+                        "api_taken_at": "", "offset": "", "lat": "", "lon": ""}],
+                "P2": [{"relpath": "c.jpg", "kind": "photo", "exif_taken_at": "", "api_taken_at": "2026-08-06T02:00:00Z",
+                        "offset": "+08:00", "lat": "nan", "lon": "nan"}]}
+        for person, person_rows in rows.items():
+            os.makedirs(os.path.join(base, "teamlib", person))
+            with open(os.path.join(base, "teamlib", person, "manifest.csv"), "w", encoding="utf-8", newline="") as file:
+                writer = csv.DictWriter(file, fields)
+                writer.writeheader()
+                writer.writerows(person_rows)
+        runs = os.path.join(base, "runs", "memories")
+        os.makedirs(runs)
+        with open(os.path.join(runs, "teamlib-duplicates.csv"), "w", encoding="utf-8", newline="") as file:
+            file.write("dropped,kept,cosine\nteamlib:P1/a-copy.jpg,teamlib:P1/a.jpg,0.99\n")
+        with open(os.path.join(runs, "teamlib-filled.csv"), "w", encoding="utf-8", newline="") as file:
+            file.write("key,taken_at,time_source,lat,lon,place_source\n"
+                       "teamlib:P1/b.jpg,2026-08-05 11:00:00,file_name,30.6,120.2,time_neighbour\n")
+        found = {p.key: (p.library, p.taken_at, p.lat, p.lon) for p in trips.teamlib_photos(base)}
+        self.assertEqual(found, {
+            "teamlib:P1/a.jpg": ("P1", datetime(2026, 8, 5, 10), 30.5, 120.1),
+            "teamlib:P1/b.jpg": ("P1", datetime(2026, 8, 5, 11), 30.6, 120.2),
+            "teamlib:P2/c.jpg": ("P2", datetime(2026, 8, 6, 10), None, None),
+        })
+
+
 if __name__ == "__main__":
     unittest.main()

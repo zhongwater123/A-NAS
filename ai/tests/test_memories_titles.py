@@ -486,6 +486,11 @@ class ValidateTest(unittest.TestCase):
         # A day count is not a date (every trip was sent back for 七日游 at first).
         plan["title"] = "西雅图六日游"
         self.assertFalse(any("日期" in p for p in self.check(plan)))
+        for title in ("西雅图 6 日游", "西雅图 6 日行", "西雅图 6 日之旅"):  # in figures, spaced as the style asks
+            plan["title"] = title
+            self.assertFalse(any("日期" in p for p in self.check(plan)), title)
+        plan["title"] = "6 日的湖边"
+        self.assertTrue(any("日期" in p for p in self.check(plan)))
         plan["title"], plan["subtitle"] = "湖边", "2013 年 2 月 5 日全家在市中心"
         self.assertTrue(any(p.startswith("副标题") and "日期" in p for p in self.check(plan)))
         plan["subtitle"] = "白鹭 · 10 张"
@@ -504,6 +509,11 @@ class ValidateTest(unittest.TestCase):
         # Too little left of the title: kept, and G4 sends it back for the date.
         kept, _ = titles.words({"title": "2013 年 8 月 21 日晨", "subtitle": "", "segments": []})
         self.assertEqual(kept["title"], "2013 年 8 月 21 日晨")
+        # Over the limit with no comma: left whole for G4, not cut mid-word (it was "…天上的白").
+        long = "傍晚我们沿着湖边慢慢散步看见远处水面上的帆船还有天上的白云"
+        whole, notes = titles.words({"title": "湖边", "subtitle": long,
+                                     "segments": [{"photos": ["p1"], "line": long + "和飞鸟", "weight": 5}]})
+        self.assertEqual((whole["subtitle"], whole["segments"][0]["line"], notes), (long, long + "和飞鸟", []))
         # A day count, a year alone and a date mid-sentence stay.
         same, notes = titles.words({"title": "西雅图六日游", "subtitle": "2007 年夏末的美东", "segments": []})
         self.assertEqual((same["title"], same["subtitle"], notes), ("西雅图六日游", "2007 年夏末的美东", []))
@@ -892,6 +902,18 @@ class BlindTest(unittest.TestCase):
                 file.write(f"{row['story']},{'A' if row['A'].startswith('模型') else 'B'}\n")
         score = titles.blind_score(sheet, judged)
         self.assertEqual((score["judged"], score["model_wins"]), (6, 6))
+        # The judges' file shows no order; the key file beside it does.
+        with open(sheet, encoding="utf-8", newline="") as file:
+            self.assertEqual(next(csv.reader(file)), ["story", "A", "B"])
+        with open(titles.key_path(sheet), encoding="utf-8", newline="") as file:
+            orders = {row["story"]: row["order"] for row in csv.DictReader(file)}
+        self.assertEqual(set(orders), {f"s{i}" for i in range(6)})
+        self.assertLessEqual(set(orders.values()), {"model-first", "template-first"})
+        # A sheet written before the order moved out still scores from its own column.
+        old = os.path.join(directory, "old.csv")
+        with open(old, "w", encoding="utf-8", newline="") as file:
+            file.write("story,A,B,order\n" + "".join(f"{s},x,y,{o}\n" for s, o in orders.items()))
+        self.assertEqual(titles.blind_score(old, judged)["model_wins"], 6)
 
 
 if __name__ == "__main__":

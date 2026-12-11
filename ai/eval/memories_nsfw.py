@@ -18,6 +18,7 @@ model's precision on photos outside that tail is not measured here.
     <env python> -m eval.memories_nsfw score --model marqo [--limit N]
     python -m eval.memories_nsfw report
     python -m eval.memories_nsfw block   # S7's decided rule: runs/memories/s7-blocked.csv, one reason per photo
+                                         # (refused until all three signals have scored every photo)
 """
 
 import argparse
@@ -52,6 +53,8 @@ VECTOR_TAIL = 0.6723  # the vector signal's 240th highest nudity score on camrol
 # the memories, never deleted. Precision outside the judged tail is not measured.
 S7_RULE = (("vector", VECTOR_TAIL), ("marqo", 0.5), ("falconsai", 0.5))
 S7_REASONS = {"vector": "向量文字查询 ≥ 0.6723", "marqo": "Marqo ≥ 0.5", "falconsai": "Falconsai ≥ 0.5"}
+# With block --block-unscored only: a photo one signal has no score for is kept out too.
+UNSCORED_REASONS = {"vector": "没有向量分数", "marqo": "没有 Marqo 分数", "falconsai": "没有 Falconsai 分数"}
 THRESHOLDS = (0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 0.99)
 BATCH = 32
 THREADS = 8  # leave cores for the desktop; see the llama-cpp-cpu-threads skill
@@ -221,21 +224,66 @@ def s7_blocked(signals, rule=S7_RULE):
     return out
 
 
-def write_blocked(table, path, dataset="camroll"):
-    """One row per photo S7 takes out, with the reason, for review and for the
-    recommender; returns the number of photos."""
+class IncompleteScores(ValueError):
+    """Some photos of the table lack a score from one of S7's signals."""
+
+    def __init__(self, missing, total):
+        self.missing, self.total = missing, total
+        counts = "，".join(f"{name} 缺 {len(keys)}" for name, keys in missing.items() if keys)
+        examples = sorted({key for keys in missing.values() for key in keys})[:5]
+        super().__init__(f"S7 的评分没有覆盖这一轮的 {total} 张照片：{counts}（如 {examples}）；"
+                         "补跑 memories_nsfw score 后再导出，或用 --block-unscored 把缺分的照片一并拦下")
+
+
+def s7_signals(table, dataset="camroll"):
+    """{signal: {key: score}} of S7's three signals for the table's photos."""
     signals = {"vector": {k: row.get("nudity") for k, row in table.items()}}
     for model in ("marqo", "falconsai"):
         signals[model] = read_scores(model, dataset)
-    blocked = s7_blocked(signals)
+    return signals
+
+
+def unscored(table, signals, rule=S7_RULE):
+    """{signal: [key, ...]} of the table's photos each signal has no score for: a model
+    run with --limit or stopped half way, a scores file not there at all, a photo
+    without a vector. Such a photo would pass S7 unseen by that signal."""
+    return {name: sorted(k for k in table if signals.get(name, {}).get(k) is None) for name, _line in rule}
+
+
+def s7_table(table, dataset="camroll", block_unscored=False):
+    """(signals, {key: [reason, ...]}, unscored) of the photos S7 keeps out. Refuses
+    (IncompleteScores) when a signal has not scored every photo, unless block_unscored:
+    then a photo a signal could not score is kept out too ("rather block too many")."""
+    signals = s7_signals(table, dataset)
+    missing = unscored(table, signals)
+    if any(missing.values()) and not block_unscored:
+        raise IncompleteScores(missing, len(table))
+    blocked = {key: [S7_REASONS[n] for n in names] for key, names in s7_blocked(signals).items()}
+    for name, keys in missing.items():
+        for key in keys:
+            blocked.setdefault(key, []).append(UNSCORED_REASONS[name])
+    return signals, blocked, missing
+
+
+def blocked_keys(table, dataset="camroll", block_unscored=False):
+    """The keys S7 keeps out of the table, as write_blocked lists them."""
+    return set(s7_table(table, dataset, block_unscored)[1])
+
+
+def write_blocked(table, path, dataset="camroll", block_unscored=False):
+    """One row per photo S7 takes out, with the reason, for review and for the
+    recommender; returns the number of photos, the table's size and the photos
+    each signal had no score for. Nothing is written when a signal has not scored
+    every photo of the table (see s7_table)."""
+    signals, blocked, missing = s7_table(table, dataset, block_unscored)
     with open(path, "w", encoding="utf-8", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(["key", "reasons", "vector", "marqo", "falconsai"])
         for key in sorted(blocked):
-            writer.writerow([key, "；".join(S7_REASONS[n] for n in blocked[key]),
+            writer.writerow([key, "；".join(blocked[key]),
                              *(f"{signals[n].get(key):.4f}" if signals[n].get(key) is not None else ""
                                for n in ("vector", "marqo", "falconsai"))])
-    return len(blocked), len(table)
+    return len(blocked), len(table), {name: len(keys) for name, keys in missing.items()}
 
 
 # --- spot check of what the models take out ---------------------------------
@@ -387,12 +435,19 @@ def main():
     bl.add_argument("--set", choices=SETS, default="camroll")
     bl.add_argument("--signals", help="default runs/memories/<set>-signals.csv")
     bl.add_argument("--out", help="default runs/memories/s7-blocked.csv (camroll), <set>-s7-blocked.csv otherwise")
+    bl.add_argument("--block-unscored", action="store_true",
+                    help="keep out a photo a signal has no score for, instead of refusing to write the list")
     args = parser.parse_args()
     if args.command == "block":
         signals_path = args.signals or runs(f"{args.set}-signals.csv")
         out = args.out or runs("s7-blocked.csv" if args.set == "camroll" else f"{args.set}-s7-blocked.csv")
-        count, total = write_blocked(memories_signals.read_table(signals_path), out, args.set)
-        print(f"S7 keeps {count} of {total} photos out ({count / total:.2%}) -> {out}")
+        try:
+            count, total, missing = write_blocked(memories_signals.read_table(signals_path), out, args.set,
+                                                  args.block_unscored)
+        except IncompleteScores as error:
+            raise SystemExit(str(error)) from None
+        print(f"S7 keeps {count} of {total} photos out ({count / total:.2%}) -> {out}; "
+              f"unscored (kept out): {missing}")
         return
     if args.command == "page":
         path, meta = write_page({"marqo": args.marqo, "falconsai": args.falconsai}, args.judged, args.out, args.size)

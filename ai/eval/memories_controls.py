@@ -322,33 +322,18 @@ def simulate(photos, weights, stacks, trips, start, days=365, controls=None):
             "days_with_story": summary["days_with_story"]}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--signals", required=True)
-    parser.add_argument("--stacks", required=True)
-    parser.add_argument("--model-dir", required=True)
-    parser.add_argument("--trips")
-    parser.add_argument("--head")
-    parser.add_argument("--blocked")
-    parser.add_argument("--out", default=os.path.join(pipeline.RUNS, "controls.json"))
-    args = parser.parse_args()
-    from eval import importance_head, memories_data, memories_select as select, memories_signals as signals
-    table = signals.read_table(args.signals)
-    vectors = memories_data.cached_vectors(args.model_dir, "camroll")
-    stacks = pipeline.read_stacks(args.stacks)
-    trips = {}
-    if args.trips:
-        with open(args.trips, encoding="utf-8") as file:
-            trips = json.load(file)
-    blocked = pipeline.read_blocked(args.blocked) if args.blocked else set()
-    head = importance_head.load_head(args.head) if args.head else None
-    weights = dict(select.WEIGHTS)
+def audit(libraries, weights, stacks, trips, blocked=frozenset(), head=None):
+    """The controls audit of every library ({user: photos}) over the year after its last
+    capture time (memories_pipeline.simulation_start). A library with no capture time
+    has no year to simulate: it is listed under "no_dates" and the others still run."""
     report = {"users": {}}
-    for user, photos in sorted(pipeline.load_photos(table, vectors).items()):
+    for user, photos in sorted(libraries.items()):
         if head is not None:
             pipeline.add_importance(photos, head)
-        last = max(p.taken_at for p in photos if p.taken_at)
-        start = date(last.year + 1, 1, 1)
+        start = pipeline.simulation_start(photos)
+        if start is None:
+            report.setdefault("no_dates", []).append(user)
+            continue
         baseline, _ = pipeline.run_user(pipeline.drop_blocked(photos, blocked), weights, stacks.get(user, []), start, 365,
                                         trips=trips.get(user, []))  # today's rule: only S7
         controls = inject(photos, start)
@@ -366,6 +351,31 @@ def main():
         "withdrawn_at_year_end": sum(u["withdrawn_at_year_end"] for u in users),
         "hidden_after_seen": sum(u["hidden_after_seen"] for u in users),
     }
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--signals", required=True)
+    parser.add_argument("--stacks", required=True)
+    parser.add_argument("--model-dir", required=True)
+    parser.add_argument("--trips")
+    parser.add_argument("--head")
+    parser.add_argument("--blocked")
+    parser.add_argument("--out", default=os.path.join(pipeline.RUNS, "controls.json"))
+    args = parser.parse_args()
+    from eval import importance_head, memories_data, memories_select as select, memories_signals as signals
+
+    table = signals.read_table(args.signals)
+    vectors = memories_data.cached_vectors(args.model_dir, "camroll")
+    stacks = pipeline.read_stacks(args.stacks)
+    trips = {}
+    if args.trips:
+        with open(args.trips, encoding="utf-8") as file:
+            trips = json.load(file)
+    blocked = pipeline.read_blocked(args.blocked) if args.blocked else set()
+    head = importance_head.load_head(args.head) if args.head else None
+    report = audit(pipeline.load_photos(table, vectors), dict(select.WEIGHTS), stacks, trips, blocked, head)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as file:
         json.dump(report, file, ensure_ascii=False, indent=1, default=str)
