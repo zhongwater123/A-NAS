@@ -144,7 +144,24 @@ export function MusicPicker({ work }: { work: Project }) {
     });
   }, [work.id, song?.id, song?.source, song?.status, before, catalog, toast, set, retry]);
 
-  if (!catalog) return <section className={styles.setting} aria-label={messages.music} />;
+  // 配乐 and the film's length, shown before the catalog is in too: the
+  // length is the work's own (交叉评审).
+  const head = (
+    <div className={styles.groupHead}>
+      <h3>{messages.music}</h3>
+      <small>
+        {work.settings.filmDuration
+          ? messages.filmLength(clock(work.settings.filmDuration))
+          : messages.filmLengthPending}
+      </small>
+    </div>
+  );
+  if (!catalog)
+    return (
+      <section className={styles.setting} aria-label={messages.music}>
+        {head}
+      </section>
+    );
   const pinned = catalog.songs.filter((s) => s.pinned);
   const chosenBuiltin = song?.source === "builtin" ? catalog.songs.find((s) => s.id === song.id) : undefined;
   const extra = chosenBuiltin && !chosenBuiltin.pinned ? chosenBuiltin : undefined;
@@ -178,14 +195,7 @@ export function MusicPicker({ work }: { work: Project }) {
   );
   return (
     <section className={styles.setting} aria-label={messages.music}>
-      <div className={styles.groupHead}>
-        <h3>{messages.music}</h3>
-        <small>
-          {work.settings.filmDuration
-            ? messages.filmLength(clock(work.settings.filmDuration))
-            : messages.filmLengthPending}
-        </small>
-      </div>
+      {head}
       {listen.element}
       <div role="radiogroup" aria-label={messages.music} className={styles.songs}>
         {pinned.map((item) => row(item))}

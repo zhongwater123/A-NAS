@@ -1,7 +1,12 @@
 /* The prepare page (PRD M3, M4), as the HTML prototype's #pg-prep
    (prototype-desktop-v3.html, 用户 12-11): the import's line under the top
    bar, then the files by day and, 360 wide on the right, 设置. */
+/* 添加素材 is placed against the page, not .body: narrow, .body scrolls and
+   would take the button with it (交叉评审). */
 .prepare {
+  --settings-width: 360px;
+
+  position: relative;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   min-height: 0;
@@ -13,9 +18,6 @@
 }
 
 .body {
-  --settings-width: 360px;
-
-  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--settings-width);
   min-height: 0;
@@ -98,11 +100,14 @@
   font-size: var(--vn-text-12);
 }
 
+/* One 48 row, wrapping when the column is too narrow for it. */
 .overviewHead {
   display: flex;
-  gap: var(--space-2);
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
   align-items: center;
-  height: 48px;
+  min-height: 48px;
+  padding: var(--space-1) 0;
   border-bottom: 1px solid var(--vn-line);
 }
 

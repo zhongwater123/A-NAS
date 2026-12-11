@@ -246,7 +246,7 @@ describe("生成设置", () => {
 
   it("shows the film's length, and the four styles without 自定义 or words (M4-3, M4-4, 用户 12-11)", async () => {
     await open();
-    // On 配乐's label row, which waits for the catalog.
+    // On 配乐's label row.
     expect(
       await within(screen.getByRole("region", { name: "配乐" })).findByText("成片长度·主歌 + 副歌·约0:30"),
     ).toBeInTheDocument();
@@ -261,6 +261,17 @@ describe("生成设置", () => {
     await userEvent.click(within(style).getByRole("radio", { name: "人物优先" }));
     await waitFor(() => expect(fake.project(workId).settings.style).toBe("people"));
     expect(within(style).getByRole("radio", { name: "人物优先" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("shows the film's length while the catalog is not in (交叉评审)", async () => {
+    server.use(
+      http.get("/api/v1/videocut/catalog", () =>
+        HttpResponse.json({ error: { code: "internal", message: "down" } }, { status: 500 }),
+      ),
+    );
+    const music = await open();
+    expect(await within(music).findByText("成片长度·主歌 + 副歌·约0:30")).toBeInTheDocument();
+    expect(within(music).queryByRole("radiogroup")).toBeNull();
   });
 
   it("saves the style while a song uploads, and 开始生成 waits for the song (M4-1, M4-5)", async () => {
