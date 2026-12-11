@@ -92,60 +92,80 @@ ORDER BY p.updated_at DESC, p.id`)
 
 // Page returns a page with its versions.
 func (s *Store) Page(ctx context.Context, id string) (Page, error) {
-	return s.page(ctx, s.db, id)
+	page, _, err := s.PageWithHistory(ctx, id, "")
+	return page, err
 }
 
-func (s *Store) page(ctx context.Context, q queryer, id string) (Page, error) {
-	var page Page
-	var createdAt string
-	var latest int
-	err := q.QueryRowContext(ctx, "SELECT id, title, created_by, created_by_name, created_at, latest_version FROM pages WHERE id = ? AND deleted_at = ''", id).
-		Scan(&page.ID, &page.Title, &page.CreatedBy.ID, &page.CreatedBy.Name, &createdAt, &latest)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Page{}, ErrNotFound
-	}
-	if err != nil {
-		return Page{}, err
-	}
-	page.CreatedAt = parseTime(createdAt)
-	rows, err := q.QueryContext(ctx, "SELECT "+versionColumns+" FROM versions v WHERE v.page_id = ? ORDER BY v.version DESC", id)
-	if err != nil {
-		return Page{}, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		info, err := scanVersion(rows.Scan)
+// PageWithHistory returns the current summary and a key for its history.
+// Versions are immutable while this store is open. If the browser already
+// has this history, return an empty list; the summary can still have changed.
+func (s *Store) PageWithHistory(ctx context.Context, id, knownHistory string) (Page, string, error) {
+	if knownHistory != "" {
+		summary, _, err := describe(ctx, s.db, id, 0, nil)
 		if err != nil {
-			return Page{}, err
+			return Page{}, "", err
 		}
-		page.Versions = append(page.Versions, info)
+		key := s.historyKey(summary)
+		if knownHistory == key {
+			return Page{PageSummary: summary, Versions: []VersionInfo{}}, key, nil
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return Page{}, err
+
+	var page Page
+	var key string
+	// Read the summary and any history at one point in time. Otherwise a
+	// concurrent save can change the latest version between the two reads.
+	err := sqlitedb.WithTx(ctx, s.db, func(tx *sql.Tx) error {
+		summary, _, err := describe(ctx, tx, id, 0, nil)
+		if err != nil {
+			return err
+		}
+		page = Page{PageSummary: summary, Versions: []VersionInfo{}}
+		key = s.historyKey(summary)
+		if summary.Latest.Version == 1 {
+			page.Versions = append(page.Versions, summary.Latest)
+			return nil
+		}
+		rows, err := tx.QueryContext(ctx, "SELECT "+versionColumns+" FROM versions v WHERE v.page_id = ? ORDER BY v.version DESC", id)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			info, err := scanVersion(rows.Scan)
+			if err != nil {
+				return err
+			}
+			page.Versions = append(page.Versions, info)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return Page{}, "", err
 	}
-	if len(page.Versions) == 0 || page.Versions[0].Version != latest {
-		return Page{}, fmt.Errorf("page %s lost its latest version", id)
-	}
-	page.Latest = page.Versions[0]
-	return page, nil
+	return page, key, nil
+}
+
+func (s *Store) historyKey(page PageSummary) string {
+	return fmt.Sprintf("%s:%s:%d", s.historyEpoch, page.ID, page.Latest.Version)
 }
 
 // Content returns a version's source and what it was; version 0 is the
 // latest.
 func (s *Store) Content(ctx context.Context, pageID string, version int) ([]byte, PageSummary, error) {
 	var content []byte
-	summary, _, err := s.describe(ctx, pageID, version, &content)
+	summary, _, err := describe(ctx, s.db, pageID, version, &content)
 	return content, summary, err
 }
 
 // Version returns what a version was without its source, and the page's
 // latest version; version 0 is the latest.
 func (s *Store) Version(ctx context.Context, pageID string, version int) (PageSummary, int, error) {
-	return s.describe(ctx, pageID, version, nil)
+	return describe(ctx, s.db, pageID, version, nil)
 }
 
 // describe reads a version, and its source into content unless that is nil.
-func (s *Store) describe(ctx context.Context, pageID string, version int, content *[]byte) (PageSummary, int, error) {
+func describe(ctx context.Context, q queryer, pageID string, version int, content *[]byte) (PageSummary, int, error) {
 	var summary PageSummary
 	var createdAt string
 	var latest int
@@ -163,7 +183,7 @@ func (s *Store) describe(ctx context.Context, pageID string, version int, conten
 	} else {
 		query += "p.latest_version"
 	}
-	info, err := scanVersion(s.db.QueryRowContext(ctx, query, arguments...).Scan, targets...)
+	info, err := scanVersion(q.QueryRowContext(ctx, query, arguments...).Scan, targets...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PageSummary{}, 0, ErrNotFound
 	}
@@ -210,7 +230,8 @@ func (s *Store) CreatePage(ctx context.Context, actor Actor, fileName string, co
 		if err := s.audit(ctx, tx, actor, "workspace.page_created", "page", id, title); err != nil {
 			return err
 		}
-		page, err = s.page(ctx, tx, id)
+		summary, _, err := describe(ctx, tx, id, 1, nil)
+		page = Page{PageSummary: summary, Versions: []VersionInfo{summary.Latest}}
 		return err
 	})
 	if err != nil {
@@ -419,7 +440,7 @@ func (s *Store) RenamePage(ctx context.Context, actor Actor, pageID, title strin
 	}
 	s.writes.Lock()
 	defer s.writes.Unlock()
-	var page Page
+	var page PageSummary
 	err := sqlitedb.WithTx(ctx, s.db, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, "UPDATE pages SET title = ? WHERE id = ? AND deleted_at = ''", title, pageID)
 		if err != nil {
@@ -431,13 +452,13 @@ func (s *Store) RenamePage(ctx context.Context, actor Actor, pageID, title strin
 		if err := s.audit(ctx, tx, actor, "workspace.page_renamed", "page", pageID, title); err != nil {
 			return err
 		}
-		page, err = s.page(ctx, tx, pageID)
+		page, _, err = describe(ctx, tx, pageID, 0, nil)
 		return err
 	})
 	if err != nil {
 		return PageSummary{}, err
 	}
-	return page.PageSummary, nil
+	return page, nil
 }
 
 // DeletePage moves a page with all its versions to the trash, where it can

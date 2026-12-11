@@ -26,6 +26,24 @@ export async function listPages(signal?: AbortSignal): Promise<WorkspacePageSumm
 export const getPage = (pageId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/workspace/pages/{pageId}", { ...page(pageId), signal }));
 
+// A visible tab already has its history in the query cache. Ask only for
+// current metadata when that history is unchanged, while still accepting a
+// full response from an older service that ignores the opt-in parameter.
+export async function pollPage(pageId: string, cached: WorkspacePage | undefined, signal: AbortSignal) {
+  const historyKey = cached?.historyKey ?? "";
+  const fresh = await call(
+    client.GET("/api/v1/workspace/pages/{pageId}", {
+      params: { path: { pageId }, query: { historyKey } },
+      signal,
+    }),
+  );
+  if (fresh.versions.length) return fresh;
+  if (cached?.versions.length && historyKey && fresh.historyKey === historyKey) {
+    return { ...fresh, versions: cached.versions };
+  }
+  return getPage(pageId, signal);
+}
+
 export const createPage = (file: File) =>
   call(client.POST("/api/v1/workspace/pages", { params: { query: { name: file.name } }, ...html(file) }));
 

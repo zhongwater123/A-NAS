@@ -11,7 +11,7 @@ import { Popover } from "../ui/Popover";
 import {
   clearSelection,
   fileURL,
-  getPage,
+  pollPage,
   reportViewing,
   setSelection,
   stopViewing,
@@ -60,7 +60,7 @@ export function PageView({
 }) {
   const query = useQuery({
     queryKey: pageKey(pageId),
-    queryFn: ({ signal }) => getPage(pageId, signal),
+    queryFn: ({ client, queryKey, signal }) => pollPage(pageId, client.getQueryData<WorkspacePage>(queryKey), signal),
     refetchInterval: 3_000,
     refetchIntervalInBackground: false,
   });
