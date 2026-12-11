@@ -101,6 +101,8 @@ interface Entry extends LocalEntry {
   // The server has the entry as it is now.
   told: boolean;
   fileId?: string;
+  // A transfer's outcome publishes no snapshot (noteTransfer), so
+  // getSnapshot() may hold an older value: read these only in this store.
   thumbnailSent?: boolean;
   thumbnailFailures?: number;
   // Read again after it failed: selected again once it reads (重试成功自动勾回).
@@ -228,12 +230,22 @@ export function createLocalImport({
     for (const listener of listeners) listener();
     keepReporting();
   };
-  const update = (id: number, change: Partial<Entry>) => {
+  const patch = (id: number, change: Partial<Entry>) => {
     entries = entries.map((entry) => (entry.id === id ? { ...entry, ...change } : entry));
+  };
+  const update = (id: number, change: Partial<Entry>) => {
+    patch(id, change);
     if (change.state === "read" || change.state === "failed") {
       telemetry?.result(id, change.metadata?.duration ?? 0, change.state === "failed");
     }
     changed();
+  };
+  // A thumbnail transfer's outcome matters only to reporting and the unload
+  // guard: the page already shows the local frame, so it publishes no
+  // snapshot (198 transfers re-rendered the start page's list 198 times).
+  const noteTransfer = (id: number, change: Pick<Entry, "thumbnailSent" | "thumbnailFailures">) => {
+    patch(id, change);
+    keepReporting();
   };
   const byId = (id: number) => entries.find((entry) => entry.id === id);
   const find = (key: string, projectId: string | undefined) =>
@@ -284,10 +296,11 @@ export function createLocalImport({
         await api.thumbnail(projectId, fileId, frame, AbortSignal.timeout(THUMBNAIL_TRANSFER_TIMEOUT));
       } catch (error) {
         const permanent = error instanceof APIError && [400, 404, 413].includes(error.status);
-        update(id, { thumbnailFailures: permanent ? THUMBNAIL_MAX_ATTEMPTS : (entry.thumbnailFailures ?? 0) + 1 });
+        const failures = permanent ? THUMBNAIL_MAX_ATTEMPTS : (entry.thumbnailFailures ?? 0) + 1;
+        noteTransfer(id, { thumbnailFailures: failures });
         return;
       }
-      update(id, { thumbnailSent: true });
+      noteTransfer(id, { thumbnailSent: true });
     }).finally(() => savingThumbnails.delete(id));
     savingThumbnails.set(id, saving);
     return saving;
