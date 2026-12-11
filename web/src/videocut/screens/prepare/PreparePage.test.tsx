@@ -57,6 +57,17 @@ vi.mock("../../app/album", () => ({
 
 const modified = Date.parse("2026-11-20T08:00:00Z");
 const video = (name: string) => new File([new Uint8Array(10)], name, { lastModified: modified });
+// listed is a file the server already has read, as VenusFake.create takes it.
+const listed = (name: string, takenAt = "2026-11-02T20:00:00+08:00") => ({
+  name,
+  size: 10,
+  modifiedAt: new Date(modified).toISOString(),
+  read: true,
+  duration: 8,
+  width: 1920,
+  height: 1080,
+  takenAt,
+});
 
 let fake: VenusFake;
 beforeEach(() => {
@@ -82,10 +93,17 @@ async function prepare(names: string[], poll = 30): Promise<Project> {
     expect(localImport.getSnapshot().entries.some((e) => e.state === "read" || e.state === "failed")).toBe(true),
   );
   const project = await localImport.create();
-  render(<VideoCutPanel poll={poll} />);
-  await userEvent.click(await screen.findByRole("button", { name: project.name }));
-  await screen.findByRole("region", { name: "按天概览" });
+  await open(project, poll);
   return project;
+}
+
+// open opens project's prepare page from the start page's 作品 and
+// answers its 按天概览; poll defaults to the page's own.
+async function open(project: Project, poll?: number) {
+  render(<VideoCutPanel poll={poll} />);
+  const works = within(screen.getByRole("region", { name: "作品" }));
+  await userEvent.click(await works.findByRole("button", { name: project.name }));
+  return within(await screen.findByRole("region", { name: "按天概览" }));
 }
 
 const start = () => screen.getByRole("button", { name: "开始生成" });
@@ -93,18 +111,7 @@ const box = (name: string) => screen.getByRole("checkbox", { name: `勾选 ${nam
 const star = (name: string) => screen.getByRole("button", { name: `星标 ${name}` });
 
 function occupyUploadSlot() {
-  const { project } = fake.create("create:other", [
-    {
-      name: "other.mov",
-      size: 10,
-      modifiedAt: new Date(modified).toISOString(),
-      read: true,
-      duration: 8,
-      width: 1920,
-      height: 1080,
-      takenAt: "2026-11-04T20:00:00+08:00",
-    },
-  ]);
+  const { project } = fake.create("create:other", [listed("other.mov", "2026-11-04T20:00:00+08:00")]);
   fake.generate(project.id, "generate:other");
   return project.id;
 }
@@ -401,13 +408,18 @@ describe("the prepare page's files", () => {
   });
 
   it("adds files up to 200 (添加素材)", async () => {
-    const names = Array.from({ length: 198 }, (_, i) => `${i}.mov`);
-    await prepare(names);
+    // The existing files are already imported, as when reopening a work.
+    const files = Array.from({ length: 198 }, (_, i) => listed(`${i}.mov`));
+    const { project } = fake.create("create:near-limit", files);
+    const overview = await open(project);
     picked.files = [video("x.mov"), video("y.mov"), video("z.mov")];
     await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
     expect(await screen.findByText("一个作品最多200段，1段没有加入")).toBeInTheDocument();
-    await waitFor(() => expect(box("y.mov")).toBeChecked());
-    expect(screen.queryByRole("checkbox", { name: "勾选 z.mov" })).toBeNull();
+    const saved = fake.project(project.id);
+    expect(saved.fileCount).toBe(200);
+    expect(saved.files.slice(198).map(({ name }) => name)).toEqual(["x.mov", "y.mov"]);
+    expect(await overview.findByRole("checkbox", { name: "勾选 y.mov" })).toBeChecked();
+    expect(overview.queryByRole("checkbox", { name: "勾选 z.mov" })).toBeNull();
   });
 
   it("offers no 重试 while a file is read again, and says nothing failed once it reads", async () => {

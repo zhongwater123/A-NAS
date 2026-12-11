@@ -284,9 +284,11 @@ describe("reading files in the browser", () => {
       expect(received).toHaveLength(4);
       expect(received.every((signal) => !signal.aborted)).toBe(true);
       expect(window.dispatchEvent(leaving())).toBe(false);
+      const snapshot = store.getSnapshot();
       finish();
       await vi.waitFor(() => expect(received).toHaveLength(5));
       await vi.waitFor(() => expect(window.dispatchEvent(leaving())).toBe(true));
+      expect(store.getSnapshot()).toBe(snapshot);
     } finally {
       finish();
     }

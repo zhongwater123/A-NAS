@@ -4,6 +4,7 @@
 
 ## 索引
 
+- [2026-12-11：添加素材上限测试在等作品卡片时超时](2026-12-11-videocut-file-limit-test-times-out.md)
 - [2026-12-08：剪辑中心在不同节拍播放了重叠画面，用完节拍后候选全空](2026-12-08-videocut-source-windows.md)
 - [2026-12-06：向量索引的就绪脚本把启动中的 Qdrant 当成已退出](2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md)
 - [2026-12-04：相册上传后的照片没有位置或拍摄时间](2026-12-04-photo-upload-loses-location-and-time.md)
