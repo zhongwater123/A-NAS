@@ -101,6 +101,7 @@ export function FilePanel({
   const [query, setQuery] = useState("");
   const [view, setView] = useState<FileView>("list");
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  // Shift keeps the last-clicked anchor even if a modifier click deselected it.
   const [selectedItemID, setSelectedItemID] = useState("");
   const [selectedItemIDs, setSelectedItemIDs] = useState<string[]>([]);
   // On a touch screen a long press starts choosing several items; taps then
@@ -145,12 +146,6 @@ export function FilePanel({
   useEffect(() => {
     if (intent) intentHandled(intent);
   }, [intent]);
-  // Another item gets another try at its preview.
-  const [previewedID, setPreviewedID] = useState(selectedItemID);
-  if (previewedID !== selectedItemID) {
-    setPreviewedID(selectedItemID);
-    setFailedPreviewID("");
-  }
   useEffect(() => {
     if (!pendingDelete && !renaming && !viewMenuOpen && !contextMenu && !uploadMenuOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -209,8 +204,15 @@ export function FilePanel({
   const selectedSet = new Set(selectedItemIDs);
   const selectedItems = visibleItems.filter((item) => selectedSet.has(item.id));
   const picking = longPressed && selectedItems.length > 0;
-  const selectedItem = visibleItems.find((item) => item.id === selectedItemID) ?? selectedItems.at(-1);
+  const selectedItem = selectedItems.find((item) => item.id === selectedItemID) ?? selectedItems.at(-1);
+  const selectedID = selectedItem?.id;
   const selectedEntry = selectedItem?.entry;
+  // Another selected item gets another try at its preview.
+  const [previewedID, setPreviewedID] = useState(selectedID);
+  if (previewedID !== selectedID) {
+    setPreviewedID(selectedID);
+    setFailedPreviewID("");
+  }
   const viewable = visibleItems.flatMap((item) =>
     item.entry?.kind === "file" && isViewable(item.name) ? [item.entry] : [],
   );
@@ -234,15 +236,15 @@ export function FilePanel({
   const reorderPeers = selectedItem
     ? orderedItems.filter((item) => isPinned(item, order) === isPinned(selectedItem, order))
     : [];
-  const selectedPosition = reorderPeers.findIndex((item) => item.id === selectedItemID);
+  const selectedPosition = reorderPeers.findIndex((item) => item.id === selectedID);
   const canMove = (delta: number) =>
     canReorder &&
     selectedItems.length === 1 &&
     selectedPosition >= 0 &&
     Boolean(reorderPeers[selectedPosition + delta]);
   const moveSelection = (delta: number) => {
-    if (canMove(delta))
-      saveOrder(reorderFiles(browserItems, order, selectedItemID, reorderPeers[selectedPosition + delta].id));
+    if (selectedID && canMove(delta))
+      saveOrder(reorderFiles(browserItems, order, selectedID, reorderPeers[selectedPosition + delta].id));
   };
   const changeSort = (sort: FileSort) => saveOrder(sortedBy(order, sort, orderedItems));
   const togglePinned = () => {

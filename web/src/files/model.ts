@@ -90,8 +90,7 @@ export function volumeUsage(volume?: Volume) {
 }
 
 export interface SelectionState {
-  // The items selected, and the one last clicked, which may have been
-  // clicked out of the selection with Ctrl.
+  // Visible selected items and the current item from that selection.
   items: FileBrowserItem[];
   item?: FileBrowserItem;
   order: FileOrder;
