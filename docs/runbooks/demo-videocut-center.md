@@ -242,7 +242,7 @@
 
    如果生效值已明确设置为 `0`，先备份提供该值的配置文件，再在获准启用的目标上把同一处设置改为 `1`。执行上面的 daemon-reload 和服务重启，保留备份供回滚。成员重新登录后，A-NAS 桌面显示「剪辑中心」，已登录请求 `GET /api/v1/videocut` 返回 `204`。该请求只确认入口，后续需用真实作品跑工作服务。[产品服务的入口开关](../../cmd/anas-api/videocut.go)
 
-3. 单独安装实际的内测曲库和示例作品。打开开始页确认示例卡可打开，打开准备页确认能选歌并试听。预处理曲库用于这次最小样本；如果验收也要导入一首新曲，安装对应版本的配乐分析包、核对 `anas-videocut-music.socket`，导入一首曲库里没有的测试曲并等分析完成。[内置曲库](install-videocut-catalog.md)、[配乐分析](enable-videocut-music.md)、[示例作品](install-videocut-sample.md)
+3. 单独安装实际的内测曲库和示例作品。打开开始页确认示例卡可打开，打开准备页确认能选歌并试听。预处理曲库用于这次最小样本；如果验收也要导入一首新曲，安装对应版本的配乐分析包、核对 `anas-videocut-music.socket`，导入一首曲库里没有的测试曲并等分析完成。剪辑服务会把装上的每首曲目连同分析复制到同一数据卷的 `videocut/catalog-archive/`，只增不删、没有上限，装前按曲库大小预留空间。本版本内置曲库不下架曲目（陈信 12-11 定，决定记录随 [#1023](https://github.com/zhongwater123/A-NAS/pull/1023) 合入），不需要为已开始的作品补归档。以后换成正式授权曲库时，用一套新的曲目 ID，不复用测试曲库的 ID。[内置曲库](install-videocut-catalog.md)、[配乐分析](enable-videocut-music.md)、[示例作品](install-videocut-sample.md)
 
 4. 要走内测中台时，从两处目标设备分别运行中台手册第 1 步的示例图探测，达到它的完成标准后再配置。后续用实拍素材核对 AI Worker 日志确实选用了中台，并记录描述耗时。[中台配置、探测与回滚](enable-remote-card-descriptions.md)
 
@@ -291,7 +291,7 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
 ## 回滚或恢复
 
 - 停止本轮新任务。移除仅本次新增的 `videocut-demo.conf` 或恢复原开关，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。保留升级前备份的 `montage-demo.conf` 供下方旧版本回滚。作品与成片的数据目录仍是 `/srv/a-nas/data/videocut/`。
-- 按各手册撤掉本次临时中台配置、恢复原配乐分析及曲库和示例作品。测试负责人按授权联系中台方处理内测请求记录。若装了背景片，恢复原备份或移走仅本次新增的两份文件，再进主页确认。[中台回滚](enable-remote-card-descriptions.md#回滚或恢复)、[曲库回滚](install-videocut-catalog.md#回滚或恢复)、[配乐分析回滚](enable-videocut-music.md#回滚或恢复)、[示例作品回滚](install-videocut-sample.md#回滚或恢复)
+- 按各手册撤掉本次临时中台配置、恢复原配乐分析及曲库和示例作品。降到不带曲库归档的旧构建时，一并换回升级前的旧格式 `catalog.json`：旧构建不认 `sha256` 字段，会整版拒收新清单。测试负责人按授权联系中台方处理内测请求记录。若装了背景片，恢复原备份或移走仅本次新增的两份文件，再进主页确认。[中台回滚](enable-remote-card-descriptions.md#回滚或恢复)、[曲库回滚](install-videocut-catalog.md#回滚或恢复)、[配乐分析回滚](enable-videocut-music.md#回滚或恢复)、[示例作品回滚](install-videocut-sample.md#回滚或恢复)
 - 回退软件包前，确认签名源还能提供旧版本和依赖。若本次另装了同版配乐分析包，先卸掉该包或将匹配旧版本的配乐包纳入同一次降级计划。按通用手册降级产品相关包。只有自动反向迁移失败或体检提示数据库打不开时，才按手册恢复升级前副本。先确认恢复会丢失的变更，再操作。回到改名前的版本时，在旧包就绪后恢复备份的 `montage-demo.conf`，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。成员重新登录后复查旧入口，以及旧包版本、数据卷、`a-nas-check` 和原有桌面功能，记录演练结果。[装包回滚](deploy-a-nas-packages.md#回滚或恢复)
 - 降回实验 NAS 原来的 `main` 构建时，用升级前记录核对照片库、家庭库和样本数据。降级会按目标版本撤销新增迁移。装过单分支预览包的测试卷，按上面的前提先恢复对应版本的 `videocut.db` 副本再启动；可丢弃的测试则新建卷。恢复前先确认要保留的验收记录与素材。
 - 本机容器验收结束后执行 `docker stop "$name"`，再退出保持 WSL 的终端。下次启动前先恢复卷挂载，保留测试卷和记录供复核。
