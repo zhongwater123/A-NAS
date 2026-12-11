@@ -111,29 +111,30 @@ def read_arrays(request, fds):
     return arrays
 
 
-def grey_image(jpeg, size=picture.GRID):
-    """The keyframe as the prototype reads it: grey, at size (store.grey_image)."""
+def keyframe_measures(jpeg):
+    """Obstruction uses the prototype grid; light uses the original grey image."""
     from PIL import Image
 
     with Image.open(io.BytesIO(jpeg)) as image:
-        return np.asarray(image.convert("L").resize(size), dtype=np.float32)
-
-
-def mean_light(jpeg):
-    from PIL import Image
-
-    with Image.open(io.BytesIO(jpeg)) as image:
-        return float(np.asarray(image.convert("L"), dtype=np.float32).mean())
+        grey = image.convert("L")
+        blocked = picture.blocked(np.asarray(grey.resize(picture.GRID), dtype=np.float32))
+        light = round(float(np.asarray(grey, dtype=np.float32).mean()), 3)
+    return {"blocked": blocked, "light": light}
 
 
 def moves(frames):
     """The first half of picture.jitter: each neighbouring pair's shift, under its window."""
-    f = frames.astype(np.float32)
-    if len(f) < 2:
+    if len(frames) < 2:
         return []
-    h, w = f.shape[1:]
+    h, w = frames.shape[1:]
     window = np.hanning(h)[:, None] * np.hanning(w)[None, :]
-    return [list(picture.shift(f[i] * window, f[i + 1] * window)) for i in range(len(f) - 1)]
+    previous = frames[0].astype(np.float32, copy=False) * window
+    out = []
+    for frame in frames[1:]:
+        current = frame.astype(np.float32, copy=False) * window
+        out.append(list(picture.shift(previous, current)))
+        previous = current
+    return out
 
 
 def shake(pairs):
@@ -167,7 +168,7 @@ def op_quality_part(request, arrays):
         return {"moves": moves(frames)}
     if kind == "keyframe":
         jpeg = arrays["jpeg"].tobytes()
-        return {"blocked": picture.blocked(grey_image(jpeg)), "light": round(mean_light(jpeg), 3)}
+        return keyframe_measures(jpeg)
     if kind == "sharp":
         frame = arrays["frame"]
         if frame.ndim != 2:
