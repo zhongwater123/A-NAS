@@ -44,10 +44,8 @@ func (s *scanSourceFiles) Tree(_ context.Context, _ accounts.User, spaceID, fold
 	if _, ok := s.paths[folderID]; !ok {
 		return nil, errors.New("unexpected music folder")
 	}
-	return []files.TreeEntry{{
-		Entry: files.Entry{ID: folderID + "-song", SpaceID: spaceID, Name: "song.mp3", Kind: files.EntryKindFile},
-		Path:  "song.mp3",
-	}}, nil
+	entry := files.Entry{ID: folderID + "-song", SpaceID: spaceID, Name: "song.mp3", Kind: files.EntryKindFile}
+	return []files.TreeEntry{{Entry: entry, Path: "song.mp3"}}, nil
 }
 
 func (s *scanSourceFiles) Lookup(ctx context.Context, _ accounts.User, folderID string) (files.Entry, string, error) {
