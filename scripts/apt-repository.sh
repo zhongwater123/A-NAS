@@ -191,13 +191,26 @@ case "${1:-}" in
       # published and copied here (docs/runbooks/manage-release-key.md).
       index=$PUBLISHED/dists/$dist/main/binary-$arch/Packages
       if [[ -f "$index" ]]; then
-        have=$("${aptly[@]}" repo show -with-packages "$dist" | sed -n "s/^  //p")
-        missing=()
-        while IFS=" " read -r key file; do
-          grep -qxF "$key" <<<"$have" || missing+=("$PUBLISHED/$file")
-        done < <(awk '\''/^Package: / { p = $2 } /^Version: / { v = $2 } /^Architecture: / { a = $2 }
-          /^Filename: / { f = $2 } /^$/ { if (p != "") print p "_" v "_" a, f; p = "" } END { if (p != "") print p "_" v "_" a, f }'\'' "$index")
-        if ((${#missing[@]} > 0)); then
+        have=$("${aptly[@]}" repo show -with-packages "$dist")
+        # Read the tracked package IDs into a set, then scan the published
+        # index once. Capture the result so an index read error stops publish.
+        files=$(awk '\''
+          inventory { if (/^  /) present[substr($0, 3)] = 1; next }
+          function finish() {
+            if (p != "" || v != "" || a != "" || f != "") {
+              if (p == "" || v == "" || a == "" || f == "") {
+                print "incomplete package stanza in " FILENAME > "/dev/stderr"
+                invalid = 1
+              } else if (!((p "_" v "_" a) in present)) print f
+            }
+            p = v = a = f = ""
+          }
+          /^Package: / { p = $2 } /^Version: / { v = $2 } /^Architecture: / { a = $2 }
+          /^Filename: / { f = $2 } /^$/ { finish() } END { finish(); if (invalid) exit 2 }
+        '\'' inventory=1 - inventory=0 "$index" <<<"$have")
+        if [[ -n "$files" ]]; then
+          mapfile -t missing <<<"$files"
+          for i in "${!missing[@]}"; do missing[i]=$PUBLISHED/${missing[i]}; done
           "${aptly[@]}" repo add "$dist" "${missing[@]}" >/dev/null
           echo "$dist: took ${#missing[@]} package versions from the published repository"
         fi
