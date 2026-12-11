@@ -498,7 +498,9 @@ TITLE_DATE = re.compile(r"[\d一二三四五六七八九十]+\s*月|\d+\s*[日�
 TITLE_MONTH = re.compile(r"(?<![\d一二三四五六七八九十])([\d一二三四五六七八九十]{1,3})\s*月"
                          r"(\s*(?:[\d一二三四五六七八九十廿]{1,3}\s*[日号]|[\d一二三四五六七八九十廿]{1,3}(?=的|[\s，,、：:·]|$)"
                          r"|初[一二三四五六七八九十]{1,2}))?")
-TITLE_DAY = re.compile(r"(?<![\d月])\d{1,2}\s*[日号]")
+# A day count in figures is not a date either: the style puts a space between figures and
+# Chinese, so the model may well write "西雅图 6 日游" for "西雅图六日游".
+TITLE_DAY = re.compile(r"(?<![\d月])\d{1,2}\s*[日号](?![行游]|之旅)")
 
 
 def title_date_problems(field, text, start, end):
@@ -1719,6 +1721,8 @@ def words(plan):
             return value
         end = max(i for i in range(len(value) + 1) if width(value[:i]) <= limit)
         at = max(value.rfind(mark, 0, end + 1) for mark in BREAKS)
+        if at <= 0:  # no comma to cut at: left whole for G4 to send back, not cut mid-word
+            return value
         return value[:at] if width(value[:at]) >= limit / 2 else value
     subtitle = cut(fixed.get("subtitle"), SUBTITLE_MAX)
     if subtitle != fixed.get("subtitle"):
