@@ -156,7 +156,7 @@ class CardTest(unittest.TestCase):
         story = facts(cities=[("松岭", 6), ("云溪", 3)], located=9)
         below = [KeyPhoto(f"p{n}", f"k{n}", datetime(2023, 5, 3, 19), None, caption=f"5 月 3 日，云溪；街头的灯火 {n}") for n in (1, 2)]
         self.assertIn("地点：松岭、云溪\n", titles.card(story, below, titles.template_title(story)))
-        mixed = below + [KeyPhoto("p3", "k3", datetime(2023, 5, 3, 20), None, caption="5 月 3 日，松岭；高处看夜景")]
+        mixed = [*below, KeyPhoto("p3", "k3", datetime(2023, 5, 3, 20), None, caption="5 月 3 日，松岭；高处看夜景")]
         self.assertIn("地点：松岭\n", titles.card(story, mixed, titles.template_title(story)))
 
     def test_card_withholds_offensive_words_from_the_photo(self):
@@ -335,7 +335,7 @@ class ValidateTest(unittest.TestCase):
         day = [photo("p1", 8, "一碗豆浆和油条"), photo("p2", 12, "一碗牛肉面"), photo("p3", 19, "一锅鸡汤")]
         self.assertEqual(titles.meal_count_problems("松岭一日三餐", day), [])
         plan = {"title": "松岭一日三餐", "subtitle": "", "segments": [{"photos": ["p1"], "line": "晚上的三餐", "weight": 5}]}
-        fixed, notes = titles.fix_meal_count(plan, dinner)
+        fixed, _ = titles.fix_meal_count(plan, dinner)
         self.assertEqual((fixed["title"], fixed["segments"][0]["line"]), ("松岭美食", "晚上的美食"))
         self.assertEqual(titles.fix_meal_count(plan, day), (plan, []))
 
