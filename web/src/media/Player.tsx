@@ -418,8 +418,19 @@ export function Player({
   // Where the next skip starts: a pending seek's target, or the picture.
   const position = () => pendingSeek.current ?? absolute();
 
+  // Only the newest settings decision for this playback request can change the player.
+  const latestVariant = useRef<symbol | undefined>(undefined);
+  useLayoutEffect(
+    () => () => {
+      latestVariant.current = undefined;
+    },
+    [request],
+  );
+
   const reconfigure = async (options: { audio?: number; quality?: Quality }) => {
     if (!detail || !playback) return;
+    const variant = Symbol();
+    latestVariant.current = variant;
     const position = absolute();
     const playing = !(video.current?.paused ?? true);
     setMenu(undefined);
@@ -429,10 +440,11 @@ export function Player({
         audio: options.audio ?? playback.audio,
         quality: options.quality ?? playback.quality,
       });
+      if (latestVariant.current !== variant) return;
       holdFrame();
       begin(decision, position, playing);
     } catch (caught) {
-      setFailure(messageOf(caught));
+      if (latestVariant.current === variant) setFailure(messageOf(caught));
     }
   };
 
