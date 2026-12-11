@@ -142,15 +142,20 @@ ESP-IDF v5.4.4，目标 `esp32s3`。版本号在 `device/CMakeLists.txt`，上�
 
 ## 测试
 
-在电脑上编译真实的协议、HTTP、Wi-Fi 与醒来判断代码，配上桩函数和 UBSan 跑，不需要板子和凭据。要 C 编译器和 ESP-IDF 源码（只用其中的 cJSON），Windows 上在 WSL 里跑：
+在电脑上编译真实的协议、HTTP、Wi-Fi 与醒来判断代码，配上桩函数和 UBSan 跑，不需要板子和凭据。这些测试都在 `make check` 里，CI 每次都跑：
+
+- `make firmware-test`：C 代码的本机测试（`tools/test_network_native.py`）。要 C 编译器和 cJSON；`tools/fetch-cjson.sh` 按 ESP-IDF v5.4.4 钉住的提交下载 `cJSON.c`、`cJSON.h`，核对 SHA-256 后放在 `build/cjson/<提交>/`，不用装 ESP-IDF。
+- `make ops-check` 里的 `unittest discover -s firmware/eink-screen/tools`：写配置和抓日志两个工具的测试，不需要 pyserial；`make ai-lint` 用 ruff 查 `tools/`。
+
+Windows 上在 WSL 里跑。单独跑某一项：
 
 ```bash
-IDF_PATH=<esp-idf-v5.4.4> python3 firmware/eink-screen/tools/test_network_native.py
+CJSON_DIR="$(firmware/eink-screen/tools/fetch-cjson.sh)" python3 firmware/eink-screen/tools/test_network_native.py
 python3 -I firmware/eink-screen/tools/test_provision_input.py
 python3 -I firmware/eink-screen/tools/test_serial_capture.py
 ```
 
-`test_network_native.py` 也读 NAS 一侧的共用样例（`internal/eink/testdata/device/`）：改了设备接口的样例，两边的测试都要跑。
+`test_network_native.py` 也读 NAS 一侧的共用样例（`internal/eink/testdata/device/`）：NAS 改了设备接口的样例、固件读不懂时，`make check` 会在固件这一步报错。
 
 nvs 小状态（`wl_state_unpack`）和 Flash 图槽（`ss_load`）是手写的二进制解码，`tests/native/decoder_fuzz.c` 给它们做 fuzz 测试：按输入里的开关位把版本、标记、长度、校验码改对，让变异过的数据过得了校验、走到读字段那一步，每份输入都和一个独立写的判断对照。`test_network_native.py` 用固定种子跑 34 万份，带 AddressSanitizer 和 UBSan。同一个文件也是 libFuzzer 入口，想跑久一点（要 clang）：
 
