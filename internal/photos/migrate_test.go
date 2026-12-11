@@ -150,6 +150,8 @@ func TestStoredBoxesRoundTrip(t *testing.T) {
 // with migration 17's stored Down when it opens the Catalog; the statements
 // that undo older migrations by hand come after it.
 var undoMontageGrants = []string{
+	migrations[25].Down,
+	"DELETE FROM schema_downgrades WHERE version = 26",
 	migrations[24].Down,
 	"DELETE FROM schema_downgrades WHERE version = 25",
 	migrations[23].Down,
@@ -618,5 +620,54 @@ func TestLocationRemovedMigrationRoundTrips(t *testing.T) {
 	var removed int
 	if err := service.db.QueryRowContext(ctx, "SELECT location_removed FROM objects").Scan(&removed); err != nil || removed != 0 {
 		t.Fatalf("after migrating again: location_removed = %d, %v", removed, err)
+	}
+}
+
+// Step 26 keeps where photos were taken; its Down drops the columns and
+// keeps the objects, and migrating again marks the photos, not the videos,
+// for the backfill.
+func TestLocationMigrationRoundTrips(t *testing.T) {
+	ctx := context.Background()
+	service, err := Open(filepath.Join(t.TempDir(), "photos"), Options{DisableCapacityReserve: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = service.Close() }()
+	const videoID = "1111111111111111111111111111111111111111111111111111111111111111"
+	if _, err := service.db.ExecContext(ctx, `INSERT INTO objects(id, size_bytes, media_type, created_at, latitude, longitude, location_read)
+		VALUES('`+zeroObjectID+`', 1, 'image/jpeg', '', 30.5, 120.25, 1), ('`+videoID+`', 1, 'video/mp4', '', NULL, NULL, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	older := sqlitedb.Schema{Name: "the photo catalog", Steps: migrations[:25], WithoutDown: migrationsWithoutDown}
+	if err := sqlitedb.Migrate(ctx, service.db, older); err != nil {
+		t.Fatalf("the older build's migration: %v", err)
+	}
+	var columns, objects int
+	if err := service.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM pragma_table_info('objects')
+		WHERE name IN ('latitude', 'longitude', 'location_read')), (SELECT COUNT(*) FROM objects)`).Scan(&columns, &objects); err != nil {
+		t.Fatal(err)
+	}
+	if columns != 0 || objects != 2 {
+		t.Fatalf("after going back: %d columns, %d objects", columns, objects)
+	}
+	if err := migrate(ctx, service.db); err != nil {
+		t.Fatal(err)
+	}
+	unread := map[string]int{}
+	rows, err := service.db.QueryContext(ctx, `SELECT media_type, location_read FROM objects`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var mediaType string
+		var read int
+		if err := rows.Scan(&mediaType, &read); err != nil {
+			t.Fatal(err)
+		}
+		unread[mediaType] = 1 - read
+	}
+	if unread["image/jpeg"] != 1 || unread["video/mp4"] != 0 {
+		t.Fatalf("after migrating again, unread = %v; want the photo only", unread)
 	}
 }

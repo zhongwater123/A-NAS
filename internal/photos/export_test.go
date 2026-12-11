@@ -99,3 +99,30 @@ func SetAfterUploadImport(f func(uploadID string)) func() {
 	afterUploadImport = f
 	return func() { afterUploadImport = nil }
 }
+
+// AssetLocation is where the Catalog says an asset's original was taken.
+func (s *Service) AssetLocation(ctx context.Context, assetID string) (latitude, longitude float64, ok bool, err error) {
+	var objectID string
+	if err := s.db.QueryRowContext(ctx, `SELECT object_id FROM assets WHERE id = ?`, assetID).Scan(&objectID); err != nil {
+		return 0, 0, false, err
+	}
+	location, ok, err := s.objectLocation(ctx, s.db, objectID)
+	return location.Latitude, location.Longitude, ok, err
+}
+
+// ForgetLocation makes an asset's original look imported before migration
+// 26, or, with missing, also takes its original away.
+func (s *Service) ForgetLocation(ctx context.Context, assetID string, missing bool) error {
+	var objectID string
+	if err := s.db.QueryRowContext(ctx, `SELECT object_id FROM assets WHERE id = ?`, assetID).Scan(&objectID); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE objects SET latitude = NULL, longitude = NULL, location_read = 0 WHERE id = ?`, objectID); err != nil {
+		return err
+	}
+	if missing {
+		return s.removeObject(objectID)
+	}
+	return nil
+}

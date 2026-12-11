@@ -200,12 +200,16 @@ func (s *Service) importOrReuse(ctx context.Context, p Principal, lib library, n
 		metadata := staged.metadata
 		// A video that so far was only a Live Photo's has no size yet.
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO objects(id, size_bytes, media_type, width, height, orientation, created_at, live_id, location_removed)
-			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET live_id = IFNULL(objects.live_id, excluded.live_id),
+			`INSERT INTO objects(id, size_bytes, media_type, width, height, orientation, created_at, live_id, location_removed,
+			                     latitude, longitude, location_read)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(id) DO UPDATE SET live_id = IFNULL(objects.live_id, excluded.live_id),
 			 width = IIF(objects.width = 0, excluded.width, objects.width), height = IIF(objects.height = 0, excluded.height, objects.height),
-			 location_removed = MAX(objects.location_removed, excluded.location_removed)`,
+			 location_removed = MAX(objects.location_removed, excluded.location_removed),
+			 latitude = IIF(objects.latitude IS NULL, excluded.latitude, objects.latitude),
+			 longitude = IIF(objects.latitude IS NULL, excluded.longitude, objects.longitude), location_read = 1`,
 			staged.id, staged.size, staged.mediaType, metadata.width, metadata.height, metadata.orientation, now, liveID,
-			metadata.locationRemoved); err != nil {
+			metadata.locationRemoved, nullableCoordinate(metadata.located, metadata.latitude),
+			nullableCoordinate(metadata.located, metadata.longitude)); err != nil {
 			return err
 		}
 		if staged.video != nil {

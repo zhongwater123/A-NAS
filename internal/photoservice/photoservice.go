@@ -523,6 +523,12 @@ func maintain(ctx context.Context, service *photos.Service, logger *slog.Logger)
 		if _, err := service.ExpireUploads(ctx); err != nil && ctx.Err() == nil {
 			logger.ErrorContext(ctx, "photo upload expiry failed", "error", err)
 		}
+		// The locations of photos imported before the Catalog kept them.
+		if read, err := service.BackfillLocations(ctx, photos.LocationBatch); err != nil && ctx.Err() == nil {
+			logger.ErrorContext(ctx, "photo location backfill failed", "error", err)
+		} else if read > 0 {
+			logger.InfoContext(ctx, "photo locations read", "photos", read)
+		}
 		// The montage center's analyses no grant has referred to for a week.
 		if removed, err := service.PruneMontageAnalysis(ctx); err != nil && ctx.Err() == nil {
 			logger.ErrorContext(ctx, "montage analysis pruning failed", "error", err)

@@ -662,6 +662,23 @@ ALTER TABLE objects ADD COLUMN location_removed INTEGER NOT NULL DEFAULT 0;
 `, Down: `
 ALTER TABLE objects DROP COLUMN location_removed;
 `},
+	// 26: where a photo was taken, as its EXIF says, for the memories' trips
+	// and titles (docs/architecture/photo-memories.md#地点). Import writes it;
+	// location_read = 0 marks the photos imported before this step, whose
+	// headers BackfillLocations reads again a batch an hour. Videos are not
+	// read: memories hold photos only.
+	{Up: `
+ALTER TABLE objects ADD COLUMN latitude REAL;
+ALTER TABLE objects ADD COLUMN longitude REAL;
+ALTER TABLE objects ADD COLUMN location_read INTEGER NOT NULL DEFAULT 0;
+UPDATE objects SET location_read = 1 WHERE media_type NOT LIKE 'image/%';
+CREATE INDEX objects_location_unread ON objects(id) WHERE location_read = 0;
+`, Down: `
+DROP INDEX objects_location_unread;
+ALTER TABLE objects DROP COLUMN location_read;
+ALTER TABLE objects DROP COLUMN longitude;
+ALTER TABLE objects DROP COLUMN latitude;
+`},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had

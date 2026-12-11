@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"strings"
 
 	"github.com/evanoberholster/imagemeta"
 
 	"github.com/zhongwater123/A-NAS/internal/decodepanic"
+	"github.com/zhongwater123/A-NAS/internal/imagerender"
 )
 
 // Metadata is what a photo's original says about itself, read when asked:
@@ -83,8 +83,7 @@ func decodeMetadata(r io.ReadSeeker) (metadata Metadata) {
 		metadata.EXIF = tags
 	}
 	latitude, longitude := parsed.GPS.Latitude(), parsed.GPS.Longitude()
-	// Both zero is a camera that wrote GPS tags without a fix.
-	if (latitude != 0 || longitude != 0) && math.Abs(latitude) <= 90 && math.Abs(longitude) <= 180 {
+	if imagerender.ValidLocation(latitude, longitude) {
 		metadata.Location = &Location{Latitude: latitude, Longitude: longitude}
 		if altitude := float64(parsed.GPS.Altitude()); altitude != 0 {
 			metadata.Location.Altitude = &altitude

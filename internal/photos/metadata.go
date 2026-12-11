@@ -16,6 +16,10 @@ type photoMetadata struct {
 	// locationRemoved marks an original whose GPS values the phone zeroed
 	// before handing it over (imagerender.EXIF).
 	locationRemoved bool
+	// located says the EXIF gives where the photo was taken, latitude and
+	// longitude in degrees (imagerender.EXIF.Located).
+	located             bool
+	latitude, longitude float64
 }
 
 // displaySize returns the dimensions after applying the EXIF orientation.

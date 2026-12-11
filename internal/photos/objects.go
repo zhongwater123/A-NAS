@@ -296,6 +296,7 @@ func (s *Service) readMetadata(staged stagedObject) (metadata photoMetadata, err
 	}
 	read := readPictureEXIF(file, s.location)
 	metadata.orientation, metadata.takenAt, metadata.locationRemoved = read.Orientation, read.TakenAt, read.LocationRemoved
+	metadata.located, metadata.latitude, metadata.longitude = read.Located, read.Latitude, read.Longitude
 	return metadata, nil
 }
 

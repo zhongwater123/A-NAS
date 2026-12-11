@@ -14,6 +14,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
+	"math"
 	"slices"
 	"time"
 
@@ -199,6 +200,21 @@ type EXIF struct {
 	// receives no longer says where it was taken. A camera without a fix
 	// leaves the GPS date unset or real, not zeroed.
 	LocationRemoved bool
+	// Located says the GPS tags give a position; Latitude and Longitude are
+	// then its degrees, north and east positive. A camera without a fix that
+	// still writes both as zero is not located.
+	Located             bool
+	Latitude, Longitude float64
+}
+
+// ValidLocation reports whether latitude and longitude, in degrees, are a
+// position a camera recorded: finite, in range and not both zero, which is a
+// camera that wrote GPS tags without a fix.
+func ValidLocation(latitude, longitude float64) bool {
+	if math.IsNaN(latitude) || math.IsNaN(longitude) || math.IsInf(latitude, 0) || math.IsInf(longitude, 0) {
+		return false
+	}
+	return (latitude != 0 || longitude != 0) && math.Abs(latitude) <= 90 && math.Abs(longitude) <= 180
 }
 
 // ReadEXIF returns the orientation and capture time of a picture, as
@@ -253,5 +269,10 @@ func ReadPictureEXIF(r io.ReadSeeker, location *time.Location, site string) (rea
 	// which normalises to a year before 1; a missing one stays the zero time.
 	gps := parsed.GPS
 	read.LocationRemoved = gps.Latitude() == 0 && gps.Longitude() == 0 && gps.GPSTimestamp().Year() < 1
+	read.Latitude, read.Longitude = gps.Latitude(), gps.Longitude()
+	read.Located = ValidLocation(read.Latitude, read.Longitude)
+	if !read.Located {
+		read.Latitude, read.Longitude = 0, 0
+	}
 	return read
 }
