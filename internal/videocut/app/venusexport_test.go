@@ -199,6 +199,10 @@ func TestAnExportRendersTheTimelineIntoAFilmToDownload(t *testing.T) {
 	if _, err := e.store.OpenVenusFilm(t.Context(), "user:bob", project.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("bob: %v", err)
 	}
+	// The film names the release that rendered it; a test's store has none.
+	if got := e.store.Text(t, "SELECT film_render FROM venus_projects WHERE id = ?", project.ID); got != "venus-film/dev" {
+		t.Fatalf("film_render %q", got)
+	}
 	// Again, unchanged: the film there is, nothing rendered or queued.
 	e.clock.advance(time.Minute)
 	reused := e.export(project.ID, "e2")
@@ -227,8 +231,8 @@ func TestAnExportRendersTheTimelineIntoAFilmToDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	rerenders("e3", "without the film", len(timeline.Shots))
-	// Its film made by a renderer there is no longer, it renders again; the
-	// film the renderer there is made is answered as it is.
+	// Its film made by another release, as before an upgrade, it renders
+	// again; the film this release made is answered as it is.
 	e.store.Exec(t, "UPDATE venus_projects SET film_render = 'venus-film/v0' WHERE id = ?", project.ID)
 	rerenders("e4", "a film an older renderer made", len(timeline.Shots))
 	if reused := e.export(project.ID, "e5"); reused.State != domain.VenusExported {

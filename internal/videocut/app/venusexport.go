@@ -39,13 +39,21 @@ const (
 	exportsDir = "exports"
 	// exportPoll bounds how long RunVenusExports sleeps with nothing asked.
 	exportPoll = 10 * time.Minute
-	// venusFilmRender names how films are rendered now, kept with each film:
-	// an unchanged project's film is downloaded again rather than rendered
-	// only when it names this (ExportVenus). Raise it when what a timeline
-	// renders into changes: renderVenus here, or the FFmpeg Worker's
-	// segments and assembly (internal/ffmpegworker) that it asks for.
-	venusFilmRender = "venus-film/v1"
 )
+
+// venusFilmRenderOf names how release renders films, kept with each film:
+// an unchanged project's film is downloaded again rather than rendered only
+// when it names this (ExportVenus). It follows the release, not a number
+// raised by hand, so no change to renderVenus or the FFmpeg Worker's
+// segments and assembly (internal/ffmpegworker) can be forgotten: after an
+// upgrade each project's next export renders once more (用户 12-11, #1088
+// review).
+func venusFilmRenderOf(release string) string {
+	if release == "" {
+		release = "dev"
+	}
+	return "venus-film/" + release
+}
 
 // venusExportFailure fails an export as reason (VideoCutExportFailure).
 type venusExportFailure struct {
@@ -89,7 +97,7 @@ func exportReason(err error) string {
 // render is the member's own change, so it changes updatedAt.
 //
 // An exported project whose film is still there, made by the renderer
-// there is now (venusFilmRender), is not rendered again: it is exported
+// this release made (venusFilmRenderOf), is not rendered again: it is exported
 // only while its timeline is the one its film was rendered from (every edit
 // takes it back to ready), so the film is the timeline's already. It
 // answers the project as it is, updatedAt too, and the page downloads that
@@ -231,7 +239,7 @@ func (s *Store) finishVenusExport(ctx context.Context, id string, size int64, du
 	var finished bool
 	err := s.db.Update(ctx, func(tx *db.Tx) error {
 		var err error
-		finished, err = tx.FinishVenusExport(ctx, id, size, duration, venusFilmRender, s.now())
+		finished, err = tx.FinishVenusExport(ctx, id, size, duration, s.filmRender, s.now())
 		return err
 	})
 	if err != nil {
@@ -456,9 +464,9 @@ func (s *Store) renderVenusSegment(ctx context.Context, grantID, object, assetID
 func (s *Store) venusFilmPath(id string) string { return filepath.Join(s.root, filmsDir, id+".mp4") }
 
 // venusFilmCurrent says whether project's film is on the store, made by
-// the renderer there is now (venusFilmRender).
+// this release (venusFilmRenderOf).
 func (s *Store) venusFilmCurrent(project *venusProject) bool {
-	if project.row.FilmRender != venusFilmRender {
+	if project.row.FilmRender != s.filmRender {
 		return false
 	}
 	info, err := os.Stat(s.venusFilmPath(project.row.ID))

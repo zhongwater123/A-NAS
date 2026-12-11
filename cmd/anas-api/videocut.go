@@ -38,6 +38,7 @@ func runVideoCutService(logger *slog.Logger) error {
 		MusicSocket:   config.MusicSocket,
 		ComputeSocket: config.ComputeSocket,
 		PlanAnswers:   config.PlanAnswers,
+		Release:       version,
 		// The member's VNAS plans on VideoCut's assistant socket.
 		Accounts:        sessionlookup.NewClient(config.SessionSocket),
 		AssistantSocket: config.AssistantSocket,
@@ -71,5 +72,5 @@ func configuredVideoCut(ctx context.Context, config Config, grants videocut.Gran
 	// Development has no music analysis or compute Worker of its own unless
 	// their sockets are given; songs wait for them.
 	return videocut.Local(ctx, root, videocut.LocalConfig{Grants: grants, Media: media, MusicSocket: config.VideoCutMusicSocket,
-		ComputeSocket: config.VideoCutComputeSocket, PlanAnswers: config.VideoCutPlanAnswers, Serve: config.VideoCutEnabled, Logger: logger})
+		ComputeSocket: config.VideoCutComputeSocket, PlanAnswers: config.VideoCutPlanAnswers, Release: version, Serve: config.VideoCutEnabled, Logger: logger})
 }

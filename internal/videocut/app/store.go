@@ -35,6 +35,8 @@ type Store struct {
 	songs sync.Mutex
 	// wake tells AnalyzeSongs a song arrived.
 	wake chan struct{}
+	// filmRender names how this release renders films (venusFilmRenderOf).
+	filmRender string
 	// eventsFull is the member and work pairs whose events are past
 	// maxVenusEventsKept and logged so (venusevents.go).
 	eventsFull sync.Map
@@ -154,6 +156,10 @@ type Options struct {
 	// anas-api asks the member's Hermes itself (#887, 12e); without it they
 	// answer assistant_unavailable.
 	AssistantModel AssistantModel
+	// Release names the product release the store and its Workers ship in.
+	// Each exported film keeps it: a film another release rendered is
+	// rendered again on the next export (venusFilmRenderOf, #1088).
+	Release string
 	// Plans is how many films, 方案, each job started makes: 0 is
 	// DefaultPlans, more than MaxPlans is refused.
 	Plans  int
@@ -181,7 +187,7 @@ func Open(ctx context.Context, root string, options Options) (*Store, error) {
 	}
 	store := &Store{db: database, root: root, grants: options.Grants, media: options.Media, music: options.Music, compute: options.Compute,
 		assistant: assistant, assistantModel: options.AssistantModel,
-		now: options.Now, logger: options.Logger, wake: make(chan struct{}, 1),
+		now: options.Now, logger: options.Logger, wake: make(chan struct{}, 1), filmRender: venusFilmRenderOf(options.Release),
 		jobCompute: options.JobCompute, editing: options.Editing, planner: options.Planner, search: options.WindowSearch, thumbnails: make(chan struct{}, MaxThumbnails),
 		jobWake: make(chan struct{}, 1), exportWake: make(chan struct{}, 1), proxyWake: make(chan struct{}, 1), proxyMaker: options.ProxyMaker,
 		place: newBackgroundPlace(), wants: proxyWants{videos: map[string]time.Time{}, projects: map[string]time.Time{}}, running: map[string]context.CancelCauseFunc{}, beat: heartbeat,
