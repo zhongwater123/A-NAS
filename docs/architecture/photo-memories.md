@@ -44,9 +44,10 @@
 
 ### 地点
 
-- 新迁移给 `objects` 加 `lat`、`lon`（EXIF 原值，不换算）和 `place_id`。导入时元数据已经解析过一遍，顺手写入；旧照片由一次性的补算任务读 EXIF 写入，不需要 Worker。`objects.location_removed` 为真的照片不写坐标。
-- 城市用 GeoNames cities1000 加中文别名离线查询，只到城市一级（S5）。数据随 release 交付，用清单固定来源与 SHA-256，和模型一样走 [ADR 0016](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md) 的通道；设备不联网。
-- 规格“不由 AI 推断精确位置”（[相册规格](../specs/photo-library.md)）不受影响：坐标只来自 EXIF，城市是查表。
+- Catalog 第 26 步给 `objects` 加 `latitude`、`longitude`（EXIF 原值）和 `location_read`。导入时顺手写入；之前导入的照片由每小时的维护补读 EXIF 头，每次 2,000 张，不需要 Worker（[`location.go`](../../internal/photos/location.go)）。没定位的相机写的 0/0、越界和 NaN 都不算坐标；手机抹掉位置的照片（`location_removed`）自然也没有坐标。
+- 城市不存进 Catalog，用的时候查：[`internal/photos/places`](../../internal/photos/places/places.go) 在 50 km 内找最近的 GeoNames 地点，城区的片区归到所属城市，给出出游按哪个城市计数和中文名。规则和离线实验一模一样，因为表就是用离线实验的代码生成的：[`memories_places_export.py`](../../ai/eval/memories_places_export.py) 把 cities1000 的 17 万个地点逐个算好（压缩后约 3.5 MB），Go 只查表。两边的测试读同一份虚构地点的样例。
+- 地名表随 release 交付、设备不联网，走 [ADR 0016](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md) 的内容包（第 12 步）；没有地名表时出游照常识别，标题和卡片里不写城市。
+- 规格“不由 AI 推断精确位置”（[相册规格](../specs/photo-library.md)）不受影响：坐标只来自 EXIF，城市是查表。GeoNames 是 CC BY 4.0，在关于页署名。
 
 ### 回忆信号（`memories-signals/v1`）
 

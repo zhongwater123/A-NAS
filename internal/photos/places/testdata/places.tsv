@@ -1,0 +1,9 @@
+id	lat	lon	country	feature	population	parent	destination	destination_name	display_name
+1	30.00000	120.00000	CN	PPLA2	2000000		admin2:CN.02.0201	湖景	湖景
+2	30.02000	120.02000	CN	PPLX	0	1	admin2:CN.02.0201	湖景	湖景
+3	30.30000	120.30000	CN	PPL	5000		3	芦渡镇	芦渡镇
+4	48.00000	10.00000	DE	PPL	800		admin1:DE.01	Upland	Upland
+5	-17.00000	179.95000	FJ	PPL	3000		5	东岬	东岬
+6	-17.00000	-179.95000	FJ	PPL	2000		5	东岬	东岬
+7	30.00000	120.45000	VN	PPL	9000		7	Borderton	Borderton
+8	22.30000	114.17000	HK	PPL	20000		region:HK	香港	港咀
