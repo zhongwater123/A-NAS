@@ -519,7 +519,7 @@ export function Desktop({
           />
         </ShellPart>
         <ShellPart name="feedback">
-          <FeedbackChannel />
+          <FeedbackChannel key={session.user.id} />
         </ShellPart>
       </main>
     </SharesProvider>

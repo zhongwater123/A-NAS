@@ -1,6 +1,12 @@
 parameters:
   FeedbackID: { name: feedbackId, in: path, required: true, schema: { type: string } }
 schemas:
+  FeedbackSummary:
+    type: object
+    additionalProperties: false
+    required: [pending]
+    properties:
+      pending: { type: integer, minimum: 0, description: The number of unresolved feedback items. }
   FeedbackItem:
     type: object
     additionalProperties: false

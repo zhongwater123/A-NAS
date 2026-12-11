@@ -88,6 +88,7 @@ export function shellHandlers(options: ShellOptions = {}) {
     http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
     http.get("/api/v1/transfers", ({ response }) => response(200).json({ items: [] })),
     http.get("/api/v1/feedback", ({ response }) => response(200).json({ items: [] })),
+    http.get("/api/v1/feedback/summary", ({ response }) => response(200).json({ pending: 0 })),
     // 家庭中心's hints after signing in.
     http.get("/api/v1/family/hints", ({ response }) => response(200).json({ items: [] })),
     // 待办's reminders after signing in.

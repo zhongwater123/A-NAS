@@ -329,6 +329,7 @@ paths:
   /api/v1/terminal: { $ref: "paths/terminal.yaml#/~1api~1v1~1terminal" }
   /api/v1/terminal/session: { $ref: "paths/terminal.yaml#/~1api~1v1~1terminal~1session" }
   /api/v1/feedback: { $ref: "paths/feedback.yaml#/~1api~1v1~1feedback" }
+  /api/v1/feedback/summary: { $ref: "paths/feedback.yaml#/~1api~1v1~1feedback~1summary" }
   /api/v1/feedback/{feedbackId}: { $ref: "paths/feedback.yaml#/~1api~1v1~1feedback~1{feedbackId}" }
   /api/v1/feedback/{feedbackId}/comments: { $ref: "paths/feedback.yaml#/~1api~1v1~1feedback~1{feedbackId}~1comments" }
   /api/v1/feedback/{feedbackId}/comments/{commentId}: { $ref: "paths/feedback.yaml#/~1api~1v1~1feedback~1{feedbackId}~1comments~1{commentId}" }

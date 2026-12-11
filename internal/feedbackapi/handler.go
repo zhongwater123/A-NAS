@@ -42,6 +42,7 @@ func New(store *feedback.Store, logger *slog.Logger) http.Handler {
 	h := &handler{store: store, logger: logger, mux: apiroute.NewMux()}
 	routes := map[string]func(http.ResponseWriter, *http.Request, feedback.Actor){
 		"GET ":                              h.list,
+		"GET /summary":                      h.summary,
 		"POST ":                             h.create,
 		"PUT /{id}":                         h.edit,
 		"PATCH /{id}":                       h.resolve,
@@ -92,6 +93,17 @@ func (h *handler) list(w http.ResponseWriter, r *http.Request, _ feedback.Actor)
 		return
 	}
 	httpjson.Write(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *handler) summary(w http.ResponseWriter, r *http.Request, _ feedback.Actor) {
+	pending, err := h.store.PendingCount(r.Context())
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, struct {
+		Pending int `json:"pending"`
+	}{Pending: pending})
 }
 
 func (h *handler) create(w http.ResponseWriter, r *http.Request, actor feedback.Actor) {

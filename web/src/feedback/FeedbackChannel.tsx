@@ -1,9 +1,10 @@
+import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
 import { LoaderCircle, MessageSquareText } from "lucide-react";
 import {
   PointerEvent as ReactPointerEvent,
   RefObject,
+  type SetStateAction,
   Suspense,
-  useCallback,
   useEffect,
   useId,
   useRef,
@@ -12,7 +13,7 @@ import {
 import { ErrorBoundary } from "react-error-boundary";
 
 import { CodeMissing, lazyCode } from "../ui/lazyCode";
-import { describeFeedbackError, FeedbackItem, listFeedback } from "./api";
+import { countPendingFeedback, describeFeedbackError, FeedbackItem, listFeedback } from "./api";
 import { FEEDBACK_UI } from "./capture";
 import { useFeedbackDraft } from "./draft";
 import { useFeedbackOpener } from "./entry";
@@ -28,6 +29,14 @@ const ui = { [FEEDBACK_UI]: "" };
 // The list refreshes often while someone looks at it, and slowly for the badge.
 const OPEN_REFRESH = 15_000;
 const CLOSED_REFRESH = 60_000;
+const pendingFilter = { queryKey: ["feedback", "pending"] as const, exact: true };
+const listOptions = queryOptions({
+  queryKey: ["feedback", "list"] as const,
+  queryFn: ({ signal }) => listFeedback(signal),
+  networkMode: "always",
+  staleTime: 0,
+});
+const listFilter = { queryKey: listOptions.queryKey, exact: true };
 
 // FeedbackChannel is 问题反馈: a button on the right edge of the desktop that
 // opens one shared checklist every account can add to, edit, tick off and
@@ -38,35 +47,72 @@ export function FeedbackChannel() {
   const [open, setOpen] = useState(false);
   // Once opened, the panel stays mounted and keeps its draft while closed.
   const [started, setStarted] = useState(false);
-  const [items, setItems] = useState<FeedbackItem[]>();
-  const [loadError, setLoadError] = useState("");
+  const explicitRead = useRef<Promise<FeedbackItem[]> | undefined>(undefined);
   const panelID = useId();
   const button = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
   // What opened the panel from elsewhere, focused again when it closes.
   const returnTo = useRef<HTMLElement>(undefined);
   const composer = useFeedbackDraft();
-
-  const refresh = useCallback(
-    () =>
-      listFeedback().then(
-        (list) => {
-          setItems(list);
-          setLoadError("");
-          return list;
-        },
-        (error: unknown) => {
-          setLoadError(describeFeedbackError(error));
-          return undefined;
-        },
-      ),
-    [],
+  // Neither list nor count survives the account's desktop.
+  const [queries] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false, refetchOnReconnect: false } } }),
+  );
+  const { data: pending } = useQuery(
+    {
+      queryKey: pendingFilter.queryKey,
+      queryFn: ({ signal }) => countPendingFeedback(signal),
+      enabled: !open,
+      networkMode: "always",
+      refetchInterval: open ? false : CLOSED_REFRESH,
+      refetchIntervalInBackground: true,
+      refetchOnWindowFocus: false,
+    },
+    queries,
+  );
+  const { data: items, error: listError } = useQuery(
+    {
+      ...listOptions,
+      enabled: open,
+      refetchInterval: open ? OPEN_REFRESH : false,
+      refetchIntervalInBackground: true,
+      refetchOnWindowFocus: false,
+    },
+    queries,
   );
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), open ? OPEN_REFRESH : CLOSED_REFRESH);
-    return () => window.clearInterval(timer);
-  }, [open, refresh]);
+    if (open) void queries.cancelQueries(pendingFilter);
+  }, [open, queries]);
+
+  // A receipt or conflict can arrive after the old desktop was removed.
+  const hasListObserver = () => Boolean(queries.getQueryCache().find(listFilter)?.getObserversCount());
+  const applyItems = (update: SetStateAction<FeedbackItem[] | undefined>, pendingMayChange?: boolean) => {
+    if (!hasListObserver()) return;
+    explicitRead.current = undefined;
+    void queries.cancelQueries(listFilter);
+    queries.setQueryData(listOptions.queryKey, update);
+    if (!pendingMayChange) return;
+    // Keep the last verified count until the server returns a new summary.
+    void queries.cancelQueries(pendingFilter).then(() => queries.invalidateQueries(pendingFilter));
+  };
+
+  const refresh = async () => {
+    if (!hasListObserver()) return undefined;
+    // A version check cannot use a read started before the conflict.
+    void queries.cancelQueries(listFilter);
+    const read = queries.query(listOptions);
+    explicitRead.current = read;
+    try {
+      const list = await read;
+      // Query can resolve previously cached data after a reverting cancellation.
+      // Do not tell an editor that a superseded read verified the current version.
+      return explicitRead.current === read && hasListObserver() ? list : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      if (explicitRead.current === read) explicitRead.current = undefined;
+    }
+  };
   useEffect(() => {
     if (wasOpen.current && !open) {
       const from = returnTo.current;
@@ -77,12 +123,16 @@ export function FeedbackChannel() {
     wasOpen.current = open;
   }, [open]);
 
-  const openCount = (items ?? []).filter((item) => !item.resolved).length;
+  const openCount = pending ?? 0;
   const show = () => {
     setOpen(true);
     setStarted(true);
   };
-  const close = () => setOpen(false);
+  const close = () => {
+    // An explicit check may finish while the panel is closed. Stop only polling.
+    if (!explicitRead.current) void queries.cancelQueries(listFilter);
+    setOpen(false);
+  };
   useFeedbackOpener((from, text) => {
     if (text !== undefined) composer.prefill(text);
     if (open) return;
@@ -116,8 +166,8 @@ export function FeedbackChannel() {
               open={open}
               items={items}
               composer={composer}
-              loadError={loadError}
-              onItems={setItems}
+              loadError={listError ? describeFeedbackError(listError) : ""}
+              onItems={applyItems}
               onRefresh={refresh}
               onClose={close}
             />

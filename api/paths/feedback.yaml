@@ -23,6 +23,15 @@
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "413": { $ref: "../components/common.yaml#/responses/ProductError" }
       "415": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/feedback/summary:
+  get:
+    operationId: getFeedbackSummary
+    summary: "Unresolved feedback count for the desktop's closed feedback panel"
+    responses:
+      "200": { description: Unresolved feedback count, content: { application/json: { schema: { $ref: "../components/feedback.yaml#/schemas/FeedbackSummary" } } } }
+      "401": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { description: "feedback_unavailable: the feedback list is not running", content: { application/json: { schema: { $ref: "../components/common.yaml#/schemas/ErrorResponse" } } } }
 /api/v1/feedback/{feedbackId}:
   parameters: [{ $ref: "../components/feedback.yaml#/parameters/FeedbackID" }]
   put:

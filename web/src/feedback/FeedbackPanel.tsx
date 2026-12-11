@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Dispatch, SetStateAction, useEffect, useEffectEvent, useId, useState } from "react";
+import { type SetStateAction, useEffect, useEffectEvent, useId, useState } from "react";
 
 import { APIError } from "../api/client";
 import { PersonAvatar } from "../people/PersonAvatar";
@@ -40,12 +40,11 @@ const ui = { [FEEDBACK_UI]: "" };
 export interface FeedbackPanelProps {
   id: string;
   open: boolean;
-  // The list and what reading it last failed with; FeedbackChannel keeps
-  // them, for the count on its button.
+  // The list is queried only while open; the button has a separate summary.
   items?: FeedbackItem[];
   composer: ReturnType<typeof useFeedbackDraft>;
   loadError: string;
-  onItems: Dispatch<SetStateAction<FeedbackItem[] | undefined>>;
+  onItems: (update: SetStateAction<FeedbackItem[] | undefined>, pendingMayChange?: boolean) => void;
   onRefresh: () => Promise<FeedbackItem[] | undefined>;
   onClose: () => void;
 }
@@ -77,8 +76,13 @@ export function FeedbackPanel({
     onClose();
     setLingering([]);
   };
-  const replace = (next: FeedbackItem) => onItems((list) => list?.map((item) => (item.id === next.id ? next : item)));
-  const remove = (id: string) => onItems((list) => list?.filter((item) => item.id !== id));
+  const replace = (next: FeedbackItem) =>
+    onItems(
+      (list) => list?.map((item) => (item.id === next.id ? next : item)),
+      items?.find((item) => item.id === next.id)?.resolved !== next.resolved,
+    );
+  // A deleted item may have been reopened elsewhere since the last list read.
+  const remove = (id: string) => onItems((list) => list?.filter((item) => item.id !== id), true);
   const choose = (next: Filter) => {
     setFilter(next);
     setLingering([]);
@@ -93,7 +97,7 @@ export function FeedbackPanel({
         draft.added.map((image) => image.blob),
       );
       composer.sent(draft);
-      onItems((list) => [item, ...(list ?? []).filter((existing) => existing.id !== item.id)]);
+      onItems((list) => [item, ...(list ?? []).filter((existing) => existing.id !== item.id)], true);
       if (filter === "resolved") setFilter("open");
     } catch (error) {
       composer.setError(describeFeedbackError(error));
@@ -334,7 +338,12 @@ function FeedbackCard({ item, onChange, onRemove, onToggled, onRefresh, onPrevie
     } catch (caught) {
       if (caught instanceof APIError && caught.code === "feedback_changed") {
         // Keep the draft; show what changed and save over it on the next try.
-        const latest = (await onRefresh())?.find((candidate) => candidate.id === item.id);
+        const latestList = await onRefresh();
+        if (latestList === undefined) {
+          setError("暂时无法核对反馈的最新版本，草稿已保留。");
+          return;
+        }
+        const latest = latestList.find((candidate) => candidate.id === item.id);
         if (latest) {
           setBaseVersion(latest.version);
           setChangedBy(
