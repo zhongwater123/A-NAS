@@ -1,0 +1,237 @@
+package cloak
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// start is Monday 2026-12-14, 09:00 in California.
+var start = time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC)
+
+func newTestService(t *testing.T, transport Transport) (*Service, *fakeClock) {
+	t.Helper()
+	clock := &fakeClock{now: start}
+	s, err := New(Options{Dir: t.TempDir(), Now: clock.Now, Transport: transport, SendGap: time.Millisecond, Logger: quietLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, clock
+}
+
+// confirm is one tool call the person approves on the card: Hermes's
+// approval prepares the card, the person approves it, and the tool's own
+// call carries it out.
+func confirm(t *testing.T, s *Service, account, tool string, args any, attachment []byte) (Card, string) {
+	t.Helper()
+	raw := mustJSON(t, args)
+	card, err := s.Prepare(context.Background(), account, tool, raw)
+	if err != nil {
+		t.Fatalf("%s %s: %v", account, tool, err)
+	}
+	if card.Status != CardAwaiting || card.Title == "" || len(card.Items) == 0 {
+		t.Fatalf("card = %+v", card)
+	}
+	if _, err := s.Decide(account, card.ID, Approve); err != nil {
+		t.Fatal(err)
+	}
+	result := s.Apply(context.Background(), account, tool, raw, attachment)
+	card, err = s.CardOf(account, card.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card.Status != CardApplied {
+		t.Fatalf("%s %s: card %s: %s", account, tool, card.Status, result)
+	}
+	return card, result
+}
+
+func refused(t *testing.T, s *Service, account, tool string, args any, want string) {
+	t.Helper()
+	_, err := s.Prepare(context.Background(), account, tool, mustJSON(t, args))
+	if !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrNotFound) {
+		t.Fatalf("%s %s should be refused, got %v", account, tool, err)
+	}
+	if want != "" && !strings.Contains(err.Error(), want) {
+		t.Fatalf("%s %s refused with %q, want %q", account, tool, err, want)
+	}
+}
+
+func saveSelf(t *testing.T, s *Service, account, name, state string) *Profile {
+	t.Helper()
+	confirm(t, s, account, ToolSaveProfile, map[string]any{"who": "self", "name": name, "state": state}, nil)
+	p, err := s.profileFor(account, "self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestGrantIsOnceAndExact(t *testing.T) {
+	s, _ := newTestService(t, Transport{})
+	ctx := context.Background()
+	args := []byte(`{"who":"self","name":"Dana Sample","state":"TX"}`)
+
+	// Without the person's approval nothing happens.
+	card, err := s.Prepare(ctx, "dana", ToolSaveProfile, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Apply(ctx, "dana", ToolSaveProfile, args, nil); !strings.HasPrefix(got, "没有执行") {
+		t.Fatalf("applied without approval: %s", got)
+	}
+	// Someone else cannot decide it.
+	if _, err := s.Decide("eve", card.ID, Approve); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another account decided the card: %v", err)
+	}
+	if _, err := s.Decide("dana", card.ID, Approve); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide("dana", card.ID, Reject); !errors.Is(err, ErrDecided) {
+		t.Fatalf("decided twice: %v", err)
+	}
+	// Other arguments, another tool or another account are not what was approved.
+	if got := s.Apply(ctx, "dana", ToolSaveProfile, []byte(`{"who":"self","name":"Dana Sample","state":"CA"}`), nil); !strings.HasPrefix(got, "没有执行") {
+		t.Fatalf("changed arguments applied: %s", got)
+	}
+	if got := s.Apply(ctx, "eve", ToolSaveProfile, args, nil); !strings.HasPrefix(got, "没有执行") {
+		t.Fatalf("another account applied: %s", got)
+	}
+	// The same arguments written differently are the same call.
+	if got := s.Apply(ctx, "dana", ToolSaveProfile, []byte(`{ "state": "TX", "name": "Dana Sample", "who": "self" }`), nil); !strings.Contains(got, "档案已建立") {
+		t.Fatalf("approved call not applied: %s", got)
+	}
+	if got := s.Apply(ctx, "dana", ToolSaveProfile, args, nil); !strings.HasPrefix(got, "没有执行") {
+		t.Fatalf("applied twice: %s", got)
+	}
+	if card, _ := s.CardOf("dana", card.ID); card.Status != CardApplied {
+		t.Fatalf("card is %s", card.Status)
+	}
+
+	// A rejected card grants nothing.
+	again := []byte(`{"profile":"self","name":"Dana Q. Sample","state":"TX"}`)
+	rejected, err := s.Prepare(ctx, "dana", ToolSaveProfile, again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide("dana", rejected.ID, Reject); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Apply(ctx, "dana", ToolSaveProfile, again, nil); !strings.HasPrefix(got, "没有执行") {
+		t.Fatalf("rejected card applied: %s", got)
+	}
+}
+
+func TestGrantExpires(t *testing.T) {
+	s, clock := newTestService(t, Transport{})
+	ctx := context.Background()
+	args := []byte(`{"name":"Dana Sample","state":"TX"}`)
+	card, err := s.Prepare(ctx, "dana", ToolSaveProfile, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide("dana", card.ID, Approve); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(grantLife + time.Minute)
+	if got := s.Apply(ctx, "dana", ToolSaveProfile, args, nil); !strings.HasPrefix(got, "没有执行") {
+		t.Fatalf("stale approval applied: %s", got)
+	}
+	if card, _ := s.CardOf("dana", card.ID); card.Status != CardExpired {
+		t.Fatalf("card is %s", card.Status)
+	}
+}
+
+func TestProfilesStayWithTheirPeople(t *testing.T) {
+	s, _ := newTestService(t, Transport{})
+	ava := saveSelf(t, s, "ava", "Ava Sample", "CA")
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	confirm(t, s, "ava", ToolSaveProfile, map[string]any{"who": "child", "name": "Cleo Sample", "state": "NY"}, nil)
+	cleo, err := s.profileFor("ava", "Cleo Sample")
+	if err != nil || !cleo.Minor || cleo.Account != "" || cleo.Guardians[0] != "ava" || cleo.Consent.As != SenderParent {
+		t.Fatalf("Cleo = %+v, %v", cleo, err)
+	}
+
+	// Ben sees only himself; no role widens that (the admin is a member too).
+	status, err := s.Status("ben", "")
+	if err != nil || len(status.Profiles) != 1 || status.Profiles[0].ID != ben.ID {
+		t.Fatalf("Ben sees %+v, %v", status.Profiles, err)
+	}
+	for _, id := range []string{ava.ID, cleo.ID, "Cleo Sample"} {
+		if _, err := s.Status("ben", id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("Ben reached %s: %v", id, err)
+		}
+		if _, err := s.Events("ben", id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("Ben read the ledger of %s: %v", id, err)
+		}
+	}
+	refused(t, s, "ben", ToolSaveProfile, map[string]any{"profile": ava.ID, "name": "Ava Sample", "state": "CA"}, "")
+	refused(t, s, "ben", ToolWithdrawConsent, map[string]any{"profile": cleo.ID}, "")
+	// Ava manages Cleo but an adult's profile is only its own person's.
+	if status, _ := s.Status("ava", ""); len(status.Profiles) != 2 || !status.Profiles[0].Mine || status.Profiles[1].Mine {
+		t.Fatalf("Ava sees %+v", status.Profiles)
+	}
+	refused(t, s, "ava", ToolSaveProfile, map[string]any{"profile": cleo.ID, "who": "self", "name": "Cleo Sample", "state": "NY"}, "who")
+
+	// A member keeps one profile of their own: saving again updates it.
+	saveSelf(t, s, "ben", "Ben Q. Sample", "TX")
+	if status, _ := s.Status("ben", ""); len(status.Profiles) != 1 || status.Profiles[0].Name != "Ben Q. Sample" || status.Profiles[0].ID != ben.ID {
+		t.Fatalf("Ben's profile after update: %+v", status.Profiles)
+	}
+
+	// Files are the member's alone on disk.
+	info, err := os.Stat(filepath.Join(s.dir, "profiles", ben.ID+".json"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("profile file mode %v, %v", info.Mode(), err)
+	}
+}
+
+func TestProfileFieldsAreChecked(t *testing.T) {
+	s, _ := newTestService(t, Transport{})
+	for _, args := range []map[string]any{
+		{"name": "", "state": "TX"},
+		{"name": "Ben Sample", "state": "Texas"},
+		{"name": "Ben Sample", "state": "TX", "emails": []string{"not an address"}},
+		{"name": "Ben Sample", "state": "TX", "addresses": []map[string]any{{"city": "Sampleton", "state": "TX", "zip": "7"}}},
+		{"name": "Ben Sample", "state": "TX", "who": "spouse"},
+	} {
+		refused(t, s, "ben", ToolSaveProfile, args, "")
+	}
+	refused(t, s, "Not An Account", ToolSaveProfile, map[string]any{"name": "Ben Sample", "state": "TX"}, "")
+}
+
+func TestDropRules(t *testing.T) {
+	s, _ := newTestService(t, Transport{})
+	ava := saveSelf(t, s, "ava", "Ava Sample", "CA")
+	saveSelf(t, s, "ben", "Ben Sample", "TX")
+	confirm(t, s, "ava", ToolSaveProfile, map[string]any{"who": "child", "name": "Dot Sample", "state": "CA"}, nil)
+
+	refused(t, s, "ben", ToolRecordDrop, map[string]any{"profile": "self", "stage": "started"}, "加州")
+	refused(t, s, "ava", ToolRecordDrop, map[string]any{"profile": "Dot Sample", "stage": "started"}, "未成年")
+	refused(t, s, "ava", ToolRecordDrop, map[string]any{"profile": "self", "stage": "submitted"}, "截图")
+	refused(t, s, "ava", ToolRecordDrop, map[string]any{"profile": "self", "stage": "done"}, "stage")
+	refused(t, s, "ava", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom"}}, "DROP")
+
+	// A screenshot that is not a picture is not kept.
+	args := mustJSON(t, map[string]any{"profile": ava.ID, "stage": "submitted", "screenshot": "Pictures/drop.png"})
+	card, err := s.Prepare(context.Background(), "ava", ToolRecordDrop, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide("ava", card.ID, Approve); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Apply(context.Background(), "ava", ToolRecordDrop, args, []byte("#!/bin/sh\n")); !strings.Contains(got, "PNG") {
+		t.Fatalf("a script was kept as a screenshot: %s", got)
+	}
+	if card, _ := s.CardOf("ava", card.ID); card.Status != CardFailed {
+		t.Fatalf("card is %s", card.Status)
+	}
+	if events, _ := s.Events("ava", "self"); len(events) != 2 {
+		t.Fatalf("the failed screenshot reached the ledger: %+v", events)
+	}
+}

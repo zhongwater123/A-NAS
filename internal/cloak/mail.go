@@ -1,0 +1,387 @@
+package cloak
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-message/mail"
+	"github.com/emersion/go-sasl"
+	"github.com/emersion/go-smtp"
+
+	"github.com/zhongwater123/A-NAS/internal/atomicfile"
+)
+
+// Mailbox is a member's own mail account: letters go out from it and the
+// replies are read from its inbox. The password is an app password the
+// member made for this; it is never returned.
+type Mailbox struct {
+	Address      string `json:"address"`
+	DisplayName  string `json:"display_name,omitempty"`
+	Username     string `json:"username"`
+	Password     string `json:"password"`
+	SMTPHost     string `json:"smtp_host"`
+	SMTPPort     int    `json:"smtp_port"`
+	SMTPSecurity string `json:"smtp_security"`
+	IMAPHost     string `json:"imap_host"`
+	IMAPPort     int    `json:"imap_port"`
+	// TrustedAuthServID is the authserv-id the member's provider writes in
+	// Authentication-Results (mx.google.com for Gmail); empty trusts the
+	// topmost header whoever wrote it.
+	TrustedAuthServID string    `json:"trusted_authserv_id,omitempty"`
+	Updated           time.Time `json:"updated"`
+}
+
+// SMTP security modes: implicit TLS (465) or STARTTLS (587). Plain text is
+// not offered.
+const (
+	SecurityTLS      = "tls"
+	SecurityStartTLS = "starttls"
+)
+
+// MailboxView is a mailbox as an API shows it: everything but the password.
+type MailboxView struct {
+	Address           string    `json:"address"`
+	DisplayName       string    `json:"displayName,omitempty"`
+	Username          string    `json:"username"`
+	SMTPHost          string    `json:"smtpHost"`
+	SMTPPort          int       `json:"smtpPort"`
+	SMTPSecurity      string    `json:"smtpSecurity"`
+	IMAPHost          string    `json:"imapHost"`
+	IMAPPort          int       `json:"imapPort"`
+	TrustedAuthServID string    `json:"trustedAuthServId,omitempty"`
+	Updated           time.Time `json:"updated"`
+}
+
+func (m *Mailbox) view() MailboxView {
+	return MailboxView{Address: m.Address, DisplayName: m.DisplayName, Username: m.Username, SMTPHost: m.SMTPHost, SMTPPort: m.SMTPPort,
+		SMTPSecurity: m.SMTPSecurity, IMAPHost: m.IMAPHost, IMAPPort: m.IMAPPort, TrustedAuthServID: m.TrustedAuthServID, Updated: m.Updated}
+}
+
+func (m *Mailbox) check() error {
+	var problems []string
+	if !emailPattern.MatchString(m.Address) {
+		problems = append(problems, "address is not an email address")
+	}
+	if m.Username == "" || m.Password == "" {
+		problems = append(problems, "username and password are required")
+	}
+	if m.SMTPHost == "" || m.IMAPHost == "" {
+		problems = append(problems, "smtp_host and imap_host are required")
+	}
+	if m.SMTPPort <= 0 || m.SMTPPort > 65535 || m.IMAPPort <= 0 || m.IMAPPort > 65535 {
+		problems = append(problems, "ports must be between 1 and 65535")
+	}
+	if m.SMTPSecurity != SecurityTLS && m.SMTPSecurity != SecurityStartTLS {
+		problems = append(problems, "smtp_security must be tls or starttls")
+	}
+	if len(m.DisplayName) > maxField || strings.ContainsAny(m.DisplayName+m.Address, "\r\n") {
+		problems = append(problems, "display_name is too long or has line breaks")
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%w: %s", ErrInvalid, strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func (s *Service) mailboxPath(account string) string {
+	return filepath.Join(s.dir, "mailboxes", account+".json")
+}
+
+// SetMailbox keeps a member's mail account.
+func (s *Service) SetMailbox(account string, m Mailbox) (MailboxView, error) {
+	if !accountPattern.MatchString(account) {
+		return MailboxView{}, ErrNotFound
+	}
+	if m.Password == "" {
+		// Changing the other settings does not ask for the password again.
+		if old, err := s.mailbox(account); err == nil {
+			m.Password = old.Password
+		}
+	}
+	if err := m.check(); err != nil {
+		return MailboxView{}, err
+	}
+	m.Updated = s.now()
+	//nolint:gosec // G117: the member's own mailbox file (0600, never returned by the API) is where its password is kept.
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return MailboxView{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.MkdirAll(filepath.Join(s.dir, "mailboxes"), 0o700); err != nil {
+		return MailboxView{}, err
+	}
+	if err := atomicfile.Write(s.mailboxPath(account), data, 0o600); err != nil {
+		return MailboxView{}, err
+	}
+	return m.view(), nil
+}
+
+// MailboxOf returns a member's mail account without its password;
+// ErrNotFound when they have none.
+func (s *Service) MailboxOf(account string) (MailboxView, error) {
+	m, err := s.mailbox(account)
+	if err != nil {
+		return MailboxView{}, err
+	}
+	return m.view(), nil
+}
+
+// DeleteMailbox forgets a member's mail account and where its inbox was read to.
+func (s *Service) DeleteMailbox(account string) error {
+	if !accountPattern.MatchString(account) {
+		return ErrNotFound
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := os.Remove(s.mailboxPath(account))
+	if errors.Is(err, os.ErrNotExist) {
+		return ErrNotFound
+	}
+	_ = os.Remove(s.inboxStatePath(account))
+	return err
+}
+
+func (s *Service) mailbox(account string) (*Mailbox, error) {
+	if !accountPattern.MatchString(account) {
+		return nil, ErrNotFound
+	}
+	data, err := os.ReadFile(s.mailboxPath(account))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var m Mailbox
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, fmt.Errorf("mailbox of %s: %w", account, err)
+	}
+	return &m, nil
+}
+
+// Letter is one request letter as the card showed it and as it was sent.
+type Letter struct {
+	Broker     string `json:"broker"`
+	BrokerName string `json:"broker_name"`
+	To         string `json:"to"`
+	From       string `json:"from"`
+	Subject    string `json:"subject"`
+	Body       string `json:"body"`
+	Pack       string `json:"pack"`
+	PackVer    string `json:"pack_version"`
+	Template   string `json:"template"`
+	Universal  bool   `json:"universal"`
+	// Disclosed names what the letter tells the broker about the person.
+	Disclosed []string `json:"disclosed"`
+	MessageID string   `json:"message_id,omitempty"`
+}
+
+// compose writes the letter as a message.
+func compose(letter Letter, displayName string, at time.Time, messageID string) ([]byte, error) {
+	var h mail.Header
+	h.SetDate(at)
+	h.SetAddressList("From", []*mail.Address{{Name: displayName, Address: letter.From}})
+	h.SetAddressList("To", []*mail.Address{{Name: letter.BrokerName, Address: letter.To}})
+	h.SetSubject(letter.Subject)
+	h.Set("Message-Id", "<"+messageID+">")
+	h.SetContentType("text/plain", map[string]string{"charset": "utf-8"})
+	var buf bytes.Buffer
+	w, err := mail.CreateSingleInlineWriter(&buf, h)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.WriteString(w, letter.Body); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func newMessageID(from string) string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	_, domain, _ := strings.Cut(from, "@")
+	return hex.EncodeToString(b[:]) + ".cloak@" + domain
+}
+
+// Transport sends and reads a member's mail. The real one dials the
+// member's servers; tests trust their own certificate through TLS.
+type Transport struct {
+	// TLS is the client configuration; nil uses the system's roots.
+	TLS *tls.Config
+	// Timeout bounds dialing and each exchange.
+	Timeout time.Duration
+}
+
+func (t Transport) tlsConfig(host string) *tls.Config {
+	config := &tls.Config{MinVersion: tls.VersionTLS12}
+	if t.TLS != nil {
+		config = t.TLS.Clone()
+	}
+	config.ServerName = host
+	return config
+}
+
+func (t Transport) timeout() time.Duration {
+	if t.Timeout > 0 {
+		return t.Timeout
+	}
+	return 60 * time.Second
+}
+
+// Send delivers one message from the member's own account.
+func (t Transport) Send(ctx context.Context, m *Mailbox, to string, message []byte) error {
+	address := net.JoinHostPort(m.SMTPHost, strconv.Itoa(m.SMTPPort))
+	dialer := &net.Dialer{Timeout: t.timeout()}
+	conn, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return err
+	}
+	_ = conn.SetDeadline(time.Now().Add(t.timeout()))
+	var client *smtp.Client
+	if m.SMTPSecurity == SecurityTLS {
+		tlsConn := tls.Client(conn, t.tlsConfig(m.SMTPHost))
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			conn.Close()
+			return err
+		}
+		client = smtp.NewClient(tlsConn)
+	} else {
+		client, err = smtp.NewClientStartTLS(conn, t.tlsConfig(m.SMTPHost))
+		if err != nil {
+			conn.Close()
+			return err
+		}
+	}
+	defer func() { _ = client.Close() }()
+	if err := client.Auth(sasl.NewPlainClient("", m.Username, m.Password)); err != nil {
+		return fmt.Errorf("%w: %v", ErrMailAuth, err)
+	}
+	if err := client.SendMail(m.Address, []string{to}, bytes.NewReader(message)); err != nil {
+		return err
+	}
+	return client.Quit()
+}
+
+// ErrMailAuth reports that the member's mail server refused the password.
+var ErrMailAuth = errors.New("the mail server refused the login")
+
+// fetched is one message read from the inbox: its UID and whole content.
+type fetched struct {
+	UID uint32
+	Raw []byte
+}
+
+// inboxState is how far a member's inbox was read.
+type inboxState struct {
+	UIDValidity uint32 `json:"uid_validity"`
+	LastUID     uint32 `json:"last_uid"`
+}
+
+func (s *Service) inboxStatePath(account string) string {
+	return filepath.Join(s.dir, "imap", account+".json")
+}
+
+// headerFields are what a message's header is read for before deciding
+// whether its body is downloaded.
+var headerFields = []string{"From", "Subject", "Message-Id", "In-Reply-To", "References", "Date"}
+
+// Read opens the member's inbox read-only (EXAMINE), takes the headers of
+// the messages after from.LastUID (or since since, when the inbox is new to
+// A-NAS or its UIDVALIDITY changed), and downloads with BODY.PEEK only those
+// wanted says to. Nothing in the mailbox changes: no flag is set, nothing
+// moves. visit gets each downloaded message in UID order and returns false
+// to stop there; the returned state is how far it got.
+func (t Transport) Read(ctx context.Context, m *Mailbox, from inboxState, since time.Time,
+	wanted func(header []byte) bool, visit func(fetched) bool) (inboxState, error) {
+	address := net.JoinHostPort(m.IMAPHost, strconv.Itoa(m.IMAPPort))
+	client, err := imapclient.DialTLS(address, &imapclient.Options{TLSConfig: t.tlsConfig(m.IMAPHost), Dialer: &net.Dialer{Timeout: t.timeout()}})
+	if err != nil {
+		return from, err
+	}
+	defer func() { _ = client.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
+	defer stop()
+	if err := client.Login(m.Username, m.Password).Wait(); err != nil {
+		return from, fmt.Errorf("%w: %v", ErrMailAuth, err)
+	}
+	selected, err := client.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		return from, err
+	}
+	state := from
+	criteria := &imap.SearchCriteria{}
+	if state.UIDValidity != selected.UIDValidity || state.LastUID == 0 {
+		state = inboxState{UIDValidity: selected.UIDValidity}
+		criteria.Since = since
+	} else {
+		var set imap.UIDSet
+		set.AddRange(imap.UID(state.LastUID+1), 0)
+		criteria.UID = []imap.UIDSet{set}
+	}
+	found, err := client.UIDSearch(criteria, nil).Wait()
+	if err != nil {
+		return from, err
+	}
+	var uids []imap.UID
+	for _, uid := range found.AllUIDs() {
+		// "n:*" includes the last message even when it is older than n.
+		if uint32(uid) > state.LastUID {
+			uids = append(uids, uid)
+		}
+	}
+	if len(uids) == 0 {
+		return state, client.Logout().Wait()
+	}
+	headerSection := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: headerFields, Peek: true}
+	headers, err := client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{headerSection}}).Collect()
+	if err != nil {
+		return from, err
+	}
+	byUID := map[imap.UID][]byte{}
+	for _, msg := range headers {
+		byUID[msg.UID] = msg.FindBodySection(headerSection)
+	}
+	whole := &imap.FetchItemBodySection{Peek: true}
+	for _, uid := range uids {
+		if ctx.Err() != nil {
+			return state, ctx.Err()
+		}
+		if !wanted(byUID[uid]) {
+			state.LastUID = uint32(uid)
+			continue
+		}
+		msgs, err := client.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{whole}}).Collect()
+		if err != nil {
+			return state, err
+		}
+		if len(msgs) == 0 {
+			state.LastUID = uint32(uid)
+			continue
+		}
+		if !visit(fetched{UID: uint32(uid), Raw: msgs[0].FindBodySection(whole)}) {
+			return state, client.Logout().Wait()
+		}
+		state.LastUID = uint32(uid)
+	}
+	return state, client.Logout().Wait()
+}

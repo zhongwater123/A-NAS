@@ -1,0 +1,116 @@
+package cloak
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+const ourLetter = "1f2e3d4c5b6a.cloak@mail.test"
+
+func parse(t *testing.T, raw []byte) parsedReply {
+	t.Helper()
+	p, err := parseReply(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestVerifyReply(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	sent := map[string]bool{ourLetter: true}
+	base := []string{header("From", "Privacy Team <privacy@beenverified.com>"), header("To", "ben@mail.test"),
+		header("Subject", "Your request"), dateHeader(at), messageIDHeader("x1@beenverified.com")}
+	with := func(top ...string) []byte { return rawMail(append(top, base...), "Your information has been deleted.") }
+	for _, tc := range []struct {
+		name    string
+		raw     []byte
+		trusted string
+		ok      bool
+	}{
+		{"dmarc pass", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=beenverified.com; spf=pass smtp.mailfrom=beenverified.com; dmarc=pass header.from=beenverified.com")), "mx.mail.test", true},
+		{"aligned dkim without dmarc", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=mail.beenverified.com")), "mx.mail.test", true},
+		{"dkim for another domain", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=bulkmailer.example; dmarc=fail header.from=beenverified.com")), "mx.mail.test", false},
+		{"dmarc fail", with(header("Authentication-Results", "mx.mail.test; spf=fail smtp.mailfrom=beenverified.com; dmarc=fail header.from=beenverified.com")), "", false},
+		{"no results", with(), "", false},
+		// The sender wrote a passing header of its own below the receiving server's.
+		{"forged lower header", with(header("Authentication-Results", "mx.mail.test; dmarc=fail header.from=beenverified.com"),
+			header("Authentication-Results", "mx.mail.test; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false},
+		{"someone else's server", with(header("Authentication-Results", "evil.example; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false},
+		{"any server when none is trusted", with(header("Authentication-Results", "mx.other.test; dmarc=pass header.from=beenverified.com")), "", true},
+		{"answers our letter", with(header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
+		{"references another letter", with(header("References", "<other@mail.test>")), "mx.mail.test", false},
+	} {
+		ok, why := verify(parse(t, tc.raw), sent, tc.trusted)
+		if ok != tc.ok {
+			t.Errorf("%s: verified %v (%s), want %v", tc.name, ok, why, tc.ok)
+		}
+		if why == "" {
+			t.Errorf("%s: no reason given", tc.name)
+		}
+	}
+}
+
+func TestBounceQuotingLetterIsVerified(t *testing.T) {
+	raw := rawMail([]string{header("From", "Mail Delivery Subsystem <mailer-daemon@mail.test>"), header("To", "ben@mail.test"),
+		header("Subject", "Delivery Status Notification (Failure)"), dateHeader(time.Now())},
+		"Your message wasn't delivered to legal@whitepages.com because the address couldn't be found.\n\n"+
+			"----- Original message -----\nMessage-ID: <"+ourLetter+">\nSubject: Consumer privacy request")
+	p := parse(t, raw)
+	if ok, why := verify(p, map[string]bool{ourLetter: true}, "mx.mail.test"); !ok {
+		t.Fatalf("bounce quoting our Message-ID not verified: %s", why)
+	}
+	if kind := classify(p); kind != ReplyBounced {
+		t.Fatalf("bounce classified %s", kind)
+	}
+}
+
+func TestClassifyReply(t *testing.T) {
+	for _, tc := range []struct{ subject, body, want string }{
+		{"Re: Consumer privacy request", "We have deleted your personal information from our systems.", ReplyDeleted},
+		{"Request complete", "Your opt-out request has been processed and your records have been suppressed.", ReplyDeleted},
+		{"Your request", "We were unable to find any records matching the information you provided.", ReplyNoData},
+		{"Action required", "Please click the link below to verify your email address and confirm the request.", ReplyVerification},
+		{"Your request", "To proceed, please provide additional information so we can locate your record.", ReplyNeedsInfo},
+		{"Your request", "We cannot process requests sent by email. Please use our web form.", ReplyNeedsInfo},
+		{"Your request", "We are unable to honor your request because the data is exempt.", ReplyRejected},
+		{"Automatic reply", "This is an automated response. We have received your request; ticket number 48213.", ReplyReceived},
+		{"Hello", "Thanks for writing.", ReplyUnknown},
+		{"Undeliverable: Consumer privacy request", "", ReplyBounced},
+	} {
+		raw := rawMail([]string{header("From", "privacy@broker.example"), header("Subject", tc.subject)}, tc.body)
+		if got := classify(parse(t, raw)); got != tc.want {
+			t.Errorf("%q / %q = %s, want %s", tc.subject, tc.body, got, tc.want)
+		}
+	}
+}
+
+func TestParseHTMLReply(t *testing.T) {
+	raw := []byte("From: privacy@acxiom.com\r\nSubject: Update\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
+		"<html><style>p{color:red}</style><body><p>Your data has <b>been deleted</b>.</p><script>alert(1)</script></body></html>\r\n")
+	p := parse(t, raw)
+	if strings.Contains(p.text, "color") || strings.Contains(p.text, "alert") || !strings.Contains(p.text, "been deleted") {
+		t.Fatalf("html text = %q", p.text)
+	}
+	if classify(p) != ReplyDeleted || p.fromDomain != "acxiom.com" {
+		t.Fatalf("html reply: %s from %s", classify(p), p.fromDomain)
+	}
+}
+
+func TestAligned(t *testing.T) {
+	for _, tc := range []struct {
+		signer, from string
+		ok           bool
+	}{
+		{"beenverified.com", "beenverified.com", true},
+		{"mail.beenverified.com", "beenverified.com", true},
+		{"beenverified.com", "privacy.beenverified.com", true},
+		{"notbeenverified.com", "beenverified.com", false},
+		{"", "beenverified.com", false},
+	} {
+		if got := aligned(tc.signer, tc.from); got != tc.ok {
+			t.Errorf("aligned(%q, %q) = %v", tc.signer, tc.from, got)
+		}
+	}
+}

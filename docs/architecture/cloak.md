@@ -1,0 +1,142 @@
+# 隐形斗篷第一期：法定通道和账本
+
+状态：原型（2026-12-11，分支 `cloak/phase1`）。只给自己家和愿意的同事试用；律师在对外卖之前再找。方案与调研在思想池的《隐形斗篷》《隐形斗篷 · 第 0 步》两份文档，本页只记 A-NAS 里的实现。夜里自动体检（搜查人网站）是第二期，本期不做，代码里没有任何访问查人网站的路径。
+
+## 一句话
+
+家里的 NAS 替每位成员走法定的删除通道：加州成员由 VNAS 一步步带着在 DROP 上自己提交、截图入账、到期提醒；其他州按州法给登记过的数据经纪商写删除信，从成员自己的邮箱发出，收回信、判断真假、记进账本。每封信、每次改档案都由本人在 VNAS 的确认卡片上点过才做。
+
+## 组成
+
+```text
+VNAS 窗口（成员的浏览器）
+   │ 确认卡片（kind: cloak），成员自己的会话
+   ▼
+产品服务 anas-api
+   ├─ internal/assistantapi：把 cloak_* 写工具的审批配成确认卡片（与“提交更改”同一条路）
+   ├─ internal/cloakapi：伙伴套接字上的 /cloak/*（按对端 UID 认成员）；/api/v1/cloak/mailbox（成员会话）
+   └─ internal/cloak：档案、通道表、账本、DROP 引导、删除信、发信（SMTP）、收信（IMAP）、回信判定
+          │ 数据在 $ANAS_STATE_DIR/cloak/（a-nas 用户，0700）
+          ▼ 出网：成员自己的邮箱服务器（SMTP 465/587，IMAP 993）
+沙箱里的 Hermes（anas MCP 服务器，ai/assistant/anas_mcp.py）
+   └─ cloak_status、cloak_todo、cloak_guide、cloak_brokers（只读）；cloak_save_profile、cloak_send_letters、
+      cloak_record_drop、cloak_review_reply、cloak_withdraw_consent（要确认）
+```
+
+- **放在产品服务里**，不新加服务、身份或套接字：沙箱里的 MCP 服务器经已有的伙伴套接字（`/run/anas-assistant-companion/companion.sock`，ADR 0024 决定 3、8）到产品服务，产品服务按对端 UID 认出成员。定时任务与闲时整理的单元没有这个套接字，斗篷工具在那里答“没有连接”。
+- Hermes 不上网、不拿邮箱密码。发信、收信都在产品服务里做。
+- 斗篷默认关闭：产品服务的环境里设了 `ANAS_CLOAK_ENABLED=true` 才打开（`cmd/anas-api/cloak.go`）；关着时 `/api/v1/cloak/*` 答 503 `cloak_unavailable`，伙伴套接字上没有 `/cloak/*`，工具答“隐形斗篷没有在这台 NAS 上打开”。
+
+## 数据
+
+都在 `$ANAS_STATE_DIR/cloak/` 下，目录 0700、文件 0600：
+
+| 路径 | 内容 |
+|---|---|
+| `profiles/<档案>.json` | 一个人的档案：姓名、曾用名、地址史（每段的州、城市、邮编、起止）、电话、邮箱、所在州、是否未成年、属于哪个账号或由哪些监护人代管、同意记录 |
+| `ledger/<档案>/events.jsonl` | 只增不改的账本：每次状态变化、发出的信、收到的回信、截图、复核、同意与撤回 |
+| `ledger/<档案>/cases.json` | 当前状态：一个档案 × 一个经纪商一行。从 `events.jsonl` 推得出来；缺了或对不上就重算 |
+| `evidence/<档案>/<sha256>.<扩展名>` | 证据原件：发出的信与收到的回信（`.eml`）、DROP 状态截图 |
+| `mailboxes/<账号>.json` | 成员自己邮箱的 SMTP/IMAP 设置和应用专用密码，只经网页接口写入，接口从不返回密码 |
+| `imap/<账号>.json` | 收信进度：`UIDVALIDITY` 和已看过的最大 UID |
+
+- **按成员隔离**：一个账号只看得到自己的档案和自己代管的孩子的档案。管理员没有例外，接口里没有“看全家”的路径。
+- **成年人本人同意**：成年人的档案只能在本人的 VNAS 对话里建，确认卡片上写着同意的原文，点了才算同意。替别的成年人建档案的路径不存在。
+- **孩子由父母代管**：监护人在自己的对话里给孩子建档案，档案记监护人；孩子的删除信以“父母或监护人代为请求”的措辞，从监护人的邮箱发出。
+- 撤回同意后，这个档案不再发任何信，账本留着。
+
+## 通道表
+
+`internal/cloak/lawpacks/` 原样收了 [remove-your-data](https://github.com/k7cfo/remove-your-data)（Apache-2.0，提交 `81241b45`，2026-12-10）的 20 个州法包、通用包、`schema.json` 和四份信件模板，连同它的 `LICENSE`、`NOTICE`。每份包的出处、`verified_on`、`review_by` 与 `reviewer.legal_review: false` 都原样保留，状态里会显示“未经律师审阅”。选包和渲染照它的 `ryd_laws.py`（`select_pack`、`render_request`）移植成 Go，文件头注明出处：
+
+- 所在州有包、包是 `current`、没过 `review_by`、法律已生效，就用州法措辞；否则退回通用包的自愿请求，并说明原因。纽约没有包，纽约成员走通用包。
+- 加州的包标着 `route: drop_first`：先走 DROP。
+- 只用“删除”和“退出出售”两项权利（包里的 `DEFAULT_RIGHTS`）。
+
+## 经纪商名单
+
+`internal/cloak/brokers.json`：从加州数据经纪商登记册（CPPA，`registry.csv`，2026-12-11 取，页面标 2026-10-30 更新，SHA-256 `9a465f11…`）挑了 12 家带角色邮箱的查人网站和大经纪商，只取名称、网站、登记的联系邮箱、隐私页和登记号。登记的是“主要联系邮箱”，不一定是收隐私请求的地址，每家都标 `request_address_verified: false`，真实试用前要逐家核对。没有任何 BADBOOL 派生数据。
+
+## 账本
+
+状态机照 Hermes 的可选技能 unbroker（MIT，`optional-skills/security/unbroker/scripts/ledger.py`，本机参照 `0e427d78`）：13 个状态和它的合法转换原样照抄，代码里注明出处。多出的两条边：
+
+- `new → submitted`：本期没有体检，信直接发给登记册里的经纪商，DROP 也是一次提交。unbroker 自己的 `references/legal/drop.md` 要求 DROP 案子 `new → submitted`，它的表里却没有这条边。
+- `new → human_task_queued`：DROP 开始后等本人去做身份核实。
+
+回信和状态的对应。unbroker 规定“确认删除”只能由复查得出，本期没有复查，所以经纪商说删了只记成结果，不标 `confirmed_removed`：
+
+| 回信 | 状态 | 账本里显示 |
+|---|---|---|
+| 已删除 | `awaiting_processing` | 已删（经纪商回报） |
+| 没有你的数据 | `awaiting_processing` | 没有你的资料 |
+| 要点确认链接 | `verification_pending` | 等你点确认链接 |
+| 要补材料 | `human_task_queued` | 要补材料 |
+| 拒绝 | `human_task_queued` | 拒绝 |
+| 退信 | `blocked` | 地址不通 |
+| 只是收到回执 | 不变 | 对方已收到 |
+| 发出后过了包里的答复期限（通用包按 45 天）还没有可信回信 | 不变 | 没回 |
+
+**回信真假**照 delistd 的思路自己写（它的代码在 `internal/`，没有引用）：只认收件服务器加在最上面的那条 `Authentication-Results`（go-msgauth 的 `authres` 解析），其中 `dmarc=pass`，或 `dkim=pass` 且签名域与发件域对齐；或者回信的 `In-Reply-To`/`References` 引用了我们发出那封信的 `Message-ID`。都不满足的进“待复核”，不改状态，由本人在卡片上判断。分类用简单的关键词规则，不调模型。
+
+## DROP 引导
+
+- 只给所在州是加州的成年人。步骤、网址和出处写在 `internal/cloak/drop.go`：去 `privacy.ca.gov/drop`、本人过加州的身份核实、填姓名生日邮编、提交、截下状态页、让 VNAS 入账。没有接口，不代交，不替人登录。
+- 入账：`cloak_record_drop` 带一张截图（沙箱里的 MCP 服务器以成员身份读个人空间里的文件，产品服务只收字节，存成证据并记 SHA-256）。阶段：开始（`human_task_queued`）、已提交（`submitted`）、看过状态（`awaiting_processing`）。
+- 提醒：提交后，按经纪商的处理周期提醒本人回去看状态：2027-01-01 之前 45 天，之后 30 天（AB 883）。开始了 7 天还没提交，也提醒。提醒出现在 `cloak_todo` 和斗篷状态里，本期没有推送。
+- 未成年人能不能用 DROP 还没核实，本期不引导。
+
+## 发信与收信
+
+- 发信人就是成员本人：From 是成员自己的地址，经成员自己的邮箱服务器发出（go-smtp，465 隐式 TLS 或 587 STARTTLS，必须加密）。一封信只发给一家经纪商。
+- 信里只有姓名、所在州和回信地址，不写住址、电话、生日。这是“不把新资料喂给经纪商”的底线：本期没有体检，不知道哪家有你的资料。
+- 节流照 delistd：两封之间至少 2 秒，每个邮箱滚动 24 小时最多 450 封；同一档案对同一家，状态到了 `submitted` 及之后就不再发。
+- 收信（go-imap v2）：只读打开收件箱（`EXAMINE`）、只用 `BODY.PEEK`、不改任何邮件，按 `UIDVALIDITY` + 最大 UID 续取；先只取信头，只下载引用了我们 Message-ID 或来自名单里经纪商域名的回信。产品服务每 10 分钟查一次有在途信件的邮箱。
+
+## 要确认的动作
+
+沙箱里的 `anas` MCP 服务器是 `trust: untrusted`，没有 `readOnlyHint` 的工具每次调用前 Hermes 都要审批。产品服务把审批配成确认卡片（`kind: cloak`），与“提交更改”同一套：卡片由工具开始时的参数生成；本人在自己的会话里点确认，产品服务记一次性授权（账号、工具、参数摘要，24 小时）；工具随后到 `/cloak/apply`，只执行授权过、参数相同、没用过的那一次。拒绝、超时、停止这一轮都等于没做。
+
+- 卡片在 VNAS 窗口里是 `CloakCard`（`web/src/assistant/AssistantPanel.tsx`）：标题、每一项（每封信一项）的全文、说明（这次告诉经纪商哪几样资料、发件人显示名），确认后显示结果。
+- 卡片参数取自 Hermes 的 `tool.start` 事件。参照的 Hermes 版本里这个事件带的是完整参数、不去敏（`tui_gateway/tool_progress.py`）；以后 Hermes 若开始去敏，摘要对不上，工具会答“没有执行”，不会多做。
+- MCP 工具把模型写的参数原样交给产品服务，没写的可选参数一律不填（`written()`），否则与卡片对不上。档案是谁的用 `who`（`self` 或 `child`）。
+
+| 工具 | 卡片上看到什么 |
+|---|---|
+| `cloak_save_profile` | 档案的每一项，以及同意的原文；成年人只能给自己建 |
+| `cloak_send_letters` | 每封信的收件人、发件地址和全文（一张卡最多 12 封） |
+| `cloak_record_drop` | 阶段、截图的路径、说明 |
+| `cloak_review_reply` | 那封回信的发件人、主题、摘要，以及要记成的结果 |
+| `cloak_withdraw_consent` | 撤回后不再发信 |
+
+只读、不问的：`cloak_status`（可见档案的状态、通道、DROP、每家经纪商）、`cloak_todo`（到期的提醒、待复核、等你做的事）、`cloak_guide`（DROP 步骤、某州的通道）、`cloak_brokers`（经纪商名单）。
+
+## 和方案不一样、待拍板的
+
+1. **放在产品服务里，而不是单独的服务。** 方案写“沙箱外的独立服务”。按 AGENTS.md，新加服务和身份是新基础设施，要先问。本期放进产品服务，代码分在 `internal/cloak`（与 HTTP 无关）和 `internal/cloakapi`，以后搬成独立服务只改接线。代价：产品服务被攻破时，全家的斗篷档案和邮箱密码一起暴露（文件和相册不会，见 ADR 0024 决定 10）。
+2. **档案没有加密。** 方案写“加密存在 NAS 上”。本期和产品服务的其他库一样，靠 0700 的状态目录和 0600 的文件。密钥放哪里（Host Agent 的 `systemd-creds`、成员登录口令派生……）要先定。
+3. **没体检就给登记册里的经纪商发信。** 方案写“只向找到了你的网站提交”，第一期验收又写“给 10 家登记经纪商发删除邮件”。本期照验收做，信里只有姓名、州和回信地址，发哪几家由本人在卡片上看过再定。
+4. **账本加了两条边**（见“账本”）。
+5. **一张卡最多 12 封信**，每封全文都在卡上，点一次发这一批。要不要改成一封一张卡。
+6. **通道表**：方案第一期写“加州、德州、康州、纽约和加拿大五份”。现在是 remove-your-data 的 20 个州加通用包；纽约没有州法，走通用自愿请求；加拿大不在包里，本期不做。
+7. **孩子**：删除信从监护人邮箱、以监护人名义发；DROP 不引导。
+8. **邮箱密码的入口**只有网页接口 `/api/v1/cloak/mailbox`（契约里有），设置界面本期没做；真实试用前要补。
+
+## 许可与出处
+
+- remove-your-data：Apache-2.0，`internal/cloak/lawpacks/LICENSE`、`NOTICE` 原样保留，移植的 Go 文件头写明出处。
+- unbroker：MIT（Nous Research），状态机移植处保留版权声明。
+- delistd：MIT，只借思路，没有复制代码。
+- 依赖：emersion 的 go-imap/v2、go-smtp、go-message、go-msgauth，都是 MIT。
+- 不带 BADBOOL（CC BY-NC-SA）的任何数据。
+
+## 测试与演示
+
+- 测试只用合成身份和进程内的假 SMTP、IMAP 服务器（go-smtp 的服务端、go-imap 的 `imapmemserver`），不连任何真实经纪商或查人网站。
+- 各层的测试：`internal/cloak`（通道、账本、回信判定、发信收信、确认授权、演示）、`internal/cloakapi`、`internal/assistantapi/cloak_test.go`（审批变成 `kind: cloak` 的卡片；没开斗篷时拒绝）、`internal/httpapi/cloak_test.go`（邮箱接口与契约）、`ai/tests/test_anas_mcp.py`（工具原样转交参数、截图只读 `/nas/`）、`web/src/assistant/cards.test.tsx`（卡片）。
+- `go test ./internal/cloak -run TestFamilyDemo -v`：一家三口，加州的 Ava 走 DROP（开始、提交、截图、到期提醒）；德州的 Ben 按德州法发信；纽约的 Cleo（16 岁，Ava 代管）按通用请求从 Ava 的邮箱发信。假经纪商回信（真回信、伪造的回信、退信、要补材料），账本逐步打印。
+
+## 关联
+
+- 代码：[`internal/cloak`](../../internal/cloak)、[`internal/cloakapi`](../../internal/cloakapi)、[`internal/assistantapi/approvals.go`](../../internal/assistantapi/approvals.go)、[`ai/assistant/anas_mcp.py`](../../ai/assistant/anas_mcp.py)
+- [ADR 0024](../adr/0024-run-a-sandboxed-hermes-agent-per-member.md)：沙箱、伙伴套接字、确认卡片

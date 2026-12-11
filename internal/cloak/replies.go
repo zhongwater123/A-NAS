@@ -1,0 +1,251 @@
+package cloak
+
+import (
+	"bytes"
+	"io"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/emersion/go-message"
+	_ "github.com/emersion/go-message/charset" // replies in other charsets
+	"github.com/emersion/go-message/mail"
+	"github.com/emersion/go-msgauth/authres"
+	"golang.org/x/net/html"
+)
+
+// Reply is a message that came back about a letter.
+type Reply struct {
+	ID        string `json:"id"`
+	MessageID string `json:"message_id,omitempty"`
+	From      string `json:"from"`
+	Subject   string `json:"subject"`
+	Date      string `json:"date,omitempty"`
+	Kind      string `json:"kind"`
+	// Verified says the reply was shown to come from the broker, or to
+	// answer our letter, and Why says how, or why not.
+	Verified bool   `json:"verified"`
+	Why      string `json:"why"`
+	Snippet  string `json:"snippet,omitempty"`
+	// NeedsReview leaves the case as it was until the person judges the reply.
+	NeedsReview bool `json:"needs_review,omitempty"`
+}
+
+// Reply kinds, by what a broker says.
+const (
+	ReplyDeleted      = "deleted"
+	ReplyNoData       = "no_data"
+	ReplyVerification = "verification"
+	ReplyNeedsInfo    = "needs_info"
+	ReplyRejected     = "rejected"
+	ReplyBounced      = "bounced"
+	ReplyReceived     = "received"
+	ReplyUnknown      = "unknown"
+	// ReplyNotBroker is only a person's verdict: the message is not about
+	// the letter at all.
+	ReplyNotBroker = "not_broker"
+)
+
+// replyEffect is what a reply of each kind does to its case.
+var replyEffect = map[string]struct{ state, outcome string }{
+	ReplyDeleted:      {StateAwaitingProcessing, "deleted"},
+	ReplyNoData:       {StateAwaitingProcessing, "no_data"},
+	ReplyVerification: {StateVerificationPending, "verify_link"},
+	ReplyNeedsInfo:    {StateHumanTask, "needs_info"},
+	ReplyRejected:     {StateHumanTask, "rejected"},
+	ReplyBounced:      {StateBlocked, "bounced"},
+	ReplyReceived:     {StateAwaitingProcessing, "received"},
+}
+
+// parsedReply is what the inbox reader takes from a message.
+type parsedReply struct {
+	header     mail.Header
+	from       string
+	fromDomain string
+	subject    string
+	messageID  string
+	refs       []string
+	text       string
+}
+
+func parseReply(raw []byte) (parsedReply, error) {
+	r, err := mail.CreateReader(bytes.NewReader(raw))
+	if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
+		return parsedReply{}, err
+	}
+	p := parsedReply{header: r.Header}
+	if from, err := r.Header.AddressList("From"); err == nil && len(from) > 0 {
+		p.from = strings.ToLower(from[0].Address)
+		_, p.fromDomain, _ = strings.Cut(p.from, "@")
+	}
+	p.subject, _ = r.Header.Subject()
+	p.messageID, _ = r.Header.MessageID()
+	for _, key := range []string{"In-Reply-To", "References"} {
+		ids, _ := r.Header.MsgIDList(key)
+		p.refs = append(p.refs, ids...)
+	}
+	var plain, rich string
+	for {
+		part, err := r.NextPart()
+		if err != nil {
+			break
+		}
+		content, _ := io.ReadAll(io.LimitReader(part.Body, 1<<20))
+		contentType, _, _ := part.Header.(*mail.InlineHeader).ContentType()
+		switch {
+		case contentType == "text/plain" && plain == "":
+			plain = string(content)
+		case contentType == "text/html" && rich == "":
+			rich = htmlText(content)
+		case contentType == "message/rfc822" || contentType == "text/rfc822-headers" || contentType == "message/delivery-status":
+			// A bounce quotes our letter's headers: they name its Message-ID.
+			plain += "\n" + string(content)
+		}
+	}
+	p.text = plain
+	if strings.TrimSpace(plain) == "" {
+		p.text = rich
+	}
+	if !utf8.ValidString(p.text) {
+		p.text = strings.ToValidUTF8(p.text, "�")
+	}
+	return p, nil
+}
+
+// htmlText is the text of an HTML part, without markup.
+func htmlText(content []byte) string {
+	tokens := html.NewTokenizer(bytes.NewReader(content))
+	var b strings.Builder
+	skip := 0
+	for {
+		switch tokens.Next() {
+		case html.ErrorToken:
+			return b.String()
+		case html.StartTagToken:
+			name, _ := tokens.TagName()
+			if string(name) == "script" || string(name) == "style" {
+				skip++
+			}
+		case html.EndTagToken:
+			name, _ := tokens.TagName()
+			if (string(name) == "script" || string(name) == "style") && skip > 0 {
+				skip--
+			}
+			b.WriteByte(' ')
+		case html.TextToken:
+			if skip == 0 {
+				b.Write(tokens.Text())
+			}
+		}
+	}
+}
+
+// verify decides whether a reply is real, after delistd's rule (its code is
+// not used): the receiving server's topmost Authentication-Results shows
+// DMARC passing, or DKIM passing for a domain aligned with From; or the
+// reply quotes the Message-ID of a letter we sent. trusted, when set, is
+// the only authserv-id believed.
+func verify(p parsedReply, sent map[string]bool, trusted string) (bool, string) {
+	// A Message-ID is random and only the broker saw it, so a message that
+	// names one answers our letter, in its headers or quoted in its text as
+	// a bounce does.
+	for _, ref := range append(p.refs, quotedIDs(p.text, sent)...) {
+		if sent[ref] {
+			return true, "回信引用了原信的 Message-ID"
+		}
+	}
+	// The receiving server adds its header on top; lower ones may be the
+	// sender's own words.
+	fields := p.header.FieldsByKey("Authentication-Results")
+	if !fields.Next() {
+		return false, "没有收件服务器的发件验证（Authentication-Results）"
+	}
+	value, err := fields.Text()
+	if err != nil {
+		return false, "收件服务器的发件验证看不懂"
+	}
+	id, results, err := authres.Parse(value)
+	if err != nil {
+		return false, "收件服务器的发件验证看不懂"
+	}
+	if trusted != "" && !strings.EqualFold(id, trusted) {
+		return false, "最上面的发件验证不是你的邮箱服务商写的（" + id + "）"
+	}
+	for _, result := range results {
+		switch r := result.(type) {
+		case *authres.DMARCResult:
+			if r.Value == authres.ResultPass {
+				return true, "DMARC 通过（" + id + "）"
+			}
+		case *authres.DKIMResult:
+			if r.Value == authres.ResultPass && aligned(r.Domain, p.fromDomain) {
+				return true, "DKIM 通过且签名域 " + r.Domain + " 与发件域对齐（" + id + "）"
+			}
+		}
+	}
+	return false, "发件验证没有通过（" + id + "）"
+}
+
+// aligned reports relaxed alignment: one domain is the other or under it.
+func aligned(signer, from string) bool {
+	signer, from = strings.ToLower(strings.TrimSuffix(signer, ".")), strings.ToLower(from)
+	return signer != "" && from != "" && (signer == from || strings.HasSuffix(from, "."+signer) || strings.HasSuffix(signer, "."+from))
+}
+
+// The rules a reply's subject and text are matched against, first match
+// first. They are A-NAS's own, after delistd's approach of plain patterns
+// and no model.
+var replyRules = []struct {
+	kind  string
+	match *regexp.Regexp
+}{
+	{ReplyBounced, regexp.MustCompile(`(?i)undeliverable|delivery status notification|failure notice|returned mail|delivery has failed|mail delivery (failed|subsystem)|address not found|user unknown|no such user`)},
+	{ReplyVerification, regexp.MustCompile(`(?i)(verify|confirm) your (email|e-mail|request|identity)|click (on )?(the )?(link|button)( below)? to (verify|confirm)|confirmation link|verification link`)},
+	{ReplyNeedsInfo, regexp.MustCompile(`(?i)additional information|please provide|we need more information|unable to (locate|identify|verify) (you|your identity)|(complete|use|submit (your request )?(via|through|using)) (our|the) (web ?form|form|portal)|cannot (process|accept) (requests? )?(sent )?(by|via) email`)},
+	{ReplyRejected, regexp.MustCompile(`(?i)(not|unable to) (able to )?(honor|comply with|fulfill) (your|this) request|(request|it) (is|was|has been) (declined|denied)|we (decline|deny)|not subject to|(is|are) exempt`)},
+	{ReplyNoData, regexp.MustCompile(`(?i)no (personal )?(information|data|records?) (about|on|for|associated with|matching) you|(did not|could not|unable to|were unable to) (find|locate) any (records?|information|data)|not (in|found in) our (database|records|systems)|no matching records`)},
+	{ReplyDeleted, regexp.MustCompile(`(?i)(has|have) been (deleted|removed|suppressed|opted out)|we (have )?(deleted|removed|suppressed)|successfully (deleted|removed|opted out)|(deletion|removal|opt-out) (request )?(is|was|has been) (complete|completed|processed)`)},
+	{ReplyReceived, regexp.MustCompile(`(?i)(we have|we've) received your (request|email|message)|this is an? (automatic|automated) (reply|response)|acknowledg|ticket (number|#|id)|request (number|id|#)`)},
+}
+
+func classify(p parsedReply) string {
+	if strings.HasPrefix(p.from, "mailer-daemon@") || strings.HasPrefix(p.from, "postmaster@") {
+		return ReplyBounced
+	}
+	text := p.subject + "\n" + p.text
+	for _, rule := range replyRules {
+		if rule.match.MatchString(text) {
+			return rule.kind
+		}
+	}
+	return ReplyUnknown
+}
+
+func snippet(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if utf8.RuneCountInString(text) > 300 {
+		return string([]rune(text)[:300]) + "…"
+	}
+	return text
+}
+
+// quotedIDs are the Message-IDs of ours a message's text names, as a bounce
+// quotes the letter it returns.
+func quotedIDs(text string, sent map[string]bool) []string {
+	var ids []string
+	for id := range sent {
+		if strings.Contains(text, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// headerOnly reads the header fields the inbox reader fetched first.
+func headerOnly(raw []byte) mail.Header {
+	entity, _ := message.Read(bytes.NewReader(append(bytes.TrimRight(raw, "\r\n"), "\r\n\r\n"...)))
+	if entity == nil {
+		return mail.Header{}
+	}
+	return mail.Header{Header: entity.Header}
+}
