@@ -88,6 +88,31 @@ async function prepare(names: string[], poll = 30): Promise<Project> {
   return project;
 }
 
+// openDraft is a pending work made in another tab, or before a reload: the
+// NAS has its files read, this tab has none of them.
+function openDraft(names: string[]): Project {
+  return fake.create(
+    `create:${names.join()}`,
+    names.map((name) => ({
+      name,
+      size: 10,
+      modifiedAt: new Date(modified).toISOString(),
+      read: true,
+      duration: 8,
+      width: 1920,
+      height: 1080,
+      takenAt: "2026-11-02T20:00:00+08:00",
+    })),
+  ).project;
+}
+
+async function openWork(project: Project) {
+  render(<VideoCutPanel poll={30} />);
+  await userEvent.click(await screen.findByRole("button", { name: project.name }));
+  await screen.findByRole("region", { name: "按天概览" });
+}
+
+const frames = () => [...screen.getByRole("region", { name: "按天概览" }).querySelectorAll("img")];
 const start = () => screen.getByRole("button", { name: "开始生成" });
 const box = (name: string) => screen.getByRole("checkbox", { name: `勾选 ${name}` });
 const star = (name: string) => screen.getByRole("button", { name: `星标 ${name}` });
@@ -307,6 +332,58 @@ describe("the prepare page's files", () => {
     expect(line.style.width).toBe("0%");
     play(1920);
     await waitFor(() => expect(line.style.width).toBe("50%"));
+  });
+
+  it("shows every file's saved small image when a pending work is opened in a tab without its files", async () => {
+    const draft = openDraft(["a.mov", "b.mov", "2-c.mov"]);
+    for (const file of draft.files) fake.putThumbnail(draft.id, file.id, new ArrayBuffer(4));
+    await openWork(draft);
+    expect(await screen.findByText("这个标签页没有这些文件，开始生成前要重新选择")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(frames().map((img) => img.getAttribute("src"))).toEqual(
+        draft.files.map(
+          (file) =>
+            `/api/v1/videocut/projects/${encodeURIComponent(draft.id)}/files/${encodeURIComponent(file.id)}/thumbnail`,
+        ),
+      ),
+    );
+  });
+
+  it("draws a grey block, without the file's name, where there is no picture or it does not load", async () => {
+    const draft = openDraft(["a.mov", "b.mov"]);
+    fake.putThumbnail(draft.id, draft.files[0].id, new ArrayBuffer(4));
+    await openWork(draft);
+    const overview = screen.getByRole("region", { name: "按天概览" });
+    const card = (name: string) => box(name).parentElement as HTMLElement;
+    expect(card("b.mov").querySelector("img")).toBeNull();
+    expect(card("b.mov")).toHaveAttribute("title", "b.mov");
+    const img = await waitFor(() => card("a.mov").querySelector("img") as HTMLImageElement);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // The image is asked for three times (RetryImage), then the block stays.
+    for (const wait of [1_000, 3_000]) {
+      fireEvent.error(card("a.mov").querySelector("img") as HTMLImageElement);
+      expect(card("a.mov").querySelector("img")).toBeNull();
+      await act(async () => vi.advanceTimersByTime(wait));
+    }
+    expect(card("a.mov").querySelector("img")).not.toBe(img);
+    fireEvent.error(card("a.mov").querySelector("img") as HTMLImageElement);
+    await act(async () => vi.advanceTimersByTime(10_000));
+    expect(card("a.mov").querySelector("img")).toBeNull();
+    expect(within(overview).queryByText("a.mov")).toBeNull();
+    expect(within(overview).queryByText("b.mov")).toBeNull();
+  });
+
+  it("saves the small images an older work lacks once its files are chosen again (重新选择文件继续)", async () => {
+    const draft = openDraft(["a.mov", "b.mov"]);
+    await openWork(draft);
+    expect(frames()).toEqual([]);
+    picked.files = [video("a.mov"), video("b.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "重新选择文件继续" }));
+    // This tab's own frames show at once; the NAS keeps a copy of each.
+    await waitFor(() =>
+      expect(frames().map((img) => img.getAttribute("src")?.startsWith("blob:"))).toEqual([true, true]),
+    );
+    await waitFor(() => expect(fake.project(draft.id).files.map((file) => file.hasThumbnail)).toEqual([true, true]));
   });
 
   it("selects a whole day, and puts portrait files first on 竖拍", async () => {

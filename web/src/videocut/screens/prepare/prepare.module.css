@@ -129,14 +129,9 @@
 }
 
 .blank {
-  display: grid;
-  place-items: center;
-  height: 100%;
-  padding: var(--space-2);
+  position: absolute;
+  inset: 0;
   background: var(--vn-raised);
-  color: var(--vn-muted);
-  font-size: var(--vn-text-12);
-  overflow-wrap: anywhere;
 }
 
 .played {
