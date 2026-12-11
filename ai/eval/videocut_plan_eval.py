@@ -28,9 +28,11 @@ so run and report assume no folder: --out names one outside the repository, such
 
 import argparse
 import contextlib
+import hashlib
 import http.server
 import itertools
 import json
+import math
 import os
 import re
 import secrets
@@ -131,6 +133,9 @@ def load_case(path: Path) -> dict:
     missing = [key for key in ("name", "cards", "music") if key not in case]
     if missing:
         raise ValueError(f"{path}: a case needs {', '.join(missing)}")
+    # The name names its rounds' folders, one level under runs/.
+    if not isinstance(case["name"], str) or not re.fullmatch(r"[\w-][\w.-]*", case["name"]):
+        raise ValueError(f"{path}: a case's name may have letters, digits, _, . and - only, and not begin with .")
     return case
 
 
@@ -176,7 +181,9 @@ class Round:
         # What VideoCut asks the compute Worker's plan_brief with for a Venus job (briefOf, venusBriefRequest).
         self.request = {"cards": case["cards"], "music": case["music"], "ask": case.get("ask", ""),
                         "chronological": case.get("chronological", True), "venus": True}
-        self.target = round(float(case["music"]["seconds"]))
+        # As VideoCut rounds the song's length for the claim (math.Round in planning.go): half a second up, where
+        # Python's round() would go to the even number.
+        self.target = math.floor(float(case["music"]["seconds"]) + 0.5)
         self.rules = ({step: self.fill(text) for step, text in step_rules(variant.rules_from.read_text(encoding="utf-8")).items()}
                       if variant.rules_from else {})
         self.briefs: dict[str, dict] = {}     # by step (outline, shots): what the product's brief built
@@ -223,9 +230,9 @@ class Round:
 
     def answer(self, tool: str, body: object) -> tuple[int, dict]:
         # The body is the three fields and no other, the names strings (httpjson.Decode into toolRequest): anything
-        # else is the call's fault, not the answer's.
+        # else is the call's fault, not the answer's. A name left out or null decodes as an empty one.
         if not isinstance(body, dict) or set(body) - {"jobId", "attemptToken", "answer"} \
-                or any(not isinstance(body.get(key) or "", str) for key in ("jobId", "attemptToken")):
+                or any(body.get(key) is not None and not isinstance(body[key], str) for key in ("jobId", "attemptToken")):
             return 400, {}
         token = body.get("attemptToken") or ""
         if not token or len(token) > 64 or token != self.token or body.get("jobId") != self.job:
@@ -403,6 +410,32 @@ def shown(stream: list[dict]) -> list[int]:
     return sizes
 
 
+def fingerprint(case: dict, variant: Variant, model: str, effort: str) -> str:
+    """The conditions a round was played under: the case, the variant's texts, the model and its effort. Rounds are
+    averaged together only when they share it."""
+    texts = [variant.entry.read_text(encoding="utf-8"), variant.rules_from.read_text(encoding="utf-8") if variant.rules_from else ""]
+    said = json.dumps({"case": case, "texts": texts, "model": model, "effort": effort}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(said.encode()).hexdigest()[:16]
+
+
+def failed(case: dict, variant: Variant, folder: Path, *, model: str, effort: str, error: str) -> dict:
+    """The record of a round that could not be played, kept like a played one: the report counts it as an error."""
+    folder.mkdir(parents=True, exist_ok=True)
+    record = {"case": case["name"], "variant": variant.name, "model": model, "effort": effort,
+              "fingerprint": fingerprint(case, variant, model, effort), "completed": False, "error": error, "calls": [], "film": []}
+    (folder / "answers.json").write_text("{}", encoding="utf-8")
+    (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+    return record
+
+
+def mixed(records: list[dict]) -> list[str]:
+    """The case and variant groups whose rounds were played under different conditions."""
+    prints: dict[tuple[str, str], set] = {}
+    for record in records:
+        prints.setdefault((record["case"], record["variant"]), set()).add(record.get("fingerprint"))
+    return [f"{case}/{variant}" for (case, variant), seen in sorted(prints.items()) if len(seen) > 1]
+
+
 def cli_env() -> dict[str, str]:
     """The environment a round's command line runs in."""
     return {**{key: value for key, value in os.environ.items() if not key.startswith("CLAUDE") or key in CLI_KEPT}, **CLI_ENV}
@@ -444,7 +477,7 @@ def play(case: dict, variant: Variant, folder: Path, *, model: str, effort: str,
     cut = bool({call["chars"] for call in round_.calls if call["status"] == "brief"} - set(shown(stream)))
     record = {
         "case": case["name"], "variant": variant.name, "model": model, "effort": effort,
-        "cli": began_with.get("claude_code_version"), "promptChars": len(prompt),
+        "fingerprint": fingerprint(case, variant, model, effort), "cli": began_with.get("claude_code_version"), "promptChars": len(prompt),
         "rulesChars": sum(len(text) for text in round_.rules.values()), **measure(case, round_),
         "silent": str(cli.get("result") or "").strip() == SILENT, "usd": cli.get("total_cost_usd"),
         "input": sum(usage.get(key) or 0 for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
@@ -477,15 +510,18 @@ def cell(values: list) -> str:
 
 
 def table(records: list[dict]) -> str:
-    """The runs by case and variant, one line a group."""
+    """The runs by case and variant, one line a group. A round with an error (one that could not be played, a brief
+    cut before the model read it, an error the command line reported) counts under 出错 and in no other column."""
     groups: dict[tuple[str, str], list[dict]] = {}
     for record in records:
         groups.setdefault((record["case"], record["variant"]), []).append(record)
-    lines = ["| 组 | 版本 | 次数 | 入口提示词（字） | " + " | ".join(heading for _key, heading in COLUMNS) + " |",
-             "|" + "---|" * (len(COLUMNS) + 4)]
+    lines = ["| 组 | 版本 | 次数 | 出错 | 入口提示词（字） | " + " | ".join(heading for _key, heading in COLUMNS) + " |",
+             "|" + "---|" * (len(COLUMNS) + 5)]
     for (case, variant), runs in sorted(groups.items()):
-        lines.append(f"| {case} | {variant} | {len(runs)} | {runs[0]['promptChars']} | "
-                     + " | ".join(cell([run.get(key) for run in runs]) for key, _heading in COLUMNS) + " |")
+        ok = [run for run in runs if not run.get("error")]
+        entry = next((run["promptChars"] for run in runs if run.get("promptChars")), "—")
+        lines.append(f"| {case} | {variant} | {len(ok)} | {len(runs) - len(ok)} | {entry} | "
+                     + " | ".join(cell([run.get(key) for run in ok]) for key, _heading in COLUMNS) + " |")
     return "\n".join(lines)
 
 
@@ -539,6 +575,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", type=int, default=2, help="rounds played at the same time")
     args = parser.parse_args(argv)
     cases, variants = [load_case(path) for path in args.cases], [VARIANTS[name] for name in args.variants]
+    names = [case["name"] for case in cases]
+    if len(set(names)) < len(names):
+        parser.error("two cases have the same name, which names their rounds' folders")
     if args.what == "dry":
         dry(cases, variants)
         return 0
@@ -550,13 +589,24 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("run needs the claude command line and --mcp-python, a Python with the pinned MCP SDK")
         todo = [(case, variant, args.out / "runs" / f"{case['name']}-{variant.name}-{n}")
                 for case in cases for variant in variants for n in range(1, args.repeats + 1)]
+        # A round kept is not played again, so it must have been played under these conditions.
+        other = [folder.name for case, variant, folder in todo if (folder / "run.json").exists()
+                 and json.loads((folder / "run.json").read_text(encoding="utf-8")).get("fingerprint")
+                 != fingerprint(case, variant, args.model, args.effort)]
+        if other:
+            parser.error(f"{args.out} keeps rounds played with another model, effort, prompt or case "
+                         f"({', '.join(other[:3])}): give another --out")
         todo = [(case, variant, folder) for case, variant, folder in todo if not (folder / "run.json").exists()]
 
         def one(job):
             case, variant, folder = job
-            record = play(case, variant, folder, model=args.model, effort=args.effort, mcp_python=args.mcp_python,
-                          binary=binary, budget=args.budget, timeout=args.timeout)
-            print(f"{folder.name}: completed={record['completed']} usd={record['usd']} seconds={record['seconds']} "
+            try:
+                record = play(case, variant, folder, model=args.model, effort=args.effort, mcp_python=args.mcp_python,
+                              binary=binary, budget=args.budget, timeout=args.timeout)
+            except Exception as error:  # noqa: BLE001 - one round's failure must not stop the others or the report
+                record = failed(case, variant, folder, model=args.model, effort=args.effort,
+                                error=f"{type(error).__name__}: {error}")
+            print(f"{folder.name}: completed={record['completed']} usd={record.get('usd')} seconds={record.get('seconds')} "
                   f"{record['error']}", file=sys.stderr, flush=True)
 
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
@@ -564,6 +614,9 @@ def main(argv: list[str] | None = None) -> int:
     records = kept(args.out, cases)
     if not records:
         print(f"no runs under {args.out}", file=sys.stderr)
+        return 1
+    if apart := mixed(records):
+        print(f"{args.out} mixes rounds played under different conditions: {', '.join(apart)}", file=sys.stderr)
         return 1
     slim = [{key: value for key, value in record.items() if key not in ("calls", "film")} for record in records]
     (args.out / "results.json").write_text(json.dumps(slim, ensure_ascii=False, indent=1), encoding="utf-8")

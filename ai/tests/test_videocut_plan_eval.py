@@ -127,6 +127,69 @@ class PlanEvalTest(unittest.TestCase):
     def status(self, round_, tool, **more):
         return self.call(round_, tool, **more)["status"]
 
+    def test_the_target_is_rounded_as_videocut_rounds_it(self):
+        # planning.go's math.Round: half a second goes up, where Python's round() would give 12.
+        for seconds, target in ((12.5, 13), (13.5, 14), (12.4, 12)):
+            case = tiny_case()
+            case["music"] = {**case["music"], "seconds": seconds}
+            self.assertEqual(self.round(case=case).target, target)
+
+    def test_a_name_of_another_type_is_the_calls_fault(self):
+        round_ = self.round()
+        for name in (0, False, [], {}):
+            self.assertEqual(round_.handle("/v1/tools/brief", {"jobId": round_.job, "attemptToken": name})[0], 400)
+        # Left out or null, a name is an empty one: no such round.
+        self.assertEqual(round_.handle("/v1/tools/brief", {"jobId": round_.job, "attemptToken": None})[0], 404)
+
+    def test_a_cases_name_names_its_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("pj/1", "..", ".x", "", 7):
+                path = Path(folder) / "case.json"
+                path.write_text(json.dumps({**tiny_case(), "name": name}), encoding="utf-8")
+                with self.subTest(name), self.assertRaises(ValueError):
+                    self.eval.load_case(path)
+            path.write_text(json.dumps(tiny_case()), encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+                self.eval.main(["dry", "--cases", str(path), str(path)])
+            self.assertIn("same name", said.getvalue())
+
+    def test_a_round_that_fails_is_kept_as_an_error_and_left_out_of_the_averages(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "case.json"
+            path.write_text(json.dumps(tiny_case()), encoding="utf-8")
+            out = Path(folder) / "results"
+            args = ["run", "--cases", str(path), "--variants", "staged", "--repeats", "2", "--out", str(out),
+                    "--claude", sys.executable, "--mcp-python", sys.executable, "--jobs", "1"]
+            with mock.patch.object(self.eval, "play", side_effect=OSError("the socket's path is too long")), \
+                    contextlib.redirect_stdout(io.StringIO()) as table, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.eval.main(args), 0)
+            kept = json.loads((out / "runs" / "tiny-staged-1" / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(kept["error"], "OSError: the socket's path is too long")
+            # The report is written: no round to average, both counted as errors.
+            self.assertIn("| tiny | staged | 0 | 2 |", table.getvalue())
+            self.assertTrue((out / "results.json").exists())
+            # A round played with another model is not mixed in: run refuses the folder.
+            with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+                self.eval.main([*args, "--repeats", "3", "--model", "another-model"])
+            self.assertIn("give another --out", said.getvalue())
+
+    def test_an_errored_round_counts_only_as_an_error(self):
+        good = {"case": "pj", "variant": "staged", "promptChars": 738, "completed": True, "usd": 0.6, "error": ""}
+        cut = {**good, "usd": 9.0, "error": "a brief was cut before the model read it"}
+        head, _rule, line = ([cell.strip() for cell in row.split("|")[1:-1]] for row in self.eval.table([good, cut]).splitlines())
+        said = dict(zip(head, line, strict=True))
+        self.assertEqual([said[key] for key in ("次数", "出错", "入口提示词（字）", "完成", "开销（美元）")], ["1", "1", "738", "1/1", "0.6"])
+
+    def test_rounds_of_other_conditions_are_not_averaged(self):
+        one = {"case": "pj", "variant": "staged", "fingerprint": "a"}
+        self.assertEqual(self.eval.mixed([one, {**one, "fingerprint": "b"}, {**one, "variant": "baseline"}]), ["pj/staged"])
+        self.assertEqual(self.eval.mixed([one, dict(one)]), [])
+        # Rounds kept before the conditions were recorded all lack them, and stay one group.
+        self.assertEqual(self.eval.mixed([{"case": "pj", "variant": "staged"}] * 2), [])
+        base = self.round().case
+        self.assertNotEqual(self.eval.fingerprint(base, self.eval.VARIANTS["staged"], "a", "high"),
+                            self.eval.fingerprint(base, self.eval.VARIANTS["staged"], "a", "max"))
+
     def test_run_and_report_assume_no_folder_for_the_rounds(self):
         # A round's files hold its case's descriptions, which stay out of the repository.
         for what in ("run", "report"):
@@ -305,6 +368,9 @@ class PlanEvalTest(unittest.TestCase):
             played = {}
             for show in ("whole", "cut"):
                 with mock.patch.dict(os.environ, {"SHOW": show, "CLAUDE_EFFORT": "max", "CLAUDE_CODE_OAUTH_TOKEN": "kept"}):
+                    # The person running the tests may have set the other sign-in settings the round keeps.
+                    for key in set(self.eval.CLI_KEPT) - {"CLAUDE_CODE_OAUTH_TOKEN"}:
+                        os.environ.pop(key, None)
                     played[show] = self.eval.play(tiny_case(), self.eval.VARIANTS["staged"], Path(folder) / show, model="a-model",
                                                   effort="low", mcp_python=sys.executable, binary=str(binary), budget=1.0, timeout=60)
             record = played["whole"]
@@ -368,9 +434,9 @@ class PlanEvalTest(unittest.TestCase):
                 for variant, chars, usd in (("baseline", 4000, 0.5), ("baseline", 4000, 0.7), ("staged", 600, 0.4))]
         lines = self.eval.table(runs).splitlines()
         self.assertEqual(len(lines), 4)
-        self.assertTrue(lines[2].startswith("| tiny | baseline | 2 | 4000 | 2/2 |"), lines[2])
+        self.assertTrue(lines[2].startswith("| tiny | baseline | 2 | 0 | 4000 | 2/2 |"), lines[2])
         self.assertIn("| 0.6 |", lines[2])
-        self.assertTrue(lines[3].startswith("| tiny | staged | 1 | 600 | 1/1 |"), lines[3])
+        self.assertTrue(lines[3].startswith("| tiny | staged | 1 | 0 | 600 | 1/1 |"), lines[3])
 
 
 if __name__ == "__main__":
