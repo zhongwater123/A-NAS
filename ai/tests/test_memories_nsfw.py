@@ -4,6 +4,12 @@ import tempfile
 import unittest
 from unittest import mock
 
+try:
+    import numpy  # noqa: F401
+    import PIL  # noqa: F401
+except ImportError:  # make ai-test runs on the standard library; the evaluation needs these
+    raise unittest.SkipTest("the evaluation needs NumPy and Pillow") from None
+
 from eval import memories_nsfw as nsfw
 
 
