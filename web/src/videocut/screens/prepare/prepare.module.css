@@ -537,16 +537,14 @@
     grid-auto-rows: max-content;
     overflow: auto;
   }
-  .files,
-  .settings {
-    overflow: visible;
-  }
   .files {
     padding-bottom: var(--space-4);
+    overflow: visible;
   }
   .settings {
     grid-row: 1;
     border-left: 0;
+    overflow: visible;
   }
   .addFiles {
     position: static;

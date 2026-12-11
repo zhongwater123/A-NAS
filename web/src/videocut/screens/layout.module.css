@@ -1,5 +1,5 @@
-/* Page shells, the start page and the film layout. They follow the window's
-   own size (container queries on .root, docs/specs/venus.md#窗口大小): the
+/* The three pages' layouts. They follow the window's own size, not the
+   screen's (container queries on .root, docs/specs/venus.md#窗口大小): the
    desktop's windows are dragged to any size. The spec's sizes are the
    window's; the content the queries measure is 2px narrower (the frame) and
    51px lower (the frame and the title bar), so a window of 1200 × 800
@@ -58,10 +58,33 @@
   overflow: auto;
 }
 
+.row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
 .cards {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+/* Prepare: by day on the left, the settings on the right. */
+.prepare {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-3);
+  min-height: 0;
+}
+
+.prepareBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: var(--space-3);
+  min-height: 0;
 }
 
 .column {
@@ -399,6 +422,9 @@
   .parts {
     font-size: var(--vn-text-11);
   }
+  .prepareBody {
+    grid-template-columns: minmax(0, 1fr) 320px;
+  }
   .topBar {
     gap: var(--space-2);
   }
@@ -420,5 +446,20 @@
 @container venus (max-height: 748px) {
   .shots {
     min-height: 72px;
+  }
+}
+
+/* The prototype stacks the prepare page's settings above the files at 719. */
+@container venus (max-width: 717px) {
+  .prepareBody {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    overflow: auto;
+  }
+  .prepareBody > .column {
+    overflow: visible;
+  }
+  .prepareBody > .column:last-child {
+    grid-row: 1;
   }
 }
