@@ -696,6 +696,39 @@ CREATE TABLE photo_signals (
 `, Down: `
 DROP TABLE photo_signals;
 `},
+	// 28: the memories' stories (docs/architecture/photo-memories.md#每天一遍),
+	// per library and day. shown is 1 for a story the day chose and 0 for one
+	// that went into cooldown with it (R6); the days before are the history
+	// the next day's choice reads. picks are asset IDs in capture order, as
+	// JSON. A library's run of the day is recorded so it runs once. Both are
+	// derived data: deleting them loses only the history.
+	{Up: `
+CREATE TABLE stories (
+    library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    story_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    shown INTEGER NOT NULL CHECK (shown IN (0, 1)),
+    anchor_date TEXT NOT NULL,
+    picks TEXT NOT NULL,
+    cover_asset_id TEXT NOT NULL,
+    score REAL NOT NULL,
+    content REAL NOT NULL,
+    candidates INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (library_id, day, story_key)
+);
+
+CREATE TABLE memory_runs (
+    library_id TEXT PRIMARY KEY REFERENCES libraries(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    stories INTEGER NOT NULL,
+    finished_at TEXT NOT NULL
+);
+`, Down: `
+DROP TABLE memory_runs;
+DROP TABLE stories;
+`},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had

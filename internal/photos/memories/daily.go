@@ -68,16 +68,74 @@ type Prepared struct {
 	byKey    map[string]int
 	standing []Story
 	opts     Options
+	load     VectorLoader
+	err      error
+}
+
+// VectorLoader fills in the vectors of photos whose Vector is nil (a photo
+// without one stays nil). The pass reads the vectors of one story or one
+// burst at a time and drops them after, so they are never all in memory.
+type VectorLoader func(photos []*Photo) error
+
+// withVectors runs fn with the photos' vectors loaded, then drops the ones
+// it loaded; a loader's error is kept for Err.
+func (p *Prepared) withVectors(photos []*Photo, fn func()) {
+	if p.load == nil {
+		fn()
+		return
+	}
+	var missing []*Photo
+	for _, photo := range photos {
+		if photo.Vector == nil {
+			missing = append(missing, photo)
+		}
+	}
+	if len(missing) > 0 {
+		if err := p.load(missing); err != nil && p.err == nil {
+			p.err = err
+		}
+	}
+	fn()
+	for _, photo := range missing {
+		photo.Vector = nil
+	}
+}
+
+// Err is the first error the vector loader returned; the stories built
+// after it lacked those vectors.
+func (p *Prepared) Err() error { return p.err }
+
+// stacks is S2 a burst at a time: photos more than StackWindow from their
+// neighbours cannot join a stack, so only runs of close photos need vectors.
+func (p *Prepared) stacks(photos []*Photo) [][]string {
+	if p.load == nil {
+		return Stacks(photos)
+	}
+	ordered := timed(photos)
+	var found [][]string
+	for start := 0; start < len(ordered); {
+		end := start + 1
+		for end < len(ordered) && ordered[end].TakenAt.Sub(ordered[end-1].TakenAt) <= StackWindow {
+			end++
+		}
+		if end-start > 1 {
+			run := ordered[start:end]
+			p.withVectors(run, func() { found = append(found, Stacks(run)...) })
+		}
+		start = end
+	}
+	return found
 }
 
 // Prepare scores the library's photos (already filtered: S3, S7, trash,
 // hidden people), keeps the best of each S2 stack, and builds its events and
 // trips (memories_pipeline.prepare). index finds the trips' places; nil
-// finds no trip.
-func Prepare(photos []*Photo, index *places.Index, opts Options) *Prepared {
+// finds no trip. load reads vectors as they are needed; nil when the photos
+// carry them.
+func Prepare(photos []*Photo, index *places.Index, opts Options, load VectorLoader) *Prepared {
 	scores := PhotoScores(photos, opts.Weights)
-	keep := KeepBestOfStacks(photos, scores, Stacks(photos))
-	p := &Prepared{photos: photos, scores: scores, byKey: make(map[string]int, len(photos)), opts: opts}
+	p := &Prepared{photos: photos, scores: scores, byKey: make(map[string]int, len(photos)), opts: opts, load: load}
+	keep := KeepBestOfStacks(photos, scores, p.stacks(photos))
 	for i, photo := range photos {
 		p.byKey[photo.Key] = i
 	}
@@ -101,7 +159,8 @@ func (p *Prepared) build(kind, key string, members []int, anchor Date, protagoni
 	for i, m := range members {
 		sub[i], subScores[i] = p.photos[m], p.scores[m]
 	}
-	local := Pick(sub, subScores, p.opts.Pick)
+	var local []int
+	p.withVectors(sub, func() { local = Pick(sub, subScores, p.opts.Pick) })
 	if p.opts.Pick.MaxCos != 0 && len(local) < MinShownPicks {
 		return Story{}, false
 	}

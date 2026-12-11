@@ -150,6 +150,8 @@ func TestStoredBoxesRoundTrip(t *testing.T) {
 // with migration 17's stored Down when it opens the Catalog; the statements
 // that undo older migrations by hand come after it.
 var undoMontageGrants = []string{
+	migrations[27].Down,
+	"DELETE FROM schema_downgrades WHERE version = 28",
 	migrations[26].Down,
 	"DELETE FROM schema_downgrades WHERE version = 27",
 	migrations[25].Down,
@@ -702,6 +704,36 @@ INSERT INTO photo_signals(object_id, derivation, model, "values", created_at) VA
 		t.Fatal(err)
 	}
 	if err := service.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_signals`).Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("after migrating again: %d rows, %v", tables, err)
+	}
+}
+
+func TestStoriesMigrationRoundTrips(t *testing.T) {
+	ctx := context.Background()
+	service, err := Open(filepath.Join(t.TempDir(), "photos"), Options{DisableCapacityReserve: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = service.Close() }()
+	if _, err := service.db.ExecContext(ctx, `INSERT INTO libraries(id, kind, owner_user_id, created_at) VALUES('l', 'private', 'memories-test-user', '');
+INSERT INTO stories(library_id, day, story_key, kind, shown, anchor_date, picks, cover_asset_id, score, content, candidates, created_at)
+VALUES('l', '2026-12-11', 'event:x', 'event', 1, '2025-12-11', '[]', 'a', 0.5, 0.5, 6, '');
+INSERT INTO memory_runs(library_id, day, stories, finished_at) VALUES('l', '2026-12-11', 1, '')`); err != nil {
+		t.Fatal(err)
+	}
+	older := sqlitedb.Schema{Name: "the photo catalog", Steps: migrations[:27], WithoutDown: migrationsWithoutDown}
+	if err := sqlitedb.Migrate(ctx, service.db, older); err != nil {
+		t.Fatalf("the older build's migration: %v", err)
+	}
+	var tables, libraries int
+	if err := service.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM sqlite_master WHERE name IN ('stories', 'memory_runs')),
+		(SELECT COUNT(*) FROM libraries WHERE id = 'l')`).Scan(&tables, &libraries); err != nil || tables != 0 || libraries != 1 {
+		t.Fatalf("after going back: %d tables, %d libraries, %v", tables, libraries, err)
+	}
+	if err := migrate(ctx, service.db); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM stories) + (SELECT COUNT(*) FROM memory_runs)`).Scan(&tables); err != nil || tables != 0 {
 		t.Fatalf("after migrating again: %d rows, %v", tables, err)
 	}
 }

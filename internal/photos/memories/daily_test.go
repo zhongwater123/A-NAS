@@ -153,7 +153,7 @@ func TestStacksAndTripsMatchTheExperiment(t *testing.T) {
 
 func TestStandingStoriesMatchTheExperiment(t *testing.T) {
 	c, photos, index := readDaily(t)
-	got := Prepare(photos, index, Product).Standing()
+	got := Prepare(photos, index, Product, nil).Standing()
 	if len(got) != len(c.Standing) {
 		t.Fatalf("%d standing stories, the experiment %d", len(got), len(c.Standing))
 	}
@@ -171,7 +171,7 @@ func TestStandingStoriesMatchTheExperiment(t *testing.T) {
 // the history the earlier days wrote, as the photo service does.
 func TestEveryDayMatchesTheExperiment(t *testing.T) {
 	c, photos, index := readDaily(t)
-	prepared := Prepare(photos, index, Product)
+	prepared := Prepare(photos, index, Product, nil)
 	start := parseTime(t, c.Start)
 	history := History{Cooled: map[string]Date{}}
 	var got []string
@@ -224,5 +224,60 @@ func TestEveryDayMatchesTheExperiment(t *testing.T) {
 		if kinds[kind] == 0 {
 			t.Errorf("the case shows no %s story; it should cover every kind", kind)
 		}
+	}
+}
+
+// TestLoadedVectorsChooseTheSameStories reads the vectors as the photo
+// service does, a story or a burst at a time, and holds none after.
+func TestLoadedVectorsChooseTheSameStories(t *testing.T) {
+	c, photos, index := readDaily(t)
+	stored := make(map[string][]float32, len(photos))
+	for _, p := range photos {
+		stored[p.Key], p.Vector = p.Vector, nil
+	}
+	loads := 0
+	load := func(missing []*Photo) error {
+		loads++
+		for _, p := range missing {
+			p.Vector = stored[p.Key]
+		}
+		return nil
+	}
+	prepared := Prepare(photos, index, Product, load)
+	if len(prepared.Standing()) != len(c.Standing) {
+		t.Fatalf("%d standing stories, the experiment %d", len(prepared.Standing()), len(c.Standing))
+	}
+	history := History{Cooled: map[string]Date{}}
+	start := parseTime(t, c.Start)
+	var got []string
+	for offset := range c.Days {
+		today := start.AddDate(0, 0, offset)
+		chosen, cooled := prepared.Day(today, history)
+		for _, s := range chosen {
+			got = append(got, today.Format("2006-01-02")+" "+s.Key)
+			history.Shown = append(history.Shown, Shown{Day: today, Kind: s.Kind, Key: s.Key, Picks: s.Picks})
+		}
+		for _, key := range cooled {
+			history.Cooled[key] = today
+		}
+	}
+	if err := prepared.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(c.Shown) {
+		t.Fatalf("%d stories shown, the experiment %d", len(got), len(c.Shown))
+	}
+	for i, s := range c.Shown {
+		if got[i] != s.Day+" "+s.Key {
+			t.Fatalf("story %d: %s, the experiment %s %s", i, got[i], s.Day, s.Key)
+		}
+	}
+	for _, p := range photos {
+		if p.Vector != nil {
+			t.Fatalf("%s keeps its vector after the pass", p.Key)
+		}
+	}
+	if loads == 0 {
+		t.Fatal("no vector was read")
 	}
 }

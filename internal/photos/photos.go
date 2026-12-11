@@ -25,6 +25,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/photos/labels"
 	"github.com/zhongwater123/A-NAS/internal/photos/memories"
 	"github.com/zhongwater123/A-NAS/internal/photos/objects"
+	"github.com/zhongwater123/A-NAS/internal/photos/places"
 	"github.com/zhongwater123/A-NAS/internal/photos/textroute"
 )
 
@@ -238,6 +239,9 @@ type Options struct {
 	TextRoute *textroute.Route
 	// Memories defaults to the built-in signals the memories score photos by.
 	Memories *memories.Signals
+	// Places finds where photos were taken, for the memories' trips; nil
+	// finds no trip.
+	Places *places.Index
 	// People defaults to the built-in calibration of the face models.
 	People []PeopleCalibration
 	// Release names the product release, which ships the AI Worker too:
@@ -299,6 +303,7 @@ type Service struct {
 	// memoryIndex holds its phrases' vectors (memorysignals.go).
 	memories    memories.Signals
 	memoryIndex memoryIndex
+	places      *places.Index
 	// objectCalibration says how search uses detections, and matcher finds
 	// the detector classes a query names.
 	objectCalibration objects.Calibration
@@ -387,7 +392,7 @@ func Open(root string, options Options) (*Service, error) {
 		staging: make(map[string]struct{}), mediaWake: make(chan struct{}, 1),
 		searches: imageSearches{encoding: make(chan struct{}, 1)},
 		check:    make(chan vectorCheckQuery, 1), vectorRecheck: make(chan struct{}, 1),
-		vectors: options.Vectors, onVectorFallback: options.OnVectorFallback,
+		vectors: options.Vectors, onVectorFallback: options.OnVectorFallback, places: options.Places,
 	}
 	service.closed, service.closeWorkers = context.WithCancel(context.Background())
 	service.ai = newAIRunner(service)

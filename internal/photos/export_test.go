@@ -3,6 +3,7 @@ package photos
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -147,4 +148,34 @@ WHERE a.id = ? AND p.derivation = ?`, assetID, signalsDerivation).Scan(&model, &
 		return "", "", false, nil
 	}
 	return model, values, err == nil, err
+}
+
+// StoryRow is one row of the memories' stories, for the tests.
+type StoryRow struct {
+	Key, Kind, Cover string
+	Shown            bool
+	Picks            []string
+}
+
+// Stories is what the Catalog holds of a library's stories on a day.
+func (s *Service) Stories(ctx context.Context, library, day string) ([]StoryRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT story_key, kind, cover_asset_id, shown, picks FROM stories
+WHERE library_id = ? AND day = ? ORDER BY story_key`, library, day)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StoryRow
+	for rows.Next() {
+		var r StoryRow
+		var picks string
+		if err := rows.Scan(&r.Key, &r.Kind, &r.Cover, &r.Shown, &picks); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(picks), &r.Picks); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

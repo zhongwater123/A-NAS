@@ -453,7 +453,37 @@ func RunBackground(ctx context.Context, service *photos.Service, logger *slog.Lo
 		logger.ErrorContext(ctx, "photo vector index state could not be dropped", "error", err)
 	}
 	workers.Go(func() { maintain(ctx, service, logger) })
+	workers.Go(func() { runMemories(ctx, service, gate, logger, MemoryInterval) })
 	workers.Wait()
+}
+
+// MemoryInterval is how often the memories' daily pass looks for a library
+// that has not run today.
+const MemoryInterval = 10 * time.Minute
+
+// runMemories runs each library's memories pass once a day after 04:00
+// (docs/architecture/photo-memories.md#每天一遍). It loads no model, so it
+// does not wait for the library to go unused: it runs while the machine's
+// pressure and memory allow, as work a member waits for would.
+func runMemories(ctx context.Context, service *photos.Service, gate *Gate, logger *slog.Logger, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	admit := func() bool {
+		open, _ := gate.OpenForMember(ctx, 0)
+		return open
+	}
+	for {
+		if ran, err := service.RunMemories(ctx, admit); err != nil && ctx.Err() == nil {
+			logger.ErrorContext(ctx, "photo memories failed", "error", err)
+		} else if ran > 0 {
+			logger.InfoContext(ctx, "photo memories chosen", "libraries", ran)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // runVectorIndex starts keeping the vector index in line with the Catalog,
