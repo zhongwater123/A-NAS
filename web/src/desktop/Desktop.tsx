@@ -249,7 +249,7 @@ export function Desktop({
     if (vnasMaximized !== before.maximized) dispatch({ type: "maximize", id: "assistant" });
   }, [vnasOpen, vnasMaximized]);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("overview");
-  const storagePlan = useStoragePlan();
+  const storagePlan = useStoragePlan(session.user.role === "admin" ? session.user.id : undefined);
   // anchor brings a row of the section into view, as the search does: one there already shows again.
   const openSettings = useCallback(
     (section?: SettingsSection, anchor?: string) => {
