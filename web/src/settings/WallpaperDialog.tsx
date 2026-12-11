@@ -1,25 +1,20 @@
 import { ArrowLeft, Wallpaper as WallpaperIcon, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import type { Wallpaper, WallpaperStyle } from "../api.generated";
 import { uploadWallpaper } from "../desktop/api";
 import { wallpaperBackdrop } from "../desktop/wallpaper";
 import { DesktopPreview } from "./DesktopPreview";
-import { ImageSources, loadImage } from "./ImageSources";
+import { ImageSources } from "./ImageSources";
 import { Banner, messageOf } from "./parts";
 import styles from "./settings.module.css";
+import { useImageDraft } from "./useImageDraft";
 
 // WallpaperDialog lets an administrator pick the picture every desktop shows,
 // from this computer, their NAS files or their photo libraries. The page
 // scales it to at most 3840 px on the long side and sends a JPEG, which leaves
 // the photo's location and other metadata behind; the server makes the stored
 // wallpaper from it all the same.
-
-interface Picked {
-  url: string;
-  image: HTMLImageElement;
-  revoke?: () => void;
-}
 
 export const wallpaperMaxEdge = 3840;
 
@@ -32,20 +27,14 @@ export function WallpaperDialog({
   onClose: () => void;
   onSaved: (wallpaper: Wallpaper) => void;
 }) {
-  const [picked, setPicked] = useState<Picked>();
-  const [opening, setOpening] = useState(false);
+  const { picked, opening, error, setError, open, repick, discard } = useImageDraft();
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  // Opening another image and closing let the last one go.
-  const pickedRef = useRef<Picked>(undefined);
-  useLayoutEffect(() => {
-    pickedRef.current = picked;
-  });
-  useEffect(() => () => pickedRef.current?.revoke?.(), []);
 
   const close = useCallback(() => {
-    if (!saving) onClose();
-  }, [saving, onClose]);
+    if (saving) return;
+    discard();
+    onClose();
+  }, [saving, discard, onClose]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") close();
@@ -54,26 +43,6 @@ export function WallpaperDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [close]);
 
-  const open = useCallback(async (url: string, revoke?: () => void) => {
-    setOpening(true);
-    setError("");
-    try {
-      const image = await loadImage(url);
-      pickedRef.current?.revoke?.();
-      setPicked({ url, image, revoke });
-    } catch {
-      revoke?.();
-      setError("浏览器打不开这张图片。HEIC 等格式可以先放到 NAS 上，再从“NAS 文件”或“相册”里选择。");
-    } finally {
-      setOpening(false);
-    }
-  }, []);
-
-  const repick = () => {
-    picked?.revoke?.();
-    setPicked(undefined);
-    setError("");
-  };
   const save = async () => {
     if (!picked) return;
     setSaving(true);
