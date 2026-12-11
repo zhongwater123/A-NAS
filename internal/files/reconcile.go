@@ -56,6 +56,12 @@ var placed = "substr(relative_path, 1, " + strconv.Itoa(len(unplacedPrefix)) + "
 // space tells which.
 var errMoved = fmt.Errorf("%w: the entry is not where the catalog says", ErrNotFound)
 
+// IsLocationUnresolved reports whether a catalogued entry could not be found
+// where its row says it is. Unlike a plain ErrNotFound, this does not establish
+// that the entry is gone. Callers that only need a readable path can continue
+// to handle it as ErrNotFound.
+func IsLocationUnresolved(err error) bool { return errors.Is(err, errMoved) }
+
 // wholePassFresh is how long a pass over a whole space spares the
 // background loop, which runs every 5 minutes for each member's session,
 // from passing over it again: a little under the loop's interval, so each
