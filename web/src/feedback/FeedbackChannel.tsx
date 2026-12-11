@@ -1,11 +1,10 @@
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
 import { LoaderCircle, MessageSquareText } from "lucide-react";
 import {
   PointerEvent as ReactPointerEvent,
   RefObject,
   type SetStateAction,
   Suspense,
-  useCallback,
   useEffect,
   useId,
   useRef,
@@ -30,7 +29,14 @@ const ui = { [FEEDBACK_UI]: "" };
 // The list refreshes often while someone looks at it, and slowly for the badge.
 const OPEN_REFRESH = 15_000;
 const CLOSED_REFRESH = 60_000;
-const pendingFeedbackKey = ["feedback-pending"] as const;
+const pendingFilter = { queryKey: ["feedback", "pending"] as const, exact: true };
+const listOptions = queryOptions({
+  queryKey: ["feedback", "list"] as const,
+  queryFn: ({ signal }) => listFeedback(signal),
+  networkMode: "always",
+  staleTime: 0,
+});
+const listFilter = { queryKey: listOptions.queryKey, exact: true };
 
 // FeedbackChannel is 问题反馈: a button on the right edge of the desktop that
 // opens one shared checklist every account can add to, edit, tick off and
@@ -41,22 +47,20 @@ export function FeedbackChannel() {
   const [open, setOpen] = useState(false);
   // Once opened, the panel stays mounted and keeps its draft while closed.
   const [started, setStarted] = useState(false);
-  const [items, setItems] = useState<FeedbackItem[]>();
-  const [loadError, setLoadError] = useState("");
+  const explicitRead = useRef<Promise<FeedbackItem[]> | undefined>(undefined);
   const panelID = useId();
   const button = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
   // What opened the panel from elsewhere, focused again when it closes.
   const returnTo = useRef<HTMLElement>(undefined);
   const composer = useFeedbackDraft();
-  // This client belongs to this account's desktop; it never shares a badge
-  // response with a replacement desktop.
-  const [badgeClient] = useState(
+  // Neither list nor count survives the account's desktop.
+  const [queries] = useState(
     () => new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false, refetchOnReconnect: false } } }),
   );
   const { data: pending } = useQuery(
     {
-      queryKey: pendingFeedbackKey,
+      queryKey: pendingFilter.queryKey,
       queryFn: ({ signal }) => countPendingFeedback(signal),
       enabled: !open,
       networkMode: "always",
@@ -64,53 +68,51 @@ export function FeedbackChannel() {
       refetchIntervalInBackground: true,
       refetchOnWindowFocus: false,
     },
-    badgeClient,
+    queries,
+  );
+  const { data: items, error: listError } = useQuery(
+    {
+      ...listOptions,
+      enabled: open,
+      refetchInterval: open ? OPEN_REFRESH : false,
+      refetchIntervalInBackground: true,
+      refetchOnWindowFocus: false,
+    },
+    queries,
   );
   useEffect(() => {
-    if (open) void badgeClient.cancelQueries({ queryKey: pendingFeedbackKey, exact: true });
-  }, [open, badgeClient]);
+    if (open) void queries.cancelQueries(pendingFilter);
+  }, [open, queries]);
 
-  const reads = useRef({ started: 0, applied: 0, writes: 0 });
+  // A receipt or conflict can arrive after the old desktop was removed.
+  const hasListObserver = () => Boolean(queries.getQueryCache().find(listFilter)?.getObserversCount());
   const applyItems = (update: SetStateAction<FeedbackItem[] | undefined>, pendingMayChange?: boolean) => {
-    reads.current.writes++;
-    setItems(update);
+    if (!hasListObserver()) return;
+    explicitRead.current = undefined;
+    void queries.cancelQueries(listFilter);
+    queries.setQueryData(listOptions.queryKey, update);
     if (!pendingMayChange) return;
-    const filters = { queryKey: pendingFeedbackKey, exact: true };
-    // Only a server summary knows the total. Keep its last confirmed value
-    // while replacing a summary read that started before the write.
-    void badgeClient.cancelQueries(filters).then(() => badgeClient.invalidateQueries(filters));
+    // Keep the last verified count until the server returns a new summary.
+    void queries.cancelQueries(pendingFilter).then(() => queries.invalidateQueries(pendingFilter));
   };
 
-  const refresh = useCallback((signal?: AbortSignal) => {
-    const read = ++reads.current.started;
-    const writes = reads.current.writes;
-    // Closing only aborts automatic reads. Both automatic and explicit
-    // reads must still be current before replacing confirmed items.
-    const isCurrent = () => !signal?.aborted && read > reads.current.applied && writes === reads.current.writes;
-    return listFeedback(signal).then(
-      (list) => {
-        if (!isCurrent()) return undefined;
-        reads.current.applied = Math.max(reads.current.applied, read);
-        setItems(list);
-        setLoadError("");
-        return list;
-      },
-      (error: unknown) => {
-        if (isCurrent()) setLoadError(describeFeedbackError(error));
-        return undefined;
-      },
-    );
-  }, []);
-  useEffect(() => {
-    if (!open) return;
-    const request = new AbortController();
-    void refresh(request.signal);
-    const timer = window.setInterval(() => void refresh(request.signal), OPEN_REFRESH);
-    return () => {
-      request.abort();
-      window.clearInterval(timer);
-    };
-  }, [open, refresh]);
+  const refresh = async () => {
+    if (!hasListObserver()) return undefined;
+    // A version check cannot use a read started before the conflict.
+    void queries.cancelQueries(listFilter);
+    const read = queries.query(listOptions);
+    explicitRead.current = read;
+    try {
+      const list = await read;
+      // Query can resolve previously cached data after a reverting cancellation.
+      // Do not tell an editor that a superseded read verified the current version.
+      return explicitRead.current === read && hasListObserver() ? list : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      if (explicitRead.current === read) explicitRead.current = undefined;
+    }
+  };
   useEffect(() => {
     if (wasOpen.current && !open) {
       const from = returnTo.current;
@@ -126,7 +128,11 @@ export function FeedbackChannel() {
     setOpen(true);
     setStarted(true);
   };
-  const close = () => setOpen(false);
+  const close = () => {
+    // An explicit check may finish while the panel is closed. Stop only polling.
+    if (!explicitRead.current) void queries.cancelQueries(listFilter);
+    setOpen(false);
+  };
   useFeedbackOpener((from, text) => {
     if (text !== undefined) composer.prefill(text);
     if (open) return;
@@ -160,7 +166,7 @@ export function FeedbackChannel() {
               open={open}
               items={items}
               composer={composer}
-              loadError={loadError}
+              loadError={listError ? describeFeedbackError(listError) : ""}
               onItems={applyItems}
               onRefresh={refresh}
               onClose={close}

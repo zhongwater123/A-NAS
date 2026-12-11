@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
@@ -5,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import { feedbackItem } from "../test/handlers/feedback";
-import { apiError, http, server } from "../test/server";
+import { apiError, formOf, http, server } from "../test/server";
 import { countPendingFeedback } from "./api";
 import { FeedbackChannel } from "./FeedbackChannel";
 
@@ -43,6 +44,7 @@ const badge = (count: number) =>
   });
 
 afterEach(() => {
+  focusManager.setFocused(undefined);
   setSession();
   vi.useRealTimers();
 });
@@ -57,9 +59,10 @@ describe("反馈桌面徽标", () => {
     },
   );
 
-  it("uses only the summary every minute when closed and only the list every 15 seconds when open", async () => {
+  it("uses only the summary when closed and only the list when open, even in a background tab", async () => {
     signedIn("test-reader");
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    focusManager.setFocused(false);
     let summaryReads = 0;
     let fullReads = 0;
     server.use(
@@ -556,5 +559,81 @@ it("keeps an edit draft when an otherwise valid conflict read was superseded by 
   } finally {
     await act(async () => stale.resolve());
     server.events.removeListener("response:mocked", watch);
+  }
+});
+
+it("replaces a pre-conflict poll but keeps the explicit version check across closing and reopening", async () => {
+  signedIn("test-reader");
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const oldPoll = deferred();
+  const explicit = deferred();
+  const latest = { ...item, text: "服务器确认的新版本", version: item.version + 1 };
+  const signals: AbortSignal[] = [];
+  const versions: FormDataEntryValue[] = [];
+  server.use(
+    http.get(summaryPath, ({ response }) => response(200).json({ pending: 1 })),
+    http.get(listPath, async ({ request, response }) => {
+      switch (signals.push(request.signal)) {
+        case 1:
+          return response(200).json({ items: [item] });
+        case 2:
+          await oldPoll.promise;
+          return response(200).json({ items: [] });
+        case 3:
+          await explicit.promise;
+          return response(200).json({ items: [latest] });
+        default:
+          return response(200).json({ items: [latest] });
+      }
+    }),
+    http.put("/api/v1/feedback/{feedbackId}", ({ request, response }) => {
+      versions.push(formOf(request).get("version") ?? "");
+      if (versions.length === 1) return response(409).json(apiError("feedback_changed"));
+      return response(200).json({ ...latest, text: "我手动保存的内容", version: latest.version + 1 });
+    }),
+  );
+  const user = userEvent.setup();
+  render(<FeedbackChannel />);
+  try {
+    await user.click(await badge(1));
+    const panel = await screen.findByRole("dialog", { name: "问题反馈" });
+    await within(panel).findByText(item.text);
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    await waitFor(() => expect(signals).toHaveLength(2));
+    await user.click(await within(panel).findByRole("button", { name: "编辑反馈" }));
+    await user.click(within(panel).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(signals).toHaveLength(3));
+    expect(signals[1].aborted).toBe(true);
+    expect(signals[2].aborted).toBe(false);
+
+    await user.click(within(panel).getByRole("button", { name: "关闭问题反馈" }));
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(signals).toHaveLength(3);
+    expect(signals[2].aborted).toBe(false);
+    expect(versions).toEqual([String(item.version)]);
+
+    await user.click(await badge(1));
+    const reopened = await screen.findByRole("dialog", { name: "问题反馈" });
+    await act(async () => {
+      oldPoll.resolve();
+      explicit.resolve();
+    });
+    await within(reopened).findByText(latest.text);
+    expect(signals).toHaveLength(3);
+    expect(versions).toEqual([String(item.version)]);
+
+    await user.click(within(reopened).getByRole("button", { name: "编辑反馈" }));
+    const editor = within(reopened).getByRole("form", { name: "编辑反馈" });
+    const text = within(editor).getByLabelText("编辑反馈内容");
+    await user.clear(text);
+    await user.type(text, "我手动保存的内容");
+    await user.click(within(editor).getByRole("button", { name: "保存" }));
+    await within(reopened).findByText("我手动保存的内容");
+    expect(versions).toEqual([String(item.version), String(latest.version)]);
+  } finally {
+    await act(async () => {
+      oldPoll.resolve();
+      explicit.resolve();
+    });
   }
 });

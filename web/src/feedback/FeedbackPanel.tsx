@@ -40,8 +40,7 @@ const ui = { [FEEDBACK_UI]: "" };
 export interface FeedbackPanelProps {
   id: string;
   open: boolean;
-  // The list and what reading it last failed with; FeedbackChannel keeps
-  // them, for the count on its button.
+  // The list is queried only while open; the button has a separate summary.
   items?: FeedbackItem[];
   composer: ReturnType<typeof useFeedbackDraft>;
   loadError: string;
