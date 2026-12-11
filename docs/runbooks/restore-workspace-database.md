@@ -32,7 +32,7 @@
    printf '%s  /root/restore-workspace.sh\n' '<开发者给出的 SHA-256>' | sha256sum --check - &&
      runuser -u a-nas-workspace -- bash -s -- prepare 2026-11-26 < /root/restore-workspace.sh 2>&1 | tee -a /tmp/a-nas-restore-workspace.log
    ```
-   - 预期：`sha256sum` 输出 `OK`，哈希不符时脚本不运行；脚本解压备份，检查数据库完整性、页面表，以及服务能否打开它的结构版本（太旧或更新却没留下退回步骤的都拒绝），最后一行输出 `/srv/a-nas/data/workspace/restore-…`，下面写作 `<目录>`。
+   - 预期：`sha256sum` 输出 `OK`，哈希不符时脚本不运行；脚本解压备份，检查数据库完整性、页面表，以及服务能否打开它的结构版本（太旧或更新却没留下退回步骤的都拒绝），最后一行输出 `/srv/a-nas/data/workspace/restore-…`，下面写作 `<目录>`。 测量空间和解压使用同一份已打开的归档，不会读成同名的新副本。
    - 完成标准：记下 `<目录>`。失败时脚本不留下任何文件，服务照常：按它的输出换一天的备份或腾出空间，不做下一步。
 
 2. 停服务。

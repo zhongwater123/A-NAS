@@ -140,6 +140,41 @@ class RestoreWorkspaceTest(unittest.TestCase):
                     stage.rmdir()
         self.assert_untouched()
 
+    def test_prepare_stages_the_same_archive_it_checked_for_space(self):
+        # A second valid backup is moved into the date's pathname between the
+        # size check and staging. Only the originally opened backup fits.
+        replacement_db = self.scratch / "replacement.db"
+        database(replacement_db, 1)
+        with sqlite3.connect(replacement_db) as db:
+            db.execute("CREATE TABLE extra(contents BLOB)")
+            db.execute("INSERT INTO extra VALUES (zeroblob(65536))")
+        db.close()
+        replacement = self.scratch / "replacement.db.gz"
+        replacement_bytes = replacement_db.read_bytes()
+        self.assertGreater(len(replacement_bytes), len(self.backup))
+        replacement.write_bytes(gzip.compress(replacement_bytes))
+        df = self.bin / "df"
+        df.write_text('#!/bin/sh\nmv -- "$REPLACEMENT" "$ARCHIVE" || exit\necho "1B-blocks Avail"\necho "$VOLUME"\n')
+
+        with SCRIPT.open(encoding="utf-8") as script:
+            ran = subprocess.run(
+                ["/bin/bash", "--noprofile", "--norc", "-s", "--", "prepare", DAY],
+                stdin=script, text=True, capture_output=True, check=False, timeout=10,
+                env={
+                    "PATH": f"{self.bin}:/usr/bin:/bin",
+                    "LC_ALL": "C",
+                    "ANAS_WORKSPACE_ROOT": str(self.root),
+                    "SERVICE_STATE": "active",
+                    "REPLACEMENT": str(replacement),
+                    "ARCHIVE": str(self.archive),
+                    "VOLUME": f"{100 << 30} {(10 << 30) + len(self.backup)}",
+                },
+            )
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(gzip.decompress(self.archive.read_bytes()), replacement_bytes)
+        self.assertEqual((Path(ran.stdout.strip()) / "workspace.db").read_bytes(), self.backup)
+        self.assertEqual(self.live.read_bytes(), b"running database")
+
     def test_switch_and_rollback_need_the_service_stopped(self):
         stage = self.prepare()
         for command in ("switch", "rollback"):
