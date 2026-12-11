@@ -106,17 +106,17 @@ export function TrashPanel({
   // The same after the dialog for taken names closes with the focus in it.
   const refocusAfterConflicts = useRef(false);
 
-  // reads numbers the reads of the bin: one that answers after a later one
-  // started (the account's access to 共享工作区 became known, or 刷新) is
-  // dropped, so an older list never replaces a newer one.
-  const reads = useRef(0);
+  // Only the newest read can replace the list. A successful removal also
+  // wins over that read if its snapshot was taken before the removal.
+  const pendingRead = useRef<{ removed: Set<string> } | undefined>(undefined);
   const fetchTrash = useCallback(() => {
-    const read = ++reads.current;
-    const latest = () => read === reads.current;
+    const read = { removed: new Set<string>() };
+    pendingRead.current = read;
+    const latest = () => read === pendingRead.current;
     return Promise.all([listTrash(), listSpaces(), readPages(workspace, userId)])
       .then(([files, visible, pages]) => {
         if (!latest()) return;
-        const next: BinItem[] = [...files, ...pages.items];
+        const next = [...files, ...pages.items].filter((item) => !read.removed.has(item.id));
         setItems(next);
         setSpaces(visible);
         setError("");
@@ -134,7 +134,10 @@ export function TrashPanel({
         if (latest()) setError(messageOf(caught));
       })
       .finally(() => {
-        if (latest()) setLoading(false);
+        if (latest()) {
+          pendingRead.current = undefined;
+          setLoading(false);
+        }
       });
   }, [workspace, userId]);
   const refresh = useCallback(() => {
@@ -181,6 +184,8 @@ export function TrashPanel({
 
   const forget = (gone: BinItem[]) => {
     const ids = new Set(gone.map((item) => item.id));
+    const removed = pendingRead.current?.removed;
+    if (removed) for (const id of ids) removed.add(id);
     setItems((current) => current?.filter((item) => !ids.has(item.id)));
     setSelected((current) => new Set([...current].filter((id) => !ids.has(id))));
   };
