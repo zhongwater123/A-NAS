@@ -318,6 +318,30 @@ class TeamlibFetchTest(unittest.TestCase):
                          (4, 3, 3, "2025-01-01"))
         self.assertIn("GPS 不到一半", lines[-1])
 
+    def test_exif_times_are_parsed_and_a_blank_or_broken_one_is_no_time(self):
+        self.assertEqual(tf._exif_time("2025:08:05 10:00:00"), "2025-08-05 10:00:00")
+        self.assertEqual(tf._exif_time("2025-08-05T10:00:00"), "2025-08-05 10:00:00")
+        self.assertEqual(tf._exif_time("2025-08-05 10:00:00"), "2025-08-05 10:00:00")
+        self.assertEqual(tf._exif_time("2025:08:05 10:00:00\x00"), "2025-08-05 10:00:00")
+        for broken in ("    :  :     :  :  ", "2025:13:05 10:00:00", "2025:08:05 25:00:00", "abcd:ef:gh ij:kl:mn",
+                       "0000:00:00 00:00:00", "0001-01-01T00:00:00Z", "", None, 20250805):
+            self.assertIsNone(tf._exif_time(broken), broken)
+
+    def test_a_blank_capture_time_falls_back_to_the_nas_and_a_rerun_clears_an_old_one(self):
+        self.nas.photos["a1"] = jpeg(31.0, when="    :  :     :  :  ")
+        self.run_fetch()
+        path = os.path.join(self.out, "P1", "manifest.csv")
+        rows = {r["relpath"]: r for r in tf.read_manifest(path)}
+        self.assertEqual(rows["IMG_1.JPG"]["exif_taken_at"], "")
+        self.assertEqual(rows["IMG_1.JPG"]["lat"], "31.500000")
+        # a manifest written before the check still holds the blank time: a rerun clears it without a download
+        rows["IMG_1.JPG"]["exif_taken_at"] = "    -  -     :  :  "
+        tf.write_manifest(path, list(rows.values()))
+        downloads = list(self.nas.downloads)
+        self.run_fetch()
+        self.assertEqual(self.nas.downloads, downloads)
+        self.assertEqual({r["relpath"]: r for r in tf.read_manifest(path)}["IMG_1.JPG"]["exif_taken_at"], "")
+
     def test_gps_tags_without_a_fix_are_no_location(self):
         from PIL import TiffImagePlugin
         zero = TiffImagePlugin.IFDRational(0, 0)

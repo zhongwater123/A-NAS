@@ -198,10 +198,18 @@ def _degrees(dms, ref):
 
 
 def _exif_time(value):
-    """'YYYY:MM:DD HH:MM:SS' (EXIF) or an ISO string -> 'YYYY-MM-DD HH:MM:SS'; None otherwise."""
-    if not isinstance(value, str) or len(value) < 19 or value.startswith(("0000", "0001")):  # 0001: Go's zero time
+    """'YYYY:MM:DD HH:MM:SS' (EXIF) or an ISO string -> 'YYYY-MM-DD HH:MM:SS'; None for anything that is
+    not a real time: a camera's blank '    :  :     :  :  ', out-of-range fields, 0000 or Go's zero time 0001."""
+    if not isinstance(value, str):
         return None
-    return value[:4] + "-" + value[5:7] + "-" + value[8:10] + " " + value[11:19]
+    text = value.strip().strip("\x00").strip()[:19]
+    for layout in ("%Y:%m:%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+        try:
+            when = datetime.datetime.strptime(text, layout)
+        except ValueError:
+            continue
+        return None if when.year <= 1 else when.strftime("%Y-%m-%d %H:%M:%S")
+    return None
 
 
 def _text(value):
@@ -277,7 +285,9 @@ def fetch(client, user_id, person_dir, scope, log=print):
     """Saves every original the viewing shows into person_dir; returns (saved, kept) counts."""
     manifest_path = os.path.join(person_dir, "manifest.csv")
     rows = read_manifest(manifest_path)
-    done = {(r["source"], r["source_id"]): r for r in rows}
+    for r in rows:  # a manifest from before the check may hold a camera's blank time: no time
+        r["exif_taken_at"] = _exif_time(r.get("exif_taken_at")) or ""
+    done ={(r["source"], r["source_id"]): r for r in rows}
     taken = {r["relpath"] for r in rows}
     _owner, items = library_items(client, user_id) if scope == "library" else space_items(client, user_id)
     items = list(items)
