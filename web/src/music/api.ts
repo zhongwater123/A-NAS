@@ -20,7 +20,7 @@ const playlist = (playlistId: string) => ({ params: { path: { playlistId } } });
 
 export const getMusicStatus = () => call(client.GET("/api/v1/music/library"));
 export const scanMusic = () => call(client.POST("/api/v1/music/library/scan"));
-const readTracks = (signal?: AbortSignal) => call(client.GET("/api/v1/music/tracks", { signal }));
+export const readTracks = (signal?: AbortSignal) => call(client.GET("/api/v1/music/tracks", { signal }));
 export const listTracks = () => readTracks();
 export const getLyrics = async (trackId: string) =>
   (await call(client.GET("/api/v1/music/tracks/{trackId}/lyrics", track(trackId)))).text;
