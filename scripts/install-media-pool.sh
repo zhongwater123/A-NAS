@@ -162,8 +162,9 @@ if [[ ! -d $store/pools/$pool ]]; then
 fi
 
 previous=$(readlink "$store/current" || true)
-ln -sfn -- "pools/$pool" "$store/.current.next"
-mv -Tf -- "$store/.current.next" "$store/current"
+# Each activation prepares its own link before the same-filesystem rename.
+ln -s -- "pools/$pool" "$temporary/current.next"
+mv -Tf -- "$temporary/current.next" "$store/current"
 echo "$label pool $pool is current (was ${previous:-none})"
 # The Product Service reads "current" on every request, but the local
 # console's page reads the list only when it opens: restart the console, if it
