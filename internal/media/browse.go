@@ -593,48 +593,62 @@ func (s *Service) FolderRoots(ctx context.Context, actor accounts.User) ([]Folde
 	if err != nil {
 		return nil, err
 	}
+	return s.folderRoots(ctx, actor, c)
+}
+
+func (s *Service) folderRoots(ctx context.Context, actor accounts.User, c *catalog) ([]FolderRoot, error) {
 	libraries, err := s.ListLibraries(ctx, actor)
 	if err != nil {
 		return nil, err
+	}
+	type rootKey struct{ libraryID, entryID string }
+	summaries := map[rootKey]folderSummary{}
+	for _, video := range c.order {
+		key := rootKey{video.LibraryID, video.RootEntry}
+		summary := summaries[key]
+		summary.add(video)
+		summaries[key] = summary
 	}
 	roots := []FolderRoot{}
 	for _, library := range libraries {
 		for _, folder := range library.Folders {
 			root := FolderRoot{LibraryID: library.ID, LibraryName: library.Name, EntryID: folder.EntryID, Name: folder.Name, Path: folder.Path, Missing: folder.Missing}
-			root.Videos, root.Cover = c.folderSummary(library.ID, folder.EntryID, "")
+			summary := summaries[rootKey{library.ID, folder.EntryID}]
+			root.Videos, root.Cover = summary.count, summary.coverID()
 			roots = append(roots, root)
 		}
 	}
 	return roots, nil
 }
 
-func (c *catalog) folderSummary(libraryID, rootEntry, prefix string) (int, string) {
-	count := 0
-	var cover *videoRow
-	for _, video := range c.order {
-		if video.LibraryID != libraryID || video.RootEntry != rootEntry || !within(video.Folder, prefix) {
-			continue
-		}
-		count++
-		if video.artwork().Thumb && (cover == nil || video.Added.After(cover.Added)) {
-			cover = video
-		}
-	}
-	if cover == nil {
-		return count, ""
-	}
-	return count, cover.ID
+type folderSummary struct {
+	count int
+	cover *videoRow
 }
 
-func within(folder, prefix string) bool {
-	return prefix == "" || folder == prefix || strings.HasPrefix(folder, prefix+"/")
+func (s *folderSummary) add(video *videoRow) {
+	s.count++
+	if video.hasThumbnail() && (s.cover == nil || video.Added.After(s.cover.Added)) {
+		s.cover = video
+	}
+}
+
+func (s folderSummary) coverID() string {
+	if s.cover == nil {
+		return ""
+	}
+	return s.cover.ID
 }
 
 // Folder lists one folder of a library: its subfolders that hold videos,
 // and the videos directly in it.
 func (s *Service) Folder(ctx context.Context, actor accounts.User, rootEntry, folderPath string) (FolderListing, error) {
 	folderPath = strings.Trim(path.Clean("/"+folderPath), "/")
-	roots, err := s.FolderRoots(ctx, actor)
+	c, err := s.loadCatalog(ctx, actor)
+	if err != nil {
+		return FolderListing{}, err
+	}
+	roots, err := s.folderRoots(ctx, actor, c)
 	if err != nil {
 		return FolderListing{}, err
 	}
@@ -647,32 +661,37 @@ func (s *Service) Folder(ctx context.Context, actor accounts.User, rootEntry, fo
 	if root == nil {
 		return FolderListing{}, ErrNotFound
 	}
-	c, err := s.loadCatalog(ctx, actor)
-	if err != nil {
-		return FolderListing{}, err
-	}
 	listing := FolderListing{Root: *root, Path: folderPath, Folders: []Folder{}, Videos: []Title{}}
-	children := map[string]bool{}
+	children := map[string]folderSummary{}
+	prefix := folderPath
+	if prefix != "" {
+		prefix += "/"
+	}
 	for _, video := range c.order {
-		if video.LibraryID != root.LibraryID || video.RootEntry != rootEntry || !within(video.Folder, folderPath) {
+		if video.LibraryID != root.LibraryID || video.RootEntry != rootEntry {
 			continue
 		}
 		if video.Folder == folderPath {
 			listing.Videos = append(listing.Videos, c.videoTitle(video))
 			continue
 		}
-		rest := strings.TrimPrefix(strings.TrimPrefix(video.Folder, folderPath), "/")
+		rest, ok := strings.CutPrefix(video.Folder, prefix)
+		if !ok {
+			continue
+		}
 		child, _, _ := strings.Cut(rest, "/")
-		children[path.Join(folderPath, child)] = true
+		summary := children[child]
+		summary.add(video)
+		children[child] = summary
 	}
 	if len(listing.Videos) == 0 && len(children) == 0 && folderPath != "" {
 		return FolderListing{}, ErrNotFound
 	}
 	sorter := newSorter()
-	for child := range children {
-		folder := Folder{Name: path.Base(child), Path: child}
-		folder.Videos, folder.Cover = c.folderSummary(root.LibraryID, rootEntry, child)
-		listing.Folders = append(listing.Folders, folder)
+	for child, summary := range children {
+		listing.Folders = append(listing.Folders, Folder{
+			Name: child, Path: prefix + child, Videos: summary.count, Cover: summary.coverID(),
+		})
 	}
 	sort.Slice(listing.Folders, func(i, j int) bool {
 		return sorter.collator.CompareString(listing.Folders[i].Name, listing.Folders[j].Name) < 0
