@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,12 +56,9 @@ func startWithAssistant(t *testing.T, member accounts.SessionUser) (running, str
 
 func assistantRequest(t *testing.T, socket, method, path string, header http.Header) *http.Response {
 	t.Helper()
-	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}}
 	request, _ := http.NewRequest(method, "http://photos"+path, strings.NewReader(""))
 	maps.Copy(request.Header, header)
-	response, err := client.Do(request)
+	response, err := unixClient(socket).Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}

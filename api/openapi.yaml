@@ -102,6 +102,7 @@ paths:
   /api/v1/shares: { $ref: "paths/shares.yaml#/~1api~1v1~1shares" }
   /api/v1/shares/members: { $ref: "paths/shares.yaml#/~1api~1v1~1shares~1members" }
   /api/v1/shares/notifications: { $ref: "paths/shares.yaml#/~1api~1v1~1shares~1notifications" }
+  /api/v1/shares/unread: { $ref: "paths/shares.yaml#/~1api~1v1~1shares~1unread" }
   /api/v1/shares/jobs/{jobId}: { $ref: "paths/shares.yaml#/~1api~1v1~1shares~1jobs~1{jobId}" }
   /api/v1/shares/{shareId}: { $ref: "paths/shares.yaml#/~1api~1v1~1shares~1{shareId}" }
   /api/v1/shares/{shareId}/view: { $ref: "paths/shares.yaml#/~1api~1v1~1shares~1{shareId}~1view" }
@@ -153,6 +154,7 @@ paths:
   /api/v1/todos/{todoId}/snooze: { $ref: "paths/todos.yaml#/~1api~1v1~1todos~1{todoId}~1snooze" }
   /api/v1/eink/screens: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screens" }
   /api/v1/eink/screens/{screenId}: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screens~1{screenId}" }
+  /api/v1/eink/screens/{screenId}/picture: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screens~1{screenId}~1picture" }
   /api/v1/eink/next: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1next" }
   /api/v1/eink/screen.bin: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screen.bin" }
   /api/v1/eink/screen-bar.bin: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screen-bar.bin" }
@@ -541,6 +543,7 @@ components:
     MemberShare: { $ref: "components/shares.yaml#/schemas/MemberShare" }
     MemberShareMessage: { $ref: "components/shares.yaml#/schemas/MemberShareMessage" }
     MemberShareJob: { $ref: "components/shares.yaml#/schemas/MemberShareJob" }
+    MemberShareUnread: { $ref: "components/shares.yaml#/schemas/MemberShareUnread" }
     MemberShareNotification: { $ref: "components/shares.yaml#/schemas/MemberShareNotification" }
     CreateMemberShare: { $ref: "components/shares.yaml#/schemas/CreateMemberShare" }
     SaveMemberShare: { $ref: "components/shares.yaml#/schemas/SaveMemberShare" }

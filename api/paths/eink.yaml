@@ -26,7 +26,9 @@
   parameters: [{ $ref: "../components/eink.yaml#/parameters/ScreenID" }]
   patch:
     operationId: changeEinkScreen
-    summary: Rename a paired screen, or set how long it waits between questions during the day; the name stays unique among the screens. Administrators only
+    summary: >-
+      Rename a paired screen, set what it shows or how long it waits between questions during the day; the name stays unique
+      among the screens. A new role redraws the screen the next time it asks. Administrators only
     x-anas-posture: admin
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkScreenChange" } } } }
@@ -45,6 +47,21 @@
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     responses:
       "204": { description: Removed }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/eink/screens/{screenId}/picture:
+  parameters: [{ $ref: "../components/eink.yaml#/parameters/ScreenID" }]
+  get:
+    operationId: getEinkScreenPicture
+    parameters:
+      - { name: at, in: query, required: false, schema: { type: integer }, description: "Ignored; a page changes it to have the picture drawn again." }
+    summary: >-
+      What the screen would show if it redrew now, by its role, as an 800×480 black and white PNG
+      (docs/specs/eink-screens-second-batch.md); without the line about the NAS's health. Administrators only
+    x-anas-posture: admin
+    responses:
+      "200": { description: The picture, content: { image/png: { schema: { type: string, format: binary } } } }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
