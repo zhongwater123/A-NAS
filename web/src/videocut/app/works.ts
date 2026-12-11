@@ -87,11 +87,12 @@ export const limitText = (error: unknown) =>
   error instanceof APIError && error.status === 422 ? errorCodeText(error.code, "videocut") : undefined;
 
 /** One project: its state, progress and settings, read again while its work goes on, and no more once it is gone. */
-export function useWork(workId: string) {
+export function useWork(workId: string, enabled = true) {
   const interval = useInterval();
   const client = useQueryClient();
   return useQuery({
     queryKey: keys.work(workId),
+    enabled,
     queryFn: ({ signal }) => getProject(workId, signal).then((work) => withPending(client, work)),
     refetchInterval: (query) => (isGone(query.state.error) ? false : interval),
   });

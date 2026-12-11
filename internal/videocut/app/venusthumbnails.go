@@ -32,9 +32,10 @@ func (s *Store) SaveVenusThumbnail(ctx context.Context, owner, projectID, fileID
 	if _, err := jpeg.Decode(bytes.NewReader(image)); err != nil {
 		return domain.ErrInvalid
 	}
+	room, roomErr := s.admits(s.root, int64(len(image)))
 	err = s.db.Update(ctx, func(tx *db.Tx) error {
 		cutoff := s.reportCutoff()
-		if ok, err := s.admits(s.root, int64(len(image))); err == nil && ok {
+		if roomErr == nil && room {
 			return tx.SaveVenusThumbnail(ctx, owner, projectID, fileID, image, cutoff)
 		}
 		saved, err := tx.HasVenusThumbnail(ctx, owner, projectID, fileID, cutoff)

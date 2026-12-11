@@ -72,11 +72,12 @@ type VenusProjectRow struct {
 	// TimelineDuration is how long its timeline plays; nil before generating
 	// wrote one.
 	TimelineDuration *float64
-	// The card opens the film's first shot at its in point once made.
-	// Otherwise its cover is from the earliest selected source file.
+	// CoverAssetID names the first shot's asset or the earliest selected file's asset.
 	CoverAssetID string
-	CoverAt      *float64
-	CoverFileID  string
+	// CoverAt is the first shot's in point, nil before there is a shot.
+	CoverAt *float64
+	// CoverFileID names the earliest selected file if it has a thumbnail.
+	CoverFileID string
 }
 
 // VenusEstimateRow is an estimate as kept: the seconds last given and when,
@@ -202,13 +203,9 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	if played.Valid {
 		row.TimelineDuration = &played.Float64
 	}
-	row.CoverFileID = coverFile.String
-	if cover.Valid && cover.String != "" {
-		at := 0.0
-		if coverAt.Valid {
-			at = coverAt.Float64
-		}
-		row.CoverAssetID, row.CoverAt = cover.String, &at
+	row.CoverAssetID, row.CoverFileID = cover.String, coverFile.String
+	if coverAt.Valid {
+		row.CoverAt = &coverAt.Float64
 	}
 	if filled.Valid && slots.Valid {
 		f, s := int(filled.Int64), int(slots.Int64)

@@ -199,9 +199,10 @@ describe("the start page", () => {
     await userEvent.click(screen.getByRole("button", { name: "下一步" }));
     await screen.findByRole("region", { name: "按天概览" });
 
+    await waitFor(() => expect(fake.list().items[0].coverFileId).toBeDefined());
     const [work] = fake.list().items;
     const [later, earlier] = fake.project(work.id).files;
-    expect(later.hasThumbnail).toBe(true);
+    await waitFor(() => expect(fake.project(work.id).files[0].hasThumbnail).toBe(true));
     expect(earlier.hasThumbnail).toBe(true);
     expect(work.coverFileId).toBe(earlier.id);
     expect(startUpload).not.toHaveBeenCalled();
@@ -223,6 +224,41 @@ describe("the start page", () => {
       const updated = screen.getByRole("button", { name: work.name });
       expect(updated.querySelector("img")?.getAttribute("src")).toContain(laterThumbnail);
     });
+  });
+
+  it("uses the selected draft frame from this tab when the server skips thumbnails", async () => {
+    server.use(
+      http.put("/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail", ({ response }) =>
+        response(413).json({ error: { code: "storage_full", message: "reserve" } }),
+      ),
+    );
+    const urls = vi.spyOn(URL, "createObjectURL");
+    try {
+      render(<VideoCutPanel poll={30} />);
+      await screen.findByText("把这趟旅行的视频拖到这里");
+      drop([video("a.mov"), video("earlier.mov")]);
+      await screen.findByText("2段已就绪");
+      await userEvent.click(screen.getByRole("button", { name: "下一步" }));
+      await screen.findByRole("region", { name: "按天概览" });
+      const earlierFrame = localImport.getSnapshot().entries.find((entry) => entry.file.name === "earlier.mov")?.frame;
+      expect(earlierFrame).toBeDefined();
+      const [work] = fake.list().items;
+      expect(work.coverFileId).toBeUndefined();
+      expect(work.coverAssetId).toBeUndefined();
+      await userEvent.click(screen.getByRole("button", { name: "返回" }));
+      const card = await screen.findByRole("button", { name: work.name });
+      await waitFor(() => {
+        const url = card.querySelector("img")?.getAttribute("src");
+        expect(url).toMatch(/^blob:/);
+        expect(urls.mock.calls.some(([blob], i) => blob === earlierFrame && urls.mock.results[i]?.value === url)).toBe(
+          true,
+        );
+      });
+      await act(async () => localImport.clear());
+      expect(card.querySelector("img")).toBeNull();
+    } finally {
+      urls.mockRestore();
+    }
   });
 
   it("opens the prepare page once one file is read, the rest read there (读了一部分就能进准备页)", async () => {

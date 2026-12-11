@@ -278,8 +278,14 @@ func venusSummary(row db.VenusProjectRow, counts db.VenusCounts, now time.Time) 
 		summary.Film = &domain.VenusFilm{Duration: *row.TimelineDuration}
 	}
 	summary.CoverAssetID, summary.CoverAt = row.CoverAssetID, row.CoverAt
-	if summary.Film == nil {
+	// Before the first timeline shot exists, use the draft thumbnail or the
+	// earliest selected file's uploaded asset at zero seconds.
+	if row.CoverAt == nil {
 		summary.CoverFileID = row.CoverFileID
+		if row.CoverAssetID != "" {
+			at := 0.0
+			summary.CoverAt = &at
+		}
 	}
 	return summary
 }

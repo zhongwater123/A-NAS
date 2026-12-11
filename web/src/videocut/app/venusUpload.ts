@@ -14,6 +14,7 @@
 import { APIError } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
 import { getProject, giveVideo, isPastImport, isUploadBusy, type Project, report, resumeUpload } from "../api/client";
+import { shotAt } from "../lib/cover";
 import { isUnsent, waitsForUploadSlot } from "../lib/pages";
 import { type LocalEntry, localFileOf, localImport } from "./localImport";
 
@@ -52,13 +53,6 @@ const fromAlbum = (error: unknown) =>
   error instanceof APIError && (error.status === 404 || error.status === 409)
     ? new UploadStopped(error.message)
     : error;
-
-// shotAt orders files by when they were shot, those without a time last;
-// takenAt keeps each file's own offset, so strings do not compare.
-const shotAt = (file: Project["files"][number]) => {
-  const at = Date.parse(file.takenAt ?? "");
-  return Number.isNaN(at) ? Number.POSITIVE_INFINITY : at;
-};
 
 /** The photo library's uploads, as Venus needs them. */
 export interface Album {

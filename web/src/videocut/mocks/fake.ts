@@ -29,6 +29,7 @@ import type {
   VideoCutSongStructure,
   VideoCutTimeline,
 } from "../../api.generated";
+import { draftCoverFile } from "../lib/cover";
 import { daysName } from "../lib/days";
 import { isUnsent } from "../lib/pages";
 
@@ -341,9 +342,8 @@ export class VenusFake {
     if (this.options.advanceOnRead) for (const stored of this.stored.values()) this.advance(stored);
     const own = [...this.stored.values()]
       .filter((s) => !s.project.sample)
-      .map((s) => s.project)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const sample = this.sampleHidden ? undefined : this.stored.get(SAMPLE_ID)?.project;
+      .sort((a, b) => b.project.updatedAt.localeCompare(a.project.updatedAt));
+    const sample = this.sampleHidden ? undefined : this.stored.get(SAMPLE_ID);
     return { items: [...own, ...(sample ? [sample] : [])].map(summaryOf) };
   }
 
@@ -1651,14 +1651,15 @@ function swap(
   };
 }
 
-function summaryOf(project: VideoCutProject): VideoCutProjectSummary {
+function summaryOf({ project, timeline }: Stored): VideoCutProjectSummary {
   const { id, name, sample, state, createdAt, updatedAt, fileCount, filesRead, progress, failure, film } = project;
-  const covers = project.files.filter((file) => file.selected && !file.readFailed);
-  const taken = (file: VideoCutProjectFile) => (file.takenAt ? Date.parse(file.takenAt) : Number.POSITIVE_INFINITY);
-  const first = covers.sort((a, b) => taken(a) - taken(b))[0];
-  const coverFileId = !film && first?.hasThumbnail ? first.id : undefined;
-  const coverAssetId = film ? project.coverAssetId : first?.assetId;
-  const coverAt = film ? project.coverAt : coverAssetId ? 0 : undefined;
+  // Cut-page imports are assets without a fileId. Like the server response,
+  // project.files contains only imports from the start or prepare page.
+  const first = draftCoverFile(project.files);
+  const opening = timeline?.shots[0];
+  const coverFileId = !opening && first?.hasThumbnail ? first.id : undefined;
+  const coverAssetId = opening?.assetId ?? first?.assetId;
+  const coverAt = opening?.from ?? (coverAssetId ? 0 : undefined);
   return {
     id,
     name,
