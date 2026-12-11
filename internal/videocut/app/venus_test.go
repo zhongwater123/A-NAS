@@ -301,13 +301,13 @@ func TestRequestsThatChangeAProjectCountAsAReport(t *testing.T) {
 	if _, err := e.store.GenerateVenus(t.Context(), "user:alice", uploading.ID, "g"); err != nil {
 		t.Fatal(err)
 	}
-	e.sweepAfter(app.VenusReportTimeout - time.Second)
+	e.sweepAfter(app.VenusUploadTimeout - time.Second)
 	if got := e.project("user:alice", uploading.ID).State; got != domain.VenusUploading {
 		t.Fatalf("uploading after generate: %s", got)
 	}
 	e.sweepAfter(time.Second)
 	if got := e.project("user:alice", uploading.ID).State; got != domain.VenusUploadInterrupted {
-		t.Fatalf("uploading two minutes without a report: %s", got)
+		t.Fatalf("uploading past its deadline: %s", got)
 	}
 }
 

@@ -172,17 +172,39 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
         return binary("audio/mpeg");
       }),
     ),
-    http.post("/api/v1/videocut/projects/{projectId}/heartbeat", ({ params, response }) =>
+    http.post("/api/v1/videocut/projects/{projectId}/heartbeat", ({ params, request, response }) =>
       answer(() => {
-        fake.heartbeat(params.projectId);
+        const query = new URL(request.url).searchParams;
+        const leaving = query.get("leaving");
+        const attempt = query.has("uploadAttempt") || leaving !== null ? Number(query.get("uploadAttempt")) : undefined;
+        if (
+          (attempt !== undefined && (!Number.isSafeInteger(attempt) || attempt < 1)) ||
+          (leaving !== null && leaving !== "true" && leaving !== "false")
+        ) {
+          throw new FakeError(400, "validation_failed");
+        }
+        fake.heartbeat(params.projectId, attempt, leaving === "true");
         return response(204).empty();
       }),
     ),
     http.post("/api/v1/videocut/projects/{projectId}/generate", ({ params, request, response }) =>
       answer(async () => response(200).json(fake.generate(params.projectId, (await request.json()).requestKey))),
     ),
-    http.post("/api/v1/videocut/projects/{projectId}/resume", ({ params, response }) =>
-      answer(() => response(200).json(fake.resume(params.projectId))),
+    http.post("/api/v1/videocut/projects/{projectId}/resume", ({ params, request, response }) =>
+      answer(async () => {
+        const query = new URL(request.url).searchParams;
+        const requestKey = query.get("requestKey") ?? undefined;
+        if (requestKey && (requestKey.length > 128 || /\p{Cc}/u.test(requestKey)))
+          throw new FakeError(400, "validation_failed");
+        const rawAttempt = query.get("uploadAttempt");
+        const attempt = rawAttempt === null ? undefined : Number(rawAttempt);
+        if (attempt !== undefined && (!/^\d+$/.test(rawAttempt ?? "") || !Number.isSafeInteger(attempt)))
+          throw new FakeError(400, "validation_failed");
+        const body = await request.text();
+        return response(200).json(
+          fake.resume(params.projectId, requestKey, attempt, body ? JSON.parse(body) : undefined),
+        );
+      }),
     ),
     http.post("/api/v1/videocut/projects/{projectId}/retry", ({ params, response }) =>
       answer(() => response(200).json(fake.retry(params.projectId))),

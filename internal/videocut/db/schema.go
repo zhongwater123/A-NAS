@@ -854,6 +854,20 @@ ALTER TABLE assistant_conversations ADD COLUMN left_at TEXT;
 `, Down: `
 ALTER TABLE assistant_conversations DROP COLUMN left_at;
 `},
+		// Every acquisition of the Venus upload slot names a new attempt.
+		// A late browser message must never interrupt a resumed attempt.
+		{Up: `
+ALTER TABLE venus_projects ADD COLUMN upload_attempt INTEGER NOT NULL DEFAULT 0;
+`, Down: `
+ALTER TABLE venus_projects DROP COLUMN upload_attempt;
+`},
+		// A file skipped at resume remains in the list, distinct from a
+		// file whose metadata the browser could not read.
+		{Up: `
+ALTER TABLE venus_files ADD COLUMN missing_on_resume INTEGER NOT NULL DEFAULT 0 CHECK (missing_on_resume IN (0, 1));
+`, Down: `
+ALTER TABLE venus_files DROP COLUMN missing_on_resume;
+`},
 		// The renderer that made a project's film: an unchanged project's
 		// export downloads that film again only when it is the renderer
 		// there is now (the user's decision of 12-11). A film made before
