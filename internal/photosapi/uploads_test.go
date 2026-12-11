@@ -115,7 +115,8 @@ func TestResumableUploadOverTusSurvivesACutConnection(t *testing.T) {
 		t.Fatalf("stored original (%d bytes) differs from the %d sent", len(stored), len(content))
 	}
 
-	// The upload is found again by name, size and modification time.
+	// The batch finds the upload by name, size and modification time,
+	// preserving duplicates and positions that did not match.
 	var matches struct {
 		Items []struct {
 			AssetID string `json:"assetId"`
@@ -125,9 +126,18 @@ func TestResumableUploadOverTusSurvivesACutConnection(t *testing.T) {
 	c.json(http.MethodPost, photosapi.PathPrefix+"/libraries/"+private.ID+"/asset-matches", map[string]any{"files": []map[string]any{
 		{"name": "cut.png", "size": len(content), "lastModified": 1764565200123},
 		{"name": "cut.png", "size": len(content), "lastModified": 1},
+		{"name": "other.png", "size": len(content), "lastModified": 1764565200123},
+		{"name": "cut.png", "size": len(content) + 1, "lastModified": 1764565200123},
+		{"name": "cut.png", "size": len(content), "lastModified": 1764565200123},
 	}}, http.StatusOK, &matches)
-	if len(matches.Items) != 2 || matches.Items[0].AssetID != status.AssetID || matches.Items[1].AssetID != "" {
-		t.Fatalf("asset-matches = %+v", matches)
+	want := []string{status.AssetID, "", "", "", status.AssetID}
+	if len(matches.Items) != len(want) {
+		t.Fatalf("asset-matches = %+v, want %d items", matches, len(want))
+	}
+	for i, id := range want {
+		if got := matches.Items[i].AssetID; got != id {
+			t.Errorf("asset-matches[%d] = %q, want %q", i, got, id)
+		}
 	}
 	c.json(http.MethodPost, photosapi.PathPrefix+"/libraries/"+private.ID+"/asset-matches",
 		map[string]any{"files": make([]photos.FileKey, photos.MaxAssetMatches+1)}, http.StatusUnprocessableEntity, nil)

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -132,6 +133,55 @@ func TestResumableUploadImportsWhatArrivedInParts(t *testing.T) {
 	if _, err := service.MatchAssets(ctx, alice, private.ID, make([]photos.FileKey, photos.MaxAssetMatches+1)); !errors.Is(err, photos.ErrTooManyMatches) {
 		t.Fatalf("MatchAssets() of too many error = %v", err)
 	}
+}
+
+func TestMatchAssetsKeepsInputPositionsAndPicksTheOldestVisibleCopy(t *testing.T) {
+	ctx := t.Context()
+	service, clock, _ := newService(t)
+	private, _ := libraries(t, service, alice)
+	content := pngBytes(t, 0x35)
+	create := func(name string) photos.Asset {
+		t.Helper()
+		asset, err := service.Import(ctx, alice, photos.ImportRequest{
+			LibraryID: private.ID, Name: name, ModifiedMS: modified, Content: bytes.NewReader(content),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		clock.Advance(time.Second)
+		return asset
+	}
+	oldest, newer, other := create("a.png"), create("a.png"), create("另一张.png")
+	key := photos.FileKey{Name: "a.png", Size: int64(len(content)), ModifiedMS: modified}
+	trimmed, invalid, differentSize, otherKey := key, key, key, key
+	trimmed.Name = " a.png "
+	invalid.Name = "../a.png"
+	differentSize.Size++
+	otherKey.Name = "另一张.png"
+
+	check := func(first string) {
+		t.Helper()
+		for _, trial := range []struct {
+			keys []photos.FileKey
+			want []string
+		}{
+			{nil, []string{}},
+			{[]photos.FileKey{key, invalid, otherKey, differentSize}, []string{first, "", other.ID, ""}},
+			{[]photos.FileKey{key, invalid, otherKey, differentSize, trimmed, key}, []string{first, "", other.ID, "", first, first}},
+			{make([]photos.FileKey, photos.MaxAssetMatches), make([]string, photos.MaxAssetMatches)},
+		} {
+			got, err := service.MatchAssets(ctx, alice, private.ID, trial.keys)
+			if err != nil || got == nil || !slices.Equal(got, trial.want) {
+				t.Fatalf("match for %d keys = %q, %v; want %q", len(trial.keys), got, err, trial.want)
+			}
+		}
+	}
+
+	check(oldest.ID)
+	if _, err := service.Trash(ctx, alice, oldest.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(newer.ID)
 }
 
 func TestResumableUploadReusesTheSameBytesOnlyWhenAsked(t *testing.T) {

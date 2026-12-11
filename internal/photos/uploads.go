@@ -683,25 +683,85 @@ func (s *Service) MatchAssets(ctx context.Context, p Principal, libraryID string
 	if err != nil {
 		return nil, err
 	}
-	statement, err := s.db.PrepareContext(ctx, `SELECT a.id FROM assets a JOIN objects o ON o.id = a.object_id
-WHERE a.library_id = ? AND a.name = ? AND a.modified_ms = ? AND o.size_bytes = ? AND `+listedAssets(p, "a")+`
-ORDER BY a.imported_at, a.id LIMIT 1`)
+	matches := make([]string, len(files))
+	if len(files) == 0 {
+		return matches, nil
+	}
+	// Below five files, building the batch costs more than individual lookups.
+	if len(files) >= 5 {
+		if err := s.matchAssetBatch(ctx, p, lib, files, matches); err != nil {
+			return nil, err
+		}
+		return matches, nil
+	}
+
+	statement, err := s.db.PrepareContext(ctx, matchAssetSQL(p, "a.name = ? AND a.modified_ms = ? AND o.size_bytes = ?"))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = statement.Close() }()
-	matches := make([]string, len(files))
 	for i, file := range files {
-		name, ok := cleanName(file.Name)
-		if !ok || file.ModifiedMS <= 0 || file.Size < 0 {
+		key, ok := matchFileKey(file)
+		if !ok {
 			continue
 		}
-		err := statement.QueryRowContext(ctx, lib.id, name, file.ModifiedMS, file.Size).Scan(&matches[i])
+		err := statement.QueryRowContext(ctx, lib.id, key.Name, key.ModifiedMS, key.Size).Scan(&matches[i])
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
 	}
 	return matches, nil
+}
+
+func matchFileKey(file FileKey) (FileKey, bool) {
+	name, ok := cleanName(file.Name)
+	file.Name = name
+	return file, ok && file.ModifiedMS > 0 && file.Size >= 0
+}
+
+// matchAssetSQL finds the first visible asset for a file key. Both lookup
+// paths use the same eligibility and tie-break; keyCondition is fixed SQL.
+func matchAssetSQL(p Principal, keyCondition string) string {
+	return `SELECT a.id FROM assets a JOIN objects o ON o.id = a.object_id
+WHERE a.library_id = ? AND ` + keyCondition + " AND " + listedAssets(p, "a") + `
+ORDER BY a.imported_at, a.id LIMIT 1`
+}
+
+// matchAssetBatch feeds the same indexed lookup using one SQLite statement.
+// json_each's integer key supplies the input position, including skipped keys.
+func (s *Service) matchAssetBatch(ctx context.Context, p Principal, lib library, files []FileKey, matches []string) error {
+	keys := make([]FileKey, len(files))
+	hasValid := false
+	for i, file := range files {
+		if key, ok := matchFileKey(file); ok {
+			keys[i] = key
+			hasValid = true
+		}
+	}
+	if !hasValid {
+		return nil
+	}
+	data, err := json.Marshal(keys)
+	if err != nil {
+		return err
+	}
+	lookup := matchAssetSQL(p, `a.name = json_extract(input.value, '$.name')
+AND a.modified_ms = json_extract(input.value, '$.lastModified') AND o.size_bytes = json_extract(input.value, '$.size')`)
+	rows, err := s.db.QueryContext(ctx, `SELECT input.key, (`+lookup+`)
+FROM json_each(?) AS input WHERE json_extract(input.value, '$.lastModified') > 0`, lib.id, string(data))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var i int
+		var id sql.NullString
+		if err := rows.Scan(&i, &id); err != nil {
+			return err
+		}
+		matches[i] = id.String
+	}
+	return rows.Err()
 }
 
 // sameContent finds a photo or video p sees in lib with the bytes of
