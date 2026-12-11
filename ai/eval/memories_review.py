@@ -36,6 +36,15 @@ screenshots, near copies or wrong text, and a page bug left the error boxes
 showing after 对, so a review is an error when it says 有错, ticks a concrete
 error kind, or its note names one (read by hand, --notes). Ticking only 其他 is
 not an error. The clicked share is reported beside it.
+
+Answers are bound to what the owner saw (review of #983, 2026-12-11). A title
+from memories_generate is used only when it was written for the same day and the
+same key photos; otherwise the story falls back to its template title, and page
+says how many did. Each story on the page carries a content version (a hash of
+its id, cover, picks and the title, subtitle and lines shown); the page stores
+and exports a rating with the version it was given for, and score recomputes
+the versions from --stories and --titles: a rating for other content is listed
+as stale and counted only in an estimate, never in the gate.
 """
 
 import argparse
@@ -52,6 +61,7 @@ from datetime import date
 from PIL import Image, ImageOps
 
 from eval import datasets, memories_data
+from eval.memories_generate import key_order
 from eval.memories_types import wilson_lower
 
 USERS = 3
@@ -150,7 +160,7 @@ def strict_ok(sid, item, note_errors=None, not_errors=()):
     return not (set(item.get("reasons") or ()) & CONCRETE) and sid not in (note_errors or {})
 
 
-def score_owner(stories, answers, note_errors=None, not_errors=()):
+def score_owner(stories, answers, note_errors=None, not_errors=(), versions=None):
     """The formal round's gate (the user, 2026-11-18): a story is right when most of its
     reviewers say so, a tie counts as an error; the gate is the share of right
     stories (Wilson lower bound >= 0.80). Liking (1-5) is reported, never gated:
@@ -159,9 +169,12 @@ def score_owner(stories, answers, note_errors=None, not_errors=()):
     stories from any other library are left out. The round counts only when every
     story is rated (unrated empty): leaving the hard ones out would lift the share.
     A review's verdict is the strict reading (strict_ok, the user 2026-12-07); the
-    share by what owners clicked is "clicked_right"."""
+    share by what owners clicked is "clicked_right".
+    versions ({story id: content version}, from shown_versions; the score command always
+    passes it): a rating given for another version of a story (other photos or title) is
+    stale; stale ratings are counted only in "estimate", never in the gate."""
     oks, likes, reviews = collections.defaultdict(list), collections.defaultdict(list), collections.defaultdict(list)
-    clicked = collections.defaultdict(list)
+    clicked, stale = collections.defaultdict(list), collections.defaultdict(list)
     reviewers, ignored, unfinished = [], 0, 0
     for answer in answers:
         reviewers.append(answer.get("reviewer") or "?")
@@ -172,6 +185,9 @@ def score_owner(stories, answers, note_errors=None, not_errors=()):
                 continue
             if not rated(item):  # the page's complete(): an unfinished rating leaves the story unrated
                 unfinished += 1
+                continue
+            if versions is not None and item.get("version") != versions.get(sid):
+                stale[sid].append(strict_ok(sid, item, note_errors, not_errors))
                 continue
             if item.get("ok") in (True, False):
                 verdict = strict_ok(sid, item, note_errors, not_errors)
@@ -188,6 +204,11 @@ def score_owner(stories, answers, note_errors=None, not_errors=()):
     n, k = len(right), sum(right.values())
     clicked_k = sum(sum(v) > len(v) / 2 for sid, v in clicked.items() if sid in ids)
     unrated = sorted(set(ids) - set(right))
+    # The estimate: where a story has no rating of what is shown now, its stale ratings stand in.
+    guess = {**{sid: sum(v) > len(v) / 2 for sid, v in stale.items() if sid in ids}, **right}
+    estimate = {"rated": len(guess), "right": sum(guess.values()),
+                "right_lower": wilson_lower(sum(guess.values()), len(guess)) if guess else None,
+                "from_stale": sorted(set(guess) - set(right))}
     by_kind = collections.defaultdict(lambda: {"right": 0, "error": 0, "likes": []})
     for sid, ok in right.items():
         by_kind[ids[sid]["kind"]]["right" if ok else "error"] += 1
@@ -199,6 +220,7 @@ def score_owner(stories, answers, note_errors=None, not_errors=()):
             "complete": n > 0 and not unrated,
             "passes": n > 0 and not unrated and wilson_lower(k, n) >= 0.8,
             "ignored_not_owner": ignored, "unfinished": unfinished,
+            "stale": sum(len(v) for v in stale.values()), "estimate": estimate,
             "errors": [{"story": sid, "kind": ids[sid]["kind"], "day": ids[sid]["day"], "reviews": reviews[sid]}
                        for sid, ok in sorted(right.items()) if not ok],
             "error_reasons": dict(collections.Counter(
@@ -250,7 +272,8 @@ def thumbnail(files, key, edge):
 
 
 def titles_by_story(path):
-    """{user|key: (title, subtitle, lines, source)} from memories_generate's output."""
+    """{user|key: {title, subtitle, lines, source, day, key_photos}} from memories_generate's output;
+    day and key_photos say which version of the story the title was written for."""
     if not path:
         return {}
     with open(path, encoding="utf-8") as file:
@@ -258,13 +281,36 @@ def titles_by_story(path):
     out = {}
     for s in data.get("stories", []):
         version = s.get("captioned") or {}
+        written = {"day": s.get("day"), "key_photos": s.get("key_photos")}
         if version.get("source") == "model":
             lines = [seg.get("line", "") for seg in version.get("segments", []) if seg.get("line")]
-            out[f"{s['user']}|{s['key']}"] = (version.get("title", ""), version.get("subtitle", ""), lines, "model")
+            out[f"{s['user']}|{s['key']}"] = {"title": version.get("title", ""), "subtitle": version.get("subtitle", ""),
+                                              "lines": lines, "source": "model", **written}
         else:
-            out[f"{s['user']}|{s['key']}"] = (s.get("template_title", ""), s.get("template_subtitle", ""), [],
-                                              "template")
+            out[f"{s['user']}|{s['key']}"] = {"title": s.get("template_title", ""),
+                                              "subtitle": s.get("template_subtitle", ""), "lines": [],
+                                              "source": "template", **written}
     return out
+
+
+def shown_title(story, titles):
+    """(title, subtitle, lines, source) the page shows: memories_generate's when it was written for this
+    day and these key photos; else the template ("stale" when a title for another version was set aside)."""
+    written = titles.get(f"{story['user']}|{story['key']}")
+    if written and written.get("day") == story["day"] and written.get("key_photos") == key_order(story):
+        return written["title"], written["subtitle"], written["lines"], written["source"]
+    return (*fallback_title(story), [], "stale" if written else "template")
+
+
+def content_version(story, title, subtitle, lines):
+    """What the owner sees of a story: its id, cover, photos and words."""
+    seen = [story_id(story), story.get("cover"), story.get("picks"), title, subtitle, lines]
+    return hashlib.sha256(json.dumps(seen, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def shown_versions(stories, titles):
+    """{story id: content version} of the page build_page makes from the same stories and titles."""
+    return {story_id(s): content_version(s, *shown_title(s, titles)[:3]) for s in stories}
 
 
 def fallback_title(story):
@@ -317,13 +363,13 @@ def build_page(stories, titles, base=None, form="worth", round_tag=""):
                 count += 1
                 if count > 1 and count % 10 == 1:
                     cards.append('<aside class="again">口径提醒：' + RULES[form] + '</aside>')
-                title, subtitle, lines, _source = titles.get(f"{s['user']}|{s['key']}") or (*fallback_title(s), [],
-                                                                                          "template")
+                title, subtitle, lines, _source = shown_title(s, titles)
                 cover = thumbnail(files, s["cover"], COVER)
                 thumbs = "".join(f'<img loading="lazy" src="{thumbnail(files, k, THUMB)}" alt="">'
                                  for k in s["picks"] if k != s["cover"])
                 story_lines = "".join(f"<li>{html.escape(line)}</li>" for line in lines)
-                cards.append(f"""<article class="story" data-id="{html.escape(story_id(s))}">
+                version = content_version(s, title, subtitle, lines)
+                cards.append(f"""<article class="story" data-id="{html.escape(story_id(s))}" data-version="{version}">
   <div class="meta"><span class="kind">{KIND_NAMES.get(s['kind'], s['kind'])}</span><span class="n">#{count}</span></div>
   <img class="cover" src="{cover}" alt="">
   <h3>{html.escape(title)}</h3><p class="sub">{html.escape(subtitle)}</p>
@@ -504,11 +550,13 @@ const who = document.getElementById("who");
 who.value = state.reviewer || "";
 who.addEventListener("input", () => { state.reviewer = who.value.trim(); save(); });
 const stories = [...document.querySelectorAll(".story")];
-const rec = card => state.ratings[card.dataset.id] || (state.ratings[card.dataset.id] = {});
+// A rating counts for the version of the story it was given for: other photos or another title start blank.
+const cur = card => { const r = state.ratings[card.dataset.id]; return r && r.version === card.dataset.version ? r : null; };
+const rec = card => cur(card) || (state.ratings[card.dataset.id] = {version: card.dataset.version});
 // An error counts as rated only with its kind ticked (E2 gate 2 traces every error).
 const complete = r => r && (r.ok === true || (r.ok === false && (r.reasons || []).length > 0)) && r.like >= 1;
 function paint(card) {
-  const r = state.ratings[card.dataset.id] || {};
+  const r = cur(card) || {};
   card.querySelectorAll('.rate[data-q="ok"] button').forEach(b =>
     b.setAttribute("aria-pressed", String(r.ok !== undefined && (b.dataset.v === "1") === r.ok)));
   card.querySelectorAll('.rate[data-q="like"] button').forEach(b => b.setAttribute("aria-pressed", String(+b.dataset.v === r.like)));
@@ -518,7 +566,7 @@ function paint(card) {
   card.querySelector(".note").value = r.note || "";
   card.classList.toggle("done", complete(r));
 }
-const unrated = () => stories.filter(c => !complete(state.ratings[c.dataset.id]));
+const unrated = () => stories.filter(c => !complete(cur(c)));
 function progress() {
   const n = stories.length - unrated().length;
   document.getElementById("progress").textContent = `已评 ${n} / ${stories.length}`;
@@ -551,7 +599,7 @@ document.getElementById("export").addEventListener("click", () => {
   const left = unrated().length;
   if (left && !confirm(`还有 ${left} 个故事没评完（两件事都要选，选了“有错”还要勾出是哪类）。这一轮要全部评完才算数，确定现在导出吗？`)) return;
   const data = {form: "owner", library: LIBRARY, round: "{{ROUND}}", reviewer: state.reviewer || "", exported: new Date().toISOString(),
-    ratings: state.ratings};
+    ratings: Object.fromEntries(stories.map(c => [c.dataset.id, cur(c)]).filter(([, r]) => r))};
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {type: "application/json"}));
   a.download = "s6-" + (state.reviewer || "review") + "{{ROUND}}.json"; a.click();
@@ -579,6 +627,8 @@ def main():
     rate = sub.add_parser("score", help="labels and the gate from exported answers")
     rate.add_argument("--stories", required=True)
     rate.add_argument("--answers", nargs="+", required=True)
+    rate.add_argument("--titles", help="owner form: the same titles file the page was built with (answers are "
+                                       "matched to the photos and titles shown)")
     rate.add_argument("--notes", help="owner form: JSON {\"note_errors\": {story: kind}, \"not_errors\": [story]}, "
                                        "read by hand from the notes")
     rate.add_argument("--out")
@@ -595,7 +645,12 @@ def main():
             stories = json.load(file)
         if args.user:
             stories = [s for s in stories if s["user"] == args.user]
-        text = build_page(stories, titles_by_story(args.titles), form=args.form, round_tag=args.round)
+        titles = titles_by_story(args.titles)
+        stale = [story_id(s) for s in stories if shown_title(s, titles)[3] == "stale"]
+        if stale:
+            print(f"{len(stale)} titles were written for other photos or another day; their template titles are "
+                  f"shown: {', '.join(stale[:5])}{' ...' if len(stale) > 5 else ''}")
+        text = build_page(stories, titles, form=args.form, round_tag=args.round)
         with open(args.out, "w", encoding="utf-8") as file:
             file.write(text)
         print(f"{len(stories)} stories, {len(text) / 2**20:.1f} MiB -> {args.out}")
@@ -611,7 +666,8 @@ def main():
         if args.notes:
             with open(args.notes, encoding="utf-8") as file:
                 notes = json.load(file)
-        report = (score_owner(stories, answers, notes.get("note_errors"), set(notes.get("not_errors", ())))
+        report = (score_owner(stories, answers, notes.get("note_errors"), set(notes.get("not_errors", ())),
+                              versions=shown_versions(stories, titles_by_story(args.titles)))
                   if owner else score(stories, answers))
         text = json.dumps(report, ensure_ascii=False, indent=1)
         if args.out:

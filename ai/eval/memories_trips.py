@@ -548,14 +548,14 @@ def teamlib_capture_time(row):
 def teamlib_photos(base=None):
     """The team library's stills, one library per person (P<n>), with the capture
     time and location the export recorded (keys teamlib:P<n>/<path>)."""
-    from eval import memories_data, memories_teamlib
+    from eval import memories_data
     from eval.memories_types import Photo
 
-    # A copy of a photo the library also has as the original (memories_teamlib)
-    # would count its days twice.
-    dropped = memories_teamlib.read_dropped()
-    # Times and places estimated where the file has none (memories_teamlib fill), if run.
-    filled = memories_teamlib.read_filled()
+    # A copy of a photo the library also has as the original (runs/memories/
+    # teamlib-duplicates.csv) would count its days twice.
+    dropped = memories_signals.teamlib_dropped(base)
+    # Times and places estimated where the file has none (runs/memories/teamlib-filled.csv), if there.
+    filled = memories_signals.teamlib_filled(base)
     found = []
     for person, row in memories_data.teamlib_rows(base):
         if row["kind"] not in memories_data.TEAMLIB_STILLS or f"teamlib:{person}/{row['relpath']}" in dropped:
@@ -566,7 +566,7 @@ def teamlib_photos(base=None):
         located = math.isfinite(lat) and math.isfinite(lon) and (lat, lon) != (0.0, 0.0)
         photo.lat, photo.lon = (lat, lon) if located else (None, None)
         if photo.key in filled:
-            photo.taken_at, _source, photo.lat, photo.lon, _place = filled[photo.key]
+            photo.taken_at, photo.lat, photo.lon = filled[photo.key]
         found.append(photo)
     return found
 

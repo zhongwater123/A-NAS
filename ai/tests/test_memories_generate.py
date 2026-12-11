@@ -70,15 +70,64 @@ class GenerateTest(unittest.TestCase):
 
     def test_a_resumed_run_keeps_finished_stories_but_not_unreachable_ones(self):
         stories = [{"user": "u1", "key": f"event:{i}", "kind": "event"} for i in range(4)]
+        ids = {("u1", s["key"]): f"id{i}" for i, s in enumerate(stories)}
         ok = {"source": "model", "rejected": []}
         down = {"source": "template", "rejected": [["模型不可用：timed out"]]}
         rejected = {"source": "template", "rejected": [["出现了卡片之外的国家“梵蒂冈”"]] * 2}
-        rows = [{"user": "u1", "key": "event:2", "captioned": ok}, {"user": "u1", "key": "event:0", "captioned": down},
-                {"user": "u1", "key": "event:3", "captioned": rejected}, {"user": "u1", "key": "event:9", "captioned": ok}]
-        kept = gen.finished(stories, rows)
+        no_caption = {"source": "template", "rejected": [["图片描述失败：p2"]], "caption_failed": ["p2"]}
+        rows = [{"user": "u1", "key": "event:2", "input_id": "id2", "captioned": ok},
+                {"user": "u1", "key": "event:0", "input_id": "id0", "captioned": down},
+                {"user": "u1", "key": "event:3", "input_id": "id3", "captioned": rejected},
+                {"user": "u1", "key": "event:1", "input_id": "id1", "captioned": no_caption},
+                {"user": "u1", "key": "event:9", "input_id": "id9", "captioned": ok}]
+        kept = gen.finished(ids, rows)
         self.assertEqual([r["key"] for r in kept], ["event:2", "event:3"])  # a real fall-back stays; event:9 is not sampled
         self.assertEqual([r["key"] for r in gen.in_order(stories, [*kept, {"user": "u1", "key": "event:1"}])],
                          ["event:1", "event:2", "event:3"])
+        # Other inputs under the same key, or a row from before input_id: written again.
+        self.assertEqual(gen.finished({**ids, ("u1", "event:2"): "other"}, rows[:1]), [])
+        self.assertEqual(gen.finished(ids, [{k: v for k, v in rows[0].items() if k != "input_id"}]), [])
+
+    def test_the_input_id_follows_the_picked_photos_and_the_versions(self):
+        ctx = context()
+        story = {"kind": "event", "key": "event:2020-05-01T10:00", "user": "u1", "day": "2021-05-01",
+                 "picks": [f"camroll:u1/{i}" for i in range(3)], "cover": "camroll:u1/1"}
+        same = gen.input_id(dict(story), ctx)
+        self.assertEqual(gen.input_id(story, ctx), same)
+        # Stage 4 picked three other photos under the same story key (before: the old row was kept).
+        other = {**story, "picks": [f"camroll:u1/{i}" for i in range(3, 6)], "cover": "camroll:u1/3"}
+        self.assertNotEqual(gen.input_id(other, ctx), same)
+        self.assertNotEqual(gen.input_id({**story, "cover": "camroll:u1/2"}, ctx), same)  # key photo order
+        self.assertNotEqual(gen.input_id(story, ctx, ("structured",)), same)
+        self.assertNotEqual(gen.input_id(story, ctx, check=True), same)
+        ctx.table["camroll:u1/1"] = {**ctx.table["camroll:u1/1"], "place_name": "青石"}  # the card changed
+        self.assertNotEqual(gen.input_id(story, ctx), same)
+
+    def test_a_key_photo_without_a_caption_sends_the_captioned_version_to_the_template(self):
+        ctx = context()
+        story = {"kind": "event", "key": "event:2020-05-01T10:00", "user": "u1", "day": "2021-05-01",
+                 "picks": [f"camroll:u1/{i}" for i in range(3)], "cover": "camroll:u1/1"}
+
+        class Blind(FakeClient):
+            def caption(self, _jpeg, prompt=None):
+                raise OSError("vision down")
+
+        client = Blind([plan("湖边的长椅")])  # one answer: structured only
+        captions = gen.Captions(os.path.join(tempfile.mkdtemp(), "c.json"), client)
+        with mock.patch.object(gen, "thumbnail", return_value=b""):
+            (result,) = gen.generate([story], ctx, client, captions)
+        self.assertEqual(result["structured"]["source"], "model")
+        written = result["captioned"]
+        self.assertEqual((written["source"], written["caption_failed"]), ("template", ["p1", "p2", "p3"]))
+        self.assertEqual(written["title"], result["template_title"])
+        self.assertEqual(written["rejected"], [["图片描述失败：p1、p2、p3"]])
+        self.assertEqual(len(client.prompts), 1)  # no model call for the captioned version
+        summary = gen.summary([result], captions)
+        self.assertEqual((summary["captioned"]["template"], summary["captioned"]["caption_failed"]), (1, 1))
+        self.assertEqual(summary["captions"]["failed"], 3)
+        # Left for --resume to ask again.
+        self.assertEqual(gen.finished({("u1", story["key"]): result["input_id"]}, [result]), [])
+        self.assertEqual(result["input_id"], gen.input_id(story, ctx))
 
     def test_problem_kinds_drop_the_quoted_words(self):
         self.assertEqual(gen.problem_kind("出现了卡片之外的国家“波兰”"), "出现了卡片之外的国家")
@@ -217,6 +266,11 @@ class GenerateTest(unittest.TestCase):
         with open(out, encoding="utf-8", newline="") as file:
             (sheet_row,) = list(csv.DictReader(file))
         self.assertEqual({sheet_row["A"], sheet_row["B"]}, {"湖边散步（）", "湖边的长椅（）"})
+        self.assertEqual(list(sheet_row), ["story", "A", "B"])  # nothing says which is which
+        with open(gen.memories_titles.key_path(out), encoding="utf-8", newline="") as file:
+            (key_row,) = list(csv.DictReader(file))
+        first = "captioned" if sheet_row["A"] == "湖边散步（）" else "structured"
+        self.assertEqual(key_row, {"story": sheet_row["story"], "order": f"{first}-first"})
 
 
 

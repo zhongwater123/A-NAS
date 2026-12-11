@@ -150,6 +150,51 @@ class Archive:
         self.close()
 
 
+class PhotoFiles:
+    """Photo bytes by key, from every set the experiment reads: camroll:<user>/<photo ID>
+    from the user's images.zip (Archive), teamlib:P<n>/<path> from teamlib/P<n>/<path>,
+    photobench:<album>/<file> from photobench/raw/<album>/<file> and
+    cufed:<album>/<photo ID> from CUFED-AlbumBench's images (.jpg, .jpeg or .png).
+    read() raises FileNotFoundError or KeyError for a photo that is not there and
+    KeyError for a key of another set."""
+
+    def __init__(self, base=None):
+        self.base = base
+        self.archives = {}
+
+    def read(self, key):
+        source, rest = key.split(":", 1)
+        library, path = rest.split("/", 1)
+        top = self.base or datasets.ROOT
+        if source == "camroll":
+            if library not in self.archives:
+                self.archives[library] = Archive(library, self.base)
+            return self.archives[library].read(path)
+        if source == "teamlib":
+            file_path = os.path.join(top, "teamlib", library, *path.split("/"))
+        elif source == "photobench":
+            file_path = os.path.join(top, "photobench", "raw", library, *path.split("/"))
+        elif source == "cufed":
+            folder = os.path.join(top, CUFED, "images", library)
+            file_path = next((os.path.join(folder, path + ext) for ext in (".jpg", ".jpeg", ".png")
+                              if os.path.isfile(os.path.join(folder, path + ext))), os.path.join(folder, path + ".jpg"))
+        else:
+            raise KeyError(f"no photo files for {source!r} keys")
+        with open(file_path, "rb") as file:
+            return file.read()
+
+    def close(self):
+        for archive in self.archives.values():
+            archive.close()
+        self.archives = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+
 def exif_location(data):
     """(latitude, longitude) from a JPEG's EXIF GPS tags, or None. Both zero is
     a camera that wrote GPS tags without a fix (internal/photos/photometadata.go)."""
@@ -321,17 +366,22 @@ def embed(model, tokens=70, edge=512, base=None, sets=SETS, shard=(0, 1), weight
         vectors = load_npz(path)
         done, started = 0, time.monotonic()
 
-        def add(key, data, vectors=vectors):
+        def add(key, load, vectors=vectors):
+            # A picture Pillow cannot open (a HEIC without its plugin, a cut JPEG) or a
+            # file that went away is reported and skipped, as eval.embed does: one bad
+            # file must not stop the run or lose the vectors not yet saved.
             try:
-                vectors[key] = np.asarray(provider.embed_image(data), dtype=np.float32)
-            except providers.InvalidInput as error:
+                with Image.open(io.BytesIO(load())) as opened:
+                    thumb = embedding.render(ImageOps.exif_transpose(opened), edge)
+                vectors[key] = np.asarray(provider.embed_image(thumb), dtype=np.float32)
+            except (OSError, ValueError, Image.DecompressionBombError, providers.InvalidInput) as error:
                 print(f"  failed {key}: {error}", flush=True)
                 return False
             return True
 
-        def thumb(raw):
-            with Image.open(io.BytesIO(raw)) as opened:
-                return embedding.render(ImageOps.exif_transpose(opened), edge)
+        def read_file(image):
+            with open(image, "rb") as file:
+                return file.read()
 
         if name == "camroll":
             for user in users(base):
@@ -340,7 +390,7 @@ def embed(model, tokens=70, edge=512, base=None, sets=SETS, shard=(0, 1), weight
                         key = key_of(user, photo_id)
                         if key in known or photo_id not in archive.names or not in_shard(key, shard):
                             continue
-                        done += add(key, thumb(archive.read(photo_id)))
+                        done += add(key, lambda photo_id=photo_id, archive=archive: archive.read(photo_id))
                         if done and done % 500 == 0:
                             save_npz(path, vectors)
                             print(f"  {name}{suffix}: {done} photos, {(time.monotonic() - started) / done:.2f} s each", flush=True)
@@ -348,8 +398,7 @@ def embed(model, tokens=70, edge=512, base=None, sets=SETS, shard=(0, 1), weight
             for key, image in FILE_SETS[name](base):
                 if key in known or not in_shard(key, shard):
                     continue
-                with open(image, "rb") as file:
-                    done += add(key, thumb(file.read()))
+                done += add(key, lambda image=image: read_file(image))
                 if done and done % 500 == 0:
                     save_npz(path, vectors)
                     print(f"  {name}{suffix}: {done} photos, {(time.monotonic() - started) / done:.2f} s each", flush=True)

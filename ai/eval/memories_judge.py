@@ -57,10 +57,19 @@ def version_text(row, version):
     return title, subtitle, [s.get("line", "") for s in segments if s.get("line")]
 
 
+def card_text(row):
+    """The story's card: the captioned version's (each key photo with its caption) when
+    the run wrote it, else the structured version's (memories_generate --variants structured)."""
+    for version in ("captioned", "structured"):
+        if row.get(version):
+            return row[version]["card"]
+    raise ValueError(f"{row['user']}|{row['key']}: no model version to judge")
+
+
 def key_photos(row):
-    """[(ref, photo key, caption)] from the captioned card's lines."""
+    """[(ref, caption)] from the card's photo lines."""
     found = []
-    for line in row["captioned"]["card"].splitlines():
+    for line in card_text(row).splitlines():
         if line.startswith("- p"):
             ref, _, rest = line[2:].partition("；")
             found.append((ref, rest))
@@ -221,7 +230,7 @@ def card_facts(row):
     """The card's lines other than the photos and the reference title: what the
     model was told (dates, days, destinations with their days, 到访 for a repeat
     visit), which is what a title may rest on besides the photos."""
-    return [line for line in row["captioned"]["card"].splitlines()
+    return [line for line in card_text(row).splitlines()
             if line and not line.startswith("- p") and not line.startswith("参考标题")]
 
 
@@ -248,7 +257,7 @@ def thumbnails(keys, edge):
 
 def photo_count(row):
     """The story's photos as its card states them (照片：共 N 张), or None."""
-    for line in row["captioned"]["card"].splitlines():
+    for line in card_text(row).splitlines():
         if line.startswith("照片：共 "):
             return int(line.split("共 ")[1].split(" 张")[0])
     return None
@@ -274,9 +283,10 @@ def recover_key_photos(row, captions):
             if len(found) != 1:
                 raise ValueError(f"{row['user']}|{row['key']} {ref}: no single photo has the caption on its card")
             keys.append(next(iter(found)))
+    captioned = bool(row.get("captioned"))  # a structured card has no captions to match
     for (ref, text), key in zip(lines, keys, strict=True):
         cached = (captions.get(key) or {}).get("caption")
-        if cached and not any(text.endswith(version) for version in on_card(cached)):
+        if captioned and cached and not any(text.endswith(version) for version in on_card(cached)):
             raise ValueError(f"{row['user']}|{row['key']} {ref}: {key}'s caption is not the one on the card")
     return keys
 
@@ -352,7 +362,7 @@ def write_page(results, captions, out, only=None, storage_key="s5-judging", name
         if only is not None and story_key not in only:
             continue
         captions = key_photos(row)
-        versions = [v for v in model_order(story_key) if row.get(v)] if truth_only else order(story_key)
+        versions = [v for v in (model_order(story_key) if truth_only else order(story_key)) if v == "template" or row.get(v)]
         labels = LABELS[:len(versions)]
         photos = []
         for ref, caption in captions:
