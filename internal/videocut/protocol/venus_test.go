@@ -108,6 +108,35 @@ func TestResumeSelectionRequiresExplicitAttemptForLegacyProjects(t *testing.T) {
 	}
 }
 
+func TestUploadProgressRejectsNegativeSent(t *testing.T) {
+	ctx := t.Context()
+	store, err := app.Open(ctx, t.TempDir(), app.Options{Grants: noGrants{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	api := New(store, testLogger())
+	for _, tc := range []struct {
+		name  string
+		query string
+		body  string
+	}{
+		{"heartbeat", "?uploadAttempt=1", `{"sent":-1}`},
+		{"resume", "?uploadAttempt=1&sent=-1", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, PathPrefix+"/projects/p/"+tc.name+tc.query, strings.NewReader(tc.body))
+			request.Header.Set("Content-Type", "application/json")
+			request = request.WithContext(accounts.WithUser(ctx, accounts.User{ID: "user:alice", Username: "alice"}))
+			recorder := httptest.NewRecorder()
+			api.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("%s with negative sent = %d %s, want 400", tc.name, recorder.Code, recorder.Body)
+			}
+		})
+	}
+}
+
 // A member past MaxVenusProjects is told so by its own code, which the
 // page turns into "delete some first" (web/src/api/errorMessages.ts).
 func TestTooManyProjectsHasItsOwnCode(t *testing.T) {
