@@ -174,10 +174,18 @@ export function MusicPicker({ work }: { work: Project }) {
   );
   return (
     <section className={styles.setting} aria-label={messages.music}>
-      <h3>
-        {messages.music}
-        <small>{messages.musicNote}</small>
-      </h3>
+      <div className={styles.groupHead}>
+        <h3>{messages.music}</h3>
+        {/* 成片长度 (M4-3), read only: the song's verse and chorus. The
+            prototype has no group for it, so it rides on 配乐's label row. */}
+        <small>
+          {`${messages.filmLength}·${
+            work.settings.filmDuration
+              ? messages.filmLengthValue(clock(work.settings.filmDuration))
+              : messages.filmLengthPending
+          }`}
+        </small>
+      </div>
       {listen.element}
       <div role="radiogroup" aria-label={messages.music} className={styles.songs}>
         {pinned.map((item) => row(item))}
@@ -205,10 +213,10 @@ export function MusicPicker({ work }: { work: Project }) {
       </div>
       {before && (
         <div className={styles.settingActions}>
-          <button type="button" className={styles.link} onClick={() => setLibrary(true)}>
+          <button type="button" className={styles.ghost} onClick={() => setLibrary(true)}>
             {messages.library}
           </button>
-          <button type="button" className={styles.link} onClick={importMusic}>
+          <button type="button" className={styles.ghost} onClick={importMusic}>
             {messages.importMusic}
           </button>
         </div>
@@ -331,11 +339,11 @@ export function AspectPicker({ work }: { work: Project }) {
   const { aspect, aspectMode } = work.settings;
   return (
     <section className={styles.setting} aria-label={messages.aspect}>
-      <h3>
-        {messages.aspect}
+      <div className={styles.groupHead}>
+        <h3>{messages.aspect}</h3>
         <small>{aspectMode === "auto" ? messages.autoAspect : messages.manualAspect}</small>
-      </h3>
-      <div role="radiogroup" aria-label={messages.aspect} className={styles.segments}>
+      </div>
+      <div role="radiogroup" aria-label={messages.aspect} className={styles.segmented}>
         {catalog?.aspects.map((item) => (
           <button
             key={item.id}
@@ -354,17 +362,6 @@ export function AspectPicker({ work }: { work: Project }) {
   );
 }
 
-/** 成片长度 (M4-3): read only, the song's verse and chorus. */
-export function FilmLength({ work }: { work: Project }) {
-  const length = work.settings.filmDuration;
-  return (
-    <section className={styles.setting} aria-label={messages.filmLength}>
-      <h3>{messages.filmLength}</h3>
-      <p className={styles.muted}>{length ? messages.filmLengthValue(clock(length)) : messages.filmLengthPending}</p>
-    </section>
-  );
-}
-
 /**
  * 剪辑风格 (M4-4): the presets only. 自定义 and the words that followed any
  * style are gone from this version (用户 12-11); a project that has them
@@ -376,8 +373,10 @@ export function StylePicker({ work }: { work: Project }) {
   const { style } = work.settings;
   return (
     <section className={styles.setting} aria-label={messages.style}>
-      <h3>{messages.style}</h3>
-      <div role="radiogroup" aria-label={messages.style} className={styles.segments}>
+      <div className={styles.groupHead}>
+        <h3>{messages.style}</h3>
+      </div>
+      <div role="radiogroup" aria-label={messages.style} className={styles.chips}>
         {catalog?.styles.map((item) => (
           <button
             key={item.id}

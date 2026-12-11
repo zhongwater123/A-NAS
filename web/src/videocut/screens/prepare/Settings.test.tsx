@@ -246,7 +246,9 @@ describe("生成设置", () => {
 
   it("shows the film's length, and the four styles without 自定义 or words (M4-3, M4-4, 用户 12-11)", async () => {
     await open();
-    expect(screen.getByText("主歌 + 副歌·约0:30")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "配乐" })).getByText("成片长度·主歌 + 副歌·约0:30"),
+    ).toBeInTheDocument();
     const style = screen.getByRole("region", { name: "剪辑风格" });
     expect(await within(style).findByRole("radio", { name: "智能推荐" })).toHaveAttribute("aria-checked", "true");
     expect(

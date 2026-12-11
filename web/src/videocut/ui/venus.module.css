@@ -27,6 +27,14 @@
   container-name: venus;
 }
 
+/* Thin dark scrollbars, as the prototype's: the system's are white on a
+   light theme (12-11 验收反馈). */
+.root,
+.root * {
+  scrollbar-color: var(--vn-line-2) transparent;
+  scrollbar-width: thin;
+}
+
 .slot {
   position: relative;
   display: grid;

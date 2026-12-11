@@ -20,7 +20,7 @@
 
 1. **封面**：有成片用成片第一帧；没有成片用勾选的段里第一段（拍摄时间最早）的首帧；一段都没勾时，用全部段里第一段的首帧。实现与陈信的 [#1022](https://github.com/zhongwater123/A-NAS/pull/1022)（草稿封面存到服务端）有重叠，放在它之后做。
 2. **选择文件夹**：开始页加一个“选择文件夹”入口，和“选择视频”并列；文件清单的表头在“继续选择”旁也有。选中的文件夹连同子文件夹里的文件一起读，和拖进来的文件夹一样。
-3. **准备页**：按原型 `prototype-desktop-v3.html` 改，原型由用户提供。
+3. **准备页**：按原型 `prototype-desktop-v3.html` 改，原型由用户提供。原型没有“成片长度”一组，它仍只读，改在配乐一行右侧显示。
 4. **进度条**：“简化”先不做，分母不变。
 5. **剪辑风格**：去掉“自定义”按钮，也去掉风格下面的文字框，只留智能推荐、人物优先、风景优先、时间顺序四个。导入音乐留着，它的 P2 先不修。这推翻了 [2026-12-03 决定](2026-12-03-venus-style-shot-order.md)中“文字框选哪个风格都能填”的那部分；已经存了“自定义”或文字的作品照旧生成，成片页的“生成设置”仍显示它们。
 6. **全屏**：剪辑中心窗口的标题栏用“全屏”代替“最大化”，和照片打分一样（桌面的 `fullscreen`）。窗口全屏时，成片页预览的全屏按钮仍然只把画面放满屏幕，退出后回到窗口全屏。
@@ -30,4 +30,4 @@
 
 - 反馈来源：钉钉表《Venus 体验与验收反馈》的 Bug 清单与优化建议（2026-12-10 至 12-11），#952 中的 P1-5（封面）与 D-1、P2-11（删除弹窗）
 - 规格：[Venus 开始页与准备页](../specs/venus-start-prepare.md)
-- 代码：开始页 [`ImportPanel.tsx`](../../web/src/videocut/screens/start/ImportPanel.tsx)；准备页 [`Settings.tsx`](../../web/src/videocut/screens/prepare/Settings.tsx) 的 `StylePicker` 与 `MusicPicker`；桌面 [`apps.tsx`](../../web/src/desktop/apps.tsx) 中剪辑中心的 `fullscreen`；成片页 [`Player.tsx`](../../web/src/videocut/screens/cut/Player.tsx) 的 `FullScreen`
+- 代码：开始页 [`ImportPanel.tsx`](../../web/src/videocut/screens/start/ImportPanel.tsx)；准备页 [`PreparePage.tsx`](../../web/src/videocut/screens/prepare/PreparePage.tsx)、[`prepare.module.css`](../../web/src/videocut/screens/prepare/prepare.module.css)，[`Settings.tsx`](../../web/src/videocut/screens/prepare/Settings.tsx) 的 `StylePicker` 与 `MusicPicker`；桌面 [`apps.tsx`](../../web/src/desktop/apps.tsx) 中剪辑中心的 `fullscreen`；成片页 [`Player.tsx`](../../web/src/videocut/screens/cut/Player.tsx) 的 `FullScreen`

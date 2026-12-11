@@ -91,9 +91,11 @@ export function DayOverview({ work }: { work: Project }) {
   };
 
   return (
-    <section className={styles.overview} aria-label={messages.overviewLabel}>
+    <section aria-label={messages.overviewLabel}>
       <header className={styles.overviewHead}>
-        <h2>{messages.overview(groups.filter((g) => g.day).length, work.fileCount, clock(length))}</h2>
+        <h2>{messages.overview(groups.filter((g) => g.day).length, work.fileCount)}</h2>
+        <span className={styles.muted}>{clock(length)}</span>
+        <span className={styles.spacer} />
         <button type="button" aria-pressed={first === "landscape"} onClick={() => toggle("landscape")}>
           {messages.landscape(counts.landscape)}
         </button>
@@ -117,9 +119,9 @@ export function DayOverview({ work }: { work: Project }) {
                 disabled={!editable || choosable.length === 0}
                 onChange={(on) => setSelected(choosable, on)}
               />
-              <span>{dayLabel(day)}</span>
-              <span className={styles.muted}>
-                {chosen === 0 ? messages.dayExcluded(list.length) : messages.dayFiles(list.length)}
+              <span className={styles.dayName}>
+                <span>{dayLabel(day)}</span>
+                <small>{chosen === 0 ? messages.dayExcluded(list.length) : messages.dayFiles(list.length)}</small>
               </span>
             </div>
             <div className={styles.thumbs}>
