@@ -204,10 +204,14 @@ func TestAnExportsEventsAreNumberedAmongTheWorksExports(t *testing.T) {
 // The page's batches arrive out of order (web/src/videocut/app/track.ts):
 // sent together, the newest first as the page closes, and one that failed
 // for the network or a busy server again with its key after later ones.
-// However they arrive, each export has its own number and its end the
-// start's, counted when the CSV is written (2026-12-02 决定 33).
+// However they arrive, an end takes its start's number in the CSV
+// (2026-12-02 决定 33). A reused export keeps the previous number (12-11).
 func TestAnExportsNumberDoesNotDependOnTheOrderItsBatchesArrived(t *testing.T) {
-	first := []app.VenusEvent{event("export.start", "2026-12-05T09:00:00Z", ""), event("export.done", "2026-12-05T09:02:00Z", "")}
+	first := []app.VenusEvent{
+		event("export.start", "2026-12-05T09:00:00Z", ""), event("export.done", "2026-12-05T09:02:00Z", ""),
+		event("export.start", "2026-12-05T09:03:00Z", `{"reused":true}`),
+		event("export.done", "2026-12-05T09:03:01Z", `{"reused":true}`),
+	}
 	second := []app.VenusEvent{event("export.start", "2026-12-05T10:00:00Z", "")}
 	secondEnd := []app.VenusEvent{event("export.fail", "2026-12-05T10:03:00Z", `{"reason":"busy"}`), event("page.leave", "2026-12-05T10:04:00Z", "")}
 	type batch struct {
@@ -239,7 +243,7 @@ func TestAnExportsNumberDoesNotDependOnTheOrderItsBatchesArrived(t *testing.T) {
 			for _, row := range filmEventsCSV(t, root) {
 				got = append(got, row["name"]+" "+row["export_number"])
 			}
-			want := []string{"export.start 1", "export.done 1", "export.start 2", "export.fail 2", "page.leave "}
+			want := []string{"export.start 1", "export.done 1", "export.start 1", "export.done 1", "export.start 2", "export.fail 2", "page.leave "}
 			if strings.Join(got, ", ") != strings.Join(want, ", ") {
 				t.Fatalf("rows %q, want %q", got, want)
 			}

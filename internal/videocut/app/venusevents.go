@@ -45,9 +45,11 @@ var (
 // events kept then, never as a batch is kept: the page's batches arrive out
 // of order (sent together, the newest first as the page closes, the failed
 // ones again later), and a number fixed on arrival would repeat or miss.
+// A start with reused: true does not count (12-11).
 const (
 	venusExportEvents = "export."
 	venusExportStart  = "export.start"
+	venusExportReused = "reused"
 )
 
 // VenusEvent is one event as the page sends it (VideoCutEvent).

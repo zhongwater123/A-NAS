@@ -1561,7 +1561,12 @@ export class VenusFake {
     const request = `export:${id}`;
     if (this.taken(requestKey, request)) return stored.project;
     this.inState(stored, "ready", "exported");
+    // Exported and not changed since: its film is the timeline's already,
+    // and is answered as it is, not rendered again (the user's decision of 12-11).
+    // The key is kept, as the server keeps it: made again after an edit, it
+    // repeats this answer and renders nothing (#1088 review).
     stored.requestKeys.set(requestKey, request);
+    if (stored.project.state === "exported") return stored.project;
     stored.project.state = "exporting";
     stored.project.exportFailure = undefined;
     stored.project.exportProgress = this.exportingOther(stored) ? { percent: 0, queued: true } : { percent: 0 };

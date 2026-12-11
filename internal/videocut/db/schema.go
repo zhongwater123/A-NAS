@@ -897,5 +897,14 @@ CREATE TABLE venus_import_drafts (
     PRIMARY KEY (owner_user_id, draft_id)
 );
 `, Down: "DROP TABLE venus_import_drafts; DROP TABLE venus_workflow_counters; ALTER TABLE venus_files DROP COLUMN analysis_started_at"},
+		// The renderer that made a project's film: an unchanged project's
+		// export downloads that film again only when it is the renderer
+		// there is now (the user's decision of 12-11). A film made before
+		// has none, and renders again. Going back forgets it.
+		{Up: `
+ALTER TABLE venus_projects ADD COLUMN film_render TEXT NOT NULL DEFAULT '';
+`, Down: `
+ALTER TABLE venus_projects DROP COLUMN film_render;
+`},
 	},
 }

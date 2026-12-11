@@ -75,13 +75,13 @@ func (c *conn) RestartVenusExports(ctx context.Context) error {
 }
 
 // FinishVenusExport makes exporting project id exported at at, with a film
-// of size bytes lasting duration seconds: the export's failures in a row
-// are over. False when it was not exporting.
-func (tx *Tx) FinishVenusExport(ctx context.Context, id string, size int64, duration float64, at time.Time) (bool, error) {
+// of size bytes lasting duration seconds that render made: the export's
+// failures in a row are over. False when it was not exporting.
+func (tx *Tx) FinishVenusExport(ctx context.Context, id string, size int64, duration float64, render string, at time.Time) (bool, error) {
 	result, err := tx.tx.ExecContext(ctx, `UPDATE venus_projects SET state = 'exported', exported_at = ?, film_size = ?, film_duration = ?,
-		export_requested_at = NULL, export_started_at = NULL, export_done = 0, export_total = 0,
+		film_render = ?, export_requested_at = NULL, export_started_at = NULL, export_done = 0, export_total = 0,
 		export_failure_reason = '', export_failed_at = NULL, export_failures = 0
-		WHERE id = ? AND state = 'exporting'`, sqlitedb.FormatTime(at), size, duration, id)
+		WHERE id = ? AND state = 'exporting'`, sqlitedb.FormatTime(at), size, duration, render, id)
 	if err != nil {
 		return false, err
 	}

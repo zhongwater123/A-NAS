@@ -81,6 +81,35 @@ func (e *exportEnv) keepTimeline(id string, timeline domain.VenusTimeline) {
 	e.store.Exec(e.t, "UPDATE venus_timelines SET timeline_json = ? WHERE project_id = ?", string(encoded), id)
 }
 
+// change edits id's timeline, as the film page does, which takes an
+// exported project back to ready.
+func (e *exportEnv) change(id string) {
+	e.t.Helper()
+	timeline, err := e.store.VenusTimeline(e.t.Context(), "user:alice", id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	// A new in point for the first shot whose video is longer than it.
+	slot := 0
+	for i, shot := range timeline.Shots {
+		if shot.SourceDuration > shot.End-shot.Start {
+			slot = i + 1
+			break
+		}
+	}
+	if slot == 0 {
+		e.t.Fatal("no shot's video is longer than the shot")
+	}
+	from := 0.0
+	if _, err := e.store.EditVenusTimeline(e.t.Context(), "user:alice", id, timeline.Revision,
+		domain.VenusEdit{Kind: domain.VenusSetInPoint, Slot: slot, From: &from}); err != nil {
+		e.t.Fatalf("editing %s: %v", id, err)
+	}
+	if state := e.project("user:alice", id).State; state != domain.VenusReady {
+		e.t.Fatalf("edited: %s", state)
+	}
+}
+
 func (e *exportEnv) requests() []ffmpegworker.SegmentRequest {
 	e.editing.mu.Lock()
 	defer e.editing.mu.Unlock()
@@ -105,8 +134,10 @@ func (e *exportEnv) film(id string) string {
 // video, one after another from the film's first frame, the last fading to
 // black, then the film of them with the song from where the film's span
 // starts; the project is exported with the film to download, by the
-// project's name. The same request again changes nothing; exporting again
-// puts a new film in the last one's place.
+// project's name. The same request again changes nothing. Exporting again
+// unchanged answers the film there is without rendering it again (the
+// user's decision of 12-11); once edited, with the film gone or made by an
+// older renderer, it renders, and the new film takes the last one's place.
 func TestAnExportRendersTheTimelineIntoAFilmToDownload(t *testing.T) {
 	e := newExportEnv(t)
 	project := e.ready("k1")
@@ -168,14 +199,53 @@ func TestAnExportRendersTheTimelineIntoAFilmToDownload(t *testing.T) {
 	if _, err := e.store.OpenVenusFilm(t.Context(), "user:bob", project.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("bob: %v", err)
 	}
-	// Again: the new film takes the last one's place.
-	if again := e.export(project.ID, "e2"); again.State != domain.VenusExporting || again.Film == nil {
-		t.Fatalf("exporting again: %+v", again.VenusSummary)
+	// The film names the release that rendered it; a test's store has none.
+	if got := e.store.Text(t, "SELECT film_render FROM venus_projects WHERE id = ?", project.ID); got != "venus-film/dev" {
+		t.Fatalf("film_render %q", got)
 	}
-	e.store.ExportOnce(t.Context())
-	if len(e.requests()) != 2*len(timeline.Shots) || e.project("user:alice", project.ID).State != domain.VenusExported {
-		t.Fatal("not exported again")
+	// Again, unchanged: the film there is, nothing rendered or queued.
+	e.clock.advance(time.Minute)
+	reused := e.export(project.ID, "e2")
+	if reused.State != domain.VenusExported || reused.ExportProgress != nil || reused.Film == nil || reused.Film.ExportedAt == nil ||
+		!reused.Film.ExportedAt.Equal(*exported.Film.ExportedAt) || !reused.Updated.Equal(exported.Updated) {
+		t.Fatalf("exporting again unchanged: %+v %+v", reused.VenusSummary, reused.Film)
 	}
+	if e.store.ExportOnce(t.Context()) || len(e.requests()) != len(timeline.Shots) {
+		t.Fatalf("rendered again unchanged: %d segments", len(e.requests()))
+	}
+	// rerenders exports again as requestKey, and the export renders a
+	// segment for each of shots shots and exports the project.
+	rerenders := func(requestKey, why string, shots int) {
+		t.Helper()
+		before := len(e.requests())
+		if again := e.export(project.ID, requestKey); again.State != domain.VenusExporting || again.Film == nil {
+			t.Fatalf("exporting again %s: %+v", why, again.VenusSummary)
+		}
+		e.store.ExportOnce(t.Context())
+		if got := len(e.requests()) - before; got != shots || e.project("user:alice", project.ID).State != domain.VenusExported {
+			t.Fatalf("exported again %s: %d segments for %d shots", why, got, shots)
+		}
+	}
+	// Its film gone, it renders again.
+	if err := os.Remove(e.store.FilmPath(project.ID)); err != nil {
+		t.Fatal(err)
+	}
+	rerenders("e3", "without the film", len(timeline.Shots))
+	// Its film made by another release, as before an upgrade, it renders
+	// again; the film this release made is answered as it is.
+	e.store.Exec(t, "UPDATE venus_projects SET film_render = 'venus-film/v0' WHERE id = ?", project.ID)
+	rerenders("e4", "a film an older renderer made", len(timeline.Shots))
+	if reused := e.export(project.ID, "e5"); reused.State != domain.VenusExported {
+		t.Fatalf("exporting again what the renderer there is made: %s", reused.State)
+	}
+	// Edited: the new film takes the last one's place. The key of an export
+	// answered unchanged, made again first, repeats that answer and renders
+	// nothing (VideoCutRequestKey, #1088 review).
+	e.change(project.ID)
+	if replayed := e.export(project.ID, "e2"); replayed.State != domain.VenusReady || e.store.ExportOnce(t.Context()) {
+		t.Fatalf("replaying the unchanged export after an edit: %s", replayed.State)
+	}
+	rerenders("e6", "edited", len(e.timeline(project.ID).Shots))
 	entries, err := os.ReadDir(filepath.Dir(e.store.FilmPath(project.ID)))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("films: %v %v", entries, err)
@@ -244,7 +314,8 @@ func TestAFailedExportIsReadyAgainWithWhy(t *testing.T) {
 		t.Fatalf("after the failures: %s %+v", got.State, got.ExportFailure)
 	}
 	// A video changed in the library since the film was made is not taken
-	// for it; the film before stays to download.
+	// for an edited timeline's; the film before stays until one replaces it.
+	e.change(project.ID)
 	asset := e.timeline(project.ID).Shots[0].AssetID
 	e.lib.mu.Lock()
 	changed := e.lib.videos[asset]
@@ -252,8 +323,49 @@ func TestAFailedExportIsReadyAgainWithWhy(t *testing.T) {
 	e.lib.videos[asset] = changed
 	e.lib.mu.Unlock()
 	fail("e6", domain.VenusExportRenderFailed, 0, nothing, nothing)
-	if got := e.project("user:alice", project.ID); got.Film == nil || got.Film.ExportedAt == nil || e.film(project.ID) != "film" {
-		t.Fatalf("the film before: %+v", got.Film)
+	if film, err := os.ReadFile(e.store.FilmPath(project.ID)); err != nil || string(film) != "film" {
+		t.Fatalf("the film before: %q %v", film, err)
+	}
+}
+
+// Only rendering needs the FFmpeg Worker: without it the film kept
+// unchanged is still given, and one to render is refused (#1088 review).
+func TestAnUnchangedFilmIsGivenWithoutTheWorker(t *testing.T) {
+	e := newExportEnv(t)
+	project := e.ready("k1")
+	e.export(project.ID, "e1")
+	e.store.ExportOnce(t.Context())
+	e.store.SetEditing(nil)
+	if got := e.export(project.ID, "e2"); got.State != domain.VenusExported || got.Film == nil {
+		t.Fatalf("unchanged without the Worker: %s %+v", got.State, got.Film)
+	}
+	e.change(project.ID)
+	if _, err := e.store.ExportVenus(t.Context(), "user:alice", project.ID, "e3"); !errors.Is(err, domain.ErrJobsUnavailable) {
+		t.Fatalf("edited without the Worker: %v", err)
+	}
+	if got := e.project("user:alice", project.ID).State; got != domain.VenusReady {
+		t.Fatalf("refused: %s", got)
+	}
+}
+
+// An exported film rendered again because an older renderer made it, and
+// failing, leaves the project ready with the film before still to
+// download (#1088 review).
+func TestAFailedRenderOfAnUnchangedFilmKeepsTheFilmBefore(t *testing.T) {
+	e := newExportEnv(t)
+	project := e.ready("k1")
+	e.export(project.ID, "e1")
+	e.store.ExportOnce(t.Context())
+	e.store.Exec(t, "UPDATE venus_projects SET film_render = 'venus-film/v0' WHERE id = ?", project.ID)
+	e.editing.failSegment = 1
+	if again := e.export(project.ID, "e2"); again.State != domain.VenusExporting {
+		t.Fatalf("an older renderer's film: %s", again.State)
+	}
+	e.store.ExportOnce(t.Context())
+	got := e.project("user:alice", project.ID)
+	if got.State != domain.VenusReady || got.ExportFailure == nil || got.ExportFailure.Reason != domain.VenusExportRenderFailed ||
+		got.Film == nil || got.Film.ExportedAt == nil || e.film(project.ID) != "film" {
+		t.Fatalf("failed: %s %+v %+v", got.State, got.ExportFailure, got.Film)
 	}
 }
 
@@ -307,6 +419,7 @@ func TestDeletingAProjectStopsItsExport(t *testing.T) {
 	shots := len(e.timeline(project.ID).Shots)
 	e.export(project.ID, "e1")
 	e.store.ExportOnce(t.Context())
+	e.change(project.ID)
 	e.export(project.ID, "e2")
 	e.editing.onSegment = func(context.Context) error {
 		return e.store.DeleteVenusProject(t.Context(), "user:alice", project.ID)
@@ -387,8 +500,10 @@ func TestWhatCannotBeExported(t *testing.T) {
 	if _, err := e.store.OpenVenusFilm(t.Context(), "user:alice", app.VenusSampleID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("sample's film: %v", err)
 	}
+	// Without the Worker a project there is not is not found, as with it;
+	// one to render is refused (TestAnUnchangedFilmIsGivenWithoutTheWorker).
 	plain := newVenusEnv(t)
-	if _, err := plain.store.ExportVenus(t.Context(), "user:alice", "project:any", "e5"); !errors.Is(err, domain.ErrJobsUnavailable) {
+	if _, err := plain.store.ExportVenus(t.Context(), "user:alice", "project:any", "e5"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("without the Worker: %v", err)
 	}
 }
