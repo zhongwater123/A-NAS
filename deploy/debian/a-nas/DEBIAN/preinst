@@ -115,7 +115,8 @@ keep_two() {
 # destination so the rename doesn't copy the databases a second time.
 # The staging names have no hyphen, so the updater's "-<version>" lookup
 # cannot mistake them for published backups.
-system_stage= volume_stage= system_inode= volume_inode=
+system_stage='' volume_stage='' system_inode='' volume_inode=''
+# shellcheck disable=SC2329 # called by cleanup through the EXIT trap
 discard() {
   local stage=$1 final=$2 inode=$3
   if [[ -n "$stage" && -d "$stage" ]]; then
@@ -126,6 +127,7 @@ discard() {
     rm -rf -- "$final" || true
   fi
 }
+# shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
   discard "$system_stage" "$system_backups/$name" "$system_inode"
   discard "$volume_stage" "$volume_backups/$name" "$volume_inode"
