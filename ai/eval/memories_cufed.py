@@ -97,24 +97,28 @@ def image_path(root, name):
 
 
 def compute_signals(root, albums, vectors, query_vectors, cache):
+    """{key: signals} for every photo of albums. The cache may hold a smaller run's
+    photos (--albums, --target intent): the missing ones are computed and added."""
+    out = {}
     if os.path.exists(cache):
         with open(cache, encoding="utf-8") as file:
-            return json.load(file)
+            out = json.load(file)
+    missing = [name for rows in albums.values() for _url, name, _score in rows if "cufed:" + name not in out]
+    if not missing:
+        return out
     matrices = {group: signals.query_matrix(group, query_vectors) for group in signals.QUERIES}
-    out = {}
-    for rows in albums.values():
-        for _url, name, _score in rows:
-            key = "cufed:" + name
-            values = {}
-            path = image_path(root, name)
-            if path:
-                with open(path, "rb") as file:
-                    image = signals.grey(file.read(), EDGE)
-                values["sharpness_tiles"] = signals.tile_sharpness(image)
-                values.update(signals.exposure(image))
-            if key in vectors:
-                values.update(signals.vector_signals(vectors[key], matrices))
-            out[key] = values
+    for name in missing:
+        key = "cufed:" + name
+        values = {}
+        path = image_path(root, name)
+        if path:
+            with open(path, "rb") as file:
+                image = signals.grey(file.read(), EDGE)
+            values["sharpness_tiles"] = signals.tile_sharpness(image)
+            values.update(signals.exposure(image))
+        if key in vectors:
+            values.update(signals.vector_signals(vectors[key], matrices))
+        out[key] = values
     os.makedirs(os.path.dirname(cache), exist_ok=True)
     with open(cache, "w", encoding="utf-8") as file:
         json.dump(out, file)
