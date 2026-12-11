@@ -26,18 +26,35 @@ image_builder_start() {
   image_builder_work=$1
   if ! docker image inspect "$image_builder" >/dev/null 2>&1; then
     printf 'FROM anas-systemd:trixie\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends %s >/dev/null && rm -rf /var/cache/apt/archives/*.deb\n' \
-      "$(tr -s ' \n' ' ' <<<"$image_builder_packages")" | docker build -q -t "$image_builder" - >/dev/null
+      "$(tr -s ' \n' ' ' <<<"$image_builder_packages")" | docker build -q -t "$image_builder" - >/dev/null || return
   fi
   if [[ "$image_builder_work" == *.img ]]; then
     if [[ ! -f "$image_builder_work" ]]; then
-      mkdir -p "$(dirname "$image_builder_work")"
-      docker run --rm -v "$(dirname "$image_builder_work"):/store" "$image_builder" \
-        bash -c 'truncate -s 40G "/store/$1" && mkfs.ext4 -q "/store/$1"' _ "$(basename "$image_builder_work")"
+      image_builder_init_work "$image_builder_work"
     fi
   else
     mkdir -p "$image_builder_work"
   fi
 }
+
+# Publish the work file only after mkfs succeeds. A failed first attempt must
+# not leave a file that the next attempt mistakes for initialized work.
+image_builder_init_work() (
+  local target=$1 directory incoming status
+  directory=$(dirname -- "$target") || return
+  mkdir -p -- "$directory" || return
+  incoming=$(mktemp -d "$directory/.image-work-XXXXXX") || return
+  trap 'rm -rf -- "$incoming"' EXIT
+  docker run --rm -v "$incoming:/store" "$image_builder" \
+    bash -c 'truncate -s 40G "/store/work.img" && mkfs.ext4 -q "/store/work.img"' || return
+  # Another initializer may have finished first; never replace its work file.
+  mv -nT -- "$incoming/work.img" "$target" || {
+    status=$?
+    # Some coreutils versions report a skipped no-clobber move as failure.
+    [[ -f "$target" ]] || return "$status"
+  }
+  [[ -f "$target" ]]
+)
 
 # image_builder_run [DOCKER-OPTION...] -- COMMAND...: COMMAND as root in a
 # privileged builder container, with WORK at /work.
