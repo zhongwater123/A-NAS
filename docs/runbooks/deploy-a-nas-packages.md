@@ -45,6 +45,7 @@ A-NAS 以签名软件源中的 Debian 软件包发布（[ADR 0034](../adr/0034-r
    - `make release` 要存档密钥的口令（[管理发布签名密钥](manage-release-key.md)第 6 步）。
    - 预期：最后三行是 `A-NAS <版本> (<提交>) is in …`、签名密钥的指纹（主密钥与本机的子密钥）与 `a-nas-archive-keyring` 的 SHA-256。
    - 完成标准：把版本、指纹与哈希交给部署的人。打了 release 标签的提交进 `release` 与 `dev`，其他提交只进 `dev`。
+   - 产品包都构建好才替换输出；构建期间上一次的包和新包同时占用输出目录所在磁盘的空间。构建中途报错时保留上一套包。替换仍逐个文件就位，报错后不要拿输出目录发布，先重跑构建和检查。
    - 备选，发布到 GitHub（需要 `gh` 已登录并能写 `A-NAS-dist`；平时不做）：
      ```bash
      make publish REPO=/mnt/d/A-NAS-releases/apt CHANNEL=dev

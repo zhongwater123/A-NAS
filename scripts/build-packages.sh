@@ -25,8 +25,8 @@
 # - a-nas-hotspot-radio: optional MediaTek radio dependencies, built for
 #   the same target architecture as the rest of the deployment.
 #
-# OUT then holds this version's packages alone: those of an earlier build go,
-# so that the system test and make release find the ones just built.
+# Once all packages build, publish them in OUT and remove other product
+# packages. A build failure leaves the previous output set in place.
 #
 # Files go only to /usr, and the result does not depend on the package's
 # scripts, so the same files make the product's system extension
@@ -61,9 +61,6 @@ fi
 for binary in anas-api anas-host-agent anas-container-agent; do
   [[ -x "$build/$binary" ]] || { echo "missing $build/$binary: run make build-binaries" >&2; exit 2; }
 done
-for package in a-nas a-nas-host a-nas-console a-nas-assistant-trial a-nas-montage-music a-nas-docker-policy a-nas-hotspot-radio; do
-  rm -f -- "$out/${package}"_*.deb
-done
 # shellcheck source=lib/content.sh
 . "$repo/scripts/lib/content.sh"
 # shellcheck source=lib/assistant-units.sh
@@ -72,9 +69,12 @@ done
 # The same commit builds the same packages.
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct 2>/dev/null || echo 0)}
 export SOURCE_DATE_EPOCH
-bash "$repo/scripts/build-hotspot-radio-package.sh" "$out" "$version"
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+staging=''
+trap 'rm -rf -- "$work"; [[ -z "$staging" ]] || rm -rf -- "$staging"' EXIT
+# Build every archive in a private directory on the output filesystem.
+staging=$(mktemp -d "$out/.building-packages.XXXXXXXX")
+bash "$repo/scripts/build-hotspot-radio-package.sh" "$staging" "$version"
 
 upstream=$(jq -r '.packages | map("\(.name) (>= \(.version))") | join(", ")' "$repo/deploy/upstream/packages.json")
 # control PACKAGE CONTENT: the package's control file at this version.
@@ -87,7 +87,7 @@ build() {
   local root=$1 package arch deb
   package=$(sed -n 's/^Package: //p' "$root/DEBIAN/control")
   arch=$(sed -n 's/^Architecture: //p' "$root/DEBIAN/control")
-  deb=$out/${package}_${version}_$arch.deb
+  deb=$staging/${package}_${version}_$arch.deb
   find "$root" -type d -exec chmod 0755 {} +
   dpkg-deb --root-owner-group -Zxz --build "$root" "$deb" >/dev/null
   echo "$package $version"
@@ -267,3 +267,29 @@ if "$montage_music"; then
   chmod 0644 "$root/usr/share/doc/a-nas-montage-music/copyright"
   build "$root"
 fi
+
+
+# Detect known conflicts before moving any completed archive. Other changes
+# during publication can still interrupt it; each move protects its filename
+# from a partial archive, not the whole output set as a transaction.
+packages=(a-nas a-nas-host a-nas-console a-nas-assistant-trial a-nas-montage-music a-nas-docker-policy a-nas-hotspot-radio)
+previous=()
+shopt -s nullglob
+for package in "${packages[@]}"; do
+  for deb in "$out/${package}"_*.deb; do
+    [[ ! -d "$deb" || -L "$deb" ]] || { echo "$deb is a directory, not a package" >&2; exit 1; }
+    previous+=("$deb")
+  done
+done
+shopt -u nullglob
+
+declare -A published=()
+for deb in "$staging"/*.deb; do
+  name=${deb##*/}
+  mv -fT -- "$deb" "$out/$name"
+  published[$name]=1
+done
+for deb in "${previous[@]}"; do
+  name=${deb##*/}
+  [[ -n "${published[$name]:-}" ]] || rm -f -- "$deb"
+done
