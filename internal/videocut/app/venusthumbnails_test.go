@@ -13,6 +13,7 @@ import (
 
 func TestVenusDraftCoverUsesEarliestSelectedFile(t *testing.T) {
 	e := newUploadEnv(t)
+	e.store.SetRoom(true)
 	ctx := t.Context()
 	const owner = "user:alice"
 	late, early := localFile("late.mov", 2), localFile("early.mov", 2)
@@ -43,6 +44,17 @@ func TestVenusDraftCoverUsesEarliestSelectedFile(t *testing.T) {
 	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, lateID, laterJPEG); err != nil {
 		t.Fatal(err)
 	}
+	e.store.SetRoom(false)
+	if err := e.store.SaveVenusThumbnail(ctx, "user:bob", project.ID, earlyID, thumbnail(20)); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("another member's thumbnail with no spare space: %v", err)
+	}
+	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, earlyID, thumbnail(20)); !errors.Is(err, app.ErrVenusThumbnailSpace) {
+		t.Fatalf("new thumbnail with no spare space: %v", err)
+	}
+	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, lateID, laterJPEG); err != nil {
+		t.Fatalf("retry of an existing thumbnail with no spare space: %v", err)
+	}
+	e.store.SetRoom(true)
 	// A thumbnail for a later file is not used in place of the first.
 	assertCover("")
 	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, earlyID, thumbnail(20)); err != nil {

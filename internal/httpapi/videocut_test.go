@@ -183,7 +183,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	bob.do(http.MethodGet, thumbnail, "", nil, http.StatusNotFound)
 	saved := owner.do(http.MethodGet, thumbnail, "", nil, http.StatusOK)
 	if got, err := io.ReadAll(saved.Body); err != nil || !bytes.Equal(got, imageBody.Bytes()) ||
-		saved.Header().Get("Content-Type") != "image/jpeg" || saved.Header().Get("Cache-Control") != "private, no-store" {
+		saved.Header().Get("Content-Type") != "image/jpeg" || saved.Header().Get("Cache-Control") != "private, max-age=31536000, immutable" {
 		t.Fatalf("saved thumbnail: %d bytes, headers %v, error %v", len(got), saved.Header(), err)
 	}
 	// The catalog and the settings (#776, #777): 试听 by range.
