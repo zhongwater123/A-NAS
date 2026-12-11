@@ -480,6 +480,8 @@ describe("the prepare page's files", () => {
     reading.broken.add("broken.mov");
     picked.files = [video("b.mov"), video("extra.mov"), video("broken.mov")];
     await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
+    expect(fake.project(project.id).files.find((file) => file.name === "c.mov")?.selected).toBe(true);
+    await userEvent.click(await screen.findByRole("button", { name: "跳过并继续" }));
     expect(await screen.findByText("1 段没找到，已跳过")).toBeInTheDocument();
     expect(screen.getByText("1 段新素材无法读取，未加入")).toBeInTheDocument();
     const resumed = fake.project(project.id);
@@ -574,6 +576,7 @@ describe("the prepare page's files", () => {
     );
     picked.files = [video("a.mov"), video("extra.mov")];
     await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
+    await userEvent.click(await screen.findByRole("button", { name: "跳过并继续" }));
     await waitFor(() => expect(received).toHaveLength(2), { timeout: 2000 });
     expect(received[0].key).toBeTruthy();
     expect(received[1]).toEqual(received[0]);
@@ -595,6 +598,7 @@ describe("the prepare page's files", () => {
     reading.held.add("extra.mov");
     picked.files = [video("extra.mov")];
     await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
+    await userEvent.click(await screen.findByRole("button", { name: "跳过并继续" }));
     await waitFor(() => expect(reading.waiting).toHaveLength(1));
     fake.addVideo(project.id, "give:a", "asset:a", project.files[0].id);
     await act(async () => {
@@ -623,6 +627,7 @@ describe("the prepare page's files", () => {
     picked.files = [wrongSize, wrongTime, video("completely-new.mov")];
     const choose = await screen.findByRole("button", { name: "选择文件" });
     await userEvent.click(choose);
+    await userEvent.click(await screen.findByRole("button", { name: "跳过并继续" }));
     expect(await screen.findByText("没找到要上传的原素材，请重新选择文件")).toBeInTheDocument();
     expect(fake.project(project.id).state).toBe("upload_interrupted");
     expect(fake.project(project.id).files).toEqual([
@@ -633,9 +638,28 @@ describe("the prepare page's files", () => {
 
     picked.files = [video("b.mov")];
     await userEvent.click(choose);
+    await userEvent.click(await screen.findByRole("button", { name: "跳过并继续" }));
     expect(await screen.findByText("1 段没找到，已跳过")).toBeInTheDocument();
     expect(fake.project(project.id).state).toBe("uploading");
     venusUpload.stop(project.id);
+  });
+
+  it("keeps the missing originals selected if the member cancels resume after reload", async () => {
+    const project = await prepare(["a.mov", "b.mov", "c.mov"]);
+    fake.generate(project.id, "g");
+    fake.addVideo(project.id, "give:a", "asset:a", project.files[0].id);
+    fake.interrupt(project.id);
+    localImport.clear();
+
+    const choose = await screen.findByRole("button", { name: "选择文件" });
+    expect(screen.queryByRole("button", { name: "继续上传" })).toBeNull();
+    picked.files = [video("b.mov")];
+    await userEvent.click(choose);
+    expect(await screen.findByRole("alertdialog", { name: "跳过缺失素材？" })).toHaveTextContent("有 1 段素材未找到");
+    await userEvent.click(screen.getByRole("button", { name: "取消" }));
+
+    expect(fake.project(project.id).state).toBe("upload_interrupted");
+    expect(fake.project(project.id).files.every((file) => file.selected && !file.missingOnResume)).toBe(true);
   });
 
   it("goes on with the files this tab has, or asks for the rest, after an upload was interrupted", async () => {

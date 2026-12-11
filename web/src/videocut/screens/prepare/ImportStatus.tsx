@@ -5,11 +5,14 @@
 // in the place of the import's progress, which is done by then: 继续上传
 // with the files this tab has, and 选择文件 for the others (PRD A.2, not a
 // banner).
+import { useState } from "react";
+
 import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
 import { useProjectFiles, useUpload } from "../../app/features";
 import { ACCEPT } from "../../lib/localRead";
 import { editable as isEditable, waitsForUploadSlot } from "../../lib/pages";
+import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
 import styles from "./prepare.module.css";
@@ -17,6 +20,12 @@ import styles from "./prepare.module.css";
 export function ImportStatus({ work }: { work: Project }) {
   const files = useProjectFiles(work);
   const upload = useUpload(work);
+  const [confirmation, setConfirmation] = useState<{
+    workId: string;
+    attempt: Project["uploadAttempt"];
+    chosen: File[];
+    missing: string[];
+  }>();
   const toast = useToast();
   const total = work.fileCount;
   const read = work.filesRead;
@@ -41,11 +50,15 @@ export function ImportStatus({ work }: { work: Project }) {
     return entry && entry.state !== "failed";
   }).length;
   const received = selected.length - unsent.length;
-  const canGoOn = sendable > 0 || received > 0;
+  const canGoOn = sendable > 0 || (unsent.length === 0 && received > 0);
   const uploadBlocked = waitsForUploadSlot(work);
   const needsFiles = sendable < unsent.length;
-  const goOn = upload.resume;
-  const chooseToGoOn = () => chooseFiles({ accept: ACCEPT, multiple: true }, (chosen) => void goOn(chosen));
+  const goOn = (chosen: File[] = []) => {
+    const missing = upload.resumeMissing(chosen);
+    if (missing.length) setConfirmation({ workId: work.id, attempt: work.uploadAttempt, chosen, missing });
+    else upload.resume(chosen);
+  };
+  const chooseToGoOn = () => chooseFiles({ accept: ACCEPT, multiple: true }, goOn);
 
   const rechoose = () =>
     chooseFiles({ accept: ACCEPT, multiple: true }, (chosen) => {
@@ -148,6 +161,18 @@ export function ImportStatus({ work }: { work: Project }) {
             {messages.chooseAgainToGo}
           </button>
         </p>
+      )}
+      {interrupted && confirmation?.workId === work.id && confirmation.attempt === work.uploadAttempt && (
+        <ConfirmDialog
+          title={messages.confirmResumeTitle}
+          message={messages.confirmResumeMissing(confirmation.missing.length)}
+          confirm={messages.confirmResumeSkip}
+          onConfirm={() => {
+            setConfirmation(undefined);
+            upload.resume(confirmation.chosen, confirmation.missing);
+          }}
+          onCancel={() => setConfirmation(undefined)}
+        />
       )}
     </section>
   );

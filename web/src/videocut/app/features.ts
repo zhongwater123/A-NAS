@@ -336,9 +336,9 @@ export function useUpload(work: Project) {
   const client = useQueryClient();
   const setWork = useSetWork();
   const resume = useMutation({
-    mutationFn: (chosen: File[]) =>
+    mutationFn: ({ chosen, confirmedMissing }: { chosen: File[]; confirmedMissing: readonly string[] }) =>
       venusUpload.withManualResume(work.id, () =>
-        localImport.resumeWithFiles(work, chosen, (files: ResumeFiles) =>
+        localImport.resumeWithFiles(work, chosen, confirmedMissing, (files: ResumeFiles) =>
           observeUploadSlot(
             client,
             work.id,
@@ -364,7 +364,8 @@ export function useUpload(work: Project) {
   });
   return {
     state: uploads[work.id],
-    resume: (chosen: File[] = []) => resume.mutate(chosen),
+    resumeMissing: (chosen: File[]) => localImport.resumeMissing(work, chosen),
+    resume: (chosen: File[], confirmedMissing: readonly string[] = []) => resume.mutate({ chosen, confirmedMissing }),
     resuming: resume.isPending,
   };
 }

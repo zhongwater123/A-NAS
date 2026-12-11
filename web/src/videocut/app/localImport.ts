@@ -401,6 +401,16 @@ export function createLocalImport({
     return dropping.length > 0 ? ((await drop(project.id)) ?? project) : project;
   }
 
+  function resumeMissing(project: Project, chosen: File[]): string[] {
+    const keys = new Set(chosen.map(fileKey));
+    return project.files.filter(isUnsent).flatMap((file) => {
+      const key = projectFileKey(file);
+      const entry = find(key, project.id);
+      const available = entry ? entry.state !== "failed" : file.read && keys.has(key);
+      return available ? [] : [file.id];
+    });
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
@@ -556,17 +566,23 @@ export function createLocalImport({
       return { matched: matched.length, left };
     },
 
+    resumeMissing,
+
     /** Reconcile reselected files and locally read extras with the same resume request. */
-    async resumeWithFiles(project: Project, chosen: File[], resume: (files: ResumeFiles) => Promise<Project>) {
+    async resumeWithFiles(
+      project: Project,
+      chosen: File[],
+      confirmedMissing: readonly string[],
+      resume: (files: ResumeFiles) => Promise<Project>,
+    ) {
       const waiting = project.files.filter(isUnsent);
       const previouslyRead = project.files.filter((file) => file.read && !file.readFailed && !file.missingOnResume);
       this.rechoose({ ...project, files: previouslyRead }, chosen);
-      const availableFileIds: string[] = [];
-      const missingFileIds: string[] = [];
-      for (const file of waiting) {
-        const entry = find(projectFileKey(file), project.id);
-        (entry && entry.state !== "failed" ? availableFileIds : missingFileIds).push(file.id);
+      const missingFileIds = resumeMissing(project, []);
+      if (missingFileIds.some((id) => !confirmedMissing.includes(id))) {
+        throw new Error("the files available to resume have changed");
       }
+      const availableFileIds = waiting.filter((file) => !missingFileIds.includes(file.id)).map((file) => file.id);
       const originalKeys = new Set(project.files.map(projectFileKey));
       const extras = chosen.filter((file) => !originalKeys.has(fileKey(file)));
       // Send even when no original is available here. An outstanding video
