@@ -59,9 +59,11 @@ photo_signals(object_id, derivation, model, values, created_at)
 
 `values` 是一段 JSON，缺的项是 null，不是 0（规格 D2）。分两部分算：
 
-- **在相册服务里算**，只用已存的图像向量，不需要 Worker：
-  - 重要性：线性小头，768 个权重加一个偏置，权重随 release 交付；
-  - 文档分（S3）和敏感画面的向量查询（S7 的第一路）：和文字查询向量的余弦，查询向量照 AI 聚合的做法缓存在 `query_vectors`。
+- **在相册服务里算**，只用已存的图像向量，不需要 Worker（[`memorysignals.go`](../../internal/photos/memorysignals.go)）：
+  - 重要性：线性小头，768 个权重加一个偏置；
+  - 文档分（S3）、美学分（S6）和敏感画面的向量查询（S7 的第一路）：和文字查询向量的最高余弦，查询向量照 AI 聚合的做法缓存在 `query_vectors`；
+  - 权重、短语和 S3、S7 的硬线由 [`memories_signals_export.py`](../../ai/eval/memories_signals_export.py) 从离线实验的定义导出，编进程序（[`internal/photos/memories`](../../internal/photos/memories/memories.go)）；两边的测试读同一份样例；
+  - 每小时的维护给还没有分数的向量补算，每次 10,000 张；向量模型换了就重算。
 - **在 Worker 里算**：新操作 `photo_signals`，输入物体检测已有的 1600 px 输入（同一原图对象的检测、人脸任务连续执行时共用一次渲染），返回：
   - 清晰度：拉普拉斯方差，以及 4×4 分块里最高的一块；
   - 曝光：平均亮度、过白和欠曝的占比；

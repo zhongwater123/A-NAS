@@ -3,6 +3,7 @@ package photos
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -125,4 +126,15 @@ func (s *Service) ForgetLocation(ctx context.Context, assetID string, missing bo
 		return s.removeObject(objectID)
 	}
 	return nil
+}
+
+// MemorySignals is what the Catalog holds of an asset's memory signals: the
+// model and the values' JSON, or ok false without a row.
+func (s *Service) MemorySignals(ctx context.Context, assetID string) (model, values string, ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT p.model, p."values" FROM photo_signals p JOIN assets a ON a.object_id = p.object_id
+WHERE a.id = ? AND p.derivation = ?`, assetID, s.memories.Version).Scan(&model, &values)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	return model, values, err == nil, err
 }

@@ -84,6 +84,11 @@ func (s *Service) embedQueryText(ctx context.Context, embedder Embedder, info Em
 			return false, err
 		}
 	}
+	if info.Model == s.memories.Model {
+		if _, err := s.memoryVectors(ctx); err != nil {
+			return false, err
+		}
+	}
 	return false, nil
 }
 
@@ -98,6 +103,9 @@ func (s *Service) queryTexts(model string) []string {
 	if model == s.textRoute.Model {
 		texts = append(texts, s.textRoute.Queries...)
 	}
+	if model == s.memories.Model {
+		texts = append(texts, s.memories.Texts()...)
+	}
 	return texts
 }
 
@@ -110,7 +118,10 @@ func (s *Service) queryTextsReady(model string) bool {
 	s.routeIndex.mu.Lock()
 	routeReady := model != s.textRoute.Model || s.routeIndex.vectors != nil
 	s.routeIndex.mu.Unlock()
-	return labelsReady && routeReady
+	s.memoryIndex.mu.Lock()
+	memoriesReady := model != s.memories.Model || s.memoryIndex.vectors != nil
+	s.memoryIndex.mu.Unlock()
+	return labelsReady && routeReady && memoriesReady
 }
 
 // clusterState is AIStatus.Clusters for the Worker's model, which is empty

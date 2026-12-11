@@ -529,6 +529,12 @@ func maintain(ctx context.Context, service *photos.Service, logger *slog.Logger)
 		} else if read > 0 {
 			logger.InfoContext(ctx, "photo locations read", "photos", read)
 		}
+		// The memories' scores of the photos indexed since the last round.
+		if scored, err := service.ScoreMemorySignals(ctx, photos.MemorySignalBatch); err != nil && ctx.Err() == nil {
+			logger.ErrorContext(ctx, "photo memory signals failed", "error", err)
+		} else if scored > 0 {
+			logger.InfoContext(ctx, "photo memory signals scored", "photos", scored)
+		}
 		// The montage center's analyses no grant has referred to for a week.
 		if removed, err := service.PruneMontageAnalysis(ctx); err != nil && ctx.Err() == nil {
 			logger.ErrorContext(ctx, "montage analysis pruning failed", "error", err)

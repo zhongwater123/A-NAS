@@ -679,6 +679,23 @@ ALTER TABLE objects DROP COLUMN location_read;
 ALTER TABLE objects DROP COLUMN longitude;
 ALTER TABLE objects DROP COLUMN latitude;
 `},
+	// 27: the memories' per-photo signals (docs/architecture/photo-memories.md#回忆信号),
+	// keyed by content object as embeddings are, so copies share them. values is
+	// JSON whose missing signals are null, never 0. derivation names the
+	// definitions (memories-signals/v1 for those scored from the image vector);
+	// a row of another model is scored again.
+	{Up: `
+CREATE TABLE photo_signals (
+    object_id TEXT NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
+    derivation TEXT NOT NULL,
+    model TEXT NOT NULL,
+    "values" TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (object_id, derivation)
+);
+`, Down: `
+DROP TABLE photo_signals;
+`},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had

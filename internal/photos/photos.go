@@ -23,6 +23,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/keylock"
 	"github.com/zhongwater123/A-NAS/internal/mediaplay"
 	"github.com/zhongwater123/A-NAS/internal/photos/labels"
+	"github.com/zhongwater123/A-NAS/internal/photos/memories"
 	"github.com/zhongwater123/A-NAS/internal/photos/objects"
 	"github.com/zhongwater123/A-NAS/internal/photos/textroute"
 )
@@ -235,6 +236,8 @@ type Options struct {
 	// TextRoute defaults to the built-in route that picks the photos whose
 	// text local AI reads.
 	TextRoute *textroute.Route
+	// Memories defaults to the built-in signals the memories score photos by.
+	Memories *memories.Signals
 	// People defaults to the built-in calibration of the face models.
 	People []PeopleCalibration
 	// Release names the product release, which ships the AI Worker too:
@@ -292,6 +295,10 @@ type Service struct {
 	// holds its queries' vectors (textrouting.go).
 	textRoute  textroute.Route
 	routeIndex routeIndex
+	// memories scores photos for the memories from their vectors, and
+	// memoryIndex holds its phrases' vectors (memorysignals.go).
+	memories    memories.Signals
+	memoryIndex memoryIndex
 	// objectCalibration says how search uses detections, and matcher finds
 	// the detector classes a query names.
 	objectCalibration objects.Calibration
@@ -396,6 +403,12 @@ func Open(root string, options Options) (*Service, error) {
 	if options.TextRoute != nil {
 		service.textRoute = *options.TextRoute
 	} else if service.textRoute, err = textroute.V1(); err != nil {
+		_ = service.Close()
+		return nil, err
+	}
+	if options.Memories != nil {
+		service.memories = *options.Memories
+	} else if service.memories, err = memories.V1(); err != nil {
 		_ = service.Close()
 		return nil, err
 	}

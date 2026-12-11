@@ -150,6 +150,8 @@ func TestStoredBoxesRoundTrip(t *testing.T) {
 // with migration 17's stored Down when it opens the Catalog; the statements
 // that undo older migrations by hand come after it.
 var undoMontageGrants = []string{
+	migrations[26].Down,
+	"DELETE FROM schema_downgrades WHERE version = 27",
 	migrations[25].Down,
 	"DELETE FROM schema_downgrades WHERE version = 26",
 	migrations[24].Down,
@@ -669,5 +671,34 @@ func TestLocationMigrationRoundTrips(t *testing.T) {
 	}
 	if unread["image/jpeg"] != 1 || unread["video/mp4"] != 0 {
 		t.Fatalf("after migrating again, unread = %v; want the photo only", unread)
+	}
+}
+
+// Step 27 adds the memories' signal table; its Down drops it and keeps the objects.
+func TestPhotoSignalsMigrationRoundTrips(t *testing.T) {
+	ctx := context.Background()
+	service, err := Open(filepath.Join(t.TempDir(), "photos"), Options{DisableCapacityReserve: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = service.Close() }()
+	if _, err := service.db.ExecContext(ctx, `INSERT INTO objects(id, size_bytes, media_type, created_at) VALUES('`+zeroObjectID+`', 1, 'image/jpeg', '');
+INSERT INTO photo_signals(object_id, derivation, model, "values", created_at) VALUES('`+zeroObjectID+`', 'memories-signals/v1', 'm', '{}', '')`); err != nil {
+		t.Fatal(err)
+	}
+	older := sqlitedb.Schema{Name: "the photo catalog", Steps: migrations[:26], WithoutDown: migrationsWithoutDown}
+	if err := sqlitedb.Migrate(ctx, service.db, older); err != nil {
+		t.Fatalf("the older build's migration: %v", err)
+	}
+	var tables, objects int
+	if err := service.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM sqlite_master WHERE name = 'photo_signals'),
+		(SELECT COUNT(*) FROM objects)`).Scan(&tables, &objects); err != nil || tables != 0 || objects != 1 {
+		t.Fatalf("after going back: %d tables, %d objects, %v", tables, objects, err)
+	}
+	if err := migrate(ctx, service.db); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_signals`).Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("after migrating again: %d rows, %v", tables, err)
 	}
 }
