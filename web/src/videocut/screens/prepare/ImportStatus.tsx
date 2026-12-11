@@ -9,7 +9,7 @@ import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
 import { useProjectFiles, useUpload } from "../../app/features";
 import { ACCEPT } from "../../lib/localRead";
-import { editable as isEditable } from "../../lib/pages";
+import { editable as isEditable, isUnsent, waitsForUploadSlot } from "../../lib/pages";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
 import styles from "./prepare.module.css";
@@ -35,9 +35,11 @@ export function ImportStatus({ work }: { work: Project }) {
   // generating when every one was given meanwhile; a file chosen again that
   // the list does not have is not its own.
   const interrupted = work.state === "upload_interrupted";
-  const unsent = work.files.filter((file) => file.selected && !file.readFailed && file.upload !== "done");
+  const unsent = work.files.filter(isUnsent);
   const sendable = unsent.filter((file) => files.entryOf(file)).length;
   const canGoOn = sendable > 0 || unsent.length === 0;
+  const uploadBlocked = waitsForUploadSlot(work);
+  const resumeOff = upload.resuming || uploadBlocked;
   const needsFiles = sendable < unsent.length;
   const goOn = upload.resume;
   const chooseToGoOn = () =>
@@ -83,15 +85,16 @@ export function ImportStatus({ work }: { work: Project }) {
         <p className={styles.statusLine}>
           <span className={styles.danger}>{needsFiles ? messages.uploadNeedsFiles : messages.uploadStopped}</span>
           {needsFiles && (
-            <button type="button" className={styles.link} onClick={chooseToGoOn} disabled={upload.resuming}>
+            <button type="button" className={styles.link} onClick={chooseToGoOn} disabled={resumeOff}>
               {messages.chooseFiles}
             </button>
           )}
           {canGoOn && (
-            <button type="button" className={styles.link} onClick={() => void goOn()} disabled={upload.resuming}>
+            <button type="button" className={styles.link} onClick={() => void goOn()} disabled={resumeOff}>
               {messages.resumeUpload}
             </button>
           )}
+          {uploadBlocked && <span className={styles.muted}>{messages.uploadBusy}</span>}
           {upload.state?.failure && (
             <span className={styles.muted}>{messages.uploadFailure(upload.state.failure)}</span>
           )}
