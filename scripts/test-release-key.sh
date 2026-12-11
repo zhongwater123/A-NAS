@@ -56,14 +56,15 @@ publish() { as "$1" "$apt_repository" publish "$work/$2" dev "$work/$1" "${@:3}"
 # accepts REPO KEYRING: apt in a fresh container, trusting the public key in
 # the file KEYRING for REPO alone, takes REPO's index.
 accepts() {
-  local out
+  local out status=0
   out=$(docker run --rm -v "$work/$1:/repo:ro" -v "$2:/keyring.pgp:ro" "$IMAGE" bash -c '
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
     install -D -m 0644 /keyring.pgp /etc/apt/keyrings/a-nas.pgp
     printf "Types: deb\nURIs: file:/repo\nSuites: dev\nComponents: main\nSigned-By: /etc/apt/keyrings/a-nas.pgp\n" \
       >/etc/apt/sources.list.d/a-nas.sources
-    apt-get -o APT::Sandbox::User=root update 2>&1' 2>&1)
-  echo "$out"
+    apt-get -o APT::Sandbox::User=root update 2>&1' 2>&1) || status=$?
+  printf '%s\n' "$out"
+  ((status == 0)) || return "$status"
   grep -q 'file:/repo dev InRelease' <<<"$out" && ! grep -qiE 'verification failed|NO_PUBKEY|not signed|revoked' <<<"$out"
 }
 # refuses REPO KEYRING: apt refuses REPO's index because its signing key is revoked.
@@ -145,7 +146,7 @@ check "it has every version" test "$(sed -n 's/^Version: //p' "$work/flat/Packag
 # from FLAT, trusting KEYRING, installs the keyring package at VERSION, the
 # newest there.
 installs_from() {
-  local out
+  local out status=0
   out=$(docker run --rm -v "$work/$1:/flat:ro" -v "$2:/keyring.pgp:ro" "$IMAGE" bash -c '
     set -e
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
@@ -156,8 +157,9 @@ installs_from() {
       >/etc/apt/sources.list.d/a-nas.sources
     apt-get -o APT::Sandbox::User=root update 2>&1
     apt-get -o APT::Sandbox::User=root install -y --no-install-recommends a-nas-archive-keyring 2>&1
-    dpkg-query -W -f "installed \${Version}\n" a-nas-archive-keyring' 2>&1)
-  echo "$out"
+    dpkg-query -W -f "installed \${Version}\n" a-nas-archive-keyring' 2>&1) || status=$?
+  printf '%s\n' "$out"
+  ((status == 0)) || return "$status"
   grep -qx "installed $3" <<<"$out"
 }
 check "apt installs from it over HTTP" installs_from flat "$work/keyring-4.pgp" 3
