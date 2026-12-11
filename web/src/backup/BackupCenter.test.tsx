@@ -200,6 +200,78 @@ describe("BackupCenter", () => {
     expect(await within(hero).findByRole("heading", { name: "共享空间还没有开启定时快照" })).toBeTruthy();
   });
 
+  it.each(["retry", "choose", "missing"] as const)(
+    "distinguishes an unreadable original folder from a missing one (%s)",
+    async (action) => {
+      const { sent, handlers } = restores(({ body }) => ({
+        id: "file:restored",
+        spaceId: personal.id,
+        ...(body.parentId && { parentId: body.parentId }),
+        name: body.name,
+        kind: "file",
+        sizeBytes: plan.sizeBytes,
+        modifiedAt: hoursAgo(0),
+      }));
+      const nested = { ...folder, id: "entry:archive", parentId: folder.id, name: "归档" };
+      const liveNested = { ...liveDocs, id: "file:archive", parentId: liveDocs.id, name: nested.name };
+      const storedPlan = action === "retry" ? { ...plan, parentId: nested.id } : plan;
+      serve({ entries: [liveDocs, liveNested], snapshotEntries: [folder, nested, storedPlan] });
+      let unavailable = action !== "missing";
+      server.use(
+        ...handlers,
+        http.get("/api/v1/spaces/{spaceId}/entries", ({ params, query, response }) => {
+          const parent = query.get("parentId") ?? "";
+          if (params.spaceId !== personal.id || parent !== (action === "retry" ? liveDocs.id : "")) return;
+          if (unavailable) return response(423).json(apiError("volume_unavailable", "File list unavailable"));
+          if (action === "missing") return response(200).json({ items: [] });
+        }),
+      );
+      const user = userEvent.setup();
+      render(<BackupCenter userId={owner} isAdmin />);
+      await user.click(
+        within(await screen.findByRole("navigation", { name: "备份中心导航" })).getByRole("button", { name: "快照" }),
+      );
+      const browser = await screen.findByRole("region", { name: `快照 ${nightly.name}` });
+      await user.click(await within(browser).findByRole("button", { name: "文档" }));
+      if (action === "retry") await user.click(await within(browser).findByRole("button", { name: "归档" }));
+      await user.click(await within(browser).findByRole("button", { name: "恢复 计划.docx" }));
+
+      const dialog = within(await screen.findByRole("dialog", { name: "恢复文件" }));
+      const submit = dialog.getByRole("button", { name: "恢复" });
+      if (action === "missing") {
+        expect(await dialog.findByText(/原文件夹“文档”已不在空间中/)).toBeTruthy();
+      } else {
+        await dialog.findByRole("alert");
+        expect(submit).toBeDisabled();
+        expect(dialog.queryByText("原位置")).toBeNull();
+        await user.click(submit);
+        expect(sent).toEqual([]);
+        unavailable = false;
+        if (action === "retry") {
+          await user.click(dialog.getByRole("button", { name: "重试查找" }));
+          expect(await dialog.findByText("原位置")).toBeTruthy();
+          expect(dialog.getByText("个人空间 / 文档 / 归档")).toBeTruthy();
+        } else {
+          await user.click(dialog.getByRole("button", { name: "选择位置" }));
+          const picker = dialog.getByRole("group", { name: "选择恢复位置" });
+          expect(submit).toBeDisabled();
+          await user.click(within(picker).getByRole("button", { name: "恢复到这里" }));
+          expect(dialog.queryByRole("alert")).toBeNull();
+        }
+      }
+      await user.click(submit);
+      await waitFor(() =>
+        expect(sent).toEqual([
+          {
+            snapshotId: nightly.id,
+            entryId: plan.id,
+            body: { parentId: action === "retry" ? liveNested.id : "", name: plan.name },
+          },
+        ]),
+      );
+    },
+  );
+
   it("restores a file to its original folder and offers another name when it is taken", async () => {
     const sent: Restore[] = [];
     serve();
