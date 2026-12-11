@@ -9,6 +9,7 @@
 import io
 import sys
 import urllib.request
+from pathlib import Path
 
 from PIL import Image
 
@@ -19,15 +20,20 @@ def to_bin(im: Image.Image) -> bytes:
     if im.size != (W, H):
         raise SystemExit(f"图的大小是 {im.size}，要 {W}×{H}")
     data = im.convert("1", dither=Image.Dither.NONE).tobytes()
-    assert len(data) == W * H // 8
+    if len(data) != W * H // 8:
+        raise SystemExit(f"转出来 {len(data)} 字节，要 {W * H // 8}")
     return data
 
 
 def main():
     src, out = sys.argv[1], sys.argv[2]
-    raw = urllib.request.urlopen(src, timeout=10).read() if src.startswith("http") else open(src, "rb").read()
+    if src.startswith(("http://", "https://")):
+        with urllib.request.urlopen(src, timeout=10) as response:  # noqa: S310 - only http(s), checked above
+            raw = response.read()
+    else:
+        raw = Path(src).read_bytes()
     data = to_bin(Image.open(io.BytesIO(raw)))
-    open(out, "wb").write(data)
+    Path(out).write_bytes(data)
     print(f"{out}: {len(data)} 字节")
 
 

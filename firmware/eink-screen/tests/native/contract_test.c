@@ -1,6 +1,6 @@
 /* 与 A-NAS 共用的设备接口样例（A-NAS 的 internal/eink/testdata/device/，那边的 README 说明每个文件）：
  * 固件拼的查询串和样例逐字节相同，NAS 的两种回答读得懂，整屏和底条的字节寻址对得上。
- * 用法：contract-tests <样例目录>；由 tools/test_network_native.py 在设了 ANAS_DIR 时编译运行。 */
+ * 用法：contract-tests <样例目录>；由 tools/test_network_native.py（make firmware-test）编译运行。 */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
