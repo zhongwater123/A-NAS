@@ -41,11 +41,11 @@
 
 ## 真实编解码器的测试
 
-6 个测试用真实的 FFmpeg 与 libheif 检查转码与抽帧、音频解码、HEIC、动态照片和几种视频编码：`internal/ffmpegworker` 的 `TestRealFFmpeg`、`TestRealFFmpegAudio`、`TestRealHEIF`，`internal/music` 的 `TestRealFFmpegDecodesThroughTheWorker`，`internal/photos` 的 `TestRealMotionPhotoCodecs`、`TestRealVideoCodecs`。样本都由测试自己生成。
+12 个测试用真实的 FFmpeg 与 libheif 检查转码与抽帧、音频解码、HEIC、动态照片、几种视频编码和剪辑用的操作：`internal/ffmpegworker` 的 `TestRealFFmpeg`、`TestRealFFmpegAudio`、`TestRealHEIF`，剪辑的取帧、渲染片段、合成成片与采样 `TestRealFFmpegFrames`、`TestRealFFmpegRangesJoin`、`TestRealFFmpegFilm`、`TestRealFFmpegPortraitFilm`、`TestRealFFmpegSparseSourcesSlowed`、`TestRealFFmpegSamples`（[#864](https://github.com/zhongwater123/A-NAS/issues/864)），`internal/music` 的 `TestRealFFmpegDecodesThroughTheWorker`，`internal/photos` 的 `TestRealMotionPhotoCodecs`、`TestRealVideoCodecs`。样本都由测试自己生成。
 
 普通 Go 测试按本机可用的工具运行。CI 的 `Project checks` 为软件包检查按需安装 FFmpeg，缺少 libheif 工具时相关用例仍会跳过。Debian 13 的编解码测试设置 `ANAS_CODECS_REQUIRED=1`，缺工具或生成不了样本会使作业失败（[`codectest`](../../internal/codectest/codectest.go)，[#425](https://github.com/zhongwater123/A-NAS/issues/425)）。
 
-CI 的系统测试作业用 [`scripts/codec-test.sh`](../../scripts/codec-test.sh) 运行它们：在作业中编译这三个包的测试程序，以普通用户在系统测试的 Debian 13 镜像中运行（编解码器与设备上的相同），并核对 6 个测试都出现在输出里且通过。本地有 Docker 与这个镜像时：
+CI 的系统测试作业用 [`scripts/codec-test.sh`](../../scripts/codec-test.sh) 运行它们：在作业中编译这三个包的测试程序，以普通用户在系统测试的 Debian 13 镜像中运行（编解码器与设备上的相同），并核对 12 个测试都出现在输出里且通过。本地有 Docker 与这个镜像时：
 
 ```bash
 scripts/build-system-test-image.sh && make codec-test
@@ -75,7 +75,7 @@ scripts/build-system-test-image.sh && make app-docker-test
 |---|---|---|
 | `internal/hostops/linux` 的 root 集成测试 | 构建标签 `rootintegration` | 系统测试作业，[`root-integration-test.sh`](../../scripts/root-integration-test.sh) |
 | `internal/sharefiles` 的 `TestBtrfsCaptureAtomicAndPublishedCopyIndependent`、`TestShareACLMatrix` | 要 root 与 Btrfs | 同上，[`btrfs.sh`](../../internal/sharefiles/testdata/btrfs.sh) 要求它们出现并通过 |
-| [真实编解码器的 6 个测试](#真实编解码器的测试) | 缺 FFmpeg 或 libheif 时跳过 | 系统测试作业，[`codec-test.sh`](../../scripts/codec-test.sh) 要求它们出现并通过 |
+| [真实编解码器的 12 个测试](#真实编解码器的测试) | 缺 FFmpeg 或 libheif 时跳过 | 系统测试作业，[`codec-test.sh`](../../scripts/codec-test.sh) 要求它们出现并通过 |
 | `internal/appstore/engine` 的 5 个真实 Docker 测试 | 构建标签 `dockerintegration` | 系统测试作业，[`app-docker-test.sh`](../../scripts/app-docker-test.sh) 要求它们出现并通过 |
 | `ai/tests` 中伙伴与桌面 MCP 服务器的 `SdkPathTests`、`test_worker.ScorerBundleTest` | 缺 MCP SDK 或 pydantic | `make ai-sdk-test`，缺 SDK 即失败 |
 | `internal/httpapi` 的 `TestTheProductServiceKeepsToTheContractForWhatAToolAsks` | 没有 `ANAS_CONTRACT_TOOL` 时跳过：直接 `go test`，以及 `make race-test` | `make test` 安装 Schemathesis 并设置它；工具装不上、或没有问到该问的操作即失败，见[服务端的契约测试](api-contract.md#服务端的契约测试) |
