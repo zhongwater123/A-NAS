@@ -150,6 +150,69 @@ describe("MusicPanel", () => {
     expect(progress.getAttribute("aria-valuenow")).toBe("20");
   });
 
+  it("clears only upcoming entries from a shuffled queue and preserves the current song and original order", async () => {
+    const [a, b, c] = library;
+    const d = track("file:queue-extra", { title: "待播的合成歌曲" });
+    const key = "a-nas.music.user:u1.player";
+    const queue = [b.id, a.id, b.id, c.id, d.id, a.id];
+    const original = [a.id, b.id, c.id, a.id, b.id, d.id];
+    localStorage.setItem(key, JSON.stringify({ queue, original, index: 2, shuffle: true, repeat: "one", position: 0 }));
+    server.use(...musicHandlers({ tracks: [...library, d] }));
+    const user = userEvent.setup();
+    render(<MusicPanel userId="user:u1" />);
+    const player = screen.getByRole("contentinfo", { name: "播放控制" });
+    expect(await within(player).findByText(b.title)).toBeTruthy();
+    await user.click(within(player).getByRole("button", { name: "播放队列" }));
+    const panel = await screen.findByRole("complementary", { name: "播放队列" });
+    expect(within(panel).getByRole("button", { name: `播放 ${d.title}` })).toBeTruthy();
+    const starts = [...played];
+
+    await user.click(within(panel).getByRole("button", { name: "清空接下来" }));
+    expect(within(panel).queryByText("接下来播放")).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "清空接下来" })).toBeNull();
+    expect(within(player).getByText(b.title)).toBeTruthy();
+    const expectedOriginal = [a.id, b.id, a.id, b.id];
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+      queue: [b.id, a.id, b.id],
+      original: expectedOriginal,
+      index: 2,
+      repeat: "one",
+      shuffle: true,
+    });
+
+    await user.click(within(player).getByRole("button", { name: "随机播放" }));
+    expect(within(player).getByText(b.title)).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+      queue: expectedOriginal,
+      index: 1,
+      repeat: "one",
+      shuffle: false,
+    });
+    expect(played).toEqual(starts);
+  });
+
+  it("clears an unshuffled queue with no current song without starting audio or creating an original order", async () => {
+    const key = "a-nas.music.user:u1.player";
+    localStorage.setItem(
+      key,
+      JSON.stringify({ queue: library.map(({ id }) => id), index: -1, shuffle: false, repeat: "off", position: 0 }),
+    );
+    server.use(...musicHandlers({ tracks: library }));
+    const user = userEvent.setup();
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText(library[0].title);
+    const player = screen.getByRole("contentinfo", { name: "播放控制" });
+    await user.click(within(player).getByRole("button", { name: "播放队列" }));
+    const panel = await screen.findByRole("complementary", { name: "播放队列" });
+    await user.click(within(panel).getByRole("button", { name: "清空接下来" }));
+    expect(within(panel).getByText("队列是空的")).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: "清空接下来" })).toBeNull();
+    const state = JSON.parse(localStorage.getItem(key)!);
+    expect(state).toMatchObject({ queue: [], index: -1, shuffle: false, repeat: "off" });
+    expect(state.original).toBeUndefined();
+    expect(played).toEqual([]);
+  });
+
   it("keeps favorites and shows them under 我的收藏", async () => {
     const favorites = musicFavorites();
     server.use(...musicHandlers({ tracks: library }), ...favorites.handlers);
