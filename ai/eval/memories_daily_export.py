@@ -92,7 +92,7 @@ def build():
                    for t in trips.library_trips(photos, index)]
     weights = dict(select.WEIGHTS)
     _scores, _keep, standing = pipeline.prepare(photos, weights, stacks, found_trips, rules["max_cos"],
-                                                rules["phash_bits"], rules["burst"])
+                                                rules["phash_bits"], rules["burst"], pipeline.sharpness_median(photos))
     start = pipeline.simulation_start(photos)
     summary, log = pipeline.run_user(photos, weights, stacks, start, 365, trips=found_trips, people_themes=True,
                                      **rules)

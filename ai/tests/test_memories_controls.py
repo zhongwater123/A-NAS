@@ -151,7 +151,7 @@ class CheckerTest(unittest.TestCase):
         stranger = Photo(key="x1", library="M", taken_at=ps[0].taken_at)
         by_key = {p.key: p for p in [*ps, stranger]}
         shown = {"app": [dict(story(ps), picks=["p1", "p2", "x1"])]}
-        bad = mc.audit(shown, by_key, "L", {"p2": "S3 png"})
+        bad = mc.left_out_check(shown, by_key, "L", {"p2": "S3 png"})
         self.assertEqual(bad, {("app", "S3 png"): 1, ("app", "other library"): 1})
 
 
@@ -180,6 +180,16 @@ class YearTest(unittest.TestCase):
         self.assertGreater(result["surfaces"].get("app", 0), 0)
         self.assertGreater(result["surfaces"].get("push", 0), 0)
         self.assertLessEqual(result["surfaces"].get("push", 0), 2 * 53)
+
+
+class AuditTest(unittest.TestCase):
+    def test_a_library_without_capture_times_is_listed_and_the_others_still_run(self):
+        dated = photos(10, year=2024)
+        undated = [Photo(key=f"q{i}", library="M", taken_at=None) for i in range(3)]
+        report = mc.audit({"L": dated, "M": undated}, dict(select.WEIGHTS), {}, {})
+        self.assertEqual(report["no_dates"], ["M"])
+        self.assertEqual(list(report["users"]), ["L"])
+        self.assertIn("violations", report["overall"])
 
 
 if __name__ == "__main__":

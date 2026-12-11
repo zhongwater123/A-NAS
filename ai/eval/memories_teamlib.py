@@ -19,6 +19,7 @@ frames, which differ a little, mostly stay.
 
 import argparse
 import csv
+import math
 import os
 import re
 from collections import Counter
@@ -106,12 +107,16 @@ def gps_time(path):
     stamp, clock = gps.get(29), gps.get(7)
     if not stamp or not clock:
         return None
+    # A phone without a fix often writes 0/0, which Pillow reads as NaN or as a division
+    # by zero: either is no time, not a reason to stop the fill.
     try:
         day = datetime.strptime(str(stamp).strip(), "%Y:%m:%d")
         hours, minutes, seconds = (float(part) for part in clock)
-    except (ValueError, TypeError):
+        if not all(math.isfinite(part) for part in (hours, minutes, seconds)):
+            return None
+        return (day + timedelta(hours=hours, minutes=minutes, seconds=seconds)).replace(tzinfo=UTC)
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError):
         return None
-    return (day + timedelta(hours=hours, minutes=minutes, seconds=seconds)).replace(tzinfo=UTC)
 
 
 def name_time(name):

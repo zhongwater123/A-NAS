@@ -17,13 +17,18 @@ where the person lives (overnight or a day trip), and if so, are the photos
 the right ones. camroll is public Flickr data; no private photo is shown.
 The answer key (which rule, which library) goes to a separate file.
 
+Each trip has a stable id (a hash of its library, kind and span), and the page,
+its browser storage, its export and the key carry the sample's id (a hash of
+the trips it shows, in order). A page regenerated with another sample therefore
+starts blank, and --score refuses answers exported from another sample.
+
 With --score, the answers a reviewer exported are scored against the key: per
 stratum, the share judged a trip with its one-sided 95% Wilson lower bound,
 the share of those whose photos were right, and the precision of v3 trips
 weighted by how many trips each stratum holds.
 
     python -m eval.memories_trips_review --out /datasets/labels/r5v3 [--new 30 --both 15]
-    python -m eval.memories_trips_review --out /datasets/labels/r5v3 --score r5v3-review.json
+    python -m eval.memories_trips_review --out /datasets/labels/r5v3 --score r5v3-review-<sample>.json
 """
 
 import argparse
@@ -58,6 +63,41 @@ def strata(old, new):
 
 def ranked(items, salt):
     return sorted(items, key=lambda item: hashlib.sha256(f"{salt}:{item[1]}:{item[2]['start']}".encode()).hexdigest())
+
+
+def trip_id(library, record):
+    """The same trip gets the same id in every sample: T01 is only its place on one page."""
+    text = f"{library}|{record.get('kind', 'trip')}|{record['start'].isoformat()}|{record['end'].isoformat()}"
+    return "t" + hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def sample_key(picks):
+    """The key of one sample: its id (from the trips shown, in order) and, per trip id, what the page
+    showed it as (T01, ...) with the stratum, library and span scoring needs."""
+    items = {}
+    for n, (stratum, library, record) in enumerate(picks, 1):
+        if trip_id(library, record) in items:
+            raise ValueError(f"two trips of one sample share an id: {library} {record['start']}")
+        items[trip_id(library, record)] = {
+            "label": f"T{n:02d}", "stratum": stratum, "library": library, "kind": record.get("kind", "trip"),
+            "start": record["start"].isoformat(), "end": record["end"].isoformat(),
+            "photos": len(record["photos"]), "days": record["days"]}
+    sample = hashlib.sha256(json.dumps(list(items)).encode()).hexdigest()[:12]
+    return {"sample": sample, "items": items}
+
+
+def checked_answers(key, exported):
+    """The answers of an export when they belong to this key's sample; anything else is refused."""
+    if not key.get("sample"):
+        raise SystemExit("key.json has no sample id: regenerate the page, answers cannot be bound to it")
+    if exported.get("sample") != key["sample"]:
+        raise SystemExit(f"these answers are for sample {exported.get('sample')!r}, the key is sample "
+                         f"{key['sample']!r}: score them against their own key")
+    answers = exported.get("answers") or {}
+    unknown = sorted(set(answers) - set(key["items"]))
+    if unknown:
+        raise SystemExit(f"{len(unknown)} answered trips are not in sample {key['sample']}: {', '.join(unknown[:5])}")
+    return answers
 
 
 def place_name(photo, index, destinations):
@@ -107,14 +147,14 @@ button.o{{font:inherit;padding:3px 10px;border:1px solid #bbb;background:#fafafa
 button.o.on{{background:#2a6fd6;color:#fff;border-color:#2a6fd6}}
 input.note{{flex:1;min-width:12em;font:inherit;padding:3px 6px}}
 </style></head><body>
-<header><b>行程评审 · camroll（公开数据）</b> · 共 {count} 段 · <span id="done"></span>
+<header><b>行程评审 · camroll（公开数据）</b> · 样本 {sample_text} · 共 {count} 段 · <span id="done"></span>
 <button id="export">导出 JSON</button><br>
 每段是系统认为的一次“出门”。看照片和每天的地点，回答两个问题。灰色的是前后的照片，供判断起止。
 “常拍的地方”是这个人所有照片里按拍照天数最多的几个地点，帮你猜他住哪。<br>
 <b>是不是一次出门</b>：离开平时住的地方去别处（旅行、走亲戚、出差、一日游都算）；在住处附近的日常活动不算。拿不准选“说不准”。</header>
 {body}
 <script>
-const KEY = "r5v3-review", IDS = {ids};
+const SAMPLE = {sample}, KEY = "r5v3-review-" + SAMPLE, IDS = {ids};
 let answers = JSON.parse(localStorage.getItem(KEY) || "{{}}");
 function save() {{ localStorage.setItem(KEY, JSON.stringify(answers)); paint(); }}
 function paint() {{
@@ -137,8 +177,8 @@ document.querySelectorAll("input.note").forEach(i => i.addEventListener("input",
 }}));
 document.getElementById("export").addEventListener("click", () => {{
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([JSON.stringify({{answers}}, null, 1)], {{type: "application/json"}}));
-  a.download = "r5v3-review.json"; a.click();
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({{sample: SAMPLE, answers}}, null, 1)], {{type: "application/json"}}));
+  a.download = "r5v3-review-" + SAMPLE + ".json"; a.click();
 }});
 paint();
 </script></body></html>"""
@@ -148,6 +188,11 @@ QUESTIONS = (
     ("span", "如果是：照片范围对吗", (("right", "对"), ("extra", "多了别的日子的照片"), ("missing", "灰色里有该算进来的"),
                               ("unsure", "说不准"))),
 )
+
+
+def page(key, body):
+    return PAGE.format(count=len(key["items"]), body=body, ids=json.dumps(list(key["items"])),
+                       sample=json.dumps(key["sample"]), sample_text=html.escape(key["sample"]))
 
 
 def score(key, answers):
@@ -183,8 +228,8 @@ def main():
         with open(os.path.join(args.out, "key.json"), encoding="utf-8") as file:
             key = json.load(file)
         with open(args.score, encoding="utf-8") as file:
-            answers = json.load(file)["answers"]
-        report = score(key, answers)
+            answers = checked_answers(key, json.load(file))
+        report = {"sample": key["sample"], **score(key, answers)}
         with open(os.path.join(args.out, "score.json"), "w", encoding="utf-8") as file:
             json.dump(report, file, ensure_ascii=False, indent=1)
         print(json.dumps(report, ensure_ascii=False, indent=1))
@@ -208,9 +253,11 @@ def main():
     for library in by_library:
         for name, _taken in memories_label.read_stream(datasets.ROOT, library):
             files[f"camroll:{library}/{os.path.splitext(name)[0]}"] = (library, name)
-    key, parts, usual = {}, [], {}
-    for n, (stratum, library, record) in enumerate(picks, 1):
-        item = f"T{n:02d}"
+    key = sample_key(picks)
+    parts, usual = [], {}
+    for _stratum, library, record in picks:
+        item = trip_id(library, record)
+        label = key["items"][item]["label"]
         members = by_library[library]
         timeline = sorted((p for p in members if p.taken_at is not None), key=lambda p: (p.taken_at, p.key))
         inside = set(record["photos"])
@@ -220,9 +267,6 @@ def main():
         if len(shown) > MAX_SHOWN:
             step = len(shown) / MAX_SHOWN
             shown = [shown[int(i * step)] for i in range(MAX_SHOWN)]
-        key[item] = {"stratum": stratum, "library": library, "kind": record.get("kind", "trip"),
-                     "start": record["start"].isoformat(), "end": record["end"].isoformat(),
-                     "photos": len(record["photos"]), "days": record["days"]}
 
         def img(photo):
             library_name = files.get(photo.key)
@@ -266,16 +310,16 @@ def main():
                 f'<button class="o" data-q="{q}" data-v="{v}">{text}</button>' for v, text in options) + "</div>"
             for q, label, options in QUESTIONS)
         span = f'{record["start"]:%Y-%m-%d} 至 {record["end"]:%Y-%m-%d}，{record["days"]} 天，{len(record["photos"])} 张'
-        parts.append(f'<div class="item" data-id="{item}"><h2>{item} · {span}</h2>'
+        parts.append(f'<div class="item" data-id="{item}"><h2>{label} · {span}</h2>'
                      f'<div class="usual">常拍的地方：{html.escape(usual[library]) or "（无定位）"}</div>{ctx_before}{"".join(day_parts)}'
                      f'{ctx_after}{questions}<div class="q"><b>备注（可不填）</b><input class="note"></div></div>')
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "trips.html"), "w", encoding="utf-8") as file:
-        file.write(PAGE.format(count=len(picks), body="\n".join(parts), ids=json.dumps(list(key))))
+        file.write(page(key, "\n".join(parts)))
     with open(os.path.join(args.out, "key.json"), "w", encoding="utf-8") as file:
-        json.dump({"items": key, "available": collections.Counter(f[0] for f in found)}, file,
-                  ensure_ascii=False, indent=1)
-    print(json.dumps({"items": len(picks), "by_stratum": collections.Counter(v["stratum"] for v in key.values()),
+        json.dump({**key, "available": collections.Counter(f[0] for f in found)}, file, ensure_ascii=False, indent=1)
+    print(json.dumps({"sample": key["sample"], "items": len(picks),
+                      "by_stratum": collections.Counter(v["stratum"] for v in key["items"].values()),
                       "available": collections.Counter(f[0] for f in found)}, ensure_ascii=False))
 
 

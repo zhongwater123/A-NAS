@@ -113,5 +113,78 @@ class CamrollTest(unittest.TestCase):
         self.assertEqual(data.load_npz(os.path.join(self.base, "missing.npz")), {})
 
 
+class PhotoFilesTest(unittest.TestCase):
+    def test_reads_every_set_by_key(self):
+        base = tempfile.mkdtemp()
+        user = os.path.join(base, data.CAMROLL, "123_N01")
+        os.makedirs(user)
+        with zipfile.ZipFile(os.path.join(user, "images.zip"), "w") as archive:
+            archive.writestr("images/111.jpg", b"camroll")
+        for folder, name, body in ((("teamlib", "P1", "旅行"), "a.jpg", b"teamlib"),
+                                   (("photobench", "raw", "album1"), "IMG_1.JPG", b"photobench"),
+                                   ((data.CUFED, "images", "0_7"), "42.png", b"cufed")):
+            os.makedirs(os.path.join(base, *folder))
+            with open(os.path.join(base, *folder, name), "wb") as file:
+                file.write(body)
+        with data.PhotoFiles(base) as files:
+            self.assertEqual(files.read("camroll:123_N01/111"), b"camroll")
+            self.assertEqual(files.read("teamlib:P1/旅行/a.jpg"), b"teamlib")
+            self.assertEqual(files.read("photobench:album1/IMG_1.JPG"), b"photobench")
+            self.assertEqual(files.read("cufed:0_7/42"), b"cufed")
+            with self.assertRaises(KeyError):
+                files.read("camroll:123_N01/999")
+            with self.assertRaises(FileNotFoundError):
+                files.read("teamlib:P1/b.jpg")
+            with self.assertRaises(KeyError):
+                files.read("other:x/y")
+
+
+class EmbedTest(unittest.TestCase):
+    def test_a_picture_pillow_cannot_open_is_skipped_and_the_rest_saved(self):
+        """A cut JPEG used to stop embed with UnidentifiedImageError before any vector was saved."""
+        import sys
+        import types
+        from unittest import mock
+
+        import eval as eval_package
+
+        base = tempfile.mkdtemp()
+        folder = os.path.join(base, data.CUFED, "images", "0_7")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "1.jpg"), "wb") as file:
+            file.write(jpeg())
+        with open(os.path.join(folder, "2.jpg"), "wb") as file:
+            file.write(jpeg()[:20])  # cut inside the header: Pillow cannot identify it
+
+        class InvalidInput(Exception):
+            pass
+
+        class Provider:
+            model = "fake"
+
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def embed_image(self, _data):
+                return [1.0, 0.0]
+
+            def embed_query(self, _text):
+                return [0.0, 1.0]
+
+            def close(self):
+                pass
+
+        providers = types.SimpleNamespace(MediaPipeProvider=Provider, InvalidInput=InvalidInput)
+        embedding = types.SimpleNamespace(MANIFEST=None, render=lambda image, edge: b"thumb")
+        package = types.ModuleType("anas_ai")
+        package.providers = providers
+        with mock.patch.dict(sys.modules, {"anas_ai": package, "anas_ai.providers": providers,
+                                           "eval.embed": embedding}), \
+                mock.patch.object(eval_package, "embed", embedding, create=True):
+            data.embed("model", base=base, sets=("cufed",), weight_cache=os.path.join(base, "w"))
+        vectors = data.cached_vectors(data.cache_dir("fake", 512, base), "cufed")
+        self.assertEqual(sorted(vectors), ["cufed:0_7/1"])
+
+
 if __name__ == "__main__":
     unittest.main()

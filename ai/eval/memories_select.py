@@ -21,6 +21,8 @@ import math
 
 import numpy as np
 
+# V1's 6-20 picks: one definition, the importance head's evaluation and the picking here.
+from eval.importance_head import MAX_PICKS, MIN_PICKS, pick_count
 from eval.memories_types import Photo
 
 # K1 weights (the user, 2026-11-16, from stage 3 on CUFED and AlbumBench): the
@@ -59,7 +61,6 @@ LAMBDA = 0.7
 # 100 owner-rated stories nobody marked (12 at 10 s / 0.93): it drops a photo there.
 BURST_SECONDS = 15
 BURST_COS = 0.91
-MIN_PICKS, MAX_PICKS = 6, 20
 
 
 def percentiles(values):
@@ -158,10 +159,6 @@ def rarity(vectors, k=10):
     k = min(k, n - 1)
     nearest = -np.sort(-similarity, axis=1)[:, :k]
     return (1 - nearest.mean(axis=1)).tolist()
-
-
-def pick_count(candidates):
-    return max(MIN_PICKS, min(MAX_PICKS, round(2 * math.sqrt(candidates))))
 
 
 def time_buckets(photos, buckets):
@@ -313,5 +310,5 @@ def album_photos(rows):
     return photos, [float(score) for _url, _name, score in rows]
 
 
-__all__ = ["WEIGHTS", "album_photos", "baseline_even", "baseline_random", "cover", "mmr", "ndcg", "people_score",
+__all__ = ["MAX_PICKS", "MIN_PICKS", "WEIGHTS", "album_photos", "baseline_even", "baseline_random", "cover", "mmr", "ndcg", "people_score",
            "percentiles", "photo_scores", "pick", "pick_count", "time_buckets"]

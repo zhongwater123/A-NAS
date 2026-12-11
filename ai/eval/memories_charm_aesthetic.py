@@ -5,8 +5,9 @@ tokenizer that keeps aspect ratio and some high-resolution patches
 (github.com/FBehrad/Charm, weights on Hugging Face FatemehBehrad/Charm,
 Apache-2.0). Its checkpoints pickle the whole model, so they load only with
 weights_only=False, which runs whatever classes the pickle names: `check`
-lists those classes first with torch's own scanner and refuses anything
-outside torch, transformers, numpy, collections and Charm's own model.
+lists those classes first with torch's own scanner and refuses any name not
+on SAFE_GLOBALS, matched whole: a package prefix would also let through what
+can run code (builtins.setattr beside builtins.set, numpy's runstring).
 
 The heads compared: PARA, AADB and TAD66K (aesthetics) and SPAQ (smartphone
 photo quality). Each head has its own token budget, so each tokenizes the
@@ -27,17 +28,29 @@ import os
 import time
 
 HEADS = {"para": "para_charm.pth", "aadb": "aadb_charm.pth", "tad66k": "tad66k_charm.pth", "spaq": "spaq_charm.pth"}
+# Every name the four published checkpoints (para, aadb, tad66k, spaq) give torch's
+# scanner, read 2026-12-11; the scanner leaves out what weights_only already allows.
 # ml_collections' ConfigDict holds the model's settings; Charm pickles it with the model.
-SAFE_PREFIXES = ("torch.", "transformers.", "numpy.", "collections.", "ml_collections.config_dict.", "model.",
-                 "Charm_tokenizer.", "builtins.set", "_codecs.encode")
+SAFE_GLOBALS = frozenset({
+    "ml_collections.config_dict.config_dict.ConfigDict",
+    "model.MlpHead", "model.Model", "model.PatchEmbeddings", "model.Transformer",
+    "torch._C._nn.gelu",
+    "torch.nn.modules.activation.ReLU", "torch.nn.modules.activation.Sigmoid",
+    "torch.nn.modules.activation.Softmax", "torch.nn.modules.container.ModuleList",
+    "torch.nn.modules.conv.Conv2d", "torch.nn.modules.dropout.Dropout", "torch.nn.modules.linear.Identity",
+    "torch.nn.modules.linear.Linear", "torch.nn.modules.normalization.LayerNorm",
+    "transformers.activations.GELUActivation",
+    "transformers.models.dinov2.configuration_dinov2.Dinov2Config",
+    *(f"transformers.models.dinov2.modeling_dinov2.Dinov2{name}"
+      for name in ("Attention", "Encoder", "Layer", "LayerScale", "MLP", "SelfAttention", "SelfOutput")),
+})
 
 
 def check(path):
-    """Classes the checkpoint's pickle names that are not on the safe list."""
+    """Names the checkpoint's pickle uses that are not on the safe list, matched whole."""
     import torch
 
-    return [name for name in torch.serialization.get_unsafe_globals_in_checkpoint(path)
-            if not name.startswith(SAFE_PREFIXES)]
+    return [name for name in torch.serialization.get_unsafe_globals_in_checkpoint(path) if name not in SAFE_GLOBALS]
 
 
 def load(weights, name):

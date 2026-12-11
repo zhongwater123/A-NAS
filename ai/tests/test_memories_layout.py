@@ -70,5 +70,56 @@ class BurstLineTest(unittest.TestCase):
         self.assertEqual(select.pick(photos, scores, count=4, max_cos=0.95, burst=burst), [0, 2, 3])
 
 
+class CommandTest(unittest.TestCase):
+    """The pHash command runs on this layer's own modules (the reader is memories_data.PhotoFiles)."""
+
+    def test_help_runs(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        with mock.patch("sys.argv", ["memories_layout", "--help"]), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaises(SystemExit) as stop:
+            layout.main()
+        self.assertEqual(stop.exception.code, 0)
+
+    def test_hashes_a_picture_and_skips_a_missing_and_an_unreadable_one(self):
+        import contextlib
+        import io
+        import json
+        import os
+        import tempfile
+        from unittest import mock
+
+        from eval import memories_data
+
+        base = tempfile.mkdtemp()
+        folder = os.path.join(base, "teamlib", "P1")
+        os.makedirs(folder)
+        picture = io.BytesIO()
+        scene().save(picture, format="JPEG", quality=95)
+        with open(os.path.join(folder, "a.jpg"), "wb") as file:
+            file.write(picture.getvalue())
+        with open(os.path.join(folder, "bad.jpg"), "wb") as file:
+            file.write(picture.getvalue()[:20])
+        keys = ["teamlib:P1/a.jpg", "teamlib:P1/bad.jpg", "teamlib:P1/gone.jpg"]
+        out = os.path.join(base, "phash.json")
+        with memories_data.PhotoFiles(base) as files, contextlib.redirect_stdout(io.StringIO()):
+            found = {}
+            self.assertEqual(layout.hash_keys(keys, files, found), (1, 1))
+        self.assertEqual(list(found), ["teamlib:P1/a.jpg"])
+        self.assertLessEqual(layout.distance(int(found["teamlib:P1/a.jpg"], 16), layout.phash(scene())), 2)
+        # The command end to end: a signal table with these keys, the hashes written to --out.
+        table = os.path.join(base, "signals.csv")
+        with open(table, "w", encoding="utf-8") as file:
+            file.write("key,library\n" + "".join(f"{k},P1\n" for k in keys))
+        argv = ["memories_layout", "--signals", table, "--out", out]
+        with mock.patch("sys.argv", argv), mock.patch.object(layout.datasets, "ROOT", base), \
+                contextlib.redirect_stdout(io.StringIO()):
+            layout.main()
+        with open(out, encoding="utf-8") as file:
+            self.assertEqual(json.load(file), found)
+
+
 if __name__ == "__main__":
     unittest.main()

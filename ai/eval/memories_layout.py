@@ -25,7 +25,7 @@ import os
 import numpy as np
 from PIL import Image, ImageOps
 
-from eval import datasets, memories_signals as signals
+from eval import datasets, memories_data, memories_signals as signals
 
 BITS = 63
 PHASH_BITS = 16  # at most this many differing bits: a near copy (similarity 0.746 on S2's line)
@@ -59,31 +59,55 @@ def read_image(files, key):
         return ImageOps.exif_transpose(opened).convert("RGB")
 
 
+SAVE_EVERY = 1000
+
+
+def save(found, path):
+    """Writes the table through a temporary file, so a stop mid-write keeps the last one."""
+    partial = path + ".partial"
+    with open(partial, "w", encoding="utf-8") as file:
+        json.dump(found, file)
+    os.replace(partial, path)
+
+
+def hash_keys(keys, files, found, path=None):
+    """Adds the hash of every key not yet in `found`; returns (photos not there, photos
+    Pillow cannot read). A picture that cannot be read (a HEIC without its plugin, a cut
+    JPEG) is counted and skipped; with `path`, the table is saved every SAVE_EVERY
+    new hashes, so a stop loses at most that many."""
+    missing, unreadable, added = 0, 0, 0
+    for n, key in enumerate(sorted(keys)):
+        if key in found:
+            continue
+        try:
+            found[key] = f"{phash(read_image(files, key)):016x}"
+            added += 1
+        except (FileNotFoundError, KeyError):
+            missing += 1
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+            unreadable += 1
+            print(f"  unreadable {key}: {error}", flush=True)
+        if path and added and added % SAVE_EVERY == 0:
+            save(found, path)
+        if n % 1000 == 0:
+            print(n, flush=True)
+    return missing, unreadable
+
+
 def main():
-    from eval.memories_review import PhotoFiles
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--signals", required=True, help="the set's signal table (its keys are hashed)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     table = signals.read_table(args.signals)
-    found, missing = {}, 0
+    found = {}
     if os.path.exists(args.out):
         with open(args.out, encoding="utf-8") as file:
             found = json.load(file)
-    files = PhotoFiles(datasets.ROOT)
-    for n, key in enumerate(sorted(table)):
-        if key in found:
-            continue
-        try:
-            found[key] = f"{phash(read_image(files, key)):016x}"
-        except (FileNotFoundError, KeyError):
-            missing += 1
-        if n % 1000 == 0:
-            print(n, flush=True)
-    files.close()
-    with open(args.out, "w", encoding="utf-8") as file:
-        json.dump(found, file)
-    print(f"{len(found)} hashed, {missing} without an image -> {args.out}")
+    with memories_data.PhotoFiles(datasets.ROOT) as files:
+        missing, unreadable = hash_keys(table, files, found, args.out)
+    save(found, args.out)
+    print(f"{len(found)} hashed, {missing} without an image, {unreadable} unreadable -> {args.out}")
 
 
 if __name__ == "__main__":

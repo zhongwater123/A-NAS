@@ -110,5 +110,34 @@ class PersonAndThemeTest(unittest.TestCase):
         self.assertEqual(recall.theme_stories(photos[:9], date(2026, 1, 1)), [])
 
 
+class OnThisDayIndexTest(unittest.TestCase):
+    def test_the_index_gives_every_day_what_the_scan_gives(self):
+        import random
+
+        rng = random.Random(7)  # noqa: S311  made-up capture times, not a secret
+        start = datetime(2019, 1, 1)
+        photos = [Photo(f"u/{i}", "u", start + timedelta(minutes=rng.randrange(6 * 366 * 24 * 60)))
+                  for i in range(3000)]
+        photos += [Photo("u/leap", "u", datetime(2020, 2, 29, 12)), Photo("u/night", "u", datetime(2021, 3, 1, 3)),
+                   Photo("u/none", "u", None)]
+        index = recall.on_this_day_index(photos)
+        for offset in range(366):
+            today = date(2025, 1, 1) + timedelta(days=offset)
+            slow = recall.on_this_day(photos, today)
+            years = {}
+            for photo in recall.timed(photos):
+                day = recall.story_day(photo.taken_at)
+                if day.year < today.year and recall.month_day(day) == recall.month_day(today):
+                    years.setdefault(day.year, []).append(photo)
+            self.assertEqual(recall.on_this_day(photos, today, index), years)
+            self.assertEqual(slow, years)
+            self.assertEqual(list(years), sorted(years))
+        # 29 February is read on the 28th; 03:00 on 1 March belongs to the day before.
+        self.assertIn("u/leap", [p.key for p in recall.on_this_day(photos, date(2025, 2, 28), index)[2020]])
+        self.assertIn("u/night", [p.key for p in recall.on_this_day(photos, date(2025, 2, 28), index)[2021]])
+        # Only years before today's.
+        self.assertNotIn(2025, recall.on_this_day(photos, date(2025, 6, 1), index))
+
+
 if __name__ == "__main__":
     unittest.main()

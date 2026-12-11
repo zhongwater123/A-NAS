@@ -1,6 +1,8 @@
 """Stage 5's judging page: blind order and the scores read back."""
 
+import tempfile
 import unittest
+from unittest import mock
 
 try:
     import numpy  # noqa: F401
@@ -111,6 +113,26 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(result["truth"]["captioned:model"]["judged"], 4)
         self.assertEqual(result["why"], {"captioned:model": {"relation": 2, "time": 1, "unexplained": 1}})
         self.assertEqual(result["notes"], {"captioned:model": [{"key": "u|k0", "note": "第二句"}]})
+
+    def test_a_run_of_the_structured_version_alone_opens_on_the_page(self):
+        # memories_generate --variants structured: rows hold no captioned version (KeyError before).
+        card = "类型：event\n照片：共 8 张\n- p1；5 月 3 日上午；白鹭\n- p2；5 月 3 日上午；白鹭"
+        alone = {"key": "k", "user": "u", "kind": "event", "template_title": "模板", "template_subtitle": "",
+                 "key_photos": ["camroll:u/1", "camroll:u/2"],
+                 "structured": {"title": "不加描述", "subtitle": "", "segments": [], "source": "model", "card": card}}
+        captions = {"camroll:u/1": {"caption": "孩子放风筝"}}  # captions of another run: not on this card
+        self.assertEqual(judge.recover_key_photos(alone, captions), ["camroll:u/1", "camroll:u/2"])
+        self.assertEqual(judge.photo_count(alone), 8)
+        self.assertEqual(judge.card_facts(alone), ["类型：event", "照片：共 8 张"])
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(judge, "thumbnails", return_value={}):
+            for truth_only in (True, False):
+                path, count = judge.write_page([alone], captions, out, truth_only=truth_only)
+                self.assertEqual(count, 1)
+                with open(path, encoding="utf-8") as file:
+                    page = file.read()
+                self.assertIn("不加描述", page)
+        self.assertEqual(judge.score([alone], [{"key": "u|k", "order": ["structured"], "answers": {"truth": {"甲": "true"}}}])
+                         ["truth"], {"structured:model": {"true": 1, "judged": 1, "lower": judge.wilson_lower(1, 1)}})
 
     def test_a_page_of_one_version_scores(self):
         results = [{k: v for k, v in row("k1").items() if k != "structured"}]

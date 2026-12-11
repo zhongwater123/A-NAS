@@ -542,11 +542,31 @@ func argmax(values []float64) int {
 	return best
 }
 
+// SharpnessMedian is K5's sharpness line (memories_pipeline.sharpness_median):
+// the median sharpness over the photos that have one, nil when none has.
+func SharpnessMedian(photos []*Photo) *float64 {
+	var values []float64
+	for _, p := range photos {
+		if p.Sharpness != nil && !math.IsNaN(*p.Sharpness) && !math.IsInf(*p.Sharpness, 0) {
+			values = append(values, *p.Sharpness)
+		}
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	slices.Sort(values)
+	mid := len(values) / 2
+	if len(values)%2 == 1 {
+		return new(values[mid])
+	}
+	return new((values[mid-1] + values[mid]) / 2)
+}
+
 // Cover is K5 without a sharpness median, as the daily pass calls it
 // (memories_select.cover): the best-scoring pick with nobody's eyes closed,
 // an aspect ratio between 1:2 and 2:1 and, with a protagonist, that person's
 // face at least 64 px wide; else the best pick.
-func Cover(photos []*Photo, scores []float64, picks []int, protagonist string) int {
+func Cover(photos []*Photo, scores []float64, picks []int, protagonist string, medianSharpness *float64) int {
 	ranked := slices.Clone(picks)
 	sort.SliceStable(ranked, func(a, b int) bool { return scores[ranked[a]] > scores[ranked[b]] })
 	for _, i := range ranked {
@@ -556,6 +576,9 @@ func Cover(photos []*Photo, scores []float64, picks []int, protagonist string) i
 			return !f.Hidden && f.Blink != nil && *f.Blink >= Blink
 		})
 		if blinked {
+			continue
+		}
+		if medianSharpness != nil && p.Sharpness != nil && *p.Sharpness < *medianSharpness {
 			continue
 		}
 		if p.Width != 0 && p.Height != 0 {

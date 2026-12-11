@@ -101,15 +101,24 @@ def month_day(day):
     return (2, 28) if (day.month, day.day) == (2, 29) else (day.month, day.day)
 
 
-def on_this_day(photos, today):
-    """R2: {year: photos} for past years whose (month, day) is today's, by story day."""
-    target = month_day(today if not isinstance(today, datetime) else today.date())
-    years = {}
+def on_this_day_index(photos):
+    """{(month, day): {year: photos}} of every dated photo, by story day (R2's 04:00
+    day start, 29 February under 28 February), years ascending and photos in
+    capture order: on_this_day reads a day from it without sorting the library again."""
+    index = {}
     for photo in timed(photos):
         day = story_day(photo.taken_at)
-        if day.year < today.year and month_day(day) == target:
-            years.setdefault(day.year, []).append(photo)
-    return years
+        index.setdefault(month_day(day), {}).setdefault(day.year, []).append(photo)
+    return index
+
+
+def on_this_day(photos, today, index=None):
+    """R2: {year: photos} for past years whose (month, day) is today's, by story day.
+    `index` is on_this_day_index(photos), for a caller that asks about many days."""
+    target = month_day(today if not isinstance(today, datetime) else today.date())
+    if index is None:
+        index = on_this_day_index(photos)
+    return {year: list(members) for year, members in index.get(target, {}).items() if year < today.year}
 
 
 def on_this_day_key(day, year):

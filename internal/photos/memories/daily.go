@@ -71,6 +71,8 @@ type Prepared struct {
 	opts     Options
 	load     VectorLoader
 	err      error
+	// median is K5's sharpness line, the library's median (SharpnessMedian).
+	median *float64
 }
 
 // VectorLoader fills in the vectors of photos whose Vector is nil (a photo
@@ -135,7 +137,8 @@ func (p *Prepared) stacks(photos []*Photo) [][]string {
 // carry them.
 func Prepare(photos []*Photo, index *places.Index, opts Options, load VectorLoader) *Prepared {
 	scores := PhotoScores(photos, opts.Weights)
-	p := &Prepared{photos: photos, scores: scores, byKey: make(map[string]int, len(photos)), opts: opts, load: load}
+	p := &Prepared{photos: photos, scores: scores, byKey: make(map[string]int, len(photos)), opts: opts, load: load,
+		median: SharpnessMedian(photos)}
 	keep := KeepBestOfStacks(photos, scores, p.stacks(photos))
 	for i, photo := range photos {
 		p.byKey[photo.Key] = i
@@ -172,7 +175,7 @@ func (p *Prepared) build(kind, key string, members []int, anchor Date, protagoni
 		values[i] = subScores[l]
 	}
 	s.Content = mean(values)
-	s.Cover = sub[Cover(sub, subScores, local, protagonist)].Key
+	s.Cover = sub[Cover(sub, subScores, local, protagonist, p.median)].Key
 	return s, true
 }
 

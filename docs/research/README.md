@@ -12,7 +12,7 @@
 - [备份中心 C 端功能评审（2026-10）](backup-center-review-2026-10.md)（完成；快照侧缺口已补齐，外部备份待 #27 决定）
 - [相册照片重要性小头](photo-importance-head.md)（开发机完成；CUFED 上训练的线性模型，挑照片看“重要”而不是“好看”；未接入相册服务，权重进产品前要先过模型许可规则）
 - [相册回忆的选型与离线实验](photo-memories-offline-experiment.md)（进行中；40 个选型点的结论与数字、三道端到端闸门，8 个阶段完成 6 个，实验 NAS 待测；[进度看板](photo-memories-board.html)）
-- [相册回忆的团队图库主人评审（2026-12）](photo-memories-owner-review-2026-12.md)（完成第一轮；严格口径 78/106 没过，按错误类型修正后估算下限 0.83–0.87，多数为推算）
+- [相册回忆的团队图库主人评审（2026-12）](photo-memories-owner-review-2026-12.md)（完成第一轮；严格口径 78/106 没过；按错误类型修正后估算过线，多数为推算，正式验收未做）
 - [相册回忆的开源借鉴](photo-memories-prior-art.md)（完成；Ente、Immich、PhotoPrism、LibrePhotos 等的回忆做法与八条建议）
 - [相册回忆的精读与新玩法](photo-memories-feature-review.md)（完成；参数的文献依据、竞品版图与借现有模块的新玩法）
 - [相册人物与宠物的模型评估](photo-people-evaluation.md)（已冻结；人脸 YuNet + AuraFace，宠物个体 DINOv2-small）

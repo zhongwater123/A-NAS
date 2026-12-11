@@ -50,7 +50,9 @@ SIGNALS = {  # name: (column or function, direction, question, help)
 }
 # Sampled on the page. S7 is left to memories_nsfw.write_page, which screens out photos
 # that may show a child before any is shown; this page has no such screen, so the
-# photos of S7's tails are kept off it too, whichever signal would draw them.
+# photos of S7's tails are kept off it too, whichever signal would draw them: the vector
+# query's nudity and injury tails, and every photo S7's rule keeps out of the memories
+# (any of the vector query, Marqo and Falconsai; memories_nsfw.blocked_keys).
 PAGE_SIGNALS = ("blur", "exposure", "document")
 SENSITIVE = ("nudity", "injury")
 NAMES = {"blur": "S1 模糊", "exposure": "S1 曝光", "document": "S3 截图与文档", "nudity": "S7 裸露", "injury": "S7 伤病"}
@@ -158,9 +160,10 @@ if (current > 0) cards[current].scrollIntoView({{block: "center"}});
 </script></body></html>"""
 
 
-def write_page(table, out, base=None):
-    """One self-contained page; returns its path and the number of photos to judge."""
-    sensitive = {key for signal in SENSITIVE for key, _score in tail_of(table, signal, TAIL)}
+def write_page(table, out, blocked, base=None):
+    """One self-contained page; returns its path and the number of photos to judge.
+    blocked: S7's list (memories_nsfw.blocked_keys); none of it is shown."""
+    sensitive = {key for signal in SENSITIVE for key, _score in tail_of(table, signal, TAIL)} | set(blocked)
     table = {key: row for key, row in table.items() if key not in sensitive}
     picked = {signal: sample(table, signal) for signal in PAGE_SIGNALS}
     images = memories_pairs.thumbnails(base, {key for found in picked.values() for key, _s, _b in found}, edge=360)
@@ -214,12 +217,20 @@ def main():
     page = sub.add_parser("page")
     page.add_argument("--signals", default=os.path.join(datasets.ROOT, "runs", "memories", "camroll-signals.csv"))
     page.add_argument("--out", default=os.path.join(datasets.ROOT, "labels", "s1"))
+    page.add_argument("--block-unscored", action="store_true",
+                      help="keep off a photo one of S7's signals has no score for, instead of refusing")
     sc = sub.add_parser("score")
     sc.add_argument("--judged", required=True)
     sc.add_argument("--report", default=os.path.join(datasets.ROOT, "runs", "memories", "s1-spotcheck.json"))
     args = parser.parse_args()
     if args.command == "page":
-        path, count = write_page(memories_signals.read_table(args.signals), args.out)
+        from eval import memories_nsfw
+        table = memories_signals.read_table(args.signals)
+        try:  # all three signals must have scored the table: a photo none looked at could be shown
+            blocked = memories_nsfw.blocked_keys(table, block_unscored=args.block_unscored)
+        except memories_nsfw.IncompleteScores as error:
+            raise SystemExit(str(error)) from None
+        path, count = write_page(table, args.out, blocked)
         print(f"{count} photos -> {path}")
         return
     with open(args.judged, encoding="utf-8") as file:
