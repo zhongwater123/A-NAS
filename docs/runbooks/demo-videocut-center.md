@@ -18,7 +18,7 @@
 
 1. 从实验 NAS 的 `dpkg-query -W -f='${Version}\n' a-nas` 输出和发布记录确认已装包的提交。在构建机取到所需提交与发布标签，在干净检出中固定目标。将占位符换成已部署提交及本轮批准的目标提交的完整 SHA。若祖先检查失败，先同步包含已部署提交的 `main` 到 `videocut-center`，检查产品数据库的迁移顺序，再重新构建。
 
-   核对每个数据库在已部署 `main` 构建中的迁移序列都是整合构建迁移序列的前缀。已部署版本的每步及其顺序都要保留，整合构建的迁移只能追加。提交祖先关系不能代替这项检查。
+   各数据库的迁移序列由 `internal/` 下定义 `[]sqlitedb.Step` 的文件给出，下面的命令现查这些文件（如 `internal/photos/catalog.go`、`internal/videocut/db/schema.go`）。逐库查看 `git diff`，确认已部署的每一步及其 `Up`、`Down` 内容和顺序都保留，目标版本只在序列末尾追加新步骤。发现改动、删除、重排或在已有步骤之间插入迁移时，先停止构建并修正。提交祖先关系不能代替这项检查。
 
    ```bash
    target='<目标完整提交 SHA>'
@@ -33,6 +33,8 @@
      test "$(git rev-parse HEAD)" = "$target"
      git rev-parse HEAD
      bash scripts/release-version.sh
+     git grep -l 'sqlitedb.Step' "$target" -- 'internal/*.go' ':!*_test.go' |
+       sed "s/^$target://" | xargs git diff "$installed" "$target" --
    )
    ```
 
@@ -89,24 +91,30 @@
 
    ```bash
    name=anas-venus-loop
-   mkdir -p "$loop_dir"
-   test -z "$(ls -A "$loop_dir")" || exit 1
-   docker run -d --name "$name" --restart no --privileged \
-     --label a-nas.test-volume=venus-loop \
-     --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-     --tmpfs /run --tmpfs /run/lock \
-     --mount "type=bind,src=$loop_dir,dst=/var/lib/anas-test-volume" \
-     --mount "type=bind,src=$source_dir,dst=/src,readonly" \
-     --mount "type=bind,src=$repo_dir,dst=/var/local/a-nas-repository,readonly" \
-     --entrypoint /bin/bash -p 127.0.0.1:18938:80 "$image" \
-     -c 'mount --make-rshared / && exec /sbin/init'
+   (
+     set -eu
+     mkdir -p "$loop_dir"
+     loop_contents=$(ls -A "$loop_dir")
+     test -z "$loop_contents"
+     docker run -d --name "$name" --restart no --privileged \
+       --label a-nas.test-volume=venus-loop \
+       --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+       --tmpfs /run --tmpfs /run/lock \
+       --mount "type=bind,src=$loop_dir,dst=/var/lib/anas-test-volume" \
+       --mount "type=bind,src=$source_dir,dst=/src,readonly" \
+       --mount "type=bind,src=$repo_dir,dst=/var/local/a-nas-repository,readonly" \
+       --entrypoint /bin/bash -p 127.0.0.1:18938:80 "$image" \
+       -c 'mount --make-rshared / && exec /sbin/init'
+   )
    ```
 
    只对这个新建的容器运行以下命令。格式化的目标是新建的稀疏文件，设备名由 loop 挂载分配。`lsblk` 替身从同一检出的系统测试取磁盘描述，避免在测试容器内依赖宿主机真实磁盘。
 
    ```bash
-   test "$(docker inspect -f '{{index .Config.Labels "a-nas.test-volume"}}' "$name")" = venus-loop || exit 1
-   docker exec -i "$name" bash -se <<'SETUP_VENUS_LOOP'
+   (
+     set -eu
+     test "$(docker inspect -f '{{index .Config.Labels "a-nas.test-volume"}}' "$name")" = venus-loop
+     docker exec -i "$name" bash -se <<'SETUP_VENUS_LOOP'
    backing=/var/lib/anas-test-volume/venus.img
    volume=/srv/a-nas/data
    volume_uuid=11111111-2222-4333-8444-555555555555
@@ -131,6 +139,7 @@
    chmod 0755 /usr/local/sbin/lsblk
    systemctl daemon-reload
    SETUP_VENUS_LOOP
+   )
    ```
 
    继续安装软件包，并在首次安装后按下节写入卷计划。这个容器保持手动启动，后续启动时由 systemd 按 `/etc/fstab` 挂载 loop 卷。启动后核对 `/srv/a-nas/data`、卷标记和 `spaces` 子卷，再开始验收。回滚测试环境时停止此容器，保留镜像文件供检查。重建时用新的空目录和新的容器名。
@@ -170,8 +179,10 @@
    仅对前面新建的 `venus-loop` 容器，在首次装包后从 WSL 执行以下命令。安装会自动启动 `anas-api`，其首次启动会创建并迁移 `/var/lib/a-nas/storage.db`。等 `/healthz` 就绪后停止共享服务和 API，以 `a-nas` 身份登记成功的卷计划，再启动这两个服务。`anas-api` 启动时加载 `storage_plans`，文件空间校验使用其中的 `volume.filesystemUuid`。磁盘 ID 按 `lsblk` 替身中数据盘的 WWN 计算，卷 UUID 从已挂载的 Btrfs 卷读取，并与建卷时写入的标记核对。[系统测试的卷计划登记](../../scripts/system-test.sh)
 
    ```bash
-   test "$(docker inspect -f '{{index .Config.Labels "a-nas.test-volume"}}' "$name")" = venus-loop || exit 1
-   docker exec -i "$name" bash -se <<'RECORD_VENUS_LOOP'
+   (
+     set -eu
+     test "$(docker inspect -f '{{index .Config.Labels "a-nas.test-volume"}}' "$name")" = venus-loop
+     docker exec -i "$name" bash -se <<'RECORD_VENUS_LOOP'
    volume=/srv/a-nas/data
    volume_uuid=$(findmnt -n -M "$volume" -t btrfs -o UUID)
    test -n "$volume_uuid"
@@ -201,6 +212,7 @@
    systemctl start anas-api.service anas-shares.service
    curl -fsS --retry 20 --retry-connrefused --retry-delay 1 --max-time 2 http://127.0.0.1:8080/healthz >/dev/null
    RECORD_VENUS_LOOP
+   )
    ```
 
    安装后核对产品版本和服务体检。
