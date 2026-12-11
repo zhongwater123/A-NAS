@@ -29,6 +29,7 @@ import type {
   VideoCutSongStructure,
   VideoCutTimeline,
 } from "../../api.generated";
+import { draftCoverFile } from "../lib/cover";
 import { daysName } from "../lib/days";
 import { isUnsent } from "../lib/pages";
 
@@ -189,6 +190,7 @@ interface Stored {
   undo?: Step;
   redo?: Step;
   assets: VideoCutProjectAsset[];
+  thumbnails?: Map<string, ArrayBuffer>;
   // What a pending proxy becomes, by video, and after how many more reads
   // of the video list; one not here stays pending.
   proxyTurns?: Map<string, ProxyTurn>;
@@ -247,6 +249,10 @@ export interface ProxyTurn {
 
 export class VenusFake {
   private readonly stored = new Map<string, Stored>();
+  private readonly importDrafts = new Map<
+    string,
+    { projectId?: string; events?: VideoCutEvent[]; eventBatches?: Set<string> }
+  >();
   private clock = Date.parse("2026-12-01T09:00:00Z");
   private ids = 0;
   // The member deleted the sample: it is every member's, so it only leaves their list.
@@ -340,9 +346,8 @@ export class VenusFake {
     if (this.options.advanceOnRead) for (const stored of this.stored.values()) this.advance(stored);
     const own = [...this.stored.values()]
       .filter((s) => !s.project.sample)
-      .map((s) => s.project)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const sample = this.sampleHidden ? undefined : this.stored.get(SAMPLE_ID)?.project;
+      .sort((a, b) => b.project.updatedAt.localeCompare(a.project.updatedAt));
+    const sample = this.sampleHidden ? undefined : this.stored.get(SAMPLE_ID);
     return { items: [...own, ...(sample ? [sample] : [])].map(summaryOf) };
   }
 
@@ -567,10 +572,15 @@ export class VenusFake {
 
   // --- The start and prepare pages
 
-  create(requestKey: string, files: VideoCutLocalFile[]): { project: VideoCutProject; created: boolean } {
-    const request = createRequest(files);
+  create(
+    requestKey: string,
+    files: VideoCutLocalFile[],
+    importDraftId?: string,
+  ): { project: VideoCutProject; created: boolean } {
+    const request = JSON.stringify([createRequest(files), importDraftId]);
     const made = this.taken(requestKey, request);
     if (made) return { project: made.project, created: false };
+    if (importDraftId && this.importDrafts.get(importDraftId)?.projectId) throw new FakeError(409, "conflict");
     const own = [...this.stored.values()].filter((stored) => !stored.project.sample).length;
     if (own >= MAX_PROJECTS) throw new FakeError(422, "too_many_projects");
     const at = this.now();
@@ -602,6 +612,12 @@ export class VenusFake {
     };
     this.putFiles(stored, files);
     this.stored.set(project.id, stored);
+    if (importDraftId) {
+      const draft = this.importDrafts.get(importDraftId);
+      stored.events = draft?.events;
+      stored.eventBatches = draft?.eventBatches;
+      this.importDrafts.set(importDraftId, { projectId: project.id });
+    }
     return { project, created: true };
   }
 
@@ -691,6 +707,22 @@ export class VenusFake {
     project.settings.aspect = portrait > landscape ? "9:16" : "16:9";
   }
 
+  putThumbnail(id: string, fileId: string, jpeg: ArrayBuffer) {
+    const stored = this.writable(id);
+    const file = stored.project.files.find((item) => item.id === fileId && item.read && !item.readFailed);
+    if (!file) throw new FakeError(404, "not_found");
+    const thumbnails = (stored.thumbnails ??= new Map());
+    if (!thumbnails.has(fileId)) thumbnails.set(fileId, jpeg);
+    file.hasThumbnail = true;
+  }
+
+  thumbnail(id: string, fileId: string): ArrayBuffer {
+    const stored = this.find(id);
+    const jpeg = stored.project.files.some((file) => file.id === fileId) && stored.thumbnails?.get(fileId);
+    if (!jpeg) throw new FakeError(404, "not_found");
+    return jpeg;
+  }
+
   // removeFile is 跳过; taking out the last file deletes the project, and
   // it answers undefined then.
   removeFile(id: string, fileId: string): VideoCutProject | undefined {
@@ -702,6 +734,7 @@ export class VenusFake {
       this.stored.delete(id);
       return undefined;
     }
+    stored.thumbnails?.delete(fileId);
     stored.project.files = files;
     stored.project.fileCount = files.length;
     stored.project.filesRead = files.filter((file) => file.read).length;
@@ -1419,7 +1452,17 @@ export class VenusFake {
 
   // reportEvents keeps the page's events (PRD 3.6); the same batch again keeps nothing more.
   reportEvents(id: string, requestKey: string, events: VideoCutEvent[]) {
-    const stored = this.find(id);
+    let stored: Pick<Stored, "events" | "eventBatches">;
+    if (id.startsWith("import:")) {
+      if (events.some(({ name }) => name !== "import.start" && name !== "import.done")) {
+        throw new FakeError(400, "validation_failed");
+      }
+      const draft = this.importDrafts.get(id) ?? {};
+      this.importDrafts.set(id, draft);
+      stored = draft.projectId ? this.find(draft.projectId) : draft;
+    } else {
+      stored = this.find(id);
+    }
     stored.eventBatches ??= new Set();
     if (stored.eventBatches.has(requestKey)) return;
     stored.eventBatches.add(requestKey);
@@ -1638,9 +1681,15 @@ function swap(
   };
 }
 
-function summaryOf(project: VideoCutProject): VideoCutProjectSummary {
+function summaryOf({ project, timeline }: Stored): VideoCutProjectSummary {
   const { id, name, sample, state, createdAt, updatedAt, fileCount, filesRead, progress, failure, film } = project;
-  const { coverAssetId, coverAt } = project;
+  // Cut-page imports are assets without a fileId. Like the server response,
+  // project.files contains only imports from the start or prepare page.
+  const first = draftCoverFile(project.files);
+  const opening = timeline?.shots[0];
+  const coverFileId = !opening && first?.hasThumbnail ? first.id : undefined;
+  const coverAssetId = opening?.assetId ?? first?.assetId;
+  const coverAt = opening?.from ?? (coverAssetId ? 0 : undefined);
   return {
     id,
     name,
@@ -1653,6 +1702,7 @@ function summaryOf(project: VideoCutProject): VideoCutProjectSummary {
     progress,
     failure,
     film,
+    coverFileId,
     coverAssetId,
     coverAt,
   };

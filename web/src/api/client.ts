@@ -84,9 +84,15 @@ export function normalizeAPIError(error: unknown): APIError {
 }
 
 let csrfToken = "";
+let sessionEpoch = 0;
 export function setSession(session?: Session) {
-  csrfToken = session?.csrfToken ?? "";
+  const next = session?.csrfToken ?? "";
+  if (next !== csrfToken) sessionEpoch++;
+  csrfToken = next;
 }
+
+// Queued requests can use this opaque generation to discard work from a prior sign-in.
+export const currentSessionEpoch = () => sessionEpoch;
 // csrfHeader is the header that carries the session's CSRF token on a request
 // of this method: the server checks it on every method but GET and HEAD. The
 // typed client, uploads with progress and tus all take it from here.

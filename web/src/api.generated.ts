@@ -2924,6 +2924,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The saved first-frame JPEG of an imported file (M1-1, M2-2, M3-3) */
+        get: operations["getVideoCutFileThumbnail"];
+        /**
+         * Save the first-frame JPEG the browser read from an imported file (M2-2)
+         * @description Only the member's existing, successfully read file can have a thumbnail. The JPEG must be at most 128 KiB and have no side longer than 480 pixels. The first accepted thumbnail is kept; repeating the request is safe. When there is no confirmed room outside the volume's reserve, a new thumbnail is skipped (413, storage_full). The rest of the import can continue.
+         */
+        put: operations["putVideoCutFileThumbnail"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/videocut/projects/{projectId}/selection": {
         parameters: {
             query?: never;
@@ -3333,7 +3354,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description The film page's events as its member did them (PRD 3.6, M10-2), a batch at a time: entering and leaving the page, each shot operation (replace, in point, delete, reorder, add footage, undo, redo, refresh), each search (which result was taken, or the words changed with none taken), export, and a heartbeat while the page is open. What the assistant did with a sentence is the server's own record, not sent here. Names are not fixed by the contract, so a new one needs no change here; nothing of the videos' pictures, faces or places is sent. Kept with the project, and deleted with it. The sample takes them too. Events of a batch already taken (the same requestKey) are not kept twice. A work keeps at most 100,000 of a member's events: a batch past that is answered 204 and not kept. A member's batches past a burst of 30, one more a second, are rate_limited (429), which the page keeps to send again (author's default, can change). */
+        /** @description The film page's events as its member did them (PRD 3.6, M10-2), a batch at a time: entering and leaving the page, each shot operation (replace, in point, delete, reorder, add footage, undo, redo, refresh), each search (which result was taken, or the words changed with none taken), export, and a heartbeat while the page is open. The browser can also submit import.start and import.done with an opaque UUIDv4 importBatch plus counts (files, and for import.done durationMs, footageSeconds, failedFiles and cancelledFiles). Before the work exists these use import:<UUIDv4> in place of its projectId and are linked when createVideoCutProject sends the same id as importDraftId. An unlinked draft accepts only these events, with a shared quota of 10,000 rows per member. Server workflow and assistant events are written by the service and rejected here. No video pictures, faces or places are sent. Events for a work are kept with the project, and deleted with it. The sample takes them too. Events of a batch already taken (the same requestKey) are not kept twice. A work keeps at most 100,000 of a member's events: a batch past that is answered 204 and not kept. A member's batches past a burst of 30, one more a second, are rate_limited (429), which the page keeps to send again (author's default, can change). */
         post: operations["reportVideoCutEvents"];
         delete?: never;
         options?: never;
@@ -4276,7 +4297,7 @@ export interface paths {
         put?: never;
         /**
          * tus 1.0 creation (ADR 0019): open a resumable upload of one photo or video original
-         * @description Upload-Metadata carries base64 values: filename, libraryId, directoryId (empty for the library root), lastModified (the file's modification time in milliseconds) and reuse (true returns a photo or video of the library with the same bytes instead of adding a duplicate, for the montage center). The caller must be able to add to the library, the length must be within the video limit (4 GiB) and fit in the volume reserve. The last part starts the same import as uploads does; ask GET /api/v1/photos/uploads/{uploadId} what it became. A member may have 64 uploads receiving parts at once (429 too_many_uploads) and keeps the newest 1000 results. A Live Photo's still and MOV chosen together still go through live-photos.
+         * @description Upload-Metadata carries base64 values: filename, libraryId, directoryId (empty for the library root), lastModified (the file's modification time in milliseconds) and reuse (true returns a photo or video of the library with the same bytes instead of adding a duplicate, for the montage center). Venus tus uploads also send venusProject for their work-scoped completion receipt. The caller must be able to add to the library, the length must be within the video limit (4 GiB) and fit in the volume reserve. The last part starts the same import as uploads does; ask GET /api/v1/photos/uploads/{uploadId} what it became. A member may have 64 uploads receiving parts at once (429 too_many_uploads) and keeps the newest 1000 results. A Live Photo's still and MOV chosen together still go through live-photos.
          */
         post: operations["createPhotoUpload"];
         delete?: never;
@@ -9680,7 +9701,9 @@ export interface components {
             progress: components["schemas"]["VideoCutProgress"];
             failure?: components["schemas"]["VideoCutFailure"];
             film?: components["schemas"]["VideoCutFilm"];
-            /** @description The video whose frame is the card's cover, once one is uploaded; before that the page shows the first frame it read. */
+            /** @description Before a film is made, the earliest selected file when its first-frame JPEG was saved. */
+            coverFileId?: string;
+            /** @description The asset of the film's first shot or, before the film exists, the earliest selected file's uploaded asset. */
             coverAssetId?: string;
             /** @description Seconds into coverAssetId of the cover's frame: 0, its first frame, until the film is made; then the film's first frame, where its first shot plays from. */
             coverAt?: number;
@@ -9796,6 +9819,8 @@ export interface components {
             selected: boolean;
             /** @description 星标: the film puts it in. Five at most, and always selected. */
             starred: boolean;
+            /** @description A saved first-frame JPEG is available at this file's thumbnail endpoint. */
+            hasThumbnail?: boolean;
             /**
              * @description done once its video is in the photo library and the project has it.
              * @enum {string}
@@ -9836,6 +9861,7 @@ export interface components {
             /** @description {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the project's descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made. */
             tag?: string;
             film?: components["schemas"]["VideoCutFilm"];
+            coverFileId?: string;
             coverAssetId?: string;
             coverAt?: number;
             /** @description From uploading on, the snapshot taken when generating was asked for: the member changes it no more, and the server only puts the song before in place of an imported song found unusable (song.replaced). */
@@ -16462,6 +16488,8 @@ export interface operations {
             content: {
                 "application/json": {
                     requestKey: components["schemas"]["VideoCutRequestKey"];
+                    /** @description Browser import events already submitted for this draft belong to the new project. */
+                    importDraftId?: string;
                     /** @description 200 files at most in a project: more is too_many_files (422), not validation_failed, so the page can say why. */
                     files: components["schemas"]["VideoCutLocalFile"][];
                 };
@@ -16609,6 +16637,61 @@ export interface operations {
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+        };
+    };
+    getVideoCutFileThumbnail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+                fileId: components["parameters"]["VideoCutFileID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The saved JPEG */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": string;
+                };
+            };
+            404: components["responses"]["ProductError"];
+        };
+    };
+    putVideoCutFileThumbnail: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+                fileId: components["parameters"]["VideoCutFileID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/jpeg": string;
+            };
+        };
+        responses: {
+            /** @description The thumbnail is available. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
         };
     };
     updateVideoCutSelection: {
@@ -17015,6 +17098,11 @@ export interface operations {
                     requestKey: components["schemas"]["VideoCutRequestKey"];
                     assetId: string;
                     fileId?: string;
+                    /**
+                     * @description Optional older browser hint with fileId. Transfer measurements use the photo service completion receipt.
+                     * @enum {string}
+                     */
+                    transferSource?: "album" | "tus";
                 };
             };
         };

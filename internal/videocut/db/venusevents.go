@@ -52,7 +52,8 @@ func (c *conn) VenusEventCount(ctx context.Context, owner, project string) (int,
 // requestKey for project, received at received.
 func (tx *Tx) AddVenusEvent(ctx context.Context, owner, project, requestKey string, position int, event VenusEvent, received time.Time) error {
 	_, err := tx.tx.ExecContext(ctx, `INSERT INTO venus_events(owner_user_id, project_id, request_key, position, name, at,
-		data_json, received_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		data_json, received_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(owner_user_id, project_id, request_key, position) DO NOTHING`,
 		owner, project, requestKey, position, event.Name, sqlitedb.FormatTime(event.At), event.Data,
 		sqlitedb.FormatTime(received))
 	return err
@@ -68,7 +69,13 @@ func (tx *Tx) DeleteVenusEvents(ctx context.Context, owner, project string) erro
 
 // DeleteOwnerVenusEvents forgets every event of owner, the sample's too.
 func (tx *Tx) DeleteOwnerVenusEvents(ctx context.Context, owner string) error {
-	_, err := tx.tx.ExecContext(ctx, "DELETE FROM venus_events WHERE owner_user_id = ?", owner)
+	if _, err := tx.tx.ExecContext(ctx, "DELETE FROM venus_events WHERE owner_user_id = ?", owner); err != nil {
+		return err
+	}
+	if _, err := tx.tx.ExecContext(ctx, "DELETE FROM venus_import_drafts WHERE owner_user_id = ?", owner); err != nil {
+		return err
+	}
+	_, err := tx.tx.ExecContext(ctx, "DELETE FROM venus_workflow_counters WHERE owner_user_id = ?", owner)
 	return err
 }
 
@@ -127,4 +134,110 @@ func OpenReadOnly(root string) (*DB, error) {
 		return nil, errors.Join(err, database.Close())
 	}
 	return &DB{q: database, db: database}, nil
+}
+
+// NextVenusProjectNumber counts committed creations, including works later deleted.
+func (tx *Tx) NextVenusProjectNumber(ctx context.Context, owner string) (int, error) {
+	var number int
+	err := tx.tx.QueryRowContext(ctx, `INSERT INTO venus_workflow_counters(owner_user_id, creations) VALUES(?, 1)
+        ON CONFLICT(owner_user_id) DO UPDATE SET creations = creations + 1 RETURNING creations`, owner).Scan(&number)
+	return number, err
+}
+
+// LatestVenusEvent is the last committed workflow event of this name.
+func (c *conn) LatestVenusEvent(ctx context.Context, project, name string) (string, time.Time, error) {
+	var key, at string
+	err := queryRow(ctx, c.q, `SELECT request_key, at FROM venus_events WHERE project_id = ? AND name = ?
+        ORDER BY rowid DESC LIMIT 1`, project, name).Scan(&key, &at)
+	if errors.Is(err, ErrNotFound) {
+		return "", time.Time{}, nil
+	}
+	return key, timeOrZero(at), err
+}
+
+func (c *conn) CountVenusEventName(ctx context.Context, project, name string) (int, error) {
+	var count int
+	err := queryRow(ctx, c.q, "SELECT COUNT(*) FROM venus_events WHERE project_id = ? AND name = ?", project, name).Scan(&count)
+	return count, err
+}
+
+func (c *conn) VenusTransferTotals(ctx context.Context, project, attempt string) (transferred, reused, unknown int, bytes int64, err error) {
+	err = queryRow(ctx, c.q, `SELECT COUNT(*) FILTER (WHERE json_extract(data_json, '$.transferSource') = 'tus'),
+        COUNT(*) FILTER (WHERE json_extract(data_json, '$.transferSource') = 'album'),
+        COUNT(*) FILTER (WHERE json_extract(data_json, '$.transferSource') = 'unknown'),
+        COALESCE(SUM(json_extract(data_json, '$.bytes')), 0)
+        FROM venus_events WHERE project_id = ? AND name = 'upload.file'
+            AND json_extract(data_json, '$.uploadAttempt') = ?`, project, attempt).Scan(&transferred, &reused, &unknown, &bytes)
+	return
+}
+
+// VenusImportProject resolves submitted draft events, including late events
+// after a work was removed. The caller verifies the resolved work still exists.
+func (tx *Tx) VenusImportProject(ctx context.Context, owner, draft string) (string, error) {
+	var project string
+	err := queryRow(ctx, tx.tx, "SELECT project_id FROM venus_import_drafts WHERE owner_user_id = ? AND draft_id = ?", owner, draft).Scan(&project)
+	if errors.Is(err, ErrNotFound) {
+		return "", nil
+	}
+	return project, err
+}
+
+// AttachVenusImport moves the import's already recorded events without changing
+// their browser occurrence time or idempotency key. The caller has checked, in
+// tx, that the draft is not yet attached to a work.
+func (tx *Tx) AttachVenusImport(ctx context.Context, owner, draft, project string) error {
+	if _, err := tx.tx.ExecContext(ctx, "INSERT INTO venus_import_drafts(owner_user_id, draft_id, project_id) VALUES (?, ?, ?)", owner, draft, project); err != nil {
+		return err
+	}
+	_, err := tx.tx.ExecContext(ctx, "UPDATE venus_events SET project_id = ? WHERE owner_user_id = ? AND project_id = ?", project, owner, draft)
+	return err
+}
+
+// VenusDraftEventCount bounds an owner's telemetry for unmade works.
+func (tx *Tx) VenusDraftEventCount(ctx context.Context, owner string) (int, error) {
+	var count int
+	err := queryRow(ctx, tx.tx, "SELECT COUNT(*) FROM venus_events WHERE owner_user_id = ? AND project_id LIKE 'import:%'", owner).Scan(&count)
+	return count, err
+}
+
+// VenusAnalysisEvents reads the latest result for each file in one pass.
+func (tx *Tx) VenusAnalysisEvents(ctx context.Context, project string) (map[string]VenusEvent, error) {
+	rows, err := tx.tx.QueryContext(ctx, `SELECT json_extract(data_json, '$.fileId'), at, data_json
+        FROM venus_events WHERE project_id = ? AND name = 'analysis.file' ORDER BY rowid`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	results := map[string]VenusEvent{}
+	for rows.Next() {
+		var file, at string
+		var event VenusEvent
+		if err := rows.Scan(&file, &at, &event.Data); err != nil {
+			return nil, err
+		}
+		event.At = timeOrZero(at)
+		results[file] = event
+	}
+	return results, rows.Err()
+}
+
+// VenusUploadReceiptSeen prevents a file attached more than once from
+// claiming the same original transfer twice.
+func (tx *Tx) VenusUploadReceiptSeen(ctx context.Context, project, receipt string) (bool, error) {
+	var found bool
+	err := queryRow(ctx, tx.tx, `SELECT EXISTS (SELECT 1 FROM venus_events WHERE project_id = ? AND name = 'upload.file'
+        AND json_extract(data_json, '$.receiptId') = ?)`, project, receipt).Scan(&found)
+	return found, err
+}
+
+// FirstVenusUploadStart is when the work first asked to collect selected
+// originals, including originals the album could already give it.
+func (tx *Tx) FirstVenusUploadStart(ctx context.Context, project string) (time.Time, error) {
+	var at string
+	err := queryRow(ctx, tx.tx, `SELECT at FROM venus_events WHERE project_id = ? AND name = 'upload.start'
+        AND json_extract(data_json, '$.pendingFiles') > 0 ORDER BY rowid LIMIT 1`, project).Scan(&at)
+	if errors.Is(err, ErrNotFound) {
+		return time.Time{}, nil
+	}
+	return timeOrZero(at), err
 }

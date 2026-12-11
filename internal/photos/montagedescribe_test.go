@@ -209,7 +209,7 @@ func (f describeFixture) cards(t *testing.T, cards []standInCard) {
 	f.embedder.dmu.Lock()
 	f.embedder.layouts, f.embedder.frames = nil, nil
 	f.embedder.dmu.Unlock()
-	for _, statement := range []string{`DELETE FROM video_cards`, `DELETE FROM video_card_quality`} {
+	for _, statement := range []string{`DELETE FROM video_cards`, `DELETE FROM video_card_quality`, `DELETE FROM video_card_description_calls`} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
 		}
@@ -658,6 +658,7 @@ func TestSomeoneUsingTheLibraryHangsUpADescription(t *testing.T) {
 func TestRetryStartsOnlyTheFailedCardOver(t *testing.T) {
 	f := newDescribeFixture(t)
 	f.embedder.answer = func(call int, _ photos.CardLayout) (json.RawMessage, error) {
+		f.clock.Advance(25 * time.Millisecond)
 		if call <= 3 {
 			return nil, errors.New("the Worker died")
 		}
@@ -670,7 +671,11 @@ func TestRetryStartsOnlyTheFailedCardOver(t *testing.T) {
 	if got := f.descriptions(t); len(got) != 2 || got[0].failure == "" || got[1].result == "" {
 		t.Fatalf("after three crashes on the first card: %+v", got)
 	}
-	f.embedder.answer = nil
+	retryAt := f.clock.Now()
+	f.embedder.answer = func(_ int, _ photos.CardLayout) (json.RawMessage, error) {
+		f.clock.Advance(25 * time.Millisecond)
+		return json.RawMessage(numbersAnswer), nil
+	}
 	if err := f.service.AnalyzeGrant(context.Background(), granting(namedAlice), f.grant.ID, []string{f.video.ID}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -680,6 +685,35 @@ func TestRetryStartsOnlyTheFailedCardOver(t *testing.T) {
 	}
 	if got := f.descriptions(t); len(got) != 2 || got[0].failure != "" || f.embedder.calls() != 5 {
 		t.Fatalf("retry should only repeat the failed card: %+v, %d calls", got, f.embedder.calls())
+	}
+	measure := func(since time.Time) *photos.MontageAnalysisMetrics {
+		t.Helper()
+		found, err := f.service.LookupMeasuredGrant(t.Context(), granting(namedAlice), f.grant.ID, f.video.ID, since)
+		if err != nil || len(found) != 1 {
+			t.Fatalf("lookup measured grant: %v %v", found, err)
+		}
+		return found[0].AnalysisMetrics
+	}
+	m := measure(time.Time{})
+	if m == nil || m.DescriptionCalls != 5 || m.DescriptionRetries != 3 || m.DescriptionMillis != 125 || m.LastCall == nil || m.Cards != 2 {
+		t.Fatalf("actual description calls in grant lookup: %+v", m)
+	}
+	if retry := measure(retryAt); retry == nil || retry.DescriptionCalls != 1 || retry.DescriptionRetries != 1 || retry.DescriptionMillis != 25 {
+		t.Fatalf("only the measurement from the new retry: %+v", retry)
+	}
+	beforeRetry := retryAt.Add(-time.Millisecond)
+	windows := []photos.DescriptionWindow{
+		{End: beforeRetry},
+		{Start: retryAt, End: f.clock.Now()},
+		{Start: retryAt, End: f.clock.Now()}, // a second file refers to this original
+	}
+	found, err := f.service.LookupDescriptionWindows(t.Context(), granting(namedAlice), f.grant.ID, f.video.ID, windows)
+	if err != nil || len(found) != 1 {
+		t.Fatalf("usage across aliases: %v %v", found, err)
+	}
+	merged := found[0].AnalysisMetrics
+	if merged == nil || !merged.MeasuredWindows || merged.DescriptionCalls != 5 || merged.DescriptionRetries != 3 || merged.DescriptionMillis != 125 {
+		t.Fatalf("union of analysis windows: %+v", merged)
 	}
 }
 

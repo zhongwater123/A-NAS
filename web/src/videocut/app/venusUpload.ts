@@ -14,6 +14,7 @@
 import { APIError } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
 import { getProject, giveVideo, isPastImport, isUploadBusy, type Project, report, resumeUpload } from "../api/client";
+import { shotAt } from "../lib/cover";
 import { isUnsent, waitsForUploadSlot } from "../lib/pages";
 import { type LocalEntry, localFileOf, localImport } from "./localImport";
 
@@ -53,13 +54,6 @@ const fromAlbum = (error: unknown) =>
     ? new UploadStopped(error.message)
     : error;
 
-// shotAt orders files by when they were shot, those without a time last;
-// takenAt keeps each file's own offset, so strings do not compare.
-const shotAt = (file: Project["files"][number]) => {
-  const at = Date.parse(file.takenAt ?? "");
-  return Number.isNaN(at) ? Number.POSITIVE_INFINITY : at;
-};
-
 /** The photo library's uploads, as Venus needs them. */
 export interface Album {
   watchSent?(scope: string): { total(): number; stop(): void };
@@ -82,7 +76,7 @@ export interface Album {
 }
 
 export interface UploadAPI {
-  give(projectId: string, fileId: string, assetId: string, key: string): Promise<unknown>;
+  give(projectId: string, fileId: string, assetId: string, key: string, source?: "album" | "tus"): Promise<unknown>;
   report(projectId: string, attempt?: number, leaving?: boolean, sent?: number): Promise<unknown>;
   get(projectId: string): Promise<Project>;
   resume(
@@ -231,14 +225,14 @@ export function createVenusUpload({
     changed();
   };
 
-  async function give(job: Job, fileId: string, assetId: string) {
+  async function give(job: Job, fileId: string, assetId: string, source: "album" | "tus") {
     let key = job.keys.get(fileId);
     if (!key) {
       key = requestKey();
       job.keys.set(fileId, key);
     }
     try {
-      await api.give(job.project.id, fileId, assetId, key);
+      await api.give(job.project.id, fileId, assetId, key, source);
     } catch (error) {
       // The file was given a video already, as from another tab: it is done.
       if (!(error instanceof APIError && error.status === 409 && error.code === "conflict")) throw error;
@@ -263,7 +257,7 @@ export function createVenusUpload({
         if (!canRun(job)) return;
         const assetId = known[i];
         if (assetId) {
-          await give(job, fileId, assetId);
+          await give(job, fileId, assetId, "album");
           if (current(job) && job.sending.delete(file)) to.detach([file], job.project.id);
         }
       }
@@ -277,7 +271,7 @@ export function createVenusUpload({
           throw fromAlbum(error);
         });
         if (!current(job)) return;
-        await give(job, fileId, assetId);
+        await give(job, fileId, assetId, "tus");
         if (current(job)) job.sending.delete(file);
       }
       if (job.left.size === 0) {

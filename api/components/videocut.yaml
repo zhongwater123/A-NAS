@@ -134,6 +134,7 @@ schemas:
       takenAt: { type: string, format: date-time }
       selected: { type: boolean, description: "勾选: chosen to be uploaded and made a film of. New files are, unless reading them failed." }
       starred: { type: boolean, description: "星标: the film puts it in. Five at most, and always selected." }
+      hasThumbnail: { type: boolean, description: "A saved first-frame JPEG is available at this file's thumbnail endpoint." }
       upload: { type: string, enum: [none, done], description: "done once its video is in the photo library and the project has it." }
       assetId: { type: string, description: "The photo library's video, once uploaded." }
       analysis: { type: string, enum: [none, running, done, skipped] }
@@ -225,7 +226,8 @@ schemas:
       progress: { $ref: "#/schemas/VideoCutProgress" }
       failure: { $ref: "#/schemas/VideoCutFailure" }
       film: { $ref: "#/schemas/VideoCutFilm" }
-      coverAssetId: { type: string, description: "The video whose frame is the card's cover, once one is uploaded; before that the page shows the first frame it read." }
+      coverFileId: { type: string, description: "Before a film is made, the earliest selected file when its first-frame JPEG was saved." }
+      coverAssetId: { type: string, description: "The asset of the film's first shot or, before the film exists, the earliest selected file's uploaded asset." }
       coverAt: { type: number, minimum: 0, description: "Seconds into coverAssetId of the cover's frame: 0, its first frame, until the film is made; then the film's first frame, where its first shot plays from." }
   VideoCutProjectList:
     type: object
@@ -259,6 +261,7 @@ schemas:
           {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the project's
           descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made.
       film: { $ref: "#/schemas/VideoCutFilm" }
+      coverFileId: { type: string }
       coverAssetId: { type: string }
       coverAt: { type: number, minimum: 0 }
       settings: { $ref: "#/schemas/VideoCutSettings", description: "From uploading on, the snapshot taken when generating was asked for: the member changes it no more, and the server only puts the song before in place of an imported song found unusable (song.replaced)." }
