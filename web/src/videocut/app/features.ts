@@ -39,7 +39,14 @@ import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { heldUpload, photoAlbum } from "./album";
 import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
-import { type LocalImport, localImport, missingFiles, noneHere, useEntryOf } from "./localImport";
+import {
+  type LocalImport,
+  localImport,
+  missingFiles,
+  noneHere,
+  ResumeSelectionChanged,
+  useEntryOf,
+} from "./localImport";
 import { downloadFilm } from "./media";
 import { useNav } from "./nav";
 import { usePageLeave } from "./resources";
@@ -273,7 +280,7 @@ function observeUploadSlot(client: QueryClient, workId: string, request: Promise
 export function useUploadingHere(workId: string) {
   return useSyncExternalStore(venusUpload.subscribe, () => {
     const here = venusUpload.getSnapshot()[workId];
-    return Boolean(here && !here.stopped);
+    return Boolean(here && !here.stopped && !here.stalled);
   });
 }
 
@@ -351,6 +358,10 @@ export function useUpload(work: Project) {
         ),
       ),
     onError(error) {
+      if (error instanceof ResumeSelectionChanged) {
+        toast(messages.resumeSelectionChanged);
+        return;
+      }
       toast(
         error instanceof APIError && error.code === "nothing_selected"
           ? messages.resumeNeedsOriginal

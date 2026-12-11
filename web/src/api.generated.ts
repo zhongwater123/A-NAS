@@ -16793,7 +16793,18 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Optional progress of a numbered upload. Old clients may omit the body. */
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: int64
+                     * @description Cumulative bytes acknowledged by tus for uploads this project waits for.
+                     */
+                    sent?: number;
+                };
+            };
+        };
         responses: {
             /** @description Noted */
             204: {
@@ -16850,6 +16861,8 @@ export interface operations {
                 requestKey?: string;
                 /** @description The attempt to resume for a bodyless browser request. If the request has not been admitted, a different attempt is project_state (409). */
                 uploadAttempt?: number;
+                /** @description Acknowledged bytes for automatic resume, with uploadAttempt. After a stalled attempt returns upload_stalled (409) until the count advances. */
+                sent?: number;
             };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];

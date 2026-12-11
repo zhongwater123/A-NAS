@@ -115,6 +115,25 @@ afterEach(() => {
 const phases = () => store.getSnapshot().uploads.map((upload) => upload.phase);
 
 describe("the upload queue", () => {
+  it("counts tus acknowledgements separately from bytes that were only sent", () => {
+    store.enqueue([{ file: file("a.mov") }], target);
+    const [upload] = tus.uploads;
+    const acknowledge = (url: string, offset: number, status = 204) =>
+      upload.options.onAfterResponse(
+        { getMethod: () => "PATCH", getURL: () => url },
+        { getStatus: () => status, getHeader: () => String(offset) },
+      );
+    upload.options.onProgress(9);
+    expect(store.getSnapshot().uploads[0].confirmed).toBeUndefined();
+    acknowledge("/api/v1/uploads/first", 4);
+    acknowledge("/api/v1/uploads/first", 2);
+    acknowledge("/api/v1/uploads/first", 8, 409);
+    expect(store.getSnapshot().uploads[0].confirmed).toBe(4);
+    acknowledge("/api/v1/uploads/restarted", 3);
+    acknowledge("/api/v1/uploads/restarted", 5);
+    expect(store.getSnapshot().uploads[0].confirmed).toBe(9);
+  });
+
   it("resumes only scoped photo uploads once the app unlocks their queue", async () => {
     let allowed = false;
     const endpoint = "/api/v1/photos/uploads";

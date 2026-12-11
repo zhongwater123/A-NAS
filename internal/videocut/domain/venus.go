@@ -50,6 +50,8 @@ var (
 	ErrVenusUploadBusy = errors.New("another Venus project is uploading")
 	// ErrVenusUploadInactive: this attempt no longer holds the upload slot (409).
 	ErrVenusUploadInactive = errors.New("the Venus upload attempt is no longer active")
+	// ErrVenusUploadStalled asks a tab to wait for progress before automatic resume.
+	ErrVenusUploadStalled = errors.New("the Venus upload stalled")
 	// ErrSampleReadOnly: the sample cannot be changed (403).
 	ErrSampleReadOnly = errors.New("the sample project is read only")
 	// ErrTooManyFiles: past MaxVenusFiles in a project (422).

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
@@ -23,6 +24,20 @@ func (tx *Tx) StartVenusUpload(ctx context.Context, id string) (int64, error) {
 func (tx *Tx) ExpireVenusUploads(ctx context.Context, cutoff time.Time) ([]string, error) {
 	return column[string](ctx, tx.tx, "UPDATE venus_projects SET state = 'upload_interrupted' WHERE state = 'uploading' AND reported_at <= ? RETURNING id",
 		sqlitedb.FormatTime(cutoff))
+}
+
+// StallVenusUploads releases only the active attempts in candidates.
+func (tx *Tx) StallVenusUploads(ctx context.Context, candidates map[string]int64) ([]string, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	attempts, err := json.Marshal(candidates)
+	if err != nil {
+		return nil, err
+	}
+	return column[string](ctx, tx.tx, `UPDATE venus_projects SET state = 'upload_interrupted'
+		WHERE state = 'uploading' AND upload_attempt =
+			(SELECT value FROM json_each(?) WHERE key = venus_projects.id) RETURNING id`, string(attempts))
 }
 
 // ReportVenusUpload acts only on the identified attempt before its deadline.
