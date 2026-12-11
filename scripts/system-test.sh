@@ -137,6 +137,11 @@ if [[ "${1:-}" != --inside ]]; then
   for release in "$version" "$version+next"; do
     bash "$repo/scripts/apt-repository.sh" keyring "$work/keyring" "$release" "$work/gnupg" >/dev/null
   done
+  # Check newly built packages; unchanged content may reuse an older archive.
+  for deb in "$repo"/build/packages/*.deb "$work"/next/*.deb "$work"/keyring/*.deb "$work"/scorer/*.deb; do
+    size=$(dpkg-deb -f "$deb" Installed-Size)
+    [[ "$size" =~ ^[1-9][0-9]*$ ]] || { echo "${deb##*/} has no usable Installed-Size" >&2; exit 2; }
+  done
   upstream=$(bash "$repo/scripts/fetch-upstream-packages.sh")
   mapfile -t upstream <<<"$upstream"
   radio=$(bash "$repo/scripts/fetch-upstream-packages.sh" "$repo/build/upstream" "$repo/deploy/upstream/hotspot-radio-amd64.json")
