@@ -169,5 +169,15 @@ class YearTest(unittest.TestCase):
         self.assertLessEqual(result["surfaces"].get("push", 0), 2 * 53)
 
 
+class AuditTest(unittest.TestCase):
+    def test_a_library_without_capture_times_is_listed_and_the_others_still_run(self):
+        dated = photos(10, year=2024)
+        undated = [Photo(key=f"q{i}", library="M", taken_at=None) for i in range(3)]
+        report = mc.audit({"L": dated, "M": undated}, dict(select.WEIGHTS), {}, {})
+        self.assertEqual(report["no_dates"], ["M"])
+        self.assertEqual(list(report["users"]), ["L"])
+        self.assertIn("violations", report["overall"])
+
+
 if __name__ == "__main__":
     unittest.main()
