@@ -61,6 +61,8 @@ class AgreementTest(unittest.TestCase):
     def test_spearman_known_values(self):
         self.assertAlmostEqual(cal.spearman([1, 2, 3, 4, 5], [5, 6, 7, 8, 7])["rho"], 0.8208, places=3)
         self.assertEqual(cal.spearman([1, 2, 3], [1, 2, 3])["rho"], None)
+        constant = cal.spearman(list(range(100)), [0.5] * 100)  # a scorer that says the same for every photo
+        self.assertEqual((constant["rho"], constant["low"], constant["high"]), (None, None, None))
         result = cal.spearman(list(range(50)), list(range(50)))
         self.assertAlmostEqual(result["rho"], 1.0)
         self.assertLessEqual(result["low"], result["rho"])

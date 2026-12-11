@@ -130,6 +130,8 @@ def spearman(x, y):
     if n < 4:
         return {"n": n, "rho": None, "low": None, "high": None}
     rx, ry = ranks(x), ranks(y)
+    if not rx.std() or not ry.std():  # a constant side has no order: rho is undefined, not ~1
+        return {"n": n, "rho": None, "low": None, "high": None}
     rho = float(np.corrcoef(rx, ry)[0, 1])
     clipped = max(-0.999999, min(0.999999, rho))
     z, se = math.atanh(clipped), 1.03 / math.sqrt(n - 3)
