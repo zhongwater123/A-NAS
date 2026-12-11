@@ -1,0 +1,575 @@
+"""Planning prompt variants compared on fixed cases, through VideoCut's planning tools (development machine only).
+
+A case is one planning request as VideoCut makes it: the catalog's cards, the music, the member's ask and the
+order (a JSON file with name, cards, music, ask and chronological; real footage stays out of the repository). A
+run plays one planning round the way a member's VNAS does. The Claude Code command line reads the variant's
+prompt and calls the four planning tools of the product's own MCP server (ai/assistant/anas_videocut_mcp.py).
+Behind the server's socket a stand-in for VideoCut answers: the briefs are the compute Worker's
+(plan_brief), and each answer is checked as internal/videocut/app/briefs.go checks it. A tool's result
+reaches the model as Hermes hands it on, inside the block that says it is data (videocut_plan_server.py).
+
+What differs from a member's VNAS: no Hermes system prompt, memory or skills, Claude instead of the gateway's
+model, and the schema's refusals in the Python validator's words. So the numbers compare the variants with each
+other under the same conditions; they are not the product's.
+
+Run in ai/, with a Python that has NumPy and jsonschema; the MCP server needs the pinned SDK (make ai-sdk-test
+builds it in build/companion-mcp-sdk):
+
+    python -m eval.videocut_plan_eval dry --cases <folder>/case-*.json
+    python -m eval.videocut_plan_eval run --cases <folder>/case-*.json --variants baseline staged --repeats 2 \
+        --out <folder>/results --mcp-python ../build/companion-mcp-sdk/bin/python
+    python -m eval.videocut_plan_eval report --out <folder>/results
+
+dry calls no model: it prints what the model would read. run costs money: every round is a planning conversation
+with the model, capped by --budget. report reads the runs kept under --out and writes results.json and a table;
+given the cases, it counts their rounds again from the answers kept. A round's files hold its case's descriptions,
+so run and report assume no folder: --out names one outside the repository, such as the cases' own.
+"""
+
+import argparse
+import contextlib
+import http.server
+import itertools
+import json
+import os
+import re
+import secrets
+import shutil
+import socketserver
+import statistics
+import string
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+import jsonschema
+
+from anas_videocut import worker
+from anas_videocut.algo import plan as planrules
+from anas_videocut.ops import brief
+
+from . import videocut_plan_server as server
+
+HERE = Path(__file__).resolve().parent
+PROMPTS = HERE.parent / "anas_videocut" / "prompts"
+
+# The planning tools' routes on VideoCut's assistant socket, by the step they serve, and the tools' names
+# (anas_videocut_mcp.TOOLS).
+ROUTES = {"/v1/tools/brief": "brief", "/v1/tools/outline": "outline", "/v1/tools/shots-brief": "shots-brief",
+          "/v1/tools/shots": "shots"}
+NAMES = {"brief": "videocut_brief", "outline": "videocut_submit_outline", "shots-brief": "videocut_shots_brief",
+         "shots": "videocut_submit_shots"}
+TOOLS = tuple(NAMES.values())
+# The limits of an answer, as internal/videocut/app (briefs.go, planning.go) has them.
+MAX_RUNES, MAX_TEXT, MAX_BYTES, MAX_REJECTIONS, MOST_REASONS = 120, 1500, 64 << 10, 3, 10
+# An enum's refusal lists every card: the validator's sentence is cut here.
+REASON_CHARS = 300
+# A job's and a round's names as VideoCut writes them (videocut-planner.py checks them so): job: or round: and 26
+# base32 characters. The round's token is 32 hexadecimal characters, new for every round.
+JOB, ROUND = "job:EVAL" + "A" * 22, "round:EVAL" + "A" * 22
+# What VideoCut says with a status (toolMessages in briefs.go); a refusal has its reasons instead.
+MESSAGES = {"accepted": "已收下", "round_over": "这一轮已结束", "outline_first": "先交大纲"}
+# A submission without an answer.
+MISSING = object()
+
+WIDE = ("远景", "全景")
+CLIMAX = "高潮"
+# The conversation's only system prompt. A member's VNAS has Hermes's, with the member's memory and skills.
+SYSTEM = "你是这位成员的 AI 助手，这一次在后台替他完成一项剪辑规划。"
+SILENT = "[SILENT]"
+# The command line cuts an MCP tool's result at 25 000 tokens unless told otherwise, and a brief of a large catalog is
+# longer. Hermes passes the product's briefs on whole.
+CLI_ENV = {"MAX_MCP_OUTPUT_TOKENS": "400000"}
+# A Claude Code session hands its children its own settings in CLAUDE… variables (its effort, its entry point, its
+# messaging socket). A round is the same whoever starts it, so the command line gets none of them but these, which a
+# person sets to say how to sign in.
+CLI_KEPT = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY")
+
+
+@dataclass(frozen=True)
+class Variant:
+    """How the rules reach the model. entry is the prompt submitted, a template as the planner fills them
+    (videocut-planner.py). staged: the entry holds no step's rules, and each brief brings its own step's (rules),
+    cut from the product's template (rules_from), so that two variants differ in when the rules are read and not
+    in what they say."""
+    name: str
+    entry: Path
+    rules_from: Path | None = None
+
+    @property
+    def staged(self) -> bool:
+        return self.rules_from is not None
+
+
+VARIANTS = {v.name: v for v in (
+    Variant("baseline", PROMPTS / "plan-v4.md"),
+    Variant("staged", HERE / "videocut_plan_variants" / "staged.md", rules_from=PROMPTS / "plan-v4.md"),
+)}
+
+
+def step_rules(template: str) -> dict[str, str]:
+    """The two steps' rules of a planning template: its sections headed 第一步 and 第二步, headings included."""
+    found = {}
+    for section in re.split(r"(?m)^(?=## )", template)[1:]:
+        heading = section.partition("\n")[0]
+        for word, step in (("第一步", "outline"), ("第二步", "shots")):
+            if word in heading:
+                found[step] = section.strip()
+    if set(found) != {"outline", "shots"}:
+        raise ValueError("the template has no 第一步 and 第二步 sections to hand out with the briefs")
+    return found
+
+
+def load_case(path: Path) -> dict:
+    case = json.loads(Path(path).read_text(encoding="utf-8"))
+    missing = [key for key in ("name", "cards", "music") if key not in case]
+    if missing:
+        raise ValueError(f"{path}: a case needs {', '.join(missing)}")
+    return case
+
+
+def check(schema: dict, answer: object, step: str) -> list[str]:
+    """What is wrong with an answer, as VideoCut's checkAnswer says it: the step's exact schema first, then the
+    limits of its text, where card and beat names do not count as text."""
+    if answer is MISSING or len(json.dumps(answer, ensure_ascii=False).encode()) > MAX_BYTES:
+        return [f"答案为空或超过 {MAX_BYTES} 字节"]
+    errors = sorted(jsonschema.Draft202012Validator(schema).iter_errors(answer), key=lambda e: [str(p) for p in e.absolute_path])
+    if errors:
+        return [f"/{'/'.join(str(p) for p in e.absolute_path)}：{e.message[:REASON_CHARS]}" for e in errors[:MOST_REASONS]]
+    reasons, total = [], 0
+    for path, text in texts(answer, ()):
+        if "cards" in path or "beats" in path:
+            continue
+        total += len(text)
+        if len(text) > MAX_RUNES:
+            reasons.append(f"/{'/'.join(path)}：{len(text)} 字，超过 {MAX_RUNES} 字")
+    if step == "outline" and total > MAX_TEXT:
+        reasons.append(f"文字合计 {total} 字，超过 {MAX_TEXT} 字")
+    return reasons
+
+
+def texts(value: object, path: tuple[str, ...]):
+    """Every string of an answer with the path to it."""
+    if isinstance(value, str):
+        yield path, value
+    elif isinstance(value, dict):
+        for key, inner in value.items():
+            yield from texts(inner, (*path, str(key)))
+    elif isinstance(value, list):
+        for n, inner in enumerate(value):
+            yield from texts(inner, (*path, str(n)))
+
+
+class Round:
+    """One planning round of a case as VideoCut's assistant socket answers it: a Venus film's one plan, the two
+    briefs, each step's first good answer kept, and three refusals in a row ending the round."""
+
+    def __init__(self, case: dict, variant: Variant):
+        self.case, self.variant = case, variant
+        self.job, self.token, self.round_id = JOB, secrets.token_hex(16), ROUND
+        # What VideoCut asks the compute Worker's plan_brief with for a Venus job (briefOf, venusBriefRequest).
+        self.request = {"cards": case["cards"], "music": case["music"], "ask": case.get("ask", ""),
+                        "chronological": case.get("chronological", True), "venus": True}
+        self.target = round(float(case["music"]["seconds"]))
+        self.rules = ({step: self.fill(text) for step, text in step_rules(variant.rules_from.read_text(encoding="utf-8")).items()}
+                      if variant.rules_from else {})
+        self.briefs: dict[str, dict] = {}     # by step (outline, shots): what the product's brief built
+        self.answers: dict[str, dict] = {}    # by step: the answer kept
+        self.calls: list[dict] = []           # every call in order: tool, status, reasons, the reply's size
+        self.rejections, self.over = 0, False
+        self.began = time.perf_counter()
+        self.lock = threading.Lock()
+
+    def fill(self, template: str) -> str:
+        return string.Template(template).substitute(round_id=self.round_id, job_id=self.job, token=self.token, target=self.target)
+
+    def prompt(self) -> str:
+        return self.fill(self.variant.entry.read_text(encoding="utf-8"))
+
+    def built(self, step: str) -> dict:
+        """A step's brief as the compute Worker builds it for VideoCut, built once."""
+        if step not in self.briefs:
+            asked = {"step": "pick"} if step == "outline" else {"step": "shots", "picked": self.answers["outline"]}
+            self.briefs[step] = worker.op_plan_brief({**self.request, **asked}, {})
+        return self.briefs[step]
+
+    def brief(self, step: str) -> dict:
+        """A step's brief as the tool returns it: the data and the exact schema, and a staged variant's rules after
+        them, so that the instructions are the last thing read."""
+        built = self.built(step)
+        said = {"data": built["data"], "schema": built["schema"]}
+        return {**said, "rules": self.rules[step]} if self.variant.staged else said
+
+    def handle(self, route: str, body: object) -> tuple[int, dict]:
+        """The HTTP status and answer to one call of a planning tool."""
+        tool = ROUTES.get(route)
+        if tool is None:
+            return 404, {}
+        with self.lock:
+            status, answer = self.answer(tool, body)
+            call = {"at": round(time.perf_counter() - self.began, 1), "tool": tool,
+                    "status": answer.get("status") or ("brief" if status == 200 else status),
+                    "reasons": answer.get("reasons") or []}
+            if call["status"] == "brief":
+                call |= read(tool, answer)
+            self.calls.append(call)
+        return status, answer
+
+    def answer(self, tool: str, body: object) -> tuple[int, dict]:
+        # The body is the three fields and no other, the names strings (httpjson.Decode into toolRequest): anything
+        # else is the call's fault, not the answer's.
+        if not isinstance(body, dict) or set(body) - {"jobId", "attemptToken", "answer"} \
+                or any(not isinstance(body.get(key) or "", str) for key in ("jobId", "attemptToken")):
+            return 400, {}
+        token = body.get("attemptToken") or ""
+        if not token or len(token) > 64 or token != self.token or body.get("jobId") != self.job:
+            return 404, {}
+        if self.over:
+            return 200, said("round_over")
+        if tool == "brief":
+            return 200, self.brief("outline")
+        if "outline" not in self.answers and tool != "outline":
+            return 200, said("outline_first")
+        if tool == "shots-brief":
+            return 200, self.brief("shots")
+        if tool in self.answers:
+            return 200, said("accepted")      # the first good answer stays
+        answer = body.get("answer", MISSING)
+        reasons = check(self.built(tool)["schema"], answer, tool)
+        if not reasons:
+            self.answers[tool], self.rejections = answer, 0
+            return 200, said("accepted")
+        self.rejections += 1
+        if self.rejections >= MAX_REJECTIONS:
+            self.over = True
+            reasons = [*reasons, "连续 3 次不合格，这一轮到此为止"]
+        return 200, {"status": "rejected", "reasons": reasons}
+
+
+def read(tool: str, answer: dict) -> dict:
+    """How long a brief is as the model reads it (chars), and whether Hermes would keep it in a file and show the
+    model only its beginning (spilled). The product's server says a brief as its JSON (line)."""
+    text = json.dumps(answer, ensure_ascii=False)
+    return {"chars": len(server.shown(NAMES[tool], text, answer)), "spilled": len(server.rendered(text, answer)) > server.SPILL}
+
+
+def said(status: str) -> dict:
+    """VideoCut's answer with a status and what it says with it (toolAnswer)."""
+    return {"status": status, "message": MESSAGES[status]}
+
+
+def handler(round_: Round) -> type[http.server.BaseHTTPRequestHandler]:
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def reply(self, status: int, answer: dict):
+            raw = json.dumps(answer, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            # The film page's tools, which the server lists beside the planning tools: none here.
+            self.reply(200 if self.path == "/v1/cut-tools" else 404, {"tools": []})
+
+        def do_POST(self):
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+            except ValueError:
+                body = None
+            self.reply(*round_.handle(self.path, body))
+
+        def log_message(self, *_args):
+            pass
+
+    return Handler
+
+
+class Sockets(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+@contextlib.contextmanager
+def serving(round_: Round):
+    """The stand-in on a Unix socket of its own, as the planning instance finds VideoCut's: yields the path."""
+    folder = tempfile.mkdtemp(prefix="vc-eval-")
+    path = os.path.join(folder, "videocut.sock")
+    if len(path.encode()) > 100:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise OSError(f"{path} is too long for a Unix socket: set TMPDIR to a shorter folder")
+    server = Sockets(path, handler(round_))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield path
+    finally:
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def film(case: dict, round_: Round) -> list[dict]:
+    """The shots the plan asks for, in the film's order: each picture's first beats, as many as it has shots, put
+    in shooting order (what the second step is told the program does with them)."""
+    asked, answer = round_.briefs.get("shots"), round_.answers.get("shots")
+    if not asked or not answer:
+        return []
+    cards = {c["id"]: (at, c) for at, c in enumerate(brief.numbered(case["cards"]))}
+    shots = []
+    for n, part in enumerate(asked["data"]["parts"], 1):
+        level = case["music"]["parts"][n - 1]["level"]
+        for picture in part["pictures"]:
+            taken = []
+            for beat in answer["parts"][f"段落{n}"][f"画面{picture['picture']}"]["beats"][:picture["shots"]]:
+                name, _, number = beat.rpartition("/")
+                at, card = cards[name]
+                taken.append({"part": n, "level": level, "picture": picture["picture"], "beat": beat, "card": name,
+                              "video": card["video"], "order": [at, int(number)],
+                              "size": card["answer"]["beats"][int(number) - 1]["shot_size"],
+                              "place": planrules.place(card["answer"])})
+            shots += sorted(taken, key=lambda shot: shot["order"])
+    return shots
+
+
+def returns(places: list[str]) -> int:
+    """How often the film comes back to a place it had left: 湖 山 湖 is one."""
+    seen, last, back = set(), None, 0
+    for place in places:
+        if place != last:
+            back += place in seen
+            seen.add(place)
+            last = place
+    return back
+
+
+def measure(case: dict, round_: Round) -> dict:
+    """What a round did and what its plan is like, counted from the answers kept. The names follow the planning
+    experiments' compare.py where it has the same count (sameCardNext, sameVideoNext)."""
+    out = {"completed": {"outline", "shots"} <= round_.answers.keys(), "toolCalls": len(round_.calls),
+           "outlineRejected": sum(1 for c in round_.calls if c["tool"] == "outline" and c["status"] == "rejected"),
+           "shotsRejected": sum(1 for c in round_.calls if c["tool"] == "shots" and c["status"] == "rejected"),
+           "briefChars": sum(c["chars"] for c in round_.calls if c["status"] == "brief"),
+           "spilled": sum(1 for c in round_.calls if c.get("spilled"))}
+    outline = round_.answers.get("outline")
+    if outline:
+        scenes = [scene for part in outline["parts"] for scene in part["scenes"]]
+        used = [card for scene in scenes for card in dict.fromkeys(scene["cards"])]
+        out |= {"scenes": len(scenes), "cardReuse": len(used) - len(set(used)),
+                "queryRepeats": len(scenes) - len({scene["query"] for scene in scenes}),
+                "unmet": len(outline.get("unmet") or [])}
+    shots = film(case, round_)
+    if shots:
+        pairs = list(itertools.pairwise(shots))
+        climax = [shot for shot in shots if shot["level"] == CLIMAX]
+        out |= {"shots": len(shots),
+                "sameCardNext": sum(1 for a, b in pairs if a["card"] == b["card"]),
+                "sameVideoNext": sum(1 for a, b in pairs if a["video"] == b["video"]),
+                "sameSizeNext": sum(1 for a, b in pairs if a["size"] == b["size"]),
+                # Only a film asked for in shooting order may not go back in time.
+                "timeBack": sum(1 for a, b in pairs if b["order"] < a["order"]) if round_.request["chronological"] else None,
+                "placeReturns": returns([shot["place"] for shot in shots]),
+                "beatReuse": len(shots) - len({shot["beat"] for shot in shots}),
+                "climaxFirstWide": climax[0]["size"] in WIDE if climax else None,
+                "climaxNotWide": sum(1 for shot in climax if shot["size"] not in WIDE)}
+    return out
+
+
+def events(stream: str) -> list[dict]:
+    """The command line's stream-json output: one event a line; a line that is not one is left out."""
+    found = []
+    for line in stream.splitlines():
+        with contextlib.suppress(ValueError):
+            event = json.loads(line)
+            if isinstance(event, dict):
+                found.append(event)
+    return found
+
+
+def shown(stream: list[dict]) -> list[int]:
+    """The length of each tool result as the model was shown it, in the conversation's order."""
+    sizes = []
+    for event in stream:
+        content = (event.get("message") or {}).get("content") if event.get("type") == "user" else None
+        for block in content if isinstance(content, list) else []:
+            if isinstance(block, dict) and block.get("type") == "tool_result":
+                inner = block.get("content")
+                sizes.append(len(inner) if isinstance(inner, str) else
+                             sum(len(part.get("text") or "") for part in inner or [] if isinstance(part, dict)))
+    return sizes
+
+
+def cli_env() -> dict[str, str]:
+    """The environment a round's command line runs in."""
+    return {**{key: value for key, value in os.environ.items() if not key.startswith("CLAUDE") or key in CLI_KEPT}, **CLI_ENV}
+
+
+def play(case: dict, variant: Variant, folder: Path, *, model: str, effort: str, mcp_python: str, binary: str,
+         budget: float, timeout: float) -> dict:
+    """One round with the Claude Code command line, which reads no settings and has the four planning tools alone.
+    Keeps the prompt, the conversation (transcript.jsonl), the answers and the record (run.json) in folder."""
+    round_ = Round(case, variant)
+    folder.mkdir(parents=True, exist_ok=True)
+    prompt = round_.prompt()
+    (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
+    stream, error = [], ""
+    with serving(round_) as path:
+        config = folder / "mcp.json"
+        config.write_text(json.dumps({"mcpServers": {"videocut": {
+            "command": mcp_python, "args": [server.__file__, path]}}}), encoding="utf-8")
+        began = time.perf_counter()
+        try:
+            ran = subprocess.run(
+                [binary, "-p", "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", "--tools", "",
+                 "--setting-sources", "", "--mcp-config", str(config), "--strict-mcp-config",
+                 "--allowedTools", ",".join(f"mcp__videocut__{tool}" for tool in TOOLS),
+                 "--no-session-persistence", "--disable-slash-commands", "--system-prompt", SYSTEM,
+                 "--max-budget-usd", str(budget)],
+                input=prompt, capture_output=True, text=True, timeout=timeout, check=False, env=cli_env())
+            (folder / "transcript.jsonl").write_text(ran.stdout, encoding="utf-8")
+            stream = events(ran.stdout)
+            if not any(event.get("type") == "result" for event in stream):
+                error = (ran.stderr or ran.stdout)[-500:]
+        except subprocess.TimeoutExpired:
+            error = f"no answer in {timeout:.0f} s"
+        seconds = round(time.perf_counter() - began, 1)
+    cli = next((event for event in reversed(stream) if event.get("type") == "result"), {})
+    began_with = next((event for event in stream if event.get("subtype") == "init"), {})
+    usage = cli.get("usage") or {}
+    # A brief the model was not shown as long as it is was cut or changed on the way: the round does not count.
+    cut = bool({call["chars"] for call in round_.calls if call["status"] == "brief"} - set(shown(stream)))
+    record = {
+        "case": case["name"], "variant": variant.name, "model": model, "effort": effort,
+        "cli": began_with.get("claude_code_version"), "promptChars": len(prompt),
+        "rulesChars": sum(len(text) for text in round_.rules.values()), **measure(case, round_),
+        "silent": str(cli.get("result") or "").strip() == SILENT, "usd": cli.get("total_cost_usd"),
+        "input": sum(usage.get(key) or 0 for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
+        "output": usage.get("output_tokens"), "turns": cli.get("num_turns"), "seconds": seconds,
+        "error": error or ("a brief was cut before the model read it" if cut else "")
+        or (str(cli.get("result"))[:500] if cli.get("is_error") else ""),
+        "calls": round_.calls, "film": film(case, round_)}
+    (folder / "answers.json").write_text(json.dumps(round_.answers, ensure_ascii=False, indent=1), encoding="utf-8")
+    (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+    return record
+
+
+# The table's columns: the record's key and its heading.
+COLUMNS = (("completed", "完成"), ("outlineRejected", "大纲退回"), ("shotsRejected", "节拍退回"), ("toolCalls", "工具调用"),
+           ("spilled", "超上限的 brief"), ("shots", "镜头"), ("sameCardNext", "同卡片相邻"), ("sameVideoNext", "同录像相邻"), ("sameSizeNext", "同景别相邻"),
+           ("timeBack", "时间倒退"), ("placeReturns", "地点折返"), ("climaxFirstWide", "高潮首镜远/全景"),
+           ("climaxNotWide", "高潮非远全景"), ("cardReuse", "卡片重复"), ("usd", "开销（美元）"), ("input", "输入 token"),
+           ("output", "输出 token"), ("seconds", "耗时（秒）"))
+
+
+def cell(values: list) -> str:
+    """A column over a group's runs: how many of them for a yes or no, the mean for a number."""
+    values = [v for v in values if v is not None]
+    if not values:
+        return "—"
+    if all(isinstance(v, bool) for v in values):
+        return f"{sum(values)}/{len(values)}"
+    mean = statistics.fmean(values)
+    return f"{mean:.0f}" if mean >= 100 else f"{mean:.2f}".rstrip("0").rstrip(".")
+
+
+def table(records: list[dict]) -> str:
+    """The runs by case and variant, one line a group."""
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for record in records:
+        groups.setdefault((record["case"], record["variant"]), []).append(record)
+    lines = ["| 组 | 版本 | 次数 | 入口提示词（字） | " + " | ".join(heading for _key, heading in COLUMNS) + " |",
+             "|" + "---|" * (len(COLUMNS) + 4)]
+    for (case, variant), runs in sorted(groups.items()):
+        lines.append(f"| {case} | {variant} | {len(runs)} | {runs[0]['promptChars']} | "
+                     + " | ".join(cell([run.get(key) for run in runs]) for key, _heading in COLUMNS) + " |")
+    return "\n".join(lines)
+
+
+def kept(out: Path, cases: list[dict]) -> list[dict]:
+    """The rounds kept under out. Those of the cases given are counted again from their answers, so that a count
+    added or changed since a round was played applies to it too."""
+    by_name = {case["name"]: case for case in cases}
+    records = []
+    for path in sorted((out / "runs").glob("*/run.json")):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        case = by_name.get(record["case"])
+        if case and record["variant"] in VARIANTS:
+            round_ = Round(case, VARIANTS[record["variant"]])
+            round_.answers = json.loads((path.parent / "answers.json").read_text(encoding="utf-8"))
+            round_.calls = record["calls"]
+            for step in round_.answers:
+                round_.built(step)
+            record |= {**measure(case, round_), "film": film(case, round_)}
+        records.append(record)
+    return records
+
+
+def dry(cases: list[dict], variants: list[Variant]):
+    """What the model reads before it writes the outline, without calling it."""
+    print("| 组 | 版本 | 卡片 | 入口提示词（字） | 第一步 brief（字） | 其中规则（字） | 写大纲前共读（字） | 超过 Hermes 存盘上限 |")
+    print("|---|---|---|---|---|---|---|---|")
+    for case in cases:
+        for variant in variants:
+            round_ = Round(case, variant)
+            entry = len(round_.prompt())
+            first = read("brief", round_.brief("outline"))
+            rules = len(round_.rules.get("outline", ""))
+            print(f"| {case['name']} | {variant.name} | {len(case['cards'])} | {entry} | {first['chars']} | {rules} | "
+                  f"{entry + first['chars']} | {'是' if first['spilled'] else '否'} |")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
+    parser.add_argument("what", choices=("dry", "run", "report"))
+    parser.add_argument("--cases", nargs="*", default=[], type=Path, help="case files")
+    parser.add_argument("--variants", nargs="*", default=list(VARIANTS), choices=list(VARIANTS))
+    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--out", type=Path, help="where run and report keep the rounds: a folder outside the repository")
+    parser.add_argument("--model", default="claude-opus-5-5")
+    parser.add_argument("--effort", default="high", choices=("low", "medium", "high", "xhigh", "max"))
+    parser.add_argument("--mcp-python", default=os.environ.get("ANAS_VIDEOCUT_EVAL_MCP_PYTHON", ""),
+                        help="a Python with the pinned MCP SDK (build/companion-mcp-sdk/bin/python)")
+    parser.add_argument("--claude", default="claude", help="the Claude Code command line")
+    parser.add_argument("--budget", type=float, default=2.0, help="the most one round may cost, in US dollars")
+    parser.add_argument("--timeout", type=float, default=1800.0, help="seconds one round may take")
+    parser.add_argument("--jobs", type=int, default=2, help="rounds played at the same time")
+    args = parser.parse_args(argv)
+    cases, variants = [load_case(path) for path in args.cases], [VARIANTS[name] for name in args.variants]
+    if args.what == "dry":
+        dry(cases, variants)
+        return 0
+    if args.out is None:
+        parser.error("run and report need --out, a folder outside the repository to keep the rounds in")
+    if args.what == "run":
+        binary = shutil.which(args.claude)
+        if not binary or not args.mcp_python or not Path(args.mcp_python).exists():
+            parser.error("run needs the claude command line and --mcp-python, a Python with the pinned MCP SDK")
+        todo = [(case, variant, args.out / "runs" / f"{case['name']}-{variant.name}-{n}")
+                for case in cases for variant in variants for n in range(1, args.repeats + 1)]
+        todo = [(case, variant, folder) for case, variant, folder in todo if not (folder / "run.json").exists()]
+
+        def one(job):
+            case, variant, folder = job
+            record = play(case, variant, folder, model=args.model, effort=args.effort, mcp_python=args.mcp_python,
+                          binary=binary, budget=args.budget, timeout=args.timeout)
+            print(f"{folder.name}: completed={record['completed']} usd={record['usd']} seconds={record['seconds']} "
+                  f"{record['error']}", file=sys.stderr, flush=True)
+
+        with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+            list(pool.map(one, todo))
+    records = kept(args.out, cases)
+    if not records:
+        print(f"no runs under {args.out}", file=sys.stderr)
+        return 1
+    slim = [{key: value for key, value in record.items() if key not in ("calls", "film")} for record in records]
+    (args.out / "results.json").write_text(json.dumps(slim, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(table(records))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
