@@ -6,8 +6,11 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 
-import numpy as np
-from PIL import Image, ImageFilter
+try:
+    import numpy as np
+    from PIL import Image, ImageFilter
+except ImportError:  # make ai-test runs on the standard library; the evaluation needs these
+    raise unittest.SkipTest("the evaluation needs NumPy and Pillow") from None
 
 from eval import memories_signals as signals
 from eval.memories_types import Face, Photo
