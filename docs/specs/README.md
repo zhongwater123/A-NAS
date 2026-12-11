@@ -51,6 +51,7 @@
 - [墨水屏（第二批：屏的岗位、宝宝、玄关、NAS 健康、VNAS 调屏）](eink-screens-second-batch.md)（draft）
 - [剪辑中心](montage-center.md)（首版 implemented；二次编辑见 ADR 0039）
 - [共享工作区](shared-workspace.md)（draft；第一步：共享页面与 agent 修改）
+- [相册回忆](photo-memories.md)（draft；离线实验中，相册服务未实现）
 
 状态只表示规格的实现阶段。哪些功能已部署到 Experimental NAS、哪些实机验收未完成，统一记录在[当前状态](../status/CURRENT.md)，规格中不再重复。
 
