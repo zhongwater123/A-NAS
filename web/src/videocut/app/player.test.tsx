@@ -10,6 +10,7 @@ import { VenusFake } from "../mocks/fake";
 import { messages } from "../ui/messages";
 import { ToastProvider } from "../ui/Toast";
 import { CutProvider, createCutStore } from "./cutStore";
+import { projectSongURL } from "./media";
 import { useFollowSelection, usePlayerMedia } from "./player";
 import { keys } from "./works";
 
@@ -56,20 +57,20 @@ it.each([
   { songStatus: "unusable", failure: null, message: messages.originalSongUnavailable },
   { songStatus: "ready", failure: { code: "song_unusable", status: 422 }, message: messages.originalSongUnavailable },
   { songStatus: "ready", failure: { code: "internal", status: 500 }, message: messages.songFailed },
-])(
+] as const)(
   "shows $message for song status $songStatus and structure failure $failure",
   async ({ songStatus, failure, message }) => {
     const fake = new VenusFake();
-    const work = fake.made("k", [
+    const made = fake.made("k", [
       { name: "a.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
     ]);
+    const structure = fake.songStructure(made.id);
+    const work = { ...made, settings: { ...made.settings, song: { ...structure.song, status: songStatus } } };
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-    client.setQueryData(keys.work(work.id), {
-      ...work,
-      settings: { ...work.settings, song: { ...work.settings.song, status: songStatus } },
-    });
+    client.setQueryData(keys.work(work.id), work);
     client.setQueryData(keys.timeline(work.id), { ...fake.timeline(work.id), shots: [] });
     client.setQueryData(keys.imported(work.id), []);
+    server.use(http.get("/api/v1/videocut/projects/{projectId}", ({ response }) => response(200).json(work)));
     if (failure) {
       server.use(
         http.get("/api/v1/videocut/projects/{projectId}/song", () =>
@@ -77,7 +78,7 @@ it.each([
         ),
       );
     } else {
-      client.setQueryData(keys.song(work.id), fake.songStructure(work.id));
+      client.setQueryData(keys.song(work.id), structure);
     }
     const store = createCutStore({ mode: "ready" });
     const Media = () => {
@@ -85,8 +86,9 @@ it.each([
       return (
         <>
           <audio ref={audio} />
-          <video ref={pictures[0]} />
-          <video ref={pictures[1]} />
+          {pictures.map((picture, index) => (
+            <video key={index} ref={picture} />
+          ))}
         </>
       );
     };
@@ -101,7 +103,7 @@ it.each([
     );
     const audio = container.querySelector("audio");
     if (!audio) throw new Error("no player audio");
-    await waitFor(() => expect(audio).toHaveAttribute("src"));
+    await waitFor(() => expect(audio).toHaveAttribute("src", projectSongURL(work.id)));
     fireEvent.error(audio);
     expect(screen.getByText(message)).toBeVisible();
   },
