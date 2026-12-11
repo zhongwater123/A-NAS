@@ -264,6 +264,12 @@ class RunHandle:
     terminate = False
 
 
+def _check_cancelled(run):
+    """Do not start another stage once the request watcher has stopped this run."""
+    if run.terminate:
+        raise Cancelled()
+
+
 class OnnxDetector:
     """D-FINE (Objects365) exported with its post-processing, through ONNX Runtime.
 
@@ -297,13 +303,17 @@ class OnnxDetector:
         return onnxruntime.RunOptions()
 
     def detect(self, data, run):
+        _check_cancelled(run)
         import numpy
 
         pixels = detector_pixels(data)
         size = numpy.array([[DETECTOR_INPUT, DETECTOR_INPUT]], dtype=numpy.int64)
+        _check_cancelled(run)
         try:
-            labels, boxes, scores = self._load().run(["labels", "boxes", "scores"],
-                                                     {"images": pixels, "orig_target_sizes": size}, run)
+            session = self._load()
+            _check_cancelled(run)
+            labels, boxes, scores = session.run(["labels", "boxes", "scores"],
+                                                {"images": pixels, "orig_target_sizes": size}, run)
         except Exception:  # pylint: disable=broad-except
             # A terminated run fails with ONNX Runtime's generic error.
             if not run.terminate:
@@ -488,6 +498,7 @@ class FaceProvider:
         return RunHandle()
 
     def detect(self, data, run):
+        _check_cancelled(run)
         import cv2
         import numpy
 
@@ -495,15 +506,21 @@ class FaceProvider:
         if image is None:
             raise InvalidInput("not an image")
         height, width = image.shape[:2]
+        _check_cancelled(run)
         detector = self._load_detector()
+        _check_cancelled(run)
         detector.setInputSize((width, height))
+        _check_cancelled(run)
         _, found = detector.detect(image)
         if run.terminate:
             raise Cancelled()
         rows = [] if found is None else [row for row in found.tolist() if row[14] >= FACE_MIN_SCORE]
         rows.sort(key=lambda row: -row[14])
         rows = rows[:MAX_FACES]
-        crops = [align_face(image, numpy.array(row[4:14]).reshape(5, 2)) for row in rows]
+        crops = []
+        for row in rows:
+            _check_cancelled(run)
+            crops.append(align_face(image, numpy.array(row[4:14]).reshape(5, 2)))
         vectors = self._embed(crops, run) if crops else []
         faces = []
         for row, vector in zip(rows, vectors, strict=True):
@@ -519,6 +536,7 @@ class FaceProvider:
         return faces
 
     def _embed(self, crops, run):
+        _check_cancelled(run)
         import cv2
         import numpy
 
@@ -532,8 +550,10 @@ class FaceProvider:
             vectors = numpy.stack(vectors)
         else:
             session = self._load_embedder()
+            _check_cancelled(run)
             blob = cv2.dnn.blobFromImages(crops, 1 / 127.5, (ALIGNED_FACE, ALIGNED_FACE), (127.5, 127.5, 127.5),
                                           swapRB=True)
+            _check_cancelled(run)
             try:
                 vectors = session.run(None, {session.get_inputs()[0].name: blob}, run)[0]
             except Exception:  # pylint: disable=broad-except
@@ -675,6 +695,7 @@ class AnimalProvider:
         return onnxruntime.RunOptions()
 
     def embed(self, data, boxes, run):
+        _check_cancelled(run)
         import cv2
         import numpy
 
@@ -684,11 +705,16 @@ class AnimalProvider:
         if not boxes:
             return []
         mean, std = numpy.array(IMAGENET_MEAN, numpy.float32), numpy.array(IMAGENET_STD, numpy.float32)
-        batch = numpy.stack([
-            ((cv2.resize(animal_crop(image, box), (ANIMAL_INPUT, ANIMAL_INPUT), interpolation=cv2.INTER_AREA)
-              [:, :, ::-1].astype(numpy.float32) / 255 - mean) / std).transpose(2, 0, 1)
-            for box in boxes])
+        crops = []
+        for box in boxes:
+            _check_cancelled(run)
+            bgr = cv2.resize(animal_crop(image, box), (ANIMAL_INPUT, ANIMAL_INPUT), interpolation=cv2.INTER_AREA)
+            crops.append(((bgr[:, :, ::-1].astype(numpy.float32) / 255 - mean) / std).transpose(2, 0, 1))
+        _check_cancelled(run)
+        batch = numpy.stack(crops)
+        _check_cancelled(run)
         session = self._load()
+        _check_cancelled(run)
         try:
             found = session.run(None, {session.get_inputs()[0].name: batch}, run)[0]
         except Exception:  # pylint: disable=broad-except
