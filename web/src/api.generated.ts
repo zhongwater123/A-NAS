@@ -16863,7 +16863,7 @@ export interface operations {
                 requestKey?: string;
                 /** @description The attempt to resume for a bodyless browser request. If the request has not been admitted, a different attempt is project_state (409). */
                 uploadAttempt?: number;
-                /** @description Acknowledged bytes for automatic resume, with uploadAttempt. After a stalled attempt returns upload_stalled (409) until the count advances. */
+                /** @description Acknowledged bytes for automatic resume, with uploadAttempt. While files are pending after a stall, automatic resume returns upload_stalled (409) until the count increases or the project receives a new video. */
                 sent?: number;
             };
             header: {
