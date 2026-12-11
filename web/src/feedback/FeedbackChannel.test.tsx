@@ -858,6 +858,113 @@ describe("问题反馈的评论", () => {
     expect(deleted).toEqual([comment]);
     expect(within(item).getByRole("button", { name: "写评论" })).toBeTruthy();
   });
+
+  it("keeps a conflicted comment draft until an explicit read confirms a newer revision", async () => {
+    const newer = {
+      ...reply,
+      text: "服务端已经更新评论",
+      images: [{ ...reply.images[0], id: "feedback-image:latest" }],
+      version: 2,
+    };
+    const reads: number[] = [];
+    const writes: FormData[] = [];
+    let read: "normal" | "failed" | "stale" | "newer" = "normal";
+    server.use(
+      http.get("/api/v1/feedback", ({ response }) => {
+        if (read === "failed") {
+          reads.push(503);
+          return response(503).json(apiError("feedback_unavailable", "temporarily unavailable"));
+        }
+        if (read !== "normal") reads.push(read === "stale" ? 1 : 2);
+        return response(200).json({ items: [{ ...subtitles, comments: [read === "newer" ? newer : reply] }] });
+      }),
+      http.put("/api/v1/feedback/{feedbackId}/comments/{commentId}", ({ request, response }) => {
+        const form = formOf(request);
+        writes.push(form);
+        if (form.get("version") !== "2") {
+          read = "failed";
+          return response(409).json(apiError("comment_changed", "comment changed"));
+        }
+        return response(200).json({ ...subtitles, comments: [{ ...newer, text: "浏览器中的草稿", version: 3 }] });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    const panel = await openPanel(user);
+    await user.click(await within(panel).findByRole("tab", { name: "已处理 1" }));
+    const item = within(panel).getByText(subtitles.text).closest("li")!;
+    await user.click(within(item).getByRole("button", { name: "1 条评论" }));
+    await user.click(within(item).getByRole("button", { name: "编辑评论" }));
+    const editor = within(item).getByRole("form", { name: "编辑评论" });
+    const field = within(editor).getByRole("textbox", { name: "编辑评论内容" });
+    await user.clear(field);
+    await user.type(field, "浏览器中的草稿");
+    fireEvent.paste(field, { clipboardData: { files: [png("draft.png")], types: ["Files"] } });
+    const save = within(editor).getByRole("button", { name: "保存" });
+    await user.click(save);
+
+    const retry = await within(editor).findByRole("button", { name: "核对最新版本" });
+    expect(field).toHaveValue("浏览器中的草稿");
+    expect(save).toBeDisabled();
+    fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+    expect(writes.map((form) => form.get("version"))).toEqual(["1"]);
+
+    read = "stale";
+    await user.click(retry);
+    await within(editor).findByRole("button", { name: "核对最新版本" });
+    expect(save).toBeDisabled();
+    expect(writes).toHaveLength(1);
+
+    read = "newer";
+    await user.click(within(editor).getByRole("button", { name: "核对最新版本" }));
+    expect(await within(editor).findByText(newer.text)).toBeTruthy();
+    expect(field).toHaveValue("浏览器中的草稿");
+    expect(writes).toHaveLength(1);
+    expect(reads).toEqual([503, 1, 2]);
+    await user.click(save);
+
+    expect(await within(item).findByText("浏览器中的草稿", shown)).toBeTruthy();
+    expect(writes.map((form) => [form.get("version"), form.getAll("keep"), form.getAll("image").length])).toEqual([
+      ["1", ["feedback-image:reply"], 1],
+      ["2", ["feedback-image:latest"], 1],
+    ]);
+  });
+
+  it("closes the conflicted comment editor when an authoritative retry confirms deletion", async () => {
+    let read: "normal" | "failed" | "deleted" = "normal";
+    const writes: string[] = [];
+    server.use(
+      http.get("/api/v1/feedback", ({ response }) => {
+        if (read === "failed") return response(503).json(apiError("feedback_unavailable", "temporarily unavailable"));
+        return response(200).json({ items: [{ ...subtitles, comments: read === "deleted" ? [] : [reply] }] });
+      }),
+      http.put("/api/v1/feedback/{feedbackId}/comments/{commentId}", ({ request, response }) => {
+        writes.push(String(formOf(request).get("version")));
+        read = "failed";
+        return response(409).json(apiError("comment_changed", "comment changed"));
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    const panel = await openPanel(user);
+    await user.click(await within(panel).findByRole("tab", { name: "已处理 1" }));
+    const item = within(panel).getByText(subtitles.text).closest("li")!;
+    await user.click(within(item).getByRole("button", { name: "1 条评论" }));
+    await user.click(within(item).getByRole("button", { name: "编辑评论" }));
+    const editor = within(item).getByRole("form", { name: "编辑评论" });
+    await user.type(within(editor).getByRole("textbox", { name: "编辑评论内容" }), "仍在的草稿");
+    await user.click(within(editor).getByRole("button", { name: "保存" }));
+    const retry = await within(editor).findByRole("button", { name: "核对最新版本" });
+
+    read = "deleted";
+    await user.click(retry);
+    await waitFor(() => expect(within(item).queryByRole("form", { name: "编辑评论" })).toBeNull());
+    expect(within(item).getByRole("button", { name: "写评论" })).toBeTruthy();
+    expect(within(item).getByText(subtitles.text)).toBeTruthy();
+    expect(writes).toEqual(["1"]);
+  });
 });
 
 describe("describeTime", () => {

@@ -569,6 +569,7 @@ function FeedbackCard({
             onDraft={setCommentDraft}
             onChange={onChange}
             onRemove={onRemove}
+            onKeepVisible={() => onKeepVisible(item.id)}
             onRefresh={onRefresh}
             onPreview={onPreview}
             onCaptured={onCaptured}
