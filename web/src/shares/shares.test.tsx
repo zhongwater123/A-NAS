@@ -4,7 +4,7 @@ import { HttpResponse } from "msw";
 import { useEffect } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import type { CreateMemberShare, MemberShareJob, Space } from "../api.generated";
+import type { CreateMemberShare, MemberShareJob, SaveMemberShare, Space } from "../api.generated";
 import { filesHandlers } from "../test/handlers/files";
 import {
   memberShare,
@@ -17,6 +17,7 @@ import {
   sharesHandlers,
 } from "../test/handlers/shares";
 import { apiError, http, server } from "../test/server";
+import { SaveDialog } from "./SaveDialog";
 import { SharesPanel } from "./SharesPanel";
 import { SharesProvider, useShares } from "./SharesProvider";
 
@@ -292,6 +293,80 @@ it("saves a subset in a writable folder and reloads persisted jobs after reopeni
   );
   await user.click(await screen.findByRole("button", { name: /资料 等 2 项/ }));
   expect(await screen.findByText("正在保存")).toBeTruthy();
+});
+
+it("summarises overlapping selections in manifest order and submits the original selection", async () => {
+  const tree = memberShare({
+    entries: [
+      { id: "dir", path: "资料", isDir: true, size: 0 },
+      { id: "nested", path: "资料/子目录", isDir: true, size: 0 },
+      { id: "child", path: "资料/子目录/计划.txt", isDir: false, size: 11 },
+      { id: "neighbor", path: "资料/另一个.txt", isDir: false, size: 19 },
+      { id: "sibling", path: "资料副本", isDir: true, size: 0 },
+      { id: "unselected", path: "资料副本/不保存.txt", isDir: false, size: 99 },
+      { id: "empty", path: "空目录", isDir: true, size: 0 },
+    ],
+  });
+  const saves = shareSaves([]);
+  server.use(...sharesHandlers({ received: [tree] }), ...filesHandlers({ spaces: [mine] }), saves.handler);
+  const user = userEvent.setup();
+  render(
+    <SharesProvider userId="bob" active onOpen={() => undefined}>
+      <SharesPanel />
+    </SharesProvider>,
+  );
+  await user.click(await screen.findByRole("button", { name: /资料 等 3 项/ }));
+  await user.click(within(files()).getByRole("checkbox", { name: "选择 空目录" }));
+  await user.click(within(files()).getByRole("button", { name: "资料" }));
+  await user.click(within(files()).getByRole("button", { name: "子目录" }));
+  await user.click(within(files()).getByRole("checkbox", { name: "选择 计划.txt" }));
+  await user.click(within(files()).getByRole("button", { name: "资料" }));
+  await user.click(within(files()).getByRole("checkbox", { name: "选择 子目录" }));
+  await user.click(within(files()).getByRole("button", { name: "全部文件" }));
+  await user.click(within(files()).getByRole("checkbox", { name: "选择 资料" }));
+  await user.click(screen.getByRole("button", { name: "保存所选 4 项" }));
+
+  const picker = within(await screen.findByRole("dialog", { name: "保存到我的空间" }));
+  expect(picker.getByText("资料 等 4 项")).toBeVisible();
+  expect(picker.getByText("30 B")).toBeVisible();
+  const save = picker.getByRole("button", { name: "保存到此文件夹" });
+  await waitFor(() => expect(save).toBeEnabled());
+  await user.click(save);
+  await waitFor(() => expect(saves.sent).toHaveLength(1));
+  expect(saves.sent[0]).toEqual({
+    requestId: expect.any(String),
+    entryIds: ["empty", "child", "nested", "dir"],
+    target: { rootId: "mine", parentId: "" },
+  });
+});
+
+it("leaves rejected selections and their retry key unchanged", async () => {
+  const requests: SaveMemberShare[] = [];
+  server.use(
+    ...filesHandlers({ spaces: [mine] }),
+    http.post("/api/v1/shares/{shareId}/save", async ({ request, response }) => {
+      requests.push(await request.json());
+      return response("default").json(apiError("invalid_share_request"), { status: 400 });
+    }),
+  );
+  const empty = memberShare({ entries: [{ id: "empty", path: "空目录", isDir: true, size: 0 }] });
+  const entryIds = ["unknown", "empty", "empty"];
+  const onSaved = vi.fn();
+  const user = userEvent.setup();
+  render(<SaveDialog share={empty} entryIds={entryIds} onClose={() => undefined} onSaved={onSaved} />);
+  const picker = within(screen.getByRole("dialog", { name: "保存到我的空间" }));
+  expect(picker.getByText("空目录")).toBeVisible();
+  expect(picker.queryByText("0 B")).toBeNull();
+  const save = picker.getByRole("button", { name: "保存到此文件夹" });
+  await waitFor(() => expect(save).toBeEnabled());
+  await user.click(save);
+  expect(await picker.findByRole("alert")).toHaveTextContent("请求无效，请刷新后重试");
+  await user.click(save);
+  await waitFor(() => expect(requests).toHaveLength(2));
+  expect(await picker.findByRole("alert")).toHaveTextContent("请求无效，请刷新后重试");
+  expect(requests[0]).toEqual({ requestId: expect.any(String), entryIds, target: { rootId: "mine", parentId: "" } });
+  expect(requests[1]).toEqual(requests[0]);
+  expect(onSaved).not.toHaveBeenCalled();
 });
 
 it("lists a share's folders first, then names in 文件管理's order", async () => {
