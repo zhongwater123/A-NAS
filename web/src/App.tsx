@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ErrorBoundary } from "react-error-boundary";
 
 import { onSessionEnded, setSession } from "./api/client";
+import { errorText } from "./api/errorMessages";
 import type { Session } from "./api.generated";
 import { Authentication, AuthMode } from "./auth/Authentication";
 import { currentSession, getSetupStatus, logout } from "./auth/api";
@@ -16,6 +17,7 @@ import "./desktop/desktop.module.css";
 export default function App() {
   const [session, setSessionState] = useState<Session>();
   const [mode, setMode] = useState<AuthMode>("loading");
+  const [setupAttempt, setSetupAttempt] = useState(0);
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
@@ -32,16 +34,16 @@ export default function App() {
           }
         }
       })
-      .catch(() => {
+      .catch((caught) => {
         if (active) {
-          setError("无法连接 A-NAS 产品服务");
-          setMode("login");
+          setError(errorText(caught) || "无法连接 A-NAS 产品服务");
+          setMode("setup-unavailable");
         }
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [setupAttempt]);
   // Browser sessions last 12 hours and any session can be revoked; once
   // polls are rejected, sign in again rather than report a lost connection.
   useEffect(() => {
@@ -53,6 +55,11 @@ export default function App() {
       setMode("login");
     });
   }, [session]);
+  const retrySetup = () => {
+    setError("");
+    setMode("loading");
+    setSetupAttempt((attempt) => attempt + 1);
+  };
   const authenticated = (value: Session) => {
     setError("");
     setSessionState(value);
@@ -68,7 +75,7 @@ export default function App() {
   return (
     <>
       {!session ? (
-        <Authentication mode={mode} error={error} onAuthenticated={authenticated} />
+        <Authentication mode={mode} error={error} onRetrySetup={retrySetup} onAuthenticated={authenticated} />
       ) : session.user.mustChangePassword ? (
         <PasswordChange
           username={session.user.username}

@@ -15,15 +15,17 @@ import {
 import { login, setupAdministrator } from "./api";
 import styles from "./auth.module.css";
 
-export type AuthMode = "loading" | "setup" | "setup-elsewhere" | "login";
+export type AuthMode = "loading" | "setup-unavailable" | "setup" | "setup-elsewhere" | "login";
 
 export function Authentication({
   mode,
   error: initialError,
+  onRetrySetup,
   onAuthenticated,
 }: {
   mode: AuthMode;
   error: string;
+  onRetrySetup: () => void;
   onAuthenticated: (session: Session) => void;
 }) {
   const [error, setError] = useState(initialError);
@@ -40,6 +42,18 @@ export function Authentication({
             </h1>
           </header>
         </div>
+      </AuthStage>
+    );
+  if (mode === "setup-unavailable")
+    return (
+      <AuthStage>
+        <section className={styles.authPanel} aria-label="启用状态">
+          <AuthHero eyebrow="PLEASE STAND BY" title="无法读取 A-NAS 启用状态" />
+          <div className={styles.authFields}>
+            <AuthError text={initialError} />
+            <AuthSubmit label="重试" onClick={onRetrySetup} />
+          </div>
+        </section>
       </AuthStage>
     );
   // A LAN browser may not claim a device that is not set up yet.
