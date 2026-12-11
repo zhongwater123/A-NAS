@@ -15,9 +15,9 @@ jobs asked for in its own directory (run-requests.sh) and queues each with Herme
 trigger_job before anything else: due now, the occurrence it was waiting for kept, a paused
 job resumed. From there they are jobs that are due.
 
-Whether a run is live is read from Hermes's execution ledger and whether the gateway is ready
-from its own discovery, both internal to Hermes: an upgrade that moves them fails this round
-loudly (docs/research/hermes-agent-runtime.md, "以后怎么升级").
+The execution ledger says whether a run is live and whether a due job has a handover receipt.
+The gateway's own discovery says whether it is ready. These are internal to Hermes: an upgrade
+that moves them fails this round loudly (docs/research/hermes-agent-runtime.md, "以后怎么升级").
 """
 
 import os
@@ -27,8 +27,9 @@ import sys
 import time
 from datetime import UTC, datetime
 
-from cron.executions import live_executions
+from cron.executions import latest_executions, live_executions
 from cron.jobs import load_jobs, trigger_job
+from cron.occurrences import scheduled_instant
 from hermes_cli.gateway_runtime import discover_gateway_endpoint
 from hermes_constants import get_hermes_home
 
@@ -83,7 +84,7 @@ def live():
 
 
 def due():
-    """The jobs that are due now, each with what a run changes: when it is next due and when it last ran."""
+    """The jobs due now with their scheduled instants and explicit Run now markers."""
     now, marks = datetime.now(UTC), {}
     for job in load_jobs():
         if not job.get("enabled", True) or job.get("state") == "paused":
@@ -92,10 +93,16 @@ def due():
             when = datetime.fromisoformat(str(job.get("next_run_at")))
         except ValueError:
             continue
+        # Hermes stores a canonical UTC instant for a scheduled occurrence, but not for
+        # Run now (its marker is an exact copy of the original timestamp) or naive dates.
+        # Only an explicit Run now asks us to recognize a receipt without a scheduled instant.
+        manual = job.get("manual_run_at") == job.get("next_run_at")
+        manual_at = when if when.tzinfo is not None and manual else None
+        instant = None if manual else scheduled_instant(job.get("next_run_at"))
         if when.tzinfo is None:
             when = when.replace(tzinfo=UTC)
         if when <= now:
-            marks[str(job["id"])] = (job.get("next_run_at"), job.get("last_run_at"))
+            marks[str(job["id"])] = (instant, manual_at)
     return marks
 
 
@@ -116,20 +123,42 @@ def wait_ready(gateway, home):
         time.sleep(0.5)
 
 
-def wait_handover(before, deadline):
-    """Until a job that was due is running or has run, for HANDOVER seconds at most: a tick
-    returns once it handed the jobs over, and on a busy machine a job shows as live later."""
-    if not before:
-        return
+def acknowledges(receipt, instant, manual_at, started_at):
+    if not receipt or (instant is None and manual_at is None) or receipt.get("scheduled_instant") != instant:
+        return False
+    # A previous unbound execution can start after this round, but before its new Run now.
+    cutoff = max(started_at, manual_at) if manual_at is not None else started_at
+    try:
+        return datetime.fromisoformat(str(receipt.get("claimed_at"))) >= cutoff
+    except (TypeError, ValueError):
+        return False
+
+
+def wait_handover(before, started_at, deadline):
+    """Wait for a ledger receipt for each still-enabled due job, within the same time budget.
+
+    Hermes advances recurring jobs' next_run_at before dispatch, so neither a new next_run_at
+    nor a different job's live execution means this job was taken up. The latest attempt can
+    already be terminal by the time we see it; its outcome is still Hermes's to report.
+    """
+    waiting = dict(before)
     limit = min(deadline, time.monotonic() + HANDOVER)
-    while time.monotonic() < limit:
-        if live():
-            return
-        now = {str(job["id"]): (job.get("next_run_at"), job.get("last_run_at")) for job in load_jobs()}
-        if any(now.get(job) != marks for job, marks in before.items()):
-            return
-        time.sleep(1)
-    say(f"no job that was due was taken up within {HANDOVER} s")
+    while waiting and time.monotonic() < limit:
+        jobs = {str(job["id"]): job for job in load_jobs()}
+        receipts = latest_executions(list(waiting))
+        for job_id, (instant, manual_at) in list(waiting.items()):
+            job = jobs.get(job_id)
+            if (
+                job is None
+                or not job.get("enabled", True)
+                or job.get("state") == "paused"
+                or acknowledges(receipts.get(job_id), instant, manual_at, started_at)
+            ):
+                del waiting[job_id]
+        if waiting:
+            time.sleep(1)
+    if waiting:
+        say(f"{len(waiting)} due job(s) were not taken up before the handover deadline")
 
 
 def wait_idle(deadline):
@@ -179,6 +208,7 @@ def stop(gateway, deadline):
 def main():
     home = get_hermes_home().resolve()
     started = time.monotonic()
+    started_at = datetime.now(UTC)
     deadline = started + ROUND
     queue(requested())
     if ready(home).state == "ready":
@@ -186,7 +216,7 @@ def main():
         say("a gateway already serves this home; handing it the jobs that are due")
         before = due()
         tick = hermes("cron", "tick", timeout=TICK)
-        wait_handover(before, deadline)
+        wait_handover(before, started_at, deadline)
         idle = wait_idle(deadline)
         say(f"ended after {time.monotonic() - started:.0f} s")
         return 0 if tick == 0 and idle else 1
@@ -197,7 +227,7 @@ def main():
         say(f"the gateway is ready after {time.monotonic() - started:.0f} s")
         before = due()
         tick = hermes("cron", "tick", timeout=TICK)
-        wait_handover(before, deadline)
+        wait_handover(before, started_at, deadline)
         stopped, stopping = stop(gateway, deadline)
         status = 0 if tick == 0 and stopped else 1
     finally:
