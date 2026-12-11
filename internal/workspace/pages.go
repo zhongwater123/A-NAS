@@ -253,22 +253,22 @@ type Edit struct {
 // EditConflictError refuses an edit whose old text is not, or not once, in
 // the latest version. Nothing of the call was saved.
 type EditConflictError struct {
-	// Index is the 1-based edit that failed; Occurrences how often its old
-	// text occurs in the latest version.
-	Index       int
-	Occurrences int
-	Folded      bool
-	Latest      int
+	// Index is the 1-based edit that failed. Ambiguous means its old text
+	// has more than one match, including overlaps.
+	Index     int
+	Ambiguous bool
+	Folded    bool
+	Latest    int
 }
 
 func (e *EditConflictError) Error() string {
 	switch {
 	case e.Folded:
 		return fmt.Sprintf("edit %d copies folded inline data (%q…); download the whole page with workspace_checkout to change it", e.Index, FoldedMarker)
-	case e.Occurrences == 0:
-		return fmt.Sprintf("edit %d: its old_text is not in the latest version v%d; someone may have changed that part: read it again", e.Index, e.Latest)
+	case e.Ambiguous:
+		return fmt.Sprintf("edit %d: its old_text occurs more than once in v%d; copy more of the text around it", e.Index, e.Latest)
 	default:
-		return fmt.Sprintf("edit %d: its old_text occurs %d times in v%d; copy more of the text around it", e.Index, e.Occurrences, e.Latest)
+		return fmt.Sprintf("edit %d: its old_text is not in the latest version v%d; someone may have changed that part: read it again", e.Index, e.Latest)
 	}
 }
 
@@ -303,7 +303,7 @@ func (s *Store) EditPage(ctx context.Context, actor Actor, pageID string, base i
 		if err != nil {
 			return nil, nil, err
 		}
-		updated, positions, err := ApplyEdits(source, edits, latest.Version)
+		updated, spans, err := applyEdits(source, edits, latest.Version)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -313,8 +313,10 @@ func (s *Store) EditPage(ctx context.Context, actor Actor, pageID string, base i
 		if err := s.admit(int64(len(updated))); err != nil {
 			return nil, nil, err
 		}
-		for i, position := range positions {
-			lines = append(lines, [2]int{LineAt(updated, position), LineAt(updated, max(position, position+len(edits[i].NewText)-1))})
+		positions := make([]int, 0, len(spans))
+		for _, span := range spans {
+			lines = append(lines, [2]int{LineAt(updated, span.start), LineAt(updated, max(span.start, span.end-1))})
+			positions = append(positions, span.start)
 		}
 		return updated, Deepest(updated, positions), nil
 	}, via, note)
@@ -324,11 +326,17 @@ func (s *Store) EditPage(ctx context.Context, actor Actor, pageID string, base i
 	return EditResult{Version: info, OnTopOf: onTopOf, Lines: lines}, nil
 }
 
-// ApplyEdits applies edits in order to source, which is version latest, and
-// returns the result with where each new text starts in it.
-func ApplyEdits(source []byte, edits []Edit, latest int) ([]byte, []int, error) {
+// editSpan is a half-open byte range in the current source. A deletion has
+// an empty span at the place it changed.
+type editSpan struct {
+	start, end int
+}
+
+// applyEdits applies edits in order and tracks which ranges still describe
+// the final source, not ranges in text a later replacement removed.
+func applyEdits(source []byte, edits []Edit, latest int) ([]byte, []editSpan, error) {
 	text := string(source)
-	positions := make([]int, 0, len(edits))
+	spans := make([]editSpan, 0, len(edits))
 	for i, edit := range edits {
 		if edit.OldText == "" {
 			return nil, nil, fmt.Errorf("%w: edit %d has no old_text", ErrInvalid, i+1)
@@ -336,22 +344,51 @@ func ApplyEdits(source []byte, edits []Edit, latest int) ([]byte, []int, error) 
 		if strings.Contains(edit.OldText, FoldedMarker) {
 			return nil, nil, &EditConflictError{Index: i + 1, Folded: true, Latest: latest}
 		}
-		if count := strings.Count(text, edit.OldText); count != 1 {
-			return nil, nil, &EditConflictError{Index: i + 1, Occurrences: count, Latest: latest}
-		}
 		at := strings.Index(text, edit.OldText)
-		text = text[:at] + edit.NewText + text[at+len(edit.OldText):]
-		for j := range positions {
-			if positions[j] > at {
-				positions[j] += len(edit.NewText) - len(edit.OldText)
-			}
+		if at < 0 {
+			return nil, nil, &EditConflictError{Index: i + 1, Latest: latest}
 		}
-		positions = append(positions, at)
+		// Search from the next byte, not the end of the first match: two
+		// matches can share bytes. Finding a second is enough to refuse.
+		if strings.Contains(text[at+1:], edit.OldText) {
+			return nil, nil, &EditConflictError{Index: i + 1, Ambiguous: true, Latest: latest}
+		}
+		oldEnd, newEnd := at+len(edit.OldText), at+len(edit.NewText)
+		text = text[:at] + edit.NewText + text[oldEnd:]
+		spans = updateEditSpans(spans, at, oldEnd, newEnd)
+		spans = append(spans, editSpan{at, newEnd})
 	}
 	if text == string(source) {
 		return nil, nil, fmt.Errorf("%w: the edits change nothing", ErrInvalid)
 	}
-	return []byte(text), positions, nil
+	return []byte(text), spans, nil
+}
+
+// updateEditSpans moves or clips earlier ranges around a replacement. When a
+// prior range is fully replaced, the new edit supplies the only range there.
+func updateEditSpans(spans []editSpan, at, oldEnd, newEnd int) []editSpan {
+	delta := newEnd - oldEnd
+	kept := spans[:0]
+	for _, span := range spans {
+		switch {
+		case span.end <= at:
+			// Before the replacement, including an earlier deletion at its start.
+		case span.start >= oldEnd:
+			span.start += delta
+			span.end += delta
+		case span.start < at && span.end > oldEnd:
+			span.end += delta // The earlier range still spans both sides.
+		case span.start < at:
+			span.end = at
+		case span.end > oldEnd:
+			span.start = newEnd
+			span.end += delta
+		default:
+			continue
+		}
+		kept = append(kept, span)
+	}
+	return kept
 }
 
 // commitVersion lets change make the next version from the latest, reading

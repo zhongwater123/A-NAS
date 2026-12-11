@@ -192,7 +192,7 @@ func TestAgentEditsLandOnTheLatestVersionAndFailOnlyWhereTheTextIsGone(t *testin
 		{OldText: button, NewText: strings.Replace(button, "10px", "999px", 1)},
 	}, claude("agent:bob"), "按钮圆一点")
 	var conflict *workspace.EditConflictError
-	if !errors.As(err, &conflict) || conflict.Index != 2 || conflict.Occurrences != 0 || conflict.Latest != 3 {
+	if !errors.As(err, &conflict) || conflict.Index != 2 || conflict.Ambiguous || conflict.Latest != 3 {
 		t.Fatalf("an edit of text that changed: %v", err)
 	}
 	if page, _ := f.store.Page(ctx, page.ID); page.Latest.Version != 3 {
