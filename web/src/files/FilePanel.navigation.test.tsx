@@ -176,6 +176,143 @@ function RestoreWindows({ onHandled }: { onHandled: (location: TransferLocation)
 }
 
 describe("explicit file locations", () => {
+  it.each(["directory", "space"] as const)(
+    "dismisses an old preview on a location request to a different %s",
+    async (kind) => {
+      const archive = { ...space, id: "space:archive", name: "Archive" };
+      const targetSpace = kind === "space" ? archive : space;
+      const parentId = kind === "directory" ? directory.id : "";
+      const target: TransferLocation = {
+        spaceId: targetSpace.id,
+        spaceKind: targetSpace.kind,
+        folders: parentId ? [{ id: directory.id, name: directory.name }] : [],
+      };
+      const origin: TransferLocation = { spaceId: space.id, spaceKind: space.kind, folders: [] };
+      const image = entry("before.jpg", { id: "file:image", spaceId: space.id });
+      const pdf = entry("target.pdf", { id: "file:pdf", spaceId: targetSpace.id, parentId });
+      const reads: [string, string][] = [];
+      const handled = vi.fn();
+      serve({
+        spaces: [space, archive],
+        entries: [image, directory, pdf],
+        onList: (id, parent) => reads.push([id, parent]),
+      });
+      const user = userEvent.setup();
+      const view = render(fileWindow(undefined, handled), { reactStrictMode: true });
+
+      await user.dblClick(await screen.findByRole("row", { name: /before\.jpg/ }));
+      expect(await screen.findByRole("dialog", { name: "预览 before.jpg" })).toHaveFocus();
+      view.rerender(fileWindow(target, handled));
+      await screen.findByRole("row", { name: /target\.pdf/ });
+      expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+      expect(screen.getByRole("table", { name: "文件列表" }).parentElement).toHaveFocus();
+      view.rerender(fileWindow(undefined, handled));
+
+      if (kind === "directory") {
+        // Return without opening anything at the destination: opening a new
+        // preview would overwrite its old ID and hide a resurrection.
+        view.rerender(fileWindow(origin, handled));
+        await screen.findByRole("row", { name: /before\.jpg/ });
+        expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+        expect(handled.mock.calls).toEqual([[target], [origin]]);
+        expect(reads).toEqual([
+          [space.id, ""],
+          [space.id, parentId],
+          [space.id, ""],
+        ]);
+      } else {
+        await user.click(screen.getByRole("row", { name: /target\.pdf/ }));
+        await user.keyboard("{Enter}");
+        const viewer = await screen.findByRole("dialog", { name: "预览 target.pdf" });
+        expect(viewer).toHaveFocus();
+        await user.keyboard("{Escape}");
+        expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+        expect(screen.getByRole("table", { name: "文件列表" }).parentElement).toHaveFocus();
+        expect(handled.mock.calls).toEqual([[target]]);
+        expect(reads).toEqual([
+          [space.id, ""],
+          [targetSpace.id, parentId],
+        ]);
+      }
+    },
+  );
+
+  it("does not take focus already moved to the window requesting a different location", async () => {
+    const image = entry("before.jpg", { id: "file:image", spaceId: space.id });
+    const target: TransferLocation = {
+      spaceId: space.id,
+      spaceKind: space.kind,
+      folders: [{ id: directory.id, name: directory.name }],
+    };
+    const handled = vi.fn();
+    function TransferWindows() {
+      const [intent, setIntent] = useState<TransferLocation>();
+      return (
+        <>
+          {fileWindow(intent, (taken) => {
+            handled(taken);
+            setIntent((current) => (current === taken ? undefined : current));
+          })}
+          <button type="button" onClick={() => setIntent({ ...target })}>
+            下载自 B
+          </button>
+        </>
+      );
+    }
+    serve({ spaces: [space], entries: [image, directory] });
+    const user = userEvent.setup();
+    render(<TransferWindows />, { reactStrictMode: true });
+
+    await user.dblClick(await screen.findByRole("row", { name: /before\.jpg/ }));
+    expect(await screen.findByRole("dialog", { name: "预览 before.jpg" })).toHaveFocus();
+    const request = screen.getByRole("button", { name: "下载自 B" });
+    await user.click(request);
+    await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(target));
+    expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+    expect(request).toHaveFocus();
+  });
+
+  it("keeps the open preview during a same-folder location refresh even if that read fails", async () => {
+    const image = entry("before.jpg", { id: "file:image", spaceId: space.id });
+    const target: TransferLocation = { spaceId: space.id, spaceKind: space.kind, folders: [] };
+    const handled = vi.fn();
+    const reads: string[] = [];
+    let fail = false;
+    let release = () => {};
+    const blocked = new Promise<void>((resolve) => (release = resolve));
+    serve({ spaces: [space] });
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", async ({ query, response }) => {
+        reads.push(query.get("parentId") ?? "");
+        if (!fail) return response(200).json({ items: [image] });
+        await blocked;
+        return response(423).json(apiError("volume_unavailable", "data volume is offline"));
+      }),
+    );
+    const user = userEvent.setup();
+    const view = render(fileWindow(undefined, handled), { reactStrictMode: true });
+    try {
+      await user.dblClick(await screen.findByRole("row", { name: /before\.jpg/ }));
+      const preview = await screen.findByRole("dialog", { name: "预览 before.jpg" });
+      fail = true;
+      view.rerender(fileWindow(target, handled));
+      await waitFor(() => expect(reads).toEqual(["", ""]));
+      expect(screen.getByRole("dialog", { name: "预览 before.jpg" })).toBe(preview);
+      view.rerender(fileWindow(undefined, handled));
+      await act(async () => release());
+      await screen.findByText("数据卷当前不可用，请检查存储状态后重试");
+      expect(screen.getByRole("dialog", { name: "预览 before.jpg" })).toBe(preview);
+      expect(handled).toHaveBeenCalledExactlyOnceWith(target);
+      expect(reads).toEqual(["", ""]);
+
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+      expect(screen.getByRole("table", { name: "文件列表" }).parentElement).toHaveFocus();
+    } finally {
+      release();
+    }
+  });
+
   it.each(["root", "child"] as const)("refreshes the already open %s after each restore is shown", async (target) => {
     const inFolder = target === "child";
     const parentId = inFolder ? directory.id : "";

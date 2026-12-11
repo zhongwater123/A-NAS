@@ -136,6 +136,8 @@ export function FilePanel({
   if (intentBefore !== intent) {
     setIntentBefore(intent);
     if (intent) {
+      // A viewer belongs to its folder, not to a later listing in this window.
+      if (intent.spaceId !== spaceID || (intent.folders.at(-1)?.id ?? "") !== parentID) setViewingID("");
       setSpaceID(intent.spaceId);
       setTrail(intent.folders.map((folder) => ({ id: folder.id, name: folder.name })));
       // Another window may have changed the contents of the open directory.
