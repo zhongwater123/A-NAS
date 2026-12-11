@@ -177,14 +177,16 @@ def person_stories(photos, today):
         recent = [p for p in ps if since <= p.taken_at.date() <= today]
         if len(recent) >= RECENT_MIN:
             quarter = (today.month - 1) // 3 + 1
-            stories.append({"kind": "person", "key": f"person_recent:{person}:{today.year}-Q{quarter}", "photos": recent})
+            stories.append({"kind": "person", "key": f"person_recent:{person}:{today.year}-Q{quarter}", "photos": recent,
+                            "protagonist": person})
         years = {}
         for p in ps:
             years.setdefault(p.taken_at.year, []).append(p)
         past = {y: v for y, v in years.items() if y < today.year}
         if len(past) >= YEARS_MIN:
             stories.append({"kind": "person", "key": f"person_years:{person}",
-                            "photos": [p for y in sorted(past) for p in past[y]], "per_year": PER_YEAR})
+                            "photos": [p for y in sorted(past) for p in past[y]], "per_year": PER_YEAR,
+                            "protagonist": person})
     names = sorted(people)
     for i, a in enumerate(names):
         a_keys = {p.key for p in people[a]}

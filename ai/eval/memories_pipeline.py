@@ -134,9 +134,11 @@ def timing(kind, anchor, today, floor=None, window=None):
     return 0.5
 
 
-def build_story(kind, key, members, photos, scores, anchor, max_cos=None, phash_bits=None, burst=None):
+def build_story(kind, key, members, photos, scores, anchor, max_cos=None, phash_bits=None, burst=None,
+                protagonist=None):
     """A story dict from member indexes (already filtered and stacked), or None when
-    the near-copy line (`max_cos`) leaves fewer than MIN_SHOWN_PICKS picks."""
+    the near-copy line (`max_cos`) leaves fewer than MIN_SHOWN_PICKS picks. A person
+    story's `protagonist` must show on its cover (K5)."""
     members = sorted(members, key=lambda i: (photos[i].taken_at, photos[i].key))
     sub = [photos[i] for i in members]
     sub_scores = [scores[i] for i in members]
@@ -145,7 +147,7 @@ def build_story(kind, key, members, photos, scores, anchor, max_cos=None, phash_
         return None
     picks = [members[i] for i in picks_local]
     content = float(np.mean([scores[i] for i in picks]))
-    cover = members[select.cover(sub, sub_scores, picks_local)]
+    cover = members[select.cover(sub, sub_scores, picks_local, protagonist=protagonist)]
     return {"kind": kind, "key": key, "anchor": anchor, "candidates": len(members),
             "picks": [photos[i].key for i in picks],
             "pick_index": picks, "cover": photos[cover].key, "content": content}
@@ -325,7 +327,7 @@ def standing_entries(photos, weights, stacks, trips, start, kinds=("trip",), max
 
 def run_user(photos, weights, stacks, start, days, floor=None, window=None, cross_day=True, trips=(), exit=None,
              after_day=None, max_cos=None, scene_gap=None, scene_content=None, phash_bits=None, burst=None,
-             shared_days=None):
+             shared_days=None, people_themes=False):
     """One library, `days` days from `start`. With `cross_day`, R6 also compares a
     candidate with every story shown in the last STORY_COOLDOWN days: one that
     shares half its picks with a shown story counts as already shown.
@@ -341,7 +343,10 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
     V1's composition check to the near-copy line (photos need their pHash), `burst`
     (seconds, cosine) its burst check (select.near_copies). With `shared_days`, a
     story that shares a picked photo with one shown that day or in the days before
-    it (fewer than `shared_days` days ago) is not shown that day."""
+    it (fewer than `shared_days` days ago) is not shown that day. With
+    `people_themes`, R3's person stories and R4's theme stories are recalled too
+    (timing 0.5, no date anchor); the photo service runs them, and its tests compare
+    the two (memories_daily_export)."""
     scores, keep, standing = prepare(photos, weights, stacks, trips, max_cos, phash_bits, burst)
     kept = [photos[i] for i in keep]
     by_key = {p.key: i for i, p in enumerate(photos)}
@@ -364,6 +369,12 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
                     candidates.append(story)
         # Events and trips wait a year.
         candidates += [story for story in standing if (today - story["anchor"]).days >= 365]
+        if people_themes:
+            for found in recall.person_stories(kept, today) + recall.theme_stories(kept, today):
+                story = build_story(found["kind"], found["key"], [by_key[p.key] for p in found["photos"]], photos,
+                                    scores, today, max_cos, phash_bits, burst, protagonist=found.get("protagonist"))
+                if story is not None:
+                    candidates.append(story)
         scored = []
         for story in candidates:
             last = last_story.get(story["key"])
