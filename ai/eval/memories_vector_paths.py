@@ -49,6 +49,7 @@ indexes of an earlier run.
 """
 
 import argparse
+import bisect
 import csv
 import hashlib
 import json
@@ -133,6 +134,17 @@ def scores_numpy(vectors, head, matrices):
     document = (vectors @ matrices["document"].T).max(axis=1).astype(np.float64)
     nudity = (vectors @ matrices["nudity"].T).max(axis=1).astype(np.float64)
     return importance, document, nudity
+
+
+def window_counts(assets):
+    """Per (key, library, taken_at) row: how many rows of its library were taken in
+    [taken_at - WINDOW_S, taken_at], itself included; path B's query limit."""
+    times = {}
+    for _key, lib, t in assets:
+        times.setdefault(lib, []).append(t)
+    for values in times.values():
+        values.sort()
+    return [bisect.bisect_right(times[lib], t) - bisect.bisect_left(times[lib], t - WINDOW_S) for _key, lib, t in assets]
 
 
 def burst_pairs(libraries, taken, vectors):
@@ -429,12 +441,14 @@ def path_b(catalog, today, head, matrices, keys):
     db = sqlite3.connect(catalog)
     assets = db.execute("SELECT object_id, library, taken_at FROM assets ORDER BY rowid").fetchall()
     pairs = set()
+    # Enough results for every photo the filter lets through, so dense bursts are not cut.
+    limits = window_counts(assets)
     for start in range(0, n, NEIGHBOUR_BATCH):
         chunk = range(start, min(start + NEIGHBOUR_BATCH, n))
         searches = []
         for i in chunk:
             _key, lib, t = assets[i]
-            searches.append({"query": i, "limit": 64,  # by point id: Qdrant uses the stored vector
+            searches.append({"query": i, "limit": limits[i],  # by point id: Qdrant uses the stored vector
                              "with_payload": ["taken_at"], "score_threshold": STACK_COSINE,
                              "filter": {"must": [{"key": "library", "match": {"value": lib}},
                                                  {"key": "taken_at", "range": {"gte": t - WINDOW_S, "lte": t}}]}})
