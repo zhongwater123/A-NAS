@@ -107,11 +107,14 @@ class YfccTest(unittest.TestCase):
         errors, never hang (a small budget bounds overflow chains, MAX_DEPTH loops)."""
         with open(self.path, "rb") as file:
             clean = file.read()
-        rng = random.Random(11)  # noqa: S311  repeatable damage, not a secret
         wanted = sorted(self.rows)[::400]
         allowed = (ValueError, OSError, IndexError, struct.error, yfcc.BudgetExceeded)
         outcomes = {"read": 0, "refused": 0}
-        for trial in range(300):
+        # Seeds 103 and 108 flip sqlite_master's rootpage type byte (it then decoded as text
+        # or a blob and failed in Pages.page with a TypeError).
+        for seed, trial in ((seed, trial) for seed in (11, 103, 108) for trial in range(300)):
+            if trial == 0:
+                rng = random.Random(seed)  # noqa: S311  repeatable damage, not a secret
             data = bytearray(clean)
             if trial % 4 == 0:
                 del data[rng.randrange(100, len(data)):]
@@ -131,7 +134,7 @@ class YfccTest(unittest.TestCase):
                 outcomes["read"] += 1
             except allowed:
                 outcomes["refused"] += 1
-        self.assertEqual(sum(outcomes.values()), 300)
+        self.assertEqual(sum(outcomes.values()), 900)
         self.assertGreater(outcomes["refused"], 0)
 
     def test_a_page_that_points_to_itself_is_refused(self):
