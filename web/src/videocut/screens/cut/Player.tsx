@@ -103,7 +103,8 @@ const onFullScreenChange = (changed: () => void) => {
 // stays on the page.
 function FullScreen({ target }: { target: RefObject<HTMLDivElement | null> }) {
   // Its own full screen only: the window may fill the screen too (全屏, the
-  // title bar's), and leaving the preview's goes back to the window's.
+  // title bar's). Leaving the preview's from this button goes back to the
+  // window's; Esc is the browser's and leaves both.
   const full = useSyncExternalStore(
     onFullScreenChange,
     () => target.current !== null && document.fullscreenElement === target.current,
