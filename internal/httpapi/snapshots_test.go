@@ -73,6 +73,25 @@ func TestBackupCenterAPIManagesSchedulesSearchesAndRestoresFolders(t *testing.T)
 			alicePrivate = space
 		}
 	}
+	// Valid requests can refer to a snapshot that has already been removed.
+	const missing = "/api/v1/snapshots/snapshot:missing"
+	restore := map[string]string{"name": "restored"}
+	for _, request := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodDelete, missing, nil},
+		{http.MethodGet, missing + "/entries", nil},
+		{http.MethodPost, missing + "/entries/entry:missing/restore", restore},
+		{http.MethodPost, missing + "/keep", nil},
+		{http.MethodPost, missing + "/restore", restore},
+	} {
+		admin.call(request.method, request.path, request.body, http.StatusNotFound, nil)
+	}
+	member.call(http.MethodGet, "/api/v1/spaces/"+private.ID+"/snapshot-search?q=plan", nil, http.StatusForbidden, nil)
+	member.call(http.MethodGet, "/api/v1/spaces/"+private.ID+"/snapshots", nil, http.StatusForbidden, nil)
+	admin.call(http.MethodPost, "/api/v1/spaces/"+private.ID+"/snapshots", map[string]string{"name": " "}, http.StatusUnprocessableEntity, nil)
+
 	folder, err := fileService.CreateDirectory(ctx, adminSession.User, private.ID, "", "Docs")
 	if err != nil {
 		t.Fatal(err)

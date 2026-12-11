@@ -294,6 +294,30 @@ func agentRequest(target, token string) *http.Request {
 	return request
 }
 
+func TestWorkspaceJSONErrorsKeepToTheContract(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	for _, operation := range []struct {
+		method string
+		path   string
+		limit  int
+	}{
+		{http.MethodPatch, "/api/v1/workspace/pages/test-page", 4 << 10},
+		{http.MethodPut, "/api/v1/workspace/viewing", 4 << 10},
+		{http.MethodPut, "/api/v1/workspace/selection", 1 << 20},
+	} {
+		// Malformed JSON and an over-limit body reach the shared decoder
+		// before the workspace looks up a page or performs a write.
+		bad := f.owner.call(t, operation.method, operation.path, "{")
+		if bad.Code != http.StatusBadRequest || answerCode(bad) != "invalid_request" {
+			t.Errorf("%s %s malformed JSON: %d %s", operation.method, operation.path, bad.Code, bad.Body.String())
+		}
+		large := f.owner.call(t, operation.method, operation.path, strings.Repeat(" ", operation.limit)+"{}")
+		if large.Code != http.StatusRequestEntityTooLarge || answerCode(large) != "request_too_large" {
+			t.Errorf("%s %s oversized JSON: %d %s", operation.method, operation.path, large.Code, large.Body.String())
+		}
+	}
+}
+
 func TestOnlyAnAgentTokenReachesTheMCPEndpoint(t *testing.T) {
 	ctx := context.Background()
 	f := newWorkspaceFixture(t)

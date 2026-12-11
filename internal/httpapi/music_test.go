@@ -227,6 +227,10 @@ func TestMusicAPIScansStreamsAndKeepsUserData(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.do(http.MethodPost, "/api/v1/music/playlists/"+playlist.ID+"/tracks", `{"trackIds":["`+id+`"]}`, nil, http.StatusOK)
+	badTrack := client.do(http.MethodPost, "/api/v1/music/playlists/"+playlist.ID+"/tracks", `{"trackIds":[""]}`, nil, http.StatusUnprocessableEntity)
+	if code := answerCode(badTrack); code != "validation_failed" {
+		t.Fatalf("invalid track code = %q, want validation_failed", code)
+	}
 	client.do(http.MethodPatch, "/api/v1/music/playlists/"+playlist.ID, `{"name":"Evening","trackIds":[]}`, nil, http.StatusOK)
 	client.do(http.MethodPatch, "/api/v1/music/playlists/"+playlist.ID, `{"name":" "}`, nil, http.StatusUnprocessableEntity)
 	client.do(http.MethodGet, "/api/v1/music/playlists", "", nil, http.StatusOK)
