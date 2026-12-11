@@ -81,6 +81,62 @@ it("reads nothing while the page is hidden or the window minimized, and reads ag
   expect(read).toHaveBeenCalledTimes(3);
 });
 
+it.each(["background tab", "minimized window"] as const)(
+  "cancels a slow read and resumes with fresh data after a %s",
+  async (state) => {
+    vi.useFakeTimers();
+    let finish: (value: string) => void = () => {};
+    const read = vi
+      .fn<(_signal: AbortSignal) => Promise<string>>()
+      .mockResolvedValueOnce("first")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValue("fresh");
+    const hook = renderHook(({ shown }) => useSnapshot(read, shown), { initialProps: { shown: true } });
+    await advance(0);
+    expect(hook.result.current.data).toBe("first");
+    await advance(2000);
+    expect(read).toHaveBeenCalledTimes(2);
+    const signal = read.mock.lastCall?.[0];
+    if (state === "background tab") await act(async () => hide(true));
+    else hook.rerender({ shown: false });
+
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {
+      finish("late");
+      hook.result.current.retry();
+    });
+    await advance(10_000);
+    expect(hook.result.current.data).toBe("first");
+    expect(hook.result.current.error).toBe("");
+    expect(read).toHaveBeenCalledTimes(2);
+
+    if (state === "background tab") await act(async () => hide(false));
+    else hook.rerender({ shown: true });
+    await advance(0);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(hook.result.current.data).toBe("fresh");
+  },
+);
+
+it("does not start reading until an initially hidden tab becomes visible", async () => {
+  vi.useFakeTimers();
+  hide(true);
+  const read = vi.fn(async () => "first");
+  const hook = renderHook(() => useSnapshot(read));
+  await advance(6000);
+  expect(read).not.toHaveBeenCalled();
+  expect(hook.result.current.data).toBeUndefined();
+  await act(async () => hide(false));
+  await advance(0);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.data).toBe("first");
+});
+
 it("keeps the last 60 distinct snapshots", () => {
   const hook = renderHook(({ observedAt }) => useHistory(observedAt ? { observedAt } : undefined), {
     initialProps: { observedAt: "" },
