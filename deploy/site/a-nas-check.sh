@@ -175,7 +175,7 @@ fi
 # A store on the data volume that its service opened before opens again. A
 # service whose database does not open, as when a rollback finds no reverse
 # step for a newer release's change, waits with its unit active; the last of
-# its "ready" and "unavailable" lines since it started tells.
+# its "ready" and "unavailable" lines from the current invocation tells.
 if mountpoint -q /srv/a-nas/data; then
   for store in 'anas-photos photos/catalog.db photo' 'anas-shares shares/catalog.db member-share' \
     'anas-family family/family.db family' 'anas-montage montage/montage.db montage' \
@@ -185,12 +185,27 @@ if mountpoint -q /srv/a-nas/data; then
       echo "INFO $unit: no $database yet"
       continue
     fi
-    since=$(systemctl show -p ActiveEnterTimestamp --value "$unit.service")
     state=
     for _ in $(seq 1 30); do
-      state=$(journalctl -u "$unit.service" --since "${since:-today}" -o cat --no-pager 2>/dev/null |
-        grep -Eo "$name (service ready|store unavailable|store lost)" | tail -n 1)
-      [[ "$state" == "$name service ready" ]] && break
+      state=
+      invocation=$(systemctl show -p InvocationID --value "$unit.service" 2>/dev/null) || invocation=
+      if [[ "$invocation" =~ ^[0-9a-f]{32}$ && "$invocation" != 00000000000000000000000000000000 ]]; then
+        # Time-based matches can include a previous run, even if the service
+        # restarted in the same second. Use only this run's own service logs.
+        state=$(journalctl -o cat --no-pager "_SYSTEMD_UNIT=$unit.service" "_SYSTEMD_INVOCATION_ID=$invocation" 2>/dev/null |
+          grep -Eo "$name (service ready|store unavailable|store lost)" | tail -n 1) || state=
+        if [[ -n "$state" ]]; then
+          # Reject a stopped service or a restart that happened while reading.
+          current=$(systemctl show -p InvocationID -p ActiveState "$unit.service" 2>/dev/null) || current=
+          current=$'\n'$current$'\n'
+          if [[ "$current" == *$'\n'"InvocationID=$invocation"$'\n'* &&
+            "$current" =~ $'\n'ActiveState=(active|reloading|refreshing)$'\n' ]]; then
+            [[ "$state" == "$name service ready" ]] && break
+          else
+            state=
+          fi
+        fi
+      fi
       sleep 1
     done
     if [[ "$state" == "$name service ready" ]]; then
