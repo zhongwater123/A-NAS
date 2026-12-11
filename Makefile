@@ -43,7 +43,7 @@ GITLEAKS ?= $(GO) tool -modfile=tools/gitleaks/go.mod gitleaks
 # Packages tested at once under the race detector, as on a 4-core CI runner.
 RACE_PARALLEL ?= 4
 
-.PHONY: all api-install api api-check contract-lists web-install web-typecheck web-lint web-test web-build fmt skills fmt-check docs-check ops-check vendor-check vet go-lint vuln-check secrets-check test race-test ai-lint ai-test ai-sdk-test root-integration-test codec-test app-docker-test system-test release-key-test publish release image image-test build build-binaries packages check check-steps scoring-module clean
+.PHONY: all api-install api api-check contract-lists web-install web-typecheck web-lint web-test web-build fmt skills fmt-check docs-check ops-check vendor-check firmware-test vet go-lint vuln-check secrets-check test race-test ai-lint ai-test ai-sdk-test root-integration-test codec-test app-docker-test system-test release-key-test publish release image image-test build build-binaries packages check check-steps scoring-module clean
 
 all: check
 
@@ -180,6 +180,16 @@ VENDOR_PYTHON ?= python3
 vendor-check:
 	PYTHON=$(VENDOR_PYTHON) scripts/check-dsh-pet-vendor.sh $(DSH_PET) $(DSH_PET_MOV_ZIP)
 
+# The e-ink firmware's own C code compiled for this machine, under UBSan and
+# AddressSanitizer: protocol, HTTP, Wi-Fi, wake decisions, the fuzz tests of
+# its two binary decoders, and the device samples it shares with
+# internal/eink (testdata/device), so that a sample the NAS side changes
+# fails here too. It needs a C compiler and the cJSON ESP-IDF v5.4.4 pins,
+# which fetch-cjson.sh downloads by commit and checks by SHA-256.
+firmware-test:
+	cjson="$$(firmware/eink-screen/tools/fetch-cjson.sh)" && \
+	CJSON_DIR="$$cjson" PYTHONDONTWRITEBYTECODE=1 python3 firmware/eink-screen/tools/test_network_native.py
+
 # Shell scripts, the GitHub workflows (actionlint; zizmor for them and
 # Dependabot's configuration, with its online audits when GH_TOKEN is set),
 # what CI takes for a documentation-only change (scripts/test_ci_scope.py),
@@ -191,6 +201,7 @@ ops-check:
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s deploy/docker
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s deploy/network
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s firmware/eink-screen/tools
 	@have="$$(shellcheck --version 2>/dev/null | sed -n 's/^version: //p')"; \
 	if [ "$$have" != "$(SHELLCHECK_VERSION)" ]; then echo "ops-check needs ShellCheck $(SHELLCHECK_VERSION); found: $${have:-none}" >&2; exit 1; fi
 	shellcheck $(SHELL_SCRIPTS) $(MAINTAINER_SCRIPTS) $(IMAGE_SCRIPTS)
@@ -478,7 +489,7 @@ ai-lint:
 	have="$$($(RUFF) --version 2>/dev/null | cut -d ' ' -f 2)"; \
 	if [ "$$have" != "$$want" ]; then echo "ai/requirements-dev.txt pins ruff $$want; found: $${have:-none}" >&2; exit 1; fi
 	cd ai && $(RUFF) check .
-	$(RUFF) check --config ai/ruff.toml deploy/docker deploy/network
+	$(RUFF) check --config ai/ruff.toml deploy/docker deploy/network firmware/eink-screen/tools
 
 # The AI Worker's tests need only the Python standard library; tests with the
 # real model run when ANAS_AI_MODEL names it (docs/development/LOCAL_ENVIRONMENT.md).
@@ -624,7 +635,7 @@ check:
 CHECK_JOBS ?= 4
 CHECK_LOAD ?= $(shell nproc 2>/dev/null || echo 4)
 CHECK_STEPS = web-test test go-lint vet vuln-check build-binaries packages web-typecheck web-lint ai-test ai-sdk-test \
-	ops-check docs-check api-check contract-lists ai-lint vendor-check fmt-check
+	ops-check docs-check api-check contract-lists ai-lint vendor-check firmware-test fmt-check
 
 check-steps:
 	@rm -rf $(BUILD_DIR)/check-times && mkdir -p $(BUILD_DIR)/check-times
