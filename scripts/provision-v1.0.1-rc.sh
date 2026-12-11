@@ -301,18 +301,28 @@ done
 evidence_dir=/var/lib/a-nas/acceptance
 evidence_file="$evidence_dir/$VERSION.txt"
 install -d -o root -g a-nas -m 0750 "$evidence_dir"
-{
-  date -Is
-  printf 'release=a-nas %s\n' "$(dpkg-query -W -f='${Version}' a-nas)"
-  timedatectl status
-  timedatectl timesync-status || true
-  lsblk -e7 -o NAME,PATH,TYPE,SIZE,MODEL,SERIAL,WWN,TRAN,RM,HOTPLUG,FSTYPE,UUID,MOUNTPOINTS
-  findmnt /srv/a-nas/data
-  btrfs filesystem usage /srv/a-nas/data
-  smartctl -H -A "$stable_disk" || true
-  systemctl --no-pager --full status smbd.service anas-host-agent.service anas-api.service
-} > "$evidence_file" 2>&1
-chmod 0640 "$evidence_file"
+(
+  # Keep the final, versioned record unchanged unless every required probe
+  # succeeds. The temporary file is private and on the destination filesystem.
+  trap 'warn "Host acceptance evidence was not recorded." >&3' ERR
+  evidence_tmp=$(mktemp -- "$evidence_dir/.$VERSION.txt.XXXXXX")
+  trap 'rm -f -- "$evidence_tmp"' EXIT
+  {
+    date -Is
+    installed_version=$(dpkg-query -W -f='${Version}' a-nas)
+    printf 'release=a-nas %s\n' "$installed_version"
+    timedatectl status
+    timedatectl timesync-status || true
+    lsblk -e7 -o NAME,PATH,TYPE,SIZE,MODEL,SERIAL,WWN,TRAN,RM,HOTPLUG,FSTYPE,UUID,MOUNTPOINTS
+    findmnt /srv/a-nas/data
+    btrfs filesystem usage /srv/a-nas/data
+    smartctl -H -A "$stable_disk" || true
+    systemctl --no-pager --full status smbd.service anas-host-agent.service anas-api.service
+  } > "$evidence_tmp" 2>&1
+  chmod 0640 "$evidence_tmp"
+  mv -fT -- "$evidence_tmp" "$evidence_file"
+  trap - EXIT
+) 3>&2
 say "Host acceptance evidence: $evidence_file"
 warn "A normal reboot and post-boot UUID mount check remain before final v1.0.1 release."
 
