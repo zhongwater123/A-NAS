@@ -269,7 +269,14 @@ PLAN_TOP_K = 20
 
 class LlamaClient:
     """llama-server's OpenAI-compatible chat endpoint, as the Worker calls it
-    (temperature 0, Qwen's thinking turned off)."""
+    (temperature 0, Qwen's thinking turned off).
+
+    Hand-written on purpose (root AGENTS.md asks for the reason): it is one POST and
+    one field read with the standard library, as anas_ai.providers and eval.ocr already
+    call llama-server. An OpenAI client is not in requirements.in; adding it would change
+    the AI runtime's lock and ID for an experiment, and the body is mostly llama-server's
+    own fields (cache_prompt, chat_template_kwargs, top_k) that such a client passes
+    through as extra_body unchecked anyway."""
 
     def __init__(self, url, timeout=120):
         self.url = url.rstrip("/") + "/v1/chat/completions"
