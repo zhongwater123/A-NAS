@@ -39,6 +39,15 @@ class ImportanceHeadTest(unittest.TestCase):
         self.assertAlmostEqual(head.spearman([1, 2, 3], [0, 0, 1]), 0.866, places=3)
         self.assertEqual(head.spearman([1, 2, 3], [5, 5, 5]), 0.0)  # constant ratings carry no order
 
+    def test_spearman_of_two_photos(self):
+        from eval import importance_head as head
+
+        # album_rows keeps albums with two embedded photos; their order still counts.
+        self.assertAlmostEqual(head.spearman([1, 2], [1, 2]), 1.0)
+        self.assertAlmostEqual(head.spearman([1, 2], [2, 1]), -1.0)
+        self.assertEqual(head.spearman([1, 2], [3, 3]), 0.0)
+        self.assertEqual(head.spearman([7], [7]), 0.0)
+
     def test_recovers_a_planted_signal_out_of_fold(self):
         from eval import importance_head as head
 

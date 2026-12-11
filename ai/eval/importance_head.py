@@ -110,9 +110,10 @@ def fit(rows, alpha):
 
 
 def spearman(a, b):
-    """Rank correlation with tied values sharing their mean rank; 0 when either side is constant."""
+    """Rank correlation with tied values sharing their mean rank; 0 when either side is
+    constant (one value, or all tied). Two distinct values give +1 or -1."""
     ra, rb = np.asarray(percentiles(list(a))), np.asarray(percentiles(list(b)))
-    return float(np.corrcoef(ra, rb)[0, 1]) if len(a) > 2 and ra.std() and rb.std() else 0.0
+    return float(np.corrcoef(ra, rb)[0, 1]) if ra.std() and rb.std() else 0.0
 
 
 def choose_alpha(rows):
