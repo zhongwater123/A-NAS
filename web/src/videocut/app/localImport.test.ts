@@ -17,6 +17,7 @@ import { SAMPLE_ID, VenusFake } from "../mocks/fake";
 import { videocutHandlers } from "../mocks/handlers";
 import { createImportTracking } from "./importTracking";
 import { createLocalImport, ListEmptied, type LocalImport, missingFiles } from "./localImport";
+import { pool } from "./resources";
 
 const modified = Date.parse("2026-11-20T08:00:00Z");
 const video = (name: string, bytes = 10) => new File([new Uint8Array(bytes)], name, { lastModified: modified });
@@ -34,6 +35,11 @@ function fakeReader() {
       return { duration: 8, width: 1920, height: 1080, takenAt: "2026-11-02T20:00:00+08:00" };
     },
     frame: async () => new Blob(["jpeg"], { type: "image/jpeg" }),
+    release(name: string) {
+      reader.held.delete(name);
+      waiting.get(name)?.();
+      waiting.delete(name);
+    },
     letGo() {
       reader.held.clear();
       for (const go of waiting.values()) go();
@@ -164,6 +170,33 @@ describe("reading files in the browser", () => {
     requests = [];
     await store.tick();
     expect(requests).toEqual([]);
+  });
+
+  it("reads the new import list before queued files of the closed list", async () => {
+    const reader = fakeReader();
+    const store = createLocalImport({ reader, run: pool(4) });
+    stores.push(store);
+    const old = Array.from({ length: 5 }, (_, i) => `old-${i}.mov`);
+    for (const name of old) reader.held.add(name);
+    try {
+      await store.addToPanel([video("seed.mov"), ...old.map((name) => video(name))]);
+      await vi.waitFor(() => expect(store.getSnapshot().entries[0].state).toBe("read"));
+      const first = await store.create();
+      store.leavePanel(first.id);
+      await store.addToPanel([video("new.mov")]);
+
+      reader.release(old[0]);
+      await vi.waitFor(() =>
+        expect(store.getSnapshot().entries.find((entry) => entry.file.name === "new.mov")?.state).toBe("read"),
+      );
+      const second = await store.create();
+      expect(second.id).not.toBe(first.id);
+      expect(second.files.map((file) => file.name)).toEqual(["new.mov"]);
+      expect(store.getSnapshot().entries.find((entry) => entry.file.name === old[4])?.projectId).toBe(first.id);
+    } finally {
+      reader.letGo();
+      await settled(store);
+    }
   });
 
   it("leaves files of other formats, past 4 GiB and past 200, and says how many", async () => {
@@ -489,15 +522,17 @@ describe("reading files in the browser", () => {
     expect(store.getSnapshot().entries.map((e) => e.file.name)).toEqual(["a.mov"]);
   });
 
-  it("makes no project when every file is taken off while 下一步 makes it", async () => {
+  it("keeps a new draft separate when every file is taken off while 下一步 makes the old one", async () => {
     const { store } = tab();
     await store.addToPanel([video("a.mov"), video("b.mov")]);
     await settled(store);
     const making = store.create();
     for (const { key } of store.getSnapshot().entries) store.forget(key);
+    await store.addToPanel([video("new.mov")]);
     await expect(making).rejects.toBeInstanceOf(ListEmptied);
     expect(fake.list().items.filter((item) => item.id !== SAMPLE_ID)).toEqual([]);
-    expect(store.getSnapshot()).toMatchObject({ entries: [], panel: undefined });
+    expect(store.getSnapshot().panel).toBeUndefined();
+    expect(store.getSnapshot().entries.map((entry) => entry.file.name)).toEqual(["new.mov"]);
   });
 
   it("reports a project only while it has files waiting to be read here", async () => {

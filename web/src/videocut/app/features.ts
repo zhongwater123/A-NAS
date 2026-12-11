@@ -322,24 +322,31 @@ export function useLocalAnswers(store: LocalImport = localImport) {
  * made, the list's files are its own, and 继续选择 adds to it.
  */
 export function useLocalImport() {
-  const { entries, panel } = useLocalFiles();
+  const { creating, entries, panel, panelVersion } = useLocalFiles();
   const toast = useToast();
   const setWork = useSetWork();
   const client = useQueryClient();
   const afterSkip = useAfterSkip();
-  const make = useMutation({
-    mutationFn: () => localImport.create(),
-    onSuccess: setWork,
-  });
   const listed = entries.filter((entry) => entry.projectId === panel);
+  // A picker, directory scan or 下一步 can finish after its list was closed.
+  const isCurrent = () => localImport.getSnapshot().panelVersion === panelVersion;
   return {
     entries: listed,
     project: panel,
-    // The project's count as last read: another tab may have added to it.
-    add: (more: File[]) =>
-      localImport.addToPanel(more, panel ? client.getQueryData<Project>(keys.work(panel))?.fileCount : undefined),
-    create: make.mutateAsync,
-    creating: make.isPending,
+    add: async (more: File[]) => {
+      if (!isCurrent()) return;
+      // 下一步 may have bound this list to a project during the scan.
+      const projectId = localImport.getSnapshot().panel;
+      // The project's count as last read: another tab may have added to it.
+      return localImport.addToPanel(
+        more,
+        projectId ? client.getQueryData<Project>(keys.work(projectId))?.fileCount : undefined,
+      );
+    },
+    create: () => localImport.create().then((work) => (setWork(work), work)),
+    creating,
+    isCurrent,
+    isActive: (workId: string) => isCurrent() && localImport.getSnapshot().panel === workId,
     retry: (key: string) => localImport.retry(key, panel),
     // ×: off the list before 下一步, out of the project's list after (by
     // its fileId; without one there is nothing to take out yet). A refusal
@@ -350,10 +357,11 @@ export function useLocalImport() {
       if (!panel) return localImport.forget(key);
       if (!fileId) return;
       try {
-        afterSkip(await localImport.skip(panel, fileId, key));
+        afterSkip(panel, await localImport.skip(panel, fileId, key));
       } catch (error) {
-        if (!isPastImport(error)) return toast(messages.removeFailed);
-        toast(messages.removeTooLate);
+        const pastImport = isPastImport(error);
+        if (isCurrent()) toast(pastImport ? messages.removeTooLate : messages.removeFailed);
+        if (!pastImport) return;
         await client.invalidateQueries({ queryKey: keys.work(panel) });
       }
     },
@@ -365,20 +373,19 @@ export const leavePanel = (workId: string) => localImport.leavePanel(workId);
 
 /**
  * What 跳过 answered goes to the window's cache. Skipping the last file
- * deleted the project: the window goes back to the start page, and the list
- * is read again.
+ * deleted the project: if it is still open, the window returns to Start.
  */
 function useAfterSkip() {
   const setWork = useSetWork();
   const client = useQueryClient();
-  const { toStart } = useNav();
+  const { backFromWork } = useNav();
   return useCallback(
-    (work: Project | undefined) => {
+    (workId: string, work: Project | undefined) => {
       if (work) return void setWork(work);
-      toStart();
+      backFromWork(workId);
       void client.invalidateQueries({ queryKey: keys.works });
     },
-    [setWork, client, toStart],
+    [setWork, client, backFromWork],
   );
 }
 
@@ -417,7 +424,7 @@ export function useProjectFiles(work: Project) {
     skip: (fileId: string, key = "") =>
       said(
         localImport.skip(work.id, fileId, key).then((left) => {
-          afterSkip(left);
+          afterSkip(work.id, left);
           return left ? ("skipped" as const) : ("deleted" as const);
         }),
       ).then((done) => done ?? false),
