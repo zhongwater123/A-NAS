@@ -32,11 +32,41 @@ function publish(next: SystemUpdateView) {
   schedule();
 }
 
-export function publishSystemUpdate(status: SystemUpdateStatus) {
+function acceptStatus(status: SystemUpdateStatus) {
   // An action or settings response can overtake a read of the old state.
   // Let the next refresh run without waiting for that read to finish.
   reading = undefined;
   publish({ status, pageVersion: view.pageVersion ?? status.current });
+}
+
+// Action replies describe the operation. Settings replies also contain an
+// operation snapshot, which may be older than an acknowledged install.
+let nextWrite = 0;
+let lastAction = 0;
+let lastSettings = 0;
+
+export async function trackSystemUpdate(write: Promise<SystemUpdateStatus>, kind: "action" | "settings") {
+  const id = ++nextWrite;
+  const before = view.status;
+  const status = await write;
+  const overlapped = before !== view.status;
+  if (kind === "action" && id > lastAction) {
+    lastAction = id;
+    // Keep the acknowledged operation even if a poll completed while it
+    // was pending. A later settings change owns its part of the response.
+    acceptStatus(lastSettings > id && view.status ? { ...status, settings: view.status.settings } : status);
+  } else if (kind === "settings" && id > lastSettings) {
+    lastSettings = id;
+    if (!view.status || !overlapped) {
+      acceptStatus(status);
+      return;
+    }
+    publish({ ...view, status: { ...view.status, settings: status.settings } });
+  }
+  if (!overlapped) return;
+  // Read after overlapping replies. The device determines the final state.
+  reading = undefined;
+  if (readers > 0) load();
 }
 
 function subscribe(listener: () => void) {
@@ -71,7 +101,7 @@ function load() {
   reading = read;
   void read.then(
     (status) => {
-      if (reading === read) publishSystemUpdate(status);
+      if (reading === read) acceptStatus(status);
     },
     (error: unknown) => {
       if (reading !== read) return;

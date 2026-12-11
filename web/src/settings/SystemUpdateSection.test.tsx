@@ -60,6 +60,83 @@ describe("Settings → 系统更新", () => {
     expect(screen.getByRole("button", { name: `回到上一版本 ${current}` })).toBeTruthy();
   });
 
+  it("keeps an acknowledged installation when an older settings reply arrives", async () => {
+    const ready = systemUpdateStatus({ phase: "ready", candidate: nextVersion });
+    const installing = { ...ready, phase: "installing" as const, running: true, target: nextVersion };
+    let live = ready;
+    let releaseSettings = () => {};
+    const delayed = new Promise<void>((resolve) => {
+      releaseSettings = resolve;
+    });
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/system/update", ({ response }) => {
+        reads++;
+        return response(200).json(live);
+      }),
+      http.put("/api/v1/system/update/settings", async ({ request, response }) => {
+        const settings = await request.json();
+        await delayed;
+        return response(200).json({ ...ready, settings });
+      }),
+      http.post("/api/v1/system/update/actions", ({ response }) => {
+        live = installing;
+        return response(202).json(installing);
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByRole("heading", { name: `${next} 可以安装` });
+    const toggle = screen.getByRole("switch", { name: "自动下载新版本" });
+    try {
+      await user.click(toggle);
+      await user.click(screen.getByRole("button", { name: "安装" }));
+      const dialog = screen.getByRole("dialog");
+      await user.click(within(dialog).getByRole("button", { name: "安装" }));
+      expect(await screen.findByRole("heading", { name: `正在安装 ${next}` })).toBeVisible();
+    } finally {
+      releaseSettings();
+    }
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(screen.getByRole("heading", { name: `正在安装 ${next}` })).toBeVisible();
+    await waitFor(() => expect(reads).toBeGreaterThan(1));
+  });
+
+  it("withdraws an open install confirmation when the current status cannot be read", async () => {
+    const sent = serve({ status: systemUpdateStatus({ phase: "ready", candidate: nextVersion }) });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "安装" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    server.use(http.get("/api/v1/system/update", ({ response }) => response(503).json(apiError("update_unavailable"))));
+    act(reloadSystemUpdate);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+    server.use(http.get("/api/v1/system/update", ({ response }) => response(200).json(systemUpdateStatus())));
+    await user.click(screen.getByRole("button", { name: "重新读取状态" }));
+    expect(await screen.findByRole("heading", { name: "已是最新版本" })).toBeVisible();
+    expect(sent.actions).toEqual([]);
+  });
+
+  it("requires a new install confirmation when the candidate changes", async () => {
+    const sent = serve({ status: systemUpdateStatus({ phase: "ready", candidate: nextVersion }) });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "安装" }));
+    expect(screen.getByRole("dialog", { name: `安装 A-NAS ${next}？` })).toBeVisible();
+    server.use(
+      http.get("/api/v1/system/update", ({ response }) =>
+        response(200).json(systemUpdateStatus({ phase: "ready", candidate: "2.0.0" })),
+      ),
+    );
+    act(reloadSystemUpdate);
+    await screen.findByRole("heading", { name: "2.0.0 可以安装" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sent.actions).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "安装" }));
+    expect(screen.getByRole("dialog", { name: "安装 A-NAS 2.0.0？" })).toBeVisible();
+  });
+
   it("goes back to the version before once the administrator confirms", async () => {
     const sent = serve({ status: systemUpdateStatus({ current: nextVersion, previous: currentVersion }) });
     const user = userEvent.setup();
@@ -393,7 +470,8 @@ describe("Settings → 系统更新", () => {
       expect(versions.getByText("上次读取的新版本")).toBeVisible();
       expect(versions.getByText("4e842653")).toBeVisible();
     }
-    expect(screen.getByRole("button", { name: action })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "重新读取状态" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: action })).toBeNull();
     expect(reads).toBe(hasCandidate ? 2 : 3);
     expect(sent.actions).toEqual([]);
 

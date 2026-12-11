@@ -25,7 +25,7 @@ import {
   type SystemUpdateStatus,
   updateSystemUpdateSettings,
 } from "../systemupdate/api";
-import { publishSystemUpdate, reloadSystemUpdate, updateBusy, useSystemUpdate } from "../systemupdate/status";
+import { reloadSystemUpdate, trackSystemUpdate, updateBusy, useSystemUpdate } from "../systemupdate/status";
 import { byText, problemText, versionLabel, versionParts, waitingText } from "../systemupdate/texts";
 import { Banner, Group, Modal, PageHeader, Pill, Row } from "./parts";
 import styles from "./settings.module.css";
@@ -33,6 +33,17 @@ import styles from "./settings.module.css";
 type Action = SystemUpdateAction["action"];
 // The actions that ask first.
 type Confirmed = "install" | "revert" | "restart";
+
+function actionTarget(action: Confirmed, status: SystemUpdateStatus) {
+  switch (action) {
+    case "install":
+      return status.phase === "ready" ? status.candidate : undefined;
+    case "revert":
+      return status.previous;
+    case "restart":
+      return status.phase === "restart-pending" ? status.target : undefined;
+  }
+}
 
 // The page checks again when it opens and the last check is older than this.
 const checkAfterMs = 60 * 60_000;
@@ -46,7 +57,7 @@ export function SystemUpdateSection({ onOpenLogs }: { onOpenLogs: () => void }) 
   const { status, error: readError, pageVersion } = useSystemUpdate(true);
   const [sending, setSending] = useState<Action>();
   const [error, setError] = useState("");
-  const [confirm, setConfirm] = useState<Confirmed>();
+  const [confirm, setConfirm] = useState<{ action: Confirmed; version: string }>();
 
   // Opening the page checks when the last check is an hour old.
   const looked = useRef(false);
@@ -55,14 +66,14 @@ export function SystemUpdateSection({ onOpenLogs }: { onOpenLogs: () => void }) 
     looked.current = true;
     const stale = !status.checkedAt || Date.now() - Date.parse(status.checkedAt) >= checkAfterMs;
     if (stale && !updateBusy(status) && status.problem?.code !== "not_installed")
-      requestSystemUpdate("check").then(publishSystemUpdate, () => undefined);
+      void trackSystemUpdate(requestSystemUpdate("check"), "action").catch(() => undefined);
   }, [status]);
 
   const act = async (action: Action) => {
     setSending(action);
     setError("");
     try {
-      publishSystemUpdate(await requestSystemUpdate(action));
+      await trackSystemUpdate(requestSystemUpdate(action), "action");
       return true;
     } catch (caught) {
       setError(errorText(caught, "systemUpdate"));
@@ -95,6 +106,12 @@ export function SystemUpdateSection({ onOpenLogs }: { onOpenLogs: () => void }) 
   const updating = updateBusy(status);
   const busy = updating || sending !== undefined;
   const lastRead = readError !== undefined;
+  if (confirm && (lastRead || updating || actionTarget(confirm.action, status) !== confirm.version))
+    setConfirm(undefined);
+  const ask = (action: Confirmed) => {
+    const version = actionTarget(action, status);
+    if (version) setConfirm({ action, version });
+  };
   const changed = !lastRead && pageVersion && status.current && status.current !== pageVersion && !updating;
   return (
     <>
@@ -117,7 +134,7 @@ export function SystemUpdateSection({ onOpenLogs }: { onOpenLogs: () => void }) 
         status={status}
         readError={readError}
         sending={sending}
-        onAct={(action) => (action === "install" || action === "restart" ? setConfirm(action) : void act(action))}
+        onAct={(action) => (action === "install" || action === "restart" ? ask(action) : void act(action))}
       />
       <Group title="版本" anchor="update-version">
         <Row
@@ -161,8 +178,8 @@ export function SystemUpdateSection({ onOpenLogs }: { onOpenLogs: () => void }) 
         <Group anchor="update-revert">
           <button
             className={`${styles.setRow} ${styles.setRowCommand}`}
-            disabled={busy}
-            onClick={() => setConfirm("revert")}
+            disabled={busy || lastRead}
+            onClick={() => ask("revert")}
           >
             回到上一版本 {versionLabel(status.previous)}
           </button>
@@ -170,12 +187,12 @@ export function SystemUpdateSection({ onOpenLogs }: { onOpenLogs: () => void }) 
       )}
       {confirm && (
         <ConfirmDialog
-          kind={confirm}
+          kind={confirm.action}
           status={status}
           onClose={() => setConfirm(undefined)}
           onConfirm={async () => {
             // A refusal shows on the page, as the dialog closes.
-            await act(confirm);
+            await act(confirm.action);
             setConfirm(undefined);
           }}
         />
@@ -364,6 +381,7 @@ function StatusCard({
     readFailed && (status.phase === "up-to-date" || status.phase === "available" || status.phase === "ready");
   const Icon = unconfirmed ? CircleAlert : shown.icon;
   const { action } = shown;
+  const retryRead = readFailed && !operating && (unconfirmed || action?.action === "restart");
   // A check runs without changing the phase; its button says so.
   const checking = (status.running && action?.action === "check") || sending === "check";
   const blocked = (action?.action === "install" || action?.action === "restart") && status.waiting.length > 0;
@@ -398,11 +416,11 @@ function StatusCard({
       {action && (
         <button
           className={`${styles.setBtn} primary ${styles.updAction}`}
-          disabled={status.running || sending !== undefined || blocked}
-          onClick={() => onAct(action.action)}
+          disabled={status.running || sending !== undefined || (!retryRead && blocked)}
+          onClick={retryRead ? reloadSystemUpdate : () => onAct(action.action)}
         >
           {checking && <LoaderCircle className="spinning" aria-hidden="true" />}
-          {checking ? "正在检查" : action.label}
+          {retryRead ? "重新读取状态" : checking ? "正在检查" : action.label}
         </button>
       )}
     </section>
@@ -462,7 +480,7 @@ function SettingsGroup({
     setSaving(true);
     onError("");
     try {
-      publishSystemUpdate(await updateSystemUpdateSettings(next));
+      await trackSystemUpdate(updateSystemUpdateSettings(next), "settings");
     } catch (caught) {
       onError(errorText(caught, "systemUpdate"));
     } finally {

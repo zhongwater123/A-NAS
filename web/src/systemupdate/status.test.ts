@@ -7,7 +7,7 @@ import { session } from "../test/fixtures";
 import { nextVersion, systemUpdateStatus } from "../test/handlers/systemupdate";
 import { http, server } from "../test/server";
 import * as api from "./api";
-import { publishSystemUpdate, reloadSystemUpdate, resetSystemUpdate, useSystemUpdate } from "./status";
+import { reloadSystemUpdate, resetSystemUpdate, trackSystemUpdate, useSystemUpdate } from "./status";
 
 const statusPath = "/api/v1/system/update";
 
@@ -65,7 +65,7 @@ function serveInstall() {
 
 const confirmInstall = () =>
   act(async () => {
-    publishSystemUpdate(await api.requestSystemUpdate("install"));
+    await trackSystemUpdate(api.requestSystemUpdate("install"), "action");
   });
 
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -88,6 +88,26 @@ it.each(["success", "failure"])("ignores a previous read's %s after the install 
   }
   expect(result.current.status).toEqual(installing);
   expect(result.current.error).toBeUndefined();
+});
+
+it("keeps the install acknowledgement when a poll finishes before it and the next read fails", async () => {
+  const { installing, settle } = serveInstall();
+  const { result } = renderHook(() => useSystemUpdate(true));
+  await settle();
+  const response = deferred<api.SystemUpdateStatus>();
+  const confirmation = trackSystemUpdate(response.promise, "action");
+  act(reloadSystemUpdate);
+  await settle();
+  expect(result.current.status?.phase).toBe("ready");
+
+  server.use(http.untyped.get(window.location.origin + statusPath, () => HttpResponse.error()));
+  await act(async () => {
+    response.resolve(installing);
+    await confirmation;
+  });
+  await settle();
+  expect(result.current.status).toEqual(installing);
+  expect(result.current.error).toMatchObject({ code: "network_error" });
 });
 
 it("polls through the restart without waiting for the superseded read", async () => {
