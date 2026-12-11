@@ -1,6 +1,7 @@
 package memories
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -295,7 +296,7 @@ func timing(kind string, anchor, today Date) float64 {
 			signed += 365
 		}
 		distance := math.Abs(float64(signed))
-		return math.Max(TimingFloor, math.Exp(-0.5*math.Pow(distance/TimingSigma, 2)))
+		return math.Max(TimingFloor, math.Exp(-0.5*(distance/TimingSigma)*(distance/TimingSigma)))
 	}
 	return 0.5
 }
@@ -368,9 +369,7 @@ func sharesPhoto(picks []string, shown []Shown, today Date, days int) bool {
 func (p *Prepared) Day(today Date, history History) (chosen []Story, cooled []string) {
 	lastStory := map[string]Date{}
 	lastKind := map[string]Date{}
-	for k, d := range history.Cooled {
-		lastStory[k] = d
-	}
+	maps.Copy(lastStory, history.Cooled)
 	for _, s := range history.Shown {
 		if d, ok := lastStory[s.Key]; !ok || s.Day.After(d) {
 			lastStory[s.Key] = s.Day

@@ -90,7 +90,7 @@ func readDaily(t *testing.T) (dailyCase, []*Photo, *places.Index) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	unzipped, err := gzip.NewReader(file)
 	if err != nil {
 		t.Fatal(err)

@@ -123,7 +123,7 @@ func Percentiles(values []*float64) []*float64 {
 		return out
 	}
 	if len(present) == 1 {
-		out[present[0].i] = ptr(0.5)
+		out[present[0].i] = new(0.5)
 		return out
 	}
 	slices.SortFunc(present, func(a, b entry) int {
@@ -140,14 +140,12 @@ func Percentiles(values []*float64) []*float64 {
 		}
 		rank := float64(i+j) / 2 / n
 		for k := i; k <= j; k++ {
-			out[present[k].i] = ptr(rank)
+			out[present[k].i] = new(rank)
 		}
 		i = j + 1
 	}
 	return out
 }
-
-func ptr(v float64) *float64 { return &v }
 
 // PeopleScore is K2 (memories_select.people_score); with a protagonist only
 // that person's faces count.
@@ -193,10 +191,10 @@ func k1Input(p *Photo, name string) *float64 {
 		if p.ClippedHigh == nil || p.ClippedLow == nil {
 			return nil
 		}
-		return ptr(*p.ClippedHigh + *p.ClippedLow)
+		return new(*p.ClippedHigh + *p.ClippedLow)
 	case "eyes":
 		if share, _, ok := p.Eyes(); ok {
-			return ptr(share)
+			return new(share)
 		}
 		return nil
 	case "aesthetic":
@@ -217,7 +215,7 @@ func PhotoScores(photos []*Photo, weights []Weight) []float64 {
 		raw := make([]*float64, len(photos))
 		for i, p := range photos {
 			if w.Name == "people" {
-				raw[i] = ptr(PeopleScore(p, ""))
+				raw[i] = new(PeopleScore(p, ""))
 			} else {
 				raw[i] = k1Input(p, w.Name)
 			}
@@ -265,8 +263,7 @@ func Stacks(photos []*Photo) [][]string {
 		order[p.Key] = i
 		parent[p.Key] = p.Key
 	}
-	var find func(string) string
-	find = func(k string) string {
+	find := func(k string) string {
 		for parent[k] != k {
 			parent[k] = parent[parent[k]]
 			k = parent[k]

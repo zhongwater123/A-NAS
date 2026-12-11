@@ -248,10 +248,11 @@ ORDER BY oc.object_id, oc.derivation, oc.ordinal`, library, facesDerivation, pet
 		if err != nil {
 			continue
 		}
-		faces[object] = append(faces[object], memoryFace{Face: memories.Face{
+		face := memories.Face{
 			X: float64(corners[0]), Y: float64(corners[1]), W: float64(corners[2] - corners[0]), H: float64(corners[3] - corners[1]),
 			Person: person, Named: name != "", Hidden: hidden, Kind: kind,
-		}, ordinal: ordinal})
+		}
+		faces[object] = append(faces[object], memoryFace{Face: face, ordinal: ordinal})
 	}
 	return faces, hiding, errors.Join(rows.Err(), rows.Close())
 }
@@ -310,39 +311,43 @@ JOIN assets a ON a.id = c.asset_id WHERE a.library_id = ?`, library)
 func (s *Service) memoryVectorLoader(ctx context.Context, objectOf map[string]string) memories.VectorLoader {
 	return func(photos []*memories.Photo) error {
 		for start := 0; start < len(photos); start += 500 {
-			batch := photos[start:min(start+500, len(photos))]
-			byObject := map[string][]*memories.Photo{}
-			args := []any{embeddingDerivation}
-			for _, p := range batch {
-				object := objectOf[p.Key]
-				if _, ok := byObject[object]; !ok {
-					args = append(args, object)
-				}
-				byObject[object] = append(byObject[object], p)
-			}
-			rows, err := s.db.QueryContext(ctx, `SELECT object_id, vector FROM embeddings WHERE derivation = ? AND object_id IN (`+
-				sqlitedb.Placeholders(len(args)-1)+`)`, args...)
-			if err != nil {
-				return err
-			}
-			for rows.Next() {
-				var object string
-				var encoded []byte
-				if err := rows.Scan(&object, &encoded); err != nil {
-					_ = rows.Close()
-					return err
-				}
-				vector := normalizedVector(decodeVector(encoded))
-				for _, p := range byObject[object] {
-					p.Vector = vector
-				}
-			}
-			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			if err := s.loadMemoryVectors(ctx, objectOf, photos[start:min(start+500, len(photos))]); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
+}
+
+// loadMemoryVectors reads one batch of the photos' vectors.
+func (s *Service) loadMemoryVectors(ctx context.Context, objectOf map[string]string, batch []*memories.Photo) error {
+	byObject := map[string][]*memories.Photo{}
+	args := []any{embeddingDerivation}
+	for _, p := range batch {
+		object := objectOf[p.Key]
+		if _, ok := byObject[object]; !ok {
+			args = append(args, object)
+		}
+		byObject[object] = append(byObject[object], p)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT object_id, vector FROM embeddings WHERE derivation = ? AND object_id IN (`+
+		sqlitedb.Placeholders(len(args)-1)+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var object string
+		var encoded []byte
+		if err := rows.Scan(&object, &encoded); err != nil {
+			return err
+		}
+		vector := normalizedVector(decodeVector(encoded))
+		for _, p := range byObject[object] {
+			p.Vector = vector
+		}
+	}
+	return errors.Join(rows.Err(), rows.Close())
 }
 
 func normalizedVector(v []float32) []float32 {
