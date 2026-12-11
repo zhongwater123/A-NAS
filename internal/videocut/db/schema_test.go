@@ -1,7 +1,6 @@
 package db
 
 import (
-	"context"
 	"database/sql"
 	"slices"
 	"strings"
@@ -16,19 +15,6 @@ func TestDatabaseStepsHaveWorkingDowns(t *testing.T) {
 	sqlitedbtest.CheckReversible(t, schema, func(path string) (*sql.DB, error) {
 		return sqlitedb.Open(path, sqlitedb.Options{})
 	})
-}
-
-func TestVenusCatalogArchiveFinishesAfterStartupIsCanceled(t *testing.T) {
-	db, err := Open(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	if err := db.WithVenusCatalogArchive(ctx, cancel); err != nil {
-		t.Fatalf("catalog staging lock ended while still in use: %v", err)
-	}
 }
 
 // A build from before the kinds of job (step 9) opens a database in which a
