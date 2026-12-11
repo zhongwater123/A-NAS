@@ -39,6 +39,8 @@ export function VideoCutPanel({ poll = 5_000 }: { poll?: number }) {
   const nav = useMemo(
     () => ({
       toStart: () => setRoute({ page: "start" }),
+      backFromWork: (workId: string) =>
+        setRoute((current) => (current.page === "work" && current.workId === workId ? { page: "start" } : current)),
       openWork: (workId: string) => setRoute({ page: "work", workId }),
     }),
     [],

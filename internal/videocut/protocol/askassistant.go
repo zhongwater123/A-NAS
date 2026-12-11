@@ -87,9 +87,7 @@ func afterConversationChecked(next http.Handler, then func(ctx context.Context, 
 		if answer.status == http.StatusNoContent {
 			then(ctx, session.User.Username, r.PathValue("projectID"), r.PathValue("conversationID"))
 		}
-		maps.Copy(w.Header(), answer.header)
-		w.WriteHeader(answer.status)
-		_, _ = w.Write(answer.body.Bytes())
+		answer.writeTo(w)
 	}
 }
 
@@ -249,3 +247,10 @@ type bufferedResponse struct {
 func (b *bufferedResponse) Header() http.Header         { return b.header }
 func (b *bufferedResponse) WriteHeader(status int)      { b.status = status }
 func (b *bufferedResponse) Write(p []byte) (int, error) { return b.body.Write(p) }
+
+// writeTo passes the kept answer on as it was.
+func (b *bufferedResponse) writeTo(w http.ResponseWriter) {
+	maps.Copy(w.Header(), b.header)
+	w.WriteHeader(b.status)
+	_, _ = w.Write(b.body.Bytes())
+}

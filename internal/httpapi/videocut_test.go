@@ -6,12 +6,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -129,18 +132,23 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	// Web answers them from its MSW stand-ins meanwhile. The requests that may
 	// lead to planning still register a grant behind the member's session
 	// first: while the broker cannot register one they answer
-	// assistant_unavailable, and VideoCut is not asked.
+	// assistant_unavailable. Generate is forwarded only to check for a
+	// previous admission before the broker is asked.
 	grants.err = errors.New("the File Broker is restarting")
 	before := served
 	for _, action := range []string{"generate", "resume", "retry"} {
 		route := "/api/v1/videocut/projects/project:x/" + action
-		response := owner.do(http.MethodPost, route, `{"requestKey":"g1"}`, nil, http.StatusServiceUnavailable)
+		body := ""
+		if action == "generate" {
+			body = `{"requestKey":"g1"}`
+		}
+		response := owner.do(http.MethodPost, route, body, nil, http.StatusServiceUnavailable)
 		if !strings.Contains(response.Body.String(), `"assistant_unavailable"`) {
 			t.Fatalf("%s without a planning grant: %s", route, response.Body.String())
 		}
 	}
-	if served != before || grants.registered != 0 {
-		t.Fatal("a request whose planning grant was not registered reached VideoCut")
+	if served != before+1 || grants.registered != 0 {
+		t.Fatal("more than the read-only generate lookup reached VideoCut without a grant")
 	}
 	grants.err = nil
 
@@ -153,10 +161,11 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		return `{"name":"` + name + `","size":1000,"modifiedAt":"2026-11-20T08:00:00Z","read":true,"duration":8,"width":1920,"height":1080,"takenAt":"2026-11-02T20:00:00+08:00"}`
 	}
 	var project struct {
-		ID    string `json:"id"`
-		Name  string `json:"name"`
-		State string `json:"state"`
-		Files []struct {
+		UploadAttempt int64  `json:"uploadAttempt"`
+		ID            string `json:"id"`
+		Name          string `json:"name"`
+		State         string `json:"state"`
+		Files         []struct {
 			ID string `json:"id"`
 		} `json:"files"`
 	}
@@ -165,6 +174,25 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		t.Fatalf("created %+v", project)
 	}
 	path := "/api/v1/videocut/projects/" + project.ID
+	// Local import stores a picture before any of the original videos arrive.
+	thumbnail := path + "/files/" + project.Files[0].ID + "/thumbnail"
+	jpegType := map[string]string{"Content-Type": "image/jpeg"}
+	var imageBody bytes.Buffer
+	if err := jpeg.Encode(&imageBody, image.NewRGBA(image.Rect(0, 0, 32, 18)), nil); err != nil {
+		t.Fatal(err)
+	}
+	owner.do(http.MethodGet, thumbnail, "", nil, http.StatusNotFound)
+	owner.do(http.MethodPut, thumbnail, "not an image", jpegType, http.StatusBadRequest)
+	owner.do(http.MethodPut, thumbnail, strings.Repeat("x", app.MaxVenusThumbnailBytes+1), jpegType, http.StatusRequestEntityTooLarge)
+	bob.do(http.MethodPut, thumbnail, imageBody.String(), jpegType, http.StatusNotFound)
+	owner.do(http.MethodPut, thumbnail, imageBody.String(), jpegType, http.StatusNoContent)
+	owner.do(http.MethodPut, thumbnail, imageBody.String(), jpegType, http.StatusNoContent)
+	bob.do(http.MethodGet, thumbnail, "", nil, http.StatusNotFound)
+	saved := owner.do(http.MethodGet, thumbnail, "", nil, http.StatusOK)
+	if got, err := io.ReadAll(saved.Body); err != nil || !bytes.Equal(got, imageBody.Bytes()) ||
+		saved.Header().Get("Content-Type") != "image/jpeg" || saved.Header().Get("Cache-Control") != "private, max-age=31536000, immutable" {
+		t.Fatalf("saved thumbnail: %d bytes, headers %v, error %v", len(got), saved.Header(), err)
+	}
 	// The catalog and the settings (#776, #777): 试听 by range.
 	owner.do(http.MethodGet, "/api/v1/videocut/catalog", "", nil, http.StatusOK)
 	// A catalog replaced may keep the id for another file: asked again each
@@ -207,11 +235,83 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	if project.State != "uploading" || grants.registered == 0 {
 		t.Fatalf("generated %+v, grants %d", project, grants.registered)
 	}
+	firstAttempt := project.UploadAttempt
+	generateRegistrations := grants.attempted
+	grants.err = errors.New("the File Broker restarted after generation was admitted")
+	decode(t, owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g1"}`, nil, http.StatusOK).Body, &project)
+	if project.State != "uploading" || project.UploadAttempt != firstAttempt || grants.attempted != generateRegistrations {
+		t.Fatalf("generate replay did not recover its attempt without asking the broker: %+v", project)
+	}
+	owner.do(http.MethodPost, path+"/generate", `{"requestKey":"new-key"}`, nil, http.StatusServiceUnavailable)
+	if grants.attempted != generateRegistrations+1 {
+		t.Fatal("a new generate request skipped the broker")
+	}
+	grants.err = nil
+	var waiting domain.VenusProject
+	decode(t, bob.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"wait","files":[`+file("waiting.mov", true)+`]}`, nil, http.StatusCreated).Body, &waiting)
+	blocked := bob.do(http.MethodPost, "/api/v1/videocut/projects/"+waiting.ID+"/generate", `{"requestKey":"waiting-for-upload"}`, nil, http.StatusConflict)
+	var conflict struct {
+		Error struct{ Code string }
+	}
+	decode(t, blocked.Body, &conflict)
+	if conflict.Error.Code != "upload_busy" {
+		t.Fatalf("upload slot conflict = %q", conflict.Error.Code)
+	}
 	owner.do(http.MethodPost, path+"/files", `{"files":[`+file("c.mov", true)+`]}`, nil, http.StatusConflict)
 	// Uploading, there is nothing to resume (#780); a video the member does
 	// not have is refused.
 	owner.do(http.MethodPost, path+"/resume", "", nil, http.StatusConflict)
 	owner.do(http.MethodPost, path+"/assets", `{"requestKey":"a1","assetId":"asset:none","fileId":"`+project.Files[0].ID+`"}`, nil, http.StatusUnprocessableEntity)
+	if project.UploadAttempt == 0 {
+		t.Fatal("the uploading response has no attempt")
+	}
+	leaving := path + "/heartbeat?leaving=true&uploadAttempt=" + strconv.FormatInt(project.UploadAttempt, 10)
+	owner.do(http.MethodPost, path+"/heartbeat?leaving=true", "", nil, http.StatusBadRequest)
+	bob.do(http.MethodPost, leaving, "", nil, http.StatusNotFound)
+	owner.do(http.MethodPost, leaving, "", nil, http.StatusNoContent)
+	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &project)
+	if project.State != "upload_interrupted" {
+		t.Fatalf("after leaving: %+v", project)
+	}
+	owner.do(http.MethodPost, path+"/heartbeat?uploadAttempt="+strconv.FormatInt(project.UploadAttempt, 10), "", nil, http.StatusConflict)
+	owner.do(http.MethodPatch, path+"/settings", `{"builtinSong":"demo-slow","aspect":"16:9","style":"smart"}`, nil, http.StatusConflict)
+	oldAttempt := project.UploadAttempt
+	keyed := path + "/resume?requestKey=resume-from-tab-a&uploadAttempt=" + strconv.FormatInt(oldAttempt, 10)
+	decode(t, owner.do(http.MethodPost, keyed, "", nil, http.StatusOK).Body, &project)
+	if project.UploadAttempt != oldAttempt+1 {
+		t.Fatalf("resume changed attempt from %d to %d", oldAttempt, project.UploadAttempt)
+	}
+	grants.err = errors.New("the File Broker restarted after admission")
+	registrations := grants.attempted
+	decode(t, owner.do(http.MethodPost, keyed, "", nil, http.StatusOK).Body, &project)
+	if grants.attempted != registrations {
+		t.Fatal("resuming an admitted request consulted the broker")
+	}
+	if project.UploadAttempt != oldAttempt+1 {
+		t.Fatalf("resume replay changed attempt to %d", project.UploadAttempt)
+	}
+	owner.do(http.MethodPost, path+"/resume?requestKey=not-admitted", "", nil, http.StatusServiceUnavailable)
+	if grants.attempted != registrations+1 {
+		t.Fatal("a new resume skipped the planning registrar")
+	}
+	grants.err = nil
+	owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g1"}`, nil, http.StatusConflict)
+	owner.do(http.MethodPost, path+"/heartbeat?uploadAttempt="+strconv.FormatInt(project.UploadAttempt, 10), "", nil, http.StatusNoContent)
+	progress := path + "/heartbeat?uploadAttempt=" + strconv.FormatInt(project.UploadAttempt, 10)
+	owner.do(http.MethodPost, progress, `{"sent":4096}`, nil, http.StatusNoContent)
+	owner.do(http.MethodPost, leaving, "", nil, http.StatusNoContent)
+	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &project)
+	if project.State != "uploading" {
+		t.Fatalf("after stale leaving: %+v", project)
+	}
+	attempt := strconv.FormatInt(project.UploadAttempt, 10)
+	owner.do(http.MethodPost, path+"/heartbeat?leaving=true&uploadAttempt="+attempt, "", nil, http.StatusNoContent)
+	stale := path + "/resume?requestKey=never-admitted&uploadAttempt=" + strconv.FormatInt(oldAttempt, 10)
+	owner.do(http.MethodPost, stale, "", nil, http.StatusConflict)
+	reselected := `{"uploadAttempt":` + attempt + `,"availableFileIds":["` + project.Files[0].ID + `"],"missingFileIds":[]}`
+	manual := path + "/resume?requestKey=resume-with-files"
+	owner.do(http.MethodPost, manual, reselected, nil, http.StatusOK)
+	owner.do(http.MethodPost, manual, reselected, nil, http.StatusOK)
 	var list struct {
 		Items []struct {
 			ID     string `json:"id"`
@@ -265,7 +365,12 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	// sample's is the one installed (#852 G7): none yet.
 	owner.do(http.MethodGet, path+"/timeline", "", nil, http.StatusConflict)
 	bob.do(http.MethodGet, path+"/timeline", "", nil, http.StatusNotFound)
-	finishVenus(t, filepath.Join(dir, "videocut"), project.ID)
+	finishVenus(t, filepath.Join(dir, "videocut"), project.ID, domain.VenusReady)
+	var covered domain.VenusProject
+	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &covered)
+	if covered.CoverFileID != "" || covered.CoverAssetID != "asset:a" || covered.CoverAt == nil || *covered.CoverAt != 1 {
+		t.Fatalf("made cover source: file %q, asset %q, time %v", covered.CoverFileID, covered.CoverAssetID, covered.CoverAt)
+	}
 	var timeline struct {
 		Revision int  `json:"revision"`
 		CanUndo  bool `json:"canUndo"`
@@ -448,6 +553,26 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	owner.do(http.MethodDelete, path, "", nil, http.StatusNoContent)
 	owner.do(http.MethodGet, path, "", nil, http.StatusNotFound)
 
+	// A failed project with a written timeline still shows its first shot.
+	var failedCoverProject struct {
+		ID    string
+		Files []struct{ ID string }
+	}
+	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"failed-cover","files":[`+file("cover.mov", true)+`]}`, nil, http.StatusCreated).Body, &failedCoverProject)
+	failedCoverThumbnail := "/api/v1/videocut/projects/" + failedCoverProject.ID + "/files/" + failedCoverProject.Files[0].ID + "/thumbnail"
+	owner.do(http.MethodPut, failedCoverThumbnail, imageBody.String(), jpegType, http.StatusNoContent)
+	finishVenus(t, filepath.Join(dir, "videocut"), failedCoverProject.ID, domain.VenusFailed)
+	var covers struct{ Items []domain.VenusSummary }
+	decode(t, owner.do(http.MethodGet, "/api/v1/videocut/projects", "", nil, http.StatusOK).Body, &covers)
+	if len(covers.Items) == 0 {
+		t.Fatal("failed cover project missing")
+	}
+	cover := covers.Items[0]
+	if cover.ID != failedCoverProject.ID || cover.State != domain.VenusFailed || cover.Film != nil ||
+		cover.CoverFileID != "" || cover.CoverAssetID != "asset:a" || cover.CoverAt == nil || *cover.CoverAt != 1 {
+		t.Fatalf("failed project cover = %+v", cover)
+	}
+
 	// The film page's assistant (#887) on the sample, with a stand-in for
 	// the member's Hermes: whether searching works, a sentence's reply, and
 	// its 赞踩; the rounds' own operations are not forwarded.
@@ -498,10 +623,8 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	}
 }
 
-// finishVenus makes Venus project id ready with a timeline of two shots, as
-// generating's last transaction does (db.Tx.FinishVenus), in the database
-// under root.
-func finishVenus(t *testing.T, root, id string) {
+// finishVenus leaves a timeline of two shots with the given project state.
+func finishVenus(t *testing.T, root, id string, state domain.VenusState) {
 	t.Helper()
 	shot := func(slot int, asset string) domain.VenusShot {
 		start := float64(slot-1) * 2
@@ -523,7 +646,7 @@ func finishVenus(t *testing.T, root, id string) {
 	}
 	defer func() { _ = database.Close() }()
 	err = sqlitedb.WithTx(t.Context(), database, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(t.Context(), "UPDATE venus_projects SET state = 'ready' WHERE id = ?", id); err != nil {
+		if _, err := tx.ExecContext(t.Context(), "UPDATE venus_projects SET state = ? WHERE id = ?", state, id); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(t.Context(), `INSERT INTO venus_timelines(project_id, revision, timeline_json, created_at, updated_at)
@@ -572,9 +695,11 @@ type planGrants struct {
 	plan       string
 	err        error
 	registered int
+	attempted  int
 }
 
 func (g *planGrants) RegisterAssistantPlan(ctx context.Context) (string, error) {
+	g.attempted++
 	if accounts.SessionToken(ctx) == "" {
 		return "", errors.New("no session for the planning grant")
 	}

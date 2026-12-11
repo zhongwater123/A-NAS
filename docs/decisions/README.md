@@ -91,6 +91,7 @@
 - [2026-12-03：Venus 的剪辑风格中，哪些按拍摄时间排镜头，自定义的字怎样和风格一起用](2026-12-03-venus-style-shot-order.md)
 - [2026-12-04：Venus 的生成与编排怎样做（#852）](2026-12-04-venus-generate.md)
 - [2026-12-11：Venus 体验与验收反馈：封面、选文件夹、自定义风格、导入歌试听与全屏](2026-12-11-venus-acceptance-feedback.md)
+- [2026-12-11：Venus 换曲库时，已开始生成的作品怎么办](2026-12-11-venus-catalog-replacement.md)
 
 ### 家庭待办
 

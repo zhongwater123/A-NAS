@@ -30,7 +30,6 @@ beforeEach(() => {
   server.use(...videocutHandlers(fake, http));
   // The desktop's upload is venusUpload's, tested there; the fake's files arrive by themselves.
   vi.spyOn(venusUpload, "start").mockImplementation(() => undefined);
-  vi.spyOn(venusUpload, "ensure").mockImplementation(() => undefined);
 });
 
 afterEach(() => vi.restoreAllMocks());
@@ -87,6 +86,20 @@ describe("生成中 (M5-1)", () => {
     expect(await screen.findByText(messages.generated)).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: messages.shot(1) })).toBeInTheDocument();
     expect(screen.queryByRole("progressbar", { name: messages.makingBars.upload })).toBeNull();
+  });
+
+  it("says why automatic upload resume is waiting for another work's upload slot (M4-5)", async () => {
+    const id = generating("resume");
+    vi.spyOn(venusUpload, "getSnapshot").mockReturnValue({ [id]: { files: 1, given: 0, missing: 0 } });
+    await open(id);
+    await screen.findByRole("progressbar", { name: messages.makingBars.upload });
+    fake.interrupt(id);
+    const other = generating("occupies-slot");
+
+    expect(await screen.findByText(messages.uploadBusy)).toBeInTheDocument();
+    expect(bar(messages.makingBars.upload)).toHaveAttribute("aria-valuetext", "0 / 1");
+    fake.interrupt(other);
+    await waitFor(() => expect(screen.queryByText(messages.uploadBusy)).not.toBeInTheDocument());
   });
 
   it("uses the server's planning stage and shows percentages only once filling starts", async () => {

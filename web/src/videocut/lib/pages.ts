@@ -1,7 +1,7 @@
 // Which page a project opens on, and how the film page shows it, by the
 // project's state on the server (docs/specs/venus.md#作品状态机). This is the
 // one place the mapping is written; pages never move themselves.
-import type { VideoCutProjectState } from "../../api.generated";
+import type { VideoCutProject, VideoCutProjectFile, VideoCutProjectState } from "../../api.generated";
 
 export type Page = "prepare" | "cut";
 export type CutMode = "generating" | "failed" | "ready" | "exporting";
@@ -49,3 +49,11 @@ export const statusOf = (mode: CutMode): Exclude<CutMode, "ready" | "exporting">
 // editable is whether the project's list and settings still change: before
 // generating is asked for.
 export const editable = (state: VideoCutProjectState) => state === "importing" || state === "pending";
+
+// isUnsent is whether a file's video is still to upload: selected, read and
+// not given yet, as the server's arrived (venusassets.go) counts it.
+export const isUnsent = (file: VideoCutProjectFile) => file.selected && !file.readFailed && file.upload !== "done";
+
+// waitsForUploadSlot is whether a project cannot upload now: another work
+// holds the NAS's one upload slot and it still has files to send (#952 P1-1).
+export const waitsForUploadSlot = (project: VideoCutProject) => !!project.uploadBlocked && project.files.some(isUnsent);

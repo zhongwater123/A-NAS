@@ -52,6 +52,8 @@ func New(store *app.Store, logger *slog.Logger) http.Handler {
 		"DELETE /projects/{projectID}":                                          h.deleteVenusProject,
 		"POST /projects/{projectID}/files":                                      h.addVenusFiles,
 		"DELETE /projects/{projectID}/files/{fileID}":                           h.removeVenusFile,
+		"GET /projects/{projectID}/files/{fileID}/thumbnail":                    h.venusThumbnail,
+		"PUT /projects/{projectID}/files/{fileID}/thumbnail":                    h.putVenusThumbnail,
 		"PATCH /projects/{projectID}/selection":                                 h.selectVenusFiles,
 		"PATCH /projects/{projectID}/settings":                                  h.setVenusSettings,
 		"GET /projects/{projectID}/song":                                        h.venusSongStructure,
@@ -120,6 +122,12 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		httpjson.WriteError(w, http.StatusNotFound, "not_found", "resource not found")
+	case errors.Is(err, domain.ErrVenusUploadBusy):
+		httpjson.WriteError(w, http.StatusConflict, "upload_busy", "another project is uploading")
+	case errors.Is(err, domain.ErrVenusUploadInactive):
+		httpjson.WriteError(w, http.StatusConflict, "upload_inactive", "the upload attempt is no longer active")
+	case errors.Is(err, domain.ErrVenusUploadStalled):
+		httpjson.WriteError(w, http.StatusConflict, "upload_stalled", "the upload stalled and gave up its slot")
 	case errors.Is(err, domain.ErrProjectState):
 		httpjson.WriteError(w, http.StatusConflict, "project_state", "the project's state does not allow this")
 	case errors.Is(err, domain.ErrSampleReadOnly):

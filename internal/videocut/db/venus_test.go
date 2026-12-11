@@ -41,7 +41,19 @@ func TestOnlyProjectsWaitingForAReportAreUnreported(t *testing.T) {
 		ids = append(ids, pair[1])
 	}
 	slices.Sort(ids)
-	if want := []string{"adding", "importing", "uploading"}; !slices.Equal(ids, want) {
+	if want := []string{"adding", "importing"}; !slices.Equal(ids, want) {
 		t.Fatalf("unreported = %v, want %v", ids, want)
+	}
+	if err := d.Update(t.Context(), func(tx *Tx) error {
+		expired, err := tx.ExpireVenusUploads(t.Context(), at)
+		if err != nil {
+			return err
+		}
+		if want := []string{"uploading"}; !slices.Equal(expired, want) {
+			t.Fatalf("expired uploads = %v, want %v", expired, want)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -131,6 +131,7 @@ type analysisProgress struct {
 	described                      AnalysisState
 	descriptionIdentity            string
 	describedCount                 int
+	metrics                        *MontageAnalysisMetrics
 }
 
 // progressOf reads, for many videos in one go, where their montage
@@ -856,6 +857,7 @@ func (s *Service) PruneMontageAnalysis(ctx context.Context) (int, error) {
 		cutoff := sqlitedb.FormatTime(now.Add(-montageRetention))
 		for _, statement := range []string{
 			"DELETE FROM video_card_descriptions WHERE object_id IN (SELECT object_id FROM montage_objects WHERE unreferenced_since <= ?)",
+			"DELETE FROM video_card_description_calls WHERE object_id IN (SELECT object_id FROM montage_objects WHERE unreferenced_since <= ?)",
 			"DELETE FROM video_card_quality WHERE object_id IN (SELECT object_id FROM montage_objects WHERE unreferenced_since <= ?)",
 			"DELETE FROM video_cards WHERE object_id IN (SELECT object_id FROM montage_objects WHERE unreferenced_since <= ?)",
 			"DELETE FROM video_windows WHERE object_id IN (SELECT object_id FROM montage_objects WHERE unreferenced_since <= ?)",
