@@ -317,6 +317,21 @@ describe("埋点 (PRD 3.6): the film page's user side", () => {
     expect(exports[1].data).toMatchObject({ seconds: expect.any(Number) });
   });
 
+  it("keeps no export.start when the server answers with the project as it is (交叉评审 #1088)", async () => {
+    // As a key repeated after an edit is answered: no export began, so no
+    // export.done or export.fail would end its start.
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/export", () => HttpResponse.json(fake.project(workId) as never)),
+    );
+    render(<VideoCutPanel poll={30} />);
+    await userEvent.click(await screen.findByRole("button", { name: fake.project(workId).name }));
+    await screen.findByRole("button", { name: messages.shot(1) });
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${messages.export}`) }));
+    await userEvent.click(button(messages.back));
+    await waitFor(() => expect(named("page.leave")).toHaveLength(1));
+    expect(kept().filter((event) => event.name.startsWith("export."))).toEqual([]);
+  });
+
   // opens the work's film page with shot 1 selected and the assistant shown.
   async function openWithShot1() {
     render(<VideoCutPanel poll={30} />);

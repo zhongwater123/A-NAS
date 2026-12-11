@@ -718,8 +718,10 @@ export function useExport(workId: string) {
         return;
       }
       // Kept before anything reads the project again, which may already
-      // find the export done or failed (useTracking).
-      exportStarted(workId);
+      // find the export done or failed (useTracking). Only an export that
+      // began: a key repeated after an edit is answered with the project as
+      // it is, which no export.done or export.fail would end (交叉评审 #1088).
+      if (answer.state === "exporting") exportStarted(workId);
       setWork(answer);
       await client.invalidateQueries({ queryKey: keys.works });
     });
