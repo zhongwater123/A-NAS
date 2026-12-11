@@ -94,7 +94,8 @@ ol, ul { list-style: none; margin: 0; padding: 0; }
 .scale .lbl small { font-family: var(--font-body); font-weight: 400; font-size: .72rem; color: var(--muted); margin-left: 4px; }
 .track { position: relative; height: 10px; background: var(--soft); border-radius: 2px; }
 .track .rng { position: absolute; top: 0; bottom: 0; background: var(--ink); border-radius: 2px; min-width: 4px; }
-.track .gate { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--accent); }
+/* the 0.80 gate: 50% of the 0.6–1.0 scale, drawn once for every track */
+.track::after { content: ""; position: absolute; left: 50%; top: -4px; bottom: -4px; width: 2px; background: var(--accent); }
 .step.pass .lbl { color: var(--ok); }
 .step.pass .track .rng { background: var(--ok); }
 .step.fail .lbl { color: var(--accent); }
@@ -210,14 +211,14 @@ footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--lin
           <dt>发现</dt><dd>106 个里点“对”的有 104 个，但很多人点了“对”又勾了具体问题（混进截图、照片重复、写错字）。用户能忍，不代表产品该这样，所以这些都算错，真正没问题的是 78 个。</dd>
           <dt>做法</dt><dd>先不改，把 28 个错分类：<strong>一天里不同场景拼在一起 11 个、标题写错 7 个、照片近似重复 6 个、照片质量差 4 个</strong>。只按“能不能用规则稳定修掉”排优先级：前三类能；质量差的几张，美学分和清晰度都区分不出来，先放下。</dd>
         </dl></div>
-      <div class="scale"><span class="lbl">0.66<small>12-07</small></span><div class="track"><span class="rng" style="left:15%;width:1%"></span><span class="gate" style="left:50%"></span></div></div></li>
+      <div class="scale"><span class="lbl">0.66<small>12-07</small></span><div class="track"><span class="rng" style="left:15%;width:1%"></span></div></div></li>
     <li class="step pass"><span class="no">2</span>
       <div class="what"><b>三条规则对三类错，加上新标题</b>
         <dl class="fx">
           <dt>做法</dt><dd><strong>场景拼凑：</strong>“往年今天”原来把一整天的照片放在一起，上班、吃饭、聚会会混成一个故事。改成按 3 小时间隔切段，只留最好的一段，不足 3 张就不推、也不从别的段凑。按画面内容切也试过，没有明显更好、规则更复杂，只留作备选。<br><strong>截图：</strong>PNG 一律当截图，文档类照片过线就拦；会误拦一些，代价只是故事少一张。<br><strong>重复：</strong>同一故事里任意两张相似度不超过 0.95。同时改了一轮标题规则。</dd>
           <dt>结果</dt><dd>一个照片库的 23 个故事重新评审，22 个没问题。其余 6 个照片库按原评审推算：照片没变的沿用原判断，不再推的移出分母，照片变了的看当时指出的问题是否已被去掉。第一次越过门槛。</dd>
         </dl></div>
-      <div class="scale"><span class="lbl">0.84–0.88<small>上午</small></span><div class="track"><span class="rng" style="left:59.75%;width:10.25%"></span><span class="gate" style="left:50%"></span></div></div></li>
+      <div class="scale"><span class="lbl">0.84–0.88<small>上午</small></span><div class="track"><span class="rng" style="left:59.75%;width:10.25%"></span></div></div></li>
     <li class="step pass"><span class="no">3</span>
       <div class="what"><b>发现估算在“自己考自己”，主动往下修</b>
         <dl class="fx">
@@ -225,7 +226,7 @@ footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--lin
           <dt>做法</dt><dd>换成独立的检查：几种不同度量里，任何一种认为是近似重复的照片对，修复后都必须拆开。</dd>
           <dt>结果</dt><dd>有 2 个重复其实还在，两对照片相似度 0.945 和 0.949，刚好卡在线下。数字往下修。检查用的尺子不能和修的尺子是同一把。</dd>
         </dl></div>
-      <div class="scale"><span class="lbl">0.83–0.87<small>改正后</small></span><div class="track"><span class="rng" style="left:56.5%;width:10%"></span><span class="gate" style="left:50%"></span></div></div></li>
+      <div class="scale"><span class="lbl">0.83–0.87<small>改正后</small></span><div class="track"><span class="rng" style="left:56.5%;width:10%"></span></div></div></li>
     <li class="step pass"><span class="no">4</span>
       <div class="what"><b>重复按构图判断：对比模型和构图方法，选了构图哈希</b>
         <dl class="fx">
@@ -240,14 +241,14 @@ footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--lin
             构图哈希把照片缩成 8×8 的明暗轮廓再比较，对构图一样很敏感；分数线用之前人工标好的连拍照片对来定，没有照着这次评审调。</dd>
           <dt>结果</dt><dd>接进流程。公开数据一年模拟里“往年今天”只从 675 个变成 671 个，几乎没有副作用；换了照片的 6 个故事重新评审，全部没问题。</dd>
         </dl></div>
-      <div class="scale"><span class="lbl">0.85–0.90<small>中午</small></span><div class="track"><span class="rng" style="left:63.25%;width:10.5%"></span><span class="gate" style="left:50%"></span></div></div></li>
+      <div class="scale"><span class="lbl">0.85–0.90<small>中午</small></span><div class="track"><span class="rng" style="left:63.25%;width:10.5%"></span></div></div></li>
     <li class="step pass"><span class="no">5</span>
       <div class="what"><b>标题逐条直接修，又发现 2 个新错</b>
         <dl class="fx">
           <dt>做法</dt><dd>原来模型标题没通过核对就退回固定模板（只有日期和地点），不会错但没内容，打分最低的 3 个故事都是模板标题。改成发现问题直接修，模板标题从 11 个降到 4 个。</dd>
           <dt>发现</dt><dd>复看改过的 4 个，有 2 个错：照片背景被认成机场，店招上的“干锅”被认成“千锅”。标题流程是“模型先描述照片 → 按描述写标题 → 核对标题有没有超出描述”，描述本身错了，核对发现不了。</dd>
         </dl></div>
-      <div class="scale"><span class="lbl">0.83–0.87<small>下午，当前</small></span><div class="track"><span class="rng" style="left:56.5%;width:10%"></span><span class="gate" style="left:50%"></span></div>
+      <div class="scale"><span class="lbl">0.83–0.87<small>下午，当前</small></span><div class="track"><span class="rng" style="left:56.5%;width:10%"></span></div>
         <div class="ticks"><span>0.6</span><span>0.8</span><span>1.0</span></div></div></li>
   </ol>
   <p class="takeaway"><b>结论：</b>数字两次往下走，一次是纠正自己的估算，一次是复看发现新错，报出来的数宁可低也要真。照片层面的三类错（场景拼凑、截图、重复）已经能用规则稳定去掉；剩下的错集中在标题，源头是看图模型，继续加文字规则收效有限，所以下一步换思路（见 05）。代价：一年模拟里“往年今天”的故事从 844 个降到 675 个（约 −20%），全部故事少约 13%，换来更少的错。</p>
