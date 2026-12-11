@@ -75,7 +75,4 @@ export const prepare = {
   filmLengthValue: (length: string) => `主歌 + 副歌·约${length}`,
   filmLengthPending: "主歌 + 副歌·分析后得出",
   style: "剪辑风格",
-  customStyle: "自定义",
-  customPlaceholder: "用一句话说想要的剪法，或直接贴脚本",
-  customNote: "这段话会接在所选风格后面；选“自定义”时只用这段话",
 } as const;

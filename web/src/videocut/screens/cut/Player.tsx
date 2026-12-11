@@ -102,7 +102,12 @@ const onFullScreenChange = (changed: () => void) => {
 // the shot playing still in its corner, and takes it back; the transport row
 // stays on the page.
 function FullScreen({ target }: { target: RefObject<HTMLDivElement | null> }) {
-  const full = useSyncExternalStore(onFullScreenChange, () => !!document.fullscreenElement);
+  // Its own full screen only: the window may fill the screen too (全屏, the
+  // title bar's), and leaving the preview's goes back to the window's.
+  const full = useSyncExternalStore(
+    onFullScreenChange,
+    () => target.current !== null && document.fullscreenElement === target.current,
+  );
   const turn = () => {
     const done = full ? document.exitFullscreen() : target.current?.requestFullscreen();
     void done?.catch(() => undefined);

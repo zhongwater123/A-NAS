@@ -2,9 +2,9 @@
 // read in the browser, nothing is uploaded; the list shows each one as it
 // is read, and once one is read 下一步 makes the project and opens it. The
 // list stays the project's (继续选择 adds to it) until it is generated.
-import { type DragEvent, useEffect, useMemo, useState } from "react";
+import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 
-import { carriesFiles, chooseFiles, pickedFromDrop } from "../../../lib/pickedFiles";
+import { carriesFiles, chooseFiles, pickedFromDrop, pickedFromInput } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
 import { leavePanel, useLocalImport } from "../../app/features";
 import { type Added, ListEmptied, type LocalEntry, projectFileKey } from "../../app/localImport";
@@ -42,6 +42,11 @@ export function ImportPanel() {
       () => toast(messages.addFailed),
     );
   const choose = () => chooseFiles({ accept: ACCEPT, multiple: true }, (files) => void take(files));
+  // 选择文件夹 takes every file in the folder chosen and the folders in it,
+  // as a dropped folder (M2-1, 用户 12-11): the system's picker chooses
+  // either files or a folder, so each has its own button.
+  const folderInput = useRef<HTMLInputElement | null>(null);
+  const chooseFolder = () => folderInput.current?.click();
   const drop = (event: DragEvent) => {
     if (!carriesFiles(event.dataTransfer)) return;
     event.preventDefault();
@@ -69,18 +74,38 @@ export function ImportPanel() {
       {/* Files may be dropped anywhere on the list or the empty panel. */}
       <div className={styles.dropTarget} onDragOver={dragOver} onDragLeave={dragLeave} onDrop={drop}>
         {local.entries.length === 0 ? (
-          // The whole empty panel opens the picker, as its button does.
-          <button type="button" className={styles.dropZone} onClick={choose}>
-            <strong>{messages.dropHere}</strong>
-            <small>{messages.dropHint}</small>
-            <span className={styles.primary}>{messages.chooseVideos}</span>
-          </button>
+          <div className={styles.empty}>
+            {/* The whole empty panel opens the picker, as its button does. */}
+            <button type="button" className={styles.dropZone} onClick={choose}>
+              <strong>{messages.dropHere}</strong>
+              <small>{messages.dropHint}</small>
+              <span className={styles.primary}>{messages.chooseVideos}</span>
+            </button>
+            <button type="button" className={`${styles.link} ${styles.folder}`} onClick={chooseFolder}>
+              {messages.chooseFolder}
+            </button>
+          </div>
         ) : local.project ? (
-          <ProjectList workId={local.project} entries={local.entries} onChoose={choose} />
+          <ProjectList workId={local.project} entries={local.entries} onChoose={choose} onChooseFolder={chooseFolder} />
         ) : (
-          <FileList entries={local.entries} onChoose={choose} />
+          <FileList entries={local.entries} onChoose={choose} onChooseFolder={chooseFolder} />
         )}
       </div>
+      <input
+        ref={(element) => {
+          folderInput.current = element;
+          element?.setAttribute("webkitdirectory", "");
+        }}
+        type="file"
+        multiple
+        hidden
+        aria-label={messages.chooseFolder}
+        onChange={(event) => {
+          const files = pickedFromInput(event.target.files).map(({ file }) => file);
+          event.target.value = "";
+          if (files.length) void take(files);
+        }}
+      />
     </section>
   );
 }
@@ -91,10 +116,12 @@ function ProjectList({
   workId,
   entries,
   onChoose,
+  onChooseFolder,
 }: {
   workId: string;
   entries: readonly LocalEntry[];
   onChoose: () => void;
+  onChooseFolder: () => void;
 }) {
   const work = useWork(workId);
   const state = work.data?.state;
@@ -103,16 +130,18 @@ function ProjectList({
   useEffect(() => {
     if (gone || (state && !editable(state))) leavePanel(workId);
   }, [gone, state, workId]);
-  return <FileList entries={entries} onChoose={onChoose} project={work.data} />;
+  return <FileList entries={entries} onChoose={onChoose} onChooseFolder={onChooseFolder} project={work.data} />;
 }
 
 function FileList({
   entries,
   onChoose,
+  onChooseFolder,
   project,
 }: {
   entries: readonly LocalEntry[];
   onChoose: () => void;
+  onChooseFolder: () => void;
   project?: Project;
 }) {
   const local = useLocalImport();
@@ -146,6 +175,9 @@ function FileList({
         <span className={styles.muted}>{messages.importProgress(read, entries.length)}</span>
         <button type="button" className={styles.link} onClick={onChoose}>
           {messages.chooseMore}
+        </button>
+        <button type="button" className={styles.link} onClick={onChooseFolder}>
+          {messages.chooseFolder}
         </button>
       </header>
       <ul className={styles.files}>

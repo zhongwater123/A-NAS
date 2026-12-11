@@ -129,7 +129,8 @@ function Delete({ work, onDone }: { work: ProjectSummary; onDone: () => void }) 
         ) : (
           <>
             {messages.deleteBody}
-            {BUSY.has(work.state) && messages.deleteBusy}
+            {/* Its own smaller line under the body, as in the PRD's dialog (M1-2). */}
+            {BUSY.has(work.state) && <span className={styles.deleteBusy}>{messages.deleteBusy}</span>}
           </>
         )
       }

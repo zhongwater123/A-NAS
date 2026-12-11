@@ -71,6 +71,20 @@ describe("the start page", () => {
     expect(within(back).getAllByText("已导入")).toHaveLength(2);
   });
 
+  it("reads every file of a folder chosen with 选择文件夹, as a dropped folder (M2-1, 用户 12-11)", async () => {
+    render(<VideoCutPanel poll={30} />);
+    await screen.findByText("把这趟旅行的视频拖到这里");
+    const panel = screen.getByRole("region", { name: "导入" });
+    expect(within(panel).getByRole("button", { name: "选择文件夹" })).toBeInTheDocument();
+    const chosen = screen.getByLabelText<HTMLInputElement>("选择文件夹");
+    expect(chosen).toHaveAttribute("webkitdirectory");
+    await userEvent.upload(chosen, [video("a.mov"), video("b.mp4"), video("notes.txt")], { applyAccept: false });
+    expect(await screen.findByText("跳过1个不支持的文件")).toBeInTheDocument();
+    await waitFor(() => expect(within(panel).getAllByText("已导入")).toHaveLength(2));
+    // The list offers it again, to add another folder.
+    expect(within(panel).getByRole("button", { name: "选择文件夹" })).toBeInTheDocument();
+  });
+
   it("opens the prepare page once one file is read, the rest read there (读了一部分就能进准备页)", async () => {
     reading.held.add("b.mov");
     render(<VideoCutPanel poll={30} />);
@@ -304,6 +318,8 @@ describe("the start page", () => {
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent(`删除「${older.name}」？`);
     expect(dialog).toHaveTextContent("成片和编排会删除，不可恢复。正在处理的任务会停止。");
+    // The task's line stands on its own under the body (M1-2, 用户 12-11).
+    expect(within(dialog).getByText("正在处理的任务会停止。").tagName).toBe("SPAN");
     await userEvent.click(within(dialog).getByRole("button", { name: "删除" }));
     expect(await screen.findByText("已删除")).toBeInTheDocument();
     await waitFor(() => expect(document.getElementById(`state-${older.id}`)).toBeNull());

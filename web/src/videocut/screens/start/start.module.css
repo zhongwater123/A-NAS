@@ -29,7 +29,22 @@
   color: var(--vn-muted);
 }
 
+/* 选择文件夹 sits inside the empty panel, under 选择视频, as its own button:
+   one button may not hold another. */
+.empty {
+  position: relative;
+}
+
+.folder {
+  position: absolute;
+  bottom: var(--space-4);
+  left: 50%;
+  transform: translateX(-50%);
+}
+
 .dropZone {
+  width: 100%;
+  padding-bottom: var(--space-6);
   display: grid;
   gap: var(--space-2);
   place-items: center;
@@ -260,4 +275,13 @@
 
 .dropTarget {
   display: grid;
+}
+
+/* 删除作品's 正在处理的任务会停止。: a line of its own, smaller (M1-2). The
+   dialog's description is a paragraph, so a block span, not another one. */
+.deleteBusy {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--vn-muted);
+  font-size: var(--vn-text-12);
 }

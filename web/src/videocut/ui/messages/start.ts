@@ -6,6 +6,7 @@ export const start = {
   dropHere: "把这趟旅行的视频拖到这里",
   dropHint: "MP4、MOV、HEVC·单次最多200段",
   chooseVideos: "选择视频",
+  chooseFolder: "选择文件夹",
   chooseMore: "继续选择",
   importPanel: "导入",
   fileCount: (n: number) => `${n}段`,

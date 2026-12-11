@@ -2,7 +2,7 @@
 // style, each saved as it changes (useSettings). Once generating was asked
 // for they are the snapshot and read only.
 import { Dialog } from "radix-ui";
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Catalog, Project } from "../../api/client";
@@ -184,12 +184,9 @@ export function MusicPicker({ work }: { work: Project }) {
         {extra && row(extra)}
         {song?.source === "imported" && (
           <SongRow
-            // 试听 once its highlight is known, as allin1 finds it.
-            song={
-              song.highlightStart === undefined
-                ? undefined
-                : { id: `imported:${song.id}`, url: projectSongURL(work.id), highlightStart: song.highlightStart }
-            }
+            // Heard as soon as it is imported (用户 12-11): from its start
+            // while it is analysed, from its highlight once allin1 finds it.
+            song={{ id: `imported:${song.id}`, url: projectSongURL(work.id), highlightStart: song.highlightStart ?? 0 }}
             title={song.title}
             tag={messages.importedSong}
             note={
@@ -225,9 +222,9 @@ export function MusicPicker({ work }: { work: Project }) {
   );
 }
 
-// SongRow is a song's row: 试听 (when there is a song to listen to yet),
-// the title to choose it by, its category, what it is doing and its
-// length. note says what an imported song is waiting for.
+// SongRow is a song's row: 试听, the title to choose it by, its category,
+// what it is doing and its length. note says what an imported song is
+// waiting for.
 function SongRow({
   song,
   title,
@@ -239,7 +236,7 @@ function SongRow({
   listen,
   onChoose,
 }: {
-  song: Listenable | undefined;
+  song: Listenable;
   title: string;
   tag: string;
   note?: string;
@@ -249,21 +246,17 @@ function SongRow({
   listen: ReturnType<typeof useListen>;
   onChoose?: () => void;
 }) {
-  const mode = song && listen.of(song);
+  const mode = listen.of(song);
   return (
     <div className={styles.song} data-chosen={chosen || undefined}>
-      {song ? (
-        <button
-          type="button"
-          className={styles.listen}
-          aria-label={mode === "highlight" ? messages.stopListening(title) : messages.listen(title)}
-          onClick={() => listen.highlight(song)}
-        >
-          {mode === "highlight" ? "■" : "▶"}
-        </button>
-      ) : (
-        <span />
-      )}
+      <button
+        type="button"
+        className={styles.listen}
+        aria-label={mode === "highlight" ? messages.stopListening(title) : messages.listen(title)}
+        onClick={() => listen.highlight(song)}
+      >
+        {mode === "highlight" ? "■" : "▶"}
+      </button>
       <button
         type="button"
         role="radio"
@@ -279,7 +272,7 @@ function SongRow({
         {note && <span className={styles.muted}>{note}</span>}
         {mode === "highlight" && <span className={styles.muted}>{messages.listening}</span>}
         {mode === "whole" && <span className={styles.muted}>{messages.playing}</span>}
-        {song && (mode === "highlight" || mode === "heard") && (
+        {(mode === "highlight" || mode === "heard") && (
           <button type="button" className={styles.link} onClick={() => listen.whole(song)}>
             {messages.whole}
           </button>
@@ -372,86 +365,32 @@ export function FilmLength({ work }: { work: Project }) {
   );
 }
 
-const CUSTOM = "custom";
-const SAVE_AFTER = 800;
-// 自定义's words at most (MaxVenusStyleText). The box counts UTF-16 units, so
-// an emoji counts twice here: stricter than the server, which counts
-// characters, and never refused by it.
-const MAX_STYLE_TEXT = 100;
-
 /**
- * 剪辑风格 (M4-4): the presets and 自定义. The member's words, saved as they
- * are written, follow whichever style is chosen (#778).
+ * 剪辑风格 (M4-4): the presets only. 自定义 and the words that followed any
+ * style are gone from this version (用户 12-11); a project that has them
+ * keeps them, and 生成设置 still shows them.
  */
 export function StylePicker({ work }: { work: Project }) {
   const catalog = useCatalog().data;
   const settings = useSettings(work.id);
-  const { style, styleText = "" } = work.settings;
-  const [text, setText] = useState(styleText);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const note = useId();
-  // The words not saved yet: leaving the field, as to click 开始生成, or
-  // the page saves them at once rather than lose them. 开始生成 waits for
-  // that save (useSettings).
-  const unsaved = useRef<string>(undefined);
-  // The words the project has, as last read.
-  const kept = useRef(styleText);
-  useEffect(() => {
-    kept.current = styleText;
-  }, [styleText]);
-  const { set } = settings;
-  const save = useCallback(() => {
-    clearTimeout(timer.current);
-    const value = unsaved.current;
-    unsaved.current = undefined;
-    if (value === undefined) return;
-    void set({ styleText: value }).then((saved) => {
-      // Not saved (the page said why): the field shows the words the
-      // project has, which 开始生成 would take, unless newer ones were
-      // written meanwhile.
-      if (!saved && unsaved.current === undefined) setText(kept.current);
-    });
-  }, [set]);
-  useEffect(() => save, [save]);
-  const open = editable(work.state);
-  const write = (value: string) => {
-    setText(value);
-    unsaved.current = value;
-    clearTimeout(timer.current);
-    timer.current = setTimeout(save, SAVE_AFTER);
-  };
-  const presets = [...(catalog?.styles ?? []), { id: CUSTOM, label: messages.customStyle }];
+  const { style } = work.settings;
   return (
     <section className={styles.setting} aria-label={messages.style}>
       <h3>{messages.style}</h3>
       <div role="radiogroup" aria-label={messages.style} className={styles.segments}>
-        {presets.map((item) => (
+        {catalog?.styles.map((item) => (
           <button
             key={item.id}
             type="button"
             role="radio"
             aria-checked={style === item.id}
-            disabled={!open}
+            disabled={!editable(work.state)}
             onClick={() => void settings.set({ style: item.id })}
           >
             {item.label}
           </button>
         ))}
       </div>
-      <textarea
-        className={styles.styleText}
-        aria-label={messages.customStyle}
-        aria-describedby={note}
-        placeholder={messages.customPlaceholder}
-        maxLength={MAX_STYLE_TEXT}
-        value={text}
-        disabled={!open}
-        onChange={(event) => write(event.target.value)}
-        onBlur={save}
-      />
-      <p id={note} className={styles.styleNote}>
-        {messages.customNote}
-      </p>
     </section>
   );
 }

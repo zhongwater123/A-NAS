@@ -352,23 +352,6 @@
   height: 14px;
 }
 
-.styleNote {
-  margin: 0;
-  color: var(--vn-muted);
-  font-size: var(--vn-text-12);
-}
-
-.styleText {
-  min-height: 72px;
-  padding: var(--space-2);
-  border: 1px solid var(--vn-line);
-  border-radius: var(--radius-sm);
-  background: var(--vn-surface);
-  color: var(--vn-text);
-  font: inherit;
-  resize: vertical;
-}
-
 /* 开始生成 (M4-5), under the settings. */
 .generate {
   display: grid;
