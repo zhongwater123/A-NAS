@@ -1,6 +1,8 @@
 """Stage 1's spot check: sampling the tails and reading the judgments back."""
 
+import tempfile
 import unittest
+from unittest import mock
 
 from eval import memories_spotcheck as spot
 
@@ -21,6 +23,24 @@ class SpotcheckTest(unittest.TestCase):
         self.assertTrue(all(score >= 0.6 for _k, score, _b in high))
         self.assertEqual(spot.sample(table(), "nudity"), [])  # no scores: nothing to judge
         self.assertEqual(found, spot.sample(table(), "blur", tail=40, bands=4, per_band=3))
+
+    def test_the_page_shows_no_photo_of_the_sensitive_tails(self):
+        rows = table(400)
+        for i, row in enumerate(rows.values()):
+            row["nudity"] = (i % 7) / 7  # spread over the blur and document tails too
+            row["injury"] = None
+        shown = []
+
+        def thumbnails(_base, keys, edge):
+            shown.extend(keys)
+            return {}
+
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(spot.memories_pairs, "thumbnails", thumbnails):
+            spot.write_page(rows, out)
+        sensitive = {key for key, _score in spot.tail_of(rows, "nudity", spot.TAIL)}
+        self.assertTrue(shown)
+        self.assertFalse(sensitive & set(shown))
+        self.assertEqual(spot.PAGE_SIGNALS, ("blur", "exposure", "document"))
 
     def test_score_counts_bands_and_sets_a_line(self):
         judged = []

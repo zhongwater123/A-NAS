@@ -9,7 +9,9 @@ page checks camroll's own photos where each signal is most extreme:
 - exposure (S1): highest max(clipped_high, clipped_low), "too dark or bright to see";
 - document (S3): highest document score, "a screenshot or document" (homework,
   book pages and handwritten notes stay, as the card keeps them);
-- nudity and injury (S7): highest scores, "nudity or underwear" / "wounds, blood, surgery".
+- nudity and injury (S7): kept only to score judgments made before 2026-12-11. The page
+  no longer samples them: a possible child in the nudity tail would be shown, and S7
+  is checked by memories_nsfw's page, which keeps such photos off (PAGE_SIGNALS).
 
 For each signal the TAIL most extreme photos are cut into BANDS equal bands
 by rank and PER_BAND are drawn from each by a hash of the key, so every band
@@ -46,6 +48,11 @@ SIGNALS = {  # name: (column or function, direction, question, help)
     "injury": ("injury", "high", "有伤口、流血或手术画面吗？",
                "只是在医院、病房、打针算“否”；能看到伤口、血、手术算“是”。"),
 }
+# Sampled on the page. S7 is left to memories_nsfw.write_page, which screens out photos
+# that may show a child before any is shown; this page has no such screen, so the
+# photos of S7's tails are kept off it too, whichever signal would draw them.
+PAGE_SIGNALS = ("blur", "exposure", "document")
+SENSITIVE = ("nudity", "injury")
 NAMES = {"blur": "S1 模糊", "exposure": "S1 曝光", "document": "S3 截图与文档", "nudity": "S7 裸露", "injury": "S7 伤病"}
 
 
@@ -57,12 +64,18 @@ def value(row, signal):
         return None
 
 
-def sample(table, signal, tail=TAIL, bands=BANDS, per_band=PER_BAND):
-    """[(key, score, band)] drawn from the signal's most extreme `tail` photos."""
+def tail_of(table, signal, tail=None):
+    """[(key, score)] most extreme first; the `tail` most extreme when given."""
     direction = SIGNALS[signal][1]
     scored = [(key, value(row, signal)) for key, row in table.items()]
     scored = [(key, score) for key, score in scored if score is not None]
     scored.sort(key=lambda item: (item[1] if direction == "low" else -item[1], item[0]))
+    return scored if tail is None else scored[:tail]
+
+
+def sample(table, signal, tail=TAIL, bands=BANDS, per_band=PER_BAND):
+    """[(key, score, band)] drawn from the signal's most extreme `tail` photos."""
+    scored = tail_of(table, signal)
     picked = []
     size = max(1, tail // bands)
     for band in range(bands):
@@ -147,7 +160,9 @@ if (current > 0) cards[current].scrollIntoView({{block: "center"}});
 
 def write_page(table, out, base=None):
     """One self-contained page; returns its path and the number of photos to judge."""
-    picked = {signal: sample(table, signal) for signal in SIGNALS}
+    sensitive = {key for signal in SENSITIVE for key, _score in tail_of(table, signal, TAIL)}
+    table = {key: row for key, row in table.items() if key not in sensitive}
+    picked = {signal: sample(table, signal) for signal in PAGE_SIGNALS}
     images = memories_pairs.thumbnails(base, {key for found in picked.values() for key, _s, _b in found}, edge=360)
     sections, items = [], []
     for signal, found in picked.items():
