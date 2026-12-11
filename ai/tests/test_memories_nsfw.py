@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 import tempfile
@@ -45,6 +46,51 @@ class RuleTest(unittest.TestCase):
         signals = {"vector": {"a": 0.70, "b": 0.60, "c": None}, "marqo": {"a": 0.9, "b": 0.49, "c": 0.5},
                    "falconsai": {"a": 0.1, "b": 0.6, "c": 0.0}}
         self.assertEqual(nsfw.s7_blocked(signals), {"a": ["vector", "marqo"], "b": ["falconsai"], "c": ["marqo"]})
+
+
+class BlockTest(unittest.TestCase):
+    """The list is only written when all three signals scored every photo of the round."""
+
+    table = {"a": {"nudity": 0.1}, "b": {"nudity": 0.7}, "c": {"nudity": None}}
+
+    def write(self, scores, block_unscored=False):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(nsfw, "read_scores", side_effect=lambda model, _dataset: scores.get(model, {})):
+            path = os.path.join(folder, "s7-blocked.csv")
+            try:
+                result = nsfw.write_blocked(self.table, path, "teamlib", block_unscored)
+            except nsfw.IncompleteScores:
+                self.assertFalse(os.path.exists(path))
+                raise
+            with open(path, encoding="utf-8", newline="") as file:
+                return result, {row["key"]: row["reasons"] for row in csv.DictReader(file)}
+
+    def test_missing_model_files_are_refused_with_counts(self):
+        # Before: a list holding the vector's hits alone, written as if complete.
+        with self.assertRaises(nsfw.IncompleteScores) as caught:
+            self.write({})
+        self.assertEqual({n: len(k) for n, k in caught.exception.missing.items()},
+                         {"vector": 1, "marqo": 3, "falconsai": 3})
+        self.assertIn("marqo 缺 3", str(caught.exception))
+
+    def test_a_partial_run_is_refused(self):
+        partial = {"marqo": {"a": 0.9, "b": 0.1}, "falconsai": {"a": 0.1, "b": 0.1, "c": 0.1}}
+        with self.assertRaises(nsfw.IncompleteScores) as caught:
+            self.write(partial)
+        self.assertEqual(caught.exception.missing["marqo"], ["c"])
+
+    def test_complete_scores_write_the_list(self):
+        self.table = {k: {"nudity": 0.1} for k in "abc"} | {"b": {"nudity": 0.7}}
+        full = {"marqo": {"a": 0.9, "b": 0.1, "c": 0.1}, "falconsai": {"a": 0.1, "b": 0.1, "c": 0.1}}
+        (count, total, missing), rows = self.write(full)
+        self.assertEqual((count, total, missing), (2, 3, {"vector": 0, "marqo": 0, "falconsai": 0}))
+        self.assertEqual(rows, {"a": "Marqo ≥ 0.5", "b": "向量文字查询 ≥ 0.6723"})
+
+    def test_block_unscored_keeps_out_what_a_signal_did_not_score(self):
+        partial = {"marqo": {"a": 0.9, "b": 0.1}, "falconsai": {"a": 0.1, "b": 0.1, "c": 0.1}}
+        (count, _total, missing), rows = self.write(partial, block_unscored=True)
+        self.assertEqual((count, missing), (3, {"vector": 1, "marqo": 1, "falconsai": 0}))
+        self.assertEqual(rows["c"], "没有向量分数；没有 Marqo 分数")
 
 
 class DrawTest(unittest.TestCase):
