@@ -38,6 +38,28 @@
   scrollbar-width: thin;
 }
 
+/* 退出全屏 at the right end of a top bar (ExitFullScreen). */
+.exitFullScreen {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: 4px;
+  background: var(--vn-surface);
+  color: var(--vn-text);
+  font: inherit;
+  font-size: var(--vn-text-12);
+  cursor: pointer;
+}
+
+.exitFullScreen:hover {
+  background: var(--vn-raised);
+}
+
 .slot {
   position: relative;
   display: grid;

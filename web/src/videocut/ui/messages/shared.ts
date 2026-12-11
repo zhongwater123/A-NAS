@@ -17,6 +17,7 @@ export const shared = {
   uploadRetrying: (why: string) => `素材上传遇到问题，正在重试：${why}`,
   title: "剪辑中心",
   back: "返回",
+  exitFullScreen: "退出全屏",
   download: "下载",
   workGone: "作品已不存在",
   loadFailed: "没能读取作品",

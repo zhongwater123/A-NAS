@@ -14,6 +14,7 @@ import { useShortcuts } from "../../app/shortcuts";
 import { useTracking } from "../../app/track";
 import { type CutMode, cutModeOf, isMaking, statusOf } from "../../lib/pages";
 import { clock } from "../../lib/time";
+import { ExitFullScreen } from "../../ui/ExitFullScreen";
 import { ActionLock } from "../../ui/lock";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
@@ -116,6 +117,7 @@ function Film({ work }: { work: Project }) {
           <ExportingLine work={work} />
           <FeedbackButton work={work} />
           <ExportButtons work={work} />
+          <ExitFullScreen />
           {mode === "exporting" && <ExportLine percent={work.exportProgress?.percent ?? 0} />}
           {made && offline && <OfflineLine refresh={refresh} />}
         </header>

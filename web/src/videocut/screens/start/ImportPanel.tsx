@@ -45,7 +45,10 @@ export function ImportPanel() {
   // 选择文件夹 takes every file in the folder chosen and the folders in it,
   // as a dropped folder (M2-1, 用户 12-11): the system's picker chooses
   // either files or a folder, so each has its own button.
+  // A browser that cannot pick a folder (iOS Safari: no webkitdirectory)
+  // would open a plain file picker of any type: no button there (交叉评审).
   const folderInput = useRef<HTMLInputElement | null>(null);
+  const folders = picksFolders();
   const chooseFolder = () => folderInput.current?.click();
   const drop = (event: DragEvent) => {
     if (!carriesFiles(event.dataTransfer)) return;
@@ -81,34 +84,46 @@ export function ImportPanel() {
               <small>{messages.dropHint}</small>
               <span className={styles.primary}>{messages.chooseVideos}</span>
             </button>
-            <button type="button" className={`${styles.link} ${styles.folder}`} onClick={chooseFolder}>
-              {messages.chooseFolder}
-            </button>
+            {folders && (
+              <button type="button" className={`${styles.link} ${styles.folder}`} onClick={chooseFolder}>
+                {messages.chooseFolder}
+              </button>
+            )}
           </div>
         ) : local.project ? (
-          <ProjectList workId={local.project} entries={local.entries} onChoose={choose} onChooseFolder={chooseFolder} />
+          <ProjectList
+            workId={local.project}
+            entries={local.entries}
+            onChoose={choose}
+            onChooseFolder={folders ? chooseFolder : undefined}
+          />
         ) : (
-          <FileList entries={local.entries} onChoose={choose} onChooseFolder={chooseFolder} />
+          <FileList entries={local.entries} onChoose={choose} onChooseFolder={folders ? chooseFolder : undefined} />
         )}
       </div>
-      <input
-        ref={(element) => {
-          folderInput.current = element;
-          element?.setAttribute("webkitdirectory", "");
-        }}
-        type="file"
-        multiple
-        hidden
-        aria-label={messages.chooseFolder}
-        onChange={(event) => {
-          const files = pickedFromInput(event.target.files).map(({ file }) => file);
-          event.target.value = "";
-          if (files.length) void take(files);
-        }}
-      />
+      {folders && (
+        <input
+          ref={(element) => {
+            folderInput.current = element;
+            element?.setAttribute("webkitdirectory", "");
+          }}
+          type="file"
+          multiple
+          hidden
+          aria-label={messages.chooseFolder}
+          onChange={(event) => {
+            const files = pickedFromInput(event.target.files).map(({ file }) => file);
+            event.target.value = "";
+            if (files.length) void take(files);
+          }}
+        />
+      )}
     </section>
   );
 }
+
+// picksFolders says whether this browser's file picker can choose a folder.
+const picksFolders = () => typeof HTMLInputElement !== "undefined" && "webkitdirectory" in HTMLInputElement.prototype;
 
 // ProjectList is the list once 下一步 made its project: × takes a file out
 // of the project, and the panel empties once the project is generated.
@@ -121,7 +136,7 @@ function ProjectList({
   workId: string;
   entries: readonly LocalEntry[];
   onChoose: () => void;
-  onChooseFolder: () => void;
+  onChooseFolder?: () => void;
 }) {
   const work = useWork(workId);
   const state = work.data?.state;
@@ -141,7 +156,7 @@ function FileList({
 }: {
   entries: readonly LocalEntry[];
   onChoose: () => void;
-  onChooseFolder: () => void;
+  onChooseFolder?: () => void;
   project?: Project;
 }) {
   const local = useLocalImport();
@@ -176,9 +191,11 @@ function FileList({
         <button type="button" className={styles.link} onClick={onChoose}>
           {messages.chooseMore}
         </button>
-        <button type="button" className={styles.link} onClick={onChooseFolder}>
-          {messages.chooseFolder}
-        </button>
+        {onChooseFolder && (
+          <button type="button" className={styles.link} onClick={onChooseFolder}>
+            {messages.chooseFolder}
+          </button>
+        )}
       </header>
       <ul className={styles.files}>
         {entries.map((entry) => {

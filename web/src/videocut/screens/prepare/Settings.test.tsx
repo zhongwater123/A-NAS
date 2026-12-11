@@ -149,8 +149,11 @@ describe("生成设置", () => {
     expect(await within(music).findByText("我的歌")).toBeInTheDocument();
     // Heard at once, while its beats are analysed: from its start (用户 12-11).
     expect(within(music).getByText("分析节拍中")).toBeInTheDocument();
-    await userEvent.click(within(music).getByRole("button", { name: "试听 我的歌" }));
+    // 夏日 plays from its highlight; the imported song then starts over.
+    await userEvent.click(within(music).getByRole("button", { name: "试听 夏日" }));
     const audio = music.querySelector("audio") as HTMLAudioElement;
+    expect(audio.currentTime).toBe(42);
+    await userEvent.click(within(music).getByRole("button", { name: "试听 我的歌" }));
     expect(audio.src).toContain(`/api/v1/videocut/projects/${encodeURIComponent(workId)}/song/audio`);
     expect(audio.currentTime).toBe(0);
     await userEvent.click(within(music).getByRole("button", { name: "停止 我的歌" }));
