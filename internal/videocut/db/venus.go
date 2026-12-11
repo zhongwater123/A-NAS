@@ -72,10 +72,11 @@ type VenusProjectRow struct {
 	// TimelineDuration is how long its timeline plays; nil before generating
 	// wrote one.
 	TimelineDuration *float64
-	// CoverAssetID and CoverAt are the frame of the start page's card: the
-	// film's first, or the first given video's first; empty before any.
+	// The card opens the film's first shot at its in point once made.
+	// Otherwise its cover is from the earliest selected source file.
 	CoverAssetID string
 	CoverAt      *float64
+	CoverFileID  string
 }
 
 // VenusEstimateRow is an estimate as kept: the seconds last given and when,
@@ -115,6 +116,7 @@ type VenusFileRow struct {
 	AddedOnCut bool
 	// MissingOnResume is a selected file that could not be found on resume.
 	MissingOnResume bool
+	HasThumbnail    bool
 }
 
 // VenusCounts are what the list shows of a project's files.
@@ -128,6 +130,13 @@ type VenusSummaryRow struct {
 	VenusCounts
 }
 
+// The earliest selected file, with undated files last and list order
+// breaking ties. julianday compares timestamps across time-zone offsets.
+// Each use selects a column of that file f.
+const venusCoverFile = ` FROM venus_files f
+	WHERE f.project_id = p.id AND f.selected AND NOT f.read_failed AND NOT f.added_on_cut
+	ORDER BY julianday(f.taken_at) IS NULL, julianday(f.taken_at), f.position LIMIT 1`
+
 const venusProjectColumns = "id, owner_user_id, name, state, settings_json, reported_at, created_at, updated_at, grant_id, queued_at, " +
 	"failure_step, failure_reason, failure_retries, backfill_failing_since, filled_slots, total_slots, few_assets, starred_left_out, " +
 	"upload_started_at, upload_attempt, estimate_seconds, estimate_at, estimate_first, estimate_started_at, tag, resumed_at, " +
@@ -137,12 +146,13 @@ const venusProjectColumns = "id, owner_user_id, name, state, settings_json, repo
 	// length before any export and after an edit (VideoCutFilm, #842). The
 	// bare id is the project's, as venus_timelines has none.
 	"(SELECT json_extract(timeline_json, '$.duration') FROM venus_timelines WHERE project_id = id), " +
-	// Its cover (CoverAssetID, CoverAt): the film's first frame once it has a
-	// timeline, else the first frame of the first video given to it.
+	// A legacy file with no browser thumbnail may already have an uploaded
+	// asset. Use that same file's first frame as the draft cover fallback.
 	"COALESCE((SELECT json_extract(timeline_json, '$.shots[0].assetId') FROM venus_timelines WHERE project_id = id), " +
-	"(SELECT f.asset_id FROM venus_files f WHERE f.project_id = p.id AND f.asset_id IS NOT NULL AND f.asset_id != '' " +
-	"ORDER BY f.asset_added_at, f.rowid LIMIT 1)), " +
+	"(SELECT f.asset_id" + venusCoverFile + ")), " +
 	"(SELECT json_extract(timeline_json, '$.shots[0].from') FROM venus_timelines WHERE project_id = id), " +
+	"(SELECT CASE WHEN EXISTS (SELECT 1 FROM venus_file_thumbnails t WHERE t.project_id = f.project_id AND t.file_id = f.id) " +
+	"THEN f.id END" + venusCoverFile + "), " +
 	// Why the latest round of its latest job stopped short, while it is
 	// failed (LastRoundFailure). The queries name the project p.
 	"CASE WHEN p.state = 'failed' THEN (SELECT r.failure FROM rounds r JOIN jobs j ON j.id = r.job_id " +
@@ -167,13 +177,13 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	var requested, started, failed, exported sql.NullString
 	var filled, slots, estimate, estimateFirst, size sql.NullInt64
 	var duration, played, coverAt sql.NullFloat64
-	var cover sql.NullString
+	var cover, coverFile sql.NullString
 	var lastRound, legacyBusyError, generatingStep, generatingWait, generatingRound sql.NullString
 	dest := append([]any{&row.ID, &row.Owner, &row.Name, &row.State, &row.Settings, &reported, &created, &updated, &row.GrantID,
 		&queued, &row.FailureStep, &row.FailureReason, &row.FailureRetries, &failing, &filled, &slots, &row.FewAssets, &row.StarredLeftOut,
 		&uploadStarted, &row.UploadAttempt, &estimate, &estimateAt, &estimateFirst, &estimateStarted, &row.Tag, &resumed,
 		&requested, &started, &row.ExportDone, &row.ExportTotal, &row.ExportFailureReason, &failed, &row.ExportFailures,
-		&exported, &size, &duration, &played, &cover, &coverAt, &lastRound, &legacyBusyError, &generatingStep, &generatingWait, &generatingRound}, extra...)
+		&exported, &size, &duration, &played, &cover, &coverAt, &coverFile, &lastRound, &legacyBusyError, &generatingStep, &generatingWait, &generatingRound}, extra...)
 	if err := scan(dest...); err != nil {
 		return VenusProjectRow{}, err
 	}
@@ -193,6 +203,7 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	if played.Valid {
 		row.TimelineDuration = &played.Float64
 	}
+	row.CoverFileID = coverFile.String
 	if cover.Valid && cover.String != "" {
 		at := 0.0
 		if coverAt.Valid {
@@ -230,8 +241,9 @@ func (c *conn) VenusProjectByID(ctx context.Context, id string) (VenusProjectRow
 
 func (c *conn) venusFiles(ctx context.Context, projectID string) ([]VenusFileRow, error) {
 	rows, err := c.q.QueryContext(ctx, `SELECT id, name, size, modified_at, read, read_failed, duration, width, height,
-			taken_at, selected, starred, asset_id, analysis, asset_added_at, object_id, analysed_at, analysis_retried, added_on_cut, missing_on_resume, analysis_started_at
-			FROM venus_files WHERE project_id = ? ORDER BY position`, projectID)
+			taken_at, selected, starred, asset_id, analysis, asset_added_at, object_id, analysed_at, analysis_retried, added_on_cut, missing_on_resume, analysis_started_at,
+			EXISTS (SELECT 1 FROM venus_file_thumbnails t WHERE t.project_id = f.project_id AND t.file_id = f.id)
+			FROM venus_files f WHERE project_id = ? ORDER BY position`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +254,7 @@ func (c *conn) venusFiles(ctx context.Context, projectID string) ([]VenusFileRow
 		var modified, added, analysed, analysisStarted string
 		if err := rows.Scan(&file.ID, &file.Name, &file.Size, &modified, &file.Read, &file.ReadFailed, &file.Duration,
 			&file.Width, &file.Height, &file.TakenAt, &file.Selected, &file.Starred, &file.AssetID, &file.Analysis, &added,
-			&file.ObjectID, &analysed, &file.AnalysisRetried, &file.AddedOnCut, &file.MissingOnResume, &analysisStarted); err != nil {
+			&file.ObjectID, &analysed, &file.AnalysisRetried, &file.AddedOnCut, &file.MissingOnResume, &analysisStarted, &file.HasThumbnail); err != nil {
 			return nil, err
 		}
 		file.AssetAdded, file.Analysed, file.AnalysisStarted = timeOrZero(added), timeOrZero(analysed), timeOrZero(analysisStarted)

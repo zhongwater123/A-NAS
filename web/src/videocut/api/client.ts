@@ -65,6 +65,19 @@ export const removeFile = async (projectId: string, fileId: string): Promise<Pro
     }),
   );
 
+export const putFileThumbnail = (projectId: string, fileId: string, jpeg: Blob, signal: AbortSignal) =>
+  call(
+    client.PUT("/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail", {
+      params: { path: { projectId, fileId } },
+      ...rawBody(jpeg),
+      headers: { "Content-Type": "image/jpeg" },
+      signal,
+    }),
+  );
+
+export const fileThumbnailURL = (projectId: string, fileId: string) =>
+  `/api/v1/videocut/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(fileId)}/thumbnail`;
+
 export const deleteProject = (projectId: string) =>
   call(client.DELETE("/api/v1/videocut/projects/{projectId}", project(projectId)));
 

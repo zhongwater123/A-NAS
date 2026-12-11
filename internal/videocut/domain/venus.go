@@ -137,6 +137,7 @@ type VenusFile struct {
 	Selected        bool      `json:"selected"`
 	Starred         bool      `json:"starred"`
 	MissingOnResume bool      `json:"missingOnResume,omitempty"`
+	HasThumbnail    bool      `json:"hasThumbnail,omitempty"`
 	Upload          string    `json:"upload"`
 	AssetID         string    `json:"assetId,omitempty"`
 	Analysis        string    `json:"analysis"`
@@ -291,6 +292,7 @@ type VenusSummary struct {
 	Film         *VenusFilm    `json:"film,omitempty"`
 	CoverAssetID string        `json:"coverAssetId,omitempty"`
 	CoverAt      *float64      `json:"coverAt,omitempty"`
+	CoverFileID  string        `json:"coverFileId,omitempty"`
 }
 
 // VenusAsset is a video given to a project (VideoCutProjectAsset).

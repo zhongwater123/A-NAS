@@ -868,6 +868,19 @@ ALTER TABLE venus_files ADD COLUMN missing_on_resume INTEGER NOT NULL DEFAULT 0 
 `, Down: `
 ALTER TABLE venus_files DROP COLUMN missing_on_resume;
 `},
+		// M2-2 first-frame thumbnails go with their files, including a skip,
+		// a lapsed import, project deletion and deletion of the account.
+		{Up: `
+CREATE TABLE venus_file_thumbnails (
+    project_id TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    jpeg BLOB NOT NULL,
+    PRIMARY KEY (project_id, file_id),
+    FOREIGN KEY (project_id, file_id) REFERENCES venus_files(project_id, id) ON DELETE CASCADE
+);
+`, Down: `
+DROP TABLE venus_file_thumbnails;
+`},
 		// Workflow telemetry numbers a member's projects even after deletion.
 		{Up: `
 ALTER TABLE venus_files ADD COLUMN analysis_started_at TEXT NOT NULL DEFAULT '';

@@ -6,17 +6,16 @@
 import { useState } from "react";
 
 import type { ProjectSummary } from "../../api/client";
-import { useFeedback, useLocalFiles } from "../../app/features";
-import type { LocalEntry } from "../../app/localImport";
-import { frameURL } from "../../app/media";
+import { useFeedback } from "../../app/features";
+import { fileThumbnailURL, frameURL } from "../../app/media";
 import { useNav } from "../../app/nav";
-import { useObjectURL } from "../../app/resources";
 import { useRemoveWork, useWorks } from "../../app/works";
 import { clock } from "../../lib/time";
 import { failureReason } from "../../lib/words";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { Empty } from "../../ui/Empty";
 import { messages } from "../../ui/messages";
+import { RetryImage } from "../../ui/RetryImage";
 import { useToast } from "../../ui/Toast";
 import styles from "./start.module.css";
 
@@ -47,7 +46,6 @@ export function stateLine(work: ProjectSummary): string {
 
 export function WorkCards() {
   const works = useWorks();
-  const { entries } = useLocalFiles();
   const [deleting, setDeleting] = useState<ProjectSummary>();
   return (
     <section className={styles.works} aria-label={messages.works}>
@@ -55,7 +53,7 @@ export function WorkCards() {
       {works.data?.length === 0 && <Empty text={messages.noWorks} />}
       <div className={styles.grid}>
         {works.data?.map((work) => (
-          <Card key={work.id} work={work} entries={entries} onDelete={() => setDeleting(work)} />
+          <Card key={work.id} work={work} onDelete={() => setDeleting(work)} />
         ))}
       </div>
       {deleting && <Delete work={deleting} onDone={() => setDeleting(undefined)} />}
@@ -63,15 +61,7 @@ export function WorkCards() {
   );
 }
 
-function Card({
-  work,
-  entries,
-  onDelete,
-}: {
-  work: ProjectSummary;
-  entries: readonly LocalEntry[];
-  onDelete: () => void;
-}) {
+function Card({ work, onDelete }: { work: ProjectSummary; onDelete: () => void }) {
   const nav = useNav();
   const feedback = useFeedback();
   return (
@@ -83,7 +73,7 @@ function Card({
         aria-describedby={`state-${work.id}`}
         onClick={() => nav.openWork(work.id)}
       >
-        <Cover work={work} entries={entries} />
+        <Cover work={work} />
         <span className={styles.cardName}>{work.name}</span>
         <span className={styles.cardState} id={`state-${work.id}`}>
           {stateLine(work)}
@@ -108,13 +98,14 @@ function Card({
   );
 }
 
-// Cover: before the film, the first file's first frame, from this tab while
-// it has it and from the server once one is uploaded; after, the film's.
-function Cover({ work, entries }: { work: ProjectSummary; entries: readonly LocalEntry[] }) {
-  const local = entries.find((entry) => entry.projectId === work.id && entry.frame)?.frame;
-  const localURL = useObjectURL(work.film ? undefined : local);
-  const src = localURL ?? (work.coverAssetId ? frameURL(work.id, work.coverAssetId, work.coverAt ?? 0) : undefined);
-  return src ? <img className={styles.cover} src={src} alt="" /> : <span className={styles.cover} />;
+// The server picks the cover, so another tab sees the same selection; it
+// names a saved thumbnail (coverFileId) only before the film is made.
+function Cover({ work }: { work: ProjectSummary }) {
+  const src =
+    (work.coverFileId && fileThumbnailURL(work.id, work.coverFileId)) ||
+    (work.coverAssetId && frameURL(work.id, work.coverAssetId, work.coverAt ?? 0));
+  const placeholder = <span className={styles.cover} />;
+  return src ? <RetryImage key={src} src={src} className={styles.cover} fallback={placeholder} /> : placeholder;
 }
 
 function Delete({ work, onDone }: { work: ProjectSummary; onDone: () => void }) {

@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"net/http"
@@ -172,6 +174,25 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		t.Fatalf("created %+v", project)
 	}
 	path := "/api/v1/videocut/projects/" + project.ID
+	// Local import stores a picture before any of the original videos arrive.
+	thumbnail := path + "/files/" + project.Files[0].ID + "/thumbnail"
+	jpegType := map[string]string{"Content-Type": "image/jpeg"}
+	var imageBody bytes.Buffer
+	if err := jpeg.Encode(&imageBody, image.NewRGBA(image.Rect(0, 0, 32, 18)), nil); err != nil {
+		t.Fatal(err)
+	}
+	owner.do(http.MethodGet, thumbnail, "", nil, http.StatusNotFound)
+	owner.do(http.MethodPut, thumbnail, "not an image", jpegType, http.StatusBadRequest)
+	owner.do(http.MethodPut, thumbnail, strings.Repeat("x", app.MaxVenusThumbnailBytes+1), jpegType, http.StatusRequestEntityTooLarge)
+	bob.do(http.MethodPut, thumbnail, imageBody.String(), jpegType, http.StatusNotFound)
+	owner.do(http.MethodPut, thumbnail, imageBody.String(), jpegType, http.StatusNoContent)
+	owner.do(http.MethodPut, thumbnail, imageBody.String(), jpegType, http.StatusNoContent)
+	bob.do(http.MethodGet, thumbnail, "", nil, http.StatusNotFound)
+	saved := owner.do(http.MethodGet, thumbnail, "", nil, http.StatusOK)
+	if got, err := io.ReadAll(saved.Body); err != nil || !bytes.Equal(got, imageBody.Bytes()) ||
+		saved.Header().Get("Content-Type") != "image/jpeg" || saved.Header().Get("Cache-Control") != "private, max-age=31536000, immutable" {
+		t.Fatalf("saved thumbnail: %d bytes, headers %v, error %v", len(got), saved.Header(), err)
+	}
 	// The catalog and the settings (#776, #777): 试听 by range.
 	owner.do(http.MethodGet, "/api/v1/videocut/catalog", "", nil, http.StatusOK)
 	// A catalog replaced may keep the id for another file: asked again each
@@ -333,6 +354,11 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	owner.do(http.MethodGet, path+"/timeline", "", nil, http.StatusConflict)
 	bob.do(http.MethodGet, path+"/timeline", "", nil, http.StatusNotFound)
 	finishVenus(t, filepath.Join(dir, "videocut"), project.ID)
+	var covered domain.VenusProject
+	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &covered)
+	if covered.CoverFileID != "" || covered.CoverAssetID != "asset:a" || covered.CoverAt == nil || *covered.CoverAt != 1 {
+		t.Fatalf("made cover source: file %q, asset %q, time %v", covered.CoverFileID, covered.CoverAssetID, covered.CoverAt)
+	}
 	var timeline struct {
 		Revision int  `json:"revision"`
 		CanUndo  bool `json:"canUndo"`

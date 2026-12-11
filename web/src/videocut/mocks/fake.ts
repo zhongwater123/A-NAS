@@ -189,6 +189,7 @@ interface Stored {
   undo?: Step;
   redo?: Step;
   assets: VideoCutProjectAsset[];
+  thumbnails?: Map<string, ArrayBuffer>;
   // What a pending proxy becomes, by video, and after how many more reads
   // of the video list; one not here stays pending.
   proxyTurns?: Map<string, ProxyTurn>;
@@ -706,6 +707,22 @@ export class VenusFake {
     project.settings.aspect = portrait > landscape ? "9:16" : "16:9";
   }
 
+  putThumbnail(id: string, fileId: string, jpeg: ArrayBuffer) {
+    const stored = this.writable(id);
+    const file = stored.project.files.find((item) => item.id === fileId && item.read && !item.readFailed);
+    if (!file) throw new FakeError(404, "not_found");
+    const thumbnails = (stored.thumbnails ??= new Map());
+    if (!thumbnails.has(fileId)) thumbnails.set(fileId, jpeg);
+    file.hasThumbnail = true;
+  }
+
+  thumbnail(id: string, fileId: string): ArrayBuffer {
+    const stored = this.find(id);
+    const jpeg = stored.project.files.some((file) => file.id === fileId) && stored.thumbnails?.get(fileId);
+    if (!jpeg) throw new FakeError(404, "not_found");
+    return jpeg;
+  }
+
   // removeFile is 跳过; taking out the last file deletes the project, and
   // it answers undefined then.
   removeFile(id: string, fileId: string): VideoCutProject | undefined {
@@ -717,6 +734,7 @@ export class VenusFake {
       this.stored.delete(id);
       return undefined;
     }
+    stored.thumbnails?.delete(fileId);
     stored.project.files = files;
     stored.project.fileCount = files.length;
     stored.project.filesRead = files.filter((file) => file.read).length;
@@ -1660,7 +1678,12 @@ function swap(
 
 function summaryOf(project: VideoCutProject): VideoCutProjectSummary {
   const { id, name, sample, state, createdAt, updatedAt, fileCount, filesRead, progress, failure, film } = project;
-  const { coverAssetId, coverAt } = project;
+  const covers = project.files.filter((file) => file.selected && !file.readFailed);
+  const taken = (file: VideoCutProjectFile) => (file.takenAt ? Date.parse(file.takenAt) : Number.POSITIVE_INFINITY);
+  const first = covers.sort((a, b) => taken(a) - taken(b))[0];
+  const coverFileId = !film && first?.hasThumbnail ? first.id : undefined;
+  const coverAssetId = film ? project.coverAssetId : first?.assetId;
+  const coverAt = film ? project.coverAt : coverAssetId ? 0 : undefined;
   return {
     id,
     name,
@@ -1673,6 +1696,7 @@ function summaryOf(project: VideoCutProject): VideoCutProjectSummary {
     progress,
     failure,
     film,
+    coverFileId,
     coverAssetId,
     coverAt,
   };

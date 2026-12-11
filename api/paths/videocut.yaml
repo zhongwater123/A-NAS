@@ -142,6 +142,37 @@
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail:
+  get:
+    operationId: getVideoCutFileThumbnail
+    summary: "The saved first-frame JPEG of an imported file (M1-1, M2-2, M3-3)"
+    parameters:
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutFileID" }
+    responses:
+      "200": { description: The saved JPEG, content: { image/jpeg: { schema: { type: string, format: binary } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+  put:
+    operationId: putVideoCutFileThumbnail
+    summary: "Save the first-frame JPEG the browser read from an imported file (M2-2)"
+    description: >-
+      Only the member's existing, successfully read file can have a thumbnail. The JPEG must be at most 128 KiB
+      and have no side longer than 480 pixels. The first accepted thumbnail is kept; repeating the request is safe.
+    parameters:
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutFileID" }
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+    requestBody:
+      required: true
+      content:
+        image/jpeg:
+          schema: { type: string, format: binary }
+    responses:
+      "204": { description: The thumbnail is available. }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/selection:
   patch:
     operationId: updateVideoCutSelection
