@@ -2,7 +2,7 @@
 
 状态：draft
 更新时间：2026-12-09
-关联：[离线实验报告](../research/photo-memories-offline-experiment.md)、[开源借鉴调研](../research/photo-memories-prior-art.md)、[精读与新玩法](../research/photo-memories-feature-review.md)、[团队图库主人评审分析](../research/photo-memories-owner-review-2026-12.md)、[进度看板](../research/photo-memories-board.html)
+关联：[实施方案](../architecture/photo-memories.md)、[离线实验报告](../research/photo-memories-offline-experiment.md)、[开源借鉴调研](../research/photo-memories-prior-art.md)、[精读与新玩法](../research/photo-memories-feature-review.md)、[团队图库主人评审分析](../research/photo-memories-owner-review-2026-12.md)、[进度看板](../research/photo-memories-board.html)
 
 本规格是方案草稿：规则都来自 40 个点的选型和开发机上的离线实验，相册服务里还没有任何实现。每条规则的候选、证据和数字在[离线实验报告](../research/photo-memories-offline-experiment.md)里，本页只写做什么、为什么。文中 D1、R2、S3、K1 这类编号是那 40 个点的编号，对照表在离线实验报告里。
 
@@ -258,7 +258,7 @@
 
 ## 关联
 
-- 架构：[相册本地 AI](../architecture/photo-ai.md)、[人物与宠物](../architecture/photo-people.md)、[文字识别](../architecture/photo-ocr.md)、[物体检测](../architecture/photo-objects.md)
+- 架构：[回忆实施方案](../architecture/photo-memories.md)、[相册本地 AI](../architecture/photo-ai.md)、[人物与宠物](../architecture/photo-people.md)、[文字识别](../architecture/photo-ocr.md)、[物体检测](../architecture/photo-objects.md)
 - ADR：[ADR 0028](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)、[ADR 0029](../adr/0029-keep-the-baby-as-a-profile-and-channel-photos-in-the-shared-library.md)
 - 决定：[人物与宠物里程碑的范围](../decisions/2026-10-15-photo-people-scope.md)（回忆当时延后）、[模型许可规则](../decisions/2026-10-10-model-license-rule.md)、[AI 聚合的精度要求](../decisions/2026-10-12-ai-group-precision.md)、[AI 内存余量](../decisions/2026-10-28-ai-memory-headroom.md)、[AI 用空闲算力](../decisions/2026-10-13-ai-uses-idle-capacity.md)
 - 规格：[相册与本地智能检索](photo-library.md)、[Web 相册界面](photo-gallery-ui.md)、[家庭中心：宝宝频道](family-center.md)、[AI 助手](ai-assistant.md)、[虚拟伙伴](virtual-companion.md)、[墨水屏](eink-screens.md)、[剪辑中心](montage-center.md)
