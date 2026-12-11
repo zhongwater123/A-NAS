@@ -1423,6 +1423,9 @@ export class VenusFake {
     const request = `export:${id}`;
     if (this.taken(requestKey, request)) return stored.project;
     this.inState(stored, "ready", "exported");
+    // Exported and not changed since: its film is the timeline's already,
+    // and is answered as it is, not rendered again (the user's decision of 12-11).
+    if (stored.project.state === "exported") return stored.project;
     stored.requestKeys.set(requestKey, request);
     stored.project.state = "exporting";
     stored.project.exportFailure = undefined;

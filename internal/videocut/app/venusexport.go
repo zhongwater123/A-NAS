@@ -81,6 +81,12 @@ func exportReason(err error) string {
 // is. The sample's film is rendered in advance (#852 G7): its export
 // changes nothing and answers the sample (exportSample). A store that cannot render is ErrJobsUnavailable. Asking is the
 // member's own change, so it changes updatedAt.
+//
+// An exported project whose film is still there is not rendered again: it
+// is exported only while its timeline is the one its film was rendered
+// from (every edit takes it back to ready), so the film is the timeline's
+// already. It answers the project as it is, and the page downloads that film
+// at once (the user's decision of 12-11). Without its film it renders again.
 func (s *Store) ExportVenus(ctx context.Context, owner, id, requestKey string) (domain.VenusProject, error) {
 	if !printable(requestKey, MaxRequestKey) {
 		return domain.VenusProject{}, domain.ErrInvalid
@@ -101,6 +107,9 @@ func (s *Store) ExportVenus(ctx context.Context, owner, id, requestKey string) (
 		}
 		if err := project.in(domain.VenusReady, domain.VenusExported); err != nil {
 			return err
+		}
+		if project.state() == domain.VenusExported && s.venusFilmKept(id) {
+			return errVenusUnchanged
 		}
 		project.row.State = string(domain.VenusExporting)
 		return tx.AddVenusRequest(ctx, owner, requestKey, request, id)
@@ -426,6 +435,12 @@ func (s *Store) renderVenusSegment(ctx context.Context, grantID, object, assetID
 }
 
 func (s *Store) venusFilmPath(id string) string { return filepath.Join(s.root, filmsDir, id+".mp4") }
+
+// venusFilmKept says whether project id's film is on the store.
+func (s *Store) venusFilmKept(id string) bool {
+	info, err := os.Stat(s.venusFilmPath(id))
+	return err == nil && info.Mode().IsRegular()
+}
 
 // removeVenusFilm removes project id's film.
 func (s *Store) removeVenusFilm(id string) {

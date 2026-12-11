@@ -3350,7 +3350,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 导出 (M9-1): render the timeline as it is at 1080p; the project is exporting and reads only until it is exported, or ready again with exportFailure. The new file takes the place of the last one. Only while ready or exported (project_state, 409); the same requestKey again returns the project (200). The sample's film is rendered in advance: its export renders nothing, queues nothing and never makes it exporting; it answers the sample as it is, and the page downloads getVideoCutFilm at once. */
+        /** @description 导出 (M9-1): render the timeline as it is at 1080p; the project is exporting and reads only until it is exported, or ready again with exportFailure. The new file takes the place of the last one. Only while ready or exported (project_state, 409); the same requestKey again returns the project (200). An exported project whose film is still kept is not rendered again: exported means no edit since its film was made, so it answers the project as it is, still exported with the same film, and the page downloads getVideoCutFilm at once. The sample's film is rendered in advance: its export renders nothing, queues nothing and never makes it exporting; it answers the sample as it is, and the page downloads getVideoCutFilm at once. */
         post: operations["exportVideoCutFilm"];
         delete?: never;
         options?: never;

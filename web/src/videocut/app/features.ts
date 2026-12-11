@@ -590,6 +590,8 @@ export function useAssistant(workId: string) {
  * its export changes nothing and locks nothing, so it is not held back as
  * the sample's edits are; the download starts at once, and the toast offers
  * it again, as after any export (app/events.ts).
+ * A work exported and not changed since answers exported, its film not
+ * rendered again (the user's decision of 12-11): it downloads at once too.
  * start answers whether the export started; a refusal is told here, never
  * thrown. It stays the same function while the page does.
  */
@@ -600,6 +602,18 @@ export function useExport(workId: string) {
   const setWork = useSetWork();
   const client = useQueryClient();
   const start = useCallback(async () => {
+    // A film there already: started and done at once. Its exportedAt is
+    // the one before, so nothing else downloads or tracks it again.
+    const download = (made: Project) => {
+      downloadFilm(workId);
+      const size = made.film?.size;
+      toast(messages.exported(size === undefined ? undefined : megabytes(size)), {
+        label: messages.downloadHere,
+        run: () => downloadFilm(workId),
+      });
+      exportStarted(workId);
+      exportEnded(workId, "export.done", { bytes: size });
+    };
     if (store.get().sample) {
       let sample: Project;
       try {
@@ -608,23 +622,20 @@ export function useExport(workId: string) {
         toast(errorText(error, "videocut"));
         return false;
       }
-      downloadFilm(workId);
-      const size = sample.film?.size;
-      toast(messages.exported(size === undefined ? undefined : megabytes(size)), {
-        label: messages.downloadHere,
-        run: () => downloadFilm(workId),
-      });
-      // Rendered in advance: started and done at once.
-      exportStarted(workId);
-      exportEnded(workId, "export.done", { bytes: size });
+      download(sample);
       return true;
     }
     return locked(async () => {
-      const exporting = await exportFilm(workId);
+      const answer = await exportFilm(workId);
+      if (answer.state === "exported") {
+        setWork(answer);
+        download(answer);
+        return;
+      }
       // Kept before anything reads the project again, which may already
       // find the export done or failed (useTracking).
       exportStarted(workId);
-      setWork(exporting);
+      setWork(answer);
       await client.invalidateQueries({ queryKey: keys.works });
     });
   }, [locked, store, toast, setWork, client, workId]);

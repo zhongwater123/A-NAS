@@ -131,18 +131,23 @@ describe("埋点 (PRD 3.6): the film page's user side", () => {
     await userEvent.click(button(messages.refresh));
     expect(await screen.findByText(messages.refreshed)).toBeInTheDocument();
 
-    // 导出: one done, one failed.
+    // 导出: one failed, one done, then one unchanged since, which downloads
+    // the film there is at once (done as soon as started).
     fake.options.advanceOnRead = false;
     const exportButton = () => screen.getByRole("button", { name: new RegExp(`^${messages.export}`) });
     await userEvent.click(exportButton());
     await waitFor(() => expect(exportButton()).toHaveTextContent(messages.exporting));
-    act(() => void fake.step(workId));
-    act(() => void fake.step(workId));
+    act(() => void fake.failExport(workId, "render_failed"));
+    expect(await screen.findByText(new RegExp(`^${messages.exportFailed}`))).toBeInTheDocument();
     await waitFor(() => expect(exportButton()).toBeEnabled());
     await userEvent.click(exportButton());
     await waitFor(() => expect(exportButton()).toHaveTextContent(messages.exporting));
-    act(() => void fake.failExport(workId, "render_failed"));
-    expect(await screen.findByText(new RegExp(`^${messages.exportFailed}`))).toBeInTheDocument();
+    act(() => void fake.step(workId));
+    act(() => void fake.step(workId));
+    await waitFor(() => expect(screen.getByRole("button", { name: messages.download })).toBeInTheDocument());
+    await waitFor(() => expect(exportButton()).toBeEnabled());
+    await userEvent.click(exportButton());
+    await waitFor(() => expect(kept().filter((event) => event.name === "export.done")).toHaveLength(2));
 
     // Leaving the page sends what is left.
     await userEvent.click(button(messages.back));
@@ -164,9 +169,11 @@ describe("埋点 (PRD 3.6): the film page's user side", () => {
         "shot.reorder_parts",
         "shot.refresh",
         "export.start",
+        "export.fail",
+        "export.start",
         "export.done",
         "export.start",
-        "export.fail",
+        "export.done",
         "page.leave",
       ]),
     );
@@ -203,12 +210,15 @@ describe("埋点 (PRD 3.6): the film page's user side", () => {
 
     // 导出开始/完成/失败: 耗时, 文件大小. 第几次导出 counts the work's exports:
     // the server adds it as it keeps them (the user's decision of 12-05).
-    const [start, done, , failed] = kept().filter((event) => event.name.startsWith("export."));
+    const [start, failed, , done, , reused] = kept().filter((event) => event.name.startsWith("export."));
     expect(start.data).toEqual({});
+    expect(failed.data).toMatchObject({ seconds: expect.any(Number), reason: "render_failed", retries: 0 });
     expect(done.data).toMatchObject({ seconds: expect.any(Number) });
     expect(done.data).toHaveProperty("bytes", fake.project(workId).film?.size);
-    expect(failed.data).toMatchObject({ seconds: expect.any(Number), reason: "render_failed", retries: 0 });
-    for (const event of [start, done, failed]) expect(event.data).not.toHaveProperty("nth");
+    // Unchanged since, the film there is: done at once, with its size.
+    expect(reused.data).toMatchObject({ seconds: expect.any(Number) });
+    expect(reused.data).toHaveProperty("bytes", fake.project(workId).film?.size);
+    for (const event of [start, done, failed, reused]) expect(event.data).not.toHaveProperty("nth");
   }, 30_000);
 
   it("counts a drop as a result taken only when it is a search result (review round 1)", async () => {

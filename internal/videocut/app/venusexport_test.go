@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -81,6 +82,35 @@ func (e *exportEnv) keepTimeline(id string, timeline domain.VenusTimeline) {
 	e.store.Exec(e.t, "UPDATE venus_timelines SET timeline_json = ? WHERE project_id = ?", string(encoded), id)
 }
 
+// change edits id's timeline, as the film page does, which takes an
+// exported project back to ready.
+func (e *exportEnv) change(id string) {
+	e.t.Helper()
+	revision, err := strconv.Atoi(e.store.Text(e.t, "SELECT revision FROM venus_timelines WHERE project_id = ?", id))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	// A new in point for the first shot whose video is longer than it.
+	slot := 0
+	for i, shot := range e.timeline(id).Shots {
+		if shot.SourceDuration > shot.End-shot.Start {
+			slot = i + 1
+			break
+		}
+	}
+	if slot == 0 {
+		e.t.Fatal("no shot's video is longer than the shot")
+	}
+	from := 0.0
+	if _, err := e.store.EditVenusTimeline(e.t.Context(), "user:alice", id, revision,
+		domain.VenusEdit{Kind: domain.VenusSetInPoint, Slot: slot, From: &from}); err != nil {
+		e.t.Fatalf("editing %s: %v", id, err)
+	}
+	if state := e.project("user:alice", id).State; state != domain.VenusReady {
+		e.t.Fatalf("edited: %s", state)
+	}
+}
+
 func (e *exportEnv) requests() []ffmpegworker.SegmentRequest {
 	e.editing.mu.Lock()
 	defer e.editing.mu.Unlock()
@@ -105,8 +135,10 @@ func (e *exportEnv) film(id string) string {
 // video, one after another from the film's first frame, the last fading to
 // black, then the film of them with the song from where the film's span
 // starts; the project is exported with the film to download, by the
-// project's name. The same request again changes nothing; exporting again
-// puts a new film in the last one's place.
+// project's name. The same request again changes nothing. Exporting again
+// unchanged answers the film there is without rendering it again (the
+// user's decision of 12-11); once edited, or with the film gone, it renders,
+// and the new film takes the last one's place.
 func TestAnExportRendersTheTimelineIntoAFilmToDownload(t *testing.T) {
 	e := newExportEnv(t)
 	project := e.ready("k1")
@@ -168,12 +200,35 @@ func TestAnExportRendersTheTimelineIntoAFilmToDownload(t *testing.T) {
 	if _, err := e.store.OpenVenusFilm(t.Context(), "user:bob", project.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("bob: %v", err)
 	}
-	// Again: the new film takes the last one's place.
-	if again := e.export(project.ID, "e2"); again.State != domain.VenusExporting || again.Film == nil {
-		t.Fatalf("exporting again: %+v", again.VenusSummary)
+	// Again, unchanged: the film there is, nothing rendered or queued.
+	e.clock.advance(time.Minute)
+	reused := e.export(project.ID, "e2")
+	if reused.State != domain.VenusExported || reused.ExportProgress != nil || reused.Film == nil || reused.Film.ExportedAt == nil ||
+		!reused.Film.ExportedAt.Equal(*exported.Film.ExportedAt) || !reused.Updated.Equal(exported.Updated) {
+		t.Fatalf("exporting again unchanged: %+v %+v", reused.VenusSummary, reused.Film)
+	}
+	if e.store.ExportOnce(t.Context()) || len(e.requests()) != len(timeline.Shots) {
+		t.Fatalf("rendered again unchanged: %d segments", len(e.requests()))
+	}
+	// Its film gone, it renders again.
+	if err := os.Remove(e.store.FilmPath(project.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if again := e.export(project.ID, "e3"); again.State != domain.VenusExporting {
+		t.Fatalf("exporting again without the film: %s", again.State)
 	}
 	e.store.ExportOnce(t.Context())
 	if len(e.requests()) != 2*len(timeline.Shots) || e.project("user:alice", project.ID).State != domain.VenusExported {
+		t.Fatal("not exported again without the film")
+	}
+	// Edited: the new film takes the last one's place.
+	e.change(project.ID)
+	edited := e.timeline(project.ID)
+	if again := e.export(project.ID, "e4"); again.State != domain.VenusExporting || again.Film == nil {
+		t.Fatalf("exporting again: %+v", again.VenusSummary)
+	}
+	e.store.ExportOnce(t.Context())
+	if len(e.requests()) != 2*len(timeline.Shots)+len(edited.Shots) || e.project("user:alice", project.ID).State != domain.VenusExported {
 		t.Fatal("not exported again")
 	}
 	entries, err := os.ReadDir(filepath.Dir(e.store.FilmPath(project.ID)))
@@ -244,7 +299,8 @@ func TestAFailedExportIsReadyAgainWithWhy(t *testing.T) {
 		t.Fatalf("after the failures: %s %+v", got.State, got.ExportFailure)
 	}
 	// A video changed in the library since the film was made is not taken
-	// for it; the film before stays to download.
+	// for an edited timeline's; the film before stays until one replaces it.
+	e.change(project.ID)
 	asset := e.timeline(project.ID).Shots[0].AssetID
 	e.lib.mu.Lock()
 	changed := e.lib.videos[asset]
@@ -252,8 +308,8 @@ func TestAFailedExportIsReadyAgainWithWhy(t *testing.T) {
 	e.lib.videos[asset] = changed
 	e.lib.mu.Unlock()
 	fail("e6", domain.VenusExportRenderFailed, 0, nothing, nothing)
-	if got := e.project("user:alice", project.ID); got.Film == nil || got.Film.ExportedAt == nil || e.film(project.ID) != "film" {
-		t.Fatalf("the film before: %+v", got.Film)
+	if film, err := os.ReadFile(e.store.FilmPath(project.ID)); err != nil || string(film) != "film" {
+		t.Fatalf("the film before: %q %v", film, err)
 	}
 }
 
@@ -307,6 +363,7 @@ func TestDeletingAProjectStopsItsExport(t *testing.T) {
 	shots := len(e.timeline(project.ID).Shots)
 	e.export(project.ID, "e1")
 	e.store.ExportOnce(t.Context())
+	e.change(project.ID)
 	e.export(project.ID, "e2")
 	e.editing.onSegment = func(context.Context) error {
 		return e.store.DeleteVenusProject(t.Context(), "user:alice", project.ID)

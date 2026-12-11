@@ -187,6 +187,27 @@ describe("what the shell tells once", () => {
     expect(screen.queryByRole("button", { name: messages.downloadHere })).toBeNull();
   });
 
+  it("downloads the film there is when 导出 is clicked again unchanged, rendering nothing", async () => {
+    const downloads = countDownloads();
+    const project = madeFilm("k13");
+    fake.options.advanceOnRead = false;
+    fake.export(project.id, "e");
+    fake.step(project.id);
+    const exportedAt = fake.step(project.id).film?.exportedAt;
+    localStorage.clear();
+    render(<VideoCutPanel poll={30} />);
+    await userEvent.click(await screen.findByRole("button", { name: project.name }));
+    await screen.findByRole("region", { name: messages.player });
+    await userEvent.click(await screen.findByRole("button", { name: messages.export }));
+    expect(await screen.findByText(messages.exported("48 MB"))).toBeInTheDocument();
+    expect(downloads).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("progressbar", { name: messages.exportProgress })).toBeNull();
+    expect(fake.step(project.id)).toMatchObject({ state: "exported", film: { exportedAt } });
+    // Read again, the film is not told or downloaded again.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(downloads).toHaveBeenCalledTimes(1);
+  });
+
   it("puts no banner up while the project is queued: M5-1's estimate line says it", async () => {
     fake.options.advanceOnRead = false;
     const first = fake.create("k10", [file("q1.mp4")]).project;
