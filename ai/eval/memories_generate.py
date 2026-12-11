@@ -362,21 +362,21 @@ def summary(results, captions, variants=VARIANTS):
 
 def pair_sheet(results, out, first, second):
     """A blind A/B sheet of two versions of each story's title, both from the
-    model, in an order fixed by a hash of the key."""
-    with open(out, "w", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerow(["story", "A", "B", "order"])
-        for row in sorted(results, key=lambda r: r["key"]):
-            a = row.get(first, None)
-            b = row.get(second, None)
-            if not a or not b:
-                continue
-            texts = [f"{v['title']}（{v['subtitle']}）" for v in (a, b)]
-            if texts[0] == texts[1]:
-                continue
-            swap = memories_titles.variant(row["key"], 2) == 1
-            writer.writerow([f"{row['user']}|{row['key']}", *(texts[::-1] if swap else texts),
-                             f"{second}-first" if swap else f"{first}-first"])
+    model, in an order fixed by a hash of the key; which is A goes to the sheet's
+    key file (memories_titles.key_path), not to the judges."""
+    rows = []
+    for row in sorted(results, key=lambda r: r["key"]):
+        a = row.get(first, None)
+        b = row.get(second, None)
+        if not a or not b:
+            continue
+        texts = [f"{v['title']}（{v['subtitle']}）" for v in (a, b)]
+        if texts[0] == texts[1]:
+            continue
+        swap = memories_titles.variant(row["key"], 2) == 1
+        rows.append((f"{row['user']}|{row['key']}", *(texts[::-1] if swap else texts),
+                     f"{second}-first" if swap else f"{first}-first"))
+    memories_titles.write_blind(rows, out)
 
 
 def finished(stories, rows):

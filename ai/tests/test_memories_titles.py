@@ -902,6 +902,18 @@ class BlindTest(unittest.TestCase):
                 file.write(f"{row['story']},{'A' if row['A'].startswith('模型') else 'B'}\n")
         score = titles.blind_score(sheet, judged)
         self.assertEqual((score["judged"], score["model_wins"]), (6, 6))
+        # The judges' file shows no order; the key file beside it does.
+        with open(sheet, encoding="utf-8", newline="") as file:
+            self.assertEqual(next(csv.reader(file)), ["story", "A", "B"])
+        with open(titles.key_path(sheet), encoding="utf-8", newline="") as file:
+            orders = {row["story"]: row["order"] for row in csv.DictReader(file)}
+        self.assertEqual(set(orders), {f"s{i}" for i in range(6)})
+        self.assertLessEqual(set(orders.values()), {"model-first", "template-first"})
+        # A sheet written before the order moved out still scores from its own column.
+        old = os.path.join(directory, "old.csv")
+        with open(old, "w", encoding="utf-8", newline="") as file:
+            file.write("story,A,B,order\n" + "".join(f"{s},x,y,{o}\n" for s, o in orders.items()))
+        self.assertEqual(titles.blind_score(old, judged)["model_wins"], 6)
 
 
 if __name__ == "__main__":

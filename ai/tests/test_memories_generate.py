@@ -217,6 +217,11 @@ class GenerateTest(unittest.TestCase):
         with open(out, encoding="utf-8", newline="") as file:
             (sheet_row,) = list(csv.DictReader(file))
         self.assertEqual({sheet_row["A"], sheet_row["B"]}, {"湖边散步（）", "湖边的长椅（）"})
+        self.assertEqual(list(sheet_row), ["story", "A", "B"])  # nothing says which is which
+        with open(gen.memories_titles.key_path(out), encoding="utf-8", newline="") as file:
+            (key_row,) = list(csv.DictReader(file))
+        first = "captioned" if sheet_row["A"] == "湖边散步（）" else "structured"
+        self.assertEqual(key_row, {"story": sheet_row["story"], "order": f"{first}-first"})
 
 
 
