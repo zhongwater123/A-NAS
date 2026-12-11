@@ -150,6 +150,12 @@ func TestStoredBoxesRoundTrip(t *testing.T) {
 // with migration 17's stored Down when it opens the Catalog; the statements
 // that undo older migrations by hand come after it.
 var undoMontageGrants = []string{
+	migrations[26].Down,
+	"DELETE FROM schema_downgrades WHERE version = 27",
+	migrations[25].Down,
+	"DELETE FROM schema_downgrades WHERE version = 26",
+	migrations[24].Down,
+	"DELETE FROM schema_downgrades WHERE version = 25",
 	migrations[23].Down,
 	"DELETE FROM schema_downgrades WHERE version = 24",
 	migrations[22].Down,
@@ -158,9 +164,6 @@ var undoMontageGrants = []string{
 	"DELETE FROM schema_downgrades WHERE version = 22",
 	"DROP TABLE montage_films",
 	"DELETE FROM schema_downgrades WHERE version = 21",
-	"DROP TABLE venus_upload_receipts",
-	"DROP TABLE venus_upload_receipt_epoch",
-	"DROP TABLE video_card_description_calls",
 	"DROP TABLE video_card_descriptions",
 	"DELETE FROM schema_downgrades WHERE version = 20",
 	"DROP TABLE video_card_quality",
@@ -505,6 +508,64 @@ func TestPreviewUploadCatalogKeepsItsUploads(t *testing.T) {
 	schema.Steps = migrations[:22]
 	if err := sqlitedb.Migrate(ctx, db, schema); err != nil {
 		t.Fatalf("back to 22: %v", err)
+	}
+}
+
+// A move from the old Venus preview or from main must arrive at the same schema.
+func TestVenusReceiptCatalogPreservesMainAndPreviewMigrations(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps []sqlitedb.Step
+	}{
+		{"main", migrations[:25]},
+		{"preview-25", append(slices.Clone(migrations[:24]), migrations[25])},
+		{"preview-26", append(slices.Clone(migrations[:24]), migrations[25:27]...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db, err := sqlitedb.Open(filepath.Join(t.TempDir(), catalogFile), sqlitedb.Options{Durable: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			schema := sqlitedb.Schema{Name: "the photo catalog", Steps: tc.steps, WithoutDown: migrationsWithoutDown}
+			if err := sqlitedb.Migrate(ctx, db, schema); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "preview-26" {
+				if _, err := db.ExecContext(ctx, `INSERT INTO venus_upload_receipts
+					VALUES('receipt', 'user', 'project', 'asset', 'hash', 42, 3, '2026-12-10')`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				if err := migrate(ctx, db); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, step := range []int{25, 26, 27} {
+				var down string
+				if err := db.QueryRowContext(ctx, "SELECT statements FROM schema_downgrades WHERE version = ?", step).Scan(&down); err != nil || down != migrations[step-1].Down {
+					t.Fatalf("reverse migration %d = %q, %v", step, down, err)
+				}
+			}
+			if tc.name == "preview-26" {
+				var size int
+				if err := db.QueryRowContext(ctx, "SELECT size_bytes FROM venus_upload_receipts WHERE id = 'receipt'").Scan(&size); err != nil || size != 42 {
+					t.Fatalf("preview receipt size = %d, %v", size, err)
+				}
+			}
+			schema.Steps = migrations[:25]
+			if err := sqlitedb.Migrate(ctx, db, schema); err != nil {
+				t.Fatal(err)
+			}
+			var location, receipts int
+			if err := db.QueryRowContext(ctx, `SELECT
+				(SELECT count(*) FROM pragma_table_info('objects') WHERE name = 'location_removed'),
+				(SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'venus_upload_receipts')`).Scan(&location, &receipts); err != nil || location != 1 || receipts != 0 {
+				t.Fatalf("after rollback to main: location column count %d, receipt table count %d, %v", location, receipts, err)
+			}
+		})
 	}
 }
 

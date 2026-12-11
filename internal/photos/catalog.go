@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -649,7 +650,13 @@ DROP TABLE uploads;
 DROP INDEX assets_file_key;
 ALTER TABLE assets DROP COLUMN modified_ms;
 `},
-	// 25: analysis call measurements and project-scoped upload receipts.
+	// 25: keep the main branch's photo location migration at its published version.
+	{Up: `
+ALTER TABLE objects ADD COLUMN location_removed INTEGER NOT NULL DEFAULT 0;
+`, Down: `
+ALTER TABLE objects DROP COLUMN location_removed;
+`},
+	// 26: analysis call measurements and project-scoped upload receipts.
 	{Up: `
 ALTER TABLE uploads ADD COLUMN venus_project_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX uploads_venus_receipt ON uploads(user_id, venus_project_id, asset_id)
@@ -668,7 +675,7 @@ CREATE INDEX video_card_description_calls_scope
 CREATE INDEX video_card_description_calls_card
     ON video_card_description_calls(object_id, identity, card);
 `, Down: "DROP TABLE video_card_description_calls; DROP INDEX uploads_venus_receipt; ALTER TABLE uploads DROP COLUMN venus_project_id"},
-	// 26: a work can resume after its ordinary tus results have been pruned.
+	// 27: a work can resume after its ordinary tus results have been pruned.
 	{Up: `
 CREATE TABLE venus_upload_receipts (
     id TEXT PRIMARY KEY,
@@ -713,7 +720,46 @@ func migrate(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
+	if version == 25 || version == 26 {
+		if err := alignVenusReceiptSteps(ctx, db, version); err != nil {
+			return err
+		}
+	}
 	return sqlitedb.Migrate(ctx, db, sqlitedb.Schema{Name: "the photo catalog", Steps: migrations, WithoutDown: migrationsWithoutDown})
+}
+
+// The Venus preview put receipts at steps 25 and 26, before it included
+// the location step from main. Identify it by its recorded Down and move
+// the steps without dropping the receipt rows or their original epoch.
+func alignVenusReceiptSteps(ctx context.Context, db *sql.DB, version int) error {
+	location, uploads, receipts := migrations[24], migrations[25], migrations[26]
+	return sqlitedb.WithTx(ctx, db, func(tx *sql.Tx) error {
+		var preview bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM schema_downgrades WHERE version = 25 AND statements = ?)`, uploads.Down).Scan(&preview); err != nil || !preview {
+			return err
+		}
+		if version == 26 {
+			moved, err := tx.ExecContext(ctx, "UPDATE schema_downgrades SET version = 27 WHERE version = 26 AND statements = ?", receipts.Down)
+			if err != nil {
+				return err
+			}
+			if n, err := moved.RowsAffected(); err != nil || n != 1 {
+				return errors.Join(errors.New("unrecognized Venus preview receipt migration"), err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE schema_downgrades SET version = 26 WHERE version = 25"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, location.Up); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_downgrades(version, statements) VALUES (25, ?)", location.Down); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", version+1))
+		return err
+	})
 }
 
 // An early build of #785 recorded uploads at step 23 before beats took that

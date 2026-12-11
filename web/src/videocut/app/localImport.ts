@@ -414,7 +414,7 @@ export function createLocalImport({
       sentRead = attempt.sentRead;
       try {
         project = answered(await api.create(attempt.files, attempt.id, attempt.key));
-        pendingCreate = undefined;
+        if (pendingCreate === attempt) pendingCreate = undefined;
       } catch (error) {
         // A lost response may have committed the work. Keep the same id,
         // key and original file snapshot when 下一步 is tried again.
@@ -425,7 +425,7 @@ export function createLocalImport({
           error.status !== 408 &&
           error.status !== 429
         ) {
-          pendingCreate = undefined;
+          if (pendingCreate === attempt) pendingCreate = undefined;
         }
         throw error;
       }
