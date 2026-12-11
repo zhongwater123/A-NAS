@@ -155,27 +155,45 @@ func TestInstallRetriesARegistryThatFailsForAWhile(t *testing.T) {
 // doubles, and never shorter than a registry asks either, even beyond the
 // backoff's limit.
 func TestPullWaitsAtLeastTheBackoffAndWhatTheRegistryAsks(t *testing.T) {
-	gaps := func(t *testing.T, line string, failures int, first, limit time.Duration) []time.Duration {
-		t.Helper()
-		docker := &fakeDocker{}
-		runner := &fakeRunner{after: composeOn(docker, memosRunning)}
-		failPulls(runner, failures, line)
-		store, _ := newStore(t, docker, runner)
-		store.SetPullBackoff(first, limit)
-		if _, status := installMemos(t, store); status.Job.State != appstore.JobSucceeded {
-			t.Fatalf("job = %+v", status.Job)
-		}
-		var gaps []time.Duration
-		for i := 1; i <= failures; i++ {
-			gaps = append(gaps, runner.at[i].Sub(runner.at[i-1]))
-		}
-		return gaps
-	}
-	if got := gaps(t, rateLimited, 2, 60*time.Millisecond, time.Minute); got[0] < 60*time.Millisecond || got[1] < 120*time.Millisecond {
-		t.Errorf("waits after GHCR's 285.983µs = %v, want at least 60ms and then 120ms", got)
-	}
-	if got := gaps(t, "toomanyrequests: retry-after: 300ms, allowed: 44000/minute", 1, time.Millisecond, 10*time.Millisecond); got[0] < 300*time.Millisecond {
-		t.Errorf("wait after a retry-after of 300ms, beyond the 10ms limit = %v", got[0])
+	for _, tc := range []struct {
+		name         string
+		line         string
+		first, limit time.Duration
+		want         []time.Duration
+	}{
+		{
+			name: "doubles and caps below next retry", line: rateLimited,
+			first: 20 * time.Millisecond, limit: 50 * time.Millisecond,
+			want: []time.Duration{20 * time.Millisecond, 40 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond},
+		},
+		{
+			name: "registry can ask for a longer wait", line: "toomanyrequests: retry-after: 300ms, allowed: 44000/minute",
+			first: time.Millisecond, limit: 10 * time.Millisecond,
+			want: []time.Duration{300 * time.Millisecond},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				docker := &fakeDocker{}
+				runner := &fakeRunner{after: composeOn(docker, memosRunning)}
+				failPulls(runner, len(tc.want), tc.line)
+				store, _ := newStore(t, docker, runner)
+				store.SetPullBackoff(tc.first, tc.limit)
+				if _, status := installMemos(t, store); status.Job.State != appstore.JobSucceeded {
+					t.Fatalf("job = %+v", status.Job)
+				}
+				if verbs := runner.verbs(); len(verbs) <= len(tc.want) || !slices.Equal(verbs[:len(tc.want)+1], slices.Repeat([]string{"pull"}, len(tc.want)+1)) {
+					t.Fatalf("compose commands = %v, want %d initial pulls", verbs, len(tc.want)+1)
+				}
+				var gaps []time.Duration
+				for i := 1; i <= len(tc.want); i++ {
+					gaps = append(gaps, runner.at[i].Sub(runner.at[i-1]))
+				}
+				if !slices.Equal(gaps, tc.want) {
+					t.Errorf("gaps = %v, want %v", gaps, tc.want)
+				}
+			})
+		})
 	}
 }
 
@@ -269,19 +287,25 @@ func TestPullDoesNotWaitPastTheInstallsDeadline(t *testing.T) {
 		"the backoff is too long":        {rateLimited, time.Hour, 2 * time.Hour, "需要等待 60 分钟再试"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			docker := &fakeDocker{}
-			runner := &fakeRunner{}
-			failPulls(runner, 100, test.line)
-			store, _ := newStore(t, docker, runner)
-			store.SetPullBackoff(test.first, test.limit)
-			_, status := installMemos(t, store)
+			synctest.Test(t, func(t *testing.T) {
+				docker := &fakeDocker{}
+				runner := &fakeRunner{}
+				failPulls(runner, 100, test.line)
+				store, _ := newStore(t, docker, runner)
+				store.SetPullBackoff(test.first, test.limit)
+				start := time.Now()
+				_, status := installMemos(t, store)
 
-			if verbs := runner.verbs(); !slices.Equal(verbs, []string{"pull"}) {
-				t.Fatalf("compose ran %v, want one pull", verbs)
-			}
-			if want := "遇到镜像仓库限流，" + test.want + "，超过了安装剩余的时间"; !strings.Contains(status.Job.Error, want) {
-				t.Fatalf("job error = %q, want %q", status.Job.Error, want)
-			}
+				if elapsed := time.Since(start); elapsed != 0 {
+					t.Errorf("install advanced the virtual clock by %s; want no backoff", elapsed)
+				}
+				if verbs := runner.verbs(); !slices.Equal(verbs, []string{"pull"}) {
+					t.Fatalf("compose ran %v, want one pull", verbs)
+				}
+				if want := "遇到镜像仓库限流，" + test.want + "，超过了安装剩余的时间"; !strings.Contains(status.Job.Error, want) {
+					t.Fatalf("job error = %q, want %q", status.Job.Error, want)
+				}
+			})
 		})
 	}
 }
@@ -311,50 +335,47 @@ func TestAnInstallThatRunsOutOfTimeWhilePulling(t *testing.T) {
 // Stopping the agent while a pull waits to be retried ends the wait and the
 // install at once; nothing was created, so nothing is rolled back.
 func TestStoppingTheAgentEndsAPullBackoff(t *testing.T) {
-	ctx := context.Background()
-	docker := &fakeDocker{}
-	runner := &fakeRunner{}
-	failPulls(runner, 100, rateLimited)
-	store, _ := newStore(t, docker, runner)
-	store.SetPullBackoff(10*time.Minute, 10*time.Minute)
-	plan, err := store.Plan(ctx, "memos", identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Install(ctx, "memos", plan.Digest, identity); err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		docker := &fakeDocker{}
+		runner := &fakeRunner{}
+		failPulls(runner, 100, rateLimited)
+		store, _ := newStore(t, docker, runner)
+		store.SetPullBackoff(10*time.Minute, 10*time.Minute)
+		plan, err := store.Plan(ctx, "memos", identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Install(ctx, "memos", plan.Digest, identity); err != nil {
+			t.Fatal(err)
+		}
+
+		synctest.Wait()
 		apps, err := store.Apps(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if status := find(apps, "memos"); outputHas(status.Job, "10 分钟后重试（第 1 次）") {
-			break
+		if status := find(apps, "memos"); !outputHas(status.Job, "10 分钟后重试（第 1 次）") {
+			t.Fatalf("job = %+v, want blocked in the first retry wait", status.Job)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the install did not start waiting to retry")
-		}
-	}
-	stopped := make(chan struct{})
-	go func() {
-		store.Stop()
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Stop waited for the backoff")
-	}
 
-	apps, _ := store.Apps(ctx)
-	job := find(apps, "memos").Job
-	if verbs := runner.verbs(); !slices.Equal(verbs, []string{"pull"}) {
-		t.Fatalf("compose ran %v, want only the pull", verbs)
-	}
-	if job.State != appstore.JobFailed || job.Error != "容器代理停止，安装被中断，还没有创建容器，请重新安装" {
-		t.Fatalf("job = %+v", job)
-	}
+		start := time.Now()
+		store.Stop()
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("Stop advanced the virtual clock by %s; want it to cancel immediately", elapsed)
+		}
+		apps, err = store.Apps(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := find(apps, "memos").Job
+		if verbs := runner.verbs(); !slices.Equal(verbs, []string{"pull"}) {
+			t.Fatalf("compose ran %v, want only the pull", verbs)
+		}
+		if job.State != appstore.JobFailed || job.Error != "容器代理停止，安装被中断，还没有创建容器，请重新安装" {
+			t.Fatalf("job = %+v", job)
+		}
+	})
 }
 
 // Each service pulls in a Compose process of its own, three at a time, so
