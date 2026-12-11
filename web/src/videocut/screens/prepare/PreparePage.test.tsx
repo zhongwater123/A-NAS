@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
 import type { Project } from "../../api/client";
+import { photoAlbum } from "../../app/album";
 import { localImport } from "../../app/localImport";
 import { venusUpload } from "../../app/venusUpload";
 import { VenusFake } from "../../mocks/fake";
@@ -47,8 +48,9 @@ vi.mock("../../../lib/pickedFiles", async (actual) => ({
 vi.mock("../../app/album", () => ({
   photoAlbum: {
     known: async (files: File[]) => files.map(() => undefined),
-    upload: () => new Promise<string>(() => undefined),
+    upload: (files: File[]) => files.map(() => new Promise<string>(() => undefined)),
     cancel: () => undefined,
+    detach: () => undefined,
   },
   heldUpload: () => undefined,
 }));
@@ -60,9 +62,11 @@ let fake: VenusFake;
 beforeEach(() => {
   fake = new VenusFake({ advanceOnRead: false });
   server.use(...videocutHandlers(fake, http));
+  venusUpload.setAlbum(photoAlbum);
 });
 
 afterEach(() => {
+  venusUpload.clear();
   vi.restoreAllMocks();
   localImport.clear();
   reading.broken.clear();
@@ -88,7 +92,62 @@ const start = () => screen.getByRole("button", { name: "开始生成" });
 const box = (name: string) => screen.getByRole("checkbox", { name: `勾选 ${name}` });
 const star = (name: string) => screen.getByRole("button", { name: `星标 ${name}` });
 
+function occupyUploadSlot() {
+  const { project } = fake.create("create:other", [
+    {
+      name: "other.mov",
+      size: 10,
+      modifiedAt: new Date(modified).toISOString(),
+      read: true,
+      duration: 8,
+      width: 1920,
+      height: 1080,
+      takenAt: "2026-11-04T20:00:00+08:00",
+    },
+  ]);
+  fake.generate(project.id, "generate:other");
+  return project.id;
+}
+
 describe("the prepare page's files", () => {
+  it("blocks start while another work uploads and unblocks after release", async () => {
+    const other = occupyUploadSlot();
+    await prepare(["a.mov"]);
+    expect(await screen.findByText("有作品正在上传，传完再试")).toBeInTheDocument();
+    expect(start()).toBeDisabled();
+
+    fake.interrupt(other);
+    await waitFor(() => expect(start()).toBeEnabled());
+    expect(screen.queryByText("有作品正在上传，传完再试")).toBeNull();
+  });
+
+  it("blocks immediately after an upload slot conflict between polls", async () => {
+    await prepare(["a.mov"], 100_000);
+    expect(start()).toBeEnabled();
+    occupyUploadSlot();
+    await userEvent.click(start());
+
+    await waitFor(() => expect(start()).toBeDisabled());
+    expect(screen.getAllByText("有作品正在上传，传完再试")).not.toHaveLength(0);
+    expect(screen.getByRole("region", { name: "按天概览" })).toBeInTheDocument();
+  });
+
+  it("waits to resume while another work holds the upload slot", async () => {
+    const project = await prepare(["a.mov"]);
+    fake.generate(project.id, "generate:a");
+    fake.interrupt(project.id);
+    const other = occupyUploadSlot();
+
+    const resume = await screen.findByRole("button", { name: "继续上传" });
+    expect(resume).toBeDisabled();
+    expect(screen.getByText("有作品正在上传，传完再试")).toBeInTheDocument();
+    fake.interrupt(other);
+    await waitFor(() => expect(resume).toBeEnabled());
+    await userEvent.click(resume);
+    await waitFor(() => expect(fake.project(project.id).state).toBe("uploading"));
+    venusUpload.stop(project.id);
+  });
+
   it("keeps 开始生成 off until every file is read (导入没读完不能生成)", async () => {
     reading.held.add("b.mov");
     await prepare(["a.mov", "b.mov"]);
@@ -508,8 +567,7 @@ describe("the prepare page's files", () => {
 
   it("stays on the film page, unsaid, when an upload this tab goes on with is interrupted", async () => {
     const project = await prepare(["a.mov", "b.mov"]);
-    fake.generate(project.id, "g");
-    // Read as uploading, this tab uploads the files it has.
+    await userEvent.click(start());
     await waitFor(() => expect(venusUpload.getSnapshot()[project.id]).toBeDefined());
     expect(await screen.findByText("生成中")).toBeInTheDocument();
     fake.interrupt(project.id);
@@ -536,6 +594,204 @@ describe("the prepare page's files", () => {
     picked.files = [video("a.mov"), video("b.mov")];
     await userEvent.click(within(line).getByRole("button", { name: "选择文件" }));
     await waitFor(() => expect(fake.project(project.id).state).toBe("uploading"));
+  });
+
+  it("continues with uploaded, reselected and new files, marking only the missing original", async () => {
+    const project = await prepare(["a.mov", "b.mov", "c.mov", "unselected.mov"]);
+    await userEvent.click(star("b.mov"));
+    await waitFor(() => expect(star("b.mov")).toHaveAttribute("aria-pressed", "true"));
+    await userEvent.click(star("c.mov"));
+    await waitFor(() => expect(star("c.mov")).toHaveAttribute("aria-pressed", "true"));
+    await userEvent.click(box("unselected.mov"));
+    await waitFor(() => expect(box("unselected.mov")).not.toBeChecked());
+    fake.generate(project.id, "g");
+    fake.addVideo(project.id, "give:a", "asset:a", project.files[0].id);
+    fake.interrupt(project.id);
+    localImport.clear();
+
+    reading.broken.add("broken.mov");
+    picked.files = [video("b.mov"), video("extra.mov"), video("broken.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
+    expect(fake.project(project.id).files.find((file) => file.name === "c.mov")?.selected).toBe(true);
+    await userEvent.click(await screen.findByRole("button", { name: "跳过并继续" }));
+    expect(await screen.findByText("1 段没找到，已跳过")).toBeInTheDocument();
+    expect(screen.getByText("1 段新素材无法读取，未加入")).toBeInTheDocument();
+    const resumed = fake.project(project.id);
+    expect(resumed.state).toBe("uploading");
+    expect(resumed.progress).toMatchObject({ files: 3, uploaded: 1 });
+    expect(resumed.files).toEqual([
+      expect.objectContaining({ name: "a.mov", selected: true, upload: "done", assetId: "asset:a" }),
+      expect.objectContaining({ name: "b.mov", selected: true, starred: true, upload: "none" }),
+      expect.objectContaining({
+        name: "c.mov",
+        selected: false,
+        starred: false,
+        readFailed: false,
+        missingOnResume: true,
+      }),
+      expect.objectContaining({ name: "unselected.mov", selected: false }),
+      expect.objectContaining({ name: "extra.mov", selected: true, read: true, upload: "none" }),
+    ]);
+
+    venusUpload.stop(project.id);
+    fake.interrupt(project.id);
+    expect(await screen.findByText("未找到")).toBeInTheDocument();
+    expect(box("c.mov")).toBeDisabled();
+  });
+
+  it("does not adopt the winning attempt when another tab wins the same manual resume", async () => {
+    const project = await prepare(["a.mov", "b.mov"]);
+    fake.generate(project.id, "g");
+    fake.interrupt(project.id);
+    localImport.clear();
+    const heartbeat = vi.spyOn(fake, "heartbeat");
+
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/resume", async ({ params, request, response }) => {
+        const body = await request.json();
+        fake.resume(params.projectId, "winning-tab", undefined, body);
+        return response(409).json({ error: { code: "project_state", message: "another tab won" } });
+      }),
+    );
+    picked.files = [video("a.mov"), video("b.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
+    expect(await screen.findByText("作品的状态已经变化，页面已刷新")).toBeInTheDocument();
+    expect(await screen.findByText("生成中")).toBeInTheDocument();
+    expect(localImport.getSnapshot().entries.map((entry) => entry.file.name)).toContain("a.mov");
+
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    expect(venusUpload.getSnapshot()[project.id]).toBeUndefined();
+    expect(heartbeat.mock.calls.filter(([, attempt]) => attempt !== undefined)).toEqual([]);
+    expect(fake.project(project.id).state).toBe("uploading");
+  });
+
+  it("recovers its own generate admission when the first response is lost", async () => {
+    const project = await prepare(["a.mov"]);
+    const keys: string[] = [];
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/generate", async ({ params, request, response }) => {
+        const { requestKey } = await request.json();
+        keys.push(requestKey);
+        const started = fake.generate(params.projectId, requestKey);
+        return keys.length === 1 ? HttpResponse.error() : response(200).json(started);
+      }),
+    );
+    await userEvent.click(start());
+    await waitFor(() => expect(venusUpload.getSnapshot()[project.id]).toBeDefined(), { timeout: 2000 });
+    expect(keys).toEqual([keys[0], keys[0]]);
+    expect(fake.project(project.id).uploadAttempt).toBe(1);
+  });
+
+  it("recovers a lost resume response with the same selection and retains the added file", async () => {
+    const project = await prepare(["a.mov", "b.mov"]);
+    const firstAttempt = fake.generate(project.id, "g").uploadAttempt ?? 0;
+    fake.interrupt(project.id);
+    localImport.clear();
+
+    const received: { key: string; body: unknown }[] = [];
+    let allowReply!: () => void;
+    const reply = new Promise<void>((resolve) => {
+      allowReply = resolve;
+    });
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/resume", async ({ params, request, response }) => {
+        const key = new URL(request.url).searchParams.get("requestKey") ?? "";
+        const body = await request.json();
+        received.push({ key, body });
+        const accepted = fake.resume(params.projectId, key, undefined, body);
+        if (received.length === 1) return HttpResponse.error();
+        await reply;
+        return response(200).json(accepted);
+      }),
+    );
+    picked.files = [video("a.mov"), video("extra.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
+    await userEvent.click(await screen.findByRole("button", { name: "跳过并继续" }));
+    await waitFor(() => expect(received).toHaveLength(2), { timeout: 2000 });
+    expect(received[0].key).toBeTruthy();
+    expect(received[1]).toEqual(received[0]);
+    expect(localImport.getSnapshot().entries.map((entry) => entry.file.name)).toContain("extra.mov");
+    expect(venusUpload.getSnapshot()[project.id]).toBeUndefined();
+
+    allowReply();
+    expect(await screen.findByText("1 段没找到，已跳过")).toBeInTheDocument();
+    await waitFor(() => expect(venusUpload.left(project.id).map((file) => file.name)).toContain("extra.mov"));
+    expect(fake.project(project.id)).toMatchObject({ fileCount: 3, uploadAttempt: firstAttempt + 1 });
+  });
+
+  it("lets the NAS count an original that arrived after choosing to resume", async () => {
+    const project = await prepare(["a.mov", "b.mov"]);
+    fake.generate(project.id, "g");
+    fake.interrupt(project.id);
+    localImport.clear();
+
+    reading.held.add("extra.mov");
+    picked.files = [video("extra.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
+    await userEvent.click(await screen.findByRole("button", { name: "跳过并继续" }));
+    await waitFor(() => expect(reading.waiting).toHaveLength(1));
+    fake.addVideo(project.id, "give:a", "asset:a", project.files[0].id);
+    await act(async () => {
+      for (const go of reading.waiting.splice(0)) go();
+    });
+
+    expect(await screen.findByText("1 段没找到，已跳过")).toBeInTheDocument();
+    expect(screen.queryByText("没找到要上传的原素材，请重新选择文件")).toBeNull();
+    const resumed = fake.project(project.id);
+    expect(resumed.state).toBe("uploading");
+    expect(resumed.files).toEqual([
+      expect.objectContaining({ name: "a.mov", selected: true, upload: "done", assetId: "asset:a" }),
+      expect.objectContaining({ name: "b.mov", selected: false, missingOnResume: true }),
+      expect.objectContaining({ name: "extra.mov", selected: true, upload: "none" }),
+    ]);
+  });
+
+  it("keeps the original list when neither a matching nor an uploaded original is available", async () => {
+    const project = await prepare(["a.mov", "b.mov"]);
+    fake.generate(project.id, "g");
+    fake.interrupt(project.id);
+    localImport.clear();
+
+    const wrongSize = new File([new Uint8Array(11)], "a.mov", { lastModified: modified });
+    const wrongTime = new File([new Uint8Array(10)], "b.mov", { lastModified: modified + 1 });
+    picked.files = [wrongSize, wrongTime, video("completely-new.mov")];
+    const choose = await screen.findByRole("button", { name: "选择文件" });
+    await userEvent.click(choose);
+    await userEvent.click(await screen.findByRole("button", { name: "跳过并继续" }));
+    expect(await screen.findByText("没找到要上传的原素材，请重新选择文件")).toBeInTheDocument();
+    expect(fake.project(project.id).state).toBe("upload_interrupted");
+    expect(fake.project(project.id).files).toEqual([
+      expect.objectContaining({ name: "a.mov", selected: true }),
+      expect.objectContaining({ name: "b.mov", selected: true }),
+    ]);
+    expect(localImport.getSnapshot().entries).toHaveLength(0);
+
+    picked.files = [video("b.mov")];
+    await userEvent.click(choose);
+    await userEvent.click(await screen.findByRole("button", { name: "跳过并继续" }));
+    expect(await screen.findByText("1 段没找到，已跳过")).toBeInTheDocument();
+    expect(fake.project(project.id).state).toBe("uploading");
+    venusUpload.stop(project.id);
+  });
+
+  it("keeps the missing originals selected if the member cancels resume after reload", async () => {
+    const project = await prepare(["a.mov", "b.mov", "c.mov"]);
+    fake.generate(project.id, "g");
+    fake.addVideo(project.id, "give:a", "asset:a", project.files[0].id);
+    fake.interrupt(project.id);
+    localImport.clear();
+
+    const choose = await screen.findByRole("button", { name: "选择文件" });
+    expect(screen.queryByRole("button", { name: "继续上传" })).toBeNull();
+    picked.files = [video("b.mov")];
+    await userEvent.click(choose);
+    expect(await screen.findByRole("alertdialog", { name: "跳过缺失素材？" })).toHaveTextContent("有 1 段素材未找到");
+    await userEvent.click(screen.getByRole("button", { name: "取消" }));
+
+    expect(fake.project(project.id).state).toBe("upload_interrupted");
+    expect(fake.project(project.id).files.every((file) => file.selected && !file.missingOnResume)).toBe(true);
   });
 
   it("goes on with the files this tab has, or asks for the rest, after an upload was interrupted", async () => {

@@ -15,14 +15,17 @@ import {
   deleteProject,
   isGone,
   isPastImport,
+  isTooManyProjects,
   type LocalFile,
   type Project,
   putFileThumbnail,
+  type ResumeFiles,
   removeFile,
   report,
   updateSelection,
 } from "../api/client";
 import { type Metadata, readFirstFrame, readMetadata, refusal } from "../lib/localRead";
+import { isUnsent } from "../lib/pages";
 import { importPool, pool } from "./resources";
 
 export const MAX_FILES = 200;
@@ -106,8 +109,12 @@ interface Snapshot {
   // one, and never growing while they are read.
   minutesLeft: Readonly<Record<string, number>>;
   // The project the start page's list became (下一步): 继续选择 adds to it
-  // until it is generated.
+  // until its list is closed or the project starts generating.
   panel?: string;
+  // This list keeps its identity through 下一步. A new list must not receive
+  // a picker or directory scan started for the previous one.
+  panelVersion: number;
+  creating: boolean;
 }
 
 // unframed is a file read without its first frame (a grey block on the
@@ -132,11 +139,12 @@ export function createLocalImport({
 }: {
   reader?: Reader;
   api?: ImportAPI;
-  run?: <T>(task: () => Promise<T>) => Promise<T>;
+  run?: <T>(task: () => Promise<T>, foreground?: () => boolean) => Promise<T>;
 } = {}) {
   let entries: Entry[] = [];
   let panel: string | undefined;
-  let snapshot: Snapshot = { entries, minutesLeft: {} };
+  let panelVersion = 0;
+  let snapshot: Snapshot = { entries, panelVersion, creating: false, minutesLeft: {} };
   // When this tab started reading each project's waiting files, how many
   // it had read then, and how many files it had: more (添加素材) start it again.
   const reading = new Map<string, { since: number; from: number; files: number; minutes?: number }>();
@@ -146,10 +154,9 @@ export function createLocalImport({
   const projectListeners = new Set<(project: Project) => void>();
   let timer: ReturnType<typeof setInterval> | undefined;
   let ids = 0;
-  // The 下一步 being made: a second one while it is answers the same
-  // project instead of making another (createProject's request key is new
-  // each call).
-  let creating: Promise<Project> | undefined;
+  // Repeated 下一步 shares a server request only while it is for the same list.
+  // Once bound, a draft stays saved even if the panel is closed before Next returns.
+  const creating = new Map<number, { project: Promise<Project>; bound: boolean }>();
   // Files taken off the start page's list (×) while 下一步 was making its
   // project: the server has them, unread, and they are taken out of its
   // list again until it answers, or the project would wait for them and be
@@ -204,7 +211,7 @@ export function createLocalImport({
     return minutesLeft;
   };
   const changed = () => {
-    snapshot = { entries, panel, minutesLeft: estimate() };
+    snapshot = { entries, panel, panelVersion, creating: creating.has(panelVersion), minutesLeft: estimate() };
     for (const listener of listeners) listener();
     keepReporting();
   };
@@ -219,12 +226,16 @@ export function createLocalImport({
     for (const listener of projectListeners) listener(project);
     return project;
   };
+  const resetPanel = () => {
+    panel = undefined;
+    panelVersion++;
+  };
   // lost forgets a project that is gone: deleted in another tab, or dropped
   // by the server.
   const lost = (projectId: string) => {
     entries = entries.filter((e) => e.projectId !== projectId);
     dropping = dropping.filter((d) => d.projectId !== projectId);
-    if (panel === projectId) panel = undefined;
+    if (panel === projectId) resetPanel();
     changed();
   };
 
@@ -337,29 +348,35 @@ export function createLocalImport({
   // for a file chosen again after a reload: only its frame is wanted.
   // It answers whether the file was read, once the server was told.
   function read(id: number, known?: Metadata): Promise<boolean> {
-    return run(async () => {
-      const entry = byId(id);
-      if (!entry || entry.state !== "waiting") return;
-      update(id, { state: "reading" });
-      if (known) {
+    return run(
+      async () => {
+        const entry = byId(id);
+        if (!entry || entry.state !== "waiting") return;
+        update(id, { state: "reading" });
+        if (known) {
+          const frame = await reader.frame(entry.file).catch(unframed(entry.file));
+          update(id, { state: "read", metadata: known, frame, told: true });
+          return;
+        }
+        let metadata: Metadata;
+        try {
+          metadata = await reader.metadata(entry.file);
+        } catch (error) {
+          // The page says only 读取失败: the console keeps why (#952).
+          console.warn(`Venus could not read ${entry.file.name}`, error);
+          update(id, { state: "failed" });
+          return;
+        }
+        // Without a frame the file still counts as read: its metadata is
+        // what the server needs.
         const frame = await reader.frame(entry.file).catch(unframed(entry.file));
-        update(id, { state: "read", metadata: known, frame, told: true });
-        return;
-      }
-      let metadata: Metadata;
-      try {
-        metadata = await reader.metadata(entry.file);
-      } catch (error) {
-        // The page says only 读取失败: the console keeps why (#952).
-        console.warn(`Venus could not read ${entry.file.name}`, error);
-        update(id, { state: "failed" });
-        return;
-      }
-      // Without a frame the file still counts as read: its metadata is
-      // what the server needs.
-      const frame = await reader.frame(entry.file).catch(unframed(entry.file));
-      update(id, { state: "read", metadata, frame });
-    }).then(async () => {
+        update(id, { state: "read", metadata, frame });
+      },
+      () => {
+        const entry = byId(id);
+        return entry !== undefined && entry.projectId === panel;
+      },
+    ).then(async () => {
       if (!byId(id)?.told) await tell(id);
       else void saveThumbnail(id);
       return byId(id)?.state === "read";
@@ -399,7 +416,7 @@ export function createLocalImport({
 
   // take adds files to the entries of projectId (undefined: the start
   // page's list), at most room of them, and starts reading them.
-  function take(files: File[], projectId: string | undefined, room: number): { added: Added; taken: Entry[] } {
+  function take(files: File[], projectId: string | undefined, room: number, hold = false) {
     const added: Added = { keys: [], format: 0, tooLarge: 0, overLimit: 0 };
     const taken: Entry[] = [];
     for (const file of files) {
@@ -416,28 +433,35 @@ export function createLocalImport({
       taken.push({ id: ++ids, key, file, state: "waiting", projectId, told: false, retried: false });
     }
     added.keys = taken.map((entry) => entry.key);
+    if (hold) for (const entry of taken) holding.add(entry.id);
     entries = [...entries, ...taken];
     changed();
-    for (const entry of taken) void read(entry.id);
-    return { added, taken };
+    return { added, taken, reading: taken.map((entry) => read(entry.id)) };
   }
 
   // makeProject makes the project of the start page's list (下一步).
   async function makeProject(): Promise<Project> {
+    const makingVersion = panelVersion;
     const draft = entries.filter((e) => !e.projectId);
     if (draft.length === 0) throw new Error("no files to make a project of");
     // A file read while the project is being made was sent unread: it is
     // told after.
     const sentRead = new Set(draft.filter((e) => !unread(e)).map((e) => e.key));
-    const project = answered(await api.create(draft.map(local)));
+    const project = await api.create(draft.map(local)).catch((error: unknown) => {
+      if (makingVersion !== panelVersion) throw new ListEmptied();
+      throw error;
+    });
     const kept = new Set(entries.filter((e) => !e.projectId).map((e) => e.key));
-    if (kept.size === 0) {
+    if (makingVersion !== panelVersion || kept.size === 0) {
       // Every file was taken off (×) meanwhile: no project is wanted. One
       // left behind is dropped two minutes later, or shows on the start
       // page to be deleted.
       await api.delete(project.id).catch(() => undefined);
       throw new ListEmptied();
     }
+    answered(project);
+    const making = creating.get(makingVersion);
+    if (making) making.bound = true;
     for (const file of project.files)
       if (!kept.has(projectFileKey(file))) dropping.push({ projectId: project.id, fileId: file.id });
     const listed = new Map(project.files.map((file) => [projectFileKey(file), file]));
@@ -473,6 +497,16 @@ export function createLocalImport({
     // The panel may have closed while the thumbnails were being saved.
     if (panel !== project.id) throw new ListEmptied();
     return trimmed ?? project;
+  }
+
+  function resumeMissing(project: Project, chosen: File[]): string[] {
+    const keys = new Set(chosen.map(fileKey));
+    return project.files.filter(isUnsent).flatMap((file) => {
+      const key = projectFileKey(file);
+      const entry = find(key, project.id);
+      const available = entry ? entry.state !== "failed" : file.read && keys.has(key);
+      return available ? [] : [file.id];
+    });
   }
 
   return {
@@ -512,9 +546,8 @@ export function createLocalImport({
       // The estimate before: files the server did not take leave it as it was.
       const before = reading.get(projectId);
       const kept = before && { ...before };
-      const { added, taken } = take(files, projectId, Math.max(0, MAX_FILES - used));
+      const { added, taken } = take(files, projectId, Math.max(0, MAX_FILES - used), true);
       if (taken.length === 0) return added;
-      for (const entry of taken) holding.add(entry.id);
       sending.set(projectId, (sending.get(projectId) ?? 0) + taken.length);
       try {
         answered(
@@ -543,22 +576,41 @@ export function createLocalImport({
 
     /** 下一步: the project of the start page's list, with what is read of it so far. */
     create(): Promise<Project> {
-      creating ??= makeProject().finally(() => {
-        creating = undefined;
-      });
-      return creating;
+      const version = panelVersion;
+      const pending = creating.get(version);
+      if (pending) return pending.project;
+      const abandoned = [...creating.values()].filter((making) => !making.bound).map((making) => making.project);
+      const project = makeProject()
+        .catch(async (error: unknown) => {
+          if (!isTooManyProjects(error) || abandoned.length === 0) throw error;
+          // An older request may still occupy a quota slot until its project is deleted.
+          await Promise.allSettled(abandoned);
+          if (version !== panelVersion) throw new ListEmptied();
+          return makeProject();
+        })
+        .finally(() => {
+          creating.delete(version);
+          changed();
+        });
+      creating.set(version, { project, bound: false });
+      changed();
+      return project;
     },
 
-    /** The start page's list is empty again once its project is generated. */
+    /** Frees the start page's list when it is closed or its project starts generating. */
     leavePanel(projectId: string) {
       if (panel !== projectId) return;
-      panel = undefined;
+      resetPanel();
       changed();
     },
 
     /** Takes a file off the start page's list before 下一步. */
     forget(key: string) {
+      const listed = entries.some((e) => !e.projectId && e.key === key);
       entries = entries.filter((e) => e.projectId || e.key !== key);
+      // Taking off the last clip abandons a pending 下一步, but a plain
+      // empty list can still accept its own pending folder scan.
+      if (listed && creating.has(panelVersion) && !entries.some((e) => !e.projectId)) resetPanel();
       changed();
     },
 
@@ -634,11 +686,60 @@ export function createLocalImport({
       return { matched: matched.length, left };
     },
 
+    resumeMissing,
+
+    /** Reconcile reselected files and locally read extras with the same resume request. */
+    async resumeWithFiles(
+      project: Project,
+      chosen: File[],
+      confirmedMissing: readonly string[],
+      resume: (files: ResumeFiles) => Promise<Project>,
+    ) {
+      const waiting = project.files.filter(isUnsent);
+      const previouslyRead = project.files.filter((file) => file.read && !file.readFailed && !file.missingOnResume);
+      this.rechoose({ ...project, files: previouslyRead }, chosen);
+      const missingFileIds = resumeMissing(project, []);
+      if (missingFileIds.some((id) => !confirmedMissing.includes(id))) {
+        throw new Error("the files available to resume have changed");
+      }
+      const availableFileIds = waiting.filter((file) => !missingFileIds.includes(file.id)).map((file) => file.id);
+      const originalKeys = new Set(project.files.map(projectFileKey));
+      const extras = chosen.filter((file) => !originalKeys.has(fileKey(file)));
+      // Send even when no original is available here. An outstanding video
+      // may have arrived on the NAS while the chooser was open.
+
+      const { added, taken, reading } = take(extras, project.id, Math.max(0, MAX_FILES - project.fileCount), true);
+      const staged = new Set(taken.map((entry) => entry.id));
+      try {
+        await Promise.all(reading);
+        const ready = entries.filter((entry) => staged.has(entry.id) && entry.state === "read");
+        const resumed = await resume({
+          uploadAttempt: project.uploadAttempt ?? 0,
+          availableFileIds,
+          missingFileIds,
+          additionalFiles: ready.map(local),
+        });
+        const addedKeys = new Set(resumed.files.map(projectFileKey));
+        const kept = new Set(ready.filter((entry) => addedKeys.has(entry.key)).map((entry) => entry.id));
+        for (const id of kept) update(id, { told: true });
+        return {
+          project: resumed,
+          added,
+          failed: taken.length - ready.length,
+          skipped: resumed.files.filter((file) => file.missingOnResume && missingFileIds.includes(file.id)).length,
+        };
+      } finally {
+        for (const id of staged) holding.delete(id);
+        entries = entries.filter((entry) => !staged.has(entry.id) || entry.told);
+        changed();
+      }
+    },
+
     /** Forgets every file, as a reload does. */
     clear() {
       entries = [];
       dropping = [];
-      panel = undefined;
+      resetPanel();
       changed();
     },
 

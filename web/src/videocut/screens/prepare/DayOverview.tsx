@@ -104,7 +104,7 @@ export function DayOverview({ work }: { work: Project }) {
         </button>
       </header>
       {groups.map(({ day, files: list }) => {
-        const choosable = list.filter((file) => !file.readFailed);
+        const choosable = list.filter((file) => !file.readFailed && !file.missingOnResume);
         const chosen = choosable.filter((file) => file.selected).length;
         const ordered = first
           ? [...list].sort((a, b) => Number(orientationOf(b) === first) - Number(orientationOf(a) === first))
@@ -211,9 +211,10 @@ function Thumb({
   const localFrame = useObjectURL(entry?.frame);
   const frame = localFrame ?? (file.hasThumbnail ? fileThumbnailURL(workId, file.id) : undefined);
   const failed = file.readFailed;
+  const unavailable = failed || file.missingOnResume;
   return (
     <div className={styles.thumb} data-dimmed={dimmed || undefined} data-off={!file.selected || undefined}>
-      {!failed && (entry || frame) ? (
+      {!unavailable && (entry || frame) ? (
         <Preview entry={entry} frame={frame} name={file.name} />
       ) : (
         <span className={styles.blank}>{file.name}</span>
@@ -223,7 +224,7 @@ function Thumb({
         className={styles.select}
         aria-label={messages.selectFile(file.name)}
         checked={file.selected}
-        disabled={!editable || failed}
+        disabled={!editable || unavailable}
         onChange={onSelect}
       />
       <button
@@ -231,7 +232,7 @@ function Thumb({
         className={styles.star}
         aria-label={messages.starFile(file.name)}
         aria-pressed={file.starred}
-        disabled={!editable || failed}
+        disabled={!editable || unavailable}
         onClick={onStar}
       >
         ★
@@ -249,6 +250,7 @@ function Thumb({
           </button>
         </span>
       )}
+      {file.missingOnResume && <span className={styles.overlay}>{messages.resumeMissing}</span>}
       {missing && editable && (
         <span className={styles.overlay}>
           {messages.notFound}
