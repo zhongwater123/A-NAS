@@ -49,6 +49,7 @@
 - [家庭待办](family-todos.md)（implemented）
 - [墨水屏（第一批：配对、客厅待办屏）](eink-screens.md)（draft）
 - [墨水屏（第二批：屏的岗位、宝宝、玄关、NAS 健康、VNAS 调屏）](eink-screens-second-batch.md)（draft）
+- [墨水屏两批的进度看板（截至 2026-12-08）](eink-screens-board.html)：浏览器直接打开的一页汇报，含真屏验收逐项状态与测试 NAS 热点的连接统计
 - [剪辑中心](montage-center.md)（首版 implemented；二次编辑见 ADR 0039）
 - [共享工作区](shared-workspace.md)（draft；第一步：共享页面与 agent 修改）
 
