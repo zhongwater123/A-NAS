@@ -1474,6 +1474,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/shares/unread": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count the received and sent shares with news for the signed-in member
+         * @description A received share still open and not yet opened, or messages past the member's read cursor in one of its conversations, counts once.
+         */
+        get: operations["countUnreadMemberShares"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/shares/jobs/{jobId}": {
         parameters: {
             query?: never;
@@ -2400,8 +2420,27 @@ export interface paths {
         delete: operations["removeEinkScreen"];
         options?: never;
         head?: never;
-        /** Rename a paired screen, or set how long it waits between questions during the day; the name stays unique among the screens. Administrators only */
+        /** Rename a paired screen, set what it shows or how long it waits between questions during the day; the name stays unique among the screens. A new role redraws the screen the next time it asks. Administrators only */
         patch: operations["changeEinkScreen"];
+        trace?: never;
+    };
+    "/api/v1/eink/screens/{screenId}/picture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                screenId: components["parameters"]["ScreenID"];
+            };
+            cookie?: never;
+        };
+        /** What the screen would show if it redrew now, by its role, as an 800×480 black and white PNG (docs/specs/eink-screens-second-batch.md); without the line about the NAS's health. Administrators only */
+        get: operations["getEinkScreenPicture"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/eink/next": {
@@ -3258,7 +3297,8 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        /** @description The page opened the film page, or is about to ask: the member's model is reached ahead for that opening, its conversation begun or resumed, so that the opening's first sentence does not spend its time starting the model (it is started on demand, which takes seconds). Answered at once, the connecting going on in the background; a sentence that comes meanwhile waits for it as for one under way. Nothing is asked of the model. The connection stays a while as after a sentence, then goes; sending it again reaches the model again. An opening warmed is left as one asked (deleteVideoCutAssistantConversation). 404 is only VideoCut being off (getVideoCut). */
+        put: operations["warmVideoCutAssistantConversation"];
         post?: never;
         /** @description The page left the film page: the assistant's conversation of that opening is removed from the member's model, a sentence of the opening still under way stopped first. One already removed, never begun, or of a project no longer there answers the same: the conversation is the caller's, not the project's. The page sends it as it leaves, so it may outlive the page. 404 is only VideoCut being off (getVideoCut). */
         delete: operations["deleteVideoCutAssistantConversation"];
@@ -7186,7 +7226,7 @@ export interface components {
         SystemUpdatePhase: "up-to-date" | "available" | "downloading" | "ready" | "installing" | "rolling-back" | "rolled-back" | "check-failed" | "restart-pending";
         SystemUpdateProblem: {
             /** @enum {string} */
-            code: "unreachable" | "signature" | "disk_space" | "download" | "install" | "check" | "rollback" | "staging" | "not_installed" | "boot";
+            code: "unreachable" | "signature" | "disk_space" | "candidate" | "download" | "install" | "check" | "rollback" | "staging" | "not_installed" | "boot";
             /** @description What apt, systemd-sysupdate or a-nas-check said; for disk_space, the bytes still missing. */
             detail?: string;
         };
@@ -7371,6 +7411,11 @@ export interface components {
             completedIds: string[];
             entryIds: string[];
             error?: string;
+        };
+        /** @description How many received and sent shares have news for the signed-in member, over all of them. */
+        MemberShareUnread: {
+            received: number;
+            sent: number;
         };
         MemberShareNotification: {
             id: number;
@@ -7767,6 +7812,7 @@ export interface components {
             name: string;
             /** Format: date-time */
             createdAt: string;
+            role: components["schemas"]["EinkScreenRole"];
             pollMinutes: components["schemas"]["EinkPollMinutes"];
             /**
              * Format: date-time
@@ -8122,6 +8168,8 @@ export interface components {
             };
             /** @description True for the still of an Apple Live Photo imported without its MOV; uploading that MOV to live-videos completes it. */
             liveVideoMissing?: boolean;
+            /** @description True when the uploaded photo has zero coordinates and a GPS timestamp consistent with redacted location. This suggests location may have been removed before upload. Older imports may lack this flag. */
+            locationRemoved?: boolean;
             /** Format: int64 */
             sizeBytes: number;
             uploadedBy: string;
@@ -8129,7 +8177,7 @@ export interface components {
             importedAt: string;
             /**
              * Format: date-time
-             * @description Capture time from the original's EXIF, or a video's recording time.
+             * @description Timeline time from EXIF DateTimeOriginal or the video's recording time. Fallbacks are EXIF DateTimeDigitized, IFD0 DateTime, then a timestamp in the file name. These may reflect digitization, editing or saving. If absent, the timeline sorts by import time.
              */
             takenAt?: string;
             /** @description Upright display width; 0 when unknown. */
@@ -9343,6 +9391,11 @@ export interface components {
             assetIds: string[];
         };
         /**
+         * @description What the screen shows: todo, the shared to-dos (the default); door, what to take care of today and tomorrow by the door; baby, a baby's day.
+         * @enum {string}
+         */
+        EinkScreenRole: "todo" | "door" | "baby";
+        /**
          * @description Minutes the screen waits between questions during the day: 15 on its battery, 5, or 1 when it is always plugged in.
          * @enum {integer}
          */
@@ -9351,6 +9404,7 @@ export interface components {
         EinkScreenChange: {
             /** @description Where the screen hangs, such as 客厅; 1–6 characters after trimming spaces. */
             name?: string;
+            role?: components["schemas"]["EinkScreenRole"];
             pollMinutes?: components["schemas"]["EinkPollMinutes"];
         };
         WorkspaceAccess: {
@@ -9804,6 +9858,8 @@ export interface components {
              * @enum {string}
              */
             section: "intro" | "verse" | "chorus" | "outro";
+            /** @description The planning's one sentence on what the part shows (the pick step's part summary): shown when the part is opened. Absent from a song's structure and from films planned before it was kept. After reorder_parts it goes with the shots, as label does. */
+            summary?: string;
             /** @description Seconds into the film. */
             start: number;
             end: number;
@@ -9926,6 +9982,11 @@ export interface components {
             kind: "place";
             slot: number;
             assetId: string;
+        } | {
+            /** @constant */
+            kind: "move_shot";
+            slot: number;
+            to: number;
         };
         VideoCutCandidate: {
             beat: string;
@@ -10393,6 +10454,7 @@ export type MemberShareRecipient = components['schemas']['MemberShareRecipient']
 export type MemberShare = components['schemas']['MemberShare'];
 export type MemberShareMessage = components['schemas']['MemberShareMessage'];
 export type MemberShareJob = components['schemas']['MemberShareJob'];
+export type MemberShareUnread = components['schemas']['MemberShareUnread'];
 export type MemberShareNotification = components['schemas']['MemberShareNotification'];
 export type CreateMemberShare = components['schemas']['CreateMemberShare'];
 export type SaveMemberShare = components['schemas']['SaveMemberShare'];
@@ -10551,6 +10613,7 @@ export type SystemUpdateImage = components['schemas']['SystemUpdateImage'];
 export type FamilyReactionName = components['schemas']['FamilyReactionName'];
 export type FamilyReaction = components['schemas']['FamilyReaction'];
 export type FamilyAssetIDs = components['schemas']['FamilyAssetIDs'];
+export type EinkScreenRole = components['schemas']['EinkScreenRole'];
 export type EinkPollMinutes = components['schemas']['EinkPollMinutes'];
 export type EinkScreenChange = components['schemas']['EinkScreenChange'];
 export type WorkspaceAccess = components['schemas']['WorkspaceAccess'];
@@ -13582,6 +13645,27 @@ export interface operations {
             default: components["responses"]["ProductError"];
         };
     };
+    countUnreadMemberShares: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Count the received and sent shares with news for the signed-in member */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemberShareUnread"];
+                };
+            };
+            default: components["responses"]["ProductError"];
+        };
+    };
     getShareSaveJob: {
         parameters: {
             query?: never;
@@ -15465,6 +15549,34 @@ export interface operations {
             503: components["responses"]["ProductError"];
         };
     };
+    getEinkScreenPicture: {
+        parameters: {
+            query?: {
+                /** @description Ignored; a page changes it to have the picture drawn again. */
+                at?: number;
+            };
+            header?: never;
+            path: {
+                screenId: components["parameters"]["ScreenID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The picture */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                };
+            };
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
     askEinkNext: {
         parameters: {
             query?: {
@@ -16606,7 +16718,7 @@ export interface operations {
     importVideoCutSong: {
         parameters: {
             query: {
-                /** @description The file's name, for the song's title. */
+                /** @description The file's name; the song's title is the name without its extension (.mp3, .m4a or .wav; .flac too, which the page does not offer until #952 D-3 is decided). */
                 name: string;
             };
             header: {
@@ -17209,6 +17321,33 @@ export interface operations {
             400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    warmVideoCutAssistantConversation: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+                /** @description The opening, as its sentences name it. */
+                conversationId: components["schemas"]["VideoCutAssistantConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reaching the model ahead, in the background. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };

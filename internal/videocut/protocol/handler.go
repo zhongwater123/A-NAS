@@ -76,6 +76,7 @@ func New(store *app.Store, logger *slog.Logger) http.Handler {
 		"POST /projects/{projectID}/assistant":                                  h.askAssistant,
 		"POST /projects/{projectID}/assistant/{messageID}/rating":               h.rateAssistantReply,
 		"DELETE /projects/{projectID}/assistant/conversations/{conversationID}": h.leaveAssistant,
+		"PUT /projects/{projectID}/assistant/conversations/{conversationID}":    h.leaveAssistant,
 		"POST /projects/{projectID}/export":                                     h.exportVenus,
 		"GET /projects/{projectID}/film":                                        h.venusFilm,
 		"GET /notices":                                                          h.notices,

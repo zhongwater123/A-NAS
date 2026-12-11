@@ -90,12 +90,14 @@ export function perPage<Page extends object, T>(make: (page: Page) => T): (page:
 /**
  * The preview's song and pictures (页面级): the page sets their sources, not
  * React, and lets them go when the player leaves the page, so nothing goes on
- * downloading. An element that never loaded has nothing to let go.
+ * downloading. An element that never loaded has nothing to let go, but
+ * still drops its address: a src set in the current task reads
+ * NETWORK_EMPTY until resource selection runs, and would load after all.
  */
 export function releaseMedia(element: HTMLMediaElement) {
   if (!element.paused) element.pause();
-  if (element.networkState === HTMLMediaElement.NETWORK_EMPTY) return;
   element.removeAttribute("src");
+  if (element.networkState === HTMLMediaElement.NETWORK_EMPTY) return;
   element.load();
 }
 

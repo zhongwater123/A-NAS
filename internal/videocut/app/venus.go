@@ -277,6 +277,9 @@ func venusSummary(row db.VenusProjectRow, counts db.VenusCounts, now time.Time) 
 	case made && row.TimelineDuration != nil:
 		summary.Film = &domain.VenusFilm{Duration: *row.TimelineDuration}
 	}
+	// The card's cover (VideoCutProjectSummary.coverAssetId): it was never
+	// filled, and the start page's cards stayed blank.
+	summary.CoverAssetID, summary.CoverAt = row.CoverAssetID, row.CoverAt
 	return summary
 }
 

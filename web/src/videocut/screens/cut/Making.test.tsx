@@ -184,6 +184,8 @@ describe("生成中 (M5-1)", () => {
     await screen.findByRole("progressbar", { name: messages.makingBars.upload });
     expect(screen.queryByText(/上传中断/)).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
+    // Nor that it is uploading: the count stays, nothing turns (#963 review).
+    expect(screen.queryByText(messages.makingNow.uploading(1, 1))).toBeNull();
   });
 });
 
@@ -218,6 +220,9 @@ describe("生成失败 (M5-3)", () => {
     expect(screen.queryByRole("progressbar", { name: messages.makingBars.upload })).toBeNull();
     // The tracks stay the song's empty parts: no shot track.
     expect(screen.getByText(messages.shotsAfterGenerating)).toBeInTheDocument();
+    // Its place says no PRD number (#952 P2-6).
+    expect(screen.getByRole("region", { name: messages.shotTrack })).toHaveTextContent(messages.shotsAfterGenerating);
+    expect(screen.queryByText("M6-2")).toBeNull();
     expect(screen.queryByText(messages.tooManyRetries)).toBeNull();
 
     // 重试: back to generating, nothing uploaded again.
@@ -248,7 +253,9 @@ describe("生成失败 (M5-3)", () => {
     fake.step(id);
     fake.fail(id, "generate", "service_down", "vnas_key_refused");
     await open(id);
-    expect(await screen.findByText(messages.makingFailed(messages.failure.service_down))).toBeInTheDocument();
+    // Its reason is the key, not 服务中断 (#952 b).
+    expect(await screen.findByText(messages.makingFailed("VNAS 密钥无效"))).toBeInTheDocument();
+    expect(screen.queryByText(messages.makingFailed(messages.failure.service_down))).toBeNull();
     expect(screen.getByText(messages.failureCause.vnas_key_refused)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: messages.retry })).toBeInTheDocument();
   });
@@ -362,5 +369,39 @@ describe("生成设置 (M5-2)", () => {
     await open(id);
     await screen.findByRole("progressbar", { name: messages.makingBars.upload });
     await waitFor(() => expect(row(messages.makingSettings.style)).toHaveTextContent("智能推荐"));
+  });
+});
+
+// Each step says how far it is (the user's ask of 12-08): a spinner while it
+// runs, analysis alongside the upload, and the line under the bars says
+// what is happening now.
+describe("the steps' stages", () => {
+  const progress = (files: number, uploaded: number, analysed: number, percent?: number) => ({
+    files,
+    uploaded,
+    analysed,
+    skipped: 0,
+    slow: false,
+    ...(percent === undefined ? {} : { percent }),
+  });
+
+  it("runs the upload and the analysis together, then planning, then arranging", async () => {
+    const { stagesOf } = await import("./Making");
+    expect(stagesOf(progress(3, 1, 0))).toEqual({ upload: "running", analysis: "running", generate: "waiting" });
+    expect(stagesOf(progress(3, 1, 1))).toEqual({ upload: "running", analysis: "waiting", generate: "waiting" });
+    expect(stagesOf(progress(3, 3, 2))).toEqual({ upload: "done", analysis: "running", generate: "waiting" });
+    expect(stagesOf(progress(3, 3, 3))).toEqual({ upload: "done", analysis: "done", generate: "running" });
+    expect(stagesOf(progress(3, 3, 3, 100))).toEqual({ upload: "done", analysis: "done", generate: "done" });
+    // This tab no longer uploading (left, cancelled): the count stays, the
+    // upload does not turn (#963 review).
+    expect(stagesOf(progress(3, 1, 0), false)).toEqual({ upload: "waiting", analysis: "running", generate: "waiting" });
+    expect(stagesOf(progress(3, 3, 2), false)).toEqual({ upload: "done", analysis: "running", generate: "waiting" });
+  });
+
+  it("says which file is uploading on the page, while this tab uploads it", async () => {
+    const id = generating("now");
+    vi.spyOn(venusUpload, "getSnapshot").mockReturnValue({ [id]: { files: 1, given: 0, missing: 0 } });
+    await open(id);
+    expect(await screen.findByText(messages.makingNow.uploading(1, 1))).toBeInTheDocument();
   });
 });

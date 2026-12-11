@@ -56,10 +56,12 @@ const (
 	VenusSetInPoint   = "set_in_point"
 	VenusReorderParts = "reorder_parts"
 	VenusPlace        = "place"
+	VenusMoveShot     = "move_shot"
 )
 
 // VenusEdit is one edit of the timeline (VideoCutEdit). From is set_in_point's
-// seconds into the video and reorder_parts' part, To reorder_parts' other part.
+// seconds into the video and reorder_parts' part, To reorder_parts' other part
+// and the slot move_shot moves Slot's shot to.
 type VenusEdit struct {
 	Kind    string   `json:"kind"`
 	Slot    int      `json:"slot,omitempty"`
@@ -344,6 +346,8 @@ func (timeline VenusTimeline) Edit(edit VenusEdit, sources VenusSources) (VenusE
 		answer.Changed, err = t.place(edit, sources)
 	case VenusReorderParts:
 		answer, err = t.reorder(edit)
+	case VenusMoveShot:
+		answer.Changed, err = t.moveShot(edit)
 	default:
 		err = fmt.Errorf("%w: edit kind %q", ErrInvalid, edit.Kind)
 	}
@@ -521,15 +525,8 @@ func (t *VenusTimeline) reorder(edit VenusEdit) (VenusEdited, error) {
 	if len(slotsA) == 0 || len(slotsB) == 0 {
 		return VenusEdited{}, fmt.Errorf("%w: a part without shots", ErrInvalid)
 	}
-	carry := func(slots []int) []venusCarried {
-		out := make([]venusCarried, 0, len(slots))
-		for _, i := range slots {
-			out = append(out, venusCarried{shot: t.Shots[i], candidates: t.Candidates[i], blocked: t.Blocked[i]})
-		}
-		return out
-	}
-	toB, droppedB := fit(carry(slotsA), len(slotsB))
-	toA, droppedA := fit(carry(slotsB), len(slotsA))
+	toB, droppedB := fit(t.carry(slotsA), len(slotsB))
+	toA, droppedA := fit(t.carry(slotsB), len(slotsA))
 	answer := VenusEdited{DroppedAnchors: droppedA + droppedB}
 	// Reserve the final windows of the shots that survive both sides of
 	// the swap, so neither side sees shots the other is about to discard.
@@ -539,19 +536,8 @@ func (t *VenusTimeline) reorder(edit VenusEdit) (VenusEdited, error) {
 			occupied = append(occupied, shot)
 		}
 	}
-	keep := func(set []venusCarried, slots []int) {
-		for k, c := range set {
-			i := slots[k]
-			shot := into(t.Shots[i], c.shot)
-			if overlapsFootage(shot, occupied) {
-				shot = apart(shot, occupied)
-			}
-			t.Shots[i], t.Candidates[i], t.Blocked[i] = shot, c.candidates, c.blocked
-			occupied = append(occupied, shot)
-		}
-	}
-	keep(toB, slotsB)
-	keep(toA, slotsA)
+	occupied = t.pour(toB, slotsB, occupied)
+	occupied = t.pour(toA, slotsA, occupied)
 	// Only the side receiving fewer shots can have vacancies.
 	if len(toB) < len(slotsB) {
 		answer.Unfilled = t.fillReordered(toB, slotsB[len(toB):], occupied)
@@ -560,11 +546,72 @@ func (t *VenusTimeline) reorder(edit VenusEdit) (VenusEdited, error) {
 		answer.Unfilled = t.fillReordered(toA, slotsA[len(toA):], occupied)
 	}
 	t.Parts[a-1].Label, t.Parts[b-1].Label = t.Parts[b-1].Label, t.Parts[a-1].Label
+	t.Parts[a-1].Summary, t.Parts[b-1].Summary = t.Parts[b-1].Summary, t.Parts[a-1].Summary
 	for _, i := range append(slotsA, slotsB...) {
 		answer.Changed = append(answer.Changed, i+1)
 	}
 	slices.Sort(answer.Changed)
 	return answer, nil
+}
+
+// moveShot moves the shot of edit's slot to the slot To of the same part,
+// the shots between moving up one (镜头卡拖动换序, the user's ask of 12-08):
+// each takes the slot it lands in, cut to its length as a replace is, its
+// candidates and blacklist going with it.
+func (t *VenusTimeline) moveShot(edit VenusEdit) ([]int, error) {
+	from, err := t.slotIndex(edit.Slot)
+	if err != nil {
+		return nil, err
+	}
+	to, err := t.slotIndex(edit.To)
+	if err != nil {
+		return nil, err
+	}
+	if from == to || t.Shots[from].Part != t.Shots[to].Part {
+		return nil, fmt.Errorf("%w: move shot %d to %d", ErrInvalid, edit.Slot, edit.To)
+	}
+	lo, hi := min(from, to), max(from, to)
+	var slots, changed []int
+	var occupied []VenusShot
+	for i, shot := range t.Shots {
+		if i < lo || i > hi {
+			occupied = append(occupied, shot)
+		} else {
+			slots, changed = append(slots, i), append(changed, i+1)
+		}
+	}
+	carried := t.carry(slots)
+	moved := carried[from-lo]
+	carried = slices.Insert(slices.Delete(carried, from-lo, from-lo+1), to-lo, moved)
+	// Cut again to a slot of another length, a shot keeps clear of the
+	// pieces the others show, as a reorder's do (#963 review).
+	t.pour(carried, slots, occupied)
+	return changed, nil
+}
+
+// carry is the shots of slots with their candidates and blacklists.
+func (t *VenusTimeline) carry(slots []int) []venusCarried {
+	out := make([]venusCarried, 0, len(slots))
+	for _, i := range slots {
+		out = append(out, venusCarried{shot: t.Shots[i], candidates: t.Candidates[i], blocked: t.Blocked[i]})
+	}
+	return out
+}
+
+// pour puts set in slots, in order, each cut to its slot (into); one that
+// then shows a piece of a video occupied shows is moved to the nearest free
+// piece of it (apart). It answers occupied with what it put.
+func (t *VenusTimeline) pour(set []venusCarried, slots []int, occupied []VenusShot) []VenusShot {
+	for k, c := range set {
+		i := slots[k]
+		shot := into(t.Shots[i], c.shot)
+		if overlapsFootage(shot, occupied) {
+			shot = apart(shot, occupied)
+		}
+		t.Shots[i], t.Candidates[i], t.Blocked[i] = shot, c.candidates, c.blocked
+		occupied = append(occupied, shot)
+	}
+	return occupied
 }
 
 // fit keeps at most n of set: dropped from the end, shots not anchors first

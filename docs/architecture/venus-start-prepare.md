@@ -48,6 +48,7 @@
   - 要读的是时长、尺寸、旋转、拍摄时间和时区。
   - 比较了 mediainfo.js 和 mp4box.js，选定 mediainfo.js：mp4box.js 在大疆 MP4 上解析失败（[研究](../research/venus-local-import.md#读拍摄时间的库)）。它和 2.6 MB 的 wasm 在第一次导入时才加载。
   - 只有 UTC、没有时区的时间按浏览器所在时区分天；文件里没有日期的用文件修改时间（`lib/localRead.ts`）。
+  - 浏览器一时读不了文件（`NotReadableError` 一类，如文件正被移动、被别的程序占用、在网盘或网络盘上）时，隔 0.5 秒、2 秒各重读一次，仍不行才算读取失败，原因记到控制台（[#952](https://github.com/zhongwater123/A-NAS/issues/952) P2-13）。mediainfo.js 的分析一次只跑一个（`queued`）：0.3.9 的 `analyzeData` 在已有分析进行中被拒时也会清掉 `isAnalyzing`，并发调用会让两次分析共用解析器、结果残缺，升级或改调用方式时要保留串行。
 - **读首帧**：`<video preload="metadata" muted>` 跳到第 0.1 秒，画到 canvas，存成 JPEG 的 `Blob`。实测 106 段 4K HEVC 约 3 秒读完（[研究](../research/venus-local-import.md)）。
 - **并行与存放**：
   - 同时读 4 段，读取队列放在 `app/resources.ts` 旁边（`app/localImport.ts`）；
@@ -259,4 +260,4 @@
 - 技术设计：[剪辑中心](videocut-center.md#venus-改版的网页结构)、[配乐](videocut-music.md)
 - ADR：[0019](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)、[0038](../adr/0038-keep-montage-media-in-the-photo-library.md)、[0041](../adr/0041-edit-venus-films-on-one-timeline-per-project.md)
 - 代码：[`web/src/videocut/app/features.ts`](../../web/src/videocut/app/features.ts)、[`web/src/videocut/app/localImport.ts`](../../web/src/videocut/app/localImport.ts)、[`web/src/videocut/lib/localRead.ts`](../../web/src/videocut/lib/localRead.ts)、[`internal/videocut/app/venus.go`](../../internal/videocut/app/venus.go)、[`web/src/photos/api.ts`](../../web/src/photos/api.ts)、[`web/src/transfers/store.ts`](../../web/src/transfers/store.ts)、[`internal/transfersapi/uploads.go`](../../internal/transfersapi/uploads.go)、[`internal/videocut/protocol/handler.go`](../../internal/videocut/protocol/handler.go)
-- Issue：[#709](https://github.com/zhongwater123/A-NAS/issues/709)
+- Issue：[#709](https://github.com/zhongwater123/A-NAS/issues/709)、[#952](https://github.com/zhongwater123/A-NAS/issues/952)

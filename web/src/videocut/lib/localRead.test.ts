@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { metadataOf, readMetadata, refusal, takenAt } from "./localRead";
+import { pool } from "../app/resources";
+import { metadataOf, readMetadata, refusal, takenAt, UnreadableError } from "./localRead";
 import { inLocalOffset } from "./time";
 
 // In the browser the build gives the WebAssembly an address; under Node the
@@ -84,5 +85,74 @@ describe("reading a video with mediainfo.js", () => {
 
   it("rejects a file that is no video", async () => {
     await expect(readMetadata(new File([new Uint8Array(64)], "zeros.mp4"))).rejects.toThrow("not a video");
+  });
+
+  // #952 P2-13: a file the browser fails to read is read again, the others
+  // going on meanwhile, one analysis at a time.
+  it("reads 200 files one after another, four at a time, the ones after a failed read too", async () => {
+    const run = pool(4);
+    const files = Array.from({ length: 200 }, (_, i) =>
+      i % 10 === 3 ? new File([new Uint8Array(64)], `zeros-${i}.mp4`) : clip("quarter-turn.mov"),
+    );
+    const read = await Promise.all(files.map((file) => run(() => readMetadata(file)).then(() => "read", String)));
+    expect(read.filter((said) => said === "read")).toHaveLength(180);
+    expect(read.filter((said) => said.includes("not a video"))).toHaveLength(20);
+  });
+
+  describe("a file the browser cannot read", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    // flaky is a file the browser refuses to read the first times it is
+    // read, as Chrome does with NotReadableError.
+    const flaky = (file: File, refusals: number) => {
+      const slice = file.slice.bind(file);
+      let left = refusals;
+      const reads = { count: 0 };
+      Object.assign(file, {
+        slice: (start?: number, end?: number) => {
+          reads.count += 1;
+          if (left <= 0) return slice(start, end);
+          left -= 1;
+          const refused = new DOMException("The requested file could not be read", "NotReadableError");
+          return { arrayBuffer: () => Promise.reject(refused) };
+        },
+      });
+      return { file, reads };
+    };
+    const settle = async (reading: Promise<unknown>) => {
+      const outcome: { value?: unknown; error?: unknown; done: boolean } = { done: false };
+      reading.then(
+        (value) => Object.assign(outcome, { value, done: true }),
+        (error: unknown) => Object.assign(outcome, { error, done: true }),
+      );
+      // The waits are faked: the reading itself runs between them. Ten
+      // seconds of them at most, more than all the waits together.
+      for (let step = 0; step < 100 && !outcome.done; step += 1) {
+        await vi.advanceTimersByTimeAsync(100);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return outcome;
+    };
+
+    it("reads it again a moment later", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      const { file, reads } = flaky(clip("quarter-turn.mov"), 2);
+      const outcome = await settle(readMetadata(file));
+      expect(outcome.value).toMatchObject({ width: 16, height: 32 });
+      expect(reads.count).toBeGreaterThan(2);
+    });
+
+    it("says what the browser said once it gives up, not mediainfo.js's Unknown error", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      const { file, reads } = flaky(clip("quarter-turn.mov"), Number.POSITIVE_INFINITY);
+      const { error } = await settle(readMetadata(file));
+      expect(error).toBeInstanceOf(UnreadableError);
+      expect(String(error)).toContain("NotReadableError");
+      expect((error as Error).cause).toBeInstanceOf(DOMException);
+      // Read once, then once after each of the two waits.
+      expect(reads.count).toBe(3);
+    });
   });
 });
