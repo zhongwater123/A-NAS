@@ -42,10 +42,10 @@ image_python() {
 # Keep the temporary directory and its cleanup trap local to this call.
 write_runtime_manifest() (
   local tarball=$1 id=$2 python=$3 manifest=$4 checksum sha size json directory staged
-  local filter='{$id, $python, $file, $sizeBytes, $sha256}' jq_args=(-cn)
+  local filter="{\$id, \$python, \$file, \$sizeBytes, \$sha256}" jq_args=(-cn)
   if (( $# == 5 )); then
     jq_args=(-n --argjson wheels "$5")
-    filter+=' + {builtWheels: $wheels}'
+    filter+=" + {builtWheels: \$wheels}"
   fi
 
   checksum=$(sha256sum <"$tarball") || exit
