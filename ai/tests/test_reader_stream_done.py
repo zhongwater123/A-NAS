@@ -1,6 +1,7 @@
 """The OCR worker can finish after the server marks the answer complete."""
 
 import contextlib
+import http.client
 import json
 import socket
 import struct
@@ -37,13 +38,13 @@ class CompletedAnswerTest(unittest.TestCase):
         self.reader._log = None
         self.start = self.enterContext(patch.object(self.reader, "_start", return_value="not used"))
 
-    def call(self, raw, request=READ, *, caller_hung_up=False):
+    def call(self, raw, request=READ, *, cancel_in_flight=False):
         upstream, server = socket.socketpair()
         caller, conn = socket.socketpair()
         with upstream, server, caller, conn, contextlib.ExitStack() as inputs:
             # A test timeout, not a timing assertion. The open server socket
             # never sends the HTTP zero chunk unless the test says so.
-            upstream.settimeout(0.30 if caller_hung_up else 0.08)
+            upstream.settimeout(2 if cancel_in_flight else 0.08)
             caller.settimeout(1)
             server.sendall(raw)
             header = json.dumps(request).encode()
@@ -54,16 +55,36 @@ class CompletedAnswerTest(unittest.TestCase):
                 f.seek(0)
                 fds.append(f.fileno())
             socket.send_fds(caller, [struct.pack(">I", len(header)) + header], fds)
-            if caller_hung_up:
-                caller.shutdown(socket.SHUT_RDWR)
 
             def connect(connection):
                 connection.sock = upstream
 
-            with patch.object(providers.UnixHTTPConnection, "connect", connect):
+            getresponse = providers.UnixHTTPConnection.getresponse
+            response_closed = False
+
+            def respond(connection):
+                nonlocal response_closed
+                if not cancel_in_flight:
+                    return getresponse(connection)
+
+                # Observe the real request at the peer before closing the
+                # caller. The open peer still sends no response or tokens.
+                server.settimeout(2)
+                post = b"POST /v1/chat/completions "
+                self.assertEqual(server.recv(len(post), socket.MSG_WAITALL), post)
+                caller.shutdown(socket.SHUT_RDWR)
+                try:
+                    return getresponse(connection)
+                except http.client.RemoteDisconnected:
+                    response_closed = True
+                    raise
+
+            with (patch.object(providers.UnixHTTPConnection, "connect", connect),
+                  patch.object(providers.UnixHTTPConnection, "getresponse", respond)):
                 worker.handle(conn, providers.FakeProvider(), None, worker.Detector(),
                               reader=worker.Detector(self.reader))
-            if caller_hung_up:
+            if cancel_in_flight:
+                self.assertTrue(response_closed, "cancellation must end the silent HTTP read before its timeout")
                 return None
             length, = struct.unpack(">I", caller.recv(4, socket.MSG_WAITALL))
             return json.loads(caller.recv(length, socket.MSG_WAITALL))
@@ -119,10 +140,27 @@ class CompletedAnswerTest(unittest.TestCase):
         self.process.terminate.assert_called_once_with()
 
     def test_cancelled_caller_still_kills_stalled_read_before_first_token(self):
-        self.assertIsNone(self.call(b"", caller_hung_up=True))
+        self.assertIsNone(self.call(b"", cancel_in_flight=True))
         self.process.kill.assert_called_once_with()
         self.process.terminate.assert_not_called()
         self.assertEqual(self.start.call_count, 1)
+        self.assertIsNone(self.reader._process)
+
+        fresh = Mock()
+
+        def start_again(_run):
+            self.reader._process = fresh
+            return "not used"
+
+        self.start.side_effect = start_again
+        result = self.call(wire([CONTENT, STOP]))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["reading"]["text"], "桌上放着一本书")
+        self.assertEqual(self.start.call_count, 2)
+        self.assertIs(self.reader._process, fresh)
+        self.process.kill.assert_called_once_with()
+        fresh.kill.assert_not_called()
+        fresh.terminate.assert_not_called()
 
     def test_explicit_provider_failure_before_terminal_still_wins(self):
         result = self.call(wire([CONTENT, STOP, {"error": {"message": "synthetic provider failure"}}]))
