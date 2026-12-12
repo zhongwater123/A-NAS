@@ -132,6 +132,81 @@ class FetchModelsTest(unittest.TestCase):
         self.assertEqual((target / "keep.txt").read_bytes(), b"an existing directory")
         self.assertEqual((self.incoming / "model.onnx").read_bytes(), CONTENT)
 
+    def use_failing_placement(self):
+        # The completed rename fails before changing either file, as with
+        # an ordinary filesystem placement error. Never invoke real gh.
+        script = self.bin / "mv"
+        script.write_text(
+            '#!/bin/sh\nif [ "${ANAS_TEST_FAIL_MV:-}" = 1 ]; then\n'
+            '  echo "temporary placement failure" >&2\n  exit 1\nfi\n'
+            'exec /bin/mv "$@"\n',
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+
+    def go_offline(self):
+        (self.bin / "gh").write_text('#!/bin/sh\nprintf "offline: %s\\n" "$2" >&2\nexit 1\n', encoding="utf-8")
+
+    def test_verified_split_join_can_be_placed_offline_after_a_move_failure(self):
+        self.use_failing_placement()
+        self.environment["ANAS_TEST_FAIL_MV"] = "1"
+        first = self.fetch()
+        self.assertNotEqual(first.returncode, 0)
+        self.assertIn("temporary placement failure", first.stderr)
+        self.assertEqual(first.stdout, "")
+        target = self.root / "dfine-obj365/official/model.onnx"
+        self.assertFalse(target.exists())
+        self.assertEqual((self.incoming / "model.onnx").read_bytes(), CONTENT)
+        self.assertEqual(list(self.incoming.glob("model.onnx.part-*")), [])
+
+        self.go_offline()
+        again = self.fetch()
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("temporary placement failure", again.stderr)
+        self.assertNotIn("offline", again.stderr)
+        self.assertEqual(again.stdout, "")
+        self.assertFalse(target.exists())
+        self.assertEqual((self.incoming / "model.onnx").read_bytes(), CONTENT)
+
+        del self.environment["ANAS_TEST_FAIL_MV"]
+        placed = self.fetch()
+        self.assertEqual(placed.returncode, 0, placed.stderr)
+        self.assertEqual(placed.stdout.strip(), str(target))
+        self.assertNotIn("offline", placed.stderr)
+        self.assertEqual(target.read_bytes(), CONTENT)
+        self.assertFalse(self.incoming.parent.exists())
+
+    def test_offline_staging_still_requires_matching_hash_and_length(self):
+        target = self.single_file_target()
+        self.go_offline()
+        for invalid in (CONTENT[:5], b"badbad", CONTENT + b"!"):
+            with self.subTest(invalid=invalid):
+                (self.incoming / "model.onnx").write_bytes(invalid)
+                failed = self.fetch()
+                self.assertEqual(failed.returncode, 4)
+                self.assertIn("cannot download", failed.stderr)
+                self.assertEqual(failed.stdout, "")
+                self.assertEqual(target.read_bytes(), b"an older model")
+
+    def test_verified_staging_does_not_remove_the_old_file_before_placement(self):
+        target = self.single_file_target()
+        (self.incoming / "model.onnx").write_bytes(CONTENT)
+        self.use_failing_placement()
+        self.go_offline()
+
+        self.environment["ANAS_TEST_FAIL_MV"] = "1"
+        failed = self.fetch()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("temporary placement failure", failed.stderr)
+        self.assertEqual(target.read_bytes(), b"an older model")
+        self.assertEqual((self.incoming / "model.onnx").read_bytes(), CONTENT)
+
+        del self.environment["ANAS_TEST_FAIL_MV"]
+        placed = self.fetch()
+        self.assertEqual(placed.returncode, 0, placed.stderr)
+        self.assertEqual(target.read_bytes(), CONTENT)
+        self.assertFalse(self.incoming.parent.exists())
+
     def test_a_manifest_without_a_file_is_named(self):
         self.manifest.write_text(json.dumps({"name": "allin1-harmonix-all", "sizeBytes": 1, "sha256": SHA256}))
         ran = self.fetch()
