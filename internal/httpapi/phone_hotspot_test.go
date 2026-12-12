@@ -21,7 +21,7 @@ func TestPhoneHotspotIsOnlyControlledAndReadByAdministrators(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	service := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	service := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	handler := checkedProduct(t, httpapi.ProductDependencies{
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated,
 		Accounts: service, PhoneHotspot: &phonehotspot.Memory{},

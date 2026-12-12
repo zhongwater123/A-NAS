@@ -104,7 +104,7 @@ func TestMusicAPIScansStreamsAndKeepsUserData(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	fileStore, err := files.OpenSQLite(filepath.Join(dir, "files.db"))
 	if err != nil {
 		t.Fatal(err)

@@ -17,7 +17,7 @@ func TestShareRoutesRequireSessionAndCSRFPreserveOriginalIdentity(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer func() { _ = store.Close() }()
-	users := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	users := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	owner, err := users.SetupAdministrator(context.Background(), "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatal(err)

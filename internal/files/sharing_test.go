@@ -20,7 +20,7 @@ func TestShareSelectionDeduplicatesDescendantsAndKeepsEmptyDirectories(t *testin
 		t.Fatal(err)
 	}
 	defer func() { _ = store.Close() }()
-	users := accounts.NewService(store, acceptingCredentials{}, accounts.Options{})
+	users := accounts.NewService(store, acceptingCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	owner, err := users.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatal(err)

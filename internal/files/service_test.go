@@ -37,7 +37,7 @@ func TestSpaceRootIsPreparedOnceRatherThanOnEveryOperation(t *testing.T) {
 		t.Fatalf("open account store: %v", err)
 	}
 	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	admin, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatalf("setup administrator: %v", err)
@@ -78,7 +78,7 @@ func TestMemberCanManageFilesWithoutSeeingAnotherPrivateSpace(t *testing.T) {
 		t.Fatalf("open account store: %v", err)
 	}
 	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	admin, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatalf("setup administrator: %v", err)
@@ -223,7 +223,7 @@ func TestFileServiceDoesNotCreateSpaceOnAnUnavailableVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	admin, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +258,7 @@ func TestSambaRecycleItemIsImportedAndCanBeRestored(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	admin, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatal(err)
@@ -321,7 +321,7 @@ func TestTreeListsEverythingBelowAFolderWithStableIDs(t *testing.T) {
 		t.Fatalf("open account store: %v", err)
 	}
 	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	admin, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatalf("setup administrator: %v", err)
@@ -415,7 +415,7 @@ func TestCutAndCopyBetweenSpaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	admin, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatal(err)

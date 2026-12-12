@@ -83,7 +83,7 @@ func newActivityFixture(t *testing.T, photoAPI func(*photos.Service, *accounts.S
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{Now: now})
+	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{Now: now, PasswordCost: fixturePasswordCost})
 	fileStore, err := files.OpenSQLite(filepath.Join(dir, "files.db"))
 	if err != nil {
 		t.Fatal(err)

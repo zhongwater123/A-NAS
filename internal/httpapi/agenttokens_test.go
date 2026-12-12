@@ -21,7 +21,7 @@ func TestMembersConnectAndDisconnectTheirOwnAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	service := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	service := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	handler := checkedProduct(t, httpapi.ProductDependencies{Accounts: service, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	admin, err := service.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {

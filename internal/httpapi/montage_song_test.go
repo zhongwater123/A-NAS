@@ -81,7 +81,7 @@ func TestASongComesFromTheMembersMusicLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	users := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	users := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	fileStore, err := files.OpenSQLite(filepath.Join(dir, "files.db"))
 	if err != nil {
