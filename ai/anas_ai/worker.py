@@ -350,7 +350,13 @@ def watched(detector, data, conn, key):
     when the photo service hangs up because the user became active, the work
     is told to stop and the Worker is free at once.
     """
-    run = detector.run_options()
+    try:
+        run = detector.run_options()
+    except (ImportError, OSError) as error:
+        # ONNX Runtime's package metadata can be present even when its
+        # native library cannot load. This happens before the worker thread.
+        log.error("cannot start %s: %s", detector.model, error)
+        return protocol.failure(protocol.CODE_UNAVAILABLE, f"cannot start {detector.model}: {type(error).__name__}")
     outcome = {}
 
     def work():

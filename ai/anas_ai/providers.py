@@ -102,18 +102,23 @@ def verify_file(model_path, manifest, stopped=None):
     stopped, when given, is asked between chunks and raises Cancelled once it
     says so: hashing gigabytes takes seconds.
     """
-    try:
-        size = os.stat(model_path).st_size
-    except OSError as error:
-        raise Unavailable(f"model file {model_path}: {error.strerror}") from error
-    if size != manifest["sizeBytes"]:
-        raise Unavailable(f"model file {model_path} has {size} bytes, the manifest pins {manifest['sizeBytes']}")
+    def check_size(size):
+        if size != manifest["sizeBytes"]:
+            raise Unavailable(f"model file {model_path} has {size} bytes, the manifest pins {manifest['sizeBytes']}")
+
     digest = hashlib.sha256()
-    with open(model_path, "rb") as file:
-        for chunk in iter(lambda: file.read(1 << 20), b""):
-            if stopped is not None and stopped():
-                raise Cancelled()
-            digest.update(chunk)
+    try:
+        # Reject a size mismatch before opening, then check the file we
+        # actually hash in case the path changed between stat and open.
+        check_size(os.stat(model_path).st_size)
+        with open(model_path, "rb") as file:
+            check_size(os.fstat(file.fileno()).st_size)
+            for chunk in iter(lambda: file.read(1 << 20), b""):
+                if stopped is not None and stopped():
+                    raise Cancelled()
+                digest.update(chunk)
+    except OSError as error:
+        raise Unavailable(f"model file {model_path}: {error.strerror or error}") from error
     if digest.hexdigest() != manifest["sha256"]:
         raise Unavailable(f"model file {model_path} does not match the manifest's SHA-256")
 
