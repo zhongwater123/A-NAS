@@ -350,6 +350,10 @@ def watched(detector, data, conn, key):
     when the photo service hangs up because the user became active, the work
     is told to stop and the Worker is free at once.
     """
+    # A request can already be cancelled by the time it reaches the provider.
+    if conn is not None and hung_up(conn):
+        log.info("detection cancelled")
+        return None
     try:
         run = detector.run_options()
     except (ImportError, OSError) as error:

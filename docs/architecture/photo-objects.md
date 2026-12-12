@@ -39,7 +39,7 @@ anas-photos ──UDS + 只读 fd──► anas-ai（一个进程）
 - **检测 Provider**：启动时按清单核对 ONNX 文件的大小与 SHA-256；第一次检测时才创建 ONNX Runtime 会话。模型 ID 为 `<名称>@<SHA-256 前 12 位>+ort-<版本>+640+s0.05k100`，即 640 输入、保留分数不低于 0.05 的前 100 个框；预处理与评估一致，缩放到 640×640、不保持长宽比。改成切片推理只改 Worker 与模型 ID，旧结果随模型变化自动重排。
 - **协议**：新操作 `detect_objects` 接收一个只读 fd，返回模型 ID 与若干 `(class, score, x0, y0, x1, y1)`，坐标为 0–1 的比例；`release` 卸载检测会话（可选地连同向量模型）。`info` 只在检测器可用时多报一个 `detector` 字段。官方导出的图已包含后处理，输入为 `images` 与 `orig_target_sizes`，输出 `labels`、`boxes`、`scores`，Worker 的后处理据此编写。
 - **可用性按能力区分**：向量模型不可用时整个 Worker 不可用（与现在相同）；检测器不可用只影响 `detect_objects`。
-- **取消**：推理在单独的线程中执行，主线程同时监视连接；相册服务关闭连接（取消任务的 context）时设置 ONNX Runtime 的 `RunOptions.terminate`，几毫秒内中止，Worker 不回应。MediaPipe 的向量推理无法中途取消。
+- **取消**：请求读完输入、准备进入检测时，先核对调用方是否已关闭连接；若已关闭，不启动这次推理。已启动的推理在单独的线程中执行，主线程同时监视连接；相册服务关闭连接（取消任务的 context）时设置 ONNX Runtime 的 `RunOptions.terminate`，几毫秒内中止，Worker 不回应。MediaPipe 的向量推理无法中途取消。
 - **测试替身**：Fake 检测器只用标准库，按输入的哈希给出确定的框。
 
 ## 检测输入
