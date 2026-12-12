@@ -169,13 +169,20 @@ content_packages() {
 # then its packages. A device that runs the A-NAS image updates each role as
 # a system extension of its own (scripts/build-image.sh).
 content_roles() {
-  local role
+  local role packages
   for role in "${ai_roles[@]}"; do
-    echo "model-${role%%:*} $(model_files "$1/deploy/models/${role##*:}.json" | cut -f 1 | paste -sd ' ' -)"
+    packages=$(model_files "$1/deploy/models/${role##*:}.json" | cut -f 1 | paste -sd ' ' -) || return
+    [[ -n "$packages" ]] || { echo "missing package list for $role" >&2; return 1; }
+    echo "model-${role%%:*} $packages"
   done
-  echo "ai-runtime a-nas-ai-runtime-$(ai_runtime_id "$1")"
-  echo "search-runtime a-nas-search-runtime-$(search_runtime_id "$1")"
-  echo "qdrant $(qdrant_package "$1")"
-  echo "llama $(llama_package "$1")"
-  echo "assistant-runtime $(assistant_runtime_package "$1")"
+  packages=$(ai_runtime_id "$1") || return
+  echo "ai-runtime a-nas-ai-runtime-$packages"
+  packages=$(search_runtime_id "$1") || return
+  echo "search-runtime a-nas-search-runtime-$packages"
+  packages=$(qdrant_package "$1") || return
+  echo "qdrant $packages"
+  packages=$(llama_package "$1") || return
+  echo "llama $packages"
+  packages=$(assistant_runtime_package "$1") || return
+  echo "assistant-runtime $packages"
 }

@@ -69,6 +69,19 @@ if [[ "${1:-}" != --inside ]]; then
   # shellcheck source=image-builder.sh
   . "$repo_root/scripts/image-builder.sh"
 
+  # Read both selectors completely before staging any inputs. Process
+  # substitution would let a failed selector look like an empty or partial list.
+  upstream_packages=$(jq -ers '
+    if length == 1 then .[0].packages else error("expected one upstream manifest") end
+    | if type == "array" then . else error("expected a packages array") end
+    | map(if (.name | type == "string" and test("^[^[:space:]]+$")) and
+             (.version | type == "string" and test("^[^[:space:]]+$"))
+          then "\(.name) \(.version)" else error("expected a package name and version") end)
+    | join("\n")
+  ' "$repo_root/deploy/upstream/packages.json")
+  roles=$(content_roles "$repo_root")
+  [[ -n "$roles" ]] || { echo "missing image content roles" >&2; exit 2; }
+
   # The key that signs the update files: a protected one is unlocked now,
   # not after the build.
   key=$(bash "$repo_root/scripts/apt-repository.sh" signing-key "$gnupg")
@@ -97,14 +110,15 @@ if [[ "${1:-}" != --inside ]]; then
     cp "$(deb "$package" "$version")" "$inputs/base/"
   done
   while read -r name pinned; do
+    [[ -n "$name" ]] || continue  # An explicitly empty packages array is valid.
     cp "$(deb "$name" "$pinned")" "$inputs/base/"
-  done < <(jq -r '.packages[] | "\(.name) \(.version)"' "$repo_root/deploy/upstream/packages.json")
+  done <<<"$upstream_packages"
   cp "$(deb a-nas "$version")" "$inputs/product/a-nas.deb"
   # The content, by role; the release's checkout names what it pins.
   while read -r role packages; do
     mkdir -p "$inputs/content/$role"
     for package in $packages; do cp "$(deb "$package" 1)" "$inputs/content/$role/"; done
-  done < <(content_roles "$repo_root")
+  done <<<"$roles"
   if [[ -n "${ANAS_IMAGE_EXTRA:-}" ]]; then cp -r "$ANAS_IMAGE_EXTRA" "$inputs/extra"; fi
 
   image_builder_start "$work"
