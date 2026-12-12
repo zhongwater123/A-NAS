@@ -1,4 +1,4 @@
-import { call, client } from "../api/client";
+import { APIError, call, client } from "../api/client";
 import type { DeletionChoice, HealthFinding, StoragePlan, ViewingGrant, VolumeLayout } from "../api.generated";
 
 export type HealthFindingCode = HealthFinding["code"];
@@ -6,9 +6,9 @@ export type ViewingScope = ViewingGrant["scope"];
 // The step a running storage plan is at on the device, or the one it stopped in.
 export type StorageStep = NonNullable<StoragePlan["step"]>;
 
-export const listUsers = async () => (await call(client.GET("/api/v1/users"))).items;
+export const listUsers = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/users", { signal }))).items;
 export const createMember = (username: string, password: string) =>
-  call(client.POST("/api/v1/users", { body: { username, password } }));
+  call(client.POST("/api/v1/users", { body: { username, password } }).then((result) => receiptStatus(result, 201)));
 export const resetMember = (userId: string, password: string) =>
   call(client.PATCH("/api/v1/users/{userId}/credential", { params: { path: { userId } }, body: { password } }));
 export const disableMember = (userId: string) =>
@@ -28,13 +28,25 @@ export const scheduleDeletion = (
     }),
   );
 export const cancelDeletion = (userId: string) =>
-  call(client.DELETE("/api/v1/users/{userId}/deletion", { params: { path: { userId } } }));
+  call(
+    client
+      .DELETE("/api/v1/users/{userId}/deletion", { params: { path: { userId } } })
+      .then((result) => receiptStatus(result, 204)),
+  );
 export const startViewing = (userId: string, password: string, reason: string, scope: ViewingScope = "space") =>
   call(
     client.POST("/api/v1/users/{userId}/viewing", { params: { path: { userId } }, body: { password, reason, scope } }),
   );
 export const endViewing = (grantId: string) =>
   call(client.DELETE("/api/v1/viewing/{grantId}", { params: { path: { grantId } } }));
+
+// An unexpected success status does not confirm either membership change.
+function receiptStatus<Result extends { response: Response }>(result: Result, expected: 201 | 204): Result {
+  if (result.response.ok && result.response.status !== expected) {
+    throw new APIError(result.response.status, "malformed_response");
+  }
+  return result;
+}
 
 export const listVolumes = async () => (await call(client.GET("/api/v1/volumes"))).items;
 export const createStoragePlan = (diskIds: string[], layout?: VolumeLayout) =>
