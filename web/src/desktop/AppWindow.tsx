@@ -1,5 +1,5 @@
 import { CircleAlert, CloudOff, Maximize2, Minimize2, Minus, PanelLeftClose, X } from "lucide-react";
-import { ErrorInfo, ReactNode, PointerEvent as ReactPointerEvent, useRef, useState } from "react";
+import { ErrorInfo, ReactNode, PointerEvent as ReactPointerEvent, useLayoutEffect, useRef, useState } from "react";
 import { ErrorBoundary, type FallbackProps } from "react-error-boundary";
 
 import { CodeMissing } from "../ui/lazyCode";
@@ -7,7 +7,7 @@ import { phoneLayout } from "../ui/usePhoneLayout";
 import { apps } from "./apps";
 import styles from "./desktop.module.css";
 import { useFullscreen, WindowFullscreenContext } from "./windowFullscreen";
-import { WINDOW_ID } from "./windowSnapshot";
+import { releaseSnapshotReveal, WINDOW_ID } from "./windowSnapshot";
 import { MAXIMIZED_INSET, MIN_WINDOW, WindowAction, WindowModel } from "./windows";
 
 export function AppWindow({
@@ -26,7 +26,13 @@ export function AppWindow({
   // cancels puts the window back, and the listeners go with the element.
   const [moving, setMoving] = useState<{ x: number; y: number }>();
   const [sizing, setSizing] = useState<{ width: number; height: number }>();
+  const frame = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  // End any offscreen capture reveal before a restored window can paint.
+  useLayoutEffect(() => {
+    const element = frame.current;
+    if (model.minimized && element) return () => releaseSnapshotReveal(element);
+  }, [model.id, model.minimized]);
   const fullscreen = useFullscreen(content);
   const follow = <Value,>(
     press: ReactPointerEvent<HTMLElement>,
@@ -118,6 +124,7 @@ export function AppWindow({
 
   return (
     <section
+      ref={frame}
       className={`${styles.appWindow} ${styles[`app-window-${model.id}`] ?? ""} ${model.maximized ? styles.maximized : ""}`}
       hidden={model.minimized}
       style={style}
