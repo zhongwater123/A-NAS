@@ -14,6 +14,22 @@ ORIGINAL = b"the previous complete public export\n"
 NEW = b"the new complete public export\n"
 
 
+def has_gnu_file_tools():
+    # The fake Docker fixture executes the Debian shell code on the host.
+    environment = {**os.environ, "LC_ALL": "C"}
+    for command in ("chmod", "mv", "realpath"):
+        try:
+            version = subprocess.run(
+                [command, "--version"], env=environment, capture_output=True, check=False, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if version.returncode != 0 or b"GNU coreutils" not in version.stdout:
+            return False
+    return True
+
+
+@unittest.skipUnless(has_gnu_file_tools(), "fake Docker fixture requires GNU coreutils")
 class PublishReleaseKeyTest(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -139,11 +155,29 @@ class PublishReleaseKeyTest(unittest.TestCase):
         self.assertNotEqual(self.run_key("success", "create", self.root / "again", "alpha").returncode, 0)
 
     def test_create_does_not_overwrite_a_destination_that_appears_during_export(self):
-        result = self.run_key("competing-create", "create", self.out, "alpha")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("archive key is made once", result.stderr)
-        self.assertEqual(self.public.read_bytes(), b"another completed export\n")
-        self.assertEqual(list(self.public.parent.iterdir()), [self.public])
+        # GNU mv revisions differ on whether skipping an existing file is
+        # an error. Both paths must refuse creation and preserve the winner.
+        for mv_status in (None, 0, 1):
+            with self.subTest(mv_status=mv_status):
+                if mv_status is not None:
+                    self.command("mv", f"""
+                        import sys
+                        from pathlib import Path
+
+                        assert sys.argv[1:3] == ["-nT", "--"]
+                        assert Path(sys.argv[3]).is_file() and Path(sys.argv[4]).is_file()
+                        print("fixture: skipped with status {mv_status}", file=sys.stderr)
+                        sys.exit({mv_status})
+                    """)
+                destination = self.root / f"competing-{mv_status}"
+                result = self.run_key("competing-create", "create", destination, "alpha")
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "")
+                if mv_status is not None:
+                    self.assertIn(f"fixture: skipped with status {mv_status}", result.stderr)
+                self.assertEqual(self.public.read_bytes(), b"another completed export\n")
+                self.assertEqual(list(self.public.parent.iterdir()), [self.public])
+                self.public.unlink()
 
     def test_failed_add_or_revoke_keeps_original_bytes_mode_and_inode(self):
         self.public.write_bytes(ORIGINAL)
