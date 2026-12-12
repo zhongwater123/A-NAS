@@ -41,9 +41,31 @@ describe("Live Photo selection", () => {
     const second = file("b.heif");
     const firstMovie = file("B.mov");
     const secondMovie = file("b.MOV");
-    const groups = groupPhotoUploads([independent, firstMovie, pair, first, pairedMovie, ordinary, secondMovie, second]);
-    expect(groups.map(({ file }) => file)).toEqual([pair, first, ordinary, second, independent, firstMovie, secondMovie]);
-    expect(groups.filter(({ error }) => error).map(({ file }) => file)).toEqual([first, second, firstMovie, secondMovie]);
+    const groups = groupPhotoUploads([
+      independent,
+      firstMovie,
+      pair,
+      first,
+      pairedMovie,
+      ordinary,
+      secondMovie,
+      second,
+    ]);
+    expect(groups.map(({ file }) => file)).toEqual([
+      pair,
+      first,
+      ordinary,
+      second,
+      independent,
+      firstMovie,
+      secondMovie,
+    ]);
+    expect(groups.filter(({ error }) => error).map(({ file }) => file)).toEqual([
+      first,
+      second,
+      firstMovie,
+      secondMovie,
+    ]);
     expect(groups[0].motion).toBe(pairedMovie);
     expect(groups[4].video).toBe(true);
   });
