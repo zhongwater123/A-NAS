@@ -15,28 +15,55 @@ const videoName = /\.(mp4|m4v|mov|qt|3gp|3g2|mkv|webm|avi|mts|m2ts)$/i;
 
 export const isVideoFile = (file: File) => file.type.startsWith("video/") || videoName.test(file.name);
 
+interface MovieMatch {
+  movie: File;
+  movies: number;
+  stills: number;
+  resolution?: "paired" | "ambiguous";
+}
+
 export function groupPhotoUploads(files: File[]): UploadGroup[] {
   const key = (file: File) => (file.webkitRelativePath || file.name).replace(/\.[^.]+$/, "").toLowerCase();
   const isMovie = (file: File) => /\.mov$/i.test(file.name);
   const isStill = (file: File) => /\.(jpe?g|heic|heif)$/i.test(file.name);
-  const consumed = new Set<File>();
-  const ambiguous = new Set<File>();
+
+  // Index the MOVs first. An ordinary selection of only stills needs no
+  // pairing keys at all, and repeated basenames only need counts.
+  const matches = new Map<string, MovieMatch>();
+  if (files.some((file) => isStill(file) && !isVideoFile(file))) {
+    for (const file of files) {
+      if (!isMovie(file)) continue;
+      const base = key(file);
+      const match = matches.get(base);
+      if (match) match.movies += 1;
+      else matches.set(base, { movie: file, movies: 1, stills: 0 });
+    }
+  }
+  if (matches.size) {
+    for (const file of files) {
+      if (!isStill(file)) continue;
+      const match = matches.get(key(file));
+      if (match) match.stills += 1;
+    }
+  }
+
   const groups: UploadGroup[] = [];
   for (const file of files) {
     if (isVideoFile(file)) continue;
-    const movies = isStill(file) ? files.filter((candidate) => isMovie(candidate) && key(candidate) === key(file)) : [];
-    const stills = files.filter((candidate) => isStill(candidate) && key(candidate) === key(file));
-    if (movies.length && (movies.length !== 1 || stills.length !== 1)) {
+    const match = matches.size && isStill(file) ? matches.get(key(file)) : undefined;
+    if (match && (match.movies !== 1 || match.stills !== 1)) {
       groups.push({ file, error: ambiguousName });
-      for (const movie of movies) ambiguous.add(movie);
+      match.resolution = "ambiguous";
     } else {
-      const motion = movies[0];
-      if (motion) consumed.add(motion);
-      groups.push({ file, motion });
+      if (match) match.resolution = "paired";
+      groups.push({ file, motion: match?.movie });
     }
   }
-  for (const file of files)
-    if (isVideoFile(file) && !consumed.has(file))
-      groups.push(ambiguous.has(file) ? { file, error: ambiguousName } : { file, video: true });
+  for (const file of files) {
+    if (!isVideoFile(file)) continue;
+    const resolution = matches.size && isMovie(file) ? matches.get(key(file))?.resolution : undefined;
+    if (resolution === "paired") continue;
+    groups.push(resolution === "ambiguous" ? { file, error: ambiguousName } : { file, video: true });
+  }
   return groups;
 }
