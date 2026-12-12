@@ -263,9 +263,13 @@ class PlanEvalTest(unittest.TestCase):
 
     def test_an_answer_is_refused_as_videocut_refuses_it(self):
         round_ = self.round()
-        long = {**outline([["a-1"], ["b-1"], ["c-1"]]), "design": "海" * (self.eval.MAX_RUNES + 1)}
+        long = {**outline([["a-1"], ["b-1"], ["c-1"]]), "opening": "海" * (self.eval.MAX_RUNES + 1)}
         said = self.call(round_, "outline", answer=long)
-        self.assertEqual(said, {"status": "rejected", "reasons": [f"/design：{self.eval.MAX_RUNES + 1} 字，超过 {self.eval.MAX_RUNES} 字"]})
+        self.assertEqual(said, {"status": "rejected", "reasons": [f"/opening：{self.eval.MAX_RUNES + 1} 字，超过 {self.eval.MAX_RUNES} 字"]})
+        # design, the whole film in 2–3 sentences, may run to 300 characters (#1136).
+        self.assertEqual(self.eval.check({"type": "object"}, {"design": "海" * self.eval.MAX_DESIGN}, "outline"), [])
+        self.assertEqual(self.eval.check({"type": "object"}, {"design": "海" * (self.eval.MAX_DESIGN + 1)}, "outline"),
+                         [f"/design：{self.eval.MAX_DESIGN + 1} 字，超过 {self.eval.MAX_DESIGN} 字"])
         # A card the catalog does not have, and a part with more pictures than its music has slots.
         said = self.call(round_, "outline", answer=outline([["a-9"], ["b-1"], ["c-1"]]))
         self.assertEqual(said["status"], "rejected")
@@ -302,7 +306,7 @@ class PlanEvalTest(unittest.TestCase):
 
     def test_a_good_answer_starts_the_count_of_refusals_again(self):
         round_ = self.round()
-        bad = {**outline([["a-1"], ["b-1"], ["c-1"]]), "design": "海" * 200}
+        bad = {**outline([["a-1"], ["b-1"], ["c-1"]]), "opening": "海" * 200}
         for _ in range(2):
             self.assertEqual(self.status(round_, "outline", answer=bad), "rejected")
         self.assertEqual(self.status(round_, "outline", answer=outline([["a-1"], ["b-1"], ["c-1"]])), "accepted")

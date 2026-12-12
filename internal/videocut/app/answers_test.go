@@ -48,7 +48,14 @@ func TestAnOutlinesTextIsCountedInCharactersWithoutCardNames(t *testing.T) {
 	if reasons := checkAnswer(schema, over, StepOutline); len(reasons) != 1 || !strings.Contains(reasons[0], "超过 1500 字") {
 		t.Fatalf("13 fields of %d characters = %v", maxAnswerRunes, reasons)
 	}
-	if reasons := checkAnswer(schema, json.RawMessage(fmt.Sprintf(`{"design":%q}`, field+"海")), StepOutline); len(reasons) != 1 {
+	if reasons := checkAnswer(schema, json.RawMessage(fmt.Sprintf(`{"opening":%q}`, field+"海")), StepOutline); len(reasons) != 1 {
 		t.Fatalf("a field of %d characters = %v", maxAnswerRunes+1, reasons)
+	}
+	design := strings.Repeat("海", maxDesignRunes)
+	if reasons := checkAnswer(schema, json.RawMessage(fmt.Sprintf(`{"design":%q}`, design)), StepOutline); len(reasons) != 0 {
+		t.Fatalf("a design of %d characters = %v", maxDesignRunes, reasons)
+	}
+	if reasons := checkAnswer(schema, json.RawMessage(fmt.Sprintf(`{"design":%q}`, design+"海")), StepOutline); len(reasons) != 1 || !strings.Contains(reasons[0], "超过 300 字") {
+		t.Fatalf("a design of %d characters = %v", maxDesignRunes+1, reasons)
 	}
 }

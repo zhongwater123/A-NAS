@@ -72,7 +72,7 @@ NAMES = {"brief": "videocut_brief", "outline": "videocut_submit_outline", "shots
          "shots": "videocut_submit_shots"}
 TOOLS = tuple(NAMES.values())
 # The limits of an answer, as internal/videocut/app (briefs.go, planning.go) has them.
-MAX_RUNES, MAX_TEXT, MAX_BYTES, MAX_REJECTIONS, MOST_REASONS = 120, 1500, 64 << 10, 3, 10
+MAX_RUNES, MAX_DESIGN, MAX_TEXT, MAX_BYTES, MAX_REJECTIONS, MOST_REASONS = 120, 300, 1500, 64 << 10, 3, 10
 # An enum's refusal lists every card: the validator's sentence is cut here.
 REASON_CHARS = 300
 # A job's and a round's names as VideoCut writes them (videocut-planner.py checks them so): job: or round: and 26
@@ -188,8 +188,9 @@ def check(schema: dict, answer: object, step: str) -> list[str]:
         if "cards" in path or "beats" in path:
             continue
         total += len(text)
-        if len(text) > MAX_RUNES:
-            reasons.append(f"/{'/'.join(path)}：{len(text)} 字，超过 {MAX_RUNES} 字")
+        most = MAX_DESIGN if path[-1] == "design" else MAX_RUNES
+        if len(text) > most:
+            reasons.append(f"/{'/'.join(path)}：{len(text)} 字，超过 {most} 字")
     if step == "outline" and total > MAX_TEXT:
         reasons.append(f"文字合计 {total} 字，超过 {MAX_TEXT} 字")
     return reasons
