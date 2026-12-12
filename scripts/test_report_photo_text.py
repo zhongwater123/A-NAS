@@ -14,12 +14,14 @@ SCRIPT = Path(__file__).with_name("report-photo-text.py")
 # Only cgroup and uptime reads are fixtures; run the actual CLI with its
 # read-only SQLite connection and no access to the host's device metrics.
 RUN_REPORT = """
+import contextlib
 import runpy
+import sqlite3
 import sys
 from pathlib import Path
 from unittest.mock import patch
 
-script, catalog = sys.argv[1:3]
+script, catalog, measure_retention = sys.argv[1:4]
 sys.argv[:] = [script, catalog]
 
 def fixture_metric(path):
@@ -29,8 +31,45 @@ def fixture_metric(path):
         return "0"
     raise AssertionError(f"unexpected read: {path}")
 
-with patch.object(Path, "read_text", fixture_metric):
+class RetainedJSON(str):
+    # Count the heavy JSON values without a platform-specific RSS limit.
+
+    live = peak = 0
+
+    def __new__(cls, value):
+        instance = super().__new__(cls, value)
+        cls.live += 1
+        cls.peak = max(cls.peak, cls.live)
+        return instance
+
+    def __del__(self):
+        type(self).live -= 1
+
+
+connect = sqlite3.connect
+
+
+def tracked_connect(database, **options):
+    def track_columns(cursor, row):
+        names = [column[0] for column in cursor.description]
+        return tuple(
+            RetainedJSON(value) if name in ("fields", "checks") else value
+            for name, value in zip(names, row, strict=True)
+        )
+
+    db = connect(database, **options)
+    db.row_factory = track_columns
+    return db
+
+
+with contextlib.ExitStack() as stack:
+    stack.enter_context(patch.object(Path, "read_text", fixture_metric))
+    if measure_retention == "True":
+        stack.enter_context(patch.object(sqlite3, "connect", tracked_connect))
     runpy.run_path(script, run_name="__main__")
+if measure_retention == "True":
+    assert 2 <= RetainedJSON.peak <= 4, f"retained {RetainedJSON.peak} field/check values"
+    assert RetainedJSON.live <= 2, f"{RetainedJSON.live} field/check values still live"
 """
 
 SCHEMA = """
@@ -55,9 +94,9 @@ class ReportPhotoTextTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.catalog)) as db, db:
             db.executescript(SCHEMA)
 
-    def report(self, *, check=True):
+    def report(self, *, check=True, measure_retention=False):
         return subprocess.run(
-            [sys.executable, "-I", "-B", "-c", RUN_REPORT, str(SCRIPT), str(self.catalog)],
+            [sys.executable, "-I", "-B", "-c", RUN_REPORT, str(SCRIPT), str(self.catalog), str(measure_retention)],
             env={**os.environ, "TZ": "UTC"},
             check=check,
             capture_output=True,
@@ -128,6 +167,22 @@ class ReportPhotoTextTests(unittest.TestCase):
         )
         self.assertNotIn("合成值", report)
         self.assertIn("  gaps: 1, median 60 s, p90 60 s\n  2026-01-01: 1 read\n  2026-01-02: 3 read\n", report)
+
+    def test_field_and_check_columns_are_not_kept_until_the_report_ends(self):
+        self.add_data()
+        with contextlib.closing(sqlite3.connect(self.catalog)) as db, db:
+            db.executemany(
+                "INSERT INTO texts VALUES (?,?,?,?,?,?,?)",
+                [
+                    (f"retired-{index}", "fixture", "form", "stop", "{}" * 100, "{}" * 100, "2026-01-02T00:00:20Z")
+                    for index in range(45)
+                ],
+            )
+        before = self.catalog.read_bytes()
+        result = self.report(check=False, measure_retention=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("  readings: 49  of live photos: 2", result.stdout)
+        self.assertEqual(self.catalog.read_bytes(), before)
 
     def test_empty_catalog_does_not_invent_statistics(self):
         report = self.report().stdout
