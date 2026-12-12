@@ -392,17 +392,24 @@ describe("PhotosPanel uploads the library refuses", () => {
     transferStore.attach("user:alice");
     render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
     expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
-    const files = [new File(["mp4"], "clip.mp4", { type: "video/mp4" })];
-    fireEvent.dragEnter(dropArea(), { dataTransfer: { types: ["Files"], files } });
-    fireEvent.drop(dropArea(), { dataTransfer: { types: ["Files"], files } });
-    await waitFor(() => expect(asked).toBeGreaterThan(0));
-    expect(transferStore.unfinished()).toBe(1);
+    vi.useFakeTimers();
+    try {
+      const files = [new File(["mp4"], "clip.mp4", { type: "video/mp4" })];
+      fireEvent.dragEnter(dropArea(), { dataTransfer: { types: ["Files"], files } });
+      fireEvent.drop(dropArea(), { dataTransfer: { types: ["Files"], files } });
+      // First show it polls repeatedly, so a poller that never started can't pass.
+      await act(() => vi.waitFor(() => expect(asked).toBe(1)));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      await act(() => vi.waitFor(() => expect(asked).toBe(2)));
+      expect(transferStore.unfinished()).toBe(1);
 
-    transferStore.reset();
-    expect(transferStore.unfinished()).toBe(0);
-    const before = asked;
-    await new Promise((resolve) => setTimeout(resolve, 2500));
-    expect(asked).toBe(before);
+      act(() => transferStore.reset());
+      expect(transferStore.unfinished()).toBe(0);
+      await act(() => vi.advanceTimersByTimeAsync(2500));
+      expect(asked).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
