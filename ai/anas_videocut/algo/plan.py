@@ -88,16 +88,18 @@ def pick_request(case: Case, opts: CutOptions, cards: list[dict], m: dict) -> tu
 
     def part(slots: int) -> dict:
         # A part has no more pictures than its music part has slots: a picture without a slot is never filled
-        # (music.slotted), and the film could not be cut. prefixItems gives each part its own limit.
+        # (music.slotted), and the film could not be cut. prefixItems gives each part its own limit. The card ids
+        # are written once, in $defs: in each part they were the catalog again (#1136).
         return {"type": "object", "required": ["name", "summary", "link", "scenes"], "properties": {
             "name": {"type": "string"}, "summary": {"type": "string"}, "link": {"type": "string"},
             "scenes": {"type": "array", "minItems": 1, "maxItems": slots, "items": {
                 "type": "object", "required": ["query", "cards"], "properties": {
                     "query": {"type": "string"},
                     "cards": {"type": "array", "minItems": 1, "maxItems": 3,
-                              "items": {"type": "string", "enum": ids}}}}}}}
+                              "items": {"$ref": "#/$defs/cardId"}}}}}}}
 
-    schema = {"type": "object", "required": ["design", "opening", "ending", "unmet", "parts"], "properties": {
+    schema = {"$defs": {"cardId": {"type": "string", "enum": ids}},
+              "type": "object", "required": ["design", "opening", "ending", "unmet", "parts"], "properties": {
         "design": {"type": "string"}, "opening": {"type": "string"}, "ending": {"type": "string"},
         "unmet": {"type": "array", "items": {"type": "string"}},
         "parts": {"type": "array", "minItems": parts, "maxItems": parts,

@@ -276,6 +276,12 @@ class BriefTest(unittest.TestCase):
         parts = uneven_schema["properties"]["parts"]
         self.assertEqual([p["properties"]["scenes"]["maxItems"] for p in parts["prefixItems"]], [1, 3])
         self.assertIs(parts["items"], False)
+        # The card ids are written once, in $defs, and each part names them (#1136): repeated in every part they were
+        # the catalog again, about 4,200 characters of pj's brief.
+        self.assertEqual(uneven_schema["$defs"]["cardId"], {"type": "string", "enum": ["v1-0", "v2-0"]})
+        self.assertEqual([p["properties"]["scenes"]["items"]["properties"]["cards"]["items"] for p in parts["prefixItems"]],
+                         [{"$ref": "#/$defs/cardId"}] * 2)
+        self.assertEqual(json.dumps(uneven_schema).count('"v1-0"'), 1)
 
         picked = {"design": "从海边开始", "opening": "v1-0", "ending": "v2-0", "unmet": [],
                   "parts": [{"name": "海", "summary": "海边", "link": "开场", "scenes": [{"query": "海边远景", "cards": ["v1-0"]}]},
