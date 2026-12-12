@@ -23,7 +23,6 @@ model writes the handle in its answer and the A-NAS window shows the member
 the number in its place, so no tool here ever holds one.
 """
 import base64
-import contextlib
 import http.client
 import io
 import json
@@ -112,25 +111,36 @@ NEXT_STEP = {
 }
 
 
-def photos(path: str, **query) -> dict:
-    """One read of the photo API; any failure is a PhotoError the model can read."""
+def photo_bytes(path: str, **query) -> bytes:
+    """Read one photo API response, whether JSON or a view."""
     query = {key: value for key, value in query.items() if value}
     conn = UnixHTTP(PHOTOS)
     try:
         conn.request("GET", "/api/v1/photos" + path + ("?" + urllib.parse.urlencode(query) if query else ""))
         response = conn.getresponse()
         raw = response.read()
-    except OSError:
-        # Also what an assistant sees after the photo service restarted under it.
+    except (OSError, http.client.HTTPException):
+        # A restart can also cut short a response the service already began.
         raise PhotoError("相册暂时连不上，请稍后再试") from None
     finally:
         conn.close()
     if response.status != 200:
         raise refused(response.status, raw)
+    if not raw:
+        raise PhotoError("相册没有返回内容，请稍后再试")
+    return raw
+
+
+def photos(path: str, **query) -> dict:
+    """A JSON object from the photo service, or a PhotoError the model can read."""
+    raw = photo_bytes(path, **query)
     try:
-        return json.loads(raw or b"{}")
+        data = json.loads(raw)
     except ValueError:
-        raise PhotoError(f"相册返回了看不懂的结果（{response.status}）") from None
+        data = None
+    if not isinstance(data, dict):
+        raise PhotoError("相册返回了看不懂的结果（200）")
+    return data
 
 
 # A month of one library longer than this is reported as cut short.
@@ -181,23 +191,39 @@ def read_text(photo_id: str, whole: bool) -> dict:
     with the ones nobody checked yet, and the text (all of it, or for a search result only an
     excerpt of a photo that is no document). Empty for a photo with no text to give."""
     reading = photos(f"/assets/{urllib.parse.quote(photo_id, safe='')}/text")
-    if reading["status"] == "queued":
+    incomplete = "相册返回的文字信息不完整，请稍后再试"
+    status = reading.get("status")
+    if not isinstance(status, str) or not status.strip():
+        raise PhotoError(incomplete)
+    if status == "queued":
         return {"text_status": "照片上的文字还没读完"} if whole else {}
-    if reading["status"] == "failed":
+    if status == "failed":
         return {"text_status": "照片上的文字没能读出来"} if whole else {}
-    if reading["status"] != "read":
+    if status != "read":
         return {}
+    # Validate only the values this tool consumes. A partial field is not
+    # an empty field or one whose value has passed its checks.
+    entries, kind, text = reading.get("fields"), reading.get("kind", ""), reading.get("text", "")
+    if (not isinstance(entries, list) or not isinstance(kind, str) or not isinstance(text, str)
+            or (whole and not isinstance(reading.get("complete"), bool))):
+        raise PhotoError(incomplete)
+    fields, unchecked = {}, []
+    for field in entries:
+        if (not isinstance(field, dict) or not isinstance(field.get("name"), str)
+                or not isinstance(field.get("value"), str) or not isinstance(field.get("passed"), bool)):
+            raise PhotoError(incomplete)
+        if field["value"]:
+            fields[field["name"]] = field["value"]
+            if not field["passed"]:
+                unchecked.append(field["name"])
     data = {}
-    document = DOCUMENTS.get(reading.get("kind", ""))
+    document = DOCUMENTS.get(kind)
     if document:
         data["document"] = document
-    fields = {field["name"]: field["value"] for field in reading["fields"] if field["value"]}
     if fields:
         data["fields"] = fields
-        unchecked = [field["name"] for field in reading["fields"] if field["value"] and not field["passed"]]
-        if unchecked:
-            data["unchecked"] = unchecked
-    text = reading.get("text", "")
+    if unchecked:
+        data["unchecked"] = unchecked
     if whole:
         data["text"] = text
         if not reading["complete"]:
@@ -252,11 +278,15 @@ def search_photos(query: str, page: str = ""):
         # The results that matched by name or by their text lead the first page; what was read
         # from them comes along, so that one search answers what a document says.
         for item in items[:min(found.get("names", 0) + found.get("texts", 0), TEXT_RESULTS)]:
-            with contextlib.suppress(PhotoError):
+            try:
                 item.update(read_text(item["id"], whole=False))
+            except PhotoError:
+                # This extra read failed, not the search. It says nothing
+                # about whether the photo has text or what it says.
+                item["text_status"] = "本次未能读取这张照片的文字"
     data = {"query": query, "closest": found.get("closest", 0), "photos": items}
     if not found.get("semantic"):
-        data["note"] = "设备上的 AI 暂时不可用，只按名称与标签匹配。"
+        data["note"] = "本次未按画面相似度搜索，结果可能不全。"
     if found.get("next"):
         data["next"] = found["next"]
     return result(data)
@@ -320,6 +350,8 @@ def photo_details(photo_id: str):
 def similar_photos(photo_id: str, page: str = ""):
     try:
         page_of = photos(f"/assets/{urllib.parse.quote(photo_id, safe='')}/similar", cursor=page, limit="30")
+        if page_of.get("ready") is False:
+            return result({"photos": [], "note": "这张照片还没整理好，请稍后再找相似照片。"})
         return paged(page_of, libraries())
     except PhotoError as error:
         return failed(error)
@@ -328,18 +360,7 @@ def similar_photos(photo_id: str, page: str = ""):
 def photo_view(photo_id: str) -> bytes:
     """A photo's view from the photo service: a JPEG of at most 1600 pixels without the
     original's metadata (ADR 0024 decision 6)."""
-    conn = UnixHTTP(PHOTOS)
-    try:
-        conn.request("GET", f"/api/v1/photos/assets/{urllib.parse.quote(photo_id, safe='')}/view")
-        response = conn.getresponse()
-        raw = response.read()
-    except OSError:
-        raise PhotoError("相册暂时连不上，请稍后再试") from None
-    finally:
-        conn.close()
-    if response.status != 200:
-        raise refused(response.status, raw)
-    return raw
+    return photo_bytes(f"/assets/{urllib.parse.quote(photo_id, safe='')}/view")
 
 
 @server.tool(annotations=READ_ONLY, structured_output=False, description=(
