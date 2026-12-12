@@ -79,7 +79,9 @@ if ! "$radio_only"; then
     grep -qx "${binary%%:*}_sha256=$(sha256sum "$build/${binary#*:}" | cut -d ' ' -f 1)" "$build/.validated-build" ||
       { echo "build/${binary#*:} is not the one make check passed" >&2; exit 2; }
   done
-  (cd "$build/packages" && sha256sum --check --quiet --strict "$build/.system-tested" 2>/dev/null) ||
+  # shellcheck source=lib/system-test-receipt.sh
+  . "$repo/scripts/lib/system-test-receipt.sh"
+  verify_system_test_receipt "$build/packages" "$build/.system-tested" "${products[@]}" ||
     { echo "the system test has not passed with these packages: make system-test (build/.system-tested)" >&2; exit 2; }
 fi
 
