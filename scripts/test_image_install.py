@@ -206,6 +206,23 @@ if [[ $FAIL == size && ${!#} == */a-nas-product_2.raw ]]; then exit 44; fi
             self.assertEqual((product / name).read_bytes(), data)
         self.assertEqual((product / "a-nas-release_notes.txt").read_text(), "not a release")
 
+    def test_large_unconfirmed_filenames_are_not_compared_with_shell_integers(self):
+        last = 9223372036854775806
+        next_sequence = last + 1
+        self.marker.write_text(f"{last}\n")
+        product = self.updates / "product"
+        product.mkdir()
+        stale = (9223372036854775808, 18446744073709551616)
+        for sequence in (last, *stale):
+            (product / f"a-nas-release_{sequence}.json").write_text(f"release {sequence}\n")
+            (product / f"a-nas-product_{sequence}.raw").write_text(f"product {sequence}\n")
+        result = self.build(sequence=str(next_sequence))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_indexed_releases(last, next_sequence)
+        for sequence in stale:
+            self.assertFalse((product / f"a-nas-release_{sequence}.json").exists())
+            self.assertFalse((product / f"a-nas-product_{sequence}.raw").exists())
+
     def test_first_unsigned_retry_does_not_advertise_the_failed_release(self):
         self.marker.unlink()
         self.old.unlink()

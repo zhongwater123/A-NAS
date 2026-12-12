@@ -139,9 +139,9 @@ if [[ "${1:-}" != --inside ]]; then
   for file in "$updates"/product/a-nas-product_*.raw "$updates"/product/a-nas-release_*.json; do
     [[ ${file##*/} =~ ^a-nas-(product|release)_([1-9][0-9]*)[.](raw|json)$ ]] || continue
     generation=${BASH_REMATCH[2]}
-    # Compare decimal strings: names left in the directory need not fit in
-    # bash arithmetic, and leading zeroes are not builder-generated names.
-    if ((${#generation} > ${#last})) || { ((${#generation} == ${#last})) && [[ $generation > $last ]]; }; then
+    # Compare decimal strings: leftover names need not fit in bash arithmetic.
+    # The common prefix makes the equal-width comparison explicitly textual.
+    if ((${#generation} > ${#last})) || { ((${#generation} == ${#last})) && [[ "v$generation" > "v$last" ]]; }; then
       rm -f -- "$file"
     fi
   done
