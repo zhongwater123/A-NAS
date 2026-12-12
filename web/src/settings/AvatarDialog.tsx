@@ -1,42 +1,31 @@
 import { ArrowLeft, ImagePlus, X, ZoomIn, ZoomOut } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Cropper, { type Area } from "react-easy-crop";
 
 import type { User } from "../api.generated";
 import { uploadAvatar } from "../auth/api";
-import { ImageSources, loadImage } from "./ImageSources";
+import { ImageSources } from "./ImageSources";
 import { Banner, messageOf } from "./parts";
 import styles from "./settings.module.css";
+import { type PickedImage, useImageDraft } from "./useImageDraft";
 
 // AvatarDialog lets the user pick a picture from this computer, from their
 // NAS files or from the photo library, crop it to a circle and save it. The
 // page sends a 512 px square; the server turns it into the 256 px JPEG every
 // page loads, so the original never travels again.
 
-interface Picked {
-  url: string;
-  image: HTMLImageElement;
-  revoke?: () => void;
-}
-
 // The upload is the small cropped square.
 const croppedEdge = 512;
 
 export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (user: User) => void }) {
-  const [picked, setPicked] = useState<Picked>();
-  const [opening, setOpening] = useState(false);
+  const { picked, opening, error, setError, open, repick, discard } = useImageDraft();
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  // Opening another image and closing let the last one go.
-  const pickedRef = useRef<Picked>(undefined);
-  useLayoutEffect(() => {
-    pickedRef.current = picked;
-  });
-  useEffect(() => () => pickedRef.current?.revoke?.(), []);
 
   const close = useCallback(() => {
-    if (!saving) onClose();
-  }, [saving, onClose]);
+    if (saving) return;
+    discard();
+    onClose();
+  }, [saving, discard, onClose]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") close();
@@ -45,28 +34,6 @@ export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSave
     return () => window.removeEventListener("keydown", onKey);
   }, [close]);
 
-  // open loads the picture first, so a format the browser cannot show is
-  // reported here rather than as an empty cropper.
-  const open = useCallback(async (url: string, revoke?: () => void) => {
-    setOpening(true);
-    setError("");
-    try {
-      const image = await loadImage(url);
-      pickedRef.current?.revoke?.();
-      setPicked({ url, image, revoke });
-    } catch {
-      revoke?.();
-      setError("浏览器打不开这张图片。HEIC 等格式可以先放到 NAS 上，再从“NAS 文件”或“相册”里选择。");
-    } finally {
-      setOpening(false);
-    }
-  }, []);
-
-  const repick = () => {
-    picked?.revoke?.();
-    setPicked(undefined);
-    setError("");
-  };
   const save = async (pixels: Area) => {
     if (!picked) return;
     setSaving(true);
@@ -132,7 +99,7 @@ function CropStage({
   onCancel,
   onSave,
 }: {
-  picked: Picked;
+  picked: PickedImage;
   saving: boolean;
   onCancel: () => void;
   onSave: (pixels: Area) => void;
@@ -203,7 +170,7 @@ function CropStage({
 }
 
 // Preview draws the chosen square at one of the sizes avatars appear in.
-function Preview({ picked, area, size }: { picked: Picked; area?: Area; size: number }) {
+function Preview({ picked, area, size }: { picked: PickedImage; area?: Area; size: number }) {
   if (!area || area.width <= 0 || area.height <= 0)
     return <span className={styles.avdPreview} style={{ width: size, height: size }} />;
   const width = (size * 100) / area.width;

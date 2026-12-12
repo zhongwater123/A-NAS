@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSession } from "../api/client";
 import { session } from "../test/fixtures";
 import { type PersonalizationOptions, personalizationHandlers } from "../test/handlers/settings";
+import { holdImageDecodes } from "../test/heldImageDecodes";
 import { server } from "../test/server";
 import { PersonalizationSection } from "./PersonalizationSection";
 
@@ -132,6 +133,73 @@ describe("Settings → 个性化", () => {
     expect(screen.getByRole("img", { name: "当前桌面壁纸的预览" }).style.backgroundImage).toContain(
       "/api/v1/wallpaper/image?v=0123456789abcdef",
     );
+  });
+
+  it("keeps the newest pasted wallpaper preview and saves only that image", async () => {
+    const pictures = holdImageDecodes();
+    const sent = serve();
+    const user = userEvent.setup();
+    render(<PersonalizationSection />);
+    await user.click(await screen.findByRole("button", { name: "更换图片…" }));
+    const dialog = screen.getByRole("dialog", { name: "更换壁纸" });
+    await user.upload(within(dialog).getByLabelText("从本机选择图片"), pictures.file("older.png"));
+    pictures.paste("newer.png");
+
+    await pictures.complete("newer.png");
+    const preview = within(dialog).getByRole("img", { name: "新壁纸在桌面上的预览" });
+    expect(preview.style.backgroundImage).toContain("blob:newer.png");
+    await pictures.complete("older.png");
+    expect(preview.style.backgroundImage).toContain("blob:newer.png");
+    expect(pictures.revoke.mock.calls).toEqual([["blob:older.png"]]);
+    expect(sent.images).toHaveLength(0);
+
+    await user.click(within(dialog).getByRole("button", { name: "设为壁纸" }));
+    await screen.findByText("自定义图片");
+    expect(pictures.draw).toHaveBeenCalledWith(expect.objectContaining({ src: "blob:newer.png" }), 0, 0, 500, 400);
+    expect(sent.images).toEqual([{ type: "image/jpeg", csrf: signedIn.csrfToken, bytes: "jpeg" }]);
+    expect(pictures.revoke.mock.calls).toEqual([["blob:older.png"], ["blob:newer.png"]]);
+  });
+
+  it("keeps the latest wallpaper opening until it settles even when an older picture opens first", async () => {
+    const pictures = holdImageDecodes();
+    const sent = serve();
+    const user = userEvent.setup();
+    render(<PersonalizationSection />);
+    await user.click(await screen.findByRole("button", { name: "更换图片…" }));
+    const dialog = screen.getByRole("dialog", { name: "更换壁纸" });
+    await user.upload(within(dialog).getByLabelText("从本机选择图片"), pictures.file("older.png"));
+    pictures.paste("newer.png");
+
+    await pictures.complete("older.png");
+    expect(within(dialog).getByRole("status").textContent).toContain("正在打开图片");
+    expect(within(dialog).queryByRole("button", { name: "设为壁纸" })).toBeNull();
+    await pictures.complete("newer.png", false);
+    expect(within(dialog).queryByRole("status")).toBeNull();
+    expect(within(dialog).getByRole("alert").textContent).toContain("浏览器打不开这张图片");
+    expect(pictures.revoke.mock.calls).toEqual([["blob:older.png"], ["blob:newer.png"]]);
+    expect(sent.images).toHaveLength(0);
+  });
+
+  it("releases an unopened wallpaper draft on close without touching the next picker", async () => {
+    const pictures = holdImageDecodes();
+    const sent = serve();
+    const user = userEvent.setup();
+    render(<PersonalizationSection />);
+    const choose = await screen.findByRole("button", { name: "更换图片…" });
+    await user.click(choose);
+    const dialog = screen.getByRole("dialog", { name: "更换壁纸" });
+    await user.upload(within(dialog).getByLabelText("从本机选择图片"), pictures.file("closed.png"));
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "更换壁纸" })).toBeNull();
+    expect(pictures.revoke.mock.calls).toEqual([["blob:closed.png"]]);
+    await user.click(choose);
+    const reopened = screen.getByRole("dialog", { name: "更换壁纸" });
+    await pictures.complete("closed.png");
+    expect(within(reopened).queryByRole("img", { name: "新壁纸在桌面上的预览" })).toBeNull();
+    expect(within(reopened).queryByRole("alert")).toBeNull();
+    expect(pictures.revoke.mock.calls).toEqual([["blob:closed.png"]]);
+    expect(sent.images).toHaveLength(0);
   });
 
   it("asks before going back to the default wallpaper", async () => {
