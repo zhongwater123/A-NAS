@@ -59,7 +59,11 @@ if [[ "${1:-}" != --inside ]]; then
   mkdir -p "$4/$arch"
   updates=$(cd "$4/$arch" && pwd)
   gnupg=$(cd "$5" && pwd)
-  last=$(cat "$updates/index/sequence" 2>/dev/null || echo 0)
+  last=0
+  if [[ -e "$updates/index/sequence" ]]; then
+    last=$(cat "$updates/index/sequence")
+    [[ "$last" =~ ^[1-9][0-9]*$ ]] || { echo "invalid sequence in $updates/index/sequence" >&2; exit 2; }
+  fi
   ((sequence > last)) || { echo "$updates published image $last already: SEQUENCE $sequence must be above it" >&2; exit 2; }
   work=${WORK:-$repo_root/build/image-work}
   # shellcheck source=lib/content.sh
@@ -90,7 +94,8 @@ if [[ "${1:-}" != --inside ]]; then
     echo "${found[0]}"
   }
   inputs=$(mktemp -d)
-  trap 'rm -rf -- "$inputs"' EXIT
+  disk_stage='' index_stage=''
+  trap 'rm -rf -- "$inputs" "$disk_stage" "$index_stage"' EXIT
   mkdir -p "$inputs/base" "$inputs/product" "$inputs/content"
   # The base image: what the release needs from Debian and upstream.
   for package in a-nas-host a-nas-console a-nas-archive-keyring a-nas-docker-policy; do
@@ -107,9 +112,15 @@ if [[ "${1:-}" != --inside ]]; then
   done < <(content_roles "$repo_root")
   if [[ -n "${ANAS_IMAGE_EXTRA:-}" ]]; then cp -r "$ANAS_IMAGE_EXTRA" "$inputs/extra"; fi
 
+  # Keep the previous installer while the builder compresses this one and
+  # the host checks the update files. Stage on install/'s own file system.
+  mkdir -p "$updates/install"
+  disk_stage=$(mktemp -d "$updates/install/.disk.XXXXXX")
   image_builder_start "$work"
   image_builder_run -v "$repo_root:/src:ro" -v "$inputs:/inputs:ro" -v "$updates:/updates" -- \
-    bash /src/scripts/build-image.sh --inside "$version" "$sequence" "$(id -u):$(id -g)"
+    bash /src/scripts/build-image.sh --inside "$version" "$sequence" "$(id -u):$(id -g)" "${disk_stage##*/}"
+  disk=a-nas_$sequence.raw.zst
+  [[ -f "$disk_stage/$disk" && -s "$disk_stage/$disk" ]] || { echo "missing or empty installer: $disk" >&2; exit 1; }
 
   # The release file: which base, product and content this release is, each
   # file with its size and SHA-256. The device's update service checks it
@@ -125,10 +136,14 @@ if [[ "${1:-}" != --inside ]]; then
   done <"$updates/index/content"
   listed='{}'
   for name in "${files[@]}"; do
-    listed=$(jq -c --arg name "$name" --argjson size "$(stat -c %s "$updates/$name")" \
-      --arg sum "$(sha256sum "$updates/$name" | cut -d ' ' -f 1)" '. + {($name): {size: $size, sha256: $sum}}' <<<"$listed")
+    # jq's status alone would hide an error reading the file.
+    size=$(stat -c %s "$updates/$name")
+    sum=$(sha256sum "$updates/$name" | cut -d ' ' -f 1)
+    listed=$(jq -c --arg name "$name" --argjson size "$size" --arg sum "$sum" \
+      '. + {($name): {size: $size, sha256: $sum}}' <<<"$listed")
   done
-  jq -n --arg sequence "$sequence" --arg version "$version" --arg arch "$arch" --arg host "$(cat "$updates/index/host")" \
+  host=$(cat "$updates/index/host")
+  jq -n --arg sequence "$sequence" --arg version "$version" --arg arch "$arch" --arg host "$host" \
     --arg base "$base" --argjson content "$content" --argjson files "$listed" \
     '{sequence: $sequence, version: $version, architecture: $arch, hostId: $host, base: $base, content: $content, files: $files}' \
     >"$updates/product/a-nas-release_$sequence.json"
@@ -149,13 +164,25 @@ if [[ "${1:-}" != --inside ]]; then
   else
     bash "$repo_root/scripts/apt-repository.sh" sums "$gnupg" "${dirs[@]}"
   fi
-  echo "$sequence" >"$updates/index/sequence"
-  echo "image $sequence ($version): $(cat "$updates/index/summary")"
+
+  # The update signatures do not cover install/. Publish the complete disk
+  # before advancing the sequence; prune earlier disks only after both moves.
+  description=$(cat "$updates/index/summary")
+  index_stage=$(mktemp -d "$updates/index/.publish.XXXXXX")
+  echo "$sequence" >"$index_stage/sequence"
+  mv -fT -- "$disk_stage/$disk" "$updates/install/$disk"
+  mv -fT -- "$index_stage/sequence" "$updates/index/sequence"
+  for old in "$updates"/install/a-nas_*.raw.zst; do
+    [[ ${old##*/} =~ ^a-nas_([1-9][0-9]*)\.raw\.zst$ ]] || continue
+    ((BASH_REMATCH[1] < sequence)) || continue
+    rm -f -- "$old" || echo "image $sequence published; could not remove old installer $old" >&2
+  done
+  echo "image $sequence ($version): $description"
   exit 0
 fi
 
 # ---- inside the builder ----------------------------------------------------
-version=$2 sequence=$3 owner=$4
+version=$2 sequence=$3 owner=$4 disk_stage=$5
 W=/work
 U=/updates
 # The update files belong to the user who builds them, who signs and copies
@@ -317,7 +344,6 @@ else
     find "$U/os" -maxdepth 1 -name "a-nas_*.$kind" | sort -V | head -n -3 | xargs -r rm -f --
   done
 fi
-rm -f -- "$U"/install/a-nas_*.raw.zst
-zstd -q -T0 -3 "$out/a-nas_$sequence.raw" -o "$U/install/a-nas_$sequence.raw.zst"
+zstd -q -T0 -3 "$out/a-nas_$sequence.raw" -o "$U/install/$disk_stage/a-nas_$sequence.raw.zst"
 rm -rf -- "$out" "$first"
 printf '%s; ' "${summary[@]}" | sed 's/; $/\n/' >"$U/index/summary"

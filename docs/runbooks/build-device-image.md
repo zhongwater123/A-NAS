@@ -1,7 +1,7 @@
 # 构建与安装设备镜像
 
 状态：draft（2026-11-17 `make image-test` 在虚拟机中经更新服务更新；尚未写到真机）
-更新时间：2026-12-01
+更新时间：2026-12-12
 
 ## 目的
 
@@ -33,6 +33,7 @@
 ## 前提与风险
 
 - 开发机：能运行 `make release`；有 Docker 与 `/dev/kvm`；有约 40 GB 的空间放构建（WSL 上放在 WSL 自己的磁盘上，不放 Windows 盘：2026-12-01 构建目录在 D 盘的一次镜像测试，基础镜像的 `/usr` 读出损坏，同一提交在 WSL 的磁盘上构建通过；WSL 的磁盘删文件后不会变小，那次镜像测试让它多占了约 8.5 GB）。构建在特权容器中运行 Debian 13 的 mkosi（`scripts/image-builder.sh`）。
+- 给 `UPDATES/x86-64/install/` 留出同时存放新旧两份压缩整盘镜像的空间。压缩、生成发布清单或给更新目录签名失败时保留上一份整盘镜像；新镜像放好且发布序号写入后才清理旧镜像。更新目录不整体回滚，构建失败时不要分发其中的文件。
 - 签名密钥：同 `make release`，正式发布用存档密钥（[管理发布签名密钥](manage-release-key.md)），它的口令在构建开始前问一次；测试时 `ANAS_RELEASE_TEST_KEY=1`。
 - 设备：x86-64，UEFI 启动，Secure Boot 关闭（[决定记录](../decisions/2026-11-13-device-image-defaults.md)）；系统盘至少 32 GB，数据卷在另外的硬盘上。
 - **写系统盘会抹掉它上面的全部内容。** 只写确认过的那块盘；数据卷所在的硬盘不要接在写盘的机器上。
@@ -103,4 +104,4 @@
 - 研究：[设备镜像与 systemd-sysupdate 的验证](../research/sysupdate-image-verification.md)
 - 运行手册：[部署 A-NAS 软件包](deploy-a-nas-packages.md)、[管理发布签名密钥](manage-release-key.md)
 - 规格：[系统更新](../specs/system-update.md)
-- 代码：[镜像的 mkosi 配置](../../deploy/image/)、[`build-image.sh`](../../scripts/build-image.sh)、[构建容器](../../scripts/image-builder.sh)、[`image-test.sh`](../../scripts/image-test.sh)（[虚拟机部分](../../scripts/image-test-vm.sh)）、[`a-nas-check`](../../deploy/site/a-nas-check.sh)、[镜像设备的更新服务](../../internal/systemupdate/updater/image.go)
+- 代码：[镜像的 mkosi 配置](../../deploy/image/)、[`build-image.sh`](../../scripts/build-image.sh)、[整盘镜像发布测试](../../scripts/test_image_install.py)、[构建容器](../../scripts/image-builder.sh)、[`image-test.sh`](../../scripts/image-test.sh)（[虚拟机部分](../../scripts/image-test-vm.sh)）、[`a-nas-check`](../../deploy/site/a-nas-check.sh)、[镜像设备的更新服务](../../internal/systemupdate/updater/image.go)
