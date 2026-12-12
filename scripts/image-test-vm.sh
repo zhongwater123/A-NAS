@@ -85,8 +85,12 @@ restarted() {
   boot_until_up "$1"
 }
 power_cut() {
-  kill -9 "$vm"
-  wait "$vm" || true
+  local exit_status=0
+  # A failed strict signal cannot earn credit. Do not wait for a VM
+  # that may still be running; the timed-out reboot fallback is unchanged.
+  kill -9 "$vm" || { [[ "${1:-}" != confirmed ]] || return 1; }
+  wait "$vm" || exit_status=$?
+  [[ "${1:-}" != confirmed ]] || ((exit_status == 128 + 9))
 }
 # shellcheck disable=SC2016 # the guest expands these
 booted() { g '. /etc/os-release && echo "$IMAGE_VERSION"'; }
@@ -225,22 +229,56 @@ PY
 # the device's staging directory: each directory's signed SHA256SUMS and its
 # files, with their times, as rsync keeps them.
 push() {
-  local stage=$T/stage-$1 dir files try
-  g "rm -rf $STAGING && mkdir -p $STAGING"
+  local sequence=$1 stage=$T/stage-$1 path dir try listing os='' product=''
+  local -a listed files
+  if [[ ! -d "$stage/os" || ! -d "$stage/product" ]]; then
+    note "FAIL push $sequence: missing os or product stage directory"
+    return 1
+  fi
+  if [[ ! -f "$stage/files" ]] || ! listing=$(cat -- "$stage/files"); then
+    note "FAIL push $sequence: cannot read the staged file list"
+    return 1
+  fi
+  mapfile -t listed <<<"$listing"
+  for path in "${listed[@]}"; do
+    case "$path" in
+      os/?*) os=1 ;;
+      product/?*) product=1 ;;
+    esac
+  done
+  if [[ -z "$os" || -z "$product" ]]; then
+    note "FAIL push $sequence: os or product files missing from the stage list"
+    return 1
+  fi
+  if ! g "rm -rf $STAGING && mkdir -p $STAGING"; then
+    note "FAIL push $sequence: cannot prepare the guest staging directory"
+    return 1
+  fi
   for dir in "$stage"/*/; do
-    dir=$(basename "$dir")
-    mapfile -t files < <(grep "^$dir/" "$stage/files" | sed "s|^|$U/|")
+    dir=${dir%/}
+    dir=${dir##*/}
+    files=()
+    for path in "${listed[@]}"; do
+      if [[ "$path" == "$dir/"?* ]]; then files+=("$U/$path"); fi
+    done
     # Reading from a Windows drive may fail now and then: up to three tries.
     for try in 1 2 3; do
-      g "rm -rf $STAGING/$dir && mkdir -p $STAGING/$dir"
-      scp -q -p -i /small/ssh -P 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        "$stage/$dir"/SHA256SUMS "$stage/$dir"/SHA256SUMS.gpg "${files[@]}" "root@127.0.0.1:$STAGING/$dir/" && break
-      note "push ${stage##*-} $dir: try $try failed"
+      if g "rm -rf $STAGING/$dir && mkdir -p $STAGING/$dir" &&
+        scp -q -p -i /small/ssh -P 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          "$stage/$dir"/SHA256SUMS "$stage/$dir"/SHA256SUMS.gpg "${files[@]}" "root@127.0.0.1:$STAGING/$dir/"; then
+        continue 2
+      fi
+      note "push $sequence $dir: try $try failed"
     done
+    note "FAIL push $sequence $dir: transfer did not finish"
+    return 1
   done
   # On the disk before anything else happens: the test cuts the power
   # moments later.
-  g sync
+  if ! g sync; then
+    note "FAIL push $sequence: guest sync did not finish"
+    return 1
+  fi
 }
 # ask KIND [BY]: a request as the Host Agent leaves it in the update
 # service's state directory; the service takes it, and ask returns once the
@@ -321,7 +359,7 @@ steps=$(probe_table)
 steps=${steps%%:*}
 
 # --- 1002: a new product, without a restart, then back to the one before.
-push 1002
+push 1002 || exit 1
 esp_before=$(esp) extensions_before=$(extensions)
 ask check
 keep 1002-check
@@ -356,27 +394,45 @@ g rm /etc/a-nas-image-test-factory/removed-by-the-device
 # A check that already fails does not hold the new base back: a-nas-kiosk
 # gets a shell, which a-nas-check reports; the install records the baseline.
 g "sed -i 's|^\(a-nas-kiosk:.*:\)/usr/sbin/nologin\$|\1/bin/sh|' /etc/passwd"
-push 1003
+push 1003 || exit 1
 ask check
 check "a new base is offered, with a restart" test "$(state phase)/$(state image.restart)" = "ready/true"
 ask install >/dev/null 2>&1 &
-# The power goes while the base's /usr partition is written: systemd-sysupdate
-# has systemd-pull unpack it at the partition's offset. (pgrep -x cannot find
-# systemd-sysupdate itself: a process name keeps 15 characters. The brackets
-# keep the pattern from matching the shell that runs pgrep.)
-written=
+# Look for the base offset writer before trying the cut. This process
+# observation is not proof of byte progress or that the write is still active
+# when QEMU stops; leave no deliberate delay between observation and cut.
+writer_pid=
 for _ in $(seq 1 360); do
-  if g "pgrep -f 'systemd-pull raw .*-[-]offset'" >/dev/null 2>&1; then
-    written=1
+  if writer_pid=$(g "pgrep -f 'systemd-pull raw .*-[-]offset'"); then
+    if [[ ! "$writer_pid" =~ ^[1-9][0-9]*$ ]]; then
+      note "FAIL power-cut case: ambiguous base offset writer observation"
+      exit 1
+    fi
     break
+  else
+    probe_status=$?
+    if ((probe_status != 1)); then
+      note "FAIL power-cut case: base offset writer probe failed (status $probe_status)"
+      exit 1
+    fi
+    writer_pid=
   fi
   sleep 0.5
 done
-[[ -n "$written" ]] || note "the base's write was not seen; the power goes now"
-sleep 1
-power_cut
-boot_until_up 3
-check "a power cut while a base is written leaves the device on its version" test "$(booted)" = 1001
+if [[ -z "$writer_pid" ]]; then
+  note "FAIL power-cut case: did not observe the base offset writer"
+  exit 1
+fi
+if ! power_cut confirmed; then
+  note "FAIL power-cut case: VM termination was not confirmed"
+  exit 1
+fi
+note "cut after observing base offset writer PID $writer_pid; byte progress not measured"
+if ! boot_until_up 3; then
+  note "FAIL power-cut case: VM did not boot after the cut"
+  exit 1
+fi
+check "the device boots the prior base after a cut with the offset writer observed" test "$(booted)" = 1001
 if [[ -n "$account" ]]; then
   check "an account that a package script made comes back at the next boot ($account)" \
     test "$(g "id -u $account")" = "$account_id"
@@ -427,7 +483,7 @@ check "the base before still starts the gateway with the key" key_works back-bas
 
 # --- 1004: a base whose check fails, installed as in the install window: the
 # device restarts at once, and systemd-boot goes back after three tries.
-push 1004
+push 1004 || exit 1
 ask check
 check "1004 is offered" test "$(state phase)/$(state candidate)" = "ready/$first+next3"
 ask install automatic
