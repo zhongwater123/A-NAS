@@ -16,9 +16,12 @@ Run in ai/, with a Python that has NumPy and jsonschema; the MCP server needs th
 builds it in build/companion-mcp-sdk):
 
     python -m eval.videocut_plan_eval dry --cases <folder>/case-*.json
-    python -m eval.videocut_plan_eval run --cases <folder>/case-*.json --variants baseline staged --repeats 2 \
+    python -m eval.videocut_plan_eval run --cases <folder>/case-*.json --variants baseline two-messages --repeats 2 \
         --out <folder>/results --mcp-python ../build/companion-mcp-sdk/bin/python
     python -m eval.videocut_plan_eval report --out <folder>/results
+
+The command line reads the conversation's messages as stream-json on its input, one process a round: a variant
+that says the second step's rules in a message of their own sends it once the outline is accepted.
 
 dry calls no model: it prints what the model would read. run costs money: every round is a planning conversation
 with the model, capped by --budget. report reads the runs kept under --out and writes results.json and a table;
@@ -34,6 +37,7 @@ import itertools
 import json
 import math
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -96,23 +100,39 @@ CLI_KEPT = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BED
 
 @dataclass(frozen=True)
 class Variant:
-    """How the rules reach the model. entry is the prompt submitted, a template as the planner fills them
-    (videocut-planner.py). staged: the entry holds no step's rules, and each brief brings its own step's (rules),
-    cut from the product's template (rules_from), so that two variants differ in when the rules are read and not
-    in what they say."""
+    """How the rules reach the model. entry is the first message, a template as the planner fills them
+    (videocut-planner.py). A variant that hands the steps' rules out apart from the entry cuts them from the product's
+    template (rules_from), so that two variants differ in when the rules are read and not in what they say:
+
+    - staged: the entry holds no step's rules, and each brief brings its own step's (rules). The tool's result is
+      what Hermes marks as data, not instructions, so this is a comparison only, not a way the product may take.
+    - with second, a message's lead: the first message is the entry and the first step's rules; once the outline is
+      accepted, a second message in the same conversation brings second and the second step's rules. The briefs hold
+      data and schema alone, as the baseline's do."""
     name: str
     entry: Path
     rules_from: Path | None = None
+    second: Path | None = None
 
     @property
     def staged(self) -> bool:
-        return self.rules_from is not None
+        return self.rules_from is not None and self.second is None
+
+    def texts(self) -> list[str]:
+        """The variant's own texts, which a round's conditions name. A variant with no second message names two, as
+        the rounds kept before there was one do."""
+        said = [self.entry.read_text(encoding="utf-8"), self.rules_from.read_text(encoding="utf-8") if self.rules_from else ""]
+        return said + ([self.second.read_text(encoding="utf-8")] if self.second else [])
 
 
 VARIANTS = {v.name: v for v in (
     Variant("baseline", PROMPTS / "plan-v4.md"),
     Variant("staged", HERE / "videocut_plan_variants" / "staged.md", rules_from=PROMPTS / "plan-v4.md"),
+    Variant("two-messages", HERE / "videocut_plan_variants" / "two-messages.md", rules_from=PROMPTS / "plan-v4.md",
+            second=HERE / "videocut_plan_variants" / "two-messages-second.md"),
 )}
+# The second step's tools: called before the second message, they show a model that did not wait for its rules.
+SECOND_STEP = ("shots-brief", "shots")
 
 
 def step_rules(template: str) -> dict[str, str]:
@@ -173,7 +193,8 @@ def texts(value: object, path: tuple[str, ...]):
 
 class Round:
     """One planning round of a case as VideoCut's assistant socket answers it: a Venus film's one plan, the two
-    briefs, each step's first good answer kept, and three refusals in a row ending the round."""
+    briefs, each step's first good answer kept, and three refusals in a row ending the round. It also knows which of
+    the conversation's messages the model is answering (message), and so when a second one is due."""
 
     def __init__(self, case: dict, variant: Variant):
         self.case, self.variant = case, variant
@@ -190,6 +211,7 @@ class Round:
         self.answers: dict[str, dict] = {}    # by step: the answer kept
         self.calls: list[dict] = []           # every call in order: tool, status, reasons, the reply's size
         self.rejections, self.over = 0, False
+        self.message = 1
         self.began = time.perf_counter()
         self.lock = threading.Lock()
 
@@ -197,7 +219,17 @@ class Round:
         return string.Template(template).substitute(round_id=self.round_id, job_id=self.job, token=self.token, target=self.target)
 
     def prompt(self) -> str:
-        return self.fill(self.variant.entry.read_text(encoding="utf-8"))
+        """The first message: the entry, and the first step's rules after it when a second message brings the
+        second step's."""
+        entry = self.fill(self.variant.entry.read_text(encoding="utf-8"))
+        return f"{entry}\n\n{self.rules['outline']}" if self.variant.second else entry
+
+    def second(self) -> str | None:
+        """The second message, when the variant has one and it is due: the outline accepted, the round not over and
+        the shots not in yet (a model that did the second step without waiting has nothing left to be told)."""
+        if not self.variant.second or self.message != 1 or self.over or "outline" not in self.answers or "shots" in self.answers:
+            return None
+        return f"{self.fill(self.variant.second.read_text(encoding='utf-8'))}\n\n{self.rules['shots']}"
 
     def built(self, step: str) -> dict:
         """A step's brief as the compute Worker builds it for VideoCut, built once."""
@@ -220,7 +252,7 @@ class Round:
             return 404, {}
         with self.lock:
             status, answer = self.answer(tool, body)
-            call = {"at": round(time.perf_counter() - self.began, 1), "tool": tool,
+            call = {"at": round(time.perf_counter() - self.began, 1), "tool": tool, "message": self.message,
                     "status": answer.get("status") or ("brief" if status == 200 else status),
                     "reasons": answer.get("reasons") or []}
             if call["status"] == "brief":
@@ -361,7 +393,10 @@ def measure(case: dict, round_: Round) -> dict:
            "outlineRejected": sum(1 for c in round_.calls if c["tool"] == "outline" and c["status"] == "rejected"),
            "shotsRejected": sum(1 for c in round_.calls if c["tool"] == "shots" and c["status"] == "rejected"),
            "briefChars": sum(c["chars"] for c in round_.calls if c["status"] == "brief"),
-           "spilled": sum(1 for c in round_.calls if c.get("spilled"))}
+           "spilled": sum(1 for c in round_.calls if c.get("spilled")),
+           # Only a variant with a second message has a moment the second step could come too early.
+           "shotsEarly": sum(1 for c in round_.calls if c["tool"] in SECOND_STEP and c.get("message", 1) == 1)
+           if round_.variant.second else None}
     outline = round_.answers.get("outline")
     if outline:
         scenes = [scene for part in outline["parts"] for scene in part["scenes"]]
@@ -413,8 +448,7 @@ def shown(stream: list[dict]) -> list[int]:
 def fingerprint(case: dict, variant: Variant, model: str, effort: str) -> str:
     """The conditions a round was played under: the case, the variant's texts, the model and its effort. Rounds are
     averaged together only when they share it."""
-    texts = [variant.entry.read_text(encoding="utf-8"), variant.rules_from.read_text(encoding="utf-8") if variant.rules_from else ""]
-    said = json.dumps({"case": case, "texts": texts, "model": model, "effort": effort}, ensure_ascii=False, sort_keys=True)
+    said = json.dumps({"case": case, "texts": variant.texts(), "model": model, "effort": effort}, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(said.encode()).hexdigest()[:16]
 
 
@@ -441,49 +475,133 @@ def cli_env() -> dict[str, str]:
     return {**{key: value for key, value in os.environ.items() if not key.startswith("CLAUDE") or key in CLI_KEPT}, **CLI_ENV}
 
 
+def message(text: str) -> str:
+    """A user message as the command line reads it from stream-json input: one line, in the Agent SDK's shape."""
+    return json.dumps({"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None},
+                      ensure_ascii=False) + "\n"
+
+
+class Conversation:
+    """The command line in one process, its messages written to its input and its events read as they come. A turn
+    ends with its result event; the process ends once its input is closed. Past the deadline it is killed. Its
+    standard error goes to errors, a file the caller owns."""
+
+    def __init__(self, command: list[str], deadline: float, errors):
+        self.deadline, self.lines, self.out, self.errors = deadline, queue.Queue(), [], errors
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors,
+                                        text=True, encoding="utf-8", env=cli_env())
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        with self.process.stdout:
+            for line in self.process.stdout:
+                self.lines.put(line)
+        self.lines.put(None)
+
+    def _next(self) -> str | None:
+        """The next line out, or None once the process has closed its output. TimeoutError past the deadline."""
+        try:
+            return self.lines.get(timeout=max(0.0, self.deadline - time.perf_counter()))
+        except queue.Empty:
+            raise TimeoutError from None
+
+    def say(self, text: str) -> dict | None:
+        """Send a message and wait for its turn's result event: None when the process ended without one."""
+        try:
+            self.process.stdin.write(message(text))
+            self.process.stdin.flush()
+        except OSError:
+            return None
+        while (line := self._next()) is not None:
+            self.out.append(line)
+            if result := next((event for event in events(line) if event.get("type") == "result"), None):
+                return result
+        return None
+
+    def end(self):
+        """Close the input and let the process finish what it prints."""
+        with contextlib.suppress(OSError):
+            self.process.stdin.close()
+        while (line := self._next()) is not None:
+            self.out.append(line)
+        self.process.wait(timeout=max(1.0, self.deadline - time.perf_counter()))
+
+    def kill(self):
+        self.process.kill()
+        self.process.wait()
+        with contextlib.suppress(OSError):
+            self.process.stdin.close()
+
+    def stderr(self) -> str:
+        self.errors.seek(0)
+        return self.errors.read()
+
+
 def play(case: dict, variant: Variant, folder: Path, *, model: str, effort: str, mcp_python: str, binary: str,
          budget: float, timeout: float) -> dict:
     """One round with the Claude Code command line, which reads no settings and has the four planning tools alone.
-    Keeps the prompt, the conversation (transcript.jsonl), the answers and the record (run.json) in folder."""
+    Its messages go in as stream-json: the first, and a second one when the variant has it and it is due. Keeps the
+    messages (prompt.txt, second.txt), the conversation (transcript.jsonl), the answers and the record (run.json)
+    in folder."""
     round_ = Round(case, variant)
     folder.mkdir(parents=True, exist_ok=True)
     prompt = round_.prompt()
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
-    stream, error = [], ""
-    with serving(round_) as path:
+    stream, error, said = [], "", 1
+    with contextlib.ExitStack() as stack:
+        path = stack.enter_context(serving(round_))
         config = folder / "mcp.json"
         config.write_text(json.dumps({"mcpServers": {"videocut": {
             "command": mcp_python, "args": [server.__file__, path]}}}), encoding="utf-8")
         began = time.perf_counter()
+        errors = stack.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8"))
+        talk = Conversation(
+            [binary, "-p", "--model", model, "--effort", effort, "--input-format", "stream-json", "--output-format",
+             "stream-json", "--verbose", "--tools", "", "--setting-sources", "", "--mcp-config", str(config), "--strict-mcp-config",
+             "--allowedTools", ",".join(f"mcp__videocut__{tool}" for tool in TOOLS),
+             "--no-session-persistence", "--disable-slash-commands", "--system-prompt", SYSTEM,
+             # The budget is the process's, all its messages together.
+             "--max-budget-usd", str(budget)], began + timeout, errors)
         try:
-            ran = subprocess.run(
-                [binary, "-p", "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", "--tools", "",
-                 "--setting-sources", "", "--mcp-config", str(config), "--strict-mcp-config",
-                 "--allowedTools", ",".join(f"mcp__videocut__{tool}" for tool in TOOLS),
-                 "--no-session-persistence", "--disable-slash-commands", "--system-prompt", SYSTEM,
-                 "--max-budget-usd", str(budget)],
-                input=prompt, capture_output=True, text=True, timeout=timeout, check=False, env=cli_env())
-            (folder / "transcript.jsonl").write_text(ran.stdout, encoding="utf-8")
-            stream = events(ran.stdout)
-            if not any(event.get("type") == "result" for event in stream):
-                error = (ran.stderr or ran.stdout)[-500:]
-        except subprocess.TimeoutExpired:
+            first = talk.say(prompt)
+            # A first turn that failed (its budget spent, say) is not told more.
+            if first is not None and not first.get("is_error"):
+                with round_.lock:
+                    second = round_.second()
+                    if second is not None:
+                        round_.message = said = 2
+                if second is not None:
+                    (folder / "second.txt").write_text(second, encoding="utf-8")
+                    talk.say(second)
+            talk.end()
+        except (TimeoutError, subprocess.TimeoutExpired):
             error = f"no answer in {timeout:.0f} s"
+        finally:
+            if talk.process.poll() is None:
+                talk.kill()
         seconds = round(time.perf_counter() - began, 1)
-    cli = next((event for event in reversed(stream) if event.get("type") == "result"), {})
+        (folder / "transcript.jsonl").write_text("".join(talk.out), encoding="utf-8")
+        stream = events("".join(talk.out))
+        results = [event for event in stream if event.get("type") == "result"]
+        if not error and len(results) < said:
+            error = (talk.stderr() or "".join(talk.out))[-500:] or "the command line ended without a result"
+    cli = results[-1] if results else {}
     began_with = next((event for event in stream if event.get("subtype") == "init"), {})
-    usage = cli.get("usage") or {}
+    # Each result's usage is its own turn's; its cost is the whole process's so far.
+    usage = [event.get("usage") or {} for event in results]
+    failed_turn = next((event for event in results if event.get("is_error")), {})
     # A brief the model was not shown as long as it is was cut or changed on the way: the round does not count.
     cut = bool({call["chars"] for call in round_.calls if call["status"] == "brief"} - set(shown(stream)))
     record = {
         "case": case["name"], "variant": variant.name, "model": model, "effort": effort,
         "fingerprint": fingerprint(case, variant, model, effort), "cli": began_with.get("claude_code_version"), "promptChars": len(prompt),
-        "rulesChars": sum(len(text) for text in round_.rules.values()), **measure(case, round_),
+        "rulesChars": sum(len(text) for text in round_.rules.values()), "messages": said, **measure(case, round_),
         "silent": str(cli.get("result") or "").strip() == SILENT, "usd": cli.get("total_cost_usd"),
-        "input": sum(usage.get(key) or 0 for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
-        "output": usage.get("output_tokens"), "turns": cli.get("num_turns"), "seconds": seconds,
+        "input": sum(turn.get(key) or 0 for turn in usage for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
+        "output": sum(turn.get("output_tokens") or 0 for turn in usage) if usage else None,
+        "turns": sum(event.get("num_turns") or 0 for event in results) if results else None, "seconds": seconds,
         "error": error or ("a brief was cut before the model read it" if cut else "")
-        or (str(cli.get("result"))[:500] if cli.get("is_error") else ""),
+        or (str(failed_turn.get("result"))[:500] if failed_turn else ""),
         "calls": round_.calls, "film": film(case, round_)}
     (folder / "answers.json").write_text(json.dumps(round_.answers, ensure_ascii=False, indent=1), encoding="utf-8")
     (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -492,7 +610,7 @@ def play(case: dict, variant: Variant, folder: Path, *, model: str, effort: str,
 
 # The table's columns: the record's key and its heading.
 COLUMNS = (("completed", "完成"), ("outlineRejected", "大纲退回"), ("shotsRejected", "节拍退回"), ("toolCalls", "工具调用"),
-           ("spilled", "超上限的 brief"), ("shots", "镜头"), ("sameCardNext", "同卡片相邻"), ("sameVideoNext", "同录像相邻"), ("sameSizeNext", "同景别相邻"),
+           ("shotsEarly", "第二条消息前调第二步"), ("spilled", "超上限的 brief"), ("shots", "镜头"), ("sameCardNext", "同卡片相邻"), ("sameVideoNext", "同录像相邻"), ("sameSizeNext", "同景别相邻"),
            ("timeBack", "时间倒退"), ("placeReturns", "地点折返"), ("climaxFirstWide", "高潮首镜远/全景"),
            ("climaxNotWide", "高潮非远全景"), ("cardReuse", "卡片重复"), ("usd", "开销（美元）"), ("input", "输入 token"),
            ("output", "输出 token"), ("seconds", "耗时（秒）"))
@@ -553,7 +671,9 @@ def dry(cases: list[dict], variants: list[Variant]):
             round_ = Round(case, variant)
             entry = len(round_.prompt())
             first = read("brief", round_.brief("outline"))
-            rules = len(round_.rules.get("outline", ""))
+            # The rules the first brief brings: a staged variant's alone. A second message's variant says the first
+            # step's in its first message, which entry counts.
+            rules = len(round_.rules["outline"]) if variant.staged else 0
             print(f"| {case['name']} | {variant.name} | {len(case['cards'])} | {entry} | {first['chars']} | {rules} | "
                   f"{entry + first['chars']} | {'是' if first['spilled'] else '否'} |")
 

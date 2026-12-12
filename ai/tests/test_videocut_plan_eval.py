@@ -1,6 +1,7 @@
 """The planning prompt evaluation (ai/eval/videocut_plan_eval.py): its stand-in answers the planning tools as
-VideoCut does, the staged variant says the baseline's rules at another time, and a plan is counted from the
-answers kept. No model is called here.
+VideoCut does, the staged and two-messages variants say the baseline's rules at another time (two-messages in a
+second message of the same conversation, once the outline is accepted), and a plan is counted from the answers kept.
+No model is called here.
 
 The stand-in builds the product's briefs (NumPy) and checks answers with jsonschema: without them the tests skip,
 as they do on a Python that has the standard library alone. CI's has both (ai/requirements-dev.txt pins jsonschema,
@@ -13,6 +14,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -21,19 +23,23 @@ from tests.test_videocut_mcp import videocut_server
 
 DEPENDENCIES = all(importlib.util.find_spec(name) for name in ("numpy", "jsonschema"))
 
-# A stand-in for the Claude Code command line: it reads the round's names from the prompt, asks the stand-in for the
-# first brief and renders it as the evaluation's server would, and prints what claude -p --output-format stream-json
-# prints. SHOW says whether the model was shown the brief whole.
+# A stand-in for the Claude Code command line with stream-json input: for each message it reads, it prints an init
+# event naming the message, makes the calls TURNS lists for that message (by default the first brief alone) through
+# the stand-in, shows each result as the evaluation's server would, and prints a result event: its usage the turn's,
+# its cost the process's so far, as claude -p --input-format stream-json --output-format stream-json prints them.
+# A submission of shots without an answer lists every beat the last shots brief offers. SHOW says whether the model
+# was shown the first brief whole.
 COMMAND_LINE = """
 import http.client, json, os, pathlib, socket, sys
 
 args = sys.argv[1:]
+assert args[args.index("--input-format") + 1] == "stream-json"
 script, path = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["videocut"]["args"]
 sys.path.insert(0, str(pathlib.Path(script).resolve().parents[1]))
 from eval import videocut_plan_server as server
 
-prompt = sys.stdin.read()
-names = {"jobId": prompt.split("任务编号 ")[1].split("，")[0], "attemptToken": prompt.split("token 是 ")[1].split("（")[0]}
+TOOLS = {"brief": "videocut_brief", "outline": "videocut_submit_outline", "shots-brief": "videocut_shots_brief",
+         "shots": "videocut_submit_shots"}
 
 
 class Unix(http.client.HTTPConnection):
@@ -42,20 +48,46 @@ class Unix(http.client.HTTPConnection):
         self.sock.connect(path)
 
 
-conn = Unix("localhost")
-conn.request("POST", "/v1/tools/brief", json.dumps(names), {"Content-Type": "application/json"})
-brief = json.loads(conn.getresponse().read())
-whole = server.shown("videocut_brief", json.dumps(brief, ensure_ascii=False), brief)
-shown = whole if os.environ["SHOW"] == "whole" else whole[:100]
-for event in (
-    {"type": "system", "subtype": "init", "claude_code_version": "9.9.9", "effort": args[args.index("--effort") + 1],
-     "inherited": sorted(k for k in os.environ if k.startswith("CLAUDE")), "limit": os.environ.get("MAX_MCP_OUTPUT_TOKENS")},
-    {"type": "user", "message": {"content": [{"type": "tool_result", "content": [{"type": "text", "text": shown}]}]}},
-    {"type": "result", "is_error": False, "result": "[SILENT]", "total_cost_usd": 0.25, "num_turns": 3,
-     "usage": {"input_tokens": 10, "cache_creation_input_tokens": 200, "cache_read_input_tokens": 3000, "output_tokens": 40}},
-):
-    print(json.dumps(event))
-    print("not an event")
+def ask(route, body):
+    conn = Unix("localhost")
+    conn.request("POST", "/v1/tools/" + route, json.dumps(body), {"Content-Type": "application/json"})
+    return json.loads(conn.getresponse().read())
+
+
+def say(event):
+    print(json.dumps(event, ensure_ascii=False), flush=True)
+    print("not an event", flush=True)
+
+
+turns = json.loads(os.environ.get("TURNS") or '[[["brief"]]]')
+names, asked, cost = None, None, 0.0
+for n, line in enumerate(sys.stdin):
+    sent = json.loads(line)
+    assert sent["type"] == "user" and sent["message"]["role"] == "user", sent
+    text = sent["message"]["content"]
+    if names is None:
+        names = {"jobId": text.split("任务编号 ")[1].split("，")[0], "attemptToken": text.split("token 是 ")[1].split("（")[0]}
+    say({"type": "system", "subtype": "init", "claude_code_version": "9.9.9", "effort": args[args.index("--effort") + 1],
+         "inherited": sorted(k for k in os.environ if k.startswith("CLAUDE")), "limit": os.environ.get("MAX_MCP_OUTPUT_TOKENS"),
+         "message": text})
+    for route, *answer in turns[n] if n < len(turns) else []:
+        body = dict(names)
+        if route == "shots" and not answer:
+            answer = [{"unmet": [], "parts": {f"段落{part['part']}": {f"画面{picture['picture']}": {
+                "beats": [b["beat"] for c in picture["cards"] for b in c["beats"]], "shows": "画面", "link": "接上"}
+                for picture in part["pictures"]} for part in asked["data"]["parts"]}}]
+        if answer:
+            body["answer"] = answer[0]
+        said = ask(route, body)
+        if route.endswith("brief"):
+            asked = said
+        whole = server.shown(TOOLS[route], json.dumps(said, ensure_ascii=False), said)
+        shown = whole if os.environ["SHOW"] == "whole" or route != "brief" else whole[:100]
+        say({"type": "user", "message": {"content": [{"type": "tool_result", "content": [{"type": "text", "text": shown}]}]}})
+    cost += 0.25
+    failed = n == 0 and os.environ.get("FIRST") == "error"
+    say({"type": "result", "is_error": failed, "result": "Reached maximum budget" if failed else "[SILENT]", "total_cost_usd": cost, "num_turns": 3,
+         "usage": {"input_tokens": 10, "cache_creation_input_tokens": 200, "cache_read_input_tokens": 3000, "output_tokens": 40}})
 """
 
 
@@ -312,6 +344,96 @@ class PlanEvalTest(unittest.TestCase):
         self.assertEqual(self.call(staged, "shots-brief")["rules"], staged.fill(rules["shots"]))
         with self.assertRaises(ValueError):
             self.eval.step_rules("没有分步的提示词")
+
+    def test_the_two_messages_variant_says_each_steps_rules_in_its_own_message(self):
+        baseline, two = self.round("baseline"), self.round("two-messages")
+        rules = self.eval.step_rules(self.eval.VARIANTS["baseline"].entry.read_text(encoding="utf-8"))
+        # The first message is the entry and the first step's rules, word for word the baseline's; not the second's.
+        first = two.prompt()
+        self.assertTrue(first.endswith("\n\n" + two.fill(rules["outline"])), first[-200:])
+        self.assertIn(baseline.fill(rules["outline"]), baseline.prompt())
+        self.assertNotIn(rules["shots"].partition("\n")[0], first)
+        for word in (two.job, two.token, "videocut_brief", "videocut_submit_outline", "[SILENT]", "约 12 秒"):
+            self.assertIn(word, first)
+        self.assertNotIn("$", first)
+        # The briefs hold data and schema alone, as the baseline's do.
+        self.assertEqual(self.call(two, "brief"), self.call(baseline, "brief"))
+        self.assertIsNone(two.second())
+        self.call(two, "outline", answer=outline([["a-1"], ["b-1"], ["c-1"]]))
+        second = two.second()
+        self.assertTrue(second.endswith("\n\n" + two.fill(rules["shots"])), second[-200:])
+        self.assertIn("videocut_shots_brief", second)
+        self.assertNotIn("$", second)
+        self.assertNotIn(rules["outline"].partition("\n")[0], second)
+        self.assertEqual(list(self.call(two, "shots-brief")), ["data", "schema"])
+        # Said once; and a model that did the second step without waiting is told nothing more.
+        two.message = 2
+        self.assertIsNone(two.second())
+        early = self.round("two-messages")
+        self.call(early, "outline", answer=outline([["a-1"], ["b-1"], ["c-1"]]))
+        self.call(early, "shots", answer=shots(self.call(early, "shots-brief")))
+        self.assertIsNone(early.second())
+        self.assertEqual(self.eval.measure(early.case, early)["shotsEarly"], 2)
+        self.assertIsNone(self.eval.measure(baseline.case, baseline)["shotsEarly"])
+        # The variants kept before it are still the same conditions: a second message's text names its own.
+        self.assertEqual(len(self.eval.VARIANTS["staged"].texts()), 2)
+        self.assertEqual(len(self.eval.VARIANTS["two-messages"].texts()), 3)
+        self.assertFalse(self.eval.VARIANTS["two-messages"].staged)
+
+    def test_the_second_message_goes_in_once_the_outline_is_accepted(self):
+        picked = outline([["a-1"], ["b-1"], ["c-1"]])
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "claude"
+            binary.write_text(f"#!{sys.executable}\n{COMMAND_LINE}", encoding="utf-8")
+            binary.chmod(0o700)
+
+            def play(name, turns):
+                with mock.patch.dict(os.environ, {"SHOW": "whole", "TURNS": json.dumps(turns, ensure_ascii=False)}):
+                    record = self.eval.play(tiny_case(), self.eval.VARIANTS["two-messages"], Path(folder) / name, model="a-model",
+                                            effort="low", mcp_python=sys.executable, binary=str(binary), budget=1.0, timeout=60)
+                stream = self.eval.events((Path(folder) / name / "transcript.jsonl").read_text(encoding="utf-8"))
+                return record, [event["message"] for event in stream if event.get("subtype") == "init"]
+
+            record, heard = play("waits", [[["brief"], ["outline", picked]], [["shots-brief"], ["shots"]]])
+            second = (Path(folder) / "waits" / "second.txt").read_text(encoding="utf-8")
+            self.assertEqual(heard, [(Path(folder) / "waits" / "prompt.txt").read_text(encoding="utf-8"), second])
+            self.assertTrue(second.startswith("大纲已收下。"), second[:50])
+            # Usage is summed over the two turns; the cost is the process's, which the last result says.
+            self.assertEqual({key: record[key] for key in ("completed", "messages", "shotsEarly", "usd", "input", "output", "turns", "error")},
+                             {"completed": True, "messages": 2, "shotsEarly": 0, "usd": 0.5, "input": 6420, "output": 80,
+                              "turns": 6, "error": ""})
+            self.assertEqual([(call["tool"], call["message"]) for call in record["calls"]],
+                             [("brief", 1), ("outline", 1), ("shots-brief", 2), ("shots", 2)])
+            self.assertEqual(len(record["film"]), 6)
+            # A model that reads the second step's brief before it is told to is counted, and still told.
+            record, heard = play("early", [[["brief"], ["outline", picked], ["shots-brief"]], [["shots"]]])
+            self.assertEqual((record["completed"], record["messages"], record["shotsEarly"], len(heard)), (True, 2, 1, 2))
+            # An outline not accepted, a second step done without waiting, or a first turn that failed: no second message.
+            for name, turns in (("no-outline", [[["brief"]]]),
+                                ("did-all", [[["brief"], ["outline", picked], ["shots-brief"], ["shots"]]])):
+                record, heard = play(name, turns)
+                self.assertEqual((record["messages"], len(heard), record["error"]), (1, 1, ""), name)
+                self.assertFalse((Path(folder) / name / "second.txt").exists())
+            self.assertEqual((record["completed"], record["shotsEarly"]), (True, 2))
+            with mock.patch.dict(os.environ, {"FIRST": "error"}):
+                record, heard = play("spent", [[["brief"], ["outline", picked]], [["shots-brief"], ["shots"]]])
+            self.assertEqual((record["messages"], len(heard), record["error"]), (1, 1, "Reached maximum budget"))
+            # The report reads the calls' messages back.
+            kept = Path(folder) / "runs" / "tiny-two-messages-1"
+            kept.parent.mkdir()
+            (Path(folder) / "early").rename(kept)
+            self.assertEqual(self.eval.kept(Path(folder), [tiny_case()])[0]["shotsEarly"], 1)
+
+    def test_a_turn_that_does_not_end_is_cut_off(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "claude"
+            binary.write_text(f"#!{sys.executable}\nimport sys, time\nsys.stdin.readline()\ntime.sleep(30)\n", encoding="utf-8")
+            binary.chmod(0o700)
+            began = time.monotonic()
+            record = self.eval.play(tiny_case(), self.eval.VARIANTS["two-messages"], Path(folder) / "slow", model="a-model",
+                                    effort="low", mcp_python=sys.executable, binary=str(binary), budget=1.0, timeout=1)
+            self.assertLess(time.monotonic() - began, 10)
+            self.assertEqual((record["error"], record["messages"], record["usd"]), ("no answer in 1 s", 1, None))
 
     def test_a_plan_is_counted_from_its_answers(self):
         self.assertEqual(self.eval.returns(["湖", "山", "湖", "湖", "海", "山"]), 2)
