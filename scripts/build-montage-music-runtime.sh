@@ -122,10 +122,7 @@ if [[ ! -f "$tarball" ]]; then
   mv "$out/wheels.partial" "$out/$id.wheels"
   mv "$tarball.partial" "$tarball"
 fi
-write_runtime_manifest "$tarball" "$id" "$python" "$repo/build/montage-music-runtime.json" >/dev/null
 # The wheels this build compiled, by SHA-256: compiling again need not give
 # the same bytes, so the runtime's manifest records the ones it holds.
 wheels=$(cd "$out/$id.wheels" && sha256sum -- *.whl | jq -Rn '[inputs | split("  ") | {file: .[1], sha256: .[0]}]')
-jq --argjson wheels "$wheels" '. + {builtWheels: $wheels}' "$repo/build/montage-music-runtime.json" >"$repo/build/montage-music-runtime.json.partial"
-mv -f -- "$repo/build/montage-music-runtime.json.partial" "$repo/build/montage-music-runtime.json"
-cat "$repo/build/montage-music-runtime.json"
+write_runtime_manifest "$tarball" "$id" "$python" "$repo/build/montage-music-runtime.json" "$wheels"
