@@ -42,6 +42,7 @@ import type { useSelection } from "./selection";
 import { Timeline } from "./Timeline";
 import type { SearchBox } from "./Toolbar";
 import type { UploadItem, UploadTarget, useUploads } from "./uploads";
+import type { AlbumList } from "./useAlbumList";
 import type { PhotoActions } from "./usePhotoActions";
 import type { PlaceState } from "./usePlace";
 
@@ -59,7 +60,7 @@ interface Props extends Pick<SearchBox, "dragging" | "imageOver" | "imageDrop" |
   uploads: ReturnType<typeof useUploads>;
   selection: ReturnType<typeof useSelection>;
   refreshKey: number;
-  albumsKey: number;
+  albumList: AlbumList;
   topInset: number;
   ai?: PhotoAIStatus;
   recent: string[];
@@ -89,7 +90,7 @@ export function PlaceView({
   uploads,
   selection,
   refreshKey,
-  albumsKey,
+  albumList,
   topInset,
   ai,
   recent,
@@ -453,13 +454,11 @@ export function PlaceView({
     case "albums":
       return (
         <AlbumsView
-          libraryId={place.libraryId}
           readOnly={readOnlyPlace}
-          refreshKey={albumsKey}
+          view={albumList}
           topInset={topInset}
           onOpen={(album) => setPlace({ kind: "album", libraryId: place.libraryId, album })}
           onCreate={() => void newAlbum()}
-          onError={reportError}
         />
       );
   }
