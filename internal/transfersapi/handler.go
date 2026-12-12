@@ -183,6 +183,9 @@ func (h *handler) clear(w http.ResponseWriter, r *http.Request, user accounts.Us
 }
 
 func (h *handler) upload(w http.ResponseWriter, r *http.Request, _ accounts.User) {
+	if r.Method == http.MethodHead {
+		r = r.WithContext(context.WithValue(r.Context(), uploadReceiptKey{}, true))
+	}
 	h.uploads.ServeHTTP(w, r)
 }
 

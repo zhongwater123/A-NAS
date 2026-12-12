@@ -68,9 +68,22 @@ func (s uploadStore) GetUpload(ctx context.Context, id string) (tusd.Upload, err
 		return nil, tusd.ErrNotFound
 	}
 	if _, err := s.service.UploadStatus(ctx, user, id); err != nil {
-		return nil, tusd.ErrNotFound
+		return nil, s.lookupFailure(ctx, err)
 	}
 	return &upload{store: s, user: user, id: id}, nil
+}
+
+type uploadReceiptKey struct{}
+
+// HEAD tells the client whether to keep the same upload or start over. Only
+// a confirmed missing receipt should make it start over. tusd passes the
+// request context to both lookup calls; other methods keep their old errors.
+func (s uploadStore) lookupFailure(ctx context.Context, err error) error {
+	receipt, _ := ctx.Value(uploadReceiptKey{}).(bool)
+	if receipt && !errors.Is(err, transfers.ErrNotFound) {
+		return s.failure(ctx, err)
+	}
+	return tusd.ErrNotFound
 }
 
 func (s uploadStore) AsTerminatableUpload(value tusd.Upload) tusd.TerminatableUpload {
@@ -88,7 +101,7 @@ type upload struct {
 func (u *upload) GetInfo(ctx context.Context) (tusd.FileInfo, error) {
 	t, err := u.store.service.UploadStatus(ctx, u.user, u.id)
 	if err != nil {
-		return tusd.FileInfo{}, tusd.ErrNotFound
+		return tusd.FileInfo{}, u.store.lookupFailure(ctx, err)
 	}
 	offset := t.TransferredBytes
 	if t.State == transfers.StateCompleted {

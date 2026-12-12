@@ -13154,6 +13154,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The upload receipt could not be read; retry with the same upload ID */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     appendUpload: {
