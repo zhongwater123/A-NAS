@@ -5,8 +5,10 @@
 填完后一个画面的几个槽按拍摄先后排（in_shooting_order）。拼接过的素材（Footage.parts），一个镜头不跨过拼接点。
 """
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from operator import itemgetter
 
 import numpy as np
 
@@ -69,6 +71,40 @@ def in_shooting_order(pieces: list[dict], slots: list, fps: int, rank: Callable[
     return [x for n in order for x in groups[n]]
 
 
+def _window_lookup(rows: list) -> Callable[[dict], list[int]]:
+    """本轮填槽只索引一次。相册的窗口按视频成组，起止都不递减；保留原行序，向量求均值的顺序不变。"""
+    def scan(card):
+        return [i for i, (v, a, b) in enumerate(rows) if v == card["video"] and a < card["end"] and b > card["start"]]
+
+    bounds = {}
+    for i, (video, a, b) in enumerate(rows):
+        if not isinstance(video, str):
+            return scan
+        first, stop = bounds.get(video, (i, i))
+        if stop != i or (first < i and not (rows[i - 1][1] <= a and rows[i - 1][2] <= b)):
+            # 同一视频的窗口散在不同组或乱序时仍按原条件逐行找，不重新排序。
+            return scan
+        bounds[video] = first, i + 1
+
+    def lookup(card):
+        if not rows or not isinstance(card["video"], str):
+            return scan(card)
+        first, stop = bounds.get(card["video"], (0, 0))
+        if first == stop:
+            return []
+        # 只碰到卡片边界的窗口不算相交。先排除起点不早于卡片终点的，再跳过终点不晚于卡片起点的。
+        stop = bisect_left(rows, card["end"], first, stop, key=itemgetter(1))
+        if first == stop:
+            return []
+        # bisect_right 把 b > start 反过来比。非数值仍走原比较，保留 Worker 拒绝输入的错误信息。
+        if not isinstance(card["start"], (int, float)):
+            return scan(card)
+        first = bisect_right(rows, card["start"], first, stop, key=itemgetter(2))
+        return list(range(first, stop))
+
+    return lookup
+
+
 def fill(m: dict, planned: dict, picked: dict, footage: Footage, held: Held, *, fps: int, labels: dict | None = None,
          pins: list[dict] | None = None) -> tuple[list[dict], list[tuple]]:
     """(clips, short)：成片的镜头和没填满的槽。planned：shots-*.json；picked：第一步的回答。
@@ -80,6 +116,7 @@ def fill(m: dict, planned: dict, picked: dict, footage: Footage, held: Held, *, 
     labels = labels or {}
     cards, catalog, ix, joined = footage.cards, footage.catalog, footage.index, footage.parts
     seen_as = {}
+    window_rows = _window_lookup(ix.rows)
 
     def source(cid):
         """连续镜头按原片数：拼接文件按卡片所在的那条原片（一个拼接文件能长达几个小时）。"""
@@ -91,7 +128,7 @@ def fill(m: dict, planned: dict, picked: dict, footage: Footage, held: Held, *, 
         """卡片的平均画面：它覆盖的索引窗口的向量平均。"""
         if cid not in seen_as:
             c = cards[cid]
-            rows = [i for i, (v, a, b) in enumerate(ix.rows) if v == c["video"] and a < c["end"] and b > c["start"]]
+            rows = window_rows(c)
             v = ix.frames[rows].mean(axis=0)
             seen_as[cid] = v / np.linalg.norm(v)
         return seen_as[cid]
