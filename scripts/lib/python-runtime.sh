@@ -37,13 +37,45 @@ image_python() {
   docker run --rm "$1" python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])'
 }
 
-# write_runtime_manifest TARBALL ID PYTHON MANIFEST: the manifest the installer
-# checks the tarball against, printed as well.
-write_runtime_manifest() {
-  local tarball=$1 id=$2 python=$3 manifest=$4 sha
-  read -r sha _ < <(sha256sum "$tarball")
-  jq -cn --arg id "$id" --arg python "$python" --arg file "$(basename "$tarball")" \
-    --argjson sizeBytes "$(stat -c %s "$tarball")" --arg sha256 "$sha" \
-    '{$id, $python, $file, $sizeBytes, $sha256}' > "$manifest"
-  cat "$manifest"
-}
+# write_runtime_manifest TARBALL ID PYTHON MANIFEST [WHEELS_JSON]:
+# publish build evidence only after its metadata and JSON are complete.
+# Keep the temporary directory and its cleanup trap local to this call.
+write_runtime_manifest() (
+  local tarball=$1 id=$2 python=$3 manifest=$4 checksum sha size json directory staged
+  local filter='{$id, $python, $file, $sizeBytes, $sha256}' jq_args=(-cn)
+  if (( $# == 5 )); then
+    jq_args=(-n --argjson wheels "$5")
+    filter+=' + {builtWheels: $wheels}'
+  fi
+
+  checksum=$(sha256sum <"$tarball") || exit
+  sha=${checksum%% *}
+  if [[ ! $sha =~ ^[0-9a-f]{64}$ ]]; then
+    echo "invalid SHA-256 for $tarball" >&2
+    exit 1
+  fi
+  size=$(stat -c %s -- "$tarball") || exit
+  if [[ ! $size =~ ^[0-9]+$ ]]; then
+    echo "invalid size for $tarball" >&2
+    exit 1
+  fi
+  json=$(jq "${jq_args[@]}" --arg id "$id" --arg python "$python" --arg file "${tarball##*/}" \
+    --argjson sizeBytes "$size" --arg sha256 "$sha" "$filter") || exit
+
+  directory=$(dirname -- "$manifest") || exit
+  staged=$(mktemp -d -- "$directory/.runtime-manifest.XXXXXX") || exit
+  trap 'rm -rf -- "$staged"' EXIT
+  printf '%s\n' "$json" >"$staged/manifest.json" || exit
+  # The AI and Search builders previously rewrote an existing file in place;
+  # preserve its mode, including a more restrictive umask from an earlier run.
+  # Montage already used a replacement created with the current umask.
+  if [[ $# == 4 && -f $manifest ]]; then
+    if [[ ! -w $manifest ]]; then
+      echo "runtime manifest is not writable: $manifest" >&2
+      exit 1
+    fi
+    chmod --reference="$manifest" -- "$staged/manifest.json" || exit
+  fi
+  mv -fT -- "$staged/manifest.json" "$manifest" || exit
+  printf '%s\n' "$json"
+)
