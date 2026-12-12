@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -140,6 +141,41 @@ class RestoreWorkspaceTest(unittest.TestCase):
                     stage.rmdir()
         self.assert_untouched()
 
+    def test_prepare_stages_the_same_archive_it_checked_for_space(self):
+        # A second valid backup is moved into the date's pathname between the
+        # size check and staging. Only the originally opened backup fits.
+        replacement_db = self.scratch / "replacement.db"
+        database(replacement_db, 1)
+        with sqlite3.connect(replacement_db) as db:
+            db.execute("CREATE TABLE extra(contents BLOB)")
+            db.execute("INSERT INTO extra VALUES (zeroblob(65536))")
+        db.close()
+        replacement = self.scratch / "replacement.db.gz"
+        replacement_bytes = replacement_db.read_bytes()
+        self.assertGreater(len(replacement_bytes), len(self.backup))
+        replacement.write_bytes(gzip.compress(replacement_bytes))
+        df = self.bin / "df"
+        df.write_text('#!/bin/sh\nmv -- "$REPLACEMENT" "$ARCHIVE" || exit\necho "1B-blocks Avail"\necho "$VOLUME"\n')
+
+        with SCRIPT.open(encoding="utf-8") as script:
+            ran = subprocess.run(
+                ["/bin/bash", "--noprofile", "--norc", "-s", "--", "prepare", DAY],
+                stdin=script, text=True, capture_output=True, check=False, timeout=10,
+                env={
+                    "PATH": f"{self.bin}:/usr/bin:/bin",
+                    "LC_ALL": "C",
+                    "ANAS_WORKSPACE_ROOT": str(self.root),
+                    "SERVICE_STATE": "active",
+                    "REPLACEMENT": str(replacement),
+                    "ARCHIVE": str(self.archive),
+                    "VOLUME": f"{100 << 30} {(10 << 30) + len(self.backup)}",
+                },
+            )
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(gzip.decompress(self.archive.read_bytes()), replacement_bytes)
+        self.assertEqual((Path(ran.stdout.strip()) / "workspace.db").read_bytes(), self.backup)
+        self.assertEqual(self.live.read_bytes(), b"running database")
+
     def test_switch_and_rollback_need_the_service_stopped(self):
         stage = self.prepare()
         for command in ("switch", "rollback"):
@@ -172,6 +208,29 @@ class RestoreWorkspaceTest(unittest.TestCase):
         self.assertEqual((stage / "restored" / "workspace.db-shm").read_bytes(), b"restored shm")
         self.assertEqual(self.run_script("rollback", str(stage)).returncode, 1)
 
+    def test_rollback_refuses_when_the_restore_replaced_no_primary_database(self):
+        self.live.unlink()
+        wal = self.root / "workspace.db-wal"
+        wal.write_bytes(b"old wal without a primary database")
+        stage = self.prepare()
+
+        switched = self.run_script("switch", str(stage))
+        self.assertEqual(switched.returncode, 0, switched.stderr)
+        self.assertEqual(self.live.read_bytes(), self.backup)
+        self.assertFalse(wal.exists())
+        original = stage / "original"
+        self.assertFalse((original / "workspace.db").exists())
+        self.assertEqual((original / "workspace.db-wal").read_bytes(), b"old wal without a primary database")
+
+        wal.write_bytes(b"wal of the restored database")
+        rolled = self.run_script("rollback", str(stage))
+        self.assertEqual(rolled.returncode, 1, rolled.stderr)
+        self.assertIn("holds no original workspace.db to roll back to", rolled.stderr)
+        self.assertEqual(self.live.read_bytes(), self.backup)
+        self.assertEqual(wal.read_bytes(), b"wal of the restored database")
+        self.assertEqual((original / "workspace.db-wal").read_bytes(), b"old wal without a primary database")
+        self.assertFalse((stage / "restored").exists())
+
     @unittest.skipIf(os.geteuid() == 0, "root moves files out of a folder it may not write")
     def test_a_move_that_fails_puts_the_files_back(self):
         stage = self.prepare()
@@ -200,6 +259,62 @@ class RestoreWorkspaceTest(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual(self.live.read_bytes(), self.backup)
         self.assertEqual(sorted(path.name for path in (stage / "original").iterdir()), ["workspace.db", "workspace.db-wal"])
+
+    def test_switch_and_rollback_cannot_move_the_other_half_of_a_live_database(self):
+        first, second = self.prepare(), self.prepare()
+        wal = self.root / "workspace.db-wal"
+        wal.write_bytes(b"live journal")
+        ready, release = self.scratch / "moved-db", self.scratch / "resume"
+        real_mv = shutil.which("mv")
+        wrapper = self.bin / "mv"
+        wrapper.write_text(
+            '#!/bin/sh\n'
+            'if [ "$3" = workspace.db ] && [ "$4" = "$SWAP_FIRST/original/workspace.db" ]; then\n'
+            f'  "{real_mv}" "$@" || exit\n'
+            '  : >"$SWAP_READY"\n'
+            '  until [ -e "$SWAP_RELEASE" ]; do sleep 0.01; done\n'
+            'else\n'
+            f'  exec "{real_mv}" "$@"\n'
+            'fi\n'
+        )
+        wrapper.chmod(0o755)
+        env = {**self.environment, "SWAP_FIRST": str(first), "SWAP_READY": str(ready), "SWAP_RELEASE": str(release)}
+        with subprocess.Popen(
+            ["bash", str(SCRIPT), "switch", str(first)],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as running:
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.exists() and running.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists(), "the first switch did not reach the synthetic rename barrier")
+                # Try another stage's switch while workspace.db has moved and its
+                # WAL has not. Try rolling back the first stage at that same point.
+                results = [
+                    subprocess.run(
+                        ["bash", str(SCRIPT), command, str(stage)],
+                        env=self.environment, capture_output=True, text=True, check=False, timeout=10,
+                    )
+                    for command, stage in (("switch", second), ("rollback", first))
+                ]
+            finally:
+                release.touch()
+            stdout, stderr = running.communicate(timeout=10)
+        self.assertEqual(running.returncode, 0, stderr)
+        self.assertIn("switched", stdout)
+        for result in results:
+            self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+            self.assertIn("another workspace restore is already switching or rolling back", result.stderr)
+        self.assertEqual(self.live.read_bytes(), self.backup)
+        self.assertFalse(wal.exists())
+        self.assertEqual((first / "original" / "workspace.db").read_bytes(), b"running database")
+        self.assertEqual((first / "original" / "workspace.db-wal").read_bytes(), b"live journal")
+        self.assertFalse((first / "restored").exists())
+        self.assertEqual((second / "workspace.db").read_bytes(), self.backup)
+        self.assertFalse((second / "original").exists())
+        self.assertEqual(self.run_script("rollback", str(first)).returncode, 0)
+        self.assertEqual(self.live.read_bytes(), b"running database")
+        self.assertEqual(wal.read_bytes(), b"live journal")
 
     def test_switch_takes_only_a_folder_prepare_made(self):
         stage = self.prepare()

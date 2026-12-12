@@ -38,7 +38,7 @@ die() {
 # prepare DAY: see above. stage is global: the EXIT trap that removes a
 # failed copy runs after the function's locals are gone.
 prepare() {
-  local day=$1 archive size total available reserve
+  local day=$1 archive archive_fd opened size total available reserve
   [[ $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "DAY is YYYY-MM-DD, not $day"
   archive=backups/workspace-$day.db.gz
   [[ -f $archive ]] || die "there is no $archive; the backups are: $(cd backups && echo workspace-*.db.gz)"
@@ -46,8 +46,11 @@ prepare() {
   # The lowest best-effort level, not idle, which BFQ starves while the disks
   # stay busy.
   ionice -c 2 -n 7 -p $$ || true
-  # Reading the archive through also checks it before anything is written.
-  size=$(gzip -dc -- "$archive" | wc -c)
+  # Reading the archive through checks it before anything is written. Keep
+  # the opened file for both passes, even if its pathname is replaced.
+  exec {archive_fd}<"$archive"
+  opened=/proc/self/fd/$archive_fd
+  size=$(gzip -dc <"$opened" | wc -c)
   read -r total available < <(df -B1 --output=size,avail -- . | tail -n 1)
   reserve=$((total / 20 > 10 << 30 ? total / 20 : 10 << 30))
   ((size < available && available - size >= reserve)) ||
@@ -56,7 +59,9 @@ prepare() {
   stage=$(mktemp -d "$root/restore-XXXXXXXX")
   trap 'rm -f -- "$stage/workspace.db"; rmdir -- "$stage"' EXIT
   trap 'exit 1' HUP INT TERM
-  gzip -dc -- "$archive" >"$stage/workspace.db"
+  # Open the pinned file again at offset zero without resolving its old name.
+  gzip -dc <"$opened" >"$stage/workspace.db"
+  exec {archive_fd}<&-
   # The service opens the copy as sqlitedb.Migrate does: version 0 never
   # comes from it, a version up to schema_steps goes forward, and a newer one
   # goes back only with the reverse steps the newer build stored. The tables
@@ -94,6 +99,15 @@ PY
 # the service is stopped, since it holds the database open while it runs.
 staged() {
   local state
+  # Lock the workspace directory inode, not a particular prepared stage.
+  # The open descriptor stays in the shell through the swap and any undo.
+  exec {restore_lock_fd}<. || die "could not open $root for restore locking"
+  flock -n -E 75 "$restore_lock_fd" || {
+    if [[ $? == 75 ]]; then
+      die "another workspace restore is already switching or rolling back"
+    fi
+    die "could not lock $root for a switch or rollback"
+  }
   stage=$(cd -P -- "$1" 2>/dev/null && pwd) && [[ ! -L ${1%/} && ${stage%/*} == "$(pwd -P)" && ${stage##*/} == restore-* ]] ||
     die "$1 is not a folder prepare made in $root"
   state=$(systemctl is-active anas-workspace.service) || true
@@ -144,6 +158,8 @@ case "${1:-} $#" in
   "rollback 2")
     staged "$2"
     [[ -d $stage/original ]] || die "$stage was never switched"
+    [[ -f $stage/original/workspace.db ]] ||
+      die "$stage/original holds no original workspace.db to roll back to; the database in place was not changed"
     swap "$stage/restored" "$stage/original"
     echo "rolled back; the restored files are in $stage/restored"
     ;;

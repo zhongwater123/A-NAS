@@ -16,6 +16,7 @@
 - 空间：恢复出的库和换下的原库各占一份数据库的大小，直到最后删掉第 1 步的目录。脚本准备候选库前核对数据卷，留出每个写入方都留的保留空间（5%，至少 10 GiB）。
 - 风险：备份之后保存的版本、上传的页面与改的名字全部丢失；恢复期间共享工作区不可用（`503 workspace_unavailable`），成员的 agent 调用同样失败。
 - 停止条件：`a-nas-check` 报数据卷不在、只读或不是预期的那块；第 1 步失败；停服务后状态既非 `inactive` 也非 `failed`（服务还开着数据库时移走它，会丢掉正在写的内容）。
+- 并行恢复：同一个工作区的切换或回滚正在执行时，另一条切换或回滚命令会直接报错，不移动文件。收到该错误时不要启动服务；先等正在执行的命令结束，再按它的输出核对数据库与回滚目录。这个锁不替代停服务检查，也不约束本脚本以外的写入。
 
 ## 步骤
 
@@ -32,7 +33,7 @@
    printf '%s  /root/restore-workspace.sh\n' '<开发者给出的 SHA-256>' | sha256sum --check - &&
      runuser -u a-nas-workspace -- bash -s -- prepare 2026-11-26 < /root/restore-workspace.sh 2>&1 | tee -a /tmp/a-nas-restore-workspace.log
    ```
-   - 预期：`sha256sum` 输出 `OK`，哈希不符时脚本不运行；脚本解压备份，检查数据库完整性、页面表，以及服务能否打开它的结构版本（太旧或更新却没留下退回步骤的都拒绝），最后一行输出 `/srv/a-nas/data/workspace/restore-…`，下面写作 `<目录>`。
+   - 预期：`sha256sum` 输出 `OK`，哈希不符时脚本不运行；脚本解压备份，检查数据库完整性、页面表，以及服务能否打开它的结构版本（太旧或更新却没留下退回步骤的都拒绝），最后一行输出 `/srv/a-nas/data/workspace/restore-…`，下面写作 `<目录>`。 测量空间和解压使用同一份已打开的归档，不会读成同名的新副本。
    - 完成标准：记下 `<目录>`。失败时脚本不留下任何文件，服务照常：按它的输出换一天的备份或腾出空间，不做下一步。
 
 2. 停服务。
@@ -66,11 +67,12 @@
 
 ## 回滚或恢复
 
-- 结果不对：按第 2 步停服务，再换回原库，然后按第 4 步启动并验证。
+- 结果不对，且 `<目录>/original/workspace.db` 仍在：按第 2 步停服务，再换回原库，然后按第 4 步启动并验证。
   ```sh
   runuser -u a-nas-workspace -- bash -s -- rollback <目录> < /root/restore-workspace.sh 2>&1 | tee -a /tmp/a-nas-restore-workspace.log
   ```
   预期 `rolled back; the restored files are in <目录>/restored`。
+- 如果换上备份前 `workspace.db` 已缺失，就没有原库可换回。`rollback` 会拒绝，不移动当前数据库或它的 `-wal`、`-shm`；若结果不对，保留当前文件并核对其他备份。
 - 确认恢复无误、不再需要换回时，删掉 `<目录>`，它和原数据库一样大：`runuser -u a-nas-workspace -- rm -r -- <目录>`。
 
 ## 关联
