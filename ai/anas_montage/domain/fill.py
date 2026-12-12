@@ -5,6 +5,7 @@
 填完后一个画面的几个槽按拍摄先后排（in_shooting_order）。拼接过的素材（Footage.parts），一个镜头不跨过拼接点。
 """
 
+import math
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -50,6 +51,15 @@ class Footage:
     source: Callable[[str], str]
     turned: set
     parts: dict = field(default_factory=dict)
+
+
+def _source_frames(start: float, end: float, fps: int) -> int:
+    frames = (end - start) * fps
+    # Subtracting seek positions can lose precision before we count frames.
+    # Only allow for endpoint representation and multiplication roundoff;
+    # an actually incomplete frame must still round down.
+    error = (math.ulp(start) + math.ulp(end)) * fps + math.ulp(frames)
+    return max(0, math.floor(frames + error))
 
 
 def in_shooting_order(pieces: list[dict], slots: list, fps: int, rank: Callable[[str], int]) -> list[dict]:
@@ -201,14 +211,15 @@ def fill(m: dict, planned: dict, picked: dict, footage: Footage, held: Held, *, 
             start = max(lo, seen - need / fps / 3)
             start = max([start] + [y for v, _x, y in taken if v == cid and y <= seen + 0.01])
             room = min([hi] + [x for v, x, _y in taken if v == cid and x > start])
-            frames = min(need, int((room - start) * fps))
+            frames = min(need, _source_frames(start, room, fps))
             slow = 1.0
             if frames < need and first:      # 一个节拍填整个槽：在卡片里往前挪
                 earliest = max([lo] + [y for v, _x, y in taken if v == cid and y <= start + 0.01])
-                if room - earliest >= need / fps:
-                    start, frames = room - need / fps, need
+                available = _source_frames(earliest, room, fps)
+                if available >= need:
+                    start, frames = max(earliest, room - need / fps), need
                 else:
-                    start, frames = earliest, min(need, int((room - earliest) * fps))
+                    start, frames = earliest, available
             shown = frames
             if may_slow and first and 0 < frames < need:
                 # 结尾自己的节拍不够最后一个槽：放慢拉长，不接邻居。
@@ -222,7 +233,7 @@ def fill(m: dict, planned: dict, picked: dict, footage: Footage, held: Held, *, 
                 slow = shown / frames
             if shown < min(need, least):
                 continue
-            end = start + frames / fps
+            end = min(room, start + frames / fps)
             clips.append({"card": cid, "beats": [int(j)], "start": start, "end": end, "video": c["video"],
                           "key": c["times"][int(j) - 1], "part": about["part"], "partName": about["partName"],
                           "picture": about["picture"], "level": about["level"], "slot": [a, b], "query": about["query"],
