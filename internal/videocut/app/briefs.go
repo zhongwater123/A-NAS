@@ -28,12 +28,15 @@ const (
 )
 
 // Limits of an answer's text (docs/architecture/videocut-center.md, 校验).
-// The prompt (plan-v2.md) says the same: 120 characters a field, 1,500 in
-// all of an outline, card and beat names not counted. Bytes undercounted
-// Chinese threefold: 2 KiB was about 680 characters, less than an outline of
-// four parts needs.
+// The prompts (plan-v2.md to plan-v4.md) say the same: 120 characters a
+// field, 300 for an outline's design, 1,500 in all of an outline, card and
+// beat names not counted. Bytes undercounted Chinese threefold: 2 KiB was
+// about 680 characters, less than an outline of four parts needs. design asks
+// for the whole film in 2–3 sentences: at 120 characters it was refused in 27
+// of 48 evaluation rounds (#1136), so the maintainer allowed 300.
 const (
 	maxAnswerRunes = 120
+	maxDesignRunes = 300
 	maxAnswerText  = 1500
 	maxAnswerBytes = 64 << 10
 )
@@ -474,10 +477,13 @@ func checkAnswer(schema, answer json.RawMessage, step string) []string {
 		if isEnumerated(path) {
 			return
 		}
-		n := utf8.RuneCountInString(text)
+		n, most := utf8.RuneCountInString(text), maxAnswerRunes
+		if path[len(path)-1] == "design" {
+			most = maxDesignRunes
+		}
 		total += n
-		if n > maxAnswerRunes {
-			reasons = append(reasons, fmt.Sprintf("/%s：%d 字，超过 %d 字", strings.Join(path, "/"), n, maxAnswerRunes))
+		if n > most {
+			reasons = append(reasons, fmt.Sprintf("/%s：%d 字，超过 %d 字", strings.Join(path, "/"), n, most))
 		}
 	})
 	if step == StepOutline && total > maxAnswerText {
