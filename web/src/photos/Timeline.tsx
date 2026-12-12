@@ -1,7 +1,8 @@
-import { RotateCcw } from "lucide-react";
+import { CircleAlert, RotateCcw } from "lucide-react";
 import { ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { listTimelineMonth, listTimelineMonths, type PhotoAsset, type PhotoMonth } from "./api";
+import { Empty } from "./Collections";
 import { DayHeader, type GridProps, gridInset, scrubberInset, usePendingThumbnails, useTileRenderer } from "./grid";
 import { type Entry, type MonthState, type PendingPhoto, timelineEntries } from "./layout";
 import { countLabel, messageOf } from "./model";
@@ -41,6 +42,8 @@ export function Timeline(props: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const width = useContentWidth(scrollRef, gridInset, scrubberInset);
   const [months, setMonths] = useState<PhotoMonth[]>();
+  const [initialError, setInitialError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<Map<string, MonthState>>(new Map());
   const loading = useRef(new Set<string>());
   const generation = useRef(0);
@@ -75,10 +78,12 @@ export function Timeline(props: Props) {
   const libraryRef = useRef(libraryId);
   const reload = useEffectEvent(() => {
     const fresh = libraryRef.current !== libraryId;
+    const first = fresh || months === undefined;
     libraryRef.current = libraryId;
     const current = ++generation.current;
     loading.current.clear();
     if (fresh) {
+      setInitialError(undefined);
       setMonths(undefined);
       setLoaded(new Map());
     }
@@ -94,6 +99,7 @@ export function Timeline(props: Props) {
           keep.map(async (month) => [month, { assets: await loadMonth(libraryId, month) }] as const),
         );
         if (current !== generation.current) return;
+        setInitialError(undefined);
         setMonths(nextMonths);
         setLoaded(new Map(reloaded));
         onReloaded();
@@ -102,12 +108,16 @@ export function Timeline(props: Props) {
           if (!keep.includes(month) && nextMonths.some((item) => item.month === month)) ensure(month);
       } catch (caught) {
         if (current !== generation.current) return;
-        setMonths((value) => value ?? []);
-        onError(messageOf(caught));
+        const message = messageOf(caught);
+        if (first) setInitialError(message);
+        else onError(message);
       }
     })();
+    return () => {
+      if (generation.current === current) generation.current = current + 1;
+    };
   });
-  useEffect(() => reload(), [libraryId, refreshKey]);
+  useEffect(() => reload(), [libraryId, refreshKey, attempt]);
 
   const visible = useMemo(() => {
     if (!hidden.size) return loaded;
@@ -218,7 +228,33 @@ export function Timeline(props: Props) {
       scrubber
       handle={props.scroller}
     >
-      {months && !entries.length && props.empty}
+      {initialError ? (
+        <div
+          className={styles.phEmptyPlace}
+          style={entries.length ? { position: "static" } : { top: Math.max(0, props.topInset - 72) }}
+        >
+          <Empty
+            icon={<CircleAlert />}
+            title="没能载入照片"
+            text={initialError}
+            action={
+              <button
+                type="button"
+                className={styles.phButton}
+                onClick={() => {
+                  setInitialError(undefined);
+                  setAttempt((value) => value + 1);
+                }}
+              >
+                <RotateCcw />
+                重试
+              </button>
+            }
+          />
+        </div>
+      ) : (
+        months && !entries.length && props.empty
+      )}
     </PhotoScroller>
   );
 }
