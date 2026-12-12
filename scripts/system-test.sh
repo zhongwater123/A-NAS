@@ -63,10 +63,20 @@ if [[ "${1:-}" != --inside ]]; then
   # The repository, signed with a key made for this run; GnuPG and aptly
   # run in the same image (scripts/apt-repository.sh).
   export IMAGE=$image
-  version=$(dpkg-deb --field "${products[0]}" Version)
   work=$repo/build/system-test
   rm -rf -- "$work"
+  mkdir -p "$work"
   trap 'rm -rf -- "$work"' EXIT
+  # Keep the package evidence from before the repository reads its inputs.
+  # A rebuild that remains visible by the end must not get this run's receipt.
+  package_hashes() (
+    cd "$repo/build/packages" || return
+    local packages=(*.deb)
+    ((${#packages[@]} > 0)) || return 1
+    sha256sum -- "${packages[@]}"
+  )
+  package_hashes >"$work/packages.before"
+  version=$(dpkg-deb --field "${products[0]}" Version)
   bash "$repo/scripts/apt-repository.sh" key "$work/gnupg" >/dev/null
   # Exercise internal model packaging outside the signed repository.
   scorer=$(bash "$repo/scripts/build-content-packages.sh" --stand-in --aesthetic-scorer-only "$work/scorer" "$repo/build")
@@ -164,7 +174,12 @@ if [[ "${1:-}" != --inside ]]; then
   rm -f "$repo/build/.system-tested"
   docker exec "$name" bash /src/scripts/system-test.sh --inside || status=$?
   if ((status == 0)); then
-    (cd "$repo/build/packages" && sha256sum -- *.deb >"$repo/build/.system-tested")
+    if package_hashes >"$work/packages.after" && cmp -s "$work/packages.before" "$work/packages.after"; then
+      mv -fT -- "$work/packages.before" "$repo/build/.system-tested" || status=$?
+    else
+      echo "build/packages changed or could not be verified during the system test; rerun make system-test" >&2
+      status=1
+    fi
   fi
   # The container goes with this script, so the logs a failed run gathered
   # come out first; CI uploads them (#318).

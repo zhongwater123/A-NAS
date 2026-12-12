@@ -1,0 +1,181 @@
+"""Run the system-test outer CLI with synthetic product files and command stubs."""
+
+import hashlib
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).with_name("system-test.sh")
+PRODUCT = "a-nas_1.0_amd64.deb"
+PACKAGES = (
+    PRODUCT, "a-nas-host_1.0_all.deb", "a-nas-console_1.0_all.deb",
+    "a-nas-assistant-trial_1.0_all.deb", "a-nas-docker-policy_1.0_all.deb",
+    "a-nas-hotspot-radio_1.0_amd64.deb",
+)
+FAKE = r"""
+import json
+import os
+import sys
+from pathlib import Path
+
+repo = Path(os.environ["FIXTURE_REPO"])
+scenario = os.environ["FIXTURE_SCENARIO"]
+build = repo / "build"
+packages = build / "packages"
+work = build / "system-test"
+tool, *args = sys.argv[1:]
+version = "1.0"
+
+
+def put(path, data="fixture"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data)
+
+
+if tool == "check":
+    pass
+elif tool == "content":
+    if "--aesthetic-scorer-only" in args:
+        put(work / "scorer" / "scorer_1_all.deb")
+        print("scorer")
+elif tool == "apt":
+    if args[0] == "key":
+        Path(args[1]).mkdir(parents=True)
+    elif args[0] == "publish":
+        # Record what the publisher was actually given, not the mutable source at test end.
+        shipped = {Path(arg).name: Path(arg).read_text() for arg in args[4:]
+                   if Path(arg).parent == packages}
+        put(build / "ingested.json", json.dumps(shipped))
+elif tool == "fetch":
+    pass
+elif tool == "packages":
+    out, version, _ = args
+    for package, arch in (("a-nas", "amd64"), ("a-nas-host", "all"),
+                          ("a-nas-docker-policy", "all"), ("a-nas-hotspot-radio", "amd64")):
+        put(Path(out) / f"{package}_{version}_{arch}.deb")
+elif tool == "dpkg-deb":
+    if args[0] == "--field":
+        print(version)
+    elif args[0] == "-x":
+        model = Path(args[2]) / "opt/a-nas/models" / ("0" * 64)
+        put(model / "model/head.pt")
+        put(model / "licenses/Qwen3.5-4B-LICENSE.txt")
+    elif args[0] == "--raw-extract":
+        out = Path(args[2])
+        for name in ("control", "preinst", "postinst", "prerm"):
+            put(out / "DEBIAN" / name)
+        put(out / "usr/sbin/a-nas-check")
+        units = out / "usr/lib/systemd/system"
+        for name in ("anas-phone-hotspot.service", "anas-montage.service", "anas-montage-planner.service",
+                     "anas-photos-grants.socket", "anas-montage-compute.socket",
+                     "anas-montage-assistant.socket", "anas-montage-compute.service", "anas-workspace.service"):
+            put(units / name)
+        for name in ("anas-montage.service", "anas-montage-planner.service", "anas-workspace.service"):
+            put(units / "multi-user.target.wants" / name)
+        for name in ("anas-photos-grants.socket", "anas-montage-compute.socket", "anas-montage-assistant.socket"):
+            put(units / "sockets.target.wants" / name)
+        put(out / "usr/lib/a-nas/phone-hotspot")
+        put(units / "anas-photos.service")
+    elif "--build" in args:
+        put(Path(args[-1]))
+    else:
+        raise SystemExit(f"unexpected dpkg-deb action: {args}")
+elif tool == "go":
+    put(Path(args[args.index("-o") + 1]))
+elif tool == "docker":
+    if args[0] == "run" or args[0] == "rm":
+        pass
+    elif args[0] == "exec" and "is-system-running" in args:
+        print("running")
+    elif args[0] == "exec" and args[-1] == "--inside":
+        product = packages / "a-nas_1.0_amd64.deb"
+        if scenario in {"replace", "same-bytes"}:
+            staged = packages / ".rebuilt"
+            put(staged, "rebuilt" if scenario == "replace" else product.read_text())
+            staged.replace(product)
+        elif scenario == "add":
+            put(packages / "new_1.0_all.deb")
+        elif scenario == "remove":
+            (packages / "a-nas-console_1.0_all.deb").unlink()
+        elif scenario == "test-failure":
+            raise SystemExit(42)
+    elif args[0] == "cp":
+        put(build / "failure-log-copied")
+    else:
+        raise SystemExit(f"unexpected docker action: {args}")
+else:
+    raise SystemExit(f"unexpected fixture tool: {tool}")
+"""
+
+
+class SystemTestReceiptTests(unittest.TestCase):
+    def run_case(self, scenario):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            scripts = repo / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(SCRIPT, scripts / SCRIPT.name)
+            tools = repo / "tools"
+            tools.mkdir()
+            (repo / "fake.py").write_text(FAKE)
+            for path, tool in (
+                (scripts / "check-system-test-env.sh", "check"),
+                (scripts / "build-content-packages.sh", "content"),
+                (scripts / "apt-repository.sh", "apt"),
+                (scripts / "build-packages.sh", "packages"),
+                (scripts / "fetch-upstream-packages.sh", "fetch"),
+                (tools / "dpkg-deb", "dpkg-deb"),
+                (tools / "go", "go"),
+                (tools / "docker", "docker"),
+            ):
+                path.write_text(f'#!/bin/bash\nexec {shlex.quote(sys.executable)} "{repo / "fake.py"}" {tool} "$@"\n')
+                path.chmod(0o755)
+            build = repo / "build"
+            packages = build / "packages"
+            packages.mkdir(parents=True)
+            for package in PACKAGES:
+                (packages / package).write_text("tested")
+            for binary in ("anas-scoring", "anas-host-agent", "anas-container-agent"):
+                executable = build / binary
+                executable.touch(mode=0o755)
+            models = repo / "deploy/models"
+            models.mkdir(parents=True)
+            (models / "qwen35-4b-aesthetic-scorer.json").write_text('{"sha256":"' + "0" * 64 + '"}')
+            receipt = build / ".system-tested"
+            receipt.write_text("an earlier receipt\n")
+            result = subprocess.run(
+                ["/bin/bash", str(scripts / SCRIPT.name)], capture_output=True, text=True, check=False, timeout=15,
+                env={"PATH": f"{tools}:/usr/bin:/bin", "FIXTURE_REPO": str(repo), "FIXTURE_SCENARIO": scenario},
+            )
+            self.assertTrue((build / "ingested.json").exists(), result.stderr)
+            self.assertIn(f'"{PRODUCT}": "tested"', (build / "ingested.json").read_text(), result.stderr)
+            self.assertFalse((build / "system-test").exists())
+            if scenario in {"unchanged", "same-bytes"}:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = hashlib.sha256(b"tested").hexdigest()
+                self.assertEqual(receipt.read_text(), "".join(f"{expected}  {p}\n" for p in sorted(PACKAGES)))
+                self.assertFalse((build / "failure-log-copied").exists())
+            else:
+                self.assertFalse(receipt.exists(), result.stderr)
+                self.assertEqual(result.returncode, 42 if scenario == "test-failure" else 1, result.stderr)
+                self.assertTrue((build / "failure-log-copied").exists())
+                if scenario != "test-failure":
+                    self.assertIn("build/packages changed or could not be verified", result.stderr)
+
+    def test_stable_package_bytes_are_recorded(self):
+        for scenario in ("unchanged", "same-bytes"):
+            with self.subTest(scenario=scenario):
+                self.run_case(scenario)
+
+    def test_tested_package_inventory_must_not_drift(self):
+        for scenario in ("replace", "add", "remove"):
+            with self.subTest(scenario=scenario):
+                self.run_case(scenario)
+
+    def test_container_failure_still_invalidates_earlier_evidence(self):
+        self.run_case("test-failure")
