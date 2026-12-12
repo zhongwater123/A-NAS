@@ -80,6 +80,26 @@ def same_labels(reference, estimated, step=0.1):
     return float(np.mean([label_at(reference, t) == label_at(estimated, t) for t in times]))
 
 
+def connect(worker, log, path):
+    """A connection to the Worker once it listens.
+
+    The socket's file appears at bind, a moment before the Worker listens
+    (anas_videocut_music.worker.listening_socket): a connection made in
+    between is refused, so try again until the Worker listens or exits.
+    """
+    while True:
+        if worker.poll() is not None:
+            log.seek(0)
+            raise RuntimeError(log.read().decode())
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            conn.connect(path)
+            return conn
+        except (FileNotFoundError, ConnectionRefusedError):
+            conn.close()
+            time.sleep(0.05)
+
+
 def analyse(args, song):
     """One song through a Worker of its own: its answer, seconds and peak resident bytes."""
     stereo = decode(args.ffmpeg, song, 2, 44100)
@@ -97,14 +117,9 @@ def analyse(args, song):
     # The Worker's log goes to a file: a pipe nobody reads would stop it.
     log = open(os.path.join(folder, "worker.log"), "w+b")  # noqa: SIM115
     worker = subprocess.Popen(command, env=environment, stderr=log)
-    while not os.path.exists(path):
-        if worker.poll() is not None:
-            log.seek(0)
-            raise RuntimeError(log.read().decode())
-        time.sleep(0.05)
+    conn = connect(worker, log, path)
     pipes = [os.pipe(), os.pipe()]
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.connect(path)
+    with conn:
         body = json.dumps({"op": "analyze", "streams": [{"name": "stereo", "channels": 2, "rate": 44100},
                                                          {"name": "mono", "channels": 1, "rate": 22050}]}).encode()
         socket.send_fds(conn, [struct.pack(">I", len(body)) + body], [r for r, _ in pipes])
