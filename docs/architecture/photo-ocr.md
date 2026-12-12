@@ -79,7 +79,7 @@
 
 ### 在 Worker 中运行
 
-- **启动**：Worker 在第一次读文字时，以子进程启动 llama-server：
+- **启动**：Worker 启动时先读清单。OCR 的模型或运行时清单不完整，只把读文字和卡片描述标为不可用，不影响照片搜索等其他能力。模型文件完整性仍在第一次读文字或描述卡片时核对，再启动 llama-server 子进程：
   - 监听 Worker 私有临时目录里的 UNIX 套接字（`--host <目录>/ocr.sock`）；llama-server 地址以 `.sock` 结尾即监听 UNIX 套接字，开发机上的版本已核对。
   - 线程数为可用核数减 2。
   - 子进程继承 Worker 的沙箱：只能用 UNIX 套接字、没有网络、看不到数据卷；内存计入 Worker 的 cgroup。
