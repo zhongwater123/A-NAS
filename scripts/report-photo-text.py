@@ -90,15 +90,26 @@ print(
 )
 
 print("\n== readings")
-readings = list(q("SELECT object_id, model, kind, finish, fields, checks, created_at FROM texts"))
-live = [r for r in readings if r[0] in photos]
-print("  readings:", len(readings), " of live photos:", len(live))
-print("  models:", dict(collections.Counter(r[1] for r in live)))
-print("  finish:", dict(collections.Counter(r[3] for r in live)))
-print("  kinds:", dict(collections.Counter(r[2] for r in live).most_common()))
+# Keep only aggregate counters and the timestamps used below. Retaining the
+# field/check JSON from every reading at once costs memory on large catalogs.
+reading_count = live_count = 0
+created_times = []
+models = collections.Counter()
+finishes = collections.Counter()
+kinds = collections.Counter()
 fields_by_kind = collections.defaultdict(collections.Counter)
 reasons = collections.Counter()
-for _, _, kind, _, fields, checks, _ in live:
+for object_id, model, kind, finish, fields, checks, created_at in q(
+    "SELECT object_id, model, kind, finish, fields, checks, created_at FROM texts"
+):
+    reading_count += 1
+    created_times.append(created_at)
+    if object_id not in photos:
+        continue
+    live_count += 1
+    models[model] += 1
+    finishes[finish] += 1
+    kinds[kind] += 1
     # A reading without fields, such as a screenshot's, stores null.
     values, results = json.loads(fields or "null") or {}, json.loads(checks or "null") or {}
     for name in values:
@@ -109,6 +120,10 @@ for _, _, kind, _, fields, checks, _ in live:
             tally["passed"] += 1
         for reason in check.get("reasons", []):
             reasons[reason] += 1
+print("  readings:", reading_count, " of live photos:", live_count)
+print("  models:", dict(models))
+print("  finish:", dict(finishes))
+print("  kinds:", dict(kinds.most_common()))
 for kind, tally in sorted(fields_by_kind.items()):
     print(f"  {kind}: stored fields {tally['fields']}, passed {share(tally['passed'], tally['fields'])}")
 print("  why not passed (a field can have several):", dict(reasons.most_common()))
@@ -123,7 +138,7 @@ db.close()
 
 print("\n== time between stored OCR results (positive gaps under 15 min; includes idle time)")
 # Go writes nanoseconds and Z, which Python 3.11 and later read.
-times = sorted(datetime.datetime.fromisoformat(r[6]) for r in readings)
+times = sorted(datetime.datetime.fromisoformat(value) for value in created_times)
 gaps = [(b - a).total_seconds() for a, b in itertools.pairwise(times) if 0 < (b - a).total_seconds() < 900]
 if gaps:
     p90 = statistics.quantiles(gaps, n=10, method="inclusive")[-1] if len(gaps) > 1 else gaps[0]
