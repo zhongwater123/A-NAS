@@ -26,6 +26,7 @@ export type UploadPhase =
   | "paused"
   | "waiting"
   | "conflict"
+  | "canceling"
   | "completed"
   | "failed"
   | "canceled"
@@ -64,6 +65,7 @@ export interface LocalUpload {
   target: UploadTarget;
   conflict: ConflictPolicy;
   phase: UploadPhase;
+  cancelUnconfirmed?: boolean;
   transferred: number;
   speed: number;
   transferId?: string;
@@ -131,8 +133,12 @@ const noRates: TransferRates = { upload: 0, download: 0, batches: {} };
 export const parallelUploads = 3;
 const chunkSize = 8 * 1024 * 1024;
 const retryDelays = [0, 1000, 3000, 6000, 10000];
-const unfinishedPhases: UploadPhase[] = ["queued", "running", "paused", "waiting", "conflict"];
+const unfinishedPhases: UploadPhase[] = ["queued", "running", "paused", "waiting", "conflict", "canceling"];
 const settledPhases: UploadPhase[] = ["completed", "failed", "canceled", "skipped"];
+
+export function hasPendingCancellation(snapshot: TransferSnapshot): boolean {
+  return snapshot.uploads.some((upload) => upload.phase === "canceling");
+}
 
 export type FailureKind =
   | "network"
@@ -437,16 +443,63 @@ export class TransferStore {
   cancel(key: string) {
     const upload = this.find(key);
     if (!upload || !unfinishedPhases.concat("failed").includes(upload.phase)) return;
+    if (upload.phase === "canceling" && !upload.cancelUnconfirmed) return;
     this.redos.delete(key);
     this.stop(key);
-    this.update(key, { phase: "canceled", speed: 0, hold: undefined, finishedAt: Date.now() });
+    const waitForNAS = Boolean(upload.transferId && !upload.target.destination);
+    this.update(key, {
+      phase: waitForNAS ? "canceling" : "canceled",
+      cancelUnconfirmed: undefined,
+      speed: 0,
+      hold: undefined,
+      finishedAt: waitForNAS ? undefined : Date.now(),
+    });
     const destination = upload.target.destination;
     if (upload.transferId && destination) void terminate(uploadAddress(destination, upload.transferId));
     else if (upload.transferId)
       void cancelTransfer(upload.transferId)
-        .then((transfer) => this.merge(transfer))
-        .catch(() => undefined);
+        .then((transfer) => {
+          if (upload.transferId === transfer.id && this.confirmCancellation(key, transfer)) this.merge(transfer);
+          else this.unconfirmedCancellation(upload);
+        })
+        .catch(() => this.unconfirmedCancellation(upload));
     this.schedule();
+  }
+
+  private unconfirmedCancellation(previous: LocalUpload) {
+    const upload = this.find(previous.key);
+    if (upload?.phase !== "canceling" || upload.transferId !== previous.transferId) return;
+    this.update(upload.key, { cancelUnconfirmed: true });
+    this.poll(500);
+  }
+
+  private confirmCancellation(key: string, transfer: Transfer) {
+    const upload = this.find(key);
+    if (upload?.phase !== "canceling" || transfer.direction !== "upload" || upload.transferId !== transfer.id)
+      return false;
+    const phase = transfer.state;
+    if (phase !== "completed" && phase !== "canceled" && phase !== "failed") return false;
+
+    // A completed upload may have lost its last tus response before Cancel.
+    // Publish the real destination once, not a second attempt to send the file.
+    const completed = phase === "completed";
+    const target = completed
+      ? { ...upload.target, ...transfer.location, parentId: transfer.location.folders.at(-1)?.id ?? "" }
+      : upload.target;
+    if (completed) this.count(key, upload.batch, upload.size);
+    this.meters.items.delete(key);
+    this.update(key, {
+      phase,
+      target,
+      transferred: completed ? upload.size : upload.transferred,
+      savedName: transfer.savedName,
+      replaced: transfer.replaced,
+      error: transfer.error,
+      cancelUnconfirmed: undefined,
+      finishedAt: Date.parse(transfer.finishedAt ?? transfer.updatedAt) || Date.now(),
+    });
+    if (completed) for (const listener of this.uploadedListeners) listener(target);
+    return true;
   }
 
   // settled resolves once an upload has completed, failed, been canceled or
@@ -531,6 +584,7 @@ export class TransferStore {
   // dismiss removes a finished transfer from the lists.
   dismiss(id: string) {
     const local = this.snapshot.uploads.find((upload) => upload.key === id || upload.transferId === id);
+    if (local?.phase === "canceling") return;
     const transferId =
       local?.transferId ?? (this.snapshot.server.some((transfer) => transfer.id === id) ? id : undefined);
     this.set({
@@ -543,6 +597,8 @@ export class TransferStore {
   }
 
   async clearFinished() {
+    // A finished NAS row may be the only receipt for an unconfirmed cancel.
+    if (hasPendingCancellation(this.snapshot)) return;
     const finished = (phase: UploadPhase) => !unfinishedPhases.includes(phase) && phase !== "failed";
     this.set({
       uploads: this.snapshot.uploads.filter((upload) => !finished(upload.phase)),
@@ -677,11 +733,20 @@ export class TransferStore {
 
   async refresh() {
     if (!this.userID || this.snapshot.holds.includes("session")) return;
+    // A poll already in flight when Cancel was clicked is not its answer.
+    const canceling = this.snapshot.uploads.filter((upload) => upload.phase === "canceling");
     try {
       const server = await listTransfers();
       this.countServer(server);
       this.set({ server, loaded: true });
       this.measure();
+      if (canceling.length) {
+        const byId = new Map(server.map((transfer) => [transfer.id, transfer]));
+        for (const upload of canceling) {
+          const transfer = upload.transferId ? byId.get(upload.transferId) : undefined;
+          if (transfer) this.confirmCancellation(upload.key, transfer);
+        }
+      }
     } catch {
       // A failed poll keeps what is shown; the next one tries again.
       if (!this.snapshot.loaded) this.set({ loaded: true });
@@ -884,6 +949,7 @@ export class TransferStore {
     this.running.delete(key);
     const upload = this.find(key);
     if (!upload) return;
+    if (!upload.target.destination && upload.transferId && upload.phase !== "running") return;
     // The last part may finish without a progress report.
     this.count(key, upload.batch, upload.size);
     this.meters.items.delete(key);

@@ -46,7 +46,7 @@ vi.mock("../api/client", async (original) => ({
 }));
 
 import { APIError } from "../api/client";
-import { transfersHandlers } from "../test/handlers/transfers";
+import { transfer, transfersHandlers } from "../test/handlers/transfers";
 import { http, server } from "../test/server";
 import type { Transfer } from "./api";
 import { transferItems } from "./model";
@@ -391,6 +391,7 @@ describe("the upload queue", () => {
   });
 
   it("pauses, resumes and cancels on the NAS as well", async () => {
+    listed = [transfer({ id: "upload-a", direction: "upload", state: "running", finishedAt: undefined })];
     store.enqueue([{ file: file("a.jpg") }], target);
     tus.uploads[0].created("upload-a");
     store.pause(store.getSnapshot().uploads[0].key);
@@ -400,9 +401,8 @@ describe("the upload queue", () => {
     store.resume(store.getSnapshot().uploads[0].key);
     expect(tus.uploads[1].options.uploadUrl).toBe("/api/v1/uploads/upload-a");
     store.cancel(store.getSnapshot().uploads[0].key);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(phases()).toEqual(["canceled"]);
-    await vi.waitFor(() => expect(calls).toContainEqual({ path: "/api/v1/transfers/upload-a/cancel", method: "POST" }));
+    await vi.waitFor(() => expect(phases()).toEqual(["canceled"]));
+    expect(calls).toContainEqual({ path: "/api/v1/transfers/upload-a/cancel", method: "POST" });
   });
 
   it("matches files picked again to uploads a closed page left behind", async () => {
@@ -501,11 +501,16 @@ describe("the upload queue", () => {
     expect(tus.uploads).toHaveLength(1);
   });
 
-  it("sends a canceled upload again from the beginning", () => {
+  it("only sends an upload again after the NAS has confirmed cancellation", async () => {
+    listed = [transfer({ id: "upload-a", direction: "upload", state: "running", finishedAt: undefined })];
     store.enqueue([{ file: file("a.jpg") }], target);
     tus.uploads[0].created("upload-a");
-    store.cancel(store.getSnapshot().uploads[0].key);
-    store.retry(store.getSnapshot().uploads[0].key);
+    const key = store.getSnapshot().uploads[0].key;
+    store.cancel(key);
+    store.retry(key);
+    expect(tus.uploads).toHaveLength(1);
+    await vi.waitFor(() => expect(phases()).toEqual(["canceled"]));
+    store.retry(key);
     expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "running", transferId: undefined, transferred: 0 });
     expect(tus.uploads[1].options.endpoint).toBe("/api/v1/uploads");
   });
