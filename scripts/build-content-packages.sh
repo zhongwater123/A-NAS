@@ -114,6 +114,20 @@ have() {
     [[ -n "${ANAS_CONTENT_REPOSITORY:-}" && -f "$ANAS_CONTENT_REPOSITORY/pool/main/a/$1/${1}_1_$2.deb" ]]
 }
 
+# Match model_link_file: an absent or null member list denotes a plain
+# model file, while a declared bundle must have members to extract. The
+# names are read one per line below; Bash would also discard NUL in a
+# command substitution.
+archive_members() {
+  jq -r '
+    .members |
+    if . == null then empty
+    elif type == "array" and length > 0 and all(.[]; type == "string" and length > 0
+         and (contains("\r") or contains("\n") or contains("\u0000") | not))
+    then .[] else error("expected a nonempty array of single-line member names without NUL") end
+  ' "$1"
+}
+
 # Models (ADR 0016): a package for the model's file, or for each of its parts
 # (scripts/lib/content.sh model_files). A bundle's package holds the members
 # its manifest lists, unpacked from its tarball.
@@ -133,7 +147,18 @@ fi
 for model in "${model_manifests[@]}"; do
   manifest=$repo/deploy/models/$model.json
   sha=$(pin_field "$manifest" sha256)
-  mapfile -t members < <(jq -r '(.members // [])[]' "$manifest")
+  # Complete both reads before building this model. A process substitution
+  # can fail after printing a prefix, while mapfile or the loop still succeeds.
+  if ! member_names=$(archive_members "$manifest"); then
+    echo "cannot read model members from $manifest" >&2
+    exit 2
+  fi
+  if ! model_rows=$(model_files "$manifest") || [[ -z "$model_rows" ]]; then
+    echo "cannot read model package list from $manifest" >&2
+    exit 2
+  fi
+  members=()
+  if [[ -n "$member_names" ]]; then mapfile -t members <<<"$member_names"; fi
   while IFS=$'\t' read -r -u 3 name file size file_sha; do
     have "$name" all && continue
     target=$work/$name/opt/a-nas/models/$sha
@@ -169,7 +194,7 @@ for model in "${model_manifests[@]}"; do
  $what
  in /opt/a-nas/models/$sha.$("$stand_in" && printf '\n .\n A stand-in with random content for the system test.')" \
       "$(jq -r '"Source: \(.source // .weights // "see the manifest")\nLicense: \(.license // "see the manifest")"' "$manifest")"
-  done 3< <(model_files "$manifest")
+  done 3<<<"$model_rows"
 done
 
 if "$aesthetic_only"; then exit 0; fi
@@ -230,7 +255,12 @@ if ! have "$name" amd64; then
   tarball=$content/llama/$sha/$(pin_field "$pin" file)
   file_matches_pin "$tarball" "$pin" || { echo "missing or not as pinned: $tarball: run scripts/fetch-llama.sh" >&2; exit 2; }
   directory=$(pin_field "$pin" directory)
-  mapfile -t members < <(jq -r '.members[]' "$pin")
+  # Without a selection, tar extracts the whole archive.
+  if ! member_names=$(archive_members "$pin") || [[ -z "$member_names" ]]; then
+    echo "cannot read llama.cpp member list from $pin" >&2
+    exit 2
+  fi
+  mapfile -t members <<<"$member_names"
   target=$work/$name/opt/a-nas/llama/$sha
   install -d "$target"
   tar -C "$target" --no-same-owner --strip-components=1 -xzf "$tarball" --wildcards "${members[@]/#/$directory/}"
