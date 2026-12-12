@@ -65,7 +65,8 @@ export SOURCE_DATE_EPOCH
 # file system, whose modes dpkg-deb records (a Windows drive in WSL shows
 # every file as 0777).
 work=$(mktemp -d "${ANAS_CONTENT_WORK:-/var/tmp}/a-nas-content.XXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+publish_dir=''
+trap 'rm -rf -- "$work"; if [[ -n "$publish_dir" ]]; then rm -rf -- "$publish_dir"; fi' EXIT
 
 # package NAME ARCH DEPENDS DESCRIPTION COPYRIGHT [SCRIPTS]: builds the package
 # from $work/NAME, the tree it installs. DEPENDS may go on with more fields of
@@ -91,8 +92,18 @@ package() {
   [[ -z "$scripts" ]] || install -m 0755 "$scripts"/* "$root/DEBIAN/"
   # Models and runtimes are mostly compressed already; zstd at its default
   # level costs little time for what it saves.
-  dpkg-deb --root-owner-group -Zzstd --build "$root" "$deb.partial" >/dev/null
-  mv -f -- "$deb.partial" "$deb"
+  # Make the compressed archive on OUT's filesystem, but don't share a
+  # staging path with another builder using the same content cache.
+  if [[ -z "$publish_dir" ]]; then
+    publish_dir=$(mktemp -d -- "$out/.content-package.XXXXXX")
+  fi
+  local staged=$publish_dir/package.deb
+  dpkg-deb --root-owner-group -Zzstd --build "$root" "$staged" >/dev/null
+  # Another build may have published this content ID since have checked it.
+  # No-clobber keeps the first complete archive; -T never moves into a directory.
+  mv -nT -- "$staged" "$deb"
+  [[ -f "$deb" ]] || { echo "could not publish content package: $deb" >&2; return 1; }
+  rm -f -- "$staged"
   rm -rf -- "$root"
   echo "$name"
 }
