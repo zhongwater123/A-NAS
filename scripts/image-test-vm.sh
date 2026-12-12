@@ -229,22 +229,56 @@ PY
 # the device's staging directory: each directory's signed SHA256SUMS and its
 # files, with their times, as rsync keeps them.
 push() {
-  local stage=$T/stage-$1 dir files try
-  g "rm -rf $STAGING && mkdir -p $STAGING"
+  local sequence=$1 stage=$T/stage-$1 path dir try listing os='' product=''
+  local -a listed files
+  if [[ ! -d "$stage/os" || ! -d "$stage/product" ]]; then
+    note "FAIL push $sequence: missing os or product stage directory"
+    return 1
+  fi
+  if [[ ! -f "$stage/files" ]] || ! listing=$(cat -- "$stage/files"); then
+    note "FAIL push $sequence: cannot read the staged file list"
+    return 1
+  fi
+  mapfile -t listed <<<"$listing"
+  for path in "${listed[@]}"; do
+    case "$path" in
+      os/?*) os=1 ;;
+      product/?*) product=1 ;;
+    esac
+  done
+  if [[ -z "$os" || -z "$product" ]]; then
+    note "FAIL push $sequence: os or product files missing from the stage list"
+    return 1
+  fi
+  if ! g "rm -rf $STAGING && mkdir -p $STAGING"; then
+    note "FAIL push $sequence: cannot prepare the guest staging directory"
+    return 1
+  fi
   for dir in "$stage"/*/; do
-    dir=$(basename "$dir")
-    mapfile -t files < <(grep "^$dir/" "$stage/files" | sed "s|^|$U/|")
+    dir=${dir%/}
+    dir=${dir##*/}
+    files=()
+    for path in "${listed[@]}"; do
+      if [[ "$path" == "$dir/"?* ]]; then files+=("$U/$path"); fi
+    done
     # Reading from a Windows drive may fail now and then: up to three tries.
     for try in 1 2 3; do
-      g "rm -rf $STAGING/$dir && mkdir -p $STAGING/$dir"
-      scp -q -p -i /small/ssh -P 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        "$stage/$dir"/SHA256SUMS "$stage/$dir"/SHA256SUMS.gpg "${files[@]}" "root@127.0.0.1:$STAGING/$dir/" && break
-      note "push ${stage##*-} $dir: try $try failed"
+      if g "rm -rf $STAGING/$dir && mkdir -p $STAGING/$dir" &&
+        scp -q -p -i /small/ssh -P 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          "$stage/$dir"/SHA256SUMS "$stage/$dir"/SHA256SUMS.gpg "${files[@]}" "root@127.0.0.1:$STAGING/$dir/"; then
+        continue 2
+      fi
+      note "push $sequence $dir: try $try failed"
     done
+    note "FAIL push $sequence $dir: transfer did not finish"
+    return 1
   done
   # On the disk before anything else happens: the test cuts the power
   # moments later.
-  g sync
+  if ! g sync; then
+    note "FAIL push $sequence: guest sync did not finish"
+    return 1
+  fi
 }
 # ask KIND [BY]: a request as the Host Agent leaves it in the update
 # service's state directory; the service takes it, and ask returns once the
@@ -325,7 +359,7 @@ steps=$(probe_table)
 steps=${steps%%:*}
 
 # --- 1002: a new product, without a restart, then back to the one before.
-push 1002
+push 1002 || exit 1
 esp_before=$(esp) extensions_before=$(extensions)
 ask check
 keep 1002-check
@@ -360,7 +394,7 @@ g rm /etc/a-nas-image-test-factory/removed-by-the-device
 # A check that already fails does not hold the new base back: a-nas-kiosk
 # gets a shell, which a-nas-check reports; the install records the baseline.
 g "sed -i 's|^\(a-nas-kiosk:.*:\)/usr/sbin/nologin\$|\1/bin/sh|' /etc/passwd"
-push 1003
+push 1003 || exit 1
 ask check
 check "a new base is offered, with a restart" test "$(state phase)/$(state image.restart)" = "ready/true"
 ask install >/dev/null 2>&1 &
@@ -449,7 +483,7 @@ check "the base before still starts the gateway with the key" key_works back-bas
 
 # --- 1004: a base whose check fails, installed as in the install window: the
 # device restarts at once, and systemd-boot goes back after three tries.
-push 1004
+push 1004 || exit 1
 ask check
 check "1004 is offered" test "$(state phase)/$(state candidate)" = "ready/$first+next3"
 ask install automatic
