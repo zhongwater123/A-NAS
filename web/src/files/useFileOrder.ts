@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { compareNames } from "../lib/fileNames";
 
@@ -23,9 +23,18 @@ export function fileOrderKey(userID: string, spaceID: string, parentID: string) 
   return `a-nas.file-order.v1:${JSON.stringify([userID, spaceID, parentID])}`;
 }
 
-function readOrder(key: string): FileOrder {
+function readStoredOrder(key: string): string | null {
   try {
-    const value = JSON.parse(localStorage.getItem(key) ?? "null");
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function parseOrder(raw: string | null): FileOrder {
+  if (raw === null) return defaults;
+  try {
+    const value = JSON.parse(raw);
     if (
       !value ||
       !["name", "modifiedAt", "type", "sizeBytes", "manual"].includes(value.sortBy) ||
@@ -50,7 +59,11 @@ export function useFileOrder(userID: string, spaceID: string, parentID: string) 
   const key = fileOrderKey(userID, spaceID, parentID);
   const [cache, setCache] = useState<Record<string, FileOrder>>({});
   const [storageError, setStorageError] = useState("");
-  const order = cache[key] ?? readOrder(key);
+  const saved = cache[key];
+  // Keep reading the current stored preference on render, but don't rebuild
+  // a validated order object for the very same stored value.
+  const stored = saved ? null : readStoredOrder(key);
+  const order = useMemo(() => saved ?? parseOrder(stored), [saved, stored]);
   const save = (next: FileOrder) => {
     setCache((current) => ({ ...current, [key]: next }));
     try {

@@ -19,6 +19,7 @@ import {
 import { http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
+import { fileOrderKey } from "./useFileOrder";
 
 // Uploads go through tus-js-client; tests answer its requests themselves.
 const tus = vi.hoisted(() => {
@@ -41,6 +42,18 @@ const tus = vi.hoisted(() => {
 });
 vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
 
+const { nameComparisons } = vi.hoisted(() => ({ nameComparisons: { count: 0 } }));
+vi.mock("../lib/fileNames", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/fileNames")>();
+  return {
+    ...actual,
+    compareNames: (left: string, right: string) => {
+      nameComparisons.count++;
+      return actual.compareNames(left, right);
+    },
+  };
+});
+
 // serve answers the file manager's reads, and the share provider's, which
 // polls for notices and counts unread shares around every window: nothing is
 // shared here.
@@ -54,9 +67,9 @@ function serve(options: FilesOptions) {
 
 // renderFiles renders the file manager as the desktop does, inside the share
 // provider; the windows it opens are callbacks the test sees.
-function renderFiles() {
+function renderFiles(userID = "user:owner") {
   const props = {
-    userID: "user:owner",
+    userID,
     onIntentHandled: vi.fn(),
     onOpenTransfers: vi.fn(),
     onOpenPhotos: vi.fn(),
@@ -696,5 +709,89 @@ describe("ADR 0008 viewing in the file manager", () => {
     expect(screen.getByRole("button", { name: "删除" }).hasAttribute("disabled")).toBe(true);
     await user.click(screen.getByRole("button", { name: "结束查看" }));
     await waitFor(() => expect(ended).toHaveBeenCalledWith("viewing:1"));
+  });
+});
+
+function searchFixture(count: number) {
+  const prefixes = ["旅行", "资料", "收据", "课堂", "Recipe", "Work", "清单", "维修"];
+  return Array.from({ length: count }, (_, i) => {
+    const name = `${prefixes[i % prefixes.length]}${i + 1}_资料${i % 25}`;
+    const modifiedAt = new Date(Date.UTC(2026, 0, 1) + ((i * 40717) % count) * 86512000).toISOString();
+    const id = `search:${i}`;
+    return i % 9 === 0
+      ? folder(name, { id, modifiedAt })
+      : entry(`${name}.bin`, { id, modifiedAt, sizeBytes: 100000 + i * 13 });
+  }).sort((a, b) => {
+    // Like the service listing, return folders ahead of files, then NOCASE names.
+    if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;
+    return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1;
+  });
+}
+
+const fileRows = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>("[data-file-item]")];
+const fileIDs = (container: HTMLElement) => fileRows(container).map((row) => row.dataset.fileItem);
+
+describe("searching the current folder", () => {
+  it.each([false, true])("filters without sorting unchanged entries (persisted descending: %s)", async (persisted) => {
+    if (persisted) {
+      localStorage.setItem(
+        fileOrderKey("user:owner", sharedSpace.id, ""),
+        JSON.stringify({ sortBy: "name", direction: "descending", pinned: [], manual: [] }),
+      );
+    }
+    serve({ spaces: [sharedSpace], entries: searchFixture(1200) });
+    const { container } = renderFiles();
+    await waitFor(() => expect(fileIDs(container)).toHaveLength(1200));
+    const initial = fileIDs(container);
+    const firstBeforeSecond = (ids: ReturnType<typeof fileIDs>) => ids.indexOf("search:7") < ids.indexOf("search:15");
+    expect(firstBeforeSecond(initial)).toBe(!persisted);
+    const matches = fileRows(container)
+      .filter((row) => row.textContent?.includes("维修"))
+      .map((row) => row.dataset.fileItem);
+    const search = screen.getByRole("searchbox", { name: "搜索当前目录" });
+
+    nameComparisons.count = 0;
+    fireEvent.change(search, { target: { value: "维修" } });
+    expect(fileIDs(container)).toEqual(matches);
+    expect(nameComparisons.count).toBe(0);
+    fireEvent.change(search, { target: { value: "维修8_" } });
+    expect(fileIDs(container)).toEqual(["search:7"]);
+    expect(nameComparisons.count).toBe(0);
+    fireEvent.change(search, { target: { value: "" } });
+    expect(fileIDs(container)).toEqual(initial);
+    expect(nameComparisons.count).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "切换排序方向" }));
+    expect(firstBeforeSecond(fileIDs(container))).toBe(persisted);
+    expect(nameComparisons.count).toBeGreaterThan(0);
+  });
+
+  it("rebuilds the listing for refreshed entries, another folder, and another signed-in user", async () => {
+    const entries = [
+      folder("次目录", { id: "child" }),
+      entry("A.txt", { id: "root-a" }),
+      entry("Z.txt", { id: "root-z" }),
+      entry("A内.txt", { id: "child-a", parentId: "child" }),
+      entry("Z内.txt", { id: "child-z", parentId: "child" }),
+    ];
+    serve({ spaces: [sharedSpace], entries });
+    const rootKey = fileOrderKey("user:owner", sharedSpace.id, "");
+    localStorage.setItem(rootKey, JSON.stringify({ sortBy: "name", direction: "descending", pinned: [], manual: [] }));
+    const owner = renderFiles();
+    const user = userEvent.setup();
+    await waitFor(() => expect(fileIDs(owner.container)).toEqual(["child", "root-z", "root-a"]));
+
+    await user.dblClick(screen.getByRole("row", { name: /次目录/ }));
+    await waitFor(() => expect(fileIDs(owner.container)).toEqual(["child-a", "child-z"]));
+    entries.push(entry("M内.txt", { id: "child-m", parentId: "child" }));
+    await user.click(screen.getByRole("button", { name: "刷新文件列表" }));
+    await waitFor(() => expect(fileIDs(owner.container)).toEqual(["child-a", "child-m", "child-z"]));
+
+    await user.click(screen.getByRole("button", { name: "向上一级" }));
+    await waitFor(() => expect(fileIDs(owner.container)).toEqual(["child", "root-z", "root-a"]));
+    owner.unmount();
+    const another = renderFiles("user:other");
+    await waitFor(() => expect(fileIDs(another.container)).toEqual(["child", "root-a", "root-z"]));
+    expect(localStorage.getItem(fileOrderKey("user:other", sharedSpace.id, ""))).toBeNull();
   });
 });

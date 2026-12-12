@@ -2,6 +2,7 @@ import { errorText } from "../api/errorMessages";
 import type { FileEntry, Space, Volume } from "../api.generated";
 import { fileTypeLabel, isPDFPreviewable, isPreviewableImage } from "../lib/fileTypes";
 import { spaceLabel as kindLabel } from "../lib/spaces";
+import { createDateFormatter } from "../lib/time";
 import { FileOrder, FileSort, isPinned } from "./useFileOrder";
 
 export type FileView = "list" | "icons";
@@ -181,26 +182,28 @@ export function messageOf(error: unknown): string {
   return errorText(error);
 }
 
+const fileClockOptions = { hour: "2-digit", minute: "2-digit" } as const;
+const fileThisYearOptions = { month: "2-digit", day: "2-digit", ...fileClockOptions } as const;
+const fileOtherYearOptions = { year: "numeric", ...fileThisYearOptions } as const;
+
+// All rows in this render use the same local day for choosing a layout.
+export function createFileDateFormatter() {
+  const format = createDateFormatter();
+  let today: Date | undefined;
+  return (value: string): string => {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    const now = (today ??= new Date());
+    const sameYear = date.getFullYear() === now.getFullYear();
+    if (sameYear && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()) {
+      return format(date, fileClockOptions);
+    }
+    return format(date, sameYear ? fileThisYearOptions : fileOtherYearOptions);
+  };
+}
+
 export function formatFileDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  const today = new Date();
-  const sameDay =
-    date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() &&
-    date.getDate() === today.getDate();
-  return new Intl.DateTimeFormat(
-    "zh-CN",
-    sameDay
-      ? { hour: "2-digit", minute: "2-digit" }
-      : {
-          year: date.getFullYear() === today.getFullYear() ? undefined : "numeric",
-          month: "2-digit",
-          day: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-        },
-  ).format(date);
+  return createFileDateFormatter()(value);
 }
 
 // isViewable says whether the file manager's viewer can show a file.
