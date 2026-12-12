@@ -96,6 +96,13 @@ json_field() {
   printf '%s\n' "${value//\\\\/\\}"
 }
 
+web_source() {
+  case $1 in
+    *.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs | *.json | *.jsonc | *.css) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 files=()
 dir=$PWD
 if $hook; then
@@ -112,13 +119,15 @@ if $hook; then
       rest=${rest#*"${BASH_REMATCH[0]}"}
     done
   fi
-  # Most edits touch neither Go nor Web files: let them pass before Git or WSL starts.
+  # A hook may name a file relative to a working directory under web/. Only
+  # filter by extension here; Git gives us the checkout root to compare to.
   if ((${#files[@]})); then
     relevant=false
     for file in "${files[@]}"; do
-      case ${file//\\//} in
-        *.go | web/* | */web/*) relevant=true ;;
-      esac
+      if [[ $file == *.go ]] || web_source "$file"; then
+        relevant=true
+        break
+      fi
     done
     $relevant || exit 0
   fi
@@ -153,11 +162,23 @@ for file in "${files[@]}"; do
   file=$(unix_path "$file")
   [[ $file == /* ]] || file=$dir/$file
   [[ -f $file && $file == "$checkout"/* ]] || continue
+  # Explicit paths can spell the same directory with ./ or ../. Resolve just
+  # those parent paths before classifying a file, then recheck its checkout.
+  case $file in
+    */./* | */../* | *//*)
+      parent=$(cd -P -- "${file%/*}" && pwd -P) || continue
+      file=$parent/${file##*/}
+      [[ $file == "$checkout"/* ]] || continue
+      ;;
+  esac
   relative=${file#"$checkout"/}
   case $relative in
     .claude/worktrees/* | */node_modules/*) continue ;;
     *.go) need_go=true ;;
-    web/*.ts | web/*.tsx | web/*.js | web/*.jsx | web/*.mjs | web/*.cjs | web/*.json | web/*.jsonc | web/*.css) need_node=true ;;
+    web/*)
+      web_source "$relative" || continue
+      need_node=true
+      ;;
     *) continue ;;
   esac
   relatives+=("$relative")
