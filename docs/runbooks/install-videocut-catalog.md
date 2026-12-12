@@ -1,11 +1,11 @@
 # 安装剪辑的内置曲库
 
-状态：draft（开发机上已按本手册生成并核对曲库清单；实验 NAS 上的安装还没做）
-更新时间：2026-12-11
+状态：draft（2026-12-11 演示机已按本手册装上 20 首的曲库；实验 NAS 上的安装还没做）
+更新时间：2026-12-12
 
 ## 目的
 
-把 Venus 准备页“配乐”用的内置曲库装到剪辑服务旁边。原曲有版权，只在开发机和实验 NAS 上用，不进仓库，也不进任何软件包（[`check-no-songs.sh`](../../scripts/check-no-songs.sh)）；仓库里只有清单格式、生成脚本和读取代码。
+把 Venus 准备页“配乐”用的内置曲库装到剪辑服务旁边。原曲有版权，只在开发机、演示机和实验 NAS 上用，不进仓库，也不进任何软件包（[`check-no-songs.sh`](../../scripts/check-no-songs.sh)）；仓库里只有清单格式、生成与分析脚本和读取代码。
 
 成功后：
 
@@ -14,28 +14,73 @@
 
 ## 前提与风险
 
-- **权限**：开发机的日常账号；实验 NAS 上要 root 会话。
+- **权限**：开发机的日常账号；演示机要共享开发服务器上能用 Docker 的账号；实验 NAS 上要 root 会话。
 - **目标**：
   - 开发机：`<数据卷>/videocut/catalog/`。开发模式下目录里没有 `catalog.json`，或者装的是演示曲库时，剪辑服务会按当前版本写一套程序生成的“演示曲库”（节拍声，见 [`democatalog.go`](../../internal/videocut/app/democatalog.go)）；装真曲库要先删掉这套。
+  - 演示机：共享开发服务器（`ssh shokz-dev`）上按[部署并验收 Venus 剪辑中心](demo-videocut-center.md)起的验收容器 `dev-liangjianshu-videocut-demo`，网页在服务器的 18938 端口。容器里的路径与实验 NAS 相同，用 `docker exec` 操作，不需要服务器的 sudo。
   - 实验 NAS：`/srv/a-nas/data/videocut/catalog/`，属主 `a-nas-videocut`。主机名 `a-nas-dev`，使用前按 [SSH 运行手册](bootstrap-experimental-nas-ssh.md)核对指纹。
-- **来源**：`配乐原曲与处理结果.zip`（2026-11-25 打包，10 首测试歌，每首一个文件夹，放原曲和 allin1 的 `structure-*.json`）。2026-12-02 用户决定：内测期间先用这 10 首，正式版换成购买了版权的曲目。
-- **风险**：只改曲库目录，不动作品数据。清单不合格时，剪辑服务照常启动，但不提供曲库（`catalog_unavailable`），新作品没有默认配乐。
-- **停止条件**：生成脚本报错；或者重启后日志出现 `the song catalog is not served`。
+- **来源**：
+  - `配乐原曲与处理结果.zip`（2026-11-25 打包，10 首测试歌，每首一个文件夹，放原曲和 allin1 的 `structure-*.json`）。2026-12-02 用户决定：内测期间先用这 10 首，正式版换成购买了版权的曲目。
+  - `V0内置曲库`（2026-11-30 的文件夹）：按分类分五个子文件夹（动感卡点、欢快愉悦、轻松舒缓、自然清新、情绪氛围），共 18 个 mp3，其中 Jingle Bells in Wonderland 在轻松舒缓和自然清新里各一份、内容相同，去重后 17 首。只有原曲，没有 `structure-*.json`，要先按第 2 步分析。
+  - 2026-12-11 用户决定的曲库见下方“当前歌单”：旧的 10 首留 6 首（去掉 Fire 和没人用的 3 首），加 V0 的 14 首，正好到上限 20 首；“情绪氛围”归到“静谧”，Jingle Bells in Wonderland 归到“轻松”。
+- **风险**：只改曲库目录，不动作品数据。清单不合格时，剪辑服务照常启动，但不提供曲库（`catalog_unavailable`），新作品没有默认配乐。换掉的歌对已有作品的影响见“回滚或恢复”。
+- **资源**：第 2 步每首歌起一个配乐分析 Worker。2026-12-11 在共享开发服务器上用 8 个线程，85 到 262 秒的歌每首 3 到 12 分钟，峰值 1.5 到 2.6 GiB；17 首约 1 小时 40 分。
+- **停止条件**：分析、生成脚本报错；或者重启后日志出现 `the song catalog is not served`。
 
 ## 步骤
 
-1. 在开发机上解开压缩包，准备歌单。
-   - 歌单是一个 JSON 文件，逐首写文件夹名、`id`（小写字母、数字和连字符）、标题、分类（`mood`，五类之一）、是否固定显示，固定显示的三首各写一个速度 `fast`、`medium`、`slow`。格式见脚本开头的说明；2026-12-02 用的歌单见下方“当前歌单”。
-   - 完成标准：歌单里有 10 到 20 首，固定显示的正好三首。
-2. 生成曲库目录：
+1. **准备歌单与歌**。在开发机上建一个“歌曲目录”，每首歌一个文件夹，放原曲和它的 `structure-*.json`：
+   - 压缩包里的歌：解开后原样放进来。
+   - 已装曲库里要留的歌：从已装的 `catalog.json` 取出它的段落，和原曲放进同一个文件夹（`old/` 是从目标机器拷出来的曲库目录）：
+
+     ```bash
+     for id in all-my-days forever fortnight symphony bad-guy stay; do
+       mkdir -p "<歌曲目录>/$id"
+       jq --arg id "$id" '.songs[] | select(.id == $id) | .structure' old/catalog.json > "<歌曲目录>/$id/structure-$id.json"
+       cp old/"$id".* "<歌曲目录>/$id/"
+     done
+     ```
+
+   - 只有原曲的歌（如 V0 曲库）：平铺放进一个目录，重复的只留一份，按第 2 步分析。
+   - 歌单是一个 JSON 文件，逐首写文件夹名、`id`（小写字母、数字和连字符）、标题、分类（`mood`，五类之一）、是否固定显示，固定显示的三首各写一个速度 `fast`、`medium`、`slow`，`default` 写新作品的默认歌。格式见 [`videocut-catalog.py`](../../scripts/videocut-catalog.py) 开头的说明；现在用的歌单见下方“当前歌单”。
+   - 完成标准：歌单里有 1 到 20 首，固定显示的正好三首：欢快的快、轻松的中、静谧的慢。
+2. **分析只有原曲的歌**（都有 `structure-*.json` 时跳过）。用剪辑服务分析导入歌的同一个 Worker（[配乐分析设计](../architecture/videocut-music.md)），在 x86_64 的 Linux 上做：
+   1. 构建配乐分析的运行环境：`scripts/build-videocut-music-runtime.sh <镜像>`，得到 `build/videocut-music-runtime/<id>.tar.gz`（[启用配乐分析](enable-videocut-music.md)第 1 步）。镜像要是带 `python3-venv` 的 Debian 13；共享开发服务器上没有默认的 `anas-ai-dev:trixie` 时，在 `anas-systemd:trixie` 上装 `python3-venv` 即可。编 NATTEN 内存大，共享开发服务器上用 `anas-heavy` 跑。
+   2. 按 [`allin1-harmonix-all.json`](../../deploy/models/allin1-harmonix-all.json) 与 [`htdemucs.json`](../../deploy/models/htdemucs.json) 的仓库和版本，从 Hugging Face 下载 8 份 allin1 权重（共约 11 MB）与 htdemucs（约 84 MB），分别放进 `<权重>/allin1/`、`<权重>/demucs/`，逐个核对 SHA-256。
+   3. 运行环境里的路径写死在 `/opt/a-nas/videocut-music-runtimes/<id>`，用的是 Debian 13 的 Python，所以在同一个镜像的容器里分析：
+
+      ```bash
+      docker run --rm --memory 10g -v "$PWD:/src:ro" -v <权重>:/models:ro -v <原曲目录>:/songs:ro -v <歌曲目录>:/out \
+        -v "$PWD/build/videocut-music-runtime/<id>.tar.gz:/rt.tgz:ro" -e HF_HUB_OFFLINE=1 -e MPLCONFIGDIR=/tmp/mpl -e NUMBA_CACHE_DIR=/tmp/numba \
+        <镜像> bash -c 'rt=/opt/a-nas/videocut-music-runtimes/<id> && mkdir -p $rt && tar -C $rt -xzf /rt.tgz && cd /src/ai &&
+          $rt/bin/python -m eval.videocut_music_structures /songs /out --python $rt/bin/python --threads 8 \
+            --allin1 /models/allin1 --allin1-manifest /src/deploy/models/allin1-harmonix-all.json \
+            --demucs /models/demucs --demucs-manifest /src/deploy/models/htdemucs.json'
+      ```
+
+   - 预期：每首一行，写着时长、速度、用时、峰值内存和段落。中途停了重跑同一条命令，已分析的歌会跳过。
+   - 完成标准：每首歌在 `<歌曲目录>` 下有一个文件夹，里面是原曲和 `structure-<歌名>.json`。
+3. **生成曲库目录**：
 
    ```bash
-   scripts/videocut-catalog.py <解开的目录>/配乐原曲与处理结果 <歌单.json> <输出目录>
+   scripts/videocut-catalog.py <歌曲目录> <歌单.json> <输出目录>
    ```
 
-   - 预期：输出 `<输出目录>/catalog.json: 10 songs`。输出目录里是 `catalog.json` 和按 `id` 改了名的原曲。脚本用 `ffprobe` 量每首歌的时长。
-3. 开发机：停掉 anas-api，删掉 `<数据卷>/videocut/catalog/` 里的演示曲库，把输出目录里的文件复制进去，再启动 anas-api。
-4. 实验 NAS：把输出目录传到 `anas-dev` 的暂存目录，再用 root 装进去并重启剪辑服务：
+   - 预期：输出 `<输出目录>/catalog.json: <首数> songs`。输出目录里是 `catalog.json` 和按 `id` 改了名的原曲。脚本用 `ffprobe` 量每首歌的时长。
+4. **装到开发机**：停掉 anas-api，删掉 `<数据卷>/videocut/catalog/` 里的演示曲库，把输出目录里的文件复制进去，再启动 anas-api。
+5. **装到演示机**：把输出目录传到共享开发服务器，先把旧曲库备份到曲库目录外，再换上新的并重启剪辑服务：
+
+   ```bash
+   c=dev-liangjianshu-videocut-demo d=/srv/a-nas/data/videocut
+   docker exec "$c" cp -a "$d/catalog" "$d/catalog.bak-<日期>"
+   tar -C <输出目录> -cf - . | docker exec -i "$c" sh -c "set -e; rm -rf /tmp/catalog-new; mkdir /tmp/catalog-new
+     tar -xf - -C /tmp/catalog-new; find $d/catalog -mindepth 1 -delete
+     install -o a-nas-videocut -g a-nas-videocut -m 0600 /tmp/catalog-new/* $d/catalog/; rm -rf /tmp/catalog-new"
+   docker exec "$c" systemctl restart anas-videocut.service
+   ```
+
+   - 完成标准：`docker exec "$c" journalctl -u anas-videocut.service` 里重启后有 `videocut service ready`，没有 `the song catalog is not served`。
+6. **装到实验 NAS**：把输出目录传到 `anas-dev` 的暂存目录，再用 root 装进去并重启剪辑服务：
 
    ```bash
    install -d -o a-nas-videocut -g a-nas-videocut -m 0700 /srv/a-nas/data/videocut/catalog
@@ -47,35 +92,53 @@
 
 ## 验证
 
-- 浏览器打开准备页，“配乐”显示三首固定歌；点“音乐库”按情绪分组；点试听，从副歌附近开始播。
-- 每首歌的 15 秒高潮起点要人工听一遍（高潮起点人工核对）。不对的，在歌单里给这首写 `"highlightStart": <秒>`，取 `structure-*.json` 里 `beats` 的某个值，重新执行第 2 步和安装。
+- 浏览器打开准备页，“配乐”显示三首固定歌；点“音乐库”按情绪分组；点试听，有副歌的歌从副歌附近开始播。
+- 没有副歌的歌（V0 曲库的欢快、轻松、自然三组和 Iceberg、Mirror，见“当前歌单”）按[剪辑的规则](../../internal/videocut/domain/venussongs.go)取开头 60 秒剪片，试听从开头附近播：这是预期，不是装错。
+- 每首歌的 15 秒高潮起点要人工听一遍（高潮起点人工核对）。不对的，在歌单里给这首写 `"highlightStart": <秒>`，取 `structure-*.json` 里 `beats` 的某个值，重新执行第 3 步和安装。
 
 ## 回滚或恢复
 
 - 删掉曲库目录里的文件并重启：剪辑服务不再提供曲库，已有作品的设置不受影响。开发机下次启动会重新写演示曲库。
+- 演示机退回换之前的曲库：把第 5 步的备份拷回 `catalog/`，属主仍为 `a-nas-videocut`，再重启 `anas-videocut.service`。2026-12-11 的备份是容器里的 `/srv/a-nas/data/videocut/catalog.bak-20261211-before-v0`（原来的 10 首）。
 - 换了曲库以后，作品原来选的歌新曲库里没有的，标成不可用：还没开始生成的，打开准备页会自动换成新曲库的默认歌；已经开始生成的不迁移、也不换歌：上传中、排队中或生成中的生成失败·服务中断，已经出片的配乐播放失败、不能重新导出。换曲库时旧曲库整体删除，不保留旧歌（[换曲库的决定](../decisions/2026-12-11-venus-catalog-replacement.md)）。
 
 ## 当前歌单
 
-配乐分五类：动感、欢快、轻松、静谧、自然。固定显示的三首依次是欢快（快）、轻松（中）、静谧（慢），剪辑服务读入时会核对（2026-12-02 PRD 更新）。各首的分类是按速度和风格先分的，试听后再调：
+配乐分五类：动感、欢快、轻松、静谧、自然。固定显示的三首依次是欢快（快）、轻松（中）、静谧（慢），剪辑服务读入时会核对（2026-12-02 PRD 更新）。2026-12-11 起演示机装的是下面 20 首（用户决定见“前提与风险”的来源）。旧 10 首的分类是按速度和风格先分的；V0 的分类沿用它的文件夹，“情绪氛围”归“静谧”。试听后再调。
 
-| id | 歌 | 分类 | 固定显示 |
-|---|---|---|---|
-| `all-my-days` | All My Days · Forester | 欢快 | 快 |
-| `fire` | Fire · Gavin DeGraw | 轻松 | 中（新作品的默认） |
-| `forever` | Forever · keshi | 静谧 | 慢 |
-| `symphony` | Symphony · Forester | 欢快 | |
-| `bad-guy` | bad guy · Billie Eilish | 动感 | |
-| `stay` | STAY · The Kid LAROI, Justin Bieber | 动感 | |
-| `alone` | Alone · Lynnic, ItsArius, Dinia | 动感 | |
-| `crown` | you should see me in a crown · Billie Eilish | 静谧 | |
-| `fortnight` | Fortnight · Taylor Swift, Post Malone | 轻松 | |
-| `apartment-no-2` | Apartment No. 2 · Ivy Adara, DallasK, Jae Green | 自然 | |
+| id | 歌 | 来源 | 分类 | 固定显示 | 有副歌 |
+|---|---|---|---|---|---|
+| `all-my-days` | All My Days · Forester | 旧 10 首 | 欢快 | 快 | 是 |
+| `fortnight` | Fortnight · Taylor Swift, Post Malone | 旧 10 首 | 轻松 | 中（新作品的默认） | 是 |
+| `forever` | Forever · keshi | 旧 10 首 | 静谧 | 慢 | 是 |
+| `symphony` | Symphony · Forester | 旧 10 首 | 欢快 | | 是 |
+| `bad-guy` | bad guy · Billie Eilish | 旧 10 首 | 动感 | | 是 |
+| `stay` | STAY · The Kid LAROI, Justin Bieber | 旧 10 首 | 动感 | | 是 |
+| `seaside-festival` | Seaside Festival · FASSounds | V0 动感卡点 | 动感 | | 是 |
+| `funky-golden-sun` | Funky Golden Sun · Jimit | V0 动感卡点 | 动感 | | 是 |
+| `born-to-drive-me-crazy` | Born to Drive Me Crazy（Instrumental）· Lance Conrad | V0 动感卡点 | 动感 | | 是 |
+| `lets-swim` | Lets Swim · RA | V0 动感卡点 | 动感 | | 是 |
+| `christmas-time-is-here` | Christmas Time is Here · Roie Shpigler | V0 欢快愉悦 | 欢快 | | 否 |
+| `christmas-wonderland` | Christmas Wonderland · SPACETRAIN UNLIMITED | V0 欢快愉悦 | 欢快 | | 否 |
+| `daida` | Daida · Yoav Shlomov | V0 轻松舒缓 | 轻松 | | 否 |
+| `jingle-bells-in-wonderland` | Jingle Bells in Wonderland · Ziv Moran, Roie Shpigler | V0 轻松舒缓 | 轻松 | | 否 |
+| `indigo` | Indigo | V0 情绪氛围 | 静谧 | | 是 |
+| `iceberg` | Iceberg · Romeo | V0 情绪氛围 | 静谧 | | 否 |
+| `mirror` | Mirror · Sean Williams | V0 情绪氛围 | 静谧 | | 否 |
+| `ornaments` | Ornaments · Earth Tone | V0 自然清新 | 自然 | | 否 |
+| `enchanted-valley` | Enchanted Valley · Roie Shpigler | V0 自然清新 | 自然 | | 否 |
+| `return` | Return · Ziv Moran | V0 自然清新 | 自然 | | 否 |
+
+没收进来的，以及原因：
+
+- 旧 10 首里的 Fire（用户 2026-12-11 去掉，它原是中速固定歌和默认歌，由 Fortnight 接替：轻松组里有副歌、试听能从副歌播的只有它）、Alone、you should see me in a crown、Apartment No. 2（演示机上没有作品用过，用户也没有点名留下）。
+- V0 里的 In the Neighborhood（只有 44 秒）、Shoot Don’t Talk（测出 78 BPM，按小节卡点太慢，动感组已有 6 首）、When Streams Are Ripe（没有副歌，开头 60 秒基本是前奏）。
 
 ## 关联
 
 - 规格：[Venus 开始页与准备页](../specs/venus-start-prepare.md#生成设置)
 - 技术设计：[设置与曲库](../architecture/venus-start-prepare.md#3-设置与曲库)
 - 决定：[换曲库时，已开始生成的作品怎么办](../decisions/2026-12-11-venus-catalog-replacement.md)
-- 代码：[`venuscatalog.go`](../../internal/videocut/domain/venuscatalog.go)（清单校验）、[`venussongs.go`](../../internal/videocut/domain/venussongs.go)（主歌加副歌区间与高潮起点）、[`app/venussongs.go`](../../internal/videocut/app/venussongs.go)（读取与改设置）
+- 代码：[`venuscatalog.go`](../../internal/videocut/domain/venuscatalog.go)（清单校验）、[`venussongs.go`](../../internal/videocut/domain/venussongs.go)（主歌加副歌区间与高潮起点）、[`app/venussongs.go`](../../internal/videocut/app/venussongs.go)（读取与改设置）、[`videocut-catalog.py`](../../scripts/videocut-catalog.py)（生成曲库目录）、[`videocut_music_structures.py`](../../ai/eval/videocut_music_structures.py)（分析只有原曲的歌）
+- 手册：[启用配乐分析](enable-videocut-music.md)（运行环境与权重）、[部署并验收 Venus 剪辑中心](demo-videocut-center.md)（演示机）
 - Issue：[#776](https://github.com/zhongwater123/A-NAS/issues/776)
