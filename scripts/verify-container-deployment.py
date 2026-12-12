@@ -39,11 +39,15 @@ def request(connection, path, expected=200, headers=None, limit=4 * 1024 * 1024)
     try:
         connection.request("GET", path, headers=headers or {})
         response = connection.getresponse()
+        # The bounded read does not raise IncompleteRead on a short Content-Length body.
+        expected_bytes = response.length
         body = response.read(limit + 1)
         if response.status != expected:
             raise ValueError(f"HTTP {response.status}, expected {expected}")
         if len(body) > limit:
             raise ValueError("response exceeds probe size limit")
+        if expected_bytes is not None and len(body) != expected_bytes:
+            raise ValueError(f"truncated response: {len(body)} bytes, expected {expected_bytes}")
         print(f"{path}: HTTP {response.status}, {len(body)} bytes", flush=True)
         return body, dict(response.getheaders())
     except (OSError, ValueError, http.client.HTTPException) as error:
