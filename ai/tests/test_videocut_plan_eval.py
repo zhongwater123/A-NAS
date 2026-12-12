@@ -27,8 +27,8 @@ DEPENDENCIES = all(importlib.util.find_spec(name) for name in ("numpy", "jsonsch
 # event naming the message, makes the calls TURNS lists for that message (by default the first brief alone) through
 # the stand-in, shows each result as the evaluation's server would, and prints a result event: its usage the turn's,
 # its cost the process's so far, as claude -p --input-format stream-json --output-format stream-json prints them.
-# A submission of shots without an answer lists every beat the last shots brief offers. SHOW says whether the model
-# was shown the first brief whole.
+# A submission of shots without an answer lists every beat the last shots brief offers, read from a tool's result or
+# from the block a message brings it in. SHOW says whether the model was shown the first brief whole.
 COMMAND_LINE = """
 import http.client, json, os, pathlib, socket, sys
 
@@ -69,7 +69,12 @@ for n, line in enumerate(sys.stdin):
         names = {"jobId": text.split("任务编号 ")[1].split("，")[0], "attemptToken": text.split("token 是 ")[1].split("（")[0]}
     say({"type": "system", "subtype": "init", "claude_code_version": "9.9.9", "effort": args[args.index("--effort") + 1],
          "inherited": sorted(k for k in os.environ if k.startswith("CLAUDE")), "limit": os.environ.get("MAX_MCP_OUTPUT_TOKENS"),
-         "message": text})
+         "message": text, "allowed": args[args.index("--allowedTools") + 1],
+         "disallowed": args[args.index("--disallowedTools") + 1] if "--disallowedTools" in args else None})
+    opening = '<untrusted_tool_result source="mcp__videocut__videocut_shots_brief">\\n'
+    if opening in text:
+        block = text.split(opening, 1)[1].split("\\n</untrusted_tool_result>", 1)[0]
+        asked = json.loads(json.loads(block.split("\\n\\n", 1)[1])["result"])
     for route, *answer in turns[n] if n < len(turns) else []:
         body = dict(names)
         if route == "shots" and not answer:
@@ -423,6 +428,63 @@ class PlanEvalTest(unittest.TestCase):
             kept.parent.mkdir()
             (Path(folder) / "early").rename(kept)
             self.assertEqual(self.eval.kept(Path(folder), [tiny_case()])[0]["shotsEarly"], 1)
+
+    def test_the_rules_first_and_pushing_variants_change_one_thing_each(self):
+        rules = self.eval.step_rules(self.eval.VARIANTS["baseline"].entry.read_text(encoding="utf-8"))
+        picked = outline([["a-1"], ["b-1"], ["c-1"]])
+        said = {}
+        for name in ("two-messages", "two-messages-rules-first", "pushed", "pushed-rules-first"):
+            round_ = self.round(name)
+            first = round_.prompt()
+            round_.answers["outline"] = picked
+            said[name] = (round_, first, round_.second())
+        for name, (round_, first, second) in said.items():
+            split, push = self.eval.VARIANTS[name].split, self.eval.VARIANTS[name].push
+            with self.subTest(name):
+                self.assertNotIn("$", first + second)
+                # The first step's rules are always in the first message; the second step's in the second when split.
+                self.assertIn(round_.fill(rules["outline"]), first)
+                self.assertEqual(round_.fill(rules["shots"]) in first, not split)
+                self.assertEqual(round_.fill(rules["shots"]) in second, split)
+                # A pushing variant's messages bring the briefs as Hermes would show the tools' results.
+                brief, shots_brief = round_.brief("outline"), round_.brief("shots")
+                self.assertEqual(self.eval.server.shown("videocut_brief", json.dumps(brief, ensure_ascii=False), brief) in first, push)
+                self.assertEqual(self.eval.server.shown("videocut_shots_brief", json.dumps(shots_brief, ensure_ascii=False), shots_brief)
+                                 in second, push)
+                # The rules come last, after the data.
+                self.assertTrue(first.endswith(round_.fill(rules["shots" if not split else "outline"])))
+        # The variant kept before keeps its conditions; the others name how they give the texts out.
+        self.assertEqual(self.eval.VARIANTS["two-messages"].texts()[3:], [])
+        self.assertEqual(self.eval.VARIANTS["pushed-rules-first"].texts()[3:], ["rules-first", "pushed"])
+        self.assertEqual(self.eval.VARIANTS["pushed"].texts()[3:], ["pushed"])
+
+    def test_a_pushing_variant_has_the_submitting_tools_alone(self):
+        picked = outline([["a-1"], ["b-1"], ["c-1"]])
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "claude"
+            binary.write_text(f"#!{sys.executable}\n{COMMAND_LINE}", encoding="utf-8")
+            binary.chmod(0o700)
+            for name in ("pushed", "pushed-rules-first"):
+                with mock.patch.dict(os.environ, {"SHOW": "whole", "TURNS": json.dumps([[["outline", picked]], [["shots"]]], ensure_ascii=False)}):
+                    record = self.eval.play(tiny_case(), self.eval.VARIANTS[name], Path(folder) / name, model="a-model",
+                                            effort="low", mcp_python=sys.executable, binary=str(binary), budget=1.0, timeout=60)
+                stream = self.eval.events((Path(folder) / name / "transcript.jsonl").read_text(encoding="utf-8"))
+                init = stream[0]
+                with self.subTest(name):
+                    self.assertEqual((init["allowed"], init["disallowed"]),
+                                     ("mcp__videocut__videocut_submit_outline,mcp__videocut__videocut_submit_shots",
+                                      "mcp__videocut__videocut_brief,mcp__videocut__videocut_shots_brief"))
+                    # The model called no brief: two calls, both accepted, and the film counted from them.
+                    self.assertEqual({key: record[key] for key in ("completed", "messages", "toolCalls", "shotsEarly", "error")},
+                                     {"completed": True, "messages": 2, "toolCalls": 2, "shotsEarly": 0, "error": ""})
+                    self.assertEqual([(call["tool"], call["message"]) for call in record["calls"]], [("outline", 1), ("shots", 2)])
+                    self.assertEqual(len(record["film"]), 6)
+            # A variant whose model takes the briefs is offered all four tools.
+            with mock.patch.dict(os.environ, {"SHOW": "whole"}):
+                self.eval.play(tiny_case(), self.eval.VARIANTS["two-messages-rules-first"], Path(folder) / "asks", model="a-model",
+                               effort="low", mcp_python=sys.executable, binary=str(binary), budget=1.0, timeout=60)
+            init = self.eval.events((Path(folder) / "asks" / "transcript.jsonl").read_text(encoding="utf-8"))[0]
+            self.assertEqual((init["allowed"].count(","), init["disallowed"]), (3, None))
 
     def test_a_turn_that_does_not_end_is_cut_off(self):
         with tempfile.TemporaryDirectory() as folder:

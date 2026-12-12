@@ -108,28 +108,44 @@ class Variant:
       what Hermes marks as data, not instructions, so this is a comparison only, not a way the product may take.
     - with second, a message's lead: the first message is the entry and the first step's rules; once the outline is
       accepted, a second message in the same conversation brings second and the second step's rules. The briefs hold
-      data and schema alone, as the baseline's do."""
+      data and schema alone, as the baseline's do. With split off, both steps' rules come in the first message and
+      the second brings only its lead: the same calls of the model, the rules read at the baseline's time.
+    - push: the program takes the briefs, not the model. Each message brings its step's brief after the entry,
+      inside the block Hermes would put the tool's result in, and the model has the two submitting tools alone: two
+      calls of the model fewer."""
     name: str
     entry: Path
     rules_from: Path | None = None
     second: Path | None = None
+    split: bool = True
+    push: bool = False
 
     @property
     def staged(self) -> bool:
         return self.rules_from is not None and self.second is None
 
     def texts(self) -> list[str]:
-        """The variant's own texts, which a round's conditions name. A variant with no second message names two, as
-        the rounds kept before there was one do."""
+        """The variant's own texts and how it gives them out, which a round's conditions name. A variant with no second
+        message names two texts, as the rounds kept before there was one do."""
         said = [self.entry.read_text(encoding="utf-8"), self.rules_from.read_text(encoding="utf-8") if self.rules_from else ""]
-        return said + ([self.second.read_text(encoding="utf-8")] if self.second else [])
+        if self.second:
+            said.append(self.second.read_text(encoding="utf-8"))
+        return said + [name for name, on in (("rules-first", not self.split), ("pushed", self.push)) if on]
+
+
+def two_messages(name: str, **how) -> Variant:
+    """A variant of two messages, its texts in videocut_plan_variants/<name>.md and <name>-second.md."""
+    folder = HERE / "videocut_plan_variants"
+    return Variant(name, folder / f"{name}.md", rules_from=PROMPTS / "plan-v4.md", second=folder / f"{name}-second.md", **how)
 
 
 VARIANTS = {v.name: v for v in (
     Variant("baseline", PROMPTS / "plan-v4.md"),
     Variant("staged", HERE / "videocut_plan_variants" / "staged.md", rules_from=PROMPTS / "plan-v4.md"),
-    Variant("two-messages", HERE / "videocut_plan_variants" / "two-messages.md", rules_from=PROMPTS / "plan-v4.md",
-            second=HERE / "videocut_plan_variants" / "two-messages-second.md"),
+    two_messages("two-messages"),
+    two_messages("two-messages-rules-first", split=False),
+    two_messages("pushed", push=True),
+    two_messages("pushed-rules-first", split=False, push=True),
 )}
 # The second step's tools: called before the second message, they show a model that did not wait for its rules.
 SECOND_STEP = ("shots-brief", "shots")
@@ -219,17 +235,26 @@ class Round:
         return string.Template(template).substitute(round_id=self.round_id, job_id=self.job, token=self.token, target=self.target)
 
     def prompt(self) -> str:
-        """The first message: the entry, and the first step's rules after it when a second message brings the
-        second step's."""
+        """The first message: the entry; for a variant of two messages, then the first brief if the program takes it,
+        then the first step's rules, and the second step's too unless the second message brings them."""
         entry = self.fill(self.variant.entry.read_text(encoding="utf-8"))
-        return f"{entry}\n\n{self.rules['outline']}" if self.variant.second else entry
+        if not self.variant.second:
+            return entry
+        said = [entry, *([self.pushed("outline")] if self.variant.push else []), self.rules["outline"]]
+        return "\n\n".join(said if self.variant.split else [*said, self.rules["shots"]])
 
     def second(self) -> str | None:
         """The second message, when the variant has one and it is due: the outline accepted, the round not over and
         the shots not in yet (a model that did the second step without waiting has nothing left to be told)."""
         if not self.variant.second or self.message != 1 or self.over or "outline" not in self.answers or "shots" in self.answers:
             return None
-        return f"{self.fill(self.variant.second.read_text(encoding='utf-8'))}\n\n{self.rules['shots']}"
+        said = [self.fill(self.variant.second.read_text(encoding="utf-8")), *([self.pushed("shots")] if self.variant.push else [])]
+        return "\n\n".join([*said, self.rules["shots"]] if self.variant.split else said)
+
+    def pushed(self, step: str) -> str:
+        """A step's brief as a message brings it: what the tool would return, in the block Hermes would put it in."""
+        brief = self.brief(step)
+        return server.shown(NAMES["brief" if step == "outline" else "shots-brief"], json.dumps(brief, ensure_ascii=False), brief)
 
     def built(self, step: str) -> dict:
         """A step's brief as the compute Worker builds it for VideoCut, built once."""
@@ -545,6 +570,7 @@ def play(case: dict, variant: Variant, folder: Path, *, model: str, effort: str,
     in folder."""
     round_ = Round(case, variant)
     folder.mkdir(parents=True, exist_ok=True)
+    allowed = [NAMES[tool] for tool in ("outline", "shots")] if variant.push else list(TOOLS)
     prompt = round_.prompt()
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
     stream, error, said = [], "", 1
@@ -558,7 +584,10 @@ def play(case: dict, variant: Variant, folder: Path, *, model: str, effort: str,
         talk = Conversation(
             [binary, "-p", "--model", model, "--effort", effort, "--input-format", "stream-json", "--output-format",
              "stream-json", "--verbose", "--tools", "", "--setting-sources", "", "--mcp-config", str(config), "--strict-mcp-config",
-             "--allowedTools", ",".join(f"mcp__videocut__{tool}" for tool in TOOLS),
+             "--allowedTools", ",".join(f"mcp__videocut__{tool}" for tool in allowed),
+             # The tools not allowed are not offered either: a pushing variant's model has no brief to ask for.
+             *(["--disallowedTools", ",".join(f"mcp__videocut__{tool}" for tool in TOOLS if tool not in allowed)]
+               if len(allowed) < len(TOOLS) else []),
              "--no-session-persistence", "--disable-slash-commands", "--system-prompt", SYSTEM,
              # The budget is the process's, all its messages together.
              "--max-budget-usd", str(budget)], began + timeout, errors)
@@ -670,7 +699,8 @@ def dry(cases: list[dict], variants: list[Variant]):
         for variant in variants:
             round_ = Round(case, variant)
             entry = len(round_.prompt())
-            first = read("brief", round_.brief("outline"))
+            # A pushing variant's first brief is in its first message, which entry counts.
+            first = {"chars": 0, "spilled": False} if variant.push else read("brief", round_.brief("outline"))
             # The rules the first brief brings: a staged variant's alone. A second message's variant says the first
             # step's in its first message, which entry counts.
             rules = len(round_.rules["outline"]) if variant.staged else 0
