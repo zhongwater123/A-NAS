@@ -10,6 +10,10 @@ messages there were and the token usage; the messages themselves carry members' 
 are not logged. LOG turns over at 16 MiB and keeps four older files beside it (LOG.1 to
 LOG.4).
 
+An interrupted upstream response is reported as 502 only before the HTTP reply starts.
+An already-started event stream ends at its last actual upstream bytes, without a new
+status line or a fabricated completion marker.
+
 The key is the systemd credential a-nas-assistant-deepseek ($CREDENTIALS_DIRECTORY), which
 the Host Agent encrypts when the administrator saves it. The spike and the system test, which
 have no administrator, name a key file in ANAS_ASSISTANT_KEY_FILE and their stand-in model in
@@ -105,29 +109,50 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
     def forward(self, method, body=b""):
-        upstream = upstream_connection()
         headers = {"Authorization": f"Bearer {KEY}", "Content-Type": "application/json", "Accept": self.headers.get("Accept", "*/*"),
                    "User-Agent": USER_AGENT}
-        upstream.request(method, PREFIX + urllib.parse.urlsplit(self.path).path, body=body or None, headers=headers)
-        resp = upstream.getresponse()
+        upstream = upstream_connection()
+        try:
+            upstream.request(method, PREFIX + urllib.parse.urlsplit(self.path).path, body=body or None, headers=headers)
+            resp = upstream.getresponse()
+            try:
+                return self.reply(resp)
+            finally:
+                with contextlib.suppress(OSError):
+                    resp.close()
+        finally:
+            with contextlib.suppress(OSError):
+                upstream.close()
+
+    def reply(self, resp):
+        content_type = resp.getheader("Content-Type", "application/json")
+        streaming = "text/event-stream" in (content_type or "")
+        # A complete non-streaming body is available before any response
+        # headers are buffered, so a failed read can still become a 502.
+        data = None if streaming else resp.read()
         self.send_response(resp.status)
-        self.send_header("Content-Type", resp.getheader("Content-Type", "application/json"))
+        self.send_header("Content-Type", content_type)
         self.send_header("Connection", "close")
-        streaming = "text/event-stream" in (resp.getheader("Content-Type") or "")
-        usage, tail = None, b""
-        if not streaming:
-            data = resp.read()
+        if data is not None:
             self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
+        # If writing even the headers fails, part of the reply may be out.
+        self.reply_started = True
+        self.end_headers()
+        usage = None
+        if data is not None:
             self.wfile.write(data)
             with contextlib.suppress(ValueError, AttributeError):
                 usage = json.loads(data).get("usage")
         else:
-            self.end_headers()
+            tail = b""
             while chunk := resp.read1(65536):
                 self.wfile.write(chunk)
                 self.wfile.flush()
                 tail = (tail + chunk)[-8192:]
+            if resp.length:
+                # read1 can see EOF without raising for a short fixed-length
+                # response. It still was not a complete upstream reply.
+                raise http.client.IncompleteRead(b"", resp.length)
             for line in tail.decode("utf-8", "replace").splitlines():
                 if line.startswith("data: {") and '"usage"' in line:
                     with contextlib.suppress(ValueError, AttributeError):
@@ -155,12 +180,17 @@ class Handler(BaseHTTPRequestHandler):
         if NO_CACHE and method == "POST" and body:
             # LiteLLM's per-request switch; a Cache-Control header does not reach its cache.
             raw = json.dumps({**body, "cache": {"no-cache": True}}, ensure_ascii=False).encode()
+        self.reply_started = False
         try:
             status, usage = self.forward(method, raw)
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
             log({**record, "status": "unreachable", "error": type(error).__name__})
-            with contextlib.suppress(OSError):
-                self.refuse(502)
+            self.close_connection = True
+            # An interrupted event stream already has an HTTP response; a
+            # second status line would be written as bytes inside that stream.
+            if not self.reply_started:
+                with contextlib.suppress(OSError):
+                    self.refuse(502)
             return
         tools = body.get("tools") if isinstance(body.get("tools"), list) else []
         messages = body.get("messages") if isinstance(body.get("messages"), list) else []
