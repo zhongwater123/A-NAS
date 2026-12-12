@@ -636,7 +636,7 @@ func (s *Service) ListTrash(ctx context.Context, actor accounts.User) ([]TrashIt
 			return nil, err
 		}
 	}
-	rows, err := s.store.db.QueryContext(ctx, "SELECT "+trashItemColumns+" ORDER BY t.deleted_at DESC")
+	rows, err := s.store.db.QueryContext(ctx, listedTrashQuery, actor.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -657,22 +657,38 @@ func (s *Service) ListTrash(ctx context.Context, actor accounts.User) ([]TrashIt
 	return items, rows.Err()
 }
 
-// trashItemColumns reads a trash item with its kind, the size of the files
-// it holds and the current path of its original folder while that is still
-// in the space.
-const trashItemColumns = `t.id, t.entry_id, t.space_id, t.original_name, IFNULL(e.kind, 'file'),
-    (SELECT IFNULL(SUM(f.size_bytes), 0) FROM entries f WHERE f.trash_id = t.id AND f.kind = 'file'),
-    t.original_parent_id, t.original_path, p.relative_path, t.deleted_by, t.deleted_at
+// Both listing and single-item lookup read the same metadata and parent
+// path, but aggregate the bytes in the item in different ways.
+const trashItemFields = `t.id, t.entry_id, t.space_id, t.original_name, IFNULL(e.kind, 'file'),
+    t.original_parent_id, t.original_path, p.relative_path, t.deleted_by, t.deleted_at`
+const trashItemSource = `
 FROM trash t
 LEFT JOIN entries e ON e.id = t.entry_id
 LEFT JOIN entries p ON t.original_parent_id <> '' AND p.id = t.original_parent_id AND p.trashed = 0`
+const trashItemLookup = `SELECT ` + trashItemFields + `,
+    (SELECT IFNULL(SUM(f.size_bytes), 0) FROM entries f WHERE f.trash_id = t.id AND f.kind = 'file')` +
+	trashItemSource + ` WHERE t.id = ?`
+
+// Listing may size many items. Read descendant bytes in one grouped scan,
+// not by scanning the whole catalog separately for each folder or file.
+const listedTrashQuery = `WITH sizes AS (
+    SELECT f.trash_id, SUM(f.size_bytes) AS total
+    FROM entries f
+    WHERE f.trash_id IS NOT NULL AND f.kind = 'file'
+        AND f.trash_id IN (SELECT id FROM trash WHERE deleted_by = ?1)
+    GROUP BY f.trash_id
+)
+SELECT ` + trashItemFields + `, IFNULL(sizes.total, 0)` + trashItemSource + `
+LEFT JOIN sizes ON sizes.trash_id = t.id
+WHERE t.deleted_by = ?1
+ORDER BY t.deleted_at DESC`
 
 func (s *Service) scanTrashItem(row interface{ Scan(...any) error }) (TrashItem, error) {
 	var item TrashItem
 	var parentID, recordedPath, deletedAt string
 	var livePath sql.NullString
-	if err := row.Scan(&item.ID, &item.EntryID, &item.SpaceID, &item.Name, &item.Kind, &item.SizeBytes,
-		&parentID, &recordedPath, &livePath, &item.DeletedBy, &deletedAt); err != nil {
+	if err := row.Scan(&item.ID, &item.EntryID, &item.SpaceID, &item.Name, &item.Kind,
+		&parentID, &recordedPath, &livePath, &item.DeletedBy, &deletedAt, &item.SizeBytes); err != nil {
 		return TrashItem{}, err
 	}
 	switch {
@@ -689,7 +705,7 @@ func (s *Service) scanTrashItem(row interface{ Scan(...any) error }) (TrashItem,
 }
 
 func (s *Service) trashItem(ctx context.Context, trashID string) (TrashItem, error) {
-	item, err := s.scanTrashItem(s.store.db.QueryRowContext(ctx, "SELECT "+trashItemColumns+" WHERE t.id = ?", trashID))
+	item, err := s.scanTrashItem(s.store.db.QueryRowContext(ctx, trashItemLookup, trashID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return TrashItem{}, ErrNotFound
 	}
@@ -794,15 +810,27 @@ func (s *Service) reconcileSambaTrash(ctx context.Context, actor accounts.User, 
 	if err != nil {
 		return err
 	}
-	var knownDirectories []string
+	// Try the most recent directory prefixes first: a scan normally
+	// visits a directory together with its contents. Index older ones
+	// rather than walking an ever-growing list for every entry.
+	var recent [4]string
+	recentPrefixes := recent[:0]
+	olderPrefixes := make(map[string]struct{})
 	for _, item := range entries {
-		trashRelative := userRelative + "/" + item.Path
-		if slices.ContainsFunc(knownDirectories, func(prefix string) bool { return strings.HasPrefix(trashRelative, prefix) }) {
+		if hasKnownSambaTrashAncestor(recentPrefixes, olderPrefixes, item.Path) {
 			continue
 		}
+		trashRelative := userRelative + "/" + item.Path
 		if known[trashRelative] {
 			if item.Info.Kind == KindDirectory {
-				knownDirectories = append(knownDirectories, trashRelative+"/")
+				prefix := item.Path + "/"
+				if len(recentPrefixes) < cap(recentPrefixes) {
+					recentPrefixes = append(recentPrefixes, prefix)
+				} else {
+					olderPrefixes[recentPrefixes[0]] = struct{}{}
+					copy(recentPrefixes, recentPrefixes[1:])
+					recentPrefixes[len(recentPrefixes)-1] = prefix
+				}
 			}
 			continue
 		}
@@ -815,6 +843,29 @@ func (s *Service) reconcileSambaTrash(ctx context.Context, actor accounts.User, 
 		}
 	}
 	return nil
+}
+
+// hasKnownSambaTrashAncestor only tests exact slash-terminated prefixes.
+// Scan paths use '/' and their bytes are compared without normalization.
+func hasKnownSambaTrashAncestor(recent []string, older map[string]struct{}, relative string) bool {
+	for _, prefix := range slices.Backward(recent) {
+		if strings.HasPrefix(relative, prefix) {
+			return true
+		}
+	}
+	if len(older) == 0 {
+		return false
+	}
+	for {
+		slash := strings.LastIndexByte(relative, '/')
+		if slash < 0 {
+			return false
+		}
+		if _, ok := older[relative[:slash+1]]; ok {
+			return true
+		}
+		relative = relative[:slash]
+	}
 }
 
 func (s *Service) trashPaths(ctx context.Context, spaceID string) (map[string]bool, error) {
