@@ -99,6 +99,15 @@ PY
 # the service is stopped, since it holds the database open while it runs.
 staged() {
   local state
+  # Lock the workspace directory inode, not a particular prepared stage.
+  # The open descriptor stays in the shell through the swap and any undo.
+  exec {restore_lock_fd}<. || die "could not open $root for restore locking"
+  flock -n -E 75 "$restore_lock_fd" || {
+    if [[ $? == 75 ]]; then
+      die "another workspace restore is already switching or rolling back"
+    fi
+    die "could not lock $root for a switch or rollback"
+  }
   stage=$(cd -P -- "$1" 2>/dev/null && pwd) && [[ ! -L ${1%/} && ${stage%/*} == "$(pwd -P)" && ${stage##*/} == restore-* ]] ||
     die "$1 is not a folder prepare made in $root"
   state=$(systemctl is-active anas-workspace.service) || true
