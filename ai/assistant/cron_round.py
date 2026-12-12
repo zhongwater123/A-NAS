@@ -123,15 +123,35 @@ def wait_ready(gateway, home):
         time.sleep(0.5)
 
 
-def acknowledges(receipt, instant, manual_at, started_at):
+def acknowledges(receipt, instant, manual_at, started_at, job):
     if not receipt or (instant is None and manual_at is None) or receipt.get("scheduled_instant") != instant:
         return False
     # A previous unbound execution can start after this round, but before its new Run now.
     cutoff = max(started_at, manual_at) if manual_at is not None else started_at
     try:
-        return datetime.fromisoformat(str(receipt.get("claimed_at"))) >= cutoff
+        if datetime.fromisoformat(str(receipt.get("claimed_at"))) < cutoff:
+            return False
     except (TypeError, ValueError):
         return False
+    if receipt.get("status") != "missed":
+        return True
+
+    # Hermes writes a missed summary for both a deliberate skip and a
+    # collapsed backlog. In the latter case it saves a pending slot BEFORE
+    # writing the summary, and persists the actual receipt before clearing it.
+    schedule = job.get("schedule")
+    if instant is None or not isinstance(schedule, dict) or schedule.get("kind") not in {"cron", "interval"}:
+        return False
+    next_instant = scheduled_instant(job.get("next_run_at"))
+    if next_instant is None or datetime.fromisoformat(next_instant) <= datetime.fromisoformat(instant):
+        return False
+    pending = job.get("pending_slot")
+    if pending is None:
+        return True
+    if not isinstance(pending, dict):
+        return False
+    pending_instant = scheduled_instant(pending.get("scheduled_at"))
+    return pending_instant is not None and pending_instant != instant
 
 
 def wait_handover(before, started_at, deadline):
@@ -140,19 +160,22 @@ def wait_handover(before, started_at, deadline):
     Hermes advances recurring jobs' next_run_at before dispatch, so neither a new next_run_at
     nor a different job's live execution means this job was taken up. The latest attempt can
     already be terminal by the time we see it; its outcome is still Hermes's to report.
+    A missed summary is not a receipt when Hermes saved the same slot for dispatch.
     """
     waiting = dict(before)
     limit = min(deadline, time.monotonic() + HANDOVER)
     while waiting and time.monotonic() < limit:
-        jobs = {str(job["id"]): job for job in load_jobs()}
         receipts = latest_executions(list(waiting))
+        # A missed row is written only after the job store was saved.
+        # Read that store after the ledger so we can see its pending slot.
+        jobs = {str(job["id"]): job for job in load_jobs()}
         for job_id, (instant, manual_at) in list(waiting.items()):
             job = jobs.get(job_id)
             if (
                 job is None
                 or not job.get("enabled", True)
                 or job.get("state") == "paused"
-                or acknowledges(receipts.get(job_id), instant, manual_at, started_at)
+                or acknowledges(receipts.get(job_id), instant, manual_at, started_at, job)
             ):
                 del waiting[job_id]
         if waiting:

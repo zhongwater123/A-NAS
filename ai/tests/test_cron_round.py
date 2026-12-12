@@ -234,6 +234,31 @@ class _StaggeredWorld(_World):
         }
 
 
+class _MissedWorld(_StaggeredWorld):
+    def __init__(self, catches_up, foreign):
+        second = [(SECOND, 12, 16, PAST)] if catches_up else []
+        super().__init__([(JOB, 1, 2, PAST), *second], foreign)
+        self.jobs[1]["schedule"] = {"kind": "interval"}
+        self.catches_up = catches_up
+
+    def load_jobs(self):
+        jobs = super().load_jobs()
+        if self.ticked is not None and 1 <= self.now - self.ticked < 12 and self.catches_up:
+            # The pinned scheduler saves this before writing the missed summary.
+            jobs[1]["pending_slot"] = {"scheduled_at": "2020-01-01T08:00:00+08:00"}
+        return jobs
+
+    def latest_executions(self, ids):
+        receipts = super().latest_executions(ids)
+        if self.ticked is not None and self.now - self.ticked >= 1 and SECOND in ids and SECOND not in receipts:
+            receipts[SECOND] = {
+                "scheduled_instant": PAST,
+                "claimed_at": (CLOCK + timedelta(seconds=self.ticked + 1)).isoformat(),
+                "status": "missed",
+            }
+        return receipts
+
+
 class CronRoundTests(unittest.TestCase):
     def round(self, **world):
         self.world = _World(**world)
@@ -343,6 +368,24 @@ class CronRoundTests(unittest.TestCase):
         waited = world.said("gateway stop")[0] - world.ticked
         self.assertGreaterEqual(waited, 14)
         self.assertLess(waited, module.HANDOVER)
+
+    def test_missed_summary_does_not_acknowledge_a_pending_catchup(self):
+        for foreign in (False, True):
+            with self.subTest(foreign=foreign):
+                world = _MissedWorld(catches_up=True, foreign=foreign)
+                module = load(world)
+                self.assertEqual(module.main(), 0)
+                self.assertGreaterEqual(world.now - world.ticked, 16)
+                self.assertLess(world.now - world.ticked, module.HANDOVER)
+                self.assertEqual(bool(world.said("gateway stop")), not foreign)
+                self.assertEqual(world.jobs[1]["last_run_at"], "ran")
+
+    def test_intentional_skip_of_missed_slot_does_not_wait_for_a_nonexistent_claim(self):
+        world = _MissedWorld(catches_up=False, foreign=False)
+        module = load(world)
+        self.assertEqual(module.main(), 0)
+        self.assertLess(world.said("gateway stop")[0] - world.ticked, 12)
+        self.assertIsNone(world.jobs[1]["last_run_at"])
 
     def test_a_job_that_is_never_taken_up_holds_the_round_for_the_hand_over_only(self):
         world = self.round(live=[])
