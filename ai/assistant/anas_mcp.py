@@ -120,7 +120,7 @@ def photos(path: str, **query) -> dict:
         conn.request("GET", "/api/v1/photos" + path + ("?" + urllib.parse.urlencode(query) if query else ""))
         response = conn.getresponse()
         raw = response.read()
-    except OSError:
+    except (OSError, http.client.IncompleteRead):
         # Also what an assistant sees after the photo service restarted under it.
         raise PhotoError("相册暂时连不上，请稍后再试") from None
     finally:
@@ -333,7 +333,7 @@ def photo_view(photo_id: str) -> bytes:
         conn.request("GET", f"/api/v1/photos/assets/{urllib.parse.quote(photo_id, safe='')}/view")
         response = conn.getresponse()
         raw = response.read()
-    except OSError:
+    except (OSError, http.client.IncompleteRead):
         raise PhotoError("相册暂时连不上，请稍后再试") from None
     finally:
         conn.close()
