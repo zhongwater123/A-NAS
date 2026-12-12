@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,14 +15,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
-	"golang.org/x/sys/unix"
-
 	"github.com/zhongwater123/A-NAS/internal/accounts"
-	"github.com/zhongwater123/A-NAS/internal/activity"
 	"github.com/zhongwater123/A-NAS/internal/capacity"
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 )
@@ -79,50 +73,6 @@ type Policy interface {
 	CanAccessSpace(context.Context, accounts.User, string, bool) (bool, error)
 }
 
-// VolumeGuard proves that volumeRoot is the intended mounted data volume before
-// any space directory is created or accessed. Production callers must provide
-// one; tests must opt in explicitly if they use a temporary ordinary directory.
-type VolumeGuard interface {
-	Check(context.Context, string, bool) error
-}
-
-type BtrfsVolumeGuard struct {
-	ExpectedFilesystemUUID func(context.Context) (string, error)
-}
-
-func (g BtrfsVolumeGuard) Check(ctx context.Context, volumeRoot string, write bool) error {
-	info, err := os.Lstat(volumeRoot)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return ErrVolumeUnavailable
-	}
-	var stats syscall.Statfs_t
-	if err := syscall.Statfs(volumeRoot, &stats); err != nil || uint64(stats.Type) != unix.BTRFS_SUPER_MAGIC {
-		return ErrVolumeUnavailable
-	}
-	if write && stats.Flags&unix.ST_RDONLY != 0 {
-		return ErrVolumeUnavailable
-	}
-	contents, err := os.ReadFile(filepath.Join(volumeRoot, ".a-nas-volume.json"))
-	if err != nil {
-		return ErrVolumeUnavailable
-	}
-	var marker struct {
-		FilesystemUUID string `json:"filesystemUuid"`
-		FormatVersion  int    `json:"formatVersion"`
-	}
-	if json.Unmarshal(contents, &marker) != nil || marker.FormatVersion != 1 || strings.TrimSpace(marker.FilesystemUUID) == "" {
-		return ErrVolumeUnavailable
-	}
-	if g.ExpectedFilesystemUUID == nil {
-		return ErrVolumeUnavailable
-	}
-	expected, err := g.ExpectedFilesystemUUID(ctx)
-	if err != nil || strings.TrimSpace(expected) == "" || marker.FilesystemUUID != expected {
-		return ErrVolumeUnavailable
-	}
-	return nil
-}
-
 type Options struct {
 	Now                    func() time.Time
 	DisableCapacityReserve bool
@@ -133,196 +83,6 @@ type Options struct {
 	// Location is the time zone snapshot schedules are read in; it defaults
 	// to the system's.
 	Location *time.Location
-}
-
-type Store struct {
-	db *sql.DB
-}
-
-func OpenSQLite(path string) (*Store, error) { return openSQLite("sqlite3", path) }
-
-// openSQLite opens the catalog through the named database/sql driver, which
-// tests replace with one that fails reads part way.
-func openSQLite(driverName, path string) (*Store, error) {
-	db, err := sqlitedb.Open(path, sqlitedb.Options{Driver: driverName})
-	if err != nil {
-		return nil, err
-	}
-	store := &Store{db: db}
-	if err := store.migrate(context.Background()); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	return store, nil
-}
-
-func (s *Store) Close() error { return s.db.Close() }
-
-func (s *Store) migrate(ctx context.Context) error {
-	return sqlitedb.Migrate(ctx, s.db, databaseSchema)
-}
-
-// databaseSchema is files.db's (sqlitedb.Migrate). Its baseline is the
-// structure from before steps; a change is a new step with the Down that undoes
-// it (ADR 0034).
-var databaseSchema = sqlitedb.Schema{
-	Name:     "files.db",
-	Baseline: func(ctx context.Context, db *sql.DB) error { return (&Store{db: db}).baseline(ctx) },
-}
-
-// baseline is the structure the store made before it had steps.
-func (s *Store) baseline(ctx context.Context) error {
-	const schema = `
-CREATE TABLE IF NOT EXISTS entries (
-    id TEXT PRIMARY KEY,
-    space_id TEXT NOT NULL,
-    parent_id TEXT NOT NULL DEFAULT '',
-    name TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('file', 'directory')),
-    relative_path TEXT NOT NULL,
-    inode INTEGER NOT NULL,
-    size_bytes INTEGER NOT NULL,
-    modified_at TEXT NOT NULL,
-	trashed INTEGER NOT NULL DEFAULT 0,
-	trash_id TEXT,
-    UNIQUE(space_id, relative_path),
-    UNIQUE(space_id, inode)
-);
-CREATE TABLE IF NOT EXISTS trash (
-    id TEXT PRIMARY KEY,
-    entry_id TEXT NOT NULL,
-    space_id TEXT NOT NULL,
-    original_parent_id TEXT NOT NULL DEFAULT '',
-    original_name TEXT NOT NULL,
-    trash_relative_path TEXT NOT NULL,
-    deleted_by TEXT NOT NULL,
-    deleted_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS snapshots (
-    id TEXT PRIMARY KEY,
-    space_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    created_by TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    UNIQUE(space_id, name)
-);
-CREATE TABLE IF NOT EXISTS pending_snapshots (
-    id TEXT PRIMARY KEY,
-    space_id TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS snapshot_entries (
-    id TEXT PRIMARY KEY,
-    snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
-    parent_id TEXT NOT NULL DEFAULT '',
-    name TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('file', 'directory')),
-    size_bytes INTEGER NOT NULL,
-    backend_key TEXT NOT NULL,
-    UNIQUE(snapshot_id, backend_key)
-);
-CREATE TABLE IF NOT EXISTS audit_events (
-    id TEXT PRIMARY KEY,
-    actor_user_id TEXT NOT NULL,
-    action TEXT NOT NULL,
-    resource_type TEXT NOT NULL,
-    resource_id TEXT NOT NULL,
-    occurred_at TEXT NOT NULL,
-    detail TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE IF NOT EXISTS snapshot_schedules (
-    space_id TEXT PRIMARY KEY,
-    enabled INTEGER NOT NULL,
-    frequency TEXT NOT NULL CHECK (frequency IN ('hourly', 'daily', 'weekly')),
-    minute_of_day INTEGER NOT NULL,
-    weekday INTEGER NOT NULL,
-    keep INTEGER NOT NULL,
-    updated_by TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    last_run_at TEXT NOT NULL DEFAULT '',
-    last_status TEXT NOT NULL DEFAULT '',
-    last_error TEXT NOT NULL DEFAULT '',
-    last_snapshot_id TEXT NOT NULL DEFAULT ''
-);
-`
-	if _, err := s.db.ExecContext(ctx, schema); err != nil {
-		return err
-	}
-	// Columns that catalogs created by earlier versions lack. Totals of -1 are
-	// filled in below from the snapshot's entries.
-	for _, column := range []struct{ table, name, definition string }{
-		{"snapshots", "origin", "TEXT NOT NULL DEFAULT 'manual'"},
-		{"snapshots", "file_count", "INTEGER NOT NULL DEFAULT -1"},
-		{"snapshots", "size_bytes", "INTEGER NOT NULL DEFAULT -1"},
-		{"snapshot_entries", "modified_at", "TEXT NOT NULL DEFAULT ''"},
-		{"trash", "original_path", "TEXT NOT NULL DEFAULT ''"},
-		{"snapshot_schedules", "retention", "TEXT NOT NULL DEFAULT 'count'"},
-		{"snapshot_schedules", "keep_hourly", "INTEGER NOT NULL DEFAULT 0"},
-		{"snapshot_schedules", "keep_daily", "INTEGER NOT NULL DEFAULT 0"},
-		{"snapshot_schedules", "keep_weekly", "INTEGER NOT NULL DEFAULT 0"},
-		{"snapshot_schedules", "keep_monthly", "INTEGER NOT NULL DEFAULT 0"},
-	} {
-		if err := s.ensureColumn(ctx, column.table, column.name, column.definition); err != nil {
-			return err
-		}
-	}
-	if _, err := s.db.ExecContext(ctx, `
-CREATE INDEX IF NOT EXISTS snapshots_by_space ON snapshots(space_id, created_at);
-CREATE INDEX IF NOT EXISTS entries_by_parent ON entries(space_id, parent_id);
-`+activity.IndexStatement+`;
-UPDATE trash SET original_path = (SELECT relative_path FROM entries p WHERE p.id = trash.original_parent_id AND p.trashed = 0)
-WHERE original_path = '' AND original_parent_id <> ''
-    AND EXISTS (SELECT 1 FROM entries p WHERE p.id = trash.original_parent_id AND p.trashed = 0);
-UPDATE snapshots SET
-    file_count = (SELECT COUNT(*) FROM snapshot_entries e WHERE e.snapshot_id = snapshots.id AND e.kind = 'file'),
-    size_bytes = (SELECT COALESCE(SUM(e.size_bytes), 0) FROM snapshot_entries e WHERE e.snapshot_id = snapshots.id AND e.kind = 'file')
-WHERE file_count < 0 OR size_bytes < 0;`); err != nil {
-		return err
-	}
-	return s.addAuditSpaces(ctx)
-}
-
-// addAuditSpaces records the space of each audit event. Events written before
-// the column existed get it from the entry, trash item or snapshot they name;
-// what no longer exists stays unknown.
-func (s *Store) addAuditSpaces(ctx context.Context) error {
-	var present int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('audit_events') WHERE name = 'space_id'").Scan(&present); err != nil {
-		return err
-	}
-	if present > 0 {
-		return nil
-	}
-	_, err := s.db.ExecContext(ctx, `ALTER TABLE audit_events ADD COLUMN space_id TEXT NOT NULL DEFAULT '';
-UPDATE audit_events SET space_id = COALESCE(
-    (SELECT space_id FROM entries WHERE entries.id = audit_events.resource_id),
-    (SELECT space_id FROM trash WHERE trash.entry_id = audit_events.resource_id ORDER BY deleted_at DESC LIMIT 1),
-    (SELECT space_id FROM snapshots WHERE snapshots.id = audit_events.resource_id),
-    '');`)
-	return err
-}
-
-// ensureColumn adds a column that databases created by earlier versions lack.
-func (s *Store) ensureColumn(ctx context.Context, table, column, definition string) error {
-	rows, err := s.db.QueryContext(ctx, "SELECT name FROM pragma_table_info(?)", table)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return err
-		}
-		if name == column {
-			return nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_, err = s.db.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, definition))
-	return err
 }
 
 type Service struct {
