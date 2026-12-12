@@ -1,7 +1,7 @@
 # 向量索引技术设计
 
 状态：相册的向量同步进索引，排序也从索引读（[ADR 0028](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)，accepted）；Experimental NAS 上同步与影子比对已运行，读路径的部署见[当前状态](../status/CURRENT.md)
-更新时间：2026-12-06
+更新时间：2026-12-12
 
 本页说明向量索引如何运行、交付、同步与验证。决定与权衡见 ADR 0028；相册的检索语义仍以[相册本地 AI](photo-ai.md#语义搜索)为准。
 
@@ -41,8 +41,9 @@ anas-vectors@<账号>.service（Qdrant，动态用户 a-nas-vec-<账号>）
 - 动态用户的名字默认取单元前缀，所有实例会共用一个 UID，所以显式写 `User=a-nas-vec-%i`（不超过 31 个字符）。
 - 实例在 `anas-vectors.slice` 里，它位于 `anas.slice` 之下：相册的 AI 门控只看 `system.slice` 与 `user.slice` 的压力，Qdrant 建索引不会因此关掉门控。
 - `ExecStart` 运行 [`start.sh`](../../deploy/qdrant/start.sh)。它只解析一次 `/usr/lib/a-nas/vectors/qdrant` 的链接，检查完存储后 `exec` 同一个 Qdrant，软件包升级换掉链接的瞬间也不会“检查的是旧版、运行的是新版”。以下两种情况它先清空存储，交给所属服务重建：
-  - **版本**：版本戳记录写入存储的 Qdrant 版本（`qdrant --version`）。版本相同或同一 minor 内的补丁升级，保留存储；换了 minor（单节点不能跳过 minor 版本），或比写入者更旧（降级），清空。
+  - **版本**：版本戳记录写入存储的 Qdrant 版本（`qdrant --version`）。版本相同或同一 minor 内的补丁升级，保留存储；换了 minor（单节点不能跳过 minor 版本），或比写入者更旧（降级），清空。已有存储但确认没有版本戳的实例也从空索引启动。
   - **启动失败**：连续两次启动失败也清空，例如段损坏让 Qdrant 加载时 panic（系统测试用损坏的集合配置验证）。每次启动先计为失败，`wait-ready.sh` 等到端口可连后清掉计数。
+- 先读状态目录、版本戳和失败计数。存储目录不可用、读取或比较版本出错、已有存储但版本戳格式不对时，本次启动报错，不清空索引也不增加失败次数；检查日志与状态目录后重试。脚本只会记到两次失败，计数文件缺失或内容不是单个 0、1、2 时不计此前的失败。
 - `ExecStartPost` 运行 [`wait-ready.sh`](../../deploy/qdrant/wait-ready.sh)，等 gRPC 端口可以连接；在此之前单元不算启动完成，代理也就不会先于 Qdrant 转发。Qdrant 先退出时（例如上面的 panic）systemd 仍等这个脚本，所以它看 `$MAINPID` 是否还在单元的 cgroup 中，主进程离开后 5 秒判为失败；不用 `kill -0`，因为新的主进程切换到实例的用户之前，脚本无权向它发信号（[调查](../investigations/2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md)）。排队的连接随即再次拉起实例：这 5 秒和实例的 `StartLimitIntervalSec=0` 让套接字不至于因触发上限永久失败，损坏的索引经三次启动恢复（[调查](../investigations/2026-11-25-readiness-scripts-wait-out-timeouts.md)）。
 
 ### 配置
@@ -301,13 +302,14 @@ Experimental NAS 结果（2026-10-28 至 11-06，候选 720–778 张）：
 ## 验证
 
 - `internal/vectorindex` 与相册同步的测试使用真实的固定版本二进制（`ANAS_QDRANT_BINARY`）；`ANAS_QDRANT_REQUIRED=1` 时缺少二进制即失败，CI 设置了它。
+- [启动脚本测试](../../scripts/test_vector_start.py)用临时目录与替身程序验证版本判断、读取失败后的重试和连续两次失败后的恢复。
 - [系统测试](../../scripts/system-test.sh)覆盖以下各项：
   - 实例只有 `lo`，代理与实例在同一个网络命名空间；
   - 实例读不到数据卷与产品状态；
   - 每个实例有自己的动态 UID；
   - 套接字只有所属账号能连；
   - 连接时拉起实例，空闲后退出；
-  - 版本戳变化时清空存储；
+  - 同版本保留存储，跨 minor 版本或连续两次启动失败后清空存储；
   - 篡改过的压缩包被拒绝；
   - 导入照片后，点出现在集合中；
   - 相册服务重启后的一次搜索读索引，后台核对与 Catalog 一致（overlap 全部为 1），没有回退到 Catalog。

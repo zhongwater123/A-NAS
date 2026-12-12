@@ -5,7 +5,8 @@
 # even while an upgrade replaces it, and empties the storage, for its owner to
 # rebuild from its Catalog, when that Qdrant cannot use it:
 #
-# - another minor release wrote it, or a newer one: a single node can neither
+# - it has no version stamp, or another minor release or a newer release
+#   wrote it: a single node can neither
 #   skip a minor release nor read what a newer release wrote, while patch
 #   upgrades within a minor release keep their storage;
 # - the last two starts failed, as when a damaged segment makes Qdrant panic
@@ -23,22 +24,54 @@ release=$(readlink -f -- "$2")
 binary=$(readlink -f -- "$release/vectors/qdrant")
 config=$release/vectors/config.yaml
 version=$("$binary" --version | awk '{print $2}')
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+version_pattern='^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$'
+if [[ ! $version =~ $version_pattern ]]; then
   echo "cannot tell the Qdrant release of $binary: $version" >&2
   exit 1
 fi
 
 stamp=$state/qdrant-version
 failures=$state/failed-starts
-written=$(cat -- "$stamp" 2>/dev/null || true)
-failed=$(cat -- "$failures" 2>/dev/null || echo 0)
-[[ "$failed" =~ ^[0-9]+$ ]] || failed=0
+# A missing marker is different from an unreadable one. Check the directory
+# listing and each read before changing the index or counting this start.
+present=$(find -H "$state" -mindepth 1 -maxdepth 1 \
+  \( -name storage -o -name qdrant-version -o -name failed-starts \) -printf '%f\n')
+if [[ $present == *storage* && ! -d "$state/storage" ]]; then
+  echo "cannot inspect the Qdrant storage directory: $state/storage" >&2
+  exit 1
+fi
+read_marker() {
+  [[ -f "$1" ]] || { echo "not a regular Qdrant marker: $1" >&2; return 1; }
+  cat -- "$1"
+}
+failed=0
+if [[ $present == *failed-starts* ]]; then
+  failed=$(read_marker "$failures")
+  # A second failed start triggers recovery on the next one. This script
+  # never writes a larger count; damaged counters prove no failed starts.
+  [[ $failed == [012] ]] || failed=0
+fi
+
+written=''
+if [[ $present == *qdrant-version* ]]; then
+  written=$(read_marker "$stamp")
+fi
 why=
-if [[ -e "$state/storage" && "$written" != "$version" ]]; then
-  if [[ "${written%.*}" != "${version%.*}" ]]; then
+if [[ $present == *storage* && $written != "$version" ]]; then
+  if [[ $present != *qdrant-version* ]]; then
+    why="there is no Qdrant version stamp"
+  elif [[ ! $written =~ $version_pattern ]]; then
+    echo "cannot tell which Qdrant release wrote $stamp" >&2
+    exit 1
+  elif [[ "${written%.*}" != "${version%.*}" ]]; then
     why="Qdrant $written wrote it, this is $version"
-  elif [[ "$(printf '%s\n%s\n' "$written" "$version" | sort -V | tail -n 1)" != "$version" ]]; then
-    why="the newer Qdrant $written wrote it, this is $version"
+  else
+    newest=$(printf '%s\n%s\n' "$written" "$version" | sort -V | tail -n 1)
+    case $newest in
+      "$version") ;;
+      "$written") why="the newer Qdrant $written wrote it, this is $version" ;;
+      *) echo "cannot compare Qdrant releases $written and $version" >&2; exit 1 ;;
+    esac
   fi
 fi
 if ((failed >= 2)); then
@@ -50,8 +83,8 @@ if [[ -n "$why" ]]; then
   failed=0
 fi
 printf '%s\n' "$version" > "$stamp.incoming"
-mv -f -- "$stamp.incoming" "$stamp"
+mv -fT -- "$stamp.incoming" "$stamp"
 # Counted as failed until wait-ready.sh sees the instance accept connections.
 printf '%s\n' "$((failed + 1))" > "$failures.incoming"
-mv -f -- "$failures.incoming" "$failures"
+mv -fT -- "$failures.incoming" "$failures"
 exec "$binary" --config-path "$config" --disable-telemetry
