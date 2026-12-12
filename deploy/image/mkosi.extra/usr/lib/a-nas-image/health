@@ -13,12 +13,10 @@
 set -uo pipefail
 baseline=/var/lib/a-nas-health/baseline
 
-# failed FILE: the names of the checks that fail now. An a-nas-check that
-# cannot run or name its failures, as when no product is merged, is a failure
-# of its own.
+# failed FILE: write the names of checks that fail to the prepared report.
+# Count a checker that cannot run or name its failures as a failure of its own.
 failed() {
   local status
-  : >"$1"
   if [[ ! -x /usr/sbin/a-nas-check ]]; then
     echo a-nas-check >"$1"
     return
@@ -28,10 +26,16 @@ failed() {
   if ((status > 1)) || { ((status == 1)) && [[ ! -s "$1" ]]; }; then echo a-nas-check >>"$1"; fi
 }
 
-now=$(mktemp)
-trap 'rm -f -- "$now"' EXIT
+assessment_error() {
+  echo "a-nas-health: cannot assess: $1" >&2
+  exit 1
+}
+
 case "${1:-}" in
   record)
+    now=$(mktemp)
+    trap 'rm -f -- "$now"' EXIT
+    : >"$now"
     failed "$now"
     install -d -m 0700 "${baseline%/*}"
     LC_ALL=C sort -u "$now" >"$baseline.new" && mv -f -- "$baseline.new" "$baseline"
@@ -39,8 +43,23 @@ case "${1:-}" in
     exit 0
     ;;
   assess)
-    failed "$now"
-    new=$(LC_ALL=C comm -23 <(LC_ALL=C sort -u "$now") <(LC_ALL=C sort -u "$baseline" 2>/dev/null))
+    if ! scratch=$(mktemp -d) || [[ -z "$scratch" ]]; then
+      assessment_error "temporary report directory is unavailable"
+    fi
+    now="$scratch/current"
+    trap 'rm -f -- "$now" "$scratch/before"; rmdir -- "$scratch"' EXIT
+    : >"$now" || assessment_error "could not initialize the current report"
+    failed "$now" || assessment_error "could not write the current report"
+
+    before=/dev/null
+    if [[ -e "$baseline" || -L "$baseline" ]]; then
+      before="$scratch/before"
+      LC_ALL=C sort -u -- "$baseline" >"$before" || assessment_error "could not prepare the baseline report"
+    fi
+    # pipefail checks the report reader as well as the comparison.
+    if ! new=$(LC_ALL=C sort -u -- "$now" | LC_ALL=C comm -23 -- - "$before"); then
+      assessment_error "could not compare the reports"
+    fi
     if [[ -z "$new" ]]; then
       echo "a-nas-health: no check fails that passed before this version"
       exit 0
