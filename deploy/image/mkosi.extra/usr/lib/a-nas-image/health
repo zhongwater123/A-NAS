@@ -18,7 +18,7 @@ baseline=/var/lib/a-nas-health/baseline
 # of its own.
 failed() {
   local status
-  : >"$1"
+  : >"$1" || return 1
   if [[ ! -x /usr/sbin/a-nas-check ]]; then
     echo a-nas-check >"$1"
     return
@@ -28,19 +28,51 @@ failed() {
   if ((status > 1)) || { ((status == 1)) && [[ ! -s "$1" ]]; }; then echo a-nas-check >>"$1"; fi
 }
 
-now=$(mktemp)
-trap 'rm -f -- "$now"' EXIT
+assessment_failed() {
+  echo "a-nas-health: cannot assess this version: $*" >&2
+  exit 1
+}
+
+work=$(mktemp -d) || {
+  if [[ "${1:-}" == record ]]; then
+    echo "a-nas-health: could not record the baseline" >&2
+    exit 0
+  fi
+  assessment_failed "could not create temporary files"
+}
+trap 'rm -rf -- "$work"' EXIT
+now=$work/current
 case "${1:-}" in
   record)
-    failed "$now"
-    install -d -m 0700 "${baseline%/*}"
-    LC_ALL=C sort -u "$now" >"$baseline.new" && mv -f -- "$baseline.new" "$baseline"
+    if ! failed "$now" ||
+      ! install -d -m 0700 "${baseline%/*}" ||
+      ! LC_ALL=C sort -u -- "$now" >"$baseline.new" ||
+      ! mv -f -- "$baseline.new" "$baseline"; then
+      echo "a-nas-health: could not record the baseline" >&2
+      exit 0
+    fi
     echo "a-nas-health: the baseline fails: $(paste -sd ' ' "$baseline")"
     exit 0
     ;;
   assess)
-    failed "$now"
-    new=$(LC_ALL=C comm -23 <(LC_ALL=C sort -u "$now") <(LC_ALL=C sort -u "$baseline" 2>/dev/null))
+    failed "$now" || assessment_failed "could not collect current failures"
+    LC_ALL=C sort -u -- "$now" >"$work/current.sorted" ||
+      assessment_failed "could not sort current failures"
+    # Missing on a first boot is normal; failing to read existing history
+    # is not. Use checked files so comm cannot hide a producer's failure.
+    history_dir=${baseline%/*}
+    if [[ -e "$history_dir" || -L "$history_dir" ]]; then
+      [[ -d "$history_dir" && -r "$history_dir" && -x "$history_dir" ]] ||
+        assessment_failed "could not inspect the baseline directory"
+    fi
+    if [[ -e "$baseline" || -L "$baseline" ]]; then
+      [[ -f "$baseline" ]] && LC_ALL=C sort -u -- "$baseline" >"$work/baseline.sorted" ||
+        assessment_failed "could not read the baseline"
+    else
+      : >"$work/baseline.sorted" || assessment_failed "could not prepare an empty baseline"
+    fi
+    new=$(LC_ALL=C comm -23 "$work/current.sorted" "$work/baseline.sorted") ||
+      assessment_failed "could not compare current failures with the baseline"
     if [[ -z "$new" ]]; then
       echo "a-nas-health: no check fails that passed before this version"
       exit 0
