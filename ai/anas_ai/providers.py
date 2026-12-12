@@ -1056,7 +1056,19 @@ class LlamaReader:
                 else:
                     failed = answer
             else:
+                at_event_start = True
+                terminal_pending = False
                 for line in response:
+                    if line in (b"\n", b"\r\n"):
+                        if terminal_pending:
+                            break
+                        at_event_start = True
+                        continue
+                    # Only a complete, standalone terminal event can replace
+                    # the HTTP end for an answer with content and a reason.
+                    terminal_pending = (at_event_start and finish in ("stop", "length") and bool(text)
+                                        and line in (b"data: [DONE]\n", b"data: [DONE]\r\n"))
+                    at_event_start = False
                     if not line.startswith(b"data: ") or line.strip() == b"data: [DONE]":
                         continue
                     try:
