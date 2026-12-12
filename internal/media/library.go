@@ -147,14 +147,17 @@ func (s *Service) describeLibrary(ctx context.Context, actor accounts.User, row 
 	if err := errors.Join(folders.Err(), folders.Close()); err != nil {
 		return Library{}, err
 	}
+	// Share one library scan for the video totals. Shows are counted on
+	// their own because a show can exist without videos.
 	err = s.store.db.QueryRowContext(ctx, `
 SELECT
-  (SELECT COUNT(*) FROM videos WHERE library_id = ?1 AND kind = 'movie'),
+  COUNT(*) FILTER (WHERE kind = 'movie'),
   (SELECT COUNT(*) FROM shows WHERE library_id = ?1),
-  (SELECT COUNT(*) FROM videos WHERE library_id = ?1 AND kind = 'episode'),
-  (SELECT COUNT(*) FROM videos WHERE library_id = ?1 AND kind = 'other'),
-  (SELECT COALESCE(SUM(size_bytes), 0) FROM videos WHERE library_id = ?1),
-  (SELECT COUNT(*) FROM videos WHERE library_id = ?1 AND (probe_state = 'pending' OR frame_state = 'pending'))`, row.ID).Scan(
+  COUNT(*) FILTER (WHERE kind = 'episode'),
+  COUNT(*) FILTER (WHERE kind = 'other'),
+  COALESCE(SUM(size_bytes), 0),
+  COUNT(*) FILTER (WHERE probe_state = 'pending' OR frame_state = 'pending')
+FROM videos WHERE library_id = ?1`, row.ID).Scan(
 		&library.Counts.Movies, &library.Counts.Shows, &library.Counts.Episodes, &library.Counts.Others,
 		&library.Counts.SizeBytes, &library.Scan.Pending)
 	if err != nil {
