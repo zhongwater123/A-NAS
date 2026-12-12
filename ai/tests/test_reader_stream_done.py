@@ -2,7 +2,6 @@
 
 import contextlib
 import json
-import os
 import socket
 import struct
 import tempfile
@@ -10,7 +9,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 from anas_ai import protocol, providers, worker
-
 
 HEADER = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
 DONE = b"data: [DONE]\n\n"
