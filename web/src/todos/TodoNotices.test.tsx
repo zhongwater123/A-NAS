@@ -8,6 +8,7 @@ import { reminder, todosHandlers } from "../test/handlers/todos";
 import { apiError, http, server } from "../test/server";
 import { forgetTodos } from "./queries";
 import { TodoNotices } from "./TodoNotices";
+import { TodosPanel } from "./TodosPanel";
 
 // A test that wakes the local console tells who listens, as the screen saver does.
 const woken = new Set<() => void>();
@@ -212,6 +213,62 @@ describe("TodoNotices", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
     expect(screen.queryByRole("status", { name: "待办提醒" })).toBeNull();
+  });
+
+  it("restores only a failed acknowledgement even when the refresh is unavailable", async () => {
+    const served = todosHandlers({ reminders: [car, water, rent, passport] });
+    server.use(...served.handlers);
+    let finishFirst = () => {};
+    let finishSecond = () => {};
+    const first = new Promise<void>((resolve) => (finishFirst = resolve));
+    const second = new Promise<void>((resolve) => (finishSecond = resolve));
+    const attempts: string[][] = [];
+    const user = userEvent.setup();
+    render(
+      <>
+        <TodoNotices userId="user:mom" shared={false} onOpen={vi.fn()} />
+        <TodosPanel userId="user:mom" />
+      </>,
+    );
+    const notice = await screen.findByRole("status", { name: "待办提醒" });
+    await screen.findByRole("region", { name: "要提醒的" });
+    server.use(
+      http.get("/api/v1/todos/reminders", ({ response }) => response(503).json(apiError("family_unavailable"))),
+      http.post("/api/v1/todos/reminders/seen", async ({ request, response }) => {
+        const { keys } = await request.json();
+        attempts.push(keys);
+        if (keys.includes(passport.key)) {
+          await second;
+          return response(204).empty();
+        }
+        await first;
+        return response(503).json(apiError("family_unavailable"));
+      }),
+    );
+
+    try {
+      await user.click(within(notice).getByRole("button", { name: "知道了" }));
+      await screen.findByRole("button", { name: `知道了：${passport.title}` });
+      expect(within(notice).queryByText(car.title)).toBeNull();
+      expect(screen.queryByRole("button", { name: `知道了：${car.title}` })).toBeNull();
+      await user.click(screen.getByRole("button", { name: `知道了：${passport.title}` }));
+      await waitFor(() => expect(attempts).toEqual([[car.key, water.key, rent.key], [passport.key]]));
+      expect(screen.queryByRole("status", { name: "待办提醒" })).toBeNull();
+
+      await act(async () => finishSecond());
+      await act(async () => finishFirst());
+      const restored = await screen.findByRole("status", { name: "待办提醒" });
+      expect(within(restored).getByText(car.title)).toBeTruthy();
+      expect(within(restored).getByText(water.title)).toBeTruthy();
+      expect(within(restored).getByText(rent.title)).toBeTruthy();
+      expect(within(restored).getByRole("button", { name: "知道了" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: `知道了：${car.title}` })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: `知道了：${passport.title}` })).toBeNull();
+      expect(within(restored).queryByText(passport.title)).toBeNull();
+    } finally {
+      finishFirst();
+      finishSecond();
+    }
   });
 
   it("reads again when the page comes back and just after midnight, without polling", async () => {
