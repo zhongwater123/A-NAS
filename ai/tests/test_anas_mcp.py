@@ -6,12 +6,16 @@ paths. What the photo service itself gives an assistant (handles in place of
 numbers, no view of a document) is tested with it, in internal/photos.
 """
 
+import contextlib
 import importlib.util
 import json
+import socket
 import sys
 import types
 import unittest
+import urllib.parse
 from pathlib import Path
+from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[1] / "assistant" / "anas_mcp.py"
 
@@ -77,6 +81,92 @@ def asset(photo_id, name, text=""):
     if text:
         item["text"] = text
     return item
+
+
+class PhotoTransportTests(unittest.TestCase):
+    """Run the tool's GETs through stdlib HTTP, without a service or a library."""
+
+    def reads(self, call, replies):
+        pending = iter(replies)
+        observed = []
+
+        def connect(connection):
+            self.assertEqual(connection.path, anas.PHOTOS)
+            client, service = socket.socketpair()
+            stack.enter_context(client)
+            stack.enter_context(service)
+            for sock in (client, service):
+                sock.settimeout(2)
+            path, query, raw = next(pending)
+            service.sendall(raw)
+            service.shutdown(socket.SHUT_WR)
+            observed.append((path, query, service))
+            connection.sock = client
+
+        with contextlib.ExitStack() as stack, patch.object(anas.UnixHTTP, "connect", connect):
+            result = call()
+            self.assertEqual(len(observed), len(replies))
+            for path, query, service in observed:
+                with service.makefile("rb") as received:
+                    method, route, http = received.readline().decode().rstrip().split(" ")
+                    _, end_headers, remainder = received.read().partition(b"\r\n\r\n")
+                    self.assertEqual((end_headers, remainder), (b"\r\n\r\n", b""))
+                uri = urllib.parse.urlsplit(route)
+                self.assertEqual((method, uri.path, http), ("GET", "/api/v1/photos" + path, "HTTP/1.1"))
+                self.assertEqual(urllib.parse.parse_qs(uri.query), query)
+        return result
+
+    def response(self, body, *, status=200, complete=True):
+        length = len(body) + (0 if complete else 64)
+        return f"HTTP/1.1 {status} Fixture\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n".encode() + body
+
+    def libraries(self):
+        return ("/libraries", {}, self.response(b'{"items":[{"id":"lib:alice","kind":"private"}]}'))
+
+    def test_truncated_month_read_says_retry_and_the_next_read_can_succeed(self):
+        item = asset("photo:shore", "海边.jpg")
+        month = "/libraries/lib:alice/timeline"
+        query = {"limit": ["500"], "month": ["2026-12"]}
+        body = json.dumps({"items": [item]}).encode()
+        # Even if the available bytes are valid JSON, do not pass them off as all thumbnails.
+        result = self.reads(lambda: anas.browse_photos(month="2026-12"), [
+            self.libraries(), (month, query, self.response(body, complete=False)),
+        ])
+        self.assertIs(result.is_error, True)
+        self.assertEqual(result.content[0].text, "相册：相册暂时连不上，请稍后再试")
+        recovered = self.reads(lambda: anas.browse_photos(month="2026-12"), [
+            self.libraries(), (month, query, self.response(body)),
+        ])
+        self.assertFalse(getattr(recovered, "is_error", False))
+        self.assertEqual(recovered.structured_content["photos"],
+                         [{"id": "photo:shore", "name": "海边.jpg", "library": "我的"}])
+
+    def test_a_truncated_optional_text_read_keeps_the_successful_search(self):
+        item = asset("photo:shore", "海边.jpg")
+        page = json.dumps({"items": [item], "names": 1, "semantic": True}).encode()
+        partial = b"HTTP/1.1 200 Fixture\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabc"
+        result = self.reads(lambda: anas.search_photos("海边"), [
+            ("/search", {"q": ["海边"], "limit": ["30"]}, self.response(page)),
+            self.libraries(), ("/assets/photo%3Ashore/text", {}, partial),
+        ])
+        self.assertFalse(getattr(result, "is_error", False))
+        self.assertEqual(result.structured_content["photos"],
+                         [{"id": "photo:shore", "name": "海边.jpg", "library": "我的"}])
+
+    def test_a_truncated_picture_is_not_forwarded_and_nominal_replies_are_unchanged(self):
+        route = "/assets/photo%3Ashore/view"
+        fixture = b"\xff\xd8\xff\xd9"
+        result = self.reads(lambda: anas.look_at_photo("photo:shore"), [(route, {}, self.response(fixture, complete=False))])
+        self.assertIs(result.is_error, True)
+        self.assertEqual(len(result.content), 1)
+        self.assertIn("请稍后再试", result.content[0].text)
+        recovered = self.reads(lambda: anas.look_at_photo("photo:shore"), [(route, {}, self.response(fixture))])
+        self.assertEqual((recovered.content[1].data, recovered.content[1].mime_type), ("/9j/2Q==", "image/jpeg"))
+        refused = self.reads(lambda: anas.look_at_photo("photo:shore"), [
+            (route, {}, self.response(b'{"error":{"code":"unread_photo"}}', status=403)),
+        ])
+        self.assertIs(refused.is_error, True)
+        self.assertIn("不要改用别的办法", refused.content[0].text)
 
 
 class PhotoToolTests(unittest.TestCase):
