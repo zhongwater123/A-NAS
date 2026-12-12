@@ -44,9 +44,14 @@ case $kind in
     item=animation suffix=''
     [[ $# -eq 0 || ($action == commit && $# -eq 1 && $1 =~ ^[0-9a-f]{16}$) ]] || usage
     expected=${1:-}
-    manifest=$staging/pools/.incoming.sums
+    inbox=$staging/pools/.incoming.sums
     install -d -m 0750 "$staging" "$staging/objects" "$staging/pools"
-    [[ -f $manifest ]] || { echo "no manifest uploaded to $manifest" >&2; exit 2; }
+    [[ -f $inbox ]] || { echo "no manifest uploaded to $inbox" >&2; exit 2; }
+    # One upload can replace the inbox while another command is running.
+    # Read, validate, and publish only our snapshot; leave the inbox alone.
+    manifest=$(mktemp "$staging/pools/.manifest.XXXXXX")
+    trap 'rm -f -- "$manifest"' EXIT
+    cp -- "$inbox" "$manifest"
     # The pool ID counts every byte, read does not: it skips a last line
     # without a newline and drops NUL bytes unseen. Command substitution drops
     # them too, so the last byte is compared as od prints it.
@@ -69,9 +74,12 @@ case $kind in
     unique=$(listed | sort -u)
     mapfile -t hashes <<<"$unique"
     # The pool the uploader computed from its own copy of the manifest.
-    if [[ -n $expected && $(sha256sum < "$manifest" | cut -c 1-16) != "$expected" ]]; then
-      echo "the uploaded manifest is not pool $expected" >&2
-      exit 2
+    if [[ $action == commit ]]; then
+      pool=$(sha256sum < "$manifest" | cut -c 1-16)
+      if [[ -n $expected && $pool != "$expected" ]]; then
+        echo "the uploaded manifest is not pool $expected" >&2
+        exit 2
+      fi
     fi
     ;;
   *) usage ;;
@@ -119,8 +127,8 @@ case $action in
         printf '%s  screensaver-%03d.mp4\n' "$hash" "$index" >> "$manifest"
         index=$((index + 1))
       done
+      pool=$(sha256sum < "$manifest" | cut -c 1-16)
     fi
-    pool=$(sha256sum < "$manifest" | cut -c 1-16)
     chmod 0640 "$manifest"
     mv -T -- "$manifest" "$staging/pools/$pool.sums"
     echo "$pool"
