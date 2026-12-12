@@ -122,11 +122,12 @@ else
   ANAS_CONTENT_REPOSITORY=$repository "$repo/scripts/build-content-packages.sh" "$incoming" "$content"
   # Every content package this release depends on goes into its distributions.
   debs=("${products[@]}")
-  for name in $(content_packages "$repo"); do
+  required=$(content_packages "$repo")
+  while IFS= read -r name; do
     deb=$(find "$incoming" "$repository/pool" -name "${name}_1_*.deb" -print -quit 2>/dev/null)
     [[ -n "$deb" ]] || { echo "missing $name: its content in $content (scripts/build-content-packages.sh)" >&2; exit 2; }
     debs+=("$deb")
-  done
+  done <<<"$required"
   upstream=$("$repo/scripts/fetch-upstream-packages.sh" "$content/upstream")
   mapfile -t upstream <<<"$upstream"
   debs+=("${upstream[@]}")

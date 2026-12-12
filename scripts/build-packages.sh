@@ -119,7 +119,10 @@ share=$root/usr/share/a-nas
 install -d "$root/DEBIAN" "$lib/ai/anas_ai" "$lib/ai/qv_head" "$lib/ai/anas_montage/domain" "$lib/assistant" "$lib/search" "$lib/vectors" "$lib/site" "$units" \
   "$root/usr/lib/systemd/system-generators" "$root/usr/lib/sysusers.d" "$root/usr/lib/tmpfiles.d" \
   "$root/usr/sbin" "$share/pam" "$root/usr/share/doc/a-nas"
-control a-nas "$(content_packages "$repo" | paste -sd, - | sed 's/,/, /g')" >"$root/DEBIAN/control"
+# Keep reads in checked assignments: a successful control or ln would
+# otherwise hide a failed substitution and publish an incomplete package.
+depends=$(content_packages "$repo" | paste -sd, - | sed 's/,/, /g')
+control a-nas "$depends" >"$root/DEBIAN/control"
 chmod 0644 "$root/DEBIAN/control"
 install -m 0755 "$repo"/deploy/debian/a-nas/DEBIAN/{preinst,postinst,prerm,postrm} "$root/DEBIAN/"
 # A device that runs the image gets the product as a system extension, which
@@ -148,11 +151,14 @@ for role in "${ai_roles[@]}" "${aesthetic_role[@]}"; do
   name=${role%%:*} rest=${role#*:}
   manifest=$repo/deploy/models/${rest#*:}.json
   install -m 0644 "$manifest" "$lib/ai/$name.json"
-  ln -s "$(model_link "$manifest")" "$lib/ai/$name.${rest%%:*}"
+  link=$(model_link "$manifest")
+  ln -s "$link" "$lib/ai/$name.${rest%%:*}"
 done
-ln -s "/opt/a-nas/ai-runtimes/$(ai_runtime_id "$repo")" "$lib/ai/runtime"
+runtime=$(ai_runtime_id "$repo")
+ln -s "/opt/a-nas/ai-runtimes/$runtime" "$lib/ai/runtime"
 install -m 0644 "$repo/deploy/llama/llama.json" "$lib/ai/"
-ln -s "/opt/a-nas/llama/$(pin_field "$repo/deploy/llama/llama.json" sha256)" "$lib/ai/llama"
+sha=$(pin_field "$repo/deploy/llama/llama.json" sha256)
+ln -s "/opt/a-nas/llama/$sha" "$lib/ai/llama"
 
 # The AI assistant (ADR 0024): the scripts its units run, the MCP servers and
 # the gateway, Hermes's managed policy and the system skills, the files its
@@ -182,10 +188,12 @@ ln -s "/opt/a-nas/assistant-runtimes/spike" "$lib/assistant/runtime"
 # Web search (ADR 0030) and the vector index (ADR 0028).
 install -m 0644 "$repo"/deploy/search/{settings.yml,searxng.json,anas_search.py} "$lib/search/"
 install -m 0755 "$repo/deploy/search/allow-dns.sh" "$lib/search/"
-ln -s "/opt/a-nas/search-runtimes/$(search_runtime_id "$repo")" "$lib/search/runtime"
+runtime=$(search_runtime_id "$repo")
+ln -s "/opt/a-nas/search-runtimes/$runtime" "$lib/search/runtime"
 install -m 0644 "$repo"/deploy/qdrant/{qdrant.json,config.yaml} "$lib/vectors/"
 install -m 0755 "$repo"/deploy/qdrant/{start.sh,wait-ready.sh} "$lib/vectors/"
-ln -s "/opt/a-nas/qdrant/$(pin_field "$repo/deploy/qdrant/qdrant.json" sha256)/qdrant" "$lib/vectors/qdrant"
+sha=$(pin_field "$repo/deploy/qdrant/qdrant.json" sha256)
+ln -s "/opt/a-nas/qdrant/$sha/qdrant" "$lib/vectors/qdrant"
 
 # The units, and the links that turn on what every A-NAS runs. The local
 # console, the container agent and the internet entry are turned on by their
@@ -249,16 +257,19 @@ if "$montage_music"; then
   lib=$root/usr/lib/a-nas/montage-music
   units=$root/usr/lib/systemd/system
   install -d "$root/DEBIAN" "$lib/anas_montage_music" "$units/sockets.target.wants" "$root/usr/share/doc/a-nas-montage-music"
-  control a-nas-montage-music "$(montage_music_packages "$repo" | paste -sd, - | sed 's/,/, /g')" >"$root/DEBIAN/control"
+  depends=$(montage_music_packages "$repo" | paste -sd, - | sed 's/,/, /g')
+  control a-nas-montage-music "$depends" >"$root/DEBIAN/control"
   chmod 0644 "$root/DEBIAN/control"
   install -m 0755 "$repo"/deploy/debian/a-nas-montage-music/DEBIAN/{postinst,prerm} "$root/DEBIAN/"
   install -m 0644 "$repo"/ai/anas_montage_music/*.py "$lib/anas_montage_music/"
   for role in "${montage_music_roles[@]}"; do
     manifest=$repo/deploy/models/${role#*:}.json
     install -m 0644 "$manifest" "$lib/${role%%:*}.json"
-    ln -s "/opt/a-nas/models/$(pin_field "$manifest" sha256)" "$lib/${role%%:*}"
+    sha=$(pin_field "$manifest" sha256)
+    ln -s "/opt/a-nas/models/$sha" "$lib/${role%%:*}"
   done
-  ln -s "/opt/a-nas/montage-music-runtimes/$(montage_music_runtime_id "$repo")" "$lib/runtime"
+  runtime=$(montage_music_runtime_id "$repo")
+  ln -s "/opt/a-nas/montage-music-runtimes/$runtime" "$lib/runtime"
   install -m 0644 "$repo"/deploy/montage-music/anas-montage-music.{socket,service} "$units/"
   ln -s ../anas-montage-music.socket "$units/sockets.target.wants/anas-montage-music.socket"
   printf '%s\n' 'A-NAS: https://github.com/zhongwater123/A-NAS' \

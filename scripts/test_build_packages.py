@@ -33,9 +33,9 @@ class BuildPackageOutputTest(unittest.TestCase):
             program = self.build / name
             program.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             program.chmod(0o755)
-        bin_dir = scratch / "bin"
-        bin_dir.mkdir()
-        dpkg = bin_dir / "dpkg-deb"
+        self.bin_dir = scratch / "bin"
+        self.bin_dir.mkdir()
+        dpkg = self.bin_dir / "dpkg-deb"
         dpkg.write_text(
             r"""#!/bin/bash
 if [[ "${@: -2:1}" == */"$FAIL_PACKAGE" ]]; then
@@ -49,7 +49,7 @@ exec "$REAL_DPKG" "$@"
         )
         dpkg.chmod(0o755)
         self.environment = {
-            "PATH": f"{bin_dir}:{os.defpath}",
+            "PATH": f"{self.bin_dir}:{os.defpath}",
             "LC_ALL": "C",
             "ANAS_TARGET_ARCH": "amd64",
             "REAL_DPKG": DPKG,
@@ -91,6 +91,50 @@ exec "$REAL_DPKG" "$@"
                 ran = self.build_packages(version, fail_package="a-nas-assistant-trial")
                 self.assertEqual(ran.returncode, 48, ran.stderr)
                 self.assertIn("injected late dpkg-deb failure", ran.stderr)
+                current = self.snapshot()
+                self.assertEqual(set(current), set(previous))
+                self.assertTrue(all(current[name] == data for name, data in previous.items()))
+
+    def test_failed_content_reads_cannot_publish_incomplete_packages(self):
+        ran = self.build_packages("1.2.3", optional=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assert_complete("1.2.3", optional=True)
+        previous = self.snapshot()
+        # Either give jq an incomplete manifest or report a failed read
+        # *after* producing otherwise plausible data. No checkout edits.
+        for tool in ("jq", "cat"):
+            stub = self.bin_dir / tool
+            stub.write_text(
+                r"""#!/bin/bash
+set -eu
+tool=${0##*/}
+if [[ ${!#} == */"$FAIL_READ" ]]; then
+    echo "injecting read failure: $FAIL_READ" >&2
+    if [[ -n "$MANIFEST" ]]; then
+        command -p jq "${@:1:$#-1}" <<<"$MANIFEST"
+        exit
+    fi
+    command -p "$tool" "$@"
+    exit 49
+fi
+command -p "$tool" "$@"
+""",
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+        for path, manifest in (
+            ("qdrant/qdrant.json", '{"version":"1.20.0",'),
+            ("llama/llama.json", '{"sha256":""}'),
+            ("models/dfine-m-obj365.json", ""),
+            ("ai/requirements.txt", ""),
+            ("models/qwen35-4b-aesthetic-scorer.json", ""),  # linked, not a dependency
+            ("models/allin1-harmonix-all.json", ""),  # optional package only
+        ):
+            with self.subTest(path=path):
+                self.environment.update(FAIL_READ=path, MANIFEST=manifest)
+                ran = self.build_packages("1.2.4", optional=True)
+                self.assertIn(f"injecting read failure: {path}", ran.stderr)
+                self.assertNotEqual(ran.returncode, 0)
                 current = self.snapshot()
                 self.assertEqual(set(current), set(previous))
                 self.assertTrue(all(current[name] == data for name, data in previous.items()))
