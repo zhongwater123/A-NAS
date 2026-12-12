@@ -29,6 +29,8 @@
 - Web 测试同时运行 4 个测试文件（`web/vite.config.ts` 的 `maxWorkers`），`VITEST_MAX_WORKERS` 改变一次运行的数目。一个文件里的用例仍逐个运行，所以最慢的文件决定 Web 测试的下限：用例不要等真实的时长，用假时钟或等它真正等待的条件。
 - 并行与负载会暴露测试自己的竞态，例如看到套接字文件就去连（文件在 bind 时出现，比 listen 早）。这类失败按缺陷修：等就绪的条件，不等固定时长，也不放宽时限。
 
+相册行为测试的 [`newService`](../../internal/photos/helpers_test.go) 复制本次测试用迁移生成的空 Catalog，每例仍各有数据库文件、照片目录和时钟。检查首次打开、升级或退回的用例直接打开空目录或旧库，不走这份预备 Catalog。
+
 ## Qdrant 测试依赖
 
 向量索引的测试（`internal/vectorindex` 与相册的同步）运行 [`deploy/qdrant/qdrant.json`](../../deploy/qdrant/qdrant.json) 固定的 Qdrant 二进制。在 Linux x86_64 开发环境中先运行一次 `scripts/fetch-qdrant.sh`：它下载官方压缩包，核对大小与 SHA-256，把二进制留在 `build/qdrant/<sha256>/`。测试默认取这个位置，也可以用 `ANAS_QDRANT_BINARY` 指定。缺少二进制时这些测试跳过；设 `ANAS_QDRANT_REQUIRED=1` 时改为失败，CI 就是这样设的。ext4 副本不带 `build/`，复制后再把 `build/qdrant` 一并复制过去，或在副本中重新获取。
