@@ -14,7 +14,7 @@
 | Fake 模式界面预览 | Windows 用 [fake-preview](../../.agents/skills/fake-preview/SKILL.md)，macOS 用[Colima 预览](environments/macos.md#fake-预览) |
 | systemd 系统测试 | [system-test](../../.agents/skills/system-test/SKILL.md) |
 
-`make check-steps` 执行 `make check` 的检查目标；后者还依赖 Git 写入部署校验清单。开发机上 `make check` 以 `make -k` 运行这些目标，一步失败后继续运行其余各步，一次报出全部失败；CI 把 Makefile 的 `CHECK_FLAGS` 设为空，在第一个失败处停止。直接运行 `make check-steps` 时同样加 `-k`。记录实际目标、失败项和日志位置；纯文档检查或缺依赖跳过的测试不能作为完整门禁证据。
+`make check-steps` 执行 `make check` 的检查目标；后者依赖 Git，并在符合发布条件时写入部署校验清单。开发机上 `make check` 以 `make -k` 运行这些目标，一步失败后继续运行其余各步，一次报出全部失败；CI 把 Makefile 的 `CHECK_FLAGS` 设为空，在第一个失败处停止。直接运行 `make check-steps` 时同样加 `-k`。记录实际目标、失败项和日志位置；纯文档检查或缺依赖跳过的测试不能作为完整门禁证据。
 
 `make test` 与 `make race-test` 带 `-count=1`，每个测试都实际运行。不带它时，源码没变的包由 Go 的构建缓存直接回答 `ok (cached)`，而 CI 每次都恢复这份缓存：2026-11-30 两个必需的测试作业各有 97 个包中的 37 个没有运行，11-27 的一次 `main` 推送是 75 个，结果都来自 11-26 存下的缓存。缓存的结果只认源码，看不到 runner 的工具与内核、当天的日期，也不会再碰一次偶发失败的测试。开发时反复跑一个包，直接用 `go test ./internal/<包>`，缓存照常生效；门禁的日志里出现 `(cached)` 就不是完整的门禁证据。
 
@@ -131,7 +131,7 @@ gh 下载时直接写入最终文件名，中断后 `--skip-existing` 会保留�
 make check
 ```
 
-日常迭代先运行受影响的现有目标，例如 `go test ./internal/storage`、`make web-test` 或 `make ops-check`；RC 提交只运行一次完整 `make check`。版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)，ADR 0034），不再手写 `VERSION=`。完整检查会把提交、产品版本和两个二进制哈希写入可丢弃的 `build/.validated-build`，系统测试通过后把软件包的哈希写入 `build/.system-tested`；`make release` 只发布两者都对得上的软件包，`deploy-dev.ps1` 在对得上时不重跑门禁（[部署 A-NAS 软件包](../runbooks/deploy-a-nas-packages.md)）。这样不会用“跳过测试”换速度，也不会为同一制品重复执行全量测试。
+日常迭代先运行受影响的现有目标，例如 `go test ./internal/storage`、`make web-test` 或 `make ops-check`；RC 提交只运行一次完整 `make check`。版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)，ADR 0034），不再手写 `VERSION=`。未提交的改动仍可以跑完整检查。只有检查前后工作区都干净且 HEAD 是同一提交，检查通过后才会把提交、产品版本和两个二进制哈希写入可丢弃的 `build/.validated-build`。系统测试通过后把软件包的哈希写入 `build/.system-tested`；`make release` 只发布两者都对得上的软件包，`deploy-dev.ps1` 在对得上时不重跑门禁（[部署 A-NAS 软件包](../runbooks/deploy-a-nas-packages.md)）。这样不会用“跳过测试”换速度，也不会为同一制品重复执行全量测试。
 
 完整检查中的 `make vuln-check` 用 `go.mod` 的 `tool` 指令固定的 govulncheck 扫描代码可达的已知漏洞，需要能访问 `vuln.go.dev`。它报告可达漏洞时检查失败：升级对应模块，或一起修改 `.go-version` 与 `go.mod` 的 `toolchain` 行来升级 Go。CI 每周一还在 `main` 上单独运行一次（`.github/workflows/vuln.yml`，也可手动触发），这样没有人推送时，新公布的漏洞也会报出；修改这个工作流的 PR 也会运行它，其他 PR 不运行，所以它不能设为必需检查。
 
