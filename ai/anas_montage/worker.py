@@ -377,7 +377,9 @@ def handle(conn):
             with contextlib.suppress(OSError):
                 os.close(fd)
     with contextlib.suppress(OSError, protocol.ProtocolError):
-        protocol.write_response(conn, response)
+        # A full catalog of Chinese descriptions can fit in a brief only as UTF-8.
+        brief_reply = request.get("op") == "plan_brief" and response["ok"]
+        protocol.write_response(conn, response, utf8_if_needed=brief_reply)
 
 
 def listening_socket(path):

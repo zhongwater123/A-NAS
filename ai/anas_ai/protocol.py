@@ -121,8 +121,13 @@ def read_request(conn, max_fds=1):
         raise
 
 
-def write_response(conn, response):
+def write_response(conn, response, *, utf8_if_needed=False):
     payload = json.dumps(response, separators=(",", ":")).encode("utf-8")
+    # Keep existing frames byte-for-byte. At worst the ASCII encoder writes six bytes for
+    # one (U+007F); beyond that a retry cannot fit. A lone surrogate still means refusal.
+    if utf8_if_needed and MAX_FRAME < len(payload) <= 6 * MAX_FRAME:
+        with contextlib.suppress(UnicodeEncodeError):
+            payload = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(payload) > MAX_FRAME:
         raise ProtocolError(f"response of {len(payload)} bytes exceeds the limit")
     conn.sendall(struct.pack(">I", len(payload)) + payload)
