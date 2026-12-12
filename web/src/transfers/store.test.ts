@@ -424,7 +424,7 @@ describe("the upload queue", () => {
     listed = [left("upload-x", "x.mov", 10, 1), left("upload-y", "y.mov", 10, 2)];
     await store.refresh();
     const result = store.reattach([file("x.mov", 10, 1), file("y.mov", 10, 99), file("z.mov", 10, 1)]);
-    expect(result).toEqual({ matched: 1, unmatched: 2 });
+    expect(result).toEqual({ matched: 1, ambiguous: 0, unmatched: 2 });
     expect(tus.uploads[0].options).toMatchObject({ uploadUrl: "/api/v1/uploads/upload-x", endpoint: null });
     expect(store.getSnapshot().uploads[0]).toMatchObject({ transferred: 4, target: { parentId: "file:photos" } });
   });
