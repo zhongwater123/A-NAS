@@ -1,5 +1,7 @@
 """Exercise the install disk handoff without containers, keys or devices."""
 
+import json
+import lzma
 import os
 import subprocess
 import tempfile
@@ -78,8 +80,15 @@ esac
 ''')
         self.stub("mkfs.erofs", r'echo extension >"${@: -2:1}"')
         self.stub("mkosi", r'''
-disk=$WORK/out/a-nas_2
-echo '{"packages":[]}' >"$disk.manifest"
+for arg in "$@"; do
+  case $arg in --image-version=*) number=${arg#*=} ;; esac
+done
+disk=$WORK/out/a-nas_$number
+if [[ $FAIL == changed-base ]]; then
+  echo '{"packages":[{"name":"example","version":"2"}]}' >"$disk.manifest"
+else
+  echo '{"packages":[]}' >"$disk.manifest"
+fi
 echo base >"$disk.usr.raw"
 echo efi >"$disk.efi"
 echo installer >"$disk.raw"
@@ -107,12 +116,12 @@ if [[ $FAIL == size && ${!#} == */a-nas-product_2.raw ]]; then exit 44; fi
         target.write_text("#!/usr/bin/env bash\nset -eu\n" + body + "\n")
         target.chmod(0o755)
 
-    def build(self, fail=""):
+    def build(self, fail="", sequence="2"):
         env = {
             "WORK": str(self.root / "work"), "UPDATES": str(self.updates), "FIXTURE": str(self.root),
             "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", "FAIL": fail,
         }
-        return subprocess.run(["bash", self.script, self.root, "1", "2", self.updates.parent, self.root],
+        return subprocess.run(["bash", self.script, self.root, "1", sequence, self.updates.parent, self.root],
                               env=env, capture_output=True, text=True, timeout=20)
 
     def assert_retained(self, failure):
@@ -147,6 +156,59 @@ if [[ $FAIL == size && ${!#} == */a-nas-product_2.raw ]]; then exit 44; fi
         self.assertEqual(self.new.read_bytes(), b"installer\n")
         self.assertEqual(note.read_text(), "keep")
         self.assertEqual(self.build().returncode, 2)
+
+    def assert_assets(self, sequence, base, content):
+        result = self.build(sequence=sequence)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.marker.read_text(), sequence + "\n")
+        release = json.loads((self.updates / f"product/a-nas-release_{sequence}.json").read_bytes())
+        self.assertEqual((release["base"], release["content"]["model"]), (base, content))
+        self.assertEqual(lzma.decompress((self.updates / f"os/a-nas_{base}.usr.raw.xz").read_bytes()), b"base\n")
+        self.assertEqual((self.updates / f"os/a-nas_{base}.efi").read_bytes(), b"efi\n")
+        self.assertEqual((self.updates / f"content-model/a-nas-content-model_{content}.raw").read_bytes(),
+                         b"extension\n")
+
+    def test_failed_base_rebuild_does_not_poison_a_retry(self):
+        self.assert_retained("sums")  # index/base names 2, but only 1 has been published.
+        self.stub("xz", r'''
+if [[ $FAIL == changed-base ]]; then echo partial; exit 47; fi
+command -p xz "$@"
+''')
+        # A changed upstream version makes this attempt recompress the base.
+        # The next build has the earlier fingerprint again, not the earlier bytes.
+        result = self.build("changed-base")
+        self.assertEqual(result.returncode, 47, result.stderr)
+        self.assertEqual(self.marker.read_text(), "1\n")
+        self.assertEqual(self.old.read_bytes(), b"previous")
+        self.assert_assets("2", "2", "2")
+
+    def test_failed_content_rebuild_does_not_poison_a_later_sequence(self):
+        self.assert_retained("sums")
+        (self.updates / "content-model/a-nas-content-model_2.raw").unlink()
+        self.stub("mkfs.erofs", r'''
+out=${@: -2:1}
+if [[ $FAIL == content && $out == */a-nas-content-model_*.raw ]]; then
+  echo partial >"$out"
+  echo "interrupted extension" >&2
+  exit 48
+fi
+echo extension >"$out"
+''')
+        result = self.build("content")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("interrupted extension", result.stdout)
+        self.assertEqual(self.marker.read_text(), "1\n")
+        self.assertEqual(self.old.read_bytes(), b"previous")
+        self.assert_assets("3", "3", "3")
+
+    def test_published_cache_requires_both_base_files_and_nonempty_content(self):
+        self.assert_assets("2", "2", "2")
+        self.assert_assets("3", "2", "2")  # unchanged, complete cache
+        (self.updates / "os/a-nas_2.usr.raw.xz").unlink()
+        self.assert_assets("4", "4", "2")
+        (self.updates / "os/a-nas_4.efi").write_bytes(b"")
+        (self.updates / "content-model/a-nas-content-model_2.raw").write_bytes(b"")
+        self.assert_assets("5", "5", "5")
 
     def test_cannot_publish_into_a_directory(self):
         self.new.mkdir()

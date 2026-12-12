@@ -118,7 +118,7 @@ if [[ "${1:-}" != --inside ]]; then
   disk_stage=$(mktemp -d "$updates/install/.disk.XXXXXX")
   image_builder_start "$work"
   image_builder_run -v "$repo_root:/src:ro" -v "$inputs:/inputs:ro" -v "$updates:/updates" -- \
-    bash /src/scripts/build-image.sh --inside "$version" "$sequence" "$(id -u):$(id -g)" "${disk_stage##*/}"
+    bash /src/scripts/build-image.sh --inside "$version" "$sequence" "$(id -u):$(id -g)" "${disk_stage##*/}" "$last"
   disk=a-nas_$sequence.raw.zst
   [[ -f "$disk_stage/$disk" && -s "$disk_stage/$disk" ]] || { echo "missing or empty installer: $disk" >&2; exit 1; }
 
@@ -182,7 +182,7 @@ if [[ "${1:-}" != --inside ]]; then
 fi
 
 # ---- inside the builder ----------------------------------------------------
-version=$2 sequence=$3 owner=$4 disk_stage=$5
+version=$2 sequence=$3 owner=$4 disk_stage=$5 published=$6
 W=/work
 U=/updates
 # The update files belong to the user who builds them, who signs and copies
@@ -249,6 +249,20 @@ host_id=$(
 )
 echo "$host_id" >"$U/index/host"
 
+# The builder writes index/base and index/content before the host publishes
+# index/sequence. After a failure they can name an unpublished generation,
+# even one a retry has since overwritten with a partial file. Rebuild those
+# entries, including when skipping the failed sequence altogether.
+reusable() {
+  local generation=$1 file
+  shift
+  [[ $generation =~ ^[1-9][0-9]*$ ]] || return 1
+  ((${#generation} <= ${#published} && generation <= published)) || return 1
+  for file in "$@"; do
+    [[ -f "$file" && -s "$file" ]] || return 1
+  done
+}
+
 # The content: a role whose packages are those of the last image keeps its
 # file and number; a role with new content gets this release's. Each version
 # is an extension of its own name, so that a device merges the one before
@@ -262,7 +276,7 @@ for role_dir in /inputs/content/*/; do
   previous=$(awk -v r="$role" '$1 == r { $1 = ""; print substr($0, 2) }' "$U/index/content")
   had=${previous%% *}
   dir=$U/content-$role
-  if [[ -n "$had" && "${previous#* }" == "$packages" && -f "$dir/${name}_$had.raw" ]]; then
+  if [[ "${previous#* }" == "$packages" ]] && reusable "$had" "$dir/${name}_$had.raw"; then
     content_version[$role]=$had
     continue
   fi
@@ -331,7 +345,8 @@ fingerprint=$(
   } | sha256sum | cut -d ' ' -f 1
 )
 read -r base had <"$U/index/base" || true
-if [[ "${had:-}" == "$fingerprint" && -f "$U/os/a-nas_$base.efi" ]]; then
+if [[ "${had:-}" == "$fingerprint" ]] &&
+  reusable "$base" "$U/os/a-nas_$base.efi" "$U/os/a-nas_$base.usr.raw.xz"; then
   summary+=("base $base, unchanged")
 else
   mkdir -p "$U/os"
