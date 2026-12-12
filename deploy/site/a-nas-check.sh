@@ -239,6 +239,7 @@ else
 fi
 
 if python3 -I - <<'PY'; then
+import http.client
 import json
 import time
 import urllib.request
@@ -246,9 +247,13 @@ import urllib.request
 for _ in range(30):
     try:
         with urllib.request.urlopen("http://127.0.0.1:8080/healthz", timeout=3) as response:
-            if response.status == 200 and json.load(response).get("status") == "ok":
-                raise SystemExit(0)
-    except (OSError, ValueError):
+            if response.status == 200:
+                health = json.load(response)
+                if isinstance(health, dict) and health.get("status") == "ok":
+                    raise SystemExit(0)
+    except (OSError, ValueError, http.client.IncompleteRead):
+        # A truncated body (even one containing complete JSON) is not a
+        # response the service finished. Retry within the same budget.
         pass
     time.sleep(1)
 raise SystemExit(1)
