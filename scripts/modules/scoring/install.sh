@@ -65,9 +65,16 @@ done
 systemctl enable anas-module-scoring.socket anas-module-scoring.service
 systemctl restart anas-module-scoring.socket
 systemctl restart anas-module-scoring.service
+scoring_ready() {
+  systemctl is-active --quiet anas-module-scoring.service && [[ -S /run/a-nas-modules/scoring.sock ]]
+}
 for _ in $(seq 1 30); do
-  systemctl is-active --quiet anas-module-scoring.service && [[ -S /run/a-nas-modules/scoring.sock ]] && break
+  scoring_ready && break
   sleep 1
 done
-systemctl is-active --quiet anas-module-scoring.service || { journalctl -u anas-module-scoring --no-pager -n 30 >&2; exit 4; }
+if ! scoring_ready; then
+  echo "photo scoring did not become ready: the service and its socket must both be available" >&2
+  journalctl -u anas-module-scoring --no-pager -n 30 >&2 || true
+  exit 4
+fi
 echo "photo scoring is installed and running"
