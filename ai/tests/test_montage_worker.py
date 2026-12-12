@@ -14,6 +14,7 @@ import struct
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 RUNTIME = bool(importlib.util.find_spec("numpy") and importlib.util.find_spec("PIL"))
 
@@ -240,6 +241,27 @@ def brief_music():
 
 @unittest.skipUnless(RUNTIME, "NumPy and Pillow are in the AI runtime")
 class BriefTest(unittest.TestCase):
+    def test_a_brief_that_fits_in_utf8_reaches_the_caller_whole(self):
+        from anas_ai import protocol
+
+        job = {"step": "pick", "cards": [described("v1-0", "photo:a", 0, 10)], "music": brief_music()}
+        expected = protocol.ok(**worker.op_plan_brief(job, {}))
+        # Bring the frame boundary down to one card instead of building a catalog of thousands.
+        limit = len(json.dumps(expected, ensure_ascii=False, separators=(",", ":")).encode())
+        self.assertGreater(len(json.dumps(expected, separators=(",", ":"))), limit)
+        body = np.frombuffer(json.dumps(job).encode(), np.uint8)
+        fd = memfd(body)
+        self.addCleanup(os.close, fd)
+        header = json.dumps({"op": "plan_brief", "arrays": [{"name": "body", "dtype": "uint8", "shape": [len(body)]}]}).encode()
+        client, server = socket.socketpair()
+        with client, server, patch.object(protocol, "MAX_FRAME", limit):
+            client.settimeout(3)
+            server.settimeout(3)
+            socket.send_fds(client, [struct.pack(">I", len(header)) + header], [fd])
+            worker.handle(server)
+            server.shutdown(socket.SHUT_WR)
+            self.assertEqual(protocol.read_request(client), (expected, []))
+
     def test_the_briefs_hold_data_and_the_eighth_versions_schemas(self):
         from anas_montage import brief
         from anas_montage.domain import plan as planrules
