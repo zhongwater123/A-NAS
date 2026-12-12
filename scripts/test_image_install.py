@@ -1,5 +1,6 @@
 """Exercise the install disk handoff without containers, keys or devices."""
 
+import hashlib
 import json
 import lzma
 import os
@@ -53,6 +54,14 @@ case "$1" in
   sums)
     echo sums >>"$FIXTURE/calls"
     [[ "$FAIL" != sums ]] || exit 43
+    shift 2
+    for dir in "$@"; do
+      (
+        cd "$dir"
+        find . -maxdepth 1 -type f ! -name "SHA256SUMS*" -printf "%P\n" |
+          LC_ALL=C sort | xargs -r sha256sum >SHA256SUMS
+      )
+    done
     ;;
   *) exit 90 ;;
 esac
@@ -156,6 +165,97 @@ if [[ $FAIL == size && ${!#} == */a-nas-product_2.raw ]]; then exit 44; fi
         self.assertEqual(self.new.read_bytes(), b"installer\n")
         self.assertEqual(note.read_text(), "keep")
         self.assertEqual(self.build().returncode, 2)
+
+    def assert_indexed_releases(self, *expected):
+        product = self.updates / "product"
+        rows = (line.split("  ", 1) for line in (product / "SHA256SUMS").read_text().splitlines())
+        sums = {name: digest for digest, name in rows}
+        prefix, suffix = "a-nas-release_", ".json"
+        releases = sorted(int(name[len(prefix):-len(suffix)]) for name in sums
+                          if name.startswith(prefix) and name.endswith(suffix))
+        self.assertEqual(releases, list(expected))
+        self.assertEqual(max(releases), int(self.marker.read_text()))
+        for sequence in expected:
+            for name in (f"a-nas-release_{sequence}.json", f"a-nas-product_{sequence}.raw"):
+                self.assertEqual(sums[name], hashlib.sha256((product / name).read_bytes()).hexdigest())
+        return sums
+
+    def test_success_does_not_advertise_failed_higher_or_intermediate_release(self):
+        self.marker.unlink()
+        self.old.unlink()
+        for sequence in ("1", "2"):
+            result = self.build(sequence=sequence)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        product = self.updates / "product"
+        original = {name: (product / name).read_bytes() for name in (
+            "a-nas-release_1.json", "a-nas-product_1.raw", "a-nas-release_2.json", "a-nas-product_2.raw"
+        )}
+        for sequence in ("4", "7"):
+            result = self.build("sums", sequence)
+            self.assertEqual(result.returncode, 43, result.stderr)
+            self.assertEqual(self.marker.read_text(), "2\n")
+        (product / "a-nas-release_notes.txt").write_text("not a release")
+        result = self.build(sequence="5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sums = self.assert_indexed_releases(1, 2, 5)
+        for sequence in ("4", "7"):
+            for name in (f"a-nas-release_{sequence}.json", f"a-nas-product_{sequence}.raw"):
+                self.assertNotIn(name, sums)
+                self.assertFalse((product / name).exists())
+        for name, data in original.items():
+            self.assertEqual((product / name).read_bytes(), data)
+        self.assertEqual((product / "a-nas-release_notes.txt").read_text(), "not a release")
+
+    def test_first_unsigned_retry_does_not_advertise_the_failed_release(self):
+        self.marker.unlink()
+        self.old.unlink()
+        failed = self.build("sums", "3")
+        self.assertEqual(failed.returncode, 43, failed.stderr)
+        self.assertFalse(self.marker.exists())
+        note = self.install / "a-nas_notes.raw.zst"
+        note.write_text("not an installer")
+        stage = self.install / ".disk.leftover"
+        stage.mkdir()
+        (stage / "a-nas_3.raw.zst").write_text("interrupted build")
+        result = self.build(sequence="2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_indexed_releases(2)
+        self.assertEqual(note.read_text(), "not an installer")
+        self.assertTrue(stage.is_dir())
+
+    def test_product_checksums_without_a_receipt_leave_history_untouched(self):
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.marker.unlink()
+        product = self.updates / "product"
+        original = {file.name: file.read_bytes() for file in product.iterdir()}
+        result = self.build(sequence="3")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("restore it from a verified backup or use a new UPDATES", result.stderr)
+        self.assertEqual({file.name: file.read_bytes() for file in product.iterdir()}, original)
+        self.assertFalse(self.marker.exists())
+
+    def test_installer_without_receipt_or_checksums_leaves_history_untouched(self):
+        self.marker.unlink()
+        result = self.build("sums", "3")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("existing image output", result.stderr)
+        self.assertEqual(self.old.read_bytes(), b"previous")
+        self.assertFalse((self.updates / "product").exists())
+        self.assertFalse(self.marker.exists())
+
+    def test_invalid_or_dangling_receipt_stops_before_cleaning_attempts(self):
+        result = self.build("sums", "3")
+        self.assertEqual(result.returncode, 43, result.stderr)
+        product = self.updates / "product"
+        original = {file.name: file.read_bytes() for file in product.iterdir()}
+        self.marker.write_text("unreadable number\n")
+        self.assertNotEqual(self.build().returncode, 0)
+        self.marker.unlink()
+        self.marker.symlink_to(self.root / "absent")
+        self.assertNotEqual(self.build().returncode, 0)
+        self.assertEqual({file.name: file.read_bytes() for file in product.iterdir()}, original)
+        self.assertTrue(self.marker.is_symlink())
 
     def assert_assets(self, sequence, base, content):
         result = self.build(sequence=sequence)

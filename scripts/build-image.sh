@@ -59,10 +59,26 @@ if [[ "${1:-}" != --inside ]]; then
   mkdir -p "$4/$arch"
   updates=$(cd "$4/$arch" && pwd)
   gnupg=$(cd "$5" && pwd)
+  for dir in "$updates/index" "$updates/product" "$updates/install"; do
+    if [[ -e "$dir" || -L "$dir" ]]; then
+      [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || { echo "cannot inspect $dir" >&2; exit 2; }
+    fi
+  done
+  receipt=$updates/index/sequence
   last=0
-  if [[ -e "$updates/index/sequence" ]]; then
-    last=$(cat "$updates/index/sequence")
-    [[ "$last" =~ ^[1-9][0-9]*$ ]] || { echo "invalid sequence in $updates/index/sequence" >&2; exit 2; }
+  if [[ -e "$receipt" || -L "$receipt" ]]; then
+    [[ -f "$receipt" ]] || { echo "invalid sequence file $receipt" >&2; exit 2; }
+    last=$(cat "$receipt")
+    [[ "$last" =~ ^[1-9][0-9]*$ ]] || { echo "invalid sequence in $receipt" >&2; exit 2; }
+  else
+    for file in "$updates/product/SHA256SUMS" "$updates/product/SHA256SUMS.gpg" "$updates"/install/a-nas_*.raw.zst; do
+      [[ -e "$file" || -L "$file" ]] || continue
+      if [[ $file == "$updates/install/"* && ! ${file##*/} =~ ^a-nas_[1-9][0-9]*[.]raw[.]zst$ ]]; then
+        continue
+      fi
+      echo "missing $receipt for existing image output; restore it from a verified backup or use a new UPDATES directory" >&2
+      exit 2
+    done
   fi
   ((sequence > last)) || { echo "$updates published image $last already: SEQUENCE $sequence must be above it" >&2; exit 2; }
   work=${WORK:-$repo_root/build/image-work}
@@ -117,6 +133,18 @@ if [[ "${1:-}" != --inside ]]; then
   mkdir -p "$updates/install"
   disk_stage=$(mktemp -d "$updates/install/.disk.XXXXXX")
   image_builder_start "$work"
+  # Failed attempts can leave product files that a later signing run would
+  # advertise as updates. Clear unconfirmed generations before the builder
+  # counts product history; the current attempt writes its own product.
+  for file in "$updates"/product/a-nas-product_*.raw "$updates"/product/a-nas-release_*.json; do
+    [[ ${file##*/} =~ ^a-nas-(product|release)_([1-9][0-9]*)[.](raw|json)$ ]] || continue
+    generation=${BASH_REMATCH[2]}
+    # Compare decimal strings: names left in the directory need not fit in
+    # bash arithmetic, and leading zeroes are not builder-generated names.
+    if ((${#generation} > ${#last})) || { ((${#generation} == ${#last})) && [[ $generation > $last ]]; }; then
+      rm -f -- "$file"
+    fi
+  done
   image_builder_run -v "$repo_root:/src:ro" -v "$inputs:/inputs:ro" -v "$updates:/updates" -- \
     bash /src/scripts/build-image.sh --inside "$version" "$sequence" "$(id -u):$(id -g)" "${disk_stage##*/}" "$last"
   disk=a-nas_$sequence.raw.zst
