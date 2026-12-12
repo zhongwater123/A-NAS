@@ -1042,6 +1042,7 @@ class LlamaReader:
         path = self._start(run)
         text, tokens, finish, refused, failed = [], [], None, None, None
         prompt_tokens = 0
+        transport_error = None
         connection = UnixHTTPConnection(path, OCR_SILENCE_SECONDS)
         try:
             connection.connect()
@@ -1055,10 +1056,31 @@ class LlamaReader:
                 else:
                     failed = answer
             else:
+                at_event_start = True
+                terminal_pending = False
                 for line in response:
+                    if line in (b"\n", b"\r\n"):
+                        if terminal_pending:
+                            break
+                        at_event_start = True
+                        continue
+                    # Only a complete, standalone terminal event can replace
+                    # the HTTP end for an answer with content and a reason.
+                    terminal_pending = (at_event_start and finish in ("stop", "length") and bool(text)
+                                        and line in (b"data: [DONE]\n", b"data: [DONE]\r\n"))
+                    at_event_start = False
                     if not line.startswith(b"data: ") or line.strip() == b"data: [DONE]":
                         continue
-                    event = json.loads(line[6:])
+                    try:
+                        event = json.loads(line[6:])
+                    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                        # With a close-delimited response, http.client can
+                        # return a last, incomplete data line instead of
+                        # raising IncompleteRead. Keep complete lines distinct.
+                        if line.endswith(b"\n"):
+                            raise
+                        transport_error = error
+                        break
                     if event.get("usage"):
                         prompt_tokens = event["usage"].get("prompt_tokens", 0)
                     if "error" in event:
@@ -1077,9 +1099,8 @@ class LlamaReader:
                     if len(text) >= 400 and len(text) % 50 == 0 and looping("".join(text)):
                         finish = "repetition"
                         break  # closing the connection makes llama-server stop generating
-        except (OSError, http.client.HTTPException):
-            if not run.terminate:
-                raise
+        except (OSError, http.client.HTTPException) as error:
+            transport_error = error
         finally:
             connection.close()
         if run.terminate:
@@ -1091,6 +1112,11 @@ class LlamaReader:
                 # at once; it keeps nothing, and the next reading starts it.
                 self.release(kill=True)
             raise Cancelled()
+        if transport_error is not None:
+            # As with a failed response, do not reuse the broken child.
+            # The caller already owns retry policy for the failed reading.
+            self.release()
+            raise transport_error
         if refused is not None:
             # The server checks the request; one it refuses fails again.
             raise InvalidInput(refused)
