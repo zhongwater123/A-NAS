@@ -66,8 +66,10 @@ case "${1:-}" in
         assessment_failed "could not inspect the baseline directory"
     fi
     if [[ -e "$baseline" || -L "$baseline" ]]; then
-      [[ -f "$baseline" ]] && LC_ALL=C sort -u -- "$baseline" >"$work/baseline.sorted" ||
+      if [[ ! -f "$baseline" ]] ||
+        ! LC_ALL=C sort -u -- "$baseline" >"$work/baseline.sorted"; then
         assessment_failed "could not read the baseline"
+      fi
     else
       : >"$work/baseline.sorted" || assessment_failed "could not prepare an empty baseline"
     fi
