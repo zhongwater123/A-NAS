@@ -30,6 +30,27 @@ func TestAnOutlineWithMorePicturesThanAPartHasSlotsIsRefused(t *testing.T) {
 	}
 }
 
+// The outline's schema writes the card ids once, in $defs, and each part's
+// cards name them by a local $ref (ai/anas_videocut/algo/plan.py, #1136):
+// the checker resolves it inside the brief's own schema, and a card outside
+// the catalog is still refused at its place in the answer.
+func TestAnOutlinesCardsAreCheckedAgainstTheCatalogWrittenOnce(t *testing.T) {
+	part := `{"type":"object","required":["scenes"],"properties":{"scenes":{"type":"array","minItems":1,"items":{` +
+		`"type":"object","required":["cards"],"properties":{"cards":{"type":"array","minItems":1,"maxItems":3,"items":{"$ref":"#/$defs/cardId"}}}}}}}`
+	schema := json.RawMessage(`{"$defs":{"cardId":{"type":"string","enum":["v1-0","v2-0"]}},"type":"object","required":["parts"],` +
+		`"properties":{"parts":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[` + part + `,` + part + `],"items":false}}}`)
+	answer := func(second string) json.RawMessage {
+		return json.RawMessage(`{"parts":[{"scenes":[{"cards":["v1-0"]}]},{"scenes":[{"cards":["v2-0",` + second + `]}]}]}`)
+	}
+	if reasons := checkAnswer(schema, answer(`"v1-0"`), StepOutline); len(reasons) != 0 {
+		t.Fatalf("cards of the catalog = %v", reasons)
+	}
+	reasons := checkAnswer(schema, answer(`"v9-0"`), StepOutline)
+	if len(reasons) != 1 || !strings.HasPrefix(reasons[0], "/parts/1/scenes/0/cards/1：") {
+		t.Fatalf("a card outside the catalog = %v", reasons)
+	}
+}
+
 // The limits of an outline's text are counted in characters, as the prompt
 // says them (plan-v2.md): 2 KiB of bytes was about 680 Chinese characters,
 // less than an outline of four parts takes. Card names are not text.
