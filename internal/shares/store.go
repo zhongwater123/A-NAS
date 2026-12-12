@@ -13,7 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -398,10 +398,15 @@ func (s *Store) view(r *record, u User) Share {
 			v.Recipients = append(v.Recipients, p)
 		}
 	}
-	if v.Status == "published" && !s.isActive(r) {
-		v.Status = "expired"
-	}
+	v.Status = s.viewStatus(r)
 	return v
+}
+
+func (s *Store) viewStatus(r *record) string {
+	if r.Share.Status == "published" && !s.isActive(r) {
+		return "expired"
+	}
+	return r.Share.Status
 }
 
 func (s *Store) Create(ctx context.Context, u User, req CreateRequest) (Share, error) {
@@ -635,34 +640,62 @@ func (s *Store) Get(ctx context.Context, u User, id string, markViewed bool) (Sh
 	return s.view(r, u), nil
 }
 func (s *Store) List(ctx context.Context, u User, direction string) ([]Share, error) {
+	page, err := s.listPage(ctx, u, direction, 0, 0)
+	return page.Items, err
+}
+
+// ListPage returns one page of visible shares. Account checks still run for
+// the complete history, but only the returned page copies files and recipients.
+func (s *Store) ListPage(ctx context.Context, u User, direction string, offset int64, limit int) (SharePage, error) {
+	if offset < 0 || limit < 1 || limit > MaxPage {
+		return SharePage{}, ErrInvalid
+	}
+	return s.listPage(ctx, u, direction, offset, limit)
+}
+
+// A zero limit means all records, for callers of List.
+func (s *Store) listPage(ctx context.Context, u User, direction string, offset int64, limit int) (SharePage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lookup, err := s.activeAccounts(ctx)
 	if err != nil {
-		return nil, err
+		return SharePage{}, err
 	}
 	if err := s.authorizeUsing(ctx, u, lookup); err != nil {
-		return nil, err
+		return SharePage{}, err
 	}
 	if direction != "sent" && direction != "received" {
-		return nil, ErrInvalid
+		return SharePage{}, ErrInvalid
 	}
-	out, err := s.listed(ctx, u, direction, lookup)
-	if err != nil {
-		return nil, err
+	var records []*record
+	if err := s.visitListed(ctx, u, direction, lookup, func(r *record) {
+		records = append(records, r)
+	}); err != nil {
+		return SharePage{}, err
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].ID < out[j].ID
+	slices.SortFunc(records, func(a, b *record) int {
+		if order := b.Share.CreatedAt.Compare(a.Share.CreatedAt); order != 0 {
+			return order
 		}
-		return out[i].CreatedAt.After(out[j].CreatedAt)
+		return strings.Compare(a.Share.ID, b.Share.ID)
 	})
-	return out, nil
+	// Keep offsets as int64, including on builds where int is narrower.
+	end := int64(len(records))
+	start := min(offset, end)
+	next := int64(0)
+	if limit > 0 && int64(limit) < end-start {
+		end = start + int64(limit)
+		next = end
+	}
+	items := make([]Share, 0, end-start)
+	for _, r := range records[start:end] {
+		items = append(items, s.view(r, u))
+	}
+	return SharePage{Items: items, NextOffset: next}, nil
 }
 
-// listed is every share u sees in the direction, as u sees it, in no order.
-func (s *Store) listed(ctx context.Context, u User, direction string, lookup activeLookup) ([]Share, error) {
-	out := []Share{}
+// visitListed visits the shares u can see in the direction, in no order.
+func (s *Store) visitListed(ctx context.Context, u User, direction string, lookup activeLookup, visit func(*record)) error {
 	for id, r := range s.records {
 		if (direction == "sent" && r.Share.Sender.ID == u.ID) || (direction == "received" && recipient(r, u.ID) != nil) {
 			r, err := s.accessAuthorized(ctx, u, id, lookup)
@@ -670,12 +703,12 @@ func (s *Store) listed(ctx context.Context, u User, direction string, lookup act
 				continue
 			}
 			if err != nil {
-				return nil, err
+				return err
 			}
-			out = append(out, s.view(r, u))
+			visit(r)
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // Unread counts the shares of each list that have news for u, over all of
@@ -692,13 +725,15 @@ func (s *Store) Unread(ctx context.Context, u User) (UnreadCounts, error) {
 	}
 	now := s.now()
 	count := func(direction string) (int, error) {
-		items, err := s.listed(ctx, u, direction, lookup)
 		n := 0
-		for _, v := range items {
+		err := s.visitListed(ctx, u, direction, lookup, func(r *record) {
+			// Only inspect the conversation cursors, not the file entries.
+			v := r.Share
+			v.Status = s.viewStatus(r)
 			if unread(v, u.ID, now) {
 				n++
 			}
-		}
+		})
 		return n, err
 	}
 	var counts UnreadCounts
@@ -711,7 +746,7 @@ func (s *Store) Unread(ctx context.Context, u User) (UnreadCounts, error) {
 	return counts, nil
 }
 
-// unread says whether a share, as userID sees it, has news for them: a
+// unread says whether an already visible share has news for userID: a
 // received share still open that they have not opened, or messages past
 // their read cursor in a conversation of it. The share window marks list
 // rows by the same rule (isUnread in web/src/shares/format.ts);
@@ -720,12 +755,15 @@ func unread(v Share, userID string, now time.Time) bool {
 	sender := v.Sender.ID == userID
 	open := v.Status == "published" && (v.ExpiresAt == nil || now.Before(*v.ExpiresAt))
 	for _, p := range v.Recipients {
-		if !sender && open && p.UserID == userID && p.ViewedAt == nil {
-			return true
-		}
-		read := p.ReadThrough
-		if sender {
-			read = p.SenderReadThrough
+		read := p.SenderReadThrough
+		if !sender {
+			if p.UserID != userID {
+				continue
+			}
+			if open && p.ViewedAt == nil {
+				return true
+			}
+			read = p.ReadThrough
 		}
 		if p.LastMessage > read {
 			return true

@@ -2,6 +2,7 @@ package shares
 
 import (
 	"context"
+	"slices"
 	"sort"
 )
 
@@ -29,16 +30,11 @@ func (s *Store) Messages(ctx context.Context, u User, shareID, recipientID strin
 	if err != nil {
 		return nil, err
 	}
-	out := []Message{}
-	for _, m := range r.Threads[recipientID] {
-		if m.ID > after {
-			out = append(out, m)
-			if len(out) >= pageLimit(limit) {
-				break
-			}
-		}
-	}
-	return out, nil
+	// SendMessage appends increasing IDs; the saved slice keeps that order.
+	messages := r.Threads[recipientID]
+	first := sort.Search(len(messages), func(i int) bool { return messages[i].ID > after })
+	end := first + min(pageLimit(limit), len(messages)-first)
+	return append([]Message{}, messages[first:end]...), nil
 }
 func (s *Store) SendMessage(ctx context.Context, u User, shareID, recipientID, requestID, text string) (Message, error) {
 	s.mu.Lock()
@@ -140,17 +136,26 @@ func (s *Store) Notifications(ctx context.Context, u User, after int64, limit in
 	if err := s.authorize(ctx, u); err != nil {
 		return nil, err
 	}
+	want := pageLimit(limit)
 	out := []Notification{}
 	for _, r := range s.records {
-		for _, e := range r.Events {
-			if e.To == u.ID && e.Notification.ID > after {
-				out = append(out, e.Notification)
+		// Events are appended by global ID and persisted in that order.
+		first := sort.Search(len(r.Events), func(i int) bool { return r.Events[i].Notification.ID > after })
+		for _, e := range r.Events[first:] {
+			// Keep only the earliest wanted events across the records seen
+			// so far. The rest of this record cannot enter the page either.
+			if len(out) == want && e.Notification.ID >= out[want-1].ID {
+				break
 			}
+			if e.To != u.ID {
+				continue
+			}
+			if len(out) == want {
+				out = out[:want-1]
+			}
+			at := sort.Search(len(out), func(i int) bool { return out[i].ID > e.Notification.ID })
+			out = slices.Insert(out, at, e.Notification)
 		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	if len(out) > pageLimit(limit) {
-		out = out[:pageLimit(limit)]
 	}
 	return out, nil
 }

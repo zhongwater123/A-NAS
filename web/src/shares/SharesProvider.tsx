@@ -9,6 +9,7 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -145,8 +146,9 @@ function Provider({
   const [composerFailure, setComposerFailure] = useState("");
   const currentThread = useRef<Focus | undefined>(undefined);
   const visible = useRef(active);
+  const inFront = active && !draft;
   useLayoutEffect(() => {
-    visible.current = active && !draft;
+    visible.current = inFront;
   });
   // Where this browser stopped reading the account's notices.
   const key = `anas:shares:notifications:${userId}`;
@@ -244,28 +246,35 @@ function Provider({
     setSummarised(true);
     if (unread.received + unread.sent > 0) setSummary(unread);
   }
-  const open = (id: string, recipientId?: string) => {
-    setFocus({ id, recipientId });
-    onOpen();
-  };
+  const open = useCallback(
+    (id: string, recipientId?: string) => {
+      setFocus({ id, recipientId });
+      onOpen();
+    },
+    [onOpen],
+  );
   const thread = useCallback((value?: Focus) => {
     currentThread.current = value;
   }, []);
   const dismiss = (key: string) => setToasts((previous) => previous.filter((item) => item.key !== key));
+  // Toast enrichment and dismissal are local to the provider. Do not send
+  // a new context value to the rail, the share window or a long conversation.
+  const value = useMemo<SharesContext>(
+    () => ({
+      userId,
+      active: inFront,
+      windowVisible: pollWindow,
+      focus,
+      unread,
+      open,
+      compose: setDraft,
+      refresh: changed,
+      thread,
+    }),
+    [userId, inFront, pollWindow, focus, unread, open, changed, thread],
+  );
   return (
-    <Context.Provider
-      value={{
-        userId,
-        active: active && !draft,
-        windowVisible: pollWindow,
-        focus,
-        unread,
-        open,
-        compose: setDraft,
-        refresh: changed,
-        thread,
-      }}
-    >
+    <Context.Provider value={value}>
       <QueryClientProvider client={queries}>{children}</QueryClientProvider>
       {draft && (
         <ErrorBoundary
