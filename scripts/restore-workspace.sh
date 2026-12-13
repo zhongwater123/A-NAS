@@ -158,6 +158,10 @@ case "${1:-} $#" in
   "rollback 2")
     staged "$2"
     [[ -d $stage/original ]] || die "$stage was never switched"
+    # Until switch moves the prepared primary, the live WAL or SHM may
+    # still belong to the original, not the restored database.
+    [[ ! -e $stage/workspace.db && ! -L $stage/workspace.db ]] ||
+      die "switch did not finish; keep the service stopped and preserve $root and $stage"
     [[ -f $stage/original/workspace.db ]] ||
       die "$stage/original holds no original workspace.db to roll back to; the database in place was not changed"
     swap "$stage/restored" "$stage/original"

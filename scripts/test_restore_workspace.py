@@ -208,6 +208,41 @@ class RestoreWorkspaceTest(unittest.TestCase):
         self.assertEqual((stage / "restored" / "workspace.db-shm").read_bytes(), b"restored shm")
         self.assertEqual(self.run_script("rollback", str(stage)).returncode, 1)
 
+    def test_rollback_refuses_when_a_switch_stopped_before_publishing(self):
+        source = self.scratch / "wal-source.db"
+        database(source, 1)
+        with sqlite3.connect(source) as db:
+            db.execute("PRAGMA journal_mode = WAL")
+            db.execute("PRAGMA wal_autocheckpoint = 0")
+            db.execute("INSERT INTO pages VALUES ('committed-in-wal', 1)")
+            db.commit()
+            original_files = {
+                f"workspace.db{suffix}": Path(f"{source}{suffix}").read_bytes()
+                for suffix in ("", "-wal", "-shm")
+            }
+        db.close()
+        names = list(original_files)
+        # Recreate the on-disk boundaries of swap without killing a process.
+        for moved in range(len(names) + 1):
+            with self.subTest(moved=moved):
+                for name, body in original_files.items():
+                    (self.root / name).write_bytes(body)
+                stage = self.prepare()
+                original = stage / "original"
+                original.mkdir()
+                for name in names[:moved]:
+                    (self.root / name).rename(original / name)
+                files = [self.root / name for name in names] + [original / name for name in names]
+                files.append(stage / "workspace.db")
+                before = {path: path.read_bytes() for path in files if path.exists()}
+                ran = self.run_script("rollback", str(stage))
+                self.assertEqual(ran.returncode, 1, (ran.stdout, ran.stderr))
+                self.assertIn("switch did not finish", ran.stderr)
+                self.assertIn("keep the service stopped", ran.stderr)
+                self.assertNotIn("rolled back", ran.stdout)
+                self.assertFalse((stage / "restored").exists())
+                self.assertEqual({path: path.read_bytes() for path in files if path.exists()}, before)
+
     def test_rollback_refuses_when_the_restore_replaced_no_primary_database(self):
         self.live.unlink()
         wal = self.root / "workspace.db-wal"
