@@ -272,6 +272,11 @@ class RunHandle:
     terminate = False
 
 
+def _check_background_cancelled(run):
+    if run.terminate:
+        raise Cancelled()
+
+
 class OnnxDetector:
     """D-FINE (Objects365) exported with its post-processing, through ONNX Runtime.
 
@@ -309,14 +314,22 @@ class OnnxDetector:
 
         pixels = detector_pixels(data)
         size = numpy.array([[DETECTOR_INPUT, DETECTOR_INPUT]], dtype=numpy.int64)
+        _check_background_cancelled(run)
+        session = None
         try:
-            labels, boxes, scores = self._load().run(["labels", "boxes", "scores"],
-                                                     {"images": pixels, "orig_target_sizes": size}, run)
+            session = self._load()
+            _check_background_cancelled(run)
+            labels, boxes, scores = session.run(["labels", "boxes", "scores"],
+                                                {"images": pixels, "orig_target_sizes": size}, run)
         except Exception:  # pylint: disable=broad-except
             # A terminated run fails with ONNX Runtime's generic error.
             if not run.terminate:
                 raise
             labels = None
+        finally:
+            # A caller holding an exception traceback must not pin a session
+            # after release() drops the provider's own reference.
+            del session
         # Raised outside the handler, so no traceback keeps this frame, or the
         # session it ran, alive after a release.
         if labels is None:
@@ -503,15 +516,23 @@ class FaceProvider:
         if image is None:
             raise InvalidInput("not an image")
         height, width = image.shape[:2]
+        _check_background_cancelled(run)
         detector = self._load_detector()
-        detector.setInputSize((width, height))
-        _, found = detector.detect(image)
-        if run.terminate:
-            raise Cancelled()
+        try:
+            _check_background_cancelled(run)
+            detector.setInputSize((width, height))
+            _check_background_cancelled(run)
+            _, found = detector.detect(image)
+        finally:
+            del detector
+        _check_background_cancelled(run)
         rows = [] if found is None else [row for row in found.tolist() if row[14] >= FACE_MIN_SCORE]
         rows.sort(key=lambda row: -row[14])
         rows = rows[:MAX_FACES]
-        crops = [align_face(image, numpy.array(row[4:14]).reshape(5, 2)) for row in rows]
+        crops = []
+        for row in rows:
+            _check_background_cancelled(run)
+            crops.append(align_face(image, numpy.array(row[4:14]).reshape(5, 2)))
         vectors = self._embed(crops, run) if crops else []
         faces = []
         for row, vector in zip(rows, vectors, strict=True):
@@ -530,25 +551,30 @@ class FaceProvider:
         import cv2
         import numpy
 
+        _check_background_cancelled(run)
         if self.kind == "sface":
             recognizer = self._load_embedder()
             vectors = []
             for crop in crops:
-                if run.terminate:
-                    raise Cancelled()
+                _check_background_cancelled(run)
                 vectors.append(recognizer.feature(crop).reshape(-1))
             vectors = numpy.stack(vectors)
         else:
             session = self._load_embedder()
-            blob = cv2.dnn.blobFromImages(crops, 1 / 127.5, (ALIGNED_FACE, ALIGNED_FACE), (127.5, 127.5, 127.5),
-                                          swapRB=True)
             try:
-                vectors = session.run(None, {session.get_inputs()[0].name: blob}, run)[0]
-            except Exception:  # pylint: disable=broad-except
-                # A terminated run fails with ONNX Runtime's generic error.
-                if not run.terminate:
-                    raise
-                vectors = None
+                _check_background_cancelled(run)
+                blob = cv2.dnn.blobFromImages(crops, 1 / 127.5, (ALIGNED_FACE, ALIGNED_FACE), (127.5, 127.5, 127.5),
+                                              swapRB=True)
+                _check_background_cancelled(run)
+                try:
+                    vectors = session.run(None, {session.get_inputs()[0].name: blob}, run)[0]
+                except Exception:  # pylint: disable=broad-except
+                    # A terminated run fails with ONNX Runtime's generic error.
+                    if not run.terminate:
+                        raise
+                    vectors = None
+            finally:
+                del session
             if vectors is None:
                 raise Cancelled()
         return vectors / numpy.linalg.norm(vectors, axis=1, keepdims=True)
@@ -692,18 +718,24 @@ class AnimalProvider:
         if not boxes:
             return []
         mean, std = numpy.array(IMAGENET_MEAN, numpy.float32), numpy.array(IMAGENET_STD, numpy.float32)
-        batch = numpy.stack([
-            ((cv2.resize(animal_crop(image, box), (ANIMAL_INPUT, ANIMAL_INPUT), interpolation=cv2.INTER_AREA)
-              [:, :, ::-1].astype(numpy.float32) / 255 - mean) / std).transpose(2, 0, 1)
-            for box in boxes])
+        crops = []
+        for box in boxes:
+            _check_background_cancelled(run)
+            crop = cv2.resize(animal_crop(image, box), (ANIMAL_INPUT, ANIMAL_INPUT), interpolation=cv2.INTER_AREA)
+            crops.append(((crop[:, :, ::-1].astype(numpy.float32) / 255 - mean) / std).transpose(2, 0, 1))
+        batch = numpy.stack(crops)
+        _check_background_cancelled(run)
         session = self._load()
         try:
+            _check_background_cancelled(run)
             found = session.run(None, {session.get_inputs()[0].name: batch}, run)[0]
         except Exception:  # pylint: disable=broad-except
             # A terminated run fails with ONNX Runtime's generic error.
             if not run.terminate:
                 raise
             found = None
+        finally:
+            del session
         if found is None:
             raise Cancelled()
         # last_hidden_state: the CLS token after the final norm.
