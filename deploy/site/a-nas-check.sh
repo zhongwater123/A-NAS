@@ -113,7 +113,7 @@ done
 # A unit of the same name in /etc, as an installation before the packages
 # wrote them, overrides the package's.
 package_unit_overrides() {
-  local files unit leftovers= listed=0
+  local files unit leftovers='' listed=0
   if ! files=$(dpkg-query --listfiles a-nas 2>/dev/null) && ((!image_install)); then
     fail unit-overrides "cannot read the a-nas package's unit list (dpkg-query --listfiles a-nas)"
     return
