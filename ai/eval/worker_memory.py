@@ -55,11 +55,17 @@ def call(path, request, image=None):
                 socket.send_fds(conn, [frame], [file.fileno()])
         header = b""
         while len(header) < 4:
-            header += conn.recv(4 - len(header))
+            chunk = conn.recv(4 - len(header))
+            if not chunk:
+                raise EOFError("Worker disconnected before its response header was complete")
+            header += chunk
         (length,) = struct.unpack(">I", header)
         body = b""
         while len(body) < length:
-            body += conn.recv(length - len(body))
+            chunk = conn.recv(length - len(body))
+            if not chunk:
+                raise EOFError("Worker disconnected before its response body was complete")
+            body += chunk
         return json.loads(body)
 
 

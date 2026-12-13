@@ -3,6 +3,8 @@
 import contextlib
 import errno
 import io
+import json
+import struct
 import sys
 import tempfile
 import threading
@@ -38,7 +40,7 @@ class Peak(io.StringIO):
 
 class WorkerMemoryTest(unittest.TestCase):
     def run_cli(self, *, startup=True, worker_exit=None, failure=None, text=False,
-                readonly=False, missing_peak=False, fail_reset=False, fail_sample=False, spawn_failure=False):
+                readonly=False, missing_peak=False, fail_reset=False, fail_sample=False, spawn_failure=False, wire=None, eof=None):
         worker = MagicMock(pid=123)
         worker.__enter__.return_value = worker
         worker.poll.return_value = worker_exit
@@ -51,6 +53,11 @@ class WorkerMemoryTest(unittest.TestCase):
         sampled = threading.Event()
         anon_calls = 0
         clock_calls = 0
+        real_call = worker_memory.call
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        if wire is not None:
+            conn.recv.side_effect = wire
 
         class SampleStop(threading.Event):
             def wait(self, timeout=None):
@@ -88,6 +95,9 @@ class WorkerMemoryTest(unittest.TestCase):
                 if op == "read_text":
                     raise KeyboardInterrupt
                 return {"ok": False, "error": "test input failed"}
+            if op == "read_text" and wire is not None:
+                with patch.object(worker_memory.socket, "socket", return_value=conn):
+                    return real_call(_path, request)
             if op == "read_text" and fail_sample:
                 self.assertTrue(sampled.wait(3), "waiting for the synthetic memory read")
             return {"ok": True, "boxes": [], "reading": {"text": "hello", "finish": "stop"}}
@@ -119,6 +129,7 @@ class WorkerMemoryTest(unittest.TestCase):
             SystemExit if not startup or failure == "embed_image" else
             KeyboardInterrupt if failure in {"read_text", "clock"} else
             FileNotFoundError if missing_peak or spawn_failure else
+            EOFError if eof is not None else
             OSError if readonly or fail_sample else None
         )
         with (
@@ -145,6 +156,8 @@ class WorkerMemoryTest(unittest.TestCase):
                     self.assertIn("test input failed", str(raised.exception))
                 if spawn_failure:
                     self.assertEqual(str(raised.exception), "fake Worker launch failed")
+                if eof is not None:
+                    self.assertIn(eof, str(raised.exception))
                 if readonly:
                     self.assertEqual(raised.exception.errno, errno.EROFS)
                 if fail_sample:
@@ -158,7 +171,7 @@ class WorkerMemoryTest(unittest.TestCase):
         else:
             worker.wait.assert_called_once()
         self.assertEqual(list(scratch.iterdir()), [])
-        if failure in {"read_text", "clock"}:
+        if failure in {"read_text", "clock"} or wire is not None:
             self.assertTrue(stop.is_set(), "sampler was not told to stop")
         if text:
             self.assertEqual(timeline, ["open"] if readonly or missing_peak else ["open", "submit", "reset"])
@@ -221,3 +234,23 @@ class WorkerMemoryTest(unittest.TestCase):
         out, _, _, peak = self.run_cli(text=True, fail_sample=True)
         self.assertTrue(peak.closed)
         self.assertNotIn("anonymous peak", out)
+
+    def test_worker_disconnect_before_complete_ocr_response_releases_sampler(self):
+        for wire, expected in (
+            ([b""], "response header"),
+            ([b"\x00\x00", b""], "response header"),
+            ([struct.pack(">I", 5), b"{", b""], "response body"),
+        ):
+            with self.subTest(wire=wire):
+                out, _, calls, peak = self.run_cli(text=True, wire=wire, eof=expected)
+                self.assertEqual(calls[-1], ("read_text", "text.jpg"))
+                self.assertTrue(peak.closed)
+                self.assertNotIn("anonymous peak", out)
+
+    def test_complete_split_ocr_response_still_reports_memory(self):
+        body = json.dumps({"ok": True, "reading": {"text": "hello", "finish": "stop"}}).encode()
+        head = struct.pack(">I", len(body))
+        out, _, _, peak = self.run_cli(text=True, wire=[head[:2], head[2:], body[:3], body[3:]])
+        self.assertTrue(peak.closed)
+        self.assertIn("5 characters", out)
+        self.assertIn("anonymous peak", out)
