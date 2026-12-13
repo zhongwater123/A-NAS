@@ -3,16 +3,16 @@
 # lives in Alice's private share, and all requests are as Alice.
 # shellcheck disable=SC2317,SC2329 # invoked by the system-test wrapper (SC2317 in older ShellCheck)
 recycle_round_trip() ( # API SPACE CSRF HOME ORIGIN NAME FIXTURE [WEB_ENTRY_ID]
-  local api=$1 space=$2 csrf=$3 home=$4
+  local recycle_api_origin=$1 space=$2 csrf=$3 home=$4
   shift 4
   local origin=$1 name=$2 fixture=$3 web_entry_id=${4:-}
   local reply listing item trash_id entry_id body work status
-  local trash_url=$api/api/v1/trash
+  local trash_url=$recycle_api_origin/api/v1/trash
 
   case $origin in
     web)
       reply=$(curl -fsS --max-time 15 -X DELETE -b /tmp/alice.jar -H "X-CSRF-Token: $csrf" \
-        "$api/api/v1/files/$web_entry_id") || return 1
+        "$recycle_api_origin/api/v1/files/$web_entry_id") || return 1
       ;;
     smb)
       smb alice alice "del $name" || return 1
@@ -51,7 +51,7 @@ recycle_round_trip() ( # API SPACE CSRF HOME ORIGIN NAME FIXTURE [WEB_ENTRY_ID]
     return 1
   fi
 
-  curl -fsS --max-time 15 -b /tmp/alice.jar -o "$work/web" "$api/api/v1/files/$entry_id/content" || {
+  curl -fsS --max-time 15 -b /tmp/alice.jar -o "$work/web" "$recycle_api_origin/api/v1/files/$entry_id/content" || {
     echo "Web could not open the restored file" >&2
     return 1
   }
