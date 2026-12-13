@@ -1334,16 +1334,17 @@ check "administrator reads Shared over SMB" quiet smb owner Shared "get shared.t
 check "SMB read of Shared returns the Web upload" cmp -s /tmp/shared.txt /tmp/shared-smb.txt
 
 # --- One recycle bin per user for Web and SMB deletes.
-trash_id=$(curl -fsS -X DELETE -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" "$api/api/v1/files/$alice_file" | jq -r .id || true)
-check "Web delete removes the file from the space" \
-  test ! -e "$data/spaces/private/alice/alice.txt" -a -n "$trash_id"
-check "Web-deleted bytes are in the member's recycle bin" in_trash alice "$data/spaces/private/alice" /tmp/alice.txt
-check "Web restore brings the file back" test "$(status_of -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" \
-  -H 'Content-Type: application/json' -d '{"name":"alice.txt"}' "$api/api/v1/trash/$trash_id/restore")" = 200
-check "SMB delete" quiet smb alice alice "del alice-smb.txt"
-check "SMB delete appears in the member's Web recycle bin" \
-  grep -qx alice-smb.txt <(curl -fsS -b /tmp/alice.jar "$api/api/v1/trash" | jq -r '.items[].name')
-check "SMB-deleted bytes are in the same recycle bin" in_trash alice "$data/spaces/private/alice" /tmp/alice-smb.txt
+# shellcheck source=lib/system-test-recycle-bin.sh
+. /src/scripts/lib/system-test-recycle-bin.sh
+# Keep the CSRF token out of check's logged arguments.
+# shellcheck disable=SC2317,SC2329 # invoked through quiet (SC2317 in older ShellCheck)
+recycle_alice_round_trip() {
+  recycle_round_trip "$api" "$alice_private" "$alice_csrf" "$data/spaces/private/alice" "$@"
+}
+check "Web-deleted file can be restored from the recycle bin and read intact through Web and SMB" \
+  quiet recycle_alice_round_trip web alice.txt /tmp/alice.txt "$alice_file"
+check "SMB-deleted file can be restored from the recycle bin and read intact through Web and SMB" \
+  quiet recycle_alice_round_trip smb alice-smb.txt /tmp/alice-smb.txt
 
 # --- Cross-space moves (#180) preserve times through the confined Worker
 # and recycle the source instead of deleting it permanently.
