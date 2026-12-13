@@ -63,6 +63,8 @@ docker run --rm --cpuset-cpus=0-3 -v "$PWD:/src:ro" -w /src/ai \
 
 AI Worker、Web 搜索和剪辑配乐的运行环境构建命令只在当前运行完整采集校验信息后替换对应的 JSON 清单。若命令失败，原清单可能仍是上一次成功的记录，不能凭文件存在判断本次构建成功。
 
+[Web 搜索](../runbooks/enable-web-search.md)和[剪辑配乐](../runbooks/enable-montage-music.md)的源码缓存只有在各次下载独立通过大小和 SHA-256 校验后才会更新。Web 搜索普通构建与 `--lock` 仍共用已校验的缓存；这不改变运行环境压缩包或 wheel 的构建与发布过程。
+
 ## 数据集与评估
 
 AI 的评估（`ai/eval/`：标签阈值校准、搜索取舍与分块向量）使用放在 `D:\A-NAS-datasets`（WSL 中为 `/mnt/d/A-NAS-datasets`）的公开数据集，只在开发机使用，不进入仓库、NAS 或发行包；数据集来源、许可与结论见[标签校准报告](../research/photo-ai-label-calibration.md)。COCO 与 Open Images 元数据按报告中的地址下载并解压后，依次逐张下载其余图片、计算向量、校准阈值：

@@ -37,6 +37,23 @@ image_python() {
   docker run --rm "$1" python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])'
 }
 
+# ensure_runtime_source URL FILE SIZE SHA256: file_matches comes from content.sh.
+# Verify only this invocation's download; concurrent publishers have the same bytes.
+ensure_runtime_source() (
+  local url=$1 target=$2 size=$3 sha=$4 stage download
+  if file_matches "$target" "$size" "$sha"; then return; fi
+  mkdir -p -- "${target%/*}" || return
+  stage=$(mktemp -d -- "${target%/*}/.source.XXXXXX") || return
+  trap 'rm -rf -- "$stage"' EXIT
+  download=$stage/${target##*/}
+  curl --fail --location --silent --show-error --proto '=https' --retry 3 --output "$download" "$url" || return
+  if ! file_matches "$download" "$size" "$sha"; then
+    echo "runtime source does not match its manifest: $url" >&2
+    return 4
+  fi
+  mv -fT -- "$download" "$target"
+)
+
 # write_runtime_manifest TARBALL ID PYTHON MANIFEST [WHEELS_JSON]:
 # publish build evidence only after its metadata and JSON are complete.
 # Keep the temporary directory and its cleanup trap local to this call.

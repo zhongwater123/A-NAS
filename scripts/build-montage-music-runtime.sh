@@ -57,19 +57,8 @@ fi
 
 # The sources, each checked against sources.json.
 sources=$repo/build/montage-music-sources
-mkdir -p "$sources"
 while IFS=$'\t' read -r -u 3 url file size sha; do
-  target=$sources/$file
-  if ! { [[ -f "$target" && "$(stat -c %s "$target")" == "$size" ]] &&
-    printf '%s  %s\n' "$sha" "$target" | sha256sum --check --quiet - >/dev/null 2>&1; }; then
-    curl --fail --location --silent --show-error --proto '=https' --retry 3 --output "$target.partial" "$url"
-    if [[ "$(stat -c %s "$target.partial")" != "$size" ]] ||
-      ! printf '%s  %s\n' "$sha" "$target.partial" | sha256sum --check --quiet - >/dev/null 2>&1; then
-      echo "the download does not match deploy/montage-music/sources.json: $url" >&2
-      exit 4
-    fi
-    mv -f -- "$target.partial" "$target"
-  fi
+  ensure_runtime_source "$url" "$sources/$file" "$size" "$sha"
 done 3< <(jq -r '.packages[] | [.source, .file, .sizeBytes, .sha256] | @tsv' "$music/sources.json")
 natten=$(jq -er '.packages[] | select(.name == "natten") | .file' "$music/sources.json")
 madmom=$(jq -er '.packages[] | select(.name == "madmom") | .file' "$music/sources.json")
