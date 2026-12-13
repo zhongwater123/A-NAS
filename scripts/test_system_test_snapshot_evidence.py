@@ -88,6 +88,98 @@ status_of() {
 """
 
 
+# Use the same Bash proof with file/HTTP substitutions, without running the
+# guest, creating a real snapshot or contacting a service.
+RESTORE_FIXTURES = r"""
+alice_root=$data
+alice_id=123
+snapshot_source=snapshot-restore-source.txt
+snapshot_copy=snapshot-restore-copy.txt
+[[ "$scenario" != restore_no_snapshot ]] || large_snapshot_id=
+as() { [[ "$1" == alice ]] || return 99; shift; "$@"; }
+owner_uid() {
+  [[ -f "$1" ]] || return 99
+  if [[ "$scenario" == restore_wrong_owner ]]; then echo 456; else echo 123; fi
+}
+
+curl() {
+  local out='' body='' url=''
+  while (($#)); do
+    case "$1" in
+      -fsS) shift ;;
+      -b | -H | -w) shift 2 ;;
+      -o) out=$2; shift 2 ;;
+      -d) body=$2; shift 2 ;;
+      *) url=$1; shift ;;
+    esac
+  done
+  [[ "$out" == "$data/"* ]] || return 99
+  case "$url" in
+    "$api/api/v1/snapshots/$large_snapshot_id/entries")
+      local entry
+      entry=$(jq -nc --arg name "$snapshot_source" \
+        '{snapshotId:"snapshot:large",name:$name,kind:"file",id:"snapshot-entry:captured"}')
+      case "$scenario" in
+        restore_wrong_snapshot) entry=$(jq -c '.snapshotId = "snapshot:other"' <<<"$entry") ;;
+        restore_wrong_kind) entry=$(jq -c '.kind = "directory"' <<<"$entry") ;;
+        restore_ambiguous_entry) entry="$entry,$entry" ;;
+        restore_untyped_list) printf '{"items":{"record":%s}}\n' "$entry" >"$out"; printf 200; return 0 ;;
+      esac
+      printf '{"items":[%s]}\n' "$entry" >"$out"
+      if [[ "$scenario" == restore_list_redirect ]]; then printf 302; else printf 200; fi
+      [[ "$scenario" != restore_partial_list ]]
+      ;;
+    "$api/api/v1/snapshots/$large_snapshot_id/entries/snapshot-entry:captured/restore")
+      touch "$data/restore.called"
+      jq -e --arg name "$snapshot_copy" '. == {name:$name}' <<<"$body" >/dev/null || return 99
+      local receipt
+      receipt=$(jq -nc --arg name "$snapshot_copy" --arg space "$alice_private" \
+        '{id:"file:copy",spaceId:$space,name:$name,kind:"file"}')
+      case "$scenario" in
+        restore_wrong_name) receipt=$(jq -c '.name = "another.txt"' <<<"$receipt") ;;
+        restore_wrong_space) receipt=$(jq -c '.spaceId = "space:other"' <<<"$receipt") ;;
+        restore_wrong_parent) receipt=$(jq -c '.parentId = "folder:other"' <<<"$receipt") ;;
+        restore_bad_id) receipt=$(jq -c '.id = null' <<<"$receipt") ;;
+        restore_missing_file_id) receipt=$(jq -c '.id = "file:missing"' <<<"$receipt") ;;
+        restore_bad_json) receipt='{"id":' ;;
+      esac
+      if [[ "$scenario" != restore_no_copy ]]; then
+        printf 'captured A bytes\n' >"$alice_root/$snapshot_copy"
+        if [[ "$scenario" != restore_wrong_mtime ]]; then
+          touch -m -d "$snapshot_mtime" "$alice_root/$snapshot_copy"
+        fi
+      fi
+      printf '%s\n' "$receipt" >"$out"
+      if [[ "$scenario" == restore_extra_receipt ]]; then printf '%s\n' "$receipt" >>"$out"; fi
+      if [[ "$scenario" == restore_wrong_post_status ]]; then printf 200; else printf 201; fi
+      [[ "$scenario" != restore_partial_receipt ]]
+      ;;
+    "$api/api/v1/files/file:copy/content")
+      touch "$data/download.called"
+      local captured='captured A bytes'
+      case "$scenario" in
+        restore_wrong_bytes) captured='captured B bytes' ;;
+        restore_wrong_disk_bytes)
+          printf 'captured B bytes\n' >"$alice_root/$snapshot_copy"
+          touch -m -d "$snapshot_mtime" "$alice_root/$snapshot_copy"
+          ;;
+        restore_overwrite_live) printf '%s\n' "$captured" >"$alice_root/$snapshot_source" ;;
+      esac
+      printf '%s\n' "$captured" >"$out"
+      if [[ "$scenario" == restore_partial_content_status ]]; then printf 206; else printf 200; fi
+      [[ "$scenario" != restore_partial_content ]]
+      ;;
+    "$api/api/v1/files/file:missing/content")
+      touch "$data/download.called"
+      printf 404
+      return 22
+      ;;
+    *) return 99 ;;
+  esac
+}
+"""
+
+
 @unittest.skipUnless(shutil.which("bash") and shutil.which("jq") and shutil.which("sha256sum"),
                      "the snapshot checks need Bash, jq and sha256sum")
 class SnapshotEvidenceTest(unittest.TestCase):
@@ -169,3 +261,57 @@ class SnapshotEvidenceTest(unittest.TestCase):
                 )
                 self.assertFalse(attempted_btrfs or attempted_delete)
                 self.assertEqual(run.returncode, expected, run.stdout + run.stderr)
+
+    def test_restore_proof_requires_the_downloaded_and_placed_bytes(self):
+        src = SCRIPT.read_text(encoding="utf-8")
+        common = src[src.index("\ncheck() {"):src.index("\n# refused USER")]
+        begin = src.index("\nsnapshot_restore_proof()")
+        proof = src[begin:src.index("\nas alice python3", begin)]
+        begin = src.index("\nprintf 'captured A bytes")
+        seed = src[begin:src.index("\nif ! large_snapshot=", begin)]
+        begin = src.index('\ncheck "restoring a snapshot copy')
+        check = src[begin:src.index("\nif ! gone_snapshot=", begin)]
+
+        for scenario, post, download in (
+            ("restore_success", True, True),
+            ("restore_no_snapshot", False, False),
+            ("restore_list_redirect", False, False),
+            ("restore_partial_list", False, False),
+            ("restore_wrong_snapshot", False, False),
+            ("restore_wrong_kind", False, False),
+            ("restore_ambiguous_entry", False, False),
+            ("restore_untyped_list", False, False),
+            ("restore_wrong_post_status", True, False),
+            ("restore_wrong_name", True, False),
+            ("restore_wrong_space", True, False),
+            ("restore_wrong_parent", True, False),
+            ("restore_bad_id", True, False),
+            ("restore_missing_file_id", True, True),
+            ("restore_bad_json", True, False),
+            ("restore_extra_receipt", True, False),
+            ("restore_partial_receipt", True, False),
+            ("restore_partial_content_status", True, True),
+            ("restore_partial_content", True, True),
+            ("restore_wrong_bytes", True, True),
+            ("restore_wrong_disk_bytes", True, True),
+            ("restore_wrong_mtime", True, True),
+            ("restore_wrong_owner", True, True),
+            ("restore_no_copy", True, True),
+            ("restore_overwrite_live", True, True),
+        ):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                data = Path(directory)
+                run = subprocess.run(
+                    ["bash", "-c", FIXTURES + RESTORE_FIXTURES + common + proof + seed + check
+                     + '\nexit "$failures"\n'],
+                    env={"PATH": os.environ["PATH"], "TMPDIR": str(data),
+                         "data": str(data), "scenario": scenario},
+                    capture_output=True, text=True, timeout=5, check=False,
+                )
+                self.assertEqual(run.returncode, 0 if scenario == "restore_success" else 1,
+                                 run.stdout + run.stderr)
+                self.assertEqual((data / "restore.called").exists(), post)
+                self.assertEqual((data / "download.called").exists(), download)
+                self.assertFalse((data / "snapshot-restore-source.txt").exists())
+                self.assertFalse((data / "snapshot-restore-copy.txt").exists())
+                self.assertFalse(any(path.is_dir() for path in data.iterdir()))

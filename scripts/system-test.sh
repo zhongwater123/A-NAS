@@ -1375,6 +1375,8 @@ check "the restored source keeps its content" cmp -s /tmp/alice.txt "$move_sourc
 # Host Agent's reply used to be cut at, and the sweep that removes what a
 # failed or interrupted snapshot leaves on the volume or in the catalog.
 alice_root="$data/spaces/private/alice"
+snapshot_source=snapshot-restore-source.txt
+snapshot_copy=snapshot-restore-copy.txt
 subvolume_of() { # SNAPSHOT_ID -> the Host Agent's subvolume path for it
   local hash
   [[ -n "$1" ]] || return 1
@@ -1419,6 +1421,42 @@ take_snapshot() { # NAME -> the snapshot JSON
   curl -fsS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
     -d "{\"name\":\"$1\"}" "$api/api/v1/spaces/$alice_private/snapshots"
 }
+# shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
+snapshot_restore_proof() (
+  local snapshot=$1 work code entry_id restored_id
+  [[ -n "$snapshot" && ! -e "$alice_root/$snapshot_copy" && ! -L "$alice_root/$snapshot_copy" ]] || return 1
+  work=$(mktemp -d) || return 1
+  trap 'rm -rf -- "$work"' EXIT
+  # A different, same-length live file must not be mistaken for the saved one.
+  printf 'captured B bytes\n' | as alice tee "$alice_root/$snapshot_source" >/dev/null || return 1
+  code=$(curl -fsS -b /tmp/alice.jar -o "$work/list" -w '%{http_code}' "$api/api/v1/snapshots/$snapshot/entries") || return 1
+  [[ "$code" == 200 ]] || { echo "snapshot entries returned HTTP $code" >&2; return 1; }
+  entry_id=$(jq -ers --arg snapshot "$snapshot" --arg name "$snapshot_source" '
+    select(length == 1) | .[0].items | arrays
+    | [.[] | select(.snapshotId == $snapshot and .name == $name and .kind == "file")]
+    | select(length == 1) | .[0].id | strings | select(length > 0)' "$work/list") || return 1
+  code=$(curl -fsS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
+    -d "{\"name\":\"$snapshot_copy\"}" -o "$work/receipt" -w '%{http_code}' \
+    "$api/api/v1/snapshots/$snapshot/entries/$entry_id/restore") || return 1
+  [[ "$code" == 201 ]] || { echo "snapshot restore returned HTTP $code" >&2; return 1; }
+  restored_id=$(jq -ers --arg space "$alice_private" --arg name "$snapshot_copy" '
+    select(length == 1) | .[0]
+    | select(.spaceId == $space and .name == $name and .kind == "file" and ((has("parentId") | not) or .parentId == ""))
+    | .id | strings | select(length > 0)' "$work/receipt") || return 1
+  code=$(curl -fsS -b /tmp/alice.jar -o "$work/content" -w '%{http_code}' \
+    "$api/api/v1/files/$restored_id/content") || return 1
+  [[ "$code" == 200 ]] || { echo "restored file download returned HTTP $code" >&2; return 1; }
+  if ! cmp -s "$work/content" <(printf 'captured A bytes\n') ||
+     ! cmp -s "$work/content" "$alice_root/$snapshot_copy"; then
+    echo "restored file or download differs from the captured bytes" >&2
+    return 1
+  fi
+  [[ $(stat -c %y "$alice_root/$snapshot_copy") == "$snapshot_mtime" &&
+     $(owner_uid "$alice_root/$snapshot_copy") == "$alice_id" ]] ||
+    { echo "restored file did not keep its modification time or belong to the member" >&2; return 1; }
+  cmp -s "$alice_root/$snapshot_source" <(printf 'captured B bytes\n') ||
+    { echo "restoring a copy changed the original live file" >&2; return 1; }
+)
 as alice python3 - "$alice_root/快照压力" <<'PY'
 import os, sys
 for folder in range(100):
@@ -1427,6 +1465,9 @@ for folder in range(100):
     for index in range(1000):
         open(os.path.join(path, f"照片_{index:04d}.jpg"), "wb").close()
 PY
+printf 'captured A bytes\n' | as alice tee "$alice_root/$snapshot_source" >/dev/null
+as alice touch -m -d '2020-01-02 03:04:05.123456789 UTC' "$alice_root/$snapshot_source"
+snapshot_mtime=$(stat -c %y "$alice_root/$snapshot_source")
 if ! large_snapshot=$(take_snapshot 十万个文件); then large_snapshot=; fi
 if ! large_snapshot_id=$(snapshot_id <<<"$large_snapshot" 2>/dev/null); then large_snapshot_id=; fi
 check "a snapshot of a space with 100,000 files succeeds" quiet jq -es '
@@ -1436,6 +1477,8 @@ check "the backup center lists it" quiet snapshot_catalog_contains "$large_snaps
 check "its folders can be browsed" quiet snapshot_browses_folder "$large_snapshot_id" 快照压力
 # Later sections list this space; keep them quick.
 rm -rf "$alice_root/快照压力"
+check "restoring a snapshot copy serves the captured bytes without replacing the live file" quiet snapshot_restore_proof "$large_snapshot_id"
+rm -f -- "$alice_root/$snapshot_source" "$alice_root/$snapshot_copy"
 if ! gone_snapshot=$(take_snapshot 卷上已删除 | snapshot_id); then gone_snapshot=; fi
 check "a snapshot already gone from the volume can still be deleted" quiet delete_missing_snapshot "$gone_snapshot" "$large_snapshot_id"
 # What a crash leaves: a subvolume noted as pending and a record without a
