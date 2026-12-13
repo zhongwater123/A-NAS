@@ -84,8 +84,10 @@ image_versions() {
     fail base "a-nas ${product:-of unknown version} needs another A-NAS image than $base: update the base, or go back to the product before (docs/runbooks/build-device-image.md)"
   fi
 }
+image_install=0
 # shellcheck disable=SC1091 # mkosi quotes the values; read the file as systemd does
 if [[ "$(. /usr/lib/os-release 2>/dev/null && echo "${IMAGE_ID:-}")" == a-nas ]]; then
+  image_install=1
   image_versions
 else
   package_versions
@@ -110,15 +112,30 @@ done
 
 # A unit of the same name in /etc, as an installation before the packages
 # wrote them, overrides the package's.
-leftovers=
-while read -r unit; do
-  [[ -e "/etc/systemd/system/${unit##*/}" ]] && leftovers+="${unit##*/} "
-done < <(dpkg-query --listfiles a-nas 2>/dev/null | grep -E '^/usr/lib/systemd/system/[^/]+\.(service|socket|slice|path)$')
-if [[ -z "$leftovers" ]]; then
-  pass "no unit in /etc/systemd/system overrides the package's"
-else
-  fail unit-overrides "these units in /etc/systemd/system override the package's: $leftovers"
-fi
+package_unit_overrides() {
+  local files unit leftovers= listed=0
+  if ! files=$(dpkg-query --listfiles a-nas 2>/dev/null) && ((!image_install)); then
+    fail unit-overrides "cannot read the a-nas package's unit list (dpkg-query --listfiles a-nas)"
+    return
+  fi
+  while IFS= read -r unit; do
+    [[ "$unit" =~ ^/usr/lib/systemd/system/[^/]+\.(service|socket|slice|path)$ ]] || continue
+    listed=1
+    [[ -e "/etc/systemd/system/${unit##*/}" ]] && leftovers+="${unit##*/} "
+  done <<<"$files"
+  if [[ -n "$leftovers" ]]; then
+    fail unit-overrides "these units in /etc/systemd/system override the package's: $leftovers"
+  elif ((image_install)); then
+    # Keep detecting overrides of known units, but dpkg does not enumerate
+    # the current system extension on an image.
+    echo "INFO image unit overrides: the merged product's unit list is not checked here"
+  elif ((!listed)); then
+    fail unit-overrides "the installed a-nas package's file list contains no systemd units"
+  else
+    pass "no unit in /etc/systemd/system overrides the package's"
+  fi
+}
+package_unit_overrides
 
 if grep -Eq '^ANAS_SMB_INTERFACE=[A-Za-z0-9_.:-]+$' /etc/a-nas/site.conf 2>/dev/null; then
   pass "site.conf names the SMB interface"
