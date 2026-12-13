@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,8 @@ fixture-gate:
 	@printf 'host agent\\n' > build/anas-host-agent
 	@case "$(FIXTURE_MODE)" in \\
 	  switch) git switch -q --detach "$(FIXTURE_TARGET)" ;; \\
+	  retag) git tag "$(FIXTURE_TARGET)" ;; \\
+	  version-failed) touch build/git-version-failed ;; \\
 	  dirty) printf 'late edit\\n' > product-input ;; \\
 	  clean) git restore product-input ;; \\
 	  missing) rm build/anas-host-agent ;; \\
@@ -94,6 +97,44 @@ class ValidationManifestTest(unittest.TestCase):
             f"api_sha256={hashlib.sha256(self.api.read_bytes()).hexdigest()}",
             f"host_agent_sha256={hashlib.sha256(self.host.read_bytes()).hexdigest()}",
         ])
+
+    def test_empty_or_different_build_version_does_not_write_receipt(self):
+        for version in ("", "1.2.3"):
+            with self.subTest(version=version):
+                self.assert_no_receipt(self.check(flags=(f"VERSION={version}",)))
+                self.assertTrue(self.api.exists())
+
+    def test_tag_change_without_a_commit_change_refuses_old_version_receipt(self):
+        self.assertEqual(self.check().returncode, 0)
+        self.assertIn("product_version=0~dev", self.manifest.read_text(encoding="utf-8"))
+        self.assert_no_receipt(self.check(mode="retag", target="v2.0.0"))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.commit)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.check().returncode, 0)
+        self.assertIn("product_version=2.0.0", self.manifest.read_text(encoding="utf-8"))
+
+    def test_git_version_failure_during_completed_check_does_not_write_receipt(self):
+        git = shutil.which("git")
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        wrapper = bin_dir / "git"
+        wrapper.write_text(
+            f"""#!/bin/bash
+if [[ "$3" == describe && -e build/git-version-failed ]]; then
+  echo "fixture Git version read failed" >&2
+  exit 76
+fi
+exec {shlex.quote(git)} "$@"
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        self.env["PATH"] = f"{bin_dir}{os.pathsep}{self.env['PATH']}"
+        self.assertEqual(self.check().returncode, 0)
+        self.assertTrue(self.manifest.exists())
+        result = self.check(mode="version-failed")
+        self.assert_no_receipt(result)
+        self.assertIn("fixture Git version read failed", result.stderr)
 
     def test_dirty_start_even_if_clean_later_does_not_label_output_with_head(self):
         self.assertEqual(self.check().returncode, 0)

@@ -75,6 +75,10 @@ if ! "$radio_only"; then
   done
   validated=$(sed -n 's/^commit=//p' "$build/.validated-build" 2>/dev/null || true)
   [[ "$validated" == "$commit" ]] || { echo "make check has not passed at $commit (build/.validated-build)" >&2; exit 2; }
+  # shellcheck source=lib/release-validation-receipt.sh
+  . "$repo/scripts/lib/release-validation-receipt.sh"
+  verify_release_product_version "$build/.validated-build" "$version" ||
+    { echo "the build validation receipt does not match product version $version: rerun make check" >&2; exit 2; }
   for binary in api:anas-api host_agent:anas-host-agent; do
     grep -qx "${binary%%:*}_sha256=$(sha256sum "$build/${binary#*:}" | cut -d ' ' -f 1)" "$build/.validated-build" ||
       { echo "build/${binary#*:} is not the one make check passed" >&2; exit 2; }

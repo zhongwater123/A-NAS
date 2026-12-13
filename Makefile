@@ -623,6 +623,10 @@ check-release-validation: check-steps
 		echo "Checks passed, but no release validation manifest: rerun make check on a clean, unchanged commit." >&2; \
 		exit 0; \
 	fi; \
+	if ! git_version="$$(scripts/release-version.sh)" || [ -z "$(VERSION)" ] || [ "$(VERSION)" != "$$git_version" ]; then \
+		echo "Checks passed, but no release validation manifest: the build version does not match the Git version." >&2; \
+		exit 0; \
+	fi; \
 	commit="$$(git rev-parse --short=12 "$$start_commit")"; \
 	api_sha="$$(sha256sum -- "$(BUILD_DIR)/anas-api")"; \
 	agent_sha="$$(sha256sum -- "$(BUILD_DIR)/anas-host-agent")"; \
