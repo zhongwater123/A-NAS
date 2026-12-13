@@ -1375,8 +1375,8 @@ check "the restored source keeps its content" cmp -s /tmp/alice.txt "$move_sourc
 # Host Agent's reply used to be cut at, and the sweep that removes what a
 # failed or interrupted snapshot leaves on the volume or in the catalog.
 alice_root="$data/spaces/private/alice"
-snapshot_source=snapshot-restore-source.txt
-snapshot_copy=snapshot-restore-copy.txt
+snapshot_source='snapshot-restore-source.txt'
+snapshot_copy='snapshot-restore-copy.txt'
 subvolume_of() { # SNAPSHOT_ID -> the Host Agent's subvolume path for it
   local hash
   [[ -n "$1" ]] || return 1
