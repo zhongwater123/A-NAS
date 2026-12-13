@@ -18,7 +18,7 @@
 
 ## 步骤
 
-1. 在开发机暂存动画。脚本先核对 zip 的 SHA-256，不是固定的那一份就在打开它之前停止；再由 [`animations.sha256`](../../web/src/companion/dsh-pet/animations.sha256) 算出池 ID，与 [`install-media-pool.sh`](../../scripts/install-media-pool.sh) 中的 `companion_pool` 不同即停止；然后把 zip 解到临时目录，逐个核对 webm 与 mov，只上传 NAS 暂存区还没有的文件，结束时删除临时目录。池 ID 随清单交给 NAS（`remote-stage-media-pool.sh companion commit <池 ID>`），上传的清单不是这个池时 NAS 拒绝、不建档；脚本再核对 NAS 报回的池 ID。NAS 只建档这次核验的清单副本，保留共享暂存清单供下一次上传覆盖，不会误移走另一轮刚上传的清单。`-WhatIf` 只做本地校验，不联网：
+1. 在开发机暂存动画。脚本先核对 zip 的 SHA-256，不是固定的那一份就在打开它之前停止；再由 [`animations.sha256`](../../web/src/companion/dsh-pet/animations.sha256) 算出池 ID，与 [`install-media-pool.sh`](../../scripts/install-media-pool.sh) 中的 `companion_pool` 不同即停止；然后把 zip 解到临时目录，逐个核对 webm 与 mov，只上传 NAS 暂存区还没有的文件，结束时删除临时目录。上传中断后重跑时跳过已经完整传完、哈希吻合的动画，未传完整的文件重新上传，即使同一对象已经入库；建档前仍复核待入库文件。池 ID 随清单交给 NAS（`remote-stage-media-pool.sh companion commit <池 ID>`），上传的清单不是这个池时 NAS 拒绝、不建档；脚本再核对 NAS 报回的池 ID。NAS 只建档这次核验的清单副本，保留共享暂存清单供下一次上传覆盖，不会误移走另一轮刚上传的清单。`-WhatIf` 只做本地校验，不联网：
 
    ```powershell
    .\scripts\deploy-media-pool.ps1 -Kind companion -NasHost <NAS_HOST> -DshPet <dsh-pet 检出目录> -MovZip <dsh-pet-mov-assets-mov.zip>

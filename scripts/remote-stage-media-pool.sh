@@ -14,6 +14,8 @@
 #   remote-stage-media-pool.sh companion commit [POOL_ID]
 #       Checks the uploads, files the manifest under its pool ID and prints it;
 #       refuses a manifest that is not POOL_ID, when given, before taking any.
+# A complete .incoming file from an interrupted run need not be uploaded
+# again. The commit always verifies it before publishing the object.
 set -euo pipefail
 
 usage() {
@@ -85,35 +87,62 @@ case $kind in
   *) usage ;;
 esac
 
-# seed HASH: links the screen saver video an earlier release staged with this
+# matches HASH FILE: check the content, not just the presence of a file.
+matches() {
+  printf '%s  %s\n' "$1" "$2" | sha256sum --check --quiet -
+}
+
+# seed HASH OBJECT: links the screen saver video an earlier release staged with this
 # hash, before videos were staged on their own.
-seed() {
-  local object=$staging/objects/$1.mp4 record index
+seed() (
+  local hash=$1 object=$2 record index temporary=''
   [[ $kind == screensavers ]] || return 1
   for record in "$apps"/releases/*/RELEASE; do
-    index=$(sed -n "s/^screensaver_\([0-9]\{3\}\)_sha256=$1\$/\1/p" "$record" 2>/dev/null | head -n 1 || true)
+    index=$(sed -n "s/^screensaver_\([0-9]\{3\}\)_sha256=$hash\$/\1/p" "$record" 2>/dev/null | head -n 1 || true)
     [[ -n $index && -f ${record%/RELEASE}/screensavers/screensaver-$index.mp4 ]] || continue
-    ln -f -- "${record%/RELEASE}/screensavers/screensaver-$index.mp4" "$object.incoming"
-    if printf '%s  %s\n' "$1" "$object.incoming" | sha256sum --check --quiet - >/dev/null 2>&1; then
-      mv -T -- "$object.incoming" "$object"
-      return 0
+    if [[ -e $object.incoming || -L $object.incoming ]]; then return 1; fi
+    if [[ -z $temporary ]]; then
+      temporary=$(mktemp -d "$staging/objects/.seed.XXXXXX") || return 1
+      trap 'rm -rf -- "$temporary"' EXIT
     fi
-    rm -f -- "$object.incoming"
+    if ln -T -- "${record%/RELEASE}/screensavers/screensaver-$index.mp4" "$temporary/object" &&
+       matches "$hash" "$temporary/object" >/dev/null 2>&1; then
+      # A new upload may have started while we read the release or hashed
+      # its video. In any case this path never touches the shared upload.
+      if [[ -e $object.incoming || -L $object.incoming ]]; then return 1; fi
+      ln -T -- "$temporary/object" "$object" 2>/dev/null
+      return
+    fi
+    rm -f -- "$temporary/object" || return 1
   done
   return 1
-}
+)
 
 case $action in
   missing)
     for hash in "${hashes[@]}"; do
-      [[ -f $staging/objects/$hash$suffix ]] || seed "$hash" || echo "$hash"
+      object=$staging/objects/$hash$suffix
+      pending=$object.incoming
+      if [[ ! -e $pending && ! -L $pending && ! -f $object ]]; then
+        seed "$hash" "$object" || true
+      fi
+      # Recheck even after a seed: an uploader can have arrived meanwhile.
+      # If there is a pending file, commit checks it before any saved object.
+      if [[ -e $pending || -L $pending ]]; then
+        if [[ -f $pending && ! -L $pending ]] && matches "$hash" "$pending" >/dev/null 2>&1; then
+          continue
+        fi
+      elif [[ -f $object ]]; then
+        continue
+      fi
+      echo "$hash"
     done
     ;;
   commit)
     for hash in "${hashes[@]}"; do
       object=$staging/objects/$hash$suffix
       if [[ -f $object.incoming ]]; then
-        printf '%s  %s\n' "$hash" "$object.incoming" | sha256sum --check --quiet - >&2 ||
+        matches "$hash" "$object.incoming" >&2 ||
           { echo "upload does not match its SHA-256: $hash" >&2; exit 2; }
         chmod 0640 "$object.incoming"
         mv -T -- "$object.incoming" "$object"
