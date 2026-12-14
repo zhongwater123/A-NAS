@@ -201,3 +201,16 @@ VALUES(?, ?, ?, (SELECT COUNT(*) FROM occurrences WHERE object_id = ?), 'face', 
 VALUES(?, ?, ?, 'auto', '')`, library, occurrence, personID)
 	return err
 }
+
+// SetNudityScore stores pixel signals for the asset's photo whose nudity
+// classifier gives score, as the Worker would.
+func (s *Service) SetNudityScore(ctx context.Context, assetID string, score float64) error {
+	values, err := json.Marshal(PixelSignals{PHash: "0000000000000000", NSFW: map[string]float64{"marqo": score}})
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO photo_signals(object_id, derivation, model, "values", created_at)
+SELECT object_id, ?, 'test', ?, '' FROM assets WHERE id = ?
+ON CONFLICT(object_id, derivation) DO UPDATE SET "values" = excluded."values"`, signalsDerivation, string(values), assetID)
+	return err
+}
