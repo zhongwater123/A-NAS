@@ -50,7 +50,11 @@ build=$repo/build
 # shellcheck source=lib/signing.sh
 . "$repo/scripts/lib/signing.sh"
 
-if [[ -n "$(git -C "$repo" status --porcelain)" ]]; then
+if ! checkout_status=$(git -C "$repo" status --porcelain); then
+  echo "cannot verify whether the checkout is clean: git status failed" >&2
+  exit 2
+fi
+if [[ -n "$checkout_status" ]]; then
   echo "commit everything first: a release is built from a commit" >&2
   exit 2
 fi
