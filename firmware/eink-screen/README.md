@@ -18,7 +18,7 @@
 |---|---|
 | `device/` | ESP-IDF 工程：`main/` 是醒来流程与联网，`components/` 是屏幕、电源芯片、时钟芯片与温湿度的驱动（上游代码与许可见各自的 `VENDOR.md`） |
 | `tests/native/` | 在电脑上跑的单元测试：协议、HTTP、Wi-Fi 快连、醒来判断、图槽，以及与 NAS 共用的样例；`decoder_fuzz.c` 是 nvs 小状态和图槽两个二进制解码的 fuzz 测试 |
-| `tools/` | `provision.py` 写配置，`serial_log.py` 抓串口日志，`idf.ps1` Windows 上编译，`png2bin.py` 把图转成屏的字节格式，`test_*.py` 测试 |
+| `tools/` | `provision.py` 写配置，`serial_log.py` 抓串口日志，`idf.ps1` Windows 上编译，`fetch-cjson.sh` 下载测试用的 cJSON，`test_*.py` 测试 |
 
 ## 当前版本：0.2.16-s3
 
