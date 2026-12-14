@@ -3,7 +3,7 @@
 > 状态：调研 1–3 完成（2026-12-10 至 12-14）；结论已写进[规格](../specs/videocut-plan-prompt.md)  
 > 更新日期：2026-12-14  
 > 适用范围：`videocut-center` 的 `plan-v4.md`（Venus 规划）；调研 1、2 用 Claude Opus 5.5 与 Claude Code 命令行，调研 3 用演示机上真实的 Hermes（上游 `8fd9f706`，`ai/assistant-spike/run.sh` 固定的提交）与 deepseek-flash  
-> 关联：方案见[剪辑规划提示词](../specs/videocut-plan-prompt.md)（[#1161](https://github.com/zhongwater123/A-NAS/pull/1161)），进度见 [#1132](https://github.com/zhongwater123/A-NAS/issues/1132)；评测脚本与用法见[剪辑规划提示词评测](https://github.com/zhongwater123/A-NAS/blob/feat/videocut-plan-eval-hermes/docs/development/ai-development.md#剪辑规划提示词评测)（[#1084](https://github.com/zhongwater123/A-NAS/pull/1084)、[#1140](https://github.com/zhongwater123/A-NAS/pull/1140)、分支 `feat/videocut-plan-eval-hermes`）；原来的调研 issue [#1083](https://github.com/zhongwater123/A-NAS/issues/1083)、[#1133](https://github.com/zhongwater123/A-NAS/issues/1133)、[#1144](https://github.com/zhongwater123/A-NAS/issues/1144) 已关闭，正文以本文为准
+> 关联：方案见[剪辑规划提示词](../specs/videocut-plan-prompt.md)（[#1161](https://github.com/zhongwater123/A-NAS/pull/1161)），进度见 [#1132](https://github.com/zhongwater123/A-NAS/issues/1132)；评测脚本与用法见[剪辑规划提示词评测](../development/ai-development.md#剪辑规划提示词评测)（[#1084](https://github.com/zhongwater123/A-NAS/pull/1084)、[#1140](https://github.com/zhongwater123/A-NAS/pull/1140)；经真实 Hermes 跑的驱动在分支 `feat/videocut-plan-eval-hermes`，还没合入）；原来的调研 issue [#1083](https://github.com/zhongwater123/A-NAS/issues/1083)、[#1133](https://github.com/zhongwater123/A-NAS/issues/1133)、[#1144](https://github.com/zhongwater123/A-NAS/issues/1144) 已关闭，正文以本文为准
 
 剪辑规划的提示词此前没有评测，改一条规则说不清变好还是变坏。本文记三次调研：对照社区规范查写法问题，搭评测，再用评测比较几种交规则和材料的方式，最后在产品同款的运行环境里复测。
 

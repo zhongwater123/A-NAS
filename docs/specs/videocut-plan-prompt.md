@@ -48,7 +48,7 @@ Venus 的一轮规划，模型按先后收到这些内容（pj 样本，2026-12-
 
 | 编号 | 改动 | 状态 | 依赖 |
 |---|---|---|---|
-| 1 | `design` 上限放宽到 300 字 | 已做，在 [#1140](https://github.com/zhongwater123/A-NAS/pull/1140)，待合入 | — |
+| 1 | `design` 上限放宽到 300 字 | 已合入（[#1140](https://github.com/zhongwater123/A-NAS/pull/1140)） | — |
 | 2 | 第一步 Schema 的卡片 id 只写一遍 | 已合入（[#1145](https://github.com/zhongwater123/A-NAS/pull/1145)） | — |
 | 3 | 文字上限写进 Schema | 暂不做（调研 3） | — |
 | 4 | 规划发起方取材料放进消息，模型只交答案 | 待做，方向已定（调研 3） | 在 Hermes 里实测余下 3 项 |
@@ -164,7 +164,7 @@ Venus 的一轮规划，模型按先后收到这些内容（pj 样本，2026-12-
 
 ### 评测
 
-评测脚本是 `ai/eval/videocut_plan_eval.py`（[#1084](https://github.com/zhongwater123/A-NAS/pull/1084)、[#1140](https://github.com/zhongwater123/A-NAS/pull/1140)），经真实 Hermes 跑的是 `ai/eval/videocut_plan_hermes.py`（分支 `feat/videocut-plan-eval-hermes`）。用法写在 `docs/development/ai-development.md` 的“剪辑规划提示词评测”一节。
+评测脚本是 `ai/eval/videocut_plan_eval.py`（[#1084](https://github.com/zhongwater123/A-NAS/pull/1084)、[#1140](https://github.com/zhongwater123/A-NAS/pull/1140)），经真实 Hermes 跑的是 `ai/eval/videocut_plan_hermes.py`（分支 `feat/videocut-plan-eval-hermes`）。用法写在[剪辑规划提示词评测](../development/ai-development.md#剪辑规划提示词评测)一节。
 
 - 一轮评测是一次完整的两步规划：经产品自己的 MCP 服务器调工具，工具结果照 Hermes 的样子包装；剪辑中心由替身扮演，检查规则和剪辑中心相同。
 - 每项改动加一种写法，和 `baseline`（现在的 `plan-v4.md`）比：
