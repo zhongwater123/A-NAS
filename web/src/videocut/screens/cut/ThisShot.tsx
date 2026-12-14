@@ -79,8 +79,9 @@ function Candidates({ workId, slot }: { workId: string; slot: number }) {
             aria-label={messages.candidate(i + 1)}
             onClick={() => void editor.replace(slot, candidate.beat)}
           >
+            {/* The frame alone, as the prototype: the shot keeps the slot's length
+                whichever candidate goes in (PRD 3.1), so the candidate's own would mislead. */}
             <img src={frameURL(workId, candidate.assetId, candidate.from)} alt="" />
-            <span>{duration(candidate.duration)}</span>
           </ActionButton>
         ))}
       </div>

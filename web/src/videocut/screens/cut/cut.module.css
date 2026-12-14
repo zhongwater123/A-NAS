@@ -142,9 +142,10 @@ button.export:hover:not(:disabled) {
   gap: 6px;
 }
 
-/* A candidate is the prototype's .cands .thumb: the frame alone, 3 px
-   corners, outlined in orange under the pointer; its length under it in
-   small grey. button.candidate outranks ActionButton's .action. */
+/* A candidate is the prototype's .cands .thumb: the frame, 3 px corners,
+   outlined in orange under the pointer. 分镜's show the frame alone; 助手's
+   search results keep their length under it in small grey (Reply).
+   button.candidate outranks ActionButton's .action. */
 button.candidate {
   display: grid;
   gap: 2px;

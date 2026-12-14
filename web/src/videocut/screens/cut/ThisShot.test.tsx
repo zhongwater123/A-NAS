@@ -73,6 +73,8 @@ describe("分镜: replacing a shot with a candidate (M7-1)", () => {
     expect(facts).toHaveTextContent("2秒");
     expect(facts).toHaveTextContent("1 小节");
     await waitFor(() => expect(candidatesIn(panel)).toHaveLength(6));
+    // The frame alone: the shot keeps the slot's length whichever goes in (PRD 3.1).
+    expect(within(panel).getByRole("region", { name: messages.candidates })).not.toHaveTextContent("秒");
     const before = stillOf(panel);
     const undo = screen.getByRole("button", { name: "撤销" });
     expect(undo).toBeDisabled();
