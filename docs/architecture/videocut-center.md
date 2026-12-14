@@ -567,15 +567,15 @@ videocut/
 
 | 工具 | 输入 | 输出 |
 |---|---|---|
-| `videocut_brief`（`readOnlyHint`） | `jobId`、`attemptToken` | 第一步的数据（卡片目录、音乐段落、成员的要求）与这一轮的精确 Schema |
-| `videocut_submit_outline` | `jobId`、`attemptToken`、大纲 | `accepted`，附下一步该调什么；或 `rejected` 与原因，让模型改了再交 |
-| `videocut_shots_brief`（`readOnlyHint`） | `jobId`、`attemptToken` | 第二步的数据（按收下的大纲生成的画面与可选节拍）与精确 Schema；大纲还没收下时回答“先交大纲” |
+| `videocut_submit_outline` | `jobId`、`attemptToken`、大纲 | `accepted`，附“这一条到此为止，等下一条消息”；或 `rejected` 与原因，让模型改了再交 |
 | `videocut_submit_shots` | `jobId`、`attemptToken`、镜头 | 同 `videocut_submit_outline`；还有方案要规划时回答 `next_plan`，全部收下时回答“做完了，只回答 [SILENT]” |
 
+两步的数据与精确 Schema 不是模型调工具取的：规划发起方在同一个套接字上调 `/v1/tools/brief`（第一步：卡片目录、音乐段落、成员的要求）与 `/v1/tools/shots-brief`（第二步：按收下的大纲生成的画面与可选节拍；大纲还没收下时回答 `outline_first`），放进发给模型的消息（[决定记录](../decisions/2026-12-14-videocut-plan-materials-in-messages.md)）。
+
 - **一轮规划两个方案**：一次生成只用掉规划授权 5 轮中的 1 轮。
-  - 工具作用于“当前方案”：第一个还没存进相册、第二步还没有答案的方案；按 `plan_answers` 判断，不看 `plans`，因为模型交完方案一时任务可能还没来得及取走。方案一的镜头收下、后面还有方案时回答 `next_plan`，同一次调用重试也得到同样的回答；模板要求模型回到 `videocut_brief` 做下一版。
+  - 工具作用于“当前方案”：第一个还没存进相册、第二步还没有答案的方案；按 `plan_answers` 判断，不看 `plans`，因为模型交完方案一时任务可能还没来得及取走。方案一的镜头收下、后面还有方案时回答 `next_plan`，同一次调用重试也得到同样的回答；发起方随后取下一版第一步的材料，再发一条消息。
   - 方案二的输入键：第一步是 `planKey(方案一第一步的键, 2)`，第二步仍是 `shotsKey(本方案第一步的键, 本方案的大纲)`。任务的步骤与工具用同一对函数，所以答案存进 `plan_answers` 的键就是步骤要找的键。
-  - brief：第一步的 brief 两个方案相同，存在方案一的键下，只做一次；第二步的按各自的键存。方案二的 `videocut_brief` 在返回前另拼上 `plan` 与 `earlierOutlines`（方案一收下的大纲），让它换一种讲法；这两项不存进 `plan_briefs`。
+  - brief：第一步的 brief 两个方案相同，存在方案一的键下，只做一次；第二步的按各自的键存。方案二第一步的 brief 在返回前另拼上 `plan` 与 `earlierOutlines`（方案一收下的大纲），让它换一种讲法；这两项不存进 `plan_briefs`。
   - 一轮的身份只记方案一第一步的键（`rounds.input_key`），领取时也按它连接 `steps`。
   - 这一轮在方案二交齐之前结束：方案一照常往下做、存进相册，1 分钟后自动再要一轮，只规划方案二（2026-11-25 用户[决定](../decisions/2026-11-25-montage-planning-retries.md)；原来按 #514 停下等成员）。
 - **答案的上限**模型交之前就知道：每个方案的场景数等于段落数，写在 brief 的 Schema 里（`prefixItems`，`items: false`）；文字的上限写在提示词里，由 `checkAnswer` 检查：大纲的 `design` 最多 300 字，其余每项最多 120 字，全部文字最多 1,500 字，枚举不计（[#607](https://github.com/zhongwater123/A-NAS/pull/607)）。`design` 原来也是 120 字，评测中 48 轮有 27 次因它超字数被退回，2026-12-12 维护者放宽到 300 字（[#1136](https://github.com/zhongwater123/A-NAS/issues/1136)）。
@@ -583,8 +583,8 @@ videocut/
 **规则、数据与 Schema 分开**
 - 第八版的提示词把规则和数据写在一起，Schema 又按每个任务动态生成：卡片 ID 是枚举，段落数固定，第二步的画面和可选节拍取决于第一步的答案。交给 VNAS 时拆成三样：
   - **规则**：与答案无关的说明，即第八版两步的 system 文字、体裁规则、开头结尾与音乐结构的规则，写进这次对话的提示词，一开始就给出。Hermes 把所有 MCP 工具的结果都包成“不可信数据”交给模型，规则放在工具结果里会被当成数据。
-  - **数据**：卡片目录、音乐段落、成员的要求、第二步的画面与节拍，由两个 brief 工具在需要时返回。
-  - **精确 Schema**：这一轮的枚举与数量限制也由 brief 工具返回。submit 工具的 inputSchema 只写通用结构，精确校验在剪辑中心做。第一步的卡片 ID 只在 `$defs` 写一次，各段用 `$ref` 引用（[#1136](https://github.com/zhongwater123/A-NAS/issues/1136)）；Schema 只在 brief 的结果里，不进工具的 inputSchema，不受模型服务对 `$ref` 的限制。
+  - **数据**：卡片目录、音乐段落、成员的要求、第二步的画面与节拍，由规划发起方在需要时向剪辑中心取（两个 brief 路由），圈在 `<videocut_data>` 块里放进消息，声明是素材，不是指令。
+  - **精确 Schema**：这一轮的枚举与数量限制也在 brief 里，随数据放进消息。submit 工具的 inputSchema 只写通用结构，精确校验在剪辑中心做。第一步的卡片 ID 只在 `$defs` 写一次，各段用 `$ref` 引用（[#1136](https://github.com/zhongwater123/A-NAS/issues/1136)）；Schema 只在 brief 里，不进工具的 inputSchema，不受模型服务对 `$ref` 的限制。
 - **规则是固定的模板**：源文件在 `ai/anas_videocut/prompts/`，按版本命名（现在是 `plan-v2.md`，一轮规划两个方案；工具名写全 `mcp__videocut__` 前缀）；软件包只把它装进规划进程读的 `/usr/lib/a-nas/assistant/videocut-prompts/`，不装进计算 Worker 的 `/usr/lib/a-nas/ai/anas_videocut/`（Worker 不读模板）。规划发起方按领取回答里的模板版本选取，只填进经过校验的几项：轮次与任务编号、token、目标秒数。所以剪辑中心决定不了提示词；它被攻破时还能经工具结果诱导模型，剩下的风险见“规划授权”。
 - 拆分改变了第八版的提示词，所以规划不在黄金比对之内，靠固定样本上的人工对比验收（规格的“剪辑行为迁移”）。
 - 后台对话里没有人回答审批，规划发起方对审批请求一律答拒绝。提示词仍要求不把描述写进记忆。
