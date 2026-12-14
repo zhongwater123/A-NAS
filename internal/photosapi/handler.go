@@ -148,6 +148,7 @@ func (h *handler) routes() {
 	h.uploadRoutes()
 	h.metadataRoutes()
 	h.peopleRoutes()
+	h.memoryRoutes()
 	h.videoRoutes()
 	h.textRoutes()
 	h.mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
@@ -717,6 +718,9 @@ func describe(err error) (status int, code, message string) {
 	case errors.Is(err, photos.ErrInvalidText):
 		return http.StatusUnprocessableEntity, "validation_failed",
 			"a field holds at most " + strconv.Itoa(photos.MaxCorrectionRunes) + " characters and no control characters"
+	case errors.Is(err, photos.ErrInvalidMemoryAction):
+		return http.StatusUnprocessableEntity, "validation_failed",
+			"kind is shown, open, finish, hide, less, remove or favorite; remove names one of the memory's photos"
 	case errors.Is(err, photos.ErrInvalidCursor):
 		return http.StatusBadRequest, "invalid_cursor", err.Error()
 	case errors.Is(err, photos.ErrInvalidMonth):

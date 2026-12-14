@@ -571,6 +571,12 @@ func maintain(ctx context.Context, service *photos.Service, logger *slog.Logger)
 		} else if removed > 0 {
 			logger.InfoContext(ctx, "montage analyses pruned", "videos", removed)
 		}
+		// The members' views and actions of the memories after 400 days.
+		if removed, err := service.PruneMemoryActivity(ctx); err != nil && ctx.Err() == nil {
+			logger.ErrorContext(ctx, "memory activity pruning failed", "error", err)
+		} else if removed > 0 {
+			logger.InfoContext(ctx, "memory activity pruned", "rows", removed)
+		}
 		select {
 		case <-ctx.Done():
 			return

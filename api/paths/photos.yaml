@@ -101,6 +101,81 @@
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { description: The photo library is not available on this device (photos_unavailable), content: { application/json: { schema: { $ref: "../components/common.yaml#/schemas/ErrorResponse" } } } }
+/api/v1/photos/memories:
+  get:
+    operationId: listPhotoMemories
+    summary: List today's memories of the caller's private and the shared library, filtered for the caller; none while viewing another member's library
+    parameters:
+      - { name: viewing, in: query, description: "A member's private library the caller is viewing through Administrative Viewing Mode: the list is then empty.", schema: { type: string } }
+    responses:
+      "200": { description: Memories, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoMemories" } } } }
+      "503": { description: The photo library is not available on this device (photos_unavailable), content: { application/json: { schema: { $ref: "../components/common.yaml#/schemas/ErrorResponse" } } } }
+/api/v1/photos/libraries/{libraryId}/memories/{storyKey}:
+  get:
+    operationId: getPhotoMemory
+    summary: One memory with its photos in capture order, filtered for the caller as the list is
+    parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }, { $ref: "../components/photos.yaml#/parameters/PhotoStoryKey" }]
+    responses:
+      "200": { description: The memory, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoMemoryDetail" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions:
+  post:
+    operationId: recordPhotoMemoryAction
+    summary: Record what the caller did with a memory, for the caller only; hide, less and remove also store a decision that later reads keep to
+    parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }, { $ref: "../components/photos.yaml#/parameters/PhotoStoryKey" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [kind]
+            properties:
+              kind: { type: string, enum: [shown, open, finish, hide, less, remove, favorite], description: "hide: this memory; less: its kind; remove: assetId out of every memory." }
+              assetId: { type: string, description: "With remove only: one of the memory's photos." }
+    responses:
+      "200":
+        description: Recorded
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                preference: { $ref: "../components/photos.yaml#/schemas/PhotoMemoryPreference", description: "The decision hide, less or remove stored, to undo it." }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/photos/libraries/{libraryId}/memories/{storyKey}/album:
+  post:
+    operationId: savePhotoMemoryAsAlbum
+    summary: Make a memory into an ordinary album of its library holding its photos as the caller sees them
+    parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }, { $ref: "../components/photos.yaml#/parameters/PhotoStoryKey" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            properties:
+              name: { type: string, description: "The album's name; the memory's title when empty." }
+    responses:
+      "201": { description: The album, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoAlbum" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "409": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/photos/memory-preferences/{preferenceId}:
+  delete:
+    operationId: deletePhotoMemoryPreference
+    summary: Undo one of the caller's own decisions about the memories
+    parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoMemoryPreferenceID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    responses:
+      "204": { description: Undone }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/people:
   get:
     operationId: listPhotoPeople
@@ -419,6 +494,8 @@
     parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     responses:
       "200": { description: Number of purged assets, content: { application/json: { schema: { type: object, additionalProperties: false, required: [purged], properties: { purged: { type: integer, minimum: 0 } } } } } }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/directories/{directoryId}:
   patch:
     operationId: changePhotoDirectory

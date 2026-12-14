@@ -179,3 +179,25 @@ WHERE library_id = ? AND day = ? ORDER BY story_key`, library, day)
 	}
 	return out, rows.Err()
 }
+
+// AddPersonFace puts a face of a person of the asset's library in the
+// asset's photo, founding the person when it is new, as clustering would.
+func (s *Service) AddPersonFace(ctx context.Context, assetID, personID string, hidden bool) error {
+	var object, library string
+	if err := s.db.QueryRowContext(ctx, `SELECT object_id, library_id FROM assets WHERE id = ?`, assetID).Scan(&object, &library); err != nil {
+		return err
+	}
+	occurrence := "occ:" + assetID + ":" + personID
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO people(id, library_id, kind, name, hidden, created_at, updated_at)
+VALUES(?, ?, 'person', ?, ?, '', '') ON CONFLICT(id) DO UPDATE SET hidden = excluded.hidden`, personID, library, personID, hidden); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO occurrences(id, object_id, derivation, ordinal, kind, model, box, score, vector, created_at)
+VALUES(?, ?, ?, (SELECT COUNT(*) FROM occurrences WHERE object_id = ?), 'face', 'm', ?, 0.9, x'00', '')`,
+		occurrence, object, facesDerivation, object, encodeFractions([]float32{0.2, 0.2, 0.6, 0.6})); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO person_occurrences(library_id, occurrence_id, person_id, source, created_at)
+VALUES(?, ?, ?, 'auto', '')`, library, occurrence, personID)
+	return err
+}

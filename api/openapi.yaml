@@ -231,6 +231,11 @@ paths:
   /api/v1/photos/labels/{labelId}/assets: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1labels~1{labelId}~1assets" }
   /api/v1/photos/tags: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1tags" }
   /api/v1/photos/tags/{name}/assets: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1tags~1{name}~1assets" }
+  /api/v1/photos/memories: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1memories" }
+  /api/v1/photos/libraries/{libraryId}/memories/{storyKey}: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1libraries~1{libraryId}~1memories~1{storyKey}" }
+  /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1libraries~1{libraryId}~1memories~1{storyKey}~1actions" }
+  /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/album: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1libraries~1{libraryId}~1memories~1{storyKey}~1album" }
+  /api/v1/photos/memory-preferences/{preferenceId}: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1memory-preferences~1{preferenceId}" }
   /api/v1/photos/people: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1people" }
   /api/v1/photos/people/{personId}: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1people~1{personId}" }
   /api/v1/photos/people/{personId}/assets: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1people~1{personId}~1assets" }

@@ -4,6 +4,8 @@ parameters:
   PhotoAssetID: { name: assetId, in: path, required: true, schema: { type: string } }
   PhotoAlbumID: { name: albumId, in: path, required: true, schema: { type: string } }
   PhotoPersonID: { name: personId, in: path, required: true, schema: { type: string } }
+  PhotoStoryKey: { name: storyKey, in: path, required: true, description: "A memory's key, URL-encoded; it stays the same when the memory is chosen again.", schema: { type: string } }
+  PhotoMemoryPreferenceID: { name: preferenceId, in: path, required: true, schema: { type: string } }
   PhotoOccurrenceID: { name: occurrenceId, in: path, required: true, schema: { type: string } }
   PhotoUploadID: { name: uploadId, in: path, required: true, schema: { type: string } }
   PhotoTextField: { name: field, in: path, required: true, description: "A field of the photo's document type, such as 合计", schema: { type: string } }
@@ -186,6 +188,51 @@ schemas:
             name: { type: string }
             photos: { type: integer, minimum: 1 }
             coverId: { type: string, description: The photo most recently given the tag. }
+  PhotoMemory:
+    type: object
+    additionalProperties: false
+    required: [libraryId, key, kind, day, title, why, coverId, photos]
+    properties:
+      libraryId: { type: string }
+      key: { type: string, description: "Names the memory; the same when it is chosen again." }
+      kind: { type: string, enum: [on_this_day, trip, event, person, theme] }
+      day: { type: string, format: date, description: "The day the daily pass chose it, local time." }
+      title: { type: string }
+      why: { type: string, description: "One line on why it is shown today." }
+      coverId: { type: string, description: "One of its photos." }
+      photos: { type: integer, minimum: 1, description: "Its photos the caller sees." }
+  PhotoMemories:
+    type: object
+    additionalProperties: false
+    required: [items]
+    properties:
+      items: { type: array, items: { $ref: "#/schemas/PhotoMemory" } }
+  PhotoMemoryDetail:
+    type: object
+    additionalProperties: false
+    description: A memory as PhotoMemory gives it, with its photos.
+    required: [libraryId, key, kind, day, title, why, coverId, photos, assets]
+    properties:
+      libraryId: { type: string }
+      key: { type: string }
+      kind: { type: string, enum: [on_this_day, trip, event, person, theme] }
+      day: { type: string, format: date }
+      title: { type: string }
+      why: { type: string }
+      coverId: { type: string }
+      photos: { type: integer, minimum: 1 }
+      assets: { type: array, items: { $ref: "#/schemas/PhotoAsset" }, description: "In capture order." }
+  PhotoMemoryPreference:
+    type: object
+    additionalProperties: false
+    required: [id, libraryId, scope, key, decision, createdAt]
+    properties:
+      id: { type: string }
+      libraryId: { type: string }
+      scope: { type: string, enum: [story, kind, person, theme, asset] }
+      key: { type: string, description: "The memory's key, the kind, the person, the label or the photo the decision is about." }
+      decision: { type: string, enum: [hidden, less] }
+      createdAt: { type: string, format: date-time }
   PhotoAlbum:
     type: object
     additionalProperties: false

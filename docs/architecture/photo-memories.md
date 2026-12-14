@@ -149,12 +149,14 @@ photo_signals(object_id, derivation, model, values, created_at)
 三张按成员的表，只有本人可见，不进活动记录（L1）：
 
 ```text
-story_views(account_id, library_id, story_key, shown_on, opened_at, finished_at)
-story_actions(account_id, library_id, story_key, kind, asset_id, created_at)
-story_preferences(account_id, library_id, scope ∈ {story, kind, person, theme}, key, decision ∈ {hidden, less}, created_at)
+story_views(account_id, library_id, story_key, day, shown_at, opened_at, finished_at)
+story_actions(id, account_id, library_id, story_key, kind, asset_id, created_at)
+story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, theme, asset}, key, decision ∈ {hidden, less}, created_at)
 ```
 
-- `story_actions.kind` 是规格里的 7 种行为：出现、点开、看完、存成相册、隐藏、少推、去掉某张，外加收藏。
+- 三张表在第 4 步随接口建好（迁移 29）：返回前的过滤要读成员的决定，记行为的接口要有地方写。第 8 步只做学习。
+- `story_actions.kind` 是规格里的 7 种行为：出现（`shown`）、点开（`open`）、看完（`finish`）、存成相册（`album`）、隐藏（`hide`）、少推（`less`）、去掉某张（`remove`），外加收藏（`favorite`）。
+- 隐藏、少推、去掉某张同时写一条 `story_preferences`：隐藏是这个故事，少推是这一类，去掉某张记成 `asset` 范围，这张照片不再进这个成员的任何回忆。接口把这条决定返回给界面，用来撤销。
 - 原始记录保留 400 天，由每小时的维护删除；`story_preferences` 是成员的决定，不过期。
 - 学习（L2、L3）在每天那一遍里读这些表：类型系数用 Beta 分布加 Thompson 采样，内容偏好取正负例的向量平均。第一版先记录、后启用：等记录攒够一个月，再按真实数据定先验（第 8 步）。
 
@@ -163,8 +165,12 @@ story_preferences(account_id, library_id, scope ∈ {story, kind, person, theme}
 沿用图库 Policy（[`policy.go`](../../internal/photos/policy.go)，[ADR 0011](../adr/0011-run-the-photo-library-as-a-dedicated-service-identity.md)）：
 
 - 可见范围跟图库走：私有图库的回忆只有所有者看得到，共享图库的回忆所有成员都看得到。
-- **返回前再过滤**：每次读故事时，用当前的 Policy、回收站、隐藏人物和成员自己的 `story_preferences` 过滤 `picks`，不信每天那一遍的结果。过滤后不足最低张数的整条不返回。
-- **管理员查看模式下不返回回忆**，也不写展示记录：`viewing=` 参数下接口返回空列表。
+- **返回前再过滤**：每次读故事时，用当前的 Policy、回收站、隐藏人物和成员自己的 `story_preferences` 过滤 `picks`，不信每天那一遍的结果（[`memoryread.go`](../../internal/photos/memoryread.go)）。
+  - 整条不返回：成员隐藏了这个故事、这一类、故事里的人物或主题；人物故事的主角被隐藏，或图库关了人物库。
+  - 去掉照片：含被隐藏人物的、进了回收站的、成员去掉的。
+  - 过滤后的张数不足这一类的最低张数（那年今日 3 张，其他 6 张；每天那一遍本来就选得更少时，以它选的张数为准，至少 3 张），整条不返回。封面被去掉时换成第一张。
+- **管理员查看模式下不返回回忆**，也不写展示记录：`viewing=` 参数下接口返回空列表；只通过查看授权看得到的图库，打开回忆和记行为都按不存在处理。成员的 AI 助手和短片中心的项目授权也读不到回忆。
+- 标题在第 6 步之前用模板（例如“2 年前的今天”“小明这些年”），第 6 步的模型标题生成不了时也退回模板。
 - 别人的展示和行为不能通过列表、计数或错误信息泄漏，泄漏测试覆盖这些路径。
 
 ### 关闭与清除
@@ -182,14 +188,14 @@ story_preferences(account_id, library_id, scope ∈ {story, kind, person, theme}
 
 | 用途 | 接口 |
 | --- | --- |
-| 今天的回忆 | `GET /api/v1/photos/memories`：每条含故事键、类型、标题、“为什么是今天”、封面和张数；不返回分数和向量 |
-| 一个回忆的照片 | `GET /api/v1/photos/memories/{storyKey}`：按时间排好的资产，已按 Policy 和成员的决定过滤 |
-| 记行为 | `POST /api/v1/photos/memories/{storyKey}/actions`：`{kind, assetId?}`，只写当前成员自己的记录 |
-| 存成相册 | `POST /api/v1/photos/memories/{storyKey}/album`：复用已有的相册创建，相册名默认用标题 |
-| 撤销隐藏、少推 | `DELETE /api/v1/photos/memories/preferences/{id}` |
+| 今天的回忆 | `GET /api/v1/photos/memories`：每条含图库、故事键、类型、标题、“为什么是今天”、封面和张数；不返回分数和向量 |
+| 一个回忆的照片 | `GET /api/v1/photos/libraries/{libraryId}/memories/{storyKey}`：按时间排好的资产，已按 Policy 和成员的决定过滤 |
+| 记行为 | `POST /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions`：`{kind, assetId?}`，只写当前成员自己的记录 |
+| 存成相册 | `POST /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/album`：复用已有的相册创建，相册名默认用标题 |
+| 撤销隐藏、少推、去掉某张 | `DELETE /api/v1/photos/memory-preferences/{id}` |
 | 开关回忆 | `PATCH /api/v1/photos/libraries/{id}`（`{"memories": false}`）；图库列表带 `memories` 与 `canSetMemories` |
 
-故事键里有日期和类型，按规格（D1）设计成重算后不变的字符串，在路径里 URL 编码。
+故事键里有日期和类型，按规格（D1）设计成重算后不变的字符串，在路径里 URL 编码。私有图库和共享图库可能各有一个同键的故事，所以单个回忆的路径带上图库。打开昨天推送的回忆时，读这个故事最近一次被选中的那天。
 
 ## 界面
 
@@ -236,11 +242,11 @@ story_preferences(account_id, library_id, scope ∈ {story, kind, person, theme}
 | 1 | 地点：坐标迁移、导入时写入、旧照片补算、GeoNames 城市表与清单 | 导入与补算的测试通过；`location_removed` 的照片不写坐标 |
 | 2 | 信号：`photo_signals` 表；Go 侧的重要性、文档分、S7 向量查询；Worker 的 `photo_signals` 操作与三个模型的清单、Fake、协议样例 | 互通测试通过；真实模型测试在 Debian 13 容器中与 `ai/eval` 的数值逐张一致 |
 | 3 | 每天一遍：凌晨 4 点后的调度、五类故事、`stories` 与 `memory_runs` 表 | Go 与 Python 在合成图库上逐天一致；没有 Worker 时基础相册不受影响 |
-| 4 | 接口与权限：四个读写接口、Policy、返回前再过滤、管理员查看模式 | 泄漏测试覆盖其他成员、查看授权、回收站与隐藏人物；隐私闸门的 Go 测试通过 |
+| 4 | 接口与权限：读写接口、三张成员表、Policy、返回前再过滤、管理员查看模式 | 泄漏测试覆盖其他成员、查看授权、回收站与隐藏人物；隐私闸门的 Go 测试通过 |
 | 5 | 界面：AI 聚合页的回忆一行、幻灯片、菜单、开关 | 本地 systemd 环境里用 Fake 走通，浏览器中核对 |
 | 6 | 标题：`describe_photos`、`write_title`、G4 校验与模板退回 | 模型不可用时故事照常显示模板标题；样例上的校验结果与 `memories_titles.py` 一致 |
 | 7 | 关闭与清除：`libraries.memories` 开关 | 规格“关闭回忆”场景通过 |
-| 8 | 行为与学习：三张成员表、400 天保留；Beta 系数与内容偏好 | 成员表只有本人读得到；系数只调顺序、不放宽质量线，有单元测试；上线一个月后按真实数据复核先验 |
+| 8 | 学习：Beta 系数与内容偏好（成员表和 400 天保留已在第 4 步） | 成员表只有本人读得到；系数只调顺序、不放宽质量线，有单元测试；上线一个月后按真实数据复核先验 |
 | 9 | 出口：统一出口函数；推送（成员的“回忆”通知）、墨水屏“回忆”岗位与公共屏开关、桌宠、年度回顾、“做成短片” | 隐私闸门的 Go 测试覆盖六个出口，零违反；推送的时段与配额有测试 |
 | 10 | 宝宝月龄：家庭中心算日子，相册服务的选片接口 | 宝宝频道里出现月龄回忆；选片接口只接受调用方有权看的照片 |
 | 11 | 人物与宠物、主题、宝宝月龄的主人评审 | 每类各自过闸门 ②（严格口径下限 ≥ 0.80）后默认打开 |

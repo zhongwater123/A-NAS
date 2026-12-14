@@ -729,6 +729,49 @@ CREATE TABLE memory_runs (
 DROP TABLE memory_runs;
 DROP TABLE stories;
 `},
+	// 29: what each member did with the memories, seen only by that member
+	// (docs/architecture/photo-memories.md#展示、行为与学习). story_views and
+	// story_actions are kept 400 days; story_preferences are the member's
+	// decisions (hide a memory, a kind, a person or a theme, see a kind less,
+	// take a photo out of every memory) and do not expire.
+	{Up: `
+CREATE TABLE story_views (
+    account_id TEXT NOT NULL,
+    library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+    story_key TEXT NOT NULL,
+    day TEXT NOT NULL,
+    shown_at TEXT,
+    opened_at TEXT,
+    finished_at TEXT,
+    PRIMARY KEY (account_id, library_id, story_key, day)
+);
+
+CREATE TABLE story_actions (
+    id INTEGER PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+    story_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    asset_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX story_actions_by_account ON story_actions(account_id, library_id, created_at);
+
+CREATE TABLE story_preferences (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL CHECK (scope IN ('story', 'kind', 'person', 'theme', 'asset')),
+    key TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('hidden', 'less')),
+    created_at TEXT NOT NULL,
+    UNIQUE (account_id, library_id, scope, key, decision)
+);
+`, Down: `
+DROP TABLE story_preferences;
+DROP TABLE story_actions;
+DROP TABLE story_views;
+`},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had

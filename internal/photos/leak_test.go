@@ -51,6 +51,18 @@ func TestAnotherMembersPrivateLibraryIsIndistinguishableFromNothing(t *testing.T
 			_, err := service.Similar(ctx, namedBob, a, photos.SimilarRequest{})
 			return err
 		},
+		"memory": func(l, _, _ string) error {
+			_, err := service.Memory(ctx, namedBob, l, "on_this_day:10-08:2024")
+			return err
+		},
+		"memory action": func(l, _, _ string) error {
+			_, err := service.RecordMemoryAction(ctx, namedBob, l, "on_this_day:10-08:2024", photos.MemoryAction{Kind: "hide"})
+			return err
+		},
+		"memory album": func(l, _, _ string) error {
+			_, err := service.SaveMemoryAsAlbum(ctx, namedBob, l, "on_this_day:10-08:2024", "")
+			return err
+		},
 		"timeline":    func(l, _, _ string) error { _, err := service.Timeline(ctx, namedBob, l, "", 10); return err },
 		"entries":     func(l, d, _ string) error { _, err := service.ListDirectory(ctx, namedBob, l, d, "", 0); return err },
 		"trash":       func(l, _, _ string) error { _, err := service.ListTrash(ctx, namedBob, l); return err },

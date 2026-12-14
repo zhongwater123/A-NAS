@@ -3784,6 +3784,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/photos/memories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List today's memories of the caller's private and the shared library, filtered for the caller; none while viewing another member's library */
+        get: operations["listPhotoMemories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/photos/libraries/{libraryId}/memories/{storyKey}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One memory with its photos in capture order, filtered for the caller as the list is */
+        get: operations["getPhotoMemory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record what the caller did with a memory, for the caller only; hide, less and remove also store a decision that later reads keep to */
+        post: operations["recordPhotoMemoryAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/photos/libraries/{libraryId}/memories/{storyKey}/album": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Make a memory into an ordinary album of its library holding its photos as the caller sees them */
+        post: operations["savePhotoMemoryAsAlbum"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/photos/memory-preferences/{preferenceId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Undo one of the caller's own decisions about the memories */
+        delete: operations["deletePhotoMemoryPreference"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/photos/people": {
         parameters: {
             query?: never;
@@ -9829,6 +9914,55 @@ export interface components {
             /** @description Current answers to photos shown again; rows with include repeats. */
             repeats: number;
         };
+        PhotoMemory: {
+            libraryId: string;
+            /** @description Names the memory; the same when it is chosen again. */
+            key: string;
+            /** @enum {string} */
+            kind: "on_this_day" | "trip" | "event" | "person" | "theme";
+            /**
+             * Format: date
+             * @description The day the daily pass chose it, local time.
+             */
+            day: string;
+            title: string;
+            /** @description One line on why it is shown today. */
+            why: string;
+            /** @description One of its photos. */
+            coverId: string;
+            /** @description Its photos the caller sees. */
+            photos: number;
+        };
+        PhotoMemories: {
+            items: components["schemas"]["PhotoMemory"][];
+        };
+        /** @description A memory as PhotoMemory gives it, with its photos. */
+        PhotoMemoryDetail: {
+            libraryId: string;
+            key: string;
+            /** @enum {string} */
+            kind: "on_this_day" | "trip" | "event" | "person" | "theme";
+            /** Format: date */
+            day: string;
+            title: string;
+            why: string;
+            coverId: string;
+            photos: number;
+            /** @description In capture order. */
+            assets: components["schemas"]["PhotoAsset"][];
+        };
+        PhotoMemoryPreference: {
+            id: string;
+            libraryId: string;
+            /** @enum {string} */
+            scope: "story" | "kind" | "person" | "theme" | "asset";
+            /** @description The memory's key, the kind, the person, the label or the photo the decision is about. */
+            key: string;
+            /** @enum {string} */
+            decision: "hidden" | "less";
+            /** Format: date-time */
+            createdAt: string;
+        };
     };
     responses: {
         /** @description Product operation error. */
@@ -10007,6 +10141,9 @@ export interface components {
         MontageJobID: string;
         MontageVersionID: string;
         MontageDraftID: string;
+        /** @description A memory's key, URL-encoded; it stays the same when the memory is chosen again. */
+        PhotoStoryKey: string;
+        PhotoMemoryPreferenceID: string;
         PhotoUploadID: string;
     };
     requestBodies: never;
@@ -10343,6 +10480,10 @@ export type ScoringDimensionChoice = components['schemas']['ScoringDimensionChoi
 export type ScoringDimensionStats = components['schemas']['ScoringDimensionStats'];
 export type ScoringExportField = components['schemas']['ScoringExportField'];
 export type ScoringExportSummary = components['schemas']['ScoringExportSummary'];
+export type PhotoMemory = components['schemas']['PhotoMemory'];
+export type PhotoMemories = components['schemas']['PhotoMemories'];
+export type PhotoMemoryDetail = components['schemas']['PhotoMemoryDetail'];
+export type PhotoMemoryPreference = components['schemas']['PhotoMemoryPreference'];
 export type ResponseProductError = components['responses']['ProductError'];
 export type ResponseMethodNotAllowed = components['responses']['MethodNotAllowed'];
 export type ResponseStateUnavailable = components['responses']['StateUnavailable'];
@@ -10404,6 +10545,8 @@ export type ParameterMontageProjectId = components['parameters']['MontageProject
 export type ParameterMontageJobId = components['parameters']['MontageJobID'];
 export type ParameterMontageVersionId = components['parameters']['MontageVersionID'];
 export type ParameterMontageDraftId = components['parameters']['MontageDraftID'];
+export type ParameterPhotoStoryKey = components['parameters']['PhotoStoryKey'];
+export type ParameterPhotoMemoryPreferenceId = components['parameters']['PhotoMemoryPreferenceID'];
 export type ParameterPhotoUploadId = components['parameters']['PhotoUploadID'];
 export type $defs = Record<string, never>;
 export interface operations {
@@ -17927,6 +18070,168 @@ export interface operations {
             };
         };
     };
+    listPhotoMemories: {
+        parameters: {
+            query?: {
+                /** @description A member's private library the caller is viewing through Administrative Viewing Mode: the list is then empty. */
+                viewing?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Memories */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhotoMemories"];
+                };
+            };
+            /** @description The photo library is not available on this device (photos_unavailable) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getPhotoMemory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                libraryId: components["parameters"]["PhotoLibraryID"];
+                /** @description A memory's key, URL-encoded; it stays the same when the memory is chosen again. */
+                storyKey: components["parameters"]["PhotoStoryKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The memory */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhotoMemoryDetail"];
+                };
+            };
+            404: components["responses"]["ProductError"];
+        };
+    };
+    recordPhotoMemoryAction: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                libraryId: components["parameters"]["PhotoLibraryID"];
+                /** @description A memory's key, URL-encoded; it stays the same when the memory is chosen again. */
+                storyKey: components["parameters"]["PhotoStoryKey"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * @description hide: this memory; less: its kind; remove: assetId out of every memory.
+                     * @enum {string}
+                     */
+                    kind: "shown" | "open" | "finish" | "hide" | "less" | "remove" | "favorite";
+                    /** @description With remove only: one of the memory's photos. */
+                    assetId?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Recorded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description The decision hide, less or remove stored, to undo it. */
+                        preference?: components["schemas"]["PhotoMemoryPreference"];
+                    };
+                };
+            };
+            400: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+        };
+    };
+    savePhotoMemoryAsAlbum: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                libraryId: components["parameters"]["PhotoLibraryID"];
+                /** @description A memory's key, URL-encoded; it stays the same when the memory is chosen again. */
+                storyKey: components["parameters"]["PhotoStoryKey"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description The album's name; the memory's title when empty. */
+                    name?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The album */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhotoAlbum"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+        };
+    };
+    deletePhotoMemoryPreference: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                preferenceId: components["parameters"]["PhotoMemoryPreferenceID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Undone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["ProductError"];
+        };
+    };
     listPhotoPeople: {
         parameters: {
             query?: {
@@ -18865,6 +19170,8 @@ export interface operations {
                     };
                 };
             };
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
         };
     };
     deletePhotoDirectory: {

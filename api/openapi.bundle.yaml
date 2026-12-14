@@ -6715,6 +6715,143 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/photos/memories:
+    get:
+      operationId: listPhotoMemories
+      summary: List today's memories of the caller's private and the shared library, filtered for the caller; none while viewing another member's library
+      parameters:
+        - name: viewing
+          in: query
+          description: 'A member''s private library the caller is viewing through Administrative Viewing Mode: the list is then empty.'
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Memories
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhotoMemories'
+        '503':
+          description: The photo library is not available on this device (photos_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/photos/libraries/{libraryId}/memories/{storyKey}:
+    get:
+      operationId: getPhotoMemory
+      summary: One memory with its photos in capture order, filtered for the caller as the list is
+      parameters:
+        - $ref: '#/components/parameters/PhotoLibraryID'
+        - $ref: '#/components/parameters/PhotoStoryKey'
+      responses:
+        '200':
+          description: The memory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhotoMemoryDetail'
+        '404':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions:
+    post:
+      operationId: recordPhotoMemoryAction
+      summary: Record what the caller did with a memory, for the caller only; hide, less and remove also store a decision that later reads keep to
+      parameters:
+        - $ref: '#/components/parameters/PhotoLibraryID'
+        - $ref: '#/components/parameters/PhotoStoryKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - kind
+              properties:
+                kind:
+                  type: string
+                  enum:
+                    - shown
+                    - open
+                    - finish
+                    - hide
+                    - less
+                    - remove
+                    - favorite
+                  description: 'hide: this memory; less: its kind; remove: assetId out of every memory.'
+                assetId:
+                  type: string
+                  description: 'With remove only: one of the memory''s photos.'
+      responses:
+        '200':
+          description: Recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  preference:
+                    $ref: '#/components/schemas/PhotoMemoryPreference'
+                    description: The decision hide, less or remove stored, to undo it.
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/album:
+    post:
+      operationId: savePhotoMemoryAsAlbum
+      summary: Make a memory into an ordinary album of its library holding its photos as the caller sees them
+      parameters:
+        - $ref: '#/components/parameters/PhotoLibraryID'
+        - $ref: '#/components/parameters/PhotoStoryKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  description: The album's name; the memory's title when empty.
+      responses:
+        '201':
+          description: The album
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhotoAlbum'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '409':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/photos/memory-preferences/{preferenceId}:
+    delete:
+      operationId: deletePhotoMemoryPreference
+      summary: Undo one of the caller's own decisions about the memories
+      parameters:
+        - $ref: '#/components/parameters/PhotoMemoryPreferenceID'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Undone
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/photos/people:
     get:
       operationId: listPhotoPeople
@@ -7572,6 +7709,10 @@ paths:
                   purged:
                     type: integer
                     minimum: 0
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/photos/directories/{directoryId}:
     patch:
       operationId: changePhotoDirectory
@@ -11144,6 +11285,19 @@ components:
       schema:
         type: string
         minLength: 1
+    PhotoStoryKey:
+      name: storyKey
+      in: path
+      required: true
+      description: A memory's key, URL-encoded; it stays the same when the memory is chosen again.
+      schema:
+        type: string
+    PhotoMemoryPreferenceID:
+      name: preferenceId
+      in: path
+      required: true
+      schema:
+        type: string
     PhotoUploadID:
       name: uploadId
       in: path
@@ -20654,3 +20808,133 @@ components:
           type: integer
           minimum: 0
           description: Current answers to photos shown again; rows with include repeats.
+    PhotoMemory:
+      type: object
+      additionalProperties: false
+      required:
+        - libraryId
+        - key
+        - kind
+        - day
+        - title
+        - why
+        - coverId
+        - photos
+      properties:
+        libraryId:
+          type: string
+        key:
+          type: string
+          description: Names the memory; the same when it is chosen again.
+        kind:
+          type: string
+          enum:
+            - on_this_day
+            - trip
+            - event
+            - person
+            - theme
+        day:
+          type: string
+          format: date
+          description: The day the daily pass chose it, local time.
+        title:
+          type: string
+        why:
+          type: string
+          description: One line on why it is shown today.
+        coverId:
+          type: string
+          description: One of its photos.
+        photos:
+          type: integer
+          minimum: 1
+          description: Its photos the caller sees.
+    PhotoMemories:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PhotoMemory'
+    PhotoMemoryDetail:
+      type: object
+      additionalProperties: false
+      description: A memory as PhotoMemory gives it, with its photos.
+      required:
+        - libraryId
+        - key
+        - kind
+        - day
+        - title
+        - why
+        - coverId
+        - photos
+        - assets
+      properties:
+        libraryId:
+          type: string
+        key:
+          type: string
+        kind:
+          type: string
+          enum:
+            - on_this_day
+            - trip
+            - event
+            - person
+            - theme
+        day:
+          type: string
+          format: date
+        title:
+          type: string
+        why:
+          type: string
+        coverId:
+          type: string
+        photos:
+          type: integer
+          minimum: 1
+        assets:
+          type: array
+          items:
+            $ref: '#/components/schemas/PhotoAsset'
+          description: In capture order.
+    PhotoMemoryPreference:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - libraryId
+        - scope
+        - key
+        - decision
+        - createdAt
+      properties:
+        id:
+          type: string
+        libraryId:
+          type: string
+        scope:
+          type: string
+          enum:
+            - story
+            - kind
+            - person
+            - theme
+            - asset
+        key:
+          type: string
+          description: The memory's key, the kind, the person, the label or the photo the decision is about.
+        decision:
+          type: string
+          enum:
+            - hidden
+            - less
+        createdAt:
+          type: string
+          format: date-time
