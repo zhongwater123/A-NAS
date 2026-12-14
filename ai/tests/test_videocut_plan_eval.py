@@ -604,27 +604,43 @@ class PlanEvalTest(unittest.TestCase):
             with play("") as again, contextlib.redirect_stderr(io.StringIO()):
                 self.eval.rounds(out, plan, retry_errors=True)
             again.assert_not_called()
-            # Killed (not stopped from the keyboard, which sets aside what it stopped) once a round played again had
-            # all its files written, between the old round's move out and the new one's move in: the next run moves
-            # the new one in, as it may have been paid for, and sets the old one aside.
-            name = "tiny-staged-1"
-            os.replace(out / "runs" / name, out / "playing" / f"{name}.replaced")
-            (out / "playing" / name).mkdir()
-            (out / "playing" / name / "run.json").write_text(json.dumps({"error": "", "case": "tiny", "completed": True, "paid": True}), encoding="utf-8")
-            before = len(discarded())
-            with play("") as again, contextlib.redirect_stderr(io.StringIO()):
-                self.eval.rounds(out, plan)
-            again.assert_not_called()
-            self.assertEqual(([one.get("paid") for one in self.eval.kept(out)], list((out / "playing").iterdir()), len(discarded())),
-                             ([True], [], before + 1))
-            # One whose run.json was not written whole is half a round: set aside and played again.
-            os.replace(out / "runs" / name, out / "playing" / name)
-            (out / "playing" / name / "run.json").write_text("{", encoding="utf-8")
-            with play("") as again, contextlib.redirect_stderr(io.StringIO()):
-                self.eval.rounds(out, plan)
-            self.assertEqual((again.call_count, [one["error"] for one in self.eval.kept(out)], len(discarded())), (1, [""], before + 2))
-            # The round in runs/, one that cannot set aside the round it replaced says so and goes on: the old one
-            # waits in playing/ for the next run.
+            # What a killed run (not one stopped from the keyboard, which sets aside what it stopped) left in playing/
+            # the next run puts right before it plays a round, whether or not that round is to be played again.
+            name, runs, playing = "tiny-staged-1", out / "runs" / "tiny-staged-1", out / "playing"
+
+            def left(record, replaced=None):
+                (playing / name).mkdir(parents=True)
+                (playing / name / "run.json").write_text(record if isinstance(record, str) else json.dumps(record), encoding="utf-8")
+                if replaced is not None:
+                    (playing / f"{name}.replaced").mkdir()
+                    (playing / f"{name}.replaced" / "run.json").write_text(json.dumps(replaced), encoding="utf-8")
+
+            def kept_now(retry=False):
+                before = len(discarded())
+                with play("") as again, contextlib.redirect_stderr(io.StringIO()):
+                    self.eval.rounds(out, plan, retry_errors=retry)
+                return again.call_count, [one.get("paid", one["error"]) for one in self.eval.kept(out)], \
+                    list(playing.iterdir()), len(discarded()) - before
+
+            whole = {"error": "", "case": "tiny", "completed": True, "code": plan["code"], "paid": "new"}
+            # Killed with the new round written and the old one still in runs/: it takes the old one's place, though
+            # the run that finds it does not play rounds again, and the old one is set aside.
+            runs.joinpath("run.json").write_text(json.dumps({"error": "old"}), encoding="utf-8")
+            left(whole)
+            self.assertEqual(kept_now(), (0, ["new"], [], 1))
+            # Killed between the old one's move out and the new one's move in: the new one is moved in.
+            os.replace(runs, playing / f"{name}.replaced")
+            left(whole | {"paid": "newer"})
+            self.assertEqual(kept_now(), (0, ["newer"], [], 1))
+            # Played with other code than the plan's, or not written whole, it is not moved in: set aside, and with
+            # the old one in runs/ the run goes on as it would.
+            shutil.rmtree(runs)
+            left(whole | {"code": "other", "paid": "stale"})
+            self.assertEqual(kept_now(), (1, [""], [], 1))
+            left("{")
+            self.assertEqual(kept_now(), (0, [""], [], 1))
+            # The round in runs/, one that cannot set aside the round it replaced says so and goes on; the next run
+            # sets it aside.
             set_aside = self.eval.set_aside
 
             def stuck(where, left):
@@ -632,13 +648,14 @@ class PlanEvalTest(unittest.TestCase):
                     raise OSError("no room")
                 return set_aside(where, left)
 
-            (out / "runs" / name / "run.json").write_text(json.dumps({"error": "old"}), encoding="utf-8")
+            runs.joinpath("run.json").write_text(json.dumps({"error": "old"}), encoding="utf-8")
             with play("") as again, mock.patch.object(self.eval, "set_aside", side_effect=stuck), \
                     contextlib.redirect_stderr(io.StringIO()) as said:
                 self.eval.rounds(out, plan, retry_errors=True)
-            self.assertEqual(([one["error"] for one in self.eval.kept(out)], [path.name for path in (out / "playing").iterdir()]),
+            self.assertEqual(([one["error"] for one in self.eval.kept(out)], [path.name for path in playing.iterdir()]),
                              ([""], [f"{name}.replaced"]))
             self.assertIn("the round it replaced is still in", said.getvalue())
+            self.assertEqual(kept_now(), (0, [""], [], 1))
 
     def test_the_model_reads_for_a_planning_tool_only_what_the_server_handed_over(self):
         server = self.eval.server

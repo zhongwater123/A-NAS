@@ -608,7 +608,8 @@ def failed(case: dict, variant: Variant, folder: Path, *, model: str, effort: st
     error. The answers the stand-in took and the calls it answered stay, if the round got that far."""
     folder.mkdir(parents=True, exist_ok=True)
     record = {"case": case["name"], "variant": variant.name, "model": model, "effort": effort, "budget": budget,
-              "completed": False, "stopped": None, "error": error, "calls": round_.calls if round_ else [], "film": []}
+              "completed": False, "stopped": None, "error": error, "code": code_print(),
+              "calls": round_.calls if round_ else [], "film": []}
     keep_round(folder, round_)
     (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     return record
@@ -816,8 +817,9 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
     handed = notes(folder / "handed.jsonl")
     if not error and changed(handed, stream, tools):
         error = "the model read for a planning tool what the server did not hand over"
-    # A round stopped for time may end with a result handed over and not yet read: only one played out is held to it.
-    if not error and not stopped and unread(handed, stream, tools):
+    # A round stopped for time may be killed with a result handed over and not yet read; one stopped at its budget
+    # ends between turns, with every result read.
+    if not error and stopped != "time" and unread(handed, stream, tools):
         error = "the server handed over a result for a planning tool that the model did not read"
     if not error and failed_turn and not stopped:
         error = str(failed_turn.get("result") or failed_turn.get("errors") or failed_turn.get("subtype"))[:500]
@@ -832,7 +834,7 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
         "input": sum(turn.get(key) or 0 for turn in usage for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")) if whole else None,
         "output": sum(turn.get("output_tokens") or 0 for turn in usage) if whole else None,
         "turns": sum(event.get("num_turns") or 0 for event in turns) if whole else None, "seconds": seconds,
-        "stopped": stopped, "error": error, "cliErrors": cli_errors(handed, stream, tools),
+        "stopped": stopped, "error": error, "cliErrors": cli_errors(handed, stream, tools), "code": code_print(),
         "calls": round_.calls, "film": film(case, round_)}
     keep_round(folder, round_)
     (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -887,11 +889,25 @@ def record_at(path: Path) -> dict:
         raise ValueError(f"{path} is not a round's record: {error}") from None
 
 
-def written(playing: Path) -> dict | None:
-    """The record of a round in playing/ whose files are all written (run.json is written last), or None."""
-    with contextlib.suppress(OSError, ValueError):
-        return json.loads((playing / "run.json").read_text(encoding="utf-8"))
-    return None
+def recover(out: Path, plan: dict):
+    """What a killed run left in playing/, put right before any round is played (under the folder's lock). A round
+    whose files were all written (run.json, written last) with the plan's code when it ended is moved in, in place of
+    the round it was to replace: it may have been paid for. Everything else there goes to discarded/: half a round,
+    one played while the code changed, a round replaced."""
+    playing = out / "playing"
+    for left in sorted(playing.iterdir()) if playing.exists() else []:
+        record = None
+        with contextlib.suppress(OSError, ValueError):
+            record = json.loads((left / "run.json").read_text(encoding="utf-8"))
+        if left.name.endswith(".replaced") or not isinstance(record, dict) or record.get("code") != plan["code"]:
+            continue
+        final = out / "runs" / left.name
+        final.parent.mkdir(parents=True, exist_ok=True)
+        if final.exists():
+            os.replace(final, playing / f"{left.name}.replaced")
+        os.replace(left, final)
+    for left in sorted(playing.iterdir()) if playing.exists() else []:
+        set_aside(out, left)
 
 
 def set_aside(out: Path, left: Path):
@@ -908,9 +924,9 @@ def rounds(out: Path, plan: dict, retry_errors: bool = False):
 
     A round is played in playing/ and moved to runs/ once all its files are written, so runs/ never holds half a
     round. One played again takes the old one's place in two moves, the old one out and the new one in: a run killed
-    between them leaves neither in runs/. A round whose files were all written when its run was killed is moved in
-    by the next run, not played again: it may have been paid for. No round's files are removed: what is left
-    in playing/ and what was replaced goes to discarded/ (set_aside). Before each round the command line and
+    between them leaves neither in runs/. What a killed run left in playing/ the next one puts right first (recover):
+    a round whose files were all written is moved in, not played again, as it may have been paid for. No round's
+    files are removed: what is left in playing/ and what was replaced goes to discarded/ (set_aside). Before each round the command line and
     the code are held to the plan, and after it the code again (Refused): a round played while the code changed is
     not one of the folder's. One process plays a folder at a time: another would play the same rounds in the same
     places.
@@ -929,13 +945,9 @@ def rounds(out: Path, plan: dict, retry_errors: bool = False):
         playing, final, aside = out / "playing" / name, out / "runs" / name, out / "playing" / f"{name}.replaced"
         try:
             hold(plan)
-            record = None if final.exists() else written(playing)
-            if record is None:
-                for left in (playing, aside):
-                    set_aside(out, left)
-                record = play(case, variant, playing, model=how["model"], effort=how["effort"], mcp_python=how["mcp_python"],
-                              binary=how["claude"], budget=how["budget"], timeout=how["timeout"])
-                hold(plan, ask=False)
+            record = play(case, variant, playing, model=how["model"], effort=how["effort"], mcp_python=how["mcp_python"],
+                          binary=how["claude"], budget=how["budget"], timeout=how["timeout"])
+            hold(plan, ask=False)
             final.parent.mkdir(parents=True, exist_ok=True)
             if final.exists():
                 os.replace(final, aside)
@@ -943,7 +955,7 @@ def rounds(out: Path, plan: dict, retry_errors: bool = False):
             try:
                 set_aside(out, aside)
             except OSError as why:
-                # The round is in runs/ already: the one it replaced waits in playing/ for the next run to set aside.
+                # The round is in runs/ already: the one it replaced stays in playing/, and the next run sets it aside.
                 print(f"{name}: the round it replaced is still in {aside}: {why}", file=sys.stderr, flush=True)
             print(f"{name}: completed={record['completed']} stopped={record.get('stopped')} usd={record.get('usd')} "
                   f"seconds={record.get('seconds')} {record['error']}", file=sys.stderr, flush=True)
@@ -964,6 +976,7 @@ def rounds(out: Path, plan: dict, retry_errors: bool = False):
             fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise Refused("is being played by another run or resume: wait for it, or stop it") from None
+        recover(out, plan)
         # Looked at under the lock: a round another run has just finished is not played again.
         there = {path.parent.name: record_at(path) for path in (out / "runs").glob("*/run.json")}
         todo = [(case, VARIANTS[variant], name) for case in plan["cases"] for variant in how["variants"]
