@@ -46,7 +46,9 @@ const (
 	ReplyNotBroker = "not_broker"
 )
 
-// replyEffect is what a reply of each kind does to its case.
+// replyEffect is what a reply of each kind does to its case. A receipt
+// leaves the state as it is (the reply table in docs/architecture/cloak.md):
+// a broker that acknowledges first may still ask for verification.
 var replyEffect = map[string]struct{ state, outcome string }{
 	ReplyDeleted:      {StateAwaitingProcessing, "deleted"},
 	ReplyNoData:       {StateAwaitingProcessing, "no_data"},
@@ -54,7 +56,7 @@ var replyEffect = map[string]struct{ state, outcome string }{
 	ReplyNeedsInfo:    {StateHumanTask, "needs_info"},
 	ReplyRejected:     {StateHumanTask, "rejected"},
 	ReplyBounced:      {StateBlocked, "bounced"},
-	ReplyReceived:     {StateAwaitingProcessing, "received"},
+	ReplyReceived:     {"", "received"},
 }
 
 // parsedReply is what the inbox reader takes from a message.

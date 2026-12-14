@@ -1,6 +1,8 @@
 package cloak
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -144,4 +146,47 @@ func TestReplyWithAttachments(t *testing.T) {
 // mime joins a raw MIME message's lines.
 func mime(lines ...string) []byte {
 	return []byte("MIME-Version: 1.0\r\n" + strings.Join(lines, "\r\n") + "\r\n")
+}
+
+// A broker that acknowledges first may still ask for verification: the
+// receipt leaves the case where it was, and so does a receipt the person
+// confirms on review.
+func TestReceiptLeavesTheCaseOpen(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeMail(t)
+	s, clock := newTestService(t, fake.transport())
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "Ben Sample")); err != nil {
+		t.Fatal(err)
+	}
+	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom", "whitepages"}}, nil)
+	clock.Advance(24 * time.Hour)
+	cases, err := s.cases(ben.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := func(n int, from, inReplyTo, body string) {
+		headers := []string{header("From", from), header("To", "ben@mail.test"), header("Subject", "Re: Consumer privacy request"),
+			dateHeader(clock.Now()), messageIDHeader(fmt.Sprintf("receipt%d@broker.test", n))}
+		if inReplyTo != "" {
+			headers = append(headers, header("In-Reply-To", "<"+inReplyTo+">"))
+		}
+		fake.deliver(t, "ben@mail.test", rawMail(headers, body), clock.Now())
+		if err := s.PollMail(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply(1, "askprivacy@acxiom.com", cases["acxiom"].MessageID, "We have received your request. Your ticket number is 48213.")
+	expectCase(t, s, ben.ID, "acxiom", StateSubmitted, "received")
+	reply(2, "askprivacy@acxiom.com", cases["acxiom"].MessageID, "Please click the link below to verify your email address.")
+	expectCase(t, s, ben.ID, "acxiom", StateVerificationPending, "verify_link")
+
+	// Unverified, a receipt waits for Ben, and he says it is only that.
+	reply(3, "legal@whitepages.com", "", "We have received your request.")
+	pending := caseOf(t, s, ben.ID, "whitepages")
+	if len(pending.Review) != 1 {
+		t.Fatalf("whitepages: %+v", pending)
+	}
+	confirm(t, s, "ben", ToolReviewReply, map[string]any{"profile": "self", "reply": pending.Review[0], "verdict": "received"}, nil)
+	expectCase(t, s, ben.ID, "whitepages", StateSubmitted, "received")
 }

@@ -165,7 +165,8 @@ func TestFamilyDemo(t *testing.T) {
 	expectCase(t, s, ben.ID, "nuwber", StateBlocked, "bounced")
 	expectCase(t, s, ben.ID, "zoominfo", StateSubmitted, "")
 	expectCase(t, s, cleo.ID, "intelius", StateVerificationPending, "verify_link")
-	expectCase(t, s, cleo.ID, "peoplefinders", StateAwaitingProcessing, "received")
+	// A receipt leaves the state where it was (the reply table in docs/architecture/cloak.md).
+	expectCase(t, s, cleo.ID, "peoplefinders", StateSubmitted, "received")
 	for _, address := range []string{"ben@mail.test", "ava@mail.test"} {
 		if total, seen := fake.seenFlags(t, address); seen != 0 || total == 0 {
 			t.Fatalf("%s: %d of %d messages marked seen", address, seen, total)

@@ -183,6 +183,11 @@ func (s *Service) takeReply(m *Mailbox, raw []byte, sent map[string]bool, byID m
 		reply.NeedsReview, reply.Why = true, reply.Why+"；分不出是什么回复"
 	case ambiguous:
 		reply.NeedsReview, reply.Why = true, reply.Why+"；同一家有几封信在途，分不出是回哪一封"
+	case effect.state == "":
+		// A receipt shows only until the broker says something more.
+		if lc.c.Outcome == "" {
+			e.Outcome = effect.outcome
+		}
 	case !CanTransition(lc.c.State, effect.state):
 		reply.NeedsReview, reply.Why = true, reply.Why+"；账本的状态机不允许从 "+lc.c.State+" 到 "+effect.state
 	default:

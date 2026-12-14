@@ -838,7 +838,7 @@ func (s *Service) prepareReview(a *action, raw []byte) error {
 	if reply == nil || c == nil || !slices.Contains(c.Review, args.Reply) {
 		return invalid("没有待复核的回信 %q", args.Reply)
 	}
-	if known && !CanTransition(c.State, effect.state) {
+	if known && effect.state != "" && !CanTransition(c.State, effect.state) {
 		return invalid("账本里这家现在是 %s，不能记成 %s", c.State, args.Verdict)
 	}
 	verdictWords := map[string]string{ReplyDeleted: "已删", ReplyNoData: "没有我的资料", ReplyVerification: "要点确认链接",
@@ -857,6 +857,10 @@ func (s *Service) prepareReview(a *action, raw []byte) error {
 		e := Event{Kind: EventReview, By: a.account, Card: a.card.ID, Broker: broker, Reply: reply, Note: args.Note}
 		if known {
 			e.To, e.Outcome = effect.state, effect.outcome
+			if effect.state == "" && c.Outcome != "" {
+				// A receipt does not hide what the broker said before.
+				e.Outcome = ""
+			}
 		}
 		if _, _, err := s.record(p.ID, e); err != nil {
 			return "", err
