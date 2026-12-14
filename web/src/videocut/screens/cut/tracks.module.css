@@ -71,7 +71,12 @@
   text-overflow: ellipsis;
 }
 
-/* 生成完成后出现 where the cards go while the film is made (.empty-hint). */
+/* 生成完成后出现 where the cards go while the film is made (.empty-hint),
+   across the whole track. */
+.column:has(> .hint) {
+  flex-grow: 1;
+}
+
 .hint {
   display: grid;
   place-items: center;

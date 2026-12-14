@@ -312,7 +312,7 @@ export function ShotTrackPlaceholder({ workId, hint }: { workId?: string; hint?:
       </span>
       <p className={styles.summary} aria-hidden />
       <div className={styles.cards}>
-        <div className={styles.column} style={hint ? { flexGrow: 1 } : undefined}>
+        <div className={styles.column}>
           <div />
           {hint ? <p className={styles.hint}>{hint}</p> : <div className={styles.cardPlaceholder} />}
         </div>

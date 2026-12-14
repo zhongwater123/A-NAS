@@ -329,7 +329,7 @@ describe("生成设置 (M5-2)", () => {
     await waitFor(() => expect(row(messages.makingSettings.aspect)).toHaveTextContent("横屏 16:9"));
     expect(row(messages.makingSettings.length)).toHaveTextContent(messages.makingSettings.filmLength("0:30"));
     // The greyed transport row has the same length after the time (the prototype's .is-wait).
-    const transport = document.querySelector("[data-making]");
+    const transport = screen.getByRole("button", { name: messages.play, hidden: true }).parentElement;
     expect(transport).toHaveTextContent("0:00.0 / 0:30");
     expect(row(messages.makingSettings.style)).toHaveTextContent("自定义：海边日落的慢镜头，配合音…");
     expect(row(messages.makingSettings.files)).toHaveTextContent("2段");
