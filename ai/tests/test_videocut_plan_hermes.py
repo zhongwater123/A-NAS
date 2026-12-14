@@ -154,7 +154,7 @@ class PlanHermesTest(unittest.TestCase):
         runs = self.folder / "out" / "runs"
         runs.mkdir(parents=True)
         folder.rename(runs / "tiny-two-messages-1")
-        self.assertEqual(self.ev.kept(self.folder / "out", [tiny_case()])[0]["completed"], True)
+        self.assertEqual(self.ev.kept(self.folder / "out")[0]["completed"], True)
 
     def test_a_brief_shown_otherwise_than_the_stand_in_says_is_not_counted(self):
         record, _ = self.play("baseline", [[["brief"]]], show=lambda text: text[:100])

@@ -19,7 +19,7 @@ The rounds are kept as videocut_plan_eval keeps them, under --out/runs, and its 
 
     python -m eval.videocut_plan_hermes run --cases <folder>/case-*.json --variants baseline pushed --repeats 3 \\
         --out <folder>/results-hermes --account alice
-    python -m eval.videocut_plan_eval report --cases <folder>/case-*.json --out <folder>/results-hermes
+    python -m eval.videocut_plan_eval report --out <folder>/results-hermes
 
 It costs money: every round is a planning conversation with the gateway's model, paid with the gateway's key.
 """
@@ -278,13 +278,14 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
         error = f"the gateway's log has no request of {account}'s in this round"
     record = {
         "case": case["name"], "variant": variant.name, "model": model, "effort": "hermes", "budget": None,
-        "casePrint": ev.case_print(case), "cli": "hermes", "promptChars": len(prompt),
+        "cli": "hermes", "promptChars": len(prompt),
         "rulesChars": sum(len(text) for text in round_.rules.values()), "messages": said, **ev.measure(case, round_),
         "silent": words.strip() == ev.SILENT,
         **spent(model, found), "seconds": seconds,
         "stopped": None, "error": error or ("a brief was cut before the model read it" if longest and cut(round_, longest) else ""),
         "calls": round_.calls, "film": ev.film(case, round_)}
-    ev.kept_files(folder, record, round_)
+    (folder / "answers.json").write_text(json.dumps(round_.answers, ensure_ascii=False, indent=1), encoding="utf-8")
+    (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     return record
 
 
@@ -314,29 +315,38 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("run as root inside the throwaway A-NAS: it logs in as root's planner and stops units")
     cases = [ev.load_case(path) for path in args.cases]
     home = Path(f"/srv/a-nas/data/assistant/{args.account}/hermes")
-    kept = args.out / "hermes-home"
     if not home.is_dir():
         parser.error(f"{home} is not there: is {args.account} a member with VNAS?")
-    # A folder's rounds are played under one set of conditions, as the command line's are (videocut_plan_eval.begun).
+    # A folder holds one comparison and what it was made with, as the command line's does (videocut_plan_eval's
+    # plan.json): a run goes on with a folder only when its arguments, cases and code are the same.
     made_from = ev.code_print() + ev.server.mark(Path(__file__).read_text(encoding="utf-8") + Path(args.planner).read_text(encoding="utf-8"))
-    if against := ev.begun(args.out, {"model": args.model, "effort": "hermes", "cli": "hermes", "code": made_from}):
-        parser.error(f"{args.out} keeps {against}: give another --out")
+    plan = {"args": {"variants": list(dict.fromkeys(args.variants)), "repeats": args.repeats, "model": args.model,
+                     "account": args.account, "timeout": args.timeout, "planner": str(args.planner), "policy": str(args.policy),
+                     "socket": str(args.socket)}, "code": made_from, "cases": cases}
+    args.out = Path(os.path.abspath(args.out))
+    planned, kept = args.out / "plan.json", args.out / "hermes-home"
+    if planned.exists():
+        if json.loads(planned.read_text(encoding="utf-8")) != json.loads(json.dumps(plan)):
+            parser.error(f"{args.out} was begun with other arguments, cases or code: give another --out")
+    elif args.out.exists() and any(args.out.iterdir()):
+        parser.error(f"{args.out} is not empty and has no plan.json: give another --out")
+    else:
+        args.out.mkdir(parents=True, exist_ok=True)
+        planned.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
     planner = load_planner(args.planner)
     stop(args.account)
     if not kept.exists():
         # The home every round begins with: the member's when the first run began.
         kept.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["/usr/bin/cp", "-a", str(home), str(kept)], check=True)
-    for name in args.variants:
+    for name in plan["args"]["variants"]:
         variant = ev.VARIANTS[name]
         with policy_for(variant, args.policy):
             for case in cases:
                 for n in range(1, args.repeats + 1):
                     folder = args.out / "runs" / f"{case['name']}-{name}-{n}"
                     if (folder / "run.json").exists():
-                        old = ev.load(folder / "run.json")
-                        if old.get("casePrint") != ev.case_print(case):
-                            parser.error(f"{folder} is of a case that has changed since: give another --out")
+                        old = json.loads((folder / "run.json").read_text(encoding="utf-8"))
                         if not (args.retry_errors and old.get("error")):
                             continue
                     record = play(planner, case, variant, folder, account=args.account, model=args.model,

@@ -138,22 +138,26 @@ cd ai
 python3 -m eval.videocut_plan_eval dry --cases <目录>/case-*.json
 python3 -m eval.videocut_plan_eval run --cases <目录>/case-*.json --variants baseline two-messages --repeats 3 \
   --out <目录>/results --mcp-python ../build/companion-mcp-sdk/bin/python
-python3 -m eval.videocut_plan_eval report --cases <目录>/case-*.json --out <目录>/results
+python3 -m eval.videocut_plan_eval resume --out <目录>/results    # 只在 run 中途断了、或有出错的轮次要重跑时用
+python3 -m eval.videocut_plan_eval report --out <目录>/results
 ```
 
-- `dry` 不调模型，打印模型写大纲前读到多少字。`run` 要花钱：每一轮是一次完整的规划对话，`--budget` 限定一轮最多花多少美元（默认 2，一轮的几条消息合计），已做完的轮次重跑时跳过。`report` 把留下的轮次汇成 `results.json` 和一张表；给了 `--cases` 时，方案指标从这一轮留下的答案和 brief 重新算一遍，所以改了指标不用重跑模型。
-- `run` 与 `report` 必须给 `--out`，指到仓库外的目录，例如 case 文件旁边：留下的提示词、对话和答案里有 case 的描述，不进仓库。
-- 一个 `--out` 目录只放同一组条件下的轮次。第一次 `run` 把条件记进目录里的 `conditions.json`：模型、思考强度、每轮预算、命令行版本，以及一轮用到的代码和提示词的摘要（`ai/anas_videocut`、产品的 MCP 服务器、评测脚本和各写法）。之后的 `run` 条件有一项不同就拒绝接着跑，并说出是哪一项：换了条件就换一个目录。改了上面任何一个文件都算换了条件，不去区分这处改动影不影响模型读到的内容。case 的摘要记在每一轮的 `run.json` 里，case 改过也同样拒绝。没有 `conditions.json` 的旧目录只能出报告，不能接着跑。
-- 一轮有三种结局。**出错**（没跑起来、命令行报错、模型读到的工具结果和服务器交出的不一样）：这一轮没能照成员的样子跑，汇总表里只计入“出错”一列，不进其他各列；`run` 默认不再跑它，加 `--retry-errors` 才重跑，例如登录过期之后。**被叫停**（超时，或命令行在预算处停下，`run.json` 的 `stopped`）：这一轮跑了但没做完，照常计入各列，“完成”的分母里有它，否则花光预算的写法反而显得更好；超时的一轮开销和 token 数未知，因为命令行只在一条消息做完时报一次：两条消息的写法在第二条里被叫停时同样记为未知，不拿第一条的数字充数。其余的轮次**做完或没做完**由“完成”一列区分。三种结局都留下已经收下的答案和对话。
-- `report --cases` 重算时只读这一轮自己留下的 `answers.json` 和 `briefs.json`，不重新生成 brief，所以 brief 的生成代码之后怎么改都不影响旧轮次。case 改过（比如删了一张卡片）的轮次，以及留下 brief 之前跑的轮次，保留当时算的指标，并在 stderr 列出。一轮的文件都是整份写入的，中途被打断不会留下半个文件。
-- 模型读到的工具结果有没有被截断或改动，按原文核对：评测的 MCP 服务器把交给命令行的每条结果记一份摘要（`handed.jsonl`），对话里模型读到的每条规划工具结果，都要和服务器为那个工具记下的某一条一字不差。不看长度，也不按调用的先后配对，所以同一个工具调两次、调用没到服务器、产品的 MCP 服务器等 90 秒后回一句“暂时连不上”，都不会被误判。
+- `dry` 不调模型，打印模型写大纲前读到多少字。`run` 要花钱：每一轮是一次完整的规划对话，`--budget` 限定一轮最多花多少美元（默认 2，一轮的几条消息合计）。`report` 把目录里的轮次汇成 `results.json` 和一张表。
+- `run`、`resume` 与 `report` 必须给 `--out`，指到仓库外的目录，例如 case 文件旁边：留下的提示词、对话、答案和 case 本身都有真人素材的描述，不进仓库。
+- **一个目录是一次比较，自带它用到的全部东西。** `run` 只往不存在或空的目录里跑，并写下 `plan.json`：给它的每一个参数（模型、思考强度、预算、时限、并发数、写法、轮数、命令行与 MCP 服务器所用 Python 的路径）、命令行版本、代码与提示词的摘要，以及 case 的全文。`resume` 只读这份 `plan.json` 接着跑，不接受任何会影响轮次的参数。要换模型、预算、时限、case，或加一种写法、多跑几轮，都是新开一个目录用 `run` 重跑，对照的写法也一起重跑。
+- 一轮有三种结局。**出错**（没跑起来、命令行报错、命令行启动时没带上这一轮的规划工具、模型读到了服务器没交出的内容）：这一轮没能照成员的样子跑，汇总表里只计入“出错”一列，不进其他各列；`resume` 默认不再跑它，加 `--retry-errors` 才重跑，例如登录过期之后。**被叫停**（超时，或命令行在预算处停下，`run.json` 的 `stopped`）：这一轮跑了但没做完，照常计入各列，“完成”的分母里有它，否则花光预算的写法反而显得更好；超时的一轮开销和 token 数未知，不进这几列的平均，因为命令行只在一条消息做完时报一次：两条消息的写法在第二条里被叫停时同样记为未知，不拿第一条的数字充数。只有一种情况算超时：说出去的一条消息到时限还没有结果。命令行没给结果就退出是出错，立刻记下，不等时限；每条消息都有结果之后，命令行退出得慢不改变这一轮的结局。命令行给的结果比说出去的消息多时，分不清哪个结果是哪条消息的，这一轮记为出错。其余的轮次**做完或没做完**由“完成”一列区分。
+- **目录管住的和管不住的。** 管住的：`plan.json` 里的参数和 case；命令行版本；代码与提示词（`ai/anas_videocut`、它引用的 `ai/anas_ai/protocol.py`、产品的 MCP 服务器和它引用的 `anas_window_call.py`、评测脚本和各写法，其中的 `.py` 与 `.md`，不含隐藏文件）。后两项在 `resume` 开始时和每一轮开始前核对，代码与提示词在每一轮结束后再核对一次（命令行不用：这一轮是开始前问过的那个进程跑的），和 `plan.json` 记的不一样就停下并说明，跨着改动跑完的那一轮不留；不去判断某处改动影不影响模型读到的内容，改了就要新开目录。所以跑评测的检出在跑完之前不要改这些文件。目录里没有 `plan.json`（不是 `run` 开的目录）时 `resume` 也拒绝，这样的目录只能 `report`。同一个目录同一时间只让一个 `run` 或 `resume` 跑，第二个会被拒绝。管不住的：环境变量（`CLAUDE` 开头的除登录用的几个外不传给命令行，其余如代理、`ANTHROPIC_…` 照传，目录不记录它们，`run` 和它的 `resume` 要在同一个环境里发起）、NumPy、jsonschema 与 MCP SDK 的版本、模型名背后的模型。
+- 一轮在 `playing/` 里跑，文件全部写完后整个目录挪到 `runs/`，所以 `runs/` 里不会有半轮。重跑的一轮写完整了才换下原来那一轮，换的时候先把旧的挪出、再把新的挪入：恰好在两步之间被杀掉，这一轮在 `runs/` 里新旧都没有，`resume` 会重跑它。按 Ctrl-C 中断时命令行也收到中断，正在跑的那几轮会记成出错，接着跑用 `resume --retry-errors`。
+- **指标在跑的当时算，`report` 不重算。** 表里的数字就是每轮 `run.json` 里记下的，之后改 brief、卡片编号或指标的代码，都不会改变旧目录的表。要给旧轮次补一个新指标，每轮留下的 `run.json`（成片的每个镜头、每次工具调用）和 `answers.json` 够用来另算。
+- 模型读到的规划工具结果按原文核对：评测的 MCP 服务器把交给命令行的每条结果记一份摘要（`handed.jsonl`），对话里这一轮有的每个规划工具的每条结果，不管命令行给它标了什么，都要和服务器为那个工具记下的某一条一字不差，否则这一轮记为出错。不看长度，也不按调用的先后配对。产品的 MCP 服务器对每次调用都回结果、从不回错误，所以对不上的结果只能是命令行自己造的：截短的 brief，或顶替 brief 的报错。Claude Code 2.1.319 对超过上限的 MCP 结果的做法是截到上限并在后面加一段 `[OUTPUT TRUNCATED …]`。模型叫了这一轮没有的工具时，命令行的回绝不在核对之列：服务器没被问到。另外，命令行启动时报的工具清单必须正好是这一轮的规划工具，不多不少，否则（例如 MCP 服务器没起来）这一轮记为出错，而不是“没做完”。
 - brief 的字数按模型读到的样子算，含上面说的包装。Hermes 把超过 50 000 个字符的 MCP 工具结果存成文件，只给模型看开头 1 500 个字符；规划实例没有读文件的工具，这样的 brief 没法用来规划。`dry` 的最后一列和结果表的“超上限的 brief”标出这种情况。
-- 运行环境：Python 要有 NumPy 和 jsonschema，版本分别见 `ai/requirements.txt` 与 `ai/requirements-dev.txt`；`claude` 命令行要已登录。每一轮固定模型和思考强度（`--model`、`--effort`），不继承发起它的 Claude Code 会话的设置。
-- case 文件是一次规划的输入：`name`、`cards`（卡片目录，按拍摄顺序）、`music`（配乐的段落与槽）、`ask`（成员的要求）、`chronological`。`name` 是轮次目录名的一部分，只能用字母、数字、`_`、`.` 与 `-`，同一次评测里不能重名。
-- 写法登记在 `VARIANTS`。`baseline` 是产品的 `plan-v4.md`，一条消息给完两步的规则。另两种写法的规则都从 `plan-v4.md` 的“第一步”“第二步”两节原样切出，规则文字和 `baseline` 相同，只是模型读到它们的时刻不同：
+- 运行环境：Python 要有 NumPy 和 jsonschema，版本分别见 `ai/requirements.txt` 与 `ai/requirements-dev.txt`；`claude` 命令行要已登录，`--claude` 指向命令行本身，不要指向再套一层的脚本（超时后杀不到真正的进程）。每一轮固定模型和思考强度（`--model`、`--effort`），不读 Claude Code 的设置文件（`--setting-sources ""`）；环境变量的传法见上面“管不住的”。
+- 测试：`cd ai && python3 -m unittest tests.test_videocut_plan_eval` 用假的命令行，不调模型，也不启动评测的 MCP 服务器。服务器要用带 MCP SDK 的 Python 单独测：`../build/companion-mcp-sdk/bin/python -m unittest tests.test_videocut_plan_server`，它真的把服务器启动起来，核对客户端读到的结果和服务器记下的一致。后一个测试现在不在 `make check` 里（`make ai-sdk-test` 只跑配方里点名的模块），改了 `videocut_plan_server.py` 或 `--mcp-python` 的处理要手动跑。
+- case 文件是一次规划的输入：`name`、`cards`（卡片目录，按拍摄顺序）、`music`（配乐的段落与槽）、`ask`（成员的要求）、`chronological`。`name` 是轮次目录名的一部分，只能用英文字母、数字、`_`、`.` 与 `-`，不以 `.` 开头，同一次评测里不能重名（不分大小写）。
+- 写法登记在 `VARIANTS`。`baseline` 是产品的 `plan-v4.md`，一条消息给完两步的规则。其余五种写法的规则都从 `plan-v4.md` 的“第一步”“第二步”两节原样切出，规则文字和 `baseline` 相同，不同的是模型在什么时候读到规则，以及材料是模型调工具取还是程序给：
   - `two-messages`：同一个对话分两条消息。第一条是入口（`ai/eval/videocut_plan_variants/two-messages.md`）加第一步的规则；替身收下大纲、这一条的回合结束后，评测发第二条，是一句引导（`two-messages-second.md`）加第二步的规则。brief 和 `baseline` 一样只有数据和 Schema。这是产品打算用的写法（[#1134](https://github.com/zhongwater123/A-NAS/issues/1134)）。产品的 MCP 服务器收下大纲时说“接着调 videocut_shots_brief”，评测没有改这句话；模型不等第二条消息就调第二步的工具时，记在“第二条消息前调第二步”一列。大纲没收下、这一轮已结束、第一条的回合出错，或模型已经交完第二步时，不发第二条。两条消息分别留在 `prompt.txt`、`second.txt`。
-  - 另外三种两条消息的写法各只改一处，和 `two-messages` 配成调用次数相同的对照（文字在 `ai/eval/videocut_plan_variants/<写法>.md` 与 `<写法>-second.md`）：
-    - `two-messages-rules-first`：两步的规则都在第一条，第二条只有引导。和 `two-messages` 一样每轮 6 次模型调用，只差第二步的规则什么时候读。
+  - 另外三种也是两条消息（文字在 `ai/eval/videocut_plan_variants/<写法>.md` 与 `<写法>-second.md`）。四种两条消息的写法两两配对：只差“第二步的规则什么时候读”的是 `two-messages` 对 `two-messages-rules-first`、`pushed` 对 `pushed-rules-first`；只差“材料谁取”的是 `two-messages` 对 `pushed`、`two-messages-rules-first` 对 `pushed-rules-first`，这一对之间模型调用次数也不同（6 次对 4 次）。
+    - `two-messages-rules-first`：两步的规则都在第一条，第二条只有引导。和 `two-messages` 一样每轮 6 次模型调用。
     - `pushed`：材料由程序取，不由模型调工具：两份 brief 照 Hermes 呈现工具结果的样子（同样的 `<untrusted_tool_result>` 包装）放进各自那条消息，在引导之后、规则之前；模型只有两个交答案的工具（`--disallowedTools` 去掉两个 brief 工具）。每轮 4 次模型调用。
     - `pushed-rules-first`：材料同 `pushed`，规则同 `two-messages-rules-first`。
     `pushed` 两种的“入口提示词”一列含第一份 brief，“工具调用”只数模型交答案的调用。
@@ -182,6 +186,7 @@ cd ai && PYTHONPATH=<有 NumPy 的目录>:. /usr/lib/a-nas/assistant/runtime/ven
 bash ai/eval/videocut_plan_hermes_env.sh teardown admin
 ```
 
+- 结果目录和命令行评测的一样自带 `plan.json`（参数、case 全文、代码摘要）：同一条命令再跑一次会接着跑没跑的轮次（`--retry-errors` 重跑出错的），参数、case 或代码变了就拒绝，要换 `--out`。出表用 `python -m eval.videocut_plan_eval report --out <目录>/results-hermes`。
 - 用规划实例自己的 Python：它有 websockets 与 jsonschema，NumPy 要另外解一个和它版本相同的 wheel 放进 `PYTHONPATH`。
 - 每一轮结束就停掉规划实例，不等 Hermes 事后的回顾，所以开销不含回顾那一两次请求。
 - 跑的期间不要以这个成员的身份做剪辑：规划器会把这个成员的轮次交给已经改绑替身的规划实例。
