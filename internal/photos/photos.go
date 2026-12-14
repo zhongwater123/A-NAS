@@ -101,10 +101,11 @@ type Library struct {
 	// only through Administrative Viewing Mode; access is read-only.
 	Viewing *LibraryViewing `json:"viewing,omitempty"`
 	// People says whether the library recognises people and pets, Texts
-	// whether it reads the text in photos, and CanSetPeople whether the
-	// caller may turn either on or off.
+	// whether it reads the text in photos, Memories whether it makes
+	// memories, and CanSetPeople whether the caller may turn them on or off.
 	People       bool `json:"people"`
 	Texts        bool `json:"texts"`
+	Memories     bool `json:"memories"`
 	CanSetPeople bool `json:"canSetPeople"`
 }
 

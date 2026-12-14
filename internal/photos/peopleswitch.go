@@ -50,7 +50,7 @@ func peopleOn(ctx context.Context, q queryer, libraryID string) (bool, error) {
 // LibrarySwitches are the AI switches of a library to set; a nil one stays as
 // it is.
 type LibrarySwitches struct {
-	People, Texts *bool
+	People, Texts, Memories *bool
 }
 
 // switched is what turning switches leaves for after the commit.
@@ -62,7 +62,8 @@ type switched struct {
 }
 
 // SetSwitches turns a library's AI switches on or off in one transaction:
-// people and pets (switchPeople), and the text in photos (switchTexts). Only
+// people and pets (switchPeople), the text in photos (switchTexts) and
+// memories (switchMemories). Only
 // the owner of a private library and an administrator for the shared one may.
 func (s *Service) SetSwitches(ctx context.Context, p Principal, libraryID string, set LibrarySwitches) (Library, error) {
 	var lib library
@@ -82,7 +83,12 @@ func (s *Service) SetSwitches(ctx context.Context, p Principal, libraryID string
 			}
 		}
 		if set.Texts != nil {
-			return s.switchTexts(ctx, tx, p, lib, *set.Texts, &done)
+			if err := s.switchTexts(ctx, tx, p, lib, *set.Texts, &done); err != nil {
+				return err
+			}
+		}
+		if set.Memories != nil {
+			return s.switchMemories(ctx, tx, p, lib, *set.Memories)
 		}
 		return nil
 	})

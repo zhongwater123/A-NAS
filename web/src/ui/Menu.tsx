@@ -15,6 +15,8 @@ export function Menu({
   triggerClassName,
   className = "",
   align = "start",
+  container,
+  onOpenChange,
   children,
 }: {
   label: string;
@@ -22,14 +24,18 @@ export function Menu({
   triggerClassName?: string;
   className?: string;
   align?: "start" | "center" | "end";
+  // Where the open menu goes: an element in full screen, such as a
+  // slideshow, shows only what is inside it.
+  container?: HTMLElement | null;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
   return (
-    <DropdownMenu.Root modal={false}>
+    <DropdownMenu.Root modal={false} onOpenChange={onOpenChange}>
       <DropdownMenu.Trigger className={triggerClassName} aria-label={label}>
         {trigger}
       </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
+      <DropdownMenu.Portal container={container ?? undefined}>
         <DropdownMenu.Content
           className={`${styles.floating} ${className}`}
           align={align}

@@ -1515,6 +1515,52 @@ describe("PhotosPanel people and pets", () => {
     await user.click(screen.getByRole("switch", { name: "我的图库的照片中的文字" }));
     expect(changes).toEqual([{ texts: false }, { texts: true }]);
   });
+
+  it("shows today's memories on AI 聚合, and turning memories off asks first and clears the row", async () => {
+    let own = { ...privateLibrary, memories: true, canSetPeople: true };
+    const changes: unknown[] = [];
+    const memory = {
+      libraryId: privateLibrary.id,
+      key: "event:2023-10-08T09:00",
+      kind: "event" as const,
+      day: "2026-10-08",
+      title: "海边的一天",
+      why: "3 年前的这几天",
+      coverId: "photo:a",
+      photos: 6,
+    };
+    serve(
+      {
+        libraries: () => [{ ...sharedLibrary, memories: true, canSetPeople: false }, own],
+        memories: () => (own.memories ? [memory] : []),
+      },
+      http.post("/api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions", ({ response }) =>
+        response(200).json({}),
+      ),
+      http.patch("/api/v1/photos/libraries/{libraryId}", async ({ request, response }) => {
+        const change = await request.json();
+        changes.push(change);
+        own = { ...own, memories: change.memories ?? own.memories };
+        return response(200).json(own);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    await user.click(await screen.findByRole("button", { name: "AI 聚合" }));
+    const row = await screen.findByRole("region", { name: "回忆" });
+    expect(within(row).getByRole("button", { name: "播放回忆 海边的一天" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "本地 AI 设置" }));
+    const settings = await screen.findByRole("dialog", { name: "本地 AI 设置" });
+    expect((within(settings).getByRole("switch", { name: "共享图库的回忆" }) as HTMLButtonElement).disabled).toBe(true);
+    await user.click(within(settings).getByRole("switch", { name: "我的图库的回忆" }));
+    const ask = await screen.findByRole("dialog", { name: "关闭我的图库的回忆？" });
+    expect(within(ask).getByText(/隐藏和少推的选择会保留/)).toBeTruthy();
+    await user.click(within(ask).getByRole("button", { name: "关闭并删除" }));
+    expect(changes).toEqual([{ memories: false }]);
+    expect(await screen.findByText("已关闭我的图库的回忆")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "回忆" })).toBeNull());
+  });
 });
 
 describe("PhotosPanel text in photos", () => {

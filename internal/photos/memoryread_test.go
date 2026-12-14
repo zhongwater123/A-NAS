@@ -266,3 +266,52 @@ func TestOldMemoryActivityIsPruned(t *testing.T) {
 		t.Errorf("the decision to hide expired: %v", memoryKeys(got))
 	}
 }
+
+func TestTurningMemoriesOffDeletesTheStoriesAndKeepsDecisions(t *testing.T) {
+	ctx := context.Background()
+	service, _ := memoryService(t)
+	mine, _ := libraries(t, service, namedAlice)
+	libraries(t, service, namedBob)
+	ours := importDay(t, service, namedAlice, mine.ID, 10,
+		"IMG_20231008_090000.jpg", "IMG_20231008_090100.jpg", "IMG_20231008_090200.jpg", "IMG_20231008_090300.jpg",
+		"IMG_20231008_090400.jpg")
+	runPass(t, service)
+	listed, err := service.Memories(ctx, namedAlice, "")
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("memories %v, %v", memoryKeys(listed), err)
+	}
+	key := listed[0].Key
+	if _, err := service.RecordMemoryAction(ctx, namedAlice, mine.ID, key, photos.MemoryAction{Kind: "remove", AssetID: ours[1].ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	off, on := false, true
+	if _, err := service.SetSwitches(ctx, namedBob, mine.ID, photos.LibrarySwitches{Memories: &off}); err == nil {
+		t.Fatal("bob turned off alice's memories")
+	}
+	lib, err := service.SetSwitches(ctx, namedAlice, mine.ID, photos.LibrarySwitches{Memories: &off})
+	if err != nil || lib.Memories || !lib.CanSetPeople {
+		t.Fatalf("turning off: %+v, %v", lib, err)
+	}
+	runPass(t, service)
+	if got, _ := service.Memories(ctx, namedAlice, ""); len(got) != 0 {
+		t.Fatalf("with memories off alice sees %v", memoryKeys(got))
+	}
+	if _, err := service.Memory(ctx, namedAlice, mine.ID, key); !errors.Is(err, photos.ErrNotFound) {
+		t.Errorf("a memory of a library turned off opens: %v", err)
+	}
+
+	// On again, the next pass makes the day's memories, and the photo alice
+	// took out stays out.
+	if lib, err = service.SetSwitches(ctx, namedAlice, mine.ID, photos.LibrarySwitches{Memories: &on}); err != nil || !lib.Memories {
+		t.Fatalf("turning on: %+v, %v", lib, err)
+	}
+	runPass(t, service)
+	got, err := service.Memory(ctx, namedAlice, mine.ID, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(got.Assets, func(a photos.Asset) bool { return a.ID == ours[1].ID }) {
+		t.Error("the photo alice took out came back with the switch")
+	}
+}

@@ -193,7 +193,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 | 记行为 | `POST /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions`：`{kind, assetId?}`，只写当前成员自己的记录 |
 | 存成相册 | `POST /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/album`：复用已有的相册创建，相册名默认用标题 |
 | 撤销隐藏、少推、去掉某张 | `DELETE /api/v1/photos/memory-preferences/{id}` |
-| 开关回忆 | `PATCH /api/v1/photos/libraries/{id}`（`{"memories": false}`）；图库列表带 `memories` 与 `canSetMemories` |
+| 开关回忆 | `PATCH /api/v1/photos/libraries/{id}`（`{"memories": false}`）；图库列表带 `memories`，谁能开关沿用 `canSetPeople`（私有图库的主人、共享图库的管理员，和其他 AI 开关一样）。关闭删掉这个图库的回忆和当天的运行记录，保留成员的决定；重新打开后，下一次每天那一遍补上当天的回忆 |
 
 故事键里有日期和类型，按规格（D1）设计成重算后不变的字符串，在路径里 URL 编码。私有图库和共享图库可能各有一个同键的故事，所以单个回忆的路径带上图库。打开昨天推送的回忆时，读这个故事最近一次被选中的那天。
 
@@ -209,6 +209,13 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
   - 隐藏和少推之后给一个可以撤销的提示。
 - **“本地 AI 设置”**（[`AISettings.tsx`](../../web/src/photos/AISettings.tsx)）：加“回忆”开关。没有权限的显示“由管理员设置”；关闭前确认会删掉已生成的回忆，保留隐藏和少推。
 - **整理进度**：沿用现有的 AI 进度卡片，不单独显示回忆的进度。
+
+第 5 步按上面做完（[`Memories.tsx`](../../web/src/photos/Memories.tsx)），实现时定下的几处：
+
+- 卡片上标题说多久以前，下面一行写照片的日期（如“2023 年 10 月 8–10 日”）和张数，两行不重复。本地 AI 写标题之前用模板（[`memoryread.go`](../../internal/photos/memoryread.go) 的 `lines`）。
+- 菜单里的“收藏”写作“喜欢这个回忆”：相册还没有收藏夹，这一项只记下来，第 8 步学习时用。
+- 幻灯片全屏时外面的提示看不到，所以存成相册、喜欢、去掉某张的提示显示在幻灯片里；隐藏和少推会退出幻灯片，提示回到相册窗口。菜单打开时幻灯片暂停。
+- 每个回忆每天只记一次“展示”（页面不刷新时）。
 
 ## 跨进程契约与对照
 

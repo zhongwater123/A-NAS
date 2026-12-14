@@ -43,7 +43,7 @@ func (s *Service) RunMemories(ctx context.Context, admit func() bool) (int, erro
 	}
 	today := memories.DateOf(local)
 	day := today.Format(dayLayout)
-	libraries, err := s.strings(ctx, `SELECT id FROM libraries WHERE NOT EXISTS
+	libraries, err := s.strings(ctx, `SELECT id FROM libraries WHERE memories = 1 AND NOT EXISTS
 (SELECT 1 FROM memory_runs r WHERE r.library_id = libraries.id AND r.day = ?) ORDER BY id`, day)
 	if err != nil {
 		return 0, err

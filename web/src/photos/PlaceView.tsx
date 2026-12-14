@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
 
+import type { Toast } from "../ui/feedback";
 import { AIHome } from "./AIHome";
 import { AssetGrid } from "./AssetGrid";
 import {
@@ -71,6 +72,7 @@ interface Props extends Pick<SearchBox, "dragging" | "imageOver" | "imageDrop" |
   setAISettings: (open: boolean) => void;
   setPhotoPicker: (album: PhotoAlbum) => void;
   reportError: (message: string) => void;
+  toast: (toast: Toast) => void;
 }
 
 // PlaceView fills the window under the toolbar with the place: a grid of its
@@ -101,6 +103,7 @@ export function PlaceView({
   setAISettings,
   setPhotoPicker,
   reportError,
+  toast,
   dragging,
   imageOver,
   imageDrop,
@@ -278,6 +281,7 @@ export function PlaceView({
             }}
             onAISettings={() => setAISettings(true)}
             onError={reportError}
+            toast={toast}
           />
         );
       }

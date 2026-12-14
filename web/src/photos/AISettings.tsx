@@ -9,13 +9,15 @@ import styles from "./photos.module.css";
 
 // What local AI does with a library's photos, switched per library: people
 // and pets (docs/architecture/photo-people.md) and the text in photos
-// (docs/architecture/photo-ocr.md). The owner of a private library decides,
-// an administrator for the shared one.
-export type AISwitch = "people" | "texts";
+// (docs/architecture/photo-ocr.md), and memories
+// (docs/architecture/photo-memories.md). The owner of a private library
+// decides, an administrator for the shared one.
+export type AISwitch = "people" | "texts" | "memories";
 
 const switches: Array<{ name: AISwitch; label: string; text: string }> = [
   { name: "people", label: "人物与宠物", text: "认出反复出现的人、猫和狗" },
   { name: "texts", label: "照片中的文字", text: "读出证件、票据和截图上的文字，可以按文字搜索" },
+  { name: "memories", label: "回忆", text: "每天早上从往年的照片里挑出几段，放在 AI 聚合最上面" },
 ];
 
 export function AISettings({
@@ -92,7 +94,7 @@ export function AISettings({
             );
           })}
           <p className={styles.phAiSettingsNote}>
-            关闭人物与宠物会删除识别出的人脸与宠物，起的名字和做过的更正保留；关闭照片中的文字会删除读出的文字，更正和修改记录保留。重新开启后随识别结果回来。
+            关闭人物与宠物会删除识别出的人脸与宠物，起的名字和做过的更正保留；关闭照片中的文字会删除读出的文字，更正和修改记录保留。重新开启后随识别结果回来。关闭回忆会删除已挑好的回忆，隐藏和少推的选择保留，重新开启后第二天早上再挑。
           </p>
         </Dialog.Content>
       </div>

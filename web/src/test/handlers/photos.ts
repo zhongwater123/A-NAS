@@ -9,6 +9,7 @@ import type {
   PhotoAsset,
   PhotoLabelCounts,
   PhotoLibrary,
+  PhotoMemory,
   PhotoPerson,
   PhotoTagCounts,
   PhotoText,
@@ -105,6 +106,8 @@ export interface PhotosOptions {
   tags?: () => PhotoTagCounts["items"];
   // Hidden people are listed only when the window asks for them too.
   people?: () => PhotoPerson[];
+  // Today's memories; none unless given.
+  memories?: () => PhotoMemory[];
   family?: () => FamilyOverview;
 }
 
@@ -137,6 +140,9 @@ export function photosHandlers(options: PhotosOptions = {}) {
       response(200).json(options.labels?.() ?? { items: [], ready: false }),
     ),
     http.get("/api/v1/photos/tags", ({ response }) => response(200).json({ items: options.tags?.() ?? [] })),
+    http.get("/api/v1/photos/memories", ({ query, response }) =>
+      response(200).json({ items: query.get("viewing") ? [] : (options.memories?.() ?? []) }),
+    ),
     http.get("/api/v1/photos/people", ({ query, response }) => {
       const people = options.people?.() ?? [];
       return response(200).json({ items: query.get("hidden") ? people : people.filter((person) => !person.hidden) });

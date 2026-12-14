@@ -1,17 +1,20 @@
 import { ChevronDown, ChevronUp, Hash, History, Search, ShieldCheck, X } from "lucide-react";
 import { FormEvent, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import type { Toast } from "../ui/feedback";
 import {
   listPeople,
   listPhotoLabels,
   listTagGroups,
   type PhotoAIStatus,
   type PhotoLabelCount,
+  type PhotoMemory,
   type PhotoPerson,
   type PhotoTagCount,
   thumbnailURL,
 } from "./api";
 import { type ImageDropProps, ImageSearchButton } from "./imageSearch";
+import { MemoriesRow, MemoryShow } from "./Memories";
 import { categoryNames, messageOf } from "./model";
 import { PeopleRow, personGap, personWidth } from "./People";
 import styles from "./photos.module.css";
@@ -50,14 +53,15 @@ interface Props {
   // Opens the local AI switches of the caller's libraries.
   onAISettings: () => void;
   onError: (message: string) => void;
+  toast: (toast: Toast) => void;
 }
 
 // Cluster cards are at least this wide; a collapsed group shows one row.
 const cardWidth = 124;
 const cardGap = 14;
 
-// AIHome is AI 聚合: a sentence finds photos by meaning; below, the people
-// and pets local AI keeps finding, the photos it has grouped by what they
+// AIHome is AI 聚合: a sentence finds photos by meaning; below, today's
+// memories, the people and pets local AI keeps finding, the photos it has grouped by what they
 // show, then the groups people made with their own tags. An AI group holds
 // only the photos the model is sure of; it opens on its own and never filters
 // a search. People are named by members, so their names do find photos.
@@ -77,7 +81,10 @@ export function AIHome({
   onOpenPerson,
   onAISettings,
   onError,
+  toast,
 }: Props) {
+  const [memory, setMemory] = useState<PhotoMemory>();
+  const [memoriesKey, setMemoriesKey] = useState(0);
   const back = snapshot?.viewing === viewing ? snapshot : undefined;
   const [query, setQuery] = useState("");
   const [clusters, setClusters] = useState(back?.clusters);
@@ -265,6 +272,16 @@ export function AIHome({
           </button>
         </p>
       </section>
+
+      <MemoriesRow viewing={viewing} refreshKey={refreshKey + memoriesKey} onOpen={setMemory} onError={onError} />
+      {memory && (
+        <MemoryShow
+          memory={memory}
+          onClose={() => setMemory(undefined)}
+          onChanged={() => setMemoriesKey((value) => value + 1)}
+          toast={toast}
+        />
+      )}
 
       {people?.length ? (
         <PeopleRow

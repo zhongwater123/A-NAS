@@ -430,6 +430,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           setAISettings={setAISettings}
           setPhotoPicker={setPhotoPicker}
           reportError={reportError}
+          toast={toast}
           dragging={dragging}
           imageOver={imageOver}
           imageDrop={imageDrop}

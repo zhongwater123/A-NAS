@@ -67,7 +67,12 @@ func (s *Service) withPeople(ctx context.Context, p Principal, libraries []Libra
 		if err != nil {
 			return nil, err
 		}
-		libraries[i].People, libraries[i].Texts, libraries[i].CanSetPeople = on, texts, canSetPeople(p, read[libraries[i].ID])
+		memories, err := memoriesOn(ctx, s.db, libraries[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		libraries[i].People, libraries[i].Texts, libraries[i].Memories = on, texts, memories
+		libraries[i].CanSetPeople = canSetPeople(p, read[libraries[i].ID])
 	}
 	return libraries, nil
 }

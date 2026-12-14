@@ -24,8 +24,9 @@ type mergeRequest struct {
 }
 
 type librarySettingsRequest struct {
-	People *bool `json:"people"`
-	Texts  *bool `json:"texts"`
+	People   *bool `json:"people"`
+	Texts    *bool `json:"texts"`
+	Memories *bool `json:"memories"`
 }
 
 type assignRequest struct {
@@ -55,13 +56,13 @@ func (h *handler) changeLibrary(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	if request.People == nil && request.Texts == nil {
+	if request.People == nil && request.Texts == nil && request.Memories == nil {
 		httpjson.WriteError(w, http.StatusBadRequest, "invalid_request",
-			"say whether the library recognises people and pets, or reads the text in photos")
+			"say whether the library recognises people and pets, reads the text in photos or makes memories")
 		return
 	}
 	library, err := h.service.SetSwitches(r.Context(), principal, r.PathValue("libraryID"),
-		photos.LibrarySwitches{People: request.People, Texts: request.Texts})
+		photos.LibrarySwitches{People: request.People, Texts: request.Texts, Memories: request.Memories})
 	if err != nil {
 		h.fail(w, r, err)
 		return

@@ -17,6 +17,9 @@ export type {
   PhotoAlbum,
   PhotoAsset,
   PhotoLibrary,
+  PhotoMemory,
+  PhotoMemoryDetail,
+  PhotoMemoryPreference,
   PhotoPerson,
   PhotoSearchResults as PhotoSearchPage,
   PhotoSimilarResults as PhotoSimilarPage,
@@ -138,6 +141,39 @@ export const listPeople = async (viewing = "", hidden = false) =>
       }),
     )
   ).items;
+// The memories (docs/architecture/photo-memories.md#接口): today's of the
+// caller's libraries, one with its photos, and what the member does with
+// them; each is filtered for the caller, and none while viewing.
+export const listMemories = async (viewing = "") =>
+  (await call(client.GET("/api/v1/photos/memories", { params: { query: { viewing: scope(viewing) } } }))).items;
+const memory = (libraryId: string, storyKey: string) => ({ params: { path: { libraryId, storyKey } } });
+export const getMemory = (libraryId: string, storyKey: string) =>
+  call(client.GET("/api/v1/photos/libraries/{libraryId}/memories/{storyKey}", memory(libraryId, storyKey)));
+export type MemoryActionKind = "shown" | "open" | "finish" | "hide" | "less" | "remove" | "favorite";
+// recordMemoryAction returns the decision hide, less and remove stored, to undo it.
+export const recordMemoryAction = async (
+  libraryId: string,
+  storyKey: string,
+  kind: MemoryActionKind,
+  assetId?: string,
+) =>
+  (
+    await call(
+      client.POST("/api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions", {
+        ...memory(libraryId, storyKey),
+        body: { kind, assetId },
+      }),
+    )
+  ).preference;
+export const saveMemoryAsAlbum = (libraryId: string, storyKey: string, name = "") =>
+  call(
+    client.POST("/api/v1/photos/libraries/{libraryId}/memories/{storyKey}/album", {
+      ...memory(libraryId, storyKey),
+      body: { name },
+    }),
+  );
+export const deleteMemoryPreference = (preferenceId: string) =>
+  call(client.DELETE("/api/v1/photos/memory-preferences/{preferenceId}", { params: { path: { preferenceId } } }));
 export const listPersonPhotos = (personId: string, cursor = "", limit = 120) =>
   call(
     client.GET("/api/v1/photos/people/{personId}/assets", {
@@ -152,6 +188,10 @@ export const setLibraryPeople = (libraryId: string, people: boolean) =>
 // off clears the text read there and keeps members' corrections and changes.
 export const setLibraryTexts = (libraryId: string, texts: boolean) =>
   call(client.PATCH("/api/v1/photos/libraries/{libraryId}", { ...library(libraryId), body: { texts } }));
+// setLibraryMemories turns a library's memories on or off; off deletes the
+// memories made there and keeps what members decided.
+export const setLibraryMemories = (libraryId: string, memories: boolean) =>
+  call(client.PATCH("/api/v1/photos/libraries/{libraryId}", { ...library(libraryId), body: { memories } }));
 // The text local AI read from a photo, its document's fields, and the changes
 // members made to them (docs/architecture/photo-ocr.md).
 export const getPhotoText = (assetId: string) =>

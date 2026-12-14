@@ -1454,6 +1454,68 @@
 .ph-tag-groups .ph-cards {
   padding-top: 12px;
 }
+/* Memories: today's few stories, wide covers with the title over them. */
+.ph-memory-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+  padding-top: 14px;
+}
+.ph-memory-card {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border: 0;
+  border-radius: 16px;
+  padding: 0;
+  color: #fff;
+  background: #e4e7ec;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
+  text-align: left;
+  transition:
+    transform 0.25s var(--ph-ease),
+    box-shadow 0.25s;
+}
+.ph-memory-card img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.6s var(--ph-ease);
+}
+.ph-memory-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 28px rgba(16, 24, 40, 0.18);
+}
+.ph-memory-card:hover img {
+  transform: scale(1.04);
+}
+.ph-memory-card:focus-visible {
+  outline: 2px solid var(--ph-accent);
+  outline-offset: 2px;
+}
+.ph-memory-text {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  gap: 3px;
+  padding: 36px 14px 12px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.62));
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.ph-memory-text strong {
+  overflow: hidden;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-memory-text small {
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 12.5px;
+}
 /* People and pets: round faces, named ones first. */
 .ph-avatar {
   position: relative;
@@ -3435,6 +3497,7 @@ button.ph-face-name:hover {
    pointer moves. It lives outside the window, so it names its colours. */
 .ph-slideshow {
   --ph-accent: #fff;
+  --ph-toasts-bottom: 128px;
   position: fixed;
   z-index: 2147483000;
   inset: 0;
@@ -3496,6 +3559,26 @@ button.ph-face-name:hover {
   color: rgba(255, 255, 255, 0.72);
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
+}
+.ph-memory-menu {
+  min-width: 200px;
+  padding: 6px;
+}
+.ph-memory-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.ph-memory-menu-item svg {
+  width: 16px;
+  height: 16px;
+  color: #6b7280;
+}
+.ph-slideshow-actions {
+  display: flex;
+  gap: 10px;
 }
 .ph-slideshow-bar button {
   width: 40px;

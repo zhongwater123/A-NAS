@@ -772,6 +772,14 @@ DROP TABLE story_preferences;
 DROP TABLE story_actions;
 DROP TABLE story_views;
 `},
+	// 30: each library can turn memories off, like its other AI switches
+	// (docs/architecture/photo-memories.md#界面). Off deletes the stories
+	// made there and the day's run; members' decisions stay.
+	{Up: `
+ALTER TABLE libraries ADD COLUMN memories INTEGER NOT NULL DEFAULT 1;
+`, Down: `
+ALTER TABLE libraries DROP COLUMN memories;
+`},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had

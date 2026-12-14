@@ -24,6 +24,7 @@ import {
   removePhotoTag,
   renameAlbum,
   restorePhoto,
+  setLibraryMemories,
   setLibraryPeople,
   setLibraryTexts,
   trashPhoto,
@@ -252,42 +253,59 @@ export function usePhotoActions({
   const setAISwitch = async (library: PhotoLibrary, which: AISwitch, on: boolean) => {
     const name = libraryName(caller, library);
     const people = which === "people";
+    const label = { people: "人物与宠物", texts: "照片中的文字", memories: "回忆" }[which];
     if (
       !on &&
       !(await dialogs.confirm(
-        people
+        which === "memories"
           ? {
-              title: `关闭${name}的人物与宠物？`,
+              title: `关闭${name}的回忆？`,
               message:
-                "这个图库里识别出的人脸与宠物会被删除，本地 AI 也不再识别新照片。起的名字和做过的更正会保留，重新开启后随识别结果回来。",
+                "这个图库里已挑好的回忆会被删除，以后也不再挑。成员隐藏和少推的选择会保留，重新开启后第二天早上再挑。",
               confirm: "关闭并删除",
               danger: true,
             }
-          : {
-              title: `关闭${name}的照片中的文字？`,
-              message:
-                "这个图库里读出的文字会被删除，本地 AI 也不再读取新照片的文字。成员做过的更正和修改记录会保留，重新开启后随读取结果回来。",
-              confirm: "关闭并删除",
-              danger: true,
-            },
+          : people
+            ? {
+                title: `关闭${name}的人物与宠物？`,
+                message:
+                  "这个图库里识别出的人脸与宠物会被删除，本地 AI 也不再识别新照片。起的名字和做过的更正会保留，重新开启后随识别结果回来。",
+                confirm: "关闭并删除",
+                danger: true,
+              }
+            : {
+                title: `关闭${name}的照片中的文字？`,
+                message:
+                  "这个图库里读出的文字会被删除，本地 AI 也不再读取新照片的文字。成员做过的更正和修改记录会保留，重新开启后随读取结果回来。",
+                confirm: "关闭并删除",
+                danger: true,
+              },
       ))
     )
       return;
     try {
-      const changed = people ? await setLibraryPeople(library.id, on) : await setLibraryTexts(library.id, on);
+      const set = { people: setLibraryPeople, texts: setLibraryTexts, memories: setLibraryMemories }[which];
+      const changed = await set(library.id, on);
       setLibraries((items) =>
         items?.map((item) =>
           item.id === changed.id
-            ? { ...item, people: changed.people, texts: changed.texts, canSetPeople: changed.canSetPeople }
+            ? {
+                ...item,
+                people: changed.people,
+                texts: changed.texts,
+                memories: changed.memories,
+                canSetPeople: changed.canSetPeople,
+              }
             : item,
         ),
       );
       setRefreshKey((key) => key + 1);
-      const label = people ? "人物与宠物" : "照片中的文字";
       toast({
-        text: on
-          ? `已开启${name}的${label}，本地 AI 会在空闲时${people ? "重新识别" : "读取"}`
-          : `已关闭${name}的${label}`,
+        text: !on
+          ? `已关闭${name}的${label}`
+          : which === "memories"
+            ? `已开启${name}的回忆，第二天早上开始挑`
+            : `已开启${name}的${label}，本地 AI 会在空闲时${people ? "重新识别" : "读取"}`,
       });
     } catch (caught) {
       reportError(messageOf(caught));

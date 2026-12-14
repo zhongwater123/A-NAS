@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw, X } from "lucide-react";
 import {
   KeyboardEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -39,6 +40,17 @@ interface Props {
   onReveal: (assetId: string) => void;
   // Leaves the slideshow at the photo last shown.
   onExit: (assetId: string) => void;
+  // A title in place of the photo's day, as a memory has.
+  title?: string;
+  // Choices for the photo shown, in the bar; container is the slideshow, for
+  // a menu to open inside it in full screen, and hold(true) stops the clock
+  // while the menu is open.
+  menu?: (shown: PhotoAsset, container: HTMLElement | null, hold: (held: boolean) => void) => ReactNode;
+  // Called once when the last photo has been shown its full time.
+  onEnd?: () => void;
+  // Shown over the slideshow, such as the toasts of what its menu did: in
+  // full screen nothing outside it shows.
+  overlay?: ReactNode;
 }
 
 // prepared keeps the next photos decoded, so that a move never shows a
@@ -69,7 +81,7 @@ function prepare(prepared: Prepared, asset: PhotoAsset) {
 // last, and the controls appear only while the pointer moves. It runs past
 // the photos loaded so far by keeping the view below at the photo shown.
 // Videos are passed over; started from one, it starts at the photo after it.
-export function Slideshow({ assets: all, startId, total, more, onReveal, onExit }: Props) {
+export function Slideshow({ assets: all, startId, total, more, onReveal, onExit, title, menu, onEnd, overlay }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const assets = useMemo(() => all.filter((asset) => !asset.video), [all]);
   const [current, setCurrent] = useState<PhotoAsset | undefined>(() => {
@@ -85,6 +97,13 @@ export function Slideshow({ assets: all, startId, total, more, onReveal, onExit 
   const [awaitingMore, setAwaitingMore] = useState(false);
   const [slow, setSlow] = useState(false);
   const [controls, setControls] = useState(true);
+  const [held, setHeld] = useState(false);
+  // The slideshow's element, for a menu to open inside it.
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
+  const attach = useCallback((element: HTMLDivElement | null) => {
+    root.current = element;
+    setContainer(element);
+  }, []);
   const fade = !reducedMotion();
 
   // Everything the timers act on is read through refs, so that renders of
@@ -144,10 +163,10 @@ export function Slideshow({ assets: all, startId, total, more, onReveal, onExit 
   // Each photo stays slideDelay after its fade; pausing stops the clock and
   // playing again gives the photo its full time.
   useEffect(() => {
-    if (paused || ended || awaitingMore || !currentId) return;
+    if (paused || held || ended || awaitingMore || !currentId) return;
     const timer = window.setTimeout(() => void go(1), slideDelay + (fade ? fadeTime : 0));
     return () => window.clearTimeout(timer);
-  }, [currentId, paused, ended, awaitingMore, go, fade]);
+  }, [currentId, paused, held, ended, awaitingMore, go, fade]);
 
   // At the end of what is loaded, the view below loads the photos after it,
   // and past any videos after those. Once it has loaded more, the slideshow
@@ -183,6 +202,11 @@ export function Slideshow({ assets: all, startId, total, more, onReveal, onExit 
     }, moreWait);
     return () => window.clearTimeout(timer);
   }, [awaitingMore, assets.length, all.length, more]);
+
+  const reportEnd = useEffectEvent(() => onEnd?.());
+  useEffect(() => {
+    if (ended) reportEnd();
+  }, [ended]);
 
   // A view of videos alone has nothing to show.
   const exitIfEmpty = useEffectEvent(() => {
@@ -241,6 +265,8 @@ export function Slideshow({ assets: all, startId, total, more, onReveal, onExit 
     });
   };
   const keyDown = (event: KeyboardEvent) => {
+    // Keys in an open menu are the menu's: Escape closes it, not the slideshow.
+    if ((event.target as Element).closest?.('[role="menu"]')) return;
     const handled = () => {
       event.preventDefault();
       event.stopPropagation();
@@ -271,10 +297,10 @@ export function Slideshow({ assets: all, startId, total, more, onReveal, onExit 
   // The view's total counts its videos too; without them the count is known
   // once everything is loaded.
   const count = !more ? assets.length : all.some((asset) => asset.video) ? undefined : total;
-  const shownChrome = controls || paused || ended;
+  const shownChrome = controls || paused || held || ended;
   return createPortal(
     <div
-      ref={root}
+      ref={attach}
       className={`${styles.phSlideshow}${shownChrome ? ` ${styles.chrome}` : ""}${fade ? "" : ` ${styles.still}`}`}
       role="dialog"
       aria-label="幻灯片"
@@ -296,15 +322,18 @@ export function Slideshow({ assets: all, startId, total, more, onReveal, onExit 
 
       <header className={styles.phSlideshowBar}>
         <div className={styles.phSlideshowCaption}>
-          <strong>{dayLabel(moment)}</strong>
+          <strong>{title ?? dayLabel(moment)}</strong>
           <small>
-            {moment.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} ·{" "}
+            {title ? dayLabel(moment) : moment.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} ·{" "}
             {count ? `${position + 1} / ${count}` : `第 ${position + 1} 张`}
           </small>
         </div>
-        <button type="button" aria-label="退出幻灯片" title="退出 (Esc)" onClick={exit}>
-          <X />
-        </button>
+        <div className={styles.phSlideshowActions}>
+          {menu?.(current, container, setHeld)}
+          <button type="button" aria-label="退出幻灯片" title="退出 (Esc)" onClick={exit}>
+            <X />
+          </button>
+        </div>
       </header>
       {!ended && (
         <div className={styles.phSlideshowControls} role="toolbar" aria-label="幻灯片控制">
@@ -338,7 +367,7 @@ export function Slideshow({ assets: all, startId, total, more, onReveal, onExit 
         <div className={styles.phSlideshowProgress} aria-hidden="true">
           <span
             key={`${current.id}:${paused}`}
-            className={paused || awaitingMore ? styles.paused : ""}
+            className={paused || held || awaitingMore ? styles.paused : ""}
             style={{ animationDuration: `${slideDelay + (fade ? fadeTime : 0)}ms` }}
           />
         </div>
@@ -364,6 +393,7 @@ export function Slideshow({ assets: all, startId, total, more, onReveal, onExit 
           </div>
         </div>
       )}
+      {overlay}
     </div>,
     document.body,
   );

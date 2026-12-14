@@ -223,10 +223,12 @@ type memoryFilter struct {
 	names         map[string]string
 	labels        map[string]string
 	today         memories.Date
+	// location is the NAS's time zone, in which photos have their day.
+	location *time.Location
 }
 
 func (s *Service) memoryFilter(ctx context.Context, p Principal, lib library) (*memoryFilter, error) {
-	f := &memoryFilter{lib: lib, hidden: map[string]bool{}, hiddenPeople: map[string]bool{}, showingHidden: map[string]bool{},
+	f := &memoryFilter{lib: lib, location: s.location, hidden: map[string]bool{}, hiddenPeople: map[string]bool{}, showingHidden: map[string]bool{},
 		names: map[string]string{}, labels: map[string]string{}, today: memories.DateOf(s.now().In(s.location))}
 	var err error
 	if err := s.db.QueryRowContext(ctx, `SELECT people FROM libraries WHERE id = ?`, lib.id).Scan(&f.peopleOn); err != nil {
@@ -404,7 +406,8 @@ func (s *Service) memoryAssets(ctx context.Context, p Principal, library string,
 
 // lines is a memory's title and its line on why it is shown today: the
 // templates that stand until local AI writes the titles (step 6), and that
-// stay when it cannot.
+// stay when it cannot. The title says how long ago; the line under it says
+// when, so that the two never repeat each other.
 func (f *memoryFilter) lines(story storedStory, assets []Asset) (title, why string) {
 	var first, last time.Time
 	for _, asset := range assets {
@@ -428,24 +431,24 @@ func (f *memoryFilter) lines(story storedStory, assets []Asset) (title, why stri
 	if years > 0 {
 		ago = fmt.Sprintf("%d 年前的", years)
 	}
+	when := dateSpan(taken.In(f.location), last.In(f.location))
+	if first.IsZero() {
+		when = dateSpan(story.anchor, story.anchor)
+	}
 	switch story.kind {
 	case "on_this_day":
 		if ago == "" {
-			return "往年的今天", "往年的今天"
+			return "往年的今天", when
 		}
-		return ago + "今天", ago + "今天，你拍了这些照片"
+		return ago + "今天", when
 	case "trip":
-		days := 0
 		if !first.IsZero() {
-			days = int(last.In(time.UTC).Sub(first.In(time.UTC)).Hours()/24) + 1
+			from, to := memories.DateOf(first.In(f.location)), memories.DateOf(last.In(f.location))
+			when += fmt.Sprintf("，出门 %d 天", int(to.Sub(from).Hours()/24)+1)
 		}
-		why = ago + "这几天，你出了一趟门"
-		if days > 0 {
-			why += fmt.Sprintf("（%d 天）", days)
-		}
-		return ago + "出游", why
+		return ago + "出游", when
 	case "event":
-		return ago + "这几天", fmt.Sprintf("%s这几天，你拍了 %d 张照片", ago, story.candidates)
+		return ago + "这几天", when
 	case "person":
 		people := storyPeople(story.kind, story.key)
 		var names []string
@@ -604,4 +607,56 @@ func (s *Service) PruneMemoryActivity(ctx context.Context) (int64, error) {
 	a, _ := views.RowsAffected()
 	b, _ := actions.RowsAffected()
 	return a + b, nil
+}
+
+func memoriesOn(ctx context.Context, q queryer, libraryID string) (bool, error) {
+	var on bool
+	err := q.QueryRowContext(ctx, "SELECT memories FROM libraries WHERE id = ?", libraryID).Scan(&on)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return on, err
+}
+
+// switchMemories turns a library's memories on or off. Off deletes the
+// stories made there and its runs, so that the next pass after turning on
+// makes the day's again; what members decided stays (story_preferences),
+// and so do views and actions until they expire.
+func (s *Service) switchMemories(ctx context.Context, tx *sql.Tx, p Principal, lib library, on bool) error {
+	if was, err := memoriesOn(ctx, tx, lib.id); err != nil || was == on {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE libraries SET memories = ? WHERE id = ?", on, lib.id); err != nil {
+		return err
+	}
+	action := "library.memories_on"
+	if !on {
+		action = "library.memories_off"
+		for _, statement := range []string{
+			"DELETE FROM stories WHERE library_id = ?",
+			"DELETE FROM memory_runs WHERE library_id = ?",
+		} {
+			if _, err := tx.ExecContext(ctx, statement, lib.id); err != nil {
+				return err
+			}
+		}
+	}
+	return s.audit(ctx, tx, p.UserID, action, lib.id, "")
+}
+
+// dateSpan writes the days from first to last as a reader says them:
+// 2023 年 10 月 8 日, 2023 年 10 月 8–10 日, 2023 年 12 月 30 日–1 月 2 日,
+// or both years when they differ.
+func dateSpan(first, last time.Time) string {
+	day := func(t time.Time) string { return fmt.Sprintf("%d 月 %d 日", t.Month(), t.Day()) }
+	start := fmt.Sprintf("%d 年 %s", first.Year(), day(first))
+	switch {
+	case last.IsZero() || last.Before(first) || last.YearDay() == first.YearDay() && last.Year() == first.Year():
+		return start
+	case last.Year() != first.Year():
+		return fmt.Sprintf("%s–%d 年 %s", start, last.Year(), day(last))
+	case last.Month() == first.Month():
+		return fmt.Sprintf("%d 年 %d 月 %d–%d 日", first.Year(), first.Month(), first.Day(), last.Day())
+	}
+	return start + "–" + day(last)
 }

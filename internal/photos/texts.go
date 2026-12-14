@@ -187,6 +187,9 @@ func (s *Service) publicSwitches(ctx context.Context, p Principal, lib library) 
 	if public.Texts, err = textsOn(ctx, s.db, lib.id); err != nil {
 		return Library{}, err
 	}
+	if public.Memories, err = memoriesOn(ctx, s.db, lib.id); err != nil {
+		return Library{}, err
+	}
 	public.CanSetPeople = canSetPeople(p, lib)
 	return public, nil
 }

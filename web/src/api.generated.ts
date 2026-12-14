@@ -4001,7 +4001,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Turn a library's people and pets, or its reading of the text in photos, on or off; the owner of a private library and an administrator for the shared library may. People off clears the faces, pets and automatic people found there and keeps names and what members decided; texts off clears the text read from photos no library that reads holds and keeps what members corrected; on scans or routes the library again */
+        /** Turn a library's people and pets, its reading of the text in photos, or its memories on or off; the owner of a private library and an administrator for the shared library may. People off clears the faces, pets and automatic people found there and keeps names and what members decided; texts off clears the text read from photos no library that reads holds and keeps what members corrected; memories off deletes the memories made there and keeps what members decided; on scans or routes the library again, and memories come with the next morning's pass */
         patch: operations["changePhotoLibrary"];
         trace?: never;
     };
@@ -8084,7 +8084,9 @@ export interface components {
             people?: boolean;
             /** @description Whether the library reads the text in photos: documents, receipts, cards, screenshots. */
             texts?: boolean;
-            /** @description Whether the caller may turn people and pets, and reading text, on or off: the owner of a private library, an administrator for the shared library. */
+            /** @description Whether the library makes memories: each morning's stories of its photos. */
+            memories?: boolean;
+            /** @description Whether the caller may turn people and pets, reading text and memories on or off: the owner of a private library, an administrator for the shared library. */
             canSetPeople?: boolean;
             /** @description Present when the caller sees this member library only through Administrative Viewing Mode; access is read-only. */
             viewing?: {
@@ -18471,6 +18473,7 @@ export interface operations {
                 "application/json": {
                     people?: boolean;
                     texts?: boolean;
+                    memories?: boolean;
                 };
             };
         };
