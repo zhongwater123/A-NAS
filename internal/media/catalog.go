@@ -254,7 +254,12 @@ func sortEpisodes(episodes []*videoRow) {
 		if a.Episode != b.Episode {
 			return a.Episode < b.Episode
 		}
-		return a.FileName < b.FileName
+		if a.FileName != b.FileName {
+			return a.FileName < b.FileName
+		}
+		// Different roots can hold identical names. A detail query can
+		// return the selected episode first, unlike the full catalog.
+		return a.ID < b.ID
 	})
 }
 

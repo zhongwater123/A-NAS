@@ -260,3 +260,48 @@ func BenchmarkMediaTitlesByLibrary(b *testing.B) {
 		})
 	}
 }
+
+func TestEpisodeNavigationWithDuplicateNames(t *testing.T) {
+	s := titlesLibraryFixture(t, 36)
+	ctx := t.Context()
+	// Two roots can contain identically named copies of the same episode.
+	_, err := s.store.db.ExecContext(ctx, `UPDATE videos SET episode=5, file_name='S01E05.mkv', root_entry=entry_id, thumb_entry=entry_id
+WHERE show_id=? AND episode IN (5,9)`, selectedTitlesLibrary+":show:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	show, err := s.Show(ctx, titlesViewer, selectedTitlesLibrary+":show:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(show.SeasonList) != 1 || len(show.SeasonList[0].Episodes) != 3 {
+		t.Fatalf("unexpected seasons: %+v", show.SeasonList)
+	}
+	episodes := show.SeasonList[0].Episodes
+	if episodes[1].ID != selectedTitlesLibrary+":video:4" || episodes[2].ID != selectedTitlesLibrary+":video:8" {
+		t.Fatalf("duplicate source order: %+v", episodes)
+	}
+	full, err := s.loadCatalog(ctx, titlesViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := full.shows[show.ID].artwork(); show.Artwork != want {
+		t.Fatalf("show artwork %+v, full catalog %+v", show.Artwork, want)
+	}
+	for i, episode := range episodes {
+		video, err := s.Video(ctx, titlesViewer, episode.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var previous, next string
+		if i > 0 {
+			previous = episodes[i-1].ID
+		}
+		if i+1 < len(episodes) {
+			next = episodes[i+1].ID
+		}
+		if video.Previous != previous || video.Next != next {
+			t.Errorf("%s: neighbors (%q,%q), want (%q,%q)", episode.ID, video.Previous, video.Next, previous, next)
+		}
+	}
+}
