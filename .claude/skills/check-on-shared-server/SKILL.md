@@ -20,9 +20,11 @@ description: 在共享开发服务器上运行 A-NAS 的完整门禁（make chec
 
 ```bash
 host=shared-dev
-rev=$(git rev-parse --short=12 HEAD)
-dir=anas-check/gate-$rev
-git archive --format=tar HEAD | ssh "$host" "rm -rf ~/$dir && mkdir -p ~/$dir/src && tar -C ~/$dir/src -xf -"
+commit=$(git rev-parse --verify HEAD) || exit 1
+rev=${commit:0:12}
+dir=anas-check/gate-$rev-$$
+git -c core.autocrlf=false -c core.eol=lf archive --format=tar "$commit" |
+  ssh "$host" "mkdir -p ~/anas-check && mkdir ~/$dir && mkdir ~/$dir/src && tar -C ~/$dir/src -xf -" || exit 1
 ssh "$host" "cat > ~/$dir/run.sh" <<'EOF'
 #!/usr/bin/env bash
 cd "$(dirname "$0")/src" || exit
@@ -35,6 +37,7 @@ EOF
 ssh "$host" "cd ~/$dir && { setsid nohup bash run.sh > /dev/null 2>&1 < /dev/null & echo \$! > pid; }"
 ```
 
+- 目录名和归档都从同一提交生成。Windows 的 Git 归档可能把 LF 改成 CRLF，导致 Go 格式检查和工作区 HTML 定位测试失败，所以归档时显式指定 LF。若目录已存在，先查运行状态，不覆盖已有副本。
 - 提交解到 `src/`，运行脚本、进程号、退出码与日志放在它外面：`ops-check` 对副本里所有 `.sh` 跑 shellcheck，放在里面的运行脚本会让门禁失败（2026-11-26）。
 - 写脚本与启动分成两次 SSH 调用：写在一起时，`cat > f && … &` 会把 `cat` 也放到后台，脚本传过去是空的。
 - 启动命令报 255（连接被重置）时，先看 `ssh "$host" "cat ~/$dir/pid"` 与进程还在不在，不要直接再启动一遍。
