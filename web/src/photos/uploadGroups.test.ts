@@ -32,11 +32,59 @@ describe("Live Photo selection", () => {
     expect(groups).toHaveLength(3);
     expect(groups.every((group) => group.error)).toBe(true);
   });
-  it("does not pair files from different source folders", () => {
+  it("keeps input order within the still and video groups for mixed pairs and collisions", () => {
+    const independent = file("other.mp4");
+    const pair = file("a.heic");
+    const pairedMovie = file("A.MOV");
+    const ordinary = file("ordinary.png");
+    const first = file("b.jpg");
+    const second = file("b.heif");
+    const firstMovie = file("B.mov");
+    const secondMovie = file("b.MOV");
+    const groups = groupPhotoUploads([
+      independent,
+      firstMovie,
+      pair,
+      first,
+      pairedMovie,
+      ordinary,
+      secondMovie,
+      second,
+    ]);
+    expect(groups.map(({ file }) => file)).toEqual([
+      pair,
+      first,
+      ordinary,
+      second,
+      independent,
+      firstMovie,
+      secondMovie,
+    ]);
+    expect(groups.filter(({ error }) => error).map(({ file }) => file)).toEqual([
+      first,
+      second,
+      firstMovie,
+      secondMovie,
+    ]);
+    expect(groups[0].motion).toBe(pairedMovie);
+    expect(groups[4].video).toBe(true);
+  });
+
+  it("does not let a MIME-classified video make a matching MOV look unambiguous", () => {
+    const typedVideo = new File(["data"], "a.heic", { type: "video/not-a-photo" });
+    const photo = file("a.jpg");
+    const movie = file("a.mov");
+    const groups = groupPhotoUploads([movie, photo, typedVideo]);
+    expect(groups.map(({ file }) => file)).toEqual([photo, movie, typedVideo]);
+    expect(groups.slice(0, 2).every(({ error }) => error)).toBe(true);
+    expect(groups[2].video).toBe(true);
+  });
+
+  it.each(["two", "One"])("keeps folder one separate from %s", (other) => {
     const a = file("a.jpg"),
       b = file("a.mov");
     Object.defineProperty(a, "webkitRelativePath", { value: "one/a.jpg" });
-    Object.defineProperty(b, "webkitRelativePath", { value: "two/a.mov" });
-    expect(groupPhotoUploads([a, b])[0].motion).toBeUndefined();
+    Object.defineProperty(b, "webkitRelativePath", { value: `${other}/a.mov` });
+    expect(groupPhotoUploads([a, b])).toEqual([{ file: a }, { file: b, video: true }]);
   });
 });

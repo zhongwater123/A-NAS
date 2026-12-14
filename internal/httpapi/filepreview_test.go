@@ -36,7 +36,7 @@ func TestFilePreviewRequiresSessionAndSourceAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = store.Close() }()
-	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	owner, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatal(err)
