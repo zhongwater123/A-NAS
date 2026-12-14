@@ -7,7 +7,8 @@
 #
 # Usage (as root): a-nas-check [--failed FILE]
 #   --failed FILE   also writes the name of each check that failed to FILE,
-#                   one per line: the image's boot health check compares them
+#                   one per line. If the list cannot be written, exit 3.
+#                   The image's boot health check compares these names
 #                   with those that failed before an update
 #                   (/usr/lib/a-nas-image/health in deploy/image).
 set -uo pipefail
@@ -281,7 +282,12 @@ else
 fi
 
 if [[ -n "$failed_file" ]]; then
-  if ((${#failed[@]} > 0)); then printf '%s\n' "${failed[@]}"; fi >"$failed_file"
+  {
+    if ((${#failed[@]} > 0)); then printf '%s\n' "${failed[@]}"; fi
+  } >"$failed_file" || {
+    echo "a-nas-check: could not write the failed-check list" >&2
+    exit 3
+  }
 fi
 if ((${#failed[@]} > 0)); then
   echo "a-nas-check: ${#failed[@]} checks failed"

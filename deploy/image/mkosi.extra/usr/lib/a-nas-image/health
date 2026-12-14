@@ -25,6 +25,8 @@ failed() {
   fi
   /usr/sbin/a-nas-check --failed "$1"
   status=$?
+  # A failed --failed write can leave a nonempty but incomplete list.
+  if ((status == 3)); then return 1; fi
   if ((status > 1)) || { ((status == 1)) && [[ ! -s "$1" ]]; }; then echo a-nas-check >>"$1"; fi
 }
 

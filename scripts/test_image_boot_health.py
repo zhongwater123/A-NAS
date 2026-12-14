@@ -8,6 +8,7 @@ import unittest
 
 
 HEALTH = Path(__file__).resolve().parents[1] / "deploy/image/mkosi.extra/usr/lib/a-nas-image/health"
+CHECK = Path(__file__).resolve().parents[1] / "deploy/site/a-nas-check.sh"
 HEALTHY = "no check fails that passed before"
 
 
@@ -123,6 +124,39 @@ exit 76
         self.assertIn("could not record the baseline", record.stderr)
         self.assertEqual(self.baseline.read_text(), "unit:smbd.service\n")
         self.assertFalse(list(self.tmp.iterdir()))
+
+    def test_partial_failed_check_list_cannot_assess_or_replace_the_baseline(self):
+        old = "unit:smbd.service\nstore:anas-workspace\n"
+        self.assertEqual(self.run_health("record", checks=old).returncode, 0)
+        expected = b"store:anas-workspace\nunit:smbd.service\n"
+        self.assertEqual(self.baseline.read_bytes(), expected)
+
+        # Run the checker's own result writer, with one ordinary write error
+        # after it has emitted the first name. No device checks are run.
+        source = CHECK.read_text(encoding="utf-8")
+        _, anchor, writer = source.rpartition('if [[ -n "$failed_file" ]]; then\n')
+        self.assertTrue(anchor)
+        self.shell("a-nas-check", r"""
+set +e
+[[ "$1" == --failed && "$#" == 2 ]] || exit 91
+failed_file=$2
+failed=(unit:smbd.service healthz)
+printf() {
+  builtin printf '%s\n' "$2"
+  return 73
+}
+""" + anchor + writer)
+
+        with self.subTest(action="assess"):
+            result = self.run_health()
+            self.assert_unable(result)
+            self.assertIn("could not collect current failures", result.stderr)
+        with self.subTest(action="record"):
+            record = self.run_health("record")
+            self.assertEqual(record.returncode, 0, record)
+            self.assertIn("could not record the baseline", record.stderr)
+            self.assertEqual(self.baseline.read_bytes(), expected)
+            self.assertFalse(list(self.tmp.iterdir()))
 
     def test_scratch_failure_cannot_certify_a_boot(self):
         self.shell("mktemp", "exit 77\n")
