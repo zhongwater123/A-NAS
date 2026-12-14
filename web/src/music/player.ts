@@ -571,7 +571,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
         const queue = value.original ?? value.queue;
         // Restore the current occurrence when the queue contains repeats.
         let occurrence = 0;
-        for (let i = 0; i <= value.index; i++) {
+        for (let i = 0; i <= value.index && i < value.queue.length; i++) {
           if (value.queue[i] === currentTrack) occurrence++;
         }
         const index = queue.findIndex((id) => id === currentTrack && --occurrence === 0);

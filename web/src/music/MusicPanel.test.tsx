@@ -438,8 +438,18 @@ describe("MusicPanel", () => {
     const saving = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let scans = 0;
+    let reads = 0;
     server.use(...musicHandlers({ tracks: library }));
     server.use(
+      http.post("/api/v1/music/library/scan", ({ response }) =>
+        ++scans === 1 ? response(202).json(musicStatus(3)) : HttpResponse.error(),
+      ),
+      http.get("/api/v1/music/tracks", ({ response }) => {
+        if (++reads === 1) return response(200).json({ version: 1, items: library });
+        if (reads === 2) return HttpResponse.error();
+        return response(200).json({ version: 2, items: [track("file:new", { title: "新目录的歌曲" })] });
+      }),
       http.put("/api/v1/music/sources", async ({ response }) => {
         await saving;
         return response(200).json({ custom: false, items: [] });
@@ -458,6 +468,12 @@ describe("MusicPanel", () => {
       release();
     }
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "音乐文件夹" })).toBeNull());
+    expect(await screen.findByText("已保存音乐文件夹，暂未读取到新列表")).toBeTruthy();
+    expect(screen.queryByText("晴天")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "重试读取歌曲" }));
+    expect(await screen.findByText("新目录的歌曲")).toBeTruthy();
+    expect(scans).toBe(2);
+    expect(reads).toBe(3);
   });
 
   it("cancels an outstanding scan status read when minimized and resumes on restore", async () => {
