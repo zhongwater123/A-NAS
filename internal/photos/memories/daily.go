@@ -43,11 +43,18 @@ type Options struct {
 	SharedDays int
 	// PeopleAndThemes recalls R3 and R4 too.
 	PeopleAndThemes bool
+	// Learn multiplies each story's score by L2's coefficient
+	// (History.Learning); the product leaves it off until the priors are
+	// set from real behaviour.
+	Learn bool
 }
 
 // Product is the daily pass as the product runs it.
+// Learn stays off until a month of real behaviour has set Prior and the
+// weights of learn.go (decided 2026-12-14); the behaviour is recorded all
+// along.
 var Product = Options{Weights: Weights, Pick: Adopted, SceneGapHours: SceneGapHours, SharedDays: SharedDays,
-	PeopleAndThemes: true}
+	PeopleAndThemes: true, Learn: false}
 
 // Story is one candidate or chosen story.
 type Story struct {
@@ -323,6 +330,8 @@ type Shown struct {
 type History struct {
 	Shown  []Shown
 	Cooled map[string]Date // story key -> day it last went into cooldown without being shown
+	// Learning is L2's arms, used with Options.Learn.
+	Learning *Learning
 }
 
 // candidates is the day's stories before V2 (run_user's recall part).
@@ -402,8 +411,12 @@ func (p *Prepared) Day(today Date, history History) (chosen []Story, cooled []st
 			fresh = 0
 		}
 		value := s.Content * timing(s.Kind, s.Anchor, today) * fresh
+		// The quality line reads the content alone: L2 only orders.
 		if s.Content < QualityLine {
 			continue
+		}
+		if p.opts.Learn && history.Learning != nil {
+			value *= history.Learning.Coefficient(today, s.Key)
 		}
 		if value > 0 {
 			s.Score = value

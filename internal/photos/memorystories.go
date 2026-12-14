@@ -79,7 +79,17 @@ func (s *Service) runLibraryMemories(ctx context.Context, library string, today 
 	if err != nil {
 		return err
 	}
-	prepared := memories.Prepare(photos, s.places, memories.Product, s.memoryVectorLoader(ctx, objectOf))
+	opts := memories.Product
+	opts.Learn = opts.Learn || s.memoryLearn
+	if opts.Learn {
+		if history.Learning, err = s.memoryLearning(ctx, library, today, objectOf); err != nil {
+			return err
+		}
+		if err := s.memoryFeedback(ctx, photos, objectOf, history.Learning.Preference); err != nil {
+			return err
+		}
+	}
+	prepared := memories.Prepare(photos, s.places, opts, s.memoryVectorLoader(ctx, objectOf))
 	chosen, cooled := prepared.Day(today, history)
 	if err := prepared.Err(); err != nil {
 		return err

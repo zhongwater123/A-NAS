@@ -265,3 +265,31 @@ func (s *Service) MemoryActivity(ctx context.Context, library string) (views int
 	}
 	return views, actions, rows.Err()
 }
+
+// SetMemoryLearning turns the memories' learning on or off ahead of the
+// product.
+func (s *Service) SetMemoryLearning(on bool) { s.memoryLearn = on }
+
+// MemoryLearning is what the learning reads of a library before today, and
+// how many of the pass's photos got a preference score.
+func (s *Service) MemoryLearning(ctx context.Context, library string) (*memories.Learning, int, error) {
+	today := memories.DateOf(s.now().In(s.location))
+	photos, objectOf, err := s.memoryPhotos(ctx, library)
+	if err != nil {
+		return nil, 0, err
+	}
+	learning, err := s.memoryLearning(ctx, library, today, objectOf)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := s.memoryFeedback(ctx, photos, objectOf, learning.Preference); err != nil {
+		return nil, 0, err
+	}
+	scored := 0
+	for _, p := range photos {
+		if p.Feedback != nil {
+			scored++
+		}
+	}
+	return learning, scored, nil
+}

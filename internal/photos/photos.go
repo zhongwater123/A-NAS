@@ -305,6 +305,9 @@ type Service struct {
 	memories    memories.Signals
 	memoryIndex memoryIndex
 	places      *places.Index
+	// memoryLearn turns the memories' learning on ahead of
+	// memories.Product.Learn, for the tests (memorylearn.go).
+	memoryLearn bool
 	// objectCalibration says how search uses detections, and matcher finds
 	// the detector classes a query names.
 	objectCalibration objects.Calibration
