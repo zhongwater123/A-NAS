@@ -676,6 +676,100 @@ describe("BackupCenter", () => {
     },
   );
 
+  it.each([
+    { name: "older healthy read", earlierFails: false, laterFails: false, earlierFirst: false },
+    { name: "older offline read", earlierFails: true, laterFails: false, earlierFirst: false },
+    { name: "newer unconfirmed schedule", earlierFails: false, laterFails: true, earlierFirst: false },
+    { name: "newer pending read", earlierFails: false, laterFails: false, earlierFirst: true },
+  ])("keeps the newest applied protection state: $name", async ({ earlierFails, laterFails, earlierFirst }) => {
+    const api = await import("./api");
+    const snapshots = vi.spyOn(api, "listSnapshots");
+    const schedules = vi.spyOn(api, "getSchedule");
+    let snapshotsRead = 0;
+    let schedulesRead = 0;
+    const release: (() => void)[] = [];
+    const pending = [0, 1].map(
+      (read) =>
+        new Promise<void>((resolve) => {
+          release[read] = resolve;
+        }),
+    );
+    const earlier = { ...manual, id: "snapshot:earlier", name: "较早刷新返回的快照" };
+    const later = { ...manual, id: "snapshot:later", name: "较新刷新返回的快照" };
+    serve();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshots", async ({ params, response }) => {
+        if (params.spaceId !== personal.id) return;
+        const read = snapshotsRead++ - 1;
+        if (read < 0) return;
+        await pending[read];
+        if (read === 0 && earlierFails)
+          return response.untyped(Response.json(apiError("volume_unavailable"), { status: 423 }));
+        return response(200).json({ items: [read === 0 ? earlier : later] });
+      }),
+      http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ params, response }) => {
+        if (params.spaceId !== personal.id) return;
+        const read = schedulesRead++ - 1;
+        if (read < 0) return;
+        await pending[read];
+        if (read === 0 ? earlierFails : laterFails) {
+          return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
+        }
+        return response(200).json(schedule(personal, { enabled: true, time: read === 0 ? "04:00" : "06:00" }));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    const nav = screen.getByRole("navigation", { name: "备份中心导航" });
+    const overviewCard = () => screen.getByRole("region", { name: "个人空间" });
+    const goTo = (page: string) => user.click(within(nav).getByRole("button", { name: page }));
+    const list = () => screen.getByRole("listbox", { name: "快照列表" });
+    const settle = (read: number) =>
+      act(async () => {
+        release[read]();
+        // Observe the real API calls, not just the release of MSW's bodies,
+        // so late reads cannot pass a negative assertion by still waiting.
+        const snapshotIndex = snapshots.mock.calls.findLastIndex(([id]) => id === personal.id) - (1 - read);
+        const scheduleIndex = schedules.mock.calls.findLastIndex(([id]) => id === personal.id) - (1 - read);
+        await Promise.allSettled([
+          snapshots.mock.results[snapshotIndex].value,
+          schedules.mock.results[scheduleIndex].value,
+        ]);
+      });
+
+    try {
+      await waitFor(() => expect(within(overviewCard()).getByText("定时 · 每天 03:00")).toBeVisible());
+      await goTo("快照");
+      const refresh = screen.getByRole("button", { name: "刷新快照" });
+      await user.click(refresh);
+      await waitFor(() => expect([snapshotsRead, schedulesRead]).toEqual([2, 2]));
+      await user.click(refresh);
+      await waitFor(() => expect([snapshotsRead, schedulesRead]).toEqual([3, 3]));
+
+      if (earlierFirst) {
+        await settle(0);
+        expect(await within(list()).findByText(earlier.name)).toBeVisible();
+      }
+      await settle(1);
+      expect(await within(list()).findByText(later.name)).toBeVisible();
+      if (!earlierFirst) await settle(0);
+      expect(within(list()).getByText(later.name)).toBeVisible();
+      expect(within(list()).queryByText(earlier.name)).toBeNull();
+
+      await goTo("概览");
+      if (laterFails) {
+        expect(within(overviewCard()).getByText(/无法读取定时快照设置/)).toBeVisible();
+      } else {
+        expect(within(overviewCard()).getByText("定时 · 每天 06:00")).toBeVisible();
+        expect(within(overviewCard()).queryByText(/无法读取定时快照设置|数据卷离线/)).toBeNull();
+      }
+    } finally {
+      release.forEach((end) => end());
+      snapshots.mockRestore();
+      schedules.mockRestore();
+    }
+  });
+
   it("reaches far back with tiered retention, keeping fewer snapshots the older they are", async () => {
     const saved = serveSchedules([schedule(personal, { enabled: true }), schedule(shared)]);
     const user = userEvent.setup();

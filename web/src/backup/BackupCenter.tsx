@@ -152,6 +152,7 @@ export function BackupCenter({
   const [spaceId, setSpaceId] = useState("");
   const [focus, setFocus] = useState<string>();
   const [data, setData] = useState<Record<string, SpaceData>>({});
+  const spaceReads = useRef(new Map<string, { started: number; applied: number }>());
   const scheduleWrites = useRef(new Map<string, number>());
   const [creating, setCreating] = useState<Space>();
   const [restores, setRestores] = useState<RestoreJob[]>([]);
@@ -193,8 +194,15 @@ export function BackupCenter({
   }, [spaceAttempt]);
 
   const loadSpace = useCallback(async (id: string) => {
+    const read = spaceReads.current.get(id) ?? { started: 0, applied: 0 };
+    spaceReads.current.set(id, read);
+    const attempt = ++read.started;
     const before = scheduleWrites.current.get(id);
     const [snapshots, schedule] = await Promise.allSettled([listSnapshots(id), getSchedule(id)]);
+    // Allow progress while newer reads wait, but never replace a newer
+    // applied result or update after the polling lifecycle ends.
+    if (spaceReads.current.get(id) !== read || attempt < read.applied) return;
+    read.applied = attempt;
     // A confirmed schedule save makes an earlier read's value or error
     // stale for this space, but the separate snapshot list still applies.
     const scheduleIsCurrent = scheduleWrites.current.get(id) === before;
@@ -226,7 +234,11 @@ export function BackupCenter({
     if (!spaces) return;
     void refresh();
     const timer = window.setInterval(() => void refresh(), refreshEvery);
-    return () => window.clearInterval(timer);
+    const reads = spaceReads.current;
+    return () => {
+      window.clearInterval(timer);
+      reads.clear();
+    };
   }, [refresh, spaces]);
 
   const navigate = useCallback((next: Page, options?: { spaceId?: string; focus?: string }) => {
