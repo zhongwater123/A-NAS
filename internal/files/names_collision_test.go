@@ -56,6 +56,11 @@ func TestCaseTwinPreservesSelectedRowsAndExclusions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The selected entry determines whether a replacement is a file or
+	// directory. A different scan order must not change it.
+	if _, err := store.db.ExecContext(ctx, "PRAGMA reverse_unordered_selects = ON"); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ title, name, except, id, kind string }{
 		{"first-reported-in-existing-order", "img_00001.jpg", "", "z-first", KindDirectory},
 		{"excluded-id-falls-through", "img_00001.jpg", "z-first", "a-second", KindFile},

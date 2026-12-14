@@ -110,6 +110,7 @@ func sqliteCaseFoldSafe(name string) bool {
 // tell such names apart, so it counts as taken. The catalog may lag behind
 // changes made over SMB until the folder is next listed.
 func (s *Service) caseTwin(ctx context.Context, spaceID, parentID, name, except string) (Entry, bool, error) {
+	// Keep the existing parent index order when several legacy entries match.
 	const nameLength = "length(name) = length(?4)"
 	nameMatch := nameLength
 	if sqliteCaseFoldSafe(name) {
@@ -117,7 +118,7 @@ func (s *Service) caseTwin(ctx context.Context, spaceID, parentID, name, except 
 		nameMatch = "(name = ?4 COLLATE NOCASE OR typeof(name) <> 'text') AND " + nameLength
 	}
 	rows, err := s.store.db.QueryContext(ctx, `SELECT id, name, kind FROM entries
-WHERE space_id = ? AND parent_id = ? AND trashed = 0 AND id <> ? AND `+nameMatch+" AND "+placed,
+WHERE space_id = ? AND parent_id = ? AND trashed = 0 AND id <> ? AND `+nameMatch+" AND "+placed+" ORDER BY rowid",
 		spaceID, parentID, except, name)
 	if err != nil {
 		return Entry{}, false, err
