@@ -21,6 +21,7 @@
   gap: var(--space-2);
   margin: 0;
   padding: 0 var(--space-3);
+  overflow: hidden;
   border-bottom: 1px solid var(--vn-line);
   color: var(--vn-muted);
   font-size: var(--vn-text-11);
@@ -30,9 +31,12 @@
 /* The part's name in 13 medium, its times in 13 grey, the count and the
    hint in 11 (.toolname, .lab, .chip, .sec). */
 .partName {
+  min-width: 0;
+  overflow: hidden;
   color: var(--vn-text);
   font-size: var(--vn-text-13);
   font-weight: 500;
+  text-overflow: ellipsis;
 }
 
 .range {

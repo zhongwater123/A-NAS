@@ -259,6 +259,8 @@ describe("分镜: replacing a shot with a candidate (M7-1)", () => {
 describe("分镜's head (the prototype's .clip-sub)", () => {
   it("names the shot and its part, and × takes the selection away", async () => {
     const panel = await openShot(3);
+    // The part is a span of its own, so getByText(镜头 3) still finds the head;
+    // dom-accessibility-api trims the span's leading space from the name.
     expect(within(panel).getByRole("heading", { name: /^镜头 3\s*· \S+$/ })).toBeInTheDocument();
     await userEvent.click(within(panel).getByRole("button", { name: messages.chat.untarget }));
     expect(screen.getByRole("button", { name: "镜头 3" })).toHaveAttribute("aria-pressed", "false");
