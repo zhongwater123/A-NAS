@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
+	"log/slog"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
@@ -139,6 +142,49 @@ ON CONFLICT(space_id, inode) DO UPDATE SET name = excluded.name, relative_path =
 	var documents int
 	if err := store.db.QueryRow("SELECT COUNT(*) FROM entry_name_terms").Scan(&documents); err != nil || documents != 1 {
 		t.Fatalf("FTS documents = %d, %v", documents, err)
+	}
+}
+
+// TestRunNameIndexIndexesUntilStopped runs the background indexer: it
+// empties what waits, in batches, and returns once its context ends.
+func TestRunNameIndexIndexesUntilStopped(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(t.TempDir(), "files.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	for i := range nameIndexBatch + 10 {
+		if _, err := store.db.Exec(`INSERT INTO entries(id, space_id, parent_id, name, kind, relative_path, inode, size_bytes, modified_at)
+VALUES (?, 's', '', ?, 'file', ?, ?, 1, '2026-12-01T00:00:00.000000000Z')`, fmt.Sprintf("e%d", i), fmt.Sprintf("n%d", i), fmt.Sprintf("n%d", i), i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := NewLocalService(store, t.TempDir(), visibleSpaces{}, Options{DisableCapacityReserve: true, AllowUnverifiedVolume: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		service.RunNameIndex(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		close(stopped)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var pending, indexed int
+		if err := store.db.QueryRow("SELECT (SELECT COUNT(*) FROM entry_names_pending), (SELECT COUNT(*) FROM entry_names)").Scan(&pending, &indexed); err != nil {
+			t.Fatal(err)
+		}
+		if pending == 0 && indexed == nameIndexBatch+10 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after 10 s %d names wait and %d are indexed", pending, indexed)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunNameIndex did not return after its context ended")
 	}
 }
 
