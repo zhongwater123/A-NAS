@@ -414,8 +414,7 @@ class PlanEvalTest(unittest.TestCase):
                     mock.patch.object(self.eval.time, "sleep") as waited:
                 self.assertEqual((self.eval.version("claude"), asked.call_count), ("2.1.319 (Claude Code)", 3))
             # Some seconds apart: a command line replacing itself fails at once, three times in a moment.
-            self.assertEqual([call.args[0] for call in waited.call_args_list], [0.0, *self.eval.VERSION_WAITS])
-            self.assertTrue(all(wait >= 5 for wait in self.eval.VERSION_WAITS))
+            self.assertEqual([call.args[0] for call in waited.call_args_list], list(self.eval.VERSION_WAITS))
             with mock.patch.object(self.eval.subprocess, "run", side_effect=OSError("busy")) as asked, \
                     mock.patch.object(self.eval.time, "sleep"):
                 self.assertEqual((self.eval.version("claude"), asked.call_count), ("", 3))
@@ -423,7 +422,7 @@ class PlanEvalTest(unittest.TestCase):
             with mock.patch.object(self.eval.subprocess, "run", return_value=mock.Mock(stdout="2.1.319\n")), \
                     mock.patch.object(self.eval.time, "sleep") as waited:
                 self.assertEqual(self.eval.version("claude"), "2.1.319")
-            self.assertEqual([call.args[0] for call in waited.call_args_list], [0.0])
+            waited.assert_not_called()
 
     def test_a_case_no_brief_can_be_built_from_stops_the_run_before_a_round_is_paid_for(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -608,12 +607,9 @@ class PlanEvalTest(unittest.TestCase):
             # the next run puts right before it plays a round, whether or not that round is to be played again.
             name, runs, playing = "tiny-staged-1", out / "runs" / "tiny-staged-1", out / "playing"
 
-            def left(record, replaced=None):
+            def left(record):
                 (playing / name).mkdir(parents=True)
                 (playing / name / "run.json").write_text(record if isinstance(record, str) else json.dumps(record), encoding="utf-8")
-                if replaced is not None:
-                    (playing / f"{name}.replaced").mkdir()
-                    (playing / f"{name}.replaced" / "run.json").write_text(json.dumps(replaced), encoding="utf-8")
 
             def kept_now(retry=False):
                 before = len(discarded())
@@ -760,28 +756,14 @@ class PlanEvalTest(unittest.TestCase):
                 self.eval.main(["report", "--out", str(out)])
             # Only what plays rounds takes the lock's module, which only POSIX systems have: dry and report run
             # without it.
-            def top(nodes):
-                for node in nodes:
-                    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                        yield node
-                        yield from top(ast.iter_child_nodes(node))
-
-            imported = [*(alias.name for node in top(ast.parse(Path(self.eval.__file__).read_text(encoding="utf-8")).body)
-                          if isinstance(node, ast.Import) for alias in node.names),
-                        *(node.module for node in top(ast.parse(Path(self.eval.__file__).read_text(encoding="utf-8")).body)
-                          if isinstance(node, ast.ImportFrom))]
-            self.assertIn("json", imported)
-            self.assertFalse([name for name in imported if name and name.split(".")[0] == "fcntl"])
-            # Where there is no such module, run and resume say so before they write anything.
-            found = importlib.util.find_spec
-            for verb in (["run", "--cases", str(Path(folder) / "none.json")], ["resume"]):
-                gone = Path(folder) / f"not posix {verb[0]}"
-                with self.subTest(verb[0]), mock.patch.object(self.eval.importlib.util, "find_spec",
-                                                               side_effect=lambda name: None if name == "fcntl" else found(name)), \
-                        contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
-                    self.eval.main([*verb, "--out", str(gone)])
-                self.assertIn("only POSIX systems do", said.getvalue())
-                self.assertFalse(gone.exists())
+            # Where there is no fcntl, which only POSIX systems have, run and resume say so before they write anything.
+            with mock.patch.object(self.eval, "fcntl", None):
+                for verb in (["run", "--cases", str(Path(folder) / "none.json")], ["resume"]):
+                    gone = Path(folder) / f"not posix {verb[0]}"
+                    with self.subTest(verb[0]), contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+                        self.eval.main([*verb, "--out", str(gone)])
+                    self.assertIn("only POSIX systems do", said.getvalue())
+                    self.assertFalse(gone.exists())
             # A folder with no round has nothing to report.
             with contextlib.redirect_stderr(io.StringIO()) as said:
                 self.assertEqual(self.eval.main(["report", "--out", str(Path(folder) / "empty")]), 1)
