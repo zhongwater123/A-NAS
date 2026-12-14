@@ -190,3 +190,27 @@ func TestReceiptLeavesTheCaseOpen(t *testing.T) {
 	confirm(t, s, "ben", ToolReviewReply, map[string]any{"profile": "self", "reply": pending.Review[0], "verdict": "received"}, nil)
 	expectCase(t, s, ben.ID, "whitepages", StateSubmitted, "received")
 }
+
+// A reply is classified by what its sender wrote, not by the history it
+// quotes: our own letter and older answers sit below it.
+func TestClassifyReadsWhatTheSenderWrote(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"quoted with >", "We have received your request. Your ticket number is 48213.\n\nOn Mon, Dec 14, 2026 at 9:00 AM Ben Sample <ben@mail.test> wrote:\n> Please provide confirmation once my information has been deleted.", ReplyReceived},
+		{"wrapped quote header", "Your records have been removed.\n\nOn Mon, Dec 14, 2026 at 9:00 AM Ben Sample\n<ben@mail.test> wrote:\n> We decline nothing.", ReplyDeleted},
+		{"outlook", "We have removed your listing.\n\n-----Original Message-----\nFrom: Ben Sample\nSent: Monday, December 14, 2026 9:00 AM\n\nIf you are not able to honor this request, tell me why.", ReplyDeleted},
+		{"outlook without the rule", "We have removed your listing.\n\nFrom: Ben Sample <ben@mail.test>\nSent: Monday, December 14, 2026 9:00 AM\nSubject: Consumer privacy request\n\nIf you are not able to honor this request, tell me why.", ReplyDeleted},
+		{"only a quote", "> Your personal information has been deleted.", ReplyDeleted},
+	} {
+		p := parse(t, rawMail([]string{header("From", "privacy@broker.test"), header("Subject", "Re: Consumer privacy request")}, tc.body))
+		if kind := classify(p); kind != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, kind, tc.want)
+		}
+	}
+	attached := mime("From: privacy@broker.test", "Subject: Re: Consumer privacy request", `Content-Type: multipart/mixed; boundary="b3"`, "",
+		"--b3", "Content-Type: text/plain", "", "Thanks, we will get back to you.",
+		"--b3", "Content-Type: message/rfc822", "", "Subject: Consumer privacy request", "", "If you are not able to honor this request, tell me why.",
+		"--b3--")
+	if kind := classify(parse(t, attached)); kind != ReplyUnknown {
+		t.Errorf("our letter attached to an answer: %s", kind)
+	}
+}

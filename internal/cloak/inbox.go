@@ -139,7 +139,7 @@ func (s *Service) takeReply(m *Mailbox, raw []byte, sent map[string]bool, byID m
 		return nil
 	}
 	var lc *letterCase
-	for _, ref := range append(slices.Clone(p.refs), quotedIDs(p.text, sent)...) {
+	for _, ref := range append(slices.Clone(p.refs), quotedIDs(p.text+"\n"+p.quoted, sent)...) {
 		if found, ok := byID[ref]; ok {
 			lc = &found
 			break

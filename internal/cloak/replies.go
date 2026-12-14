@@ -68,6 +68,9 @@ type parsedReply struct {
 	messageID  string
 	refs       []string
 	text       string
+	// quoted is the letter a bounce returns: its headers name it, its words
+	// are ours.
+	quoted string
 }
 
 func parseReply(raw []byte) (parsedReply, error) {
@@ -86,7 +89,7 @@ func parseReply(raw []byte) (parsedReply, error) {
 		ids, _ := r.Header.MsgIDList(key)
 		p.refs = append(p.refs, ids...)
 	}
-	var plain, rich string
+	var plain, rich, status, quoted string
 	for {
 		part, err := r.NextPart()
 		if err != nil {
@@ -110,22 +113,23 @@ func parseReply(raw []byte) (parsedReply, error) {
 		}
 		content, _ := io.ReadAll(io.LimitReader(part.Body, 1<<20))
 		switch {
+		case contentType == "message/rfc822" || contentType == "text/rfc822-headers":
+			// A bounce returns our letter, or its headers: they name its
+			// Message-ID, but its words are not the answer's.
+			quoted += "\n" + string(content)
+		case contentType == "message/delivery-status":
+			status += "\n" + string(content)
 		case contentType == "text/plain" && plain == "":
 			plain = string(content)
 		case contentType == "text/html" && rich == "":
 			rich = htmlText(content)
-		case bounced:
-			// A bounce quotes our letter's headers: they name its Message-ID.
-			plain += "\n" + string(content)
 		}
 	}
 	p.text = plain
 	if strings.TrimSpace(plain) == "" {
 		p.text = rich
 	}
-	if !utf8.ValidString(p.text) {
-		p.text = strings.ToValidUTF8(p.text, "�")
-	}
+	p.text, p.quoted = strings.ToValidUTF8(p.text+status, "�"), strings.ToValidUTF8(quoted, "�")
 	return p, nil
 }
 
@@ -166,7 +170,7 @@ func verify(p parsedReply, sent map[string]bool, trusted string) (bool, string) 
 	// A Message-ID is random and only the broker saw it, so a message that
 	// names one answers our letter, in its headers or quoted in its text as
 	// a bounce does.
-	for _, ref := range append(p.refs, quotedIDs(p.text, sent)...) {
+	for _, ref := range append(p.refs, quotedIDs(p.text+"\n"+p.quoted, sent)...) {
 		if sent[ref] {
 			return true, "回信引用了原信的 Message-ID"
 		}
@@ -229,13 +233,28 @@ func classify(p parsedReply) string {
 	if strings.HasPrefix(p.from, "mailer-daemon@") || strings.HasPrefix(p.from, "postmaster@") {
 		return ReplyBounced
 	}
-	text := p.subject + "\n" + p.text
+	text := p.subject + "\n" + authored(p.text)
 	for _, rule := range replyRules {
 		if rule.match.MatchString(text) {
 			return rule.kind
 		}
 	}
 	return ReplyUnknown
+}
+
+// quoteStart is where a reply's quoted history begins: a line quoted with
+// ">", "On … wrote:" (whose date may wrap the line), or Outlook's
+// "-----Original Message-----", underscore rule or "From: … Sent:" block.
+var quoteStart = regexp.MustCompile(`(?im)^(>|-{2,} *original message *-{2,}|_{10,}\s*$|from:\s.*\n\s*(sent|date):\s|on\s.{1,200}(\n.{0,200})?\swrote:\s*$)`)
+
+// authored is what the sender wrote above the quoted history, so that our
+// letter or an older answer in the thread does not decide what this one
+// says. A message that starts with the quote is taken whole.
+func authored(text string) string {
+	if loc := quoteStart.FindStringIndex(text); loc != nil && strings.TrimSpace(text[:loc[0]]) != "" {
+		return text[:loc[0]]
+	}
+	return text
 }
 
 func snippet(text string) string {
