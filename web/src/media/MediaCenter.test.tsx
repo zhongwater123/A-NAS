@@ -1889,6 +1889,16 @@ it.each([
   },
 );
 
+it("exit progress: a retiring stream cannot undo a pending forward skip", async () => {
+  const { player, video, writes, close } = await openWithExitProgress("remux");
+  fireEvent.playing(video);
+  video.currentTime = 37;
+  fireEvent.keyDown(player, { key: "ArrowRight" });
+  fireEvent.playing(video);
+  await close("window");
+  await waitFor(() => expect(writes.map((entry) => entry.position)).toEqual([647]));
+});
+
 it("exit progress: preserves an explicit converted restart at zero before the new stream plays", async () => {
   const { user, player, video, writes, close } = await openWithExitProgress("remux");
   fireEvent.playing(video);
@@ -1902,11 +1912,12 @@ it("exit progress: preserves an explicit converted restart at zero before the ne
 });
 
 it.each([
-  { mode: "direct", restart: true, target: 0 },
+  { mode: "direct", restart: "before metadata", target: 0 },
+  { mode: "direct", restart: "after metadata", target: 0 },
   { mode: "direct", restart: false, target: 649 },
   { mode: "remux", restart: false, target: 649 },
 ] as const)(
-  "exit progress: keeps an explicit seek to $target after only metadata on the $mode replacement",
+  "exit progress: keeps an explicit seek to $target on the $mode replacement (restart $restart)",
   async ({ mode, restart, target }) => {
     const { user, player, video, writes, close, qualityRequested, releaseQuality } = await openWithExitProgress(mode);
     Object.defineProperty(video, "currentSrc", { configurable: true, get: () => video.src });
@@ -1932,11 +1943,17 @@ it.each([
     }
     await waitFor(() => expect(video.getAttribute("src")).toContain("mode=" + mode));
     video.currentTime = 0;
-    fireEvent.loadedMetadata(video);
     const offset = mode === "direct" ? 0 : 639;
-    expect(video.currentTime).toBe(639 - offset);
-    if (restart) await user.click(within(player).getByRole("button", { name: "从头播放" }));
-    else {
+    if (restart === "before metadata") {
+      await user.click(within(player).getByRole("button", { name: "从头播放" }));
+      fireEvent.loadedMetadata(video);
+      fireEvent.playing(video);
+    } else {
+      fireEvent.loadedMetadata(video);
+      expect(video.currentTime).toBe(639 - offset);
+    }
+    if (restart === "after metadata") await user.click(within(player).getByRole("button", { name: "从头播放" }));
+    if (!restart) {
       Object.defineProperty(video, "buffered", {
         configurable: true,
         get: () => ({ length: 1, start: () => 0, end: () => 30 }),

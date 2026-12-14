@@ -267,8 +267,8 @@ export function Player({
     // A held media event from a retiring source must not label its time as
     // coming from the newly selected URL.
     if (element.currentSrc && element.currentSrc !== element.src) return;
-    const previous = exitProgress.current;
-    if (pendingSeek.current === 0 && previous?.request === request && !previous.clock) return;
+    // During the skip debounce, events still belong to the retiring stream.
+    if (pendingSeek.current !== undefined) return;
     const clock = { source, loadedSource: element.currentSrc, offset: converted ? offset : 0 };
     const position = readExitClock(element, clock);
     if (position !== undefined) exitProgress.current = { request, clock, last: position };
@@ -450,6 +450,8 @@ export function Player({
     // A deliberate seek (including restart) wins even while paused on a
     // replacement source that has metadata but no trusted clock yet.
     if (!converted || available) {
+      // Metadata may arrive after the seek. It must not restore a stale start.
+      pendingStart.current = 0;
       pendingSeek.current = undefined;
       setJump(available ? undefined : target);
       element.currentTime = local;
