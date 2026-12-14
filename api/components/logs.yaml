@@ -74,4 +74,5 @@ schemas:
       next: { type: string, description: Pass as before to continue with older lines; absent at the start of the journal. }
       scannedThrough: { type: string, format: date-time, description: The page stopped at its scan limit before filling; older lines were not checked yet. }
       overflow: { type: boolean, description: An after query found more new lines than one page holds. }
+      latest: { type: string, description: "Pass as after to follow the log: the newest line a read without before saw, or the last line an after read reached, whether it matched or not. Absent on before reads and when the read saw no line." }
       dataSource: { $ref: "common.yaml#/schemas/DataSource" }
