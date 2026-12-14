@@ -235,3 +235,41 @@ func TestDropRules(t *testing.T) {
 		t.Fatalf("the failed screenshot reached the ledger: %+v", events)
 	}
 }
+
+// The card names the mailbox a letter goes from and the name it shows; a
+// mailbox changed after the card was made sends nothing.
+func TestCardSendsFromTheMailboxItShowed(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeMail(t)
+	s, _ := newTestService(t, fake.transport())
+	saveSelf(t, s, "ben", "Ben Sample", "TX")
+	m := fake.mailbox("ben@mail.test", "Ben Sample")
+	if _, err := s.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
+	}
+	renamed, moved := m, fake.mailbox("other@mail.test", "Ben Sample")
+	renamed.DisplayName = "Someone Else"
+	for _, changed := range []Mailbox{renamed, moved} {
+		raw := mustJSON(t, map[string]any{"profile": "self", "brokers": []string{"acxiom"}})
+		card, err := s.Prepare(ctx, "ben", ToolSendLetters, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Decide("ben", card.ID, Approve); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SetMailbox("ben", changed); err != nil {
+			t.Fatal(err)
+		}
+		result := s.Apply(ctx, "ben", ToolSendLetters, raw, nil)
+		if card, _ = s.CardOf("ben", card.ID); card.Status != CardFailed || !strings.Contains(result, "改过了") {
+			t.Fatalf("sent from %s <%s>: card %s: %s", changed.DisplayName, changed.Address, card.Status, result)
+		}
+		if _, err := s.SetMailbox("ben", m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := fake.sentCount(); n != 0 {
+		t.Fatalf("%d letters went out", n)
+	}
+}

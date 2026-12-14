@@ -73,7 +73,8 @@ func TestAppealAfterARefusal(t *testing.T) {
 	fake := newFakeMail(t)
 	s, clock := newTestService(t, fake.transport())
 	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
-	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "")); err != nil {
+	m := fake.mailbox("ben@mail.test", "")
+	if _, err := s.SetMailbox("ben", m); err != nil {
 		t.Fatal(err)
 	}
 	appeal := map[string]any{"profile": "self", "broker": "acxiom"}
@@ -97,6 +98,27 @@ func TestAppealAfterARefusal(t *testing.T) {
 	expectCase(t, s, ben.ID, "acxiom", StateHumanTask, "rejected")
 	if !hasTodo(t, s, "ben", "cloak_send_appeal") {
 		t.Fatal("Ben is not told he can appeal")
+	}
+
+	// An appeal card whose mailbox changed before it ran sends nothing.
+	raw := mustJSON(t, appeal)
+	stale, err := s.Prepare(ctx, "ben", ToolSendAppeal, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide("ben", stale.ID, Approve); err != nil {
+		t.Fatal(err)
+	}
+	renamed := m
+	renamed.DisplayName = "Ben Sample"
+	if _, err := s.SetMailbox("ben", renamed); err != nil {
+		t.Fatal(err)
+	}
+	if result := s.Apply(ctx, "ben", ToolSendAppeal, raw, nil); !strings.Contains(result, "改过了") || len(fake.sentTo("askprivacy@acxiom.com")) != 1 {
+		t.Fatalf("appeal from a changed mailbox: %s", result)
+	}
+	if _, err := s.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
 	}
 
 	card, result := confirm(t, s, "ben", ToolSendAppeal, appeal, nil)

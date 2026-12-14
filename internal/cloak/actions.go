@@ -513,14 +513,19 @@ func (s *Service) prepareSendLetters(a *action, raw []byte) error {
 	a.card.Notes = []string{channel.Note, told,
 		"收件地址取自加州数据经纪商登记册的联系邮箱，还没逐家核对是不是收隐私请求的地址。",
 		"每封信的原文和发送记录都会存进账本。"}
-	a.run = func(ctx context.Context, _ []byte) (string, error) { return s.sendLetters(ctx, a, p, letters) }
+	a.run = func(ctx context.Context, _ []byte) (string, error) {
+		return s.sendLetters(ctx, a, p, letters, m.Address, m.DisplayName)
+	}
 	return nil
 }
 
-func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letters []Letter) (string, error) {
+func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letters []Letter, address, displayName string) (string, error) {
 	m, err := s.mailbox(a.account)
 	if err != nil {
 		return "", invalid("发信用的邮箱已经删掉了")
+	}
+	if err := sameSender(m, address, displayName); err != nil {
+		return "", err
 	}
 	current, err := s.profileFor(a.account, p.ID)
 	if err != nil || !current.Active() {
@@ -563,6 +568,15 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 		return "", errors.New(result)
 	}
 	return result + " 回信会自动收进账本。", nil
+}
+
+// sameSender refuses to send when the mailbox changed after the card showed
+// it: the address and the name the member approved are the ones on the card.
+func sameSender(m *Mailbox, address, displayName string) error {
+	if !strings.EqualFold(m.Address, address) || m.DisplayName != displayName {
+		return invalid("发信邮箱在卡片生成之后改过了（卡片上是 %s），没有发信；请重新生成卡片", address)
+	}
+	return nil
 }
 
 // sendError is a letter the mail server did not take: nothing was recorded.
@@ -654,14 +668,19 @@ func (s *Service) prepareSendAppeal(a *action, raw []byte) error {
 		fmt.Sprintf("按%s上诉：经纪商应在收到后 %d 天内书面答复。一家只上诉一次。", pack.Law.Name, r.Days),
 		"上诉信接在原来那封信的邮件线程里，内容和原信一样只有姓名、所在州和回信地址。",
 		"通道表来自 remove-your-data，未经律师审阅。上诉信的原文和发送记录都会存进账本。"}
-	a.run = func(ctx context.Context, _ []byte) (string, error) { return s.sendAppeal(ctx, a, p, letter) }
+	a.run = func(ctx context.Context, _ []byte) (string, error) {
+		return s.sendAppeal(ctx, a, p, letter, m.Address, m.DisplayName)
+	}
 	return nil
 }
 
-func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter Letter) (string, error) {
+func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter Letter, address, displayName string) (string, error) {
 	m, err := s.mailbox(a.account)
 	if err != nil {
 		return "", invalid("发信用的邮箱已经删掉了")
+	}
+	if err := sameSender(m, address, displayName); err != nil {
+		return "", err
 	}
 	current, err := s.profileFor(a.account, p.ID)
 	if err != nil || !current.Active() {
