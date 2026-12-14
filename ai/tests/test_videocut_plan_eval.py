@@ -252,9 +252,11 @@ class PlanEvalTest(unittest.TestCase):
                         {"tool": "shots-brief", "status": "brief", "chars": 900}]
 
         def stream(*sizes, names=("videocut_brief", "videocut_submit_outline", "videocut_shots_brief")):
+            # A size is a result of that many characters; a string is the result itself.
             uses = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"t{n}", "name": "mcp__videocut__" + name}]}}
                     for n, name in enumerate(names)]
-            results = [{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{n}", "content": "x" * size}]}}
+            results = [{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{n}",
+                                                                 "content": size if isinstance(size, str) else "x" * size}]}}
                        for n, size in enumerate(sizes)]
             return [event for pair in zip(uses, results, strict=True) for event in pair]
 
@@ -267,6 +269,16 @@ class PlanEvalTest(unittest.TestCase):
         refused = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "r", "name": "mcp__videocut__videocut_brief"}]}},
                    {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "r", "is_error": True, "content": "bad"}]}}]
         self.assertFalse(self.eval.cut(round_, refused + stream(500, 40, 900)))
+        # The product's server gave up on a brief the stand-in was still building and said so in its place; the
+        # model asked again and read it whole. The stand-in sent it twice, and no brief was cut.
+        again = ("videocut_brief", "videocut_submit_outline", "videocut_shots_brief", "videocut_shots_brief")
+        round_.calls.append({"tool": "shots-brief", "status": "brief", "chars": 900})
+        self.assertFalse(self.eval.cut(round_, stream(500, 40, "剪辑中心暂时连不上，稍后再试一次", 900, names=again)))
+        # Asked twice and shown whole once, cut once: what is left of the cut one still begins as a brief does.
+        whole = self.eval.server.shown("videocut_shots_brief", json.dumps({"data": {"parts": []}, "schema": {}}), None)
+        round_.calls[2:] = [{"tool": "shots-brief", "status": "brief", "chars": len(whole)}] * 2
+        self.assertFalse(self.eval.cut(round_, stream(500, 40, whole, whole, names=again)))
+        self.assertTrue(self.eval.cut(round_, stream(500, 40, whole, whole[:-20], names=again)))
 
     def test_a_round_is_counted_again_only_with_the_case_it_was_played_with(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -284,6 +296,19 @@ class PlanEvalTest(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()) as said:
                 self.assertEqual(self.eval.kept(Path(folder), [changed])[0]["scenes"], 99)
             self.assertIn("tiny-baseline-1", said.getvalue())
+            # The brief's code changed since: the round's answers name the scenes of the brief it was played with.
+            round_ = self.eval.Round(case, self.eval.VARIANTS["baseline"])
+            round_.answers = {"outline": picked}
+            round_.built("outline")
+            (kept / "run.json").write_text(json.dumps({**played_as, "briefs": self.eval.briefs_of(round_)}), encoding="utf-8")
+            self.assertEqual(self.eval.kept(Path(folder), [case])[0]["scenes"], 3)
+            build = self.eval.worker.op_plan_brief
+            for what, other in (("a brief built otherwise", lambda request, state: {**build(request, state), "more": 1}),
+                                ("a brief the answers do not fit", mock.Mock(side_effect=KeyError("画面2")))):
+                with self.subTest(what), mock.patch.object(self.eval.worker, "op_plan_brief", other), \
+                        contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertEqual(self.eval.kept(Path(folder), [case])[0]["scenes"], 99)
+                    self.assertIn("tiny-baseline-1", said.getvalue())
 
     def test_rounds_of_another_budget_or_command_line_are_not_averaged(self):
         one = {"case": "pj", "variant": "staged", "fingerprint": "a", "budget": 2.0, "cli": "2.1.319"}

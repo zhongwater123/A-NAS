@@ -397,12 +397,12 @@ def events(stream: str) -> list[dict]:
     return found
 
 
-def shown(stream: list[dict], tools: tuple[str, ...] | None = None) -> list[int]:
-    """The length of each tool result as the model was shown it, in the conversation's order: of the tools named
-    (as the command line names them, mcp__videocut__...) if given, by the call each result answers. A result the
-    command line made itself (is_error: the call never reached the server) is left out."""
+def results(stream: list[dict]) -> list[tuple[str, str]]:
+    """Each tool result as the model was shown it, in the conversation's order: the tool it answers (as the command
+    line names it, mcp__videocut__...) and its text. A result the command line made itself (is_error: the call
+    never reached the server) is left out."""
     called: dict[str, str] = {}
-    sizes = []
+    found = []
     for event in stream:
         content = (event.get("message") or {}).get("content") if event.get("type") in ("assistant", "user") else None
         for block in content if isinstance(content, list) else []:
@@ -410,21 +410,33 @@ def shown(stream: list[dict], tools: tuple[str, ...] | None = None) -> list[int]
                 continue
             if block.get("type") == "tool_use":
                 called[str(block.get("id"))] = str(block.get("name"))
-            elif block.get("type") == "tool_result" and not block.get("is_error") \
-                    and (tools is None or called.get(str(block.get("tool_use_id"))) in tools):
+            elif block.get("type") == "tool_result" and not block.get("is_error"):
                 inner = block.get("content")
-                sizes.append(len(inner) if isinstance(inner, str) else
-                             sum(len(part.get("text") or "") for part in inner or [] if isinstance(part, dict)))
-    return sizes
+                found.append((called.get(str(block.get("tool_use_id")), ""), inner if isinstance(inner, str) else
+                              "".join(part.get("text") or "" for part in inner or [] if isinstance(part, dict))))
+    return found
+
+
+def shown(stream: list[dict], tools: tuple[str, ...] | None = None) -> list[int]:
+    """The length of each tool result the model was shown: of the tools named, if given."""
+    return [len(text) for tool, text in results(stream) if tools is None or tool in tools]
+
+
+# How a brief begins as the model reads it, inside Hermes's block: the product's server says a brief as its JSON.
+BRIEF_BEGINS = json.dumps({"result": '{"data"'})[:-2]
 
 
 def cut(round_: "Round", stream: list[dict]) -> bool:
-    """Whether a brief reached the model shorter or other than the server sent it: each call of a brief tool is
-    paired, in order, with the result the model was shown for it."""
-    briefs = ("brief", "shots-brief")
-    sent = [call.get("chars") for call in round_.calls if call["tool"] in briefs]
-    seen = shown(stream, tuple(server.PREFIX + NAMES[tool] for tool in briefs))
-    return any(chars is not None and (n >= len(seen) or seen[n] != chars) for n, chars in enumerate(sent))
+    """Whether a brief reached the model shorter or other than the stand-in sent it. Tool by tool: each brief the
+    stand-in sent was shown at its length, and nothing shown that holds a brief has another length. The calls are
+    not paired by their place: a call may never reach the stand-in, and the product's server gives up on one that
+    takes too long and says so in the brief's place, which is no brief cut."""
+    for tool in ("brief", "shots-brief"):
+        sent = {call["chars"] for call in round_.calls if call["tool"] == tool and call["status"] == "brief"}
+        seen = [text for name, text in results(stream) if name == server.PREFIX + NAMES[tool]]
+        if sent - {len(text) for text in seen} or any(BRIEF_BEGINS in text and len(text) not in sent for text in seen):
+            return True
+    return False
 
 
 def fingerprint(case: dict, variant: Variant, model: str, effort: str) -> str:
@@ -435,6 +447,13 @@ def fingerprint(case: dict, variant: Variant, model: str, effort: str) -> str:
     return hashlib.sha256(said.encode()).hexdigest()[:16]
 
 
+def briefs_of(round_: "Round") -> dict[str, str]:
+    """A print of each brief the round has built. A round's answers name the scenes and beats of its briefs, so
+    they are counted again only against the same briefs."""
+    return {step: hashlib.sha256(json.dumps(brief, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
+            for step, brief in sorted(round_.briefs.items())}
+
+
 def failed(case: dict, variant: Variant, folder: Path, *, model: str, effort: str, budget: float, error: str,
            round_: "Round | None" = None) -> dict:
     """The record of a round that could not be played or counted, kept like a played one: the report counts it as an
@@ -442,7 +461,7 @@ def failed(case: dict, variant: Variant, folder: Path, *, model: str, effort: st
     folder.mkdir(parents=True, exist_ok=True)
     record = {"case": case["name"], "variant": variant.name, "model": model, "effort": effort, "budget": budget,
               "fingerprint": fingerprint(case, variant, model, effort), "completed": False, "error": error,
-              "calls": round_.calls if round_ else [], "film": []}
+              "calls": round_.calls if round_ else [], "briefs": briefs_of(round_) if round_ else {}, "film": []}
     (folder / "answers.json").write_text(json.dumps(round_.answers if round_ else {}, ensure_ascii=False, indent=1), encoding="utf-8")
     (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     return record
@@ -531,7 +550,7 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
         "output": usage.get("output_tokens"), "turns": cli.get("num_turns"), "seconds": seconds,
         "error": error or ("a brief was cut before the model read it" if cut(round_, stream) else "")
         or (str(cli.get("result"))[:500] if cli.get("is_error") else ""),
-        "calls": round_.calls, "film": film(case, round_)}
+        "calls": round_.calls, "briefs": briefs_of(round_), "film": film(case, round_)}
     (folder / "answers.json").write_text(json.dumps(round_.answers, ensure_ascii=False, indent=1), encoding="utf-8")
     (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     return record
@@ -575,7 +594,9 @@ def table(records: list[dict]) -> str:
 def kept(out: Path, cases: list[dict]) -> list[dict]:
     """The rounds kept under out. Those of the cases given are counted again from their answers, so that a count
     added or changed since a round was played applies to it too; but only a round played with that same case and
-    prompt (its fingerprint), since its answers name that case's cards. Any other keeps the counts it was played with."""
+    prompt (its fingerprint) and whose briefs are built today as they were then, since its answers name that case's
+    cards and those briefs' scenes. Any other keeps the counts it was played with. A round kept before its briefs
+    were recorded is counted again unless its answers no longer fit the briefs."""
     by_name = {case["name"]: case for case in cases}
     records, stale = [], []
     for path in sorted((out / "runs").glob("*/run.json")):
@@ -583,18 +604,25 @@ def kept(out: Path, cases: list[dict]) -> list[dict]:
         case = by_name.get(record["case"])
         same = case is not None and record["variant"] in VARIANTS and record.get("fingerprint") == fingerprint(
             case, VARIANTS[record["variant"]], record.get("model", ""), record.get("effort", ""))
-        if case and not same:
-            stale.append(path.parent.name)
         if same:
             round_ = Round(case, VARIANTS[record["variant"]])
             round_.answers = json.loads((path.parent / "answers.json").read_text(encoding="utf-8"))
             round_.calls = record["calls"]
-            for step in round_.answers:
-                round_.built(step)
-            record |= {**measure(case, round_), "film": film(case, round_)}
+            try:
+                for step in round_.answers:
+                    round_.built(step)
+                built = briefs_of(round_)
+                if any(built.get(step) != mark for step, mark in (record.get("briefs") or {}).items()):
+                    raise LookupError("the briefs are built otherwise today")
+                record |= {**measure(case, round_), "film": film(case, round_)}
+            except (LookupError, TypeError, ValueError):
+                # Answers that do not fit today's briefs: the brief's code has changed since the round was played.
+                same = False
+        if case and not same:
+            stale.append(path.parent.name)
         records.append(record)
     if stale:
-        print(f"{len(stale)} rounds were played with another case or prompt than the one given, or before that was "
+        print(f"{len(stale)} rounds were played with another case, prompt or brief than today's, or before that was "
               f"recorded, and keep the counts they were played with: {', '.join(stale[:3])}", file=sys.stderr)
     return records
 
