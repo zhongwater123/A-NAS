@@ -987,6 +987,15 @@ check "a member's activity holds only the member's own events" \
 check "administrators read the Product Service's log through the Host Agent" \
   bash -c "curl -fsS -b /tmp/owner.jar '$api/api/v1/system-logs?service=api&q=A-NAS%20API%20listening' |
     jq -e '.dataSource == \"live\" and any(.items[]; .message == \"A-NAS API listening\" and .level == \"info\")' >/dev/null"
+read_log_with_cursor() {
+  local cursor
+  cursor=$(curl -fsS -b /tmp/owner.jar "$api/api/v1/system-logs?service=api&limit=1" | jq -er '.items[0].cursor') || return 1
+  # journalctl rejects --since together with --after-cursor in either direction.
+  curl -fsSG -b /tmp/owner.jar "$api/api/v1/system-logs?service=api" \
+    --data-urlencode "$1=$cursor" --data-urlencode "since=2020-01-01T00:00:00Z" | jq -e '.items | type == "array"' >/dev/null
+}
+check "system log history accepts a cursor and a time range" read_log_with_cursor before
+check "live system logs accept a cursor and a time range" read_log_with_cursor after
 check "systemd's own lines about a unit are included" \
   bash -c "curl -fsS -b /tmp/owner.jar '$api/api/v1/system-logs?service=host-agent&q=Started' | jq -e '.items | length > 0' >/dev/null"
 check "members cannot read system logs" test "$(status_of -b /tmp/alice.jar "$api/api/v1/system-logs")" = 403
