@@ -109,6 +109,30 @@ fi
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assert_web_files("src/component name.ts")
 
+    def test_patch_body_and_deletion_never_select_unrelated_files(self):
+        self.repository.put({"web/unrelated.ts": "const untouched=1;\n", "web/src/deleted.ts": None})
+        for directory, patch in (
+            ("", "*** Delete File: web/src/deleted.ts"),
+            ("", "*** Update File: docs/README.md\n@@\n+*** Update File: web/unrelated.ts"),
+            ("web", "*** Update File: ../docs/README.md\n@@\n+*** Update File: unrelated.ts"),
+        ):
+            with self.subTest(directory=directory, patch=patch):
+                event = self.patch_event(self.root / directory, "")
+                event["tool_input"]["command"] = f"*** Begin Patch\n{patch}\n*** End Patch"
+                ran = self.run_formatter("--hook", event=event)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertFalse(self.log.exists())
+
+    def test_escaped_paths_and_moves_are_decoded_before_selection(self):
+        self.repository.put({"web/目标.ts": "const moved=1;\n", "web/unrelated.ts": "const untouched=1;\n"})
+        event = self.patch_event(self.root, r"web\src\component name.ts")
+        event["tool_input"]["command"] = event["tool_input"]["command"].replace(
+            "*** End Patch", "*** Update File: web/old.ts\n*** Move to: web/目标.ts\n*** End Patch"
+        )
+        ran = self.run_formatter("--hook", event=event)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assert_web_files("src/component name.ts", "目标.ts")
+
     def test_explicit_web_paths_are_checkout_relative_after_normalization(self):
         for directory, file in (("", "./web/src/component name.ts"), ("docs", "../web/src/component name.ts")):
             with self.subTest(directory=directory, file=file):
