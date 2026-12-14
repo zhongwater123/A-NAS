@@ -211,7 +211,10 @@ export function FilePanel({
     );
     if (target.id && !element) return;
     if (element) scrollInside(list, element, false, 0.3);
-    list.focus({ preventScroll: true });
+    // The result that was clicked is gone, so the focus is on the page;
+    // focus the member moved meanwhile, to a form or the search box, stays.
+    const focused = document.activeElement;
+    if (!focused || focused === document.body || list.contains(focused)) list.focus({ preventScroll: true });
     revealing.current = undefined;
   }, [loading, entries, selectedItemIDs]);
 
@@ -329,7 +332,11 @@ export function FilePanel({
   const openMatch = (match: FileSearchMatch) => {
     const folders = match.folders.map((folder) => ({ id: folder.id, name: folder.name }));
     const folder = match.kind === "directory";
+    const target = folder ? match.id : (match.parentId ?? "");
     revealing.current = { id: folder ? "" : match.id };
+    // The open folder is read again: the match may have come after its
+    // listing.
+    if (match.spaceId === spaceID && target === parentID) reload();
     setSpaceID(match.spaceId);
     setTrail(folder ? [...folders, { id: match.id, name: match.name }] : folders);
     setQuery("");
@@ -700,7 +707,7 @@ export function FilePanel({
           </div>
         )}
 
-        {creatingDirectory && !viewing && (
+        {creatingDirectory && !viewing && !searchingAll && (
           <form
             className={styles.fileCreateForm}
             aria-label="新建文件夹"

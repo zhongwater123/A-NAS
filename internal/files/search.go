@@ -30,8 +30,10 @@ import (
 //   - entry_name_terms is the FTS4 table of name terms (nameindex) and of
 //     one term for the entry's space, so that the space filter is applied
 //     while the index is read, before the candidate limit;
-//   - entry_names_pending lists the entries whose name changed. Triggers on
-//     entries fill it, so no write path can miss the index; Go folds and
+//   - entry_names_pending lists the entries whose name changed or that went
+//     into or out of the recycle bin, which leaves the index while it is
+//     there. Triggers on entries fill it, so no write path can miss the
+//     index; Go folds and
 //     cuts the names, which SQL cannot, and empties it. The triggers insert
 //     only missing rows rather than INSERT OR IGNORE: a statement inside a
 //     trigger takes the conflict handling of the statement that fired it,
@@ -61,14 +63,20 @@ WHEN old.name IS NOT new.name OR old.kind IS NOT new.kind BEGIN
     INSERT INTO entry_names_pending(entry_id) SELECT new.id
     WHERE NOT EXISTS (SELECT 1 FROM entry_names_pending WHERE entry_id = new.id);
 END;
+CREATE TRIGGER entry_names_on_trash AFTER UPDATE OF trashed ON entries
+WHEN old.trashed IS NOT new.trashed BEGIN
+    INSERT INTO entry_names_pending(entry_id) SELECT new.id
+    WHERE NOT EXISTS (SELECT 1 FROM entry_names_pending WHERE entry_id = new.id);
+END;
 CREATE TRIGGER entry_names_on_delete AFTER DELETE ON entries BEGIN
     INSERT INTO entry_names_pending(entry_id) SELECT old.id
     WHERE NOT EXISTS (SELECT 1 FROM entry_names_pending WHERE entry_id = old.id);
 END;
-INSERT INTO entry_names_pending(entry_id) SELECT id FROM entries;`,
+INSERT INTO entry_names_pending(entry_id) SELECT id FROM entries WHERE trashed = 0;`,
 	Down: `
 DROP TRIGGER entry_names_on_insert;
 DROP TRIGGER entry_names_on_rename;
+DROP TRIGGER entry_names_on_trash;
 DROP TRIGGER entry_names_on_delete;
 DROP TABLE entry_names_pending;
 DROP TABLE entry_name_terms;
@@ -165,7 +173,7 @@ func (s *Service) indexNames(ctx context.Context, limit int) (int, error) {
 type pendingName struct {
 	entryID, spaceID, name string
 	kind                   EntryKind
-	present                bool
+	present, trashed       bool
 }
 
 func indexNameBatch(ctx context.Context, tx *sql.Tx, limit int) (int, error) {
@@ -185,7 +193,7 @@ func indexNameBatch(ctx context.Context, tx *sql.Tx, limit int) (int, error) {
 // be closed before the same transaction changes the tables they read.
 func pendingNames(ctx context.Context, tx *sql.Tx, limit int) ([]pendingName, error) {
 	rows, err := tx.QueryContext(ctx, `
-SELECT p.entry_id, IFNULL(e.space_id, ''), IFNULL(e.name, ''), IFNULL(e.kind, ''), e.id IS NOT NULL
+SELECT p.entry_id, IFNULL(e.space_id, ''), IFNULL(e.name, ''), IFNULL(e.kind, ''), e.id IS NOT NULL, IFNULL(e.trashed, 0)
 FROM entry_names_pending p LEFT JOIN entries e ON e.id = p.entry_id LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -194,7 +202,7 @@ FROM entry_names_pending p LEFT JOIN entries e ON e.id = p.entry_id LIMIT ?`, li
 	var pending []pendingName
 	for rows.Next() {
 		var p pendingName
-		if err := rows.Scan(&p.entryID, &p.spaceID, &p.name, &p.kind, &p.present); err != nil {
+		if err := rows.Scan(&p.entryID, &p.spaceID, &p.name, &p.kind, &p.present, &p.trashed); err != nil {
 			return nil, err
 		}
 		pending = append(pending, p)
@@ -202,35 +210,33 @@ FROM entry_names_pending p LEFT JOIN entries e ON e.id = p.entry_id LIMIT ?`, li
 	return pending, rows.Err()
 }
 
+// indexName brings one entry's documents up to date. A name indexed again
+// gets a new docid, so that "indexed last" covers renames and restores; an
+// entry in the recycle bin, or gone, has none.
 func indexName(ctx context.Context, tx *sql.Tx, p pendingName) error {
 	var docid int64
 	err := tx.QueryRowContext(ctx, "SELECT docid FROM entry_names WHERE entry_id = ?", p.entryID).Scan(&docid)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		docid = 0
+		err = nil
 	case err != nil:
 		return err
 	default:
 		if _, err := tx.ExecContext(ctx, "DELETE FROM entry_name_terms WHERE docid = ?", docid); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM entry_names WHERE docid = ?", docid); err != nil {
+			return err
+		}
 	}
-	switch {
-	case !p.present && docid != 0:
-		_, err = tx.ExecContext(ctx, "DELETE FROM entry_names WHERE docid = ?", docid)
-	case p.present:
+	if p.present && !p.trashed {
 		folded := nameindex.Fold(p.name)
 		stem := nameindex.Stem(folded, p.kind == EntryKindDirectory)
-		if docid == 0 {
-			var result sql.Result
-			result, err = tx.ExecContext(ctx, "INSERT INTO entry_names(entry_id, space_id, folded, stem) VALUES (?, ?, ?, ?)",
-				p.entryID, p.spaceID, folded, stem)
-			if err == nil {
-				docid, err = result.LastInsertId()
-			}
-		} else {
-			_, err = tx.ExecContext(ctx, "UPDATE entry_names SET space_id = ?, folded = ?, stem = ? WHERE docid = ?",
-				p.spaceID, folded, stem, docid)
+		var result sql.Result
+		result, err = tx.ExecContext(ctx, "INSERT INTO entry_names(entry_id, space_id, folded, stem) VALUES (?, ?, ?, ?)",
+			p.entryID, p.spaceID, folded, stem)
+		if err == nil {
+			docid, err = result.LastInsertId()
 		}
 		if err == nil {
 			terms := nameindex.IndexTerms(folded)
@@ -343,8 +349,12 @@ func (s *Service) searchCandidates(ctx context.Context, folded string, visible [
 	if capped {
 		docids = docids[:searchCandidates]
 	}
-	exact, err := s.docids(ctx, "SELECT docid FROM entry_names WHERE stem IN (?, ?) AND "+inVisible+" ORDER BY docid DESC LIMIT ?",
-		append([]any{folded, nameindex.Stem(folded, false)}, append(slices.Clone(spaces), searchCandidates)...)...)
+	// An exact name is a folded name or a stem equal to the query; looking
+	// stems up both ways reaches both through one index, and the condition
+	// keeps report.docx out of the slots of report.pdf.
+	exact, err := s.docids(ctx, "SELECT docid FROM entry_names WHERE stem IN (?, ?) AND "+inVisible+
+		" AND (folded = ? OR stem = ?) ORDER BY docid DESC LIMIT ?",
+		append(append([]any{folded, nameindex.Stem(folded, false)}, spaces...), folded, folded, searchCandidates)...)
 	if err != nil {
 		return nil, false, err
 	}

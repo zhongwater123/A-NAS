@@ -10,8 +10,10 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files/nameindex"
@@ -123,12 +125,26 @@ ON CONFLICT(space_id, inode) DO UPDATE SET name = excluded.name, relative_path =
 		t.Fatalf("after inserts pending = %v", got)
 	}
 	indexAll()
-	// The reconcile pass writes every row it sees; an unchanged name, a
-	// path change and the recycle bin do not touch the index.
+	// The reconcile pass writes every row it sees; an unchanged name and a
+	// path change do not touch the index.
 	exec(insert, "a", "甲.txt", "dir/甲.txt", 1)
-	exec("UPDATE entries SET relative_path = '.a-nas-trash/x/乙.txt', trashed = 1 WHERE id = 'b'")
+	exec("UPDATE entries SET relative_path = 'moved/乙.txt' WHERE id = 'b'")
 	if got := pending(); len(got) != 0 {
 		t.Fatalf("path-only writes queued %v", got)
+	}
+	// The recycle bin takes an entry out of the index and gives it back.
+	exec("UPDATE entries SET relative_path = '.a-nas-trash/x/乙.txt', trashed = 1 WHERE id = 'b'")
+	if got := pending(); fmt.Sprint(got) != "[b]" {
+		t.Fatalf("after trashing pending = %v", got)
+	}
+	indexAll()
+	if names, err := queryStrings(store.db, "SELECT folded FROM entry_names ORDER BY folded"); err != nil || fmt.Sprint(names) != "[甲.txt]" {
+		t.Fatalf("with 乙 in the recycle bin the index holds %v, %v", names, err)
+	}
+	exec("UPDATE entries SET relative_path = 'moved/乙.txt', trashed = 0 WHERE id = 'b'")
+	indexAll()
+	if names, err := queryStrings(store.db, "SELECT folded FROM entry_names ORDER BY folded"); err != nil || fmt.Sprint(names) != "[乙.txt 甲.txt]" {
+		t.Fatalf("after restoring 乙 the index holds %v, %v", names, err)
 	}
 	exec(insert, "a", "丙.txt", "dir/丙.txt", 1)
 	exec("DELETE FROM entries WHERE space_id = 's' AND id = 'b'")
@@ -391,7 +407,7 @@ func TestFileSearchAnswersWhenCatchingUpFails(t *testing.T) {
 		t.Fatalf("found %q", got)
 	}
 	// The store has one connection, so this trigger sees every write.
-	if _, err := store.db.Exec(`CREATE TEMP TRIGGER full_disk BEFORE UPDATE ON entry_names
+	if _, err := store.db.Exec(`CREATE TEMP TRIGGER full_disk BEFORE INSERT ON entry_names
 BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -412,5 +428,120 @@ func TestFileSearchReportsAnAccountFailureAsSuch(t *testing.T) {
 	_, err := service.SearchNames(context.Background(), accounts.User{ID: "u"}, "x")
 	if err == nil || errors.Is(err, ErrForbidden) {
 		t.Fatalf("err = %v; want the account failure", err)
+	}
+}
+
+// TestNameIndexTermsAreSingleTokens checks every letter and digit Go knows
+// against the unicode61 tokenizer: each term the index or a query gets must
+// stay one token, or the FTS expression gains empty or stray terms.
+func TestNameIndexTermsAreSingleTokens(t *testing.T) {
+	store, _ := searchCatalog(t, nil)
+	if _, err := store.db.Exec("CREATE VIRTUAL TABLE temp.tokens USING fts3tokenize('unicode61')"); err != nil {
+		t.Fatal(err)
+	}
+	count, err := store.db.Prepare("SELECT COUNT(*) FROM temp.tokens WHERE input = ?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = count.Close() })
+	var split []string
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			continue
+		}
+		terms := nameindex.IndexTerms(nameindex.Fold("a" + string(r) + "b")).Bigrams
+		var tokens int
+		if err := count.QueryRow(terms).Scan(&tokens); err != nil {
+			t.Fatal(err)
+		}
+		if tokens != len(strings.Fields(terms)) {
+			split = append(split, fmt.Sprintf("U+%04X", r))
+		}
+	}
+	if len(split) > 0 {
+		t.Fatalf("unicode61 splits the terms of %d characters: %v", len(split), split)
+	}
+}
+
+// TestFileSearchFindsWordsEndingInLettersNewerThanTheTokenizer: a word
+// ending in a New Tai Lue vowel sign, which unicode61 does not know, does
+// not empty a query of several words.
+func TestFileSearchFindsWordsEndingInLettersNewerThanTheTokenizer(t *testing.T) {
+	store, service := searchCatalog(t, visibleSpaces{{ID: "space:shared", Kind: accounts.SpaceKindShared}})
+	addEntries(t, store, "space:shared", "ᦓᦱ ᦑᦲᦗ notes.txt", "xᦰ 2024 report.txt")
+	for query, want := range map[string]string{"ᦓᦱ notes": "ᦓᦱ ᦑᦲᦗ notes.txt", "xᦰ report": "xᦰ 2024 report.txt", "xᦰ 2024": "xᦰ 2024 report.txt"} {
+		if got := names(searchNames(t, service, query)); len(got) != 1 || got[0] != want {
+			t.Errorf("search %q found %q", query, got)
+		}
+	}
+}
+
+// TestFileSearchLeavesTheRecycleBinOutOfItsLimits: entries in the recycle
+// bin leave the index, so they take none of the candidate slots.
+func TestFileSearchLeavesTheRecycleBinOutOfItsLimits(t *testing.T) {
+	store, service := searchCatalog(t, visibleSpaces{{ID: "space:shared", Kind: accounts.SpaceKindShared}})
+	addEntries(t, store, "space:shared", "desktop.ini")
+	old := make([]string, searchCandidates+100)
+	for i := range old {
+		old[i] = fmt.Sprintf("旧备份%d/desktop.ini", i)
+	}
+	addEntries(t, store, "space:shared", old...)
+	if _, err := store.db.Exec("UPDATE entries SET trashed = 1, trash_id = 't' WHERE relative_path LIKE '旧备份%'"); err != nil {
+		t.Fatal(err)
+	}
+	for searchNames(t, service, "x").Indexing {
+	}
+	result := searchNames(t, service, "desktop")
+	if len(result.Items) != 1 || result.Truncated {
+		t.Fatalf("found %d items, truncated %v; want the one outside the recycle bin", len(result.Items), result.Truncated)
+	}
+	var indexed int
+	if err := store.db.QueryRow("SELECT COUNT(*) FROM entry_names").Scan(&indexed); err != nil || indexed != 1 {
+		t.Fatalf("index holds %d names, %v", indexed, err)
+	}
+}
+
+// TestFileSearchExactNamesAreNotCrowdedOutBySameStems: report.docx and its
+// like share report.pdf's stem but take none of its exact-name slots.
+func TestFileSearchExactNamesAreNotCrowdedOutBySameStems(t *testing.T) {
+	store, service := searchCatalog(t, visibleSpaces{{ID: "space:shared", Kind: accounts.SpaceKindShared}})
+	addEntries(t, store, "space:shared", "report.pdf")
+	siblings := make([]string, searchCandidates+100)
+	for i := range siblings {
+		siblings[i] = fmt.Sprintf("d%d/report.docx", i)
+	}
+	addEntries(t, store, "space:shared", siblings...)
+	for searchNames(t, service, "x").Indexing {
+	}
+	docids, _, err := service.searchCandidates(context.Background(), "report.pdf", []string{"space:shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := searchNames(t, service, "report.pdf")
+	if len(result.Items) != 1 || result.Items[0].Name != "report.pdf" || len(docids) != 1 {
+		t.Fatalf("found %q from %d candidates; want report.pdf alone", names(result), len(docids))
+	}
+}
+
+// TestNameIndexGivesARenamedNameANewDocument: a renamed entry counts as
+// indexed last, so the candidate limit keeps it.
+func TestNameIndexGivesARenamedNameANewDocument(t *testing.T) {
+	store, service := searchCatalog(t, visibleSpaces{{ID: "space:shared", Kind: accounts.SpaceKindShared}})
+	addEntries(t, store, "space:shared", "a.txt", "b.txt")
+	searchNames(t, service, "x")
+	var before, after int64
+	if err := store.db.QueryRow("SELECT docid FROM entry_names WHERE folded = 'a.txt'").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec("UPDATE entries SET name = 'c.txt' WHERE name = 'a.txt'"); err != nil {
+		t.Fatal(err)
+	}
+	searchNames(t, service, "x")
+	if err := store.db.QueryRow("SELECT docid FROM entry_names WHERE folded = 'c.txt'").Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	var newest int64
+	if err := store.db.QueryRow("SELECT MAX(docid) FROM entry_names").Scan(&newest); err != nil || after != newest || after == before {
+		t.Fatalf("renamed docid %d (was %d, newest %d), %v", after, before, newest, err)
 	}
 }

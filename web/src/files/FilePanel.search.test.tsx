@@ -166,4 +166,22 @@ describe("searching all spaces", () => {
     const list = screen.getByRole("table", { name: "文件列表" }).parentElement;
     await waitFor(() => expect(document.activeElement).toBe(list));
   });
+
+  it("hides a folder form opened before the search and marks decomposed names", async () => {
+    const menu = entry("Cafe\u0301 menu.pdf", { id: "file:menu", spaceId: sharedSpace.id });
+    serve({ spaces: [ownSpace, sharedSpace], entries: [notes, menu], found: () => [{ ...menu, folders: [] }] });
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByRole("row", { name: /笔记\.txt/ });
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    expect(screen.getByRole("form", { name: "新建文件夹" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "所有空间" }));
+    await user.type(screen.getByLabelText("搜索所有空间"), "café");
+    const results = await screen.findByRole("list", { name: "搜索结果" });
+    // Nothing is made in the folder the results hide.
+    expect(screen.queryByRole("form", { name: "新建文件夹" })).toBeNull();
+    // A name from macOS keeps its letter and accent apart; both are marked.
+    await waitFor(() => expect(within(results).getByText("Cafe\u0301").tagName).toBe("MARK"));
+  });
 });

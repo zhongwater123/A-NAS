@@ -52,10 +52,22 @@ func han(r rune) bool {
 }
 
 // word reports the other characters a term may hold: letters and digits.
-// Everything else separates terms, as it does for unicode61.
+// Everything else separates terms, as it does for unicode61, which follows
+// Unicode 6.1: the letters added to the New Tai Lue and Vedic blocks since
+// are separators to it, and a term that held one would leave an empty or
+// stray term in the query. The files package checks every letter and digit
+// against the tokenizer itself.
 func word(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r)
+	return (unicode.IsLetter(r) || unicode.IsDigit(r)) && !unicode.Is(newerThanUnicode61, r)
 }
+
+// newerThanUnicode61 are the letters and digits Go knows and unicode61
+// splits on.
+var newerThanUnicode61 = &unicode.RangeTable{R16: []unicode.Range16{
+	{Lo: 0x19b0, Hi: 0x19c0, Stride: 1},
+	{Lo: 0x19c8, Hi: 0x19c9, Stride: 1},
+	{Lo: 0x1cf2, Hi: 0x1cf3, Stride: 1},
+}}
 
 // run is a maximal stretch of ideographs or of other letters and digits.
 type run struct {

@@ -113,26 +113,32 @@ function place(match: FileSearchMatch, spaceName: (spaceID: string) => string): 
   return [spaceName(match.spaceId), ...match.folders.map((folder) => folder.name)].join(" / ");
 }
 
-// fold matches text as the server does: compatibility forms (full-width
-// letters among them) and case are folded.
-const fold = (text: string) => text.normalize("NFKC").toLocaleLowerCase("zh-CN");
+const graphemes = new Intl.Segmenter("zh-CN", { granularity: "grapheme" });
 
-// highlight marks the first occurrence of each word of the query in the
-// name, compared as the server compares them. Each character of the name is
-// folded on its own, so a mark maps back to the characters it came from.
-function highlight(name: string, query: string): ReactNode {
-  const characters = Array.from(name);
+// fold matches text as the server does: compatibility forms (full-width
+// letters among them) and case are folded. It folds one grapheme at a time,
+// so a letter and its combining marks (names from macOS are decomposed)
+// compose, a mark maps back to what it came from, and a final sigma folds
+// as any other.
+function fold(text: string): { folded: string; pieces: string[]; from: number[] } {
+  const pieces = Array.from(graphemes.segment(text), (segment) => segment.segment);
   let folded = "";
   const from: number[] = [];
-  characters.forEach((character, index) => {
-    for (const unit of fold(character)) {
-      folded += unit;
-      for (let i = 0; i < unit.length; i++) from.push(index);
-    }
+  pieces.forEach((piece, index) => {
+    const unit = piece.normalize("NFKC").toLocaleLowerCase("zh-CN");
+    folded += unit;
+    for (let i = 0; i < unit.length; i++) from.push(index);
   });
-  from.push(characters.length);
+  from.push(pieces.length);
+  return { folded, pieces, from };
+}
+
+// highlight marks the first occurrence of each word of the query in the
+// name, compared as the server compares them.
+function highlight(name: string, query: string): ReactNode {
+  const { folded, pieces: characters, from } = fold(name);
   const marks: [number, number][] = [];
-  for (const word of fold(query).split(/\s+/)) {
+  for (const word of fold(query).folded.split(/\s+/)) {
     const at = word ? folded.indexOf(word) : -1;
     if (at < 0) continue;
     const start = from[at];
