@@ -410,10 +410,20 @@ class PlanEvalTest(unittest.TestCase):
             # The version is asked three times before it is said to be nothing: a command line busy with an update
             # of itself, or a machine busy with other work, does not stop a run.
             said = [mock.Mock(stdout=""), mock.Mock(stdout=""), mock.Mock(stdout="2.1.319 (Claude Code)\n")]
-            with mock.patch.object(self.eval.subprocess, "run", side_effect=said) as asked:
+            with mock.patch.object(self.eval.subprocess, "run", side_effect=said) as asked, \
+                    mock.patch.object(self.eval.time, "sleep") as waited:
                 self.assertEqual((self.eval.version("claude"), asked.call_count), ("2.1.319 (Claude Code)", 3))
-            with mock.patch.object(self.eval.subprocess, "run", side_effect=OSError("busy")) as asked:
+            # Some seconds apart: a command line replacing itself fails at once, three times in a moment.
+            self.assertEqual([call.args[0] for call in waited.call_args_list], [0.0, *self.eval.VERSION_WAITS])
+            self.assertTrue(all(wait >= 5 for wait in self.eval.VERSION_WAITS))
+            with mock.patch.object(self.eval.subprocess, "run", side_effect=OSError("busy")) as asked, \
+                    mock.patch.object(self.eval.time, "sleep"):
                 self.assertEqual((self.eval.version("claude"), asked.call_count), ("", 3))
+            # Said at the first try, it is not waited for.
+            with mock.patch.object(self.eval.subprocess, "run", return_value=mock.Mock(stdout="2.1.319\n")), \
+                    mock.patch.object(self.eval.time, "sleep") as waited:
+                self.assertEqual(self.eval.version("claude"), "2.1.319")
+            self.assertEqual([call.args[0] for call in waited.call_args_list], [0.0])
 
     def test_a_case_no_brief_can_be_built_from_stops_the_run_before_a_round_is_paid_for(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -594,6 +604,41 @@ class PlanEvalTest(unittest.TestCase):
             with play("") as again, contextlib.redirect_stderr(io.StringIO()):
                 self.eval.rounds(out, plan, retry_errors=True)
             again.assert_not_called()
+            # Killed (not stopped from the keyboard, which sets aside what it stopped) once a round played again had
+            # all its files written, between the old round's move out and the new one's move in: the next run moves
+            # the new one in, as it may have been paid for, and sets the old one aside.
+            name = "tiny-staged-1"
+            os.replace(out / "runs" / name, out / "playing" / f"{name}.replaced")
+            (out / "playing" / name).mkdir()
+            (out / "playing" / name / "run.json").write_text(json.dumps({"error": "", "case": "tiny", "completed": True, "paid": True}), encoding="utf-8")
+            before = len(discarded())
+            with play("") as again, contextlib.redirect_stderr(io.StringIO()):
+                self.eval.rounds(out, plan)
+            again.assert_not_called()
+            self.assertEqual(([one.get("paid") for one in self.eval.kept(out)], list((out / "playing").iterdir()), len(discarded())),
+                             ([True], [], before + 1))
+            # One whose run.json was not written whole is half a round: set aside and played again.
+            os.replace(out / "runs" / name, out / "playing" / name)
+            (out / "playing" / name / "run.json").write_text("{", encoding="utf-8")
+            with play("") as again, contextlib.redirect_stderr(io.StringIO()):
+                self.eval.rounds(out, plan)
+            self.assertEqual((again.call_count, [one["error"] for one in self.eval.kept(out)], len(discarded())), (1, [""], before + 2))
+            # The round in runs/, one that cannot set aside the round it replaced says so and goes on: the old one
+            # waits in playing/ for the next run.
+            set_aside = self.eval.set_aside
+
+            def stuck(where, left):
+                if left.name.endswith(".replaced") and left.exists():
+                    raise OSError("no room")
+                return set_aside(where, left)
+
+            (out / "runs" / name / "run.json").write_text(json.dumps({"error": "old"}), encoding="utf-8")
+            with play("") as again, mock.patch.object(self.eval, "set_aside", side_effect=stuck), \
+                    contextlib.redirect_stderr(io.StringIO()) as said:
+                self.eval.rounds(out, plan, retry_errors=True)
+            self.assertEqual(([one["error"] for one in self.eval.kept(out)], [path.name for path in (out / "playing").iterdir()]),
+                             ([""], [f"{name}.replaced"]))
+            self.assertIn("the round it replaced is still in", said.getvalue())
 
     def test_the_model_reads_for_a_planning_tool_only_what_the_server_handed_over(self):
         server = self.eval.server
@@ -654,6 +699,23 @@ class PlanEvalTest(unittest.TestCase):
         made_up = stream(*whole, ("videocut_make_film", "No such tool available"), flagged=(3,))
         self.assertEqual((changed(made_up), self.eval.cli_errors(handed, made_up, tools)), (False, 0))
         self.assertEqual(self.eval.cli_errors(handed, made_up, [*tools, server.PREFIX + "videocut_make_film"]), 1)
+        # Every result the server handed over is read, as often as it was handed over: one it answered and the model
+        # read the command line's error for in its place (a call it gave up waiting on, or a brief over its limit it
+        # refused rather than cut) leaves the stand-in ahead of what the model saw.
+        exact = handed[:2] + handed[3:4]
+        self.assertFalse(self.eval.unread(exact, stream(*whole), tools))
+        self.assertTrue(self.eval.unread(handed, stream(*whole), tools))
+        over_limit = "MCP tool response (31000 tokens) exceeds maximum allowed tokens (25000)"
+        refused_whole = stream(*whole[:2], ("videocut_shots_brief", over_limit), flagged=(2,))
+        self.assertEqual((changed(refused_whole), self.eval.cli_errors(exact, refused_whole, tools),
+                          self.eval.unread(exact, refused_whole, tools)), (False, 1, True))
+        timed_out = stream(whole[0], ("videocut_submit_outline", "MCP error -32001: Request timed out"), flagged=(1,))
+        self.assertTrue(self.eval.unread(handed[:2], timed_out, tools))
+        # Handed over twice and read once is one unread; a tool the round does not have is not looked at.
+        twice = stream(*whole[:2], ("videocut_shots_brief", gave_up), whole[2])
+        self.assertTrue(self.eval.unread(handed, twice, tools))
+        self.assertFalse(self.eval.unread(handed[:1], stream(whole[0]), tools))
+        self.assertFalse(self.eval.unread(handed, stream(), [server.PREFIX + "videocut_make_film"]))
         # A text in an event may hold a character that ends a line anywhere but in JSON: the event is still one line.
         for mark in ("\u2028", "\u2029", "\x85"):
             line = json.dumps(stream(("videocut_shots_brief", "镜" + mark + "头"), flagged=(0,))[1], ensure_ascii=False)
@@ -681,8 +743,28 @@ class PlanEvalTest(unittest.TestCase):
                 self.eval.main(["report", "--out", str(out)])
             # Only what plays rounds takes the lock's module, which only POSIX systems have: dry and report run
             # without it.
-            module = ast.parse(Path(self.eval.__file__).read_text(encoding="utf-8"))
-            self.assertNotIn("fcntl", [alias.name for node in module.body if isinstance(node, ast.Import) for alias in node.names])
+            def top(nodes):
+                for node in nodes:
+                    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        yield node
+                        yield from top(ast.iter_child_nodes(node))
+
+            imported = [*(alias.name for node in top(ast.parse(Path(self.eval.__file__).read_text(encoding="utf-8")).body)
+                          if isinstance(node, ast.Import) for alias in node.names),
+                        *(node.module for node in top(ast.parse(Path(self.eval.__file__).read_text(encoding="utf-8")).body)
+                          if isinstance(node, ast.ImportFrom))]
+            self.assertIn("json", imported)
+            self.assertFalse([name for name in imported if name and name.split(".")[0] == "fcntl"])
+            # Where there is no such module, run and resume say so before they write anything.
+            found = importlib.util.find_spec
+            for verb in (["run", "--cases", str(Path(folder) / "none.json")], ["resume"]):
+                gone = Path(folder) / f"not posix {verb[0]}"
+                with self.subTest(verb[0]), mock.patch.object(self.eval.importlib.util, "find_spec",
+                                                               side_effect=lambda name: None if name == "fcntl" else found(name)), \
+                        contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+                    self.eval.main([*verb, "--out", str(gone)])
+                self.assertIn("only POSIX systems do", said.getvalue())
+                self.assertFalse(gone.exists())
             # A folder with no round has nothing to report.
             with contextlib.redirect_stderr(io.StringIO()) as said:
                 self.assertEqual(self.eval.main(["report", "--out", str(Path(folder) / "empty")]), 1)
@@ -1149,7 +1231,10 @@ class PlanEvalTest(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in (Path(folder) / "whole").iterdir()),
                              ["answers.json", "briefs.json", "handed.jsonl", "mcp.json", "prompt.txt", "run.json", "transcript.jsonl"])
             # The briefs are kept as the model read them, so a number thought of later is counted from them.
-            self.assertEqual(json.loads((Path(folder) / "whole" / "briefs.json").read_text(encoding="utf-8")).keys(), {"outline"})
+            briefs = json.loads((Path(folder) / "whole" / "briefs.json").read_text(encoding="utf-8"))
+            self.assertEqual(briefs.keys(), {"outline"})
+            # As the stand-in answered the call: a staged variant's rules with the data and the schema.
+            self.assertEqual(briefs["outline"].keys(), {"data", "schema", "rules"})
 
     def test_a_result_reaches_the_model_as_hermes_hands_it_on(self):
         from eval import videocut_plan_server as server
