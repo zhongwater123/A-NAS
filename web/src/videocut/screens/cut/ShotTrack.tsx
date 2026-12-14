@@ -53,7 +53,8 @@ const fractionIn = (shot: Shot, t: number, last: boolean): number | null =>
 // band is drawn without them.
 export function ShotTrack({ workId }: { workId: string }) {
   const store = useCutStore();
-  const timeline = useTimeline(workId, false).data;
+  const timelineQuery = useTimeline(workId, false);
+  const timeline = timelineQuery.data;
   const song = useSongStructure(workId).data;
   const beats = song?.beats;
   const activePart = useCut((state) => state.activePart);
@@ -85,7 +86,9 @@ export function ShotTrack({ workId }: { workId: string }) {
     if (exporting) dragEnd.current?.();
   }, [exporting]);
   const part = timeline?.parts.find((p) => p.index === activePart) ?? timeline?.parts[0];
-  if (!timeline || !part) return null;
+  // Held only while the timeline is on its way: failed, or with no parts,
+  // there is nothing to wait for (#1100 review).
+  if (!timeline || !part) return timelineQuery.isPending ? <ShotTrackPlaceholder /> : null;
   const shots = timeline.shots.filter((shot) => shot.part === part.index);
   const lastSlot = timeline.shots.at(-1)?.slot;
 
@@ -143,17 +146,25 @@ export function ShotTrack({ workId }: { workId: string }) {
     <section className={styles.shotTrack} aria-label={messages.shotTrack} data-exporting={exporting}>
       <div className={styles.tools}>
         <span className={styles.partName}>{partName(part, timeline.parts)}</span>
-        <span>{`${clock(part.start)}–${clock(part.end)}`}</span>
+        <span className={styles.range}>{`${clock(part.start)}–${clock(part.end)}`}</span>
         <span>{messages.shotCount(shots.length)}</span>
         {/* M6-3's: the parts' names where their blocks give way, and its hint (#847). */}
         <PartChips workId={workId} />
         <DragPartsHint />
       </div>
-      {part.summary && (
-        <p className={styles.summary} aria-label={messages.partSummary}>
-          {part.summary}
-        </p>
-      )}
+      <span className={styles.label} aria-hidden>
+        {messages.shots}
+      </span>
+      {/* One line, kept when a part has none, so turning parts moves nothing;
+          a longer sentence ends in … and shows whole on hover. */}
+      <p
+        className={styles.summary}
+        aria-label={part.summary ? messages.partSummary : undefined}
+        aria-hidden={!part.summary || undefined}
+        title={part.summary || undefined}
+      >
+        {part.summary}
+      </p>
       <div ref={row} className={styles.cards} onPointerDown={press}>
         {shots.map((shot) => (
           <div
@@ -272,6 +283,43 @@ export function ShotTrack({ workId }: { workId: string }) {
             <Playhead shot={shot} last={shot.slot === lastSlot} />
           </div>
         ))}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * ShotTrackPlaceholder holds the shot track's room until the timeline comes:
+ * its tool row, the summary's line and a row of cards as high as the real
+ * ones, so the player above does not shrink when they come (it fits the frame
+ * to the room the tracks leave; the jump on entering a made film). While the
+ * film is made (making, the work's id), the same room says the cards come once it is made,
+ * and the tool row has the song's parts where the blocks give way, so the
+ * player does not move when the film comes either (the prototype's
+ * .is-wait .empty-hint).
+ */
+export function ShotTrackPlaceholder({ making }: { making?: string }) {
+  return (
+    <section className={styles.shotTrack} aria-label={messages.shotTrack} aria-busy={!making || undefined}>
+      {/* A no-break space, a line of the row's text: a flex row drops a
+          plain space, and would be 0 high in a wide window (#1100 review). */}
+      <div className={styles.tools}>
+        <span aria-hidden>{"\u00a0"}</span>
+        {making && <PartChips workId={making} making />}
+      </div>
+      <span className={styles.label} aria-hidden>
+        {messages.shots}
+      </span>
+      <p className={styles.summary} aria-hidden />
+      <div className={styles.cards}>
+        <div className={styles.column}>
+          <div />
+          {making ? (
+            <p className={styles.hint}>{messages.shotsAfterGenerating}</p>
+          ) : (
+            <div className={styles.cardPlaceholder} />
+          )}
+        </div>
       </div>
     </section>
   );

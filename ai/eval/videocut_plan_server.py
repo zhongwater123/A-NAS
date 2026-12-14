@@ -11,7 +11,7 @@ only text, which the command line passes on as it is.
 Run with a Python that has the pinned MCP SDK: python videocut_plan_server.py <socket> <notes>. The functions that
 make the string need the standard library alone, and the evaluation measures with them what the model reads. Each
 result handed to the command line is noted in the file <notes>, so that the evaluation can tell whether the model
-read it as it was handed over.
+read it as it was handed over, and so is each call the server could not answer.
 """
 
 import contextlib
@@ -63,11 +63,22 @@ def mark(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def hand(notes: str, tool: str, text: str) -> str:
-    """Note a result as it is handed to the command line: the tool as the model names it, and the text's print."""
+def note(notes: str, tool: str, **said):
+    """Add a line to the notes on a call of a tool, named as the model names it."""
     with open(notes, "a", encoding="utf-8") as kept:
-        kept.write(json.dumps({"tool": PREFIX + tool, "print": mark(text), "chars": len(text)}) + "\n")
+        kept.write(json.dumps({"tool": PREFIX + tool, **said}, ensure_ascii=False) + "\n")
+
+
+def hand(notes: str, tool: str, text: str) -> str:
+    """Note a result as it is handed to the command line: the text's print."""
+    note(notes, tool, print=mark(text), chars=len(text))
     return text
+
+
+def fail(notes: str, tool: str, error: Exception):
+    """Note that the server could not answer a call: the MCP SDK says it to the model as an error the evaluation
+    cannot tell from the command line's own, so the round is not counted."""
+    note(notes, tool, error=f"{type(error).__name__}: {error}")
 
 
 def main():
@@ -81,9 +92,13 @@ def main():
     call = product.call
 
     def as_hermes(tool, arguments):
-        result = call(tool, arguments)
-        text = "\n".join(block.text for block in result.content)
-        handed = hand(sys.argv[2], tool, shown(tool, text, result.structured_content))
+        try:
+            result = call(tool, arguments)
+            text = "\n".join(block.text for block in result.content)
+            handed = hand(sys.argv[2], tool, shown(tool, text, result.structured_content))
+        except Exception as error:
+            fail(sys.argv[2], tool, error)
+            raise
         return CallToolResult(content=[TextContent(type="text", text=handed)], is_error=False)
 
     # The server's handler looks the function up when a tool is called.

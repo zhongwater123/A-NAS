@@ -2,10 +2,14 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { http as anyRequest, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
+import { setSession } from "../../api/client";
+import { session } from "../../test/fixtures";
 import { server } from "../../test/server";
 import type { AssistantReply, Edit, PageEvent, Project } from "../api/client";
 import { VenusFake } from "../mocks/fake";
 import {
+  exportEnded,
+  exportStarted,
   HEARTBEAT_EVERY,
   KEEP_AT_MOST,
   LEAVING_BUDGET,
@@ -13,6 +17,7 @@ import {
   SEND_AT,
   SEND_WITHIN,
   trackPick,
+  trackProjectEvent,
   trackSearch,
   trackShot,
   useTracking,
@@ -362,5 +367,60 @@ describe("what is kept", () => {
     trackShot("not-open", edit(1));
     await wait(SEND_WITHIN);
     expect(sent).toHaveLength(0);
+  });
+
+  it("keeps one export.done for a film 导出 answered with, though new to the page (#1088 review)", async () => {
+    made += 1;
+    const work: Project = { ...base, id: `work-${made}`, state: "ready", film: undefined };
+    const view = renderHook(({ at }: { at: Project }) => useTracking(at), { initialProps: { at: work } });
+    // Made on another device since the page read the work: 导出 answers it.
+    const film = { duration: 8, exportedAt: "2026-12-11T10:00:00Z", size: 1000 };
+    exportStarted(work.id, { reused: true });
+    exportEnded(work.id, "export.done", { bytes: film.size, reused: true }, film.exportedAt);
+    view.rerender({ at: { ...work, state: "exported", film } });
+    await wait(SEND_WITHIN);
+    await sending(1);
+    const events = sent.flatMap((batch) => batch.events);
+    const start = events.filter((event) => event.name === "export.start");
+    expect(start.map((event) => event.data)).toEqual([{ reused: true }]);
+    const done = events.filter((event) => event.name === "export.done");
+    expect(done.map((event) => event.data)).toEqual([expect.objectContaining({ bytes: film.size, reused: true })]);
+  });
+});
+
+describe("sending draft import events", () => {
+  const event = (): PageEvent => ({ name: "import.start", at: new Date().toISOString(), data: { files: 1 } });
+
+  it("drains batches left over after a successful retry pass", async () => {
+    const id = "import:queue";
+    status = 429;
+    for (let i = 1; i <= 4; i++) {
+      trackProjectEvent(id, event());
+      await wait(SEND_WITHIN);
+      await sending(i);
+    }
+    status = 204;
+    await wait(HEARTBEAT_EVERY);
+    await sending(7);
+    expect(sent).toHaveLength(7);
+    await wait(HEARTBEAT_EVERY);
+    await sending(8);
+    expect(sent[7].key).toBe(sent[3].key);
+  });
+
+  it("drops a retried batch after the originating session changes", async () => {
+    setSession(session({}, { csrfToken: "draft-before" }));
+    try {
+      status = 429;
+      trackProjectEvent("import:session", event());
+      await wait(SEND_WITHIN);
+      await sending(1);
+      setSession(session({}, { csrfToken: "draft-after" }));
+      status = 204;
+      await wait(HEARTBEAT_EVERY);
+      expect(sent).toHaveLength(1);
+    } finally {
+      setSession();
+    }
   });
 });

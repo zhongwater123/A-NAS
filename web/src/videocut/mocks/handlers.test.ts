@@ -638,6 +638,17 @@ describe("VenusFake for the film page", () => {
     expect(fake.failExport(id, "render_failed").exportFailure?.retries).toBe(0);
   });
 
+  it("keeps the key of an export answered unchanged: made again after an edit, it renders nothing (#1088 review)", () => {
+    const { fake, id } = madeOne("s8");
+    fake.export(id, "e1");
+    fake.step(id);
+    expect(fake.step(id).state).toBe("exported");
+    expect(fake.export(id, "e2").state).toBe("exported");
+    fake.edit(id, fake.timeline(id).revision, { kind: "remove", slot: 1 });
+    expect(fake.export(id, "e2").state).toBe("ready");
+    expect(fake.export(id, "e3").state).toBe("exporting");
+  });
+
   it("exports one project at a time: the next waits queued at 0, and starts once the first is done", () => {
     const fake = new VenusFake({ advanceOnRead: false });
     const first = fake.made("q1", [file("q1.mp4")]).id;
@@ -852,25 +863,25 @@ describe("VenusFake for the start and prepare pages", () => {
       expect(fake.generate(project.id, "g").state).toBe("uploading");
     });
 
-    it("interrupts an uploading project two minutes without one, counting generate, resume and assets as one", () => {
+    it("interrupts an uploading project after its own deadline, counting generate, resume and assets as a report", () => {
       const fake = stepped();
       const { project } = fake.create("k", [file("a.mp4"), file("b.mp4")]);
       const [a, b] = project.files;
       // Pending with every file read needs none; generating is the first.
       fake.elapse(600);
       fake.generate(project.id, "g");
-      fake.elapse(119);
+      fake.elapse(74);
       expect(project.state).toBe("uploading");
       fake.addVideo(project.id, "a1", "photo:a", a.id);
-      fake.elapse(119);
+      fake.elapse(74);
       expect(project.state).toBe("uploading");
       fake.elapse(1);
       expect(project.state).toBe("upload_interrupted");
       fake.resume(project.id);
-      fake.elapse(119);
+      fake.elapse(74);
       expect(project.state).toBe("uploading");
       fake.heartbeat(project.id);
-      fake.elapse(119);
+      fake.elapse(74);
       expect(project.state).toBe("uploading");
       fake.addVideo(project.id, "a2", "photo:b", b.id);
       fake.step(project.id);

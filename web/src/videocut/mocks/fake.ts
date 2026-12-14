@@ -24,10 +24,12 @@ import type {
   VideoCutProjectList,
   VideoCutProjectSong,
   VideoCutProjectSummary,
+  VideoCutResumeFiles,
   VideoCutShot,
   VideoCutSongStructure,
   VideoCutTimeline,
 } from "../../api.generated";
+import { draftCoverFile } from "../lib/cover";
 import { daysName } from "../lib/days";
 import { isUnsent } from "../lib/pages";
 
@@ -54,6 +56,7 @@ const MAX_PROJECTS = 999;
 const CANDIDATES = 6;
 // Two minutes without a 报到 (docs/specs/venus.md#网页报到).
 const REPORT_MS = 2 * 60 * 1000;
+const UPLOAD_REPORT_MS = 75 * 1000;
 
 export const catalog: VideoCutCatalog = {
   songs: [
@@ -179,6 +182,7 @@ interface Step {
 }
 
 interface Stored {
+  uploadAttempt?: number;
   project: VideoCutProject;
   requestKeys: Map<string, string>;
   timeline?: VideoCutTimeline;
@@ -186,6 +190,7 @@ interface Stored {
   undo?: Step;
   redo?: Step;
   assets: VideoCutProjectAsset[];
+  thumbnails?: Map<string, ArrayBuffer>;
   // What a pending proxy becomes, by video, and after how many more reads
   // of the video list; one not here stays pending.
   proxyTurns?: Map<string, ProxyTurn>;
@@ -244,6 +249,10 @@ export interface ProxyTurn {
 
 export class VenusFake {
   private readonly stored = new Map<string, Stored>();
+  private readonly importDrafts = new Map<
+    string,
+    { projectId?: string; events?: VideoCutEvent[]; eventBatches?: Set<string> }
+  >();
   private clock = Date.parse("2026-12-01T09:00:00Z");
   private ids = 0;
   // The member deleted the sample: it is every member's, so it only leaves their list.
@@ -337,9 +346,8 @@ export class VenusFake {
     if (this.options.advanceOnRead) for (const stored of this.stored.values()) this.advance(stored);
     const own = [...this.stored.values()]
       .filter((s) => !s.project.sample)
-      .map((s) => s.project)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const sample = this.sampleHidden ? undefined : this.stored.get(SAMPLE_ID)?.project;
+      .sort((a, b) => b.project.updatedAt.localeCompare(a.project.updatedAt));
+    const sample = this.sampleHidden ? undefined : this.stored.get(SAMPLE_ID);
     return { items: [...own, ...(sample ? [sample] : [])].map(summaryOf) };
   }
 
@@ -366,6 +374,21 @@ export class VenusFake {
       throw new FakeError(409, "conflict");
     }
     return undefined;
+  }
+
+  // admission is the request record of an upload admitted as its current
+  // attempt, as the server keeps it.
+  private admission(stored: Stored, prefix: string) {
+    return `${prefix}${stored.uploadAttempt ?? 0}`;
+  }
+
+  // replayed is whether requestKey already admitted this request on stored;
+  // one that admitted an earlier attempt is refused (409).
+  private replayed(stored: Stored, requestKey: string, prefix: string) {
+    const made = stored.requestKeys.get(requestKey);
+    if (!made?.startsWith(prefix)) return false;
+    if (made !== this.admission(stored, prefix)) throw new FakeError(409, "project_state");
+    return true;
   }
 
   private inState(stored: Stored, ...states: VideoCutProject["state"][]) {
@@ -494,6 +517,7 @@ export class VenusFake {
   // startMaking is where every selected file has arrived and been analysed:
   // the film is arranged now, or once the project generating ends.
   private startMaking(stored: Stored) {
+    delete stored.project.uploadAttempt;
     const { project } = stored;
     const progress = project.progress;
     progress.uploaded = progress.files;
@@ -518,13 +542,12 @@ export class VenusFake {
     this.sweep();
   }
 
-  // sweep: two minutes without a 报到, an importing project is dropped, a
-  // pending one loses the files not read yet, and an uploading one is
-  // interrupted.
+  // Local reading expires after two minutes. An upload expires earlier.
   sweep() {
     for (const [id, stored] of this.stored) {
-      if (this.clock - stored.reportedAt < REPORT_MS) continue;
       const project = stored.project;
+      const timeout = project.state === "uploading" ? UPLOAD_REPORT_MS : REPORT_MS;
+      if (this.clock - stored.reportedAt < timeout) continue;
       switch (project.state) {
         case "importing":
           this.stored.delete(id);
@@ -549,10 +572,15 @@ export class VenusFake {
 
   // --- The start and prepare pages
 
-  create(requestKey: string, files: VideoCutLocalFile[]): { project: VideoCutProject; created: boolean } {
-    const request = createRequest(files);
+  create(
+    requestKey: string,
+    files: VideoCutLocalFile[],
+    importDraftId?: string,
+  ): { project: VideoCutProject; created: boolean } {
+    const request = JSON.stringify([createRequest(files), importDraftId]);
     const made = this.taken(requestKey, request);
     if (made) return { project: made.project, created: false };
+    if (importDraftId && this.importDrafts.get(importDraftId)?.projectId) throw new FakeError(409, "conflict");
     const own = [...this.stored.values()].filter((stored) => !stored.project.sample).length;
     if (own >= MAX_PROJECTS) throw new FakeError(422, "too_many_projects");
     const at = this.now();
@@ -584,6 +612,12 @@ export class VenusFake {
     };
     this.putFiles(stored, files);
     this.stored.set(project.id, stored);
+    if (importDraftId) {
+      const draft = this.importDrafts.get(importDraftId);
+      stored.events = draft?.events;
+      stored.eventBatches = draft?.eventBatches;
+      this.importDrafts.set(importDraftId, { projectId: project.id });
+    }
     return { project, created: true };
   }
 
@@ -611,6 +645,7 @@ export class VenusFake {
       if (known) {
         // Told again before it is read, as 继续选择 may: what was read stays.
         if (known.read && !read) continue;
+        if (known.missingOnResume && read) Object.assign(known, { missingOnResume: undefined, selected: !readFailed });
         Object.assign(known, local, { read, readFailed });
         if (readFailed) Object.assign(known, { selected: false, starred: false });
         continue;
@@ -631,7 +666,7 @@ export class VenusFake {
     project.fileCount = next.length;
     project.filesRead = next.filter((file) => file.read).length;
     if (project.state === "importing" && isRead(next)) project.state = "pending";
-    this.followSelection(project);
+    if (project.state === "importing" || project.state === "pending") this.followSelection(project);
   }
 
   // followSelection works out again what the selected files decide while
@@ -672,6 +707,22 @@ export class VenusFake {
     project.settings.aspect = portrait > landscape ? "9:16" : "16:9";
   }
 
+  putThumbnail(id: string, fileId: string, jpeg: ArrayBuffer) {
+    const stored = this.writable(id);
+    const file = stored.project.files.find((item) => item.id === fileId && item.read && !item.readFailed);
+    if (!file) throw new FakeError(404, "not_found");
+    const thumbnails = (stored.thumbnails ??= new Map());
+    if (!thumbnails.has(fileId)) thumbnails.set(fileId, jpeg);
+    file.hasThumbnail = true;
+  }
+
+  thumbnail(id: string, fileId: string): ArrayBuffer {
+    const stored = this.find(id);
+    const jpeg = stored.project.files.some((file) => file.id === fileId) && stored.thumbnails?.get(fileId);
+    if (!jpeg) throw new FakeError(404, "not_found");
+    return jpeg;
+  }
+
   // removeFile is 跳过; taking out the last file deletes the project, and
   // it answers undefined then.
   removeFile(id: string, fileId: string): VideoCutProject | undefined {
@@ -683,6 +734,7 @@ export class VenusFake {
       this.stored.delete(id);
       return undefined;
     }
+    stored.thumbnails?.delete(fileId);
     stored.project.files = files;
     stored.project.fileCount = files.length;
     stored.project.filesRead = files.filter((file) => file.read).length;
@@ -700,7 +752,8 @@ export class VenusFake {
       const file = next.find((f) => f.id === change.fileId);
       if (!file) throw new FakeError(404, "not_found");
       // A file the browser could not read is never chosen.
-      if (file.readFailed && (change.selected || change.starred)) throw new FakeError(400, "validation_failed");
+      if ((file.readFailed || file.missingOnResume) && (change.selected || change.starred))
+        throw new FakeError(400, "validation_failed");
       if (change.starred && change.selected === false) throw new FakeError(400, "validation_failed");
       if (change.selected !== undefined) file.selected = change.selected;
       if (change.starred !== undefined) file.starred = change.starred;
@@ -828,14 +881,31 @@ export class VenusFake {
     };
   }
 
-  heartbeat(id: string) {
-    this.report(this.find(id));
+  heartbeat(id: string, attempt?: number, leaving = false) {
+    this.sweep();
+    const stored = this.find(id);
+    if (attempt !== undefined && (stored.project.state !== "uploading" || stored.uploadAttempt !== attempt)) {
+      if (!leaving) throw new FakeError(409, "upload_inactive");
+      return;
+    }
+    if (leaving) {
+      this.interrupt(id);
+      return;
+    }
+    this.report(stored);
+  }
+
+  private beginUpload(stored: Stored) {
+    stored.uploadAttempt = (stored.uploadAttempt ?? 0) + 1;
+    stored.project.uploadAttempt = stored.uploadAttempt;
+    stored.project.state = "uploading";
   }
 
   generate(id: string, requestKey: string): VideoCutProject {
     const stored = this.writable(id);
-    const request = `generate:${id}`;
-    if (this.taken(requestKey, request)) return stored.project;
+    const prefix = `generate:${id}:`;
+    if (this.replayed(stored, requestKey, prefix)) return stored.project;
+    this.taken(requestKey, prefix);
     this.inState(stored, "pending");
     // Files added while pending: generating waits until they are read.
     if (!isRead(stored.project.files)) throw new FakeError(409, "files_unread");
@@ -843,9 +913,10 @@ export class VenusFake {
     if (chosen === 0) throw new FakeError(422, "nothing_selected");
     if (stored.project.settings.song?.status === "unusable") throw new FakeError(422, "song_unusable");
     if (this.hasUploadsLeft(stored.project) && this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
-    stored.requestKeys.set(requestKey, request);
     stored.recovering = false;
-    stored.project.state = "uploading";
+    if (this.hasUploadsLeft(stored.project)) this.beginUpload(stored);
+    else stored.project.state = "uploading";
+    stored.requestKeys.set(requestKey, this.admission(stored, prefix));
     const received = stored.project.files.filter((file) => file.selected && file.upload === "done");
     const skipped = received.filter((file) => file.analysis === "skipped").length;
     const analysed = received.filter((file) => file.analysis === "done").length + skipped;
@@ -867,18 +938,59 @@ export class VenusFake {
   // resume is the only way back from upload_interrupted. Files given to the
   // project while interrupted were kept: with every selected one there, it
   // goes straight on.
-  resume(id: string): VideoCutProject {
+  resume(id: string, requestKey?: string, uploadAttempt?: number, selection?: VideoCutResumeFiles): VideoCutProject {
     const stored = this.writable(id);
+    const prefix = `resume:${id}:${JSON.stringify({ uploadAttempt, selection })}:`;
+    if (requestKey) {
+      if (this.replayed(stored, requestKey, prefix)) return stored.project;
+      this.taken(requestKey, this.admission(stored, prefix));
+    }
     this.inState(stored, "upload_interrupted");
-    if (this.hasUploadsLeft(stored.project)) {
-      if (this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
-      stored.project.state = "uploading";
+    if (uploadAttempt !== undefined && uploadAttempt !== (stored.uploadAttempt ?? 0))
+      throw new FakeError(409, "project_state");
+    const next = selection ? this.reconcileResume(stored, selection) : stored.project;
+    const needsUpload = this.hasUploadsLeft(next);
+    if (needsUpload && this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
+    Object.assign(stored.project, next);
+    if (needsUpload) {
+      this.beginUpload(stored);
     } else {
       this.startMaking(stored);
     }
+    if (requestKey) stored.requestKeys.set(requestKey, this.admission(stored, prefix));
     this.report(stored);
     this.touch(stored);
     return stored.project;
+  }
+
+  private reconcileResume(stored: Stored, selection: VideoCutResumeFiles): VideoCutProject {
+    if (selection.uploadAttempt === undefined || selection.uploadAttempt === null)
+      throw new FakeError(400, "validation_failed");
+    if (selection.uploadAttempt !== (stored.uploadAttempt ?? 0)) throw new FakeError(409, "project_state");
+    const { availableFileIds, missingFileIds, additionalFiles = [] } = selection;
+    if (!Array.isArray(availableFileIds) || !Array.isArray(missingFileIds)) throw new FakeError(400, "invalid_request");
+    const ids = [...availableFileIds, ...missingFileIds];
+    if (new Set(ids).size !== ids.length || ids.length > MAX_FILES) throw new FakeError(400, "validation_failed");
+    const next = { ...stored.project, files: stored.project.files.map((file) => ({ ...file })) };
+    const accounted = new Set(ids);
+    const missing = new Set(missingFileIds);
+    for (const file of next.files.filter((file) => file.selected && !file.readFailed)) {
+      const reported = accounted.delete(file.id);
+      if (file.upload === "done") continue;
+      if (!reported) throw new FakeError(409, "project_state");
+      if (missing.has(file.id)) Object.assign(file, { selected: false, starred: false, missingOnResume: true });
+    }
+    if (accounted.size) throw new FakeError(409, "project_state");
+    if (!next.files.some((file) => file.selected)) throw new FakeError(422, "nothing_selected");
+    if (
+      additionalFiles.some(
+        (local) => !local.read || local.readFailed || next.files.some((file) => sameFile(file, local)),
+      )
+    )
+      throw new FakeError(400, "validation_failed");
+    this.putFiles({ ...stored, project: next }, additionalFiles);
+    next.progress = { ...next.progress, files: next.files.filter((file) => file.selected).length };
+    return next;
   }
 
   // fail makes a project fail at a step, as the server would; cause says
@@ -1340,7 +1452,17 @@ export class VenusFake {
 
   // reportEvents keeps the page's events (PRD 3.6); the same batch again keeps nothing more.
   reportEvents(id: string, requestKey: string, events: VideoCutEvent[]) {
-    const stored = this.find(id);
+    let stored: Pick<Stored, "events" | "eventBatches">;
+    if (id.startsWith("import:")) {
+      if (events.some(({ name }) => name !== "import.start" && name !== "import.done")) {
+        throw new FakeError(400, "validation_failed");
+      }
+      const draft = this.importDrafts.get(id) ?? {};
+      this.importDrafts.set(id, draft);
+      stored = draft.projectId ? this.find(draft.projectId) : draft;
+    } else {
+      stored = this.find(id);
+    }
     stored.eventBatches ??= new Set();
     if (stored.eventBatches.has(requestKey)) return;
     stored.eventBatches.add(requestKey);
@@ -1439,7 +1561,12 @@ export class VenusFake {
     const request = `export:${id}`;
     if (this.taken(requestKey, request)) return stored.project;
     this.inState(stored, "ready", "exported");
+    // Exported and not changed since: its film is the timeline's already,
+    // and is answered as it is, not rendered again (the user's decision of 12-11).
+    // The key is kept, as the server keeps it: made again after an edit, it
+    // repeats this answer and renders nothing (#1088 review).
     stored.requestKeys.set(requestKey, request);
+    if (stored.project.state === "exported") return stored.project;
     stored.project.state = "exporting";
     stored.project.exportFailure = undefined;
     stored.project.exportProgress = this.exportingOther(stored) ? { percent: 0, queued: true } : { percent: 0 };
@@ -1554,9 +1681,15 @@ function swap(
   };
 }
 
-function summaryOf(project: VideoCutProject): VideoCutProjectSummary {
+function summaryOf({ project, timeline }: Stored): VideoCutProjectSummary {
   const { id, name, sample, state, createdAt, updatedAt, fileCount, filesRead, progress, failure, film } = project;
-  const { coverAssetId, coverAt } = project;
+  // Cut-page imports are assets without a fileId. Like the server response,
+  // project.files contains only imports from the start or prepare page.
+  const first = draftCoverFile(project.files);
+  const opening = timeline?.shots[0];
+  const coverFileId = !opening && first?.hasThumbnail ? first.id : undefined;
+  const coverAssetId = opening?.assetId ?? first?.assetId;
+  const coverAt = opening?.from ?? (coverAssetId ? 0 : undefined);
   return {
     id,
     name,
@@ -1569,6 +1702,7 @@ function summaryOf(project: VideoCutProject): VideoCutProjectSummary {
     progress,
     failure,
     film,
+    coverFileId,
     coverAssetId,
     coverAt,
   };

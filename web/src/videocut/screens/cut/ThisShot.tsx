@@ -15,6 +15,7 @@ import { AddFootage } from "./AddFootage";
 import styles from "./cut.module.css";
 import { DeleteShot } from "./DeleteShot";
 import { InPoint } from "./InPoint";
+import { Untarget } from "./Untarget";
 
 export function ThisShot({ workId, slot }: { workId: string; slot: number }) {
   const timeline = useTimeline(workId, false).data;
@@ -24,13 +25,23 @@ export function ThisShot({ workId, slot }: { workId: string; slot: number }) {
   const part = found && timeline ? partName(found, timeline.parts) : "";
   return (
     <section className={styles.thisShot} aria-label={messages.thisShot}>
-      <h2>{messages.shot(slot)}</h2>
-      <img className={styles.still} src={frameURL(workId, shot.assetId, shot.from)} alt="" />
-      <p className={styles.facts}>
-        <span>{`${clock(shot.start)}–${clock(shot.end)}`}</span>
-        <span>{duration(shot.end - shot.start)}</span>
-        <span>{messages.bars(shot.bars)}</span>
-      </p>
+      {/* The prototype's .clip-sub: 镜头 N · the part, and × as 助手's 针对第 N 镜 has. */}
+      <div className={styles.shotHead}>
+        <h2>
+          {messages.shot(slot)}
+          {part && <span>{messages.shotPart(part)}</span>}
+        </h2>
+        <Untarget />
+      </div>
+      {/* The times on the still's lower edge, left and right (the prototype's #clip-big). */}
+      <div className={styles.stillBox}>
+        <img className={styles.still} src={frameURL(workId, shot.assetId, shot.from)} alt="" />
+        <p className={styles.stillFacts}>
+          <span>{`${clock(shot.start)}–${clock(shot.end)}`}</span>
+          <span>{duration(shot.end - shot.start)}</span>
+          <span>{messages.bars(shot.bars)}</span>
+        </p>
+      </div>
       {/* The prototype's order: the in point, the candidates, 添加素材, 删除. */}
       <InPoint workId={workId} shot={shot} />
       <Candidates workId={workId} slot={slot} />
@@ -71,8 +82,9 @@ function Candidates({ workId, slot }: { workId: string; slot: number }) {
             aria-label={messages.candidate(i + 1)}
             onClick={() => void editor.replace(slot, candidate.beat)}
           >
+            {/* The frame alone, as the prototype: the shot keeps the slot's length
+                whichever candidate goes in (PRD 3.1), so the candidate's own would mislead. */}
             <img src={frameURL(workId, candidate.assetId, candidate.from)} alt="" />
-            <span>{duration(candidate.duration)}</span>
           </ActionButton>
         ))}
       </div>

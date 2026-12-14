@@ -237,6 +237,29 @@ describe("the player (M6-1)", () => {
     }
   });
 
+  it("puts the picture in full screen from a window already filling the screen (全屏, 用户 12-11)", async () => {
+    const request = vi.fn(() => Promise.resolve());
+    const exit = vi.fn(() => Promise.resolve());
+    Object.defineProperty(HTMLElement.prototype, "requestFullscreen", { value: request, configurable: true });
+    Object.defineProperty(document, "exitFullscreen", { value: exit, configurable: true });
+    // The window's content fills the screen, from its title bar's 全屏.
+    Object.defineProperty(document, "fullscreenElement", { value: document.body, configurable: true });
+    try {
+      await openFilm();
+      const player = screen.getByRole("region", { name: messages.player });
+      const button = within(player).getByRole("button", { name: messages.fullScreen });
+      expect(button).toHaveAttribute("aria-pressed", "false");
+      await userEvent.click(button);
+      // Into the picture's own full screen, not out of the window's.
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(exit).not.toHaveBeenCalled();
+    } finally {
+      delete (HTMLElement.prototype as { requestFullscreen?: unknown }).requestFullscreen;
+      delete (document as { exitFullscreen?: unknown }).exitFullscreen;
+      delete (document as { fullscreenElement?: unknown }).fullscreenElement;
+    }
+  });
+
   it("puts a shot it was not waiting with where the song is, as when a short shot is passed", async () => {
     await openFilm();
     await userEvent.click(screen.getByRole("button", { name: messages.play }));

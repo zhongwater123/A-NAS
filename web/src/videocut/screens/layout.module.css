@@ -10,10 +10,11 @@
   height: 100%;
 }
 
+/* As the prototype's .bar: items 8 apart. */
 .topBar {
   position: relative;
   display: flex;
-  gap: var(--space-3);
+  gap: var(--space-2);
   align-items: center;
   padding: 0 var(--space-3);
   border-bottom: 1px solid var(--vn-line);
@@ -22,7 +23,7 @@
 .topBar h1 {
   margin: 0;
   font-size: var(--vn-text-14);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 /* The status label (生成中, 生成失败) and the film's length after its name:
@@ -31,7 +32,7 @@
 .status,
 .filmLength {
   color: var(--vn-muted);
-  font-size: var(--vn-text-12);
+  font-size: var(--vn-text-11);
   white-space: nowrap;
 }
 
@@ -111,28 +112,30 @@
   min-height: 0;
 }
 
+/* The player pads itself, as the prototype's stage (cut/player.module.css). */
 .center {
   display: grid;
   min-height: 0;
-  padding: var(--space-3);
 }
 
+/* No padding of its own: as the prototype's .f-insp, the head runs edge to
+   edge and each panel pads inside what scrolls, so a scroll bar stands at
+   the inspector's right edge, not 12 px in from it (#952 验收反馈). */
 .inspector {
   display: grid;
   /* One child, bounded, so a long panel scrolls inside instead of being cut. */
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
-  padding: var(--space-3);
   border-left: 1px solid var(--vn-line);
   background: var(--vn-surface);
 }
 
 /* The inspector's head (M8-1): the two tabs and 处理中; under 1200 wide the
-   tab's name and 收起 instead. The panel under it scrolls inside. */
+   tab's name and 收起 instead: 48 high, a line under it, as the
+   prototype's .tabs. The panel under it scrolls inside. */
 .inspectorBody {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  gap: var(--space-3);
   min-height: 0;
 }
 
@@ -140,7 +143,9 @@
   display: flex;
   gap: var(--space-3);
   align-items: center;
-  min-height: 28px;
+  height: 48px;
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--vn-line);
 }
 
 /* While the film is made the head has only the title and 收起, shown under
@@ -159,25 +164,46 @@
   min-height: 0;
 }
 
+/* The prototype's .tab: 12 px medium; the one shown has a 2 px line in the
+   brand orange on the head's bottom line, 8 in from either side. */
 .tabs {
   display: flex;
   flex: 1;
-  gap: var(--space-3);
+  align-self: stretch;
+  gap: 2px;
 }
 
 .tab {
-  padding: var(--space-1) 0;
+  position: relative;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 0 var(--space-2);
   border: 0;
-  border-bottom: 2px solid transparent;
   background: none;
   color: var(--vn-muted);
   font: inherit;
+  font-size: var(--vn-text-12);
+  font-weight: 500;
   cursor: pointer;
 }
 
-.tab[aria-selected="true"] {
-  border-bottom-color: var(--vn-brand);
+.tab:hover:not(:disabled) {
   color: var(--vn-text);
+}
+
+.tab[aria-selected="true"] {
+  color: var(--vn-text);
+}
+
+.tab[aria-selected="true"]::after {
+  position: absolute;
+  right: var(--space-2);
+  bottom: -1px;
+  left: var(--space-2);
+  height: 2px;
+  background: var(--vn-brand);
+  content: "";
 }
 
 .tab:disabled {
@@ -190,22 +216,15 @@
   opacity: 0.4;
 }
 
+/* .inspectorHead .collapse outranks .iconButton's display. */
 .inspectorTitle,
-.collapse {
+.inspectorHead .collapse {
   display: none;
 }
 
 .inspectorTitle {
   flex: 1;
-  font-weight: 600;
-}
-
-.collapse {
-  border: 0;
-  background: none;
-  color: var(--vn-muted);
-  font: inherit;
-  cursor: pointer;
+  font-weight: 500;
 }
 
 .processing {
@@ -308,63 +327,14 @@
   opacity: 1;
 }
 
+/* The rows draw their own lines and room, as the prototype's .tl
+   (cut/parts.module.css, cut/tracks.module.css). */
 .tracks {
+  /* The rows' label column (段落, 镜头), the prototype's --w-tllabel. */
+  --track-label: 56px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-2);
-  padding: var(--space-3);
   border-top: 1px solid var(--vn-line);
-}
-
-.parts {
-  display: flex;
-  gap: var(--space-1);
-}
-
-.part {
-  flex: 1;
-  min-width: 0;
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--vn-line);
-  border-radius: var(--radius-xs);
-  background: var(--vn-raised);
-  color: inherit;
-  font: inherit;
-  text-align: left;
-}
-
-/* While the film is made: each part outlined in line 2, no fill, its
-   length after its name (PRD A.2 生成中态; the prototype's .is-wait .seg). */
-.parts[data-making="true"] .part {
-  border-color: var(--vn-line-2);
-  background: none;
-  color: var(--vn-muted);
-}
-
-.partLength {
-  margin-left: var(--space-2);
-  color: var(--vn-muted);
-}
-
-.shots {
-  display: flex;
-  width: 100%;
-  gap: var(--space-1);
-  min-height: 96px;
-  overflow-x: auto;
-}
-
-.shot {
-  flex: 0 0 72px;
-  border: 2px solid transparent;
-  border-radius: var(--radius-xs);
-  background: var(--vn-raised);
-  color: inherit;
-  font: inherit;
-}
-
-.shot[aria-pressed="true"] {
-  border-color: var(--vn-brand);
 }
 
 .content {
@@ -402,9 +372,11 @@
   .tabs {
     display: none;
   }
-  .inspectorTitle,
-  .collapse {
+  .inspectorTitle {
     display: block;
+  }
+  .inspectorHead .collapse {
+    display: inline-grid;
   }
   .inspectorBody[data-making] {
     grid-template-rows: auto minmax(0, 1fr);
@@ -419,9 +391,6 @@
    M6-6 leaves out at this width carries .wideOnly: the film's total length,
    the aspect label and full screen (M6-1's transport row). */
 @container venus (max-width: 1021px) {
-  .parts {
-    font-size: var(--vn-text-11);
-  }
   .prepareBody {
     grid-template-columns: minmax(0, 1fr) 320px;
   }
@@ -434,18 +403,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .shot {
-    flex-basis: 56px;
-  }
   .wideOnly {
     display: none;
-  }
-}
-
-/* Under 800 high the tracks give way first. */
-@container venus (max-height: 748px) {
-  .shots {
-    min-height: 72px;
   }
 }
 

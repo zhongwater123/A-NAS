@@ -25,14 +25,13 @@ func TestTheStyleIsWordsForThePlanningModel(t *testing.T) {
 			t.Errorf("%s asks for that kind alone: %q", style, said)
 		}
 	}
-	if said := domain.VenusStylePrompt(domain.VenusSettings{Style: domain.VenusStyleCustom, StyleText: "  先风景后人物\n"}); said != "先风景后人物" {
+	// While the page offers no 自定义, a project's words from before 12-11
+	// are not said: 自定义 is 智能推荐, and a preset is its sentence alone
+	// (用户 2026-12-11, #1076).
+	if said := domain.VenusStylePrompt(domain.VenusSettings{Style: domain.VenusStyleCustom, StyleText: "先风景后人物"}); said != "" {
 		t.Errorf("custom = %q", said)
 	}
-	if said := domain.VenusStylePrompt(domain.VenusSettings{Style: domain.VenusStyleCustom, StyleText: " "}); said != "" {
-		t.Errorf("an empty custom box is 智能推荐, said %q", said)
-	}
-	// The member's words follow any style's sentence.
-	if said := domain.VenusStylePrompt(domain.VenusSettings{Style: domain.VenusStylePeople, StyleText: " 多拍孩子 "}); said != "多用有人物的镜头，风景镜头照样可以用；多拍孩子" {
+	if said := domain.VenusStylePrompt(domain.VenusSettings{Style: domain.VenusStylePeople, StyleText: " 多拍孩子 "}); said != "多用有人物的镜头，风景镜头照样可以用" {
 		t.Errorf("people with words = %q", said)
 	}
 }

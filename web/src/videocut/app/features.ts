@@ -25,6 +25,7 @@ import {
   listImported,
   type Project,
   prepareFailed,
+  type ResumeFiles,
   rateReply,
   resumeUpload,
   retry,
@@ -33,16 +34,23 @@ import {
   updateSettings,
   warmConversation,
 } from "../api/client";
-import { megabytes } from "../lib/size";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { heldUpload, photoAlbum } from "./album";
 import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
-import { type LocalImport, localImport, missingFiles, noneHere, useEntryOf } from "./localImport";
-import { downloadFilm } from "./media";
+import {
+  type LocalImport,
+  localImport,
+  missingFiles,
+  noneHere,
+  ResumeSelectionChanged,
+  useEntryOf,
+} from "./localImport";
+import { downloadTold } from "./media";
 import { useNav } from "./nav";
 import { usePageLeave } from "./resources";
 import { useShown } from "./shown";
+import { exportedKey, workTold } from "./told";
 import { exportEnded, exportStarted, trackSearch, trackShot } from "./track";
 import { venusUpload } from "./venusUpload";
 import { keys, type SelectionChange, selected, selectionKey, useSetWork } from "./works";
@@ -225,7 +233,7 @@ export function useGenerate(workId: string) {
         client,
         workId,
         preparationSettled(client, workId)
-          .then(() => generate(workId))
+          .then(() => repeatUploadAdmission((key) => generate(workId, key)))
           .then(uploadAfter),
       ),
     settingsScope(workId),
@@ -272,7 +280,7 @@ function observeUploadSlot(client: QueryClient, workId: string, request: Promise
 export function useUploadingHere(workId: string) {
   return useSyncExternalStore(venusUpload.subscribe, () => {
     const here = venusUpload.getSnapshot()[workId];
-    return Boolean(here && !here.stopped);
+    return Boolean(here && !here.stopped && !here.stalled);
   });
 }
 
@@ -298,10 +306,33 @@ export function useUploadStall(workId: string): string | undefined {
   return useSyncExternalStore(subscribeUploads, () => {
     const state = venusUpload.getSnapshot()[workId];
     if (!state || state.stopped) return undefined;
-    const held = heldUpload(venusUpload.left(workId));
+    const held = heldUpload(venusUpload.left(workId), workId);
     if (held) return messages.uploadHeld[held];
     return state.failure ? messages.uploadRetrying(state.failure) : undefined;
   });
+}
+
+async function repeatUploadAdmission(admit: (key: string) => Promise<Project>) {
+  venusUpload.watchAdmission();
+  const key = requestKey();
+  let delay = 500;
+  let awaitingOutcome = false;
+  for (;;) {
+    try {
+      return await admit(key);
+    } catch (error) {
+      // The selection may already be committed. Keep its file handles and
+      // repeat the same request until the server can establish the outcome.
+      const uncertain =
+        error instanceof APIError &&
+        (!["assistant_unavailable", "videocut_unavailable"].includes(error.code) || awaitingOutcome) &&
+        (error.status === 0 || error.status === 408 || error.status >= 500);
+      if (!uncertain) throw error;
+      awaitingOutcome = true;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 5000);
+    }
+  }
 }
 
 /**
@@ -310,14 +341,46 @@ export function useUploadStall(workId: string): string | undefined {
  * nothing for the project. resume goes on after an interruption (继续上传,
  * 重新选择文件继续), and the upload with it, with the files this tab has.
  */
-export function useUpload(workId: string) {
-  const say = useSay();
+export function useUpload(work: Project) {
+  const toast = useToast();
   const uploads = useSyncExternalStore(venusUpload.subscribe, venusUpload.getSnapshot);
   const client = useQueryClient();
-  const resume = useWorkMutation(() => observeUploadSlot(client, workId, resumeUpload(workId).then(uploadAfter)));
+  const setWork = useSetWork();
+  const resume = useMutation({
+    mutationFn: ({ chosen, confirmedMissing }: { chosen: File[]; confirmedMissing: readonly string[] }) =>
+      venusUpload.withManualResume(work.id, () =>
+        localImport.resumeWithFiles(work, chosen, confirmedMissing, (files: ResumeFiles) =>
+          observeUploadSlot(
+            client,
+            work.id,
+            repeatUploadAdmission((key) => resumeUpload(work.id, key, undefined, files)),
+          ),
+        ),
+      ),
+    onError(error) {
+      if (error instanceof ResumeSelectionChanged) {
+        toast(messages.resumeSelectionChanged);
+        return;
+      }
+      toast(
+        error instanceof APIError && error.code === "nothing_selected"
+          ? messages.resumeNeedsOriginal
+          : errorText(error, "videocut"),
+      );
+    },
+    onSuccess({ project, added, failed, skipped }) {
+      if (added.format) toast(messages.skippedFormat(added.format));
+      if (added.tooLarge) toast(messages.skippedLarge(added.tooLarge));
+      if (added.overLimit) toast(messages.reachedLimit(added.overLimit));
+      if (failed) toast(messages.resumeExtraUnreadable(failed));
+      if (skipped) toast(messages.resumeSkipped(skipped));
+      setWork(uploadAfter(project));
+    },
+  });
   return {
-    state: uploads[workId],
-    resume: () => say(resume.mutateAsync()).then(() => undefined),
+    state: uploads[work.id],
+    resumeMissing: (chosen: File[]) => localImport.resumeMissing(work, chosen),
+    resume: (chosen: File[], confirmedMissing: readonly string[] = []) => resume.mutate({ chosen, confirmedMissing }),
     resuming: resume.isPending,
   };
 }
@@ -343,24 +406,31 @@ export function useLocalAnswers(store: LocalImport = localImport) {
  * made, the list's files are its own, and 继续选择 adds to it.
  */
 export function useLocalImport() {
-  const { entries, panel } = useLocalFiles();
+  const { creating, entries, panel, panelVersion } = useLocalFiles();
   const toast = useToast();
   const setWork = useSetWork();
   const client = useQueryClient();
   const afterSkip = useAfterSkip();
-  const make = useMutation({
-    mutationFn: () => localImport.create(),
-    onSuccess: setWork,
-  });
   const listed = entries.filter((entry) => entry.projectId === panel);
+  // A picker, directory scan or 下一步 can finish after its list was closed.
+  const isCurrent = () => localImport.getSnapshot().panelVersion === panelVersion;
   return {
     entries: listed,
     project: panel,
-    // The project's count as last read: another tab may have added to it.
-    add: (more: File[]) =>
-      localImport.addToPanel(more, panel ? client.getQueryData<Project>(keys.work(panel))?.fileCount : undefined),
-    create: make.mutateAsync,
-    creating: make.isPending,
+    add: async (more: File[]) => {
+      if (!isCurrent()) return;
+      // 下一步 may have bound this list to a project during the scan.
+      const projectId = localImport.getSnapshot().panel;
+      // The project's count as last read: another tab may have added to it.
+      return localImport.addToPanel(
+        more,
+        projectId ? client.getQueryData<Project>(keys.work(projectId))?.fileCount : undefined,
+      );
+    },
+    create: () => localImport.create().then((work) => (setWork(work), work)),
+    creating,
+    isCurrent,
+    isActive: (workId: string) => isCurrent() && localImport.getSnapshot().panel === workId,
     retry: (key: string) => localImport.retry(key, panel),
     // ×: off the list before 下一步, out of the project's list after (by
     // its fileId; without one there is nothing to take out yet). A refusal
@@ -371,10 +441,11 @@ export function useLocalImport() {
       if (!panel) return localImport.forget(key);
       if (!fileId) return;
       try {
-        afterSkip(await localImport.skip(panel, fileId, key));
+        afterSkip(panel, await localImport.skip(panel, fileId, key));
       } catch (error) {
-        if (!isPastImport(error)) return toast(messages.removeFailed);
-        toast(messages.removeTooLate);
+        const pastImport = isPastImport(error);
+        if (isCurrent()) toast(pastImport ? messages.removeTooLate : messages.removeFailed);
+        if (!pastImport) return;
         await client.invalidateQueries({ queryKey: keys.work(panel) });
       }
     },
@@ -386,20 +457,19 @@ export const leavePanel = (workId: string) => localImport.leavePanel(workId);
 
 /**
  * What 跳过 answered goes to the window's cache. Skipping the last file
- * deleted the project: the window goes back to the start page, and the list
- * is read again.
+ * deleted the project: if it is still open, the window returns to Start.
  */
 function useAfterSkip() {
   const setWork = useSetWork();
   const client = useQueryClient();
-  const { toStart } = useNav();
+  const { backFromWork } = useNav();
   return useCallback(
-    (work: Project | undefined) => {
+    (workId: string, work: Project | undefined) => {
       if (work) return void setWork(work);
-      toStart();
+      backFromWork(workId);
       void client.invalidateQueries({ queryKey: keys.works });
     },
-    [setWork, client, toStart],
+    [setWork, client, backFromWork],
   );
 }
 
@@ -438,7 +508,7 @@ export function useProjectFiles(work: Project) {
     skip: (fileId: string, key = "") =>
       said(
         localImport.skip(work.id, fileId, key).then((left) => {
-          afterSkip(left);
+          afterSkip(work.id, left);
           return left ? ("skipped" as const) : ("deleted" as const);
         }),
       ).then((done) => done ?? false),
@@ -611,6 +681,12 @@ export function useAssistant(workId: string) {
  * its export changes nothing and locks nothing, so it is not held back as
  * the sample's edits are; the download starts at once, and the toast offers
  * it again, as after any export (app/events.ts).
+ * A work exported and not changed since answers exported, its film not
+ * rendered again (the user's decision of 12-11): it downloads at once too,
+ * its export.start and export.done marked reused. A film made on another
+ * device since the page last read the work is downloaded and kept done here
+ * alone. It is told before the page has it, so useWorkEvents does not download
+ * it again and useTracking keeps no second export.done for it.
  * start answers whether the export started; a refusal is told here, never
  * thrown. It stays the same function while the page does.
  */
@@ -621,6 +697,16 @@ export function useExport(workId: string) {
   const setWork = useSetWork();
   const client = useQueryClient();
   const start = useCallback(async () => {
+    // A film there already: downloaded, told, and started and done at once.
+    const download = (made: Project, reused: boolean) => {
+      const exportedAt = made.film?.exportedAt;
+      const size = made.film?.size;
+      if (exportedAt) workTold.remember([exportedKey(workId, exportedAt)]);
+      downloadTold(toast, workId, size);
+      const mark = reused ? { reused } : {};
+      exportStarted(workId, mark);
+      exportEnded(workId, "export.done", { bytes: size, ...mark }, exportedAt);
+    };
     if (store.get().sample) {
       let sample: Project;
       try {
@@ -629,23 +715,22 @@ export function useExport(workId: string) {
         toast(errorText(error, "videocut"));
         return false;
       }
-      downloadFilm(workId);
-      const size = sample.film?.size;
-      toast(messages.exported(size === undefined ? undefined : megabytes(size)), {
-        label: messages.downloadHere,
-        run: () => downloadFilm(workId),
-      });
-      // Rendered in advance: started and done at once.
-      exportStarted(workId);
-      exportEnded(workId, "export.done", { bytes: size });
+      download(sample, false);
       return true;
     }
     return locked(async () => {
-      const exporting = await exportFilm(workId);
+      const answer = await exportFilm(workId);
+      if (answer.state === "exported") {
+        download(answer, true);
+        setWork(answer);
+        return;
+      }
       // Kept before anything reads the project again, which may already
-      // find the export done or failed (useTracking).
-      exportStarted(workId);
-      setWork(exporting);
+      // find the export done or failed (useTracking). Only an export that
+      // began: a key repeated after an edit is answered with the project as
+      // it is, which no export.done or export.fail would end (交叉评审 #1088).
+      if (answer.state === "exporting") exportStarted(workId);
+      setWork(answer);
       await client.invalidateQueries({ queryKey: keys.works });
     });
   }, [locked, store, toast, setWork, client, workId]);

@@ -167,10 +167,48 @@ function queued<T>(run: () => Promise<T>): Promise<T> {
 // FRAME_SIDE is the longer side of a first frame: the prepare page's
 // thumbnails are about 200 wide, at twice the pixels on a sharp screen.
 const FRAME_SIDE = 480;
+const MAX_FRAME_BYTES = 128 << 10;
 const FRAME_TIMEOUT = 15_000;
 // FRAME_SETTLE is how long a frame is waited for where the browser does not
 // say when one is shown.
 const FRAME_SETTLE = 400;
+
+// Try the normal preview size first. Detailed first frames can still exceed
+// the upload limit at lower quality, so shrink the same paused frame as needed.
+const FRAME_ENCODINGS = [
+  [FRAME_SIDE, 0.8],
+  [FRAME_SIDE, 0.6],
+  [360, 0.6],
+  [240, 0.6],
+  [120, 0.6],
+] as const;
+
+async function encodeFirstFrame(video: HTMLVideoElement): Promise<Blob | undefined> {
+  const { videoWidth, videoHeight } = video;
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d");
+  if (!context || videoWidth < 2 || videoHeight < 1) return undefined;
+  const sourceSide = Math.max(videoWidth, videoHeight);
+  let drawnSide = 0;
+  let triedQuality = 0;
+  for (const [limit, quality] of FRAME_ENCODINGS) {
+    const side = Math.min(sourceSide, limit);
+    // A small source reaches its own size early: the same encoding again cannot fit.
+    if (side === drawnSide && quality === triedQuality) continue;
+    triedQuality = quality;
+    if (side !== drawnSide) {
+      const scale = side / sourceSide;
+      canvas.width = Math.max(1, Math.round(videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(videoHeight * scale));
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      drawnSide = side;
+    }
+    const jpeg = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    if (jpeg?.type !== "image/jpeg") return undefined;
+    if (jpeg.size <= MAX_FRAME_BYTES) return jpeg;
+  }
+  return undefined;
+}
 
 /**
  * The file's first frame as a JPEG; it rejects when the browser cannot decode it.
@@ -210,14 +248,7 @@ export function readFirstFrame(file: File): Promise<Blob> {
       drawn = true;
       clearTimeout(timer);
       video.pause();
-      const scale = Math.min(1, FRAME_SIDE / Math.max(video.videoWidth, video.videoHeight));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-      const context = canvas.getContext("2d");
-      if (!context || canvas.width < 2) return fail();
-      context.drawImage(video, 0, 0, canvas.width, canvas.height);
-      canvas.toBlob((blob) => (blob ? resolve(blob) : fail()), "image/jpeg", 0.8);
+      void encodeFirstFrame(video).then((jpeg) => (jpeg ? resolve(jpeg) : fail()), fail);
     };
     // Once a frame is shown, or FRAME_SETTLE later where the browser does not say.
     const whenShown = () => {

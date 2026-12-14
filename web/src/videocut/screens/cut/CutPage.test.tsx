@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http as anyRequest } from "msw";
+import { http as anyRequest, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../../test/resizeObserver";
@@ -125,8 +125,9 @@ describe("the inspector's tabs (M8-1)", () => {
     await userEvent.click(assistantIcon);
     expect(inspector()).toHaveAttribute("data-open", "true");
     expect(assistantIcon).toHaveAttribute("aria-pressed", "true");
-    // Hidden, its text names nothing: found by the text itself.
-    await userEvent.click(screen.getByText(messages.collapse));
+    // jsdom has no container queries, so 收起 is display: none here and a
+    // role query gives it no name: found by its aria-label instead.
+    await userEvent.click(screen.getByLabelText(messages.collapse));
     expect(inspector()).toHaveAttribute("data-open", "false");
 
     // A shot card opens the panel on 分镜 (the prototype's selectClip).
@@ -146,7 +147,7 @@ describe("the inspector's tabs (M8-1)", () => {
     expect(screen.getByRole("region", { name: messages.assistant })).toBeInTheDocument();
     await userEvent.click(assistantIcon);
     expect(inspector()).toHaveAttribute("data-open", "true");
-    await userEvent.click(screen.getByText(messages.collapse));
+    await userEvent.click(screen.getByLabelText(messages.collapse));
     expect(inspector()).toHaveAttribute("data-open", "false");
   });
 
@@ -158,7 +159,7 @@ describe("the inspector's tabs (M8-1)", () => {
     expect(within(shotPanel()).getByText(messages.shot(1))).toBeInTheDocument();
 
     // Closed, then another card: open again, on that shot.
-    await userEvent.click(screen.getByText(messages.collapse));
+    await userEvent.click(screen.getByLabelText(messages.collapse));
     expect(inspector()).toHaveAttribute("data-open", "false");
     await userEvent.click(card(2));
     expect(inspector()).toHaveAttribute("data-open", "true");
@@ -200,7 +201,7 @@ describe("the inspector's tabs (M8-1)", () => {
     // Pressed again it stays open; only 收起 closes it.
     await userEvent.click(icon);
     expect(inspector()).toHaveAttribute("data-open", "true");
-    await userEvent.click(within(inspector()).getByText(messages.collapse));
+    await userEvent.click(within(inspector()).getByLabelText(messages.collapse));
     expect(inspector()).toHaveAttribute("data-open", "false");
   });
 
@@ -366,6 +367,43 @@ function displayAt(className: string, width: number): string | undefined {
   for (const sheet of Array.from(document.styleSheets)) visit(sheet.cssRules);
   return display;
 }
+
+describe("the shot track before the timeline comes", () => {
+  it("holds its room, so the player over it does not shrink when the cards come", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    server.use(
+      http.get("/api/v1/videocut/projects/{projectId}/timeline", async ({ params, response }) => {
+        await held;
+        return response(200).json(fake.timeline(params.projectId));
+      }),
+    );
+    render(<VideoCutPanel poll={30} />);
+    await userEvent.click(await screen.findByRole("button", { name: fake.project(workId).name }));
+    const waiting = await screen.findByRole("region", { name: messages.shotTrack });
+    expect(waiting).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("button", { name: messages.shot(1) })).toBeNull();
+
+    answer();
+    expect(await screen.findByRole("button", { name: messages.shot(1) })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: messages.shotTrack })).not.toHaveAttribute("aria-busy");
+  });
+
+  it("is not held for a timeline that failed", async () => {
+    server.use(
+      http.get("/api/v1/videocut/projects/{projectId}/timeline", ({ response }) =>
+        response.untyped(HttpResponse.error()),
+      ),
+    );
+    render(<VideoCutPanel poll={30} />);
+    await userEvent.click(await screen.findByRole("button", { name: fake.project(workId).name }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: messages.shotTrack })).toBeNull(), {
+      timeout: 10_000,
+    });
+  });
+});
 
 describe("the narrow window (M6-6)", () => {
   it("keeps the pages visible and uses the compact controls below 900", async () => {

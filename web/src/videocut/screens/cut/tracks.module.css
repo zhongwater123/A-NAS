@@ -1,33 +1,96 @@
-/* 镜头轨 (M6-2). The tracks' frame and the room between them are the
-   skeleton's (screens/layout.module.css). The music row is gone (the
-   meeting of 12-08). */
+/* 镜头轨 (M6-2), laid out as the prototype's .tl-tool and .tl-track: the
+   tool row 28 high across the tracks with a line under it, then 镜头 in the
+   tracks' 56 px label column (.tl-lbl) and, right of it, the summary and
+   the cards, 12 in from the right edge. The music row is gone (the meeting
+   of 12-08). */
 .shotTrack {
   display: grid;
-  gap: var(--space-1);
+  grid-template-columns: var(--track-label) minmax(0, 1fr);
+  row-gap: var(--space-1);
   min-width: 0;
+  padding-bottom: var(--space-3);
 }
 
 .tools {
   display: flex;
+  grid-column: 1 / -1;
   min-width: 0;
+  height: 28px;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   margin: 0;
+  padding: 0 var(--space-3);
+  overflow: hidden;
+  border-bottom: 1px solid var(--vn-line);
   color: var(--vn-muted);
-  font-size: var(--vn-text-12);
+  font-size: var(--vn-text-11);
+  white-space: nowrap;
 }
 
+/* The part's name in 13 medium, its times in 13 grey, the count and the
+   hint in 11 (.toolname, .lab, .chip, .sec). */
 .partName {
+  min-width: 0;
+  overflow: hidden;
   color: var(--vn-text);
-  font-weight: 600;
+  font-size: var(--vn-text-13);
+  font-weight: 500;
+  text-overflow: ellipsis;
 }
 
-/* The planning's sentence on the part showing, under the tool row. */
+.range {
+  font-size: var(--vn-text-13);
+}
+
+.label {
+  grid-row: 2 / span 2;
+  grid-column: 1;
+  padding: 6px 0 0 var(--space-3);
+  color: var(--vn-muted);
+  font-size: var(--vn-text-11);
+}
+
+.summary,
+.cards {
+  grid-column: 2;
+  margin-right: var(--space-3);
+}
+
+/* The planning's sentence on the part showing, under the tool row: one
+   line, held while the timeline comes and for a part without one, so the
+   player over the tracks keeps its size; a longer one ends in …. */
 .summary {
-  margin: 0;
+  min-height: 1.5em;
+  margin-top: var(--space-1);
+  margin-bottom: 0;
+  overflow: hidden;
   color: var(--vn-text);
   font-size: var(--vn-text-12);
   line-height: 1.5;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 生成完成后出现 where the cards go while the film is made (.empty-hint),
+   across the whole track. */
+.column:has(> .hint) {
+  flex-grow: 1;
+}
+
+.hint {
+  display: grid;
+  place-items: center;
+  margin: 0;
+  border-radius: 4px;
+  background: var(--vn-raised);
+  color: var(--vn-muted);
+  font-size: var(--vn-text-11);
+}
+
+/* The card's room in the placeholder, until the timeline comes. */
+.cardPlaceholder {
+  border-radius: var(--radius-xs);
+  background: var(--vn-raised);
 }
 
 /* The cards share the row by their slots' lengths, no card narrower than
@@ -84,7 +147,7 @@
   padding: 0;
   overflow: hidden;
   border: 2px solid transparent;
-  border-radius: var(--radius-xs);
+  border-radius: 4px;
   background: var(--vn-raised);
   color: #fff;
   font: inherit;
@@ -117,14 +180,15 @@
   position: absolute;
 }
 
+/* 6 and 4 in from the card's outer edge, its 2 px frame included (.clip .ix, .du). */
 .index {
   top: 2px;
-  left: 2px;
+  left: 4px;
   color: rgba(255, 255, 255, 0.85);
 }
 
 .length {
-  right: 2px;
+  right: 4px;
   bottom: 2px;
   color: rgba(255, 255, 255, 0.75);
 }
@@ -210,9 +274,6 @@
 @container venus (max-width: 1021px) {
   /* The tool row's part name, times and count give way (the prototype's
      .toolname); M6-3's parts (data-parts) join it. */
-  .tools {
-    min-height: 1.5em;
-  }
   .tools > :not([data-parts]) {
     display: none;
   }

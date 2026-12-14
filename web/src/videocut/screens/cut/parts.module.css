@@ -1,20 +1,26 @@
 /* 段落总览 (M6-3): the label and the blocks as long as their parts, on one
-   row as the prototype's .tl-ov. The tracks' frame is the skeleton's
-   (screens/layout.module.css); PartChips and DragPartsHint sit in the shot
-   track's tool row (ShotTrack). */
+   row as the prototype's .tl-ov: 40 high with a line under it, 段落 in the
+   tracks' 56 px label column (.tl-lbl), the blocks 12 in from the right.
+   The tracks' frame is the skeleton's (screens/layout.module.css);
+   PartChips and DragPartsHint sit in the shot track's tool row (ShotTrack). */
 .overview {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  gap: var(--space-2);
+  grid-template-columns: var(--track-label) minmax(0, 1fr);
   align-items: center;
-  min-height: 32px;
+  height: 40px;
+  padding-right: var(--space-3);
+  border-bottom: 1px solid var(--vn-line);
+}
+
+.label {
+  padding-left: var(--space-3);
 }
 
 .label,
 .hint,
 .chipsLabel {
   color: var(--vn-muted);
-  font-size: var(--vn-text-12);
+  font-size: var(--vn-text-11);
   white-space: nowrap;
 }
 
@@ -76,8 +82,10 @@
   color: var(--vn-muted);
 }
 
-/* While the film is made: outlined in line 2, no fill (PRD A.2 生成中态). */
-.overview[data-making="true"] .part {
+/* While the film is made: outlined in line 2, no fill (PRD A.2 生成中态),
+   the blocks and the chips that stand for them. */
+.overview[data-making="true"] .part,
+.chips[data-making] .chip {
   background: none;
   box-shadow: inset 0 0 0 1px var(--vn-line-2);
   color: var(--vn-muted);
@@ -105,6 +113,14 @@
   overflow-x: auto;
 }
 
+/* No scrollbar: the tool row is 28 high and clips, and a scrollbar that
+   takes room (Windows), even venus's thin one, would push the chips' top out
+   of it. They still scroll by Shift+wheel, touchpad or keyboard focus
+   (#1163 review). Two classes' weight, over venus's .root * (thin). */
+.chips[data-parts] {
+  scrollbar-width: none;
+}
+
 .chipsLabel {
   margin-right: 2px;
 }
@@ -129,10 +145,10 @@
 
 /* 1023 wide and less, or under 800 high (1021 and 748 here, as the skeleton
    counts them): the blocks' row gives way to the chips in the tool row
-   (the prototype's .tl-ov and .segchips). While the film is made there is no
-   shot track, so the row stays, its blocks as small as they go. */
+   (the prototype's .tl-ov and .segchips), while the film is made too, so
+   the tracks are as high then as once it is made. */
 @container venus (max-width: 1021px) {
-  .overview:not([data-making="true"]) {
+  .overview {
     display: none;
   }
   .chips {
@@ -144,7 +160,7 @@
 }
 
 @container venus (max-height: 748px) {
-  .overview:not([data-making="true"]) {
+  .overview {
     display: none;
   }
   .chips {

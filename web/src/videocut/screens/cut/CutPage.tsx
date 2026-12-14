@@ -1,6 +1,6 @@
-import { Film as FilmIcon, MessageSquare, PanelRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Film as FilmIcon, PanelRight, Sparkle } from "lucide-react";
 import { Tabs } from "radix-ui";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { Project } from "../../api/client";
 import { CutProvider, createCutStore, type InspectorTab, select, useCut, useCutStore } from "../../app/cutStore";
@@ -13,7 +13,8 @@ import { useFollowSelection, usePlayer } from "../../app/player";
 import { useShortcuts } from "../../app/shortcuts";
 import { useTracking } from "../../app/track";
 import { type CutMode, cutModeOf, isMaking, statusOf } from "../../lib/pages";
-import { clock } from "../../lib/time";
+import { clock, knownLength } from "../../lib/time";
+import { ExitFullScreen } from "../../ui/ExitFullScreen";
 import { ActionLock } from "../../ui/lock";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
@@ -24,9 +25,9 @@ import cut from "./cut.module.css";
 import { ExportButtons, ExportingLine, FeedbackButton } from "./Export";
 import { Making, MakingFailed } from "./Making";
 import { PartOverview } from "./PartOverview";
-import { Player } from "./Player";
+import { MakingStage, Player } from "./Player";
 import { SettingsReadOnly } from "./SettingsReadOnly";
-import { ShotTrack } from "./ShotTrack";
+import { ShotTrack, ShotTrackPlaceholder } from "./ShotTrack";
 import { ThisShot } from "./ThisShot";
 import { UndoButton } from "./UndoButton";
 
@@ -92,7 +93,8 @@ function Film({ work }: { work: Project }) {
   // The top bar keeps its place while the film exports (M9-2: no banner).
   // What comes and goes is left of the spacer's right end, so it takes the
   // spacer's room and moves nothing: the status label after undo (生成中,
-  // 生成失败; 导出中 is the button's alone), the 导出中 line (M9-2), and
+  // 生成失败; 导出中 is the button's alone), 退出全屏 while the window fills
+  // the screen, the 导出中 line (M9-2), and
   // 下载 left of 导出 (M9-1; 导出's minimum width keeps 导出 and 导出中 the
   // same). The prototype's order: 小字 · 反馈 · 下载 · 导出 (screens/cut/Export.tsx).
   // The film's length follows its name once it is made, 1024 wide and more
@@ -103,8 +105,14 @@ function Film({ work }: { work: Project }) {
     <ActionLock.Provider value={editor.locked}>
       <div className={styles.cut} ref={page} data-exporting={mode === "exporting"}>
         <header className={styles.topBar}>
-          <button type="button" className={styles.back} onClick={nav.toStart}>
-            {messages.back}
+          <button
+            type="button"
+            className={venus.iconButton}
+            title={messages.back}
+            aria-label={messages.back}
+            onClick={nav.toStart}
+          >
+            <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
           <h1>{work.name}</h1>
           {made && length !== undefined && (
@@ -113,6 +121,7 @@ function Film({ work }: { work: Project }) {
           <UndoButton workId={work.id} />
           {label && <span className={styles.status}>{label}</span>}
           <span className={styles.spacer} />
+          <ExitFullScreen />
           <ExportingLine work={work} />
           <FeedbackButton work={work} />
           <ExportButtons work={work} />
@@ -168,8 +177,12 @@ function OfflineLine({ refresh }: { refresh: () => void }) {
 }
 
 function Center({ mode, work }: { mode: CutMode; work: Project }) {
-  if (mode === "generating") return <Making work={work} />;
-  if (mode === "failed") return <MakingFailed work={work} />;
+  if (isMaking(mode))
+    return (
+      <MakingStage aspect={work.settings.aspect} length={knownLength(work.settings.filmDuration)}>
+        {mode === "generating" ? <Making work={work} /> : <MakingFailed work={work} />}
+      </MakingStage>
+    );
   return <Player workId={work.id} aspect={work.settings.aspect} />;
 }
 
@@ -189,6 +202,26 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
   const store = useCutStore();
   const selected = useCut((state) => state.selectedSlot);
   const shown = useCut((state) => shownTab(state.inspectorTab, state.selectedSlot));
+  // When the selection goes (a ×, Esc, an export) and takes the focused
+  // button with it, the focus goes to 助手's box, or its panel while the box
+  // is shut, not to the page's top: 助手 is what the inspector shows then, at
+  // every width (under 1200 the tabs are the rail's icons). Only when the
+  // focus was in the inspector: a click on the track's blank leaves it.
+  const assistantPanel = useRef<HTMLDivElement>(null);
+  const focusInside = useRef(false);
+  const lastSelected = useRef(selected);
+  useLayoutEffect(() => {
+    const was = lastSelected.current;
+    lastSelected.current = selected;
+    if (was === null || selected !== null) return;
+    if (!focusInside.current || document.activeElement !== document.body) return;
+    // After radix shows 助手's panel, in a render of its own after this one.
+    queueMicrotask(() => {
+      if (document.activeElement !== document.body) return;
+      const panel = assistantPanel.current;
+      (panel?.querySelector<HTMLElement>("input:enabled") ?? panel)?.focus();
+    });
+  }, [selected]);
   // While the film is made: the settings (M5-2). Under 1200 wide the head
   // has a title and 收起, as once it is made (PRD M6-6; the user's decision
   // of 12-04); wider, no head (CSS picks).
@@ -197,9 +230,7 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
       <div className={styles.inspectorBody} data-making>
         <div className={styles.inspectorHead}>
           <span className={styles.inspectorTitle}>{messages.makingInspector}</span>
-          <button type="button" className={styles.collapse} onClick={close}>
-            {messages.collapse}
-          </button>
+          <CollapseButton close={close} />
         </div>
         <SettingsReadOnly work={work} />
       </div>
@@ -210,7 +241,7 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
   // radix moves the tab stop only when a tab takes focus; a shot card turns
   // the tabs without, so the stop follows the shown tab here instead
   // (Shift+Tab would land on 助手 and, focused, turn back to it).
-  const tab = (name: InspectorTab, text: string) => (
+  const tab = (name: InspectorTab, text: string, icon?: ReactNode) => (
     <Tabs.Trigger
       value={name}
       tabIndex={shown === name ? 0 : -1}
@@ -218,6 +249,7 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
       aria-disabled={name === "shot" && selected === null}
       disabled={mode === "exporting" || (name === "shot" && selected === null)}
     >
+      {icon}
       {text}
     </Tabs.Trigger>
   );
@@ -226,25 +258,45 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
       value={shown}
       onValueChange={(value) => store.set({ inspectorTab: value as InspectorTab })}
       className={styles.inspectorBody}
+      onFocus={() => {
+        focusInside.current = true;
+      }}
+      onBlur={(event) => {
+        focusInside.current = event.currentTarget.contains(event.relatedTarget);
+      }}
     >
       <div className={styles.inspectorHead}>
         <Tabs.List aria-label={messages.inspector} className={styles.tabs}>
-          {tab("assistant", messages.assistant)}
+          {tab("assistant", messages.assistant, <Sparkle size={16} strokeWidth={1.5} aria-hidden="true" />)}
           {tab("shot", messages.thisShot)}
         </Tabs.List>
         <span className={styles.inspectorTitle}>{shown === "shot" ? messages.thisShot : messages.assistant}</span>
         <Processing />
-        <button type="button" className={styles.collapse} onClick={close}>
-          {messages.collapse}
-        </button>
+        <CollapseButton close={close} />
       </div>
-      <Tabs.Content value="assistant" className={`${styles.inspectorPanel} ${cut.tabPanel}`}>
+      <Tabs.Content ref={assistantPanel} value="assistant" className={`${styles.inspectorPanel} ${cut.tabPanel}`}>
         <Assistant workId={workId} tag={tag} />
       </Tabs.Content>
       <Tabs.Content value="shot" className={`${styles.inspectorPanel} ${cut.tabPanel}`}>
         {selected !== null && <ThisShot workId={workId} slot={selected} />}
       </Tabs.Content>
     </Tabs.Root>
+  );
+}
+
+// CollapseButton is 收起 in the folded inspector's head: a 24 px ghost
+// chevron, as the prototype's, named by its tooltip.
+function CollapseButton({ close }: { close: () => void }) {
+  return (
+    <button
+      type="button"
+      className={`${venus.iconButton} ${venus.small} ${styles.collapse}`}
+      title={messages.collapse}
+      aria-label={messages.collapse}
+      onClick={close}
+    >
+      <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" />
+    </button>
   );
 }
 
@@ -311,7 +363,7 @@ function Rail({ mode, open, setOpen }: { mode: CutMode; open: boolean; setOpen: 
         disabled={exporting}
         onClick={() => turnTo("assistant")}
       >
-        <MessageSquare size={18} />
+        <Sparkle size={16} strokeWidth={1.5} />
       </button>
       <button
         type="button"
@@ -323,7 +375,7 @@ function Rail({ mode, open, setOpen }: { mode: CutMode; open: boolean; setOpen: 
         disabled={exporting}
         onClick={() => (selected === null ? toast(messages.pickShotFirst) : turnTo("shot"))}
       >
-        <FilmIcon size={18} />
+        <FilmIcon size={16} strokeWidth={1.5} />
       </button>
     </>
   );
@@ -337,10 +389,9 @@ function Tracks({ mode, workId }: { mode: CutMode; workId: string }) {
     <div className={styles.tracks}>
       <PartOverview workId={workId} making={making} />
       {making ? (
-        // The shot track's place, without a PRD number on it (#952 P2-6).
-        <section className={venus.slot} aria-label={messages.shotTrack}>
-          <p>{messages.shotsAfterGenerating}</p>
-        </section>
+        // The shot track as high as once the film is made, 生成完成后出现
+        // where the cards go (the prototype's .is-wait .empty-hint).
+        <ShotTrackPlaceholder making={workId} />
       ) : (
         <ShotTrack workId={workId} />
       )}

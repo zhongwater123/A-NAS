@@ -1,3 +1,4 @@
+import { ExitFullScreen } from "../../ui/ExitFullScreen";
 import { messages } from "../../ui/messages";
 import styles from "../layout.module.css";
 import { ImportPanel } from "./ImportPanel";
@@ -10,6 +11,7 @@ export function StartPage() {
     <div className={styles.page}>
       <header className={styles.topBar}>
         <h1>{messages.title}</h1>
+        <ExitFullScreen />
       </header>
       <div className={styles.start}>
         <ImportPanel />
