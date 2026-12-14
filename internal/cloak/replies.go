@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -71,6 +72,8 @@ type parsedReply struct {
 	// quoted is the letter a bounce returns: its headers name it, its words
 	// are ours.
 	quoted string
+	// failed are the recipients a bounce's delivery report says failed.
+	failed []string
 }
 
 func parseReply(raw []byte) (parsedReply, error) {
@@ -120,7 +123,54 @@ func parseReply(raw []byte) (parsedReply, error) {
 		p.text = rich
 	}
 	p.text, p.quoted = strings.ToValidUTF8(p.text+status, "�"), strings.ToValidUTF8(quoted, "�")
+	p.failed = failedRecipients(status)
 	return p, nil
+}
+
+var (
+	reportBlock    = regexp.MustCompile(`\r?\n[ \t]*\r?\n`)
+	finalRecipient = regexp.MustCompile(`(?im)^final-recipient:\s*rfc822\s*;\s*<?([^\s<>]+@[^\s<>]+)>?`)
+	reportAction   = regexp.MustCompile(`(?im)^action:\s*(\S+)`)
+)
+
+// failedRecipients are the addresses a delivery report (RFC 3464) says
+// failed: each recipient has its own block, and one that was only delayed
+// or relayed is not a failure.
+func failedRecipients(status string) []string {
+	var out []string
+	for _, block := range reportBlock.Split(status, -1) {
+		m := finalRecipient.FindStringSubmatch(block)
+		if m == nil {
+			continue
+		}
+		if a := reportAction.FindStringSubmatch(block); a != nil && !strings.EqualFold(a[1], "failed") {
+			continue
+		}
+		out = append(out, strings.ToLower(m[1]))
+	}
+	return out
+}
+
+// copyBounced says whether a bounce of a letter with a copy came back from
+// the copy alone, so the letter itself reached the broker, or whether it
+// cannot be told which address failed. The delivery report decides; a
+// bounce without one is read for the two addresses.
+func copyBounced(p parsedReply, letter *Letter) (copyOnly, unclear bool) {
+	if letter == nil || letter.CC == "" {
+		return false, false
+	}
+	to, cc := strings.ToLower(letter.To), strings.ToLower(letter.CC)
+	failed := p.failed
+	if len(failed) == 0 {
+		text := strings.ToLower(p.text)
+		for _, address := range []string{to, cc} {
+			if strings.Contains(text, address) {
+				failed = append(failed, address)
+			}
+		}
+	}
+	toFailed, ccFailed := slices.Contains(failed, to), slices.Contains(failed, cc)
+	return ccFailed && !toFailed, !ccFailed && !toFailed
 }
 
 // fromHeader takes what a reply is matched by from its header.

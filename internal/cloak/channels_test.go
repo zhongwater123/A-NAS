@@ -1,9 +1,12 @@
 package cloak
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Brokers that take no email get no letter: the person is sent to their
@@ -154,5 +157,66 @@ func TestBrokerChannelsMustAddUp(t *testing.T) {
 		if err := checkBrokers([]Broker{good, bad}); err == nil {
 			t.Errorf("%+v passed", bad)
 		}
+	}
+}
+
+// A bounce from the copy's address alone leaves the case where it is: the
+// letter reached the broker. One from the letter's own address is a bounce,
+// and one that does not say which address failed is for the person to look.
+func TestCopyBouncingLeavesTheLetter(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeMail(t)
+	s, clock := newTestService(t, fake.transport())
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "Ben Sample")); err != nil {
+		t.Fatal(err)
+	}
+	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"intelius", "whitepages"}}, nil)
+	n := 0
+	bounce := func(broker, report, text string) {
+		n++
+		c := caseOf(t, s, ben.ID, broker)
+		parts := []string{"From: Mail Delivery Subsystem <mailer-daemon@mail.test>", "To: ben@mail.test",
+			"Subject: Undelivered Mail Returned to Sender", fmt.Sprintf("Message-ID: <bounce%d@mail.test>", n),
+			"Date: " + clock.Now().Format("Mon, 02 Jan 2006 15:04:05 -0700"),
+			`Content-Type: multipart/report; report-type=delivery-status; boundary="b"`, "",
+			"--b", "Content-Type: text/plain", "", text}
+		if report != "" {
+			parts = append(parts, "--b", "Content-Type: message/delivery-status", "", "Reporting-MTA: dns; mail.test", "", report)
+		}
+		parts = append(parts, "--b", "Content-Type: text/rfc822-headers", "", "Message-ID: <"+c.MessageID+">", "--b--")
+		fake.deliver(t, "ben@mail.test", mime(parts...), clock.Now())
+		if err := s.PollMail(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	intelius, whitepages := s.broker("intelius"), s.broker("whitepages")
+
+	// The report names the copy alone, among a delayed letter's own address.
+	bounce("intelius", "Final-Recipient: rfc822; "+intelius.Email+"\nAction: delayed\n\nFinal-Recipient: rfc822; <"+intelius.CC+">\nAction: failed\nStatus: 5.1.1",
+		"Your message could not be delivered to one or more recipients.")
+	if c := caseOf(t, s, ben.ID, "intelius"); c.State != StateSubmitted || c.Outcome != "" || len(c.Review) != 0 {
+		t.Fatalf("after the copy bounced: %+v", c)
+	}
+	// No report, and the text names neither address: the person looks.
+	bounce("whitepages", "", "Your message could not be delivered.")
+	if c := caseOf(t, s, ben.ID, "whitepages"); c.State != StateSubmitted || len(c.Review) != 1 {
+		t.Fatalf("after an unclear bounce: %+v", c)
+	}
+	// No report, and the text names the letter's own address: bounced.
+	bounce("whitepages", "", "Delivery to "+whitepages.Email+" failed: user unknown.")
+	expectCase(t, s, ben.ID, "whitepages", StateBlocked, "bounced")
+	// The report names the letter's own address too: bounced.
+	clock.Advance(time.Hour)
+	bounce("intelius", "Final-Recipient: rfc822; "+intelius.Email+"\nAction: failed\n\nFinal-Recipient: rfc822; "+intelius.CC+"\nAction: failed",
+		"Your message could not be delivered.")
+	expectCase(t, s, ben.ID, "intelius", StateBlocked, "bounced")
+}
+
+func TestFailedRecipientsReadTheReport(t *testing.T) {
+	report := "Reporting-MTA: dns; mail.test\r\n\r\nFinal-Recipient: rfc822; <A@X.test>\r\nAction: failed\r\n\r\n" +
+		"Original-Recipient: rfc822; c@x.test\r\nFinal-Recipient: RFC822; b@x.test\r\nAction: delivered\r\n\r\nFinal-Recipient: rfc822; d@x.test\r\n"
+	if got := failedRecipients(report); !slices.Equal(got, []string{"a@x.test", "d@x.test"}) {
+		t.Fatalf("failed = %v", got)
 	}
 }

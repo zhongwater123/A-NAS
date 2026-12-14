@@ -190,9 +190,20 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent map[string]bool, byID ma
 	}
 	e := Event{Kind: EventReply, By: "inbox", Broker: lc.c.Broker, Reply: reply, Evidence: evidence}
 	effect, known := replyEffect[kind]
+	var copyOnly, unclear bool
+	if letter := sentLetter(events, lc.c.MessageID); kind == ReplyBounced && letter != nil {
+		copyOnly, unclear = copyBounced(p, letter)
+		if copyOnly {
+			reply.Why += "；退回的只是抄送地址 " + letter.CC + "，信已经送到 " + letter.To
+		}
+	}
 	switch {
 	case !verified:
 		reply.NeedsReview = true
+	case copyOnly:
+		// The broker has the letter: the case stays where it is.
+	case unclear:
+		reply.NeedsReview, reply.Why = true, reply.Why+"；这封信有抄送，分不出退回的是哪个地址"
 	case !known:
 		reply.NeedsReview, reply.Why = true, reply.Why+"；分不出是什么回复"
 	case ambiguous:
@@ -209,6 +220,16 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent map[string]bool, byID ma
 	}
 	_, _, err = s.record(lc.profile.ID, e)
 	return err
+}
+
+// sentLetter is the letter with messageID among a profile's events.
+func sentLetter(events []Event, messageID string) *Letter {
+	for _, e := range events {
+		if e.Letter != nil && messageID != "" && e.Letter.MessageID == messageID {
+			return e.Letter
+		}
+	}
+	return nil
 }
 
 // unkeptReason says why a reply is not downloaded or kept, or nothing: a
