@@ -7094,7 +7094,7 @@ export interface components {
         SystemUpdatePhase: "up-to-date" | "available" | "downloading" | "ready" | "installing" | "rolling-back" | "rolled-back" | "check-failed" | "restart-pending";
         SystemUpdateProblem: {
             /** @enum {string} */
-            code: "unreachable" | "signature" | "disk_space" | "download" | "install" | "check" | "rollback" | "staging" | "not_installed" | "boot";
+            code: "unreachable" | "signature" | "disk_space" | "candidate" | "download" | "install" | "check" | "rollback" | "staging" | "not_installed" | "boot";
             /** @description What apt, systemd-sysupdate or a-nas-check said; for disk_space, the bytes still missing. */
             detail?: string;
         };

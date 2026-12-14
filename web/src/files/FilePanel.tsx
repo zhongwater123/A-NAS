@@ -117,8 +117,8 @@ export function FilePanel({
   // Why the last save in the rename dialog failed.
   const [renameError, setRenameError] = useState<RenameError>();
   const [pendingDelete, setPendingDelete] = useState<FileEntry[]>();
-  // The file whose snapshot versions 历史版本 shows.
-  const [versionsOf, setVersionsOf] = useState<FileEntry>();
+  // History keeps the file's opening location even when a transfer opens another folder.
+  const [versionsOf, setVersionsOf] = useState<{ file: FileEntry; space: Space; folders: string[] }>();
   const [failedPreviewID, setFailedPreviewID] = useState("");
   // The file the viewer shows; images and PDFs open there instead of downloading.
   const [viewingID, setViewingID] = useState("");
@@ -315,6 +315,9 @@ export function FilePanel({
       .download(targets.map((entry) => entry.id))
       .then(() => setError(""))
       .catch((caught) => setError(messageOf(caught)));
+  };
+  const openVersions = (file?: FileEntry) => {
+    if (file && selectedSpace) setVersionsOf({ file, space: selectedSpace, folders: trail.map((item) => item.name) });
   };
   const showViewer = (entry: FileEntry) => {
     setLongPressed(false);
@@ -529,7 +532,7 @@ export function FilePanel({
       setRenameError(undefined);
       setRenaming(selectedEntry);
     },
-    versions: () => setVersionsOf(selectedEntry),
+    versions: () => openVersions(selectedEntry),
     pin: togglePinned,
     remove: () => setPendingDelete(can.entries),
   };
@@ -744,7 +747,7 @@ export function FilePanel({
         previewFailed={Boolean(selectedItem) && failedPreviewID === selectedItem?.id}
         onPreviewFailed={() => selectedItem && setFailedPreviewID(selectedItem.id)}
         onView={showViewer}
-        onVersions={setVersionsOf}
+        onVersions={openVersions}
       />
 
       {contextMenu && (
@@ -763,15 +766,7 @@ export function FilePanel({
         />
       )}
 
-      {versionsOf && selectedSpace && (
-        <VersionsDialog
-          file={versionsOf}
-          space={selectedSpace}
-          folders={trail.map((item) => item.name)}
-          onClose={() => setVersionsOf(undefined)}
-          onChanged={refreshAll}
-        />
-      )}
+      {versionsOf && <VersionsDialog {...versionsOf} onClose={() => setVersionsOf(undefined)} onChanged={refreshAll} />}
       {viewingIndex >= 0 && (
         <FileViewer
           entries={viewable}
