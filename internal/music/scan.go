@@ -206,7 +206,7 @@ func (s *Service) scan(ctx context.Context, actor accounts.User, job *scanJob) (
 	images := map[string]files.TreeEntry{}
 	lyrics := map[string]string{}
 	var scopes []scope
-	for position, source := range sources.Items {
+	for _, source := range sources.Items {
 		folder, entries, err := s.listFolder(ctx, actor, source.SpaceID, source.FolderID)
 		if errors.Is(err, files.ErrNotFound) && source.FolderID != "" {
 			// The folder was deleted; the member may restore it from the trash.
@@ -216,9 +216,23 @@ func (s *Service) scan(ctx context.Context, actor accounts.User, job *scanJob) (
 			return summary, err
 		}
 		if sources.Custom && folder != source.Path {
-			// Follow a renamed or moved folder.
-			if _, err := s.store.db.ExecContext(ctx, "UPDATE sources SET path = ? WHERE user_id = ? AND position = ?", folder, actor.ID, position); err != nil {
+			// Only follow this folder if its saved path is still the one
+			// this scan read. A filtered or edited list can change positions.
+			result, err := s.store.db.ExecContext(ctx, `
+UPDATE sources SET path = ?
+WHERE user_id = ? AND space_id = ? AND folder_id = ? AND path = ?`,
+				folder, actor.ID, source.SpaceID, source.FolderID, source.Path)
+			if err != nil {
 				return summary, err
+			}
+			// Another member can already have indexed every track at
+			// the new path. This write alone changes our visible songs.
+			changed, err := result.RowsAffected()
+			if err != nil {
+				return summary, err
+			}
+			if changed > 0 {
+				s.version.Add(1)
 			}
 		}
 		scopes = append(scopes, scope{SpaceID: source.SpaceID, Path: folder})

@@ -4,8 +4,9 @@ import type { ActivityPage, SystemLogPage, User } from "../../api.generated";
 import { apiError, http } from "../server";
 
 export interface LogsOptions {
-  // activity answers each activity read by its query; nothing by default.
-  activity?: (query: URLSearchParams) => ActivityPage;
+  // activity answers each activity read by its query; nothing by default. An
+  // Error stands for a read the service refused (invalid_query, with its message).
+  activity?: (query: URLSearchParams) => ActivityPage | Error;
   // systemLogs answers each service log read by its query; an Error stands for
   // a Host Agent that cannot be reached (logs_unavailable, with its message).
   systemLogs?: (query: URLSearchParams) => SystemLogPage | Error;
@@ -24,7 +25,10 @@ export function logsHandlers(options: LogsOptions = {}) {
     http.get("/api/v1/activity", ({ request, response }) => {
       const query = new URL(request.url).searchParams;
       sent.activity.push(query);
-      return response(200).json(options.activity?.(query) ?? { items: [], scope: "all" });
+      const page = options.activity?.(query) ?? { items: [], scope: "all" };
+      return page instanceof Error
+        ? response(400).json(apiError("invalid_query", page.message))
+        : response(200).json(page);
     }),
     http.get("/api/v1/system-logs", ({ request, response }) => {
       const query = new URL(request.url).searchParams;

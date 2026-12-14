@@ -75,7 +75,13 @@ func (s *Service) Titles(ctx context.Context, actor accounts.User, query TitleQu
 	default:
 		return TitleResults{}, ErrInvalid
 	}
-	c, err := s.loadCatalog(ctx, actor)
+	var selected catalogSelection
+	// A show card can depend on the first episode among otherwise tied
+	// sources. Keep the full-catalog read for views that can include shows.
+	if query.LibraryID != "" && (query.Category == "movie" || query.Category == "other") {
+		selected.libraryID = query.LibraryID
+	}
+	c, err := s.loadCatalogSelection(ctx, actor, selected)
 	if err != nil {
 		return TitleResults{}, err
 	}
@@ -207,31 +213,56 @@ func (s *Service) Home(ctx context.Context, actor accounts.User) (Home, error) {
 		home.Scanning = home.Scanning || s.scanning[id]
 	}
 	s.mu.Unlock()
-	var movies, shows, others []Title
+	var movieCount, showCount, otherCount int
 	for _, video := range c.order {
 		switch video.Kind {
 		case TypeMovie:
-			movies = append(movies, c.videoTitle(video))
+			movieCount++
 		case TypeOther:
-			others = append(others, c.videoTitle(video))
+			otherCount++
 		}
 	}
 	for _, show := range c.shows {
 		if len(show.episodes) > 0 {
-			shows = append(shows, c.showTitle(show))
+			showCount++
 		}
 	}
-	sorter := newSorter()
-	sorter.sort(movies, "added")
-	sorter.sort(shows, "added")
-	sorter.sort(others, "added")
-	recent := append(append(append([]Title{}, movies...), shows...), others...)
-	sorter.sort(recent, "added")
+	recent := make([]Title, 0, movieCount+showCount+otherCount)
+	for _, video := range c.order {
+		if video.Kind == TypeMovie || video.Kind == TypeOther {
+			recent = append(recent, c.videoTitle(video))
+		}
+	}
+	for _, show := range c.shows {
+		if len(show.episodes) > 0 {
+			recent = append(recent, c.showTitle(show))
+		}
+	}
+	newSorter().sort(recent, "added")
 	home.Continue = limit(c.continueWatching(), homeRow)
 	home.Recent = limit(recent, homeRow)
-	home.Movies = limit(movies, homeRow)
-	home.Shows = limit(shows, homeRow)
-	home.Others = limit(others, homeRow)
+	home.Movies = make([]Title, 0, min(movieCount, homeRow))
+	home.Shows = make([]Title, 0, min(showCount, homeRow))
+	home.Others = make([]Title, 0, min(otherCount, homeRow))
+	for _, title := range recent {
+		if len(home.Movies) == cap(home.Movies) && len(home.Shows) == cap(home.Shows) && len(home.Others) == cap(home.Others) {
+			break
+		}
+		switch title.Type {
+		case TypeMovie:
+			if len(home.Movies) < homeRow {
+				home.Movies = append(home.Movies, title)
+			}
+		case TypeShow:
+			if len(home.Shows) < homeRow {
+				home.Shows = append(home.Shows, title)
+			}
+		case TypeOther:
+			if len(home.Others) < homeRow {
+				home.Others = append(home.Others, title)
+			}
+		}
+	}
 	var favorites []Title
 	for id := range c.favorites {
 		if title, ok := c.titleOf(id); ok {
@@ -247,11 +278,14 @@ func (s *Service) Home(ctx context.Context, actor accounts.User) (Home, error) {
 	home.Featured = []Title{}
 	feature := func(candidates []Title, others bool) {
 		for _, title := range candidates {
+			if len(home.Featured) == homeFeature {
+				break
+			}
 			key := title.ID
 			if title.ShowID != "" {
 				key = title.ShowID
 			}
-			if len(home.Featured) == homeFeature || seen[key] || !title.Artwork.Backdrop || (title.Type == TypeOther) != others {
+			if seen[key] || !title.Artwork.Backdrop || (title.Type == TypeOther) != others {
 				continue
 			}
 			seen[key] = true
@@ -285,16 +319,33 @@ func (s *Service) visibleVideo(ctx context.Context, actor accounts.User, id stri
 // Video describes one film, episode or other video for its detail page and
 // the player.
 func (s *Service) Video(ctx context.Context, actor accounts.User, id string) (VideoDetail, error) {
-	if _, _, err := s.visibleVideo(ctx, actor, id); err != nil {
+	selected, _, err := s.visibleVideo(ctx, actor, id)
+	if err != nil {
 		return VideoDetail{}, err
 	}
-	c, err := s.loadCatalog(ctx, actor)
+	scope := catalogSelection{videoID: id}
+	if selected.Kind == TypeEpisode {
+		scope.showID = selected.ShowID
+	}
+	c, err := s.loadCatalogSelection(ctx, actor, scope)
 	if err != nil {
 		return VideoDetail{}, err
 	}
 	video, ok := c.videos[id]
 	if !ok {
 		return VideoDetail{}, ErrNotFound
+	}
+	// A concurrent scan can reclassify the selected video after we chose
+	// which show to load. Use the catalog of all visible titles in that case.
+	if video.Kind == TypeEpisode && video.ShowID != scope.showID {
+		c, err = s.loadCatalog(ctx, actor)
+		if err != nil {
+			return VideoDetail{}, err
+		}
+		video, ok = c.videos[id]
+		if !ok {
+			return VideoDetail{}, ErrNotFound
+		}
 	}
 	detail := VideoDetail{
 		Title: c.videoTitle(video), Plot: video.Plot, ProbeState: video.ProbeState, Collection: video.Collection,
@@ -499,7 +550,7 @@ func containerLabel(format, name string) string {
 
 // Show describes a show with its seasons and episodes.
 func (s *Service) Show(ctx context.Context, actor accounts.User, id string) (ShowDetail, error) {
-	c, err := s.loadCatalog(ctx, actor)
+	c, err := s.loadCatalogSelection(ctx, actor, catalogSelection{showID: id})
 	if err != nil {
 		return ShowDetail{}, err
 	}
@@ -593,48 +644,62 @@ func (s *Service) FolderRoots(ctx context.Context, actor accounts.User) ([]Folde
 	if err != nil {
 		return nil, err
 	}
+	return s.folderRoots(ctx, actor, c)
+}
+
+func (s *Service) folderRoots(ctx context.Context, actor accounts.User, c *catalog) ([]FolderRoot, error) {
 	libraries, err := s.ListLibraries(ctx, actor)
 	if err != nil {
 		return nil, err
+	}
+	type rootKey struct{ libraryID, entryID string }
+	summaries := map[rootKey]folderSummary{}
+	for _, video := range c.order {
+		key := rootKey{video.LibraryID, video.RootEntry}
+		summary := summaries[key]
+		summary.add(video)
+		summaries[key] = summary
 	}
 	roots := []FolderRoot{}
 	for _, library := range libraries {
 		for _, folder := range library.Folders {
 			root := FolderRoot{LibraryID: library.ID, LibraryName: library.Name, EntryID: folder.EntryID, Name: folder.Name, Path: folder.Path, Missing: folder.Missing}
-			root.Videos, root.Cover = c.folderSummary(library.ID, folder.EntryID, "")
+			summary := summaries[rootKey{library.ID, folder.EntryID}]
+			root.Videos, root.Cover = summary.count, summary.coverID()
 			roots = append(roots, root)
 		}
 	}
 	return roots, nil
 }
 
-func (c *catalog) folderSummary(libraryID, rootEntry, prefix string) (int, string) {
-	count := 0
-	var cover *videoRow
-	for _, video := range c.order {
-		if video.LibraryID != libraryID || video.RootEntry != rootEntry || !within(video.Folder, prefix) {
-			continue
-		}
-		count++
-		if video.artwork().Thumb && (cover == nil || video.Added.After(cover.Added)) {
-			cover = video
-		}
-	}
-	if cover == nil {
-		return count, ""
-	}
-	return count, cover.ID
+type folderSummary struct {
+	count int
+	cover *videoRow
 }
 
-func within(folder, prefix string) bool {
-	return prefix == "" || folder == prefix || strings.HasPrefix(folder, prefix+"/")
+func (s *folderSummary) add(video *videoRow) {
+	s.count++
+	if video.hasThumbnail() && (s.cover == nil || video.Added.After(s.cover.Added)) {
+		s.cover = video
+	}
+}
+
+func (s folderSummary) coverID() string {
+	if s.cover == nil {
+		return ""
+	}
+	return s.cover.ID
 }
 
 // Folder lists one folder of a library: its subfolders that hold videos,
 // and the videos directly in it.
 func (s *Service) Folder(ctx context.Context, actor accounts.User, rootEntry, folderPath string) (FolderListing, error) {
 	folderPath = strings.Trim(path.Clean("/"+folderPath), "/")
-	roots, err := s.FolderRoots(ctx, actor)
+	c, err := s.loadCatalog(ctx, actor)
+	if err != nil {
+		return FolderListing{}, err
+	}
+	roots, err := s.folderRoots(ctx, actor, c)
 	if err != nil {
 		return FolderListing{}, err
 	}
@@ -647,32 +712,37 @@ func (s *Service) Folder(ctx context.Context, actor accounts.User, rootEntry, fo
 	if root == nil {
 		return FolderListing{}, ErrNotFound
 	}
-	c, err := s.loadCatalog(ctx, actor)
-	if err != nil {
-		return FolderListing{}, err
-	}
 	listing := FolderListing{Root: *root, Path: folderPath, Folders: []Folder{}, Videos: []Title{}}
-	children := map[string]bool{}
+	children := map[string]folderSummary{}
+	prefix := folderPath
+	if prefix != "" {
+		prefix += "/"
+	}
 	for _, video := range c.order {
-		if video.LibraryID != root.LibraryID || video.RootEntry != rootEntry || !within(video.Folder, folderPath) {
+		if video.LibraryID != root.LibraryID || video.RootEntry != rootEntry {
 			continue
 		}
 		if video.Folder == folderPath {
 			listing.Videos = append(listing.Videos, c.videoTitle(video))
 			continue
 		}
-		rest := strings.TrimPrefix(strings.TrimPrefix(video.Folder, folderPath), "/")
+		rest, ok := strings.CutPrefix(video.Folder, prefix)
+		if !ok {
+			continue
+		}
 		child, _, _ := strings.Cut(rest, "/")
-		children[path.Join(folderPath, child)] = true
+		summary := children[child]
+		summary.add(video)
+		children[child] = summary
 	}
 	if len(listing.Videos) == 0 && len(children) == 0 && folderPath != "" {
 		return FolderListing{}, ErrNotFound
 	}
 	sorter := newSorter()
-	for child := range children {
-		folder := Folder{Name: path.Base(child), Path: child}
-		folder.Videos, folder.Cover = c.folderSummary(root.LibraryID, rootEntry, child)
-		listing.Folders = append(listing.Folders, folder)
+	for child, summary := range children {
+		listing.Folders = append(listing.Folders, Folder{
+			Name: child, Path: prefix + child, Videos: summary.count, Cover: summary.coverID(),
+		})
 	}
 	sort.Slice(listing.Folders, func(i, j int) bool {
 		return sorter.collator.CompareString(listing.Folders[i].Name, listing.Folders[j].Name) < 0
