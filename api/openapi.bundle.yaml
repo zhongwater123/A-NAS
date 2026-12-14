@@ -1156,6 +1156,46 @@ paths:
           $ref: '#/components/responses/ProductError'
         '507':
           $ref: '#/components/responses/ProductError'
+  /api/v1/files/search:
+    get:
+      operationId: searchFiles
+      summary: Find files and folders by name in every space the caller sees
+      description: File Search looks in the Shared space and the caller's own private space; spaces an administrator reads through Administrative Viewing Mode, the recycle bin and entries the catalog has not placed are left out. Every word of q must appear in the name, case and width folded. Exact names come first, then names that start with q, then the rest, each newest first.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+      responses:
+        '200':
+          description: Up to 50 matches.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - items
+                  - truncated
+                  - indexing
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FileSearchMatch'
+                  truncated:
+                    type: boolean
+                    description: More names matched than were read or returned; a longer query narrows them.
+                  indexing:
+                    type: boolean
+                    description: Names still wait to be indexed, as after an upgrade or a large copy, so some may be missing.
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
   /api/v1/files/{fileId}/content:
     get:
       operationId: downloadFile
@@ -12606,6 +12646,52 @@ components:
         modifiedAt:
           type: string
           format: date-time
+    FileSearchMatch:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - spaceId
+        - name
+        - kind
+        - sizeBytes
+        - modifiedAt
+        - folders
+      properties:
+        id:
+          type: string
+        spaceId:
+          type: string
+        parentId:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum:
+            - file
+            - directory
+        sizeBytes:
+          type: integer
+          format: int64
+          minimum: 0
+        modifiedAt:
+          type: string
+          format: date-time
+        folders:
+          type: array
+          description: Folders from the space root down to the folder that holds the match; empty at the root.
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - name
+            properties:
+              id:
+                type: string
+              name:
+                type: string
     FileDestination:
       type: object
       additionalProperties: false

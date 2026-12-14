@@ -60,6 +60,7 @@ paths:
   /api/v1/spaces/{spaceId}/entries: { $ref: "paths/files.yaml#/~1api~1v1~1spaces~1{spaceId}~1entries" }
   /api/v1/spaces/{spaceId}/directories: { $ref: "paths/files.yaml#/~1api~1v1~1spaces~1{spaceId}~1directories" }
   /api/v1/spaces/{spaceId}/uploads: { $ref: "paths/files.yaml#/~1api~1v1~1spaces~1{spaceId}~1uploads" }
+  /api/v1/files/search: { $ref: "paths/files.yaml#/~1api~1v1~1files~1search" }
   /api/v1/files/{fileId}/content: { $ref: "paths/files.yaml#/~1api~1v1~1files~1{fileId}~1content" }
   /api/v1/files/{fileId}/preview: { $ref: "paths/files.yaml#/~1api~1v1~1files~1{fileId}~1preview" }
   /api/v1/files/{fileId}: { $ref: "paths/files.yaml#/~1api~1v1~1files~1{fileId}" }
@@ -487,6 +488,7 @@ components:
     StoragePlan: { $ref: "components/storage.yaml#/schemas/StoragePlan" }
     Space: { $ref: "components/files.yaml#/schemas/Space" }
     FileEntry: { $ref: "components/files.yaml#/schemas/FileEntry" }
+    FileSearchMatch: { $ref: "components/files.yaml#/schemas/FileSearchMatch" }
     FileDestination: { $ref: "components/files.yaml#/schemas/FileDestination" }
     FileTransfer: { $ref: "components/files.yaml#/schemas/FileTransfer" }
     TrashItem: { $ref: "components/files.yaml#/schemas/TrashItem" }
