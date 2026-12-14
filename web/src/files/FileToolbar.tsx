@@ -13,6 +13,7 @@ import {
   FolderOpen,
   FolderPlus,
   Grid2X2,
+  Layers,
   List,
   Pencil,
   Pin,
@@ -41,7 +42,8 @@ export interface FileCommands {
   remove: () => void;
 }
 
-// FileNavigationBar moves between folders and spaces and searches the open folder.
+// FileNavigationBar moves between folders and spaces and searches the open
+// folder, or every space the member sees when searchAll is on.
 export function FileNavigationBar({
   spaces,
   spaceID,
@@ -51,6 +53,8 @@ export function FileNavigationBar({
   locationLabel,
   query,
   onQuery,
+  searchAll,
+  onSearchAll,
   onNavigate,
   onRefresh,
   onChooseSpace,
@@ -64,6 +68,8 @@ export function FileNavigationBar({
   locationLabel: string;
   query: string;
   onQuery: (query: string) => void;
+  searchAll: boolean;
+  onSearchAll: (searchAll: boolean) => void;
   onNavigate: (depth: number) => void;
   onRefresh: () => void;
   onChooseSpace: (spaceID: string) => void;
@@ -132,16 +138,29 @@ export function FileNavigationBar({
           </span>
         ))}
       </nav>
-      <label className={styles.fileSearch}>
+      <div className={styles.fileSearch}>
         <Search />
         <input
           type="search"
-          aria-label="搜索当前目录"
-          placeholder={`在${trail.at(-1)?.name ?? locationLabel ?? "当前目录"}中搜索`}
+          aria-label={searchAll ? "搜索所有空间" : "搜索当前目录"}
+          placeholder={
+            searchAll ? "在所有空间中按名称搜索" : `在${trail.at(-1)?.name ?? locationLabel ?? "当前目录"}中搜索`
+          }
           value={query}
           onChange={(event) => onQuery(event.target.value)}
         />
-      </label>
+        <button
+          type="button"
+          className={styles.fileSearchScope}
+          aria-pressed={searchAll}
+          aria-label="所有空间"
+          title={searchAll ? "改为只筛选当前目录" : "按名称搜索所有空间"}
+          onClick={() => onSearchAll(!searchAll)}
+        >
+          <Layers aria-hidden="true" />
+          <span>所有空间</span>
+        </button>
+      </div>
     </div>
   );
 }

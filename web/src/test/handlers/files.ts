@@ -3,7 +3,7 @@
 // for the transfer center.
 import { HttpResponse } from "msw";
 
-import type { FileEntry, FileTransfer, Space, Transfer, Volume } from "../../api.generated";
+import type { FileEntry, FileSearchMatch, FileTransfer, Space, Transfer, Volume } from "../../api.generated";
 import { http } from "../server";
 import { transfer } from "./transfers";
 import { trashItem } from "./trash";
@@ -48,6 +48,9 @@ export interface FilesOptions {
   text?: string;
   // onList hears each listing: the space, and the folder or "" for its root.
   onList?: (spaceId: string, parentId: string) => void;
+  // What File Search answers; without it, the entries whose names hold the
+  // query, each at the root of its space.
+  found?: (q: string) => FileSearchMatch[];
 }
 
 // filesHandlers answers the file manager's reads. Writes are left to the test
@@ -64,6 +67,13 @@ export function filesHandlers(options: FilesOptions = {}) {
       });
     }),
     http.get("/api/v1/volumes", ({ response }) => response(200).json({ items: volumes })),
+    http.get("/api/v1/files/search", ({ query, response }) => {
+      const q = query.get("q") ?? "";
+      const items =
+        options.found?.(q) ??
+        entries.filter((item) => item.name.includes(q)).map((item) => ({ ...item, parentId: undefined, folders: [] }));
+      return response(200).json({ items, truncated: false, indexing: false });
+    }),
     // The contract types a file's content as any media type (*/*), which the
     // typed helpers cannot answer.
     http.get("/api/v1/files/{fileId}/content", ({ response }) => response.untyped(HttpResponse.text(text))),

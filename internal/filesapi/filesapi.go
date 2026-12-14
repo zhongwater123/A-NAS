@@ -42,6 +42,7 @@ func (h *API) Routes() []apiroute.Route {
 		{Method: http.MethodGet, Pattern: "/api/v1/spaces/{spaceID}/entries", Posture: session, Handler: h.handleEntries},
 		{Method: http.MethodPost, Pattern: "/api/v1/spaces/{spaceID}/directories", Posture: mutation, Handler: h.handleCreateDirectory},
 		{Method: http.MethodPost, Pattern: "/api/v1/spaces/{spaceID}/uploads", Posture: mutation, Handler: h.handleUpload},
+		{Method: http.MethodGet, Pattern: "/api/v1/files/search", Posture: session, Handler: h.handleSearchFiles},
 		{Method: http.MethodGet, Pattern: "/api/v1/files/{fileID}/content", Posture: session, Handler: h.handleDownload},
 		{Method: http.MethodGet, Pattern: "/api/v1/files/{fileID}/versions", Posture: session, Handler: h.handleFileVersions},
 		{Method: http.MethodPatch, Pattern: "/api/v1/files/{fileID}", Posture: mutation, Handler: h.handleMoveFile},
@@ -356,6 +357,15 @@ func (h *API) handleSearchSnapshots(w http.ResponseWriter, r *http.Request, sess
 		items = []files.SnapshotMatch{}
 	}
 	httpjson.Write(w, http.StatusOK, map[string]any{"items": items, "truncated": truncated})
+}
+
+func (h *API) handleSearchFiles(w http.ResponseWriter, r *http.Request, session accounts.Session) {
+	result, err := h.files.SearchNames(r.Context(), session.User, r.URL.Query().Get("q"))
+	if err != nil {
+		WriteError(w, r, h.logger, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, result)
 }
 
 func (h *API) handleRemovedEntries(w http.ResponseWriter, r *http.Request, session accounts.Session) {

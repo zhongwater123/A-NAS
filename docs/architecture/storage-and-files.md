@@ -116,6 +116,31 @@ Windows SMB ── SMB3 ── 个人子卷 / Shared 子卷
 - 下载先经 `POST /api/v1/transfers/downloads` 校验条目并建立记录，浏览器再以普通下载获取 `/api/v1/transfers/{id}/content`。单个文件经 `http.ServeContent` 支持 Range；文件夹与多选以 `archive/zip` 存储方式流式打包，打包前以用户身份重新列出内容，打不开的文件跳过并在压缩包内列出。进度按发送的字节计数；取消或打包中途失败时中断连接，浏览器不会把截断的文件当作完成。
 - 进行中的传输只在产品服务进程内；状态变化与每 5 秒的进度写入 `transfers.db`。重启时未完成的上传记为 `service_restarted`；连接断开或重启时正在发送的下载记为失败（`interrupted`），浏览器续传或重新下载同一地址时这条记录重新开始。
 
+## 文件名索引
+
+[文件搜索](../specs/basic-storage-and-sharing.md#文件搜索)的索引在 `files.db` 里，与它派生自的 `entries` 同库，由迁移步骤 1 建立（[`internal/files/search.go`](../../internal/files/search.go)）：
+
+- `entry_names`：每个条目一行，记空间、折叠后的名称与去掉扩展名的词干，`docid` 对应全文索引里的文档。
+- `entry_name_terms`：FTS4 表，三列分别是名称的二元组、单字和一个由空间 ID 派生的词。
+- `entry_names_pending`：名称变了、进出回收站，等着更新索引的条目。
+
+维护：
+
+- `entries` 上的触发器在插入、删除、名称或类型改变以及进出回收站时，把条目 ID 写进待处理表。只改路径的写入（移动、对账时按前缀改写路径）不触发，所以移动一个有 10 万子项的文件夹不改索引；回收站里的条目不在索引里，不占候选名额，代价是删除或恢复一个有 10 万子项的文件夹要在后台重建这些条目的索引。重新进索引的名称（改名、恢复）拿到新的 `docid`。所有写入路径都是对 `entries` 的 SQL 语句，SMB 改动也经对账写入，触发器全部接得住。触发器先查表里有没有这个条目再插入，不用 `INSERT OR IGNORE`：触发器中的语句沿用触发它的语句的冲突处理，对账的 upsert 会把 IGNORE 变成中止。
+- 切词在 Go 里做（[`internal/files/nameindex`](../../internal/files/nameindex/tokens.go)），SQL 做不了。名称先做 NFKC 与小写折叠；连续的汉字切成相邻两字的二元组，另存每个单字；其他字母和数字保持整词。查询把每段汉字变成二元组短语，单个汉字查单字列，词查整词、最后一个词按前缀查。命中的候选再用条目当前名称折叠后的结果逐个核对是否包含每个词，索引只负责缩小范围；改名还没进索引时，旧名称不会命中。只含符号的查询，以及 FTS 表达式解析失败的查询，改为在可见空间的折叠名称里按原文查找。Go 的字母表比 unicode61 分词器的 Unicode 6.1 新：新傣仂文与吠陀符号里的 21 个字符 Go 当作字母、分词器当作分隔符，切词时按分隔符处理，否则查询里会出现空词或游离的词，多词查询静默地什么也找不到；测试逐个核对 Go 认作字母和数字的每个字符在分词器里仍是一个词。
+- 后台任务 `RunNameIndex` 每批 500 条、一批一个事务地清空待处理表，表空时每 2 秒再看一次。每次搜索先处理至多 2000 条，刚上传或改名的项目马上能搜到。升级时迁移步骤把已有条目全部放进待处理表，由后台补齐；补齐之前搜索结果带 `indexing`。
+- 可见范围在读索引时就过滤：查询与可见空间的空间词求交，2000 条的候选上限不会被看不到的空间占满。候选按 `docid` 从大到小取，超过上限时留下最近建立索引的；升级时补齐的旧条目按条目 ID 的顺序进索引，这时的“最近”与修改时间无关。名称完全相同的另从 `(stem, space_id)` 索引取，同样限在可见空间、至多 2000 条，不会被候选上限挤掉。结果再到 `entries` 核对空间、回收站与对账位置。对账还没找到新位置的条目仍在索引里，读出候选之后才排除，所以会占候选名额，直到下一次整个空间的对账找回或删掉它们。
+- 搜索前顺手补的索引失败时不影响搜索：照常从索引回答并带上 `indexing`，失败由后台任务记日志。
+
+为什么是 FTS4：mattn/go-sqlite3 默认编进 FTS3/FTS4，不需要给所有构建、测试与 vet 目标加 `sqlite_fts5` 标签（[相册的结论](photo-library.md)）。更要紧的是回滚：迁移的 Down 由更旧的版本执行，已发布的版本都没有编进 FTS5，在它们那里删除 FTS5 表会报 `no such module`，回滚失败；FTS4 表在任何版本里都能删除。前缀索引设为 1、2、3、4、6 个字符，“2024”这类四位前缀不必合并所有以它开头的词。
+
+规模与代价（开发机，WSL；同时有别的门禁在跑，数字只看量级）：
+
+- 50 万个名称：索引约 131 MB，33 个典型查询的热查询 p95 最慢 41 ms；不加 4、6 位前缀时“2024”要 105 ms。
+- [`TestReconcileAtScale`](../../internal/files/reconcile_scale_test.go) 的 10 万条目空间：经搜索补齐全部索引约 13 秒，之后的查询 1–20 ms。
+- 触发器的代价落在首次写入：同一进程内交替测量，10 万次插入从约 3 秒变成 6–8 秒。没有变化的对账不写行，不受影响。
+- 局限：汉字以外的文字（英文、数字、假名等）只从词首匹配；不支持拼音；索引读写与其他写入共用目录的单连接，搜索会排在对账的写事务之后。
+
 ## 管理员查看模式
 
 - Product Service 校验管理员密码与原因后在 `viewing_grants` 记录授权、写审计并通知所有者，再请求 Host Agent 授予；Policy 在到期或结束前把该个人空间以只读方式列给该管理员，写操作一律拒绝。
@@ -160,5 +185,6 @@ Windows SMB ── SMB3 ── 个人子卷 / Shared 子卷
 - [Host Agent 记录的目录与迁移](../../internal/hostops/linux/state.go)、[读入校验与迁移测试](../../internal/hostops/linux/state_internal_test.go) 与 [root 集成测试 `TestRootStateLeavesTheProductServiceDirectory`](../../internal/hostops/linux/root_integration_test.go)
 - [目录对账与变更的排序](../../internal/files/ordering.go) 与[交错回归测试](../../internal/files/reconcile_race_test.go)
 - [按范围对账](../../internal/files/reconcile.go)、[范围回归测试](../../internal/files/reconcile_scope_test.go) 与[规模测量](../../internal/files/reconcile_scale_test.go)
+- [文件名索引与搜索](../../internal/files/search.go)、[切词](../../internal/files/nameindex/tokens.go) 与[测试](../../internal/files/search_test.go)
 - [文件代理的分页、取消与工作进程池](../../internal/filebroker/rootbroker/server.go) 与[测试](../../internal/filebroker/rootbroker/worker_test.go)
 - [相册存储区修复](../../internal/hostops/linux/photos.go)
