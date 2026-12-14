@@ -165,6 +165,10 @@ class PlanEvalTest(unittest.TestCase):
 
         cls.eval = videocut_plan_eval
 
+    def setUp(self):
+        # A command line that cannot say its version is asked again at once here.
+        self.enterContext(mock.patch.object(self.eval, "VERSION_WAIT", 0))
+
     def round(self, variant="baseline", case=None):
         return self.eval.Round(case or tiny_case(), self.eval.VARIANTS[variant])
 
@@ -366,6 +370,21 @@ class PlanEvalTest(unittest.TestCase):
                                 "--claude", sys.executable, "--mcp-python", sys.executable])
             self.assertIn("has just been begun by another run", refused.getvalue())
             self.assertEqual((json.loads((other / "plan.json").read_text(encoding="utf-8")), never.call_count), (first, 0))
+            # The plan is written beside its place and linked in whole, leaving nothing else behind; on a disk with
+            # no links it is made under its name, and still not over another's.
+            self.assertEqual([path.name for path in other.iterdir()], ["plan.json"])
+            unlinked = Path(folder) / "unlinked"
+            unlinked.mkdir()
+            with mock.patch.object(self.eval.os, "link", side_effect=PermissionError("no links here")):
+                self.eval.write_new(unlinked / "plan.json", "{}")
+                with self.assertRaises(FileExistsError):
+                    self.eval.write_new(unlinked / "plan.json", "[]")
+            self.assertEqual([(path.name, path.read_text(encoding="utf-8")) for path in unlinked.iterdir()], [("plan.json", "{}")])
+            # A plan that cannot be read is named, not a traceback.
+            (other / "plan.json").write_text('{"args": ', encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()) as refused, self.assertRaises(SystemExit):
+                self.eval.main(["resume", "--out", str(other)])
+            self.assertIn(f"{other / 'plan.json'} is not a folder's plan", refused.getvalue())
 
     def test_a_round_played_while_the_code_changed_is_not_kept_and_the_run_stops(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -413,16 +432,10 @@ class PlanEvalTest(unittest.TestCase):
             with mock.patch.object(self.eval.subprocess, "run", side_effect=said) as asked, \
                     mock.patch.object(self.eval.time, "sleep") as waited:
                 self.assertEqual((self.eval.version("claude"), asked.call_count), ("2.1.319 (Claude Code)", 3))
-            # Some seconds apart: a command line replacing itself fails at once, three times in a moment.
-            self.assertEqual([call.args[0] for call in waited.call_args_list], list(self.eval.VERSION_WAITS))
+            # A while apart: one that fails at once, as while the binary is replaced, does not fail three times at once.
             with mock.patch.object(self.eval.subprocess, "run", side_effect=OSError("busy")) as asked, \
-                    mock.patch.object(self.eval.time, "sleep"):
-                self.assertEqual((self.eval.version("claude"), asked.call_count), ("", 3))
-            # Said at the first try, it is not waited for.
-            with mock.patch.object(self.eval.subprocess, "run", return_value=mock.Mock(stdout="2.1.319\n")), \
-                    mock.patch.object(self.eval.time, "sleep") as waited:
-                self.assertEqual(self.eval.version("claude"), "2.1.319")
-            waited.assert_not_called()
+                    mock.patch.object(self.eval, "VERSION_WAIT", 7), mock.patch.object(self.eval.time, "sleep") as waited:
+                self.assertEqual((self.eval.version("claude"), asked.call_count, waited.call_args_list), ("", 3, [mock.call(7)] * 2))
 
     def test_a_case_no_brief_can_be_built_from_stops_the_run_before_a_round_is_paid_for(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -667,23 +680,32 @@ class PlanEvalTest(unittest.TestCase):
                                                                      **({"is_error": True} if n in flagged else {})}]}}]
             return events
 
-        with tempfile.TemporaryDirectory() as folder:
-            kept = Path(folder) / "handed.jsonl"
-            self.assertEqual(self.eval.notes(kept), [])
-            for tool, text in (("videocut_brief", brief), ("videocut_submit_outline", "已收下"), ("videocut_shots_brief", gave_up),
-                               ("videocut_shots_brief", shots_brief), ("videocut_shots_brief", shots_brief)):
-                self.assertEqual(server.hand(str(kept), tool, text), text)
-            handed = self.eval.notes(kept)
-        self.assertEqual(handed[0], {"tool": "mcp__videocut__videocut_brief", "print": server.mark(brief), "chars": 500})
         whole = (("videocut_brief", brief), ("videocut_submit_outline", "已收下"), ("videocut_shots_brief", shots_brief))
         tools = [server.PREFIX + tool for tool in self.eval.TOOLS]
 
-        def changed(events, of=None):
-            return self.eval.changed(handed, events, of or tools)
+        def noted(*said):
+            # What the server notes of the results it hands over, each a tool and its text.
+            with tempfile.TemporaryDirectory() as folder:
+                kept = Path(folder) / "handed.jsonl"
+                for tool, text in said:
+                    self.assertEqual(server.hand(str(kept), tool, text), text)
+                return self.eval.notes(kept)
+
+        self.assertEqual(self.eval.notes(Path("no such notes")), [])
+        handed = noted(*whole)
+        self.assertEqual(handed[0], {"tool": "mcp__videocut__videocut_brief", "print": server.mark(brief), "chars": 500})
+
+        def changed(events, of=None, given=None, stopped=None):
+            return self.eval.reading(handed if given is None else given, events, of or tools).changed(stopped)
+
+        def refused(events, of=None):
+            return self.eval.reading(handed, events, of or tools).refused
 
         self.assertFalse(changed(stream(*whole)))
-        # The product's server gave up on a brief and said so in its place; the model asked again and read it whole.
-        self.assertFalse(changed(stream(*whole[:2], ("videocut_shots_brief", gave_up), whole[2], whole[2])))
+        # The product's server gave up on a brief and said so in its place; the model asked again and read it whole,
+        # twice.
+        again = (*whole[:2], ("videocut_shots_brief", gave_up), whole[2], whole[2])
+        self.assertFalse(changed(stream(*again), given=noted(*again)))
         # A brief cut, however it was cut, is no result the server handed over: the end gone, the beginning gone,
         # as long as another tool's, or cut at the command line's limit with its notice after it.
         notice = "\n\n[OUTPUT TRUNCATED - exceeded 25000 token limit]\n\nThe tool output was truncated."
@@ -692,43 +714,38 @@ class PlanEvalTest(unittest.TestCase):
             with self.subTest(what):
                 self.assertTrue(changed(stream(*whole[:2], ("videocut_shots_brief", text))))
         # Asked twice and read whole once, cut once.
-        self.assertTrue(changed(stream(*whole, ("videocut_shots_brief", shots_brief[:100]))))
-        # A result the command line made itself and flagged as an error is a call that failed, as one may for a
-        # member: arguments that do not fit the tool's schema, a call cancelled. The round counts, with the number
-        # of such calls; a result the server handed over is no such call, whatever it is flagged as.
-        refused = "Input validation error: 'attemptToken' is a required property"
-        cancelled = stream(*whole[:2], ("videocut_shots_brief", refused), whole[2], flagged=(2,))
-        self.assertEqual((changed(cancelled), self.eval.cli_errors(handed, cancelled, tools)), (False, 1))
-        self.assertEqual((changed(stream(*whole, flagged=(2,))), self.eval.cli_errors(handed, stream(*whole, flagged=(2,)), tools)), (False, 0))
+        self.assertTrue(changed(stream(*whole, ("videocut_shots_brief", shots_brief[:100])), given=noted(*whole, whole[2])))
+        # A result the command line made itself and flagged as an error, for a call the server never had, is a call
+        # that failed, as one may for a member: arguments that do not fit the tool's schema. The round counts, with
+        # the number of such calls; a result the server handed over is no such call, whatever it is flagged as.
+        invalid = "Input validation error: 'attemptToken' is a required property"
+        retried = stream(*whole[:2], ("videocut_shots_brief", invalid), whole[2], flagged=(2,))
+        self.assertEqual((changed(retried), refused(retried)), (False, 1))
+        self.assertEqual((changed(stream(*whole, flagged=(2,))), refused(stream(*whole, flagged=(2,)))), (False, 0))
+        # But a flagged error in the place of what the server handed over (a brief over the command line's limit
+        # said as an error, a call it gave up on after the server answered) is not what a member's model reads.
+        too_long = "MCP tool response (31000 tokens) exceeds maximum allowed tokens (25000)"
+        self.assertTrue(changed(stream(*whole[:2], ("videocut_shots_brief", too_long), flagged=(2,))))
+        # Nor in a round stopped after it: a stop excuses only the results of calls left unanswered.
+        self.assertTrue(changed(stream(*whole[:2], ("videocut_shots_brief", too_long), flagged=(2,)), stopped="budget"))
         # What it did not flag and the server did not hand over is a brief cut or changed, flagged or not elsewhere.
-        self.assertTrue(changed(stream(*whole[:2], ("videocut_shots_brief", refused), ("videocut_shots_brief", shots_brief[:100]), flagged=(2,))))
-        # A call still unanswered when the process ended has no result, and a tool of another server is not looked at.
+        self.assertTrue(changed(stream(*whole[:2], ("videocut_shots_brief", invalid), ("videocut_shots_brief", shots_brief[:100]), flagged=(2,))))
+        # A call still unanswered when the process was stopped has no result, and a tool of another server is not
+        # looked at; in a round that was not stopped, a result handed over and never read is no member's round.
         unanswered = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u", "name": "mcp__videocut__videocut_shots_brief"}]}}]
         other = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "o", "name": "mcp__other__tool"}]}},
                  {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "o", "content": "别的"}]}}]
-        self.assertFalse(changed(stream(*whole[:2]) + unanswered + other))
+        self.assertEqual([changed(stream(*whole[:2]) + unanswered + other, stopped=stopped) for stopped in ("time", None)], [False, True])
         # Nor is a tool the round does not have, which the model named all the same: the server was never asked, and
         # the command line's refusal is what a member's model would read too.
         made_up = stream(*whole, ("videocut_make_film", "No such tool available"), flagged=(3,))
-        self.assertEqual((changed(made_up), self.eval.cli_errors(handed, made_up, tools)), (False, 0))
-        self.assertEqual(self.eval.cli_errors(handed, made_up, [*tools, server.PREFIX + "videocut_make_film"]), 1)
-        # Every result the server handed over is read, as often as it was handed over: one it answered and the model
-        # read the command line's error for in its place (a call it gave up waiting on, or a brief over its limit it
-        # refused rather than cut) leaves the stand-in ahead of what the model saw.
-        exact = handed[:2] + handed[3:4]
-        self.assertFalse(self.eval.unread(exact, stream(*whole), tools))
-        self.assertTrue(self.eval.unread(handed, stream(*whole), tools))
-        over_limit = "MCP tool response (31000 tokens) exceeds maximum allowed tokens (25000)"
-        refused_whole = stream(*whole[:2], ("videocut_shots_brief", over_limit), flagged=(2,))
-        self.assertEqual((changed(refused_whole), self.eval.cli_errors(exact, refused_whole, tools),
-                          self.eval.unread(exact, refused_whole, tools)), (False, 1, True))
-        timed_out = stream(whole[0], ("videocut_submit_outline", "MCP error -32001: Request timed out"), flagged=(1,))
-        self.assertTrue(self.eval.unread(handed[:2], timed_out, tools))
-        # Handed over twice and read once is one unread; a tool the round does not have is not looked at.
-        twice = stream(*whole[:2], ("videocut_shots_brief", gave_up), whole[2])
-        self.assertTrue(self.eval.unread(handed, twice, tools))
-        self.assertFalse(self.eval.unread(handed[:1], stream(whole[0]), tools))
-        self.assertFalse(self.eval.unread(handed, stream(), [server.PREFIX + "videocut_make_film"]))
+        self.assertEqual((changed(made_up), refused(made_up)), (False, 0))
+        self.assertEqual(refused(made_up, [*tools, server.PREFIX + "videocut_make_film"]), 1)
+        # A call the server could not answer is noted as such, and is no result handed over.
+        with tempfile.TemporaryDirectory() as folder:
+            kept = Path(folder) / "handed.jsonl"
+            server.fail(str(kept), "videocut_shots_brief", RuntimeError("坏了"))
+            self.assertEqual(self.eval.notes(kept), [{"tool": "mcp__videocut__videocut_shots_brief", "error": "RuntimeError: 坏了"}])
         # A text in an event may hold a character that ends a line anywhere but in JSON: the event is still one line.
         for mark in ("\u2028", "\u2029", "\x85"):
             line = json.dumps(stream(("videocut_shots_brief", "镜" + mark + "头"), flagged=(0,))[1], ensure_ascii=False)
@@ -1004,7 +1021,11 @@ class PlanEvalTest(unittest.TestCase):
         for name, (round_, first, second) in said.items():
             split, push = self.eval.VARIANTS[name].split, self.eval.VARIANTS[name].push
             with self.subTest(name):
-                self.assertNotIn("$", first + second)
+                # Every placeholder is filled; a pushed brief's JSON Schema has $defs and $ref of its own.
+                text = first + second
+                for step in ("outline", "shots") if push else ():
+                    text = text.replace(round_.pushed(step), "")
+                self.assertNotIn("$", text)
                 # The first step's rules are always in the first message; the second step's in the second when split.
                 self.assertIn(round_.fill(rules["outline"]), first)
                 self.assertEqual(round_.fill(rules["shots"]) in first, not split)
@@ -1192,8 +1213,11 @@ class PlanEvalTest(unittest.TestCase):
             binary.write_text(f"#!{sys.executable}\n{COMMAND_LINE}", encoding="utf-8")
             binary.chmod(0o700)
             played = {}
-            for show in ("whole", "cut", "stop", "down"):
-                with mock.patch.dict(os.environ, {"SHOW": "cut" if show == "cut" else "whole", "CLAUDE_EFFORT": "max",
+            for show in ("whole", "cut", "stop", "down", "broke"):
+                # broke: the stand-in fails at the brief, and VideoCut's answer is the product server's for a VideoCut
+                # that cannot be reached.
+                broke = mock.patch.object(self.eval.Round, "built", side_effect=RuntimeError("坏了")) if show == "broke" else contextlib.nullcontext()
+                with broke, mock.patch.dict(os.environ, {"SHOW": "cut" if show == "cut" else "whole", "CLAUDE_EFFORT": "max",
                                                   "CLAUDE_CODE_OAUTH_TOKEN": "kept", **({"FIRST": "stop"} if show == "stop" else {}),
                                                   **({"SERVER": "down"} if show == "down" else {})}):
                     # The person running the tests may have set the other sign-in settings the round keeps.
@@ -1210,7 +1234,9 @@ class PlanEvalTest(unittest.TestCase):
                               "cliErrors": 0})
             # The record's own table reads it back: a round's line has its numbers, not its lists.
             self.assertIn("| tiny | staged | 1 |", self.eval.table([record]))
-            self.assertEqual(played["cut"]["error"], "the model read for a planning tool what the server did not hand over")
+            self.assertEqual(played["cut"]["error"], "the model read for a planning tool other than what the server handed over")
+            # A round whose stand-in failed is no round VideoCut would have played, whatever the model read.
+            self.assertEqual(played["broke"]["error"], "the evaluation's own stand-in or server failed: RuntimeError: 坏了")
             # A command line that began without the planning tools (their server did not start) played no round.
             self.assertIn("began with the tools [], not the round's ['mcp__videocut__videocut_brief'", played["down"]["error"])
             # Nor did one that began with a tool more than the round's, such as one of its own.
@@ -1229,11 +1255,8 @@ class PlanEvalTest(unittest.TestCase):
             # The round's files are its prompt, the server's notes, the conversation, the answers and the record.
             self.assertEqual(sorted(path.name for path in (Path(folder) / "whole").iterdir()),
                              ["answers.json", "briefs.json", "handed.jsonl", "mcp.json", "prompt.txt", "run.json", "transcript.jsonl"])
-            # The briefs are kept as the model read them, so a number thought of later is counted from them.
-            briefs = json.loads((Path(folder) / "whole" / "briefs.json").read_text(encoding="utf-8"))
-            self.assertEqual(briefs.keys(), {"outline"})
-            # As the stand-in answered the call: a staged variant's rules with the data and the schema.
-            self.assertEqual(briefs["outline"].keys(), {"data", "schema", "rules"})
+            # The briefs are kept as the Worker built them, so a number thought of later is counted from them.
+            self.assertEqual(json.loads((Path(folder) / "whole" / "briefs.json").read_text(encoding="utf-8")).keys(), {"outline"})
 
     def test_a_result_reaches_the_model_as_hermes_hands_it_on(self):
         from eval import videocut_plan_server as server

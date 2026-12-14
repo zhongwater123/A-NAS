@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/photos"
@@ -102,6 +103,28 @@ type Grants interface {
 	Analyze(ctx context.Context, grantID string, assetIDs []string, retry bool) error
 	Analysis(ctx context.Context, grantID, assetID string) (photos.GrantAnalysis, []byte, error)
 	SaveFilm(ctx context.Context, grantID, versionKey, name string, film *os.File) (string, error)
+}
+
+// Photo telemetry shares the grant contract with the photo service. The
+// optional ports allow older services and test doubles to omit measurements.
+type (
+	photoGrantedAsset      = photos.GrantedAsset
+	photoAnalysisMetrics   = photos.MontageAnalysisMetrics
+	photoDescriptionWindow = photos.DescriptionWindow
+	photoFileKey           = photos.FileKey
+	photoTransferReceipt   = photos.GrantedTransfer
+)
+
+type venusMeasuredGrant interface {
+	LookupMeasured(ctx context.Context, grantID, assetID string, since time.Time) ([]photoGrantedAsset, error)
+}
+
+type venusWindowMeasurements interface {
+	LookupDescriptionWindows(ctx context.Context, grantID, assetID string, windows []photoDescriptionWindow) ([]photoGrantedAsset, error)
+}
+
+type venusTransferGrant interface {
+	LookupTransfer(ctx context.Context, grantID, assetID string, file photoFileKey) (*photoTransferReceipt, error)
 }
 
 // Media is what VideoCut asks of the FFmpeg worker for its songs;

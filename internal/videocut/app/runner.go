@@ -360,7 +360,11 @@ func (s *Store) settleJob(ctx context.Context, job claimed, err error, stopping 
 				}
 				// The project fails in the same transaction, and leaves its
 				// place to the one queued longest.
-				return s.failVenus(ctx, tx, job.venusProjectID, job.id, end.failStep, end.failReason)
+				var measured map[string]*photoAnalysisMetrics
+				if failure, ok := errors.AsType[*venusFailure](err); ok {
+					measured = failure.analysisMeasurements
+				}
+				return s.failVenus(ctx, tx, job.venusProjectID, job.id, end.failStep, end.failReason, measured)
 			}
 		case errors.As(err, &wait):
 			// The detail says more for the project page, such as why VNAS has

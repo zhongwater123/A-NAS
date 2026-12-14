@@ -85,25 +85,28 @@ def brief_in(content):
     return None
 
 
-def least(schema, counter):
-    """The smallest value the schema accepts. counter spreads enumerated values (cards, beats) over the answer."""
+def least(schema, counter, root=None):
+    """The smallest value the schema accepts. counter spreads enumerated values (cards, beats) over the answer.
+    root: the whole schema, whose $defs a local $ref names (the outline's card ids)."""
+    root = schema if root is None else root
+    schema = resolved(schema, root)
     if "enum" in schema:
         counter[0] += 1
         return schema["enum"][(counter[0] - 1) % len(schema["enum"])]
     kind = schema.get("type")
     if kind == "object":
         properties = schema.get("properties") or {}
-        return {name: least(properties.get(name) or {}, counter) for name in schema.get("required") or []}
+        return {name: least(properties.get(name) or {}, counter, root) for name in schema.get("required") or []}
     if kind == "array":
         if "prefixItems" in schema:
-            return [least(item, counter) for item in schema["prefixItems"]]
-        item = schema.get("items") if isinstance(schema.get("items"), dict) else {}
+            return [least(item, counter, root) for item in schema["prefixItems"]]
+        item = resolved(schema.get("items") if isinstance(schema.get("items"), dict) else {}, root)
         values = []
         for _ in range(schema.get("minItems", 0)):
-            value = least(item, counter)
+            value = least(item, counter, root)
             # A list of enumerated values names each at most once, as the rules ask.
             while "enum" in item and value in values and len(values) < len(item["enum"]):
-                value = least(item, counter)
+                value = least(item, counter, root)
             values.append(value)
         return values
     if kind == "string":
@@ -113,6 +116,16 @@ def least(schema, counter):
     if kind == "boolean":
         return False
     return None
+
+
+def resolved(schema, root):
+    """schema, or what its local $ref ("#/$defs/name") names in root."""
+    ref = schema.get("$ref")
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return schema
+    for key in ref[2:].split("/"):
+        root = root[key]
+    return root
 
 
 def planning(messages):

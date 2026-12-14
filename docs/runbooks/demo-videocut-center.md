@@ -1,221 +1,302 @@
-# 在实验 NAS 上演示剪辑中心
+# 部署并验收 Venus 剪辑中心
+
+状态：draft（目标构建待本机和实验 NAS 分别验收）
+更新时间：2026-12-11
 
 ## 目的
 
-把剪辑中心整条栈（#514 的 M1–M10）装到 Experimental NAS，只在这台设备上打开剪辑中心，演示一遍：上传视频 → 选歌 → 写要求 → 后台由成员的 VNAS 规划两个方案 → 两条成片存进相册。
-
-这是演示，不是发布：
-- 剪辑中心的产品默认值仍是关闭，只在这台设备上用 drop-in 打开；
-- allin1 的商业版权还没有结论，配乐分析只按[启用配乐分析](enable-videocut-music.md)手动装在实验 NAS 上。
-
-成功结果：成员在剪辑中心点“开始剪辑”后关掉浏览器，任务走完，方案一、方案二两条成片出现在成员的个人图库，可以播放。
+用同一目标提交的签名软件包和内容，在本机 WSL 容器及实验 NAS 分别走一遍实测。从 A-NAS 桌面打开「剪辑中心」，用真实素材完成上传、分析、VNAS 规划和生成，在成片页预览一条时间线，最后导出并下载 1080p MP4。[#948 本机搭建](https://github.com/zhongwater123/A-NAS/issues/948)、[#938 代理片验收](https://github.com/zhongwater123/A-NAS/issues/938)
 
 ## 前提与风险
 
-- **权限**：
-  - 开发机 B 能运行 `make release`，有存档密钥的口令（[部署 A-NAS 软件包](deploy-a-nas-packages.md)）；
-  - 能以 `anas-dev` 登录 NAS，并有 NAS 上的 root。
-- **架构**：实验 NAS 是 x86_64，配乐分析的运行环境与 NATTEN、madmom 的轮子要在 x86_64 机器上编（开发机 B 的 WSL）。开发机 C（macOS arm64）编不了，也不签名。
-- **VNAS**：设备上已经填好 DeepSeek 密钥（设置 → VNAS），演示账号有 VNAS。没有密钥时，任务会停在“等待规划”，页面写明原因。规划是成员规划进程里的一次对话（[规划会话](../architecture/videocut-planning-session.md)）：有密钥时 `anas-videocut-planner` 在运行，`a-nas-check` 核对它。
-- **相册分析**：卡片描述用相册 OCR 已部署的 Qwen3.5-4B，分析视频时与相册的其他 AI 工作排队。
-- **服务影响**：升级会重启 Host Agent、产品服务与相册等服务，见[部署 A-NAS 软件包](deploy-a-nas-packages.md)的“前提与风险”。
-- **内存**：配乐分析一首 8 分钟的歌峰值约 4.5 GiB，单元上限 5632 MiB（[配乐分析的用时与内存](../architecture/videocut-music.md#用时与内存)）；分析时设备上别的大内存工作会变慢。
-- **停止条件**：
-  - `a-nas-check` 有 `FAIL`：按[部署 A-NAS 软件包](deploy-a-nas-packages.md)的“回滚或恢复”退回；
-  - `systemctl is-active anas-videocut` 不是 `active`；
-  - 配乐分析在 `journalctl -u anas-videocut-music` 里报内存不足：换一首更短的歌。
+- 构建使用 x86_64 Linux，Windows 开发机使用 WSL。构建与暂存需要所需内容库的读取权限与发布授权，安装需要目标设备的 root 会话和普通测试成员账号。[部署 A-NAS 软件包](deploy-a-nas-packages.md)
+- 按 SSH 手册核对实验 NAS 主机与指纹，选空闲时间窗，记录现有产品版本、剪辑开关、曲库和示例。保留旧签名源、旧版本的内容和原有数据。安装会重启产品服务，也可能升级 Docker、Caddy。先确认回滚路径。[实验 NAS 的 SSH](bootstrap-experimental-nas-ssh.md)
+- 准备同一次拍摄、有不同场景的短视频，合计原片时长应明显长于成片，另备一首获准内测、已有拍点和段落分析的歌曲。使用中台前征得测试者对发送视频关键帧的同意。VNAS 规划会把作品的文字描述发给 DeepSeek，也要事先征得同意。
+- 软件包或内容不符、数据卷没有独立挂载或变为只读、体检有 `FAIL`、本轮所需的中台或 VNAS 探测失败时，停在对应步骤。实验 NAS 的产品包来自 `main`，整合构建必须包含该机器当前提交，否则会回退照片库和家庭库中目标分支缺少的迁移。只从已合并本轮变更的 `videocut-center` 出整合构建，单分支预览包可能采用不同的 `videocut.db` 迁移编号。曾装过单分支预览包的环境先恢复装预览包前的数据库副本，或用新测试卷做本轮验收。
 
-## 步骤
+## 固定目标并核对内容
 
-1. **开发机 B：取到要演示的提交，跑门禁**。
+1. 从实验 NAS 的 `dpkg-query -W -f='${Version}\n' a-nas` 输出和发布记录确认已装包的提交。在构建机取到所需提交与发布标签，在干净检出中固定目标。将占位符换成已部署提交及本轮批准的目标提交的完整 SHA。若祖先检查失败，先同步包含已部署提交的 `main` 到 `videocut-center`，检查产品数据库的迁移顺序，再重新构建。
+
+   各数据库的迁移序列由 `internal/` 下定义 `[]sqlitedb.Step` 的文件给出，下面的命令在已部署和目标两个版本里现查这些文件，删掉或改名的也会列出（如 `internal/photos/catalog.go`、`internal/videocut/db/schema.go`）。逐库查看 `git diff`，确认已部署的每一步及其 `Up`、`Down` 内容和顺序都保留，目标版本只在序列末尾追加新步骤。发现改动、删除、重排或在已有步骤之间插入迁移时，先停止构建并修正。提交祖先关系不能代替这项检查。
+
    ```bash
-   git fetch origin main
-   git switch --detach origin/main
-   git status --short   # 必须为空
-   make check
+   target='<目标完整提交 SHA>'
+   installed='<实验 NAS 已安装构建的完整提交 SHA>'
+   (
+     set -eu
+     test -z "$(git status --porcelain)"
+     git fetch --tags origin main videocut-center
+     git merge-base --is-ancestor "$installed" "$target"
+     git merge-base --is-ancestor "$target" origin/videocut-center
+     git switch --detach "$target"
+     test "$(git rev-parse HEAD)" = "$target"
+     git rev-parse HEAD
+     bash scripts/release-version.sh
+     git grep -l 'sqlitedb.Step' "$installed" "$target" -- 'internal/*.go' ':!*_test.go' |
+       sed 's/^[^:]*://' | sort -u | xargs -r git diff "$installed" "$target" --
+   )
    ```
-   - 完成标准：`make check` 通过。记下 `git rev-parse --short HEAD`。
-2. **开发机 B：构建配乐分析的运行环境与权重**，按[启用配乐分析](enable-videocut-music.md)的第 1–3 步，得到 11 个 `.deb`。
-3. **开发机 B：发布并推送**，按[部署 A-NAS 软件包](deploy-a-nas-packages.md)的第 1、2 步：
-   ```bash
-   make release REPO=/mnt/d/A-NAS-releases/apt CONTENT=/mnt/d/A-NAS-releases/content
+
+2. 构建前按 [#948](https://github.com/zhongwater123/A-NAS/issues/948) 的前五项检查：
+
+   | 当时卡在哪里 | 如何确认 |
+   | --- | --- |
+   | systemd 镜像缺 `anas.image.inputs` | 用 `bash scripts/check-system-test-env.sh --image "$image"`。缺标签或输入哈希不同，在本机用 `bash scripts/build-system-test-image.sh "$image"` 重建并复查，直到输出 `environment matches`。共享机器先找匹配镜像，自己重建时用独立标签。 |
+   | WSL 找不到 `gh` | 在 WSL 用 `command -v gh` 和 `gh --version` 检查。使用 WSL 原生 `gh` 时确认当前账号能读资产仓库。需要使用 Windows `gh.exe` 时，下载目录使用 `wslpath -w "$model_dir"` 转成 Windows 路径后传给 `gh.exe release download --dir`，然后在 WSL 按目标检出的清单核对大小与 SHA-256。 |
+   | 同名 Qwen 文件的哈希不同 | 用 `bash scripts/fetch-models.sh "$model_dir"` 或追加指定清单。大小和 SHA-256 以当前提交 `deploy/models/` 的清单为准；有 `parts` 时按脚本处理分片。 |
+   | 内容库里的模型用了符号链接 | 按内容库布局复制实际文件，用 `stat -c '%s' "$file"` 和 `sha256sum "$file"` 核对。校验脚本的 `stat` 默认量的是链接本身。 |
+   | 本机重建 Hermes 的哈希变了，旧 AI 运行环境的 ID 也不同 | 从 A-NAS-assets 取 `ai/assistant/runtime.json` 固定的 Hermes 归档，并按通用手册找到这版的 AI Worker、搜索运行环境。缺当前 ID 的归档时按手册的构建流程解决。内容检查通过才继续，旧 ID 或替身不能充当目标产物。 |
+
+   `image` 是测试镜像标签（默认 `anas-systemd:trixie`），`model_dir` 是 WSL 模型目录，`file` 是要核验的内容文件。[镜像环境检查](../../scripts/check-system-test-env.sh)、[模型下载](../../scripts/fetch-models.sh)、[内容校验](../../scripts/lib/content.sh)、[内容库恢复](deploy-a-nas-packages.md#恢复内容库中的运行环境)
+
+3. 检查通过后按通用装包手册完成发布门禁和签名，记录完整 SHA、发布输出的 Debian 版本号、软件源位置、签名指纹与 keyring SHA-256。两处都使用这次构建的产物。若验收还要能导入新配乐，用该检出和相同产品版本另行构建 `a-nas-videocut-music`。[部署 A-NAS 软件包](deploy-a-nas-packages.md)、[配乐分析](enable-videocut-music.md)
+
+## 本机 WSL 安装环境
+
+使用专用测试容器和数据卷。实验 NAS 直接使用现有数据卷和局域网地址。
+
+1. 在 WSL 确认 `ps -p 1 -o comm=` 显示 `systemd`、`docker info` 能连接预定的 Docker daemon。另开 Windows 终端并保留 WSL 会话，将 `Ubuntu` 替换为实际发行版：
+
+   ```powershell
+   wsl.exe -d Ubuntu -- sleep infinity
    ```
-   用 `scripts/deploy-dev.ps1 -NasHost a-nas-dev` 推到 NAS 的暂存目录。
-   - 完成标准：拿到第 1 步提交对应的版本号、签名指纹与 keyring 的 SHA-256。
-4. **NAS：安装这一版**。管理员在“设置 → 系统更新”里点“检查更新”，再点“安装”；或按[部署手册](deploy-a-nas-packages.md)第 6 步用 apt。
-   - 完成标准：`a-nas-check` 全部 `PASS`；`systemctl is-active anas-videocut anas-videocut-assistant.socket anas-videocut-compute.socket` 都是 `active`。
-5. **NAS：装配乐分析**，按[启用配乐分析](enable-videocut-music.md)第 4 步，把第 2 步的 `.deb` 装上。
-   - 完成标准：`systemctl is-active anas-videocut-music.socket` 是 `active`。
-6. **NAS（root）：只在这台设备上打开剪辑中心**。
+
+   #948 的 WSL 空闲退出会关闭整个发行版，Docker 和容器一起停。重启策略在 Docker daemon 运行时才起作用。
+
+2. 准备测试用 Btrfs 卷和签名软件源。容器没有真实数据盘时，以系统测试的 loop 卷、`spaces` 子卷、`.a-nas-volume.json` 和 `lsblk` fixture 为参考，使用专用测试环境的卷和磁盘身份配置。整套系统测试会自动移除它启动的容器。交互验收另外启动带名字的容器，只监听本机端口。[系统测试的卷初始化](../../scripts/system-test.sh)
+
+   对于宿主机挂载的卷，确认容器名、端口未被占用，把 `image` 保持为已核验的镜像标签，把 `volume` 和 `repo_dir` 分别设为测试卷挂载点、签名软件源的 WSL 绝对路径。路径须在 Docker daemon 所在环境可见。在 WSL 执行：
+
    ```bash
-   install -d -m 0755 /etc/systemd/system/anas-api.service.d
-   printf '[Service]\nEnvironment=ANAS_VIDEOCUT_ENABLED=1\n' > /etc/systemd/system/anas-api.service.d/videocut-demo.conf
+   name=anas-venus-acceptance
+   (
+     set -eu
+     bash scripts/check-system-test-env.sh --image "$image"
+     test "$(findmnt -n -M "$volume" -o FSTYPE)" = btrfs
+     [[ ",$(findmnt -n -M "$volume" -o OPTIONS)," == *,rw,* ]]
+     test -s "$volume/.a-nas-volume.json"
+     test -d "$repo_dir/dists"
+     test -d "$repo_dir/pool"
+     docker run -d --name "$name" --restart no --privileged \
+       --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+       --tmpfs /run --tmpfs /run/lock \
+       --mount "type=bind,src=$volume,dst=/srv/a-nas/data" \
+       --mount "type=bind,src=$repo_dir,dst=/var/local/a-nas-repository,readonly" \
+       -p 127.0.0.1:18938:80 "$image"
+   )
+   ```
+
+   使用容器内 loop 卷时，另起一个测试容器。`loop_dir` 是 WSL 中专用于本次验收的空目录，`source_dir` 是上面核对过的检出路径。保留前面的镜像检查和签名源检查，并确认同一个测试端口尚未被占用。容器入口在每次启动时先将根挂载设为递归共享，再启动 systemd，让产品服务创建的私有挂载命名空间能收到后续的卷挂载和卸载事件。
+
+   ```bash
+   name=anas-venus-loop
+   (
+     set -eu
+     mkdir -p "$loop_dir"
+     loop_contents=$(ls -A "$loop_dir")
+     test -z "$loop_contents"
+     docker run -d --name "$name" --restart no --privileged \
+       --label a-nas.test-volume=venus-loop \
+       --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+       --tmpfs /run --tmpfs /run/lock \
+       --mount "type=bind,src=$loop_dir,dst=/var/lib/anas-test-volume" \
+       --mount "type=bind,src=$source_dir,dst=/src,readonly" \
+       --mount "type=bind,src=$repo_dir,dst=/var/local/a-nas-repository,readonly" \
+       --entrypoint /bin/bash -p 127.0.0.1:18938:80 "$image" \
+       -c 'mount --make-rshared / && exec /sbin/init'
+   )
+   ```
+
+   只对这个新建的容器运行以下命令。格式化的目标是新建的稀疏文件，设备名由 loop 挂载分配。`lsblk` 替身从同一检出的系统测试取磁盘描述，避免在测试容器内依赖宿主机真实磁盘。
+
+   ```bash
+   (
+     set -eu
+     test "$(docker inspect -f '{{index .Config.Labels "a-nas.test-volume"}}' "$name")" = venus-loop
+     docker exec -i "$name" bash -se <<'SETUP_VENUS_LOOP'
+   backing=/var/lib/anas-test-volume/venus.img
+   volume=/srv/a-nas/data
+   volume_uuid=11111111-2222-4333-8444-555555555555
+   mountpoint -q /var/lib/anas-test-volume
+   test ! -e "$backing"
+   if findmnt -n -M "$volume" >/dev/null; then
+     echo "已有挂载，停止创建演示数据卷：$volume" >&2
+     exit 1
+   fi
+   truncate -s 64G "$backing"
+   mkfs.btrfs --quiet --uuid "$volume_uuid" "$backing"
+   install -d "$volume"
+   mount -o loop "$backing" "$volume"
+   test "$(findmnt -n -M "$volume" -o UUID)" = "$volume_uuid"
+   btrfs subvolume create "$volume/spaces"
+   printf '{"filesystemUuid":"%s","formatVersion":1}\n' "$volume_uuid" > "$volume/.a-nas-volume.json"
+   printf '%s %s btrfs loop 0 0\n' "$backing" "$volume" >> /etc/fstab
+   fixture=$(sed -n '/^{"blockdevices":\[$/,/^]}$/p' /src/scripts/system-test.sh)
+   test -n "$fixture"
+   printf '%s\n' "$fixture" | python3 -m json.tool >/dev/null
+   { printf '%s\n' '#!/bin/sh' "cat <<'LSBLK_JSON'"; printf '%s\n' "$fixture" LSBLK_JSON; } > /usr/local/sbin/lsblk
+   chmod 0755 /usr/local/sbin/lsblk
    systemctl daemon-reload
-   systemctl restart anas-api
-   ```
-   - 完成标准：以成员登录，桌面上有“剪辑中心”。
-   - 这台设备装过改名前（#669 之前）的版本时，先做下面“从改名前的版本升级”的第 1 步，再接着往下。
-7. **准备演示素材**：
-   - 演示成员的“音乐”文件夹里放好《Symphony》；
-   - 本机有品杰一组的 11 段视频，用来在剪辑中心里上传；
-   - **主页背景（可选）**：把原型的背景片放到这台设备上，主页就播它，和原型一样；不放时主页没有背景片。
-     - **谁能看到**：这个文件是设备级的，`GET /api/v1/videocut/hero` 把它给这台设备上每一位登录的成员，不只是放它的人。片子是用户的私人素材：只在这台设备的成员都可以看它时才放，演示完按“回滚或恢复”删掉。
-     - 仓库是公开的，所以它只放在设备上，不进仓库也不进软件包。从开发机 C（Mac）拷到 NAS 后，以 root：
-     ```bash
-     install -d -o a-nas-videocut -g a-nas-videocut -m 0750 /srv/a-nas/data/videocut/hero
-     install -o a-nas-videocut -g a-nas-videocut -m 0640 hero.mp4 hero.jpg /srv/a-nas/data/videocut/hero/
-     ```
-     源文件在开发机 C 的 `~/A-NAS-datasets/剪辑对比/剪辑原型（2026-11-11）/`。完成标准：剪辑中心主页的背景是雪峰、直升机、日照金山三个镜头。
-8. **演示**：
-   1. 成员打开剪辑中心 → 新建项目 → 上传视频，选 11 段，上传完点“新建项目”；
-   2. 在项目页选歌《Symphony》，等分析完成，试听选段；
-   3. 写一句要求，点“开始剪辑”，然后关掉浏览器；
-   4. 过一会儿重新登录：项目页的进度从服务端恢复，13 个步骤里方案一的 5 步在前、方案二的 5 步在后；桌面提示“正在由 VNAS 规划”，两个方案都存完后提示“成片已存进相册”；
-   5. 方案一存完、方案二还在规划或渲染时，“成片”里已经能播放方案一；
-   6. 两个方案都存完后，“成片”里并排显示方案一、方案二，各自播放、下载；在相册的个人图库里能找到“<项目名> v1.mp4”与“<项目名> v2.mp4”。
-   - 一轮规划交回了方案一、没有交回方案二时，方案一照常存进相册，项目页显示“VNAS 没有交回方案二的规划，重新规划？”。点“重新规划”后，新的一轮只规划方案二；记下出现过这种情况。
-   - 等待规划时，项目页写明在等什么：“VNAS 正在规划”，或“VNAS 暂时连不上，N 分钟后再试”“规划出错，1 分钟后再试一次”。规划连续出错两次，任务停下并显示“规划出错：<原文>”，点“重新规划”再来；记下原文。
-   - 每一步以 root 记下用时与峰值内存，写进 #561。两个方案各渲染一次，分开记：任务接口 `GET /api/v1/videocut/jobs/<任务 ID>` 的 `steps` 里有每一步的 `startedAt` 与 `finishedAt`，方案一是 `pick` 到 `save`，方案二是 `pick-2` 到 `save-2`。
-     ```bash
-     journalctl -u anas-videocut -u anas-photos -u anas-videocut-compute -u anas-videocut-music --since today
-     systemctl show -p MemoryPeak anas-videocut-music anas-videocut-compute anas-ai 'anas-assistant-plan@<账号>'
-     ```
-   - 规划这一段的日志，以 root：
-     ```bash
-     journalctl -u anas-videocut-planner --since today            # 领取、交给 VNAS、结束或没开始的原因
-     journalctl -u 'anas-assistant-plan@<账号>' --since today     # 成员的规划进程（hermes serve，端口 9120）
-     journalctl -u anas-videocut --since today | grep -E 'planning (round claimed|step taken)'
-     ```
-
-## 从改名前的版本升级
-
-#669 把剪辑中心的运行时名字从 montage 改成了 videocut（[规格 #639](https://github.com/zhongwater123/A-NAS/issues/639) 的“运行时改名”“不写升级迁移”）。新版不迁移旧数据：服务账号换成 `a-nas-videocut`（UID 31005），数据目录换成数据卷上的 `videocut/`，剪辑中心从空开始；旧的 `montage/` 目录、账号 `a-nas-montage`（UID 31003）留在设备上，新版不读、不碰。装过旧版的只有实验 NAS，上面是可丢弃的测试数据（2026-11-26 定）。
-
-升级本身按上面第 1–5 步做；第 5 步装配乐分析时按[启用配乐分析](enable-videocut-music.md)第 4 步，旧包 `a-nas-montage-music` 由 apt 自动卸掉。升级完成后以 root 依次做：
-
-1. **换演示开关**。旧的 drop-in 设的是 `ANAS_MONTAGE_ENABLED`，新版不认，升级后桌面上的剪辑中心会消失：
-
-   ```bash
-   cat /etc/systemd/system/anas-api.service.d/montage-demo.conf
-   rm /etc/systemd/system/anas-api.service.d/montage-demo.conf
-   printf '[Service]\nEnvironment=ANAS_VIDEOCUT_ENABLED=1\n' > /etc/systemd/system/anas-api.service.d/videocut-demo.conf
-   systemctl daemon-reload
-   systemctl restart anas-api
-   systemctl show -p Environment anas-api | tr ' ' '\n' | grep VIDEOCUT
+   SETUP_VENUS_LOOP
+   )
    ```
 
-   - 预期：第一条显示的正是 `Environment=ANAS_MONTAGE_ENABLED=1`（不是时先停下，看清这个文件还设了什么）；最后一条输出 `ANAS_VIDEOCUT_ENABLED=1`。
-   - 完成标准：以成员登录，桌面上有“剪辑中心”，项目列表为空。
-   - 回滚：删掉 `videocut-demo.conf`、写回原来的 `montage-demo.conf`，`daemon-reload` 后重启 `anas-api`；只在退回改名前的版本时才需要。
-2. **核对相册里的旧授权**。旧项目在相册里建的素材授权（相册库的 `montage_grants`）不随剪辑数据消失。新版第一次连上相册时对账：相册有、剪辑中心没有的授权都撤销（`internal/videocut/app/projects.go` 的 `reconcile`），撤销后授权放开素材，分析结果一周后由相册清掉（`PruneMontageAnalysis`），所以旧授权既不挡成员删照片，也不长期占空间。核对撤销确实做了：
+   继续安装软件包，并在首次安装后按下节写入卷计划。这个容器保持手动启动，后续启动时由 systemd 按 `/etc/fstab` 挂载 loop 卷。启动后核对 `/srv/a-nas/data`、卷标记和 `spaces` 子卷，再开始验收。回滚测试环境时停止此容器，保留镜像文件供检查。重建时用新的空目录和新的容器名。
+
+3. 容器初次启动时关闭自动重启。对于宿主机挂载的卷，只有确认 WSL 的 `/etc/fstab` 或 mount unit 总能在 Docker 启动前挂好 bind 源时，才用 `docker update --restart=unless-stopped "$name"` 启用自动重启。其余情况先用 `docker update --restart=no "$name"` 关闭已有容器的自动启动，再按手动启动流程操作。每次手动启动前，宿主机挂卷方式先确认 bind 源已经挂载，再运行 `docker start "$name"`；容器内 loop 卷方式先确认 `$loop_dir/venus.img` 存在，再运行同一命令。完成下一节的安装和 loop 卷计划登记后，重启一次专用容器并检查：
 
    ```bash
-   journalctl -u anas-videocut --since today -o cat | grep -c 'revoking a photo grant no project holds'
-   cat > /tmp/photo-grants.py <<'PY'
-   import json, socket, struct, sys
-   request = {"op": "list"} if len(sys.argv) == 1 else {"op": "revoke", "grantId": sys.argv[1]}
-   conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-   conn.connect("/run/a-nas-photos-grants/grants.sock")
-   body = json.dumps(request).encode()
-   conn.sendall(struct.pack(">I", len(body)) + body)
-   length = struct.unpack(">I", conn.recv(4))[0]
-   answer = b""
-   while len(answer) < length:
-       answer += conn.recv(length - len(answer))
-   print(json.loads(answer))
+   docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$name"
+   docker exec "$name" findmnt -n -M /srv/a-nas/data -o TARGET,SOURCE,FSTYPE,OPTIONS
+   docker exec "$name" test -s /srv/a-nas/data/.a-nas-volume.json
+   docker exec "$name" a-nas-check
+   ```
+
+   采用自动重启时策略应为 `unless-stopped`。卷须独立挂载且为 Btrfs、`rw`，卷标记和已建作品应该仍在。容器内 loop 卷还要用 `docker exec "$name" findmnt -n -M / -o PROPAGATION` 确认根挂载为 `shared`。若重启后只剩空目录，停用该容器，先恢复挂载。
+
+## 安装并打开剪辑中心
+
+1. 在容器内和实验 NAS 上都先核对数据卷和版本来源。确认挂载输出中的设备是记录的测试卷，挂载目标是 `/srv/a-nas/data`，文件系统是 Btrfs 且为读写。然后按通用手册核对公钥并配置签名源。用 `apt-cache policy` 核对固定版本的来源及优先级。如果其它源也提供同一版本，调整本次安装的启用源和优先级，再核对 `--print-uris` 显示的包 URI 来自记录的签名仓库。
+
+   ```bash
+   findmnt -n -M /srv/a-nas/data -o TARGET,SOURCE,FSTYPE,OPTIONS
+   test -s /srv/a-nas/data/.a-nas-volume.json
+   version='<本次发布输出的 Debian 版本>'
+   apt-cache policy a-nas a-nas-host a-nas-docker-policy
+   apt-get --print-uris --download-only --reinstall install --no-install-recommends \
+     a-nas="$version" a-nas-host="$version" a-nas-docker-policy
+   apt-get -s --reinstall install --no-install-recommends a-nas="$version" a-nas-host="$version" a-nas-docker-policy
+   ```
+
+   核对模拟结果中的产品版本、内容依赖与移除项。如果有 `a-nas-console`，来源核对、模拟和安装都加 `a-nas-console="$version"`。已缓存产物没有列出 URI 时，用 `mktemp -d` 创建专用空目录，并在本次来源核对、模拟和实际安装中都带上 `-o Dir::Cache::archives=<该目录>`。从已核对的签名仓库执行实际安装。
+
+   ```bash
+   apt-get --reinstall install --no-install-recommends -o Dpkg::Options::=--force-confold \
+     a-nas="$version" a-nas-host="$version" a-nas-docker-policy
+   ```
+
+   仅对前面新建的 `venus-loop` 容器，在首次装包后从 WSL 执行以下命令。安装会自动启动 `anas-api`，其首次启动会创建并迁移 `/var/lib/a-nas/storage.db`。等 `/healthz` 就绪后停止共享服务和 API，以 `a-nas` 身份登记成功的卷计划，再启动这两个服务。`anas-api` 启动时加载 `storage_plans`，文件空间校验使用其中的 `volume.filesystemUuid`。磁盘 ID 按 `lsblk` 替身中数据盘的 WWN 计算，卷 UUID 从已挂载的 Btrfs 卷读取，并与建卷时写入的标记核对。[系统测试的卷计划登记](../../scripts/system-test.sh)
+
+   ```bash
+   (
+     set -eu
+     test "$(docker inspect -f '{{index .Config.Labels "a-nas.test-volume"}}' "$name")" = venus-loop
+     docker exec -i "$name" bash -se <<'RECORD_VENUS_LOOP'
+   volume=/srv/a-nas/data
+   volume_uuid=$(findmnt -n -M "$volume" -t btrfs -o UUID)
+   test -n "$volume_uuid"
+   test -d "$volume/spaces"
+   python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["filesystemUuid"] != sys.argv[2])' \
+     "$volume/.a-nas-volume.json" "$volume_uuid"
+   data_disk="disk:$(printf 'a-nas:disk:v1\0wwn:0x5000000000000002' | sha256sum | cut -c1-32)"
+   curl -fsS --retry 20 --retry-connrefused --retry-delay 1 --max-time 2 http://127.0.0.1:8080/healthz >/dev/null
+   systemctl stop anas-shares.service anas-api.service
+   setpriv --reuid=a-nas --regid=a-nas --init-groups python3 - "$data_disk" "$volume_uuid" <<'PY'
+   import json, sqlite3, sys
+   from datetime import datetime, timezone
+
+   disk, uuid = sys.argv[1:]
+   now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+   plan = {"id": "plan:venus-loop", "diskId": disk, "diskModel": "System Test HDD", "capacityBytes": 68719476736,
+           "fingerprint": "", "signatures": [], "confirmationPhrase": "", "actions": [], "state": "succeeded",
+           "createdAt": now, "expiresAt": now,
+           "volume": {"id": "volume:data", "diskId": disk, "filesystemUuid": uuid, "state": "available"}}
+   db = sqlite3.connect("file:/var/lib/a-nas/storage.db?mode=rw", uri=True)
+   db.execute("""
+       INSERT INTO storage_plans(id, document_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET document_json=excluded.document_json, updated_at=excluded.updated_at
+   """, (plan["id"], json.dumps(plan), now))
+   db.commit()
    PY
-   setpriv --reuid=a-nas-videocut --regid=a-nas-videocut --clear-groups python3 /tmp/photo-grants.py
+   systemctl start anas-api.service anas-shares.service
+   curl -fsS --retry 20 --retry-connrefused --retry-delay 1 --max-time 2 http://127.0.0.1:8080/healthz >/dev/null
+   RECORD_VENUS_LOOP
+   )
    ```
 
-   - 相册的授权套接字只回答剪辑服务的账号（UID 31005），所以要以 `a-nas-videocut` 的身份连；以别的身份连会被拒绝。
-   - 预期：第一条的数字等于旧项目的个数（相册当时不可用时为 0，剪辑服务每分钟维护一次，会再对账）；`list` 回答 `"ok": True`，`grants` 里只有升级后新建项目的授权（升级后还没建项目时为空）。
-   - 仍有旧授权时（`projectId` 不是新版里的任何项目）：等几分钟再看一次；还在的话按 ID 逐条撤销，撤销可以重复，不影响其他授权：
-
-     ```bash
-     setpriv --reuid=a-nas-videocut --regid=a-nas-videocut --clear-groups python3 /tmp/photo-grants.py <授权 ID>
-     ```
-
-   - 完成标准：`list` 里没有旧项目的授权。撤销后不能恢复，但它只放开相册对这些素材的引用，不删素材，也不动已存进相册的成片。做完 `rm /tmp/photo-grants.py`。
-3. **（演示需要时）放回主页背景片**。背景片原来在 `/srv/a-nas/data/montage/hero/`，新版只看 `videocut/hero/`：按第 7 步，把 `/srv/a-nas/data/montage/hero/hero.mp4` 与 `hero.jpg` 用 `install` 放进 `videocut/hero/`。
-
-### 清理旧东西（可选）
-
-旧的账号、目录与缓存不影响运行，留着也可以。确定不再退回改名前的版本后再删：退回旧版时，旧版要用的正是 `montage/` 目录与 `a-nas-montage` 账号。下面每一项都是删除，以 root 做。
-
-1. **数据卷上的旧目录 `/srv/a-nas/data/montage/`**（真实磁盘写操作）：
-   - **目标识别**：
-
-     ```bash
-     findmnt -no SOURCE,FSTYPE,OPTIONS /srv/a-nas/data
-     btrfs subvolume show /srv/a-nas/data/montage
-     stat -c '%n %u %a' /srv/a-nas/data/montage /srv/a-nas/data/videocut
-     ls -la /srv/a-nas/data/montage
-     du -sh /srv/a-nas/data/montage
-     ```
-
-     预期：数据卷是这台设备的数据盘（btrfs，可写）；`montage` 是这个卷上的子卷（Host Agent 当年建的），属主 UID 31003、权限 700，里面只有 `montage.db`（及 `-wal`、`-shm`）、`songs/`、`hero/`、`tmp/`；`videocut` 属主 UID 31005。和预期不符时停下，不要删。
-   - **确认**：`systemctl is-active anas-videocut` 是 `active`，桌面上的剪辑中心能用；`pgrep -u 31003` 没有输出（没有进程还在用旧账号）。主页背景片要保留的话，第 3 步已经放进 `videocut/hero/`。
-   - **先改名，观察后再删**：
-
-     ```bash
-     mv /srv/a-nas/data/montage /srv/a-nas/data/montage.removed-$(date +%Y%m%d)
-     ```
-
-     用一两天剪辑中心与相册都正常，再删这个子卷：
-
-     ```bash
-     btrfs subvolume delete /srv/a-nas/data/montage.removed-<日期>
-     ```
-
-   - **回滚**：改名之后、删除之前，`mv` 回 `/srv/a-nas/data/montage` 即可；删除之后不能恢复（这些是可丢弃的测试数据，2026-11-26 定）。
-   - **验证**：`ls /srv/a-nas/data` 里没有 `montage` 与 `montage.removed-*`；`stat -c '%U %a' /srv/a-nas/data/videocut` 仍是 `a-nas-videocut 700`；`a-nas-check` 没有 `FAIL`。
-2. **旧账号 `a-nas-montage`**：在第 1 项之后删，免得留下属主不明的文件。
+   安装后核对产品版本和服务体检。
 
    ```bash
-   getent passwd a-nas-montage
-   find /srv/a-nas/data /var /etc -xdev -uid 31003 2>/dev/null | head
-   userdel a-nas-montage
-   getent group a-nas-montage && groupdel a-nas-montage
+   dpkg-query -W -f='${Package} ${Version}\n' a-nas a-nas-host
+   dpkg-query -W -f='${Depends}\n' a-nas
+   apt-get check
+   a-nas-check
    ```
 
-   - 预期：第一条是 `a-nas-montage:x:31003:31003:A-NAS montage service:/nonexistent:/usr/sbin/nologin`；第二条没有输出（有输出时先看清是什么，不要删账号）。
-   - 回滚：只在退回改名前的版本时需要；旧版 `a-nas` 的 sysusers 配置会用同一个 UID 31003 重新建出它。
-   - 验证：`getent passwd a-nas-montage`、`getent group a-nas-montage` 都没有输出，`id -u a-nas-videocut` 是 31005。
-3. **系统盘上的旧状态**：
+   两个产品包同版，版本等于已记录的目标，`apt-get check` 无依赖错误，`a-nas-check` 无 `FAIL`。[通用装包步骤](deploy-a-nas-packages.md#步骤)
+
+2. 先确认目标允许启用剪辑，并记录原有开关。已有自定义配置时先核对归属与生效值，避免覆盖。从 #669 之前的版本升级时，先将只设旧开关的 `montage-demo.conf` 备份并移出 drop-in 目录，旧 `montage/` 数据保留给回滚。目标没有现用剪辑开关时，由 root 执行：
 
    ```bash
-   ls -la /var/lib/anas-montage-planner /var/cache/a-nas-montage-music 2>&1
-   rm -rf /var/lib/anas-montage-planner /var/cache/a-nas-montage-music
+   conf=/etc/systemd/system/anas-api.service.d/videocut-demo.conf
+   (
+     set -eu
+     install -d -m 0755 "$(dirname "$conf")"
+     set -o noclobber
+     printf '[Service]\nEnvironment=ANAS_VIDEOCUT_ENABLED=1\n' > "$conf"
+     systemctl daemon-reload
+     systemctl restart anas-api.service
+   )
    ```
 
-   - 确认：先看 `systemctl is-active anas-montage-planner`，预期不是 `active`（新版 `a-nas` 的 preinst 在升级时停掉了旧的规划发起方）。是 `active` 时先 `systemctl stop anas-montage-planner` 再删，否则它会重新写出 `state.json`。
-   - `/var/lib/anas-montage-planner/state.json` 是旧规划发起方给每位成员计的轮数；新的在 `/var/lib/anas-videocut-planner/`。`/var/cache/a-nas-montage-music` 是旧配乐 Worker 的编译缓存（[启用配乐分析](enable-videocut-music.md)第 4 步也删它）。
-   - 运行目录 `/run/a-nas-montage*`、`/run/anas-assistant-montage` 在内存里，重启后自然消失，不用删。
-   - 验证：两个目录都不在了，`systemctl is-active anas-videocut-planner` 在有模型密钥时仍是 `active`。
+   如果生效值已明确设置为 `0`，先备份提供该值的配置文件，再在获准启用的目标上把同一处设置改为 `1`。执行上面的 daemon-reload 和服务重启，保留备份供回滚。成员重新登录后，A-NAS 桌面显示「剪辑中心」，已登录请求 `GET /api/v1/videocut` 返回 `204`。该请求只确认入口，后续需用真实作品跑工作服务。[产品服务的入口开关](../../cmd/anas-api/videocut.go)
+
+3. 单独安装实际的内测曲库和示例作品。打开开始页确认示例卡可打开，打开准备页确认能选歌并试听。预处理曲库用于这次最小样本；如果验收也要导入一首新曲，安装对应版本的配乐分析包、核对 `anas-videocut-music.socket`，导入一首曲库里没有的测试曲并等分析完成。[内置曲库](install-videocut-catalog.md)、[配乐分析](enable-videocut-music.md)、[示例作品](install-videocut-sample.md)
+
+4. 要走内测中台时，从两处目标设备分别运行中台手册第 1 步的示例图探测，达到它的完成标准后再配置。后续用实拍素材核对 AI Worker 日志确实选用了中台，并记录描述耗时。[中台配置、探测与回滚](enable-remote-card-descriptions.md)
+
+   用独立命令执行探测并检查它的退出状态，只有成功才进入配置。交互脚本等待确认时，切到英文输入法、单独输入该条提示要求的值并回车，等下一条提示出现后再输入。整段粘贴不适合交互确认步骤。
+
+5. 管理员在「设置 → VNAS」确认设备的 DeepSeek 密钥状态为 `accepted`，再用测试成员的 VNAS 完成一次普通对话。安装后以 root 运行 `a-nas-check` 检查依赖，并确认规划服务在运行。密钥缺失时体检会说明规划服务为何未启动。
+
+   ```bash
+   a-nas-check
+   systemctl is-active anas-videocut-planner.service
+   ```
+
+6. 如需部署有授权的主页背景，先备份原有文件，再以 `a-nas-videocut` 为用户与组把 `hero.mp4` 和 `hero.jpg`（0640）安装到 `/srv/a-nas/data/videocut/hero/`（0750）。两份文件对设备上的所有登录成员可见。[背景片](../architecture/videocut-center.md#网页)
+
+### 从改名前的 Montage 升级
+
+- 安装前记录 `montage-demo.conf` 的**剪辑开关**及来源并备份该配置。升级时记下包生成的数据库备份目录，系统盘为 `/var/backups/a-nas`，数据卷为 `/srv/a-nas/data/.a-nas-backups`。保留数据卷上的 `montage/` 和 `a-nas-montage` 账号供回滚。#669 之后新账号是 `a-nas-videocut`，新版从 `videocut/` 初始化，旧项目记录留在原目录，已经存入相册的成片仍可访问。
+- 安装后按上面第 2 步把旧开关换成 `ANAS_VIDEOCUT_ENABLED`。已有授权的背景片仍在 `montage/hero/` 时，可以用原文件作为第 6 步的安装来源。需要配乐分析时核对新包和运行环境，见[旧版配乐分析包的迁移](enable-videocut-music.md)。
+- 新版启动后先看剪辑服务的授权对账日志。对账会撤销没有新项目持有的旧相册授权。确认 `revoking a photo grant no project holds` 的记录与旧项目相符，且没有持续的 `revoking a photo grant failed; trying again later`。没有旧授权的机器可能没有撤销日志。若当时相册尚未就绪，等待维护循环重试，确认原有相册成片仍能播放，再建验收作品。
 
 ## 验证
 
-- **任务走完**：剪辑中心项目页不再显示进度，“成片”里并排有方案一（第 1 版）与方案二（第 2 版），相册的个人图库里有 v1 与 v2 两个文件。
-- **成片规格**：`ffprobe` 看两条成片都是 1920×1080、30 帧、有音轨，时长与选段相差不超过 0.1 秒。
-- **规划在后台发起**：`journalctl -u anas-videocut-planner` 有 `<账号>: round … handed to VNAS as conversation …`，之后有 `ended: complete` 与 `the background review … reported`。一轮规划两个方案：没有点过“重新规划”时只有一轮。
-- **规划留在成员的 VNAS 历史里**：成员打开 VNAS，对话列表里有“剪辑规划 · <项目名>”，能接着说“开场太快了”。
-- **VNAS 记下了做法**：成员 VNAS 的“记忆”页或技能里有这次规划后复盘写下的内容（复盘没有可记的时可能没有）。
-- **规划进程用后退出**：规划结束约一分钟后 `systemctl is-active 'anas-assistant-plan@<账号>'` 不是 `active`。
+本机打开 `http://127.0.0.1:18938`，实验 NAS 用已确认的局域网地址。两边的 `/healthz` 均应返回 `{"status":"ok"}`。开始实测时，在各自目标上运行 `started_at=$(date --iso-8601=seconds)`，将输出时间记录到验收结果。用相同样本在两处各做一遍：
+
+1. 用测试成员登录 A-NAS 桌面，打开「剪辑中心」，选本机视频，等导入清单读完后点「下一步」。记录作品 ID 和选中段数，核对准备页的素材、比例和风格，选择已分析的曲库歌并试听。
+2. 确认 NAS 没有其他作品占用上传名额，再点「开始生成」。原视频从这一步上传。观察上传和分析的实际计数。等上传完成后刷新并重新打开同一作品，确认分析或生成继续。记录上传和分析用时、计数与失败或跳过原因。
+3. 观察「上传」「分析」「生成」三条进度。记录「正在等待 VNAS」「VNAS 正在规划」「正在拼接成片」以及生成百分比出现时的阶段。阶段过短时以作品状态和同一时段的服务日志核对，记录实际观测到的情况。确认 VNAS 交回规划并生成一条时间线。生成中和成片后的时间线均不显示独立音乐行，配乐在播放器验证。
+4. 点几个镜头，再连续播放跨镜头的一段，确认有画面、有配乐，切点与时间线一致。缩小桌面内剪辑窗口，记下浏览器和 Venus 窗口宽度，核对播放器、时间线、导航与导出入口可用。代理片专项按 [#938](https://github.com/zhongwater123/A-NAS/issues/938) 另外验收。
+5. 导出前用时间线接口 `GET /api/v1/videocut/projects/<作品 ID>/timeline` 的 `duration` 记录总时长。点「导出」并下载 MP4，核对画面、音轨和时长，时长与时间线的差值最多 0.1 秒。横屏应为 1920×1080，竖屏应为 1080×1920。将 `downloaded_mp4` 设为下载文件的实际路径。
+
+   ```bash
+   ffprobe -v error -show_entries stream=codec_type,width,height:format=duration \
+     -of json "$downloaded_mp4"
+   ```
+
+如需定位失败，按本轮开始时间筛选日志。中台卡片描述、成员 VNAS 规划、代理片或导出分别按相应服务排查：
+
+```bash
+journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service \
+  -u anas-ai.service -u anas-api.service -u anas-videocut-planner.service \
+  -u anas-videocut-compute.service -u 'anas-assistant-plan@*.service' -u 'anas-ffmpeg@*.service'
+```
+
+每处记录完整 SHA、产品版本、软件源、数据卷挂载和体检结果、样本及曲库标识、作品 ID、阶段用时、预览和下载结果、证据位置。日志和截图去掉密钥、会话、客户信息及媒体数据。两处实测后再更新手册状态。[实验 NAS 验收清单](accept-features-on-experimental-nas.md#剪辑中心)
 
 ## 回滚或恢复
 
-- **关掉剪辑中心**：删掉 drop-in 并重启产品服务。
-  ```bash
-  rm /etc/systemd/system/anas-api.service.d/videocut-demo.conf
-  systemctl daemon-reload && systemctl restart anas-api
-  ```
-  项目与成片都留着。成片在相册里，与剪辑中心无关。
-- **删掉主页背景片**（放过的话）：`rm -r /srv/a-nas/data/videocut/hero`。主页不再有背景片。
-- **卸掉配乐分析**：按[启用配乐分析](enable-videocut-music.md)的“回滚或恢复”。
-- **退回上一版本**：“设置 → 系统更新 → 回到上一版本”，或按[部署 A-NAS 软件包](deploy-a-nas-packages.md)的“回滚或恢复”。
+- 停止本轮新任务。移除仅本次新增的 `videocut-demo.conf` 或恢复原开关，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。保留升级前备份的 `montage-demo.conf` 供下方旧版本回滚。作品与成片的数据目录仍是 `/srv/a-nas/data/videocut/`。
+- 按各手册撤掉本次临时中台配置、恢复原配乐分析及曲库和示例作品。测试负责人按授权联系中台方处理内测请求记录。若装了背景片，恢复原备份或移走仅本次新增的两份文件，再进主页确认。[中台回滚](enable-remote-card-descriptions.md#回滚或恢复)、[曲库回滚](install-videocut-catalog.md#回滚或恢复)、[配乐分析回滚](enable-videocut-music.md#回滚或恢复)、[示例作品回滚](install-videocut-sample.md#回滚或恢复)
+- 回退软件包前，确认签名源还能提供旧版本和依赖。若本次另装了同版配乐分析包，先卸掉该包或将匹配旧版本的配乐包纳入同一次降级计划。按通用手册降级产品相关包。只有自动反向迁移失败或体检提示数据库打不开时，才按手册恢复升级前副本。先确认恢复会丢失的变更，再操作。回到改名前的版本时，在旧包就绪后恢复备份的 `montage-demo.conf`，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。成员重新登录后复查旧入口，以及旧包版本、数据卷、`a-nas-check` 和原有桌面功能，记录演练结果。[装包回滚](deploy-a-nas-packages.md#回滚或恢复)
+- 降回实验 NAS 原来的 `main` 构建时，用升级前记录核对照片库、家庭库和样本数据。降级会按目标版本撤销新增迁移。装过单分支预览包的测试卷，按上面的前提先恢复对应版本的 `videocut.db` 副本再启动；可丢弃的测试则新建卷。恢复前先确认要保留的验收记录与素材。
+- 本机容器验收结束后执行 `docker stop "$name"`，再退出保持 WSL 的终端。下次启动前先恢复卷挂载，保留测试卷和记录供复核。
 
 ## 关联
 
-- 剪辑中心的[规格](../specs/videocut-center.md)、[实施方案](../architecture/videocut-center.md)与[规划会话](../architecture/videocut-planning-session.md)
-- [部署 A-NAS 软件包](deploy-a-nas-packages.md)、[启用配乐分析](enable-videocut-music.md)、[启用 AI 助手](enable-ai-assistant.md)
-- 代码：`internal/videocut/app`、`web/src/videocut`、`ai/assistant/videocut-planner.py`、`scripts/lib/assistant-units.sh`
+- [Venus 规格](../specs/venus.md)、[生成与进度](../architecture/venus-generate.md)、[成片页](../specs/venus-cut.md)、[VNAS 规划会话](../architecture/videocut-planning-session.md)
+- [产品开关](../../cmd/anas-api/videocut.go)、[数据库迁移](../../internal/sqlitedb/migrate.go)、[系统测试](../../scripts/system-test.sh)、[#952 Venus 修复清单](https://github.com/zhongwater123/A-NAS/issues/952)

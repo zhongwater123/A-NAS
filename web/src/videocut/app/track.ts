@@ -26,7 +26,7 @@
 // the server refuses, or does not take yet (501), is dropped, unsaid.
 import { useEffect, useRef } from "react";
 
-import { APIError } from "../../api/client";
+import { APIError, currentSessionEpoch } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
 import { type AssistantReply, type Edit, type PageEvent, type Project, reportEvents } from "../api/client";
 import type { Page } from "../lib/pages";
@@ -63,6 +63,7 @@ interface Batch {
   events: PageEvent[];
   made: number; // the order batches were made in: failed ones come back in any order
   size: number; // the request's body, in bytes
+  attempts: number;
 }
 
 // again is whether a batch that failed may be taken the next time: the
@@ -85,12 +86,35 @@ class Outbox {
   private waiting: PageEvent[] = [];
   private failed: Batch[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private made = 0;
   // limited is whether the server said too many (429) since the last
   // heartbeat: until the next, what failed is not sent again.
   private limited = false;
 
-  constructor(private readonly workId: string) {}
+  private inFlight = 0;
+
+  constructor(
+    private readonly workId: string,
+    private readonly idle?: () => void,
+    private readonly session?: number,
+  ) {}
+
+  matchesSession() {
+    return this.session === undefined || this.session === currentSessionEpoch();
+  }
+
+  private scheduleImportRetry() {
+    if (this.idle && this.failed.length > 0) this.retryTimer ??= setTimeout(() => this.send("heartbeat"), 30_000);
+  }
+
+  private releaseIfIdle() {
+    if (this.waiting.length === 0 && this.failed.length === 0 && this.inFlight === 0) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+      this.idle?.();
+    }
+  }
 
   add(event: PageEvent, soon: boolean) {
     this.waiting.push(event);
@@ -107,6 +131,16 @@ class Outbox {
   send(sending: Sending = "soon") {
     clearTimeout(this.timer);
     this.timer = undefined;
+    if (sending !== "soon") {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+    if (!this.matchesSession()) {
+      this.waiting = [];
+      this.failed = [];
+      this.releaseIfIdle();
+      return;
+    }
     const leaving = sending === "leaving";
     if (sending === "heartbeat") this.limited = false;
     const batches = leaving ? this.failed.splice(0) : this.limited ? [] : this.failed.splice(0, RESEND_AT_ONCE);
@@ -131,14 +165,25 @@ class Outbox {
       this.failed.sort((a, b) => a.made - b.made);
     }
     for (const batch of now) {
-      void reportEvents(this.workId, batch.key, batch.events, leaving).catch((error: unknown) => {
-        if (!again(error)) return;
-        if (error instanceof APIError && error.status === 429) this.limited = true;
-        this.failed.push(batch);
-        this.failed.sort((a, b) => a.made - b.made);
-        this.trim();
-      });
+      this.inFlight++;
+      batch.attempts++;
+      void reportEvents(this.workId, batch.key, batch.events, leaving)
+        .catch((error: unknown) => {
+          if (!this.matchesSession() || !again(error) || (this.idle && batch.attempts >= 4)) return;
+          if (error instanceof APIError && error.status === 429) this.limited = true;
+          this.failed.push(batch);
+          this.failed.sort((a, b) => a.made - b.made);
+          this.trim();
+          // A draft has no film-page heartbeat to retry its transient errors.
+          this.scheduleImportRetry();
+        })
+        .finally(() => {
+          this.inFlight--;
+          this.releaseIfIdle();
+        });
     }
+    this.scheduleImportRetry();
+    this.releaseIfIdle();
   }
 
   // batch takes the oldest events waiting into one request: at most BATCH,
@@ -153,7 +198,7 @@ class Outbox {
       events.push(this.waiting.shift() as PageEvent);
       size += more;
     }
-    return { key, events, made: this.made++, size };
+    return { key, events, made: this.made++, size, attempts: 0 };
   }
 
   // trim keeps at most KEEP_AT_MOST events, dropping the oldest: whole
@@ -181,6 +226,7 @@ interface Opening {
   shown: number; // milliseconds shown in all
   lastOp: number; // when the last shot operation was made, or the page opened
   exportFrom: number | undefined; // when the export now running was started
+  doneAt: string | undefined; // the film 导出 last answered with, kept done (useExport)
   groups: Group[]; // the search results shown, oldest first
   untaken: boolean; // results were shown and none taken since
   rewrites: number; // sentences sent since, with none taken
@@ -188,6 +234,46 @@ interface Opening {
 
 const outboxes = new Map<string, Outbox>();
 const openings = new Map<string, Opening>();
+
+const importOutboxes = new Map<string, Outbox>();
+let importListeners = false;
+
+// Import events share the bounded batching but have their own flushing
+// opportunities because there may never be a film page for this draft.
+export function trackProjectEvent(workId: string, event: PageEvent) {
+  if (!importListeners) {
+    importListeners = true;
+    window.addEventListener("online", () => {
+      for (const outbox of importOutboxes.values()) outbox.send("heartbeat");
+    });
+    window.addEventListener("pagehide", () => {
+      for (const outbox of importOutboxes.values()) outbox.send("leaving");
+    });
+  }
+  let outbox = importOutboxes.get(workId);
+  if (!outbox?.matchesSession()) {
+    const session = currentSessionEpoch();
+    const current = new Outbox(
+      workId,
+      () => {
+        if (importOutboxes.get(workId) === current) importOutboxes.delete(workId);
+      },
+      session,
+    );
+    importOutboxes.set(workId, current);
+    outbox = current;
+  }
+  outbox.add({ ...event, data: fields(event.data ?? {}) }, true);
+}
+
+function projectOutbox(workId: string) {
+  let outbox = outboxes.get(workId);
+  if (!outbox) {
+    outbox = new Outbox(workId);
+    outboxes.set(workId, outbox);
+  }
+  return outbox;
+}
 
 // seconds is milliseconds in seconds, to a tenth.
 const seconds = (ms: number) => Math.round(ms / 100) / 10;
@@ -234,11 +320,7 @@ function heartbeat(workId: string, opening: Opening) {
 // open starts tracking a work's film page, which shows it in state; the
 // answer stops it, as the member leaves.
 function open(workId: string, state: Project["state"]): () => void {
-  let outbox = outboxes.get(workId);
-  if (!outbox) {
-    outbox = new Outbox(workId);
-    outboxes.set(workId, outbox);
-  }
+  const outbox = projectOutbox(workId);
   const now = Date.now();
   const opening: Opening = {
     outbox,
@@ -247,6 +329,7 @@ function open(workId: string, state: Project["state"]): () => void {
     shown: 0,
     lastOp: now,
     exportFrom: undefined,
+    doneAt: undefined,
     groups: [],
     untaken: false,
     rewrites: 0,
@@ -308,14 +391,15 @@ export function useTracking(work: Project) {
   }, [id]);
 
   // An export is done when the film's exportedAt is new, and failed when its
-  // exportFailure is (as app/events.ts tells them).
+  // exportFailure is (as app/events.ts tells them). A film 导出 answered
+  // with, new to the page, was kept done already (useExport).
   const before = useRef<Project | undefined>(undefined);
   useEffect(() => {
     const last = before.current?.id === work.id ? before.current : undefined;
     before.current = work;
     if (!last) return;
     const exportedAt = work.film?.exportedAt;
-    if (exportedAt && exportedAt !== last.film?.exportedAt)
+    if (exportedAt && exportedAt !== last.film?.exportedAt && exportedAt !== openings.get(work.id)?.doneAt)
       exportEnded(work.id, "export.done", { bytes: work.film?.size });
     const failed = work.exportFailure;
     if (failed && failed.at !== last.exportFailure?.at) {
@@ -401,22 +485,31 @@ export function trackPick(workId: string, messageId: string, beat: string, slot:
 }
 
 /**
- * exportStarted keeps an export started (M9-1). Which of the work's exports
- * it is the page cannot tell (it counts the work's exports, not this
- * opening's): the server counts it as it exports the events, from all the
- * work's events kept then (the user's decisions 32 and 33 of 12-05).
+ * exportStarted keeps an export started (M9-1). The server numbers the work's
+ * exports in the CSV, skipping starts marked reused (12-11).
  */
-export function exportStarted(workId: string) {
+export function exportStarted(workId: string, data: Record<string, unknown> = {}) {
   const opening = openings.get(workId);
   if (!opening) return;
   opening.exportFrom = Date.now();
-  track(workId, "export.start");
+  track(workId, "export.start", data);
 }
 
-/** exportEnded keeps an export done or failed: with its seconds when this opening started it. */
-export function exportEnded(workId: string, name: "export.done" | "export.fail", data: Record<string, unknown>) {
+/**
+ * exportEnded keeps an export done or failed: with its seconds when this
+ * opening started it. answered, for a done one, is the exportedAt of the
+ * film 导出 answered with (useExport): useTracking keeps no second done for
+ * it when the page reads it.
+ */
+export function exportEnded(
+  workId: string,
+  name: "export.done" | "export.fail",
+  data: Record<string, unknown>,
+  answered?: string,
+) {
   const opening = openings.get(workId);
   if (!opening) return;
+  if (answered !== undefined) opening.doneAt = answered;
   const from = opening.exportFrom;
   opening.exportFrom = undefined;
   track(workId, name, { ...data, ...(from !== undefined && { seconds: seconds(Date.now() - from) }) });

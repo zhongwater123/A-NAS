@@ -168,3 +168,11 @@ func TestTheFFmpegWorkerMakesTheProxies(t *testing.T) {
 		t.Fatal("proxies are made without a worker")
 	}
 }
+
+// The store knows the release its Workers ship in: a film another release
+// rendered is rendered again (#1088 review).
+func TestTheStoreKnowsTheRelease(t *testing.T) {
+	if got := (Workers{Release: "1.0.2"}).options(noGrants{}, nil, nil).Release; got != "1.0.2" {
+		t.Fatalf("release %q", got)
+	}
+}

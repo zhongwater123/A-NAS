@@ -3,10 +3,10 @@
   {"settings": {"style": "people"}, "planning": {"ask": "多用有人物的镜头，风景镜头照样可以用", "chronological": false}},
   {"settings": {"style": "scenery"}, "planning": {"ask": "多用风景镜头，有人物的镜头照样可以用", "chronological": false}},
   {"settings": {"style": "chronological"}, "planning": {"ask": "", "chronological": true}},
-  {"settings": {"style": "custom", "styleText": "  先风景后人物\n"}, "planning": {"ask": "先风景后人物", "chronological": false}},
+  {"settings": {"style": "custom", "styleText": "  先风景后人物\n"}, "planning": {"ask": "", "chronological": false}},
   {"settings": {"style": "custom", "styleText": " "}, "planning": {"ask": "", "chronological": false}},
-  {"settings": {"style": "smart", "styleText": "多拍孩子的笑脸"}, "planning": {"ask": "多拍孩子的笑脸", "chronological": false}},
-  {"settings": {"style": "people", "styleText": "多拍孩子的笑脸"}, "planning": {"ask": "多用有人物的镜头，风景镜头照样可以用；多拍孩子的笑脸", "chronological": false}},
-  {"settings": {"style": "scenery", "styleText": " 结尾放日落 "}, "planning": {"ask": "多用风景镜头，有人物的镜头照样可以用；结尾放日落", "chronological": false}},
-  {"settings": {"style": "chronological", "styleText": "多拍孩子的笑脸"}, "planning": {"ask": "多拍孩子的笑脸", "chronological": true}}
+  {"settings": {"style": "smart", "styleText": "多拍孩子的笑脸"}, "planning": {"ask": "", "chronological": false}},
+  {"settings": {"style": "people", "styleText": "多拍孩子的笑脸"}, "planning": {"ask": "多用有人物的镜头，风景镜头照样可以用", "chronological": false}},
+  {"settings": {"style": "scenery", "styleText": " 结尾放日落 "}, "planning": {"ask": "多用风景镜头，有人物的镜头照样可以用", "chronological": false}},
+  {"settings": {"style": "chronological", "styleText": "多拍孩子的笑脸"}, "planning": {"ask": "", "chronological": true}}
 ]

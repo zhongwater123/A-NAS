@@ -373,6 +373,8 @@ const definitions = {
     tone: "videocut",
     // Venus's base width (docs/specs/venus.md#窗口大小).
     bounds: { x: 160, y: 48, width: 1200, height: 720 },
+    // 全屏 in place of 最大化 (用户 12-11).
+    fullscreen: true,
     launcher: {
       id: "videocut",
       keywords: "剪辑 视频 成片 配乐 旅行 vlog montage videocut video",

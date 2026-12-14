@@ -24,9 +24,11 @@ Run it with the music runtime's Python (scripts/build-videocut-music-runtime.sh)
 """
 
 import argparse
+import contextlib
 import json
 import os
 import platform
+import shutil
 import socket
 import struct
 import subprocess
@@ -40,6 +42,9 @@ import numpy as np
 
 WINDOW = 0.07
 BOUNDARY = 0.5
+# How long a Worker may take to listen: it loads allin1's eight folds and
+# htdemucs first, a few seconds on the development machines.
+START_SECONDS = 300
 
 
 def decode(ffmpeg, song, channels, rate):
@@ -80,8 +85,45 @@ def same_labels(reference, estimated, step=0.1):
     return float(np.mean([label_at(reference, t) == label_at(estimated, t) for t in times]))
 
 
+def connect(worker, path, deadline):
+    """A connection to the Worker once it listens.
+
+    The socket's file appears at bind, a moment before the Worker listens
+    (anas_videocut_music.worker.listening_socket): a connection made in
+    between is refused, so try again until the Worker listens, exits, or
+    has not listened by the deadline (loading its models takes seconds).
+    """
+    while True:
+        if worker.poll() is not None:
+            raise RuntimeError(f"the Worker exited with {worker.returncode} before it listened")
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"the Worker did not listen within {START_SECONDS} seconds")
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            conn.connect(path)
+            return conn
+        except (FileNotFoundError, ConnectionRefusedError):
+            conn.close()
+            time.sleep(0.05)
+
+
+def receive(conn, size):
+    """size bytes from the Worker; a Worker that closes the connection first has failed."""
+    data = b""
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            raise RuntimeError("the Worker closed the connection before it answered")
+        data += chunk
+    return data
+
+
 def analyse(args, song):
-    """One song through a Worker of its own: its answer, seconds and peak resident bytes."""
+    """One song through a Worker of its own: its answer, seconds and peak resident bytes.
+
+    Whatever goes wrong, the Worker is stopped and reaped and its folder
+    removed, and the error names the song and ends with the Worker's log.
+    """
     stereo = decode(args.ffmpeg, song, 2, 44100)
     mono = decode(args.ffmpeg, song, 1, 22050)
     folder = tempfile.mkdtemp()
@@ -96,41 +138,45 @@ def analyse(args, song):
     started = time.monotonic()
     # The Worker's log goes to a file: a pipe nobody reads would stop it.
     log = open(os.path.join(folder, "worker.log"), "w+b")  # noqa: SIM115
-    worker = subprocess.Popen(command, env=environment, stderr=log)
-    while not os.path.exists(path):
-        if worker.poll() is not None:
-            log.seek(0)
-            raise RuntimeError(log.read().decode())
-        time.sleep(0.05)
-    pipes = [os.pipe(), os.pipe()]
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.connect(path)
-        body = json.dumps({"op": "analyze", "streams": [{"name": "stereo", "channels": 2, "rate": 44100},
-                                                         {"name": "mono", "channels": 1, "rate": 22050}]}).encode()
-        socket.send_fds(conn, [struct.pack(">I", len(body)) + body], [r for r, _ in pipes])
-        for r, _ in pipes:
-            os.close(r)
+    worker, reaped = None, False
+    try:
+        worker = subprocess.Popen(command, env=environment, stderr=log)
+        with connect(worker, path, started + START_SECONDS) as conn:
+            pipes = [os.pipe(), os.pipe()]
+            body = json.dumps({"op": "analyze", "streams": [{"name": "stereo", "channels": 2, "rate": 44100},
+                                                             {"name": "mono", "channels": 1, "rate": 22050}]}).encode()
+            socket.send_fds(conn, [struct.pack(">I", len(body)) + body], [r for r, _ in pipes])
+            for r, _ in pipes:
+                os.close(r)
 
-        def feed():
-            for (_, w), data in zip(pipes, (stereo, mono), strict=True):
-                with os.fdopen(w, "wb") as out:
-                    out.write(data)
+            def feed():
+                # A Worker that stops reading closes the pipe: nothing more to feed.
+                with contextlib.suppress(BrokenPipeError):
+                    for (_, w), data in zip(pipes, (stereo, mono), strict=True):
+                        with os.fdopen(w, "wb") as out:
+                            out.write(data)
 
-        threading.Thread(target=feed, daemon=True).start()
-        (length,) = struct.unpack(">I", conn.recv(4))
-        data = b""
-        while len(data) < length:
-            data += conn.recv(length - len(data))
-    answer = json.loads(data)
-    _, _, usage = os.wait4(worker.pid, 0)
-    seconds = time.monotonic() - started
+            threading.Thread(target=feed, daemon=True).start()
+            (length,) = struct.unpack(">I", receive(conn, 4))
+            answer = json.loads(receive(conn, length))
+        _, _, usage = os.wait4(worker.pid, 0)
+        reaped = True
+        seconds = time.monotonic() - started
+        if not answer.get("ok"):
+            raise RuntimeError(f"the Worker answered {answer}")
+        log.seek(0)
+        logged = log.read().decode(errors="replace")
+    except (OSError, RuntimeError, ValueError, struct.error) as error:
+        log.seek(0)
+        raise RuntimeError(f"{song.name}: {error}\n{log.read().decode(errors='replace')[-2000:]}") from error
+    finally:
+        if worker is not None and not reaped and worker.poll() is None:
+            worker.kill()
+            worker.wait()
+        log.close()
+        shutil.rmtree(folder, ignore_errors=True)
     # ru_maxrss is in kilobytes on Linux and bytes on macOS.
     peak = usage.ru_maxrss * (1 if platform.system() == "Darwin" else 1024)
-    log.seek(0)
-    logged = log.read().decode()
-    log.close()
-    if not answer.get("ok"):
-        raise RuntimeError(f"{song.name}: {answer} {logged[-2000:]}")
     answer["stages"] = next((line.split("INFO ", 1)[-1] for line in logged.splitlines() if "separated in" in line), "")
     return answer, seconds, peak, len(mono) / 4 / 22050
 

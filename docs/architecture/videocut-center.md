@@ -351,8 +351,10 @@ videocut/
 | `video_cards` | object_id、card、start_ms、end_ms、keyframes（JSON：关键帧时刻）、beats（JSON：每张关键帧的节拍，Catalog 第 23 步）、identity |
 | `video_card_quality` | object_id、card、result（JSON）、identity |
 | `video_card_descriptions` | object_id、card、result（JSON）、identity |
+| `video_card_description_calls` | object_id、card、identity、调用起止时间、结果和重试标记，随分析对象删除 |
 | `montage_grants` | id、owner_user_id、project_id、created_at、revoked_at |
 | `montage_grant_assets` | grant_id、asset_id |
+| `venus_upload_receipts` | user_id、project_id、asset_id、文件名摘要、大小、修改时间和完成时间，保留 30 天，撤销作品授权或删账号时清理 |
 | `montage_films` | owner_user_id、version_key、asset_id |
 | `window_outbox` | object_id、version |
 
@@ -582,7 +584,7 @@ videocut/
 - 第八版的提示词把规则和数据写在一起，Schema 又按每个任务动态生成：卡片 ID 是枚举，段落数固定，第二步的画面和可选节拍取决于第一步的答案。交给 VNAS 时拆成三样：
   - **规则**：与答案无关的说明，即第八版两步的 system 文字、体裁规则、开头结尾与音乐结构的规则，写进这次对话的提示词，一开始就给出。Hermes 把所有 MCP 工具的结果都包成“不可信数据”交给模型，规则放在工具结果里会被当成数据。
   - **数据**：卡片目录、音乐段落、成员的要求、第二步的画面与节拍，由两个 brief 工具在需要时返回。
-  - **精确 Schema**：这一轮的枚举与数量限制也由 brief 工具返回。submit 工具的 inputSchema 只写通用结构，精确校验在剪辑中心做。
+  - **精确 Schema**：这一轮的枚举与数量限制也由 brief 工具返回。submit 工具的 inputSchema 只写通用结构，精确校验在剪辑中心做。第一步的卡片 ID 只在 `$defs` 写一次，各段用 `$ref` 引用（[#1136](https://github.com/zhongwater123/A-NAS/issues/1136)）；Schema 只在 brief 的结果里，不进工具的 inputSchema，不受模型服务对 `$ref` 的限制。
 - **规则是固定的模板**：源文件在 `ai/anas_videocut/prompts/`，按版本命名（现在是 `plan-v2.md`，一轮规划两个方案；工具名写全 `mcp__videocut__` 前缀）；软件包只把它装进规划进程读的 `/usr/lib/a-nas/assistant/videocut-prompts/`，不装进计算 Worker 的 `/usr/lib/a-nas/ai/anas_videocut/`（Worker 不读模板）。规划发起方按领取回答里的模板版本选取，只填进经过校验的几项：轮次与任务编号、token、目标秒数。所以剪辑中心决定不了提示词；它被攻破时还能经工具结果诱导模型，剩下的风险见“规划授权”。
 - 拆分改变了第八版的提示词，所以规划不在黄金比对之内，靠固定样本上的人工对比验收（规格的“剪辑行为迁移”）。
 - 后台对话里没有人回答审批，规划发起方对审批请求一律答拒绝。提示词仍要求不把描述写进记忆。
@@ -777,7 +779,7 @@ videocut/
   - 两条成片并排，都等成员点播放，不自动播放（相册 `VideoPlayer` 的 `autoPlay` 传 `false`）；更早的版本也能播放。方案一存进相册后马上显示，不等方案二。
   - 失败的任务只显示服务写给成员看的原因，其余诊断信息不上页面，只写“没有剪成”。
   - 项目页列出它的视频，可以追加；选视频用相册的 `PhotoPicker`，只列视频，可选本人或共享图库。配乐与剪辑要求各是一页，返回打开它的地方。
-  - **背景片**：`/hero` 把设备上的同一个文件给每一位登录成员看，不只是放它的人；2026-11-19 用户决定保留，作为整台设备的主页背景。没有放背景片时，才轮播成员自己的视频。片子不进仓库与软件包，放法见[演示手册](../runbooks/demo-videocut-center.md)。
+  - **背景片**：`/hero` 把设备上的同一个文件给每一位登录成员看，不只是放它的人；2026-11-19 用户决定保留，作为整台设备的主页背景。没有放背景片时，才轮播成员自己的视频。片子不进仓库与软件包，放法见[部署与验收手册](../runbooks/demo-videocut-center.md)。
 - **上传**：复用相册的上传队列 `web/src/photos/uploads.tsx`（并行 2 个、接入传输中心、可重试、处理实况照片），目标是本人的个人图库，按 `LibraryPicker` 的规则找出个人图库。
   - 队列跑完后列出成功与失败，失败的可以重试；只用成功的资产建项目。
   - 单独上传的 MOV 如果补进了图库里在等它的实况照片，上传接口不返回新资产，所以它不进项目（页面行为见规格）。
@@ -840,7 +842,7 @@ web/src/videocut/
 
 | 接口 | 负责 |
 |---|---|
-| `useNav` | 回开始页、打开项目 |
+| `useNav` | 回开始页、打开项目；`backFromWork`：窗口还停在那个作品时才回开始页 |
 | `useWorks`、`useWork` | 项目列表（含[示例作品](../specs/venus.md#示例作品)）、单个项目的状态与进度、删除；每 5 秒轮询，窗口最小化时停。开始页卡片上“导入中 38/112”的进度来自本机，与服务端列表合在这里 |
 | `useLocalImport` | 本机读文件、按天分组、首帧；项目建立之前的本机清单；刷新后按文件清单对上重新选择的文件；对导入中、上传中的项目定时[报到](../specs/venus.md#网页报到) |
 | `useSelection`、`useSettings` | 勾选、星标、横竖重排；配乐、比例、剪辑风格。待生成阶段改一次存一次服务端，不等到点“开始生成” |
@@ -867,7 +869,7 @@ web/src/videocut/
 | 窗口级 | 关掉剪辑窗口时释放，切换页面时保留 | 数据缓存、当前项目 |
 | 页面级 | 离开页面就释放 | 播放器、悬停预览与配乐试听（全局各只有一个）、由首帧图片数据生成的 objectURL、助手对话、快捷键 |
 
-首帧在开始页导入时就解码，准备页和成片页的“添加素材”都要用，所以图片数据跟本机文件放在桌面级；每个页面显示时再生成自己的 objectURL，离开页面时释放。删除项目时，它的本机文件、首帧和未完成的上传一起清掉。
+首帧在开始页导入时就解码，准备页和成片页的“添加素材”都要用，所以图片数据跟本机文件放在桌面级；每个页面显示时再生成自己的 objectURL，离开页面时释放。建作品后服务端另存一份草稿首帧小图，刷新后也能用。删除项目时，本机文件、首帧与未完成的上传一起清掉，服务端首帧小图随文件或项目删除。
 
 窗口最小化时内容保持挂载（`Desktop.tsx`），轮询和播放按 `shown.ts` 暂停。新增资源先定级别，再写代码。
 
