@@ -1740,6 +1740,89 @@ describe("storage execution receipts", () => {
     expect(sent.requests).toEqual(["POST /api/v1/storage/plans/plan%3Areceipt/confirm"]);
   });
 
+  it("allows read-only storage overview while the same plan is still unconfirmed", async () => {
+    const sent = serve({ plan });
+    const posts: string[] = [];
+    const reads: string[] = [];
+    let volumeReads = 0;
+    let settled = false;
+    server.use(
+      http.post("/api/v1/storage/plans/{planId}/execute", ({ request }) => {
+        posts.push(pathOf(request));
+        return HttpResponse.error();
+      }),
+      http.get("/api/v1/operations/{operationId}", ({ request, response }) => {
+        reads.push(pathOf(request));
+        return response(200).json(
+          settled
+            ? { ...plan, state: "succeeded" }
+            : { ...plan, state: "confirmed", expiresAt: "2000-01-01T00:00:00Z" },
+        );
+      }),
+      http.get("/api/v1/volumes", ({ response }) => {
+        volumeReads++;
+        return response(200).json({ items: [] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    const wizard = await confirmedWizard(user);
+    await user.click(await wizard.findByRole("button", { name: "清除硬盘并创建数据卷" }));
+    await waitFor(() => expectAwaitingReceipt(wizard));
+    await user.click(wizard.getByRole("button", { name: "收起向导，查看存储概况" }));
+    expect(screen.queryByRole("region", { name: "初始化数据卷" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "存储操作结果待确认" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "上次读取未发现数据卷" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "初始化数据卷…" })).toBeNull();
+
+    const previousVolumeReads = volumeReads;
+    await user.click(screen.getByRole("button", { name: "刷新存储状态" }));
+    await waitFor(() => {
+      expect(reads).toHaveLength(2);
+      expect(volumeReads).toBeGreaterThan(previousVolumeReads);
+    });
+    expect(screen.getByRole("heading", { name: "存储操作结果待确认" })).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "查看待确认计划" }));
+    const reopened = within(screen.getByRole("region", { name: "初始化数据卷" }));
+    await waitFor(() => expectAwaitingReceipt(reopened));
+    await user.click(reopened.getByRole("button", { name: "收起向导，查看存储概况" }));
+
+    settled = true;
+    await user.click(screen.getByRole("button", { name: "刷新存储状态" }));
+    expect(await screen.findByText("数据卷已创建")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "存储操作结果待确认" })).toBeNull();
+    expect(reads).toEqual(Array(3).fill(operationPath));
+    expect(posts).toEqual([executePath]);
+    expect(sent.plans).toHaveLength(1);
+    expect(sent.requests).toEqual(["POST /api/v1/storage/plans/plan%3Areceipt/confirm"]);
+  });
+
+  it.each([
+    ["继续转换", { conversion: { state: "waiting", convertedBytes: 80, totalBytes: 200 } }],
+    ["继续分散", { spread: { state: "waiting", unusableBytes: 120 } }],
+  ] as const)("does not offer %s in the overview while a receipt is unknown", async (label, progress) => {
+    serve({ plan });
+    let items: Volume[] = [];
+    server.use(
+      http.post("/api/v1/storage/plans/{planId}/execute", () => HttpResponse.error()),
+      http.get("/api/v1/operations/{operationId}", ({ response }) =>
+        response(200).json({ ...plan, state: "confirmed" }),
+      ),
+      http.get("/api/v1/volumes", ({ response }) => response(200).json({ items })),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    const wizard = await confirmedWizard(user);
+    await user.click(await wizard.findByRole("button", { name: "清除硬盘并创建数据卷" }));
+    await waitFor(() => expectAwaitingReceipt(wizard));
+    items = [volume({ layout: "mirror", ...progress })];
+    await user.click(wizard.getByRole("button", { name: "收起向导，查看存储概况" }));
+    await user.click(screen.getByRole("button", { name: "刷新存储状态" }));
+    expect(await screen.findByRole("heading", { name: "数据卷" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: label })).toBeNull();
+  });
+
   it.each([
     ["expired", "计划已过期"],
     ["cancelled", "计划已取消"],

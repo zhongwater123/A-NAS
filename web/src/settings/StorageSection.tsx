@@ -129,6 +129,10 @@ export function StorageSection({
   const { snapshot, refresh: refreshHost } = host;
   // The wizard the administrator opened, until a plan takes its place.
   const [wizardOpen, setWizardOpen] = useState<WizardMode>();
+  // Hide only the UI, not the desktop's unresolved receipt or its write guard.
+  const [collapsedReceiptID, setCollapsedReceiptID] = useState<string>();
+  const receiptCollapsed = flow.awaitingReceipt && collapsedReceiptID === flow.plan?.id;
+  const allowStorageWrites = isAdmin && !flow.awaitingReceipt;
   const { stopped, failed: planReadFailed, refresh: refreshPlan } = useUnfinishedPlan(isAdmin, flow);
   const planState = flow.plan?.state;
   useEffect(() => {
@@ -154,7 +158,8 @@ export function StorageSection({
   const degraded = volume?.state === "degraded";
   const canReplace = degraded && volume?.layout === "mirror";
   const allowed: Record<WizardMode, boolean> = { create: noVolume, add: canAdd, replace: canReplace };
-  const showWizard = isAdmin && (Boolean(flow.plan) || (wizardOpen !== undefined && allowed[wizardOpen]));
+  const showWizard =
+    isAdmin && !receiptCollapsed && (Boolean(flow.plan) || (wizardOpen !== undefined && allowed[wizardOpen]));
   const mode: WizardMode = flow.plan ? planModes[flow.plan.kind] : (wizardOpen ?? "create");
   const finish = () => {
     flow.dismiss();
@@ -172,7 +177,7 @@ export function StorageSection({
             onClick={() => {
               if (isAdmin && flow.awaitingReceipt) {
                 void flow.checkReceipt();
-                return;
+                if (!receiptCollapsed) return;
               }
               void volumes.refresh();
               void refreshHost();
@@ -183,6 +188,18 @@ export function StorageSection({
       />
       {volumes.error && <Banner tone="error">{volumes.error}</Banner>}
       {planReadFailed && <Banner tone="error">无法读取未完成的存储操作。点“刷新存储状态”重试。</Banner>}
+      {receiptCollapsed && flow.plan && (
+        <div className={`${styles.setCard} ${styles.spareCard}`}>
+          <IconTile tone="danger" icon={TriangleAlert} size="lg" />
+          <div>
+            <h3>存储操作结果待确认</h3>
+            <p>{planKinds[flow.plan.kind]}。点“刷新存储状态”继续核对，不要重复执行。</p>
+          </div>
+          <button className={styles.setBtn} onClick={() => setCollapsedReceiptID(undefined)}>
+            查看待确认计划
+          </button>
+        </div>
+      )}
       {!showWizard && stopped && <StoppedPlan plan={stopped} onOpen={() => flow.resume(stopped)} />}
       {showWizard ? (
         <VolumeWizard
@@ -191,6 +208,7 @@ export function StorageSection({
           volume={volume}
           flow={flow}
           onClose={() => setWizardOpen(undefined)}
+          onCollapseReceipt={() => setCollapsedReceiptID(flow.plan?.id)}
           onFinish={finish}
           onCancel={async () => {
             if (await flow.cancel()) setWizardOpen(undefined);
@@ -208,13 +226,15 @@ export function StorageSection({
           <span className={styles.setEmptyArt}>
             <Database />
           </span>
-          <h3>尚未创建数据卷</h3>
-          <p>
-            {isAdmin
-              ? "选择空闲硬盘初始化为数据卷后，就可以开始存放文件、照片和共享内容。"
-              : "文件、照片和共享内容都保存在数据卷中。尚未创建数据卷，请联系管理员初始化。"}
-          </p>
-          {isAdmin && (
+          <h3>{receiptCollapsed ? "上次读取未发现数据卷" : "尚未创建数据卷"}</h3>
+          {!receiptCollapsed && (
+            <p>
+              {isAdmin
+                ? "选择空闲硬盘初始化为数据卷后，就可以开始存放文件、照片和共享内容。"
+                : "文件、照片和共享内容都保存在数据卷中。尚未创建数据卷，请联系管理员初始化。"}
+            </p>
+          )}
+          {allowStorageWrites && (
             <button className={`${styles.setBtn} primary`} onClick={() => setWizardOpen("create")}>
               初始化数据卷…
             </button>
@@ -227,11 +247,11 @@ export function StorageSection({
               volume={volume}
               readAt={volumes.readAt}
               disks={disks}
-              isAdmin={isAdmin}
+              isAdmin={allowStorageWrites}
               onRefresh={volumes.refresh}
-              onReplace={isAdmin && canReplace ? () => setWizardOpen("replace") : undefined}
+              onReplace={allowStorageWrites && canReplace ? () => setWizardOpen("replace") : undefined}
             />
-            {isAdmin && usable.length > 0 && !degraded && (
+            {allowStorageWrites && usable.length > 0 && !degraded && (
               <SpareDisks count={usable.length} volume={volume} canAdd={canAdd} onOpen={() => setWizardOpen("add")} />
             )}
           </>
@@ -756,13 +776,14 @@ interface LayoutOption {
 
 // The wizard can be left at every step but while a plan runs: before a plan
 // by closing it, with a plan that has not run by cancelling it, and once a
-// plan ended by finishing it.
+// plan ended by finishing it. An unknown receipt can be collapsed, not dismissed.
 function VolumeWizard({
   mode,
   disks,
   volume,
   flow,
   onClose,
+  onCollapseReceipt,
   onFinish,
   onCancel,
 }: {
@@ -771,6 +792,7 @@ function VolumeWizard({
   volume?: Volume;
   flow: StoragePlanFlow;
   onClose: () => void;
+  onCollapseReceipt: () => void;
   onFinish: () => void;
   onCancel: () => Promise<void>;
 }) {
@@ -1059,6 +1081,11 @@ function VolumeWizard({
         )}
       </div>
       <div className={styles.wizFoot}>
+        {awaitingReceipt && (
+          <button className={styles.setBtn} onClick={onCollapseReceipt}>
+            收起向导，查看存储概况
+          </button>
+        )}
         {!plan && stage === "disks" && (
           <>
             <p className={styles.wizWarn}>
