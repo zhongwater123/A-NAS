@@ -3,7 +3,7 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRe
 import sidecars from "../../../internal/media/sidecar-extensions.json";
 import videoExtensions from "../../../internal/mediatype/video-extensions.json";
 import { extensionOf } from "../lib/fileTypes";
-import { type PickedFile, pickedFromInput, pickedFromDrop as pickFromDrop } from "../lib/pickedFiles";
+import { DropReadError, type PickedFile, pickedFromInput, pickedFromDrop as pickFromDrop } from "../lib/pickedFiles";
 import { failureText } from "../transfers/model";
 import { type LocalUpload, transferStore, useTransfers } from "../transfers/store";
 
@@ -33,9 +33,18 @@ const picked = ({ file, directories }: PickedFile): Picked => ({ file, folder: d
 // pickedFromList reads a file or folder input.
 export const pickedFromList = (files: FileList | null): Picked[] => pickedFromInput(files).map(picked);
 
-// pickedFromDrop reads dropped files and folders, as the file manager does.
-export const pickedFromDrop = async (transfer: DataTransfer): Promise<Picked[]> =>
-  (await pickFromDrop(transfer)).map(picked);
+const pickedFromDrop = async (transfer: DataTransfer): Promise<Picked[]> => (await pickFromDrop(transfer)).map(picked);
+
+export const dropReadMessage = "无法读取拖入的文件";
+
+// Staging a drop is all-or-nothing. Recover only a file-reading callback
+// failure; an unexpected bug should not look like a missing local file.
+export function readMediaDrop(transfer: DataTransfer, onRead: (files: Picked[]) => void, onUnreadable: () => void) {
+  void pickedFromDrop(transfer).then(onRead, (caught) => {
+    if (!(caught instanceof DropReadError)) throw caught;
+    onUnreadable();
+  });
+}
 
 // Where a batch goes: a folder of a library, by its file entry.
 export interface Destination {

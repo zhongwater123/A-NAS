@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { chooseFiles, pickedFromDrop } from "./pickedFiles";
+import { chooseFiles, DropReadError, pickedFromDrop } from "./pickedFiles";
 
 // The file system entries a browser gives for a drop; a folder reads its
 // contents in the pieces given.
@@ -46,6 +46,30 @@ describe("pickedFromDrop", () => {
       "假期/a.jpg",
       "附件.pdf",
     ]);
+  });
+
+  it.each(["file", "directory"])("marks a browser %s failure callback, retaining its cause", async (kind) => {
+    const cause = { name: "NotReadableError" };
+    const cannotRead = (_done: unknown, fail: (error: unknown) => void) => fail(cause);
+    const entry =
+      kind === "file"
+        ? { isFile: true, name: "a.txt", file: cannotRead }
+        : { isDirectory: true, name: "folder", createReader: () => ({ readEntries: cannotRead }) };
+    const result = pickedFromDrop(drop([item(fileEntry(text("readable.txt"))), item(entry)]));
+    await expect(result).rejects.toBeInstanceOf(DropReadError);
+    await expect(result).rejects.toHaveProperty("cause", cause);
+  });
+
+  it("keeps an unexpected exception distinct from a browser failure callback", async () => {
+    const unexpected = new TypeError("unexpected test error");
+    const entry = {
+      isFile: true,
+      name: "a.txt",
+      file: () => {
+        throw unexpected;
+      },
+    };
+    await expect(pickedFromDrop(drop([item(entry)]))).rejects.toBe(unexpected);
   });
 
   it("takes the plain file list when the drop has no items", async () => {

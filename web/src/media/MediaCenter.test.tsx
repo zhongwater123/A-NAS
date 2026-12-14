@@ -168,6 +168,364 @@ function withPath(file: File, path: string): File {
   return file;
 }
 
+async function dropOnMediaPage(dataTransfer: unknown) {
+  const area = screen.getByRole("main");
+  expect(fireEvent.dragOver(area, { dataTransfer })).toBe(false);
+  fireEvent.dragEnter(area, { dataTransfer });
+  expect(fireEvent.drop(await screen.findByText(/松开即可上传/), { dataTransfer })).toBe(false);
+}
+
+const droppedVideo = (name: string) => ({ types: ["Files"], items: [], files: [new File(["synthetic"], name)] });
+
+function entryDrop(result: "file failure" | "directory failure" | "delayed success") {
+  let goodReads = 0;
+  let failedReads = 0;
+  let directoryPages = 0;
+  let finishDirectory: (() => void) | undefined;
+  // Legacy browser callback implementations don't always give a DOMException instance.
+  const unavailable = { name: "NotReadableError" };
+  const good = new File(["synthetic video"], "同批可读.mp4");
+  const goodEntry = {
+    name: good.name,
+    isFile: true,
+    isDirectory: false,
+    file: (done: (file: File) => void) => {
+      goodReads++;
+      done(good);
+    },
+  };
+  const brokenEntry = {
+    name: "无法读取.mp4",
+    isFile: true,
+    isDirectory: false,
+    file: (_done: unknown, fail: (error: unknown) => void) => {
+      failedReads++;
+      fail(new DOMException("synthetic", "NotReadableError"));
+    },
+  };
+  const folder = {
+    name: "合成片集",
+    isFile: false,
+    isDirectory: true,
+    createReader: () => ({
+      readEntries: (done: (entries: unknown[]) => void, fail: (error: unknown) => void) => {
+        directoryPages++;
+        if (directoryPages === 1) done(result === "file failure" ? [goodEntry, brokenEntry] : [goodEntry]);
+        else if (result === "file failure") done([]);
+        else {
+          finishDirectory = () => {
+            if (result === "delayed success") {
+              done([]);
+              return;
+            }
+            failedReads++;
+            fail(unavailable);
+          };
+        }
+      },
+    }),
+  };
+  return {
+    data: { types: ["Files"], items: [{ kind: "file", webkitGetAsEntry: () => folder }], files: [] },
+    counts: () => [directoryPages, goodReads, failedReads],
+    finishRemainingPage: async () => {
+      await waitFor(() => expect(finishDirectory).toBeTypeOf("function"));
+      await act(async () => finishDirectory?.());
+    },
+  };
+}
+
+const uploadWindow = () => screen.findByRole("dialog", { name: "上传视频" });
+const localDropProblem = /无法读取拖入的文件/;
+
+describe("local media drop failures", () => {
+  it("reports a late directory page failure on the homepage without staging the partial folder", async () => {
+    serve([library]);
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    await screen.findByRole("region", { name: "精选" });
+    const bad = entryDrop("directory failure");
+    await dropOnMediaPage(bad.data);
+    await bad.finishRemainingPage();
+    expect(bad.counts()).toEqual([2, 0, 1]);
+    expect(await screen.findByText(localDropProblem)).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "上传视频" })).toBeNull();
+    expect(transferStore.getSnapshot().uploads).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "打开上传" }));
+    const view = within(await uploadWindow());
+    expect(view.queryByText("同批可读.mp4")).toBeNull();
+    expect(view.getByRole("button", { name: "选择文件" })).toBeVisible();
+    fireEvent.change(view.getByLabelText("选择要上传的文件"), {
+      target: { files: [new File(["manual"], "重新选择.mp4")] },
+    });
+    expect(await view.findByText("重新选择.mp4")).toBeVisible();
+    expect(screen.queryByText(localDropProblem)).toBeNull();
+    expect(tus.uploads).toHaveLength(0);
+    await user.click(view.getByRole("button", { name: "上传 1 个文件" }));
+    expect(tus.uploads.map((upload) => upload.metadata.filename)).toEqual(["重新选择.mp4"]);
+  });
+
+  it("reports an unreadable file in its dialog, preserving the staged file and chosen target", async () => {
+    const other: MediaLibrary = {
+      ...library,
+      id: "library:other",
+      name: "家庭备选",
+      folders: [{ entryId: "file:other", name: "备选", path: "备选" }],
+    };
+    serve([library, other]);
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    await screen.findByRole("region", { name: "精选" });
+    await dropOnMediaPage(droppedVideo("先前已暂存.mp4"));
+    const dialog = await uploadWindow();
+    const view = within(dialog);
+    expect(await view.findByText("先前已暂存.mp4")).toBeVisible();
+    await user.click(view.getByRole("radio", { name: /家庭备选/ }));
+    const bad = entryDrop("file failure");
+    expect(fireEvent.drop(dialog, { dataTransfer: bad.data })).toBe(false);
+
+    expect(await view.findByRole("alert")).toHaveTextContent(localDropProblem);
+    expect(bad.counts()).toEqual([2, 1, 1]);
+    expect(view.getByText("先前已暂存.mp4")).toBeVisible();
+    expect(view.queryByText("同批可读.mp4")).toBeNull();
+    expect(view.getByRole("navigation", { name: "保存位置" })).toHaveTextContent("家庭备选");
+    expect(tus.uploads).toHaveLength(0);
+    fireEvent.change(view.getByLabelText("选择要上传的文件"), {
+      target: { files: [new File(["manual"], "重新选择.mp4")] },
+    });
+    expect(await view.findByText("重新选择.mp4")).toBeVisible();
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.getByText("先前已暂存.mp4")).toBeVisible();
+    expect(tus.uploads).toHaveLength(0);
+    await user.click(view.getByRole("button", { name: "上传 2 个文件" }));
+    expect(tus.uploads.map((upload) => [upload.metadata.filename, upload.metadata.parentId])).toEqual([
+      ["先前已暂存.mp4", "file:other"],
+      ["重新选择.mp4", "file:other"],
+    ]);
+  });
+
+  it.each(["directory failure", "delayed success"] as const)(
+    "does not apply a late page drop to a later explicitly opened window (%s)",
+    async (result) => {
+      serve([library]);
+      const user = userEvent.setup();
+      render(<MediaCenter userId="user:admin" isAdmin />);
+      await screen.findByRole("region", { name: "精选" });
+      const dropped = entryDrop(result);
+      await dropOnMediaPage(dropped.data);
+      await waitFor(() => expect(dropped.counts()[0]).toBe(2));
+
+      const nav = screen.getByRole("navigation", { name: "影视中心导航" });
+      await user.click(within(nav).getByRole("button", { name: /电影/ }));
+      await user.click(await screen.findByRole("button", { name: "上传" }));
+      const dialog = await uploadWindow();
+      const view = within(dialog);
+      fireEvent.change(view.getByLabelText("选择要上传的文件"), {
+        target: { files: [new File(["manual"], "新窗口手选.mp4")] },
+      });
+      expect(await view.findByText("新窗口手选.mp4")).toBeVisible();
+      await dropped.finishRemainingPage();
+
+      expect(dropped.counts()).toEqual(result === "directory failure" ? [2, 0, 1] : [2, 1, 0]);
+      expect(view.getByText("新窗口手选.mp4")).toBeVisible();
+      expect(view.queryByText("同批可读.mp4")).toBeNull();
+      expect(view.getByRole("button", { name: "上传 1 个文件" })).toBeVisible();
+      expect(screen.queryByText(localDropProblem)).toBeNull();
+      expect(view.getByRole("navigation", { name: "保存位置" })).toHaveTextContent("家庭影院");
+      expect(tus.uploads).toHaveLength(0);
+    },
+  );
+
+  it("does not apply an old upload window's delayed read to the next visit", async () => {
+    serve([library]);
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    const nav = await screen.findByRole("navigation", { name: "影视中心导航" });
+    await user.click(within(nav).getByRole("button", { name: /电影/ }));
+    const open = await screen.findByRole("button", { name: "上传" });
+    await user.click(open);
+    const old = await uploadWindow();
+    const dropped = entryDrop("delayed success");
+    expect(fireEvent.drop(old, { dataTransfer: dropped.data })).toBe(false);
+    await waitFor(() => expect(dropped.counts()[0]).toBe(2));
+    fireEvent.keyDown(old, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "上传视频" })).toBeNull();
+    await user.click(open);
+    const view = within(await uploadWindow());
+    fireEvent.change(view.getByLabelText("选择要上传的文件"), {
+      target: { files: [new File(["manual"], "重新打开手选.mp4")] },
+    });
+    expect(await view.findByText("重新打开手选.mp4")).toBeVisible();
+    await dropped.finishRemainingPage();
+
+    expect(dropped.counts()).toEqual([2, 1, 0]);
+    expect(view.queryByText("同批可读.mp4")).toBeNull();
+    expect(view.getByRole("button", { name: "上传 1 个文件" })).toBeVisible();
+    expect(tus.uploads).toHaveLength(0);
+  });
+
+  it.each(["delayed success", "directory failure"] as const)(
+    "keeps consecutive page drops in the same upload visit (%s first)",
+    async (result) => {
+      serve([library]);
+      render(<MediaCenter userId="user:admin" isAdmin />);
+      await screen.findByRole("region", { name: "精选" });
+      const first = entryDrop(result);
+      await dropOnMediaPage(first.data);
+      await waitFor(() => expect(first.counts()[0]).toBe(2));
+      const second = droppedVideo("第二批保留.mp4");
+      // The base opens its dialog before the first browser read finishes.
+      const active = screen.queryByRole("dialog", { name: "上传视频" });
+      if (active) expect(fireEvent.drop(active, { dataTransfer: second })).toBe(false);
+      else await dropOnMediaPage(second);
+      const view = within(await uploadWindow());
+      expect(await view.findByText("第二批保留.mp4")).toBeVisible();
+      await first.finishRemainingPage();
+
+      if (result === "delayed success") {
+        expect(first.counts()).toEqual([2, 1, 0]);
+        expect(await view.findByText("同批可读.mp4")).toBeVisible();
+        expect(view.getByRole("button", { name: "上传 2 个文件" })).toBeVisible();
+        expect(screen.queryByText(localDropProblem)).toBeNull();
+      } else {
+        expect(first.counts()).toEqual([2, 0, 1]);
+        expect(await screen.findByText(localDropProblem)).toBeVisible();
+        expect(view.queryByText("同批可读.mp4")).toBeNull();
+        expect(view.getByRole("button", { name: "上传 1 个文件" })).toBeVisible();
+      }
+      expect(tus.uploads).toHaveLength(0);
+    },
+  );
+
+  it.each(["before", "after"] as const)(
+    "keeps the read warning if the first drop fails %s another batch is staged",
+    async (order) => {
+      serve([library]);
+      render(<MediaCenter userId="user:admin" isAdmin />);
+      await screen.findByRole("region", { name: "精选" });
+      await dropOnMediaPage(droppedVideo("先前已暂存.mp4"));
+      const dialog = await uploadWindow();
+      const view = within(dialog);
+      const bad = entryDrop("directory failure");
+      expect(fireEvent.drop(dialog, { dataTransfer: bad.data })).toBe(false);
+      await waitFor(() => expect(bad.counts()[0]).toBe(2));
+      if (order === "before") {
+        await bad.finishRemainingPage();
+        expect(await view.findByRole("alert")).toHaveTextContent(localDropProblem);
+      }
+
+      expect(fireEvent.drop(dialog, { dataTransfer: droppedVideo("同窗口下一批.mp4") })).toBe(false);
+      expect(await view.findByText("同窗口下一批.mp4")).toBeVisible();
+      if (order === "after") await bad.finishRemainingPage();
+
+      expect(bad.counts()).toEqual([2, 0, 1]);
+      expect(view.getByRole("alert")).toHaveTextContent(localDropProblem);
+      expect(view.getByText("先前已暂存.mp4")).toBeVisible();
+      expect(view.queryByText("同批可读.mp4")).toBeNull();
+      expect(view.getByRole("button", { name: "上传 2 个文件" })).toBeVisible();
+      expect(transferStore.getSnapshot().uploads).toHaveLength(0);
+      expect(tus.uploads).toHaveLength(0);
+    },
+  );
+
+  it("clears the read warning on a nonempty explicit folder selection", async () => {
+    serve([library]);
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    await screen.findByRole("region", { name: "精选" });
+    await dropOnMediaPage(droppedVideo("先前已暂存.mp4"));
+    const dialog = await uploadWindow();
+    const view = within(dialog);
+    const bad = entryDrop("file failure");
+    expect(fireEvent.drop(dialog, { dataTransfer: bad.data })).toBe(false);
+    expect(await view.findByRole("alert")).toHaveTextContent(localDropProblem);
+
+    const input = view.getByLabelText("选择要上传的文件夹");
+    fireEvent.change(input, { target: { files: [] } });
+    expect(view.getByRole("alert")).toHaveTextContent(localDropProblem);
+
+    const picked = withPath(new File(["manual"], "重新选择.mp4"), "重选片集/重新选择.mp4");
+    fireEvent.change(input, { target: { files: [picked] } });
+    expect(await view.findByText("重新选择.mp4")).toBeVisible();
+    expect(view.getByText(/重选片集 ·/)).toBeVisible();
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.getByText("先前已暂存.mp4")).toBeVisible();
+    expect(transferStore.getSnapshot().uploads).toHaveLength(0);
+    expect(tus.uploads).toHaveLength(0);
+  });
+
+  it("does not reuse a failed drop's target for a new category", async () => {
+    const movies: MediaLibrary = { ...library, id: "library:movies", kind: "movies", name: "仅电影库" };
+    const shows: MediaLibrary = { ...library, id: "library:shows", kind: "shows", name: "仅剧集库" };
+    serve([movies, shows]);
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    await screen.findByRole("region", { name: "精选" });
+    const nav = within(screen.getByRole("navigation", { name: "影视中心导航" }));
+    await user.click(nav.getByRole("button", { name: /电影/ }));
+    await dropOnMediaPage(entryDrop("file failure").data);
+    expect(await screen.findByText(localDropProblem)).toBeVisible();
+    await user.click(nav.getByRole("button", { name: /电视剧/ }));
+    await dropOnMediaPage(droppedVideo("新剧集.mp4"));
+    const view = within(await uploadWindow());
+
+    expect(await view.findByText("新剧集.mp4")).toBeVisible();
+    expect(view.getByRole("navigation", { name: "保存位置" })).toHaveTextContent("仅剧集库");
+    expect(tus.uploads).toHaveLength(0);
+  });
+
+  it("reports an unreadable drop even without any uploaded library", async () => {
+    serve([]);
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    await screen.findByRole("button", { name: "新建媒体库" });
+    const bad = entryDrop("file failure");
+    await dropOnMediaPage(bad.data);
+    expect(await screen.findByText(localDropProblem)).toBeVisible();
+    expect(bad.counts()).toEqual([2, 1, 1]);
+    expect(screen.queryByRole("dialog", { name: "上传视频" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "打开上传" }));
+    expect(within(await uploadWindow()).getByText("还没有媒体库")).toBeVisible();
+    expect(tus.uploads).toHaveLength(0);
+  });
+
+  it.each([false, true])("does not reset earlier staging for a failed page drop (success: %s)", async (success) => {
+    serve([library]);
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    await screen.findByRole("region", { name: "精选" });
+    await dropOnMediaPage(droppedVideo("先传.mp4"));
+    const view = within(await uploadWindow());
+    await user.click(await view.findByRole("button", { name: "上传 1 个文件" }));
+    expect(tus.uploads.map((upload) => upload.metadata.filename)).toEqual(["先传.mp4"]);
+    fireEvent.change(view.getByLabelText("选择要上传的文件"), {
+      target: { files: [new File(["staged"], "此前暂存.mp4")] },
+    });
+    expect(await view.findByText("此前暂存.mp4")).toBeVisible();
+    await user.click(view.getByRole("button", { name: "在后台上传" }));
+    await act(async () => tus.uploads[0].options.onSuccess());
+    expect(await screen.findByText("已上传 1 个文件，新视频稍后出现在影视中心")).toBeVisible();
+
+    if (success) {
+      await dropOnMediaPage(droppedVideo("这批新选.mp4"));
+      const next = within(await uploadWindow());
+      expect(await next.findByText("这批新选.mp4")).toBeVisible();
+      // A successful new visit still resets previous inactive items as before.
+      expect(next.queryByText("此前暂存.mp4")).toBeNull();
+    } else {
+      const bad = entryDrop("file failure");
+      await dropOnMediaPage(bad.data);
+      expect(await screen.findByText(localDropProblem)).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "打开上传" }));
+      const next = within(await uploadWindow());
+      expect(next.getByText("此前暂存.mp4")).toBeVisible();
+      expect(next.queryByText("同批可读.mp4")).toBeNull();
+      expect(next.getByRole("button", { name: "上传 1 个文件" })).toBeVisible();
+    }
+    expect(tus.uploads).toHaveLength(1);
+  });
+});
+
 beforeEach(() => {
   setSession(session({ id: "user:admin" }, { csrfToken: "csrf", expiresAt: "2099-01-01T00:00:00Z" }));
   vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
