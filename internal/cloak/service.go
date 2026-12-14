@@ -82,7 +82,12 @@ type Options struct {
 	// DailyLimit bounds one mailbox's letters in a rolling 24 hours; 450
 	// when zero (delistd's daily_send_limit).
 	DailyLimit int
-	Logger     *slog.Logger
+	// ReplyLimit is the largest reply downloaded and kept, 10 MiB when zero;
+	// EvidenceQuota bounds the mail and screenshots one profile keeps,
+	// 256 MiB when zero.
+	ReplyLimit    int64
+	EvidenceQuota int64
+	Logger        *slog.Logger
 }
 
 // Service is the cloak of one NAS.
@@ -96,6 +101,8 @@ type Service struct {
 	sendGap      time.Duration
 	dailyLimit   int
 	logger       *slog.Logger
+	// replyLimit and evidenceQuota bound what replies take of the disk.
+	replyLimit, evidenceQuota int64
 
 	// mu guards the files under dir.
 	mu sync.Mutex
@@ -132,12 +139,18 @@ func New(options Options) (*Service, error) {
 	}
 	s := &Service{dir: options.Dir, now: options.Now, packs: packs, brokers: list.Brokers, brokerSource: list.Source,
 		transport: options.Transport, sendGap: options.SendGap, dailyLimit: options.DailyLimit, logger: options.Logger,
-		actions: map[string]*action{}, sent: map[string][]time.Time{}}
+		actions: map[string]*action{}, sent: map[string][]time.Time{}, replyLimit: options.ReplyLimit, evidenceQuota: options.EvidenceQuota}
 	if s.now == nil {
 		s.now = time.Now
 	}
 	if s.sendGap == 0 {
 		s.sendGap = 2 * time.Second
+	}
+	if s.replyLimit == 0 {
+		s.replyLimit = 10 << 20
+	}
+	if s.evidenceQuota == 0 {
+		s.evidenceQuota = 256 << 20
 	}
 	if s.dailyLimit == 0 {
 		s.dailyLimit = 450

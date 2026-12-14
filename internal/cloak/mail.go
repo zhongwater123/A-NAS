@@ -450,10 +450,13 @@ func checkResult(err error, host string, port int) CheckResult {
 // ErrMailAuth reports that the member's mail server refused the password.
 var ErrMailAuth = errors.New("the mail server refused the login")
 
-// fetched is one message read from the inbox: its UID and whole content.
+// fetched is one message read from the inbox: its UID and whole content or,
+// for one past the size limit, only the header fields read first and its size.
 type fetched struct {
-	UID uint32
-	Raw []byte
+	UID    uint32
+	Raw    []byte
+	Header []byte
+	Size   int64
 }
 
 // inboxState is how far a member's inbox was read.
@@ -475,8 +478,9 @@ var headerFields = []string{"From", "Subject", "Message-Id", "In-Reply-To", "Ref
 // A-NAS or its UIDVALIDITY changed), and downloads with BODY.PEEK only those
 // wanted says to. Nothing in the mailbox changes: no flag is set, nothing
 // moves. visit gets each downloaded message in UID order and returns false
-// to stop there; the returned state is how far it got.
-func (t Transport) Read(ctx context.Context, m *Mailbox, from inboxState, since time.Time,
+// to stop there; the returned state is how far it got. A message larger than
+// limit is not downloaded: visit gets its header fields and size.
+func (t Transport) Read(ctx context.Context, m *Mailbox, from inboxState, since time.Time, limit int64,
 	wanted func(header []byte) bool, visit func(fetched) bool) (inboxState, error) {
 	client, done, err := t.imapLogin(ctx, m)
 	if err != nil {
@@ -512,13 +516,16 @@ func (t Transport) Read(ctx context.Context, m *Mailbox, from inboxState, since 
 		return state, client.Logout().Wait()
 	}
 	headerSection := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: headerFields, Peek: true}
-	headers, err := client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{headerSection}}).Collect()
+	headers, err := client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{UID: true, RFC822Size: true,
+		BodySection: []*imap.FetchItemBodySection{headerSection}}).Collect()
 	if err != nil {
 		return from, err
 	}
 	byUID := map[imap.UID][]byte{}
+	sizes := map[imap.UID]int64{}
 	for _, msg := range headers {
 		byUID[msg.UID] = msg.FindBodySection(headerSection)
+		sizes[msg.UID] = msg.RFC822Size
 	}
 	whole := &imap.FetchItemBodySection{Peek: true}
 	for _, uid := range uids {
@@ -526,6 +533,13 @@ func (t Transport) Read(ctx context.Context, m *Mailbox, from inboxState, since 
 			return state, ctx.Err()
 		}
 		if !wanted(byUID[uid]) {
+			state.LastUID = uint32(uid)
+			continue
+		}
+		if limit > 0 && sizes[uid] > limit {
+			if !visit(fetched{UID: uint32(uid), Header: byUID[uid], Size: sizes[uid]}) {
+				return state, client.Logout().Wait()
+			}
 			state.LastUID = uint32(uid)
 			continue
 		}

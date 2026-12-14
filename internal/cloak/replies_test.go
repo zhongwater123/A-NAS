@@ -3,6 +3,8 @@ package cloak
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -213,4 +215,57 @@ func TestClassifyReadsWhatTheSenderWrote(t *testing.T) {
 	if kind := classify(parse(t, attached)); kind != ReplyUnknown {
 		t.Errorf("our letter attached to an answer: %s", kind)
 	}
+}
+
+// A reply past the size limit is not downloaded, and one past its profile's
+// quota of kept mail is not kept: each waits for the person's judgment from
+// their own mailbox, recorded once.
+func TestRepliesKeepWithinLimits(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeMail(t)
+	clock := &fakeClock{now: start}
+	s, err := New(Options{Dir: t.TempDir(), Now: clock.Now, Transport: fake.transport(), SendGap: time.Millisecond,
+		ReplyLimit: 64 << 10, Logger: quietLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "Ben Sample")); err != nil {
+		t.Fatal(err)
+	}
+	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom", "whitepages"}}, nil)
+	clock.Advance(24 * time.Hour)
+	cases, err := s.cases(ben.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := func() int {
+		entries, _ := os.ReadDir(filepath.Join(s.dir, "evidence", ben.ID))
+		return len(entries)
+	}
+	letters := kept()
+	reply := func(n int, broker, from, body string) {
+		fake.deliver(t, "ben@mail.test", rawMail([]string{header("From", from), header("To", "ben@mail.test"),
+			header("Subject", "Re: Consumer privacy request"), dateHeader(clock.Now()), messageIDHeader(fmt.Sprintf("big%d@broker.test", n)),
+			header("In-Reply-To", "<"+cases[broker].MessageID+">")}, body), clock.Now())
+		for range 2 {
+			if err := s.PollMail(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	expectUnkept := func(broker, why string) {
+		t.Helper()
+		c := caseOf(t, s, ben.ID, broker)
+		pending := pendingOf(t, s, "ben", broker)
+		if c.State != StateSubmitted || len(c.Review) != 1 || len(pending) != 1 || !strings.Contains(pending[0].Why, why) || kept() != letters {
+			t.Fatalf("%s: %+v, pending %+v, %d files kept for %d letters", broker, c, pending, kept(), letters)
+		}
+	}
+	reply(1, "acxiom", "askprivacy@acxiom.com", "Your personal information has been deleted.\n"+strings.Repeat("padding ", 16<<10))
+	expectUnkept("acxiom", "没有下载")
+
+	s.evidenceQuota = s.evidenceUsage(ben.ID) + 100
+	reply(2, "whitepages", "legal@whitepages.com", "Your personal information has been deleted.")
+	expectUnkept("whitepages", "没有存原件")
 }

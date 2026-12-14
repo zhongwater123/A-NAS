@@ -78,17 +78,7 @@ func parseReply(raw []byte) (parsedReply, error) {
 	if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
 		return parsedReply{}, err
 	}
-	p := parsedReply{header: r.Header}
-	if from, err := r.Header.AddressList("From"); err == nil && len(from) > 0 {
-		p.from = strings.ToLower(from[0].Address)
-		_, p.fromDomain, _ = strings.Cut(p.from, "@")
-	}
-	p.subject, _ = r.Header.Subject()
-	p.messageID, _ = r.Header.MessageID()
-	for _, key := range []string{"In-Reply-To", "References"} {
-		ids, _ := r.Header.MsgIDList(key)
-		p.refs = append(p.refs, ids...)
-	}
+	p := fromHeader(r.Header)
 	var plain, rich, status, quoted string
 	for {
 		part, err := r.NextPart()
@@ -131,6 +121,22 @@ func parseReply(raw []byte) (parsedReply, error) {
 	}
 	p.text, p.quoted = strings.ToValidUTF8(p.text+status, "�"), strings.ToValidUTF8(quoted, "�")
 	return p, nil
+}
+
+// fromHeader takes what a reply is matched by from its header.
+func fromHeader(h mail.Header) parsedReply {
+	p := parsedReply{header: h}
+	if from, err := h.AddressList("From"); err == nil && len(from) > 0 {
+		p.from = strings.ToLower(from[0].Address)
+		_, p.fromDomain, _ = strings.Cut(p.from, "@")
+	}
+	p.subject, _ = h.Subject()
+	p.messageID, _ = h.MessageID()
+	for _, key := range []string{"In-Reply-To", "References"} {
+		ids, _ := h.MsgIDList(key)
+		p.refs = append(p.refs, ids...)
+	}
+	return p
 }
 
 // htmlText is the text of an HTML part, without markup.
