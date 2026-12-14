@@ -53,7 +53,8 @@ const fractionIn = (shot: Shot, t: number, last: boolean): number | null =>
 // band is drawn without them.
 export function ShotTrack({ workId }: { workId: string }) {
   const store = useCutStore();
-  const timeline = useTimeline(workId, false).data;
+  const timelineQuery = useTimeline(workId, false);
+  const timeline = timelineQuery.data;
   const song = useSongStructure(workId).data;
   const beats = song?.beats;
   const activePart = useCut((state) => state.activePart);
@@ -85,7 +86,9 @@ export function ShotTrack({ workId }: { workId: string }) {
     if (exporting) dragEnd.current?.();
   }, [exporting]);
   const part = timeline?.parts.find((p) => p.index === activePart) ?? timeline?.parts[0];
-  if (!timeline || !part) return <ShotTrackPlaceholder />;
+  // Held only while the timeline is on its way: failed, or with no parts,
+  // there is nothing to wait for (#1100 review).
+  if (!timeline || !part) return timelineQuery.isPending ? <ShotTrackPlaceholder /> : null;
   const shots = timeline.shots.filter((shot) => shot.part === part.index);
   const lastSlot = timeline.shots.at(-1)?.slot;
 
@@ -290,8 +293,10 @@ export function ShotTrack({ workId }: { workId: string }) {
 function ShotTrackPlaceholder() {
   return (
     <section className={styles.shotTrack} aria-label={messages.shotTrack} aria-busy>
+      {/* A no-break space, a line of the row's text: a flex row drops a
+          plain space, and would be 0 high in a wide window (#1100 review). */}
       <div className={styles.tools} aria-hidden>
-        {" "}
+        {"\u00a0"}
       </div>
       <p className={styles.summary} aria-hidden />
       <div className={styles.cards}>

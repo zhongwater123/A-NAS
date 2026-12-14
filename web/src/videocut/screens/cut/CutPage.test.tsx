@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http as anyRequest } from "msw";
+import { http as anyRequest, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../../test/resizeObserver";
@@ -388,6 +388,19 @@ describe("the shot track before the timeline comes", () => {
     answer();
     expect(await screen.findByRole("button", { name: messages.shot(1) })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: messages.shotTrack })).not.toHaveAttribute("aria-busy");
+  });
+
+  it("is not held for a timeline that failed", async () => {
+    server.use(
+      http.get("/api/v1/videocut/projects/{projectId}/timeline", ({ response }) =>
+        response.untyped(HttpResponse.error()),
+      ),
+    );
+    render(<VideoCutPanel poll={30} />);
+    await userEvent.click(await screen.findByRole("button", { name: fake.project(workId).name }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: messages.shotTrack })).toBeNull(), {
+      timeout: 10_000,
+    });
   });
 });
 
