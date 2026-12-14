@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -88,14 +89,35 @@ func checkName(name, current string) error {
 	return checkNewName(name)
 }
 
+// SQLite's built-in NOCASE folds only ASCII. A portable ASCII name still
+// needs the original lookup if any of its Unicode fold rings reaches non-ASCII.
+func sqliteCaseFoldSafe(name string) bool {
+	for _, character := range name {
+		if character > unicode.MaxASCII {
+			return false
+		}
+		for folded := unicode.SimpleFold(character); folded != character; folded = unicode.SimpleFold(folded) {
+			if folded > unicode.MaxASCII {
+				return false
+			}
+		}
+	}
+	return checkNewName(name) == nil
+}
+
 // caseTwin returns the item in a folder whose name differs from name only in
 // letter case, other than except. SMB clients on Windows and macOS cannot
 // tell such names apart, so it counts as taken. The catalog may lag behind
 // changes made over SMB until the folder is next listed.
 func (s *Service) caseTwin(ctx context.Context, spaceID, parentID, name, except string) (Entry, bool, error) {
-	// SQLite folds ASCII only, so the folder's names are compared here.
+	const nameLength = "length(name) = length(?4)"
+	nameMatch := nameLength
+	if sqliteCaseFoldSafe(name) {
+		// TEXT affinity can still hold legacy blobs that Go scans as strings.
+		nameMatch = "(name = ?4 COLLATE NOCASE OR typeof(name) <> 'text') AND " + nameLength
+	}
 	rows, err := s.store.db.QueryContext(ctx, `SELECT id, name, kind FROM entries
-WHERE space_id = ? AND parent_id = ? AND trashed = 0 AND id <> ? AND length(name) = length(?) AND `+placed,
+WHERE space_id = ? AND parent_id = ? AND trashed = 0 AND id <> ? AND `+nameMatch+" AND "+placed,
 		spaceID, parentID, except, name)
 	if err != nil {
 		return Entry{}, false, err
