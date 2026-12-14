@@ -668,6 +668,11 @@ func (s *Service) switchMemories(ctx context.Context, tx *sql.Tx, p Principal, l
 			"DELETE FROM stories WHERE library_id = ?",
 			"DELETE FROM story_titles WHERE library_id = ?",
 			"DELETE FROM memory_runs WHERE library_id = ?",
+			// What was shown, opened and watched goes; the member's
+			// decisions (hide, less, remove) and what they kept (albums,
+			// favourites) stay (I3).
+			"DELETE FROM story_views WHERE library_id = ?",
+			"DELETE FROM story_actions WHERE library_id = ? AND kind IN ('shown', 'open', 'finish')",
 		} {
 			if _, err := tx.ExecContext(ctx, statement, lib.id); err != nil {
 				return err

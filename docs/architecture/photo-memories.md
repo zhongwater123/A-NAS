@@ -188,9 +188,10 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 照人物库的先例（[关闭与清除](photo-people.md#关闭与清除)）：
 
 - 每个图库有一个“回忆”开关 `libraries.memories`（新迁移，默认开启）。私有图库由所有者、共享图库由管理员设置。
-- 关闭时删掉这个图库的 `stories`、`story_titles`、`story_views` 和当天的运行记录（标题只给已选出的故事写，故事删了就没有待写的标题）；保留 `story_preferences` 和收藏（I3）。存成的相册是普通相册，不动。
+- 关闭时删掉这个图库的 `stories`、`story_titles`、运行记录和展示记录：`story_views`，以及 `story_actions` 里的出现、点开、看完（标题只给已选出的故事写，故事删了就没有待写的标题）。保留 `story_preferences`（隐藏、少推、去掉某张）和 `story_actions` 里的收藏、存成相册、隐藏、少推、去掉某张（I3）：前者是成员的决定，后者是第 8 步学习的正负例。存成的相册是普通相册，不动。
+- 每天那一遍是在开关之外算的：关闭时正在算的那一遍，写入前在同一个事务里再看一次开关，已关闭就丢掉结果。
 - `photo_signals` 按内容对象共用，别的图库还要用；它也只是分数，不单独清除。照片永久删除时随对象一起删。
-- 重新开启时排一条 `memories/v1`，下一次空闲时算。
+- 重新开启时不用另排任务：运行记录已删，每天那一遍下一次检查（每 10 分钟）就补上当天的回忆。没有运行记录的图库（新图库、刚重新开启的）中午以后也算，因为它没有已经给成员看过的故事要保持不变；凌晨 4 点以前仍不算，那时新的一天还没开始。
 
 ## 接口
 
@@ -203,7 +204,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 | 记行为 | `POST /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions`：`{kind, assetId?}`，只写当前成员自己的记录 |
 | 存成相册 | `POST /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/album`：复用已有的相册创建，相册名默认用标题 |
 | 撤销隐藏、少推、去掉某张 | `DELETE /api/v1/photos/memory-preferences/{id}` |
-| 开关回忆 | `PATCH /api/v1/photos/libraries/{id}`（`{"memories": false}`）；图库列表带 `memories`，谁能开关沿用 `canSetPeople`（私有图库的主人、共享图库的管理员，和其他 AI 开关一样）。关闭删掉这个图库的回忆和当天的运行记录，保留成员的决定；重新打开后，下一次每天那一遍补上当天的回忆 |
+| 开关回忆 | `PATCH /api/v1/photos/libraries/{id}`（`{"memories": false}`）；图库列表带 `memories`，谁能开关沿用 `canSetPeople`（私有图库的主人、共享图库的管理员，和其他 AI 开关一样）。关闭删掉这个图库的回忆、运行记录和展示记录，保留成员的决定、收藏和存成的相册；重新打开后，下一次每天那一遍（10 分钟内，中午以后也算）补上当天的回忆 |
 
 故事键里有日期和类型，按规格（D1）设计成重算后不变的字符串，在路径里 URL 编码。私有图库和共享图库可能各有一个同键的故事，所以单个回忆的路径带上图库。打开昨天推送的回忆时，读这个故事最近一次被选中的那天。
 
@@ -242,6 +243,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
   - 第 4 步已写好每日计算和读回忆接口两条路径（[`memorygate_test.go`](../../internal/photos/memorygate_test.go)）：时钟走完一年，每天早上跑每天那一遍，两个成员读自己看到的每一个回忆。成员的决定在当天那一遍之后、就在正被展示的照片上生效，只有读接口自己的过滤能挡住。检查不跨图库、不出截图和 PNG、不出敏感画面、不出被隐藏人物、不出回收站和成员去掉的照片，隐藏的回忆不再出现，查看模式下没有回忆；违反 0。
   - 测试本身也验过：分别关掉读接口的隐藏人物、回收站、去掉照片、隐藏回忆四个过滤，以及每天那一遍的截图和敏感画面过滤，每次都报出违反。
   - 生成标题那条路径在 [`memorytitles_test.go`](../../internal/photos/memorytitles_test.go)：Worker 写出隐藏的人名、号码、超长标题，相册服务都不存；标题写到的人后来被隐藏，读接口退回模板。去掉生成时的人名检查或读接口的人物检查，测试都会失败。
+- **规格的“关闭回忆”场景**在 [`memoryread_test.go`](../../internal/photos/memoryread_test.go) 的 `TestTurningMemoriesOffDeletesTheStoriesAndKeepsDecisions`：关闭后没有故事和展示记录，关闭时正在算的那一遍不写回；收藏、存成的相册、少推和去掉的照片都在；下午重新打开，下一遍就补上当天的回忆，去掉的照片不回来；隐藏过的回忆关了再开仍然不出现。分别去掉“写入前再看开关”“下午也补算”“删展示记录”，或者把收藏一起删掉，测试都会失败。
 
 ## 隐私与合规
 
@@ -295,7 +297,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 ## 风险
 
 - **Go 和 Python 两套实现可能慢慢分叉**：样例对照只覆盖合成图库，真实图库上的差异要靠实验 NAS 上的抽查。
-- **标题的模型耗时长**：一个故事约 9 分钟，空闲时间少的设备上多半只能用模板标题。
+- **标题的模型耗时长**：一个故事约 6 分钟，空闲时间少的设备上多半只能用模板标题。
 - **人物、主题和宝宝月龄还没有真实评审**：实现后先补评审，过闸门前默认关。
 - **公共出口**：墨水屏和桌宠在客厅，谁都看得到。靠图库主人的开关、不出人物故事、早上不出人脸三条规则把关，规则已在隐私闸门里验过。
 - **新加两个分类器和关键点模型**：Worker 的模型越来越多，加载顺序和内存准入要随之核对（[资源策略](photo-objects.md#资源策略)）。

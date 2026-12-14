@@ -33,18 +33,21 @@ const (
 
 // RunMemories runs the day's pass of every library that has not run today,
 // while it is between 04:00 and noon local time, and returns how many ran.
-// admit is asked before each library; when it says no (the machine is busy)
-// the rest wait for the next call. A library that fails is left for the next
-// call too.
+// A library that has no stories to keep, because it never ran or memories
+// were just turned on again, runs after noon too; before 04:00 the day has
+// not begun. admit is asked before each library; when it says no (the
+// machine is busy) the rest wait for the next call. A library that fails is
+// left for the next call too.
 func (s *Service) RunMemories(ctx context.Context, admit func() bool) (int, error) {
 	local := s.now().In(s.location)
-	if local.Hour() < memoryFrom || local.Hour() >= memoryUntil {
+	if local.Hour() < memoryFrom {
 		return 0, nil
 	}
+	inHours := local.Hour() < memoryUntil
 	today := memories.DateOf(local)
 	day := today.Format(dayLayout)
 	libraries, err := s.strings(ctx, `SELECT id FROM libraries WHERE memories = 1 AND NOT EXISTS
-(SELECT 1 FROM memory_runs r WHERE r.library_id = libraries.id AND r.day = ?) ORDER BY id`, day)
+(SELECT 1 FROM memory_runs r WHERE r.library_id = libraries.id AND (r.day = ? OR NOT ?)) ORDER BY id`, day, inHours)
 	if err != nil {
 		return 0, err
 	}
@@ -425,6 +428,12 @@ func (s *Service) writeStories(ctx context.Context, library string, today memori
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Memories turned off while the pass ran: what it chose is dropped.
+	if on, err := memoriesOn(ctx, tx, library); errors.Is(err, ErrNotFound) || err == nil && !on {
+		return nil
+	} else if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM stories WHERE library_id = ? AND (day = ? OR day < ?)`, library, day,
 		today.AddDate(0, 0, -MemoryStoryDays).Format(dayLayout)); err != nil {
 		return err

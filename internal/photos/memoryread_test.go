@@ -3,6 +3,7 @@ package photos_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -267,9 +268,11 @@ func TestOldMemoryActivityIsPruned(t *testing.T) {
 	}
 }
 
+// The spec's “关闭回忆” scenario: turned off and on again, the memories are
+// chosen again, the member's decisions still hold, and what they kept stays.
 func TestTurningMemoriesOffDeletesTheStoriesAndKeepsDecisions(t *testing.T) {
 	ctx := context.Background()
-	service, _ := memoryService(t)
+	service, clock := memoryService(t)
 	mine, _ := libraries(t, service, namedAlice)
 	libraries(t, service, namedBob)
 	ours := importDay(t, service, namedAlice, mine.ID, 10,
@@ -281,7 +284,19 @@ func TestTurningMemoriesOffDeletesTheStoriesAndKeepsDecisions(t *testing.T) {
 		t.Fatalf("memories %v, %v", memoryKeys(listed), err)
 	}
 	key := listed[0].Key
-	if _, err := service.RecordMemoryAction(ctx, namedAlice, mine.ID, key, photos.MemoryAction{Kind: "remove", AssetID: ours[1].ID}); err != nil {
+	var less *photos.MemoryPreference
+	for _, action := range []photos.MemoryAction{{Kind: "shown"}, {Kind: "open"}, {Kind: "finish"}, {Kind: "favorite"},
+		{Kind: "remove", AssetID: ours[1].ID}, {Kind: "less"}} {
+		preference, err := service.RecordMemoryAction(ctx, namedAlice, mine.ID, key, action)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if action.Kind == "less" {
+			less = preference
+		}
+	}
+	album, err := service.SaveMemoryAsAlbum(ctx, namedAlice, mine.ID, key, "")
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -293,25 +308,69 @@ func TestTurningMemoriesOffDeletesTheStoriesAndKeepsDecisions(t *testing.T) {
 	if err != nil || lib.Memories || !lib.CanSetPeople {
 		t.Fatalf("turning off: %+v, %v", lib, err)
 	}
+	// A pass that began before the switch went off stores nothing.
+	if err := service.RunLibraryMemoriesAnyway(ctx, mine.ID); err != nil {
+		t.Fatal(err)
+	}
 	runPass(t, service)
+	if rows, err := service.Stories(ctx, mine.ID, "2026-10-08"); err != nil || len(rows) != 0 {
+		t.Fatalf("with memories off the library keeps %+v, %v", rows, err)
+	}
 	if got, _ := service.Memories(ctx, namedAlice, ""); len(got) != 0 {
 		t.Fatalf("with memories off alice sees %v", memoryKeys(got))
 	}
 	if _, err := service.Memory(ctx, namedAlice, mine.ID, key); !errors.Is(err, photos.ErrNotFound) {
 		t.Errorf("a memory of a library turned off opens: %v", err)
 	}
+	// What was shown, opened and watched is gone; the decisions, the
+	// favourite and the album are not.
+	views, actions, err := service.MemoryActivity(ctx, mine.ID)
+	want := map[string]int{"favorite": 1, "remove": 1, "less": 1, "album": 1}
+	if err != nil || views != 0 || !maps.Equal(actions, want) {
+		t.Errorf("after turning off: %d views, actions %v, %v; want none, %v", views, actions, err, want)
+	}
+	albums, err := service.Albums(ctx, namedAlice, mine.ID)
+	if err != nil || !slices.ContainsFunc(albums, func(a photos.Album) bool { return a.ID == album.ID && a.Photos == 4 }) {
+		t.Errorf("the saved album after turning off: %+v, %v", albums, err)
+	}
 
-	// On again, the next pass makes the day's memories, and the photo alice
-	// took out stays out.
+	// On again in the afternoon, past the pass's hours: the day's memories
+	// come back at the next pass all the same, and the photo alice took out
+	// stays out.
+	clock.Advance(10 * time.Hour)
 	if lib, err = service.SetSwitches(ctx, namedAlice, mine.ID, photos.LibrarySwitches{Memories: &on}); err != nil || !lib.Memories {
 		t.Fatalf("turning on: %+v, %v", lib, err)
 	}
 	runPass(t, service)
 	got, err := service.Memory(ctx, namedAlice, mine.ID, key)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the memory after turning on again: %v", err)
 	}
 	if slices.ContainsFunc(got.Assets, func(a photos.Asset) bool { return a.ID == ours[1].ID }) {
 		t.Error("the photo alice took out came back with the switch")
+	}
+	if err := service.DeleteMemoryPreference(ctx, namedAlice, less.ID); err != nil {
+		t.Errorf("the decision to see the kind less is gone: %v", err)
+	}
+	// A library that ran today waits for tomorrow's hours as before.
+	if ran, err := service.RunMemories(ctx, nil); err != nil || ran != 0 {
+		t.Errorf("ran %d, %v; the library had run today", ran, err)
+	}
+
+	// Hidden, then off and on again: chosen again, still not shown.
+	if _, err := service.RecordMemoryAction(ctx, namedAlice, mine.ID, key, photos.MemoryAction{Kind: "hide"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range []*bool{&off, &on} {
+		if _, err := service.SetSwitches(ctx, namedAlice, mine.ID, photos.LibrarySwitches{Memories: turn}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runPass(t, service)
+	if rows, err := service.Stories(ctx, mine.ID, "2026-10-08"); err != nil || len(rows) != 1 || rows[0].Key != key {
+		t.Errorf("the hidden memory was not chosen again: %+v, %v", rows, err)
+	}
+	if got, _ := service.Memories(ctx, namedAlice, ""); len(got) != 0 {
+		t.Errorf("the hidden memory came back: %v", memoryKeys(got))
 	}
 }

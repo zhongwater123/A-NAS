@@ -1555,7 +1555,7 @@ describe("PhotosPanel people and pets", () => {
     expect((within(settings).getByRole("switch", { name: "共享图库的回忆" }) as HTMLButtonElement).disabled).toBe(true);
     await user.click(within(settings).getByRole("switch", { name: "我的图库的回忆" }));
     const ask = await screen.findByRole("dialog", { name: "关闭我的图库的回忆？" });
-    expect(within(ask).getByText(/隐藏和少推的选择会保留/)).toBeTruthy();
+    expect(within(ask).getByText(/隐藏、少推、喜欢的选择和存成的相册会保留/)).toBeTruthy();
     await user.click(within(ask).getByRole("button", { name: "关闭并删除" }));
     expect(changes).toEqual([{ memories: false }]);
     expect(await screen.findByText("已关闭我的图库的回忆")).toBeTruthy();

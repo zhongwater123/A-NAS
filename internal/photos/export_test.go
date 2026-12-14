@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/zhongwater123/A-NAS/internal/photos/memories"
 )
 
 // AppleTIFFID and JPEGAPP1 expose the hand-written Exif readers to their fuzz
@@ -234,4 +236,32 @@ func (s *Service) StoryTitle(ctx context.Context, library, key string) (title, s
 func (s *Service) ForgetStoryTitles(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM story_titles`)
 	return err
+}
+
+// RunLibraryMemoriesAnyway runs a library's pass for today as if it had
+// started before memories were turned off.
+func (s *Service) RunLibraryMemoriesAnyway(ctx context.Context, library string) error {
+	return s.runLibraryMemories(ctx, library, memories.DateOf(s.now().In(s.location)))
+}
+
+// MemoryActivity counts a library's views and its actions of each kind.
+func (s *Service) MemoryActivity(ctx context.Context, library string) (views int, actions map[string]int, err error) {
+	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM story_views WHERE library_id = ?`, library).Scan(&views); err != nil {
+		return 0, nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT kind, COUNT(*) FROM story_actions WHERE library_id = ? GROUP BY kind`, library)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	actions = map[string]int{}
+	for rows.Next() {
+		var kind string
+		var n int
+		if err := rows.Scan(&kind, &n); err != nil {
+			return 0, nil, err
+		}
+		actions[kind] = n
+	}
+	return views, actions, rows.Err()
 }
