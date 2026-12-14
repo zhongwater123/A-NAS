@@ -73,6 +73,21 @@ OP_DESCRIBE_FRAMES = "describe_frames"
 # small or not found; the whole list null without the landmarker). Hanging
 # up cancels it.
 OP_PHOTO_SIGNALS = "photo_signals"
+# The memories' captions (docs/architecture/photo-memories.md#标题): one
+# sentence for each of 1 to 5 key photos, one descriptor each (their grid
+# thumbnails). The prompt is the Worker's, named by "template". Answers
+# "model", "template" and "captions", one per photo in order, null where the
+# model wrote nothing. Hanging up cancels it.
+OP_DESCRIBE_PHOTOS = "describe_photos"
+# A memory's title from "facts" (the story's kind, key, dates, counts, names
+# and places), "photos" (its key photos, p1 first: capture time, place, named
+# people and the caption describe_photos wrote) and "names" and "places"
+# (the library's named people and place names, so that a name the card does
+# not give is caught). No descriptor. The prompt, the checks and the template
+# are the Worker's, named by "template". Answers "model", "template" and
+# "title": {"title", "subtitle", "source": "model" or "template", "rejected":
+# each rejected answer's problems}. Hanging up cancels it.
+OP_WRITE_TITLE = "write_title"
 # Frees memory: "what" is "detector" to drop the background models (the
 # object detector, the face models, the animal model, the text reader and the
 # aesthetic scorer and the memories' signal models), or

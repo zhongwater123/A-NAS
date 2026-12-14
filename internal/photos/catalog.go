@@ -780,6 +780,32 @@ ALTER TABLE libraries ADD COLUMN memories INTEGER NOT NULL DEFAULT 1;
 `, Down: `
 ALTER TABLE libraries DROP COLUMN memories;
 `},
+	// 31: the memories' titles (docs/architecture/photo-memories.md#标题).
+	// The daily pass keeps what a chosen story's title may say, and the
+	// library's place names, which the title must not use unless its story
+	// gives them; local AI writes a title from them when the library is quiet.
+	// A title records the facts it was written from, so that a story
+	// chosen again with other photos is titled again.
+	{Up: `
+ALTER TABLE stories ADD COLUMN facts TEXT NOT NULL DEFAULT '';
+ALTER TABLE memory_runs ADD COLUMN places TEXT NOT NULL DEFAULT '[]';
+CREATE TABLE story_titles (
+    library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+    story_key TEXT NOT NULL,
+    facts TEXT NOT NULL,
+    title TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('model', 'template')),
+    identity TEXT NOT NULL,
+    people TEXT NOT NULL DEFAULT '[]',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (library_id, story_key)
+);
+`, Down: `
+DROP TABLE story_titles;
+ALTER TABLE memory_runs DROP COLUMN places;
+ALTER TABLE stories DROP COLUMN facts;
+`},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had

@@ -199,11 +199,22 @@ func homeCities(daysByPlace map[int]map[Date]bool) map[int]map[int]bool {
 // Trips is R5 for one library (memories_trips.library_trips): runs of photos
 // away from every home city. index finds a photo's place.
 func Trips(photos []*Photo, index *places.Index) []Trip {
-	ordered := timed(photos)
-	placeOf := map[string]int{}
-	centres := map[int][2]float64{}
+	return locate(photos, index).trips()
+}
+
+// located is where a library's timed photos were taken: each photo's
+// nearest place and the home cities by month.
+type located struct {
+	ordered []*Photo
+	placeOf map[string]places.Place
+	homes   map[int]map[int]bool
+	byID    map[int]places.Place
+}
+
+func locate(photos []*Photo, index *places.Index) *located {
+	l := &located{ordered: timed(photos), placeOf: map[string]places.Place{}, byID: map[int]places.Place{}}
 	daysByPlace := map[int]map[Date]bool{}
-	for _, p := range ordered {
+	for _, p := range l.ordered {
 		if p.Lat == nil || p.Lon == nil || index == nil {
 			continue
 		}
@@ -211,14 +222,20 @@ func Trips(photos []*Photo, index *places.Index) []Trip {
 		if !ok {
 			continue
 		}
-		placeOf[p.Key] = place.ID
-		centres[place.ID] = [2]float64{place.Lat, place.Lon}
+		l.placeOf[p.Key] = place
+		l.byID[place.ID] = place
 		if daysByPlace[place.ID] == nil {
 			daysByPlace[place.ID] = map[Date]bool{}
 		}
 		daysByPlace[place.ID][DateOf(p.TakenAt)] = true
 	}
-	homes := homeCities(daysByPlace)
+	l.homes = homeCities(daysByPlace)
+	return l
+}
+
+// trips is Trips over the located photos.
+func (l *located) trips() []Trip {
+	ordered, homes := l.ordered, l.homes
 	state := func(p *Photo) string {
 		if p.Lat == nil || p.Lon == nil {
 			return ""
@@ -227,12 +244,12 @@ func Trips(photos []*Photo, index *places.Index) []Trip {
 		if len(home) == 0 {
 			return "unknown"
 		}
-		if id, ok := placeOf[p.Key]; ok && home[id] {
+		if place, ok := l.placeOf[p.Key]; ok && home[place.ID] {
 			return "home"
 		}
 		for id := range home {
-			c := centres[id]
-			if places.HaversineKM(*p.Lat, *p.Lon, c[0], c[1]) <= AwayKM {
+			c := l.byID[id]
+			if places.HaversineKM(*p.Lat, *p.Lon, c.Lat, c.Lon) <= AwayKM {
 				return "home"
 			}
 		}

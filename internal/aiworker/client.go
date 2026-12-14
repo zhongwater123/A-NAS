@@ -54,6 +54,15 @@ const (
 	// its stored face boxes (docs/architecture/photo-memories.md#回忆信号).
 	// Hanging up cancels it.
 	OpPhotoSignals = "photo_signals"
+	// OpDescribePhotos writes the memories' captions of 1 to
+	// MaxTitlePhotos key photos, one descriptor each (their grid
+	// thumbnails); the prompt is the Worker's, named by the answer's
+	// Template. Hanging up cancels it.
+	OpDescribePhotos = "describe_photos"
+	// OpWriteTitle writes a memory's title from Facts, Photos, Names and
+	// Places, with the offline experiment's checks; no descriptor. Hanging
+	// up cancels it.
+	OpWriteTitle = "write_title"
 	// OpRelease frees memory: What is "detector" to drop the background
 	// models (the detector, the face models, the animal model, the text
 	// reader and the memories' signal models), or "all" for the Worker to exit after answering.
@@ -71,6 +80,14 @@ const describeTimeout = 15 * time.Minute
 // MaxDescribeFrames is the most key frames describe_frames takes, and so
 // the most descriptors the Worker receives with a request.
 const MaxDescribeFrames = 20
+
+// MaxTitlePhotos is the most key photos describe_photos and write_title take.
+const MaxTitlePhotos = 5
+
+// titleTimeout bounds describe_photos and write_title: a photo's caption
+// takes about 105 s on the NAS, asked twice when it guesses, and a title two
+// answers of up to 700 tokens.
+const titleTimeout = 20 * time.Minute
 
 // Error codes the Worker answers with.
 const (
@@ -104,6 +121,11 @@ type Request struct {
 	Duration float64   `json:"duration,omitempty"`
 	// Faces are photo_signals' face boxes, [x0, y0, x1, y1] as fractions.
 	Faces [][4]float64 `json:"faces,omitempty"`
+	// Facts, Photos, Names and Places are write_title's.
+	Facts  json.RawMessage     `json:"facts,omitempty"`
+	Photos []photos.TitlePhoto `json:"photos,omitempty"`
+	Names  []string            `json:"names,omitempty"`
+	Places []string            `json:"places,omitempty"`
 }
 
 type Response struct {
@@ -137,10 +159,13 @@ type Response struct {
 	Reading *WireReading `json:"reading,omitempty"`
 	// Vectors answer embed_animals, one per box, each as Vector is.
 	Vectors [][]byte `json:"vectors,omitempty"`
-	// Template and Description answer describe_frames.
-	Template    string          `json:"template,omitempty"`
-	Description json.RawMessage `json:"description,omitempty"`
-	Error       *WireError      `json:"error,omitempty"`
+	// Template and Description answer describe_frames; Template and
+	// Captions describe_photos, Template and Title write_title.
+	Template    string               `json:"template,omitempty"`
+	Description json.RawMessage      `json:"description,omitempty"`
+	Captions    []*string            `json:"captions,omitempty"`
+	Title       *photos.WrittenTitle `json:"title,omitempty"`
+	Error       *WireError           `json:"error,omitempty"`
 }
 
 // WireFace is one face as detect_faces answers it: box and landmarks as
@@ -190,7 +215,8 @@ type WireError struct {
 }
 
 // Client implements photos.Embedder, photos.Detector, photos.FaceDetector,
-// photos.AnimalEmbedder, photos.TextReader and photos.CardDescriber.
+// photos.AnimalEmbedder, photos.TextReader, photos.CardDescriber and
+// photos.MemoryTitler.
 type Client struct {
 	SocketPath string
 	// Timeout bounds one call, including loading the model after the Worker
@@ -205,6 +231,7 @@ var (
 	_ photos.AnimalEmbedder = Client{}
 	_ photos.TextReader     = Client{}
 	_ photos.CardDescriber  = Client{}
+	_ photos.MemoryTitler   = Client{}
 	_ photos.PhotoSignaler  = Client{}
 )
 
@@ -275,6 +302,34 @@ func (c Client) DescribeFrames(ctx context.Context, frames []*os.File, card phot
 		return "", "", nil, errors.New("AI worker returned no description")
 	}
 	return response.Model, response.Template, response.Description, nil
+}
+
+// DescribePhotos writes the memories' captions of key photos, in order.
+// The Worker refuses more than MaxTitlePhotos (CodeInvalidRequest).
+func (c Client) DescribePhotos(ctx context.Context, images []*os.File) (string, string, []*string, error) {
+	c.Timeout = max(c.Timeout, titleTimeout)
+	response, err := c.callFiles(ctx, Request{Op: OpDescribePhotos}, images)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if response.Model == "" || response.Template == "" || len(response.Captions) != len(images) {
+		return "", "", nil, errors.New("AI worker returned no captions")
+	}
+	return response.Model, response.Template, response.Captions, nil
+}
+
+// WriteTitle writes a memory's title from request.
+func (c Client) WriteTitle(ctx context.Context, request photos.TitleRequest) (string, string, photos.WrittenTitle, error) {
+	c.Timeout = max(c.Timeout, titleTimeout)
+	response, err := c.call(ctx, Request{Op: OpWriteTitle, Facts: request.Facts, Photos: request.Photos,
+		Names: request.Names, Places: request.Places}, nil)
+	if err != nil {
+		return "", "", photos.WrittenTitle{}, err
+	}
+	if response.Model == "" || response.Template == "" || response.Title == nil {
+		return "", "", photos.WrittenTitle{}, errors.New("AI worker returned no title")
+	}
+	return response.Model, response.Template, *response.Title, nil
 }
 
 func (c Client) EmbedImage(ctx context.Context, image *os.File) ([]float32, error) {

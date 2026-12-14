@@ -214,3 +214,24 @@ SELECT object_id, ?, 'test', ?, '' FROM assets WHERE id = ?
 ON CONFLICT(object_id, derivation) DO UPDATE SET "values" = excluded."values"`, signalsDerivation, string(values), assetID)
 	return err
 }
+
+// SetPersonHidden hides or shows a person of the library.
+func (s *Service) SetPersonHidden(ctx context.Context, personID string, hidden bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE people SET hidden = ? WHERE id = ?`, hidden, personID)
+	return err
+}
+
+// StoryTitle is the stored title of a library's story: the title, where it
+// came from and why it is the template.
+func (s *Service) StoryTitle(ctx context.Context, library, key string) (title, source, why string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT title, source, error FROM story_titles WHERE library_id = ? AND story_key = ?`,
+		library, key).Scan(&title, &source, &why)
+	return title, source, why, err
+}
+
+// ForgetStoryTitles deletes every stored title, so that the reader titles
+// today's stories again.
+func (s *Service) ForgetStoryTitles(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM story_titles`)
+	return err
+}

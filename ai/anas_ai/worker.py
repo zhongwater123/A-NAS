@@ -36,7 +36,7 @@ import socket
 import sys
 import threading
 
-from anas_ai import describe, protocol, providers, signals as memory_signals
+from anas_ai import describe, memories_title, protocol, providers, signals as memory_signals
 
 IDLE_SECONDS = 600
 # The photo service sends thumbnails and a 1600 px detector input; anything
@@ -248,6 +248,34 @@ def respond(request, fds, provider, unavailable_reason, detector, conn=None, fac
         if found is not None and found["ok"]:
             found["template"] = describe.TEMPLATE
         return found
+    if op == protocol.OP_DESCRIBE_PHOTOS:
+        if reader.provider is None:
+            return protocol.failure(protocol.CODE_UNAVAILABLE, reader.reason)
+        if not memories_title.FEWEST_PHOTOS <= len(fds) <= memories_title.MOST_PHOTOS:
+            return protocol.failure(protocol.CODE_INVALID_REQUEST, (
+                f"describe_photos needs {memories_title.FEWEST_PHOTOS} to {memories_title.MOST_PHOTOS} image descriptors"))
+        try:
+            photos = [read_limited(fd, MAX_KEYFRAME_BYTES) for fd in fds]
+        except providers.InvalidInput as error:
+            return protocol.failure(protocol.CODE_INVALID_INPUT, str(error))
+        found = watched(Captioning(reader.provider), photos, conn, "captions")
+        if found is not None and found["ok"]:
+            found["template"] = memories_title.PHOTO_TEMPLATE
+        return found
+    if op == protocol.OP_WRITE_TITLE:
+        if reader.provider is None:
+            return protocol.failure(protocol.CODE_UNAVAILABLE, reader.reason)
+        if fds:
+            return protocol.failure(protocol.CODE_INVALID_REQUEST, "write_title takes no descriptor")
+        try:
+            # The request is checked before the model is asked anything.
+            memories_title.checked(request)
+        except memories_title.InvalidFacts as error:
+            return protocol.failure(protocol.CODE_INVALID_REQUEST, f"write_title: {error}")
+        found = watched(Titling(reader.provider, request), None, conn, "title")
+        if found is not None and found["ok"]:
+            found["template"] = memories_title.TITLE_TEMPLATE
+        return found
     if op == protocol.OP_RELEASE:
         what = request.get("what")
         if what not in ("detector", "all"):
@@ -360,6 +388,34 @@ class Describing:
 
     def detect(self, frames, run):
         return self.provider.describe(frames, self.offsets, self.groups, self.duration, run)
+
+
+class Captioning:
+    """A text reader writing the memories' captions of key photos, the way detections run."""
+
+    def __init__(self, provider):
+        self.provider = provider
+        self.model = provider.model
+
+    def run_options(self):
+        return self.provider.run_options()
+
+    def detect(self, photos, run):
+        return [memories_title.caption(self.provider, data, run) for data in photos]
+
+
+class Titling:
+    """A text reader writing one memory's title from a request's facts, the way detections run."""
+
+    def __init__(self, provider, request):
+        self.provider, self.request = provider, request
+        self.model = provider.model
+
+    def run_options(self):
+        return self.provider.run_options()
+
+    def detect(self, _data, run):
+        return memories_title.write_title(self.provider, self.request, run)
 
 
 def detected(detector, fd, conn, key):

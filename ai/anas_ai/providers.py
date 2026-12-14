@@ -31,7 +31,7 @@ import tempfile
 import threading
 import time
 
-from anas_ai import describe as montage_card
+from anas_ai import describe as montage_card, titles
 
 # The Worker's logger (anas_ai.worker).
 log = logging.getLogger("anas-ai")
@@ -1032,6 +1032,37 @@ class LlamaReader:
                 errors.append(f"repeat_penalty={penalty}: {error}")
         raise InvalidResult("; ".join(errors))
 
+    def caption(self, data, prompt, run):
+        """One photo's caption for the memories' titles (anas_ai.memories_title):
+        the offline experiment's call (eval.memories_titles.LlamaClient.caption),
+        streamed as the other readings are."""
+        if not data:
+            raise InvalidInput("empty image")
+        body = {
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(data).decode()}},
+                {"type": "text", "text": prompt},
+            ]}],
+            "temperature": 0, "max_tokens": titles.CAPTION_TOKENS, "cache_prompt": False, "stream": True,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        text, _, _, _ = self._complete(body, run)
+        return text.strip()
+
+    def plan(self, prompt, schema, max_tokens, run):
+        """The answer to a text-only prompt under a JSON schema: the memories'
+        storyline and title, as eval.memories_titles.LlamaClient.chat asks for it
+        (temperature 0, top_k PLAN_TOP_K, which kept the grammar from checking
+        Qwen's whole vocabulary at every token)."""
+        body = {
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0, "max_tokens": max_tokens, "cache_prompt": False, "stream": True,
+            "chat_template_kwargs": {"enable_thinking": False}, "top_k": titles.PLAN_TOP_K,
+            "response_format": {"type": "json_schema", "json_schema": {"name": "plan", "schema": schema}},
+        }
+        text, _, _, _ = self._complete(body, run)
+        return text
+
     def _complete(self, body, run):
         """Streams the text, [token, log probability] pairs, finish reason and reported prompt token count.
 
@@ -1239,15 +1270,17 @@ class FakeReader:
 
     delay keeps a reading or description running for that long, checking
     whether it was told to stop, so that tests can cancel one. answers, when
-    given, are the texts the model answers a description with, one per try.
+    given, are the texts the model answers a description with, one per try;
+    captions and plans, those of the memories' captions and storylines.
     """
 
     model = "fake-reader-sha256"
     memory = 0
 
-    def __init__(self, delay=0.0, answers=None):
+    def __init__(self, delay=0.0, answers=None, captions=None, plans=None):
         self.delay = delay
         self.answers = answers
+        self.captions, self.plans, self.planned = captions, plans, 0
         self.loaded = False
         self.cancelled = 0
 
@@ -1299,6 +1332,33 @@ class FakeReader:
                             for n in range(max(groups))],
                   "process": ["走过"], "summary": f"一段 {duration:.0f} 秒的画面 {digest[:8]}{number}", "scene": "街道"}
         return montage_card.parse(json.dumps(answer, ensure_ascii=False), answer_schema, spans)
+
+    # What a fake caption says, picked by the photo's digest.
+    CAPTIONS = ("一个人站在海边的沙滩上", "几个人围着桌子吃饭", "一条街道和两旁的房子", "一只猫趴在窗台上")
+
+    def caption(self, data, prompt, run):
+        """A caption from the photo's digest; with captions, the first of those."""
+        if not data:
+            raise InvalidInput("empty image")
+        self.loaded = True
+        self._wait(run)
+        if self.captions:
+            return self.captions[0]
+        return self.CAPTIONS[int(hashlib.sha256(data).hexdigest()[:8], 16) % len(self.CAPTIONS)]
+
+    def plan(self, prompt, schema, max_tokens, run):
+        """A storyline that fits schema: titled after the card's place when it has
+        one, the first photo in one segment; with plans, those texts in turn."""
+        self.loaded = True
+        self._wait(run)
+        if self.plans:
+            self.planned += 1
+            return self.plans[min(self.planned, len(self.plans)) - 1]
+        place = next((line.removeprefix("地点：").split("、")[0] for line in prompt.splitlines() if line.startswith("地点：")), "")
+        refs = schema["properties"]["segments"]["items"]["properties"]["photos"]["items"].get("enum") or ["p1"]
+        answer = {"mainline": "一件事", "theme": "出门走走", "title": f"在{place}的一天" if place else "出门走走的一天",
+                  "subtitle": "", "segments": [{"photos": [refs[0]], "line": "", "weight": 5}]}
+        return json.dumps(answer, ensure_ascii=False)
 
     def _wait(self, run):
         deadline = time.monotonic() + self.delay

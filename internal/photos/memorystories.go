@@ -81,7 +81,19 @@ func (s *Service) runLibraryMemories(ctx context.Context, library string, today 
 	if err := prepared.Err(); err != nil {
 		return err
 	}
-	return s.writeStories(ctx, library, today, chosen, cooled)
+	facts := make(map[string]string, len(chosen))
+	for _, story := range chosen {
+		data, err := json.Marshal(prepared.TitleFacts(story))
+		if err != nil {
+			return err
+		}
+		facts[story.Key] = string(data)
+	}
+	places, err := json.Marshal(prepared.PlaceNames())
+	if err != nil {
+		return err
+	}
+	return s.writeStories(ctx, library, today, chosen, cooled, facts, string(places))
 }
 
 // memoryPhotos is what the pass knows of a library's photos: the ones in
@@ -405,7 +417,7 @@ WHERE library_id = ? AND day >= ? AND day < ? ORDER BY day, story_key`,
 // writeStories replaces today's stories of a library, drops the history
 // older than MemoryStoryDays and records the run, in one transaction.
 func (s *Service) writeStories(ctx context.Context, library string, today memories.Date, chosen []memories.Story,
-	cooled []string) error {
+	cooled []string, facts map[string]string, places string) error {
 	day := today.Format(dayLayout)
 	now := formatTime(s.now())
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -418,7 +430,7 @@ func (s *Service) writeStories(ctx context.Context, library string, today memori
 		return err
 	}
 	insert := `INSERT INTO stories(library_id, day, story_key, kind, shown, anchor_date, picks, cover_asset_id, score,
-       content, candidates, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       content, candidates, created_at, facts) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(library_id, day, story_key) DO NOTHING`
 	for _, story := range chosen {
 		picks, err := json.Marshal(story.Picks)
@@ -426,18 +438,24 @@ ON CONFLICT(library_id, day, story_key) DO NOTHING`
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, insert, library, day, story.Key, story.Kind, 1, story.Anchor.Format(dayLayout),
-			string(picks), story.Cover, story.Score, story.Content, story.Candidates, now); err != nil {
+			string(picks), story.Cover, story.Score, story.Content, story.Candidates, now, facts[story.Key]); err != nil {
 			return err
 		}
 	}
 	for _, key := range cooled {
-		if _, err := tx.ExecContext(ctx, insert, library, day, key, "", 0, day, "[]", "", 0, 0, 0, now); err != nil {
+		if _, err := tx.ExecContext(ctx, insert, library, day, key, "", 0, day, "[]", "", 0, 0, 0, now, ""); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO memory_runs(library_id, day, stories, finished_at) VALUES(?, ?, ?, ?)
-ON CONFLICT(library_id) DO UPDATE SET day = excluded.day, stories = excluded.stories, finished_at = excluded.finished_at`,
-		library, day, len(chosen), now); err != nil {
+	// A title outlives its day: the story keeps it when chosen again with
+	// the same facts. Titles of stories no longer kept go.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM story_titles WHERE library_id = ?
+AND story_key NOT IN (SELECT story_key FROM stories WHERE library_id = ?)`, library, library); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO memory_runs(library_id, day, stories, finished_at, places) VALUES(?, ?, ?, ?, ?)
+ON CONFLICT(library_id) DO UPDATE SET day = excluded.day, stories = excluded.stories, finished_at = excluded.finished_at,
+places = excluded.places`, library, day, len(chosen), now, places); err != nil {
 		return err
 	}
 	return tx.Commit()

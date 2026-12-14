@@ -37,8 +37,8 @@
 ```
 导入 ─→ 缩略图 ─→ 向量 / 检测 / 人脸（已有）
                     └─→ 回忆信号 memories-signals/v1（新）
-每天，空闲时 ─→ 每个图库一遍 memories/v1：召回 → 过滤 → 排序 → 多样性 → 写 stories
-                    └─→ 要展示的故事 ─→ memories-title/v1：描述 3–5 张 → 写标题 → 校验
+每天凌晨 4 点后 ─→ 每个图库一遍 memories/v1：召回 → 过滤 → 排序 → 多样性 → 写 stories 和标题用的事实
+相册空闲时 ─→ 要展示的故事 ─→ memories-title/v1：描述 3 张 → 写标题 → 校验（Worker）→ 再查人名和号码（相册服务）
 成员打开 AI 聚合页 ─→ 读 stories ─→ 按 Policy 和成员的决定再过滤 ─→ 展示，记一次展示
 ```
 
@@ -112,14 +112,24 @@ photo_signals(object_id, derivation, model, values, created_at)
 
 ### 标题（`memories-title/v1`）
 
-- **什么时候做**：只给当天要展示的故事做，每天最多 3 个。在 `memories/v1` 完成的事务里排队，也属于相册自己的后台工作。
-- **怎么做**：照剪辑中心的卡片描述（`montage-describe/v1`），共用读文字的 llama-server 和它的内存准入（`ocrMemoryBytes`）。
-  1. `describe_photos`：输入 3–5 张关键照片的描述符，提示词和 Schema 固定在 Worker 里（模板 `memories-photo/v1`），调用方只传图、不传提示词，和 `describe_frames` 一样。
-  2. `write_title`：只读一张文字卡片（类型、日期、城市、具名人物、第 1 步的描述），模板 `memories-title/v1`，不传图。
-  3. 校验与修补（G4）在 Go 里做：规则照 `ai/eval/memories_titles.py`；人名用本图库的全部具名人物匹配，包括隐藏的。能确定改法的直接改，改不了的带着违规清单重写一次，再不过就用模板标题。
-- **存什么**：结果存 `story_titles(library_id, story_key, title, source ∈ {model, template}, identity, created_at)`。存之前用 `textread.MaskNumbers` 遮掉证件号一类的数字，描述原文不保留。
-- **失败**：模型没装、门控挂断、超时或回答不合格，都退回模板标题（G1），故事照常展示。模板标题在 `memories/v1` 里就写好，所以页面从不等模型。
-- **耗时**：Qwen3.5-4B 在实验 NAS 上读一张照片中位约 105 秒，描述一个故事的 5 张约 9 分钟，每天至多约半小时，都在空闲时做。
+- **什么时候做**：只给当天要展示的故事做，每天每个图库最多 3 个。在相册空闲时做（门控和照片的后台工作一样），排在剪辑中心之后、照片积压之前，因为成员早上就要看到。一轮只做一个故事。
+- **写什么**：每天那一遍选出故事时，顺手把标题能用的事实存进 `stories.facts`（[`titlefacts.go`](../../internal/photos/memories/titlefacts.go)），照离线实验第 5 步的卡片（`memories_generate.facts_for`）：
+  - 类型、起止时间（照片的本地钟点）、张数、各城市的张数、有定位的张数、常住城市；
+  - 人物按 ID 存：具名、未隐藏、在几张入选照片里；人物故事的主角、主题故事的标签也按 ID 存，写标题时再换成名字，改名或后来隐藏的人不会写进去；
+  - 出游另有目的地（按天数，只取有中文名的，最多 3 个，主目的地没有中文名时一个都不写）、天数、国家、第几次到主目的地；
+  - 3 张关键照片：封面在前，其余按入选顺序，各带拍摄时间、地名和坐标。
+  - 同时把图库照片里出现过的中文地名存进 `memory_runs.places`，标题里出现卡片以外的地名时据此拦下。
+- **怎么做**：照剪辑中心的卡片描述，共用读文字的 llama-server 和它的内存准入（`ocrMemoryBytes`），在读文字阶段运行。
+  1. `describe_photos`：Worker 读 3 张关键照片的网格缩略图（512 px，相册已有的；离线实验是现做的 512 px、质量 90），各写一句描述（模板 `memories-photo/v1`）。描述里猜人在想什么的，换“只写看得见的”提示词再问一次。
+  2. `write_title`：Worker 读事实卡片和描述，写主线、标题、副标题和故事线，模板 `memories-title/v1`，不传图。
+  3. 校验与修补（G4）也在 Worker 里：规则是 [`ai/eval/memories_titles.py`](../../ai/eval/memories_titles.py) 原样复制进 [`anas_ai/titles.py`](../../ai/anas_ai/titles.py)，只去掉命令行、盲评表和它自己的模型客户端；测试逐个比对两边的函数和常量，有一处不同就失败。能确定改法的直接改，改不了的带着违规清单重写一次，再不过就返回模板。
+  4. 相册服务再查一遍和隐私有关的几条（[`memorytitles.go`](../../internal/photos/memorytitles.go)）：不超过 16 个字宽；不含 `textread` 会遮掉的号码；不含本图库任何人物的名字，除非卡片给了这个名字（隐藏的人也查，Worker 拿不到隐藏的人名）。不过就用模板标题。
+- **G4 为什么放在 Worker**：用户 2026-12-14 定。规则有 1,500 多行、几十条正则，是按主人评审一轮轮调出来的；在 Go 里重写一遍要两三天，以后两份规则要一起改。复制一份并逐项比对，和离线实验天然一致。Worker 仍然只算不存，隐私相关的检查由相册服务做（[不变量](OVERVIEW.md#不变量)）。
+- **存什么**：`story_titles(library_id, story_key, facts, title, source ∈ {model, template}, identity, people, error, created_at)`。`facts` 是写标题时的事实，同一个故事改天用别的照片重选时重写；`identity` 是读文字模型和两个模板，模型换了也重写；`people` 是标题里写到的人物 ID；模板标题只记原因（`error`），不存文字。描述原文不保留。
+- **读的时候**：故事的事实和标题对得上，标题写到的人都还在、名字没改、没被图库或成员隐藏、图库的人物库还开着，才显示模型的标题；否则显示模板。
+- **失败**：模型没装或换了，标题等下一轮；成员在用相册时挂断，下次空闲再做。Worker 拒绝请求、回答不合格、缩略图缺失或关键照片已删，都留模板。Worker 出别的错时重试，同一个故事 3 次不成就留模板（次数只记在内存里，服务重启后重来）。模板标题在 `memories/v1` 里就写好，所以页面从不等模型。
+- **还没做**：离线实验后来加的 G5（拿写好的标题逐张回看照片、没把握的改成泛称）没有接进来；副标题和故事线 Worker 写了但不存，界面也还不用。
+- **耗时**：Qwen3.5-4B 在实验 NAS 上读一张照片中位约 105 秒，3 张约 5 分钟，加上写标题，一个故事约 6 分钟，每天至多约 20 分钟。
 
 ### 出口
 
@@ -170,7 +180,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
   - 去掉照片：含被隐藏人物的、进了回收站的、成员去掉的。
   - 过滤后的张数不足这一类的最低张数（那年今日 3 张，其他 6 张；每天那一遍本来就选得更少时，以它选的张数为准，至少 3 张），整条不返回。封面被去掉时换成第一张。
 - **管理员查看模式下不返回回忆**，也不写展示记录：`viewing=` 参数下接口返回空列表；只通过查看授权看得到的图库，打开回忆和记行为都按不存在处理。成员的 AI 助手和短片中心的项目授权也读不到回忆。
-- 标题在第 6 步之前用模板（例如“2 年前的今天”“小明这些年”），第 6 步的模型标题生成不了时也退回模板。
+- 标题写不出或不合格时用模板（例如“2 年前的今天”“小明这些年”）。模型的标题写到的人后来被隐藏（图库或成员），也退回模板（见“标题”）。
 - 别人的展示和行为不能通过列表、计数或错误信息泄漏，泄漏测试覆盖这些路径。
 
 ### 关闭与清除
@@ -178,7 +188,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 照人物库的先例（[关闭与清除](photo-people.md#关闭与清除)）：
 
 - 每个图库有一个“回忆”开关 `libraries.memories`（新迁移，默认开启）。私有图库由所有者、共享图库由管理员设置。
-- 关闭时删掉这个图库的 `stories`、`story_titles`、`story_views` 和待做的 `memories/v1`、`memories-title/v1` 任务；保留 `story_preferences` 和收藏（I3）。存成的相册是普通相册，不动。
+- 关闭时删掉这个图库的 `stories`、`story_titles`、`story_views` 和当天的运行记录（标题只给已选出的故事写，故事删了就没有待写的标题）；保留 `story_preferences` 和收藏（I3）。存成的相册是普通相册，不动。
 - `photo_signals` 按内容对象共用，别的图库还要用；它也只是分数，不单独清除。照片永久删除时随对象一起删。
 - 重新开启时排一条 `memories/v1`，下一次空闲时算。
 
@@ -212,7 +222,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 
 第 5 步按上面做完（[`Memories.tsx`](../../web/src/photos/Memories.tsx)），实现时定下的几处：
 
-- 卡片上标题说多久以前，下面一行写照片的日期（如“2023 年 10 月 8–10 日”）和张数，两行不重复。本地 AI 写标题之前用模板（[`memoryread.go`](../../internal/photos/memoryread.go) 的 `lines`）。
+- 卡片上标题说多久以前，下面一行写照片的日期（如“2023 年 10 月 8–10 日”）和张数，两行不重复。本地 AI 写好标题以后换成它的标题，写不出或不合格时用模板（[`memoryread.go`](../../internal/photos/memoryread.go) 的 `lines`）。
 - 菜单里的“收藏”写作“喜欢这个回忆”：相册还没有收藏夹，这一项只记下来，第 8 步学习时用。
 - 幻灯片全屏时外面的提示看不到，所以存成相册、喜欢、去掉某张的提示显示在幻灯片里；隐藏和少推会退出幻灯片，提示回到相册窗口。菜单打开时幻灯片暂停。
 - 每个回忆每天只记一次“展示”（页面不刷新时）。
@@ -226,12 +236,12 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
   - Go 的测试读同一份样例，逐天比对；
   - 合成图库不含任何真实照片和地点，样例可以进仓库。
 - **Worker 协议**：
-  - `photo_signals`、`describe_photos`、`write_title` 各有一份请求和应答的样例，两边的测试都读；
+  - `photo_signals`、`describe_photos`、`write_title` 各有一份请求和应答的样例，两边的测试都读（标题的在 [`testdata/memories-title`](../../internal/photos/testdata/memories-title/protocol.json)）；
   - Fake Provider 按图片哈希返回确定性的信号、描述和标题，供 Go 测试和系统测试使用。
 - **隐私闸门写成 Go 的测试**：`ai/eval/memories_controls.py` 的检查（隐藏人物、回收站、截图证件、敏感画面、跨图库、标题里的隐藏人名）覆盖每日计算、读回忆接口、生成标题三条路径。
   - 第 4 步已写好每日计算和读回忆接口两条路径（[`memorygate_test.go`](../../internal/photos/memorygate_test.go)）：时钟走完一年，每天早上跑每天那一遍，两个成员读自己看到的每一个回忆。成员的决定在当天那一遍之后、就在正被展示的照片上生效，只有读接口自己的过滤能挡住。检查不跨图库、不出截图和 PNG、不出敏感画面、不出被隐藏人物、不出回收站和成员去掉的照片，隐藏的回忆不再出现，查看模式下没有回忆；违反 0。
   - 测试本身也验过：分别关掉读接口的隐藏人物、回收站、去掉照片、隐藏回忆四个过滤，以及每天那一遍的截图和敏感画面过滤，每次都报出违反。
-  - 生成标题那条路径和标题里的隐藏人名，随第 6 步补上。
+  - 生成标题那条路径在 [`memorytitles_test.go`](../../internal/photos/memorytitles_test.go)：Worker 写出隐藏的人名、号码、超长标题，相册服务都不存；标题写到的人后来被隐藏，读接口退回模板。去掉生成时的人名检查或读接口的人物检查，测试都会失败。
 
 ## 隐私与合规
 
@@ -275,6 +285,12 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 | 敏感画面 | 三路都上：向量查询加两个分类器 |
 | 重要性小头 | 保留。许可在当前阶段只记录，不影响选择（同 2026-11-12 的决定） |
 | 每天几点算 | 凌晨 4 点后，压力允许就算，不等空闲；标题仍等空闲 |
+
+2026-12-14 由用户定下：
+
+| 决定 | 内容 |
+| --- | --- |
+| 标题校验放在哪 | 离线实验的规则原样复制进 Worker，测试逐项比对；相册服务只再查人名、号码和长度。原因见“标题” |
 
 ## 风险
 

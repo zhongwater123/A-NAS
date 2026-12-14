@@ -47,6 +47,9 @@ type aiRunner struct {
 	need uint64
 	// scanned counts face and pet scans stored since people last clustered.
 	scanned int
+	// titleFailures counts the memories' titles the Worker failed for no
+	// reason of the story's, by library, story and facts (memoryTitle).
+	titleFailures map[string]int
 }
 
 func newAIRunner(lib *Service) *aiRunner {
@@ -320,6 +323,12 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 		r.progress.set(AIPaused, "foreground", "")
 		r.releaseModels(ctx, detector, "foreground")
 		return false, nil
+	}
+	// Today's memories' titles, in the reading phase: at most three stories
+	// a library a day, which members see in the morning, before the backlog
+	// of photos.
+	if claimed, titled, err := r.memoryTitle(ctx, embedder, gate, info); claimed || err != nil {
+		return titled, err
 	}
 	// Query texts, the labels' and the text route's, are few and short; they
 	// come before photos. Then the vectors stored before the route's queries
@@ -906,11 +915,17 @@ func (r *aiRunner) workWaiting(ctx context.Context, model string) (bool, error) 
 	detector, faces, animals := r.workerModels()
 	detecting, facing, petting := detector != "", faces != "", animals != ""
 	r.mu.Lock()
-	reading, signalling := r.reader != "", r.signals != ""
+	reader, signalling := r.reader, r.signals != ""
 	r.mu.Unlock()
+	reading := reader != ""
 	now := formatTime(lib.now())
 	if due, err := lib.montageWorkWaiting(ctx); due || err != nil {
 		return due, err
+	}
+	if reading {
+		if due, err := lib.titlesDue(ctx, reader); due || err != nil {
+			return due, err
+		}
 	}
 	var due bool
 	err := lib.db.QueryRowContext(ctx, `

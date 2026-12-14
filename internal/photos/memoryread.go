@@ -172,18 +172,25 @@ type storedStory struct {
 	picks          []string
 	cover          string
 	candidates     int
+	// title is the reader's title written from the story's facts, or "";
+	// titlePeople the people it names (memorytitles.go).
+	title       string
+	titlePeople []string
 }
 
 // lastStories reads the stories a library's last daily pass chose; with key,
 // only that story, from the last day it was chosen, so that a memory opened
 // from yesterday's notification still opens.
 func (s *Service) lastStories(ctx context.Context, library, key string) ([]storedStory, error) {
-	query := `SELECT day, story_key, kind, anchor_date, picks, cover_asset_id, candidates FROM stories
-WHERE library_id = ? AND shown = 1 AND day = (SELECT day FROM memory_runs WHERE library_id = ?) ORDER BY score DESC, story_key`
+	const columns = `SELECT s.day, s.story_key, s.kind, s.anchor_date, s.picks, s.cover_asset_id, s.candidates,
+IFNULL(t.title, ''), IFNULL(t.people, '[]') FROM stories s LEFT JOIN story_titles t ON t.library_id = s.library_id
+AND t.story_key = s.story_key AND t.facts = s.facts AND t.source = 'model'`
+	query := columns + `
+WHERE s.library_id = ? AND s.shown = 1 AND s.day = (SELECT day FROM memory_runs WHERE library_id = ?) ORDER BY s.score DESC, s.story_key`
 	args := []any{library, library}
 	if key != "" {
-		query = `SELECT day, story_key, kind, anchor_date, picks, cover_asset_id, candidates FROM stories
-WHERE library_id = ? AND shown = 1 AND story_key = ? ORDER BY day DESC LIMIT 1`
+		query = columns + `
+WHERE s.library_id = ? AND s.shown = 1 AND s.story_key = ? ORDER BY s.day DESC LIMIT 1`
 		args = []any{library, key}
 	}
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -194,9 +201,13 @@ WHERE library_id = ? AND shown = 1 AND story_key = ? ORDER BY day DESC LIMIT 1`
 	var out []storedStory
 	for rows.Next() {
 		var story storedStory
-		var anchor, picks string
-		if err := rows.Scan(&story.day, &story.key, &story.kind, &anchor, &picks, &story.cover, &story.candidates); err != nil {
+		var anchor, picks, people string
+		if err := rows.Scan(&story.day, &story.key, &story.kind, &anchor, &picks, &story.cover, &story.candidates,
+			&story.title, &people); err != nil {
 			return nil, err
+		}
+		if json.Unmarshal([]byte(people), &story.titlePeople) != nil {
+			story.title = ""
 		}
 		if story.anchor, err = time.Parse(dayLayout, anchor); err != nil {
 			continue
@@ -374,6 +385,9 @@ func (f *memoryFilter) apply(ctx context.Context, s *Service, p Principal, story
 		}
 	}
 	title, why := f.lines(story, out)
+	if f.titleShown(story) {
+		title = story.title
+	}
 	return Memory{LibraryID: f.lib.id, Key: story.key, Kind: story.kind, Day: story.day, Title: title, Why: why,
 		CoverID: cover, Photos: len(out)}, out, true
 }
@@ -470,6 +484,24 @@ func (f *memoryFilter) lines(story storedStory, assets []Asset) (title, why stri
 		return fmt.Sprintf("%d 年的%s", taken.Year(), name), "你拍过不少这类照片"
 	}
 	return "回忆", "往日的照片"
+}
+
+// titleShown says whether the story's title from the reader stands: every
+// person it names is still named so, the library still recognises people,
+// and none of them is hidden, from the library or by the member. Otherwise
+// the template stands.
+func (f *memoryFilter) titleShown(story storedStory) bool {
+	if story.title == "" {
+		return false
+	}
+	for _, person := range story.titlePeople {
+		name := f.names[person]
+		if !f.peopleOn || name == "" || f.hiddenPeople[person] || f.hidden["person\x1f"+person] ||
+			!strings.Contains(story.title, name) {
+			return false
+		}
+	}
+	return true
 }
 
 // RecordMemoryAction records what p did with a memory it sees. hide, less
@@ -634,6 +666,7 @@ func (s *Service) switchMemories(ctx context.Context, tx *sql.Tx, p Principal, l
 		action = "library.memories_off"
 		for _, statement := range []string{
 			"DELETE FROM stories WHERE library_id = ?",
+			"DELETE FROM story_titles WHERE library_id = ?",
 			"DELETE FROM memory_runs WHERE library_id = ?",
 		} {
 			if _, err := tx.ExecContext(ctx, statement, lib.id); err != nil {

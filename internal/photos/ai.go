@@ -99,6 +99,51 @@ type CardDescriber interface {
 	DescribeFrames(ctx context.Context, frames []*os.File, card CardLayout) (model, template string, description json.RawMessage, err error)
 }
 
+// MemoryTitler is the AI Worker's text reader writing the memories' titles
+// (docs/architecture/photo-memories.md#标题). An Embedder that is also a
+// MemoryTitler titles the stories each library shows today while the
+// library is quiet and its Info names a text reader.
+type MemoryTitler interface {
+	// DescribePhotos writes one sentence for each key photo, from its grid
+	// thumbnail, in order: the reader's model, the prompt's template and
+	// the captions, nil where the model wrote nothing. Cancelling ctx stops
+	// it in the Worker.
+	DescribePhotos(ctx context.Context, photos []*os.File) (model, template string, captions []*string, err error)
+	// WriteTitle writes a story's title from request, checking and
+	// repairing it with the offline experiment's rules: the reader's model,
+	// the template and the title. Cancelling ctx stops it in the Worker.
+	WriteTitle(ctx context.Context, request TitleRequest) (model, template string, title WrittenTitle, err error)
+}
+
+// TitleRequest is what write_title reads: a story's facts with people and
+// labels by name, its key photos with their captions, and the library's
+// named people and place names that the facts do not give.
+type TitleRequest struct {
+	Facts  json.RawMessage `json:"facts"`
+	Photos []TitlePhoto    `json:"photos"`
+	Names  []string        `json:"names"`
+	Places []string        `json:"places"`
+}
+
+// TitlePhoto is one key photo as write_title reads it.
+type TitlePhoto struct {
+	TakenAt string   `json:"takenAt,omitempty"`
+	Place   string   `json:"place,omitempty"`
+	Caption *string  `json:"caption"`
+	Lat     *float64 `json:"latitude,omitempty"`
+	Lon     *float64 `json:"longitude,omitempty"`
+}
+
+// WrittenTitle is write_title's answer: Source is "model", or "template"
+// when the experiment's checks rejected both answers; Rejected holds each
+// rejected answer's problems.
+type WrittenTitle struct {
+	Title    string     `json:"title"`
+	Subtitle string     `json:"subtitle"`
+	Source   string     `json:"source"`
+	Rejected [][]string `json:"rejected"`
+}
+
 // CardLayout places a card's key frames: each one's seconds from the card's
 // start, the beat each belongs to counted from 1, and the card's seconds.
 type CardLayout struct {

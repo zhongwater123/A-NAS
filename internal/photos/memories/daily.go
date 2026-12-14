@@ -73,6 +73,10 @@ type Prepared struct {
 	err      error
 	// median is K5's sharpness line, the library's median (SharpnessMedian).
 	median *float64
+	// located and trips are where the photos were taken and R5's trips,
+	// which the titles' facts draw on too.
+	located *located
+	trips   []Trip
 }
 
 // VectorLoader fills in the vectors of photos whose Vector is nil (a photo
@@ -146,7 +150,9 @@ func Prepare(photos []*Photo, index *places.Index, opts Options, load VectorLoad
 	for _, i := range keep {
 		p.kept = append(p.kept, photos[i])
 	}
-	p.standing = p.libraryStories(Trips(photos, index))
+	p.located = locate(photos, index)
+	p.trips = p.located.trips()
+	p.standing = p.libraryStories(p.trips)
 	return p
 }
 

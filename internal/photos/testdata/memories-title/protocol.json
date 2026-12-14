@@ -1,0 +1,94 @@
+{
+  "_comment": "The memories' titles across the AI Worker's seam: what the Fake reader answers (ai/anas_ai/memories_title.py, internal/aiworker). Places and names are made up.",
+  "describe_photos": {
+    "photos": [
+      "photo 1",
+      "photo 2",
+      "photo 3"
+    ],
+    "answer": {
+      "ok": true,
+      "model": "fake-reader-sha256",
+      "template": "memories-photo/v1",
+      "captions": [
+        "几个人围着桌子吃饭",
+        "一条街道和两旁的房子",
+        "一个人站在海边的沙滩上"
+      ]
+    }
+  },
+  "write_title": {
+    "request": {
+      "op": "write_title",
+      "facts": {
+        "kind": "event",
+        "key": "event:2023-12-14",
+        "today": "2026-12-14",
+        "start": "2023-12-14T10:05:00",
+        "end": "2023-12-14T16:40:00",
+        "photos": 7,
+        "people": [
+          [
+            "小明",
+            5
+          ]
+        ],
+        "cities": [
+          [
+            "海澄",
+            6
+          ]
+        ],
+        "located": 6,
+        "homeCities": [
+          "楚川"
+        ],
+        "countries": [
+          "CN"
+        ]
+      },
+      "photos": [
+        {
+          "takenAt": "2023-12-14T10:05:00",
+          "place": "海澄",
+          "caption": "几个人围着桌子吃饭",
+          "latitude": 24.5,
+          "longitude": 118.1
+        },
+        {
+          "takenAt": "2023-12-14T12:20:00",
+          "place": "海澄",
+          "caption": "一条街道和两旁的房子",
+          "latitude": 24.5,
+          "longitude": 118.1
+        },
+        {
+          "takenAt": "2023-12-14T16:40:00",
+          "place": "海澄",
+          "caption": "一个人站在海边的沙滩上",
+          "latitude": 24.5,
+          "longitude": 118.1
+        }
+      ],
+      "names": [
+        "小明",
+        "小红"
+      ],
+      "places": [
+        "海澄",
+        "楚川"
+      ]
+    },
+    "answer": {
+      "ok": true,
+      "model": "fake-reader-sha256",
+      "template": "memories-title/v1",
+      "title": {
+        "title": "在海澄的一天",
+        "subtitle": "",
+        "source": "model",
+        "rejected": []
+      }
+    }
+  }
+}

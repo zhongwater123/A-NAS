@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -203,6 +204,53 @@ func TestPythonWorkerSpeaksTheProtocol(t *testing.T) {
 	}
 	if _, _, _, err := describe(3, "fake:too-long"); !errors.Is(err, photos.ErrAIRejected) {
 		t.Fatalf("DescribeFrames() past the context error = %v, want ErrAIRejected", err)
+	}
+
+	// The memories' titles answer as the shared fixture says, which
+	// ai/tests/test_memories_title.py checks on the Worker's side.
+	var fixture struct {
+		DescribePhotos struct {
+			Photos []string `json:"photos"`
+			Answer struct {
+				Model    string    `json:"model"`
+				Template string    `json:"template"`
+				Captions []*string `json:"captions"`
+			} `json:"answer"`
+		} `json:"describe_photos"`
+		WriteTitle struct {
+			Request photos.TitleRequest `json:"request"`
+			Answer  struct {
+				Model    string              `json:"model"`
+				Template string              `json:"template"`
+				Title    photos.WrittenTitle `json:"title"`
+			} `json:"answer"`
+		} `json:"write_title"`
+	}
+	data, err := os.ReadFile(filepath.Join("..", "photos", "testdata", "memories-title", "protocol.json"))
+	if err != nil || json.Unmarshal(data, &fixture) != nil {
+		t.Fatalf("the titles' fixture: %v", err)
+	}
+	var thumbnails []*os.File
+	for _, content := range fixture.DescribePhotos.Photos {
+		thumbnails = append(thumbnails, open(content))
+	}
+	model, template, captions, err := client.DescribePhotos(context.Background(), thumbnails)
+	want := fixture.DescribePhotos.Answer
+	if err != nil || model != want.Model || template != want.Template || !reflect.DeepEqual(captions, want.Captions) {
+		t.Fatalf("DescribePhotos() = %q, %q, %v, %v; want %+v", model, template, captions, err, want)
+	}
+	model, template, title, err := client.WriteTitle(context.Background(), fixture.WriteTitle.Request)
+	wantTitle := fixture.WriteTitle.Answer
+	if err != nil || model != wantTitle.Model || template != wantTitle.Template || !reflect.DeepEqual(title, wantTitle.Title) {
+		t.Fatalf("WriteTitle() = %q, %q, %+v, %v; want %+v", model, template, title, err, wantTitle)
+	}
+	if _, _, _, err := client.DescribePhotos(context.Background(), append(thumbnails, thumbnails...)); !errors.Is(err, photos.ErrAIRejected) {
+		t.Fatalf("DescribePhotos(6 photos) error = %v, want the Worker's invalid_request", err)
+	}
+	broken := fixture.WriteTitle.Request
+	broken.Facts = json.RawMessage(`{"kind": "holiday"}`)
+	if _, _, _, err := client.WriteTitle(context.Background(), broken); !errors.Is(err, photos.ErrAIRejected) {
+		t.Fatalf("WriteTitle(unknown kind) error = %v, want the Worker's invalid_request", err)
 	}
 
 	if err := client.Release(context.Background(), false); err != nil {

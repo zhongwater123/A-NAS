@@ -150,6 +150,8 @@ func TestStoredBoxesRoundTrip(t *testing.T) {
 // with migration 17's stored Down when it opens the Catalog; the statements
 // that undo older migrations by hand come after it.
 var undoMontageGrants = []string{
+	migrations[30].Down,
+	"DELETE FROM schema_downgrades WHERE version = 31",
 	migrations[29].Down,
 	"DELETE FROM schema_downgrades WHERE version = 30",
 	migrations[28].Down,
