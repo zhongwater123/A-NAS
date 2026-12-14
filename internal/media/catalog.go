@@ -1,6 +1,7 @@
 package media
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -91,7 +92,18 @@ func scanVideo(row interface{ Scan(...any) error }) (*videoRow, error) {
 	return &video, nil
 }
 
+type catalogSelection struct {
+	libraryID, videoID, showID string
+}
+
 func (s *Service) loadCatalog(ctx context.Context, actor accounts.User) (*catalog, error) {
+	return s.loadCatalogSelection(ctx, actor, catalogSelection{})
+}
+
+// loadCatalogSelection keeps the normal library visibility and catalog
+// projections, limiting title rows to a selected library or to the title
+// and related episodes needed by a detail page.
+func (s *Service) loadCatalogSelection(ctx context.Context, actor accounts.User, selected catalogSelection) (*catalog, error) {
 	libraries, err := s.visibleLibraries(ctx, actor)
 	if err != nil {
 		return nil, err
@@ -100,17 +112,28 @@ func (s *Service) loadCatalog(ctx context.Context, actor accounts.User) (*catalo
 		libraries: map[string]libraryRow{}, videos: map[string]*videoRow{}, shows: map[string]*showRow{},
 		progress: map[string]progressRow{}, favorites: map[string]time.Time{},
 	}
-	if len(libraries) == 0 {
-		return c, nil
-	}
 	ids := make([]any, 0, len(libraries))
 	for _, library := range libraries {
+		if selected.libraryID != "" && library.ID != selected.libraryID {
+			continue
+		}
 		c.libraries[library.ID] = library
 		ids = append(ids, library.ID)
 	}
+	if len(ids) == 0 {
+		return c, nil
+	}
 	in := sqlitedb.Placeholders(len(ids))
-	showRows, err := s.store.db.QueryContext(ctx, `SELECT id, library_id, title, original_title, year, plot, genres, rating, poster_entry, backdrop_entry, added_at
-FROM shows WHERE library_id IN (`+in+`)`, ids...)
+	showQuery := `SELECT id, library_id, title, original_title, year, plot, genres, rating, poster_entry, backdrop_entry, added_at
+FROM shows WHERE library_id IN (` + in + `)`
+	showArgs := ids
+	if selected.showID != "" {
+		showQuery += " AND id = ?"
+		showArgs = append(showArgs, selected.showID)
+	} else if selected.videoID != "" {
+		showQuery += " AND 0"
+	}
+	showRows, err := s.store.db.QueryContext(ctx, showQuery, showArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +152,20 @@ FROM shows WHERE library_id IN (`+in+`)`, ids...)
 	if err := errors.Join(showRows.Err(), showRows.Close()); err != nil {
 		return nil, err
 	}
-	rows, err := s.store.db.QueryContext(ctx, "SELECT "+videoColumns+" FROM videos WHERE library_id IN ("+in+")", ids...)
+	videoQuery := "SELECT " + videoColumns + " FROM videos WHERE library_id IN (" + in + ")"
+	videoArgs := ids
+	switch {
+	case selected.videoID != "" && selected.showID != "":
+		videoQuery += " AND (id = ? OR (show_id = ? AND kind = 'episode'))"
+		videoArgs = append(videoArgs, selected.videoID, selected.showID)
+	case selected.videoID != "":
+		videoQuery += " AND id = ?"
+		videoArgs = append(videoArgs, selected.videoID)
+	case selected.showID != "":
+		videoQuery += " AND show_id = ? AND kind = 'episode'"
+		videoArgs = append(videoArgs, selected.showID)
+	}
+	rows, err := s.store.db.QueryContext(ctx, videoQuery, videoArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +190,17 @@ FROM shows WHERE library_id IN (`+in+`)`, ids...)
 	for _, show := range c.shows {
 		sortEpisodes(show.episodes)
 	}
-	progress, err := s.store.db.QueryContext(ctx, "SELECT video_id, position, duration, watched, played_at, in_history FROM progress WHERE user_id = ?", actor.ID)
+	progressQuery := "SELECT video_id, position, duration, watched, played_at, in_history FROM progress WHERE user_id = ?"
+	progressArgs := []any{actor.ID}
+	switch {
+	case selected.videoID != "":
+		progressQuery += " AND video_id = ?"
+		progressArgs = append(progressArgs, selected.videoID)
+	case selected.showID != "":
+		progressQuery += " AND video_id IN (SELECT id FROM videos WHERE show_id = ? AND kind = 'episode')"
+		progressArgs = append(progressArgs, selected.showID)
+	}
+	progress, err := s.store.db.QueryContext(ctx, progressQuery, progressArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +217,13 @@ FROM shows WHERE library_id IN (`+in+`)`, ids...)
 	if err := errors.Join(progress.Err(), progress.Close()); err != nil {
 		return nil, err
 	}
-	favorites, err := s.store.db.QueryContext(ctx, "SELECT target_id, created_at FROM favorites WHERE user_id = ?", actor.ID)
+	favoriteQuery := "SELECT target_id, created_at FROM favorites WHERE user_id = ?"
+	favoriteArgs := []any{actor.ID}
+	if target := cmp.Or(selected.videoID, selected.showID); target != "" {
+		favoriteQuery += " AND target_id = ?"
+		favoriteArgs = append(favoriteArgs, target)
+	}
+	favorites, err := s.store.db.QueryContext(ctx, favoriteQuery, favoriteArgs...)
 	if err != nil {
 		return nil, err
 	}
