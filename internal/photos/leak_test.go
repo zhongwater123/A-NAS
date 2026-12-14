@@ -542,7 +542,7 @@ func TestTheScreensReadNothingOfALibraryKeptOffThem(t *testing.T) {
 // a span are indistinguishable from photos that do not exist.
 func TestASpanReadsNothingOfAnotherMembersPrivatePhotos(t *testing.T) {
 	ctx := context.Background()
-	service, _ := memoryService(t)
+	service := spanService(t, true)
 	bobs, shared := libraries(t, service, namedBob)
 	libraries(t, service, namedAlice)
 	month := importDay(t, service, namedAlice, shared.ID, 40,

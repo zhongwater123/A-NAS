@@ -79,8 +79,7 @@ func (s *Service) runLibraryMemories(ctx context.Context, library string, today 
 	if err != nil {
 		return err
 	}
-	opts := memories.Product
-	opts.Learn = opts.Learn || s.memoryLearn
+	opts := s.memoryOptions()
 	if opts.Learn {
 		if history.Learning, err = s.memoryLearning(ctx, library, today, objectOf); err != nil {
 			return err
@@ -518,4 +517,15 @@ places = excluded.places`, library, day, len(chosen), now, places); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// memoryOptions is how this service runs the memories: the product's, with
+// the kinds on trial and the learning on where the service was asked to.
+func (s *Service) memoryOptions() memories.Options {
+	opts := memories.Product
+	if s.memoryTrial {
+		opts = memories.Trial()
+	}
+	opts.Learn = opts.Learn || s.memoryLearn
+	return opts
 }

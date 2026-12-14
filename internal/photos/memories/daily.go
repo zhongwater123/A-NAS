@@ -43,6 +43,9 @@ type Options struct {
 	SharedDays int
 	// PeopleAndThemes recalls R3 and R4 too.
 	PeopleAndThemes bool
+	// BabyMonths picks the babies' memories (R7) the family center asks
+	// for (Span); Span itself does not look.
+	BabyMonths bool
 	// Learn multiplies each story's score by L2's coefficient
 	// (History.Learning); the product leaves it off until the priors are
 	// set from real behaviour.
@@ -50,11 +53,20 @@ type Options struct {
 }
 
 // Product is the daily pass as the product runs it.
-// Learn stays off until a month of real behaviour has set Prior and the
-// weights of learn.go (decided 2026-12-14); the behaviour is recorded all
-// along.
+// People and pets, themes and the babies' memories stay off until each
+// passes its owner review (gate ②, decided 2026-12-11): until then they
+// are tried with photos.Options.MemoryTrial. Learn stays off until a month
+// of real behaviour has set Prior and the weights of learn.go (decided
+// 2026-12-14); the behaviour is recorded all along.
 var Product = Options{Weights: Weights, Pick: Adopted, SceneGapHours: SceneGapHours, SharedDays: SharedDays,
-	PeopleAndThemes: true, Learn: false}
+	PeopleAndThemes: false, BabyMonths: false, Learn: false}
+
+// Trial is Product with the kinds still waiting for their owner review on.
+func Trial() Options {
+	opts := Product
+	opts.PeopleAndThemes, opts.BabyMonths = true, true
+	return opts
+}
 
 // Story is one candidate or chosen story.
 type Story struct {

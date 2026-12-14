@@ -239,6 +239,10 @@ type Options struct {
 	// Location interprets EXIF capture times recorded without an offset;
 	// it defaults to time.Local.
 	Location *time.Location
+	// MemoryTrial turns on the memories still waiting for their owner
+	// review: people and pets, themes and the babies' (memories.Trial). The
+	// product leaves them off until each passes gate ②.
+	MemoryTrial bool
 	// AI encodes search queries; nil leaves search to photo names.
 	AI Embedder
 	// Labels defaults to the built-in vocabulary and calibration.
@@ -316,8 +320,10 @@ type Service struct {
 	memoryIndex memoryIndex
 	places      *places.Index
 	// memoryLearn turns the memories' learning on ahead of
-	// memories.Product.Learn, for the tests (memorylearn.go).
+	// memories.Product.Learn, for the tests (memorylearn.go); memoryTrial
+	// is Options.MemoryTrial.
 	memoryLearn bool
+	memoryTrial bool
 	// objectCalibration says how search uses detections, and matcher finds
 	// the detector classes a query names.
 	objectCalibration objects.Calibration
@@ -407,6 +413,7 @@ func Open(root string, options Options) (*Service, error) {
 		searches: imageSearches{encoding: make(chan struct{}, 1)},
 		check:    make(chan vectorCheckQuery, 1), vectorRecheck: make(chan struct{}, 1),
 		vectors: options.Vectors, onVectorFallback: options.OnVectorFallback, places: options.Places,
+		memoryTrial: options.MemoryTrial,
 	}
 	service.closed, service.closeWorkers = context.WithCancel(context.Background())
 	service.ai = newAIRunner(service)

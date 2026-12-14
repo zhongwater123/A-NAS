@@ -153,7 +153,7 @@ func TestStacksAndTripsMatchTheExperiment(t *testing.T) {
 
 func TestStandingStoriesMatchTheExperiment(t *testing.T) {
 	c, photos, index := readDaily(t)
-	got := Prepare(photos, index, Product, nil).Standing()
+	got := Prepare(photos, index, Trial(), nil).Standing()
 	if len(got) != len(c.Standing) {
 		t.Fatalf("%d standing stories, the experiment %d", len(got), len(c.Standing))
 	}
@@ -167,11 +167,37 @@ func TestStandingStoriesMatchTheExperiment(t *testing.T) {
 	}
 }
 
+// People and pets and themes wait for their owner review (gate ②): the
+// product recalls neither, the trial both, over the experiment's year.
+func TestTheProductRecallsNoPeopleOrThemesUntilReviewed(t *testing.T) {
+	c, photos, index := readDaily(t)
+	product, trial := Prepare(photos, index, Product, nil), Prepare(photos, index, Trial(), nil)
+	start := parseTime(t, c.Start)
+	recalled := map[string]int{}
+	for offset := range c.Days {
+		today := start.AddDate(0, 0, offset)
+		for _, s := range product.candidates(today) {
+			if s.Kind == "person" || s.Kind == "theme" {
+				t.Fatalf("%s: the product recalls %s %s", today.Format(time.DateOnly), s.Kind, s.Key)
+			}
+		}
+		for _, s := range trial.candidates(today) {
+			recalled[s.Kind]++
+		}
+	}
+	if recalled["person"] == 0 || recalled["theme"] == 0 {
+		t.Fatalf("the trial recalls %v", recalled)
+	}
+	if Product.BabyMonths || !Trial().BabyMonths {
+		t.Fatalf("the babies' memories: product %v, trial %v", Product.BabyMonths, Trial().BabyMonths)
+	}
+}
+
 // TestEveryDayMatchesTheExperiment runs the year day by day, each day reading
 // the history the earlier days wrote, as the photo service does.
 func TestEveryDayMatchesTheExperiment(t *testing.T) {
 	c, photos, index := readDaily(t)
-	prepared := Prepare(photos, index, Product, nil)
+	prepared := Prepare(photos, index, Trial(), nil)
 	start := parseTime(t, c.Start)
 	history := History{Cooled: map[string]Date{}}
 	var got []string
@@ -243,7 +269,7 @@ func TestLoadedVectorsChooseTheSameStories(t *testing.T) {
 		}
 		return nil
 	}
-	prepared := Prepare(photos, index, Product, load)
+	prepared := Prepare(photos, index, Trial(), load)
 	if len(prepared.Standing()) != len(c.Standing) {
 		t.Fatalf("%d standing stories, the experiment %d", len(prepared.Standing()), len(c.Standing))
 	}

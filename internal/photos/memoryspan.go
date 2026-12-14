@@ -41,8 +41,9 @@ type SpanPicks struct {
 // as absent as one that does not exist. Photos taken outside the span,
 // without a capture time, and those the daily pass leaves out (videos,
 // screenshots, documents, sensitive pictures, hidden people) do not count
-// either. With memories off on the shared library, or fewer than
-// memories.MinShownPicks photos to pick, there is no memory: nil.
+// either. With the babies' memories not yet on (memories.Product.BabyMonths,
+// see Options.MemoryTrial), memories off on the shared library, or fewer
+// than memories.MinShownPicks photos to pick, there is no memory: nil.
 func (s *Service) SelectSpan(ctx context.Context, p Principal, request SpanRequest) (*SpanPicks, error) {
 	if !memoryReader(p) {
 		return nil, ErrForbidden
@@ -54,6 +55,10 @@ func (s *Service) SelectSpan(ctx context.Context, p Principal, request SpanReque
 	to, errTo := time.Parse(time.DateOnly, request.To)
 	if errFrom != nil || errTo != nil || !from.Before(to) {
 		return nil, ErrInvalidSpan
+	}
+	opts := s.memoryOptions()
+	if !opts.BabyMonths {
+		return nil, nil
 	}
 	var on bool
 	if err := s.db.QueryRowContext(ctx, `SELECT memories FROM libraries WHERE id = ?`, s.sharedLibraryID).Scan(&on); err != nil {
@@ -87,7 +92,7 @@ func (s *Service) SelectSpan(ctx context.Context, p Principal, request SpanReque
 			inSpan = append(inSpan, photo)
 		}
 	}
-	picks, cover, ok := memories.Span(inSpan, memories.Product, s.memoryVectorLoader(ctx, objectOf))
+	picks, cover, ok := memories.Span(inSpan, opts, s.memoryVectorLoader(ctx, objectOf))
 	if !ok {
 		return nil, nil
 	}

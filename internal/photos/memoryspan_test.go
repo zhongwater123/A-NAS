@@ -3,9 +3,12 @@ package photos_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/clocktest"
 	"github.com/zhongwater123/A-NAS/internal/photos"
 )
 
@@ -24,7 +27,7 @@ func ids(assets ...[]photos.Asset) []string {
 // center names a channel's photos and learns only which were picked.
 func TestASpanPicksOnlyTheSharedPhotosOfItsDays(t *testing.T) {
 	ctx := context.Background()
-	service, _ := memoryService(t)
+	service := spanService(t, true)
 	mine, shared := libraries(t, service, namedAlice)
 	libraries(t, service, namedBob)
 	month := importDay(t, service, namedBob, shared.ID, 40,
@@ -85,5 +88,39 @@ func TestASpanPicksOnlyTheSharedPhotosOfItsDays(t *testing.T) {
 	}
 	if none, err := service.SelectSpan(ctx, namedAlice, october); err != nil || none != nil {
 		t.Fatalf("memories off: %+v, %v", none, err)
+	}
+}
+
+// spanService is a photo service with the babies' memories on trial or, as
+// the product runs until they pass their owner review, off.
+func spanService(t *testing.T, trial bool) *photos.Service {
+	t.Helper()
+	clock := clocktest.New(time.Date(2026, 10, 8, 5, 0, 0, 0, time.UTC))
+	service, err := photos.Open(filepath.Join(t.TempDir(), "photos"),
+		photos.Options{Now: clock.Now, Location: time.UTC, DisableCapacityReserve: true, MemoryTrial: trial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	return service
+}
+
+// Until the babies' memories pass their owner review the product picks
+// none: the family center is told there is no memory.
+func TestTheProductPicksNoSpanUntilReviewed(t *testing.T) {
+	ctx := context.Background()
+	service := spanService(t, false)
+	_, shared := libraries(t, service, namedAlice)
+	month := importDay(t, service, namedAlice, shared.ID, 40,
+		"IMG_20241003_100000.jpg", "IMG_20241009_110000.jpg", "IMG_20241015_120000.jpg")
+	got, err := service.SelectSpan(ctx, namedAlice, photos.SpanRequest{From: "2024-10-01", To: "2024-11-01", AssetIDs: ids(month)})
+	if err != nil || got != nil {
+		t.Fatalf("SelectSpan = %+v, %v; want no memory", got, err)
+	}
+	// What the caller may ask is checked first, as with the trial.
+	assistant := namedAlice
+	assistant.Assistant = true
+	if _, err := service.SelectSpan(ctx, assistant, photos.SpanRequest{From: "2024-10-01", To: "2024-11-01"}); !errors.Is(err, photos.ErrForbidden) {
+		t.Fatalf("the assistant: %v", err)
 	}
 }

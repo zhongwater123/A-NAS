@@ -28,7 +28,9 @@ func TestABabysMemoryThroughTheProductAPI(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	users := accounts.NewService(store, apiCredentials{}, accounts.Options{})
-	photoService, err := photos.Open(filepath.Join(dir, "photos"), photos.Options{DisableCapacityReserve: true, Location: time.Local})
+	photoService, err := photos.Open(filepath.Join(dir, "photos"), photos.Options{DisableCapacityReserve: true, Location: time.Local,
+		// The babies' memories are on trial until their owner review.
+		MemoryTrial: true})
 	if err != nil {
 		t.Fatal(err)
 	}
