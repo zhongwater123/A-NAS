@@ -12,8 +12,9 @@ test), logs every request (which tools Hermes offered), and answers deterministi
 The log also counts the image parts a request carried (#113).
 
 A conversation whose prompt is VideoCut's planning template (ai/anas_videocut/prompts) is planned as
-VNAS would, with the least that passes: it reads each brief, writes the smallest answer its schema allows and
-hands it in, through both steps of every 方案, until the tools say all are taken. With FAKE_MODEL_PLAN_SLEEP set,
+VNAS would, with the least that passes: it reads the brief each of root's planner's messages brings, writes the
+smallest answer its schema allows and hands it in, then waits for the next message, through both steps of every 方案,
+until the tools say all are taken. With FAKE_MODEL_PLAN_SLEEP set,
 its first call waits that many seconds, a model call longer than any short timeout on the way. Hermes's background
 review of such a conversation writes a skill (PLAN_SKILL).
 """
@@ -135,35 +136,29 @@ def planning(messages):
 
 
 def plan(messages, tools, prompt):
-    """VNAS's next step in a planning round: a call of a videocut tool, or the last answer."""
+    """VNAS's next step in a planning round: a call of a videocut tool, or the last answer of a message."""
     job = re.search(r"任务编号 (job:[A-Z2-7]+)", prompt)
     token = re.search(r"token 是 ([0-9a-f]+)", prompt)
     named = {short: next((t for t in tools if t.endswith(short)), short)
-             for short in ("videocut_brief", "videocut_submit_outline", "videocut_shots_brief", "videocut_submit_shots")}
+             for short in ("videocut_submit_outline", "videocut_submit_shots")}
     if not job or not token:
         return {"text": "提示词里没有任务编号或 token"}
     ids = {"jobId": job.group(1), "attemptToken": token.group(1)}
-    called = None
-    for m in messages:
-        for call in m.get("tool_calls") or []:
-            called = call.get("function", {}).get("name") or ""
     last = messages[-1] if messages else {}
-    if called is None:
-        return {"tool": named["videocut_brief"], "args": json.dumps(ids), "sleep": PLAN_SLEEP}
-    if last.get("role") != "tool":
-        return {"text": "[SILENT]"}
-    said = "\n".join(strings_of(last.get("content")))
-    if called.endswith(("videocut_brief", "videocut_shots_brief")):
+    if last.get("role") == "user":
+        # A message of the planner's: the step its brief is for, named on the block that holds it.
+        said = text_of(last.get("content"))
         brief = brief_in(last.get("content"))
         if brief is None:
             return {"text": "简报读不到：" + said[:200]}
-        submit = "videocut_submit_outline" if called.endswith("videocut_brief") else "videocut_submit_shots"
-        return {"tool": named[submit], "args": json.dumps({**ids, "answer": least(brief["schema"], [0])}, ensure_ascii=False)}
-    if called.endswith("videocut_submit_outline") and "大纲已收下" in said:
-        return {"tool": named["videocut_shots_brief"], "args": json.dumps(ids)}
-    if called.endswith("videocut_submit_shots") and "还有下一版" in said:
-        return {"tool": named["videocut_brief"], "args": json.dumps(ids)}
-    if called.endswith("videocut_submit_shots") and "全部方案都已收下" in said:
+        submit = "videocut_submit_shots" if 'source="videocut_shots_brief"' in said else "videocut_submit_outline"
+        first = sum(1 for m in messages if m.get("role") == "user") == 1
+        return {"tool": named[submit], "args": json.dumps({**ids, "answer": least(brief["schema"], [0])}, ensure_ascii=False),
+                **({"sleep": PLAN_SLEEP} if first else {})}
+    if last.get("role") != "tool":
+        return {"text": "[SILENT]"}
+    said = "\n".join(strings_of(last.get("content")))
+    if any(word in said for word in ("大纲已收下", "还有下一版", "全部方案都已收下")):
         return {"text": "[SILENT]"}
     return {"text": "规划停下：" + said[:300]}
 

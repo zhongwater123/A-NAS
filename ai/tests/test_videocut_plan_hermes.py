@@ -181,7 +181,7 @@ class PlanHermesTest(unittest.TestCase):
             "mcp_servers:\n", "mcp_servers:\n" + (assistant / "videocut-mcp.yaml").read_text(encoding="utf-8"), 1)
         path = self.folder / "config.yaml"
         path.write_text(policy, encoding="utf-8")
-        with self.hermes.policy_for(self.ev.VARIANTS["pushed"], str(path)):
+        with self.hermes.policy_for(self.ev.VARIANTS["pushed-rules-first"], str(path)):
             changed = path.read_text(encoding="utf-8")
         self.assertEqual(path.read_text(encoding="utf-8"), policy)
         added = [line for line in changed.splitlines() if line not in policy.splitlines()]
@@ -200,6 +200,21 @@ class PlanHermesTest(unittest.TestCase):
             self.hermes.excluding(changed, self.hermes.BRIEF_TOOLS)
         with self.assertRaises(ValueError):
             self.hermes.excluding("mcp_servers:\n  anas:\n    tools:\n", self.hermes.BRIEF_TOOLS)
+
+    def test_the_products_variant_runs_this_checkouts_server(self):
+        assistant = Path(self.hermes.__file__).resolve().parents[1] / "assistant"
+        policy = (assistant / "managed-config.yaml").read_text(encoding="utf-8").replace(
+            "mcp_servers:\n", "mcp_servers:\n" + (assistant / "videocut-mcp.yaml").read_text(encoding="utf-8"), 1)
+        path, server = self.folder / "config.yaml", self.folder / "anas_videocut_mcp.py"
+        path.write_text(policy, encoding="utf-8")
+        with self.assertRaisesRegex(FileNotFoundError, "setup copies"), self.hermes.policy_for(self.ev.VARIANTS["pushed"], str(path), str(server)):
+            pass
+        server.write_text("", encoding="utf-8")
+        with self.hermes.policy_for(self.ev.VARIANTS["pushed"], str(path), str(server)):
+            changed = path.read_text(encoding="utf-8")
+        self.assertEqual(path.read_text(encoding="utf-8"), policy)
+        self.assertEqual([line for line in changed.splitlines() if line not in policy.splitlines()], [f"    args: [{server}]"])
+        self.assertNotIn("exclude", changed)
 
     def test_a_request_costs_deepseeks_price_at_its_time(self):
         usage = {"prompt_tokens": 1_000_000, "prompt_cache_hit_tokens": 600_000, "prompt_cache_miss_tokens": 400_000,

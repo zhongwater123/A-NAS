@@ -195,7 +195,9 @@ check "her scheduled tasks are back on the ordinary policy" \
 check "her planning instance has a socket of its own, root's alone" \
   test "$(stat -c '%a %U' /run/a-nas-assistant-plan/alice.sock 2>/dev/null)" = "600 root"
 check "root's planner runs while the key is saved" systemctl is-active --quiet anas-videocut-planner.service
-check "the prompt templates of planning are installed" test -s /usr/lib/a-nas/assistant/videocut-prompts/plan-v2.md
+check "the prompt templates of planning are installed, and the messages that follow the first" \
+  test -s /usr/lib/a-nas/assistant/videocut-prompts/plan-v2.md -a -s /usr/lib/a-nas/assistant/videocut-prompts/plan-shots.md \
+  -a -s /usr/lib/a-nas/assistant/videocut-prompts/plan-next.md
 # The units bind it into each sandbox. To drive it as alice from outside one, the test binds
 # it at the sandbox's path on the host too.
 mount --bind /run/a-nas/assistant-changes.sock /run/anas-change-agent/agent.sock || true
@@ -716,7 +718,7 @@ if "$real_runtime"; then
       plan_requests=$(jq -sc '[.[] | select(.plan and (.review | not) and (.tools | length) > 0)]' /var/log/fake-model.jsonl || true)
       plan_tools=$(jq -c '[.[].tools[]] | unique' <<<"$plan_requests" || true)
       check "the model was offered the videocut, memory and skill tools alone" test "$plan_tools" = \
-        '["mcp__videocut__videocut_brief","mcp__videocut__videocut_shots_brief","mcp__videocut__videocut_submit_outline","mcp__videocut__videocut_submit_shots","memory","skill_manage","skill_view","skills_list"]'
+        '["mcp__videocut__videocut_submit_outline","mcp__videocut__videocut_submit_shots","memory","skill_manage","skill_view","skills_list"]'
       echo "INFO VideoCut planning: tools offered: $plan_tools"
       # What the scripted VNAS did, step by step, and what each step answered to.
       jq -c '.[] | {decision: (.decision | {tool, text: ((.text // "") | .[0:160]), args: ((.args // "") | .[0:160])}),
