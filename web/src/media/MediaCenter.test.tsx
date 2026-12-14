@@ -1901,31 +1901,51 @@ it("exit progress: preserves an explicit converted restart at zero before the ne
   await waitFor(() => expect(writes.map((entry) => entry.position)).toEqual([0]));
 });
 
-it("exit progress: keeps explicit direct zero after only metadata on the replacement", async () => {
-  const { user, player, video, writes, close, qualityRequested, releaseQuality } = await openWithExitProgress("direct");
-  Object.defineProperty(video, "currentSrc", { configurable: true, get: () => video.src });
-  Object.defineProperty(video, "paused", { configurable: true, value: false });
-  fireEvent.playing(video);
-  video.currentTime = 637;
-  for (const quality of [/720p/, /原画/]) {
-    await user.click(within(player).getByRole("button", { name: "播放设置" }));
-    await user.click(within(player).getByRole("menuitem", { name: /画质/ }));
-    await user.click(within(player).getByRole("menuitemradio", { name: quality }));
-    if (quality.source === "720p") {
-      await qualityRequested;
-      releaseQuality();
-      await waitFor(() => expect(video.getAttribute("src")).toContain("quality=720p&start=637.000"));
-      video.currentTime = 2;
-      fireEvent.playing(video);
+it.each([
+  { mode: "direct", restart: true, target: 0 },
+  { mode: "direct", restart: false, target: 649 },
+  { mode: "remux", restart: false, target: 649 },
+] as const)(
+  "exit progress: keeps an explicit seek to $target after only metadata on the $mode replacement",
+  async ({ mode, restart, target }) => {
+    const { user, player, video, writes, close, qualityRequested, releaseQuality } = await openWithExitProgress(mode);
+    Object.defineProperty(video, "currentSrc", { configurable: true, get: () => video.src });
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    fireEvent.playing(video);
+    video.currentTime = mode === "direct" ? 637 : 37;
+    for (const quality of [/720p/, /原画/]) {
+      await user.click(within(player).getByRole("button", { name: "播放设置" }));
+      await user.click(within(player).getByRole("menuitem", { name: /画质/ }));
+      await user.click(within(player).getByRole("menuitemradio", { name: quality }));
+      if (quality.source === "720p") {
+        await qualityRequested;
+        releaseQuality();
+        await waitFor(() => expect(video.getAttribute("src")).toContain("quality=720p&start=637.000"));
+        video.currentTime = 2;
+        fireEvent.playing(video);
+        if (!restart) {
+          Object.defineProperty(video, "paused", { configurable: true, value: true });
+          fireEvent.pause(video);
+          await waitFor(() => expect(writes.map((entry) => entry.position)).toEqual([639]));
+        }
+      }
     }
-  }
-  await waitFor(() => expect(video.getAttribute("src")).toContain("mode=direct"));
-  video.currentTime = 0;
-  fireEvent.loadedMetadata(video);
-  expect(video.currentTime).toBe(639);
-  await user.click(within(player).getByRole("button", { name: "从头播放" }));
-  expect(video.currentTime).toBe(0);
-  await close("window");
-  await waitFor(() => expect(writes).toHaveLength(1));
-  expect(writes).toEqual([{ id: "video:dune", position: 0, duration: 9300 }]);
-});
+    await waitFor(() => expect(video.getAttribute("src")).toContain("mode=" + mode));
+    video.currentTime = 0;
+    fireEvent.loadedMetadata(video);
+    const offset = mode === "direct" ? 0 : 639;
+    expect(video.currentTime).toBe(639 - offset);
+    if (restart) await user.click(within(player).getByRole("button", { name: "从头播放" }));
+    else {
+      Object.defineProperty(video, "buffered", {
+        configurable: true,
+        get: () => ({ length: 1, start: () => 0, end: () => 30 }),
+      });
+      fireEvent.keyDown(player, { key: "ArrowRight" });
+    }
+    expect(video.currentTime).toBe(target - offset);
+    await close("window");
+    await waitFor(() => expect(writes).toHaveLength(restart ? 1 : 2));
+    expect(writes.at(-1)).toEqual({ id: "video:dune", position: target, duration: 9300 });
+  },
+);

@@ -444,22 +444,20 @@ export function Player({
     target = Math.max(0, Math.min(duration ? duration - 1 : target, target));
     setCountdown(undefined);
     setTime(target);
-    if (!converted) {
-      if (!buffered(element, target)) setJump(target);
-      element.currentTime = target;
-      return;
-    }
     window.clearTimeout(restart.current);
-    const local = target - offset;
-    if (local >= 0 && buffered(element, local)) {
+    const local = converted ? target - offset : target;
+    const available = local >= 0 && buffered(element, local);
+    // A deliberate seek (including restart) wins even while paused on a
+    // replacement source that has metadata but no trusted clock yet.
+    if (!converted || available) {
       pendingSeek.current = undefined;
-      setJump(undefined);
+      setJump(available ? undefined : target);
       element.currentTime = local;
+      if (started.current && readExitClock(element, exitProgress.current?.clock) === undefined)
+        exitProgress.current = { request, last: target };
       return;
     }
     pendingSeek.current = target;
-    // Unlike a quality change, the seek itself is the user's new position,
-    // even when they pause before the replacement stream has a clock.
     if (started.current) exitProgress.current = { request, last: target };
     setJump(target);
     const playing = !element.paused || resumePlaying.current;
@@ -906,14 +904,6 @@ export function Player({
             onClick={() => {
               setResumed(undefined);
               seek(0);
-              // Starting over is an explicit zero, even if a stream restart
-              // or a source change has not produced a new clock yet.
-              const progress = exitProgress.current;
-              if (
-                progress?.request === request &&
-                (pendingSeek.current === 0 || readExitClock(video.current, progress.clock) === undefined)
-              )
-                exitProgress.current = { request, last: 0 };
             }}
           >
             <RotateCcw />
