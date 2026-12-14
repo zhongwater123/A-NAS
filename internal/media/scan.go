@@ -824,12 +824,16 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			continue
 		}
 		changed := previous.size != video.entry.SizeBytes || previous.modified != modified
+		// A successful scan finding the same entry can retry a probe whose
+		// open did not find it. Other failures still need a revision change
+		// or an explicit retry. Keep any finished frame of this revision.
 		if _, err := tx.ExecContext(ctx, `
 UPDATE videos SET kind=?, show_id=?, season=?, episode=?, title=?, episode_title=?, original_title=?, year=?, plot=?, genres=?, rating=?,
 collection=?, root_entry=?, folder=?, file_name=?, size_bytes=?, modified_at=?, poster_entry=?, backdrop_entry=?, thumb_entry=?,
 nfo_entry=?, nfo_modified=?, nfo=?, subtitles=?,
-probe_state = CASE WHEN ? THEN 'pending' ELSE probe_state END,
-frame_state = CASE WHEN ? THEN 'pending' ELSE frame_state END
+probe_state = CASE WHEN ? OR (probe_state = 'failed' AND probe_error = 'missing') THEN 'pending' ELSE probe_state END,
+frame_state = CASE WHEN ? OR (probe_state = 'failed' AND probe_error = 'missing' AND frame_state = 'failed')
+    THEN 'pending' ELSE frame_state END
 WHERE id = ?`,
 			video.kind, showID, video.season, video.episode, video.title, video.episodeTitle, video.originalTitle, video.year, video.plot,
 			string(genres), video.rating, video.collection, video.rootEntry, video.folder, video.entry.Name, video.entry.SizeBytes, modified,
