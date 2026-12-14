@@ -49,7 +49,7 @@ CREATE TABLE entry_names (
     folded TEXT NOT NULL,
     stem TEXT NOT NULL
 );
-CREATE INDEX entry_names_by_stem ON entry_names(stem);
+CREATE INDEX entry_names_by_stem ON entry_names(stem, space_id);
 CREATE VIRTUAL TABLE entry_name_terms USING fts4(bigrams, unigrams, space, prefix="1,2,3,4,6", tokenize=unicode61);
 CREATE TABLE entry_names_pending (entry_id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TRIGGER entry_names_on_insert AFTER INSERT ON entries BEGIN
@@ -257,8 +257,11 @@ func (s *Service) SearchNames(ctx context.Context, actor accounts.User, query st
 		return SearchResult{}, ErrInvalidQuery
 	}
 	spaces, err := s.policy.ListSpaces(ctx, actor)
-	if err != nil {
+	if errors.Is(err, accounts.ErrForbidden) {
 		return SearchResult{}, ErrForbidden
+	}
+	if err != nil {
+		return SearchResult{}, err
 	}
 	var visible []string
 	for _, space := range spaces {
@@ -270,8 +273,12 @@ func (s *Service) SearchNames(ctx context.Context, actor accounts.User, query st
 	if len(visible) == 0 {
 		return result, nil
 	}
-	if _, err := s.indexNames(ctx, searchCatchUp); err != nil {
-		return SearchResult{}, err
+	// Catching up is a favour to names written a moment ago: when it fails,
+	// the search still answers from the index, which says it is behind, and
+	// RunNameIndex reports the failure.
+	_, _ = s.indexNames(ctx, searchCatchUp)
+	if ctx.Err() != nil {
+		return SearchResult{}, ctx.Err()
 	}
 	if err := s.store.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM entry_names_pending)").Scan(&result.Indexing); err != nil {
 		return SearchResult{}, err
@@ -298,26 +305,37 @@ func (s *Service) SearchNames(ctx context.Context, actor accounts.User, query st
 
 // searchCandidates returns the index documents that may match: those the
 // FTS expression finds in the visible spaces, up to searchCandidates of
-// them, and the exact names, which the limit must not push out. A query
-// without letters, digits or ideographs is looked for in every folded name.
+// them, and up to as many exact names, which the limit must not push out.
+// Both take the names indexed last when there are more. A query without
+// letters, digits or ideographs is looked for in every folded name, and so
+// is one the FTS expression cannot parse: Go's letters follow a newer
+// Unicode than the unicode61 tokenizer, so a few letters are separators to
+// the index and leave an empty term.
 func (s *Service) searchCandidates(ctx context.Context, folded string, visible []string) ([]int64, bool, error) {
-	var statement string
-	var args []any
+	spaces := make([]any, len(visible))
+	for i, id := range visible {
+		spaces[i] = id
+	}
+	inVisible := "space_id IN (" + sqlitedb.Placeholders(len(visible)) + ")"
+	var docids []int64
+	var err error
 	if match := nameindex.Match(folded); match != "" {
 		spaceTerms := make([]string, len(visible))
 		for i, id := range visible {
 			spaceTerms[i] = "space:" + spaceTerm(id)
 		}
-		statement = "SELECT docid FROM entry_name_terms WHERE entry_name_terms MATCH ? LIMIT ?"
-		args = []any{"(" + match + ") AND (" + strings.Join(spaceTerms, " OR ") + ")", searchCandidates + 1}
-	} else {
-		statement = "SELECT docid FROM entry_names WHERE space_id IN (" + sqlitedb.Placeholders(len(visible)) + ") AND instr(folded, ?) > 0 LIMIT ?"
-		for _, id := range visible {
-			args = append(args, id)
+		docids, err = s.docids(ctx, "SELECT docid FROM entry_name_terms WHERE entry_name_terms MATCH ? ORDER BY docid DESC LIMIT ?",
+			"("+match+") AND ("+strings.Join(spaceTerms, " OR ")+")", searchCandidates+1)
+		if err != nil && ctx.Err() == nil && strings.Contains(err.Error(), "MATCH") {
+			docids, err = nil, errNoMatchExpression
 		}
-		args = append(args, folded, searchCandidates+1)
+	} else {
+		err = errNoMatchExpression
 	}
-	docids, err := s.docids(ctx, statement, args...)
+	if errors.Is(err, errNoMatchExpression) {
+		docids, err = s.docids(ctx, "SELECT docid FROM entry_names WHERE "+inVisible+" AND instr(folded, ?) > 0 ORDER BY docid DESC LIMIT ?",
+			append(slices.Clone(spaces), folded, searchCandidates+1)...)
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -325,17 +343,26 @@ func (s *Service) searchCandidates(ctx context.Context, folded string, visible [
 	if capped {
 		docids = docids[:searchCandidates]
 	}
-	exact, err := s.docids(ctx, "SELECT docid FROM entry_names WHERE stem IN (?, ?)", folded, nameindex.Stem(folded, false))
+	exact, err := s.docids(ctx, "SELECT docid FROM entry_names WHERE stem IN (?, ?) AND "+inVisible+" ORDER BY docid DESC LIMIT ?",
+		append([]any{folded, nameindex.Stem(folded, false)}, append(slices.Clone(spaces), searchCandidates)...)...)
 	if err != nil {
 		return nil, false, err
 	}
+	seen := make(map[int64]bool, len(docids))
+	for _, docid := range docids {
+		seen[docid] = true
+	}
 	for _, docid := range exact {
-		if !slices.Contains(docids, docid) {
+		if !seen[docid] {
+			seen[docid] = true
 			docids = append(docids, docid)
 		}
 	}
 	return docids, capped, nil
 }
+
+// errNoMatchExpression sends a query to the scan of folded names.
+var errNoMatchExpression = errors.New("no full-text expression for the query")
 
 func (s *Service) docids(ctx context.Context, statement string, args ...any) ([]int64, error) {
 	rows, err := s.store.db.QueryContext(ctx, statement, args...)
@@ -376,7 +403,7 @@ func (s *Service) searchMatches(ctx context.Context, folded string, docids []int
 	// CROSS JOIN keeps the candidate list as the outer loop: the planner
 	// would otherwise walk an index of entries.
 	rows, err := s.store.db.QueryContext(ctx, `
-SELECT n.folded, n.stem, e.id, e.space_id, e.parent_id, e.name, e.kind, e.size_bytes, e.modified_at
+SELECT e.id, e.space_id, e.parent_id, e.name, e.kind, e.size_bytes, e.modified_at
 FROM json_each(?) j CROSS JOIN entry_names n ON n.docid = j.value CROSS JOIN entries e ON e.id = n.entry_id
 WHERE e.space_id IN (`+sqlitedb.Placeholders(len(visible))+`) AND e.trashed = 0 AND `+placed, args...)
 	if err != nil {
@@ -387,11 +414,15 @@ WHERE e.space_id IN (`+sqlitedb.Placeholders(len(visible))+`) AND e.trashed = 0 
 	var ranked []rankedMatch
 	for rows.Next() {
 		var match rankedMatch
-		var name, stem, modified string
-		if err := rows.Scan(&name, &stem, &match.ID, &match.SpaceID, &match.ParentID, &match.Name, &match.Kind,
+		var modified string
+		if err := rows.Scan(&match.ID, &match.SpaceID, &match.ParentID, &match.Name, &match.Kind,
 			&match.SizeBytes, &modified); err != nil {
 			return nil, err
 		}
+		// The entry's name as it is now: the index may still hold the one
+		// before a rename that waits to be indexed.
+		name := nameindex.Fold(match.Name)
+		stem := nameindex.Stem(name, match.Kind == EntryKindDirectory)
 		if !holdsAll(name, words) {
 			continue
 		}

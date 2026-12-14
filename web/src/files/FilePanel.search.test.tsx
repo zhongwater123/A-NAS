@@ -124,4 +124,46 @@ describe("searching all spaces", () => {
     expect(screen.queryByRole("list", { name: "搜索结果" })).toBeNull();
     expect(screen.getByLabelText("搜索当前目录")).toBeTruthy();
   });
+
+  it("folds width, says what it left out and opens a folder that matched", async () => {
+    const backup = folder("IMG 备份", { id: "folder:backup", spaceId: sharedSpace.id, parentId: family.id });
+    serve({ spaces: [ownSpace, sharedSpace], entries: [notes, family, backup] });
+    const searched: string[] = [];
+    server.use(
+      http.get("/api/v1/files/search", ({ query, response }) => {
+        searched.push(query.get("q") ?? "");
+        return response(200).json({
+          items: [{ ...backup, folders: [{ id: family.id, name: family.name }] }],
+          truncated: true,
+          indexing: true,
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByRole("row", { name: /笔记\.txt/ });
+    await user.click(screen.getByRole("button", { name: "所有空间" }));
+    await user.type(screen.getByLabelText("搜索所有空间"), "ＩＭＧ");
+
+    const results = await screen.findByRole("list", { name: "搜索结果" });
+    const match = within(results).getByRole("button", { name: /IMG 备份/ });
+    // Full-width letters match as the server folds them. A loaded machine
+    // may let a keystroke's pause pass, so only the last query is checked.
+    expect((await within(match).findByText("IMG")).tagName).toBe("MARK");
+    await waitFor(() => expect(searched.at(-1)).toBe("ＩＭＧ"));
+    const footer = screen.getByText(/找到 1 项/);
+    expect(footer.textContent).toContain("匹配的项目较多");
+    expect(footer.textContent).toContain("文件名索引尚未建完");
+    // Nothing is made, pasted or uploaded into the folder the results hide.
+    expect(screen.getByRole("button", { name: "新建" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "上传到当前目录" })).toBeNull();
+
+    await user.click(match);
+    const path = await screen.findByRole("navigation", { name: "当前路径" });
+    await waitFor(() => expect(within(path).getByRole("button", { name: "IMG 备份" })).toBeTruthy());
+    expect(within(path).getByRole("button", { name: "家庭" })).toBeTruthy();
+    // The list takes the focus, so its keys work at once.
+    const list = screen.getByRole("table", { name: "文件列表" }).parentElement;
+    await waitFor(() => expect(document.activeElement).toBe(list));
+  });
 });

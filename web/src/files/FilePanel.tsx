@@ -14,6 +14,7 @@ import type { FileEntry, Space } from "../api.generated";
 import { VersionsDialog } from "../backup/VersionsDialog";
 import { nameErrorText, nameProblem } from "../lib/fileNames";
 import { carriesFiles, PickedFile, pickedFromDrop } from "../lib/pickedFiles";
+import { scrollInside } from "../lib/scroll";
 import { spaceLabel as kindLabel } from "../lib/spaces";
 import { lastPointerWasTouch, touchScreen } from "../lib/touch";
 import { displayName, usePeople } from "../people/people";
@@ -103,6 +104,9 @@ export function FilePanel({
   // The search box searches every space the member sees instead of filtering
   // the open folder; the choice stays while the window is open.
   const [searchAll, setSearchAll] = useState(false);
+  // revealing is the File Search match to show once its folder has loaded;
+  // an empty ID only gives the list the focus.
+  const revealing = useRef<{ id: string }>(undefined);
   const [view, setView] = useState<FileView>("list");
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [selectedItemID, setSelectedItemID] = useState("");
@@ -194,6 +198,23 @@ export function FilePanel({
     };
   }, [overlay]);
 
+  useEffect(() => {
+    const list = listRef.current;
+    const target = revealing.current;
+    if (!target || !list || loading) return;
+    if (target.id && !selectedItemIDs.includes(target.id)) {
+      revealing.current = undefined;
+      return;
+    }
+    const element = Array.from(list.querySelectorAll<HTMLElement>("[data-file-item]")).find(
+      (candidate) => candidate.dataset.fileItem === target.id,
+    );
+    if (target.id && !element) return;
+    if (element) scrollInside(list, element, false, 0.3);
+    list.focus({ preventScroll: true });
+    revealing.current = undefined;
+  }, [loading, entries, selectedItemIDs]);
+
   const selectedSpace = spaces.find((space) => space.id === spaceID);
   const viewing = selectedSpace?.viewing;
   const showResources = selectedSpace?.kind === "private" && !viewing && trail.length === 0;
@@ -225,6 +246,7 @@ export function FilePanel({
   const selectedSpaceLabel = selectedSpace
     ? spaceLabel(selectedSpace, ownerName(selectedSpace))
     : kindLabel({ kind: "private" });
+  // Nothing is pasted or made in the folder File Search's results hide.
   const can = selectionCommands({
     items: selectedItems,
     item: selectedItem,
@@ -234,9 +256,9 @@ export function FilePanel({
     parentID,
     viewing: Boolean(viewing),
     loading,
-    busy: Boolean(activity),
+    busy: Boolean(activity) || searchingAll,
   });
-  const canCreate = Boolean(spaceID) && !viewing && !activity;
+  const canCreate = Boolean(spaceID) && !viewing && !activity && !searchingAll;
   const canReorder = order.sortBy === "manual" && !normalizedQuery && !loading && !activity;
   const reorderPeers = selectedItem
     ? orderedItems.filter((item) => isPinned(item, order) === isPinned(selectedItem, order))
@@ -302,10 +324,12 @@ export function FilePanel({
     setContextMenu(undefined);
   };
   // openMatch opens the folder that holds a File Search match and selects
-  // it; a folder that matched opens itself.
+  // it; a folder that matched opens itself. The list takes the focus, and
+  // the match is scrolled to once its folder has loaded.
   const openMatch = (match: FileSearchMatch) => {
     const folders = match.folders.map((folder) => ({ id: folder.id, name: folder.name }));
     const folder = match.kind === "directory";
+    revealing.current = { id: folder ? "" : match.id };
     setSpaceID(match.spaceId);
     setTrail(folder ? [...folders, { id: match.id, name: match.name }] : folders);
     setQuery("");
@@ -714,7 +738,7 @@ export function FilePanel({
             shellRef={listRef}
           />
         )}
-        {!viewing && spaceID && (
+        {!viewing && spaceID && !searchingAll && (
           <FileUploadControl menuOpen={uploadMenuOpen} onMenuOpen={setUploadMenuOpen} onUpload={upload} />
         )}
         {dragging && (

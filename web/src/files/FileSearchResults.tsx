@@ -2,10 +2,11 @@
 // member sees (docs/specs/basic-storage-and-sharing.md). It stands in for the
 // folder's list while the search box searches all spaces.
 import { keepPreviousData, QueryClient, useQuery } from "@tanstack/react-query";
-import { ReactNode, useEffect, useState } from "react";
+import { ReactNode } from "react";
 
 import { APIError } from "../api/client";
 import { formatBytes } from "../lib/bytes";
+import { useDebounced } from "../lib/debounce";
 import { EntryIcon, Spinner } from "../ui/workspace";
 import { type FileSearchMatch, searchFiles } from "./api";
 import styles from "./files.module.css";
@@ -28,15 +29,6 @@ searchClient.mount();
 // The search waits for typing to pause.
 const typingPause = 250;
 
-function useSettled(value: string): string {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setSettled(value), typingPause);
-    return () => window.clearTimeout(timer);
-  }, [value]);
-  return settled;
-}
-
 export function FileSearchResults({
   userID,
   query,
@@ -49,7 +41,7 @@ export function FileSearchResults({
   spaceName: (spaceID: string) => string;
   onOpen: (match: FileSearchMatch) => void;
 }) {
-  const settled = useSettled(query.trim());
+  const settled = useDebounced(query.trim(), typingPause);
   const search = useQuery(
     {
       queryKey: ["file-search", userID, settled],
@@ -121,24 +113,40 @@ function place(match: FileSearchMatch, spaceName: (spaceID: string) => string): 
   return [spaceName(match.spaceId), ...match.folders.map((folder) => folder.name)].join(" / ");
 }
 
-// highlight marks the first case-insensitive occurrence of each word of the
-// query in the name.
+// fold matches text as the server does: compatibility forms (full-width
+// letters among them) and case are folded.
+const fold = (text: string) => text.normalize("NFKC").toLocaleLowerCase("zh-CN");
+
+// highlight marks the first occurrence of each word of the query in the
+// name, compared as the server compares them. Each character of the name is
+// folded on its own, so a mark maps back to the characters it came from.
 function highlight(name: string, query: string): ReactNode {
-  const lower = name.toLocaleLowerCase("zh-CN");
+  const characters = Array.from(name);
+  let folded = "";
+  const from: number[] = [];
+  characters.forEach((character, index) => {
+    for (const unit of fold(character)) {
+      folded += unit;
+      for (let i = 0; i < unit.length; i++) from.push(index);
+    }
+  });
+  from.push(characters.length);
   const marks: [number, number][] = [];
-  for (const word of query.toLocaleLowerCase("zh-CN").split(/\s+/)) {
-    const at = word ? lower.indexOf(word) : -1;
-    if (at >= 0 && !marks.some(([start, end]) => at < end && at + word.length > start))
-      marks.push([at, at + word.length]);
+  for (const word of fold(query).split(/\s+/)) {
+    const at = word ? folded.indexOf(word) : -1;
+    if (at < 0) continue;
+    const start = from[at];
+    const end = from[at + word.length - 1] + 1;
+    if (!marks.some(([s, e]) => start < e && end > s)) marks.push([start, end]);
   }
-  if (!marks.length || lower.length !== name.length) return name;
+  if (!marks.length) return name;
   marks.sort((a, b) => a[0] - b[0]);
   const parts: ReactNode[] = [];
   let at = 0;
   for (const [start, end] of marks) {
-    parts.push(name.slice(at, start), <mark key={start}>{name.slice(start, end)}</mark>);
+    parts.push(characters.slice(at, start).join(""), <mark key={start}>{characters.slice(start, end).join("")}</mark>);
     at = end;
   }
-  parts.push(name.slice(at));
+  parts.push(characters.slice(at).join(""));
   return parts;
 }
