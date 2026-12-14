@@ -478,7 +478,8 @@ func checkAnswer(schema, answer json.RawMessage, step string) []string {
 			return
 		}
 		n, most := utf8.RuneCountInString(text), maxAnswerRunes
-		if path[len(path)-1] == "design" {
+		// The outline's own design, not any field of that name wherever the schema may come to have one.
+		if step == StepOutline && len(path) == 1 && path[0] == "design" {
 			most = maxDesignRunes
 		}
 		total += n

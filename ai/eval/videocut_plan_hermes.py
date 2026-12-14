@@ -278,14 +278,13 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
         error = f"the gateway's log has no request of {account}'s in this round"
     record = {
         "case": case["name"], "variant": variant.name, "model": model, "effort": "hermes", "budget": None,
-        "fingerprint": ev.fingerprint(case, variant, model, "hermes"), "cli": "hermes", "promptChars": len(prompt),
+        "casePrint": ev.case_print(case), "cli": "hermes", "promptChars": len(prompt),
         "rulesChars": sum(len(text) for text in round_.rules.values()), "messages": said, **ev.measure(case, round_),
         "silent": words.strip() == ev.SILENT,
         **spent(model, found), "seconds": seconds,
-        "error": error or ("a brief was cut before the model read it" if longest and cut(round_, longest) else ""),
+        "stopped": None, "error": error or ("a brief was cut before the model read it" if longest and cut(round_, longest) else ""),
         "calls": round_.calls, "film": ev.film(case, round_)}
-    (folder / "answers.json").write_text(json.dumps(round_.answers, ensure_ascii=False, indent=1), encoding="utf-8")
-    (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+    ev.kept_files(folder, record, round_)
     return record
 
 
@@ -318,6 +317,10 @@ def main(argv: list[str] | None = None) -> int:
     kept = args.out / "hermes-home"
     if not home.is_dir():
         parser.error(f"{home} is not there: is {args.account} a member with VNAS?")
+    # A folder's rounds are played under one set of conditions, as the command line's are (videocut_plan_eval.begun).
+    made_from = ev.code_print() + ev.server.mark(Path(__file__).read_text(encoding="utf-8") + Path(args.planner).read_text(encoding="utf-8"))
+    if against := ev.begun(args.out, {"model": args.model, "effort": "hermes", "cli": "hermes", "code": made_from}):
+        parser.error(f"{args.out} keeps {against}: give another --out")
     planner = load_planner(args.planner)
     stop(args.account)
     if not kept.exists():
@@ -331,9 +334,9 @@ def main(argv: list[str] | None = None) -> int:
                 for n in range(1, args.repeats + 1):
                     folder = args.out / "runs" / f"{case['name']}-{name}-{n}"
                     if (folder / "run.json").exists():
-                        old = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-                        if old.get("fingerprint") != ev.fingerprint(case, variant, args.model, "hermes"):
-                            parser.error(f"{folder} was played under other conditions: give another --out")
+                        old = ev.load(folder / "run.json")
+                        if old.get("casePrint") != ev.case_print(case):
+                            parser.error(f"{folder} is of a case that has changed since: give another --out")
                         if not (args.retry_errors and old.get("error")):
                             continue
                     record = play(planner, case, variant, folder, account=args.account, model=args.model,
