@@ -191,7 +191,7 @@ func TestFamilyDemo(t *testing.T) {
 	}
 	if pending := pendingOf(t, s, "ben", "whitepages"); len(pending) != 1 || pending[0].ID != whitepages.Review[0] ||
 		pending[0].From != "legal@whitepages.com" || !strings.Contains(pending[0].Snippet, "removed your listing") ||
-		!strings.Contains(pending[0].Why, "发件验证没有通过") {
+		!strings.Contains(pending[0].Why, "DMARC 没有通过") {
 		t.Fatalf("the status does not show the reply to judge: %+v", pending)
 	}
 	card, result = confirm(t, s, "ben", ToolReviewReply, map[string]any{"profile": "self", "reply": whitepages.Review[0], "verdict": "not_broker",

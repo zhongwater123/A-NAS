@@ -87,7 +87,7 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 | 只是收到回执 | 不变 | 对方已收到 |
 | 发出后过了包里的答复期限（通用包按 45 天）还没有可信回信 | 不变 | 没回 |
 
-**回信真假**照 delistd 的思路自己写（它的代码在 `internal/`，没有引用）：只认收件服务器加在最上面的那条 `Authentication-Results`（go-msgauth 的 `authres` 解析），其中 `dmarc=pass`，或 `dkim=pass` 且签名域与发件域对齐；或者回信的 `In-Reply-To`/`References` 引用了我们发出那封信的 `Message-ID`。都不满足的进“待复核”，不改状态，由本人在卡片上判断。分类用简单的关键词规则，不调模型；只看回信人自己写的部分，下面引用的往来不算（`>` 开头的行、“On … wrote:”、Outlook 的 “-----Original Message-----” 或 “From: … Sent:” 之后），退信附上的原信也只用来认 `Message-ID`。
+**回信真假**照 delistd 的思路自己写（它的代码在 `internal/`，没有引用）：只认收件服务器加在最上面的那条 `Authentication-Results`（go-msgauth 的 `authres` 解析），其中 `dmarc=pass`，或 `dkim=pass` 且签名域与发件域对齐，算真的。这条头明确写了 `dmarc=fail` 的，一律进“待复核”，就算它引用了我们那封信的 `Message-ID` 也一样：多复核一次只是本人多看一眼，放过一封伪造的“已删除”，家里人会以为删干净了；用第三方客服系统、DMARC 配置不对的真回信因此会多进几次复核。服务商没有给出 DMARC 判断时（没有这条头、不是服务商写的、`dmarc=none`、`temperror`、`permerror`），回信的 `In-Reply-To`/`References` 引用了我们发出那封信的 `Message-ID` 才算真。都不满足的进“待复核”，不改状态，由本人在卡片上判断。分类用简单的关键词规则，不调模型；只看回信人自己写的部分，下面引用的往来不算（`>` 开头的行、“On … wrote:”、Outlook 的 “-----Original Message-----” 或 “From: … Sent:” 之后），退信附上的原信也只用来认 `Message-ID`。
 
 ## DROP 引导
 

@@ -44,6 +44,22 @@ func TestVerifyReply(t *testing.T) {
 		{"someone else's server", with(header("Authentication-Results", "evil.example; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false},
 		{"any server when none is trusted", with(header("Authentication-Results", "mx.other.test; dmarc=pass header.from=beenverified.com")), "", true},
 		{"answers our letter", with(header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
+		// The provider's DMARC verdict comes before the quoted Message-ID: a fail
+		// is reviewed even in the letter's thread, and only without a verdict does
+		// the thread show the reply is the broker's.
+		{"dmarc fail in our thread", with(header("Authentication-Results", "mx.mail.test; spf=softfail smtp.mailfrom=beenverified.com; dkim=none; dmarc=fail header.from=beenverified.com"),
+			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", false},
+		{"dmarc fail quoting our letter", with(header("Authentication-Results", "mx.mail.test; dmarc=fail header.from=beenverified.com"),
+			header("References", "<other@mail.test> <"+ourLetter+">")), "", false},
+		{"dmarc none in our thread", with(header("Authentication-Results", "mx.mail.test; spf=pass smtp.mailfrom=zendesk.example; dmarc=none header.from=beenverified.com"),
+			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
+		{"dmarc temperror in our thread", with(header("Authentication-Results", "mx.mail.test; dmarc=temperror header.from=beenverified.com"),
+			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
+		{"dmarc pass in our thread", with(header("Authentication-Results", "mx.mail.test; dmarc=pass header.from=beenverified.com"),
+			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
+		// A fail from a server that is not the provider is no verdict of the provider's.
+		{"another server's fail in our thread", with(header("Authentication-Results", "evil.example; dmarc=fail header.from=beenverified.com"),
+			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
 		{"references another letter", with(header("References", "<other@mail.test>")), "mx.mail.test", false},
 	} {
 		ok, why := verify(parse(t, tc.raw), sent, tc.trusted)

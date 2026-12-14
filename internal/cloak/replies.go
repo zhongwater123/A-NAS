@@ -223,44 +223,80 @@ func htmlText(content []byte) string {
 // reply quotes the Message-ID of a letter we sent. trusted, when set, is
 // the only authserv-id believed.
 func verify(p parsedReply, sent map[string]bool, trusted string) (bool, string) {
+	verdict, why := serverVerdict(p, trusted)
+	threaded := false
 	// A Message-ID is random and only the broker saw it, so a message that
 	// names one answers our letter, in its headers or quoted in its text as
 	// a bounce does.
 	for _, ref := range append(p.refs, quotedIDs(p.text+"\n"+p.quoted, sent)...) {
 		if sent[ref] {
-			return true, "回信引用了原信的 Message-ID"
+			threaded = true
+			break
 		}
 	}
-	// The receiving server adds its header on top; lower ones may be the
-	// sender's own words.
+	switch {
+	case verdict == authPass:
+		return true, why
+	case verdict == authFail && threaded:
+		// The provider says the sender is not who it claims; a forged
+		// "deleted" would have the family believe it is gone, so the
+		// person looks first even when the letter is quoted.
+		return false, why + "；它虽然引用了原信的 Message-ID，也要你看一眼"
+	case verdict == authFail:
+		return false, why
+	case threaded:
+		// Without the provider's DMARC verdict the quoted Message-ID is
+		// what shows it answers our letter.
+		return true, "回信引用了原信的 Message-ID"
+	}
+	return false, why
+}
+
+// What the member's provider found of a reply's sender.
+const (
+	authNone = iota // no DMARC verdict: no header, none, temperror, permerror …
+	authPass        // DMARC passed, or DKIM passed for the sender's domain
+	authFail        // DMARC failed
+)
+
+// serverVerdict reads the Authentication-Results the receiving server put on
+// top; lower ones may be the sender's own words.
+func serverVerdict(p parsedReply, trusted string) (int, string) {
 	fields := p.header.FieldsByKey("Authentication-Results")
 	if !fields.Next() {
-		return false, "没有收件服务器的发件验证（Authentication-Results）"
+		return authNone, "没有收件服务器的发件验证（Authentication-Results）"
 	}
 	value, err := fields.Text()
 	if err != nil {
-		return false, "收件服务器的发件验证看不懂"
+		return authNone, "收件服务器的发件验证看不懂"
 	}
 	id, results, err := authres.Parse(value)
 	if err != nil {
-		return false, "收件服务器的发件验证看不懂"
+		return authNone, "收件服务器的发件验证看不懂"
 	}
 	if trusted != "" && !strings.EqualFold(id, trusted) {
-		return false, "最上面的发件验证不是你的邮箱服务商写的（" + id + "）"
+		return authNone, "最上面的发件验证不是你的邮箱服务商写的（" + id + "）"
 	}
+	failed := false
 	for _, result := range results {
 		switch r := result.(type) {
 		case *authres.DMARCResult:
-			if r.Value == authres.ResultPass {
-				return true, "DMARC 通过（" + id + "）"
+			switch r.Value {
+			case authres.ResultPass:
+				return authPass, "DMARC 通过（" + id + "）"
+			case authres.ResultFail:
+				failed = true
 			}
 		case *authres.DKIMResult:
 			if r.Value == authres.ResultPass && aligned(r.Domain, p.fromDomain) {
-				return true, "DKIM 通过且签名域 " + r.Domain + " 与发件域对齐（" + id + "）"
+				return authPass, "DKIM 通过且签名域 " + r.Domain + " 与发件域对齐（" + id + "）"
 			}
 		}
 	}
-	return false, "发件验证没有通过（" + id + "）"
+	if failed {
+		return authFail, "你的邮箱服务商判定 DMARC 没有通过，可能是冒充的（" + id + "）"
+	}
+	return authNone, "发件验证没有通过（" + id + "）"
 }
 
 // aligned reports relaxed alignment: one domain is the other or under it.
