@@ -3,6 +3,8 @@ import { nameErrors } from "../lib/fileNames";
 import { passwordRuleText, ssidRuleText } from "../settings/network/rules";
 import { APIError } from "./client";
 
+export const dropReadMessage = "无法读取拖入的文件";
+
 // Only known product copy reaches the interface. Server/browser messages
 // remain diagnostic data on APIError, never the fallback presented to users.
 const messages: Record<string, string> = {
