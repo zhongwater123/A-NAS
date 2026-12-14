@@ -3852,6 +3852,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/photos/memories/reminder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Today's memories reminder for the caller, or none: the best of today's memories the caller may be reminded of, between 09:00 and 21:00 local time, at most twice in any seven days and three days apart, never of a person, and none when the caller turned reminders off. The first call of the day that finds one records it; later calls return the same one */
+        get: operations["getPhotoMemoryReminder"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/photos/memories/years/{year}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The memories the daily passes showed in a year, each once, in the order they were shown, filtered for the caller as they are now */
+        get: operations["listPhotoMemoriesOfYear"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/photos/memory-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own settings of the memories */
+        get: operations["getPhotoMemorySettings"];
+        /** Change the caller's own settings of the memories */
+        put: operations["setPhotoMemorySettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/photos/memory-preferences/{preferenceId}": {
         parameters: {
             query?: never;
@@ -4001,7 +4053,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Turn a library's people and pets, its reading of the text in photos, or its memories on or off; the owner of a private library and an administrator for the shared library may. People off clears the faces, pets and automatic people found there and keeps names and what members decided; texts off clears the text read from photos no library that reads holds and keeps what members corrected; memories off deletes the memories made there and keeps what members decided; on scans or routes the library again, and memories come with the next morning's pass */
+        /** Turn a library's people and pets, its reading of the text in photos, its memories, or its memories on the public screens (e-ink screens, the desktop companion) on or off; the owner of a private library and an administrator for the shared library may. People off clears the faces, pets and automatic people found there and keeps names and what members decided; texts off clears the text read from photos no library that reads holds and keeps what members corrected; memories off deletes the memories made there and keeps what members decided; on scans or routes the library again, and memories come with the next morning's pass */
         patch: operations["changePhotoLibrary"];
         trace?: never;
     };
@@ -8086,6 +8138,8 @@ export interface components {
             texts?: boolean;
             /** @description Whether the library makes memories: each morning's stories of its photos. */
             memories?: boolean;
+            /** @description Whether the library's memories may go on the public screens (e-ink screens, the desktop companion); off until its owner turns it on. */
+            publicScreens?: boolean;
             /** @description Whether the caller may turn people and pets, reading text and memories on or off: the owner of a private library, an administrator for the shared library. */
             canSetPeople?: boolean;
             /** @description Present when the caller sees this member library only through Administrative Viewing Mode; access is read-only. */
@@ -9965,6 +10019,10 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
         };
+        PhotoMemorySettings: {
+            /** @description Whether the caller gets the memories' reminder; on until turned off. */
+            reminders: boolean;
+        };
     };
     responses: {
         /** @description Product operation error. */
@@ -10143,6 +10201,8 @@ export interface components {
         MontageJobID: string;
         MontageVersionID: string;
         MontageDraftID: string;
+        /** @description Where the memories are shown: app (the default) or companion (the public screen on the desktop, only libraries their owner put on the public screens, with every member's decisions, no person memories and no faces in the morning). */
+        PhotoMemorySurface: "app" | "companion";
         /** @description A memory's key, URL-encoded; it stays the same when the memory is chosen again. */
         PhotoStoryKey: string;
         PhotoMemoryPreferenceID: string;
@@ -10486,6 +10546,7 @@ export type PhotoMemory = components['schemas']['PhotoMemory'];
 export type PhotoMemories = components['schemas']['PhotoMemories'];
 export type PhotoMemoryDetail = components['schemas']['PhotoMemoryDetail'];
 export type PhotoMemoryPreference = components['schemas']['PhotoMemoryPreference'];
+export type PhotoMemorySettings = components['schemas']['PhotoMemorySettings'];
 export type ResponseProductError = components['responses']['ProductError'];
 export type ResponseMethodNotAllowed = components['responses']['MethodNotAllowed'];
 export type ResponseStateUnavailable = components['responses']['StateUnavailable'];
@@ -10547,6 +10608,7 @@ export type ParameterMontageProjectId = components['parameters']['MontageProject
 export type ParameterMontageJobId = components['parameters']['MontageJobID'];
 export type ParameterMontageVersionId = components['parameters']['MontageVersionID'];
 export type ParameterMontageDraftId = components['parameters']['MontageDraftID'];
+export type ParameterPhotoMemorySurface = components['parameters']['PhotoMemorySurface'];
 export type ParameterPhotoStoryKey = components['parameters']['PhotoStoryKey'];
 export type ParameterPhotoMemoryPreferenceId = components['parameters']['PhotoMemoryPreferenceID'];
 export type ParameterPhotoUploadId = components['parameters']['PhotoUploadID'];
@@ -18077,6 +18139,8 @@ export interface operations {
             query?: {
                 /** @description A member's private library the caller is viewing through Administrative Viewing Mode: the list is then empty. */
                 viewing?: string;
+                /** @description Where the memories are shown: app (the default) or companion (the public screen on the desktop, only libraries their owner put on the public screens, with every member's decisions, no person memories and no faces in the morning). */
+                surface?: components["parameters"]["PhotoMemorySurface"];
             };
             header?: never;
             path?: never;
@@ -18093,6 +18157,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoMemories"];
                 };
             };
+            400: components["responses"]["ProductError"];
             /** @description The photo library is not available on this device (photos_unavailable) */
             503: {
                 headers: {
@@ -18106,7 +18171,10 @@ export interface operations {
     };
     getPhotoMemory: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Where it is shown: app (the default), companion, or video (a short film, which needs at least six photos). */
+                surface?: "app" | "companion" | "video";
+            };
             header?: never;
             path: {
                 libraryId: components["parameters"]["PhotoLibraryID"];
@@ -18126,6 +18194,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoMemoryDetail"];
                 };
             };
+            400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
         };
     };
@@ -18209,6 +18278,120 @@ export interface operations {
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
+        };
+    };
+    getPhotoMemoryReminder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reminder */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        memory: components["schemas"]["PhotoMemory"] | null;
+                    };
+                };
+            };
+            /** @description The photo library is not available on this device (photos_unavailable) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    listPhotoMemoriesOfYear: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Memories */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhotoMemories"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            /** @description The photo library is not available on this device (photos_unavailable) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getPhotoMemorySettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhotoMemorySettings"];
+                };
+            };
+            403: components["responses"]["ProductError"];
+        };
+    };
+    setPhotoMemorySettings: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reminders: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description The settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhotoMemorySettings"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
         };
     };
     deletePhotoMemoryPreference: {
@@ -18474,6 +18657,7 @@ export interface operations {
                     people?: boolean;
                     texts?: boolean;
                     memories?: boolean;
+                    publicScreens?: boolean;
                 };
             };
         };

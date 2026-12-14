@@ -74,6 +74,7 @@ const EDGE = 8;
 // desktop, so their code and styles stay out of the first load.
 const FamilyNotices = lazyCode(() => import("../family/FamilyNotices").then((module) => module.FamilyNotices));
 const MontageNotices = lazyCode(() => import("../montage/MontageNotices").then((module) => module.MontageNotices));
+const MemoryNotice = lazyCode(() => import("../photos/MemoryNotice").then((module) => module.MemoryNotice));
 const TodoNotices = lazyCode(() => import("../todos/TodoNotices").then((module) => module.TodoNotices));
 
 // An app's access read again that says the same keeps the old value.
@@ -487,6 +488,11 @@ export function Desktop({
                 onWake={isLocalConsole() ? onLocalConsoleDismissed : undefined}
                 onOpen={() => open("family")}
               />
+            </Suspense>
+          </ShellPart>
+          <ShellPart name="memory reminder">
+            <Suspense fallback={null}>
+              <MemoryNotice onOpen={(memory) => open("photos", { memory })} />
             </Suspense>
           </ShellPart>
           {montage && (

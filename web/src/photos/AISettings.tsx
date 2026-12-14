@@ -1,24 +1,90 @@
 import { X } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import feedbackStyles from "../ui/feedback.module.css";
-import type { PhotoLibrary } from "./api";
-import { type Caller, libraryName } from "./model";
+import { getMemorySettings, type PhotoLibrary, setMemoryReminders } from "./api";
+import { type Caller, libraryName, messageOf } from "./model";
 import styles from "./photos.module.css";
 
 // What local AI does with a library's photos, switched per library: people
 // and pets (docs/architecture/photo-people.md) and the text in photos
 // (docs/architecture/photo-ocr.md), and memories
-// (docs/architecture/photo-memories.md). The owner of a private library
-// decides, an administrator for the shared one.
-export type AISwitch = "people" | "texts" | "memories";
+// (docs/architecture/photo-memories.md) and whether they may go on the
+// public screens. The owner of a private library decides, an administrator
+// for the shared one. Below them, each member's own: the memories' reminder.
+export type AISwitch = "people" | "texts" | "memories" | "publicScreens";
 
 const switches: Array<{ name: AISwitch; label: string; text: string }> = [
   { name: "people", label: "人物与宠物", text: "认出反复出现的人、猫和狗" },
   { name: "texts", label: "照片中的文字", text: "读出证件、票据和截图上的文字，可以按文字搜索" },
   { name: "memories", label: "回忆", text: "每天早上从往年的照片里挑出几段，放在 AI 聚合最上面" },
+  {
+    name: "publicScreens",
+    label: "回忆上公共屏",
+    text: "回忆可以出现在水墨屏和桌宠上，进屋的人都看得到；人物回忆不上屏，早上不放有人脸的照片",
+  },
 ];
+
+// Off unless turned on: the public screens are for whoever is in the room.
+const isOn = (library: PhotoLibrary, name: AISwitch) =>
+  name === "publicScreens" ? library.publicScreens === true : library[name] !== false;
+
+// Reminders is the member's own switch of the memories' reminder on the desktop.
+function Reminders() {
+  const [on, setOn] = useState<boolean>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    getMemorySettings().then(
+      (settings) => {
+        if (live) setOn(settings.reminders);
+      },
+      (caught) => {
+        if (live) setError(messageOf(caught));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const flip = (next: boolean) => {
+    setOn(next);
+    setError("");
+    setMemoryReminders(next).then(
+      (settings) => setOn(settings.reminders),
+      (caught) => {
+        setOn(!next);
+        setError(messageOf(caught));
+      },
+    );
+  };
+  return (
+    <section className={styles.phSwitchList} aria-label="我的回忆提醒">
+      <h4 className={styles.phSwitchHead}>
+        我自己的
+        <small>只对你生效</small>
+      </h4>
+      <div className={styles.phSwitchRow}>
+        <span>
+          <strong>回忆提醒</strong>
+          <small>{error || "白天偶尔在桌面提醒一段今天的回忆，一周最多两次"}</small>
+        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on === true}
+          aria-label="回忆提醒"
+          disabled={on === undefined}
+          className={`${styles.phSwitch}${on ? ` ${styles.on}` : ""}`}
+          onClick={() => flip(!on)}
+        >
+          <span />
+        </button>
+      </div>
+    </section>
+  );
+}
 
 export function AISettings({
   caller,
@@ -69,7 +135,7 @@ export function AISettings({
                   {!library.canSetPeople && <small>由管理员设置</small>}
                 </h4>
                 {switches.map((item) => {
-                  const on = library[item.name] !== false;
+                  const on = isOn(library, item.name);
                   return (
                     <div className={styles.phSwitchRow} key={item.name}>
                       <span>
@@ -93,6 +159,7 @@ export function AISettings({
               </section>
             );
           })}
+          <Reminders />
           <p className={styles.phAiSettingsNote}>
             关闭人物与宠物会删除识别出的人脸与宠物，起的名字和做过的更正保留；关闭照片中的文字会删除读出的文字，更正和修改记录保留。重新开启后随识别结果回来。关闭回忆会删除已挑好的回忆和看过的记录，隐藏、少推、喜欢的选择和存成的相册保留，重新开启后过几分钟重新挑选。
           </p>

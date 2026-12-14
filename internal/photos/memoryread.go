@@ -108,6 +108,15 @@ func (s *Service) memoryLibrary(ctx context.Context, q queryer, p Principal, lib
 // of each library's last daily pass, filtered for p. With viewing set (an
 // administrator viewing another member's library) there are none.
 func (s *Service) Memories(ctx context.Context, p Principal, viewing string) ([]Memory, error) {
+	return s.SurfaceMemories(ctx, p, viewing, SurfaceApp)
+}
+
+// SurfaceMemories returns today's memories in the libraries p reads as one
+// surface may show them now (memoryexit.go), best first within a library.
+func (s *Service) SurfaceMemories(ctx context.Context, p Principal, viewing string, surface MemorySurface) ([]Memory, error) {
+	if !surface.valid() {
+		return nil, ErrInvalidMemorySurface
+	}
 	if !p.valid() {
 		return nil, ErrForbidden
 	}
@@ -127,12 +136,12 @@ func (s *Service) Memories(ctx context.Context, p Principal, viewing string) ([]
 		if len(stories) == 0 {
 			continue
 		}
-		filter, err := s.memoryFilter(ctx, p, lib)
+		filter, err := s.exitFilter(ctx, p, lib, surface)
 		if err != nil {
 			return nil, err
 		}
 		for _, story := range stories {
-			if memory, _, ok := filter.apply(ctx, s, p, story); ok {
+			if memory, _, ok := filter.exit(ctx, s, p, story, surface, s.localHour()); ok {
 				out = append(out, memory)
 			}
 		}
@@ -143,6 +152,14 @@ func (s *Service) Memories(ctx context.Context, p Principal, viewing string) ([]
 // Memory returns one memory of a library with its photos, filtered for p
 // as Memories filters it; a memory p may not see is ErrNotFound.
 func (s *Service) Memory(ctx context.Context, p Principal, libraryID, key string) (MemoryDetail, error) {
+	return s.SurfaceMemory(ctx, p, libraryID, key, SurfaceApp)
+}
+
+// SurfaceMemory returns one memory as a surface may show it now.
+func (s *Service) SurfaceMemory(ctx context.Context, p Principal, libraryID, key string, surface MemorySurface) (MemoryDetail, error) {
+	if !surface.valid() {
+		return MemoryDetail{}, ErrInvalidMemorySurface
+	}
 	lib, err := s.memoryLibrary(ctx, s.db, p, libraryID)
 	if err != nil {
 		return MemoryDetail{}, err
@@ -154,11 +171,11 @@ func (s *Service) Memory(ctx context.Context, p Principal, libraryID, key string
 	if len(stories) == 0 {
 		return MemoryDetail{}, ErrNotFound
 	}
-	filter, err := s.memoryFilter(ctx, p, lib)
+	filter, err := s.exitFilter(ctx, p, lib, surface)
 	if err != nil {
 		return MemoryDetail{}, err
 	}
-	memory, assets, ok := filter.apply(ctx, s, p, stories[0])
+	memory, assets, ok := filter.exit(ctx, s, p, stories[0], surface, s.localHour())
 	if !ok {
 		return MemoryDetail{}, ErrNotFound
 	}
@@ -172,6 +189,7 @@ type storedStory struct {
 	picks          []string
 	cover          string
 	candidates     int
+	score          float64
 	// title is the reader's title written from the story's facts, or "";
 	// titlePeople the people it names (memorytitles.go).
 	title       string
@@ -182,9 +200,7 @@ type storedStory struct {
 // only that story, from the last day it was chosen, so that a memory opened
 // from yesterday's notification still opens.
 func (s *Service) lastStories(ctx context.Context, library, key string) ([]storedStory, error) {
-	const columns = `SELECT s.day, s.story_key, s.kind, s.anchor_date, s.picks, s.cover_asset_id, s.candidates,
-IFNULL(t.title, ''), IFNULL(t.people, '[]') FROM stories s LEFT JOIN story_titles t ON t.library_id = s.library_id
-AND t.story_key = s.story_key AND t.facts = s.facts AND t.source = 'model'`
+	columns := storyColumns
 	query := columns + `
 WHERE s.library_id = ? AND s.shown = 1 AND s.day = (SELECT day FROM memory_runs WHERE library_id = ?) ORDER BY s.score DESC, s.story_key`
 	args := []any{library, library}
@@ -193,6 +209,16 @@ WHERE s.library_id = ? AND s.shown = 1 AND s.day = (SELECT day FROM memory_runs 
 WHERE s.library_id = ? AND s.shown = 1 AND s.story_key = ? ORDER BY s.day DESC LIMIT 1`
 		args = []any{library, key}
 	}
+	return s.scanStories(ctx, query, args...)
+}
+
+// storyColumns are what scanStories reads, from stories s and story_titles t.
+const storyColumns = `SELECT s.day, s.story_key, s.kind, s.anchor_date, s.picks, s.cover_asset_id, s.candidates, s.score,
+IFNULL(t.title, ''), IFNULL(t.people, '[]') FROM stories s LEFT JOIN story_titles t ON t.library_id = s.library_id
+AND t.story_key = s.story_key AND t.facts = s.facts AND t.source = 'model'`
+
+// scanStories reads the stored stories a query of storyColumns returns.
+func (s *Service) scanStories(ctx context.Context, query string, args ...any) ([]storedStory, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -203,7 +229,7 @@ WHERE s.library_id = ? AND s.shown = 1 AND s.story_key = ? ORDER BY s.day DESC L
 		var story storedStory
 		var anchor, picks, people string
 		if err := rows.Scan(&story.day, &story.key, &story.kind, &anchor, &picks, &story.cover, &story.candidates,
-			&story.title, &people); err != nil {
+			&story.score, &story.title, &people); err != nil {
 			return nil, err
 		}
 		if json.Unmarshal([]byte(people), &story.titlePeople) != nil {
@@ -223,8 +249,10 @@ WHERE s.library_id = ? AND s.shown = 1 AND s.story_key = ? ORDER BY s.day DESC L
 // memoryFilter is what a read leaves out of a library's stories for p.
 type memoryFilter struct {
 	lib library
-	// peopleOn says whether the library recognises people and pets.
-	peopleOn bool
+	// peopleOn says whether the library recognises people and pets;
+	// publicScreens, read for the public surfaces only, whether its owner
+	// lets its memories go on them.
+	peopleOn, publicScreens bool
 	// hidden is p's decisions by scope and key; less is not read here.
 	hidden map[string]bool
 	// hiddenPeople is the library's hidden people; showingHidden the
@@ -366,9 +394,17 @@ func (f *memoryFilter) apply(ctx context.Context, s *Service, p Principal, story
 	if err != nil {
 		return Memory{}, nil, false
 	}
+	objects := make([]string, len(assets))
+	for i, asset := range assets {
+		objects[i] = asset.objectID
+	}
+	blocked, err := s.blockedForMemories(ctx, objects)
+	if err != nil {
+		return Memory{}, nil, false
+	}
 	kept := assets[:0]
 	for _, asset := range assets {
-		if f.showingHidden[asset.objectID] || f.hidden["asset\x1f"+asset.ID] {
+		if f.showingHidden[asset.objectID] || f.hidden["asset\x1f"+asset.ID] || blocked[asset.objectID] {
 			continue
 		}
 		kept = append(kept, asset)

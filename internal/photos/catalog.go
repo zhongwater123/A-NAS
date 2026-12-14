@@ -806,6 +806,29 @@ DROP TABLE story_titles;
 ALTER TABLE memory_runs DROP COLUMN places;
 ALTER TABLE stories DROP COLUMN facts;
 `},
+	// 32: the memories' exits (docs/architecture/photo-memories.md#出口).
+	// A library goes on the public screens (e-ink, the companion) only when
+	// its owner says so; each member may turn the memories' reminder off;
+	// the reminders sent are kept so that their hours and their quota hold.
+	{Up: `
+ALTER TABLE libraries ADD COLUMN public_screens INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE memory_settings (
+    account_id TEXT PRIMARY KEY,
+    reminders INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE memory_reminders (
+    account_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+    story_key TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, day)
+);
+`, Down: `
+DROP TABLE memory_reminders;
+DROP TABLE memory_settings;
+ALTER TABLE libraries DROP COLUMN public_screens;
+`},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had

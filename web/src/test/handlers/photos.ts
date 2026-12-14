@@ -108,6 +108,10 @@ export interface PhotosOptions {
   people?: () => PhotoPerson[];
   // Today's memories; none unless given.
   memories?: () => PhotoMemory[];
+  // A year's memories; none unless given.
+  yearMemories?: (year: number) => PhotoMemory[];
+  // Today's memories reminder; none unless given.
+  reminder?: () => PhotoMemory | null;
   family?: () => FamilyOverview;
 }
 
@@ -124,12 +128,15 @@ const outsideFamily: FamilyOverview = {
 // photosHandlers answers what the photos window reads. By default the caller
 // has an empty library of their own and the shared one, local AI is idle with
 // nothing to group, and the caller is outside 家庭中心. A photo's details are
-// what its timeline or trash holds; any other photo is not found.
+// what its timeline or trash holds; any other photo is not found. The
+// member gets the memories' reminder, though there is none unless given.
 export function photosHandlers(options: PhotosOptions = {}) {
   const libraries = options.libraries ?? (() => [sharedLibrary, privateLibrary]);
   const timeline = (libraryId: string) => options.timelines?.[libraryId]?.() ?? [];
   const held = () =>
     [...Object.values(options.timelines ?? {}), ...Object.values(options.trash ?? {})].flatMap((photos) => photos());
+  // The member gets the memories' reminder until they turn it off.
+  let reminders = true;
   return [
     http.get("/api/v1/photos/libraries", ({ response }) => response(200).json({ items: libraries() })),
     http.get("/api/v1/family", ({ response }) => response(200).json(options.family?.() ?? outsideFamily)),
@@ -143,6 +150,17 @@ export function photosHandlers(options: PhotosOptions = {}) {
     http.get("/api/v1/photos/memories", ({ query, response }) =>
       response(200).json({ items: query.get("viewing") ? [] : (options.memories?.() ?? []) }),
     ),
+    http.get("/api/v1/photos/memories/years/{year}", ({ params, response }) =>
+      response(200).json({ items: options.yearMemories?.(Number(params.year)) ?? [] }),
+    ),
+    http.get("/api/v1/photos/memories/reminder", ({ response }) =>
+      response(200).json({ memory: options.reminder?.() ?? null }),
+    ),
+    http.get("/api/v1/photos/memory-settings", ({ response }) => response(200).json({ reminders })),
+    http.put("/api/v1/photos/memory-settings", async ({ request, response }) => {
+      reminders = (await request.json()).reminders;
+      return response(200).json({ reminders });
+    }),
     http.get("/api/v1/photos/people", ({ query, response }) => {
       const people = options.people?.() ?? [];
       return response(200).json({ items: query.get("hidden") ? people : people.filter((person) => !person.hidden) });

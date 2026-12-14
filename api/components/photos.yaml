@@ -4,6 +4,7 @@ parameters:
   PhotoAssetID: { name: assetId, in: path, required: true, schema: { type: string } }
   PhotoAlbumID: { name: albumId, in: path, required: true, schema: { type: string } }
   PhotoPersonID: { name: personId, in: path, required: true, schema: { type: string } }
+  PhotoMemorySurface: { name: surface, in: query, description: "Where the memories are shown: app (the default) or companion (the public screen on the desktop, only libraries their owner put on the public screens, with every member's decisions, no person memories and no faces in the morning).", schema: { type: string, enum: [app, companion] } }
   PhotoStoryKey: { name: storyKey, in: path, required: true, description: "A memory's key, URL-encoded; it stays the same when the memory is chosen again.", schema: { type: string } }
   PhotoMemoryPreferenceID: { name: preferenceId, in: path, required: true, schema: { type: string } }
   PhotoOccurrenceID: { name: occurrenceId, in: path, required: true, schema: { type: string } }
@@ -24,6 +25,7 @@ schemas:
       people: { type: boolean, description: Whether the library recognises people and pets. }
       texts: { type: boolean, description: "Whether the library reads the text in photos: documents, receipts, cards, screenshots." }
       memories: { type: boolean, description: "Whether the library makes memories: each morning's stories of its photos." }
+      publicScreens: { type: boolean, description: "Whether the library's memories may go on the public screens (e-ink screens, the desktop companion); off until its owner turns it on." }
       canSetPeople: { type: boolean, description: "Whether the caller may turn people and pets, reading text and memories on or off: the owner of a private library, an administrator for the shared library." }
       viewing:
         description: Present when the caller sees this member library only through Administrative Viewing Mode; access is read-only.
@@ -202,6 +204,12 @@ schemas:
       why: { type: string, description: "One line on why it is shown today." }
       coverId: { type: string, description: "One of its photos." }
       photos: { type: integer, minimum: 1, description: "Its photos the caller sees." }
+  PhotoMemorySettings:
+    type: object
+    additionalProperties: false
+    required: [reminders]
+    properties:
+      reminders: { type: boolean, description: "Whether the caller gets the memories' reminder; on until turned off." }
   PhotoMemories:
     type: object
     additionalProperties: false

@@ -6,6 +6,7 @@ import type {
   PhotoAsset,
   PhotoFileKey,
   PhotoLabelCounts,
+  PhotoMemory,
   PhotoSearchResults,
   PhotoTagCounts,
   PhotoTimelineMonths,
@@ -174,6 +175,18 @@ export const saveMemoryAsAlbum = (libraryId: string, storyKey: string, name = ""
   );
 export const deleteMemoryPreference = (preferenceId: string) =>
   call(client.DELETE("/api/v1/photos/memory-preferences/{preferenceId}", { params: { path: { preferenceId } } }));
+// The memories' exits (docs/architecture/photo-memories.md#出口): today's
+// reminder for the member, or none; the memories a year showed; and the
+// member's own settings, whether they get the reminder.
+// What another window asks 相册 to show: a photo, or a memory to play.
+export type PhotosIntent = { assetId: string } | { memory: PhotoMemory };
+export const getMemoryReminder = async (signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/photos/memories/reminder", { signal }))).memory;
+export const listYearMemories = async (year: number) =>
+  (await call(client.GET("/api/v1/photos/memories/years/{year}", { params: { path: { year } } }))).items;
+export const getMemorySettings = () => call(client.GET("/api/v1/photos/memory-settings"));
+export const setMemoryReminders = (reminders: boolean) =>
+  call(client.PUT("/api/v1/photos/memory-settings", { body: { reminders } }));
 export const listPersonPhotos = (personId: string, cursor = "", limit = 120) =>
   call(
     client.GET("/api/v1/photos/people/{personId}/assets", {
@@ -192,6 +205,10 @@ export const setLibraryTexts = (libraryId: string, texts: boolean) =>
 // memories made there and keeps what members decided.
 export const setLibraryMemories = (libraryId: string, memories: boolean) =>
   call(client.PATCH("/api/v1/photos/libraries/{libraryId}", { ...library(libraryId), body: { memories } }));
+// setLibraryPublicScreens lets a library's memories go on the public screens
+// (e-ink screens, the desktop companion), or takes them off.
+export const setLibraryPublicScreens = (libraryId: string, publicScreens: boolean) =>
+  call(client.PATCH("/api/v1/photos/libraries/{libraryId}", { ...library(libraryId), body: { publicScreens } }));
 // The text local AI read from a photo, its document's fields, and the changes
 // members made to them (docs/architecture/photo-ocr.md).
 export const getPhotoText = (assetId: string) =>

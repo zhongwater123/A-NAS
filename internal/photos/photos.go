@@ -103,10 +103,13 @@ type Library struct {
 	// People says whether the library recognises people and pets, Texts
 	// whether it reads the text in photos, Memories whether it makes
 	// memories, and CanSetPeople whether the caller may turn them on or off.
-	People       bool `json:"people"`
-	Texts        bool `json:"texts"`
-	Memories     bool `json:"memories"`
-	CanSetPeople bool `json:"canSetPeople"`
+	People   bool `json:"people"`
+	Texts    bool `json:"texts"`
+	Memories bool `json:"memories"`
+	// PublicScreens says whether the library's memories may go on the
+	// public screens: the e-ink screens and the desktop companion.
+	PublicScreens bool `json:"publicScreens"`
+	CanSetPeople  bool `json:"canSetPeople"`
 }
 
 type LibraryViewing struct {

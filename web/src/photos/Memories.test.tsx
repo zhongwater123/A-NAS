@@ -10,6 +10,7 @@ import { asset, privateLibrary } from "../test/handlers/photos";
 import { http, server } from "../test/server";
 import { useToasts } from "../ui/feedback";
 import { MemoriesRow, MemoryShow } from "./Memories";
+import { MemoryNotice } from "./MemoryNotice";
 
 const alice = session({ id: "user:alice", username: "alice", role: "member" }, { csrfToken: "csrf-photo" });
 const today: PhotoMemory = {
@@ -183,5 +184,81 @@ describe("memories", () => {
 
     await user.click(within(await openMenu(user)).getByRole("menuitem", { name: "存成相册" }));
     expect(await screen.findByText("已存成相册“3 年前的今天”")).toBeTruthy();
+  });
+
+  it("turns to a year's memories and back, a year at a time", async () => {
+    const user = userEvent.setup();
+    serve();
+    const thisYear = new Date().getFullYear();
+    const asked: number[] = [];
+    const trip: PhotoMemory = {
+      ...today,
+      key: "trip:2024-05-10",
+      kind: "trip",
+      title: "湖景三日",
+      day: `${thisYear}-05-11`,
+    };
+    server.use(
+      http.get("/api/v1/photos/memories/years/{year}", ({ params, response }) => {
+        asked.push(Number(params.year));
+        return response(200).json({ items: Number(params.year) === thisYear ? [trip, today] : [] });
+      }),
+    );
+    render(<Home />);
+    const row = await screen.findByRole("region", { name: "回忆" });
+    await user.click(within(row).getByRole("button", { name: `回顾 ${thisYear} 年` }));
+    expect(await within(row).findByRole("button", { name: "播放回忆 湖景三日" })).toBeTruthy();
+    expect(within(row).getByRole("heading", { name: `${thisYear} 年的回忆` })).toBeTruthy();
+    expect((within(row).getByRole("button", { name: "后一年" }) as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(within(row).getByRole("button", { name: "前一年" }));
+    expect(await within(row).findByText("这一年还没有回忆")).toBeTruthy();
+    expect(asked).toEqual([thisYear, thisYear - 1]);
+
+    await user.click(within(row).getByRole("button", { name: "回到今天" }));
+    expect(within(row).getByRole("heading", { name: "回忆" })).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: "播放回忆 湖景三日" })).toBeNull();
+  });
+
+  it("turns the member's reminder off from the slideshow, and back on from the toast", async () => {
+    const user = userEvent.setup();
+    serve();
+    const set: boolean[] = [];
+    server.use(
+      http.put("/api/v1/photos/memory-settings", async ({ request, response }) => {
+        const { reminders } = await request.json();
+        set.push(reminders);
+        return response(200).json({ reminders });
+      }),
+    );
+    render(<Home />);
+    await user.click(await screen.findByRole("button", { name: "播放回忆 3 年前的今天" }));
+    await screen.findByRole("dialog", { name: "幻灯片" });
+    await user.click(within(await openMenu(user)).getByRole("menuitem", { name: "不要回忆提醒" }));
+    expect(await screen.findByText("以后不再在桌面提醒回忆，可以在本地 AI 设置里重新打开")).toBeTruthy();
+    expect(set).toEqual([false]);
+    await user.click(screen.getByRole("button", { name: "撤销" }));
+    await waitFor(() => expect(set).toEqual([false, true]));
+  });
+});
+
+describe("the memories reminder", () => {
+  beforeEach(() => localStorage.removeItem("memory-reminders-seen"));
+
+  it("shows today's reminder on the desktop and opens the memory, once per memory and day", async () => {
+    const user = userEvent.setup();
+    server.use(http.get("/api/v1/photos/memories/reminder", ({ response }) => response(200).json({ memory: today })));
+    const opened: PhotoMemory[] = [];
+    const { unmount } = render(<MemoryNotice onOpen={(memory) => opened.push(memory)} />);
+    const notice = await screen.findByRole("status", { name: "回忆提醒" });
+    expect(within(notice).getByText("3 年前的今天")).toBeTruthy();
+    await user.click(within(notice).getByRole("button", { name: /去看看/ }));
+    expect(opened).toEqual([today]);
+    expect(screen.queryByRole("status", { name: "回忆提醒" })).toBeNull();
+    unmount();
+
+    // Opened once, it does not show again on this device that day.
+    render(<MemoryNotice onOpen={() => undefined} />);
+    await waitFor(() => expect(screen.queryByRole("status", { name: "回忆提醒" })).toBeNull());
   });
 });

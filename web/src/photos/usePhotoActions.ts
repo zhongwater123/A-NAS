@@ -26,6 +26,7 @@ import {
   restorePhoto,
   setLibraryMemories,
   setLibraryPeople,
+  setLibraryPublicScreens,
   setLibraryTexts,
   trashPhoto,
   updatePerson,
@@ -253,8 +254,21 @@ export function usePhotoActions({
   const setAISwitch = async (library: PhotoLibrary, which: AISwitch, on: boolean) => {
     const name = libraryName(caller, library);
     const people = which === "people";
-    const label = { people: "人物与宠物", texts: "照片中的文字", memories: "回忆" }[which];
-    if (
+    const label = { people: "人物与宠物", texts: "照片中的文字", memories: "回忆", publicScreens: "回忆上公共屏" }[
+      which
+    ];
+    if (which === "publicScreens") {
+      if (
+        on &&
+        !(await dialogs.confirm({
+          title: `让${name}的回忆上公共屏？`,
+          message:
+            "这个图库的回忆会出现在水墨屏和桌宠上，进屋的人都看得到。人物回忆不上屏，早上不放有人脸的照片；任何一位成员隐藏的回忆、去掉的照片都不会上屏。",
+          confirm: "上公共屏",
+        }))
+      )
+        return;
+    } else if (
       !on &&
       !(await dialogs.confirm(
         which === "memories"
@@ -284,7 +298,12 @@ export function usePhotoActions({
     )
       return;
     try {
-      const set = { people: setLibraryPeople, texts: setLibraryTexts, memories: setLibraryMemories }[which];
+      const set = {
+        people: setLibraryPeople,
+        texts: setLibraryTexts,
+        memories: setLibraryMemories,
+        publicScreens: setLibraryPublicScreens,
+      }[which];
       const changed = await set(library.id, on);
       setLibraries((items) =>
         items?.map((item) =>
@@ -294,6 +313,7 @@ export function usePhotoActions({
                 people: changed.people,
                 texts: changed.texts,
                 memories: changed.memories,
+                publicScreens: changed.publicScreens,
                 canSetPeople: changed.canSetPeople,
               }
             : item,
@@ -302,10 +322,14 @@ export function usePhotoActions({
       setRefreshKey((key) => key + 1);
       toast({
         text: !on
-          ? `已关闭${name}的${label}`
-          : which === "memories"
-            ? `已开启${name}的回忆，第二天早上开始挑`
-            : `已开启${name}的${label}，本地 AI 会在空闲时${people ? "重新识别" : "读取"}`,
+          ? which === "publicScreens"
+            ? `${name}的回忆不再上公共屏`
+            : `已关闭${name}的${label}`
+          : which === "publicScreens"
+            ? `${name}的回忆可以上公共屏了`
+            : which === "memories"
+              ? `已开启${name}的回忆，第二天早上开始挑`
+              : `已开启${name}的${label}，本地 AI 会在空闲时${people ? "重新识别" : "读取"}`,
       });
     } catch (caught) {
       reportError(messageOf(caught));

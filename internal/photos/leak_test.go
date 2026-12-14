@@ -55,6 +55,14 @@ func TestAnotherMembersPrivateLibraryIsIndistinguishableFromNothing(t *testing.T
 			_, err := service.Memory(ctx, namedBob, l, "on_this_day:10-08:2024")
 			return err
 		},
+		"memory for a film": func(l, _, _ string) error {
+			_, err := service.SurfaceMemory(ctx, namedBob, l, "on_this_day:10-08:2024", photos.SurfaceVideo)
+			return err
+		},
+		"memory on the companion": func(l, _, _ string) error {
+			_, err := service.SurfaceMemory(ctx, namedBob, l, "on_this_day:10-08:2024", photos.SurfaceCompanion)
+			return err
+		},
 		"memory action": func(l, _, _ string) error {
 			_, err := service.RecordMemoryAction(ctx, namedBob, l, "on_this_day:10-08:2024", photos.MemoryAction{Kind: "hide"})
 			return err

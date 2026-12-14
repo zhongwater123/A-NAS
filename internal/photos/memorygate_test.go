@@ -23,6 +23,12 @@ import (
 // the trash, a photo is taken out of the memories, a memory is
 // hidden, a photo is found sensitive. Not one read may show what the
 // controls leave out, and the year must show memories at all.
+//
+// Every day goes through all six surfaces (memoryexit.go): the app; the
+// reminder, whose hours and quota hold too; the public screens (e-ink and
+// the companion), which take only the shared library its administrator put
+// on them, keep to every member's decisions and show no face in the
+// morning; a film; and at the year's end, the year's memories.
 
 // numberedJPEG is a small JPEG distinct for each n.
 func numberedJPEG(t *testing.T, n int) []byte {
@@ -76,6 +82,22 @@ func TestThePrivacyGateHoldsForAYear(t *testing.T) {
 
 	gateBursts(t, service, namedAlice, alicePrivate.ID, []int{2023, 2024, 2025}, 8, 0)
 	ours := gateBursts(t, service, namedBob, shared.ID, []int{2023, 2024, 2025}, 20, 1000)
+	// A face in every third shared photo, of someone nobody hid.
+	faces := map[string]bool{}
+	for i, a := range ours.assets {
+		if i%3 == 1 {
+			if err := service.AddPersonFace(ctx, a.ID, "person:in-the-room", false); err != nil {
+				t.Fatal(err)
+			}
+			faces[a.ID] = true
+		}
+	}
+	admin := namedBob
+	admin.Admin = true
+	on := true
+	if _, err := service.SetSwitches(ctx, admin, shared.ID, photos.LibrarySwitches{PublicScreens: &on}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Left out for good: screenshots, PNGs and a sensitive photo in the middle of bursts.
 	never := map[string]string{}
@@ -110,6 +132,8 @@ func TestThePrivacyGateHoldsForAYear(t *testing.T) {
 
 	shownDays, reads := 0, 0
 	kinds := map[string]int{}
+	surfaces := map[photos.MemorySurface]int{}
+	reminded := map[string][]int{}
 	var violations []string
 	violate := func(day int, who, what string) {
 		if len(violations) < 20 {
@@ -222,6 +246,111 @@ func TestThePrivacyGateHoldsForAYear(t *testing.T) {
 		if any {
 			shownDays++
 		}
+
+		// The other surfaces, for both members, in the morning and later on.
+		for _, p := range []photos.Principal{namedAlice, namedBob} {
+			for _, hour := range []int{5, 15, 20} {
+				clock.Set(start.AddDate(0, 0, day).Add(time.Duration(hour-5) * time.Hour))
+				for _, surface := range []photos.MemorySurface{photos.SurfaceEink, photos.SurfaceCompanion, photos.SurfaceVideo} {
+					listed, err := service.SurfaceMemories(ctx, p, "", surface)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, m := range listed {
+						detail, err := service.SurfaceMemory(ctx, p, m.LibraryID, m.Key, surface)
+						if err != nil {
+							violate(day, p.Username, fmt.Sprintf("%s lists %s, which does not open", surface, m.Key))
+							continue
+						}
+						surfaces[surface]++
+						public := surface == photos.SurfaceEink || surface == photos.SurfaceCompanion
+						if public && m.LibraryID != shared.ID {
+							violate(day, p.Username, fmt.Sprintf("%s shows %s of a library not on the public screens", surface, m.Key))
+						}
+						if surface == photos.SurfaceVideo && len(detail.Assets) < photos.VideoMinPhotos {
+							violate(day, p.Username, fmt.Sprintf("a film of %d photos", len(detail.Assets)))
+						}
+						for _, who := range []string{namedAlice.UserID, namedBob.UserID} {
+							if (public || who == p.UserID) && hiddenStories[who][m.Key] {
+								violate(day, p.Username, fmt.Sprintf("%s shows %s, which %s hid", surface, m.Key, who))
+							}
+						}
+						for _, a := range detail.Assets {
+							bad := ""
+							switch {
+							case a.LibraryID != m.LibraryID:
+								bad = "a photo of another library"
+							case never[a.ID] != "":
+								bad = never[a.ID]
+							case hiddenObjects[a.ID]:
+								bad = "the hidden person"
+							case trashed[a.ID] || a.Trash != nil:
+								bad = "a photo in the trash"
+							case removed[p.UserID][a.ID] || public && (removed[namedAlice.UserID][a.ID] || removed[namedBob.UserID][a.ID]):
+								bad = "a photo taken out of the memories"
+							case public && hour >= photos.MorningFrom && hour < photos.MorningUntil && faces[a.ID]:
+								bad = "a face in the morning"
+							}
+							if bad != "" {
+								violate(day, p.Username, fmt.Sprintf("%s at %02d:00: %s in %s", surface, hour, bad, m.Key))
+							}
+						}
+					}
+				}
+				reminder, err := service.MemoryReminder(ctx, p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if reminder == nil {
+					continue
+				}
+				surfaces[photos.SurfacePush]++
+				if hour < photos.PushFrom || hour >= photos.PushUntil {
+					violate(day, p.Username, fmt.Sprintf("a reminder at %02d:00", hour))
+				}
+				if hiddenStories[p.UserID][reminder.Key] || reminder.Kind == "person" {
+					violate(day, p.Username, "a reminder of "+reminder.Key)
+				}
+				if days := reminded[p.UserID]; len(days) == 0 || days[len(days)-1] != day {
+					reminded[p.UserID] = append(days, day)
+				}
+			}
+			days := reminded[p.UserID]
+			for i := range days {
+				if i > 0 && days[i]-days[i-1] < photos.PushGapDays {
+					violate(day, p.Username, fmt.Sprintf("reminders on days %d and %d", days[i-1], days[i]))
+				}
+				if i >= photos.PushPerWeek && days[i]-days[i-photos.PushPerWeek] < 7 {
+					violate(day, p.Username, fmt.Sprintf("%d reminders in a week to day %d", photos.PushPerWeek+1, days[i]))
+				}
+			}
+		}
+		clock.Set(start.AddDate(0, 0, day))
+	}
+
+	// The year's memories, as the controls stand at its end.
+	clock.Set(start.AddDate(1, 0, 0))
+	for _, p := range []photos.Principal{namedAlice, namedBob} {
+		year, err := service.YearMemories(ctx, p, 2026)
+		if err != nil {
+			t.Fatal(err)
+		}
+		surfaces[photos.SurfaceRecap] += len(year)
+		for _, m := range year {
+			if hiddenStories[p.UserID][m.Key] {
+				violate(365, p.Username, "the year shows the hidden memory "+m.Key)
+			}
+			detail, err := service.Memory(ctx, p, m.LibraryID, m.Key)
+			if err != nil {
+				violate(365, p.Username, "the year lists "+m.Key+", which does not open")
+				continue
+			}
+			for _, a := range detail.Assets {
+				if hiddenObjects[a.ID] || trashed[a.ID] || removed[p.UserID][a.ID] || never[a.ID] != "" {
+					violate(365, p.Username, "the year shows a controlled photo in "+m.Key)
+				}
+			}
+		}
 	}
 	if len(hiddenObjects) == 0 || len(trashed) == 0 || len(removed[namedAlice.UserID]) == 0 || len(hiddenStories[namedBob.UserID]) == 0 {
 		t.Errorf("a control never took hold: hidden person %v, trash %v, removed %v, hidden stories %v",
@@ -233,7 +362,13 @@ func TestThePrivacyGateHoldsForAYear(t *testing.T) {
 	if shownDays < 30 || kinds["on_this_day"] == 0 || kinds["event"] == 0 {
 		t.Errorf("the year showed memories on %d days (%v); too few to check anything", shownDays, kinds)
 	}
-	t.Logf("%d days with memories, %d memories read, by kind %v", shownDays, reads, kinds)
+	for _, surface := range photos.MemorySurfaces {
+		if surface != photos.SurfaceApp && surfaces[surface] == 0 {
+			t.Errorf("nothing reached %s all year; too little to check", surface)
+		}
+	}
+	t.Logf("%d days with memories, %d memories read, by kind %v, by surface %v, reminders %v", shownDays, reads, kinds,
+		surfaces, reminded)
 }
 
 // shownPhoto is the at-th photo of the first memory alice or bob is shown now.

@@ -1454,7 +1454,54 @@
 .ph-tag-groups .ph-cards {
   padding-top: 12px;
 }
-/* Memories: today's few stories, wide covers with the title over them. */
+/* Memories: today's few stories, wide covers with the title over them.
+   回顾 turns the row to a year's, a year at a time. */
+.ph-memory-year {
+  margin-left: auto;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  color: var(--ph-accent-ink);
+  background: transparent;
+  font-weight: 600;
+}
+.ph-memory-year:hover {
+  background: var(--ph-accent-soft);
+}
+.ph-memory-year-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.ph-memory-year-nav > button:not(.ph-memory-year) {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--ph-muted);
+  background: transparent;
+}
+.ph-memory-year-nav > button:not(.ph-memory-year):hover:not(:disabled) {
+  color: var(--ph-accent-ink);
+  background: var(--ph-accent-soft);
+}
+.ph-memory-year-nav > button:disabled {
+  opacity: 0.35;
+}
+.ph-memory-year-nav svg {
+  width: 16px;
+  height: 16px;
+}
+.ph-memory-year-nav .ph-memory-year {
+  margin-left: 6px;
+}
+.ph-memory-year-empty {
+  margin: 14px 0 0;
+  color: var(--ph-muted);
+}
 .ph-memory-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));

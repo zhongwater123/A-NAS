@@ -107,16 +107,22 @@
     summary: List today's memories of the caller's private and the shared library, filtered for the caller; none while viewing another member's library
     parameters:
       - { name: viewing, in: query, description: "A member's private library the caller is viewing through Administrative Viewing Mode: the list is then empty.", schema: { type: string } }
+      - { $ref: "../components/photos.yaml#/parameters/PhotoMemorySurface" }
     responses:
       "200": { description: Memories, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoMemories" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { description: The photo library is not available on this device (photos_unavailable), content: { application/json: { schema: { $ref: "../components/common.yaml#/schemas/ErrorResponse" } } } }
 /api/v1/photos/libraries/{libraryId}/memories/{storyKey}:
   get:
     operationId: getPhotoMemory
     summary: One memory with its photos in capture order, filtered for the caller as the list is
-    parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }, { $ref: "../components/photos.yaml#/parameters/PhotoStoryKey" }]
+    parameters:
+      - { $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }
+      - { $ref: "../components/photos.yaml#/parameters/PhotoStoryKey" }
+      - { name: surface, in: query, description: "Where it is shown: app (the default), companion, or video (a short film, which needs at least six photos).", schema: { type: string, enum: [app, companion, video] } }
     responses:
       "200": { description: The memory, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoMemoryDetail" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions:
   post:
@@ -168,6 +174,56 @@
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/photos/memories/reminder:
+  get:
+    operationId: getPhotoMemoryReminder
+    summary: "Today's memories reminder for the caller, or none: the best of today's memories the caller may be reminded of, between 09:00 and 21:00 local time, at most twice in any seven days and three days apart, never of a person, and none when the caller turned reminders off. The first call of the day that finds one records it; later calls return the same one"
+    responses:
+      "200":
+        description: The reminder
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [memory]
+              properties:
+                memory: { oneOf: [{ $ref: "../components/photos.yaml#/schemas/PhotoMemory" }, { type: "null" }] }
+      "503": { description: The photo library is not available on this device (photos_unavailable), content: { application/json: { schema: { $ref: "../components/common.yaml#/schemas/ErrorResponse" } } } }
+/api/v1/photos/memories/years/{year}:
+  get:
+    operationId: listPhotoMemoriesOfYear
+    summary: The memories the daily passes showed in a year, each once, in the order they were shown, filtered for the caller as they are now
+    parameters: [{ name: year, in: path, required: true, schema: { type: integer, minimum: 1970, maximum: 9999 } }]
+    responses:
+      "200": { description: Memories, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoMemories" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { description: The photo library is not available on this device (photos_unavailable), content: { application/json: { schema: { $ref: "../components/common.yaml#/schemas/ErrorResponse" } } } }
+/api/v1/photos/memory-settings:
+  get:
+    operationId: getPhotoMemorySettings
+    summary: The caller's own settings of the memories
+    responses:
+      "200": { description: The settings, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoMemorySettings" } } } }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+  put:
+    operationId: setPhotoMemorySettings
+    summary: Change the caller's own settings of the memories
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [reminders]
+            properties:
+              reminders: { type: boolean }
+    responses:
+      "200": { description: The settings, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoMemorySettings" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/memory-preferences/{preferenceId}:
   delete:
     operationId: deletePhotoMemoryPreference
@@ -279,7 +335,7 @@
 /api/v1/photos/libraries/{libraryId}:
   patch:
     operationId: changePhotoLibrary
-    summary: Turn a library's people and pets, its reading of the text in photos, or its memories on or off; the owner of a private library and an administrator for the shared library may. People off clears the faces, pets and automatic people found there and keeps names and what members decided; texts off clears the text read from photos no library that reads holds and keeps what members corrected; memories off deletes the memories made there and keeps what members decided; on scans or routes the library again, and memories come with the next morning's pass
+    summary: Turn a library's people and pets, its reading of the text in photos, its memories, or its memories on the public screens (e-ink screens, the desktop companion) on or off; the owner of a private library and an administrator for the shared library may. People off clears the faces, pets and automatic people found there and keeps names and what members decided; texts off clears the text read from photos no library that reads holds and keeps what members corrected; memories off deletes the memories made there and keeps what members decided; on scans or routes the library again, and memories come with the next morning's pass
     parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true
@@ -293,6 +349,7 @@
               people: { type: boolean }
               texts: { type: boolean }
               memories: { type: boolean }
+              publicScreens: { type: boolean }
     responses:
       "200": { description: The library, content: { application/json: { schema: { $ref: "../components/photos.yaml#/schemas/PhotoLibrary" } } } }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }

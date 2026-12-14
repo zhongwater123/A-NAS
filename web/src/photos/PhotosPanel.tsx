@@ -1,15 +1,16 @@
 import { CircleAlert, RefreshCw } from "lucide-react";
-import { type FormEvent, useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { useBabies } from "../family/useBabies";
 import { useDialogs, useToasts } from "../ui/feedback";
 import { usePhoneLayout } from "../ui/usePhoneLayout";
 import { useStoredState } from "../ui/useStoredState";
 import { ActionDialogs } from "./ActionDialogs";
-import type { PhotoAsset, PhotoLibrary } from "./api";
+import type { PhotoAsset, PhotoLibrary, PhotoMemory, PhotosIntent } from "./api";
 import { Empty } from "./Collections";
 import type { GridProps } from "./grid";
 import { clampRowHeight, defaultRowHeight } from "./layout";
+import { MemoryShow } from "./Memories";
 import { libraryOf, ownLibrary, placeLibrary, placeViewing } from "./model";
 import type { ScrollerHandle } from "./PhotoScroller";
 import { PlaceView } from "./PlaceView";
@@ -36,9 +37,9 @@ interface Props {
   userId: string;
   userName: string;
   isAdmin: boolean;
-  /** A photo to show on its own, asked for by another window; onIntentHandled hands it back once shown. */
-  intent?: { assetId: string };
-  onIntentHandled?(handled: { assetId: string }): void;
+  /** A photo to show on its own or a memory to play, asked for by another window; onIntentHandled hands it back once shown. */
+  intent?: PhotosIntent;
+  onIntentHandled?(handled: PhotosIntent): void;
   /** Opens a baby's channel in 家庭中心 that photos joined. */
   onOpenFamily?(babyId: string): void;
 }
@@ -194,7 +195,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
     focusedActions,
     closeViewer,
   } = useViewer({
-    intent,
+    intent: intent && "assetId" in intent ? intent : undefined,
     onIntentHandled,
     viewAssets,
     place,
@@ -207,6 +208,19 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
     setRefreshKey,
     root,
   });
+
+  // A memory another window asks to play, such as the desktop's reminder: it
+  // plays over the window wherever the window is.
+  const [playing, setPlaying] = useState<PhotoMemory>();
+  const [seenIntent, setSeenIntent] = useState<PhotosIntent>();
+  if (intent !== seenIntent) {
+    setSeenIntent(intent);
+    if (intent && "memory" in intent) setPlaying(intent.memory);
+  }
+  const memoryIntentHandled = useEffectEvent((handled: PhotosIntent) => onIntentHandled?.(handled));
+  useEffect(() => {
+    if (intent && "memory" in intent) memoryIntentHandled(intent);
+  }, [intent]);
 
   // ---- Grid wiring ----
   const zoomBy = useCallback(
@@ -437,6 +451,14 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           imageDragOver={imageDragOver}
           pickSearchImage={pickSearchImage}
         />
+        {playing && (
+          <MemoryShow
+            memory={playing}
+            onClose={() => setPlaying(undefined)}
+            onChanged={() => setRefreshKey((value) => value + 1)}
+            toast={toast}
+          />
+        )}
         {toastElement}
         <UploadTray
           items={uploads.items}

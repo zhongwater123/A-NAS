@@ -1,0 +1,7 @@
+/* 相册回忆的桌面提醒 (ui/DeskNotice), in the desktop's stack of notices under
+   the status bar, in the photos' tone. Kept apart from photos.module.css,
+   which the desktop need not load for it. */
+.ph-memory-notice {
+  --desk-notice-mark: var(--color-accent);
+  --desk-notice-link: var(--color-accent);
+}

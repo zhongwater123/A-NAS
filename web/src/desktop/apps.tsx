@@ -7,6 +7,7 @@ import { DockerGlyph } from "../docker/DockerGlyph";
 import { appProject } from "../docker/model";
 import { type AppGlyph, MediaCenterGlyph } from "../media/MediaCenterGlyph";
 import { displayName } from "../people/people";
+import type { PhotosIntent } from "../photos/api";
 import { PhotosGlyph } from "../photos/PhotosGlyph";
 import type { ScoringAccess } from "../scoring/status";
 import type { SettingsSection } from "../settings/SettingsPanel";
@@ -53,8 +54,9 @@ const WorkspacePanel = lazyCode(() => import("../workspace/WorkspacePanel").then
 export interface WindowIntentPayloads {
   // A folder the transfer center, the trash or the backup center asks the file manager to show.
   files: TransferLocation;
-  // A photo another window names, such as one the assistant found.
-  photos: { assetId: string };
+  // A photo another window names, such as one the assistant found, or a
+  // memory to play, as the desktop's memories reminder asks.
+  photos: PhotosIntent;
   // A baby's channel that photos from 相册 joined.
   family: { babyId: string };
   // A to-do the desktop's reminder points at.

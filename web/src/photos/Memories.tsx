@@ -1,4 +1,14 @@
-import { Ellipsis, EyeOff, FolderPlus, Heart, ImageMinus, ThumbsDown } from "lucide-react";
+import {
+  BellOff,
+  ChevronLeft,
+  ChevronRight,
+  Ellipsis,
+  EyeOff,
+  FolderPlus,
+  Heart,
+  ImageMinus,
+  ThumbsDown,
+} from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 
 import { type Toast, useToasts } from "../ui/feedback";
@@ -7,11 +17,13 @@ import {
   deleteMemoryPreference,
   getMemory,
   listMemories,
+  listYearMemories,
   type MemoryActionKind,
   type PhotoAsset,
   type PhotoMemory,
   recordMemoryAction,
   saveMemoryAsAlbum,
+  setMemoryReminders,
   thumbnailURL,
 } from "./api";
 import { messageOf } from "./model";
@@ -21,6 +33,8 @@ import { Slideshow } from "./Slideshow";
 // Memories (docs/architecture/photo-memories.md#界面): today's few stories
 // of the caller's libraries, at the top of AI 聚合. Each card is a cover, a
 // title and why it is today's; a day without memories shows no row at all.
+// 回顾 turns the row to a year's memories (#出口, the year review): those
+// the mornings of that year showed, as they are now, a year at a time.
 
 // Shown is recorded once per memory and day while the page stays open, not
 // each time AI 聚合 is drawn again.
@@ -41,7 +55,31 @@ export function MemoriesRow({
   onError: (message: string) => void;
 }) {
   const [memories, setMemories] = useState<PhotoMemory[]>([]);
+  const [year, setYear] = useState<number>();
+  const [yearMemories, setYearMemories] = useState<PhotoMemory[]>();
+  // A year asked for shows nothing until its memories come.
+  const [askedYear, setAskedYear] = useState<number>();
+  if (year !== askedYear) {
+    setAskedYear(year);
+    setYearMemories(undefined);
+  }
+  const thisYear = new Date().getFullYear();
   const reportError = useEffectEvent(onError);
+  useEffect(() => {
+    if (year === undefined) return;
+    let live = true;
+    listYearMemories(year).then(
+      (items) => {
+        if (live) setYearMemories(items);
+      },
+      (caught) => {
+        if (live) reportError(messageOf(caught));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [year, refreshKey]);
   useEffect(() => {
     let live = true;
     listMemories(viewing).then(
@@ -64,14 +102,38 @@ export function MemoriesRow({
       live = false;
     };
   }, [viewing, refreshKey]);
-  if (!memories.length) return null;
+  if (!memories.length && year === undefined) return null;
+  const shown = year === undefined ? memories : (yearMemories ?? []);
   return (
     <section className={`${styles.phBrowse} ${styles.phMemories}`} aria-label="回忆">
       <header>
-        <h3>回忆</h3>
+        {year === undefined ? (
+          <>
+            <h3>回忆</h3>
+            <button type="button" className={styles.phMemoryYear} onClick={() => setYear(thisYear)}>
+              回顾 {thisYear} 年
+            </button>
+          </>
+        ) : (
+          <>
+            <h3>{year} 年的回忆</h3>
+            <span className={styles.phMemoryYearNav}>
+              <button type="button" aria-label="前一年" onClick={() => setYear(year - 1)}>
+                <ChevronLeft />
+              </button>
+              <button type="button" aria-label="后一年" disabled={year >= thisYear} onClick={() => setYear(year + 1)}>
+                <ChevronRight />
+              </button>
+              <button type="button" className={styles.phMemoryYear} onClick={() => setYear(undefined)}>
+                回到今天
+              </button>
+            </span>
+          </>
+        )}
       </header>
+      {year !== undefined && yearMemories?.length === 0 && <p className={styles.phMemoryYearEmpty}>这一年还没有回忆</p>}
       <div className={styles.phMemoryCards}>
-        {memories.map((memory) => (
+        {shown.map((memory) => (
           <button
             type="button"
             key={`${memory.libraryId}:${memory.key}`}
@@ -152,9 +214,22 @@ export function MemoryShow({
         : undefined,
     });
 
-  const act = async (kind: "favorite" | "hide" | "less" | "album" | "remove", shown: PhotoAsset) => {
+  const act = async (kind: "favorite" | "hide" | "less" | "album" | "remove" | "reminders", shown: PhotoAsset) => {
     try {
       switch (kind) {
+        case "reminders":
+          await setMemoryReminders(false);
+          inside.toast({
+            text: "以后不再在桌面提醒回忆，可以在本地 AI 设置里重新打开",
+            action: {
+              label: "撤销",
+              run: () =>
+                void setMemoryReminders(true).catch((caught) =>
+                  inside.toast({ text: messageOf(caught), tone: "error" }),
+                ),
+            },
+          });
+          return;
         case "favorite":
           await record(memory, "favorite");
           inside.toast({ text: "已记下你喜欢这个回忆" });
@@ -234,6 +309,10 @@ export function MemoryShow({
           <MenuItem className={styles.phMemoryMenuItem} onSelect={() => void act("hide", shown)}>
             <EyeOff />
             隐藏这个回忆
+          </MenuItem>
+          <MenuItem className={styles.phMemoryMenuItem} onSelect={() => void act("reminders", shown)}>
+            <BellOff />
+            不要回忆提醒
           </MenuItem>
         </Menu>
       )}

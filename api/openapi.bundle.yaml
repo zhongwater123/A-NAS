@@ -6725,6 +6725,7 @@ paths:
           description: 'A member''s private library the caller is viewing through Administrative Viewing Mode: the list is then empty.'
           schema:
             type: string
+        - $ref: '#/components/parameters/PhotoMemorySurface'
       responses:
         '200':
           description: Memories
@@ -6732,6 +6733,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PhotoMemories'
+        '400':
+          $ref: '#/components/responses/ProductError'
         '503':
           description: The photo library is not available on this device (photos_unavailable)
           content:
@@ -6745,6 +6748,15 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PhotoLibraryID'
         - $ref: '#/components/parameters/PhotoStoryKey'
+        - name: surface
+          in: query
+          description: 'Where it is shown: app (the default), companion, or video (a short film, which needs at least six photos).'
+          schema:
+            type: string
+            enum:
+              - app
+              - companion
+              - video
       responses:
         '200':
           description: The memory
@@ -6752,6 +6764,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PhotoMemoryDetail'
+        '400':
+          $ref: '#/components/responses/ProductError'
         '404':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions:
@@ -6839,6 +6853,99 @@ paths:
         '409':
           $ref: '#/components/responses/ProductError'
         '422':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/photos/memories/reminder:
+    get:
+      operationId: getPhotoMemoryReminder
+      summary: 'Today''s memories reminder for the caller, or none: the best of today''s memories the caller may be reminded of, between 09:00 and 21:00 local time, at most twice in any seven days and three days apart, never of a person, and none when the caller turned reminders off. The first call of the day that finds one records it; later calls return the same one'
+      responses:
+        '200':
+          description: The reminder
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - memory
+                properties:
+                  memory:
+                    oneOf:
+                      - $ref: '#/components/schemas/PhotoMemory'
+                      - type: 'null'
+        '503':
+          description: The photo library is not available on this device (photos_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/photos/memories/years/{year}:
+    get:
+      operationId: listPhotoMemoriesOfYear
+      summary: The memories the daily passes showed in a year, each once, in the order they were shown, filtered for the caller as they are now
+      parameters:
+        - name: year
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1970
+            maximum: 9999
+      responses:
+        '200':
+          description: Memories
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhotoMemories'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          description: The photo library is not available on this device (photos_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/photos/memory-settings:
+    get:
+      operationId: getPhotoMemorySettings
+      summary: The caller's own settings of the memories
+      responses:
+        '200':
+          description: The settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhotoMemorySettings'
+        '403':
+          $ref: '#/components/responses/ProductError'
+    put:
+      operationId: setPhotoMemorySettings
+      summary: Change the caller's own settings of the memories
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - reminders
+              properties:
+                reminders:
+                  type: boolean
+      responses:
+        '200':
+          description: The settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhotoMemorySettings'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '403':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/memory-preferences/{preferenceId}:
     delete:
@@ -7062,7 +7169,7 @@ paths:
   /api/v1/photos/libraries/{libraryId}:
     patch:
       operationId: changePhotoLibrary
-      summary: Turn a library's people and pets, its reading of the text in photos, or its memories on or off; the owner of a private library and an administrator for the shared library may. People off clears the faces, pets and automatic people found there and keeps names and what members decided; texts off clears the text read from photos no library that reads holds and keeps what members corrected; memories off deletes the memories made there and keeps what members decided; on scans or routes the library again, and memories come with the next morning's pass
+      summary: Turn a library's people and pets, its reading of the text in photos, its memories, or its memories on the public screens (e-ink screens, the desktop companion) on or off; the owner of a private library and an administrator for the shared library may. People off clears the faces, pets and automatic people found there and keeps names and what members decided; texts off clears the text read from photos no library that reads holds and keeps what members corrected; memories off deletes the memories made there and keeps what members decided; on scans or routes the library again, and memories come with the next morning's pass
       parameters:
         - $ref: '#/components/parameters/PhotoLibraryID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -7080,6 +7187,8 @@ paths:
                 texts:
                   type: boolean
                 memories:
+                  type: boolean
+                publicScreens:
                   type: boolean
       responses:
         '200':
@@ -11287,6 +11396,15 @@ components:
       schema:
         type: string
         minLength: 1
+    PhotoMemorySurface:
+      name: surface
+      in: query
+      description: 'Where the memories are shown: app (the default) or companion (the public screen on the desktop, only libraries their owner put on the public screens, with every member''s decisions, no person memories and no faces in the morning).'
+      schema:
+        type: string
+        enum:
+          - app
+          - companion
     PhotoStoryKey:
       name: storyKey
       in: path
@@ -16189,6 +16307,9 @@ components:
         memories:
           type: boolean
           description: 'Whether the library makes memories: each morning''s stories of its photos.'
+        publicScreens:
+          type: boolean
+          description: Whether the library's memories may go on the public screens (e-ink screens, the desktop companion); off until its owner turns it on.
         canSetPeople:
           type: boolean
           description: 'Whether the caller may turn people and pets, reading text and memories on or off: the owner of a private library, an administrator for the shared library.'
@@ -20943,3 +21064,12 @@ components:
         createdAt:
           type: string
           format: date-time
+    PhotoMemorySettings:
+      type: object
+      additionalProperties: false
+      required:
+        - reminders
+      properties:
+        reminders:
+          type: boolean
+          description: Whether the caller gets the memories' reminder; on until turned off.

@@ -332,6 +332,42 @@ JOIN assets a ON a.id = c.asset_id WHERE a.library_id = ?`, library)
 	return out, errors.Join(assets.Err(), assets.Close())
 }
 
+// blockedForMemories is which of the content objects the daily pass would
+// leave out now for their signals: S3's documents and S7's sensitive
+// pictures. A signal can arrive after a story was made, so every read
+// checks again.
+func (s *Service) blockedForMemories(ctx context.Context, objects []string) (map[string]bool, error) {
+	blocked := map[string]bool{}
+	if len(objects) == 0 {
+		return blocked, nil
+	}
+	args := []any{s.memories.Version, signalsDerivation}
+	for _, object := range objects {
+		args = append(args, object)
+	}
+	err := s.eachRow(ctx, `SELECT object_id, derivation, model, "values" FROM photo_signals
+WHERE derivation IN (?, ?) AND object_id IN (`+sqlitedb.Placeholders(len(objects))+`)`, args, func(rows *sql.Rows) error {
+		var object, derivation, model, values string
+		if err := rows.Scan(&object, &derivation, &model, &values); err != nil {
+			return err
+		}
+		if derivation == signalsDerivation {
+			var pixels PixelSignals
+			if json.Unmarshal([]byte(values), &pixels) == nil &&
+				slices.ContainsFunc(mapValues(pixels.NSFW), func(v float64) bool { return v >= memories.ClassifierLine }) {
+				blocked[object] = true
+			}
+			return nil
+		}
+		var scores memories.Values
+		if model == s.memories.Model && json.Unmarshal([]byte(values), &scores) == nil && s.memories.Blocked(scores) != "" {
+			blocked[object] = true
+		}
+		return nil
+	})
+	return blocked, err
+}
+
 // memoryVectorLoader reads image vectors a batch at a time, L2-normalised.
 func (s *Service) memoryVectorLoader(ctx context.Context, objectOf map[string]string) memories.VectorLoader {
 	return func(photos []*memories.Photo) error {

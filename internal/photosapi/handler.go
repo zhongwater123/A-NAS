@@ -718,6 +718,8 @@ func describe(err error) (status int, code, message string) {
 	case errors.Is(err, photos.ErrInvalidText):
 		return http.StatusUnprocessableEntity, "validation_failed",
 			"a field holds at most " + strconv.Itoa(photos.MaxCorrectionRunes) + " characters and no control characters"
+	case errors.Is(err, photos.ErrInvalidMemorySurface):
+		return http.StatusBadRequest, "invalid_request", "memories go to the app, the companion or a film here"
 	case errors.Is(err, photos.ErrInvalidMemoryAction):
 		return http.StatusUnprocessableEntity, "validation_failed",
 			"kind is shown, open, finish, hide, less, remove or favorite; remove names one of the memory's photos"
