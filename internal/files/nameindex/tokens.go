@@ -37,7 +37,7 @@ func Stem(folded string, folder bool) string {
 		return folded
 	}
 	for _, r := range folded[dot+1:] {
-		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z') {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'z') {
 			return folded
 		}
 	}

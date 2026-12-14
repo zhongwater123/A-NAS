@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -168,22 +169,8 @@ type pendingName struct {
 }
 
 func indexNameBatch(ctx context.Context, tx *sql.Tx, limit int) (int, error) {
-	rows, err := tx.QueryContext(ctx, `
-SELECT p.entry_id, IFNULL(e.space_id, ''), IFNULL(e.name, ''), IFNULL(e.kind, ''), e.id IS NOT NULL
-FROM entry_names_pending p LEFT JOIN entries e ON e.id = p.entry_id LIMIT ?`, limit)
+	pending, err := pendingNames(ctx, tx, limit)
 	if err != nil {
-		return 0, err
-	}
-	var pending []pendingName
-	for rows.Next() {
-		var p pendingName
-		if err := rows.Scan(&p.entryID, &p.spaceID, &p.name, &p.kind, &p.present); err != nil {
-			_ = rows.Close()
-			return 0, err
-		}
-		pending = append(pending, p)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return 0, err
 	}
 	for _, p := range pending {
@@ -192,6 +179,27 @@ FROM entry_names_pending p LEFT JOIN entries e ON e.id = p.entry_id LIMIT ?`, li
 		}
 	}
 	return len(pending), nil
+}
+
+// pendingNames reads what waits before any of it is written: the rows must
+// be closed before the same transaction changes the tables they read.
+func pendingNames(ctx context.Context, tx *sql.Tx, limit int) ([]pendingName, error) {
+	rows, err := tx.QueryContext(ctx, `
+SELECT p.entry_id, IFNULL(e.space_id, ''), IFNULL(e.name, ''), IFNULL(e.kind, ''), e.id IS NOT NULL
+FROM entry_names_pending p LEFT JOIN entries e ON e.id = p.entry_id LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var pending []pendingName
+	for rows.Next() {
+		var p pendingName
+		if err := rows.Scan(&p.entryID, &p.spaceID, &p.name, &p.kind, &p.present); err != nil {
+			return nil, err
+		}
+		pending = append(pending, p)
+	}
+	return pending, rows.Err()
 }
 
 func indexName(ctx context.Context, tx *sql.Tx, p pendingName) error {
@@ -422,9 +430,10 @@ func holdsAll(name string, words []string) bool {
 
 // searchFolders fills in the folders above each match, reading each folder
 // once however many matches it holds.
+type searchFolder struct{ name, parentID string }
+
 func (s *Service) searchFolders(ctx context.Context, matches []SearchMatch) error {
-	type folder struct{ name, parentID string }
-	known := map[string]folder{}
+	known := map[string]searchFolder{}
 	wanted := map[string]bool{}
 	for _, match := range matches {
 		if match.ParentID != "" {
@@ -437,25 +446,15 @@ func (s *Service) searchFolders(ctx context.Context, matches []SearchMatch) erro
 			ids = append(ids, id)
 		}
 		wanted = map[string]bool{}
-		rows, err := s.store.db.QueryContext(ctx, "SELECT id, name, parent_id FROM entries WHERE id IN ("+
-			sqlitedb.Placeholders(len(ids))+") AND kind = 'directory' AND trashed = 0", ids...)
+		level, err := s.folderLevel(ctx, ids)
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var id string
-			var f folder
-			if err := rows.Scan(&id, &f.name, &f.parentID); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			known[id] = f
+		maps.Copy(known, level)
+		for _, f := range level {
 			if _, seen := known[f.parentID]; f.parentID != "" && !seen {
 				wanted[f.parentID] = true
 			}
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
 		}
 	}
 	for i := range matches {
@@ -472,4 +471,24 @@ func (s *Service) searchFolders(ctx context.Context, matches []SearchMatch) erro
 		matches[i].Folders = folders
 	}
 	return nil
+}
+
+// folderLevel reads one level of folders above the matches.
+func (s *Service) folderLevel(ctx context.Context, ids []any) (map[string]searchFolder, error) {
+	rows, err := s.store.db.QueryContext(ctx, "SELECT id, name, parent_id FROM entries WHERE id IN ("+
+		sqlitedb.Placeholders(len(ids))+") AND kind = 'directory' AND trashed = 0", ids...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	level := map[string]searchFolder{}
+	for rows.Next() {
+		var id string
+		var f searchFolder
+		if err := rows.Scan(&id, &f.name, &f.parentID); err != nil {
+			return nil, err
+		}
+		level[id] = f
+	}
+	return level, rows.Err()
 }
