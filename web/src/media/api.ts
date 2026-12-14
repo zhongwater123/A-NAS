@@ -56,7 +56,7 @@ export const deleteLibrary = (libraryId: string) =>
 export const scanLibrary = (libraryId: string) =>
   call(client.POST("/api/v1/media/libraries/{libraryId}/scan", library(libraryId)));
 
-export const getHome = () => call(client.GET("/api/v1/media/home"));
+export const getHome = (signal?: AbortSignal) => call(client.GET("/api/v1/media/home", { signal }));
 // listTitles leaves out the empty parts of the query.
 export function listTitles(query: TitleQuery) {
   const given = Object.fromEntries(Object.entries(query).filter(([, value]) => value !== "")) as TitleQuery;
