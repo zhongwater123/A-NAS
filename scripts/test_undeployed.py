@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gitrepo import GIT, Repository
+from gitrepo import BASH, GIT, Repository
 
 SCRIPT = Path(__file__).with_name("undeployed.sh")
 CURRENT = "docs/status/CURRENT.md"
@@ -60,6 +60,47 @@ class UndeployedTest(unittest.TestCase):
             "origin/main", "Merge pull request #8 from owner/large\n\nLong PR title\n\n" + "more detail\n" * 24000,
         )
         self.assert_lists(self.repository.run(SCRIPT, merge), merge, "- #8 Long PR title", "- #7 Feature title")
+
+    def run_without_temp_writes(self, tip):
+        # Bash may fall back from TMPDIR to another directory. The limit
+        # models a filesystem that cannot accept any here-document data even
+        # there, without changing host permissions or mounts.
+        env = {**self.repository.environment, "TMPDIR": str(self.repository.path / "missing-tmp")}
+        return subprocess.run(
+            [BASH, "-c", 'trap "" XFSZ; ulimit -f 0 || exit; exec "$@"', "without-temp-writes", BASH, str(SCRIPT), tip],
+            cwd=self.repository.path, env=env, text=True, check=False, capture_output=True,
+        )
+
+    @unittest.skipUnless(os.name == "posix", "requires Bash's file-size limit")
+    def test_long_body_does_not_need_a_writable_temp_directory(self):
+        merge = self.merge(
+            "origin/main", "Merge pull request #8 from owner/large\n\n  尚未部署：12% \\ title\n\n" + "more detail\n" * 40000,
+        )
+        ran = self.run_without_temp_writes(merge)
+        self.assert_lists(ran, merge, r"- #8   尚未部署：12% \ title", "- #7 Feature title")
+        self.assertEqual(ran.stderr, "")
+
+    @unittest.skipUnless(os.name == "posix", "requires Bash's file-size limit")
+    def test_long_report_counts_every_row_without_temp_writes(self):
+        tip = "origin/main"
+        rows = ["- #7 Feature title"]
+        for number in range(100, 420):
+            title = f"Review {number}: " + "ordinary change notes " * 10
+            tip = self.merge(tip, f"Merge pull request #{number} from owner/review\n\n{title}\n")
+            rows.append(f"- #{number} {title}")
+        ran = self.run_without_temp_writes(tip)
+        self.assert_lists(ran, tip, *reversed(rows))
+        self.assertEqual(ran.stderr, "")
+
+    def test_count_error_cannot_print_a_partial_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            shim = Path(directory) / "grep"
+            shim.write_text("#!/bin/sh\nprintf '1\\n'\nexit 67\n", encoding="utf-8")
+            shim.chmod(0o755)
+            env = self.repository.environment
+            ran = self.repository.run(SCRIPT, environment={**env, "PATH": directory + os.pathsep + env["PATH"]})
+        self.assertEqual(ran.returncode, 67)
+        self.assertEqual(ran.stdout, "")
 
     def test_one_history_walk_keeps_merge_titles_and_fallbacks_in_order(self):
         plain = self.merge("origin/main", "Manual merge 中文\n\nNot a PR title")

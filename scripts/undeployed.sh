@@ -50,18 +50,25 @@ listing=$(
     while IFS= read -r -d '' hash && IFS= read -r -d '' subject && IFS= read -r -d '' body; do
       # GitHub puts the PR title on the first nonempty line of the body.
       if [[ $subject =~ ^Merge\ pull\ request\ \#([0-9]+)\  ]]; then
-        while IFS= read -r title; do
-          [[ -z $title ]] || break
-        done <<<"$body"
+        # Strip only empty lines, not whitespace, without a large here-string:
+        # Bash can need a writable temporary directory to read one.
+        body=${body#"${body%%[!$'\n']*}"}
+        title=${body%%$'\n'*}
         printf '%s\n' "- #${BASH_REMATCH[1]} ${title:-$subject}"
       else
         printf '%s\n' "- $hash $subject"
       fi
     done
 )
-count=$(grep -c . <<<"$listing" || true)
+count=0
+if [[ -n $listing ]]; then
+  # Every row is nonempty. A genuine error must stop before the header, not
+  # masquerade as an empty result.
+  count=$(printf '%s\n' "$listing" | grep -c .)
+fi
 stamp=$(git log -1 --no-show-signature --abbrev=12 --format='%h %cs' "$tip")
-read -r tip_hash tip_date <<<"$stamp"
+tip_hash=${stamp%% *}
+tip_date=${stamp#* }
 echo "已部署 \`$recorded\` 之后合入 $ref（\`$tip_hash\`，$tip_date）的 PR：$count 个"
 echo
 if [[ -n $listing ]]; then printf '%s\n' "$listing"; fi
