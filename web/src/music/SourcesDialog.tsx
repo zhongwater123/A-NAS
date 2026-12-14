@@ -63,7 +63,13 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
         <header>
           <h3>音乐文件夹</h3>
           <small>音乐库只整理这些位置里的音乐。文件留在原处，不会被复制或移动。</small>
-          <button type="button" className={feedbackStyles.phDialogClose} aria-label="关闭" onClick={onClose}>
+          <button
+            type="button"
+            className={feedbackStyles.phDialogClose}
+            aria-label="关闭"
+            disabled={saving}
+            onClick={onClose}
+          >
             <X />
           </button>
         </header>
@@ -87,6 +93,7 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
                 role="radio"
                 aria-checked={!custom}
                 className={!custom ? styles.active : ""}
+                disabled={saving}
                 onClick={() => setCustom(false)}
               >
                 <span className={styles.muRadio} />
@@ -100,6 +107,7 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
                 role="radio"
                 aria-checked={custom}
                 className={custom ? styles.active : ""}
+                disabled={saving}
                 onClick={() => setCustom(true)}
               >
                 <span className={styles.muRadio} />
@@ -124,6 +132,7 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
                     <button
                       type="button"
                       className={`${styles.muIconButton} ${styles.small}`}
+                      disabled={saving}
                       aria-label="移除文件夹"
                       onClick={() => setChosen((current) => current.filter((other) => other !== item))}
                     >
@@ -132,7 +141,7 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
                   </div>
                 ))}
                 {!chosen.length && <p className={styles.muSourceEmpty}>还没有选择文件夹</p>}
-                <button type="button" className={styles.muSourceAdd} onClick={() => setPicking(true)}>
+                <button type="button" className={styles.muSourceAdd} disabled={saving} onClick={() => setPicking(true)}>
                   <FolderPlus />
                   添加文件夹
                 </button>
@@ -140,7 +149,7 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
             )}
             {error && <p className={styles.muFormError}>{error}</p>}
             <div className={`${styles.phDialogActions} ${feedbackStyles.phDialogActions}`}>
-              <button type="button" onClick={onClose}>
+              <button type="button" disabled={saving} onClick={onClose}>
                 取消
               </button>
               <button
