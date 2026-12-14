@@ -179,7 +179,7 @@ function OfflineLine({ refresh }: { refresh: () => void }) {
 function Center({ mode, work }: { mode: CutMode; work: Project }) {
   if (isMaking(mode))
     return (
-      <MakingStage aspect={work.settings.aspect}>
+      <MakingStage aspect={work.settings.aspect} length={work.settings.filmDuration}>
         {mode === "generating" ? <Making work={work} /> : <MakingFailed work={work} />}
       </MakingStage>
     );

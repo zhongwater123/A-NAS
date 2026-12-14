@@ -88,9 +88,11 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
  * the progress, or the failure, where the picture goes, and the transport
  * row greyed and out of reach, as the prototype's .is-wait .f-transport, so
  * the stage is as large then as once the film is made and nothing moves
- * when it comes.
+ * when it comes. The film's length is the settings' (filmDuration, the
+ * span the music is cut to, which the made timeline covers end to end);
+ * none when the song has none yet.
  */
-export function MakingStage({ aspect, children }: { aspect: string; children: ReactNode }) {
+export function MakingStage({ aspect, length, children }: { aspect: string; length?: number; children: ReactNode }) {
   return (
     <div className={styles.player}>
       <div className={styles.stage}>{children}</div>
@@ -98,7 +100,10 @@ export function MakingStage({ aspect, children }: { aspect: string; children: Re
         <button type="button" className={`${venus.iconButton} ${styles.play}`} aria-label={messages.play} disabled>
           <Play size={16} />
         </button>
-        <span className={styles.time}>{timecode(0)}</span>
+        <span className={styles.time}>
+          {timecode(0)}
+          {length !== undefined && <span className={styles.length}>{` / ${clock(length)}`}</span>}
+        </span>
         <span className={styles.spacer} />
         <span className={`${styles.aspect} ${layout.wideOnly}`}>{aspect}</span>
         <span className={layout.wideOnly}>
