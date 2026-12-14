@@ -101,3 +101,11 @@ func TestRemovedEntriesPreserveCapAndNewestCopy(t *testing.T) {
 		})
 	}
 }
+
+func TestRemovedSnapshotCapsCandidatesBeforeAnnotation(t *testing.T) {
+	s := newRemovedBoundFixture(t, 2*removedEntriesLimit, 1)
+	got, err := s.removedIn(t.Context(), Snapshot{ID: "copy-000", SpaceID: removedBoundSpace})
+	if err != nil || len(got) != removedEntriesLimit+1 {
+		t.Fatalf("read %d candidates, want the budget plus one, err=%v", len(got), err)
+	}
+}

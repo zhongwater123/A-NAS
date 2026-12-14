@@ -51,8 +51,8 @@ type RemovedEntry struct {
 
 const (
 	// A list of removed items reports at most removedEntriesLimit items and
-	// reads snapshots, newest first, until removedEntriesRows entries were
-	// compared with the space.
+	// checks the cumulative file count before starting each older snapshot.
+	// Directories and the rest of the last snapshot can exceed that estimate.
 	removedEntriesLimit = 200
 	removedEntriesRows  = 1_000_000
 )
@@ -224,6 +224,8 @@ scan:
 
 // removedIn finds the topmost entries of one snapshot that the space no
 // longer lists: removed themselves, while their folder is still there.
+// Paths are unique within a snapshot. Even if some are already in seen,
+// 201 distinct paths alone prove that the union exceeds the 200-item cap.
 func (s *Service) removedIn(ctx context.Context, snapshot Snapshot) ([]RemovedEntry, error) {
 	rows, err := s.store.db.QueryContext(ctx, `
 SELECT e.id, e.name, e.kind, e.size_bytes, e.modified_at, e.backend_key
@@ -232,7 +234,7 @@ WHERE e.snapshot_id = ?
     AND NOT EXISTS (SELECT 1 FROM entries l WHERE l.space_id = ? AND l.relative_path = e.backend_key AND l.trashed = 0 AND l.kind = e.kind)
     AND (e.parent_id = '' OR EXISTS (SELECT 1 FROM entries l
         WHERE l.space_id = ? AND l.relative_path = p.backend_key AND l.trashed = 0 AND l.kind = 'directory'))
-ORDER BY e.backend_key`, snapshot.ID, snapshot.SpaceID, snapshot.SpaceID)
+ORDER BY e.backend_key LIMIT ?`, snapshot.ID, snapshot.SpaceID, snapshot.SpaceID, removedEntriesLimit+1)
 	if err != nil {
 		return nil, err
 	}
