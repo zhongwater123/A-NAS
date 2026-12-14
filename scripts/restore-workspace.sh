@@ -18,8 +18,9 @@
 # switch STAGE, with the service stopped, moves workspace.db and its -wal and
 # -shm into STAGE/original and the checked copy into their place. rollback
 # STAGE, with the service stopped again, moves the files in place into
-# STAGE/restored and STAGE/original's back. When a move fails, the ones before
-# it are put back, so the database is whole whichever way it ends.
+# STAGE/restored and STAGE/original's back. On a failed move, try to put the
+# earlier ones back without replacing any file. An incomplete undo requires
+# keeping the service stopped and preserving both sets of files.
 #
 # ANAS_WORKSPACE_ROOT names the folder, as it does for the service.
 set -euo pipefail
@@ -134,15 +135,28 @@ swap() {
   done
 }
 
-# undo REASON: puts back swap's moves so far and fails with REASON. ASIDE goes
-# too, so the same STAGE can be switched again, and an empty original is never
-# taken for a switch done.
+# GNU mv may return success for a skipped no-clobber move. Check that the
+# source is gone and the destination exists, including dangling symlinks.
+undo_move() {
+  mv -nT -- "$1" "$2" && [[ ! -e "$1" && ! -L "$1" && ( -e "$2" || -L "$2" ) ]]
+}
+
+unfinished_swap() {
+  die "$1; keep the service stopped and preserve $root and $stage; do not retry"
+}
+
+# undo REASON: first return all placed files, and only then restore the files
+# moved aside. If a reverse move fails, stop rather than mixing the two sets.
+# Remove the aside directory only after both phases can be confirmed.
 undo() {
-  local file left=()
-  for file in "${placed[@]}"; do mv -T -- "$file" "$from/$file" || left+=("$file"); done
-  for file in "${moved[@]}"; do mv -T -- "$aside/$file" "$file" || left+=("$aside/$file"); done
-  ((${#left[@]} == 0)) || die "$1, and could not put back ${left[*]}"
-  rmdir -- "$aside"
+  local file
+  for file in "${placed[@]}"; do
+    undo_move "$file" "$from/$file" || unfinished_swap "$1, and could not put back $file"
+  done
+  for file in "${moved[@]}"; do
+    undo_move "$aside/$file" "$file" || unfinished_swap "$1, and could not put back $aside/$file"
+  done
+  rmdir -- "$aside" || unfinished_swap "$1; the moves were undone but could not remove $aside"
   die "$1; the files are back where they were"
 }
 

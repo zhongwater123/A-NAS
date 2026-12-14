@@ -266,6 +266,104 @@ class RestoreWorkspaceTest(unittest.TestCase):
         self.assertEqual((original / "workspace.db-wal").read_bytes(), b"old wal without a primary database")
         self.assertFalse((stage / "restored").exists())
 
+    def rollback_fixture(self):
+        stage = Path(tempfile.mkdtemp(prefix="restore-test-", dir=self.root))
+        original = stage / "original"
+        original.mkdir()
+        names = ("workspace.db", "workspace.db-wal", "workspace.db-shm")
+        old = {name: f"original {name}".encode() for name in names}
+        current = {name: f"restored {name}".encode() for name in names}
+        for name in names:
+            (original / name).write_bytes(old[name])
+            (self.root / name).write_bytes(current[name])
+        return stage, old, current
+
+    def rollback_with_move_failure(self, stage, mode):
+        wrapper = self.bin / "mv"
+        real_mv = shutil.which("mv", path=os.defpath)
+        wrapper.write_text(
+            r'''#!/bin/bash
+set -eu
+if [[ "$3" == "$SWAP_STAGE/original/workspace.db-wal" && "$4" == workspace.db-wal ]]; then
+  case "$SWAP_FAILURE" in
+    collision) ln -s -- missing-original "$SWAP_STAGE/original/workspace.db" ;;
+    cleanup) touch "$SWAP_STAGE/restored/failure-marker" ;;
+  esac
+  exit 73
+fi
+if [[ "$SWAP_FAILURE" == placed && "$3" == workspace.db && "$4" == "$SWAP_STAGE/original/workspace.db" ]]; then
+  exit 74
+fi
+if [[ "$SWAP_FAILURE" == aside && "$3" == "$SWAP_STAGE/restored/workspace.db" && "$4" == workspace.db ]]; then
+  exit 75
+fi
+''' + f'exec "{real_mv}" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        return self.run_script("rollback", str(stage), SWAP_STAGE=str(stage), SWAP_FAILURE=mode)
+
+    def assert_file_set(self, directory, expected):
+        self.assertEqual({name: (directory / name).read_bytes() for name in expected}, expected)
+
+    def assert_unfinished_rollback(self, result):
+        self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+        self.assertNotIn("rolled back", result.stdout)
+        self.assertNotIn("the files are back where they were", result.stderr)
+        self.assertIn("keep the service stopped", result.stderr)
+        self.assertIn("do not retry", result.stderr)
+
+    def test_rollback_move_failure_can_isolate_both_sets_and_undo_cleanly(self):
+        stage, old, current = self.rollback_fixture()
+        ran = self.rollback_with_move_failure(stage, "ordinary")
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        self.assertIn("the files are back where they were", ran.stderr)
+        self.assert_file_set(self.root, current)
+        self.assert_file_set(stage / "original", old)
+        self.assertFalse((stage / "restored").exists())
+        (self.bin / "mv").unlink()
+        retry = self.run_script("rollback", str(stage))
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assert_file_set(self.root, old)
+        self.assert_file_set(stage / "restored", current)
+
+    def test_failed_undo_cannot_overwrite_the_only_original_primary(self):
+        for mode in ("placed", "collision"):
+            with self.subTest(mode):
+                stage, old, current = self.rollback_fixture()
+                ran = self.rollback_with_move_failure(stage, mode)
+                self.assert_unfinished_rollback(ran)
+                self.assertIn("could not put back workspace.db", ran.stderr)
+                self.assertEqual(self.live.read_bytes(), old["workspace.db"])
+                self.assert_file_set(stage / "original", {name: old[name] for name in old if name != "workspace.db"})
+                self.assert_file_set(stage / "restored", current)
+                for sidecar in ("workspace.db-wal", "workspace.db-shm"):
+                    self.assertFalse((self.root / sidecar).exists())
+                destination = stage / "original" / "workspace.db"
+                if mode == "collision":
+                    self.assertEqual(destination.readlink(), Path("missing-original"))
+                else:
+                    self.assertFalse(destination.exists())
+
+    def test_failed_aside_restore_stops_before_placing_sidecars(self):
+        stage, old, current = self.rollback_fixture()
+        ran = self.rollback_with_move_failure(stage, "aside")
+        self.assert_unfinished_rollback(ran)
+        self.assertIn("could not put back", ran.stderr)
+        self.assert_file_set(stage / "original", old)
+        self.assert_file_set(stage / "restored", current)
+        for name in current:
+            self.assertFalse((self.root / name).exists())
+
+    def test_undo_cleanup_failure_does_not_claim_safe_retry(self):
+        stage, old, current = self.rollback_fixture()
+        ran = self.rollback_with_move_failure(stage, "cleanup")
+        self.assert_unfinished_rollback(ran)
+        self.assertIn("could not remove", ran.stderr)
+        self.assert_file_set(self.root, current)
+        self.assert_file_set(stage / "original", old)
+        self.assertTrue((stage / "restored" / "failure-marker").is_file())
+
     @unittest.skipIf(os.geteuid() == 0, "root moves files out of a folder it may not write")
     def test_a_move_that_fails_puts_the_files_back(self):
         stage = self.prepare()

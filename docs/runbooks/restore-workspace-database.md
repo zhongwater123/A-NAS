@@ -49,7 +49,7 @@
    runuser -u a-nas-workspace -- bash -s -- switch <目录> < /root/restore-workspace.sh 2>&1 | tee -a /tmp/a-nas-restore-workspace.log
    ```
    - 预期：`switched; the replaced files are in <目录>/original`。脚本把现在的 `workspace.db` 及其 `-wal`、`-shm` 移进 `<目录>/original`（现在的 `-wal` 与 `-shm` 不能留在原处：SQLite 会把它们写进恢复的数据库），再把候选库改名到原处，都在同一数据卷上。
-   - 完成标准：输出如上。服务没停时脚本拒绝，什么都不动；移动中途失败时它把移过的文件放回原处并报错，这时按第 4 步启动服务，共享工作区回到恢复前，同一个 `<目录>` 可以再换一次。终端断开不会让脚本停在半路；只有断电这类连脚本一起停掉的情况会，这时不要启动服务，把 `ls -la /srv/a-nas/data/workspace <目录> <目录>/original` 的输出交给开发者核对。
+   - 完成标准：输出如上。服务没停时脚本拒绝，什么都不动。移动中途失败时，只有脚本明确输出 `the files are back where they were`，才按第 4 步启动本次操作前在用的数据库；排查失败原因后可以重试。撤销不会覆盖已有文件。如果脚本报无法撤销、无法清理，或因中断没有明确结果，保持服务停止；保留工作区和准备目录，不要再切换、回滚或删除文件。只把工作区、`<目录>` 及其中 `original`、`restored` 子目录（若存在）的目录清单交给开发者核对。
 
 4. 启动服务。
    ```sh
@@ -71,7 +71,7 @@
   ```sh
   runuser -u a-nas-workspace -- bash -s -- rollback <目录> < /root/restore-workspace.sh 2>&1 | tee -a /tmp/a-nas-restore-workspace.log
   ```
-  预期 `rolled back; the restored files are in <目录>/restored`。
+  预期 `rolled back; the restored files are in <目录>/restored`；确认后再启动。若回滚失败，按第 3 步区分已明确撤销与结果未明，不要直接启动服务。
 - 若切换中断且候选库还在 `<目录>/workspace.db`，`rollback` 会拒绝，不移动文件。保持服务停止，并保留工作区及准备目录。只收集第 3 步所列的目录清单，交给开发者核对；不要重新执行切换或回滚。
 - 如果换上备份前 `workspace.db` 已缺失，就没有原库可换回。`rollback` 会拒绝，不移动当前数据库或它的 `-wal`、`-shm`；若结果不对，保留当前文件并核对其他备份。
 - 确认恢复无误、不再需要换回时，删掉 `<目录>`，它和原数据库一样大：`runuser -u a-nas-workspace -- rm -r -- <目录>`。
