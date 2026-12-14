@@ -214,7 +214,7 @@ func TestDropRules(t *testing.T) {
 	refused(t, s, "ava", ToolRecordDrop, map[string]any{"profile": "Dot Sample", "stage": "started"}, "未成年")
 	refused(t, s, "ava", ToolRecordDrop, map[string]any{"profile": "self", "stage": "submitted"}, "截图")
 	refused(t, s, "ava", ToolRecordDrop, map[string]any{"profile": "self", "stage": "done"}, "stage")
-	refused(t, s, "ava", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom"}}, "DROP")
+	refused(t, s, "ava", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}}, "DROP")
 
 	// A screenshot that is not a picture is not kept.
 	args := mustJSON(t, map[string]any{"profile": ava.ID, "stage": "submitted", "screenshot": "Pictures/drop.png"})
@@ -250,7 +250,7 @@ func TestCardSendsFromTheMailboxItShowed(t *testing.T) {
 	renamed, moved := m, fake.mailbox("other@mail.test", "Ben Sample")
 	renamed.DisplayName = "Someone Else"
 	for _, changed := range []Mailbox{renamed, moved} {
-		raw := mustJSON(t, map[string]any{"profile": "self", "brokers": []string{"acxiom"}})
+		raw := mustJSON(t, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}})
 		card, err := s.Prepare(ctx, "ben", ToolSendLetters, raw)
 		if err != nil {
 			t.Fatal(err)
@@ -288,7 +288,7 @@ func TestWithdrawnConsentStopsTheRestOfABatch(t *testing.T) {
 	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "Ben Sample")); err != nil {
 		t.Fatal(err)
 	}
-	raw := mustJSON(t, map[string]any{"profile": "self", "brokers": []string{"acxiom", "whitepages", "nuwber"}})
+	raw := mustJSON(t, map[string]any{"profile": "self", "brokers": []string{"truthfinder", "whitepages", "nuwber"}})
 	card, err := s.Prepare(ctx, "ben", ToolSendLetters, raw)
 	if err != nil {
 		t.Fatal(err)
@@ -304,7 +304,7 @@ func TestWithdrawnConsentStopsTheRestOfABatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c := cases["acxiom"]; c != nil && !c.SentAt.IsZero() {
+		if c := cases["truthfinder"]; c != nil && !c.SentAt.IsZero() {
 			break
 		}
 		if time.Now().After(deadline) {

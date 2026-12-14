@@ -92,8 +92,13 @@ func TestCloakMailboxIsTheMembersOwn(t *testing.T) {
 	}
 	service.Apply(context.Background(), "owner", "cloak_save_profile", profile, nil)
 	status := client.do(http.MethodGet, cloakapi.StatusPath, "", nil, http.StatusOK).Body.String()
-	if !strings.Contains(status, `"name":"Owner Sample"`) || !strings.Contains(status, `"stateName":"Texas"`) || !strings.Contains(status, `"unsentBrokers":12`) {
+	if !strings.Contains(status, `"name":"Owner Sample"`) || !strings.Contains(status, `"stateName":"Texas"`) || !strings.Contains(status, `"unsentBrokers":7`) {
 		t.Fatalf("status = %s", status)
+	}
+	// Brokers that take no email are links to their own page, in the ledger
+	// and in what waits.
+	if strings.Count(status, `"url":"https://legal.epsilon.com/dsr/"`) != 2 || !strings.Contains(status, `"channel":"form"`) {
+		t.Fatalf("the status page lost the brokers to visit: %s", status)
 	}
 	if strings.Contains(status, "555") || strings.Contains(status, "Austin") {
 		t.Fatalf("the status page carries the profile's details: %s", status)

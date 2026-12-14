@@ -91,13 +91,13 @@ func TestClassifyReply(t *testing.T) {
 }
 
 func TestParseHTMLReply(t *testing.T) {
-	raw := []byte("From: privacy@acxiom.com\r\nSubject: Update\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
+	raw := []byte("From: privacy@truthfinder.com\r\nSubject: Update\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
 		"<html><style>p{color:red}</style><body><p>Your data has <b>been deleted</b>.</p><script>alert(1)</script></body></html>\r\n")
 	p := parse(t, raw)
 	if strings.Contains(p.text, "color") || strings.Contains(p.text, "alert") || !strings.Contains(p.text, "been deleted") {
 		t.Fatalf("html text = %q", p.text)
 	}
-	if classify(p) != ReplyDeleted || p.fromDomain != "acxiom.com" {
+	if classify(p) != ReplyDeleted || p.fromDomain != "truthfinder.com" {
 		t.Fatalf("html reply: %s from %s", classify(p), p.fromDomain)
 	}
 }
@@ -123,7 +123,7 @@ func TestAligned(t *testing.T) {
 // report and the returned letter: the reader reads the text, skips the PDF,
 // and still finds the letter's Message-ID in the bounce.
 func TestReplyWithAttachments(t *testing.T) {
-	answer := mime("From: Acxiom Privacy <askprivacy@acxiom.com>", "Subject: Re: Consumer privacy request",
+	answer := mime("From: TruthFinder Privacy <privacy@truthfinder.com>", "Subject: Re: Consumer privacy request",
 		"In-Reply-To: <"+ourLetter+">", `Content-Type: multipart/mixed; boundary="b1"`, "",
 		"--b1", "Content-Type: text/plain; charset=utf-8", "", "Your personal information has been deleted. Our answer is attached.",
 		"--b1", "Content-Type: application/pdf", `Content-Disposition: attachment; filename="answer.pdf"`, "Content-Transfer-Encoding: base64", "",
@@ -161,7 +161,7 @@ func TestReceiptLeavesTheCaseOpen(t *testing.T) {
 	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "Ben Sample")); err != nil {
 		t.Fatal(err)
 	}
-	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom", "whitepages"}}, nil)
+	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder", "whitepages"}}, nil)
 	clock.Advance(24 * time.Hour)
 	cases, err := s.cases(ben.ID)
 	if err != nil {
@@ -178,10 +178,10 @@ func TestReceiptLeavesTheCaseOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	reply(1, "askprivacy@acxiom.com", cases["acxiom"].MessageID, "We have received your request. Your ticket number is 48213.")
-	expectCase(t, s, ben.ID, "acxiom", StateSubmitted, "received")
-	reply(2, "askprivacy@acxiom.com", cases["acxiom"].MessageID, "Please click the link below to verify your email address.")
-	expectCase(t, s, ben.ID, "acxiom", StateVerificationPending, "verify_link")
+	reply(1, "privacy@truthfinder.com", cases["truthfinder"].MessageID, "We have received your request. Your ticket number is 48213.")
+	expectCase(t, s, ben.ID, "truthfinder", StateSubmitted, "received")
+	reply(2, "privacy@truthfinder.com", cases["truthfinder"].MessageID, "Please click the link below to verify your email address.")
+	expectCase(t, s, ben.ID, "truthfinder", StateVerificationPending, "verify_link")
 
 	// Unverified, a receipt waits for Ben, and he says it is only that.
 	reply(3, "legal@whitepages.com", "", "We have received your request.")
@@ -233,7 +233,7 @@ func TestRepliesKeepWithinLimits(t *testing.T) {
 	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "Ben Sample")); err != nil {
 		t.Fatal(err)
 	}
-	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom", "whitepages"}}, nil)
+	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder", "whitepages"}}, nil)
 	clock.Advance(24 * time.Hour)
 	cases, err := s.cases(ben.ID)
 	if err != nil {
@@ -262,8 +262,8 @@ func TestRepliesKeepWithinLimits(t *testing.T) {
 			t.Fatalf("%s: %+v, pending %+v, %d files kept for %d letters", broker, c, pending, kept(), letters)
 		}
 	}
-	reply(1, "acxiom", "askprivacy@acxiom.com", "Your personal information has been deleted.\n"+strings.Repeat("padding ", 16<<10))
-	expectUnkept("acxiom", "没有下载")
+	reply(1, "truthfinder", "privacy@truthfinder.com", "Your personal information has been deleted.\n"+strings.Repeat("padding ", 16<<10))
+	expectUnkept("truthfinder", "没有下载")
 
 	s.evidenceQuota = s.evidenceUsage(ben.ID) + 100
 	reply(2, "whitepages", "legal@whitepages.com", "Your personal information has been deleted.")

@@ -64,6 +64,8 @@ type sentMail struct {
 
 // fakeMail is a mail provider on 127.0.0.1 with a self-signed certificate.
 type fakeMail struct {
+	// refuse are recipients the server answers 550.
+	refuse       map[string]bool
 	client       *tls.Config
 	server       *tls.Config
 	smtpTLS      int
@@ -252,6 +254,9 @@ func (s *smtpSession) Mail(from string, _ *smtp.MailOptions) error {
 }
 
 func (s *smtpSession) Rcpt(to string, _ *smtp.RcptOptions) error {
+	if s.f.refuse[to] {
+		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 1, 1}, Message: "no such user"}
+	}
 	s.to = append(s.to, to)
 	return nil
 }

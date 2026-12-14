@@ -86,7 +86,7 @@ func TestACardRunsOnceThroughTheTool(t *testing.T) {
 	}
 
 	// A call that cannot be carried out gets no card, and its tool says why.
-	letters := `{"profile":"self","brokers":["acxiom"]}`
+	letters := `{"profile":"self","brokers":["truthfinder"]}`
 	if _, err := api.Prepare(ctx, "ben", assistantapi.Submission{Tool: "mcp__anas__cloak_send_letters", Args: json.RawMessage(letters)}); !errors.Is(err, assistantapi.ErrInvalidSubmission) {
 		t.Fatalf("letters without a mailbox: %v", err)
 	}
@@ -120,7 +120,10 @@ func TestReadOnlyCalls(t *testing.T) {
 	if got := call(t, api, "ava", "/cloak/status", `{"profile":"Ben Sample"}`); got["error"] == nil {
 		t.Fatalf("Ava reached Ben by name: %v", got)
 	}
-	if items := call(t, api, "ben", "/cloak/todo", `{}`)["items"].([]any); len(items) != 1 {
+	// The mailbox to fill in, then the brokers that take no email, each with
+	// its page.
+	if items := call(t, api, "ben", "/cloak/todo", `{}`)["items"].([]any); len(items) < 2 || items[0].(map[string]any)["url"] != nil ||
+		items[1].(map[string]any)["url"] == nil {
 		t.Fatalf("Ben's todo = %v", items)
 	}
 	if steps := call(t, api, "ben", "/cloak/guide", `{"topic":"drop"}`)["drop"].([]any); len(steps) != 6 {

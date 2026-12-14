@@ -183,6 +183,7 @@ type Letter struct {
 	Broker     string `json:"broker"`
 	BrokerName string `json:"broker_name"`
 	To         string `json:"to"`
+	CC         string `json:"cc,omitempty"`
 	From       string `json:"from"`
 	Subject    string `json:"subject"`
 	Body       string `json:"body"`
@@ -209,6 +210,9 @@ func compose(letter Letter, displayName string, at time.Time, messageID string) 
 	h.SetDate(at)
 	h.SetAddressList("From", []*mail.Address{{Name: displayName, Address: letter.From}})
 	h.SetAddressList("To", []*mail.Address{{Name: letter.BrokerName, Address: letter.To}})
+	if letter.CC != "" {
+		h.SetAddressList("Cc", []*mail.Address{{Address: letter.CC}})
+	}
 	h.SetSubject(letter.Subject)
 	h.Set("Message-Id", "<"+messageID+">")
 	if letter.InReplyTo != "" {
@@ -350,13 +354,31 @@ func (t Transport) smtpLogin(ctx context.Context, m *Mailbox) (*smtp.Client, err
 }
 
 // Send delivers one message from the member's own account.
-func (t Transport) Send(ctx context.Context, m *Mailbox, to string, message []byte) error {
+func (t Transport) Send(ctx context.Context, m *Mailbox, to, cc string, message []byte) error {
 	client, err := t.smtpLogin(ctx, m)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = client.Close() }()
-	if err := client.SendMail(m.Address, []string{to}, bytes.NewReader(message)); err != nil {
+	if err := client.Mail(m.Address, nil); err != nil {
+		return err
+	}
+	if err := client.Rcpt(to, nil); err != nil {
+		return err
+	}
+	// A copy the server will not take does not hold back the letter.
+	if cc != "" {
+		_ = client.Rcpt(cc, nil)
+	}
+	data, err := client.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := data.Write(message); err != nil {
+		_ = data.Close()
+		return err
+	}
+	if err := data.Close(); err != nil {
 		return err
 	}
 	// The server has taken the letter: a connection that drops at QUIT does

@@ -17,8 +17,8 @@ import (
 func TestSendOverStartTLSAndImplicitTLS(t *testing.T) {
 	fake := newFakeMail(t)
 	m := fake.mailbox("ben@mail.test", "Ben Sample")
-	letter := Letter{Broker: "acxiom", BrokerName: "Acxiom LLC", To: "askprivacy@acxiom.com", From: m.Address, Subject: "Consumer privacy request",
-		Body: "To Acxiom LLC:\n\nPlease delete.\n\nName: Ben Sample\nReply to: ben@mail.test\n"}
+	letter := Letter{Broker: "truthfinder", BrokerName: "TruthFinder, LLC", To: "privacy@truthfinder.com", From: m.Address, Subject: "Consumer privacy request",
+		Body: "To TruthFinder, LLC:\n\nPlease delete.\n\nName: Ben Sample\nReply to: ben@mail.test\n"}
 	at := time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC)
 	raw, err := compose(letter, m.DisplayName, at, "abc.cloak@mail.test")
 	if err != nil {
@@ -30,11 +30,11 @@ func TestSendOverStartTLSAndImplicitTLS(t *testing.T) {
 		if security == SecurityStartTLS {
 			box.SMTPPort = fake.smtpStartTLS
 		}
-		if err := fake.transport().Send(context.Background(), &box, letter.To, raw); err != nil {
+		if err := fake.transport().Send(context.Background(), &box, letter.To, "", raw); err != nil {
 			t.Fatalf("%s: %v", security, err)
 		}
 	}
-	got := fake.sentTo("askprivacy@acxiom.com")
+	got := fake.sentTo("privacy@truthfinder.com")
 	if len(got) != 2 || got[0].From != "ben@mail.test" || got[0].User != "ben@mail.test" {
 		t.Fatalf("sent = %+v", got)
 	}
@@ -52,11 +52,11 @@ func TestSendOverStartTLSAndImplicitTLS(t *testing.T) {
 	// A wrong password is told apart, so sending stops instead of retrying.
 	bad := m
 	bad.Password = "wrong"
-	if err := fake.transport().Send(context.Background(), &bad, letter.To, raw); !errors.Is(err, ErrMailAuth) {
+	if err := fake.transport().Send(context.Background(), &bad, letter.To, "", raw); !errors.Is(err, ErrMailAuth) {
 		t.Fatalf("wrong password: %v", err)
 	}
 	// A certificate the member's system does not trust is refused.
-	if err := (Transport{Timeout: 5 * time.Second}).Send(context.Background(), &m, letter.To, raw); err == nil || errors.Is(err, ErrMailAuth) {
+	if err := (Transport{Timeout: 5 * time.Second}).Send(context.Background(), &m, letter.To, "", raw); err == nil || errors.Is(err, ErrMailAuth) {
 		t.Fatalf("untrusted certificate: %v", err)
 	}
 }
@@ -190,11 +190,11 @@ func TestLetterTakenBeforeQuitCountsAsSent(t *testing.T) {
 	if _, err := s.SetMailbox("ben", m); err != nil {
 		t.Fatal(err)
 	}
-	_, result := confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom"}}, nil)
+	_, result := confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}}, nil)
 	if taken.Load() != 1 || !strings.Contains(result, "已发出 1 封") {
 		t.Fatalf("taken %d: %s", taken.Load(), result)
 	}
-	expectCase(t, s, ben.ID, "acxiom", StateSubmitted, "")
+	expectCase(t, s, ben.ID, "truthfinder", StateSubmitted, "")
 }
 
 // An IMAP server that stops answering holds neither a mailbox check nor a

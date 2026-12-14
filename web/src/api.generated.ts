@@ -7045,8 +7045,20 @@ export interface components {
             drop?: components["schemas"]["CloakCase"];
             dropNote?: string;
             cases: components["schemas"]["CloakCase"][];
-            /** @description Brokers on the list no letter went to yet. */
+            /** @description Brokers on the list that take email and no letter went to yet. */
             unsentBrokers: number;
+            tasks: components["schemas"]["CloakBrokerTask"][];
+        };
+        /** @description A broker that takes no email: the person submits the request on its own page. The cloak does not fill in forms. */
+        CloakBrokerTask: {
+            broker: string;
+            brokerName: string;
+            /** @enum {string} */
+            channel: "form" | "portal" | "phone";
+            /** @description The broker's request page. */
+            url?: string;
+            /** @description What to know before going there. */
+            note?: string;
         };
         /** @description Something only the person can do: a DROP step, a link to click, a reply to judge, a broker that did not answer. */
         CloakTodo: {
@@ -7054,6 +7066,8 @@ export interface components {
             name?: string;
             broker?: string;
             what: string;
+            /** @description The page to go to, for a broker that takes no email. */
+            url?: string;
             /** Format: date-time */
             since?: string;
         };
@@ -10303,6 +10317,7 @@ export type CloakMailboxCheck = components['schemas']['CloakMailboxCheck'];
 export type CloakChannel = components['schemas']['CloakChannel'];
 export type CloakCase = components['schemas']['CloakCase'];
 export type CloakProfile = components['schemas']['CloakProfile'];
+export type CloakBrokerTask = components['schemas']['CloakBrokerTask'];
 export type CloakTodo = components['schemas']['CloakTodo'];
 export type CloakStatus = components['schemas']['CloakStatus'];
 export type WebSearchCategory = components['schemas']['WebSearchCategory'];

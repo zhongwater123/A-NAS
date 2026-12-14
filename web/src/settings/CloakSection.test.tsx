@@ -30,8 +30,8 @@ const ben: CloakStatus = {
       },
       cases: [
         {
-          broker: "acxiom",
-          brokerName: "Acxiom LLC",
+          broker: "truthfinder",
+          brokerName: "TruthFinder, LLC",
           label: "没回（2027-01-28 到期）",
           sentAt: "2026-12-14T17:00:00Z",
           overdue: true,
@@ -48,10 +48,27 @@ const ben: CloakStatus = {
           updated: "2026-12-20T17:00:00Z",
         },
       ],
-      unsentBrokers: 10,
+      unsentBrokers: 5,
+      tasks: [
+        {
+          broker: "epsilon",
+          brokerName: "Epsilon Data Management, LLC",
+          channel: "form",
+          url: "https://legal.epsilon.com/dsr/",
+        },
+      ],
     },
   ],
-  todo: [{ profile: "p-ben", name: "Ben Sample", broker: "acxiom", what: "Acxiom LLC 过了期限没回信。" }],
+  todo: [
+    { profile: "p-ben", name: "Ben Sample", broker: "truthfinder", what: "TruthFinder, LLC 过了期限没回信。" },
+    {
+      profile: "p-ben",
+      name: "Ben Sample",
+      broker: "epsilon",
+      what: "去 Epsilon Data Management, LLC 的网页表单提交删除请求（它不收邮件）。",
+      url: "https://legal.epsilon.com/dsr/",
+    },
+  ],
 };
 
 const kept: CloakMailbox = {
@@ -141,10 +158,19 @@ describe("Settings → 隐形斗篷", () => {
     expect(within(group).getByText("未经律师审阅")).toBeInTheDocument();
     expect(within(group).getByText("没回（2027-01-28 到期）")).toBeInTheDocument();
     expect(within(group).getByText("已删（经纪商回报）")).toBeInTheDocument();
-    expect(within(group).getByText("还有 10 家没寄信")).toBeInTheDocument();
-    expect(
-      within(screen.getByRole("region", { name: "等你做的事" })).getByText("Acxiom LLC 过了期限没回信。"),
-    ).toBeInTheDocument();
+    expect(within(group).getByText("还有 5 家没寄信")).toBeInTheDocument();
+    // A broker that takes no email is a link to its own page, in the ledger and in what waits.
+    expect(within(group).getByText("不收邮件，要你去它的网页表单提交")).toBeInTheDocument();
+    expect(within(group).getByRole("link", { name: "去这家点一下" })).toHaveAttribute(
+      "href",
+      "https://legal.epsilon.com/dsr/",
+    );
+    const todo = screen.getByRole("region", { name: "等你做的事" });
+    expect(within(todo).getByText("TruthFinder, LLC 过了期限没回信。")).toBeInTheDocument();
+    const links = within(todo).getAllByRole("link", { name: "去这家点一下" });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("href", "https://legal.epsilon.com/dsr/");
+    expect(links[0]).toHaveAttribute("rel", "noopener noreferrer");
     expect(screen.getByText("ben@gmail.com")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /寄|发送/ })).not.toBeInTheDocument();
   });

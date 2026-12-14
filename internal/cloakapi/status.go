@@ -40,6 +40,15 @@ type profileView struct {
 	DropNote      string      `json:"dropNote,omitempty"`
 	Cases         []caseView  `json:"cases"`
 	UnsentBrokers int         `json:"unsentBrokers"`
+	Tasks         []taskView  `json:"tasks"`
+}
+
+type taskView struct {
+	Broker     string `json:"broker"`
+	BrokerName string `json:"brokerName"`
+	Channel    string `json:"channel"`
+	URL        string `json:"url,omitempty"`
+	Note       string `json:"note,omitempty"`
 }
 
 type channelView struct {
@@ -69,6 +78,7 @@ type todoView struct {
 	Name    string     `json:"name,omitempty"`
 	Broker  string     `json:"broker,omitempty"`
 	What    string     `json:"what"`
+	URL     string     `json:"url,omitempty"`
 	Since   *time.Time `json:"since,omitempty"`
 }
 
@@ -88,7 +98,7 @@ func viewStatus(status cloak.Status, todo []cloak.TodoItem) statusView {
 	out := statusView{Mailbox: status.Mailbox, Note: status.Note, Profiles: []profileView{}, Todo: []todoView{}}
 	for _, p := range status.Profiles {
 		v := profileView{ID: p.ID, Name: p.Name, State: p.State, StateName: cloak.StateName(p.State), Minor: p.Minor, Mine: p.Mine,
-			Active: p.Active, DropNote: p.DropNote, Cases: []caseView{}, UnsentBrokers: len(p.Unsent),
+			Active: p.Active, DropNote: p.DropNote, Cases: []caseView{}, UnsentBrokers: len(p.Unsent), Tasks: []taskView{},
 			Channel: channelView{Law: p.Channel.Law, Universal: p.Channel.Universal, DropFirst: p.Channel.DropFirst,
 				LegalReview: p.Channel.LegalReview, ReviewBy: p.Channel.ReviewBy, Note: p.Channel.Note}}
 		if p.Drop != nil {
@@ -98,10 +108,13 @@ func viewStatus(status cloak.Status, todo []cloak.TodoItem) statusView {
 		for _, c := range p.Cases {
 			v.Cases = append(v.Cases, viewCase(c))
 		}
+		for _, task := range p.Tasks {
+			v.Tasks = append(v.Tasks, taskView{Broker: task.Broker, BrokerName: task.BrokerName, Channel: task.Channel, URL: task.URL, Note: task.Note})
+		}
 		out.Profiles = append(out.Profiles, v)
 	}
 	for _, item := range todo {
-		out.Todo = append(out.Todo, todoView{Profile: item.Profile, Name: item.Name, Broker: item.Broker, What: item.Member, Since: moment(item.Since)})
+		out.Todo = append(out.Todo, todoView{Profile: item.Profile, Name: item.Name, Broker: item.Broker, What: item.Member, URL: item.URL, Since: moment(item.Since)})
 	}
 	return out
 }

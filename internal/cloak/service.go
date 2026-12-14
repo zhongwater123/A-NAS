@@ -58,6 +58,48 @@ type Broker struct {
 	PrivacyURL             string   `json:"privacy_url"`
 	Domains                []string `json:"domains"`
 	RequestAddressVerified bool     `json:"request_address_verified"`
+	// Channel is how the broker takes deletion requests: only ChannelEmail
+	// brokers get letters; the others are a task for the person, at
+	// RequestURL.
+	Channel    string `json:"channel"`
+	RequestURL string `json:"request_url,omitempty"`
+	// CC is a second address a letter is copied to.
+	CC string `json:"cc,omitempty"`
+	// RequestAddressChecked says when and how the address or channel was
+	// checked against the broker's own privacy policy.
+	RequestAddressChecked string `json:"request_address_checked,omitempty"`
+	// Note is what the person should know before writing or going there.
+	Note string `json:"note,omitempty"`
+}
+
+// How brokers take deletion requests.
+const (
+	ChannelEmail  = "email"
+	ChannelForm   = "form"
+	ChannelPortal = "portal"
+	ChannelPhone  = "phone"
+)
+
+var channelWords = map[string]string{ChannelForm: "网页表单", ChannelPortal: "隐私门户", ChannelPhone: "电话"}
+
+// checkBrokers refuses a list whose channels are not ones the cloak knows:
+// email brokers need an address, the others a page over HTTPS.
+func checkBrokers(brokers []Broker) error {
+	for _, b := range brokers {
+		switch {
+		case b.Channel == ChannelEmail && !emailPattern.MatchString(b.Email):
+			return fmt.Errorf("%s: an email broker needs an address", b.ID)
+		case b.CC != "" && !emailPattern.MatchString(b.CC):
+			return fmt.Errorf("%s: cc %q is not an address", b.ID, b.CC)
+		case b.Channel == ChannelForm || b.Channel == ChannelPortal:
+			if !strings.HasPrefix(b.RequestURL, "https://") {
+				return fmt.Errorf("%s: a %s broker needs its https request_url", b.ID, b.Channel)
+			}
+		case b.Channel != ChannelEmail && b.Channel != ChannelPhone:
+			return fmt.Errorf("%s: unknown channel %q", b.ID, b.Channel)
+		}
+	}
+	return nil
 }
 
 // BrokerSource is where the broker list came from.
@@ -65,6 +107,7 @@ type BrokerSource struct {
 	Title     string `json:"title"`
 	URL       string `json:"url"`
 	Retrieved string `json:"retrieved"`
+	Checked   string `json:"checked,omitempty"`
 	SHA256    string `json:"sha256"`
 	Note      string `json:"note"`
 }
@@ -140,6 +183,9 @@ func New(options Options) (*Service, error) {
 		Brokers []Broker     `json:"brokers"`
 	}
 	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, fmt.Errorf("brokers.json: %w", err)
+	}
+	if err := checkBrokers(list.Brokers); err != nil {
 		return nil, fmt.Errorf("brokers.json: %w", err)
 	}
 	s := &Service{dir: options.Dir, now: options.Now, packs: packs, brokers: list.Brokers, brokerSource: list.Source,
@@ -382,14 +428,16 @@ func (s *Service) appealable(c *Case) bool {
 // ProfileStatus is a person's cloak as it stands.
 type ProfileStatus struct {
 	*Profile
-	Mine     bool       `json:"mine"`
-	Active   bool       `json:"active"`
-	Channel  Channel    `json:"channel"`
-	Drop     *CaseView  `json:"drop,omitempty"`
-	Cases    []CaseView `json:"cases"`
-	Counts   []string   `json:"counts,omitempty"`
-	Unsent   []string   `json:"unsent_brokers,omitempty"`
-	DropNote string     `json:"drop_note,omitempty"`
+	Mine    bool       `json:"mine"`
+	Active  bool       `json:"active"`
+	Channel Channel    `json:"channel"`
+	Drop    *CaseView  `json:"drop,omitempty"`
+	Cases   []CaseView `json:"cases"`
+	Counts  []string   `json:"counts,omitempty"`
+	Unsent  []string   `json:"unsent_brokers,omitempty"`
+	// Tasks are the brokers that take no email, for the person to visit.
+	Tasks    []BrokerTask `json:"tasks,omitempty"`
+	DropNote string       `json:"drop_note,omitempty"`
 }
 
 // Status is what a member sees of the cloak: their own profile and those of
@@ -473,10 +521,11 @@ func (s *Service) profileStatus(account string, p *Profile, now time.Time) (Prof
 		counts[label]++
 	}
 	for _, b := range s.brokers {
-		if c := cases[b.ID]; c == nil || c.State == StateNew {
+		if c := cases[b.ID]; (c == nil || c.State == StateNew) && b.Channel == ChannelEmail {
 			ps.Unsent = append(ps.Unsent, b.ID)
 		}
 	}
+	ps.Tasks = s.brokerTasks(p, cases)
 	labels := make([]string, 0, len(counts))
 	for label := range counts {
 		labels = append(labels, label)
@@ -502,6 +551,8 @@ type TodoItem struct {
 	Reply   string    `json:"reply,omitempty"`
 	What    string    `json:"what"`
 	Since   time.Time `json:"since,omitzero"`
+	// URL is the page to go to, for a broker that takes no email.
+	URL string `json:"url,omitempty"`
 	// Member is the same in the member's own words, for the settings page:
 	// What speaks to the assistant, with its tools' names.
 	Member string `json:"-"`
@@ -584,8 +635,50 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 					Member: "有一封 " + v.BrokerName + " 的回信分不出真假或分不出是什么：在你自己的邮箱里看过原信，再告诉 VNAS 你的判断。"})
 			}
 		}
+		for _, task := range s.brokerTasks(p, cases) {
+			items = append(items, TodoItem{Profile: p.ID, Name: p.Name, Broker: task.Broker, URL: task.URL,
+				What:   task.BrokerName + " 不收邮件，删除请求要本人去它的" + task.words() + " 提交；斗篷不替人填表。" + task.Note,
+				Member: "去 " + task.BrokerName + " 的" + channelWords[task.Channel] + "提交删除请求（它不收邮件）。" + task.Note})
+		}
 	}
 	return items, nil
+}
+
+// BrokerTask is a broker that takes no email: the person goes to its page
+// and submits the request there. The cloak does not fill in forms.
+type BrokerTask struct {
+	Broker     string `json:"broker"`
+	BrokerName string `json:"broker_name"`
+	Channel    string `json:"channel"`
+	URL        string `json:"url,omitempty"`
+	Note       string `json:"note,omitempty"`
+	// State is human_task_queued: it waits for the person.
+	State string `json:"state"`
+}
+
+// brokerTasks are the brokers p has to visit: those that take no email and
+// have no case yet. Californians are left out, as DROP covers every broker
+// on the list. They follow the list in use, so a broker that starts or
+// stops taking email moves between letters and tasks.
+func (s *Service) brokerTasks(p *Profile, cases map[string]*Case) []BrokerTask {
+	if !p.Active() || strings.EqualFold(p.State, "CA") {
+		return nil
+	}
+	var tasks []BrokerTask
+	for _, b := range s.brokers {
+		if c := cases[b.ID]; b.Channel != ChannelEmail && (c == nil || c.State == StateNew) {
+			tasks = append(tasks, BrokerTask{Broker: b.ID, BrokerName: b.Name, Channel: b.Channel, URL: b.RequestURL, Note: b.Note, State: StateHumanTask})
+		}
+	}
+	return tasks
+}
+
+func (t BrokerTask) words() string {
+	where := channelWords[t.Channel]
+	if t.URL != "" {
+		where += " " + t.URL
+	}
+	return where
 }
 
 // Guide is the DROP guide and how a state's letters are worded.

@@ -38,13 +38,13 @@ func TestTransitions(t *testing.T) {
 func TestLedgerAppendAndRebuild(t *testing.T) {
 	l := ledgerFiles{dir: t.TempDir()}
 	at := time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC)
-	letter := &Letter{Broker: "acxiom", From: "ben@mail.test", Pack: "us-tx", MessageID: "abc.cloak@mail.test"}
+	letter := &Letter{Broker: "truthfinder", From: "ben@mail.test", Pack: "us-tx", MessageID: "abc.cloak@mail.test"}
 	steps := []Event{
 		{At: at, Kind: EventConsent, By: "ben"},
-		{At: at, Kind: EventLetterSent, By: "ben", Broker: "acxiom", To: StateSubmitted, Letter: letter, Due: at.AddDate(0, 0, 45)},
-		{At: at.Add(time.Hour), Kind: EventReply, By: "inbox", Broker: "acxiom", Reply: &Reply{ID: "r-1", NeedsReview: true}},
-		{At: at.Add(2 * time.Hour), Kind: EventReply, By: "inbox", Broker: "acxiom", To: StateAwaitingProcessing, Outcome: "received", Reply: &Reply{ID: "r-2"}},
-		{At: at.Add(3 * time.Hour), Kind: EventReview, By: "ben", Broker: "acxiom", Reply: &Reply{ID: "r-1"}},
+		{At: at, Kind: EventLetterSent, By: "ben", Broker: "truthfinder", To: StateSubmitted, Letter: letter, Due: at.AddDate(0, 0, 45)},
+		{At: at.Add(time.Hour), Kind: EventReply, By: "inbox", Broker: "truthfinder", Reply: &Reply{ID: "r-1", NeedsReview: true}},
+		{At: at.Add(2 * time.Hour), Kind: EventReply, By: "inbox", Broker: "truthfinder", To: StateAwaitingProcessing, Outcome: "received", Reply: &Reply{ID: "r-2"}},
+		{At: at.Add(3 * time.Hour), Kind: EventReview, By: "ben", Broker: "truthfinder", Reply: &Reply{ID: "r-1"}},
 	}
 	for i, e := range steps {
 		got, _, err := l.append(e)
@@ -55,14 +55,14 @@ func TestLedgerAppendAndRebuild(t *testing.T) {
 			t.Fatalf("step %d has seq %d", i, got.Seq)
 		}
 	}
-	if _, _, err := l.append(Event{Kind: EventReply, Broker: "acxiom", To: StateSubmitted}); !errors.Is(err, ErrTransition) {
+	if _, _, err := l.append(Event{Kind: EventReply, Broker: "truthfinder", To: StateSubmitted}); !errors.Is(err, ErrTransition) {
 		t.Fatalf("awaiting_processing → submitted should be refused, got %v", err)
 	}
 	snap, err := l.cases()
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := snap.Cases["acxiom"]
+	c := snap.Cases["truthfinder"]
 	if c.State != StateAwaitingProcessing || c.Outcome != "received" || c.MessageID != letter.MessageID || len(c.Review) != 0 || c.Events != 4 {
 		t.Fatalf("case = %+v", c)
 	}
@@ -78,15 +78,15 @@ func TestLedgerAppendAndRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(rebuilt.Cases["acxiom"], c) {
-		t.Fatalf("rebuilt %+v, was %+v", rebuilt.Cases["acxiom"], c)
+	if !reflect.DeepEqual(rebuilt.Cases["truthfinder"], c) {
+		t.Fatalf("rebuilt %+v, was %+v", rebuilt.Cases["truthfinder"], c)
 	}
 	// A snapshot behind the events is rebuilt too.
 	stale := snapshot{Seq: 1, Cases: map[string]*Case{}}
 	if err := l.writeSnapshot(stale); err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := l.cases(); again.Seq != 5 || again.Cases["acxiom"] == nil {
+	if again, _ := l.cases(); again.Seq != 5 || again.Cases["truthfinder"] == nil {
 		t.Fatalf("stale snapshot was trusted: %+v", again)
 	}
 }

@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useState } from "react";
 
 import { errorText } from "../api/errorMessages";
 import {
+  type CloakBrokerTask,
   type CloakCase,
   type CloakMailbox,
   type CloakMailboxCheck,
@@ -141,7 +142,9 @@ export function CloakSection() {
       {status && status.todo.length > 0 && (
         <Group title="等你做的事" anchor="cloak-todo">
           {status.todo.map((item, index) => (
-            <Row key={index} label={item.what} detail={item.name} />
+            <Row key={index} label={item.what} detail={item.name}>
+              {item.url && <BrokerLink url={item.url} />}
+            </Row>
           ))}
         </Group>
       )}
@@ -232,6 +235,11 @@ function ProfileGroup({ profile }: { profile: CloakProfile }) {
           <Pill tone={caseTone(item)}>{item.label}</Pill>
         </Row>
       ))}
+      {profile.tasks.map((task) => (
+        <Row key={task.broker} label={task.brokerName} detail={`不收邮件，要你去它的${taskWords[task.channel]}提交`}>
+          {task.url ? <BrokerLink url={task.url} /> : <Pill outline>去这家点一下</Pill>}
+        </Row>
+      ))}
       {profile.active && profile.unsentBrokers > 0 && !channel.dropFirst && (
         <Row
           label={`还有 ${profile.unsentBrokers} 家没寄信`}
@@ -239,6 +247,21 @@ function ProfileGroup({ profile }: { profile: CloakProfile }) {
         />
       )}
     </Group>
+  );
+}
+
+const taskWords: Record<CloakBrokerTask["channel"], string> = {
+  form: "网页表单",
+  portal: "隐私门户",
+  phone: "客服电话",
+};
+
+// BrokerLink opens a broker's own request page; the cloak never fills it in.
+function BrokerLink({ url }: { url: string }) {
+  return (
+    <a className={styles.setBtn} href={url} target="_blank" rel="noopener noreferrer">
+      去这家点一下
+    </a>
   );
 }
 

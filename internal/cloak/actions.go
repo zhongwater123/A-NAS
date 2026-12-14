@@ -472,6 +472,7 @@ func (s *Service) prepareSendLetters(a *action, raw []byte) error {
 		disclosed = append(disclosed, "sender_display_name")
 	}
 	var letters []Letter
+	var notes, noEmail []string
 	seen := map[string]bool{}
 	for _, id := range args.Brokers {
 		b := s.broker(id)
@@ -482,6 +483,13 @@ func (s *Service) prepareSendLetters(a *action, raw []byte) error {
 			continue
 		}
 		seen[id] = true
+		if b.Channel != ChannelEmail {
+			noEmail = append(noEmail, b.Name+"（"+BrokerTask{Channel: b.Channel, URL: b.RequestURL}.words()+"）")
+			continue
+		}
+		if b.Note != "" {
+			notes = append(notes, b.Name+"："+b.Note)
+		}
 		if c := cases[id]; c != nil && c.State != StateNew {
 			return invalid("%s 已经发过（%s），不重发", b.Name, s.view(c, s.now()).Label)
 		}
@@ -489,9 +497,12 @@ func (s *Service) prepareSendLetters(a *action, raw []byte) error {
 		if err != nil {
 			return invalid("%v", err)
 		}
-		letters = append(letters, Letter{Broker: b.ID, BrokerName: b.Name, To: b.Email, From: m.Address, Subject: rendered.Subject,
+		letters = append(letters, Letter{Broker: b.ID, BrokerName: b.Name, To: b.Email, CC: b.CC, From: m.Address, Subject: rendered.Subject,
 			Body: rendered.Body, Pack: sel.Pack.ID, PackVer: sel.Pack.Version, Template: rendered.Template, Universal: sel.Universal,
 			Disclosed: disclosed})
+	}
+	if len(noEmail) > 0 {
+		return invalid("这几家不收邮件，要本人去它们的网页提交，斗篷不替人填表：%s。把它们从 brokers 里去掉再试", strings.Join(noEmail, "；"))
 	}
 	who := p.Name
 	if p.Minor {
@@ -499,8 +510,7 @@ func (s *Service) prepareSendLetters(a *action, raw []byte) error {
 	}
 	a.card.Title = fmt.Sprintf("从 %s 发 %d 封删除信：%s", m.Address, len(letters), who)
 	for _, l := range letters {
-		a.card.Items = append(a.card.Items, CardItem{Label: l.BrokerName + " <" + l.To + ">",
-			Text: "发件：" + l.From + "\n主题：" + l.Subject + "\n\n" + l.Body})
+		a.card.Items = append(a.card.Items, letterItem(l))
 	}
 	channel, _, _ := s.channel(p.State)
 	told := "信里只告诉经纪商：姓名、回信地址，引用州法时还有所在州。"
@@ -510,13 +520,24 @@ func (s *Service) prepareSendLetters(a *action, raw []byte) error {
 	if m.DisplayName != "" {
 		told += "发件人显示为“" + m.DisplayName + "”。"
 	}
-	a.card.Notes = []string{channel.Note, told,
-		"收件地址取自加州数据经纪商登记册的联系邮箱，还没逐家核对是不是收隐私请求的地址。",
-		"每封信的原文和发送记录都会存进账本。"}
+	a.card.Notes = append([]string{channel.Note, told,
+		"收件地址 2026-12-14 按各家的隐私政策核对过，多数靠搜索摘要，还没在美国用浏览器复核。",
+		"每封信的原文和发送记录都会存进账本。"}, notes...)
 	a.run = func(ctx context.Context, _ []byte) (string, error) {
 		return s.sendLetters(ctx, a, p, letters, m.Address, m.DisplayName)
 	}
 	return nil
+}
+
+// letterItem is a letter on its card: who it goes to and is copied to, and
+// its full text.
+func letterItem(l Letter) CardItem {
+	label, head := l.BrokerName+" <"+l.To+">", "发件："+l.From
+	if l.CC != "" {
+		label += "，抄送 <" + l.CC + ">"
+		head += "\n抄送：" + l.CC
+	}
+	return CardItem{Label: label, Text: head + "\n主题：" + l.Subject + "\n\n" + l.Body}
 }
 
 func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letters []Letter, address, displayName string) (string, error) {
@@ -603,7 +624,7 @@ func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox
 	if err != nil {
 		return err
 	}
-	if err := s.transport.Send(ctx, m, letter.To, message); err != nil {
+	if err := s.transport.Send(ctx, m, letter.To, letter.CC, message); err != nil {
 		return sendError{err}
 	}
 	s.sent[a.account] = append(s.sent[a.account], now)
@@ -662,15 +683,14 @@ func (s *Service) prepareSendAppeal(a *action, raw []byte) error {
 	if m.DisplayName != "" {
 		disclosed = append(disclosed, "sender_display_name")
 	}
-	letter := Letter{Broker: b.ID, BrokerName: b.Name, To: b.Email, From: m.Address, Subject: rendered.Subject, Body: rendered.Body,
+	letter := Letter{Broker: b.ID, BrokerName: b.Name, To: b.Email, CC: b.CC, From: m.Address, Subject: rendered.Subject, Body: rendered.Body,
 		Pack: pack.ID, PackVer: pack.Version, Template: rendered.Template, Disclosed: disclosed, Kind: LetterAppeal, InReplyTo: c.MessageID}
 	who := p.Name
 	if p.Minor {
 		who += "（以监护人的名义）"
 	}
 	a.card.Title = fmt.Sprintf("从 %s 给 %s 寄上诉信：%s", m.Address, b.Name, who)
-	a.card.Items = []CardItem{{Label: b.Name + " <" + b.Email + ">",
-		Text: "发件：" + letter.From + "\n主题：" + letter.Subject + "\n\n" + letter.Body}}
+	a.card.Items = []CardItem{letterItem(letter)}
 	r := pack.Clocks.Appeal.Response
 	a.card.Notes = []string{
 		fmt.Sprintf("按%s上诉：经纪商应在收到后 %d 天内书面答复。一家只上诉一次。", pack.Law.Name, r.Days),

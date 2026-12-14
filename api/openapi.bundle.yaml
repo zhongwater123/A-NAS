@@ -13596,6 +13596,7 @@ components:
         - channel
         - cases
         - unsentBrokers
+        - tasks
       properties:
         id:
           type: string
@@ -13627,7 +13628,36 @@ components:
         unsentBrokers:
           type: integer
           minimum: 0
-          description: Brokers on the list no letter went to yet.
+          description: Brokers on the list that take email and no letter went to yet.
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/CloakBrokerTask'
+    CloakBrokerTask:
+      type: object
+      description: 'A broker that takes no email: the person submits the request on its own page. The cloak does not fill in forms.'
+      additionalProperties: false
+      required:
+        - broker
+        - brokerName
+        - channel
+      properties:
+        broker:
+          type: string
+        brokerName:
+          type: string
+        channel:
+          type: string
+          enum:
+            - form
+            - portal
+            - phone
+        url:
+          type: string
+          description: The broker's request page.
+        note:
+          type: string
+          description: What to know before going there.
     CloakTodo:
       type: object
       description: 'Something only the person can do: a DROP step, a link to click, a reply to judge, a broker that did not answer.'
@@ -13643,6 +13673,9 @@ components:
           type: string
         what:
           type: string
+        url:
+          type: string
+          description: The page to go to, for a broker that takes no email.
         since:
           type: string
           format: date-time

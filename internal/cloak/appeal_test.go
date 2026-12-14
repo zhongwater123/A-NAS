@@ -77,17 +77,17 @@ func TestAppealAfterARefusal(t *testing.T) {
 	if _, err := s.SetMailbox("ben", m); err != nil {
 		t.Fatal(err)
 	}
-	appeal := map[string]any{"profile": "self", "broker": "acxiom"}
+	appeal := map[string]any{"profile": "self", "broker": "truthfinder"}
 	refused(t, s, "ben", ToolSendAppeal, appeal, "还没有给")
-	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom", "nuwber"}}, nil)
+	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder", "nuwber"}}, nil)
 	refused(t, s, "ben", ToolSendAppeal, appeal, "没有拒绝")
 
-	first := caseOf(t, s, ben.ID, "acxiom").MessageID
+	first := caseOf(t, s, ben.ID, "truthfinder").MessageID
 	refusal := func(n int, inReplyTo string) []byte {
 		return rawMail([]string{
-			header("Authentication-Results", "mx.mail.test; dkim=pass header.d=acxiom.com; spf=pass smtp.mailfrom=acxiom.com; dmarc=pass header.from=acxiom.com"),
-			header("From", "Acxiom Privacy <askprivacy@acxiom.com>"), header("To", "ben@mail.test"), header("Subject", "Re: your request"),
-			dateHeader(clock.Now()), messageIDHeader(fmt.Sprintf("refusal%d@acxiom.com", n)), header("In-Reply-To", "<"+inReplyTo+">"),
+			header("Authentication-Results", "mx.mail.test; dkim=pass header.d=truthfinder.com; spf=pass smtp.mailfrom=truthfinder.com; dmarc=pass header.from=truthfinder.com"),
+			header("From", "TruthFinder Privacy <privacy@truthfinder.com>"), header("To", "ben@mail.test"), header("Subject", "Re: your request"),
+			dateHeader(clock.Now()), messageIDHeader(fmt.Sprintf("refusal%d@truthfinder.com", n)), header("In-Reply-To", "<"+inReplyTo+">"),
 		}, "We are unable to comply with your request.")
 	}
 	clock.Advance(3 * 24 * time.Hour)
@@ -95,7 +95,7 @@ func TestAppealAfterARefusal(t *testing.T) {
 	if err := s.PollMail(ctx); err != nil {
 		t.Fatal(err)
 	}
-	expectCase(t, s, ben.ID, "acxiom", StateHumanTask, "rejected")
+	expectCase(t, s, ben.ID, "truthfinder", StateHumanTask, "rejected")
 	if !hasTodo(t, s, "ben", "cloak_send_appeal") {
 		t.Fatal("Ben is not told he can appeal")
 	}
@@ -114,7 +114,7 @@ func TestAppealAfterARefusal(t *testing.T) {
 	if _, err := s.SetMailbox("ben", renamed); err != nil {
 		t.Fatal(err)
 	}
-	if result := s.Apply(ctx, "ben", ToolSendAppeal, raw, nil); !strings.Contains(result, "改过了") || len(fake.sentTo("askprivacy@acxiom.com")) != 1 {
+	if result := s.Apply(ctx, "ben", ToolSendAppeal, raw, nil); !strings.Contains(result, "改过了") || len(fake.sentTo("privacy@truthfinder.com")) != 1 {
 		t.Fatalf("appeal from a changed mailbox: %s", result)
 	}
 	if _, err := s.SetMailbox("ben", m); err != nil {
@@ -122,12 +122,12 @@ func TestAppealAfterARefusal(t *testing.T) {
 	}
 
 	card, result := confirm(t, s, "ben", ToolSendAppeal, appeal, nil)
-	if !strings.Contains(card.Title, "上诉信") || !strings.Contains(card.Items[0].Text, "I appeal your decision") || !strings.Contains(result, "Acxiom") {
+	if !strings.Contains(card.Title, "上诉信") || !strings.Contains(card.Items[0].Text, "I appeal your decision") || !strings.Contains(result, "TruthFinder") {
 		t.Fatalf("appeal card %+v, result %q", card, result)
 	}
-	sent := fake.sentTo("askprivacy@acxiom.com")
+	sent := fake.sentTo("privacy@truthfinder.com")
 	if len(sent) != 2 {
-		t.Fatalf("letters to Acxiom: %d", len(sent))
+		t.Fatalf("letters to TruthFinder: %d", len(sent))
 	}
 	r, err := mail.CreateReader(bytes.NewReader(sent[1].Data))
 	if err != nil {
@@ -146,11 +146,11 @@ func TestAppealAfterARefusal(t *testing.T) {
 	if !strings.Contains(string(body), "On 2026-12-14 you received my request under the Texas Data Privacy and Security Act") {
 		t.Errorf("appeal body:\n%s", body)
 	}
-	c := caseOf(t, s, ben.ID, "acxiom")
+	c := caseOf(t, s, ben.ID, "truthfinder")
 	if c.State != StateSubmitted || !c.Appealed || c.Outcome != "" || c.Due.Format(time.DateOnly) != "2027-02-15" {
 		t.Fatalf("case after the appeal: %+v", c)
 	}
-	if label := labelOf(t, s, "ben", "acxiom"); label != "已上诉，等回信" {
+	if label := labelOf(t, s, "ben", "truthfinder"); label != "已上诉，等回信" {
 		t.Errorf("label after the appeal: %q", label)
 	}
 	refused(t, s, "ben", ToolSendAppeal, appeal, "一家只上诉一次")
@@ -160,8 +160,8 @@ func TestAppealAfterARefusal(t *testing.T) {
 	if err := s.PollMail(ctx); err != nil {
 		t.Fatal(err)
 	}
-	expectCase(t, s, ben.ID, "acxiom", StateHumanTask, "rejected")
-	if label := labelOf(t, s, "ben", "acxiom"); label != "上诉也被拒绝" {
+	expectCase(t, s, ben.ID, "truthfinder", StateHumanTask, "rejected")
+	if label := labelOf(t, s, "ben", "truthfinder"); label != "上诉也被拒绝" {
 		t.Errorf("label after the second refusal: %q", label)
 	}
 	if !hasTodo(t, s, "ben", "州检察长") {

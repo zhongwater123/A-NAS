@@ -5,6 +5,7 @@
 // device and is never read back.
 import { APIError, call, client } from "../api/client";
 import type {
+  CloakBrokerTask,
   CloakCase,
   CloakMailbox,
   CloakMailboxCheck,
@@ -15,7 +16,16 @@ import type {
   CloakTodo,
 } from "../api.generated";
 
-export type { CloakCase, CloakMailbox, CloakMailboxCheck, CloakMailboxFields, CloakProfile, CloakStatus, CloakTodo };
+export type {
+  CloakBrokerTask,
+  CloakCase,
+  CloakMailbox,
+  CloakMailboxCheck,
+  CloakMailboxFields,
+  CloakProfile,
+  CloakStatus,
+  CloakTodo,
+};
 export type SMTPSecurity = CloakSmtpSecurity;
 
 // readCloakStatus is null while the device has the cloak off (ANAS_CLOAK_ENABLED), which

@@ -33,9 +33,9 @@ func TestRemoveAccountForgetsItsFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	confirm(t, s, "ava", ToolSendLetters, map[string]any{"profile": cleo.ID, "brokers": []string{"acxiom"}}, nil)
-	confirm(t, s, "ava", ToolSendLetters, map[string]any{"profile": dora.ID, "brokers": []string{"acxiom"}}, nil)
-	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom"}}, nil)
+	confirm(t, s, "ava", ToolSendLetters, map[string]any{"profile": cleo.ID, "brokers": []string{"truthfinder"}}, nil)
+	confirm(t, s, "ava", ToolSendLetters, map[string]any{"profile": dora.ID, "brokers": []string{"truthfinder"}}, nil)
+	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}}, nil)
 	if err := s.PollMail(ctx); err != nil {
 		t.Fatal(err)
 	}

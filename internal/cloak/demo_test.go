@@ -57,12 +57,12 @@ func TestFamilyDemo(t *testing.T) {
 	if !hasTodo(t, s, "ava", "开始加州 DROP") {
 		t.Fatal("Ava is not told to start DROP")
 	}
-	refused(t, s, "ava", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom"}}, "DROP")
+	refused(t, s, "ava", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}}, "DROP")
 	confirm(t, s, "ava", ToolRecordDrop, map[string]any{"profile": "self", "stage": "started"}, nil)
 	expectCase(t, s, ava.ID, dropCase, StateHumanTask, "")
 
 	// 4. Ben sends five letters under the Texas law.
-	benBrokers := []string{"beenverified", "whitepages", "acxiom", "nuwber", "zoominfo"}
+	benBrokers := []string{"beenverified", "whitepages", "truthfinder", "nuwber", "zoominfo"}
 	card, result := confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": benBrokers}, nil)
 	t.Log("Ben:", result)
 	if len(card.Items) != 5 || !strings.Contains(card.Title, "ben@mail.test") {
@@ -90,15 +90,15 @@ func TestFamilyDemo(t *testing.T) {
 		}
 		expectCase(t, s, ben.ID, id, StateSubmitted, "")
 	}
-	refused(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom"}}, "不重发")
+	refused(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}}, "不重发")
 
 	// 5. Ava writes to two brokers for Cleo, as her parent, in voluntary wording.
-	card, _ = confirm(t, s, "ava", ToolSendLetters, map[string]any{"profile": cleo.ID, "brokers": []string{"intelius", "peoplefinders"}}, nil)
+	card, _ = confirm(t, s, "ava", ToolSendLetters, map[string]any{"profile": cleo.ID, "brokers": []string{"intelius", "truepeoplesearch"}}, nil)
 	// The From header carries Ava's display name: the card says so.
 	if !slices.ContainsFunc(card.Notes, func(note string) bool { return strings.Contains(note, "发件人显示为“Ava Sample”") }) {
 		t.Errorf("the card does not say the parent's name shows as sender: %v", card.Notes)
 	}
-	for _, id := range []string{"intelius", "peoplefinders"} {
+	for _, id := range []string{"intelius", "truepeoplesearch"} {
 		got := fake.sentTo(s.broker(id).Email)
 		if len(got) != 1 || got[0].From != "ava@mail.test" {
 			t.Fatalf("letter for Cleo to %s: %+v", id, got)
@@ -139,10 +139,10 @@ func TestFamilyDemo(t *testing.T) {
 	fake.deliver(t, "ben@mail.test", rawMail(append([]string{ar("spf=softfail smtp.mailfrom=whitepages.com; dkim=none; dmarc=fail header.from=whitepages.com")},
 		common("Whitepages Legal <legal@whitepages.com>", "ben@mail.test", "Re: Consumer privacy request", 2)...),
 		"We have removed your listing. To finish, confirm your identity at http://whitepages-verify.example/ with your card."), now)
-	// Acxiom answers the letter itself and asks for more.
-	fake.deliver(t, "ben@mail.test", rawMail(append(common("askprivacy@acxiom.com", "ben@mail.test", "Re: Consumer privacy request", 3),
-		header("In-Reply-To", "<"+letterID(ben.ID, "acxiom")+">")),
-		"Thank you for contacting Acxiom. To process your request, please provide additional information: your date of birth."), now)
+	// TruthFinder answers the letter itself and asks for more.
+	fake.deliver(t, "ben@mail.test", rawMail(append(common("privacy@truthfinder.com", "ben@mail.test", "Re: Consumer privacy request", 3),
+		header("In-Reply-To", "<"+letterID(ben.ID, "truthfinder")+">")),
+		"Thank you for contacting TruthFinder. To process your request, please provide additional information: your date of birth."), now)
 	// Nuwber's address bounced; the bounce quotes the letter.
 	fake.deliver(t, "ben@mail.test", rawMail(common("Mail Delivery Subsystem <mailer-daemon@mail.test>", "ben@mail.test", "Undelivered Mail Returned to Sender", 4),
 		"Delivery to support@nuwber.com failed: user unknown.\n\n--- Original message ---\nMessage-ID: <"+letterID(ben.ID, "nuwber")+">"), now)
@@ -152,8 +152,8 @@ func TestFamilyDemo(t *testing.T) {
 	fake.deliver(t, "ava@mail.test", rawMail(append([]string{ar("dkim=pass header.d=intelius.com; spf=pass smtp.mailfrom=intelius.com")},
 		common("privacy@intelius.com", "ava@mail.test", "Action required", 6)...),
 		"Please click the link below to verify your email address: https://intelius.example/verify/123"), now)
-	fake.deliver(t, "ava@mail.test", rawMail(append(common("customercare@peoplefinders.com", "ava@mail.test", "Re: Request to delete personal information", 7),
-		header("References", "<"+letterID(cleo.ID, "peoplefinders")+">")),
+	fake.deliver(t, "ava@mail.test", rawMail(append(common("privacy@truepeoplesearch.com", "ava@mail.test", "Re: Request to delete personal information", 7),
+		header("References", "<"+letterID(cleo.ID, "truepeoplesearch")+">")),
 		"We have received your request. Your ticket number is 48213."), now)
 
 	if err := s.PollMail(ctx); err != nil {
@@ -161,12 +161,12 @@ func TestFamilyDemo(t *testing.T) {
 	}
 	expectCase(t, s, ben.ID, "beenverified", StateAwaitingProcessing, "deleted")
 	expectCase(t, s, ben.ID, "whitepages", StateSubmitted, "")
-	expectCase(t, s, ben.ID, "acxiom", StateHumanTask, "needs_info")
+	expectCase(t, s, ben.ID, "truthfinder", StateHumanTask, "needs_info")
 	expectCase(t, s, ben.ID, "nuwber", StateBlocked, "bounced")
 	expectCase(t, s, ben.ID, "zoominfo", StateSubmitted, "")
 	expectCase(t, s, cleo.ID, "intelius", StateVerificationPending, "verify_link")
 	// A receipt leaves the state where it was (the reply table in docs/architecture/cloak.md).
-	expectCase(t, s, cleo.ID, "peoplefinders", StateSubmitted, "received")
+	expectCase(t, s, cleo.ID, "truepeoplesearch", StateSubmitted, "received")
 	for _, address := range []string{"ben@mail.test", "ava@mail.test"} {
 		if total, seen := fake.seenFlags(t, address); seen != 0 || total == 0 {
 			t.Fatalf("%s: %d of %d messages marked seen", address, seen, total)

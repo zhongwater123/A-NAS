@@ -520,6 +520,7 @@ components:
     CloakChannel: { $ref: "components/cloak.yaml#/schemas/CloakChannel" }
     CloakCase: { $ref: "components/cloak.yaml#/schemas/CloakCase" }
     CloakProfile: { $ref: "components/cloak.yaml#/schemas/CloakProfile" }
+    CloakBrokerTask: { $ref: "components/cloak.yaml#/schemas/CloakBrokerTask" }
     CloakTodo: { $ref: "components/cloak.yaml#/schemas/CloakTodo" }
     CloakStatus: { $ref: "components/cloak.yaml#/schemas/CloakStatus" }
     WebSearchCategory: { $ref: "components/web-search.yaml#/schemas/WebSearchCategory" }
