@@ -20,3 +20,7 @@ json5==0.17.3
 # Loads the assistant's scored scenarios (ai/assistant-spike/scenarios/*.yaml) in
 # `make ai-test`, the version the Hermes runtime carries, which scenarios.py uses.
 ruamel.yaml==0.18.16
+# Checks a planning answer against its step's exact schema in the planning prompt
+# evaluation (ai/eval/videocut_plan_eval.py) and its tests in `make ai-test`, the
+# version the MCP SDK's lock carries (ai/assistant/companion-mcp-sdk.txt).
+jsonschema==4.26.0

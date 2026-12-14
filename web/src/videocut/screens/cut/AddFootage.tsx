@@ -22,6 +22,7 @@
 // One that cannot (not a video Venus takes, over 4 GiB) is said as the start
 // page says it. Shown only once VideoCut takes such a video
 // (localFootageServed), so that none is uploaded for nothing.
+import { Plus } from "lucide-react";
 import { Dialog, Tabs } from "radix-ui";
 import { type DragEvent, useState } from "react";
 
@@ -92,6 +93,7 @@ export function AddFootage({ workId, slot, part }: { workId: string; slot: numbe
   return (
     <>
       <ActionButton className={styles.addFootage} onClick={() => setOpen(true)}>
+        <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
         {messages.addFootage}
       </ActionButton>
       <Dialog.Root open={open} onOpenChange={setOpen}>

@@ -146,12 +146,15 @@ export function ShotTrack({ workId }: { workId: string }) {
     <section className={styles.shotTrack} aria-label={messages.shotTrack} data-exporting={exporting}>
       <div className={styles.tools}>
         <span className={styles.partName}>{partName(part, timeline.parts)}</span>
-        <span>{`${clock(part.start)}–${clock(part.end)}`}</span>
+        <span className={styles.range}>{`${clock(part.start)}–${clock(part.end)}`}</span>
         <span>{messages.shotCount(shots.length)}</span>
         {/* M6-3's: the parts' names where their blocks give way, and its hint (#847). */}
         <PartChips workId={workId} />
         <DragPartsHint />
       </div>
+      <span className={styles.label} aria-hidden>
+        {messages.shots}
+      </span>
       {/* One line, kept when a part has none, so turning parts moves nothing;
           a longer sentence ends in … and shows whole on hover. */}
       <p
@@ -285,24 +288,37 @@ export function ShotTrack({ workId }: { workId: string }) {
   );
 }
 
-// ShotTrackPlaceholder holds the shot track's room until the timeline comes:
-// its tool row (a line of its text, or a chip's height where the chips join
-// it), the summary's line and a row of cards as high as the real ones, so
-// the player above does not shrink when they come (it fits the frame to the
-// room the tracks leave; the jump on entering a made film).
-function ShotTrackPlaceholder() {
+/**
+ * ShotTrackPlaceholder holds the shot track's room until the timeline comes:
+ * its tool row, the summary's line and a row of cards as high as the real
+ * ones, so the player above does not shrink when they come (it fits the frame
+ * to the room the tracks leave; the jump on entering a made film). While the
+ * film is made (making, the work's id), the same room says the cards come once it is made,
+ * and the tool row has the song's parts where the blocks give way, so the
+ * player does not move when the film comes either (the prototype's
+ * .is-wait .empty-hint).
+ */
+export function ShotTrackPlaceholder({ making }: { making?: string }) {
   return (
-    <section className={styles.shotTrack} aria-label={messages.shotTrack} aria-busy>
+    <section className={styles.shotTrack} aria-label={messages.shotTrack} aria-busy={!making || undefined}>
       {/* A no-break space, a line of the row's text: a flex row drops a
           plain space, and would be 0 high in a wide window (#1100 review). */}
-      <div className={styles.tools} aria-hidden>
-        {"\u00a0"}
+      <div className={styles.tools}>
+        <span aria-hidden>{"\u00a0"}</span>
+        {making && <PartChips workId={making} making />}
       </div>
+      <span className={styles.label} aria-hidden>
+        {messages.shots}
+      </span>
       <p className={styles.summary} aria-hidden />
       <div className={styles.cards}>
         <div className={styles.column}>
           <div />
-          <div className={styles.cardPlaceholder} />
+          {making ? (
+            <p className={styles.hint}>{messages.shotsAfterGenerating}</p>
+          ) : (
+            <div className={styles.cardPlaceholder} />
+          )}
         </div>
       </div>
     </section>

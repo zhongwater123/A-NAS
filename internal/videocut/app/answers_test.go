@@ -69,7 +69,24 @@ func TestAnOutlinesTextIsCountedInCharactersWithoutCardNames(t *testing.T) {
 	if reasons := checkAnswer(schema, over, StepOutline); len(reasons) != 1 || !strings.Contains(reasons[0], "超过 1500 字") {
 		t.Fatalf("13 fields of %d characters = %v", maxAnswerRunes, reasons)
 	}
-	if reasons := checkAnswer(schema, json.RawMessage(fmt.Sprintf(`{"design":%q}`, field+"海")), StepOutline); len(reasons) != 1 {
+	if reasons := checkAnswer(schema, json.RawMessage(fmt.Sprintf(`{"opening":%q}`, field+"海")), StepOutline); len(reasons) != 1 {
 		t.Fatalf("a field of %d characters = %v", maxAnswerRunes+1, reasons)
+	}
+	design := strings.Repeat("海", maxDesignRunes)
+	if reasons := checkAnswer(schema, json.RawMessage(fmt.Sprintf(`{"design":%q}`, design)), StepOutline); len(reasons) != 0 {
+		t.Fatalf("a design of %d characters = %v", maxDesignRunes, reasons)
+	}
+	if reasons := checkAnswer(schema, json.RawMessage(fmt.Sprintf(`{"design":%q}`, design+"海")), StepOutline); len(reasons) != 1 || !strings.Contains(reasons[0], "超过 300 字") {
+		t.Fatalf("a design of %d characters = %v", maxDesignRunes+1, reasons)
+	}
+	// Only the outline's own design may be that long: a field of the same name elsewhere, or in the second step's
+	// answer, is a field like any other.
+	for _, elsewhere := range []struct {
+		answer string
+		step   string
+	}{{fmt.Sprintf(`{"parts":[{"design":%q}]}`, field+"海"), StepOutline}, {fmt.Sprintf(`{"design":%q}`, field+"海"), StepShots}} {
+		if reasons := checkAnswer(schema, json.RawMessage(elsewhere.answer), elsewhere.step); len(reasons) != 1 || !strings.Contains(reasons[0], "超过 120 字") {
+			t.Fatalf("a design of %d characters in %s (%s) = %v", maxAnswerRunes+1, elsewhere.answer[:12], elsewhere.step, reasons)
+		}
 	}
 }
