@@ -13,7 +13,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -810,27 +809,18 @@ func (s *Service) reconcileSambaTrash(ctx context.Context, actor accounts.User, 
 	if err != nil {
 		return err
 	}
-	// Try the most recent directory prefixes first: a scan normally
-	// visits a directory together with its contents. Index older ones
-	// rather than walking an ever-growing list for every entry.
-	var recent [4]string
-	recentPrefixes := recent[:0]
-	olderPrefixes := make(map[string]struct{})
+	// A scan normally lists a directory immediately before its children.
+	var recentPrefix string
+	knownDirectories := make(map[string]bool)
 	for _, item := range entries {
-		if hasKnownSambaTrashAncestor(recentPrefixes, olderPrefixes, item.Path) {
+		if hasKnownSambaTrashAncestor(knownDirectories, recentPrefix, item.Path) {
 			continue
 		}
 		trashRelative := userRelative + "/" + item.Path
 		if known[trashRelative] {
 			if item.Info.Kind == KindDirectory {
-				prefix := item.Path + "/"
-				if len(recentPrefixes) < cap(recentPrefixes) {
-					recentPrefixes = append(recentPrefixes, prefix)
-				} else {
-					olderPrefixes[recentPrefixes[0]] = struct{}{}
-					copy(recentPrefixes, recentPrefixes[1:])
-					recentPrefixes[len(recentPrefixes)-1] = prefix
-				}
+				knownDirectories[item.Path] = true
+				recentPrefix = item.Path + "/"
 			}
 			continue
 		}
@@ -845,27 +835,26 @@ func (s *Service) reconcileSambaTrash(ctx context.Context, actor accounts.User, 
 	return nil
 }
 
-// hasKnownSambaTrashAncestor only tests exact slash-terminated prefixes.
-// Scan paths use '/' and their bytes are compared without normalization.
-func hasKnownSambaTrashAncestor(recent []string, older map[string]struct{}, relative string) bool {
-	for _, prefix := range slices.Backward(recent) {
-		if strings.HasPrefix(relative, prefix) {
-			return true
-		}
-	}
-	if len(older) == 0 {
+// Check only exact ancestor paths. SMB names are compared byte for byte.
+func hasKnownSambaTrashAncestor(directories map[string]bool, recentPrefix, relative string) bool {
+	if recentPrefix == "" {
 		return false
 	}
-	for {
-		slash := strings.LastIndexByte(relative, '/')
+	if strings.HasPrefix(relative, recentPrefix) {
+		return true
+	}
+	for offset := 0; offset < len(relative); {
+		slash := strings.IndexByte(relative[offset:], '/')
 		if slash < 0 {
-			return false
+			break
 		}
-		if _, ok := older[relative[:slash+1]]; ok {
+		offset += slash
+		if directories[relative[:offset]] {
 			return true
 		}
-		relative = relative[:slash]
+		offset++
 	}
+	return false
 }
 
 func (s *Service) trashPaths(ctx context.Context, spaceID string) (map[string]bool, error) {
