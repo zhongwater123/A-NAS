@@ -83,7 +83,9 @@ class ChangeReceiptTests(unittest.TestCase):
                 said = self.call(wire, write_failure=write_failure)
                 self.assertIn("不能确定是否执行", said)
                 self.assertIn("recent_changes", said)
-                self.assertIn("没有唯一对应记录或仍在执行时，结果仍未知", said)
+                self.assertIn("即使只有一条记录的摘要和时间相符，也不能仅凭它确认是这一批", said)
+                self.assertIn("或判断执行了多少", said)
+                self.assertIn("没有能确认本批结果的证据时，结果仍未知", said)
                 self.assertIn("不要再次提交", said)
                 self.assertNotIn("1 项更改已执行", said)
 

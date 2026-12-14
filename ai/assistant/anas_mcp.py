@@ -59,8 +59,9 @@ def broker(method: str, path: str, body: dict | None = None) -> str:
     change = method == "POST"
     history_unavailable = "暂时无法读取最近更改，不代表没有更改记录。"
     result_unknown = (
-        "没有收到这批更改的完整结果，不能确定是否执行。可用 recent_changes 按摘要和时间辅助核对；"
-        "没有唯一对应记录或仍在执行时，结果仍未知；不要再次提交。"
+        "没有收到这批更改的完整结果，不能确定是否执行。recent_changes 只能提供只读线索；"
+        "即使只有一条记录的摘要和时间相符，也不能仅凭它确认是这一批，或判断执行了多少。"
+        "没有能确认本批结果的证据时，结果仍未知；不要再次提交。"
     )
     payload = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
     conn = UnixHTTP(BROKER)
@@ -101,7 +102,7 @@ def submit_changes(summary: str, operations: list[dict]) -> str:
 
 @server.tool(annotations=READ_ONLY)
 def recent_changes() -> str:
-    """列出最近提交给用户的文件更改，以及每一批是已执行、被拒绝还是没有确认。"""
+    """只读查看最近的文件更改记录及状态；仅凭摘要和时间不能确认某次回执丢失的提交。"""
     return broker("GET", "/recent")
 
 
