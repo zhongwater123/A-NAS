@@ -22,7 +22,7 @@ func TestTrashItemsSayWhereTheyCameFromAndWhenTheyGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	owner, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +132,7 @@ func TestRestoreOntoATakenNameKeepsBothOrReplaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	owner, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatal(err)
