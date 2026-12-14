@@ -7,10 +7,10 @@ with Hermes's system prompt and the videocut, memory and skill tools), reached a
 is the one the gateway sends it to. Only VideoCut is a stand-in, the same one (videocut_plan_eval.Round), listening
 on VideoCut's own planning socket, which the planning instance binds when it starts.
 
-It runs as root inside a throwaway A-NAS that nobody else uses, set up as docs/development/ai-development.md
-(剪辑规划提示词评测) says: the VideoCut service, its planning socket and root's planner stopped, so that the socket is
-free and nothing claims rounds; the gateway reaching the model with a key of its own and logging whole messages
-(GATEWAY_LOG_MESSAGES=1), from which the tokens, the cost and what the model was shown are read. One round at a time,
+It runs as root inside an A-NAS that can lend one member's planning instance, after videocut_plan_hermes_env.sh
+setup (docs/development/ai-development.md, 经真实 Hermes 跑): that instance binds the stand-in's socket and reads a
+copy of the planning policy, and the gateway logs whole messages (GATEWAY_LOG_MESSAGES=1), from which the tokens,
+the cost and what the model was shown are read. One round at a time,
 for a member has one planning instance. Before each round the member's Hermes home is what it was when the run began,
 so that no round learns from another; after it, the planning instance is stopped. A variant that pushes the briefs
 has the two brief tools left out of the planning instance's policy (tools.exclude) for its rounds.

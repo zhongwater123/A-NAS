@@ -160,11 +160,37 @@ python3 -m eval.videocut_plan_eval report --cases <目录>/case-*.json --out <�
 - 过程指标：是否做完、两步各被退回几次、工具调用次数、开销、token、耗时。开销取最后一条消息的结果（命令行报的是这个进程到此为止的合计），token 与回合数把每条消息的结果加起来（每条只报它自己那一回合的）。每一轮的对话留在 `runs/<轮次>/transcript.jsonl`。
 - 方案指标从收下的答案算出，没有经过填槽：每个画面取排在前面的节拍，画面内按拍摄先后排。指标有同卡片相邻、同录像相邻、同景别相邻、时间倒退（只在要求按拍摄顺序时算）、地点折返、高潮段首镜头是否远景或全景、卡片重复使用。成片的真实镜头还要看填槽，以成片比对为准。
 
+### 经真实 Hermes 跑
+
+`ai/eval/videocut_plan_hermes.py` 把同样的写法放到产品里跑：对话是成员自己的规划实例（Hermes 的系统提示词、记忆与技能工具都在），照 root 的规划器那样登录、建会话、发消息，模型是网关配置的那个。只有剪辑中心仍是上面的替身，监听在规划实例启动时绑定的位置。轮次存成和上面相同的格式，汇总表用 `videocut_plan_eval report` 出。token、开销和“brief 是否被截断”从网关的日志读：开销按 DeepSeek 官方价格（脚本里写明读取日期）和请求时刻是否在高峰算，中国节假日按高峰价，所以只会高估。
+
+它在一台没人用、或可以暂时让出一个成员的 A-NAS 里，以 root 运行，一次一轮。`ai/eval/videocut_plan_hermes_env.sh setup <成员>` 做好周边：
+
+- 这个成员的规划实例改绑替身的套接字，并改读一份规划策略的副本，“发起方取材料”的写法跑时在副本里屏蔽两个 brief 工具（Hermes 的 `tools.exclude`）。剪辑服务和其他成员的 VNAS 不受影响。
+- 停掉这个成员的日常 VNAS 和每周整理：它们和规划实例共用 Hermes 目录，而每一轮开始前要把这个目录还原成开跑时的样子，免得一轮学到的东西带进下一轮。
+- 网关记录完整消息（`GATEWAY_LOG_MESSAGES=1`）。这期间其他成员的对话也会被记下：`teardown` 把这段时间的日志改回只记消息条数。
+
+systemd 把 `BindPaths` 与 `BindReadOnlyPaths` 放在同一张表里，清空其中一种会连另一种一起清掉，Hermes 就读不到成员的配置，报 “no auth providers are registered” 后退出（2026-12-14 在演示机上踩到）。所以 `setup` 改绑时两种都重新列一遍。
+
+```bash
+bash ai/eval/videocut_plan_hermes_env.sh setup admin
+cd ai && PYTHONPATH=<有 NumPy 的目录>:. /usr/lib/a-nas/assistant/runtime/venv/bin/python -m eval.videocut_plan_hermes run \
+  --cases <目录>/case-*.json --variants baseline pushed --repeats 3 --out <目录>/results-hermes --account admin \
+  --planner ai/assistant/videocut-planner.py --socket /run/vc-eval/videocut.sock \
+  --policy /usr/lib/a-nas/assistant/managed-plan-eval/config.yaml
+bash ai/eval/videocut_plan_hermes_env.sh teardown admin
+```
+
+- 用规划实例自己的 Python：它有 websockets 与 jsonschema，NumPy 要另外解一个和它版本相同的 wheel 放进 `PYTHONPATH`。
+- 每一轮结束就停掉规划实例，不等 Hermes 事后的回顾，所以开销不含回顾那一两次请求。
+- 跑的期间不要以这个成员的身份做剪辑：规划器会把这个成员的轮次交给已经改绑替身的规划实例。
+
 ## 关联
 
 - [开发环境入口](LOCAL_ENVIRONMENT.md)
 - [AI 评估代码](../../ai/eval/)
 - [剪辑规划提示词评测](../../ai/eval/videocut_plan_eval.py)、[评测用的 MCP 服务器](../../ai/eval/videocut_plan_server.py)及其[测试](../../ai/tests/test_videocut_plan_eval.py)
+- [经真实 Hermes 跑](../../ai/eval/videocut_plan_hermes.py)、[它的周边设置](../../ai/eval/videocut_plan_hermes_env.sh)及其[测试](../../ai/tests/test_videocut_plan_hermes.py)
 - [Hermes 运行时调研](../research/hermes-agent-runtime.md)
 - [剪辑规划会话](../architecture/videocut-planning-session.md)
 - [标签校准报告](../research/photo-ai-label-calibration.md)
