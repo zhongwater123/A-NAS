@@ -125,8 +125,9 @@ describe("the inspector's tabs (M8-1)", () => {
     await userEvent.click(assistantIcon);
     expect(inspector()).toHaveAttribute("data-open", "true");
     expect(assistantIcon).toHaveAttribute("aria-pressed", "true");
-    // Hidden, its text names nothing: found by the text itself.
-    await userEvent.click(screen.getByTitle(messages.collapse));
+    // jsdom has no container queries, so 收起 is display: none here and a
+    // role query gives it no name: found by its aria-label instead.
+    await userEvent.click(screen.getByLabelText(messages.collapse));
     expect(inspector()).toHaveAttribute("data-open", "false");
 
     // A shot card opens the panel on 分镜 (the prototype's selectClip).
@@ -146,7 +147,7 @@ describe("the inspector's tabs (M8-1)", () => {
     expect(screen.getByRole("region", { name: messages.assistant })).toBeInTheDocument();
     await userEvent.click(assistantIcon);
     expect(inspector()).toHaveAttribute("data-open", "true");
-    await userEvent.click(screen.getByTitle(messages.collapse));
+    await userEvent.click(screen.getByLabelText(messages.collapse));
     expect(inspector()).toHaveAttribute("data-open", "false");
   });
 
@@ -158,7 +159,7 @@ describe("the inspector's tabs (M8-1)", () => {
     expect(within(shotPanel()).getByText(messages.shot(1))).toBeInTheDocument();
 
     // Closed, then another card: open again, on that shot.
-    await userEvent.click(screen.getByTitle(messages.collapse));
+    await userEvent.click(screen.getByLabelText(messages.collapse));
     expect(inspector()).toHaveAttribute("data-open", "false");
     await userEvent.click(card(2));
     expect(inspector()).toHaveAttribute("data-open", "true");
@@ -200,7 +201,7 @@ describe("the inspector's tabs (M8-1)", () => {
     // Pressed again it stays open; only 收起 closes it.
     await userEvent.click(icon);
     expect(inspector()).toHaveAttribute("data-open", "true");
-    await userEvent.click(within(inspector()).getByTitle(messages.collapse));
+    await userEvent.click(within(inspector()).getByLabelText(messages.collapse));
     expect(inspector()).toHaveAttribute("data-open", "false");
   });
 

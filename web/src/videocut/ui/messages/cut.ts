@@ -16,6 +16,7 @@ export const cut = {
   // The player (M6-1): the transport row, the shot under the picture, and
   // a shot whose video has not loaded, or failed to in 10 seconds.
   player: "播放器",
+  transport: "播放控制",
   play: "播放",
   pause: "暂停",
   fullScreen: "全屏",

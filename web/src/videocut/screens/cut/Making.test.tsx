@@ -328,8 +328,9 @@ describe("生成设置 (M5-2)", () => {
     // The names come from the catalog, read once.
     await waitFor(() => expect(row(messages.makingSettings.aspect)).toHaveTextContent("横屏 16:9"));
     expect(row(messages.makingSettings.length)).toHaveTextContent(messages.makingSettings.filmLength("0:30"));
-    // The greyed transport row has the same length after the time (the prototype's .is-wait).
-    const transport = screen.getByRole("button", { name: messages.play, hidden: true }).parentElement;
+    // The greyed transport row has the same length after the time (the
+    // prototype's .is-wait); inert, so out of the accessibility tree.
+    const transport = screen.getByRole("group", { name: messages.transport, hidden: true });
     expect(transport).toHaveTextContent("0:00.0 / 0:30");
     expect(row(messages.makingSettings.style)).toHaveTextContent("自定义：海边日落的慢镜头，配合音…");
     expect(row(messages.makingSettings.files)).toHaveTextContent("2段");

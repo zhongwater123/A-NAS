@@ -680,7 +680,9 @@ button.candidate {
   gap: 6px;
   align-items: center;
   height: 40px;
-  padding: 4px var(--space-3);
+  /* No padding above and below: the 32 px input centred in the 39 px left
+     under the line (the prototype's 4 px would leave 31 and push it over). */
+  padding: 0 var(--space-3);
   border-top: 1px solid var(--vn-line);
 }
 

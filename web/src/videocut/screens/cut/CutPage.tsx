@@ -1,6 +1,6 @@
 import { ChevronLeft, ChevronRight, Film as FilmIcon, PanelRight, Sparkle } from "lucide-react";
 import { Tabs } from "radix-ui";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { Project } from "../../api/client";
 import { CutProvider, createCutStore, type InspectorTab, select, useCut, useCutStore } from "../../app/cutStore";
@@ -13,7 +13,7 @@ import { useFollowSelection, usePlayer } from "../../app/player";
 import { useShortcuts } from "../../app/shortcuts";
 import { useTracking } from "../../app/track";
 import { type CutMode, cutModeOf, isMaking, statusOf } from "../../lib/pages";
-import { clock } from "../../lib/time";
+import { clock, knownLength } from "../../lib/time";
 import { ExitFullScreen } from "../../ui/ExitFullScreen";
 import { ActionLock } from "../../ui/lock";
 import { messages } from "../../ui/messages";
@@ -179,7 +179,7 @@ function OfflineLine({ refresh }: { refresh: () => void }) {
 function Center({ mode, work }: { mode: CutMode; work: Project }) {
   if (isMaking(mode))
     return (
-      <MakingStage aspect={work.settings.aspect} length={work.settings.filmDuration}>
+      <MakingStage aspect={work.settings.aspect} length={knownLength(work.settings.filmDuration)}>
         {mode === "generating" ? <Making work={work} /> : <MakingFailed work={work} />}
       </MakingStage>
     );
@@ -202,6 +202,26 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
   const store = useCutStore();
   const selected = useCut((state) => state.selectedSlot);
   const shown = useCut((state) => shownTab(state.inspectorTab, state.selectedSlot));
+  // When the selection goes (a ×, Esc, an export) and takes the focused
+  // button with it, the focus goes to 助手's box, or its panel while the box
+  // is shut, not to the page's top: 助手 is what the inspector shows then, at
+  // every width (under 1200 the tabs are the rail's icons). Only when the
+  // focus was in the inspector: a click on the track's blank leaves it.
+  const assistantPanel = useRef<HTMLDivElement>(null);
+  const focusInside = useRef(false);
+  const lastSelected = useRef(selected);
+  useLayoutEffect(() => {
+    const was = lastSelected.current;
+    lastSelected.current = selected;
+    if (was === null || selected !== null) return;
+    if (!focusInside.current || document.activeElement !== document.body) return;
+    // After radix shows 助手's panel, in a render of its own after this one.
+    queueMicrotask(() => {
+      if (document.activeElement !== document.body) return;
+      const panel = assistantPanel.current;
+      (panel?.querySelector<HTMLElement>("input:enabled") ?? panel)?.focus();
+    });
+  }, [selected]);
   // While the film is made: the settings (M5-2). Under 1200 wide the head
   // has a title and 收起, as once it is made (PRD M6-6; the user's decision
   // of 12-04); wider, no head (CSS picks).
@@ -238,6 +258,12 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
       value={shown}
       onValueChange={(value) => store.set({ inspectorTab: value as InspectorTab })}
       className={styles.inspectorBody}
+      onFocus={() => {
+        focusInside.current = true;
+      }}
+      onBlur={(event) => {
+        focusInside.current = event.currentTarget.contains(event.relatedTarget);
+      }}
     >
       <div className={styles.inspectorHead}>
         <Tabs.List aria-label={messages.inspector} className={styles.tabs}>
@@ -248,7 +274,7 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
         <Processing />
         <CollapseButton close={close} />
       </div>
-      <Tabs.Content value="assistant" className={`${styles.inspectorPanel} ${cut.tabPanel}`}>
+      <Tabs.Content ref={assistantPanel} value="assistant" className={`${styles.inspectorPanel} ${cut.tabPanel}`}>
         <Assistant workId={workId} tag={tag} />
       </Tabs.Content>
       <Tabs.Content value="shot" className={`${styles.inspectorPanel} ${cut.tabPanel}`}>

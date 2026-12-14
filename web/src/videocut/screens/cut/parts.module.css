@@ -113,6 +113,14 @@
   overflow-x: auto;
 }
 
+/* No scrollbar: the tool row is 28 high and clips, and a scrollbar that
+   takes room (Windows), even venus's thin one, would push the chips' top out
+   of it. They still scroll by Shift+wheel, touchpad or keyboard focus
+   (#1163 review). Two classes' weight, over venus's .root * (thin). */
+.chips[data-parts] {
+  scrollbar-width: none;
+}
+
 .chipsLabel {
   margin-right: 2px;
 }

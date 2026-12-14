@@ -127,8 +127,9 @@
 }
 
 /* The inspector has no padding (screens/layout.module.css): the title is
-   the prototype's .phead, 48 high with a line under it, and the rows and
-   the note pad themselves. */
+   the prototype's .phead, 48 high with a line under it and 16 each side
+   (.phead's padding 0 var(--sp-4), wider than the panels' 12), and the rows
+   and the note pad themselves. */
 .settingsTitle {
   display: flex;
   align-items: center;

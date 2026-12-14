@@ -262,10 +262,22 @@ describe("分镜's head (the prototype's .clip-sub)", () => {
   it("names the shot and its part, and × takes the selection away", async () => {
     const panel = await openShot(3);
     // The part is a span of its own, so getByText(镜头 3) still finds the head;
-    // dom-accessibility-api trims the span's leading space from the name.
-    expect(within(panel).getByRole("heading", { name: /^镜头 3\s*· \S+$/ })).toBeInTheDocument();
+    // dom-accessibility-api trims the span's leading space from the name. A
+    // part's name may have a number after a space (主歌 2).
+    expect(within(panel).getByRole("heading", { name: /^镜头 3\s*· .+$/ })).toBeInTheDocument();
     await userEvent.click(within(panel).getByRole("button", { name: messages.chat.untarget }));
     expect(screen.getByRole("button", { name: "镜头 3" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("tab", { name: messages.assistant })).toHaveAttribute("aria-selected", "true");
+    // The × goes with the panel: the focus goes to 助手's box, not the page's top.
+    expect(screen.getByRole("textbox", { name: messages.chat.input })).toHaveFocus();
+  });
+
+  it("puts the focus in 助手 when Esc takes the selection away from a focused candidate", async () => {
+    const panel = await openShot(3);
+    await waitFor(() => expect(candidatesIn(panel)).toHaveLength(6));
+    candidatesIn(panel)[0].focus();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "镜头 3" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("textbox", { name: messages.chat.input })).toHaveFocus();
   });
 });

@@ -5,6 +5,10 @@ const twoDigits = new Intl.NumberFormat("zh-CN", { minimumIntegerDigits: 2, useG
 // and it is newer than the ES2023 the web build targets.
 export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${twoDigits.format(Math.floor(seconds % 60))}`;
 
+// knownLength is a film's length from the work's settings: 0, or none, is
+// not known yet (the song not cut to it yet), as the prepare page reads it.
+export const knownLength = (seconds: number | undefined) => seconds || undefined;
+
 // timecode is the player's time to a tenth of a second, as clock writes the
 // rest: 0:32.4, 1:05.0. Tenths are cut, not rounded, so 0:59.96 is not 1:00.0.
 export function timecode(seconds: number): string {

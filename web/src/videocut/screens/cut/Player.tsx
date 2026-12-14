@@ -75,7 +75,7 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
  * the stage is as large then as once the film is made and nothing moves
  * when it comes. The film's length is the settings' (filmDuration, the
  * span the music is cut to, which the made timeline covers end to end);
- * none when the song has none yet.
+ * none while it is not known yet (knownLength).
  */
 export function MakingStage({ aspect, length, children }: { aspect: string; length?: number; children: ReactNode }) {
   return (
@@ -123,7 +123,13 @@ function Transport({
 }) {
   const label = playing ? messages.pause : messages.play;
   return (
-    <div className={styles.transport} data-making={making || undefined} inert={making}>
+    <div
+      role="group"
+      aria-label={messages.transport}
+      className={styles.transport}
+      data-making={making || undefined}
+      inert={making}
+    >
       <button
         type="button"
         className={`${venus.iconButton} ${venus.filled}`}
