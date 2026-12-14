@@ -521,6 +521,7 @@ export function Desktop({
             }
             onOpenTaskRun={showTaskRun}
             onOpenHealth={() => openSettings("overview", "health")}
+            onOpenMemory={(memory) => open("photos", { memory, surface: "companion" })}
             onOpenChat={assistantReady ? openChat : undefined}
           />
         </ShellPart>

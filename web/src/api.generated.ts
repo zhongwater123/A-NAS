@@ -9395,10 +9395,10 @@ export interface components {
             assetIds: string[];
         };
         /**
-         * @description What the screen shows: todo, the shared to-dos (the default); door, what to take care of today and tomorrow by the door; baby, a baby's day.
+         * @description What the screen shows: todo, the shared to-dos (the default); door, what to take care of today and tomorrow by the door; baby, a baby's day; memory, one of today's photo memories that their owners put on the public screens.
          * @enum {string}
          */
-        EinkScreenRole: "todo" | "door" | "baby";
+        EinkScreenRole: "todo" | "door" | "baby" | "memory";
         /**
          * @description Minutes the screen waits between questions during the day: 15 on its battery, 5, or 1 when it is always plugged in.
          * @enum {integer}

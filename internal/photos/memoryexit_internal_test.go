@@ -35,3 +35,28 @@ func TestTheReminderQuota(t *testing.T) {
 		}
 	}
 }
+
+// The public screens see the libraries put on them and nothing else, no
+// videos, change nothing, and are no member: no viewing grant, no memories
+// of their own.
+func TestTheScreensSeeOnlyTheLibrariesPutOnThem(t *testing.T) {
+	now := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
+	on := library{id: "on", kind: LibraryKindPrivate, ownerUserID: "alice"}
+	shared := library{id: "shared", kind: LibraryKindShared}
+	p := Principal{UserID: screenPrincipal, Screen: true, Admin: true, screenLibraries: []string{on.id},
+		Viewing: []ViewingGrant{{OwnerUserID: "bob", ExpiresAt: now.Add(time.Hour)}}}
+	if !canView(p, on, now) || canView(p, shared, now) || canView(p, library{id: "bob", kind: LibraryKindPrivate, ownerUserID: "bob"}, now) {
+		t.Error("the screens see a library not put on them, or not the one put on them")
+	}
+	for _, lib := range []library{on, shared} {
+		if canAdd(p, lib) || canImport(p, lib) || canChange(p, lib, screenPrincipal) || canChange(p, lib, "alice") {
+			t.Errorf("the screens may change %s", lib.id)
+		}
+	}
+	if seesAsset(p, assetRecord{Video: &Video{}}) || !seesAsset(p, assetRecord{}) {
+		t.Error("the screens see a video, or no photo")
+	}
+	if memoryReader(p) {
+		t.Error("the screens read memories as a member")
+	}
+}

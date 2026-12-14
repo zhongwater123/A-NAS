@@ -1,15 +1,16 @@
-# 墨水屏（第二批：屏的岗位、宝宝、玄关、NAS 健康、VNAS 调屏）
+# 墨水屏（第二批：屏的岗位、宝宝、玄关、回忆、NAS 健康、VNAS 调屏）
 
 状态：draft
-更新时间：2026-11-30
+更新时间：2026-12-14
 
 ## 目标
 
 [第一批](eink-screens.md)让一块屏接上 NAS、放全家的待办。第二批照 [#687](https://github.com/zhongwater123/A-NAS/issues/687) 的清单，把“数据已经在 NAS 里、只差接上”的四样接进来：
 
-- **屏的岗位**：每块屏放什么由管理员在设置里选：待办（默认）、玄关、宝宝。
+- **屏的岗位**：每块屏放什么由管理员在设置里选：待办（默认）、玄关、宝宝、回忆。
 - **宝宝屏**：几岁几个月几天、离下一个大日子还有几天、几年（几个月）前的今天家里记下的大事。
 - **玄关屏**：出门前要办的，今天、明天截止的共享待办。
+- **回忆屏**：相册里往年今天的一段回忆，图库主人放上公共屏的才放，照片抖成黑白（2026-12-14 加入，见“回忆”）。
 - **NAS 健康一行**：硬盘出问题、数据卷离线或快满时，每块屏的底下写“NAS 需要管理员看一下”。
 - **VNAS 调屏**：管理员可以让 VNAS 看看某块屏现在的画面、改它放什么和多久来问，每一步改动都先问管理员。
 
@@ -22,26 +23,26 @@
 - 原型的五个开关（起床时间、关掉“今天”一页、温湿度、关掉虚拟伙伴）：第二批每块屏只多一个“放什么”。
 - 健康的细节：屏上只写一句，哪块盘、多少都在「系统」里看。备份失败目前没有健康项，屏上也不写。
 - VNAS 添加或移除屏、读令牌：添加要管理员自己来，移除照桌面上的删除规则先问。
-- 宝宝屏的照片：屏是黑白的，照片效果差（[#687](https://github.com/zhongwater123/A-NAS/issues/687) 第 4 节）。
+- 宝宝屏的照片：屏是黑白的，照片效果差（[#687](https://github.com/zhongwater123/A-NAS/issues/687) 第 4 节）。回忆屏专门放照片，抖成黑白点，只放一张封面；彩色屏、几张轮播不做。
 
 ## 分层
 
 | 层 | 第二批 |
 |---|---|
-| 内容 | 家庭待办；家庭中心的宝宝与大事记；产品服务的系统健康。都只读，不改 |
-| 看板 | 按岗位挑内容：待办看板（第一批）、玄关看板、宝宝的今天；健康一行加在每种看板的底下。写在家庭服务里 |
+| 内容 | 家庭待办；家庭中心的宝宝与大事记；相册里放上公共屏的回忆；产品服务的系统健康。都只读，不改 |
+| 看板 | 按岗位挑内容：待办看板（第一批）、玄关看板、宝宝的今天、回忆；健康一行加在每种看板的底下。写在家庭服务里 |
 | 墨水屏出口 | 不变；多了设置页的“放什么”和“看现在的画面” |
 
-健康在产品服务里（[系统健康](system-health.md)），家庭服务拿不到：产品服务转发屏的请求时，附上一个内部头，只说“要不要管理员看一下”，不带细节（见“NAS 健康一行”）。家庭服务仍不连产品服务、Host Agent。
+健康在产品服务里（[系统健康](system-health.md)），家庭服务拿不到：产品服务转发屏的请求时，附上一个内部头，只说“要不要管理员看一下”，不带细节（见“NAS 健康一行”）。家庭服务仍不连产品服务、Host Agent；回忆由家庭服务向相册要，哪段能上屏由相册决定（见“回忆”）。
 
 ## 默认规则
 
 ### 屏的岗位
 
-- 每块屏一个岗位：**待办**（默认，第一批的待办看板与早上的“今天”一页）、**玄关**、**宝宝**。新配对的屏是待办屏；第一批配对的屏升级后也是待办屏。
-- 只有管理员能在「设置 → 墨水屏」改，和改名、改间隔在同一个对话框（“放什么”）。列表里不是待办的屏写“放玄关”“放宝宝”。
+- 每块屏一个岗位：**待办**（默认，第一批的待办看板与早上的“今天”一页）、**玄关**、**宝宝**、**回忆**。新配对的屏是待办屏；第一批配对的屏升级后也是待办屏。
+- 只有管理员能在「设置 → 墨水屏」改，和改名、改间隔在同一个对话框（“放什么”）。列表里不是待办的屏写“放玄关”“放宝宝”“放回忆”。
 - 岗位只决定画什么：令牌、三条设备接口、刷新规则、夜里不刷都一样。换了岗位，画面编号跟着变，屏下次来问就全刷。
-- 早上 7:00–9:00 的“今天”一页只属于待办屏；玄关屏、宝宝屏 7:00 起直接放自己的画面。
+- 早上 7:00–9:00 的“今天”一页只属于待办屏；玄关屏、宝宝屏、回忆屏 7:00 起直接放自己的画面。
 
 ### 玄关
 
@@ -63,11 +64,22 @@
 - 宝宝屏不放虚拟伙伴，字写满整行；右下角“更新 HH:MM”。
 - 照片、疫苗、身高体重、日志正文、评论、家人名单一概不上屏。
 
+### 回忆
+
+屏上放相册里往年今天的一段回忆（[相册回忆的出口](../architecture/photo-memories.md#出口)）。放哪段、哪些照片能放由相册决定，家庭服务只画，不保存（[ADR 0043](../adr/0043-let-the-eink-screens-read-public-memories-through-the-family-service.md)）：
+
+- **只放主人放上公共屏的**：图库主人在相册的 AI 设置里打开“回忆上公共屏”（共享图库由管理员打开），默认关。几个图库都打开时，放当天分数最高的一段。
+- **公共屏的规矩**：不放人物回忆；任何一位成员隐藏过的回忆不放；成员从回忆里拿掉的照片、后来判定为敏感的照片不放；早上 5:00–10:00 不放有人脸的照片，封面换成一张没有人脸的，全是人脸的回忆等到 10:00 以后。视频不上屏。
+- **画面**：左边是封面，从中间裁成方形、抖成黑白点；右边写“回忆”、标题（最多两行）、为什么是今天（最多三行）、“N 张照片”，右下角“更新 HH:MM”。字放不下时缩小，缩到最小还放不下就截短加“…”。不放虚拟伙伴。
+- **什么时候刷**：回忆、封面或屏上的字变了就全刷（例如 10:00 封面换回有人脸的那张、第二天换了一段），没变就不刷；没有固定的翻页时刻。
+- **今天没有**：写“今天没有回忆”，下面写“在相册的 AI 设置里打开“回忆上公共屏”后，这里放往年今天的照片”。
+- 相册服务不可用时，屏来问得到 `503`，按连不上处理，画面停在上一次。
+
 ### NAS 健康一行
 
 - 产品服务按[系统健康](system-health.md)的评估，有下面任一项时算“需要管理员看一下”：严重（critical）的健康项（硬盘故障、数据卷离线、缺盘、只读、满了），以及硬盘警告（`disk_warning`）、数据卷快满（`volume_nearly_full`）。温度偏高、硬盘健康未知、文件系统报错计数、对账失败这几项不算：会自己好、或管理员在屏前也做不了什么。
 - 产品服务转发屏来问和拉图时，附上内部头 `X-A-NAS-Host-Attention: 1`（没有就不附）；读不到健康（2 秒内没读到）时沿用上一次读到的结果，从没读到过就不附，免得一次读慢让每块屏去掉这一行、30 秒后又加回来，各白刷两次。这次读取不随问它的那块屏断开而停。一次读的结果管 30 秒，几块屏一起来问、来问后紧接着拉图都不再读；拉底条不读。这个头只能由产品服务加：浏览器带来的 `X-A-NAS-*` 头在转发前一律去掉（[serviceproxy](../../internal/serviceproxy/serviceproxy.go)）。
-- 每种画面的左下角写一个黑底小牌“NAS 需要管理员看一下”：待办看板与玄关上替换“另有 N 件”（被埋的虚拟伙伴已经说了放不下），“今天”一页上替换“9:00 后换回待办”，宝宝屏写在同一个位置。
+- 每种画面的左下角写一个黑底小牌“NAS 需要管理员看一下”：待办看板与玄关上替换“另有 N 件”（被埋的虚拟伙伴已经说了放不下），“今天”一页上替换“9:00 后换回待办”，宝宝屏、回忆屏写在同一个位置（回忆屏压在封面上）。
 - 这一行算进画面编号：出现、消失都全刷一次；之后健康没变就不刷。
 
 ### VNAS 调屏
@@ -93,6 +105,12 @@ VNAS 操作的是管理员自己的桌面（[ADR 0024](../adr/0024-run-a-sandbox
 - When：2026-11-24，宝宝屏来问。
 - Then：屏上写“小米”“1 岁 3 个月 5 天”“离 2 岁生日还有 268 天”“一年前的今天：第一次翻身”。
 
+### 客厅放一块回忆屏
+
+- Given：妈妈在相册的 AI 设置里打开了“回忆上公共屏”；她的图库里有两年前今天在海澄拍的 12 张照片，其中 3 张拍到了人脸，封面是其中一张；管理员把客厅的屏改成“回忆”。
+- When：屏 8:00 来问，10:15 又来问。
+- Then：8:00 屏全刷，左边是一张没有人脸的照片，右边写这段回忆的标题、为什么是今天和“9 张照片”；10:15 屏再全刷，封面换回原来那张，“12 张照片”。爸爸在相册里隐藏这段回忆后，屏下次来问时换成别的回忆，没有别的就写“今天没有回忆”。
+
 ### 数据卷快满了
 
 - Given：客厅待办屏 10:00 来问过；10:30 数据卷用到 91%。
@@ -107,11 +125,12 @@ VNAS 操作的是管理员自己的桌面（[ADR 0024](../adr/0024-run-a-sandbox
 
 ## 边界与失败
 
-- **岗位写错**：不在 `todo`、`door`、`baby` 里的岗位得到 `400`，什么都不改。
+- **岗位写错**：不在 `todo`、`door`、`baby`、`memory` 里的岗位得到 `400`，什么都不改。
 - **宝宝的数据**：宝宝删除后不再上屏，恢复后照常；生日写错（家庭中心不允许）当作没有这个宝宝。
 - **健康读不到**：产品服务读不到健康（Host Agent 不可用）时沿用上一次读到的结果，从没读到过就不附那个头；屏照常显示，不因此报错。
 - **看现在的画面**：只有管理员能看；字体缺失时得到 `503 eink_unavailable`，与屏拉图一样。
-- **截获令牌**：令牌只能看到这块屏的画面；宝宝屏上有小名与年龄，与待办屏上的几行字同属“放在公共区域也可以”的内容。
+- **截获令牌**：令牌只能看到这块屏的画面；宝宝屏上有小名与年龄，与待办屏上的几行字同属“放在公共区域也可以”的内容；回忆屏上是主人放上公共屏的回忆的一张黑白封面和标题。
+- **回忆读不到**：相册服务不可用时设备接口回 `503`；只有家庭服务的进程能向相册要上屏的回忆，别的进程、带着成员会话也得到 `403`（ADR 0043）。
 
 ## 原型规则的对应
 
@@ -128,18 +147,19 @@ VNAS 操作的是管理员自己的桌面（[ADR 0024](../adr/0024-run-a-sandbox
   - 玄关：只放今天、明天截止和已过期的，最多 3 行与“另有 N 件”、医疗类、17:00 前后的空白说法与 17:00 提前来问；
   - 宝宝的今天：放谁（一个、几个轮流、今天大日子优先、删除的不放）、年龄说法、下一个大日子（当天、明天、还有 N 天）、几年与几个月前的今天、健康字眼不上屏、没有宝宝；
   - 健康一行：哪些健康项算、产品服务只在需要时附头且浏览器带来的头被去掉、出现与消失都改画面编号；
-  - 看现在的画面：只有管理员、画的是这块屏的岗位。
+  - 看现在的画面：只有管理员、画的是这块屏的岗位；
+  - 回忆：只放主人放上公共屏的图库、所有成员的隐藏决定、早上换掉有人脸的封面或整段等到 10:00、封面是 JPEG 缩略图；相册只回答家庭服务的进程；换封面就全刷、解不开的封面只画字、相册不可用回 `503`；抖动后只有黑白两色、深浅按比例、裁中间；一年的隐私闸门把屏拿到的回忆也逐日核对；把这些规则逐条改坏，测试都会失败（变异检查 9 条）。
 - Web 测试：设置页选“放什么”、列表写“放玄关”、“看现在的画面”；桌面写操作规则：改屏先问、添加屏拒绝。
-- 画面基准：玄关、宝宝、带健康一行的待办看板各一组固定输入。
-- 实机：在实验 NAS 上把一块真屏依次改成玄关、宝宝，各全刷一次；让数据卷快满（或模拟），屏上出现健康一行。
+- 画面基准：玄关、宝宝、回忆、带健康一行的待办看板各一组固定输入。
+- 实机：在实验 NAS 上把一块真屏依次改成玄关、宝宝、回忆，各全刷一次；让数据卷快满（或模拟），屏上出现健康一行。回忆屏还没有在真屏上看过抖动的效果。
 
 ## 关联
 
 - 第一批规格：[墨水屏](eink-screens.md)
 - 定位与上线清单：[#687](https://github.com/zhongwater123/A-NAS/issues/687)；原来的只读宝宝摘要提议：[#630](https://github.com/zhongwater123/A-NAS/issues/630)
 - 决定：[墨水屏第二批的默认值](../decisions/2026-11-30-eink-screens-second-batch.md)
-- ADR：[0042](../adr/0042-let-eink-screens-read-their-picture-with-device-tokens-the-family-service-keeps.md)（设备令牌、出图）、[0024](../adr/0024-run-a-sandboxed-hermes-agent-per-member.md)（VNAS 操作桌面）、[0029](../adr/0029-keep-the-baby-as-a-profile-and-channel-photos-in-the-shared-library.md)（宝宝与家庭服务）
-- 规格：[家庭中心](family-center.md)、[系统健康](system-health.md)、[AI 助手](ai-assistant.md)、[设置](settings.md)
+- ADR：[0042](../adr/0042-let-eink-screens-read-their-picture-with-device-tokens-the-family-service-keeps.md)（设备令牌、出图）、[0043](../adr/0043-let-the-eink-screens-read-public-memories-through-the-family-service.md)（回忆屏向相册取回忆）、[0024](../adr/0024-run-a-sandboxed-hermes-agent-per-member.md)（VNAS 操作桌面）、[0029](../adr/0029-keep-the-baby-as-a-profile-and-channel-photos-in-the-shared-library.md)（宝宝与家庭服务）
+- 规格：[家庭中心](family-center.md)、[系统健康](system-health.md)、[AI 助手](ai-assistant.md)、[设置](settings.md)；架构：[相册回忆](../architecture/photo-memories.md)
 - 接口契约：[路径](../../api/paths/eink.yaml)、[组件](../../api/components/eink.yaml)
-- 代码：[玄关](../../internal/family/eink_door.go)、[宝宝的今天](../../internal/family/eink_baby.go)、[屏的岗位](../../internal/family/eink_screens.go)、[出图](../../internal/eink/draw.go)、[按岗位出画面](../../internal/familyapi/eink.go)、[健康项](../../internal/hoststate/assess.go)、[device 姿态](../../internal/httpapi/device.go)、[设置页](../../web/src/settings/EinkSection.tsx)、[桌面写操作规则](../../web/src/assistant/webosWrites.ts)、[VNAS 的桌面技能](../../ai/assistant/skills/anas-desktop/SKILL.md)
-- 测试：[玄关](../../internal/family/eink_door_test.go)、[宝宝的今天](../../internal/family/eink_baby_test.go)、[屏的岗位](../../internal/family/eink_screens_test.go)、[出图](../../internal/eink/draw_test.go)、[按岗位出画面](../../internal/familyapi/eink_roles_test.go)、[健康项](../../internal/hoststate/attention_test.go)、[健康头](../../internal/httpapi/device_test.go)、[接口契约](../../internal/httpapi/eink_test.go)、[设置页](../../web/src/settings/EinkSection.test.tsx)、[桌面写操作规则](../../web/src/assistant/webosWrites.test.ts)
+- 代码：[玄关](../../internal/family/eink_door.go)、[宝宝的今天](../../internal/family/eink_baby.go)、[回忆屏](../../internal/family/eink_memory.go)、[回忆的抖动与版式](../../internal/eink/memory.go)、[相册给屏的回忆](../../internal/photos/memoryexit.go)、[屏的岗位](../../internal/family/eink_screens.go)、[出图](../../internal/eink/draw.go)、[按岗位出画面](../../internal/familyapi/eink.go)、[健康项](../../internal/hoststate/assess.go)、[device 姿态](../../internal/httpapi/device.go)、[设置页](../../web/src/settings/EinkSection.tsx)、[桌面写操作规则](../../web/src/assistant/webosWrites.ts)、[VNAS 的桌面技能](../../ai/assistant/skills/anas-desktop/SKILL.md)
+- 测试：[玄关](../../internal/family/eink_door_test.go)、[宝宝的今天](../../internal/family/eink_baby_test.go)、[回忆屏](../../internal/familyapi/eink_memory_test.go)、[回忆的抖动与版式](../../internal/eink/memory_test.go)、[相册给屏的回忆](../../internal/photos/memoryscreen_test.go)、[屏的岗位](../../internal/family/eink_screens_test.go)、[出图](../../internal/eink/draw_test.go)、[按岗位出画面](../../internal/familyapi/eink_roles_test.go)、[健康项](../../internal/hoststate/attention_test.go)、[健康头](../../internal/httpapi/device_test.go)、[接口契约](../../internal/httpapi/eink_test.go)、[设置页](../../web/src/settings/EinkSection.test.tsx)、[桌面写操作规则](../../web/src/assistant/webosWrites.test.ts)

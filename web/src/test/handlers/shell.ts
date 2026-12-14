@@ -81,8 +81,9 @@ export function shellHandlers(options: ShellOptions = {}) {
       response(404).json({ error: { code: "not_found", message: "resource not found" } }),
     ),
     http.get("/api/v1/montage/notices", ({ response }) => response(200).json({ items: [] })),
-    // No memory to remind the member of today.
+    // No memory to remind the member of today, nor for the companion to tell.
     http.get("/api/v1/photos/memories/reminder", ({ response }) => response(200).json({ memory: null })),
+    http.get("/api/v1/photos/memories", ({ response }) => response(200).json({ items: [] })),
     // The share list and notices, the rail's count of new shares, the transfer
     // indicator and 问题反馈.
     http.get("/api/v1/shares", ({ response }) => response(200).json({ items: [] })),

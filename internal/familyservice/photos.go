@@ -1,7 +1,8 @@
 // Package familyservice runs 家庭中心 as its own service and identity
 // (ADR 0029): it alone holds the family store on the data volume, confirms
 // every session with the Host Agent, and asks the photo service, with the
-// reader's session, which channel photos that reader can see.
+// reader's session, which channel photos that reader can see, and, for the
+// e-ink screens, what the public screens show of the memories.
 package familyservice
 
 import (
@@ -52,6 +53,27 @@ func (p Photos) Lookup(ctx context.Context, actor family.Actor, ids []string) (m
 			Video: item.Asset.Video != nil, Shared: item.Shared}
 	}
 	return found, nil
+}
+
+// ScreenMemory implements family.Photos. The request carries no session:
+// the photo service lets only the family service's process ask
+// (photosapi.ScreenMemoryPath).
+func (p Photos) ScreenMemory(ctx context.Context) (*family.ScreenMemory, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, photosapi.ScreenMemoryPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	response := newBuffer()
+	p.API.ServeHTTP(response, request)
+	if response.status != http.StatusOK {
+		return nil, fmt.Errorf("the screens' memory answered %d", response.status)
+	}
+	memory, err := photosapi.DecodeScreenMemory(&response.body)
+	if err != nil || memory == nil {
+		return nil, err
+	}
+	return &family.ScreenMemory{Key: memory.Key, Title: memory.Title, Why: memory.Why, CoverID: memory.CoverID,
+		Photos: memory.Photos, Cover: memory.Cover}, nil
 }
 
 // buffer collects a response served in process.

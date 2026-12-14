@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse } from "msw";
 import { type ReactElement, StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1970,6 +1970,80 @@ describe("walking, throwing and resting", () => {
       opened.runs = [];
       opened.health = 0;
       chats.length = 0;
+    });
+
+    describe("today's memory", () => {
+      const memory = {
+        libraryId: "library-shared",
+        key: "trip:2024-10-06",
+        kind: "trip" as const,
+        day: "2026-10-08",
+        title: "海澄的三天",
+        why: "两年前的今天",
+        coverId: "a1",
+        photos: 12,
+      };
+      let asked: string[] = [];
+      const memories: unknown[] = [];
+      beforeEach(() => {
+        asked = [];
+        memories.length = 0;
+        server.use(
+          http.get("/api/v1/photos/memories", ({ query, response }) => {
+            asked.push(query.get("surface") ?? "app");
+            return response(200).json({ items: [memory] });
+          }),
+        );
+      });
+      const withMemory = { ...openers, onOpenMemory: (opened: unknown) => memories.push(opened) };
+
+      it("tells it once, as the companion lists it, and plays it", async () => {
+        serve([IDLE, "点击回应-元气挥手"]);
+        const { pet } = await mount(<Companion {...withMemory} />);
+        await waitFor(() => expect(asked).toEqual(["companion"]));
+        fireEvent.click(pet);
+        expect((await screen.findAllByText("今天的回忆：海澄的三天"))[0]).toBeInTheDocument();
+        expect(memories).toEqual([memory]);
+        expect(chats).toEqual([]);
+        // Told: the next click is the member asking to talk, and the reminder leaves it out too.
+        fireEvent.click(pet);
+        expect(chats).toHaveLength(1);
+        expect(memories).toHaveLength(1);
+        expect(localStorage.getItem("memory-reminders-seen")).toContain(memory.key);
+      });
+
+      it("says no title on the screen the family shares", async () => {
+        cover.local = true;
+        try {
+          serve([IDLE, "点击回应-元气挥手"]);
+          const { pet } = await mount(<Companion {...withMemory} />);
+          await waitFor(() => expect(asked).toHaveLength(1));
+          fireEvent.click(pet);
+          expect((await screen.findAllByText("今天有一段回忆"))[0]).toBeInTheDocument();
+          expect(screen.queryByText(/海澄/)).toBeNull();
+          expect(memories).toEqual([memory]);
+        } finally {
+          cover.local = false;
+        }
+      });
+
+      it("leaves out a memory the desktop's reminder told, and asks nothing without 相册 to open it in", async () => {
+        localStorage.setItem(
+          "memory-reminders-seen",
+          JSON.stringify([`${memory.libraryId}\u001f${memory.key}\u001f${memory.day}`]),
+        );
+        serve([IDLE, "点击回应-元气挥手"]);
+        const { pet } = await mount(<Companion {...withMemory} />);
+        await waitFor(() => expect(asked).toHaveLength(1));
+        fireEvent.click(pet);
+        expect(memories).toEqual([]);
+        expect(chats).toHaveLength(1);
+        cleanup();
+        asked = [];
+        await mount(<Companion {...openers} />);
+        await settle();
+        expect(asked).toEqual([]);
+      });
     });
 
     it("opens VNAS to talk beside it with nothing to tell, and plays a click response", async () => {

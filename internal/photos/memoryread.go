@@ -69,7 +69,7 @@ type MemoryPreference struct {
 // memoryReader says whether p reads memories at all: a member does, for
 // itself; an assistant, a project grant and Administrative Viewing Mode do
 // not.
-func memoryReader(p Principal) bool { return p.valid() && !p.Assistant && !p.Grant }
+func memoryReader(p Principal) bool { return p.valid() && !p.Assistant && !p.Grant && !p.Screen }
 
 // memoryLibraries is the libraries whose memories p reads: its own private
 // library and the shared one.

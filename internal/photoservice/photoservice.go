@@ -53,7 +53,10 @@ type Config struct {
 	// the only UID it answers, the montage service's (ADR 0038).
 	GrantSocketPath string
 	GrantPeerUID    int
-	Logger          *slog.Logger
+	// ScreenPeerUID is the only UID the e-ink screens' memory answers on
+	// the main socket, the family service's (photosapi.ScreenMemoryPath).
+	ScreenPeerUID int
+	Logger        *slog.Logger
 	// CheckStore proves Root is the photo store on the mounted, writable data
 	// volume; it defaults to RequireOwnedStore. While it fails, requests
 	// answer photos_unavailable and nothing is created.
@@ -182,11 +185,16 @@ func Run(parent context.Context, config Config) error {
 	// A deleted account's library is removed on the Product Service's
 	// request, which carries no session: the request is only a prompt, and
 	// what to do comes from the Host Agent (accountremoval).
+	// The e-ink screens' memory carries no session either: the family
+	// service asks for a screen, and is known by its process.
 	routes := http.NewServeMux()
 	routes.Handle(accountremoval.Path, current)
+	routes.Handle(photosapi.ScreenMemoryPath, onlyFrom(cmp.Or(config.ScreenPeerUID, accountid.FamilyServiceUID), config.Logger,
+		photosapi.ScreenMemory(opened.Load, config.Logger)))
 	routes.Handle("/", Authenticate(config.Sessions, config.Logger, gate, current))
 	server := &http.Server{
 		Handler:           routes,
+		ConnContext:       withPeerUID,
 		ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20,
 	}
 	// Every socket above is made, with its mode, before any is served: the
@@ -595,9 +603,27 @@ func Proxy(socketPath string, logger *slog.Logger) http.Handler {
 
 // Local serves the photo API of service in this process, as development
 // runs it in the Product Service: with the photo service's authentication
-// and gate, behind the request rewriting of Proxy.
+// and gate, behind the request rewriting of Proxy. The e-ink screens' memory
+// is served as well, to the family service running in the same process;
+// browsers reach only PathPrefix.
 func Local(service *photos.Service, sessions SessionResolver, gate *Gate, logger *slog.Logger) http.Handler {
-	return serviceproxy.Local(Authenticate(sessions, logger, gate, photosapi.New(service, logger)))
+	routes := http.NewServeMux()
+	routes.Handle(photosapi.ScreenMemoryPath, photosapi.ScreenMemory(func() *photos.Service { return service }, logger))
+	routes.Handle("/", Authenticate(sessions, logger, gate, photosapi.New(service, logger)))
+	return serviceproxy.Local(routes)
+}
+
+// onlyFrom lets through the requests of the process running as uid on the
+// other end of the socket, and refuses every other.
+func onlyFrom(uid int, logger *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if peer, ok := r.Context().Value(peerUIDKey{}).(int); !ok || peer != uid {
+			logger.WarnContext(r.Context(), "refused a request for the screens' memory", "uid", peer, "credentials", ok)
+			httpjson.WriteError(w, http.StatusForbidden, "forbidden", "only the family service asks for this")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Authenticate turns the forwarded session token into the caller's

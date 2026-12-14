@@ -7,6 +7,7 @@
 import { Suspense, useEffect, useState } from "react";
 
 import type { AssistantTaskNotice } from "../desktop/api";
+import type { PhotoMemory } from "../photos/api";
 import { lazyCode } from "../ui/lazyCode";
 import { useGlassUnderCompanion } from "./glassUnder";
 import type { DeviceTrouble } from "./health";
@@ -45,13 +46,15 @@ export async function loadInstalledAnimations(): Promise<CompanionManifest> {
 
 /**
  * What a click on the companion opens: the VNAS window, or a run of a scheduled task in it, or Settings'
- * overview where the device's health is (petCard.tsx).
+ * overview where the device's health is, or one of today's memories in 相册 (petCard.tsx).
  */
 export interface CompanionOpeners {
   /** Opens the VNAS window: at a conversation's cards that wait for the member, when one is given. */
   onOpenVnas?: (atCards?: { conversation: string }) => void;
   onOpenTaskRun?: (run: AssistantTaskNotice) => void;
   onOpenHealth?: () => void;
+  /** Plays a memory in 相册 as the companion lists it (memory.ts). Left out, the companion tells none. */
+  onOpenMemory?: (memory: PhotoMemory) => void;
   /**
    * Opens VNAS to talk to it: its window, small, beside the companion (whose box on the page is given), at
    * the latest conversation; a VNAS window already in view only comes to the front. Left out while VNAS is

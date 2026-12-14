@@ -25,6 +25,7 @@ export const roles: { role: EinkScreenRole; name: string; label: string }[] = [
   { role: "todo", name: "待办", label: "待办（全家共享的待办）" },
   { role: "door", name: "玄关", label: "玄关（今天、明天要办的）" },
   { role: "baby", name: "宝宝", label: "宝宝（几岁几个月、下一个大日子）" },
+  { role: "memory", name: "回忆", label: "回忆（相册里往年今天的照片，黑白）" },
 ];
 
 // polls are the waits a screen may be set to during the day.

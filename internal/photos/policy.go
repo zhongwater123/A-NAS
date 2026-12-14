@@ -1,6 +1,7 @@
 package photos
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -11,7 +12,8 @@ import (
 // shared library, but only the uploader or an administrator may change a
 // shared photo asset, and only the creator or an administrator may change a
 // shared virtual directory. A member's assistant only reads what the member
-// owns or shares with everyone (ADR 0024).
+// owns or shares with everyone (ADR 0024). The public screens read only the
+// libraries whose owner put their memories on them, and only photos.
 //
 // Callers turn "cannot view" into ErrNotFound so that private content is not
 // revealed by error codes, and "can view but not change" into ErrForbidden.
@@ -28,7 +30,7 @@ func (p Principal) valid() bool { return p.UserID != "" }
 // that lasts longest. An assistant or a project grant never views through a
 // viewing grant.
 func (p Principal) viewing(ownerUserID string, now time.Time) (ViewingGrant, bool) {
-	if p.Assistant || p.Grant {
+	if p.Assistant || p.Grant || p.Screen {
 		return ViewingGrant{}, false
 	}
 	var found ViewingGrant
@@ -41,6 +43,9 @@ func (p Principal) viewing(ownerUserID string, now time.Time) (ViewingGrant, boo
 }
 
 func canView(p Principal, lib library, now time.Time) bool {
+	if p.Screen {
+		return slices.Contains(p.screenLibraries, lib.id)
+	}
 	if lib.kind == LibraryKindShared {
 		return true
 	}
@@ -60,7 +65,7 @@ func viewingOnly(p Principal, lib library) bool {
 // canAdd covers copying into lib, creating albums and directories there and
 // completing its Live Photos; canImport covers importing originals.
 func canAdd(p Principal, lib library) bool {
-	if p.Assistant || p.Grant {
+	if p.Assistant || p.Grant || p.Screen {
 		return false
 	}
 	if lib.kind == LibraryKindShared {
@@ -73,6 +78,9 @@ func canAdd(p Principal, lib library) bool {
 // only into its owner's private library, where the montage center saves its
 // films, and adds nothing else anywhere.
 func canImport(p Principal, lib library) bool {
+	if p.Screen {
+		return false
+	}
 	if p.Grant {
 		return lib.kind == LibraryKindPrivate && lib.ownerUserID == p.UserID
 	}
@@ -82,7 +90,7 @@ func canImport(p Principal, lib library) bool {
 // canChange covers renaming, moving, trashing, restoring and purging an item
 // that createdBy uploaded or created in lib.
 func canChange(p Principal, lib library, createdBy string) bool {
-	if p.Assistant || p.Grant {
+	if p.Assistant || p.Grant || p.Screen {
 		return false
 	}
 	if lib.kind == LibraryKindShared {
@@ -102,9 +110,10 @@ type assetRule struct {
 }
 
 // assistantSeesNoVideos: videos take no part in local AI, and so none in
-// what a member's assistant reads (ADR 0024, docs/specs/photo-video.md).
+// what a member's assistant reads (ADR 0024, docs/specs/photo-video.md);
+// nor in the memories, which are all the public screens read.
 var assistantSeesNoVideos = assetRule{
-	binds:     func(p Principal) bool { return p.Assistant },
+	binds:     func(p Principal) bool { return p.Assistant || p.Screen },
 	allows:    func(record assetRecord) bool { return record.Video == nil },
 	allowsSQL: func(alias string) string { return notVideo(alias + ".object_id") },
 }

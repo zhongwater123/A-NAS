@@ -19,6 +19,7 @@ import {
   listMemories,
   listYearMemories,
   type MemoryActionKind,
+  type MemorySurface,
   type PhotoAsset,
   type PhotoMemory,
   recordMemoryAction,
@@ -162,11 +163,14 @@ export function MemoriesRow({
 // undone from the toast that follows.
 export function MemoryShow({
   memory,
+  surface = "app",
   onClose,
   onChanged,
   toast,
 }: {
   memory: PhotoMemory;
+  // Where it was opened from: the companion plays only what it may show.
+  surface?: MemorySurface;
   onClose: () => void;
   // The member's decision changed which memories show.
   onChanged: () => void;
@@ -184,7 +188,7 @@ export function MemoryShow({
   });
   useEffect(() => {
     let live = true;
-    getMemory(memory.libraryId, memory.key).then(
+    getMemory(memory.libraryId, memory.key, surface).then(
       (detail) => {
         if (!live) return;
         setAssets(detail.assets);
@@ -198,7 +202,7 @@ export function MemoryShow({
     return () => {
       live = false;
     };
-  }, [memory]);
+  }, [memory, surface]);
 
   const undoable = (show: (toast: Toast) => void, text: string, preferenceId: string | undefined, undone: () => void) =>
     show({

@@ -33,6 +33,7 @@ import {
 } from "../assistant/taskNotices";
 import type { AssistantTaskNotice } from "../desktop/api";
 import { isLocalConsole, localConsoleCovered, onLocalConsoleDismissed } from "../lib/localConsole";
+import { memoryTold, rememberMemoryTold } from "../photos/memorySeen";
 import { MenuAt, MenuItem } from "../ui/Menu";
 import { companionPhysics, companionWeights, installedAnimations, workStatusTexts } from "./animations";
 import { BEHAVIORS, behaviorLine, shortDetail } from "./behaviors";
@@ -71,6 +72,7 @@ import {
 import type { Animations } from "./dsh-pet/shared/types";
 import type { DeviceTrouble } from "./health";
 import { companionLock, companionPlayback, companionSleep } from "./host";
+import { useCompanionMemory } from "./memory";
 import { withinArea } from "./placement";
 import { memberQuiet, memberSleep, setCompanionMode, setMemberSleep, useCompanionMode } from "./quiet";
 import {
@@ -912,8 +914,9 @@ function Card({
   // the member (the VNAS window comes up with the card in view); a result of a scheduled task is unread (it
   // opens, as its notice's 查看结果 does); a turn of this window is under way (its step's line, how many steps
   // and how long, with no clip); a turn just ended in an error, its cross still up (the VNAS window comes up);
-  // the trouble told before, still there (told again). A trouble that stays for days does not stand in front
-  // of every card. With nothing to tell it plays a click response, as the card does. What it says also goes to
+  // one of today's memories not told on this device yet (its title, and it plays in 相册, memory.ts); the
+  // trouble told before, still there (told again). A trouble that stays for days does not stand in front
+  // of every card, nor of a memory. With nothing to tell it plays a click response, as the card does. What it says also goes to
   // the screen reader. A drag let go, a sleeping or locked companion are the card's own. On the screen the
   // family shares, no task's name or object.
   /**
@@ -943,6 +946,7 @@ function Card({
   // and hide on this device, the same modes as Settings (quiet.ts). Hidden, it is called back in Settings'
   // overview.
   const mode = useCompanionMode();
+  const todaysMemory = useCompanionMemory(openers.onOpenMemory !== undefined);
 
   const ask = useRef<() => boolean>(() => false);
   useEffect(() => {
@@ -1003,6 +1007,14 @@ function Card({
         openers.onOpenVnas?.();
         return true;
       }
+      // On the screen the family shares, the memory plays as on any public screen, without its title said.
+      const memory = todaysMemory.current;
+      if (memory && openers.onOpenMemory && !memoryTold(memory)) {
+        rememberMemoryTold(memory);
+        say(shared ? "今天有一段回忆" : `今天的回忆：${shortDetail(memory.title)}`);
+        openers.onOpenMemory(memory);
+        return true;
+      }
       if (trouble) return tellTrouble(trouble);
       // Nothing to tell: it is asked to talk. VNAS's window comes up small beside it, at the latest
       // conversation, and the card plays its click response as ever. Not on the screen the family shares,
@@ -1011,7 +1023,7 @@ function Card({
         openers.onOpenChat?.(clipSpeed.current?.querySelector(".dsh-pet-hit")?.getBoundingClientRect() ?? null);
       return false;
     };
-  }, [clipSpeed, openers, work, trouble]);
+  }, [clipSpeed, openers, work, trouble, todaysMemory]);
   useEffect(() => {
     const layer = clipSpeed.current;
     if (!layer) return;

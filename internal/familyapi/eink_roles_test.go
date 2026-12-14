@@ -34,18 +34,22 @@ func TestScreensShowWhatTheirRoleSays(t *testing.T) {
 		return c
 	}
 
-	todo, door, baby := content(family.RoleTodo, ""), content(family.RoleDoor, ""), content(family.RoleBaby, "")
+	todo, door, baby, memory := content(family.RoleTodo, ""), content(family.RoleDoor, ""), content(family.RoleBaby, ""), content(family.RoleMemory, "")
 	if todo.key != family.TodoBoard(nil, store.Today()).Key() || door.key != family.DoorBoard(nil, store.Today(), now).Key() {
 		t.Fatalf("keys: todo %s, door %s", todo.key, door.key)
 	}
 	if page, _ := store.ScreenBaby(ctx); baby.key != page.Key() {
 		t.Fatalf("baby key %s, want %s", baby.key, page.Key())
 	}
-	if todo.key == door.key || door.key == baby.key || todo.key == baby.key {
+	if page, _ := store.ScreenMemory(ctx); memory.key != page.Key() {
+		t.Fatalf("memory key %s, want %s", memory.key, page.Key())
+	}
+	keys := map[string]bool{todo.key: true, door.key: true, baby.key: true, memory.key: true}
+	if len(keys) != 4 {
 		t.Fatal("two roles share a key")
 	}
 	// An empty door board turns at five; the others have no turn by day.
-	if want := time.Date(2026, 11, 30, 17, 0, 0, 0, time.Local); !door.turn.Equal(want) || !todo.turn.IsZero() || !baby.turn.IsZero() {
+	if want := time.Date(2026, 11, 30, 17, 0, 0, 0, time.Local); !door.turn.Equal(want) || !todo.turn.IsZero() || !baby.turn.IsZero() || !memory.turn.IsZero() {
 		t.Fatalf("turns: door %v, todo %v, baby %v", door.turn, todo.turn, baby.turn)
 	}
 	for _, role := range family.ScreenRoles {

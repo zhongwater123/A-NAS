@@ -511,3 +511,29 @@ func decodeFloats(encoded []byte) []float32 {
 	}
 	return vector
 }
+
+// The e-ink screens' read path: a private library its owner kept off the
+// public screens is indistinguishable from one with nothing today, even
+// while the shared library is on them.
+func TestTheScreensReadNothingOfALibraryKeptOffThem(t *testing.T) {
+	ctx := context.Background()
+	service, clock := memoryService(t)
+	mine, shared := libraries(t, service, namedAlice)
+	importDay(t, service, namedAlice, mine.ID, 10,
+		"IMG_20241008_100000.jpg", "IMG_20241008_100500.jpg", "IMG_20241008_101000.jpg", "IMG_20241008_101500.jpg")
+	renderThumbnails(t, service)
+	runPass(t, service)
+	clock.Set(time.Date(2026, 10, 8, 15, 0, 0, 0, time.UTC))
+	admin := namedBob
+	admin.Admin = true
+	on := true
+	if _, err := service.SetSwitches(ctx, admin, shared.ID, photos.LibrarySwitches{PublicScreens: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if got := screenMemory(t, service); got != nil {
+		t.Fatalf("the screens read alice's library kept off them: %+v", got.Memory)
+	}
+	if listed, err := service.SurfaceMemories(ctx, namedAlice, "", photos.SurfaceCompanion); err != nil || len(listed) != 0 {
+		t.Fatalf("alice's companion lists her library kept off the screens: %v, %v", memoryKeys(listed), err)
+	}
+}

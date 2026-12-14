@@ -27,6 +27,16 @@ type fakePhotos struct {
 	photos map[string]Photo
 	hidden map[string]bool
 	down   bool
+	screen *ScreenMemory
+}
+
+func (f *fakePhotos) ScreenMemory(context.Context) (*ScreenMemory, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.down {
+		return nil, errors.New("photo service down")
+	}
+	return f.screen, nil
 }
 
 func (f *fakePhotos) Lookup(_ context.Context, _ Actor, ids []string) (map[string]Photo, error) {

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,6 +11,7 @@ import { http, server } from "../test/server";
 import { useToasts } from "../ui/feedback";
 import { MemoriesRow, MemoryShow } from "./Memories";
 import { MemoryNotice } from "./MemoryNotice";
+import { rememberMemoryTold } from "./memorySeen";
 
 const alice = session({ id: "user:alice", username: "alice", role: "member" }, { csrfToken: "csrf-photo" });
 const today: PhotoMemory = {
@@ -242,6 +243,34 @@ describe("memories", () => {
   });
 });
 
+describe("a memory opened from the companion", () => {
+  it("plays as the companion lists it", async () => {
+    const asked: (string | null)[] = [];
+    server.use(
+      http.get("/api/v1/photos/libraries/{libraryId}/memories/{storyKey}", ({ query, response }) => {
+        asked.push(query.get("surface"));
+        return response(200).json({ ...today, assets: photos });
+      }),
+      http.post("/api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions", ({ response }) =>
+        response(200).json({}),
+      ),
+    );
+    const { unmount } = render(
+      <MemoryShow
+        memory={today}
+        surface="companion"
+        onClose={() => undefined}
+        onChanged={() => undefined}
+        toast={() => undefined}
+      />,
+    );
+    await waitFor(() => expect(asked).toEqual(["companion"]));
+    unmount();
+    render(<MemoryShow memory={today} onClose={() => undefined} onChanged={() => undefined} toast={() => undefined} />);
+    await waitFor(() => expect(asked).toEqual(["companion", null]));
+  });
+});
+
 describe("the memories reminder", () => {
   beforeEach(() => localStorage.removeItem("memory-reminders-seen"));
 
@@ -260,5 +289,16 @@ describe("the memories reminder", () => {
     // Opened once, it does not show again on this device that day.
     render(<MemoryNotice onOpen={() => undefined} />);
     await waitFor(() => expect(screen.queryByRole("status", { name: "回忆提醒" })).toBeNull());
+  });
+
+  it("closes when the companion tells the memory it shows, and not for another", async () => {
+    server.use(http.get("/api/v1/photos/memories/reminder", ({ response }) => response(200).json({ memory: today })));
+    render(<MemoryNotice onOpen={() => undefined} />);
+    await screen.findByRole("status", { name: "回忆提醒" });
+
+    act(() => rememberMemoryTold({ ...today, key: "trip:2023-10-01" }));
+    expect(screen.getByRole("status", { name: "回忆提醒" })).toBeTruthy();
+    act(() => rememberMemoryTold(today));
+    expect(screen.queryByRole("status", { name: "回忆提醒" })).toBeNull();
   });
 });

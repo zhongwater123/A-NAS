@@ -14,6 +14,18 @@ type Photos interface {
 	// Lookup returns those of ids that actor can see outside the trash,
 	// keyed by asset ID. Unknown, trashed and hidden assets are absent.
 	Lookup(ctx context.Context, actor Actor, ids []string) (map[string]Photo, error)
+	// ScreenMemory is the memory the public screens show now, or nil. No
+	// member asks: the photo service knows the family service by its
+	// process and answers by its Policy for the public screens.
+	ScreenMemory(ctx context.Context) (*ScreenMemory, error)
+}
+
+// ScreenMemory is a memory for the public screens: its words and its
+// cover, a JPEG thumbnail.
+type ScreenMemory struct {
+	Key, Title, Why, CoverID string
+	Photos                   int
+	Cover                    []byte
 }
 
 // Photo is what a channel needs to know about a photo or video.

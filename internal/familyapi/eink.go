@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	_ "image/jpeg" // covers of the memories page
 	"image/png"
 	"log/slog"
 	"net/http"
@@ -379,6 +380,8 @@ func (h *handler) content(ctx context.Context, now time.Time, role, notice strin
 		content, err = h.doorContent(ctx, now, notice, f)
 	case family.RoleBaby:
 		content, err = h.babyContent(ctx, notice, f)
+	case family.RoleMemory:
+		content, err = h.memoryContent(ctx, notice, f)
 	default:
 		content, err = h.todoContent(ctx, now, notice, f)
 	}
@@ -455,6 +458,43 @@ func (h *handler) babyContent(ctx context.Context, notice string, f *eink.Fonts)
 			return f.Baby(babyPage(page), notice, at)
 		},
 	}, nil
+}
+
+// memoryContent is the memories page (docs/specs/eink-screens-second-batch.md,
+// “回忆”). Its cover is drawn from the thumbnail the photo service gave;
+// one that does not decode is left out, its words standing alone.
+func (h *handler) memoryContent(ctx context.Context, notice string, f *eink.Fonts) (screenContent, error) {
+	page, err := h.store.ScreenMemory(ctx)
+	if err != nil {
+		return screenContent{}, err
+	}
+	return screenContent{
+		key: shownMemory(f, page).Key(),
+		draw: func(f *eink.Fonts, at time.Time) *image.Gray {
+			return f.Memory(memoryPage(page), notice, at)
+		},
+	}, nil
+}
+
+func memoryPage(page family.MemoryPage) eink.MemoryPage {
+	out := eink.MemoryPage{Title: page.Title, Why: page.Why, Photos: page.Photos}
+	if len(page.Cover) > 0 {
+		if cover, _, err := image.Decode(bytes.NewReader(page.Cover)); err == nil {
+			out.Cover = cover
+		}
+	}
+	return out
+}
+
+// shownMemory is page with its words cut short where the picture cuts them,
+// as shownBoard.
+func shownMemory(f *eink.Fonts, page family.MemoryPage) family.MemoryPage {
+	if f == nil {
+		return page
+	}
+	cut := f.ShownMemory(eink.MemoryPage{Title: page.Title, Why: page.Why, Photos: page.Photos})
+	page.Title, page.Why = cut.Title, cut.Why
+	return page
 }
 
 // rows are a board's rows as the screen draws them.

@@ -40,13 +40,14 @@ var ScreenPolls = []int{15, 5, 1}
 // another role. The role changes only what is drawn: the token, the
 // questions and the refresh rules are the same for every role.
 const (
-	RoleTodo = "todo"
-	RoleDoor = "door"
-	RoleBaby = "baby"
+	RoleTodo   = "todo"
+	RoleDoor   = "door"
+	RoleBaby   = "baby"
+	RoleMemory = "memory"
 )
 
 // ScreenRoles are the roles a screen may have, the default first.
-var ScreenRoles = []string{RoleTodo, RoleDoor, RoleBaby}
+var ScreenRoles = []string{RoleTodo, RoleDoor, RoleBaby, RoleMemory}
 
 // ErrScreenToken is returned for a device token no paired screen holds.
 var ErrScreenToken = errors.New("unknown device token")

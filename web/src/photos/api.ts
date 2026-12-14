@@ -145,11 +145,24 @@ export const listPeople = async (viewing = "", hidden = false) =>
 // The memories (docs/architecture/photo-memories.md#接口): today's of the
 // caller's libraries, one with its photos, and what the member does with
 // them; each is filtered for the caller, and none while viewing.
-export const listMemories = async (viewing = "") =>
-  (await call(client.GET("/api/v1/photos/memories", { params: { query: { viewing: scope(viewing) } } }))).items;
+// The companion is a public screen (docs/architecture/photo-memories.md#出口):
+// it lists and opens memories as one, never what the app alone may show.
+export type MemorySurface = "app" | "companion";
+export const listMemories = async (viewing = "", surface: MemorySurface = "app") =>
+  (
+    await call(
+      client.GET("/api/v1/photos/memories", {
+        params: { query: { viewing: scope(viewing), ...(surface === "app" ? {} : { surface }) } },
+      }),
+    )
+  ).items;
 const memory = (libraryId: string, storyKey: string) => ({ params: { path: { libraryId, storyKey } } });
-export const getMemory = (libraryId: string, storyKey: string) =>
-  call(client.GET("/api/v1/photos/libraries/{libraryId}/memories/{storyKey}", memory(libraryId, storyKey)));
+export const getMemory = (libraryId: string, storyKey: string, surface: MemorySurface = "app") =>
+  call(
+    client.GET("/api/v1/photos/libraries/{libraryId}/memories/{storyKey}", {
+      params: { path: { libraryId, storyKey }, ...(surface === "app" ? {} : { query: { surface } }) },
+    }),
+  );
 export type MemoryActionKind = "shown" | "open" | "finish" | "hide" | "less" | "remove" | "favorite";
 // recordMemoryAction returns the decision hide, less and remove stored, to undo it.
 export const recordMemoryAction = async (
@@ -179,7 +192,8 @@ export const deleteMemoryPreference = (preferenceId: string) =>
 // reminder for the member, or none; the memories a year showed; and the
 // member's own settings, whether they get the reminder.
 // What another window asks 相册 to show: a photo, or a memory to play.
-export type PhotosIntent = { assetId: string } | { memory: PhotoMemory };
+// A memory opened from the companion plays as the companion lists it.
+export type PhotosIntent = { assetId: string } | { memory: PhotoMemory; surface?: MemorySurface };
 export const getMemoryReminder = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/photos/memories/reminder", { signal }))).memory;
 export const listYearMemories = async (year: number) =>

@@ -6,7 +6,7 @@ import { useDialogs, useToasts } from "../ui/feedback";
 import { usePhoneLayout } from "../ui/usePhoneLayout";
 import { useStoredState } from "../ui/useStoredState";
 import { ActionDialogs } from "./ActionDialogs";
-import type { PhotoAsset, PhotoLibrary, PhotoMemory, PhotosIntent } from "./api";
+import type { MemorySurface, PhotoAsset, PhotoLibrary, PhotoMemory, PhotosIntent } from "./api";
 import { Empty } from "./Collections";
 import type { GridProps } from "./grid";
 import { clampRowHeight, defaultRowHeight } from "./layout";
@@ -211,11 +211,11 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
 
   // A memory another window asks to play, such as the desktop's reminder: it
   // plays over the window wherever the window is.
-  const [playing, setPlaying] = useState<PhotoMemory>();
+  const [playing, setPlaying] = useState<{ memory: PhotoMemory; surface?: MemorySurface }>();
   const [seenIntent, setSeenIntent] = useState<PhotosIntent>();
   if (intent !== seenIntent) {
     setSeenIntent(intent);
-    if (intent && "memory" in intent) setPlaying(intent.memory);
+    if (intent && "memory" in intent) setPlaying({ memory: intent.memory, surface: intent.surface });
   }
   const memoryIntentHandled = useEffectEvent((handled: PhotosIntent) => onIntentHandled?.(handled));
   useEffect(() => {
@@ -453,7 +453,8 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
         />
         {playing && (
           <MemoryShow
-            memory={playing}
+            memory={playing.memory}
+            surface={playing.surface}
             onClose={() => setPlaying(undefined)}
             onChanged={() => setRefreshKey((value) => value + 1)}
             toast={toast}

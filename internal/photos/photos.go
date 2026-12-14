@@ -76,6 +76,13 @@ type Principal struct {
 	// adds or changes nothing else; it never acts as an administrator or
 	// through a viewing grant, even when the member could.
 	Grant bool
+	// Screen marks the public screens, the e-ink screens in the home,
+	// asking for a memory to show (docs/architecture/photo-memories.md#出口).
+	// Nobody signs in as one: only ScreenMemory makes it, with the
+	// libraries whose owner put their memories on the public screens in
+	// screenLibraries. It sees those alone, no videos, and changes nothing.
+	Screen          bool
+	screenLibraries []string
 }
 
 type ViewingGrant struct {

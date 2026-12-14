@@ -28,7 +28,9 @@ import (
 // reminder, whose hours and quota hold too; the public screens (e-ink and
 // the companion), which take only the shared library its administrator put
 // on them, keep to every member's decisions and show no face in the
-// morning; a film; and at the year's end, the year's memories.
+// morning, both as a member reads them and as the e-ink screens get them,
+// with no member asking; a film; and at the year's end, the year's
+// memories.
 
 // numberedJPEG is a small JPEG distinct for each n.
 func numberedJPEG(t *testing.T, n int) []byte {
@@ -113,6 +115,7 @@ func TestThePrivacyGateHoldsForAYear(t *testing.T) {
 		t.Fatal(err)
 	}
 	never[ours.assets[3].ID] = "S7"
+	renderThumbnails(t, service)
 
 	// The controls, by the day of the year they take hold.
 	const (
@@ -134,6 +137,7 @@ func TestThePrivacyGateHoldsForAYear(t *testing.T) {
 	kinds := map[string]int{}
 	surfaces := map[photos.MemorySurface]int{}
 	reminded := map[string][]int{}
+	screens, morningScreens := 0, 0
 	var violations []string
 	violate := func(day int, who, what string) {
 		if len(violations) < 20 {
@@ -297,6 +301,42 @@ func TestThePrivacyGateHoldsForAYear(t *testing.T) {
 						}
 					}
 				}
+				// The e-ink screens, asking for no member, once an hour.
+				if p.UserID == namedAlice.UserID {
+					screen, err := service.ScreenMemory(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if screen != nil {
+						screens++
+						morning := hour >= photos.MorningFrom && hour < photos.MorningUntil
+						if morning {
+							morningScreens++
+						}
+						bad := ""
+						switch c := screen.CoverID; {
+						case screen.LibraryID != shared.ID:
+							bad = "a library not on the public screens"
+						case hiddenStories[namedAlice.UserID][screen.Key] || hiddenStories[namedBob.UserID][screen.Key]:
+							bad = "a memory a member hid"
+						case never[c] != "":
+							bad = never[c]
+						case hiddenObjects[c]:
+							bad = "the hidden person"
+						case trashed[c]:
+							bad = "a photo in the trash"
+						case removed[namedAlice.UserID][c] || removed[namedBob.UserID][c]:
+							bad = "a photo taken out of the memories"
+						case morning && faces[c]:
+							bad = "a face in the morning"
+						case len(screen.Cover) == 0:
+							bad = "no cover"
+						}
+						if bad != "" {
+							violate(day, "the screens", fmt.Sprintf("at %02d:00: %s, %s", hour, bad, screen.Key))
+						}
+					}
+				}
 				reminder, err := service.MemoryReminder(ctx, p)
 				if err != nil {
 					t.Fatal(err)
@@ -367,8 +407,11 @@ func TestThePrivacyGateHoldsForAYear(t *testing.T) {
 			t.Errorf("nothing reached %s all year; too little to check", surface)
 		}
 	}
-	t.Logf("%d days with memories, %d memories read, by kind %v, by surface %v, reminders %v", shownDays, reads, kinds,
-		surfaces, reminded)
+	if screens == 0 || morningScreens == 0 {
+		t.Errorf("the screens showed %d memories, %d of them in the morning; too few to check", screens, morningScreens)
+	}
+	t.Logf("%d days with memories, %d memories read, by kind %v, by surface %v, reminders %v, screens %d (%d in the morning)",
+		shownDays, reads, kinds, surfaces, reminded, screens, morningScreens)
 }
 
 // shownPhoto is the at-th photo of the first memory alice or bob is shown now.

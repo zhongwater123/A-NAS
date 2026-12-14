@@ -19464,7 +19464,8 @@ components:
         - todo
         - door
         - baby
-      description: 'What the screen shows: todo, the shared to-dos (the default); door, what to take care of today and tomorrow by the door; baby, a baby''s day.'
+        - memory
+      description: 'What the screen shows: todo, the shared to-dos (the default); door, what to take care of today and tomorrow by the door; baby, a baby''s day; memory, one of today''s photo memories that their owners put on the public screens.'
     EinkPollMinutes:
       type: integer
       enum:

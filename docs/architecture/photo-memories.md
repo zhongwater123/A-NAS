@@ -29,7 +29,7 @@
 | 照片描述和标题 | 只有剪辑中心的卡片描述 `describe_frames` | 照它加 `describe_photos` 与 `write_title` |
 | 成员各自的隐藏、少推、收藏、展示记录 | 没有按成员、只有本人可见的行为存储；活动记录是给管理员看的 | 新建三张表，不进 `audit_events` |
 | 推送 | 站内通知（`notifications` 表、[`NotificationCenter.tsx`](../../web/src/desktop/NotificationCenter.tsx)）归产品服务，别的服务没有写入的入口；剪辑中心、家庭中心各自出提醒，由桌面轮询（[`MontageNotices.tsx`](../../web/src/montage/MontageNotices.tsx)） | 相册自己出“回忆提醒”，桌面轮询，规则见“出口” |
-| 墨水屏、桌宠 | 墨水屏是 1 位黑白：[`draw.go`](../../internal/eink/draw.go) 的 `Pack` 按 0x80 取阈值，没有抖动，也没有红色；第二批规格不放照片；屏凭设备令牌取内容，读不到相册服务。桌宠只在浏览器里 | 第一批出接口和公共屏开关；墨水屏的“回忆”岗位、照片的抖动和桌宠的接入在第二批（见“出口”） |
+| 墨水屏、桌宠 | 墨水屏是 1 位黑白：[`draw.go`](../../internal/eink/draw.go) 的 `Pack` 按 0x80 取阈值，没有抖动，也没有红色；第二批规格不放照片；屏凭设备令牌取内容，读不到相册服务。桌宠只在浏览器里 | 第一批出接口和公共屏开关；第二批加了照片的抖动（[`memory.go`](../../internal/eink/memory.go)）、墨水屏的“回忆”岗位和家庭服务读公共屏回忆的路（[ADR 0043](../adr/0043-let-the-eink-screens-read-public-memories-through-the-family-service.md)），桌宠点一下说起今天的回忆（见“出口”） |
 | 宝宝月龄 | 宝宝档案与出生日在家庭中心（[ADR 0029](../adr/0029-keep-the-baby-as-a-profile-and-channel-photos-in-the-shared-library.md)），相册服务不知道哪张照片是哪个宝宝 | 家庭中心算月龄与日子，相册服务加一个选片接口 |
 
 ## 处理流程
@@ -133,22 +133,24 @@ photo_signals(object_id, derivation, model, values, created_at)
 
 ### 出口
 
-一个回忆从故事表到成员眼前，不论走哪个出口，都经过同一个出口函数（[`memoryexit.go`](../../internal/photos/memoryexit.go) 的 `exit`）：先按“权限”一节再过滤（Policy、回收站、隐藏人物、成员的决定），再按出口自己的规则过滤。这就是离线实验 `memories_controls.gate` 的做法；Go 的隐私闸门（[`memorygate_test.go`](../../internal/photos/memorygate_test.go)）每天把六个出口都走一遍，一年零违反。
+一个回忆从故事表到成员眼前，不论走哪个出口，都经过同一个出口函数（[`memoryexit.go`](../../internal/photos/memoryexit.go) 的 `exit`）：先按“权限”一节再过滤（Policy、回收站、隐藏人物、成员的决定），再按出口自己的规则过滤。这就是离线实验 `memories_controls.gate` 的做法；Go 的隐私闸门（[`memorygate_test.go`](../../internal/photos/memorygate_test.go)）每天把六个出口都走一遍，墨水屏另按屏真正拿到的那段（不经成员）每小时核对一次，一年零违反。
 
 | 出口 | 放什么 | 出口自己的规则 | 第几批 |
 | --- | --- | --- | --- |
 | AI 聚合页 | 今天的 0–3 个回忆 | 见“界面” | 第一批 |
 | 推送（回忆提醒） | 当天分最高、能推的一个回忆：桌面右上角一条提醒，写标题、张数和为什么是今天，点开在相册里播放 | 只在 09:00–21:00；每人任意 7 天至多 2 条，两条至少隔 3 天；只推那年今日、事件和出游（人物故事不推，关系可能已经变了；主题不推）；成员可以关掉自己的回忆提醒 | 第一批 |
-| 墨水屏 | 墨水屏的新岗位“回忆”：一张封面加一行标题 | 只放图库主人同意上公共屏的图库；不放人物故事；按全家每位成员的决定过滤（谁隐藏的回忆、去掉的照片都不上）；早上 5–10 点去掉有人脸的照片，剩一张也行 | 第二批接岗位，规则已在出口函数里 |
-| 桌宠 | 桌宠能说起今天的回忆，并打开它 | 同墨水屏（桌宠也在公共空间）；接口 `surface=companion` 已有 | 第二批接桌宠 |
-| 短片 | 不自动生成；成员在幻灯片里点“做成短片”时交给剪辑中心 | 至少 6 张；接口 `surface=video` 已有 | 第二批接剪辑中心 |
+| 墨水屏 | 墨水屏的新岗位“回忆”：左边一张抖成黑白的封面，右边标题、为什么是今天和张数（[墨水屏第二批规格](../specs/eink-screens-second-batch.md#回忆)） | 只放图库主人同意上公共屏的图库；不放人物故事；按全家每位成员的决定过滤（谁隐藏的回忆、去掉的照片都不上）；早上 5–10 点去掉有人脸的照片，封面换成没有人脸的一张，全是人脸就不放；几个图库都开时放分最高的一段 | 第二批（已做） |
+| 桌宠 | 点桌宠时，没有更要紧的事就说起今天的回忆（“今天的回忆：标题”，家里共用的本机屏幕上不说标题），并在相册里按公共屏的规则播放 | 同墨水屏（桌宠也在公共空间），列表和播放都带 `surface=companion`；每台设备每段回忆每天只说一次，和回忆提醒共用这条记录，谁先说了另一个就不说，桌面上已有的提醒随即收起 | 第二批（已做） |
+| 短片 | 不自动生成；成员在幻灯片里点“做成短片”时交给剪辑中心 | 至少 6 张；接口 `surface=video` 已有 | 等剪辑中心收照片：它的项目授权现在只收视频；在那之前幻灯片里不放“做成短片” |
 | 年度回顾 | 一年里展示过的回忆，每个一次，按展示的先后 | 按现在的决定和照片过滤：被隐藏的、照片删到不足的不进 | 第一批 |
 
 - **提醒由相册自己出**：相册服务决定今天提醒谁、提醒哪个，桌面每 10 分钟问一次（[`MemoryNotice.tsx`](../../web/src/photos/MemoryNotice.tsx)），和剪辑中心、家庭中心的提醒一样。当天第一次问到的那个记进 `memory_reminders`（每人每天一条），后面一天都返回它，配额只算一次。提醒的回忆后来被隐藏时，当天不再提醒。不用产品服务的站内通知：那边没有给别的服务写通知的入口，接进去要动账号服务。
 - **成员自己的开关**：`memory_settings.reminders`，默认开；在回忆的菜单（“不要回忆提醒”）和本地 AI 设置里关。
 - **公共屏开关**：`libraries.public_screens`，默认关；私有图库由主人、共享图库由管理员在本地 AI 设置里打开，打开前说明谁看得到。关掉不用删什么：公共屏上的内容每次现取。
 - **早上的人脸**看 `occurrences` 里的人脸（不算猫狗）；“权限”一节的那些过滤照常先做。
-- **第二批**：墨水屏只能显示黑白两色，没有抖动，要先做照片的抖动（`internal/eink` 现在按阈值取黑白），再随“回忆”岗位改[墨水屏第二批规格](../specs/eink-screens-second-batch.md)里“照片不上屏”那一条；屏凭设备令牌取内容，要给它一条读公共屏回忆的路。桌宠接 `surface=companion`，“做成短片”接剪辑中心（剪辑中心的项目授权现在只收视频，要扩到照片）。
+- **墨水屏怎么拿到回忆**：屏只认家庭服务（[ADR 0042](../adr/0042-let-eink-screens-read-their-picture-with-device-tokens-the-family-service-keeps.md)），屏背后也没有成员。相册在 Policy 里加了一种调用者“公共屏”：只看打开了公共屏的图库、只看照片、什么都不能改，也不算成员（[`policy.go`](../../internal/photos/policy.go)）。家庭服务向相册主套接字上不要会话的 `GET /internal/photos/screen-memory` 要当天上屏的一段（标题、理由、张数和封面的缩略图），这条路径只回答家庭服务的进程（对端 UID），浏览器到不了（[ADR 0043](../adr/0043-let-the-eink-screens-read-public-memories-through-the-family-service.md)）。家庭服务把缩略图裁成方形、按 Floyd–Steinberg 抖成黑白，不保存。
+- **桌宠**：桌宠每 30 分钟和页面重新可见时问一次 `surface=companion` 的今天的回忆（[`memory.ts`](../../web/src/companion/memory.ts)），被点时按“第一次说的设备问题 → 等你确认 → 新结果 → 进行中的一轮 → 出错 → 今天的回忆 → 再说一遍设备问题 → 打开对话”的顺序回答；打开的回忆在相册里也按 `surface=companion` 读，早上的人脸、别人隐藏的照片不会因为打开而出现。
+- **短片**：等剪辑中心的项目授权能收照片再接（2026-12-14 定，见“已定的决定”）。接口 `surface=video` 和至少 6 张的规则已在出口函数里，隐私闸门照常核对。
 
 ### 宝宝月龄（R7）
 
@@ -224,7 +226,8 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 | 记行为 | `POST /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions`：`{kind, assetId?}`，只写当前成员自己的记录 |
 | 存成相册 | `POST /api/v1/photos/libraries/{libraryId}/memories/{storyKey}/album`：复用已有的相册创建，相册名默认用标题 |
 | 撤销隐藏、少推、去掉某张 | `DELETE /api/v1/photos/memory-preferences/{id}` |
-| 出口 | 今天的回忆和单个回忆都可以带 `surface`：列表 `app`、`companion`，单个另有 `video`；不带就是 `app`。墨水屏没有成员的会话，第二批另给入口 |
+| 出口 | 今天的回忆和单个回忆都可以带 `surface`：列表 `app`、`companion`，单个另有 `video`；不带就是 `app` |
+| 墨水屏的回忆 | `GET /internal/photos/screen-memory`（相册主套接字，不在 `/api/v1/photos` 下，浏览器到不了）：`{memory}`，含封面缩略图；只回答家庭服务的进程，见 ADR 0043 |
 | 今天的提醒 | `GET /api/v1/photos/memories/reminder`：`{memory}`，没有时 `memory` 为 `null` |
 | 一年的回忆 | `GET /api/v1/photos/memories/years/{year}` |
 | 自己的设置 | `GET`、`PUT /api/v1/photos/memory-settings`：`{reminders}` |
@@ -297,7 +300,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 | 6 | 标题：`describe_photos`、`write_title`、G4 校验与模板退回 | 模型不可用时故事照常显示模板标题；样例上的校验结果与 `memories_titles.py` 一致 |
 | 7 | 关闭与清除：`libraries.memories` 开关 | 规格“关闭回忆”场景通过 |
 | 8 | 学习：Beta 系数与内容偏好，按图库学、默认关（成员表和 400 天保留已在第 4 步） | 成员表只有本人读得到；系数只调顺序、不放宽质量线，有单元测试；上线一个月后按真实数据复核先验 |
-| 9 | 出口：统一出口函数；推送（相册自己的“回忆提醒”）、公共屏开关、年度回顾（第一批）；墨水屏“回忆”岗位、桌宠、“做成短片”（第二批） | 隐私闸门的 Go 测试覆盖六个出口，零违反；推送的时段与配额有测试 |
+| 9 | 出口：统一出口函数；推送（相册自己的“回忆提醒”）、公共屏开关、年度回顾（第一批）；墨水屏“回忆”岗位、桌宠（第二批）；“做成短片”等剪辑中心收照片 | 隐私闸门的 Go 测试覆盖六个出口和屏真正拿到的回忆，零违反；推送的时段与配额有测试；公共屏的规则逐条变异都被测试抓到 |
 | 10 | 宝宝月龄：家庭中心算日子，相册服务的选片接口 | 宝宝频道里出现月龄回忆；选片接口只接受调用方有权看的照片 |
 | 11 | 人物与宠物、主题、宝宝月龄的主人评审 | 每类各自过闸门 ②（严格口径下限 ≥ 0.80）后默认打开 |
 | 12 | 打包与实测：模型、小头和地名数据随 release 交付；系统测试用 Fake；实验 NAS 上量闸门 ③ | 载入模型后余 1 GiB；每天不含模型 ≤ 5 分钟 |
@@ -325,6 +328,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 | 学习默认开不开 | 做好但默认关，攒够一个月真实行为、定好先验再打开 |
 | 出口分两批 | 先做相册里的（出口函数、提醒、公共屏开关、年度回顾，墨水屏和桌宠的过滤接口）；墨水屏岗位、桌宠和短片的接入第二批再做 |
 | 提醒走哪 | 相册自己的提醒，桌面轮询；不动账号服务的站内通知 |
+| 第二批先做什么 | 先接桌宠和墨水屏的“回忆”岗位；“做成短片”等剪辑中心的项目授权能收照片再做，在那之前幻灯片里不放这一项 |
 
 ## 风险
 
@@ -336,9 +340,9 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 
 ## 关联
 
-- 规格：[相册回忆](../specs/photo-memories.md)、[相册](../specs/photo-library.md)、[相册界面](../specs/photo-gallery-ui.md)
+- 规格：[相册回忆](../specs/photo-memories.md)、[相册](../specs/photo-library.md)、[相册界面](../specs/photo-gallery-ui.md)、[墨水屏第二批](../specs/eink-screens-second-batch.md#回忆)
 - 实施方案：[相册本地 AI](photo-ai.md)、[人物与宠物](photo-people.md)、[物体检测](photo-objects.md)、[文字识别](photo-ocr.md)
 - 研究：[离线实验报告](../research/photo-memories-offline-experiment.md)、[团队图库主人评审分析](../research/photo-memories-owner-review-2026-12.md)、[重要性小头](../research/photo-importance-head.md)
-- ADR：[0011 相册服务身份](../adr/0011-run-the-photo-library-as-a-dedicated-service-identity.md)、[0016 AI 随系统内置安装](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)、[0028 可重建的向量索引](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)、[0034 发布与回滚（迁移带 Down，决定 1）](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)
+- ADR：[0043 墨水屏向相册取公共屏的回忆](../adr/0043-let-the-eink-screens-read-public-memories-through-the-family-service.md)、[0011 相册服务身份](../adr/0011-run-the-photo-library-as-a-dedicated-service-identity.md)、[0016 AI 随系统内置安装](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)、[0028 可重建的向量索引](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)、[0034 发布与回滚（迁移带 Down，决定 1）](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)
 - 决定：[AI 用空闲算力](../decisions/2026-10-13-ai-uses-idle-capacity.md)、[AI 内存余量](../decisions/2026-10-28-ai-memory-headroom.md)、[模型许可规则](../decisions/2026-10-10-model-license-rule.md)
 - 离线实验代码：[`memories_pipeline.py`](../../ai/eval/memories_pipeline.py)、[`memories_controls.py`](../../ai/eval/memories_controls.py)、[`memories_titles.py`](../../ai/eval/memories_titles.py)、[`memories_synth.py`](../../ai/eval/memories_synth.py)

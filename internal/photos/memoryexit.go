@@ -1,9 +1,11 @@
 package photos
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"slices"
 	"time"
 
@@ -172,6 +174,112 @@ func (s *Service) switchPublicScreens(ctx context.Context, tx *sql.Tx, p Princip
 		action = "library.public_screens_off"
 	}
 	return s.audit(ctx, tx, p.UserID, action, lib.id, "")
+}
+
+// ScreenMemory is what the public screens show: the best of today's
+// memories that may go on them, with its cover.
+type ScreenMemory struct {
+	Memory
+	// Cover is a thumbnail of the memory's cover, a JPEG; another of its
+	// photos when the cover has none yet.
+	Cover []byte `json:"cover"`
+}
+
+// screenPrincipal is how ScreenMemory reads: the public screens, seeing the
+// libraries whose owner put their memories on them.
+const screenPrincipal = "screen:public"
+
+// ScreenMemory is the memory the public screens show now, or nil: of the
+// libraries whose owner turned public screens on, today's memory with the
+// highest score that the e-ink exit lets through at this hour. Only the
+// e-ink screens ask, through the family center, which the photo service
+// knows by its process (photoservice); there is no member behind the
+// question, so the exit keeps to every member's decisions.
+func (s *Service) ScreenMemory(ctx context.Context) (*ScreenMemory, error) {
+	var libs []library
+	err := s.eachRow(ctx, `SELECT `+libraryColumns+` FROM libraries WHERE public_screens = 1 AND memories = 1
+ORDER BY kind = 'shared' DESC, id`, nil, func(rows *sql.Rows) error {
+		lib, err := scanLibrary(rows)
+		libs = append(libs, lib)
+		return err
+	})
+	if err != nil || len(libs) == 0 {
+		return nil, err
+	}
+	p := Principal{UserID: screenPrincipal, Screen: true}
+	for _, lib := range libs {
+		p.screenLibraries = append(p.screenLibraries, lib.id)
+	}
+	var best *Memory
+	var bestAssets []Asset
+	bestScore := 0.0
+	hour := s.localHour()
+	for _, lib := range libs {
+		stories, err := s.lastStories(ctx, lib.id, "")
+		if err != nil {
+			return nil, err
+		}
+		if len(stories) == 0 {
+			continue
+		}
+		filter, err := s.exitFilter(ctx, p, lib, SurfaceEink)
+		if err != nil {
+			return nil, err
+		}
+		for _, story := range stories {
+			if best != nil && story.score <= bestScore {
+				continue
+			}
+			if memory, assets, ok := filter.exit(ctx, s, p, story, SurfaceEink, hour); ok {
+				best, bestAssets, bestScore = &memory, assets, story.score
+			}
+		}
+	}
+	if best == nil {
+		return nil, nil
+	}
+	// The cover first, then the others in order.
+	slices.SortStableFunc(bestAssets, func(a, b Asset) int {
+		return cmp.Compare(boolRank(a.ID != best.CoverID), boolRank(b.ID != best.CoverID))
+	})
+	for _, asset := range bestAssets {
+		cover, err := s.thumbnailBytes(ctx, p, asset.ID)
+		if errors.Is(err, ErrThumbnailUnavailable) || errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		memory := *best
+		memory.CoverID = asset.ID
+		return &ScreenMemory{Memory: memory, Cover: cover}, nil
+	}
+	return nil, nil
+}
+
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// maxScreenCover bounds a thumbnail read for the screens; thumbnails are
+// far smaller.
+const maxScreenCover = 4 << 20
+
+// thumbnailBytes reads asset's thumbnail as p may.
+func (s *Service) thumbnailBytes(ctx context.Context, p Principal, assetID string) ([]byte, error) {
+	content, err := s.Thumbnail(ctx, p, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = content.Reader.Close() }()
+	data, err := io.ReadAll(io.LimitReader(content.Reader, maxScreenCover+1))
+	if err == nil && len(data) > maxScreenCover {
+		err = ErrThumbnailUnavailable
+	}
+	return data, err
 }
 
 // MemorySettings are a member's own settings of the memories.
