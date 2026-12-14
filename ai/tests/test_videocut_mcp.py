@@ -57,8 +57,17 @@ class VideoCutToolTests(unittest.TestCase):
         bare = "A" * 26
         token = "ab" * 16
         for job in (bare, f"job:{bare}"):
-            self.module.call("videocut_brief", {"jobId": job, "attemptToken": token})
-        self.assertEqual(center.received, [("/v1/tools/brief", {"jobId": f"job:{bare}", "attemptToken": token})] * 2)
+            self.module.call("videocut_submit_outline", {"jobId": job, "attemptToken": token, "answer": {}})
+        self.assertEqual(center.received, [("/v1/tools/outline", {"jobId": f"job:{bare}", "attemptToken": token, "answer": {}})] * 2)
+
+    def test_the_model_has_the_two_submitting_tools_alone(self):
+        """Root's planner puts each step's brief in a message (改动 4 of docs/specs/videocut-plan-prompt.md): the
+        model is not offered a tool to read one, and is told to wait for the next message, not to call for it."""
+        self.assertEqual(list(self.module.TOOLS), ["videocut_submit_outline", "videocut_submit_shots"])
+        for status in ("outline_accepted", "next_plan"):
+            self.assertIn("等下一条消息", self.module.SAID[status])
+        for said in self.module.SAID.values():
+            self.assertNotIn("brief", said)
 
     def test_each_acceptance_says_the_next_step_and_none_reads_as_another(self):
         self.center(200, {"status": "accepted"})
@@ -78,7 +87,7 @@ class VideoCutToolTests(unittest.TestCase):
 
     def test_a_call_videocut_refuses_as_a_request_is_rejected_with_what_to_fix(self):
         self.center(400, {"error": {"code": "validation_failed", "message": "the request is not valid"}})
-        said = self.said(self.module.call("videocut_brief", {"jobId": 7, "attemptToken": "t"}))
+        said = self.said(self.module.call("videocut_submit_outline", {"jobId": 7, "attemptToken": "t", "answer": {}}))
         self.assertIn("不合格", said)
         self.assertIn("jobId", said)
         self.assertNotIn("连不上", said)
