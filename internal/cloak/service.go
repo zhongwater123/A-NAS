@@ -113,6 +113,8 @@ type Service struct {
 	// sendMu serializes sending; sent holds each mailbox's recent letters.
 	sendMu sync.Mutex
 	sent   map[string][]time.Time
+	// pollMu serializes reading inboxes with removing an account.
+	pollMu sync.Mutex
 	// checks runs one mailbox check per account at a time.
 	checks singleflight.Group
 }

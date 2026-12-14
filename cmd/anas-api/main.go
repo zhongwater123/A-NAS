@@ -395,7 +395,7 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	cloakAPI, err := configuredCloak(background, config, stateDirectory, logger)
+	cloakAPI, removeCloak, err := configuredCloak(background, config, stateDirectory, logger)
 	if err != nil {
 		return err
 	}
@@ -455,7 +455,7 @@ func run(logger *slog.Logger) error {
 	// Deleted accounts are removed once their 30 days are over
 	// (docs/specs/account-enable-and-delete.md).
 	deletionSteps := accountDeletionSteps(config, accountService, photoService, fileService, removeShares, removeFamily, removeMontage,
-		removeWorkspace, musicService, mediaService, transferService)
+		removeWorkspace, removeCloak, musicService, mediaService, transferService)
 	tasks.Go(func() error { accountService.RunDeletions(background, deletionSteps, logger); return nil })
 	// The Host Agent takes scheduled snapshots, so they need no session. A
 	// snapshot that stopping interrupts is deleted again before the catalog
