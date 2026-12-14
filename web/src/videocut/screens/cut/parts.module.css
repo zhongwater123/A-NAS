@@ -1,20 +1,26 @@
 /* 段落总览 (M6-3): the label and the blocks as long as their parts, on one
-   row as the prototype's .tl-ov. The tracks' frame is the skeleton's
-   (screens/layout.module.css); PartChips and DragPartsHint sit in the shot
-   track's tool row (ShotTrack). */
+   row as the prototype's .tl-ov: 40 high with a line under it, 段落 in the
+   tracks' 56 px label column (.tl-lbl), the blocks 12 in from the right.
+   The tracks' frame is the skeleton's (screens/layout.module.css);
+   PartChips and DragPartsHint sit in the shot track's tool row (ShotTrack). */
 .overview {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  gap: var(--space-2);
+  grid-template-columns: 56px minmax(0, 1fr);
   align-items: center;
-  min-height: 32px;
+  height: 40px;
+  padding-right: var(--space-3);
+  border-bottom: 1px solid var(--vn-line);
+}
+
+.label {
+  padding-left: var(--space-3);
 }
 
 .label,
 .hint,
 .chipsLabel {
   color: var(--vn-muted);
-  font-size: var(--vn-text-12);
+  font-size: var(--vn-text-11);
   white-space: nowrap;
 }
 

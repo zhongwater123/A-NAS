@@ -255,3 +255,13 @@ describe("分镜: replacing a shot with a candidate (M7-1)", () => {
     expect(await within(panel).findByRole("button", { name: messages.noCandidates.search })).toBeInTheDocument();
   });
 });
+
+describe("分镜's head (the prototype's .clip-sub)", () => {
+  it("names the shot and its part, and × takes the selection away", async () => {
+    const panel = await openShot(3);
+    expect(within(panel).getByRole("heading", { name: /^镜头 3\s*· \S+$/ })).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole("button", { name: messages.chat.untarget }));
+    expect(screen.getByRole("button", { name: "镜头 3" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("tab", { name: messages.assistant })).toHaveAttribute("aria-selected", "true");
+  });
+});

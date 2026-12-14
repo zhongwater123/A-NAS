@@ -126,11 +126,17 @@
   height: 100%;
 }
 
+/* The inspector has no padding (screens/layout.module.css): the title is
+   the prototype's .phead, 48 high with a line under it, and the rows and
+   the note pad themselves. */
 .settingsTitle {
+  display: flex;
+  align-items: center;
+  height: 48px;
   margin: 0;
-  padding-bottom: var(--space-3);
+  padding: 0 var(--space-4);
   border-bottom: 1px solid var(--vn-line);
-  font-size: var(--vn-text-14);
+  font-size: var(--vn-text-13);
   font-weight: 500;
 }
 
@@ -140,7 +146,7 @@
   flex-direction: column;
   gap: 2px;
   margin: 0;
-  padding: var(--space-3) 0;
+  padding: var(--space-3);
 }
 
 .row {
@@ -172,7 +178,7 @@
 
 .note {
   margin: 0;
-  padding-top: var(--space-3);
+  padding: var(--space-3);
   border-top: 1px solid var(--vn-line);
   color: var(--vn-muted);
   font-size: var(--vn-text-12);

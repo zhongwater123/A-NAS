@@ -1,6 +1,6 @@
-import { Film as FilmIcon, MessageSquare, PanelRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Film as FilmIcon, PanelRight, Sparkle } from "lucide-react";
 import { Tabs } from "radix-ui";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { Project } from "../../api/client";
 import { CutProvider, createCutStore, type InspectorTab, select, useCut, useCutStore } from "../../app/cutStore";
@@ -105,8 +105,14 @@ function Film({ work }: { work: Project }) {
     <ActionLock.Provider value={editor.locked}>
       <div className={styles.cut} ref={page} data-exporting={mode === "exporting"}>
         <header className={styles.topBar}>
-          <button type="button" className={styles.back} onClick={nav.toStart}>
-            {messages.back}
+          <button
+            type="button"
+            className={cut.back}
+            title={messages.back}
+            aria-label={messages.back}
+            onClick={nav.toStart}
+          >
+            <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
           <h1>{work.name}</h1>
           {made && length !== undefined && (
@@ -200,9 +206,7 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
       <div className={styles.inspectorBody} data-making>
         <div className={styles.inspectorHead}>
           <span className={styles.inspectorTitle}>{messages.makingInspector}</span>
-          <button type="button" className={styles.collapse} onClick={close}>
-            {messages.collapse}
-          </button>
+          <CollapseButton close={close} />
         </div>
         <SettingsReadOnly work={work} />
       </div>
@@ -213,7 +217,7 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
   // radix moves the tab stop only when a tab takes focus; a shot card turns
   // the tabs without, so the stop follows the shown tab here instead
   // (Shift+Tab would land on 助手 and, focused, turn back to it).
-  const tab = (name: InspectorTab, text: string) => (
+  const tab = (name: InspectorTab, text: string, icon?: ReactNode) => (
     <Tabs.Trigger
       value={name}
       tabIndex={shown === name ? 0 : -1}
@@ -221,6 +225,7 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
       aria-disabled={name === "shot" && selected === null}
       disabled={mode === "exporting" || (name === "shot" && selected === null)}
     >
+      {icon}
       {text}
     </Tabs.Trigger>
   );
@@ -232,14 +237,12 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
     >
       <div className={styles.inspectorHead}>
         <Tabs.List aria-label={messages.inspector} className={styles.tabs}>
-          {tab("assistant", messages.assistant)}
+          {tab("assistant", messages.assistant, <Sparkle size={16} strokeWidth={1.5} aria-hidden="true" />)}
           {tab("shot", messages.thisShot)}
         </Tabs.List>
         <span className={styles.inspectorTitle}>{shown === "shot" ? messages.thisShot : messages.assistant}</span>
         <Processing />
-        <button type="button" className={styles.collapse} onClick={close}>
-          {messages.collapse}
-        </button>
+        <CollapseButton close={close} />
       </div>
       <Tabs.Content value="assistant" className={`${styles.inspectorPanel} ${cut.tabPanel}`}>
         <Assistant workId={workId} tag={tag} />
@@ -248,6 +251,22 @@ function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close:
         {selected !== null && <ThisShot workId={workId} slot={selected} />}
       </Tabs.Content>
     </Tabs.Root>
+  );
+}
+
+// CollapseButton is 收起 in the folded inspector's head: a 24 px ghost
+// chevron, as the prototype's, named by its tooltip.
+function CollapseButton({ close }: { close: () => void }) {
+  return (
+    <button
+      type="button"
+      className={styles.collapse}
+      title={messages.collapse}
+      aria-label={messages.collapse}
+      onClick={close}
+    >
+      <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" />
+    </button>
   );
 }
 
@@ -314,7 +333,7 @@ function Rail({ mode, open, setOpen }: { mode: CutMode; open: boolean; setOpen: 
         disabled={exporting}
         onClick={() => turnTo("assistant")}
       >
-        <MessageSquare size={18} />
+        <Sparkle size={16} strokeWidth={1.5} />
       </button>
       <button
         type="button"
@@ -326,7 +345,7 @@ function Rail({ mode, open, setOpen }: { mode: CutMode; open: boolean; setOpen: 
         disabled={exporting}
         onClick={() => (selected === null ? toast(messages.pickShotFirst) : turnTo("shot"))}
       >
-        <FilmIcon size={18} />
+        <FilmIcon size={16} strokeWidth={1.5} />
       </button>
     </>
   );
@@ -341,7 +360,7 @@ function Tracks({ mode, workId }: { mode: CutMode; workId: string }) {
       <PartOverview workId={workId} making={making} />
       {making ? (
         // The shot track's place, without a PRD number on it (#952 P2-6).
-        <section className={venus.slot} aria-label={messages.shotTrack}>
+        <section className={`${venus.slot} ${styles.makingShots}`} aria-label={messages.shotTrack}>
           <p>{messages.shotsAfterGenerating}</p>
         </section>
       ) : (

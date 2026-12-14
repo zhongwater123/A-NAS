@@ -146,12 +146,15 @@ export function ShotTrack({ workId }: { workId: string }) {
     <section className={styles.shotTrack} aria-label={messages.shotTrack} data-exporting={exporting}>
       <div className={styles.tools}>
         <span className={styles.partName}>{partName(part, timeline.parts)}</span>
-        <span>{`${clock(part.start)}–${clock(part.end)}`}</span>
+        <span className={styles.range}>{`${clock(part.start)}–${clock(part.end)}`}</span>
         <span>{messages.shotCount(shots.length)}</span>
         {/* M6-3's: the parts' names where their blocks give way, and its hint (#847). */}
         <PartChips workId={workId} />
         <DragPartsHint />
       </div>
+      <span className={styles.label} aria-hidden>
+        {messages.shots}
+      </span>
       {/* One line, kept when a part has none, so turning parts moves nothing;
           a longer sentence ends in … and shows whole on hover. */}
       <p
@@ -298,6 +301,9 @@ function ShotTrackPlaceholder() {
       <div className={styles.tools} aria-hidden>
         {"\u00a0"}
       </div>
+      <span className={styles.label} aria-hidden>
+        {messages.shots}
+      </span>
       <p className={styles.summary} aria-hidden />
       <div className={styles.cards}>
         <div className={styles.column}>

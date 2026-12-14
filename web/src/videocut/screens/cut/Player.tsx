@@ -57,13 +57,19 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
       </div>
       <audio ref={audio} preload="auto" />
       <div className={styles.transport}>
-        <button type="button" className={styles.button} aria-label={playLabel} title={playLabel} onClick={toggle}>
+        <button
+          type="button"
+          className={`${styles.button} ${styles.play}`}
+          aria-label={playLabel}
+          title={playLabel}
+          onClick={toggle}
+        >
           {view.playing ? <Pause size={16} /> : <Play size={16} />}
         </button>
         {/* The film's length stays at every width (the prototype's transport row). */}
         <span className={styles.time}>
           <Timecode />
-          {` / ${clock(length)}`}
+          <span className={styles.length}>{` / ${clock(length)}`}</span>
         </span>
         <span className={styles.spacer} />
         {/* The aspect is plain text: no frame on what cannot be clicked (PRD v0.2). */}

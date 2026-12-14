@@ -10,10 +10,11 @@
   height: 100%;
 }
 
+/* As the prototype's .bar: items 8 apart. */
 .topBar {
   position: relative;
   display: flex;
-  gap: var(--space-3);
+  gap: var(--space-2);
   align-items: center;
   padding: 0 var(--space-3);
   border-bottom: 1px solid var(--vn-line);
@@ -22,7 +23,7 @@
 .topBar h1 {
   margin: 0;
   font-size: var(--vn-text-14);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 /* The status label (生成中, 生成失败) and the film's length after its name:
@@ -31,7 +32,7 @@
 .status,
 .filmLength {
   color: var(--vn-muted);
-  font-size: var(--vn-text-12);
+  font-size: var(--vn-text-11);
   white-space: nowrap;
 }
 
@@ -111,28 +112,30 @@
   min-height: 0;
 }
 
+/* The player pads itself, as the prototype's stage (cut/player.module.css). */
 .center {
   display: grid;
   min-height: 0;
-  padding: var(--space-3);
 }
 
+/* No padding of its own: as the prototype's .f-insp, the head runs edge to
+   edge and each panel pads inside what scrolls, so a scroll bar stands at
+   the inspector's right edge, not 12 px in from it (#952 验收反馈). */
 .inspector {
   display: grid;
   /* One child, bounded, so a long panel scrolls inside instead of being cut. */
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
-  padding: var(--space-3);
   border-left: 1px solid var(--vn-line);
   background: var(--vn-surface);
 }
 
 /* The inspector's head (M8-1): the two tabs and 处理中; under 1200 wide the
-   tab's name and 收起 instead. The panel under it scrolls inside. */
+   tab's name and 收起 instead: 48 high, a line under it, as the
+   prototype's .tabs. The panel under it scrolls inside. */
 .inspectorBody {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  gap: var(--space-3);
   min-height: 0;
 }
 
@@ -140,7 +143,9 @@
   display: flex;
   gap: var(--space-3);
   align-items: center;
-  min-height: 28px;
+  height: 48px;
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--vn-line);
 }
 
 /* While the film is made the head has only the title and 收起, shown under
@@ -159,25 +164,46 @@
   min-height: 0;
 }
 
+/* The prototype's .tab: 12 px medium; the one shown has a 2 px line in the
+   brand orange on the head's bottom line, 8 in from either side. */
 .tabs {
   display: flex;
   flex: 1;
-  gap: var(--space-3);
+  align-self: stretch;
+  gap: 2px;
 }
 
 .tab {
-  padding: var(--space-1) 0;
+  position: relative;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 0 var(--space-2);
   border: 0;
-  border-bottom: 2px solid transparent;
   background: none;
   color: var(--vn-muted);
   font: inherit;
+  font-size: var(--vn-text-12);
+  font-weight: 500;
   cursor: pointer;
 }
 
-.tab[aria-selected="true"] {
-  border-bottom-color: var(--vn-brand);
+.tab:hover:not(:disabled) {
   color: var(--vn-text);
+}
+
+.tab[aria-selected="true"] {
+  color: var(--vn-text);
+}
+
+.tab[aria-selected="true"]::after {
+  position: absolute;
+  right: var(--space-2);
+  bottom: -1px;
+  left: var(--space-2);
+  height: 2px;
+  background: var(--vn-brand);
+  content: "";
 }
 
 .tab:disabled {
@@ -197,15 +223,24 @@
 
 .inspectorTitle {
   flex: 1;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .collapse {
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border: 0;
+  border-radius: 4px;
   background: none;
   color: var(--vn-muted);
-  font: inherit;
   cursor: pointer;
+}
+
+.collapse:hover {
+  background: var(--vn-raised);
+  color: var(--vn-text);
 }
 
 .processing {
@@ -308,12 +343,18 @@
   opacity: 1;
 }
 
+/* The rows draw their own lines and room, as the prototype's .tl
+   (cut/parts.module.css, cut/tracks.module.css). */
 .tracks {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-2);
-  padding: var(--space-3);
   border-top: 1px solid var(--vn-line);
+}
+
+/* While the film is made: 生成完成后出现 where the cards go, right of the
+   label column (the prototype's .empty-hint). */
+.makingShots {
+  margin: var(--space-3) var(--space-3) var(--space-3) 56px;
 }
 
 .parts {
@@ -402,9 +443,11 @@
   .tabs {
     display: none;
   }
-  .inspectorTitle,
-  .collapse {
+  .inspectorTitle {
     display: block;
+  }
+  .collapse {
+    display: grid;
   }
   .inspectorBody[data-making] {
     grid-template-rows: auto minmax(0, 1fr);
