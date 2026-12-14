@@ -31,20 +31,26 @@ const PART = "application/x-venus-part";
 
 type Part = Timeline["parts"][number];
 
+// The parts shown: the song's while the film is made (PRD A.2), the
+// timeline's once it is.
+function useParts(workId: string, making: boolean) {
+  const song = useSongStructure(workId, making);
+  const timeline = useTimeline(workId, false).data;
+  return { parts: (making ? song.data?.parts : timeline?.parts) ?? [], timeline };
+}
+
 export function PartOverview({ workId, making }: { workId: string; making: boolean }) {
   const store = useCutStore();
   const editor = useEditor(workId);
   const exporting = useCut((state) => state.mode === "exporting");
   const busy = useCut((state) => state.busy);
   const activePart = useCut((state) => state.activePart);
-  const song = useSongStructure(workId, making);
-  const timeline = useTimeline(workId, false).data;
+  const { parts, timeline } = useParts(workId, making);
   const turnWhileDragging = useTurnWhileDragging();
   // The part being dragged, and the one the drag is over.
   const [dragged, setDragged] = useState<number | null>(null);
   const [over, setOver] = useState<number | null>(null);
   const draggedRef = useRef<number | null>(null);
-  const parts = (making ? song.data?.parts : timeline?.parts) ?? [];
   const length = (making ? undefined : timeline?.duration) ?? parts.at(-1)?.end ?? 0;
   // A part is clicked to turn to it: not while the film is made, exports or
   // an edit is made (PRD A.5). It is dragged only where the film may change.
@@ -144,23 +150,24 @@ export function PartOverview({ workId, making }: { workId: string; making: boole
  * under 800 high, where the blocks' row gives way (the prototype's
  * .segchips): 段落 and the names, the current one marked; a click turns the
  * shot track, as a block's does. They cannot be dragged (PRD M6-3). Wider
- * and higher the stylesheet hides them.
+ * and higher the stylesheet hides them. While the film is made they are the
+ * song's parts, outlined and not clicked, as the blocks then (PRD A.2).
  */
-export function PartChips({ workId }: { workId: string }) {
+export function PartChips({ workId, making = false }: { workId: string; making?: boolean }) {
   const store = useCutStore();
-  const parts = useTimeline(workId, false).data?.parts ?? [];
+  const { parts } = useParts(workId, making);
   const activePart = useCut((state) => state.activePart);
   const locked = useCut((state) => state.busy || state.mode === "exporting");
   return (
-    <span className={styles.chips} data-parts>
+    <span className={styles.chips} data-parts data-making={making || undefined}>
       <span className={styles.chipsLabel}>{messages.parts}</span>
       {parts.map((part) => (
         <button
           key={part.index}
           type="button"
           className={styles.chip}
-          aria-current={part.index === activePart}
-          disabled={locked}
+          aria-current={!making && part.index === activePart}
+          disabled={making || locked}
           onClick={() => store.set({ activePart: part.index, playhead: part.start })}
         >
           {partName(part, parts)}
