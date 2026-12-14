@@ -227,8 +227,12 @@ func artworkVersion(parts ...string) string {
 
 func (v *videoRow) hasFrame() bool { return v.FrameState == "ready" }
 
+func (v *videoRow) hasThumbnail() bool {
+	return v.hasFrame() || v.Thumb != "" || v.Backdrop != ""
+}
+
 func (v *videoRow) artwork() Artwork {
-	image := v.hasFrame() || v.Thumb != "" || v.Backdrop != ""
+	image := v.hasThumbnail()
 	return Artwork{
 		Poster: v.Poster != "", Backdrop: image, Thumb: image,
 		Version: artworkVersion(v.Poster, v.Backdrop, v.Thumb, v.FrameState, v.Modified.String()),
