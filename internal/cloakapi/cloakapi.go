@@ -56,6 +56,8 @@ func (a *API) Routes() []apiroute.Route {
 		{Method: http.MethodDelete, Pattern: MailboxPath, Posture: apiroute.Mutation, Handler: a.ready(a.deleteMailbox)},
 		{Method: http.MethodPost, Pattern: MailboxCheckPath, Posture: apiroute.Mutation, Handler: a.ready(a.checkMailbox)},
 		{Method: http.MethodGet, Pattern: StatusPath, Posture: apiroute.Session, Handler: a.ready(a.status)},
+		{Method: http.MethodGet, Pattern: NoticesPath, Posture: apiroute.Session, Handler: a.ready(a.notices)},
+		{Method: http.MethodPost, Pattern: NoticesSeenPath, Posture: apiroute.Mutation, Handler: a.ready(a.markNoticesSeen)},
 	}
 }
 

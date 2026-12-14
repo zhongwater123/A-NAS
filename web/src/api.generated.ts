@@ -1106,6 +1106,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloak/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What waits for the caller in their cloak that the desktop has not told them yet: a link to click, a reply to judge, a refusal, a bounce, a broker past its deadline, a DROP step or a missing mailbox. A notice's key changes when its case moves on */
+        get: operations["listCloakNotices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloak/notices/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record that the caller was told, so the desktop does not tell them again on any device. Keys that wait for nothing any more are left out */
+        post: operations["markCloakNoticesSeen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/web-search": {
         parameters: {
             query?: never;
@@ -7113,6 +7147,17 @@ export interface components {
             profiles: components["schemas"]["CloakProfile"][];
             todo: components["schemas"]["CloakTodo"][];
         };
+        /** @description Something waiting for the member that the desktop tells them about once. The key changes when the case moves on, so a new step is told again. */
+        CloakNotice: {
+            key: string;
+            /** @enum {string} */
+            kind: "mailbox" | "drop_start" | "drop_submit" | "drop_check" | "verify_link" | "needs_info" | "rejected" | "bounced" | "overdue" | "review" | "broker_task";
+            /** @description Whose profile it concerns; absent for the mailbox. */
+            name?: string;
+            /** @description The member's own profile or mailbox, not a minor's they manage. */
+            mine: boolean;
+            brokerName?: string;
+        };
         /**
          * @description A tab of the window; torrents only while an administrator has turned it on.
          * @enum {string}
@@ -10362,6 +10407,7 @@ export type CloakProfile = components['schemas']['CloakProfile'];
 export type CloakBrokerTask = components['schemas']['CloakBrokerTask'];
 export type CloakTodo = components['schemas']['CloakTodo'];
 export type CloakStatus = components['schemas']['CloakStatus'];
+export type CloakNotice = components['schemas']['CloakNotice'];
 export type WebSearchCategory = components['schemas']['WebSearchCategory'];
 export type WebSearchStatus = components['schemas']['WebSearchStatus'];
 export type PhoneHotspotStatus = components['schemas']['PhoneHotspotStatus'];
@@ -12900,6 +12946,61 @@ export interface operations {
                     "application/json": components["schemas"]["CloakStatus"];
                 };
             };
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    listCloakNotices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Notices */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["CloakNotice"][];
+                    };
+                };
+            };
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    markCloakNoticesSeen: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    keys: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Recorded */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
             500: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };

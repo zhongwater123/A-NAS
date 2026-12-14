@@ -46,3 +46,24 @@
       "200": { description: The caller's cloak, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakStatus" } } } }
       "500": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/notices:
+  get:
+    operationId: listCloakNotices
+    summary: "What waits for the caller in their cloak that the desktop has not told them yet: a link to click, a reply to judge, a refusal, a bounce, a broker past its deadline, a DROP step or a missing mailbox. A notice's key changes when its case moves on"
+    responses:
+      "200": { description: Notices, content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/cloak.yaml#/schemas/CloakNotice" } } } } } } }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/notices/seen:
+  post:
+    operationId: markCloakNoticesSeen
+    summary: Record that the caller was told, so the desktop does not tell them again on any device. Keys that wait for nothing any more are left out
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [keys], properties: { keys: { type: array, maxItems: 200, items: { type: string, minLength: 1, maxLength: 200 } } } } } } }
+    responses:
+      "204": { description: Recorded }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
