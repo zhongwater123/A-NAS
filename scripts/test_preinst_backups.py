@@ -30,6 +30,9 @@ STAND_INS = {
     "date": '''
 if [ ! -e "$FIXTURE/date-called" ]; then
   : > "$FIXTURE/date-called"
+  if [ -n "$REMOVE_PRIMARY" ]; then
+    rm -- "$FIXTURE/$REMOVE_PRIMARY" || exit 1
+  fi
   echo "$STAMP"
 else
   echo "${NEXT_STAMP:-$STAMP}"
@@ -128,6 +131,7 @@ class PreinstBackupsTest(unittest.TestCase):
             "COLLIDE_RENAME": "none",
             "STOP_COPY": "none",
             "STOP_RENAME": "none",
+            "REMOVE_PRIMARY": "",
             "CHECK_UNPUBLISHED": "no",
         }
 
@@ -172,6 +176,42 @@ class PreinstBackupsTest(unittest.TestCase):
         ran = self.upgrade(CHECK_UNPUBLISHED="yes")
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assert_backup_bytes(CURRENT)
+
+    def test_selected_primary_disappearing_does_not_publish_or_prune(self):
+        for source in ("var/lib/a-nas/control.db", "srv/a-nas/data/photos/catalog.db"):
+            with self.subTest(source=source):
+                failed = self.upgrade(REMOVE_PRIMARY=source)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertFalse((self.root / source).exists())
+                self.assertIn(f"cannot back up the selected database {self.root / source}:", failed.stderr)
+                self.assertNotIn("are copied to", failed.stdout)
+                for path in (self.system, self.volume):
+                    self.assert_names(path, OLDER, PREVIOUS)
+                    self.assertEqual((path / OLDER / "retained").read_text(), OLDER)
+                (self.root / source).write_bytes(DATA[source])
+
+    def test_failed_primary_copy_does_not_publish_or_prune(self):
+        failed = self.upgrade(FAIL_COPY="srv/a-nas/data/photos/catalog.db")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("injected copy error", failed.stderr)
+        self.assertNotIn("are copied to", failed.stdout)
+        for path in (self.system, self.volume):
+            self.assert_names(path, OLDER, PREVIOUS)
+
+    def test_absent_wal_still_publishes_matching_primary_backups(self):
+        for path in DATA:
+            if path.endswith("-wal"):
+                (self.root / path).unlink()
+        ran = self.upgrade()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        for parent, relative, source in (
+            (self.system, "system-disk/control.db", "var/lib/a-nas/control.db"),
+            (self.volume, "photos/catalog.db", "srv/a-nas/data/photos/catalog.db"),
+        ):
+            self.assert_names(parent, PREVIOUS, CURRENT)
+            copied = parent / CURRENT / relative
+            self.assertEqual(copied.read_bytes(), DATA[source])
+            self.assertFalse(copied.with_name(copied.name + "-wal").exists())
 
     def test_failed_volume_wal_copy_cannot_displace_previous_recovery_on_retry(self):
         failed = self.upgrade(FAIL_COPY="srv/a-nas/data/photos/catalog.db-wal")

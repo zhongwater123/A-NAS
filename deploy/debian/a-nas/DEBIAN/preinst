@@ -96,14 +96,20 @@ if [[ -d /run/systemd/system ]]; then
   systemctl stop anas-api.service anas-photos.service anas-shares.service anas-family.service anas-montage.service \
     anas-workspace.service 2>/dev/null || true
 fi
-# copy DATABASE INTO: the database with its write-ahead log, which holds
-# committed changes not yet in the file. The log's index (-shm) is rebuilt
-# from the log, and a stale one must never be restored.
+# copy DATABASE INTO: the selected database is required, even if it has
+# disappeared since discovery. The optional write-ahead log holds committed
+# changes not yet in the file. Its index (-shm) must not be restored.
 copy() {
-  install -d -m 0700 "$2"
-  for file in "$1" "$1-wal"; do
-    [[ ! -e "$file" ]] || cp -a --reflink=auto -- "$file" "$2/"
-  done
+  local database=$1 destination=$2
+  if [[ ! -f "$database" ]]; then
+    echo "a-nas: cannot back up the selected database $database: missing or not a regular file" >&2
+    return 1
+  fi
+  install -d -m 0700 "$destination"
+  cp -a --reflink=auto -- "$database" "$destination/"
+  if [[ -e "$database-wal" ]]; then
+    cp -a --reflink=auto -- "$database-wal" "$destination/"
+  fi
 }
 # keep_two BACKUPS: the two newest copies stay.
 keep_two() {
