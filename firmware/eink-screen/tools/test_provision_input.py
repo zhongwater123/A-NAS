@@ -66,6 +66,104 @@ class MainTest(unittest.TestCase):
                 self.assertNotIn('synthetic-secret', out)
                 self.assertNotIn('x' * 52, out)
 
+    def test_needs_an_explicit_port(self):
+        out = io.StringIO()
+        with (
+            patch.object(provision, 'ask') as ask,
+            patch.object(provision.subprocess, 'run') as run,
+            patch.object(sys, 'argv', ['provision.py', '--no-watch']),
+            contextlib.redirect_stdout(out),
+        ):
+            self.assertEqual(provision.main(), 2)
+        self.assertFalse(ask.called)
+        self.assertFalse(run.called)
+        self.assertIn('COM5', out.getvalue())
+
+    def test_writes_with_a_watchdog_reset_and_skips_watching_when_told(self):
+        values = iter(['synthetic-ssid', 'synthetic-secret', 'https://nas.example.test', 'x' * 52])
+
+        def fake_run(cmd, **kw):
+            if 'esp_idf_nvs_partition_gen' in cmd:
+                Path(cmd[-2]).write_bytes(b'nvs')
+            return SimpleNamespace(returncode=0)
+
+        with (
+            patch.object(provision, 'ask', side_effect=lambda *a, **kw: next(values)),
+            patch.object(provision.subprocess, 'run', side_effect=fake_run) as run,
+            patch.object(provision, 'watch') as watch,
+            patch.object(sys, 'argv', ['provision.py', 'SYNTHETIC', '--no-watch']),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(provision.main(), 0)
+        esptool = run.call_args_list[-1].args[0]
+        self.assertIn('SYNTHETIC', esptool)
+        self.assertEqual(esptool[esptool.index('--after') + 1], 'watchdog_reset')
+        self.assertFalse(watch.called)
+
+
+class JudgeTest(unittest.TestCase):
+    """0.2.15: the first ask in the serial log after writing turns into one plain verdict."""
+
+    def test_verdicts(self):
+        judge = provision.judge
+        self.assertIs(judge('I (4645) device: 服务端（2705 ms）：full 开机；服务端时间 2026-12-11T15:32:55')[0], True)
+        self.assertTrue(judge('W (20251) device: 问服务端失败：-1（-1 连不上或超时；401 令牌不对；403 路径不对）')[1]
+                        .startswith('连上了 Wi-Fi，但连不到服务端地址'))
+        self.assertIn('令牌不对', judge('W (9000) device: 问服务端失败：401（-1 连不上或超时；401 令牌不对；403 路径不对）')[1])
+        self.assertIn('不是 A-NAS', judge('W (9000) device: 问服务端失败：404（…）')[1])
+        self.assertEqual(
+            judge('W (12000) net: 10 秒内没连上 Wi-Fi，最后一次断开原因 201：找不到这个热点：名字不对，或者热点开在 5GHz（这块板只支持 2.4GHz）')[1],
+            '没连上 Wi-Fi：找不到这个热点：名字不对，或者热点开在 5GHz（这块板只支持 2.4GHz）。')
+        self.assertIn('HTTPS 证书', judge('E (8000) esp-tls-mbedtls: Failed to verify peer certificate!')[1])
+        self.assertIn('时间用完', judge('E (27001) device: 醒着超过 27 秒（卡在 next），强制收尾')[1])
+
+    def test_lines_that_are_not_verdicts(self):
+        for line in ('E (27001) device: 醒着超过 27 秒（卡在 draw），强制收尾',
+                     'I (5000) device: Wi-Fi 连上了：900 ms，信号 -40 dBm（快连）', 'I (100) device: [3 ms] next'):
+            with self.subTest(line=line):
+                self.assertIsNone(provision.judge(line))
+
+    def test_every_verdict_prints_on_a_gbk_console(self):
+        # A Chinese Windows console is GBK; a character it cannot encode kills the script at the verdict.
+        for _pattern, _ok, words in provision.VERDICTS:
+            ('结果：没成。' + words.format('找不到这个热点')).encode('gbk')
+
+
+class WatchTest(unittest.TestCase):
+    def test_reopens_the_port_while_the_board_restarts(self):
+        class Gone(Exception):
+            pass
+
+        class FakeSerial:
+            opened = 0
+
+            def __init__(self, *a, **kw):
+                FakeSerial.opened += 1
+                if FakeSerial.opened == 1:
+                    raise Gone()  # the port vanishes while the board restarts
+                self.chunks = [b'\x1b[0;32mI (300) device: Wi-Fi \xe8\xbf\x9e\xe4\xb8\x8a\xe4\xba\x86\xef\xbc\x9a800 ms'
+                               b'\x1b[0m\r\nI (31', '00) device: 服务端（2700 ms）：full 开机\r\n'.encode()]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n):
+                return self.chunks.pop(0) if self.chunks else b''
+
+        out = io.StringIO()
+        fake = SimpleNamespace(Serial=FakeSerial, SerialException=Gone)
+        with (
+            patch.dict(sys.modules, {'serial': fake}),
+            patch.object(provision.time, 'sleep'),
+            contextlib.redirect_stdout(out),
+        ):
+            self.assertEqual(provision.watch('SYNTHETIC', seconds=5), 0)
+        self.assertIn('正在问 NAS', out.getvalue())
+        self.assertIn('结果：成功', out.getvalue())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -4,7 +4,9 @@
 CSV 和生成的 nvs.bin 只放在临时文件夹里，烧完就删。
 
 用法（这个 Python 要装着 esp-idf-nvs-partition-gen 和 esptool，见 firmware/eink-screen/README.md）：
-    python -I firmware\\eink-screen\\tools\\provision.py COM5
+    python -I firmware\\eink-screen\\tools\\provision.py COM5            # 写完重启板子，看它第一次来问成没成（最多 60 秒）
+    python -I firmware\\eink-screen\\tools\\provision.py COM5 --no-watch # 只写，不看
+串口必须写明（Windows 是 COMx，macOS 是 /dev/cu.usbmodem…），不猜默认值，免得写到别的设备上。
 本机开发时用 ESP-IDF 自带的 Python：C:\\Espressif\\python_env\\idf5.4_py3.11_env\\Scripts\\python.exe
 
 令牌来自 A-NAS「设置 → 墨水屏 → 添加墨水屏」，只显示一次。
@@ -15,9 +17,11 @@ from __future__ import annotations
 
 import csv
 import getpass
+import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 NVS_OFFSET = "0x9000"   # 和 device/partitions.csv 一致
@@ -35,8 +39,74 @@ def ask(prompt: str, secret: bool = False, default: str = "", trim: bool = True)
         print("不能为空，再输一次。")
 
 
+# 写完以后看板子第一次来问：固件串口日志里的这几句（device/main/main.c、net.c）对应一句大白话。
+# 0.2.15 起：服务端地址写错时，屏连着热点却一直问不到，以前要到 NAS 设置页才看得出来。日志里没有密码和令牌。
+VERDICTS = [
+    (re.compile(r"服务端（\d+ ms）"), True, "成功：NAS 认得这块屏，屏马上会刷新。"),
+    (re.compile(r"问服务端失败：401"), False,
+     "令牌不对，或者这块屏已经在 NAS 上移除了：在「设置 → 墨水屏」重新添加，再运行一次本脚本。"),
+    (re.compile(r"问服务端失败：40[34]"), False,
+     "连得上这个地址，但它不是 A-NAS 的墨水屏接口：服务端地址只写到域名和端口，后面不要带路径。"),
+    (re.compile(r"(?i)verify peer certificate|certificate verif"), False,
+     "HTTPS 证书校验不过：服务端地址里的域名要和 NAS「设置 → 网络」页面给的一模一样，不能写成 IP。"),
+    (re.compile(r"问服务端失败：-1"), False,
+     "连上了 Wi-Fi，但连不到服务端地址：多半是地址写错了（对照 NAS「设置 → 网络」页面），"
+     "或者 NAS 没开、热点刚打开还没就绪。确认后再运行一次本脚本。"),
+    (re.compile(r"秒内没连上 Wi-Fi，最后一次断开原因 \d+：(.+)$"), False, "没连上 Wi-Fi：{0}。"),
+    (re.compile(r"还没有设备配置"), False, "板子没读到刚写的配置：再运行一次本脚本。"),
+    (re.compile(r"醒着超过 \d+ 秒（卡在 (?:wifi|link|next)"), False,
+     "连 Wi-Fi 或问 NAS 一直没等到回话，这次醒来时间用完了：网络太慢或 NAS 没回应，过几分钟按一下 PWR 再看。"),
+]
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def judge(line: str) -> tuple[bool, str] | None:
+    """一行串口日志对应的结论；不是结论的行返回 None。"""
+    for pattern, ok, words in VERDICTS:
+        m = pattern.search(line)
+        if m:
+            return ok, words.format(*m.groups())
+    return None
+
+
+def watch(port: str, seconds: float = 60) -> int:
+    """板子重启后读串口，直到看到第一次来问的结果；板子问完会整机关电、串口消失，所以断了就重开。"""
+    try:
+        import serial  # esptool 自带 pyserial
+    except ImportError:
+        print("这个 Python 里没有 pyserial，没法看结果；按一下 PWR，在 NAS 设置页看这块屏有没有来过。")
+        return 0
+    print(f"看板子第一次来问（最多 {int(seconds)} 秒）……")
+    end, buf, seen_wifi = time.monotonic() + seconds, b"", False
+    while time.monotonic() < end:
+        try:
+            with serial.Serial(port, 115200, timeout=0.5) as ser:
+                while time.monotonic() < end:
+                    buf += ser.read(4096)
+                    *lines, buf = buf.split(b"\n")
+                    for raw in lines:
+                        line = ANSI.sub("", raw.decode("utf-8", "replace")).strip()
+                        if "Wi-Fi 连上了" in line and not seen_wifi:
+                            seen_wifi = True
+                            print("Wi-Fi 连上了，正在问 NAS……")
+                        verdict = judge(line)
+                        if verdict:
+                            # 不用 ✅ 这类符号：中文 Windows 终端是 GBK，打不出来会直接报错
+                            print(("结果：" if verdict[0] else "结果：没成。") + verdict[1])
+                            return 0 if verdict[0] else 3
+        except (OSError, serial.SerialException):
+            time.sleep(0.3)   # 重启、关机时串口会消失一会儿
+    print(f"{int(seconds)} 秒内没看到结果：板子可能没重启。按一下 PWR，再到 NAS「设置 → 墨水屏」看这块屏有没有来过。")
+    return 3
+
+
 def main() -> int:
-    port = sys.argv[1] if len(sys.argv) > 1 else "COM5"
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if not args:
+        print("要写明串口：Windows 如 COM5（设备管理器里看），macOS 如 /dev/cu.usbmodem…。")
+        return 2
+    port = args[0]
+    watching = "--no-watch" not in sys.argv[1:]
     print("会写进板子的 nvs 分区。密码和令牌输入时不显示。")
     ssid = ask("Wi-Fi 名称（板子只支持 2.4GHz）：", trim=False)
     pw = ask("Wi-Fi 密码（不显示）：", secret=True, trim=False)
@@ -73,14 +143,15 @@ def main() -> int:
             print("生成 nvs.bin 失败（输出里可能有密码，所以不打印）。返回码", gen.returncode)
             return 1
         print(f"烧写到 {port} 的 {NVS_OFFSET}……")
+        # 写完用看门狗重启：这块板从下载模式出来，硬复位有时还停在下载模式（README.md「烧写」一节）
         r = subprocess.run([sys.executable, "-m", "esptool", "--chip", "esp32s3", "-p", port,
-                            "write_flash", NVS_OFFSET, str(bin_path)])
+                            "--after", "watchdog_reset", "write_flash", NVS_OFFSET, str(bin_path)])
         bin_path.unlink()
         if r.returncode != 0:
             print("烧写失败：看看板子是不是开着、COM 口对不对，电脑上有没有别的程序占着串口。")
             return 1
     print("写好了。板子会自动重启，按新配置联网。")
-    return 0
+    return watch(port) if watching else 0
 
 
 if __name__ == "__main__":

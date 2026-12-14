@@ -8,6 +8,7 @@
  *      用 server_time 校时钟芯片，next_at 设成闹钟。
  *   4. 失败：屏幕不动，按退避表定下次（第一次失败后第 5、15、30、60 分钟，之后每 60 分钟）；
  *      到第 60 分钟那次还失败，把底条贴上，dirty=1 记下，恢复后带着去问，服务端会让它全刷擦掉。
+ *      有人按了 PWR 却没问到（0.2.15）：不等 60 分钟，这次就贴底条，让人知道没更新上。
  *   5. 看门狗盯住每一步；整次醒来最多 27 秒，到点不管卡在哪都收尾关机（正在全刷就等它刷完），卡在哪一步下次上报。
  *      看门狗或崩溃重启后，那一次不再联网，直接按失败退避。
  * 阶段 4 的局刷（Kconfig 的 EINK_PARTIAL，默认关；关着时上面这些一点没变）：
@@ -89,6 +90,7 @@ static SemaphoreHandle_t s_finish;
 static uint8_t *s_img, *s_bar;
 static bool s_epd_init, s_epd_on;
 static volatile bool s_drawing;  /* 正在刷屏：27 秒到点时等它刷完再收尾 */
+static volatile bool s_finishing;   /* 主流程已在收尾：27 秒到点时不再记一次失败，等它关机 */
 static int64_t s_epd_sleep_ms;
 static int64_t s_cycle_start_ms;
 
@@ -107,7 +109,7 @@ static RTC_NOINIT_ATTR struct {
  *     问完服务端就是这次做了什么（none 没刷、full 全刷、part 局刷；有小毛病时换成 bar-http、draw、save），
  *     低电量是 lowbat（阶段 4）；
  *     都没有就是收尾前最后一步（收起是 paste，没有底条时是 stow）。
- * 例：0712a-none-4 闹钟醒、没刷、4 秒；0715k-wifi-11 短按、Wi-Fi 失败；0716L-paste 收起刷底条时被切电（按过 6 秒）。 */
+ * 例：0712a-none-4 闹钟醒、没刷、4 秒；0715k-wifi-11 短按、Wi-Fi 失败；0716L-paste 收起刷底条时被切电（按过 10 秒，0.2.14 及以前 6 秒）。 */
 static char s_hist[WL_HIST_CAP];   /* 这次之前的记录（开机时从 nvs 读出来的），上报的就是它 */
 static char s_head[8];             /* 这次条目的开头，如 0712a；空 = 还没定（这之前不写 hist） */
 static char s_end[24];             /* 这次的结果，见上面 */
@@ -333,7 +335,7 @@ static bool paste_bar(void)
     step("paste");
     s_st.dirty = true;   /* 屏上是设备自己画的：恢复后带 dirty=1 去问，服务端让它全刷擦掉 */
     s_st.bar = true;     /* 失败期间只贴一次 */
-    save_state();        /* 刷之前就存进 nvs：全刷要几秒，中途被切电（按住超过 6 秒、电池欠压）也不丢 */
+    save_state();        /* 刷之前就存进 nvs：全刷要几秒，中途被切电（按住超过 10 秒、电池欠压）也不丢 */
     return part ? draw(s_img, s_bar, WL_BAR_RECT) : draw(NULL, s_img, WL_FULL_RECT);
 }
 
@@ -363,6 +365,7 @@ static void deep_sleep(wl_secs_t secs)
 static void finish(bool alarm, wl_secs_t target)
 {
     xSemaphoreTake(s_finish, portMAX_DELAY);
+    s_finishing = true;
     if (!s_end[0]) strlcpy(s_end, s_trace.step, sizeof(s_end));   /* 没失败、没问服务端（收起）：记收尾前最后一步 */
     step("off");
     if (s_epd_on) epd_off();
@@ -413,15 +416,17 @@ static wl_secs_t note_fail(const char *why)
     return wl_backoff_next(s_st.first_fail, now);
 }
 
-/* 主流程里的失败：屏幕不动；失败满 60 分钟还没贴过底条就贴上 */
+/* 主流程里的失败：屏幕不动；有人按了 PWR（0.2.15），或者失败满 60 分钟，还没贴过底条就贴上。
+ * 按了没问到时屏要有个交代：底条写着"画面停在 …"，人一看就知道这次没更新上，不会以为按坏了。 */
 static wl_secs_t failed(const char *why)
 {
     net_wifi_off();
     wl_secs_t next = note_fail(why);
     char meta[SS_META + 1];
     bool have_bar = ss_load(&FLASH, &BAR_RING, s_bar, meta);
-    if (wl_should_paste_bar(s_st.first_fail, rtc_now(), s_st.bar, have_bar)) {
-        ESP_LOGW(TAG, "连不上满 60 分钟，贴上底条");
+    bool manual = s_wake == WL_WAKE_SHORT;
+    if (wl_should_paste_bar(s_st.first_fail, rtc_now(), s_st.bar, have_bar, manual)) {
+        ESP_LOGW(TAG, "%s，贴上底条", manual ? "按了 PWR 没问到" : "连不上满 60 分钟");
         paste_bar();
     }
     return next;
@@ -435,6 +440,9 @@ static void guard(void *arg)
     if (left > 0) vTaskDelay(pdMS_TO_TICKS(left));
     ESP_LOGE(TAG, "醒着超过 %d 秒（卡在 %s），强制收尾", CAP_MS / 1000, s_trace.step);
     while (s_drawing) vTaskDelay(pdMS_TO_TICKS(50));
+    /* 按了没问到、贴完底条后收尾时，等屏断电那 2 秒可能刚好过 27 秒：主流程已在收尾就不再记失败，等它关机
+     * （真卡在收尾里，主任务的看门狗会重启） */
+    if (s_finishing) vTaskDelay(portMAX_DELAY);
     if (s_stowing) finish(false, 0);
     char why[24];
     snprintf(why, sizeof(why), "cap:%s", s_trace.step);
@@ -739,7 +747,7 @@ void app_main(void)
     } else {
         alarm = int_low;   /* 读不出标志：看 GPIO45 */
     }
-    /* 读完就关闹钟（顺带清标志）：醒着时不留闹钟，免得醒着时到点、拉住 PWR 线 6 秒被电源芯片强制关机；
+    /* 读完就关闹钟（顺带清标志）：醒着时不留闹钟，免得醒着时到点、拉住 PWR 线 10 秒被电源芯片强制关机；
      * 收尾的 finish() 会重新设好或关掉。 */
     pcf_disable_alarm();
 
@@ -748,7 +756,7 @@ void app_main(void)
     bool pmu = axp_init() == ESP_OK;
     if (pmu) {
         axp_pwron_status(&src);
-        axp_setup();   /* 每次开机重设：充电 4.2V/200mA、1 秒开机、6 秒强制关机、10%/5%、不给 RTC 座充电。
+        axp_setup();   /* 每次开机重设：充电 4.2V/200mA、轻点（128 ms）开机、10 秒强制关机、10%/5%、不给 RTC 座充电。
                         * 要在读按键中断之前：它打开短按、长按中断，库才认得这两个标志（不清中断状态，开机时记下的按键还在） */
         axp_key_irq(&ks, &kl);
     }

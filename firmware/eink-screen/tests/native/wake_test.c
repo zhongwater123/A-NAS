@@ -84,14 +84,19 @@ static void test_backoff(void)
     /* 早早连上时：先 6 秒，失败后剩 4 秒，正好再问一次 */
     CHECK(wl_should_retry(-1, 10000 - wl_first_try_ms(10000)));
 
-    /* 贴底条：满 60 分钟（留 1 分钟余量），屏上没贴过底条（第三个参数 bar），Flash 里有底条 */
-    CHECK(!wl_should_paste_bar(f, f + 30 * MIN, false, true));
-    CHECK(!wl_should_paste_bar(f, f + 58 * MIN, false, true));
-    CHECK(wl_should_paste_bar(f, f + 59 * MIN, false, true));
-    CHECK(wl_should_paste_bar(f, f + 60 * MIN + 2, false, true));
-    CHECK(!wl_should_paste_bar(f, f + 60 * MIN, true, true));   /* 已经贴过 */
-    CHECK(!wl_should_paste_bar(f, f + 60 * MIN, false, false)); /* 从来没拿到过底条 */
-    CHECK(wl_should_paste_bar(f, f + 5 * HOUR, false, true));    /* 之后才拿到底条也照贴 */
+    /* 贴底条：满 60 分钟（留 1 分钟余量），屏上没贴过底条（第三个参数 bar），Flash 里有底条；闹钟叫醒的（manual=false） */
+    CHECK(!wl_should_paste_bar(f, f + 30 * MIN, false, true, false));
+    CHECK(!wl_should_paste_bar(f, f + 58 * MIN, false, true, false));
+    CHECK(wl_should_paste_bar(f, f + 59 * MIN, false, true, false));
+    CHECK(wl_should_paste_bar(f, f + 60 * MIN + 2, false, true, false));
+    CHECK(!wl_should_paste_bar(f, f + 60 * MIN, true, true, false));   /* 已经贴过 */
+    CHECK(!wl_should_paste_bar(f, f + 60 * MIN, false, false, false)); /* 从来没拿到过底条 */
+    CHECK(wl_should_paste_bar(f, f + 5 * HOUR, false, true, false));    /* 之后才拿到底条也照贴 */
+    /* 0.2.15：有人按了 PWR 没问到，第一次失败就贴，让人知道这次没更新上；贴过了、没有底条照样不贴 */
+    CHECK(wl_should_paste_bar(f, f, false, true, true));
+    CHECK(wl_should_paste_bar(f, f + 5 * MIN, false, true, true));
+    CHECK(!wl_should_paste_bar(f, f, true, true, true));
+    CHECK(!wl_should_paste_bar(f, f, false, false, true));
     /* 夜里没有 next_at：照样走同一张表；第 60 分钟那次（夜里也一样）贴上，之后每小时一次、不再贴 */
     wl_secs_t night = wl_secs(2026, 11, 19, 23, 10, 0);
     now = night;
@@ -99,7 +104,7 @@ static void test_backoff(void)
     bool bar = false;
     for (int i = 0; i < 10; i++) {
         now = wl_backoff_next(night, now) + 3;
-        if (wl_should_paste_bar(night, now, bar, true)) { pastes++; bar = true; CHECK(now - night == HOUR + 3); }
+        if (wl_should_paste_bar(night, now, bar, true, false)) { pastes++; bar = true; CHECK(now - night == HOUR + 3); }
     }
     CHECK(pastes == 1);
 }

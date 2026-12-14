@@ -109,8 +109,9 @@ esp_err_t axp_setup(void)
     s_pmu.setVbusCurrentLimit(XPOWERS_AXP2101_VBUS_CUR_LIM_1500MA);
     s_pmu.setSysPowerDownVoltage(2600);
 
-    s_pmu.setPowerKeyPressOnTime(XPOWERS_POWERON_1S);
-    s_pmu.setPowerKeyPressOffTime(XPOWERS_POWEROFF_6S);   /* 官方是 4 秒 */
+    s_pmu.setPowerKeyPressOnTime(XPOWERS_POWERON_128MS);  /* 轻点就开机（0.2.13 前是 1 秒，家里人按一下就松开机不了）；按住 2 秒收起由固件计时 */
+    s_pmu.setPowerKeyPressOffTime(XPOWERS_POWEROFF_10S);  /* 官方 4 秒、0.2.14 及以前 6 秒；按住收起时贴底条要按下后约 8 秒才刷完，
+                                                          * 6 秒会在刷到一半时被切电。10 秒是芯片的最长一档（0.2.15） */
 
     s_pmu.enableTemperatureMeasure();
     s_pmu.enableBattDetection();

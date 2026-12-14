@@ -102,9 +102,9 @@ bool wl_should_retry(int status, int left_ms)
     return status == -1 && left_ms >= WL_RETRY_MIN_MS;
 }
 
-bool wl_should_paste_bar(wl_secs_t first, wl_secs_t now, bool bar, bool have_bar)
+bool wl_should_paste_bar(wl_secs_t first, wl_secs_t now, bool bar, bool have_bar, bool manual)
 {
-    return !bar && have_bar && now - first >= WL_BAR_AFTER_S - 60;
+    return !bar && have_bar && (manual || now - first >= WL_BAR_AFTER_S - 60);
 }
 
 bool wl_low_battery(int pct, int mv, int usb, int pct_min, int mv_min)

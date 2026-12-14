@@ -46,8 +46,9 @@ int wl_first_try_ms(int left_ms);
 /* 第一次失败后要不要再问：status 是第一次的结果，left_ms 是这时还剩的时间 */
 bool wl_should_retry(int status, int left_ms);
 
-/* 这次失败要不要贴底条：失败满 60 分钟（留 1 分钟余量）、屏上还没贴过底条（bar=0）、Flash 里有底条 */
-bool wl_should_paste_bar(wl_secs_t first_fail, wl_secs_t now, bool bar, bool have_bar);
+/* 这次失败要不要贴底条：屏上还没贴过底条（bar=0）、Flash 里有底条，并且是有人按了 PWR（manual，0.2.15 起：
+ * 按了没问到要马上让人知道，不然看着像坏了），或者失败满 60 分钟（留 1 分钟余量） */
+bool wl_should_paste_bar(wl_secs_t first_fail, wl_secs_t now, bool bar, bool have_bar, bool manual);
 /* 把底条贴进整屏图的左下角（原画面 + 底条，全刷时整屏重画） */
 void wl_paste_bar(uint8_t *img, const uint8_t *bar);
 /* 低电量（阶段 4）：插着 USB（usb=1）一律不算；电量 0–pct_min% 或电压低于 mv_min 毫伏算低。
