@@ -7,8 +7,11 @@ Worker of its own (eval.videocut_music_allin1.analyse). For each song
 <name>.<ext> directly under SONGS, OUT gets <name>/ with a copy of the song
 and structure-<name>.json: the Worker's model, tempo, beats, downbeats and
 sections. A song whose structure is already in OUT is skipped, so a run that
-stopped goes on where it left off. Songs and structures stay out of the
-repository (docs/runbooks/install-videocut-catalog.md).
+stopped goes on where it left off. A song that cannot be analysed prints a
+line with its error and the run goes on; the run then exits non-zero naming
+those songs. Two songs with one name and different extensions stop the run
+before it starts. Songs and structures stay out of the repository
+(docs/runbooks/install-videocut-catalog.md).
 
 Run it with the music runtime's Python (scripts/build-videocut-music-runtime.sh), from ai/:
 
@@ -20,7 +23,9 @@ Run it with the music runtime's Python (scripts/build-videocut-music-runtime.sh)
 import argparse
 import json
 import shutil
+import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 from eval.videocut_music_allin1 import analyse
@@ -41,16 +46,29 @@ def main():
     parser.add_argument("--threads", type=int, default=0)
     args = parser.parse_args()
     out = Path(args.out)
-    for song in sorted(Path(args.songs).iterdir()):
-        # macOS leaves ._<name> beside a song copied off its disks.
-        if song.suffix.lower() not in AUDIO or song.name.startswith("._") or not song.is_file():
-            continue
+    # macOS leaves ._<name> beside a song copied off its disks.
+    songs = sorted(p for p in Path(args.songs).iterdir()
+                   if p.suffix.lower() in AUDIO and not p.name.startswith("._") and p.is_file())
+    # A song's folder and structure are named by its stem: two files with one
+    # stem would share them, and the second would pass as analysed.
+    stems = Counter(song.stem for song in songs)
+    if twice := sorted(stem for stem, n in stems.items() if n > 1):
+        sys.exit(f"keep one file of each: {', '.join(twice)}")
+    failed = []
+    for song in songs:
         folder = out / song.stem
         structure = folder / f"structure-{song.stem}.json"
         if structure.exists():
             print(json.dumps({"song": song.stem, "skipped": True}, ensure_ascii=False), flush=True)
             continue
-        answer, seconds, peak, duration = analyse(args, song)
+        try:
+            answer, seconds, peak, duration = analyse(args, song)
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+            # One song that cannot be analysed does not hold up the rest.
+            detail = error.stderr.decode(errors="replace")[-500:] if isinstance(error, subprocess.CalledProcessError) else ""
+            print(json.dumps({"song": song.stem, "error": f"{error} {detail}".strip()}, ensure_ascii=False), flush=True)
+            failed.append(song.name)
+            continue
         folder.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(song, folder / song.name)
         body = {"model": MODEL, **{k: answer[k] for k in ("bpm", "beats", "downbeats", "segments")}}
@@ -60,6 +78,8 @@ def main():
         print(json.dumps({"song": song.stem, "duration": round(duration, 1), "bpm": answer["bpm"],
                           "seconds": round(seconds, 1), "peakMiB": round(peak / 2**20),
                           "sections": " ".join(s["label"] for s in answer["segments"])}, ensure_ascii=False), flush=True)
+    if failed:
+        sys.exit(f"not analysed: {', '.join(failed)}")
 
 
 if __name__ == "__main__":
