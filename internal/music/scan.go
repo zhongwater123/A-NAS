@@ -218,11 +218,21 @@ func (s *Service) scan(ctx context.Context, actor accounts.User, job *scanJob) (
 		if sources.Custom && folder != source.Path {
 			// Only follow this folder if its saved path is still the one
 			// this scan read. A filtered or edited list can change positions.
-			if _, err := s.store.db.ExecContext(ctx, `
+			result, err := s.store.db.ExecContext(ctx, `
 UPDATE sources SET path = ?
 WHERE user_id = ? AND space_id = ? AND folder_id = ? AND path = ?`,
-				folder, actor.ID, source.SpaceID, source.FolderID, source.Path); err != nil {
+				folder, actor.ID, source.SpaceID, source.FolderID, source.Path)
+			if err != nil {
 				return summary, err
+			}
+			// Another member can already have indexed every track at
+			// the new path. This write alone changes our visible songs.
+			changed, err := result.RowsAffected()
+			if err != nil {
+				return summary, err
+			}
+			if changed > 0 {
+				s.version.Add(1)
 			}
 		}
 		scopes = append(scopes, scope{SpaceID: source.SpaceID, Path: folder})

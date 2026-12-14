@@ -231,3 +231,35 @@ func TestMusicScanFollowsVisibleSourceWithoutRenumberingHiddenSource(t *testing.
 		t.Errorf("favorite after real source relocation = %+v, %v", favorites, err)
 	}
 }
+
+func TestMusicScanRefreshesMovedSourceAfterAnotherMember(t *testing.T) {
+	f := newSourceFixture(t)
+	f.save(t, sourceB)
+	f.start(t, "first")
+	f.finish(t)
+
+	// A different member has already moved the shared index to the new
+	// directory. Our next scan will change only the saved source path.
+	other := *f
+	other.actor.ID = "another-member"
+	f.files.paths[sourceB.FolderID] = "Moved B"
+	other.save(t, sourceB)
+	other.start(t, "other")
+	other.finish(t)
+	other.assertTracks(t, sourceB.FolderID+"-song")
+	f.assertTracks(t)
+	before, err := f.music.Tracks(t.Context(), f.actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.start(t, "follow")
+	f.finish(t)
+	f.assertTracks(t, sourceB.FolderID+"-song")
+	status, err := f.music.Status(t.Context(), f.actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Version <= before.Version {
+		t.Fatalf("visible songs changed but version stayed at %d", status.Version)
+	}
+}
