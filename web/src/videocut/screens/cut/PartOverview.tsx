@@ -144,23 +144,26 @@ export function PartOverview({ workId, making }: { workId: string; making: boole
  * under 800 high, where the blocks' row gives way (the prototype's
  * .segchips): 段落 and the names, the current one marked; a click turns the
  * shot track, as a block's does. They cannot be dragged (PRD M6-3). Wider
- * and higher the stylesheet hides them.
+ * and higher the stylesheet hides them. While the film is made they are the
+ * song's parts, outlined and not clicked, as the blocks then (PRD A.2).
  */
-export function PartChips({ workId }: { workId: string }) {
+export function PartChips({ workId, making = false }: { workId: string; making?: boolean }) {
   const store = useCutStore();
-  const parts = useTimeline(workId, false).data?.parts ?? [];
+  const song = useSongStructure(workId, making);
+  const timeline = useTimeline(workId, false).data;
+  const parts = (making ? song.data?.parts : timeline?.parts) ?? [];
   const activePart = useCut((state) => state.activePart);
   const locked = useCut((state) => state.busy || state.mode === "exporting");
   return (
-    <span className={styles.chips} data-parts>
+    <span className={styles.chips} data-parts data-making={making || undefined}>
       <span className={styles.chipsLabel}>{messages.parts}</span>
       {parts.map((part) => (
         <button
           key={part.index}
           type="button"
           className={styles.chip}
-          aria-current={part.index === activePart}
-          disabled={locked}
+          aria-current={!making && part.index === activePart}
+          disabled={making || locked}
           onClick={() => store.set({ activePart: part.index, playhead: part.start })}
         >
           {partName(part, parts)}

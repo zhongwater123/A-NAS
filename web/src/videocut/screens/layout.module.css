@@ -337,12 +337,6 @@
   border-top: 1px solid var(--vn-line);
 }
 
-/* While the film is made: 生成完成后出现 where the cards go, right of the
-   label column (the prototype's .empty-hint). */
-.makingShots {
-  margin: var(--space-3) var(--space-3) var(--space-3) var(--track-label);
-}
-
 .parts {
   display: flex;
   gap: var(--space-1);

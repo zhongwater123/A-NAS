@@ -98,12 +98,35 @@ button.export:hover:not(:disabled) {
   font-weight: 500;
 }
 
+.stillBox {
+  position: relative;
+}
+
 .still {
+  display: block;
   width: 100%;
   aspect-ratio: 16 / 9;
-  border-radius: var(--radius-sm);
+  border-radius: 4px;
   background: var(--vn-raised);
   object-fit: cover;
+}
+
+/* The range on the left, the length and the bars on the right, small white
+   text on the still, no block behind them (#clip-range, #clip-dur). */
+.stillFacts {
+  position: absolute;
+  right: var(--space-2);
+  bottom: 6px;
+  left: var(--space-2);
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: var(--vn-text-11);
+}
+
+.stillFacts > :first-child {
+  flex: 1;
 }
 
 .facts {
@@ -671,6 +694,12 @@ button.candidate {
   background: var(--vn-bg);
   color: var(--vn-text);
   font: inherit;
+}
+
+/* 发送 is the prototype's .btn.icon: 28 px with a fill. */
+.box .send {
+  background: var(--vn-raised);
+  color: var(--vn-text);
 }
 
 .box input::placeholder {

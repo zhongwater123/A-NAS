@@ -5,7 +5,7 @@
 // aspect (the user's decision of 12-03, as the prototype draws it); a 9:16
 // film shows inside it.
 import { Maximize, Pause, Play } from "lucide-react";
-import { type RefObject, useRef, useSyncExternalStore } from "react";
+import { type ReactNode, type RefObject, useRef, useSyncExternalStore } from "react";
 
 import { useCut } from "../../app/cutStore";
 import { useTimeline } from "../../app/features";
@@ -80,6 +80,34 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
         </span>
       </div>
     </section>
+  );
+}
+
+/**
+ * MakingStage is the player's place while the film is made or failed (M5):
+ * the progress, or the failure, where the picture goes, and the transport
+ * row greyed and out of reach, as the prototype's .is-wait .f-transport, so
+ * the stage is as large then as once the film is made and nothing moves
+ * when it comes.
+ */
+export function MakingStage({ aspect, children }: { aspect: string; children: ReactNode }) {
+  return (
+    <div className={styles.player}>
+      <div className={styles.stage}>{children}</div>
+      <div className={styles.transport} data-making inert>
+        <button type="button" className={`${venus.iconButton} ${styles.play}`} aria-label={messages.play} disabled>
+          <Play size={16} />
+        </button>
+        <span className={styles.time}>{timecode(0)}</span>
+        <span className={styles.spacer} />
+        <span className={`${styles.aspect} ${layout.wideOnly}`}>{aspect}</span>
+        <span className={layout.wideOnly}>
+          <button type="button" className={venus.iconButton} aria-label={messages.fullScreen} disabled>
+            <Maximize size={16} />
+          </button>
+        </span>
+      </div>
+    </div>
   );
 }
 

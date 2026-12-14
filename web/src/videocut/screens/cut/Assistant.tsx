@@ -12,6 +12,7 @@ import { awaitingReply, type ChatEntry, useCut, useCutStore } from "../../app/cu
 import { useAssistant, useAssistantWarm, useTimeline } from "../../app/features";
 import { shotAt } from "../../app/player";
 import { messages } from "../../ui/messages";
+import venus from "../../ui/venus.module.css";
 import styles from "./cut.module.css";
 import { Reply } from "./Reply";
 import { Untarget } from "./Untarget";
@@ -141,7 +142,7 @@ export function Assistant({ workId, tag = messages.chat.defaultTag }: { workId: 
         />
         <button
           type="submit"
-          className={styles.icon}
+          className={`${venus.iconButton} ${styles.send}`}
           title={messages.chat.send}
           aria-label={messages.chat.send}
           disabled={closed}

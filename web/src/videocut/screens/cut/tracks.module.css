@@ -71,6 +71,17 @@
   text-overflow: ellipsis;
 }
 
+/* 生成完成后出现 where the cards go while the film is made (.empty-hint). */
+.hint {
+  display: grid;
+  place-items: center;
+  margin: 0;
+  border-radius: 4px;
+  background: var(--vn-raised);
+  color: var(--vn-muted);
+  font-size: var(--vn-text-11);
+}
+
 /* The card's room in the placeholder, until the timeline comes. */
 .cardPlaceholder {
   border-radius: var(--radius-xs);

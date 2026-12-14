@@ -33,12 +33,15 @@ export function ThisShot({ workId, slot }: { workId: string; slot: number }) {
         </h2>
         <Untarget />
       </div>
-      <img className={styles.still} src={frameURL(workId, shot.assetId, shot.from)} alt="" />
-      <p className={styles.facts}>
-        <span>{`${clock(shot.start)}–${clock(shot.end)}`}</span>
-        <span>{duration(shot.end - shot.start)}</span>
-        <span>{messages.bars(shot.bars)}</span>
-      </p>
+      {/* The times on the still's lower edge, left and right (the prototype's #clip-big). */}
+      <div className={styles.stillBox}>
+        <img className={styles.still} src={frameURL(workId, shot.assetId, shot.from)} alt="" />
+        <p className={styles.stillFacts}>
+          <span>{`${clock(shot.start)}–${clock(shot.end)}`}</span>
+          <span>{duration(shot.end - shot.start)}</span>
+          <span>{messages.bars(shot.bars)}</span>
+        </p>
+      </div>
       {/* The prototype's order: the in point, the candidates, 添加素材, 删除. */}
       <InPoint workId={workId} shot={shot} />
       <Candidates workId={workId} slot={slot} />

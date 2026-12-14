@@ -133,12 +133,18 @@
   cursor: default;
 }
 
+.chips[data-making] .chip {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--vn-line-2);
+  color: var(--vn-muted);
+}
+
 /* 1023 wide and less, or under 800 high (1021 and 748 here, as the skeleton
    counts them): the blocks' row gives way to the chips in the tool row
-   (the prototype's .tl-ov and .segchips). While the film is made there is no
-   shot track, so the row stays, its blocks as small as they go. */
+   (the prototype's .tl-ov and .segchips), while the film is made too, so
+   the tracks are as high then as once it is made. */
 @container venus (max-width: 1021px) {
-  .overview:not([data-making="true"]) {
+  .overview {
     display: none;
   }
   .chips {
@@ -150,7 +156,7 @@
 }
 
 @container venus (max-height: 748px) {
-  .overview:not([data-making="true"]) {
+  .overview {
     display: none;
   }
   .chips {

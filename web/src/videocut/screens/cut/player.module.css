@@ -96,6 +96,17 @@
   color: var(--vn-text);
 }
 
+/* While the film is made: there, greyed (the prototype's .is-wait .f-transport). */
+.transport[data-making] {
+  opacity: 0.35;
+}
+
+/* Its buttons are greyed by the row alone, not twice. */
+.transport[data-making] button:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
 .transport [aria-pressed="true"] {
   color: var(--vn-brand);
 }

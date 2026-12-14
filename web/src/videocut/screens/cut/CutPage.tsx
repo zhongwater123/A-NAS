@@ -25,9 +25,9 @@ import cut from "./cut.module.css";
 import { ExportButtons, ExportingLine, FeedbackButton } from "./Export";
 import { Making, MakingFailed } from "./Making";
 import { PartOverview } from "./PartOverview";
-import { Player } from "./Player";
+import { MakingStage, Player } from "./Player";
 import { SettingsReadOnly } from "./SettingsReadOnly";
-import { ShotTrack } from "./ShotTrack";
+import { ShotTrack, ShotTrackPlaceholder } from "./ShotTrack";
 import { ThisShot } from "./ThisShot";
 import { UndoButton } from "./UndoButton";
 
@@ -177,8 +177,12 @@ function OfflineLine({ refresh }: { refresh: () => void }) {
 }
 
 function Center({ mode, work }: { mode: CutMode; work: Project }) {
-  if (mode === "generating") return <Making work={work} />;
-  if (mode === "failed") return <MakingFailed work={work} />;
+  if (isMaking(mode))
+    return (
+      <MakingStage aspect={work.settings.aspect}>
+        {mode === "generating" ? <Making work={work} /> : <MakingFailed work={work} />}
+      </MakingStage>
+    );
   return <Player workId={work.id} aspect={work.settings.aspect} />;
 }
 
@@ -359,10 +363,9 @@ function Tracks({ mode, workId }: { mode: CutMode; workId: string }) {
     <div className={styles.tracks}>
       <PartOverview workId={workId} making={making} />
       {making ? (
-        // The shot track's place, without a PRD number on it (#952 P2-6).
-        <section className={`${venus.slot} ${styles.makingShots}`} aria-label={messages.shotTrack}>
-          <p>{messages.shotsAfterGenerating}</p>
-        </section>
+        // The shot track as high as once the film is made, 生成完成后出现
+        // where the cards go (the prototype's .is-wait .empty-hint).
+        <ShotTrackPlaceholder workId={workId} hint={messages.shotsAfterGenerating} />
       ) : (
         <ShotTrack workId={workId} />
       )}
