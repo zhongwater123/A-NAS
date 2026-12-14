@@ -189,6 +189,11 @@ func TestFamilyDemo(t *testing.T) {
 	if len(whitepages.Review) != 1 || !hasTodo(t, s, "ben", "分不出真假") || !hasTodo(t, s, "ben", "要补材料") || !hasTodo(t, s, "ben", "退信") {
 		t.Fatalf("Ben's todo misses the review, the request for more or the bounce: %+v", whitepages)
 	}
+	if pending := pendingOf(t, s, "ben", "whitepages"); len(pending) != 1 || pending[0].ID != whitepages.Review[0] ||
+		pending[0].From != "legal@whitepages.com" || !strings.Contains(pending[0].Snippet, "removed your listing") ||
+		!strings.Contains(pending[0].Why, "发件验证没有通过") {
+		t.Fatalf("the status does not show the reply to judge: %+v", pending)
+	}
 	card, result = confirm(t, s, "ben", ToolReviewReply, map[string]any{"profile": "self", "reply": whitepages.Review[0], "verdict": "not_broker",
 		"note": "DMARC 没过，还要卡号，不是 Whitepages 发的"}, nil)
 	t.Log("Ben:", result, "—", card.Items[3].Text)
@@ -323,4 +328,21 @@ func logLedger(t *testing.T, s *Service, account string) {
 			t.Log(line)
 		}
 	}
+}
+
+// pendingOf is what the status shows of the replies a case waits on.
+func pendingOf(t *testing.T, s *Service, account, broker string) []PendingReply {
+	t.Helper()
+	status, err := s.Status(account, "self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ps := range status.Profiles {
+		for _, c := range ps.Cases {
+			if c.Broker == broker {
+				return c.Pending
+			}
+		}
+	}
+	return nil
 }

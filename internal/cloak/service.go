@@ -263,9 +263,39 @@ type CaseView struct {
 	Due        time.Time `json:"due,omitzero"`
 	Overdue    bool      `json:"overdue,omitempty"`
 	Review     []string  `json:"review,omitempty"`
-	Updated    time.Time `json:"updated"`
-	NextCheck  time.Time `json:"next_check,omitzero"`
-	DropStage  string    `json:"drop_stage,omitempty"`
+	// Pending are the replies in Review, enough of each to judge it by.
+	Pending   []PendingReply `json:"pending,omitempty"`
+	Updated   time.Time      `json:"updated"`
+	NextCheck time.Time      `json:"next_check,omitzero"`
+	DropStage string         `json:"drop_stage,omitempty"`
+}
+
+// PendingReply is a reply waiting for the person's judgment, as much of it
+// as they need before they give it with cloak_review_reply.
+type PendingReply struct {
+	ID      string `json:"id"`
+	From    string `json:"from"`
+	Subject string `json:"subject"`
+	Date    string `json:"date,omitempty"`
+	Snippet string `json:"snippet,omitempty"`
+	Why     string `json:"why"`
+}
+
+// replies maps the replies in a person's ledger by ID.
+func (s *Service) replies(profile string) (map[string]*Reply, error) {
+	s.mu.Lock()
+	events, err := s.ledger(profile).read()
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*Reply{}
+	for _, e := range events {
+		if e.Reply != nil {
+			out[e.Reply.ID] = e.Reply
+		}
+	}
+	return out, nil
 }
 
 var outcomeLabels = map[string]string{
@@ -400,8 +430,19 @@ func (s *Service) profileStatus(account string, p *Profile, now time.Time) (Prof
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	var replies map[string]*Reply
 	for _, key := range keys {
 		v := s.view(cases[key], now)
+		if len(v.Review) > 0 && replies == nil {
+			if replies, err = s.replies(p.ID); err != nil {
+				return ProfileStatus{}, err
+			}
+		}
+		for _, id := range v.Review {
+			if r := replies[id]; r != nil {
+				v.Pending = append(v.Pending, PendingReply{ID: r.ID, From: r.From, Subject: r.Subject, Date: r.Date, Snippet: r.Snippet, Why: r.Why})
+			}
+		}
 		if key == dropCase {
 			ps.Drop = &v
 			continue

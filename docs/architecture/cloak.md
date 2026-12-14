@@ -125,7 +125,7 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 | `cloak_send_appeal` | 上诉信的收件人、发件地址和全文，以及按哪条州法、多少天内答复 |
 | `cloak_withdraw_consent` | 撤回后不再发信 |
 
-只读、不问的：`cloak_status`（可见档案的状态、通道、DROP、每家经纪商）、`cloak_todo`（到期的提醒、待复核、等你做的事）、`cloak_guide`（DROP 步骤、某州的通道）、`cloak_brokers`（经纪商名单）。
+只读、不问的：`cloak_status`（可见档案的状态、通道、DROP、每家经纪商，以及待复核回信的发件人、主题、摘要和为什么要你看）、`cloak_todo`（到期的提醒、待复核、等你做的事）、`cloak_guide`（DROP 步骤、某州的通道）、`cloak_brokers`（经纪商名单）。
 
 ## 和方案不一样的地方
 
