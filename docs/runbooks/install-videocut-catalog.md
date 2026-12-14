@@ -52,13 +52,17 @@
       ```bash
       docker run --rm --memory 10g -v "$PWD:/src:ro" -v <权重>:/models:ro -v <原曲目录>:/songs:ro -v <歌曲目录>:/out \
         -v "$PWD/build/videocut-music-runtime/<id>.tar.gz:/rt.tgz:ro" -e HF_HUB_OFFLINE=1 -e MPLCONFIGDIR=/tmp/mpl -e NUMBA_CACHE_DIR=/tmp/numba \
-        <镜像> bash -c 'rt=/opt/a-nas/videocut-music-runtimes/<id> && mkdir -p $rt && tar -C $rt -xzf /rt.tgz && cd /src/ai &&
-          $rt/bin/python -m eval.videocut_music_structures /songs /out --python $rt/bin/python --threads 8 \
+        -e UID_GID="$(id -u):$(id -g)" <镜像> bash -c 'rt=/opt/a-nas/videocut-music-runtimes/<id> && mkdir -p $rt && tar -C $rt -xzf /rt.tgz && cd /src/ai &&
+          setpriv --reuid=${UID_GID%:*} --regid=${UID_GID#*:} --clear-groups \
+            $rt/bin/python -m eval.videocut_music_structures /songs /out --python $rt/bin/python --threads 8 \
             --allin1 /models/allin1 --allin1-manifest /src/deploy/models/allin1-harmonix-all.json \
             --demucs /models/demucs --demucs-manifest /src/deploy/models/htdemucs.json'
       ```
 
+      容器里 root 只负责把运行环境解到固定路径；分析以宿主上运行命令的账号跑，`<歌曲目录>` 里写出的文件属于这个账号，要重做某一首时删掉它的 `structure-*.json` 重跑即可，不需要 root。
    - 预期：每首一行，写着时长、速度、用时、峰值内存和段落。中途停了重跑同一条命令，已分析的歌会跳过。
+   - 某一首分析不了（文件坏了、Worker 出错或 5 分钟内没起来）时，那一行写着 `"error"` 和 Worker 日志的末尾，其余照常分析，最后以非零退出并列出没分析的歌。把它换成好的文件或挪走，再重跑。
+   - 原曲目录里有同名不同扩展名的两首（如 `a.mp3` 和 `a.flac`）时，命令一开始就退出并列出它们：结果按歌名存，两首会共用一份。只留一首再跑。
    - 完成标准：每首歌在 `<歌曲目录>` 下有一个文件夹，里面是原曲和 `structure-<歌名>.json`。
 3. **生成曲库目录**：
 
@@ -68,17 +72,20 @@
 
    - 预期：输出 `<输出目录>/catalog.json: <首数> songs`。输出目录里是 `catalog.json` 和按 `id` 改了名的原曲。脚本用 `ffprobe` 量每首歌的时长。
 4. **装到开发机**：停掉 anas-api，删掉 `<数据卷>/videocut/catalog/` 里的演示曲库，把输出目录里的文件复制进去，再启动 anas-api。
-5. **装到演示机**：把输出目录传到共享开发服务器，先把旧曲库备份到曲库目录外，再换上新的并重启剪辑服务：
+5. **装到演示机**：把输出目录传到共享开发服务器。新曲库先装进旁边的 `catalog.new/`，装完整了才把旧的 `catalog/` 改名成带时间的备份、把新的改名就位；中间任何一步失败，旧曲库原样不动，也不会重启：
 
    ```bash
-   c=dev-liangjianshu-videocut-demo d=/srv/a-nas/data/videocut
-   docker exec "$c" cp -a "$d/catalog" "$d/catalog.bak-<日期>"
-   tar -C <输出目录> -cf - . | docker exec -i "$c" sh -c "set -e; rm -rf /tmp/catalog-new; mkdir /tmp/catalog-new
-     tar -xf - -C /tmp/catalog-new; find $d/catalog -mindepth 1 -delete
-     install -o a-nas-videocut -g a-nas-videocut -m 0600 /tmp/catalog-new/* $d/catalog/; rm -rf /tmp/catalog-new"
-   docker exec "$c" systemctl restart anas-videocut.service
+   c=dev-liangjianshu-videocut-demo d=/srv/a-nas/data/videocut bak=catalog.bak-$(date +%Y%m%d-%H%M%S)
+   tar -C <输出目录> -cf - . | docker exec -i "$c" sh -c "set -e
+     rm -rf /tmp/catalog-new $d/catalog.new; mkdir /tmp/catalog-new; tar -xf - -C /tmp/catalog-new
+     install -d -o a-nas-videocut -g a-nas-videocut -m 0700 $d/catalog.new
+     install -o a-nas-videocut -g a-nas-videocut -m 0600 /tmp/catalog-new/* $d/catalog.new/; rm -rf /tmp/catalog-new
+     test -s $d/catalog.new/catalog.json; test ! -e $d/$bak
+     mv $d/catalog $d/$bak; mv $d/catalog.new $d/catalog" &&
+     docker exec "$c" systemctl restart anas-videocut.service
    ```
 
+   - 备份名带到秒，已存在就停，同一天装两次也不会覆盖或套进上一份备份。
    - 完成标准：`docker exec "$c" journalctl -u anas-videocut.service` 里重启后有 `videocut service ready`，没有 `the song catalog is not served`。
 6. **装到实验 NAS**：把输出目录传到 `anas-dev` 的暂存目录，再用 root 装进去并重启剪辑服务：
 
@@ -99,7 +106,7 @@
 ## 回滚或恢复
 
 - 删掉曲库目录里的文件并重启：剪辑服务不再提供曲库，已有作品的设置不受影响。开发机下次启动会重新写演示曲库。
-- 演示机退回换之前的曲库：把第 5 步的备份拷回 `catalog/`，属主仍为 `a-nas-videocut`，再重启 `anas-videocut.service`。2026-12-11 的备份是容器里的 `/srv/a-nas/data/videocut/catalog.bak-20261211-before-v0`（原来的 10 首）。
+- 演示机退回换之前的曲库：在容器里把现在的 `catalog/` 改名挪开，把第 5 步的备份 `catalog.bak-<时间>/` 改名回 `catalog/`（属主仍为 `a-nas-videocut`），再重启 `anas-videocut.service`。第 5 步中途失败时旧曲库没动，删掉剩下的 `catalog.new/` 即可。2026-12-11 的备份是容器里的 `/srv/a-nas/data/videocut/catalog.bak-20261211-before-v0`（原来的 10 首）。
 - 换了曲库以后，作品原来选的歌新曲库里没有的，标成不可用：还没开始生成的，打开准备页会自动换成新曲库的默认歌；已经开始生成的不迁移、也不换歌：上传中、排队中或生成中的生成失败·服务中断，已经出片的配乐播放失败、不能重新导出。换曲库时旧曲库整体删除，不保留旧歌（[换曲库的决定](../decisions/2026-12-11-venus-catalog-replacement.md)）。
 
 ## 当前歌单
