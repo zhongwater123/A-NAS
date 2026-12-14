@@ -188,3 +188,51 @@ exec "$REAL_AWK" "$@"
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn("incomplete package stanza", result.stderr)
                     self.assertEqual(self.calls(), [])
+
+
+class PublishedIndexParserTest(unittest.TestCase):
+    def parse(self, contents, *, inventory=""):
+        # Exercise the production AWK program directly: no publish command,
+        # container, signing key, or repository state is needed.
+        source = SCRIPT.read_text(encoding="utf-8")
+        program = source.split(r"files=$(awk '\''" + "\n", 1)[1].split(r"'\'' inventory=1 - inventory=0", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            index = Path(directory) / "index"
+            index.write_text(contents, encoding="utf-8")
+            return subprocess.run(
+                [AWK, program, "inventory=1", "-", "inventory=0", index],
+                input=inventory, capture_output=True, text=True, timeout=10, check=False,
+            )
+
+    def test_empty_and_whitespace_only_index_are_allowed(self):
+        for contents in ("", "\n\n", " \t\n\t  "):
+            with self.subTest(contents=contents):
+                result = self.parse(contents)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_recognizes_whitespace_separators_without_splitting_continuation_lines(self):
+        def record(version, arch, filename):
+            return (
+                "Package: sample\nDescription: historical record\n continued description\n .\n"
+                f"Version: {version}\nArchitecture: {arch}\nFilename: {filename}\n"
+            )
+
+        records = [
+            record("1:2.0~rc1", "all", "pool/older-all.deb"),
+            record("1:2.0~rc1", "amd64", "pool/tracked-amd64.deb"),
+            record("1:3.0", "amd64", "pool/newer-amd64.deb"),
+        ]
+        for separator in ("\n", " \t \n"):
+            with self.subTest(separator=separator):
+                result = self.parse(separator.join(records), inventory="  sample_1:2.0~rc1_amd64\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "pool/older-all.deb\npool/newer-amd64.deb\n")
+
+    def test_nonblank_incomplete_stanzas_are_rejected(self):
+        complete = "Package: old\nVersion: 1\nArchitecture: all\nFilename: pool/old.deb\n"
+        for fragment in ("Description: partially copied metadata\n", "Package: sample\nVersion: 2\nArchitecture: all\n"):
+            for contents in (fragment + "\n" + complete, complete + "\n" + fragment):
+                with self.subTest(contents=contents):
+                    result = self.parse(contents)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("incomplete package stanza", result.stderr)

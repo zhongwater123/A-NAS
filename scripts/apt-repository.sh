@@ -197,16 +197,20 @@ case "${1:-}" in
         files=$(awk '\''
           inventory { if (/^  /) present[substr($0, 3)] = 1; next }
           function finish() {
-            if (p != "" || v != "" || a != "" || f != "") {
+            if (stanza) {
               if (p == "" || v == "" || a == "" || f == "") {
                 print "incomplete package stanza in " FILENAME > "/dev/stderr"
                 invalid = 1
               } else if (!((p "_" v "_" a) in present)) print f
             }
+            stanza = 0
             p = v = a = f = ""
           }
+          # A nonblank stanza is not empty just because identity fields are absent.
+          /^[ \t]*$/ { finish(); next }
+          { stanza = 1 }
           /^Package: / { p = $2 } /^Version: / { v = $2 } /^Architecture: / { a = $2 }
-          /^Filename: / { f = $2 } /^$/ { finish() } END { finish(); if (invalid) exit 2 }
+          /^Filename: / { f = $2 } END { finish(); if (invalid) exit 2 }
         '\'' inventory=1 - inventory=0 "$index" <<<"$have")
         if [[ -n "$files" ]]; then
           mapfile -t missing <<<"$files"
