@@ -245,7 +245,8 @@ func (c *compute) Likeness(_ context.Context, a, b []float32, dimensions int) (f
 }
 
 // PlanBrief briefs either step with a schema that wants a non-empty list of
-// parts, each a name of at most the catalog's card ids. As the Worker's
+// parts, each a name of at most the catalog's card ids, written once in
+// $defs as the Worker's are. As the Worker's
 // plan_brief, it reads each card's beats by their number among the card's
 // times, and the second step's from the outline taken.
 func (c *compute) PlanBrief(_ context.Context, request videocutcompute.PlanBriefRequest) (videocutcompute.PlanBrief, error) {
@@ -273,8 +274,8 @@ func (c *compute) PlanBrief(_ context.Context, request videocutcompute.PlanBrief
 		return videocutcompute.PlanBrief{}, fmt.Errorf("%w: TypeError: 'NoneType' object is not subscriptable", videocutcompute.ErrWorkerRefused)
 	}
 	enum, _ := json.Marshal(ids)
-	schema := `{"type":"object","required":["parts"],"properties":{"parts":{"type":"array","minItems":1,"items":{"type":"object",
-		"required":["name","cards"],"properties":{"name":{"type":"string"},"cards":{"type":"array","items":{"enum":` + string(enum) + `}}}}}}}`
+	schema := `{"$defs":{"cardId":{"enum":` + string(enum) + `}},"type":"object","required":["parts"],"properties":{"parts":{"type":"array","minItems":1,"items":{"type":"object",
+		"required":["name","cards"],"properties":{"name":{"type":"string"},"cards":{"type":"array","items":{"$ref":"#/$defs/cardId"}}}}}}}`
 	brief := videocutcompute.PlanBrief{Data: json.RawMessage(`{"step":"` + request.Step + `"}`), Schema: json.RawMessage(schema), Template: "plan-v2"}
 	if request.Step == "shots" {
 		brief.Slots, brief.Pictures = json.RawMessage(`[[[[0,2],[2,4]]]]`), []int{1}
