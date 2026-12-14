@@ -310,6 +310,10 @@ install -d -o root -g a-nas -m 0750 "$evidence_dir"
   {
     date -Is
     installed_version=$(dpkg-query -W -f='${Version}' a-nas)
+    if [[ "$installed_version" != "$VERSION" ]]; then
+      warn "Host acceptance evidence was not recorded: installed a-nas version is missing or differs from $VERSION." >&3
+      exit 1
+    fi
     printf 'release=a-nas %s\n' "$installed_version"
     timedatectl status
     timedatectl timesync-status || true

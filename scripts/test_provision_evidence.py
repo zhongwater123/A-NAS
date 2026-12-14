@@ -24,7 +24,11 @@ install() {
 }
 date() { printf 'capture=%s\n' "$FIXTURE_TAG"; }
 dpkg-query() {
-  if [[ "$FIXTURE_FAILURE" == dpkg ]]; then return 61; fi
+  case "$FIXTURE_FAILURE" in
+    dpkg) return 61 ;;
+    version-empty) return 0 ;;
+    version-different) printf '%s' '1.0.1~rc.98'; return 0 ;;
+  esac
   printf '%s' "$VERSION"
 }
 timedatectl() { case "$1" in status) echo clock-ok;; *) return 1;; esac; }
@@ -109,3 +113,23 @@ class ProvisionEvidenceTest(unittest.TestCase):
         self.assertEqual(retry.returncode, 0, retry)
         self.assertIn("Host acceptance evidence:", retry.stdout)
         self.assert_complete("retry")
+
+    def assert_version_unproven(self, result):
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("installed a-nas version is missing or differs", result.stderr)
+        self.assertNotIn("Host acceptance evidence:", result.stdout)
+
+    def test_empty_or_different_installed_version_does_not_publish_first_record(self):
+        for failure in ("version-empty", "version-different"):
+            with self.subTest(failure=failure):
+                self.assert_version_unproven(self.run_stage("invalid version", failure))
+                self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_empty_or_different_installed_version_preserves_prior_record(self):
+        self.assertEqual(self.run_stage("complete").returncode, 0)
+        previous_bytes = self.final.read_bytes()
+        for failure in ("version-empty", "version-different"):
+            with self.subTest(failure=failure):
+                self.assert_version_unproven(self.run_stage("invalid version", failure))
+                self.assert_complete("complete")
+                self.assertEqual(self.final.read_bytes(), previous_bytes)
