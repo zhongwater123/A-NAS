@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -242,6 +244,60 @@ type Transport struct {
 	TLS *tls.Config
 	// Timeout bounds dialing and each exchange.
 	Timeout time.Duration
+	// AllowPrivate lets tests reach their servers on the loopback. Otherwise
+	// only public addresses are dialed, the range web search may reach: a
+	// member names the servers, and the NAS itself and the home network are
+	// not theirs to probe from the Product Service.
+	AllowPrivate bool
+}
+
+// ErrMailAddress means a mail server's name led to an address that is not on
+// the public internet: the NAS itself, the home network or a reserved range.
+var ErrMailAddress = errors.New("the mail server is not on the public internet")
+
+func (t Transport) dialer() *net.Dialer {
+	dialer := &net.Dialer{Timeout: t.timeout()}
+	if !t.AllowPrivate {
+		dialer.Control = refusePrivate
+	}
+	return dialer
+}
+
+// refusePrivate runs for every address a dial tries, after the name is
+// resolved, so a public name that resolves into the home network is refused
+// as well.
+func refusePrivate(_, address string, _ syscall.RawConn) error {
+	addrPort, err := netip.ParseAddrPort(address)
+	if err != nil || !publicAddress(addrPort.Addr()) {
+		return ErrMailAddress
+	}
+	return nil
+}
+
+// reservedPrefixes are the ranges besides loopback, link-local, multicast
+// and private ones that are not on the public internet; the same list as
+// the web search unit's IPAddressDeny (deploy/systemd/system/anas-search.service).
+var reservedPrefixes = func() []netip.Prefix {
+	var prefixes []netip.Prefix
+	for _, p := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24",
+		"198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+		"64:ff9b::/96", "100::/64", "2001::/23", "2001:db8::/32", "2002::/16"} {
+		prefixes = append(prefixes, netip.MustParsePrefix(p))
+	}
+	return prefixes
+}()
+
+func publicAddress(a netip.Addr) bool {
+	a = a.Unmap()
+	if !a.IsGlobalUnicast() || a.IsPrivate() {
+		return false
+	}
+	for _, p := range reservedPrefixes {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
 }
 
 func (t Transport) tlsConfig(host string) *tls.Config {
@@ -263,8 +319,7 @@ func (t Transport) timeout() time.Duration {
 // smtpLogin dials the member's SMTP server, encrypted, and logs in.
 func (t Transport) smtpLogin(ctx context.Context, m *Mailbox) (*smtp.Client, error) {
 	address := net.JoinHostPort(m.SMTPHost, strconv.Itoa(m.SMTPPort))
-	dialer := &net.Dialer{Timeout: t.timeout()}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
+	conn, err := t.dialer().DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +363,7 @@ func (t Transport) Send(ctx context.Context, m *Mailbox, to string, message []by
 // client also ends a command that ctx cancelled.
 func (t Transport) imapLogin(ctx context.Context, m *Mailbox) (*imapclient.Client, func(), error) {
 	address := net.JoinHostPort(m.IMAPHost, strconv.Itoa(m.IMAPPort))
-	client, err := imapclient.DialTLS(address, &imapclient.Options{TLSConfig: t.tlsConfig(m.IMAPHost), Dialer: &net.Dialer{Timeout: t.timeout()}})
+	client, err := imapclient.DialTLS(address, &imapclient.Options{TLSConfig: t.tlsConfig(m.IMAPHost), Dialer: t.dialer()})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -376,6 +431,8 @@ func checkResult(err error, host string, port int) CheckResult {
 		return CheckResult{OK: true}
 	case errors.Is(err, ErrMailAuth):
 		return CheckResult{Problem: "服务器不接受这个用户名和密码。多数邮箱要用专门生成的应用专用密码，而不是登录密码。"}
+	case errors.Is(err, ErrMailAddress):
+		return CheckResult{Problem: fmt.Sprintf("%s 指向这台 NAS、家里的网络或保留的网段。斗篷只连公网上的邮箱服务器，没有连接。", host)}
 	case errors.As(err, &certificate):
 		return CheckResult{Problem: "服务器的证书不可信，没有登录。请核对服务器地址。"}
 	case errors.As(err, &timeout) && timeout.Timeout():

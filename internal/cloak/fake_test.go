@@ -122,7 +122,7 @@ type discardLogger struct{}
 func (discardLogger) Printf(string, ...any) {}
 
 func (f *fakeMail) transport() Transport {
-	return Transport{TLS: f.client, Timeout: 10 * time.Second}
+	return Transport{TLS: f.client, Timeout: 10 * time.Second, AllowPrivate: true}
 }
 
 // mailbox opens an account at the provider and returns the member's

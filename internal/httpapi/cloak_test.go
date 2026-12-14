@@ -78,7 +78,7 @@ func TestCloakMailboxIsTheMembersOwn(t *testing.T) {
 	}
 	checked := client.do(http.MethodPost, cloakapi.MailboxCheckPath, "", nil, http.StatusOK)
 	var check cloak.MailboxCheck
-	if err := json.Unmarshal(checked.Body.Bytes(), &check); err != nil || check.SMTP.OK || !strings.Contains(check.SMTP.Problem, "127.0.0.1:1") {
+	if err := json.Unmarshal(checked.Body.Bytes(), &check); err != nil || check.SMTP.OK || !strings.Contains(check.SMTP.Problem, "只连公网") {
 		t.Fatalf("check = %s", checked.Body.String())
 	}
 

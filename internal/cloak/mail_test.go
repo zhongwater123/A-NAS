@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -126,12 +128,51 @@ func TestCheckMailboxSendsNothingAndSaysWhatIsWrong(t *testing.T) {
 		t.Fatalf("closed ports: %+v", check)
 	}
 
-	untrusted, _ := newTestService(t, Transport{Timeout: 5 * time.Second})
+	untrusted, _ := newTestService(t, Transport{Timeout: 5 * time.Second, AllowPrivate: true})
 	if _, err := untrusted.SetMailbox("ben", m); err != nil {
 		t.Fatal(err)
 	}
 	check, _ = untrusted.CheckMailbox(context.Background(), "ben")
 	if check.SMTP.OK || !strings.Contains(check.SMTP.Problem, "证书不可信") || !strings.Contains(check.IMAP.Problem, "证书不可信") {
 		t.Fatalf("untrusted certificate: %+v", check)
+	}
+}
+
+// A member names their own mail servers; the Product Service still only
+// connects to public addresses, so the NAS and the home network cannot be
+// probed through a mailbox check or a letter.
+func TestMailServersMustBePublic(t *testing.T) {
+	for address, public := range map[string]bool{
+		"8.8.8.8": true, "2607:f8b0:4005::1": true,
+		"127.0.0.1": false, "10.1.2.3": false, "172.16.0.9": false, "192.168.1.20": false, "100.64.0.1": false,
+		"169.254.1.1": false, "0.0.0.0": false, "198.51.100.7": false, "255.255.255.255": false, "224.0.0.1": false,
+		"::1": false, "fe80::1": false, "fd00::1": false, "::ffff:192.168.1.20": false, "2001:db8::1": false, "64:ff9b::a00:1": false,
+	} {
+		if got := publicAddress(netip.MustParseAddr(address)); got != public {
+			t.Errorf("publicAddress(%s) = %v", address, got)
+		}
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	port := listener.Addr().(*net.TCPAddr).Port
+	s, _ := newTestService(t, Transport{Timeout: 5 * time.Second})
+	m := Mailbox{Address: "ben@mail.test", Username: "ben@mail.test", Password: "test-app-password",
+		SMTPHost: "localhost", SMTPPort: port, SMTPSecurity: SecurityTLS, IMAPHost: "127.0.0.1", IMAPPort: port}
+	if _, err := s.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
+	}
+	check, err := s.CheckMailbox(context.Background(), "ben")
+	if err != nil || check.SMTP.OK || check.IMAP.OK || !strings.Contains(check.SMTP.Problem, "localhost 指向这台 NAS") ||
+		!strings.Contains(check.IMAP.Problem, "只连公网") {
+		t.Fatalf("check of a home address = %+v, %v", check, err)
+	}
+	_ = listener.(*net.TCPListener).SetDeadline(time.Now().Add(200 * time.Millisecond))
+	if conn, err := listener.Accept(); err == nil {
+		_ = conn.Close()
+		t.Fatal("the check connected to a home address")
 	}
 }
