@@ -35,7 +35,7 @@ if [ -f ~/.anas-env ]; then . ~/.anas-env; fi
 src=$(wslpath -a "$1")
 dst=~/anas-check/$(basename "$src")
 mkdir -p "$dst"
-rsync -a --delete --exclude .git --exclude web/node_modules --exclude build "$src"/ "$dst"/
+rsync -a --delete --exclude .git --exclude web/node_modules --exclude /build "$src"/ "$dst"/
 cd "$dst"
 # One gate at a time on this machine; the lock goes with this process.
 exec 9>~/anas-check/.gate.lock
@@ -49,6 +49,7 @@ EOF
 ```
 
 - 每个检出有自己的副本，副本名取检出目录名。再次运行时，rsync 只同步改动，`web/node_modules` 留在副本中；锁文件没变时 `make web-install` 不会重新安装。
+- `--exclude /build` 只排除顶层的 `build/`（构建产物）。不带 `/` 会排除所有叫 `build` 的目录，连 `tools/openapi/node_modules/yargs-parser/build/` 也不复制，副本里 `openapi-typescript` 起不来，`api-check` 失败。
 - 默认发行版不是开发用的发行版时，在 `wsl.exe` 后加 `-d <发行版>`。开发机 A 的发行版与账号见上述 Windows 与 WSL 环境。
 - 只想跑其中几项时，把 `check-steps` 换成对应目标，例如 `make docs-check ops-check vet test`。
 

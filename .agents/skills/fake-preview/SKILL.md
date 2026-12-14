@@ -26,7 +26,7 @@ description: 在开发机上启动一套 Fake 模式的 A-NAS 预览栈：模拟
    src=$(wslpath -a "$1") name=$2 port=$3
    dst=~/anas-check/$(basename "$src") state=~/anas-preview/$2
    mkdir -p "$dst" "$state"
-   rsync -a --delete --exclude .git --exclude web/node_modules --exclude build "$src"/ "$dst"/
+   rsync -a --delete --exclude .git --exclude web/node_modules --exclude /build "$src"/ "$dst"/
    cd "$dst"
    make web-build > "$state/build.log" 2>&1
    go build -o "$state/anas-api" ./cmd/anas-api >> "$state/build.log" 2>&1
