@@ -73,6 +73,9 @@ interface Props extends Pick<SearchBox, "dragging" | "imageOver" | "imageDrop" |
   setPhotoPicker: (album: PhotoAlbum) => void;
   reportError: (message: string) => void;
   toast: (toast: Toast) => void;
+  // Whether the caller is in 家庭中心 with a baby: AI 聚合 then shows the
+  // babies' memories on their days.
+  family: boolean;
 }
 
 // PlaceView fills the window under the toolbar with the place: a grid of its
@@ -109,6 +112,7 @@ export function PlaceView({
   imageDrop,
   imageDragOver,
   pickSearchImage,
+  family,
 }: Props) {
   const {
     setPlace,
@@ -282,6 +286,7 @@ export function PlaceView({
             onAISettings={() => setAISettings(true)}
             onError={reportError}
             toast={toast}
+            family={family}
           />
         );
       }

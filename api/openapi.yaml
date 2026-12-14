@@ -124,6 +124,7 @@ paths:
   /api/v1/family/requests/{accountId}: { $ref: "paths/family.yaml#/~1api~1v1~1family~1requests~1{accountId}" }
   /api/v1/family/members/{accountId}: { $ref: "paths/family.yaml#/~1api~1v1~1family~1members~1{accountId}" }
   /api/v1/family/hints: { $ref: "paths/family.yaml#/~1api~1v1~1family~1hints" }
+  /api/v1/family/memories: { $ref: "paths/family.yaml#/~1api~1v1~1family~1memories" }
   /api/v1/family/hints/seen: { $ref: "paths/family.yaml#/~1api~1v1~1family~1hints~1seen" }
   /api/v1/family/babies: { $ref: "paths/family.yaml#/~1api~1v1~1family~1babies" }
   /api/v1/family/babies/{babyId}: { $ref: "paths/family.yaml#/~1api~1v1~1family~1babies~1{babyId}" }

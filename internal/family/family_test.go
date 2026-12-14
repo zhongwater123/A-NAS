@@ -28,6 +28,42 @@ type fakePhotos struct {
 	hidden map[string]bool
 	down   bool
 	screen *ScreenMemory
+	spans  []span
+}
+
+func (f *fakePhotos) SelectSpan(_ context.Context, actor Actor, ids []string, from, to time.Time) (*SpanPicks, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.spans = append(f.spans, span{actor: actor.AccountID, ids: ids, from: from, to: to})
+	if f.down {
+		return nil, errors.New("photo service down")
+	}
+	// The photo service's rules, simply: the visible shared photos taken in
+	// the span on the device's clock.
+	picked := &SpanPicks{}
+	for _, id := range ids {
+		photo, ok := f.photos[id]
+		if !ok || f.hidden[id] || !photo.Shared || photo.Video || photo.TakenAt == nil {
+			continue
+		}
+		wall := photo.TakenAt.In(time.Local)
+		taken := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), 0, 0, time.UTC)
+		if !taken.Before(from) && taken.Before(to) {
+			picked.Picks = append(picked.Picks, id)
+		}
+	}
+	if len(picked.Picks) < 3 {
+		return nil, nil
+	}
+	picked.CoverID = picked.Picks[len(picked.Picks)-1]
+	return picked, nil
+}
+
+// span is one SelectSpan asked of fakePhotos.
+type span struct {
+	actor    string
+	ids      []string
+	from, to time.Time
 }
 
 func (f *fakePhotos) ScreenMemory(context.Context) (*ScreenMemory, error) {

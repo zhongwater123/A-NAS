@@ -11,6 +11,8 @@ import {
 } from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 
+import type { FamilyMemory } from "../family/api";
+import { BabyMemoryCard, useFamilyMemories } from "../family/BabyMemory";
 import { type Toast, useToasts } from "../ui/feedback";
 import { Menu, MenuItem } from "../ui/Menu";
 import {
@@ -35,7 +37,8 @@ import { Slideshow } from "./Slideshow";
 // of the caller's libraries, at the top of AI 聚合. Each card is a cover, a
 // title and why it is today's; a day without memories shows no row at all.
 // 回顾 turns the row to a year's memories (#出口, the year review): those
-// the mornings of that year showed, as they are now, a year at a time.
+// the mornings of that year showed, as they are now, a year at a time. For a
+// member of 家庭中心 a baby's memory leads the row on its day (#宝宝月龄r7).
 
 // Shown is recorded once per memory and day while the page stays open, not
 // each time AI 聚合 is drawn again.
@@ -47,15 +50,21 @@ const record = (memory: PhotoMemory, kind: MemoryActionKind, assetId?: string) =
 export function MemoriesRow({
   viewing,
   refreshKey,
+  family = false,
   onOpen,
+  onOpenBaby,
   onError,
 }: {
   viewing: string;
   refreshKey: number;
+  // Whether the caller is in 家庭中心 with a baby.
+  family?: boolean;
   onOpen: (memory: PhotoMemory) => void;
+  onOpenBaby?: (memory: FamilyMemory) => void;
   onError: (message: string) => void;
 }) {
   const [memories, setMemories] = useState<PhotoMemory[]>([]);
+  const babyMemories = useFamilyMemories(family, refreshKey).filter((memory) => memory.today);
   const [year, setYear] = useState<number>();
   const [yearMemories, setYearMemories] = useState<PhotoMemory[]>();
   // A year asked for shows nothing until its memories come.
@@ -103,7 +112,7 @@ export function MemoriesRow({
       live = false;
     };
   }, [viewing, refreshKey]);
-  if (!memories.length && year === undefined) return null;
+  if (!memories.length && !babyMemories.length && year === undefined) return null;
   const shown = year === undefined ? memories : (yearMemories ?? []);
   return (
     <section className={`${styles.phBrowse} ${styles.phMemories}`} aria-label="回忆">
@@ -134,6 +143,16 @@ export function MemoriesRow({
       </header>
       {year !== undefined && yearMemories?.length === 0 && <p className={styles.phMemoryYearEmpty}>这一年还没有回忆</p>}
       <div className={styles.phMemoryCards}>
+        {year === undefined &&
+          babyMemories.map((memory) => (
+            <BabyMemoryCard
+              key={memory.key}
+              memory={memory}
+              className={styles.phMemoryCard}
+              textClassName={styles.phMemoryText}
+              onOpen={() => onOpenBaby?.(memory)}
+            />
+          ))}
         {shown.map((memory) => (
           <button
             type="button"

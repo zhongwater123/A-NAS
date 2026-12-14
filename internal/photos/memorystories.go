@@ -71,7 +71,7 @@ func (s *Service) RunMemories(ctx context.Context, admit func() bool) (int, erro
 
 // runLibraryMemories runs one library's pass for today and stores it.
 func (s *Service) runLibraryMemories(ctx context.Context, library string, today memories.Date) error {
-	photos, objectOf, err := s.memoryPhotos(ctx, library)
+	photos, objectOf, err := s.memoryPhotos(ctx, library, nil)
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,8 @@ func (s *Service) runLibraryMemories(ctx context.Context, library string, today 
 // the trash, videos, S3's screenshots and documents, S7's sensitive
 // pictures and photos with a hidden person are left out. objectOf maps
 // each photo (asset ID) to its content object, whose vector it reads.
-func (s *Service) memoryPhotos(ctx context.Context, library string) ([]*memories.Photo, map[string]string, error) {
+// only, when not nil, keeps just those assets (SelectSpan).
+func (s *Service) memoryPhotos(ctx context.Context, library string, only map[string]bool) ([]*memories.Photo, map[string]string, error) {
 	var peopleOn bool
 	if err := s.db.QueryRowContext(ctx, `SELECT people FROM libraries WHERE id = ?`, library).Scan(&peopleOn); err != nil {
 		return nil, nil, err
@@ -144,6 +145,9 @@ ORDER BY a.id`, s.memories.Version, signalsDerivation, library)
 		if err := rows.Scan(&r.photo.Key, &r.object, &r.photo.Name, &takenAt, &mediaType, &width, &height, &orientation,
 			&lat, &lon, &model, &vectorValues, &pixelValues); err != nil {
 			return nil, nil, err
+		}
+		if only != nil && !only[r.photo.Key] {
+			continue
 		}
 		p := r.photo
 		if orientation >= 5 {

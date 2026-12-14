@@ -31,6 +31,10 @@ func (p *screenPhotos) Lookup(context.Context, family.Actor, []string) (map[stri
 	return map[string]family.Photo{}, nil
 }
 
+func (p *screenPhotos) SelectSpan(context.Context, family.Actor, []string, time.Time, time.Time) (*family.SpanPicks, error) {
+	return nil, nil
+}
+
 func (p *screenPhotos) ScreenMemory(context.Context) (*family.ScreenMemory, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

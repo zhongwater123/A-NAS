@@ -111,6 +111,7 @@ func (h *handler) routes() {
 	h.mux.ServeMux.HandleFunc("GET "+ActivityPath, h.activity)
 	// Only the family service asks for this, with the reader's session.
 	h.mux.ServeMux.HandleFunc("POST "+LookupPath, h.lookup)
+	h.mux.ServeMux.HandleFunc("POST "+SelectSpanPath, h.selectSpan)
 	h.mux.HandleFunc("GET "+p+"/search", h.search)
 	h.mux.HandleFunc("POST "+p+"/image-searches", h.searchByImage)
 	h.mux.HandleFunc("GET "+p+"/image-searches/{searchID}/assets", h.imageSearchResults)

@@ -164,6 +164,33 @@ describe("FamilyPanel", () => {
     expect(await within(measurement).findByText("P25—P50")).toBeTruthy();
   });
 
+  it("shows the baby's latest memory beside the boards, and no other baby's", async () => {
+    const memory = {
+      babyId: "baby_1",
+      babyName: "小米粒",
+      key: "baby:baby_1:month-7",
+      day: daysFromToday(-2),
+      today: false,
+      title: "小米粒 7 个月了",
+      why: "出生后第 7 个月",
+      coverId: "photo:b",
+      photos: ["photo:a", "photo:b", "photo:c"],
+    };
+    server.use(
+      ...familyHandlers({
+        memories: [
+          { ...memory, babyId: "baby_2", babyName: "二宝", key: "baby:baby_2:day-100", title: "二宝百天" },
+          memory,
+        ],
+      }),
+    );
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    const side = await screen.findByRole("complementary", { name: "小米粒的资料" });
+    const card = await within(side).findByRole("button", { name: "播放回忆 小米粒 7 个月了" });
+    expect(within(card).getByText("出生后第 7 个月 · 3 张")).toBeTruthy();
+    expect(within(side).queryByRole("button", { name: "播放回忆 二宝百天" })).toBeNull();
+  });
+
   it("opens a record's comments and adds one", async () => {
     let said = "";
     server.use(

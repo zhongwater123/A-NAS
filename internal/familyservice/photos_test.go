@@ -2,10 +2,15 @@ package familyservice
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/family"
+	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/photosapi"
 )
 
@@ -36,6 +41,41 @@ func TestScreenMemoryAsksWithoutASession(t *testing.T) {
 	}
 	answer, status = `{"error":{"code":"forbidden"}}`, http.StatusForbidden
 	if _, err := photos.ScreenMemory(ctx); err == nil {
+		t.Error("a refusal read as an answer")
+	}
+}
+
+// A baby's memory is picked with the reader's session: the photo service
+// answers by its Policy for that reader.
+func TestSelectSpanAsksWithTheReadersSession(t *testing.T) {
+	answer, status := `{"memory":{"picks":["a","b","c"],"coverId":"b"}}`, http.StatusOK
+	var asked photos.SpanRequest
+	client := Photos{API: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != photosapi.SelectSpanPath || r.Method != http.MethodPost || accounts.SessionToken(r.Context()) != "mom-session" {
+			t.Errorf("asked %s %s with session %q", r.Method, r.URL.Path, accounts.SessionToken(r.Context()))
+		}
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(answer))
+	})}
+	ctx := context.Background()
+	mom := family.Actor{AccountID: "u-mom", Session: "mom-session"}
+	from, to := time.Date(2026, 9, 29, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 29, 0, 0, 0, 0, time.UTC)
+	picked, err := client.SelectSpan(ctx, mom, []string{"a", "b", "c", "d"}, from, to)
+	if err != nil || picked == nil || !slices.Equal(picked.Picks, []string{"a", "b", "c"}) || picked.CoverID != "b" {
+		t.Fatalf("%+v, %v", picked, err)
+	}
+	if !slices.Equal(asked.AssetIDs, []string{"a", "b", "c", "d"}) || asked.From != "2026-09-29" || asked.To != "2026-10-29" {
+		t.Fatalf("asked %+v", asked)
+	}
+	answer = `{"memory":null}`
+	if picked, err := client.SelectSpan(ctx, mom, []string{"a"}, from, to); err != nil || picked != nil {
+		t.Errorf("none: %+v, %v", picked, err)
+	}
+	answer, status = `{"error":{"code":"forbidden"}}`, http.StatusForbidden
+	if _, err := client.SelectSpan(ctx, mom, []string{"a"}, from, to); err == nil {
 		t.Error("a refusal read as an answer")
 	}
 }

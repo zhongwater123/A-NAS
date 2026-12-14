@@ -222,6 +222,20 @@ schemas:
     properties:
       photos: { type: array, description: "Newest taken first.", items: { $ref: "#/schemas/FamilyAlbumPhoto" } }
       next: { type: string }
+  FamilyMemory:
+    type: object
+    additionalProperties: false
+    required: [babyId, babyName, key, day, today, title, why, coverId, photos]
+    properties:
+      babyId: { type: string }
+      babyName: { type: string }
+      key: { type: string, description: "baby: with the baby's ID and the day's key, as baby:<id>:month-3; no photo memory's key starts so." }
+      day: { type: string, format: date, description: "The memory's day." }
+      today: { type: boolean, description: "Whether the day is today; the photos' AI 聚合 shows only today's." }
+      title: { type: string }
+      why: { type: string }
+      coverId: { type: string, description: "One of photos." }
+      photos: { type: array, minItems: 3, description: "Photo asset IDs in capture order, those the caller can see.", items: { type: string } }
   FamilyAssetIDs:
     type: object
     additionalProperties: false

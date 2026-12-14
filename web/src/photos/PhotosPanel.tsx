@@ -450,6 +450,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           imageDrop={imageDrop}
           imageDragOver={imageDragOver}
           pickSearchImage={pickSearchImage}
+          family={babies.length > 0}
         />
         {playing && (
           <MemoryShow

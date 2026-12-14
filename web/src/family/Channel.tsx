@@ -15,6 +15,7 @@ import {
   getVaccines,
 } from "./api";
 import { BabyAvatar, BabyDialog } from "./BabyDialog";
+import { BabyMemoryCard, BabyMemoryShow, useFamilyMemories } from "./BabyMemory";
 import { Composer, type Draft } from "./Composer";
 import { useFamily } from "./context";
 import styles from "./family.module.css";
@@ -78,6 +79,9 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
   // fresh is the record just saved, which the timeline scrolls to.
   const [fresh, setFresh] = useState<string>();
   const [dropping, setDropping] = useState(false);
+  // The baby's latest memory, shown beside the boards for seven days.
+  const memory = useFamilyMemories(true, version).find((item) => item.babyId === baby.id);
+  const [playing, setPlaying] = useState(false);
   const depth = useRef(0);
   const root = useRef<HTMLDivElement>(null);
   const changed = () => setVersion((value) => value + 1);
@@ -254,6 +258,13 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
           </p>
         </div>
 
+        {memory && (
+          <section className={styles.fcSideBlock}>
+            <h2>回忆</h2>
+            <BabyMemoryCard memory={memory} onOpen={() => setPlaying(true)} />
+          </section>
+        )}
+
         <section className={styles.fcSideBlock}>
           <h2>记一笔</h2>
           <div className={styles.fcQuick}>
@@ -295,6 +306,13 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
           </button>
         </section>
       </aside>
+      {playing && memory && (
+        <BabyMemoryShow
+          memory={memory}
+          onClose={() => setPlaying(false)}
+          onError={(text) => family.toast({ text, tone: "error" })}
+        />
+      )}
 
       <AnimatePresence>
         {dropping && (

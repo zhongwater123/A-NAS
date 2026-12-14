@@ -1888,6 +1888,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/family/memories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Each baby's latest memory of the last seven days (满月, each full month before the first birthday, 百天, 周岁 and later birthdays): the channel's photos of that span of life that the photo service picked, as many as the caller can see, newest first */
+        get: operations["listFamilyMemories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/family/hints/seen": {
         parameters: {
             query?: never;
@@ -9381,6 +9398,25 @@ export interface components {
             /** @description Installing the candidate writes a new base image, which a restart starts. */
             restart: boolean;
         };
+        FamilyMemory: {
+            babyId: string;
+            babyName: string;
+            /** @description baby: with the baby's ID and the day's key, as baby:<id>:month-3; no photo memory's key starts so. */
+            key: string;
+            /**
+             * Format: date
+             * @description The memory's day.
+             */
+            day: string;
+            /** @description Whether the day is today; the photos' AI 聚合 shows only today's. */
+            today: boolean;
+            title: string;
+            why: string;
+            /** @description One of photos. */
+            coverId: string;
+            /** @description Photo asset IDs in capture order, those the caller can see. */
+            photos: string[];
+        };
         /**
          * @description A one-tap reaction, shown as ❤️ 👍 😂 🥰 👏.
          * @enum {string}
@@ -10484,6 +10520,7 @@ export type MissingDisk = components['schemas']['MissingDisk'];
 export type PhoneHotspotSettings = components['schemas']['PhoneHotspotSettings'];
 export type PhoneHotspotSettingsChange = components['schemas']['PhoneHotspotSettingsChange'];
 export type SystemUpdateImage = components['schemas']['SystemUpdateImage'];
+export type FamilyMemory = components['schemas']['FamilyMemory'];
 export type FamilyReactionName = components['schemas']['FamilyReactionName'];
 export type FamilyReaction = components['schemas']['FamilyReaction'];
 export type FamilyAssetIDs = components['schemas']['FamilyAssetIDs'];
@@ -14193,6 +14230,30 @@ export interface operations {
                     };
                 };
             };
+            503: components["responses"]["ProductError"];
+        };
+    };
+    listFamilyMemories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The memories */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["FamilyMemory"][];
+                    };
+                };
+            };
+            403: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };

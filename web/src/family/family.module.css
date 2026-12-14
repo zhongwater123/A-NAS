@@ -1133,6 +1133,54 @@
   margin-top: 8px;
   font-size: 11.5px;
 }
+/* A baby's memory beside the boards: its cover, the title and why. */
+.fc-memory {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  color: #fff;
+  background: var(--fc-tile);
+  text-align: left;
+}
+.fc-memory img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.6s ease;
+}
+.fc-memory:hover img {
+  transform: scale(1.04);
+}
+.fc-memory:focus-visible {
+  outline: 2px solid var(--fc-accent);
+  outline-offset: 2px;
+}
+.fc-memory > span {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  gap: 2px;
+  padding: 28px 12px 10px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.6));
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.fc-memory strong {
+  overflow: hidden;
+  font: 600 15px / 1.3 var(--fc-serif);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fc-memory small {
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 12px;
+}
 .fc-quick {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

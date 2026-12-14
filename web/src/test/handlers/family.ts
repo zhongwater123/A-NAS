@@ -4,6 +4,7 @@ import type {
   FamilyBaby,
   FamilyCatalog,
   FamilyGrowth,
+  FamilyMemory,
   FamilyOverview,
   FamilyRecord,
   FamilyVaccineSchedule,
@@ -134,6 +135,8 @@ export interface FamilyOptions {
   records?: FamilyRecord[];
   schedule?: FamilyVaccineSchedule;
   growth?: FamilyGrowth;
+  // The babies' memories; none unless given.
+  memories?: FamilyMemory[];
 }
 
 // familyHandlers answers what the window reads when it opens on a channel.
@@ -141,6 +144,7 @@ export function familyHandlers(options: FamilyOptions = {}) {
   return [
     http.get("/api/v1/family", ({ response }) => response(200).json(options.overview ?? familyOverview())),
     http.get("/api/v1/family/catalog", ({ response }) => response(200).json(familyCatalog)),
+    http.get("/api/v1/family/memories", ({ response }) => response(200).json({ items: options.memories ?? [] })),
     http.get("/api/v1/family/babies/{babyId}/records", ({ response }) =>
       response(200).json({ records: options.records ?? [] }),
     ),

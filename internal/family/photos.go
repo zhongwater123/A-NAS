@@ -18,6 +18,11 @@ type Photos interface {
 	// member asks: the photo service knows the family service by its
 	// process and answers by its Policy for the public screens.
 	ScreenMemory(ctx context.Context) (*ScreenMemory, error)
+	// SelectSpan picks a memory out of ids, the photos of a baby's channel,
+	// taken from from (inclusive) to to (exclusive) on the device's clock,
+	// by the memories' rules; nil when there is none. Only photos of the
+	// shared library that actor can see count.
+	SelectSpan(ctx context.Context, actor Actor, ids []string, from, to time.Time) (*SpanPicks, error)
 }
 
 // ScreenMemory is a memory for the public screens: its words and its

@@ -1,6 +1,8 @@
 import { ChevronDown, ChevronUp, Hash, History, Search, ShieldCheck, X } from "lucide-react";
 import { FormEvent, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import type { FamilyMemory } from "../family/api";
+import { BabyMemoryShow } from "../family/BabyMemory";
 import type { Toast } from "../ui/feedback";
 import {
   listPeople,
@@ -54,6 +56,8 @@ interface Props {
   onAISettings: () => void;
   onError: (message: string) => void;
   toast: (toast: Toast) => void;
+  // Whether the caller is in 家庭中心 with a baby, whose memories then show.
+  family?: boolean;
 }
 
 // Cluster cards are at least this wide; a collapsed group shows one row.
@@ -82,8 +86,10 @@ export function AIHome({
   onAISettings,
   onError,
   toast,
+  family = false,
 }: Props) {
   const [memory, setMemory] = useState<PhotoMemory>();
+  const [babyMemory, setBabyMemory] = useState<FamilyMemory>();
   const [memoriesKey, setMemoriesKey] = useState(0);
   const back = snapshot?.viewing === viewing ? snapshot : undefined;
   const [query, setQuery] = useState("");
@@ -273,7 +279,15 @@ export function AIHome({
         </p>
       </section>
 
-      <MemoriesRow viewing={viewing} refreshKey={refreshKey + memoriesKey} onOpen={setMemory} onError={onError} />
+      <MemoriesRow
+        viewing={viewing}
+        refreshKey={refreshKey + memoriesKey}
+        family={family}
+        onOpen={setMemory}
+        onOpenBaby={setBabyMemory}
+        onError={onError}
+      />
+      {babyMemory && <BabyMemoryShow memory={babyMemory} onClose={() => setBabyMemory(undefined)} onError={onError} />}
       {memory && (
         <MemoryShow
           memory={memory}

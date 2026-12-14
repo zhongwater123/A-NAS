@@ -4,10 +4,11 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { setSession } from "../api/client";
-import type { PhotoMemory } from "../api.generated";
+import type { FamilyMemory, PhotoMemory } from "../api.generated";
+import { BabyMemoryShow } from "../family/BabyMemory";
 import { session } from "../test/fixtures";
-import { asset, privateLibrary } from "../test/handlers/photos";
-import { http, server } from "../test/server";
+import { asset, photoDetails, privateLibrary } from "../test/handlers/photos";
+import { apiError, http, server } from "../test/server";
 import { useToasts } from "../ui/feedback";
 import { MemoriesRow, MemoryShow } from "./Memories";
 import { MemoryNotice } from "./MemoryNotice";
@@ -125,6 +126,92 @@ const openMenu = async (user: ReturnType<typeof userEvent.setup>) => {
   );
   return screen.getByRole("menu");
 };
+
+// A baby's 百天 and an older memory of the same family; AI 聚合 shows only
+// the one on its day.
+const hundredDays: FamilyMemory = {
+  babyId: "baby_1",
+  babyName: "小米粒",
+  key: "baby:baby_1:day-100",
+  day: "2026-10-08",
+  today: true,
+  title: "小米粒百天",
+  why: "出生后的一百天",
+  coverId: "photo:b",
+  photos: ["photo:a", "photo:b", "photo:c"],
+};
+const lastMonth: FamilyMemory = { ...hundredDays, key: "baby:baby_1:month-3", today: false, title: "小米粒 3 个月了" };
+
+// FamilyHome is AI 聚合 for a member of 家庭中心 or not.
+function FamilyHome({ family }: { family: boolean }) {
+  const [open, setOpen] = useState<FamilyMemory>();
+  const { toast, element } = useToasts();
+  const onError = (text: string) => toast({ text, tone: "error" });
+  return (
+    <>
+      <MemoriesRow
+        viewing=""
+        refreshKey={0}
+        family={family}
+        onOpen={() => undefined}
+        onOpenBaby={setOpen}
+        onError={onError}
+      />
+      {open && <BabyMemoryShow memory={open} onClose={() => setOpen(undefined)} onError={onError} />}
+      {element}
+    </>
+  );
+}
+
+describe("a baby's memory", () => {
+  it("leads AI 聚合 on its day for the family, and plays the photos still there", async () => {
+    const user = userEvent.setup();
+    const older: PhotoMemory = { ...today, key: "on_this_day:10-08:2022", title: "4 年前的今天" };
+    server.use(
+      http.get("/api/v1/photos/memories", ({ response }) => response(200).json({ items: [older] })),
+      http.post("/api/v1/photos/libraries/{libraryId}/memories/{storyKey}/actions", ({ response }) =>
+        response(200).json({}),
+      ),
+      http.get("/api/v1/family/memories", ({ response }) => response(200).json({ items: [hundredDays, lastMonth] })),
+      photoDetails(() => [asset("photo:a"), asset("photo:c")]),
+      http.get("/api/v1/photos/assets/{assetId}", ({ response }) =>
+        response(404).json(apiError("not_found", "asset not found")),
+      ),
+    );
+    render(<FamilyHome family />);
+    const row = await screen.findByRole("region", { name: "回忆" });
+    const card = await within(row).findByRole("button", { name: "播放回忆 小米粒百天" });
+    expect(within(card).getByText("出生后的一百天 · 3 张")).toBeTruthy();
+    // It comes before the photos' own; the older one stays in the channel.
+    await within(row).findByRole("button", { name: "播放回忆 4 年前的今天" });
+    expect(within(row).getAllByRole("button", { name: /^播放回忆/ })[0]).toBe(card);
+    expect(within(row).queryByRole("button", { name: "播放回忆 小米粒 3 个月了" })).toBeNull();
+
+    await user.click(card);
+    const show = await screen.findByRole("dialog", { name: "幻灯片" });
+    expect(within(show).getByText("小米粒百天")).toBeTruthy();
+    expect(within(show).getByRole("img").getAttribute("alt")).toBe("photo:a.jpg");
+    // A photo deleted since leaves no gap: two are played.
+    expect(within(show).getByText(/1 \/ 2/)).toBeTruthy();
+    // Nothing of a photo memory's own menu: a baby's memory is the family's.
+    expect(within(show).queryByRole("button", { name: "回忆的更多操作" })).toBeNull();
+  });
+
+  it("is not asked for outside the family", async () => {
+    let asked = false;
+    server.use(
+      http.get("/api/v1/photos/memories", ({ response }) => response(200).json({ items: [] })),
+      http.get("/api/v1/family/memories", ({ response }) => {
+        asked = true;
+        return response(200).json({ items: [hundredDays] });
+      }),
+    );
+    render(<FamilyHome family={false} />);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(asked).toBe(false);
+    expect(screen.queryByRole("region", { name: "回忆" })).toBeNull();
+  });
+});
 
 describe("memories", () => {
   it("shows no row on a day without memories", async () => {

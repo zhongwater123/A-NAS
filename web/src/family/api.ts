@@ -13,6 +13,7 @@ import type {
   FamilyHint,
   FamilyMe,
   FamilyMember,
+  FamilyMemory,
   FamilyOverview,
   FamilyReaction,
   FamilyReactionName,
@@ -33,6 +34,7 @@ export type {
   FamilyHint,
   FamilyMe,
   FamilyMember,
+  FamilyMemory,
   FamilyOverview,
   FamilyReaction,
   FamilyReactionName,
@@ -71,6 +73,10 @@ export const removeMember = (accountId: string) =>
   call(client.DELETE("/api/v1/family/members/{accountId}", account(accountId)));
 export const listHints = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/family/hints", { signal }))).items;
+// listMemories is each baby's latest memory of the last seven days, as the
+// caller is shown it (docs/architecture/photo-memories.md#宝宝月龄r7).
+export const listMemories = async (signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/family/memories", { signal }))).items;
 export const markHintsSeen = (keys: string[]) => call(client.POST("/api/v1/family/hints/seen", { body: { keys } }));
 
 export const addBaby = (fields: FamilyBabyFields) => call(client.POST("/api/v1/family/babies", { body: fields }));

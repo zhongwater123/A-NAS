@@ -537,3 +537,31 @@ func TestTheScreensReadNothingOfALibraryKeptOffThem(t *testing.T) {
 		t.Fatalf("alice's companion lists her library kept off the screens: %v, %v", memoryKeys(listed), err)
 	}
 }
+
+// The family service's span read: another member's private photos named in
+// a span are indistinguishable from photos that do not exist.
+func TestASpanReadsNothingOfAnotherMembersPrivatePhotos(t *testing.T) {
+	ctx := context.Background()
+	service, _ := memoryService(t)
+	bobs, shared := libraries(t, service, namedBob)
+	libraries(t, service, namedAlice)
+	month := importDay(t, service, namedAlice, shared.ID, 40,
+		"IMG_20241003_100000.jpg", "IMG_20241009_110000.jpg", "IMG_20241015_120000.jpg")
+	secret := importDay(t, service, namedBob, bobs.ID, 90,
+		"IMG_20241004_100000.jpg", "IMG_20241005_100000.jpg", "IMG_20241006_100000.jpg")
+	span := func(extra []string) *photos.SpanPicks {
+		t.Helper()
+		got, err := service.SelectSpan(ctx, namedAlice, photos.SpanRequest{From: "2024-10-01", To: "2024-11-01",
+			AssetIDs: append(ids(month), extra...)})
+		if err != nil || got == nil {
+			t.Fatalf("SelectSpan = %+v, %v", got, err)
+		}
+		return got
+	}
+	hidden := span(ids(secret))
+	missing := span([]string{"photo:missing-1", "photo:missing-2", "photo:missing-3"})
+	if !slices.Equal(hidden.Picks, missing.Picks) || hidden.CoverID != missing.CoverID || slices.ContainsFunc(hidden.Picks,
+		func(id string) bool { return slices.Contains(ids(secret), id) }) {
+		t.Fatalf("bob's private photos %+v; photos that do not exist %+v", hidden, missing)
+	}
+}

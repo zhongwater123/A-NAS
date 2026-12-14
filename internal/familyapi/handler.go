@@ -65,6 +65,7 @@ func New(store *family.Store, logger *slog.Logger, media ffmpegworker.Worker) ht
 		"PATCH /members/{accountID}":                      h.setGuardian,
 		"DELETE /members/{accountID}":                     h.remove,
 		"GET /hints":                                      h.hints,
+		"GET /memories":                                   h.memories,
 		"POST /hints/seen":                                h.hintsSeen,
 		"POST /babies":                                    h.addBaby,
 		"GET /babies/{babyID}":                            h.baby,
@@ -485,6 +486,13 @@ func (h *handler) albumContains(w http.ResponseWriter, r *http.Request, actor fa
 	h.reply(w, r, http.StatusOK, struct {
 		AssetIDs []string `json:"assetIds"`
 	}{found}, err)
+}
+
+func (h *handler) memories(w http.ResponseWriter, r *http.Request, actor family.Actor) {
+	memories, err := h.store.Memories(r.Context(), actor)
+	h.reply(w, r, http.StatusOK, struct {
+		Items []family.BabyMemory `json:"items"`
+	}{memories}, err)
 }
 
 func (h *handler) growth(w http.ResponseWriter, r *http.Request, actor family.Actor) {

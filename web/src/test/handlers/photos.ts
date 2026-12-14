@@ -3,6 +3,7 @@
 // from it, and the family whose babies' channels photos can join. Searches, groups' photos and
 // changes are left to the tests, which see what they ask for.
 import type {
+  FamilyMemory,
   FamilyOverview,
   PhotoAiStatus,
   PhotoAlbum,
@@ -113,6 +114,8 @@ export interface PhotosOptions {
   // Today's memories reminder; none unless given.
   reminder?: () => PhotoMemory | null;
   family?: () => FamilyOverview;
+  // The babies' memories a member of 家庭中心 is shown; none unless given.
+  familyMemories?: () => FamilyMemory[];
 }
 
 // outsideFamily is how 家庭中心 answers an account that has not joined it.
@@ -140,6 +143,9 @@ export function photosHandlers(options: PhotosOptions = {}) {
   return [
     http.get("/api/v1/photos/libraries", ({ response }) => response(200).json({ items: libraries() })),
     http.get("/api/v1/family", ({ response }) => response(200).json(options.family?.() ?? outsideFamily)),
+    http.get("/api/v1/family/memories", ({ response }) =>
+      response(200).json({ items: options.familyMemories?.() ?? [] }),
+    ),
     http.get("/api/v1/photos/ai", ({ response }) =>
       response(200).json(options.ai?.() ?? { state: "idle", ready: 3, pending: 0, failed: 0 }),
     ),

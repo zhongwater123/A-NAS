@@ -3164,6 +3164,29 @@ paths:
                       $ref: '#/components/schemas/FamilyHint'
         '503':
           $ref: '#/components/responses/ProductError'
+  /api/v1/family/memories:
+    get:
+      operationId: listFamilyMemories
+      summary: 'Each baby''s latest memory of the last seven days (满月, each full month before the first birthday, 百天, 周岁 and later birthdays): the channel''s photos of that span of life that the photo service picked, as many as the caller can see, newest first'
+      responses:
+        '200':
+          description: The memories
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FamilyMemory'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
   /api/v1/family/hints/seen:
     post:
       operationId: markFamilyHintsSeen
@@ -19423,6 +19446,47 @@ components:
         restart:
           type: boolean
           description: Installing the candidate writes a new base image, which a restart starts.
+    FamilyMemory:
+      type: object
+      additionalProperties: false
+      required:
+        - babyId
+        - babyName
+        - key
+        - day
+        - today
+        - title
+        - why
+        - coverId
+        - photos
+      properties:
+        babyId:
+          type: string
+        babyName:
+          type: string
+        key:
+          type: string
+          description: 'baby: with the baby''s ID and the day''s key, as baby:<id>:month-3; no photo memory''s key starts so.'
+        day:
+          type: string
+          format: date
+          description: The memory's day.
+        today:
+          type: boolean
+          description: Whether the day is today; the photos' AI 聚合 shows only today's.
+        title:
+          type: string
+        why:
+          type: string
+        coverId:
+          type: string
+          description: One of photos.
+        photos:
+          type: array
+          minItems: 3
+          description: Photo asset IDs in capture order, those the caller can see.
+          items:
+            type: string
     FamilyReactionName:
       type: string
       enum:

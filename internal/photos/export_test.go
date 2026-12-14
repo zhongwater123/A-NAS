@@ -274,7 +274,7 @@ func (s *Service) SetMemoryLearning(on bool) { s.memoryLearn = on }
 // how many of the pass's photos got a preference score.
 func (s *Service) MemoryLearning(ctx context.Context, library string) (*memories.Learning, int, error) {
 	today := memories.DateOf(s.now().In(s.location))
-	photos, objectOf, err := s.memoryPhotos(ctx, library)
+	photos, objectOf, err := s.memoryPhotos(ctx, library, nil)
 	if err != nil {
 		return nil, 0, err
 	}

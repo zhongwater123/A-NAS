@@ -314,6 +314,18 @@ DROP TABLE eink_screens;
 ALTER TABLE eink_screens ADD COLUMN role TEXT NOT NULL DEFAULT 'todo';
 `, Down: `
 ALTER TABLE eink_screens DROP COLUMN role;
+`}, {Up: `
+CREATE TABLE baby_memories (
+    baby_id TEXT NOT NULL REFERENCES babies(id) ON DELETE CASCADE,
+    memory_key TEXT NOT NULL,
+    day TEXT NOT NULL,
+    picks TEXT NOT NULL,
+    cover_id TEXT NOT NULL,
+    picked_at TEXT NOT NULL,
+    PRIMARY KEY (baby_id, memory_key)
+);
+`, Down: `
+DROP TABLE baby_memories;
 `}}
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -128,6 +128,14 @@
     responses:
       "200": { description: Hints, content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/family.yaml#/schemas/FamilyHint" } } } } } } }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/family/memories:
+  get:
+    operationId: listFamilyMemories
+    summary: "Each baby's latest memory of the last seven days (满月, each full month before the first birthday, 百天, 周岁 and later birthdays): the channel's photos of that span of life that the photo service picked, as many as the caller can see, newest first"
+    responses:
+      "200": { description: The memories, content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/family.yaml#/schemas/FamilyMemory" } } } } } } }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/family/hints/seen:
   post:
     operationId: markFamilyHintsSeen
