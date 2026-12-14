@@ -19,13 +19,30 @@ set -euo pipefail
 "$REAL_DPKG_DEB" "$@"
 touch "$FIXTURE_DEB_BUILT"
 case "$FIXTURE_FAILURE" in
-  wait) timeout 10 bash -c 'until [[ -f "$FIXTURE_RESUME" ]]; do sleep .02; done' ;;
+  wait|wait-move) timeout 10 bash -c 'until [[ -f "$FIXTURE_RESUME" ]]; do sleep .02; done' ;;
   dpkg) exit 91 ;;
 esac
 """
 MV_SHIM = r"""#!/bin/bash
 set -euo pipefail
-if [[ "$FIXTURE_FAILURE" == move ]]; then exit 92; fi
+if [[ "$*" == "--update=none --version" ]]; then
+  case "$FIXTURE_MV_MODE" in
+    legacy|gnu92) exit 64 ;;
+    gnu94) exit 0 ;;
+  esac
+  exec "$REAL_MV" "$@"
+fi
+if [[ "$FIXTURE_FAILURE" == move || "$FIXTURE_FAILURE" == wait-move ]]; then
+  echo "fixture: move failed" >&2
+  exit 92
+fi
+if [[ -f "${!#}" ]]; then
+  case "$FIXTURE_MV_MODE:$1" in
+    legacy:-nT|gnu94:--update=none) exit 0 ;;
+    gnu92:-nT) exit 1 ;;
+    gnu94:-nT) echo "fixture: not replacing existing file" >&2; exit 1 ;;
+  esac
+fi
 exec "$REAL_MV" "$@"
 """
 
@@ -54,7 +71,7 @@ class ContentPackagePublishTest(unittest.TestCase):
         self.package = f"a-nas-model-{name}-{self.model['sha256'][:12]}"
         self.dest = self.out / f"{self.package}_1_all.deb"
 
-    def env(self, failure, built=None):
+    def env(self, failure, built=None, mv_mode="native"):
         env = {
             **os.environ,
             "PATH": f"{self.bins}{os.pathsep}{os.environ['PATH']}",
@@ -65,6 +82,7 @@ class ContentPackagePublishTest(unittest.TestCase):
             "FIXTURE_DEB_BUILT": str(self.built if built is None else built),
             "FIXTURE_RESUME": str(self.resume),
             "FIXTURE_FAILURE": failure,
+            "FIXTURE_MV_MODE": mv_mode,
         }
         env.pop("ANAS_CONTENT_REPOSITORY", None)
         return env
@@ -75,9 +93,9 @@ class ContentPackagePublishTest(unittest.TestCase):
             str(self.out), str(self.root),
         ]
 
-    def build(self, failure="", built=None):
+    def build(self, failure="", built=None, mv_mode="native"):
         return subprocess.run(
-            self.command(), env=self.env(failure, built),
+            self.command(), env=self.env(failure, built, mv_mode),
             capture_output=True, text=True, timeout=14, check=False,
         )
 
@@ -95,9 +113,9 @@ class ContentPackagePublishTest(unittest.TestCase):
         )
         self.assertTrue(all((target / member).stat().st_size == 4096 for member in self.model["members"]))
 
-    def test_overlap_keeps_first_published_complete_package(self):
+    def assert_overlap(self, mv_mode, failure="wait", returncode=0):
         with subprocess.Popen(
-            self.command(), env=self.env("wait"), stdout=subprocess.PIPE,
+            self.command(), env=self.env(failure, mv_mode=mv_mode), stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True,
         ) as first:
             try:
@@ -107,7 +125,7 @@ class ContentPackagePublishTest(unittest.TestCase):
                 self.assertTrue(self.built.exists(), "first package did not reach publication boundary")
                 self.assertFalse(self.dest.exists())
                 other = self.root / "other-built"
-                second = self.build(built=other)
+                second = self.build(built=other, mv_mode=mv_mode)
                 self.assertEqual(second.returncode, 0, second.stderr)
                 self.assertTrue(other.exists())
                 self.assertEqual(second.stdout.strip(), self.package)
@@ -116,8 +134,10 @@ class ContentPackagePublishTest(unittest.TestCase):
             finally:
                 self.resume.touch()
                 stdout, stderr = first.communicate(timeout=14)
-            self.assertEqual(first.returncode, 0, stderr)
-            self.assertEqual(stdout.strip(), self.package)
+            self.assertEqual(first.returncode, returncode, stderr)
+            self.assertEqual(stdout.strip(), self.package if returncode == 0 else "")
+            if failure == "wait-move":
+                self.assertIn("fixture: move failed", stderr)
         self.assertEqual(hashlib.sha256(self.dest.read_bytes()).digest(), winner)
         self.assertEqual(list(self.out.iterdir()), [self.dest])
         self.assertEqual(list(self.work.iterdir()), [])
@@ -126,6 +146,23 @@ class ContentPackagePublishTest(unittest.TestCase):
         self.assertEqual(cached.returncode, 0, cached.stderr)
         self.assertFalse(self.built.exists())
         self.assertEqual(hashlib.sha256(self.dest.read_bytes()).digest(), winner)
+
+    def test_overlap_keeps_first_published_complete_package(self):
+        self.assert_overlap("native")
+
+    def test_old_no_clobber_success_keeps_winner(self):
+        self.assert_overlap("legacy")
+
+    def test_gnu_94_does_not_treat_skip_as_failed_publication(self):
+        self.assert_overlap("gnu94")
+
+    def test_gnu_92_preserves_fallback_status_when_option_unavailable(self):
+        # 9.2 changed -n before 9.3 added --update=none, so this fallback
+        # keeps its error and the winning archive rather than guessing.
+        self.assert_overlap("gnu92", returncode=1)
+
+    def test_genuine_move_failure_remains_error_even_with_winner(self):
+        self.assert_overlap("gnu94", failure="wait-move", returncode=92)
 
     def test_failed_build_or_publish_removes_only_its_stage_and_retries(self):
         for failure in ("dpkg", "move"):

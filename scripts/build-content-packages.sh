@@ -100,8 +100,13 @@ package() {
   local staged=$publish_dir/package.deb
   dpkg-deb --root-owner-group -Zzstd --build "$root" "$staged" >/dev/null
   # Another build may have published this content ID since have checked it.
-  # No-clobber keeps the first complete archive; -T never moves into a directory.
-  mv -nT -- "$staged" "$deb"
+  # -T never moves into a directory. GNU mv -n can fail on a benign skip;
+  # use --update=none when supported, without ignoring real move errors.
+  local -a move_flags=(-nT)
+  if mv --update=none --version >/dev/null 2>&1; then
+    move_flags=(--update=none -T)
+  fi
+  mv "${move_flags[@]}" -- "$staged" "$deb"
   [[ -f "$deb" ]] || { echo "could not publish content package: $deb" >&2; return 1; }
   rm -f -- "$staged"
   rm -rf -- "$root"
