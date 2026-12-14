@@ -112,6 +112,33 @@ def cost(model: str, usage: dict, t: float) -> float | None:
     return (found * hit + missed * miss + (usage.get("completion_tokens") or 0) * out) / 1e6
 
 
+def spent(model: str, found: list[dict]) -> dict:
+    """What a round's requests cost and used. A request the gateway could not forward (unreachable) or the model
+    refused reached no model and costs nothing; it is counted under failedRequests. The cost is unknown when an
+    answered request says no usage."""
+    answered = [r for r in found if r.get("status") == 200]
+    prices = [cost(model, r.get("usage") or {}, r["t"]) for r in answered]
+    usage = [r.get("usage") or {} for r in answered]
+    return {"usd": round(sum(prices), 4) if answered and None not in prices else None,
+            "input": sum(u.get("prompt_tokens") or 0 for u in usage), "output": sum(u.get("completion_tokens") or 0 for u in usage),
+            "turns": len(answered), "failedRequests": len(found) - len(answered)}
+
+
+def reprice(out: Path, model: str) -> int:
+    """Count again the cost and tokens of the rounds kept under out from their requests.jsonl."""
+    counted = 0
+    for path in sorted((out / "runs").glob("*/run.json")):
+        kept = path.parent / "requests.jsonl"
+        if not kept.exists():
+            continue
+        found = [json.loads(line) for line in kept.read_text(encoding="utf-8").splitlines() if line.strip()]
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record.update(spent(record.get("model") or model, found))
+        path.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+        counted += 1
+    return counted
+
+
 def requests(log: Path, account: str, began: float, ended: float) -> list[dict]:
     """The gateway's records of the member's requests to the model between began and ended."""
     found = []
@@ -246,8 +273,6 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
     # The gateway writes a request's record once its answer has gone back, before Hermes reads the answer.
     found = requests(log, account, began, time.time())
     (folder / "requests.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in found), encoding="utf-8")
-    usage = [r.get("usage") or {} for r in found]
-    prices = [cost(model, r.get("usage") or {}, r["t"]) for r in found]
     longest = max((r.get("messages") for r in found if isinstance(r.get("messages"), list)), key=len, default=[])
     if not error and not found:
         error = f"the gateway's log has no request of {account}'s in this round"
@@ -256,9 +281,7 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
         "fingerprint": ev.fingerprint(case, variant, model, "hermes"), "cli": "hermes", "promptChars": len(prompt),
         "rulesChars": sum(len(text) for text in round_.rules.values()), "messages": said, **ev.measure(case, round_),
         "silent": words.strip() == ev.SILENT,
-        "usd": round(sum(prices), 4) if found and None not in prices else None,
-        "input": sum(u.get("prompt_tokens") or 0 for u in usage), "output": sum(u.get("completion_tokens") or 0 for u in usage),
-        "turns": len(found), "seconds": seconds,
+        **spent(model, found), "seconds": seconds,
         "error": error or ("a brief was cut before the model read it" if longest and cut(round_, longest) else ""),
         "calls": round_.calls, "film": ev.film(case, round_)}
     (folder / "answers.json").write_text(json.dumps(round_.answers, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -268,12 +291,13 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
-    parser.add_argument("what", choices=("run",))
-    parser.add_argument("--cases", nargs="+", required=True, type=Path, help="case files")
+    parser.add_argument("what", choices=("run", "reprice"), help="run plays rounds; reprice counts the kept rounds' "
+                        "cost and tokens again from their requests.jsonl")
+    parser.add_argument("--cases", nargs="+", default=[], type=Path, help="case files")
     parser.add_argument("--variants", nargs="+", default=["baseline"], choices=[name for name, v in ev.VARIANTS.items() if not v.staged])
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--out", type=Path, required=True, help="where the rounds are kept: a folder outside the repository")
-    parser.add_argument("--account", required=True, help="the member whose planning instance plays the rounds")
+    parser.add_argument("--account", help="the member whose planning instance plays the rounds")
     parser.add_argument("--model", default="deepseek-flash", choices=list(PRICES), help="the gateway's model, as its policy names it")
     parser.add_argument("--planner", default=PLANNER)
     parser.add_argument("--socket", default=SOCKET, help="VideoCut's planning socket, which the planning instance binds")
@@ -282,6 +306,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=TURN, help="seconds one round may take")
     parser.add_argument("--retry-errors", action="store_true", help="play again the rounds kept with an error")
     args = parser.parse_args(argv)
+    if args.what == "reprice":
+        print(f"{reprice(args.out, args.model)} rounds counted again", file=sys.stderr)
+        return 0
+    if not args.cases or not args.account:
+        parser.error("run needs --cases and --account")
     if os.geteuid() != 0:
         parser.error("run as root inside the throwaway A-NAS: it logs in as root's planner and stops units")
     cases = [ev.load_case(path) for path in args.cases]

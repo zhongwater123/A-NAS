@@ -216,6 +216,23 @@ class PlanHermesTest(unittest.TestCase):
                                                                    "completion_tokens": 100_000}, monday_peak), peak)
         self.assertIsNone(self.hermes.cost("another-model", usage, monday_peak))
 
+    def test_a_request_that_reached_no_model_costs_nothing(self):
+        t = datetime(2026, 12, 14, 12, tzinfo=UTC).timestamp()
+        usage = {"prompt_tokens": 1000, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 1000, "completion_tokens": 100}
+        found = [{"t": t, "status": 200, "usage": usage}, {"t": t, "status": "unreachable"}, {"t": t, "status": 200, "usage": usage}]
+        self.assertEqual(self.hermes.spent("deepseek-flash", found),
+                         {"usd": round(2 * self.hermes.cost("deepseek-flash", usage, t), 4), "input": 2000, "output": 200,
+                          "turns": 2, "failedRequests": 1})
+        # An answered request without its usage leaves the cost unknown.
+        self.assertIsNone(self.hermes.spent("deepseek-flash", [{"t": t, "status": 200}])["usd"])
+        # Kept rounds are counted again from their requests.
+        folder = self.folder / "out" / "runs" / "tiny-baseline-1"
+        folder.mkdir(parents=True)
+        (folder / "run.json").write_text(json.dumps({"model": "deepseek-flash", "usd": None}), encoding="utf-8")
+        (folder / "requests.jsonl").write_text("".join(json.dumps(r) + "\n" for r in found), encoding="utf-8")
+        self.assertEqual(self.hermes.main(["reprice", "--out", str(self.folder / "out")]), 0)
+        self.assertEqual(json.loads((folder / "run.json").read_text(encoding="utf-8"))["failedRequests"], 1)
+
     def test_the_rounds_requests_are_the_members_in_its_time(self):
         lines = [{"t": 10, "account": "alice", "path": "/v1/chat/completions"},
                  {"t": 11, "account": "bob", "path": "/v1/chat/completions"},
