@@ -534,10 +534,18 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
 	var done, failed []string
-	for _, letter := range letters {
+	for i, letter := range letters {
 		if err := s.throttle(ctx, a.account); err != nil {
 			failed = append(failed, letter.BrokerName+"（"+reason(err)+"）")
 			continue
+		}
+		// Consent withdrawn while the batch waited, for the lock or between
+		// two letters, stops the letters not sent yet.
+		if current, err := s.profileFor(a.account, p.ID); err != nil || !current.Active() {
+			for _, rest := range letters[i:] {
+				failed = append(failed, rest.BrokerName+"（"+p.Name+" 的同意已经撤回）")
+			}
+			break
 		}
 		cases, err := s.cases(p.ID)
 		if err != nil {
@@ -697,6 +705,9 @@ func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter 
 	}
 	if err := s.throttle(ctx, a.account); err != nil {
 		return "", err
+	}
+	if current, err := s.profileFor(a.account, p.ID); err != nil || !current.Active() {
+		return "", invalid("%s 的同意已经撤回", p.Name)
 	}
 	if err := s.deliver(ctx, a, p, m, letter, AppealDue); err != nil {
 		return "", err

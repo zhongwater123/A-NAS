@@ -273,3 +273,47 @@ func TestCardSendsFromTheMailboxItShowed(t *testing.T) {
 		t.Fatalf("%d letters went out", n)
 	}
 }
+
+// Consent withdrawn while a batch goes out stops the letters not sent yet:
+// each letter checks it just before it goes.
+func TestWithdrawnConsentStopsTheRestOfABatch(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeMail(t)
+	clock := &fakeClock{now: start}
+	s, err := New(Options{Dir: t.TempDir(), Now: clock.Now, Transport: fake.transport(), SendGap: time.Second, Logger: quietLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "Ben Sample")); err != nil {
+		t.Fatal(err)
+	}
+	raw := mustJSON(t, map[string]any{"profile": "self", "brokers": []string{"acxiom", "whitepages", "nuwber"}})
+	card, err := s.Prepare(ctx, "ben", ToolSendLetters, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide("ben", card.ID, Approve); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan string)
+	go func() { done <- s.Apply(ctx, "ben", ToolSendLetters, raw, nil) }()
+	// Once the first letter is recorded, the next waits out the gap between letters.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		cases, err := s.cases(ben.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := cases["acxiom"]; c != nil && !c.SentAt.IsZero() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the first letter never went out")
+		}
+	}
+	confirm(t, s, "ben", ToolWithdrawConsent, map[string]any{"profile": "self"}, nil)
+	result := <-done
+	if n := fake.sentCount(); n != 1 || strings.Count(result, "同意已经撤回") != 2 {
+		t.Fatalf("%d letters went out: %s", n, result)
+	}
+}
