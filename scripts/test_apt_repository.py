@@ -236,3 +236,80 @@ class PublishedIndexParserTest(unittest.TestCase):
                     result = self.parse(contents)
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn("incomplete package stanza", result.stderr)
+
+
+class PublishedIndexPreflightTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.dist = self.root / "dists/dev"
+        self.index = self.dist / "main/binary-amd64/Packages"
+
+    def preflight(self, arch="amd64"):
+        # Run only the pure path classifier from the production script.
+        marker = "preflight_published_index() {"
+        source = SCRIPT.read_text(encoding="utf-8")
+        body = source.split(marker, 1)[1].split("\n}\n", 1)[0]
+        program = marker + body + '\n}\npreflight_published_index "$@"'
+        return subprocess.run(
+            [BASH, "-c", program, "preflight", self.dist, arch],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env={},
+            check=False,
+        )
+
+    def assert_classification(self, expected, arch="amd64"):
+        result = self.preflight(arch)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected + "\n", ""))
+
+    def assert_incomplete(self, arch="amd64"):
+        result = self.preflight(arch)
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertIn("cannot read published package index", result.stderr)
+        self.assertIn(str(self.dist / f"main/binary-{arch}/Packages"), result.stderr)
+
+    def test_first_publish_ignores_unrelated_distribution_and_empty_target_directory(self):
+        self.assert_classification("absent")
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.dist.mkdir(parents=True)
+        other = self.dist.with_name("release")
+        other.mkdir()
+        (other / "Release").touch()
+        self.assert_classification("absent")
+        self.assertEqual(list(self.dist.iterdir()), [])
+
+    def test_metadata_requires_expected_readable_index(self):
+        self.dist.mkdir(parents=True)
+        for name in ("Release", "InRelease"):
+            with self.subTest(metadata=name):
+                metadata = self.dist / name
+                metadata.touch()
+                self.assert_incomplete()
+                metadata.unlink()
+
+    def test_accepts_readable_empty_or_nonempty_regular_index(self):
+        self.index.parent.mkdir(parents=True)
+        self.index.touch()
+        self.assert_classification("present")
+        (self.dist / "InRelease").touch()
+        for contents in ("", "Package: sample\n"):
+            with self.subTest(empty=not contents):
+                self.index.write_text(contents)
+                self.assert_classification("present")
+        self.assert_incomplete("arm64")
+
+    def test_directory_at_index_path_is_rejected_only_with_target_metadata(self):
+        self.index.mkdir(parents=True)
+        self.assert_classification("absent")
+        (self.dist / "Release").touch()
+        self.assert_incomplete()
+
+    def test_missing_symlink_target_is_rejected_only_with_target_metadata(self):
+        self.index.parent.mkdir(parents=True)
+        self.index.symlink_to("not-copied")
+        self.assert_classification("absent")
+        (self.dist / "InRelease").touch()
+        self.assert_incomplete()
