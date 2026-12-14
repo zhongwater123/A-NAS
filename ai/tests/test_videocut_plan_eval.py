@@ -329,8 +329,16 @@ class PlanEvalTest(unittest.TestCase):
                                 "--claude", sys.executable, "--mcp-python", sys.executable])
             self.assertIn("has just been begun by another run", refused.getvalue())
             self.assertEqual((json.loads((other / "plan.json").read_text(encoding="utf-8")), never.call_count), (first, 0))
-            # The plan is written beside its place and linked in whole, leaving nothing else behind.
+            # The plan is written beside its place and linked in whole, leaving nothing else behind; on a disk with
+            # no links it is made under its name, and still not over another's.
             self.assertEqual([path.name for path in other.iterdir()], ["plan.json"])
+            unlinked = Path(folder) / "unlinked"
+            unlinked.mkdir()
+            with mock.patch.object(self.eval.os, "link", side_effect=PermissionError("no links here")):
+                self.eval.write_new(unlinked / "plan.json", "{}")
+                with self.assertRaises(FileExistsError):
+                    self.eval.write_new(unlinked / "plan.json", "[]")
+            self.assertEqual([(path.name, path.read_text(encoding="utf-8")) for path in unlinked.iterdir()], [("plan.json", "{}")])
             # A plan that cannot be read is named, not a traceback.
             (other / "plan.json").write_text('{"args": ', encoding="utf-8")
             with contextlib.redirect_stderr(io.StringIO()) as refused, self.assertRaises(SystemExit):
@@ -610,6 +618,8 @@ class PlanEvalTest(unittest.TestCase):
         # said as an error, a call it gave up on after the server answered) is not what a member's model reads.
         too_long = "MCP tool response (31000 tokens) exceeds maximum allowed tokens (25000)"
         self.assertTrue(changed(stream(*whole[:2], ("videocut_shots_brief", too_long), flagged=(2,))))
+        # Nor in a round stopped after it: a stop excuses only the results of calls left unanswered.
+        self.assertTrue(changed(stream(*whole[:2], ("videocut_shots_brief", too_long), flagged=(2,)), stopped="budget"))
         # What it did not flag and the server did not hand over is a brief cut or changed, flagged or not elsewhere.
         self.assertTrue(changed(stream(*whole[:2], ("videocut_shots_brief", refused), ("videocut_shots_brief", shots_brief[:100]), flagged=(2,))))
         # A call still unanswered when the process was stopped has no result, and a tool of another server is not

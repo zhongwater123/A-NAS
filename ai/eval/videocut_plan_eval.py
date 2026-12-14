@@ -435,23 +435,33 @@ def events(stream: str) -> list[dict]:
     return found
 
 
+def blocks(stream: list[dict]):
+    """The content blocks of the conversation's messages, in its order."""
+    for event in stream:
+        content = (event.get("message") or {}).get("content") if event.get("type") in ("assistant", "user") else None
+        yield from (block for block in (content if isinstance(content, list) else []) if isinstance(block, dict))
+
+
 def results(stream: list[dict]) -> list[tuple[str, str, bool]]:
     """Each tool result the model was shown, in the conversation's order: the tool it answers (as the command line
     names it, mcp__videocut__...), its text, and whether the command line flagged it as an error."""
     called: dict[str, str] = {}
     found = []
-    for event in stream:
-        content = (event.get("message") or {}).get("content") if event.get("type") in ("assistant", "user") else None
-        for block in content if isinstance(content, list) else []:
-            if not isinstance(block, dict):
-                continue
-            if block.get("type") == "tool_use":
-                called[str(block.get("id"))] = str(block.get("name"))
-            elif block.get("type") == "tool_result":
-                inner = block.get("content")
-                text = inner if isinstance(inner, str) else "".join(part.get("text") or "" for part in inner or [] if isinstance(part, dict))
-                found.append((called.get(str(block.get("tool_use_id")), ""), text, bool(block.get("is_error"))))
+    for block in blocks(stream):
+        if block.get("type") == "tool_use":
+            called[str(block.get("id"))] = str(block.get("name"))
+        elif block.get("type") == "tool_result":
+            inner = block.get("content")
+            text = inner if isinstance(inner, str) else "".join(part.get("text") or "" for part in inner or [] if isinstance(part, dict))
+            found.append((called.get(str(block.get("tool_use_id")), ""), text, bool(block.get("is_error"))))
     return found
+
+
+def unanswered(stream: list[dict], tools: list[str]) -> int:
+    """How many calls of the round's planning tools have no result in the conversation: those of a round stopped
+    while they were being answered."""
+    called = {str(block.get("id")) for block in blocks(stream) if block.get("type") == "tool_use" and block.get("name") in tools}
+    return len(called - {str(block.get("tool_use_id")) for block in blocks(stream) if block.get("type") == "tool_result"})
 
 
 def unhanded(handed: list[dict], stream: list[dict], tools: list[str]) -> list[bool]:
@@ -462,27 +472,28 @@ def unhanded(handed: list[dict], stream: list[dict], tools: list[str]) -> list[b
     return [flagged for tool, text, flagged in results(stream) if tool in tools and (tool, server.mark(text)) not in noted]
 
 
-def unread(handed: list[dict], stream: list[dict]) -> bool:
-    """Whether a result the server handed over did not reach the model as it was handed over: the command line put
-    something else in its place (an error for a brief over its limit, a call it gave up on after the server
+def unread(handed: list[dict], stream: list[dict]) -> int:
+    """How many results the server handed over did not reach the model as they were handed over: the command line
+    put something else in their place (an error for a brief over its limit, a call it gave up on after the server
     answered), so the stand-in took what the model did not see taken. Counted as many times as each was handed."""
     read = Counter((tool, server.mark(text)) for tool, text, _flagged in results(stream))
-    return bool(Counter((one["tool"], one["print"]) for one in handed if "print" in one) - read)
+    return (Counter((one["tool"], one["print"]) for one in handed if "print" in one) - read).total()
 
 
 def changed(handed: list[dict], stream: list[dict], tools: list[str], stopped: str | None = None) -> bool:
     """Whether the model read as a tool's result what the server did not hand over: a brief the command line cut
     (Claude Code 2.1.319 cuts a result over its limit and adds a notice, as a result like any other), or changed;
-    or, in a round that was not stopped, did not read what the server handed over (unread). The round then was not
-    played as a member's is. A stopped round may have been stopped before it read the last of them."""
-    return not all(unhanded(handed, stream, tools)) or (not stopped and unread(handed, stream))
+    or did not read what the server handed over (unread). The round then was not played as a member's is. A stopped
+    round may have been stopped while calls were answered: as many results as it has calls left unanswered may be
+    unread, and no more."""
+    return not all(unhanded(handed, stream, tools)) or unread(handed, stream) > (unanswered(stream, tools) if stopped else 0)
 
 
 def cli_errors(handed: list[dict], stream: list[dict], tools: list[str]) -> int:
     """How many results the command line made itself and flagged as errors for calls that never reached the server
-    (arguments it refused): in a round not changed, every result the server handed over was read as it was, so
-    these are the rest. To the model it is a call that failed, as one may with a member's Hermes, so the round
-    counts, with this number in its own column."""
+    (arguments it refused): in a round not changed, every result the server handed over was read as it was, but for
+    a stopped round's calls left unanswered, so these are the rest. To the model it is a call that failed, as one
+    may with a member's Hermes, so the round counts, with this number in its own column."""
     return sum(unhanded(handed, stream, tools))
 
 
@@ -493,7 +504,8 @@ def offered(stream: list[dict]) -> list[str]:
 
 
 def notes(path: Path) -> list[dict]:
-    """What the server noted of the results it handed over (videocut_plan_server.hand)."""
+    """What the server noted of the results it handed over (videocut_plan_server.hand), and of the calls it could not
+    answer (fail)."""
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
 
@@ -710,13 +722,19 @@ def record_at(path: Path, what: str = "a round's record") -> dict:
 
 def write_new(path: Path, text: str):
     """Write a file that is not there yet, whole or not at all: written beside it and linked in under its name, which
-    fails if another has just made it (FileExistsError). A process stopped on the way leaves no half a file there."""
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False) as made:
-        made.write(text)
+    fails if another has just made it (FileExistsError). A process stopped on the way leaves no half a file there.
+    Where the disk has no links (a share), it is made under its name and written there."""
+    made = path.with_name(f".{path.name}.{secrets.token_hex(8)}")
+    made.write_text(text, encoding="utf-8")
     try:
-        os.link(made.name, path)
+        os.link(made, path)
+    except FileExistsError:
+        raise
+    except OSError:
+        with path.open("x", encoding="utf-8") as kept:
+            kept.write(text)
     finally:
-        os.unlink(made.name)
+        made.unlink()
 
 
 def set_aside(out: Path, left: Path):
