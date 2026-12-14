@@ -26,10 +26,11 @@ const (
 	ToolRecordDrop      = "cloak_record_drop"
 	ToolReviewReply     = "cloak_review_reply"
 	ToolWithdrawConsent = "cloak_withdraw_consent"
+	ToolSendAppeal      = "cloak_send_appeal"
 )
 
 // Tools lists the tools that need a card.
-var Tools = []string{ToolSaveProfile, ToolSendLetters, ToolRecordDrop, ToolReviewReply, ToolWithdrawConsent}
+var Tools = []string{ToolSaveProfile, ToolSendLetters, ToolRecordDrop, ToolReviewReply, ToolWithdrawConsent, ToolSendAppeal}
 
 // grantLife bounds how long a confirmed card waits for its tool, the same
 // as the approval's own timeout.
@@ -126,6 +127,11 @@ type withdrawArgs struct {
 	Profile string `json:"profile"`
 }
 
+type sendAppealArgs struct {
+	Profile string `json:"profile"`
+	Broker  string `json:"broker"`
+}
+
 func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 }
@@ -193,6 +199,8 @@ func (s *Service) prepare(account, tool string, args []byte) (*action, error) {
 		err = s.prepareReview(a, args)
 	case ToolWithdrawConsent:
 		err = s.prepareWithdraw(a, args)
+	case ToolSendAppeal:
+		err = s.prepareSendAppeal(a, args)
 	default:
 		return nil, invalid("没有工具 %s", tool)
 	}
@@ -276,6 +284,8 @@ func (s *Service) Apply(ctx context.Context, account, tool string, args, attachm
 		into = &reviewReplyArgs{}
 	case ToolWithdrawConsent:
 		into = &withdrawArgs{}
+	case ToolSendAppeal:
+		into = &sendAppealArgs{}
 	default:
 		return "没有这个工具。"
 	}
@@ -532,29 +542,16 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 			failed = append(failed, letter.BrokerName+"（已经发过）")
 			continue
 		}
-		now := s.now().UTC()
-		letter.MessageID = newMessageID(letter.From)
-		message, err := compose(letter, m.DisplayName, now, letter.MessageID)
-		if err != nil {
-			return "", err
-		}
-		if err := s.transport.Send(ctx, m, letter.To, message); err != nil {
-			failed = append(failed, letter.BrokerName+"（"+err.Error()+"）")
-			if errors.Is(err, ErrMailAuth) {
+		if err := s.deliver(ctx, a, p, m, letter, ResponseDue); err != nil {
+			var sendErr sendError
+			if !errors.As(err, &sendErr) {
+				return "", err
+			}
+			failed = append(failed, letter.BrokerName+"（"+sendErr.err.Error()+"）")
+			if errors.Is(sendErr.err, ErrMailAuth) {
 				break
 			}
 			continue
-		}
-		s.sent[a.account] = append(s.sent[a.account], now)
-		evidence, err := s.keepEvidence(p.ID, message, "eml", "letter")
-		if err != nil {
-			return "", err
-		}
-		letter := letter
-		_, _, err = s.record(p.ID, Event{Kind: EventLetterSent, By: a.account, Card: a.card.ID, Broker: letter.Broker, To: StateSubmitted,
-			Letter: &letter, Evidence: evidence, Due: ResponseDue(s.packs.Pack(letter.Pack), now), At: now})
-		if err != nil {
-			return "", err
 		}
 		done = append(done, letter.BrokerName)
 	}
@@ -566,6 +563,126 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 		return "", errors.New(result)
 	}
 	return result + " 回信会自动收进账本。", nil
+}
+
+// sendError is a letter the mail server did not take: nothing was recorded.
+type sendError struct{ err error }
+
+func (e sendError) Error() string { return e.err.Error() }
+func (e sendError) Unwrap() error { return e.err }
+
+// deliver sends one letter from m and records it in p's ledger with the due
+// date due gives; a sendError means the server refused it and nothing was
+// recorded. The caller holds sendMu and has throttled.
+func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox, letter Letter, due func(*Pack, time.Time) time.Time) error {
+	now := s.now().UTC()
+	letter.MessageID = newMessageID(letter.From)
+	message, err := compose(letter, m.DisplayName, now, letter.MessageID)
+	if err != nil {
+		return err
+	}
+	if err := s.transport.Send(ctx, m, letter.To, message); err != nil {
+		return sendError{err}
+	}
+	s.sent[a.account] = append(s.sent[a.account], now)
+	evidence, err := s.keepEvidence(p.ID, message, "eml", "letter")
+	if err != nil {
+		return err
+	}
+	_, _, err = s.record(p.ID, Event{Kind: EventLetterSent, By: a.account, Card: a.card.ID, Broker: letter.Broker, To: StateSubmitted,
+		Letter: &letter, Evidence: evidence, Due: due(s.packs.Pack(letter.Pack), now), At: now})
+	return err
+}
+
+func (s *Service) prepareSendAppeal(a *action, raw []byte) error {
+	var args sendAppealArgs
+	digest, err := canonical(a.tool, raw, &args)
+	if err != nil {
+		return err
+	}
+	a.digest = digest
+	p, err := s.profileFor(a.account, args.Profile)
+	if err != nil {
+		return invalid("没有你能用的档案 %q", args.Profile)
+	}
+	if !p.Active() {
+		return invalid("%s 的同意已经撤回，不能再发信", p.Name)
+	}
+	b := s.broker(args.Broker)
+	if b == nil {
+		return invalid("名单里没有 %q（cloak_brokers 列出名单）", args.Broker)
+	}
+	cases, err := s.cases(p.ID)
+	if err != nil {
+		return err
+	}
+	c := cases[b.ID]
+	switch {
+	case c == nil || c.SentAt.IsZero():
+		return invalid("还没有给 %s 寄过删除信", b.Name)
+	case c.Appealed:
+		return invalid("已经给 %s 寄过上诉信了，一家只上诉一次", b.Name)
+	case c.Outcome != "rejected":
+		return invalid("%s 没有拒绝（现在是：%s），不用上诉", b.Name, s.view(c, s.now()).Label)
+	case !s.appealable(c):
+		return invalid("给 %s 的信是自愿请求，或者所在州的法律没有上诉，不能按州法上诉", b.Name)
+	}
+	m, err := s.mailbox(a.account)
+	if err != nil {
+		return invalid("还没有填发信用的邮箱：请在 A-NAS 的斗篷设置里填你自己的邮箱和应用专用密码")
+	}
+	pack := s.packs.Pack(c.Pack)
+	rendered, err := s.packs.RenderAppeal(pack, b.Name, p.Name, p.Sender(), m.Address, c.SentAt.UTC().Format(time.DateOnly))
+	if err != nil {
+		return invalid("%v", err)
+	}
+	disclosed := []string{"name", "state_of_residence", "reply_address"}
+	if m.DisplayName != "" {
+		disclosed = append(disclosed, "sender_display_name")
+	}
+	letter := Letter{Broker: b.ID, BrokerName: b.Name, To: b.Email, From: m.Address, Subject: rendered.Subject, Body: rendered.Body,
+		Pack: pack.ID, PackVer: pack.Version, Template: rendered.Template, Disclosed: disclosed, Kind: LetterAppeal, InReplyTo: c.MessageID}
+	who := p.Name
+	if p.Minor {
+		who += "（以监护人的名义）"
+	}
+	a.card.Title = fmt.Sprintf("从 %s 给 %s 寄上诉信：%s", m.Address, b.Name, who)
+	a.card.Items = []CardItem{{Label: b.Name + " <" + b.Email + ">",
+		Text: "发件：" + letter.From + "\n主题：" + letter.Subject + "\n\n" + letter.Body}}
+	r := pack.Clocks.Appeal.Response
+	a.card.Notes = []string{
+		fmt.Sprintf("按%s上诉：经纪商应在收到后 %d 天内书面答复。一家只上诉一次。", pack.Law.Name, r.Days),
+		"上诉信接在原来那封信的邮件线程里，内容和原信一样只有姓名、所在州和回信地址。",
+		"通道表来自 remove-your-data，未经律师审阅。上诉信的原文和发送记录都会存进账本。"}
+	a.run = func(ctx context.Context, _ []byte) (string, error) { return s.sendAppeal(ctx, a, p, letter) }
+	return nil
+}
+
+func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter Letter) (string, error) {
+	m, err := s.mailbox(a.account)
+	if err != nil {
+		return "", invalid("发信用的邮箱已经删掉了")
+	}
+	current, err := s.profileFor(a.account, p.ID)
+	if err != nil || !current.Active() {
+		return "", invalid("%s 的同意已经撤回", p.Name)
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	cases, err := s.cases(p.ID)
+	if err != nil {
+		return "", err
+	}
+	if c := cases[letter.Broker]; c == nil || !s.appealable(c) {
+		return "", invalid("%s 的情况已经变了，没有寄上诉信", letter.BrokerName)
+	}
+	if err := s.throttle(ctx, a.account); err != nil {
+		return "", err
+	}
+	if err := s.deliver(ctx, a, p, m, letter, AppealDue); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("已给 %s 寄出上诉信，回信会自动收进账本。", letter.BrokerName), nil
 }
 
 // throttle waits out the gap since the mailbox's last letter and refuses

@@ -20,7 +20,7 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
           ▼ 出网：成员自己的邮箱服务器（SMTP 465/587，IMAP 993）
 沙箱里的 Hermes（anas MCP 服务器，ai/assistant/anas_mcp.py）
    └─ cloak_status、cloak_todo、cloak_guide、cloak_brokers（只读）；cloak_save_profile、cloak_send_letters、
-      cloak_record_drop、cloak_review_reply、cloak_withdraw_consent（要确认）
+      cloak_send_appeal、cloak_record_drop、cloak_review_reply、cloak_withdraw_consent（要确认）
 ```
 
 - **放在产品服务里**，不新加服务、身份或套接字：沙箱里的 MCP 服务器经已有的伙伴套接字（`/run/anas-assistant-companion/companion.sock`，ADR 0024 决定 3、8）到产品服务，产品服务按对端 UID 认出成员。定时任务与闲时整理的单元没有这个套接字，斗篷工具在那里答“没有连接”。
@@ -93,6 +93,13 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 - 节流照 delistd：两封之间至少 2 秒，每个邮箱滚动 24 小时最多 450 封；同一档案对同一家，状态到了 `submitted` 及之后就不再发。
 - 收信（go-imap v2）：只读打开收件箱（`EXAMINE`）、只用 `BODY.PEEK`、不改任何邮件，按 `UIDVALIDITY` + 最大 UID 续取；先只取信头，只下载引用了我们 Message-ID 或来自名单里经纪商域名的回信。产品服务每 10 分钟查一次有在途信件的邮箱。
 
+## 上诉
+
+- 经纪商回信拒绝（`rejected`）后，本人可以让 VNAS 寄上诉信（`cloak_send_appeal`）。只在原信引用了州法、且那个州法有法定上诉时才行：remove-your-data 的包里，加州（只有自动化决策才有上诉，没建模）、犹他和通用包都没有。
+- 措辞照 remove-your-data 的 `render_appeal`（`us-state-appeal-v1` 模板）：引用原信的州法、原信的寄出日期（当作收到日期）、上诉的答复期限，有延期的州写上延期。孩子的上诉以监护人名义写。
+- 上诉信接在原信的邮件线程里（`In-Reply-To`、`References` 是原信的 Message-ID），内容和原信一样只有姓名、所在州和回信地址。账本里同一个案子回到 `submitted`，到期日按上诉的期限算，显示“已上诉，等回信”。
+- 一家只上诉一次。上诉也被拒绝时显示“上诉也被拒绝”，待办提示看回信里怎样向州检察长投诉（多数州法要求经纪商告诉消费者）。
+
 ## 设置页
 
 - 设置 → 隐形斗篷（`web/src/settings/CloakSection.tsx`），每个成员都有；设备没开斗篷时侧栏不列这一项。
@@ -114,6 +121,7 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 | `cloak_send_letters` | 每封信的收件人、发件地址和全文（一张卡最多 12 封） |
 | `cloak_record_drop` | 阶段、截图的路径、说明 |
 | `cloak_review_reply` | 那封回信的发件人、主题、摘要，以及要记成的结果 |
+| `cloak_send_appeal` | 上诉信的收件人、发件地址和全文，以及按哪条州法、多少天内答复 |
 | `cloak_withdraw_consent` | 撤回后不再发信 |
 
 只读、不问的：`cloak_status`（可见档案的状态、通道、DROP、每家经纪商）、`cloak_todo`（到期的提醒、待复核、等你做的事）、`cloak_guide`（DROP 步骤、某州的通道）、`cloak_brokers`（经纪商名单）。
@@ -128,7 +136,8 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 6. **通道表**：方案第一期写“加州、德州、康州、纽约和加拿大五份”。现在是 remove-your-data 的 20 个州加通用包；纽约没有州法，走通用自愿请求；加拿大不在包里，本期不做。
 7. **孩子**：删除信从监护人邮箱、以监护人名义发；DROP 不引导。
 8. **邮箱密码的入口**是设置 → 隐形斗篷（见“设置页”），不经过 VNAS。预设的四家服务器地址是公开的常用值，没有在真实账号上试过。
-9. **设置页对所有成员可见**（斗篷开着时），不像网页搜索那样只给管理员：档案和邮箱都是成员自己的。
+9. **上诉**：一家只上诉一次；不先问经纪商拒绝的理由，直接按州法上诉；原信的寄出日期当作对方收到的日期。
+10. **设置页对所有成员可见**（斗篷开着时），不像网页搜索那样只给管理员：档案和邮箱都是成员自己的。
 
 ## 许可与出处
 
@@ -142,7 +151,7 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 
 - 测试只用合成身份和进程内的假 SMTP、IMAP 服务器（go-smtp 的服务端、go-imap 的 `imapmemserver`），不连任何真实经纪商或查人网站。
 - 各层的测试：`internal/cloak`（通道、账本、回信判定、发信收信、确认授权、演示）、`internal/cloakapi`、`internal/assistantapi/cloak_test.go`（审批变成 `kind: cloak` 的卡片；没开斗篷时拒绝）、`internal/httpapi/cloak_test.go`（邮箱、检查、账本接口与契约；账本不带档案细节）、`ai/tests/test_anas_mcp.py`（工具原样转交参数、截图只读 `/nas/`）、`web/src/assistant/cards.test.tsx`（卡片）、`web/src/settings/CloakSection.test.tsx`（设置页）。
-- `internal/cloak/mail_test.go` 的检查邮箱：能登录、密码不对、端口不通、证书不可信，检查时一封信都不寄。
+- `internal/cloak/appeal_test.go`：上诉措辞（德州、带延期的科罗拉多、监护人、没有上诉的州），以及拒绝 → 上诉 → 再被拒绝的整条路。`mail_test.go` 的检查邮箱：能登录、密码不对、端口不通、证书不可信，检查时一封信都不寄。
 - `go test ./internal/cloak -run TestFamilyDemo -v`：一家三口，加州的 Ava 走 DROP（开始、提交、截图、到期提醒）；德州的 Ben 按德州法发信；纽约的 Cleo（16 岁，Ava 代管）按通用请求从 Ava 的邮箱发信。假经纪商回信（真回信、伪造的回信、退信、要补材料），账本逐步打印。
 
 ## 关联

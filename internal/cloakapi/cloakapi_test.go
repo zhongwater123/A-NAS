@@ -47,7 +47,7 @@ func TestConfirmedTools(t *testing.T) {
 	api := newAPI(t)
 	for tool, want := range map[string]bool{
 		"mcp__anas__cloak_send_letters": true, "mcp__anas__cloak_save_profile": true, "mcp__anas__cloak_record_drop": true,
-		"mcp__anas__cloak_review_reply": true, "mcp__anas__cloak_withdraw_consent": true,
+		"mcp__anas__cloak_review_reply": true, "mcp__anas__cloak_withdraw_consent": true, "mcp__anas__cloak_send_appeal": true,
 		"mcp__anas__cloak_status": false, "mcp__anas__submit_changes": false, "cloak_send_letters": false, "mcp__other__cloak_send_letters": false,
 	} {
 		if api.Confirmed(tool) != want {

@@ -205,12 +205,15 @@ class CloakToolTests(unittest.TestCase):
     def test_a_change_goes_on_as_the_model_wrote_it(self):
         self.assertEqual(anas.cloak_save_profile(name="Ben Sample", state="TX", former_names=[]), "done")
         anas.cloak_send_letters(profile="self", brokers=["acxiom", "nuwber"])
-        (op, first), (_, second) = self.calls
+        (op, first), (_, second) = self.calls[:2]
         self.assertEqual(op, "apply")
         self.assertEqual(first["tool"], "mcp__anas__cloak_save_profile")
         self.assertEqual(first["args"], {"name": "Ben Sample", "state": "TX"})
         self.assertEqual(first["attachment"], "")
         self.assertEqual(second["args"], {"profile": "self", "brokers": ["acxiom", "nuwber"]})
+        anas.cloak_send_appeal(profile="self", broker="acxiom")
+        self.assertEqual(self.calls[-1][1]["tool"], "mcp__anas__cloak_send_appeal")
+        self.assertEqual(self.calls[-1][1]["args"], {"profile": "self", "broker": "acxiom"})
 
     def test_a_drop_screenshot_is_read_from_the_nas_only(self):
         picture = Path(self.nas.name) / "drop.png"

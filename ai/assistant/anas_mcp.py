@@ -25,7 +25,7 @@ the number in its place, so no tool here ever holds one.
 The cloak's tools (docs/architecture/cloak.md) reach the product service's
 companion socket, which knows the member by the caller's UID. Those that only
 read answer at once; those that change something (a profile, letters to data
-brokers, a DROP record, a reply's verdict, a consent withdrawn) wait for the
+brokers or an appeal, a DROP record, a reply's verdict, a consent withdrawn) wait for the
 member's card, and the product service carries out only what the card showed.
 The assistant never goes online itself: the product service sends and reads
 the member's mail.
@@ -486,6 +486,14 @@ def cloak_review_reply(profile: str, reply: str, verdict: str, note: str = "") -
     CLOAK_NOTE + "撤回一份档案的同意：之后不再以这个人的名义寄任何信、也不再提醒；档案和账本留着。用户确认卡片后才撤回。"))
 def cloak_withdraw_consent(profile: str) -> str:
     return apply("cloak_withdraw_consent", written(profile=profile))
+
+
+@server.tool(description=(
+    CLOAK_NOTE + "经纪商拒绝了删除请求时，按原信引用的州法寄一封上诉信，接在原来那封信的邮件线程里。一家只上诉一次；"
+    "自愿请求（没有州法包的州）和没有法定上诉的州不能上诉。用户会在卡片上看到上诉信全文，确认后才寄出。"
+    "profile：档案编号或姓名（自己填 self）；broker：cloak_status 里那家经纪商的 id。"))
+def cloak_send_appeal(profile: str, broker: str) -> str:
+    return apply("cloak_send_appeal", written(profile=profile, broker=broker))
 
 
 if os.environ.get("ANAS_SPIKE_PHOTO_PIXELS"):

@@ -128,7 +128,9 @@ type Case struct {
 	Review []string `json:"review,omitempty"`
 	// DropStage is the last stage recorded for the DROP case.
 	DropStage string `json:"drop_stage,omitempty"`
-	Events    int    `json:"events"`
+	// Appealed is set once an appeal of the broker's refusal was sent.
+	Appealed bool `json:"appealed,omitempty"`
+	Events   int  `json:"events"`
 }
 
 type snapshot struct {
@@ -150,8 +152,12 @@ func (c *Case) apply(e Event) {
 	}
 	switch e.Kind {
 	case EventLetterSent:
+		// A letter opens a new round: the request, or the appeal of its refusal.
 		c.SentAt, c.MessageID, c.From, c.Pack = e.At, e.Letter.MessageID, e.Letter.From, e.Letter.Pack
-		c.Review = nil
+		c.Outcome, c.Review = "", nil
+		if e.Letter.Kind == LetterAppeal {
+			c.Appealed = true
+		}
 	case EventReply:
 		if e.Reply != nil && e.Reply.NeedsReview {
 			c.Review = append(c.Review, e.Reply.ID)

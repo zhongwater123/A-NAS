@@ -1,7 +1,8 @@
 // The law packs and the letter wording are remove-your-data's: the packs and
 // templates under lawpacks/ are copied as they are, with its LICENSE and
-// NOTICE, and selectPack and renderRequest port select_pack and
-// render_request of its scripts/ryd_laws.py (commit 81241b45, 2026-12-10).
+// NOTICE, and Select, Render and RenderAppeal port select_pack,
+// render_request and render_appeal of its scripts/ryd_laws.py (commit
+// 81241b45, 2026-12-10).
 //
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Nick Newsom (@k7cfo) — https://github.com/k7cfo/remove-your-data
@@ -81,7 +82,9 @@ type Pack struct {
 		Acknowledgement *Clock `json:"acknowledgement"`
 		OptOut          *Clock `json:"opt_out"`
 		Appeal          struct {
-			Available bool `json:"available"`
+			Available bool   `json:"available"`
+			Response  *Clock `json:"response"`
+			Extension *Clock `json:"extension"`
 		} `json:"appeal"`
 	} `json:"clocks"`
 	Templates struct {
@@ -372,6 +375,11 @@ func (p *Packs) Render(sel Selection, controller, name string, sender Sender, re
 		values["appeal_block"] = appealBlock(pack)
 		values["sender_block"] = senderBlock(sender)
 	}
+	return p.expand(id, values)
+}
+
+// expand fills template id with values and splits off its subject line.
+func (p *Packs) expand(id string, values map[string]string) (Rendered, error) {
 	template, ok := p.templates[id]
 	if !ok {
 		return Rendered{}, fmt.Errorf("letter template %s is missing", id)
@@ -394,6 +402,42 @@ func (p *Packs) Render(sel Selection, controller, name string, sender Sender, re
 		return Rendered{}, fmt.Errorf("letter template %s has no subject line", id)
 	}
 	return Rendered{Template: id, Subject: subject, Body: strings.TrimLeft(rest, "\n")}, nil
+}
+
+// RenderAppeal writes the appeal of name, sent by sender, against
+// controller's decision not to act on the request it received on receivedOn
+// (YYYY-MM-DD) under pack (render_appeal). Only a state pack with a
+// statutory appeal has one.
+func (p *Packs) RenderAppeal(pack *Pack, controller, name string, sender Sender, replyTo, receivedOn string) (Rendered, error) {
+	appeal := pack.Clocks.Appeal
+	if !appeal.Available || appeal.Response == nil || pack.Templates.Appeal == nil || pack.Law == nil {
+		return Rendered{}, fmt.Errorf("%s has no statutory appeal", pack.ID)
+	}
+	told, subject, body, verb := "me", "my consumer privacy request", "my request", "I appeal"
+	if sender.onBehalf() {
+		told, subject, body, verb = "the consumer", "the consumer's privacy request", "the consumer's request", "I appeal on the consumer's behalf"
+	}
+	r := appeal.Response
+	timing := fmt.Sprintf("As I read that law, a controller tells %s in writing what it did in response to an appeal within %d %s of receiving it",
+		told, r.Days, unit(r.DayType))
+	if e := appeal.Extension; e != nil {
+		timing += fmt.Sprintf(", and may extend that by up to %d more %s when reasonably necessary", e.Days, unit(e.DayType))
+	}
+	state := usRegions[strings.ToUpper(pack.Jurisdiction.Region)]
+	return p.expand(*pack.Templates.Appeal, map[string]string{
+		"controller": controller, "state": state, "law_name": pack.Law.Name, "citation": pack.Law.Citation,
+		"resident_line": residentLine(sender, state), "subject_request": subject, "body_request": body, "appeal_verb": verb,
+		"received_on": receivedOn, "timing_block": timing + ".\n", "sender_block": senderBlock(sender), "name": name, "reply_to": replyTo,
+	})
+}
+
+// AppealDue is when the controller's answer to an appeal sent on sent is due.
+func AppealDue(pack *Pack, sent time.Time) time.Time {
+	if pack == nil || pack.Clocks.Appeal.Response == nil {
+		return day(sent).AddDate(0, 0, fallbackResponseDays)
+	}
+	r := pack.Clocks.Appeal.Response
+	return addDays(day(sent), r.Days, r.DayType)
 }
 
 // ResponseDue is when a controller's answer is due under the pack, counted

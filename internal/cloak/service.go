@@ -301,8 +301,12 @@ func (s *Service) view(c *Case, now time.Time) CaseView {
 		v.BrokerName = b.Name
 	}
 	switch {
+	case c.Appealed && c.Outcome == "rejected":
+		v.Label = "上诉也被拒绝"
 	case c.Outcome != "" && outcomeLabels[c.Outcome] != "":
 		v.Label = outcomeLabels[c.Outcome]
+	case c.State == StateSubmitted && c.Appealed:
+		v.Label = "已上诉，等回信"
 	case c.State == StateSubmitted:
 		v.Label = "已发出，等回信"
 	default:
@@ -317,6 +321,14 @@ func (s *Service) view(c *Case, now time.Time) CaseView {
 		v.Label += fmt.Sprintf("；%d 封回信待你复核", len(c.Review))
 	}
 	return v
+}
+
+// appealable reports whether a case's refusal may be appealed under the law
+// its letter cited: once, and only where that law has an appeal.
+func (s *Service) appealable(c *Case) bool {
+	pack := s.packs.Pack(c.Pack)
+	return c.Outcome == "rejected" && !c.Appealed && c.MessageID != "" && pack != nil && pack.Clocks.Appeal.Available &&
+		pack.Clocks.Appeal.Response != nil && pack.Templates.Appeal != nil
 }
 
 // ProfileStatus is a person's cloak as it stands.
@@ -476,8 +488,12 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 				item.What = v.BrokerName + " 要你点邮件里的确认链接：在你自己的邮箱里打开它的回信点链接，然后告诉我。"
 			case c.Outcome == "needs_info":
 				item.What = v.BrokerName + " 要补材料：看它的回信，决定要不要补。"
+			case c.Outcome == "rejected" && c.Appealed:
+				item.What = v.BrokerName + " 连上诉也拒绝了：多数州法要它告诉你怎样向州检察长投诉，看它的回信。"
+			case c.Outcome == "rejected" && s.appealable(c):
+				item.What = v.BrokerName + " 拒绝了：看它给的理由。州法允许上诉，可以用 cloak_send_appeal 寄上诉信。"
 			case c.Outcome == "rejected":
-				item.What = v.BrokerName + " 拒绝了：看它给的理由，可以考虑申诉（本期还不会写申诉信）。"
+				item.What = v.BrokerName + " 拒绝了：看它给的理由。这封信是自愿请求或所在州没有法定上诉，不能按州法上诉。"
 			case c.Outcome == "bounced":
 				item.What = v.BrokerName + " 的地址退信了：要另找它收隐私请求的地址。"
 			case v.Overdue:

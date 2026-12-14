@@ -191,7 +191,15 @@ type Letter struct {
 	// Disclosed names what the letter tells the broker about the person.
 	Disclosed []string `json:"disclosed"`
 	MessageID string   `json:"message_id,omitempty"`
+	// Kind is LetterAppeal for an appeal; empty for the request itself.
+	Kind string `json:"kind,omitempty"`
+	// InReplyTo is the Message-ID of the letter an appeal answers, so that
+	// the broker's system and the replies keep to one thread.
+	InReplyTo string `json:"in_reply_to,omitempty"`
 }
+
+// LetterAppeal marks an appeal of a broker's refusal.
+const LetterAppeal = "appeal"
 
 // compose writes the letter as a message.
 func compose(letter Letter, displayName string, at time.Time, messageID string) ([]byte, error) {
@@ -201,6 +209,10 @@ func compose(letter Letter, displayName string, at time.Time, messageID string) 
 	h.SetAddressList("To", []*mail.Address{{Name: letter.BrokerName, Address: letter.To}})
 	h.SetSubject(letter.Subject)
 	h.Set("Message-Id", "<"+messageID+">")
+	if letter.InReplyTo != "" {
+		h.Set("In-Reply-To", "<"+letter.InReplyTo+">")
+		h.Set("References", "<"+letter.InReplyTo+">")
+	}
 	h.SetContentType("text/plain", map[string]string{"charset": "utf-8"})
 	var buf bytes.Buffer
 	w, err := mail.CreateSingleInlineWriter(&buf, h)
