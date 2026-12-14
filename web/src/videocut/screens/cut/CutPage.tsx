@@ -365,7 +365,7 @@ function Tracks({ mode, workId }: { mode: CutMode; workId: string }) {
       {making ? (
         // The shot track as high as once the film is made, 生成完成后出现
         // where the cards go (the prototype's .is-wait .empty-hint).
-        <ShotTrackPlaceholder workId={workId} hint={messages.shotsAfterGenerating} />
+        <ShotTrackPlaceholder making={workId} />
       ) : (
         <ShotTrack workId={workId} />
       )}

@@ -337,57 +337,6 @@
   border-top: 1px solid var(--vn-line);
 }
 
-.parts {
-  display: flex;
-  gap: var(--space-1);
-}
-
-.part {
-  flex: 1;
-  min-width: 0;
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--vn-line);
-  border-radius: var(--radius-xs);
-  background: var(--vn-raised);
-  color: inherit;
-  font: inherit;
-  text-align: left;
-}
-
-/* While the film is made: each part outlined in line 2, no fill, its
-   length after its name (PRD A.2 生成中态; the prototype's .is-wait .seg). */
-.parts[data-making="true"] .part {
-  border-color: var(--vn-line-2);
-  background: none;
-  color: var(--vn-muted);
-}
-
-.partLength {
-  margin-left: var(--space-2);
-  color: var(--vn-muted);
-}
-
-.shots {
-  display: flex;
-  width: 100%;
-  gap: var(--space-1);
-  min-height: 96px;
-  overflow-x: auto;
-}
-
-.shot {
-  flex: 0 0 72px;
-  border: 2px solid transparent;
-  border-radius: var(--radius-xs);
-  background: var(--vn-raised);
-  color: inherit;
-  font: inherit;
-}
-
-.shot[aria-pressed="true"] {
-  border-color: var(--vn-brand);
-}
-
 .content {
   height: 100%;
 }
@@ -442,9 +391,6 @@
    M6-6 leaves out at this width carries .wideOnly: the film's total length,
    the aspect label and full screen (M6-1's transport row). */
 @container venus (max-width: 1021px) {
-  .parts {
-    font-size: var(--vn-text-11);
-  }
   .prepareBody {
     grid-template-columns: minmax(0, 1fr) 320px;
   }
@@ -457,18 +403,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .shot {
-    flex-basis: 56px;
-  }
   .wideOnly {
     display: none;
-  }
-}
-
-/* Under 800 high the tracks give way first. */
-@container venus (max-height: 748px) {
-  .shots {
-    min-height: 72px;
   }
 }
 

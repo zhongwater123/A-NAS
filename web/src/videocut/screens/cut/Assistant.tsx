@@ -142,7 +142,7 @@ export function Assistant({ workId, tag = messages.chat.defaultTag }: { workId: 
         />
         <button
           type="submit"
-          className={`${venus.iconButton} ${styles.send}`}
+          className={`${venus.iconButton} ${venus.filled}`}
           title={messages.chat.send}
           aria-label={messages.chat.send}
           disabled={closed}

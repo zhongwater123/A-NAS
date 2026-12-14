@@ -89,22 +89,9 @@
   border-top: 1px solid var(--vn-line);
 }
 
-/* Both are the window's .iconButton (ui/venus.module.css): full screen a
-   ghost (.btn.icon.ghost), 播放 with a fill (.btn.icon). */
-.transport .play {
-  background: var(--vn-raised);
-  color: var(--vn-text);
-}
-
 /* While the film is made: there, greyed (the prototype's .is-wait .f-transport). */
 .transport[data-making] {
   opacity: 0.35;
-}
-
-/* Its buttons are greyed by the row alone, not twice. */
-.transport[data-making] button:disabled {
-  opacity: 1;
-  cursor: default;
 }
 
 .transport [aria-pressed="true"] {

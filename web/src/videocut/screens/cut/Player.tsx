@@ -23,7 +23,6 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
   const view = usePlayerView();
   const { toggle, retryPicture } = usePlayer(workId);
   const length = useTimeline(workId, false).data?.duration ?? 0;
-  const playLabel = view.playing ? messages.pause : messages.play;
   return (
     <section className={styles.player} aria-label={messages.player}>
       <div className={styles.stage}>
@@ -57,28 +56,14 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
         </div>
       </div>
       <audio ref={audio} preload="auto" />
-      <div className={styles.transport}>
-        <button
-          type="button"
-          className={`${venus.iconButton} ${styles.play}`}
-          aria-label={playLabel}
-          title={playLabel}
-          onClick={toggle}
-        >
-          {view.playing ? <Pause size={16} /> : <Play size={16} />}
-        </button>
-        {/* The film's length stays at every width (the prototype's transport row). */}
-        <span className={styles.time}>
-          <Timecode />
-          <span className={styles.length}>{` / ${clock(length)}`}</span>
-        </span>
-        <span className={styles.spacer} />
-        {/* The aspect is plain text: no frame on what cannot be clicked (PRD v0.2). */}
-        <span className={`${styles.aspect} ${layout.wideOnly}`}>{aspect}</span>
-        <span className={layout.wideOnly}>
-          <FullScreen target={screen} />
-        </span>
-      </div>
+      <Transport
+        playing={view.playing}
+        onToggle={toggle}
+        time={<Timecode />}
+        length={length}
+        aspect={aspect}
+        fullScreen={<FullScreen target={screen} />}
+      />
     </section>
   );
 }
@@ -96,22 +81,65 @@ export function MakingStage({ aspect, length, children }: { aspect: string; leng
   return (
     <div className={styles.player}>
       <div className={styles.stage}>{children}</div>
-      <div className={styles.transport} data-making inert>
-        <button type="button" className={`${venus.iconButton} ${styles.play}`} aria-label={messages.play} disabled>
-          <Play size={16} />
-        </button>
-        <span className={styles.time}>
-          {timecode(0)}
-          {length !== undefined && <span className={styles.length}>{` / ${clock(length)}`}</span>}
-        </span>
-        <span className={styles.spacer} />
-        <span className={`${styles.aspect} ${layout.wideOnly}`}>{aspect}</span>
-        <span className={layout.wideOnly}>
-          <button type="button" className={venus.iconButton} aria-label={messages.fullScreen} disabled>
+      <Transport
+        making
+        playing={false}
+        time={timecode(0)}
+        length={length}
+        aspect={aspect}
+        fullScreen={
+          <button type="button" className={venus.iconButton} aria-label={messages.fullScreen}>
             <Maximize size={16} />
           </button>
-        </span>
-      </div>
+        }
+      />
+    </div>
+  );
+}
+
+/**
+ * Transport is the row under the picture (M6-1): 播放 with a fill, the time
+ * and the film's length (at every width, the prototype's transport row), the
+ * aspect as plain text (no frame on what cannot be clicked, PRD v0.2) and
+ * full screen. One row for the player and MakingStage, so the stage is the
+ * same height in both; making greys it and takes it out of reach (inert).
+ */
+function Transport({
+  making = false,
+  playing,
+  onToggle,
+  time,
+  length,
+  aspect,
+  fullScreen,
+}: {
+  making?: boolean;
+  playing: boolean;
+  onToggle?: () => void;
+  time: ReactNode;
+  length?: number;
+  aspect: string;
+  fullScreen: ReactNode;
+}) {
+  const label = playing ? messages.pause : messages.play;
+  return (
+    <div className={styles.transport} data-making={making || undefined} inert={making}>
+      <button
+        type="button"
+        className={`${venus.iconButton} ${venus.filled}`}
+        aria-label={label}
+        title={label}
+        onClick={onToggle}
+      >
+        {playing ? <Pause size={16} /> : <Play size={16} />}
+      </button>
+      <span className={styles.time}>
+        {time}
+        {length !== undefined && <span className={styles.length}>{` / ${clock(length)}`}</span>}
+      </span>
+      <span className={styles.spacer} />
+      <span className={`${styles.aspect} ${layout.wideOnly}`}>{aspect}</span>
+      <span className={layout.wideOnly}>{fullScreen}</span>
     </div>
   );
 }

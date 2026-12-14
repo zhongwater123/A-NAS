@@ -82,8 +82,10 @@
   color: var(--vn-muted);
 }
 
-/* While the film is made: outlined in line 2, no fill (PRD A.2 生成中态). */
-.overview[data-making="true"] .part {
+/* While the film is made: outlined in line 2, no fill (PRD A.2 生成中态),
+   the blocks and the chips that stand for them. */
+.overview[data-making="true"] .part,
+.chips[data-making] .chip {
   background: none;
   box-shadow: inset 0 0 0 1px var(--vn-line-2);
   color: var(--vn-muted);
@@ -131,12 +133,6 @@
 
 .chip:disabled {
   cursor: default;
-}
-
-.chips[data-making] .chip {
-  background: none;
-  box-shadow: inset 0 0 0 1px var(--vn-line-2);
-  color: var(--vn-muted);
 }
 
 /* 1023 wide and less, or under 800 high (1021 and 748 here, as the skeleton

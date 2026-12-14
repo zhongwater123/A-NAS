@@ -696,12 +696,6 @@ button.candidate {
   font: inherit;
 }
 
-/* 发送 is the prototype's .btn.icon: 28 px with a fill. */
-.box .send {
-  background: var(--vn-raised);
-  color: var(--vn-text);
-}
-
 .box input::placeholder {
   color: var(--vn-muted);
 }

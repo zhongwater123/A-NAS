@@ -131,6 +131,13 @@
   height: 24px;
 }
 
+/* With a fill at rest: the prototype's .btn.icon (播放, 发送); the plain
+   .iconButton is its .btn.icon.ghost. */
+.iconButton.filled {
+  background: var(--vn-raised);
+  color: var(--vn-text);
+}
+
 .iconButton:hover:not(:disabled) {
   background: var(--vn-raised);
   color: var(--vn-text);
