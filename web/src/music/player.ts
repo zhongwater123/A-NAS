@@ -540,11 +540,22 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
 
   const clearUpcoming = useCallback(
     () =>
-      setState((value) => ({
-        ...value,
-        queue: value.queue.slice(0, value.index + 1),
-        original: value.original?.filter((id) => value.queue.slice(0, value.index + 1).includes(id)),
-      })),
+      setState((value) => {
+        const queue = value.queue.slice(0, value.index + 1);
+        let original: string[] | undefined;
+        if (value.original) {
+          // Retain occurrences, not every copy of a song that survived once.
+          const kept = new Map<string, number>();
+          for (const id of queue) kept.set(id, (kept.get(id) ?? 0) + 1);
+          original = value.original.filter((id) => {
+            const remaining = kept.get(id) ?? 0;
+            if (remaining === 0) return false;
+            kept.set(id, remaining - 1);
+            return true;
+          });
+        }
+        return { ...value, queue, original };
+      }),
     [],
   );
 
@@ -558,12 +569,18 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
           return { ...value, shuffle: true, original: value.queue, queue: [currentTrack, ...shuffled(rest)], index: 0 };
         }
         const queue = value.original ?? value.queue;
+        // Restore the current occurrence when the queue contains repeats.
+        let occurrence = 0;
+        for (let i = 0; i <= value.index && i < value.queue.length; i++) {
+          if (value.queue[i] === currentTrack) occurrence++;
+        }
+        const index = queue.findIndex((id) => id === currentTrack && --occurrence === 0);
         return {
           ...value,
           shuffle: false,
           original: undefined,
           queue,
-          index: Math.max(0, queue.indexOf(currentTrack)),
+          index: Math.max(0, index),
         };
       }),
     [],
