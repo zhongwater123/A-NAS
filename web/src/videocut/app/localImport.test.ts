@@ -846,6 +846,32 @@ describe("files added to a pending project (添加素材)", () => {
     expect(b.store.getSnapshot().entries.every((e) => e.frame)).toBe(true);
   });
 
+  it("saves every file's small image an older work lacks once its files are chosen again", async () => {
+    const files = [video("a.mov"), video("b.mov"), video("c.mov")];
+    const { id } = fake.create(
+      "older",
+      files.map((file) => ({
+        name: file.name,
+        size: file.size,
+        modifiedAt: new Date(modified).toISOString(),
+        read: true,
+        duration: 8,
+      })),
+    ).project;
+    expect(fake.project(id).files.some((file) => file.hasThumbnail)).toBe(false);
+    const { store } = tab();
+    store.rechoose(await getProject(id), files);
+    await settled(store);
+    await vi.waitFor(() => expect(fake.project(id).files.map((file) => file.hasThumbnail)).toEqual([true, true, true]));
+    // Chosen again once more, a file whose image the NAS has is not sent again.
+    requests = [];
+    const again = tab();
+    again.store.rechoose(await getProject(id), files);
+    await settled(again.store);
+    await again.store.tick();
+    expect(requests.filter((request) => request.startsWith("PUT"))).toEqual([]);
+  });
+
   it("selects again a file whose reading failed once it reads, chosen again after a reload", async () => {
     const a = tab();
     await a.store.addToPanel([video("a.mov"), video("bad.mov")]);
