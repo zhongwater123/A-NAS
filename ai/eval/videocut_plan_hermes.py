@@ -1,0 +1,319 @@
+"""Planning prompt variants played through a member's own planning instance: Hermes and the gateway's model.
+
+videocut_plan_eval.py plays a round with the Claude Code command line in place of Hermes. This plays it the way the
+product does: the conversation is the member's planning instance (a second `hermes serve` in the member's sandbox,
+with Hermes's system prompt and the videocut, memory and skill tools), reached as root's planner reaches it
+(ai/assistant/videocut-planner.py: Hermes's login, then session.create and prompt.submit on /api/ws), and the model
+is the one the gateway sends it to. Only VideoCut is a stand-in, the same one (videocut_plan_eval.Round), listening
+on VideoCut's own planning socket, which the planning instance binds when it starts.
+
+It runs as root inside a throwaway A-NAS that nobody else uses, set up as docs/development/ai-development.md
+(剪辑规划提示词评测) says: the VideoCut service, its planning socket and root's planner stopped, so that the socket is
+free and nothing claims rounds; the gateway reaching the model with a key of its own and logging whole messages
+(GATEWAY_LOG_MESSAGES=1), from which the tokens, the cost and what the model was shown are read. One round at a time,
+for a member has one planning instance. Before each round the member's Hermes home is what it was when the run began,
+so that no round learns from another; after it, the planning instance is stopped. A variant that pushes the briefs
+has the two brief tools left out of the planning instance's policy (tools.exclude) for its rounds.
+
+The rounds are kept as videocut_plan_eval keeps them, under --out/runs, and its report reads them:
+
+    python -m eval.videocut_plan_hermes run --cases <folder>/case-*.json --variants baseline pushed --repeats 3 \\
+        --out <folder>/results-hermes --account alice
+    python -m eval.videocut_plan_eval report --cases <folder>/case-*.json --out <folder>/results-hermes
+
+It costs money: every round is a planning conversation with the gateway's model, paid with the gateway's key.
+"""
+
+import argparse
+import asyncio
+import contextlib
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+from . import videocut_plan_eval as ev
+
+PLANNER = "/usr/lib/a-nas/assistant/videocut-planner.py"
+SOCKET = "/run/a-nas-videocut-assistant/assistant.sock"
+POLICY = "/usr/lib/a-nas/assistant/managed-plan/config.yaml"
+GATEWAY_LOG = "/var/log/anas-assistant-gateway/requests.jsonl"
+# What VideoCut asks of a round before it ends it (planning.go) and the planner waits (videocut-planner.py TURN).
+TURN = 60 * 60
+# DeepSeek's prices in US dollars a million tokens, https://api-docs.deepseek.com/quick_start/pricing (read
+# 2026-12-14): input found in its cache, input not found, output; half of these off peak.
+PRICES = {"deepseek-flash": (0.006, 0.3, 1.2), "deepseek-v4-pro": (0.044, 1.32, 3.96)}
+# DeepSeek's peak, in UTC, Monday to Friday: 01:00 to 04:00 and 06:00 to 10:00. Its Chinese public holidays are off
+# peak too; they are counted at the peak's price here, so the cost is never less than paid.
+PEAK_HOURS = (range(1, 4), range(6, 10))
+# The tools a pushing variant's planning instance leaves out: the program hands the briefs on itself.
+BRIEF_TOOLS = (ev.NAMES["brief"], ev.NAMES["shots-brief"])
+
+
+def load_planner(path: str):
+    """The product's planner as a module, for its login and its JSON-RPC client."""
+    spec = importlib.util.spec_from_file_location("videocut_planner", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def excluding(policy: str, tools: tuple[str, ...]) -> str:
+    """The planning instance's policy with tools left out of the videocut server (Hermes's tools.exclude). The
+    server's entry is videocut-mcp.yaml as scripts/lib/assistant-units.sh puts it under mcp_servers."""
+    lines = policy.splitlines(keepends=True)
+    start = next((n for n, line in enumerate(lines) if line.rstrip("\n") == "  videocut:"), None)
+    if start is None:
+        raise ValueError("the planning policy has no videocut server")
+    # The entry runs to the next line that is not indented under it.
+    end = next((n for n in range(start + 1, len(lines)) if lines[n].strip() and not lines[n].startswith("    ")), len(lines))
+    entry = lines[start:end]
+    at = next((n for n, line in enumerate(entry) if line.rstrip("\n") == "    tools:"), None)
+    if at is None or any(line.strip().startswith(("include:", "exclude:")) for line in entry):
+        raise ValueError("the planning policy's videocut server has no tools without a filter to leave some out of")
+    entry.insert(at + 1, f"      exclude: [{', '.join(tools)}]\n")
+    return "".join(lines[:start] + entry + lines[end:])
+
+
+@contextlib.contextmanager
+def policy_for(variant: ev.Variant, path: str):
+    """The planning instance's policy as the variant needs it while its rounds are played, then as it was."""
+    if not variant.push:
+        yield
+        return
+    original = Path(path).read_text(encoding="utf-8")
+    Path(path).write_text(excluding(original, BRIEF_TOOLS), encoding="utf-8")
+    try:
+        yield
+    finally:
+        Path(path).write_text(original, encoding="utf-8")
+
+
+def peak(t: float) -> bool:
+    at = datetime.fromtimestamp(t, UTC)
+    return at.weekday() < 5 and any(at.hour in hours for hours in PEAK_HOURS)
+
+
+def cost(model: str, usage: dict, t: float) -> float | None:
+    """What one request cost, from DeepSeek's usage: the input found in its cache and not, and the output."""
+    if model not in PRICES or not usage:
+        return None
+    hit, miss, out = PRICES[model]
+    if not peak(t):
+        hit, miss, out = hit / 2, miss / 2, out / 2
+    found = usage.get("prompt_cache_hit_tokens") or 0
+    missed = usage.get("prompt_cache_miss_tokens")
+    if missed is None:
+        missed = (usage.get("prompt_tokens") or 0) - found
+    return (found * hit + missed * miss + (usage.get("completion_tokens") or 0) * out) / 1e6
+
+
+def requests(log: Path, account: str, began: float, ended: float) -> list[dict]:
+    """The gateway's records of the member's requests to the model between began and ended."""
+    found = []
+    with contextlib.suppress(FileNotFoundError), log.open(encoding="utf-8") as lines:
+        for line in lines:
+            with contextlib.suppress(ValueError):
+                record = json.loads(line)
+                if (record.get("account") == account and record.get("path") == "/v1/chat/completions"
+                        and began <= (record.get("t") or 0) <= ended):
+                    found.append(record)
+    return found
+
+
+def text_of(content: object) -> str:
+    """A chat message's content as one string: as it is, or its text parts joined."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return ""
+
+
+def shown(messages: list, tools: tuple[str, ...]) -> list[int]:
+    """The length of each result of the tools named, as the model was shown it, in the conversation's order: the
+    chat messages of role tool, paired with the assistant's calls by their ids. A tool is named as the model's list
+    names it, or by its own name at the end of that."""
+    names = {}
+    for message in messages:
+        for called in (message.get("tool_calls") or []) if isinstance(message, dict) else []:
+            names[called.get("id")] = (called.get("function") or {}).get("name", "")
+    return [len(text_of(message.get("content"))) for message in messages
+            if isinstance(message, dict) and message.get("role") == "tool"
+            and any(names.get(message.get("tool_call_id"), "").endswith(tool) for tool in tools)]
+
+
+def cut(round_: ev.Round, messages: list) -> bool:
+    """Whether a brief reached the model shorter or other than the stand-in's imitation of Hermes says it would:
+    each call of a brief tool paired, in order, with what the model was shown for it."""
+    briefs = ("brief", "shots-brief")
+    sent = [call.get("chars") for call in round_.calls if call["tool"] in briefs]
+    seen = shown(messages, tuple(ev.NAMES[tool] for tool in briefs))
+    return any(chars is not None and (n >= len(seen) or seen[n] != chars) for n, chars in enumerate(sent))
+
+
+async def turn(hermes, session: str, limit: float) -> tuple[str, str, str]:
+    """(result, what went wrong, the model's last words) of a prompt's turn: until its message.complete, the
+    connection closing, or limit seconds, as the planner waits for it."""
+    deadline = time.monotonic() + limit
+    while True:
+        try:
+            frame = await hermes.event(max(0.0, deadline - time.monotonic()))
+        except TimeoutError:
+            with contextlib.suppress(Exception):
+                await hermes.call("session.interrupt", {"session_id": session})
+            return "timeout", f"the conversation had not ended after {limit:.0f} s", ""
+        kind, payload = frame.get("type"), frame.get("payload") or {}
+        if kind == "closed":
+            return "interrupted", payload.get("reason", "the connection closed"), ""
+        if frame.get("session_id") not in (None, session) or kind != "message.complete":
+            continue
+        status, words = payload.get("status") or "complete", str(payload.get("text") or "")
+        if status == "complete":
+            return "complete", "", words
+        said = payload.get("error") or payload.get("failure_reason") or words
+        return "error", f"{status}: {said}"[:500], words
+
+
+async def converse(planner, round_: ev.Round, folder: Path, account: str, limit: float) -> tuple[str, int, str]:
+    """The round's conversation with the member's planning instance: (what went wrong, messages said, the model's
+    last words). A variant's second message goes into the same conversation once the first turn ended well."""
+    token = await asyncio.to_thread(planner.login, account)
+    hermes = await planner.connect(account, token)
+    said, words = 1, ""
+    try:
+        await hermes.start()
+        await hermes.call("client.capabilities", {"server_requests": True})
+        created = await hermes.call("session.create", {"cols": 100})
+        session = created.get("session_id")
+        if not isinstance(session, str):
+            return f"session.create answered {json.dumps(created, ensure_ascii=False)[:200]}", said, words
+        await hermes.call("session.title", {"session_id": session, "title": f"剪辑规划评测 · {folder.name} · {time.time():.0f}"})
+        deadline = time.monotonic() + limit
+        await hermes.call("prompt.submit", {"session_id": session, "text": round_.prompt()})
+        result, wrong, words = await turn(hermes, session, deadline - time.monotonic())
+        if result != "complete":
+            return wrong, said, words
+        with round_.lock:
+            second = round_.second()
+            if second is not None:
+                round_.message = said = 2
+        if second is None:
+            return "", said, words
+        (folder / "second.txt").write_text(second, encoding="utf-8")
+        await hermes.call("prompt.submit", {"session_id": session, "text": second})
+        result, wrong, words = await turn(hermes, session, deadline - time.monotonic())
+        return wrong if result != "complete" else "", said, words
+    finally:
+        await hermes.close()
+
+
+def reset(home: Path, kept: Path):
+    """The member's Hermes home as it was when the run began. The planning instance is stopped first, so that
+    nothing writes to it meanwhile."""
+    for item in home.iterdir():
+        subprocess.run(["/usr/bin/rm", "-rf", "--", str(item)], check=True)
+    subprocess.run(["/usr/bin/cp", "-a", f"{kept}/.", str(home)], check=True)
+
+
+def stop(account: str):
+    subprocess.run(["/usr/bin/systemctl", "stop", f"anas-assistant-plan@{account}.service"], check=False)
+
+
+def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str, model: str, socket: str,
+         log: Path, home: Path, kept: Path, limit: float) -> dict:
+    """One round through the planning instance. Keeps the messages (prompt.txt, second.txt), the gateway's records of
+    the round's requests (requests.jsonl), the answers and the record (run.json) in folder."""
+    round_ = ev.Round(case, variant)
+    folder.mkdir(parents=True, exist_ok=True)
+    prompt = round_.prompt()
+    (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
+    stop(account)
+    reset(home, kept)
+    began, clock = time.time(), time.perf_counter()
+    try:
+        with ev.serving(round_, socket):
+            error, said, words = asyncio.run(converse(planner, round_, folder, account, limit))
+    except Exception as broken:  # noqa: BLE001 - kept as the round's error with what the round has
+        error, said, words = f"{type(broken).__name__}: {broken}", round_.message, ""
+    finally:
+        stop(account)
+    seconds = round(time.perf_counter() - clock, 1)
+    # The gateway writes a request's record once its answer has gone back, before Hermes reads the answer.
+    found = requests(log, account, began, time.time())
+    (folder / "requests.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in found), encoding="utf-8")
+    usage = [r.get("usage") or {} for r in found]
+    prices = [cost(model, r.get("usage") or {}, r["t"]) for r in found]
+    longest = max((r.get("messages") for r in found if isinstance(r.get("messages"), list)), key=len, default=[])
+    if not error and not found:
+        error = f"the gateway's log has no request of {account}'s in this round"
+    record = {
+        "case": case["name"], "variant": variant.name, "model": model, "effort": "hermes", "budget": None,
+        "fingerprint": ev.fingerprint(case, variant, model, "hermes"), "cli": "hermes", "promptChars": len(prompt),
+        "rulesChars": sum(len(text) for text in round_.rules.values()), "messages": said, **ev.measure(case, round_),
+        "silent": words.strip() == ev.SILENT,
+        "usd": round(sum(prices), 4) if found and None not in prices else None,
+        "input": sum(u.get("prompt_tokens") or 0 for u in usage), "output": sum(u.get("completion_tokens") or 0 for u in usage),
+        "turns": len(found), "seconds": seconds,
+        "error": error or ("a brief was cut before the model read it" if longest and cut(round_, longest) else ""),
+        "calls": round_.calls, "film": ev.film(case, round_)}
+    (folder / "answers.json").write_text(json.dumps(round_.answers, ensure_ascii=False, indent=1), encoding="utf-8")
+    (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+    return record
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
+    parser.add_argument("what", choices=("run",))
+    parser.add_argument("--cases", nargs="+", required=True, type=Path, help="case files")
+    parser.add_argument("--variants", nargs="+", default=["baseline"], choices=[name for name, v in ev.VARIANTS.items() if not v.staged])
+    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--out", type=Path, required=True, help="where the rounds are kept: a folder outside the repository")
+    parser.add_argument("--account", required=True, help="the member whose planning instance plays the rounds")
+    parser.add_argument("--model", default="deepseek-flash", choices=list(PRICES), help="the gateway's model, as its policy names it")
+    parser.add_argument("--planner", default=PLANNER)
+    parser.add_argument("--socket", default=SOCKET, help="VideoCut's planning socket, which the planning instance binds")
+    parser.add_argument("--policy", default=POLICY, help="the planning instance's managed policy")
+    parser.add_argument("--gateway-log", type=Path, default=Path(GATEWAY_LOG))
+    parser.add_argument("--timeout", type=float, default=TURN, help="seconds one round may take")
+    parser.add_argument("--retry-errors", action="store_true", help="play again the rounds kept with an error")
+    args = parser.parse_args(argv)
+    if os.geteuid() != 0:
+        parser.error("run as root inside the throwaway A-NAS: it logs in as root's planner and stops units")
+    cases = [ev.load_case(path) for path in args.cases]
+    home = Path(f"/srv/a-nas/data/assistant/{args.account}/hermes")
+    kept = args.out / "hermes-home"
+    if not home.is_dir():
+        parser.error(f"{home} is not there: is {args.account} a member with VNAS?")
+    planner = load_planner(args.planner)
+    stop(args.account)
+    if not kept.exists():
+        # The home every round begins with: the member's when the first run began.
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["/usr/bin/cp", "-a", str(home), str(kept)], check=True)
+    for name in args.variants:
+        variant = ev.VARIANTS[name]
+        with policy_for(variant, args.policy):
+            for case in cases:
+                for n in range(1, args.repeats + 1):
+                    folder = args.out / "runs" / f"{case['name']}-{name}-{n}"
+                    if (folder / "run.json").exists():
+                        old = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+                        if old.get("fingerprint") != ev.fingerprint(case, variant, args.model, "hermes"):
+                            parser.error(f"{folder} was played under other conditions: give another --out")
+                        if not (args.retry_errors and old.get("error")):
+                            continue
+                    record = play(planner, case, variant, folder, account=args.account, model=args.model,
+                                  socket=args.socket, log=args.gateway_log, home=home, kept=kept, limit=args.timeout)
+                    print(f"{folder.name}: completed={record['completed']} usd={record['usd']} turns={record['turns']} "
+                          f"seconds={record['seconds']} {record['error']}", file=sys.stderr, flush=True)
+    reset(home, kept)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -361,21 +361,32 @@ class Sockets(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 @contextlib.contextmanager
-def serving(round_: Round):
-    """The stand-in on a Unix socket of its own, as the planning instance finds VideoCut's: yields the path."""
-    folder = tempfile.mkdtemp(prefix="vc-eval-")
-    path = os.path.join(folder, "videocut.sock")
+def serving(round_: Round, path: str | None = None):
+    """The stand-in on a Unix socket, as the planning instance finds VideoCut's: yields the path. Without path, on a
+    socket of its own; with one, on that path (VideoCut's own, open to every UID as its socket unit makes it)."""
+    folder = None if path else tempfile.mkdtemp(prefix="vc-eval-")
+    path = path or os.path.join(folder, "videocut.sock")
     if len(path.encode()) > 100:
-        shutil.rmtree(folder, ignore_errors=True)
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
         raise OSError(f"{path} is too long for a Unix socket: set TMPDIR to a shorter folder")
+    if not folder:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
     server = Sockets(path, handler(round_))
+    if not folder:
+        os.chmod(path, 0o666)  # noqa: S103 - as VideoCut's socket unit opens its own to every UID
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield path
     finally:
         server.shutdown()
         server.server_close()
-        shutil.rmtree(folder, ignore_errors=True)
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
 
 
 def film(case: dict, round_: Round) -> list[dict]:

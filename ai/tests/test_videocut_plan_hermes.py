@@ -1,0 +1,230 @@
+"""Planning prompt variants played through a member's planning instance (ai/eval/videocut_plan_hermes.py).
+
+The planning instance is a scripted stand-in for Hermes's JSON-RPC: for each message it makes the calls a turn lists
+on the evaluation's VideoCut stand-in, over its socket, and writes the gateway's record of the model's request with
+the conversation so far, as the gateway logs it with GATEWAY_LOG_MESSAGES=1. Stopping the planning instance and
+resetting the member's Hermes home, which need root, are left out.
+"""
+
+import asyncio
+import http.client
+import importlib.util
+import json
+import socket
+import tempfile
+import time
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest import mock
+
+from tests.test_videocut_plan_eval import outline, shots, tiny_case
+
+DEPENDENCIES = all(importlib.util.find_spec(name) for name in ("numpy", "jsonschema"))
+ROUTES = {"brief": "/v1/tools/brief", "outline": "/v1/tools/outline", "shots-brief": "/v1/tools/shots-brief",
+          "shots": "/v1/tools/shots"}
+
+
+class Unix(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost")
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect(self.path)
+
+
+class Instance:
+    """In place of the planning instance and its model: turns lists, for each message, the calls (tool and answer) the
+    model makes; show cuts what the model is shown of a brief."""
+
+    def __init__(self, socket_path, log, turns, show=None):
+        from eval import videocut_plan_eval as ev, videocut_plan_server as server
+
+        self.ev, self.server = ev, server
+        self.socket, self.log, self.turns = socket_path, log, list(turns)
+        self.show = show or (lambda text: text)
+        self.events = asyncio.Queue()
+        self.sent, self.messages, self.asked, self.names = [], [{"role": "system", "content": "Hermes"}], None, None
+        self.closed = False
+
+    async def start(self):
+        pass
+
+    async def close(self):
+        self.closed = True
+
+    async def event(self, timeout):
+        return await asyncio.wait_for(self.events.get(), timeout)
+
+    async def call(self, method, params=None):
+        self.sent.append((method, params or {}))
+        if method == "session.create":
+            return {"session_id": "s1", "stored_session_id": "20261214_120000_abcdef"}
+        if method == "prompt.submit":
+            self.say(params["text"])
+        return {}
+
+    def ask(self, tool, body):
+        conn = Unix(self.socket)
+        conn.request("POST", ROUTES[tool], json.dumps(body), {"Content-Type": "application/json"})
+        return json.loads(conn.getresponse().read())
+
+    def say(self, text):
+        if self.names is None:
+            self.names = {"jobId": text.split("任务编号 ")[1].split("，")[0], "attemptToken": text.split("token 是 ")[1].split("（")[0]}
+        self.messages.append({"role": "user", "content": text})
+        for n, (tool, *answer) in enumerate(self.turns.pop(0) if self.turns else []):
+            if tool == "shots" and not answer:
+                answer = [shots(self.asked)]
+            said = self.ask(tool, {**self.names, **({"answer": answer[0]} if answer else {})})
+            if tool.endswith("brief"):
+                self.asked = said
+            name = self.ev.NAMES[tool]
+            whole = self.server.shown(name, json.dumps(said, ensure_ascii=False), said)
+            called = f"call_{len(self.messages)}_{n}"
+            self.messages += [{"role": "assistant", "content": "", "tool_calls": [{"id": called, "type": "function",
+                                                                                    "function": {"name": self.server.PREFIX + name}}]},
+                              {"role": "tool", "tool_call_id": called, "content": self.show(whole) if tool.endswith("brief") else whole}]
+        with self.log.open("a", encoding="utf-8") as out:
+            out.write(json.dumps({"t": time.time(), "account": "alice", "method": "POST", "path": "/v1/chat/completions",
+                                  "status": 200, "model": "deepseek-flash", "messages": list(self.messages),
+                                  "usage": {"prompt_tokens": 1000, "prompt_cache_hit_tokens": 800, "prompt_cache_miss_tokens": 200,
+                                            "completion_tokens": 50}}, ensure_ascii=False) + "\n")
+        self.messages.append({"role": "assistant", "content": "[SILENT]"})
+        self.events.put_nowait({"type": "message.complete", "session_id": "s1", "payload": {"text": "[SILENT]", "status": "complete"}})
+
+
+@unittest.skipUnless(DEPENDENCIES, "the stand-in needs NumPy and jsonschema")
+class PlanHermesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from eval import videocut_plan_eval as ev, videocut_plan_hermes as hermes
+
+        cls.ev, cls.hermes = ev, hermes
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="vch-", dir="/tmp")
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.log = self.folder / "requests.jsonl"
+        self.stopped = []
+        for name, stand_in in (("stop", self.stopped.append), ("reset", lambda home, kept: None)):
+            patcher = mock.patch.object(self.hermes, name, stand_in)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def play(self, variant, turns, name="round", show=None):
+        socket_path = str(self.folder / "videocut.sock")
+        instances = []
+
+        class Planner:
+            @staticmethod
+            def login(account):
+                return f"token-of-{account}"
+
+            @staticmethod
+            async def connect(account, token):
+                instances.append(Instance(socket_path, self.log, turns, show=show))
+                return instances[-1]
+
+        record = self.hermes.play(Planner, tiny_case(), self.ev.VARIANTS[variant], self.folder / name, account="alice",
+                                  model="deepseek-flash", socket=socket_path, log=self.log, home=self.folder,
+                                  kept=self.folder, limit=60)
+        return record, instances[0]
+
+    def test_a_round_goes_to_the_planning_instance_as_the_planner_hands_it(self):
+        picked = outline([["a-1"], ["b-1"], ["c-1"]])
+        record, instance = self.play("two-messages", [[["brief"], ["outline", picked]], [["shots-brief"], ["shots"]]])
+        folder = self.folder / "round"
+        submitted = [params["text"] for method, params in instance.sent if method == "prompt.submit"]
+        self.assertEqual(submitted, [(folder / "prompt.txt").read_text(encoding="utf-8"), (folder / "second.txt").read_text(encoding="utf-8")])
+        self.assertEqual([method for method, _ in instance.sent],
+                         ["client.capabilities", "session.create", "session.title", "prompt.submit", "prompt.submit"])
+        self.assertTrue(instance.closed)
+        # The planning instance is stopped before the round and after it.
+        self.assertEqual(self.stopped, ["alice", "alice"])
+        self.assertEqual({key: record[key] for key in ("completed", "messages", "shotsEarly", "turns", "input", "output", "silent", "error")},
+                         {"completed": True, "messages": 2, "shotsEarly": 0, "turns": 2, "input": 2000, "output": 100,
+                          "silent": True, "error": ""})
+        self.assertEqual(len((folder / "requests.jsonl").read_text(encoding="utf-8").splitlines()), 2)
+        self.assertGreater(record["usd"], 0)
+        # The report reads it as it reads a round of the command line.
+        runs = self.folder / "out" / "runs"
+        runs.mkdir(parents=True)
+        folder.rename(runs / "tiny-two-messages-1")
+        self.assertEqual(self.ev.kept(self.folder / "out", [tiny_case()])[0]["completed"], True)
+
+    def test_a_brief_shown_otherwise_than_the_stand_in_says_is_not_counted(self):
+        record, _ = self.play("baseline", [[["brief"]]], show=lambda text: text[:100])
+        self.assertEqual(record["error"], "a brief was cut before the model read it")
+
+    def test_a_round_the_gateway_has_no_request_of_is_an_error(self):
+        with mock.patch.object(self.hermes, "requests", lambda *args: []):
+            record, _ = self.play("baseline", [[["brief"]]])
+        self.assertIn("the gateway's log has no request", record["error"])
+        self.assertIsNone(record["usd"])
+
+    def test_a_turn_that_does_not_end_is_cut_off(self):
+        _record, instance = self.play("baseline", [[["brief"]]], name="first")
+
+        async def silent(hermes):
+            return await self.hermes.turn(hermes, "s1", 0.1)
+
+        self.assertEqual(asyncio.run(silent(instance))[0], "timeout")
+        self.assertIn(("session.interrupt", {"session_id": "s1"}), instance.sent)
+
+    def test_a_pushing_variant_leaves_the_brief_tools_out_of_the_planning_policy(self):
+        assistant = Path(self.hermes.__file__).resolve().parents[1] / "assistant"
+        policy = (assistant / "managed-config.yaml").read_text(encoding="utf-8").replace(
+            "mcp_servers:\n", "mcp_servers:\n" + (assistant / "videocut-mcp.yaml").read_text(encoding="utf-8"), 1)
+        path = self.folder / "config.yaml"
+        path.write_text(policy, encoding="utf-8")
+        with self.hermes.policy_for(self.ev.VARIANTS["pushed"], str(path)):
+            changed = path.read_text(encoding="utf-8")
+        self.assertEqual(path.read_text(encoding="utf-8"), policy)
+        added = [line for line in changed.splitlines() if line not in policy.splitlines()]
+        self.assertEqual(added, ["      exclude: [videocut_brief, videocut_shots_brief]"])
+        # Under the videocut server's tools, not another server's.
+        lines = changed.splitlines()
+        at = lines.index(added[0])
+        self.assertEqual(lines[at - 1], "    tools:")
+        self.assertEqual(lines[max(n for n in range(at) if lines[n] == "  videocut:")], "  videocut:")
+        self.assertFalse(any(lines[n].startswith("  ") and not lines[n].startswith("   ") and lines[n] != "  videocut:"
+                             and not lines[n].lstrip().startswith("#")
+                             for n in range(max(n for n in range(at) if lines[n] == "  videocut:") + 1, at)))
+        with self.hermes.policy_for(self.ev.VARIANTS["two-messages"], str(path)):
+            self.assertEqual(path.read_text(encoding="utf-8"), policy)
+        with self.assertRaises(ValueError):
+            self.hermes.excluding(changed, self.hermes.BRIEF_TOOLS)
+        with self.assertRaises(ValueError):
+            self.hermes.excluding("mcp_servers:\n  anas:\n    tools:\n", self.hermes.BRIEF_TOOLS)
+
+    def test_a_request_costs_deepseeks_price_at_its_time(self):
+        usage = {"prompt_tokens": 1_000_000, "prompt_cache_hit_tokens": 600_000, "prompt_cache_miss_tokens": 400_000,
+                 "completion_tokens": 100_000}
+        monday_peak = datetime(2026, 12, 14, 2, tzinfo=UTC).timestamp()
+        monday_off = datetime(2026, 12, 14, 12, tzinfo=UTC).timestamp()
+        saturday = datetime(2026, 12, 19, 2, tzinfo=UTC).timestamp()
+        peak = 0.6 * 0.006 + 0.4 * 0.3 + 0.1 * 1.2
+        self.assertAlmostEqual(self.hermes.cost("deepseek-flash", usage, monday_peak), peak)
+        self.assertAlmostEqual(self.hermes.cost("deepseek-flash", usage, monday_off), peak / 2)
+        self.assertAlmostEqual(self.hermes.cost("deepseek-flash", usage, saturday), peak / 2)
+        # Without the split, what was not found in the cache is the rest of the input.
+        self.assertAlmostEqual(self.hermes.cost("deepseek-flash", {"prompt_tokens": 1_000_000, "prompt_cache_hit_tokens": 600_000,
+                                                                   "completion_tokens": 100_000}, monday_peak), peak)
+        self.assertIsNone(self.hermes.cost("another-model", usage, monday_peak))
+
+    def test_the_rounds_requests_are_the_members_in_its_time(self):
+        lines = [{"t": 10, "account": "alice", "path": "/v1/chat/completions"},
+                 {"t": 11, "account": "bob", "path": "/v1/chat/completions"},
+                 {"t": 12, "account": "alice", "path": "/v1/models"},
+                 {"t": 30, "account": "alice", "path": "/v1/chat/completions"}]
+        self.log.write_text("".join(json.dumps(line) + "\n" for line in lines) + "not json\n", encoding="utf-8")
+        self.assertEqual([r["t"] for r in self.hermes.requests(self.log, "alice", 5, 20)], [10])
+        self.assertEqual(self.hermes.requests(self.folder / "none.jsonl", "alice", 0, 99), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
