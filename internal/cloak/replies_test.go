@@ -114,3 +114,34 @@ func TestAligned(t *testing.T) {
 		}
 	}
 }
+
+// A broker's answer may attach a PDF, and a provider's bounce attaches its
+// report and the returned letter: the reader reads the text, skips the PDF,
+// and still finds the letter's Message-ID in the bounce.
+func TestReplyWithAttachments(t *testing.T) {
+	answer := mime("From: Acxiom Privacy <askprivacy@acxiom.com>", "Subject: Re: Consumer privacy request",
+		"In-Reply-To: <"+ourLetter+">", `Content-Type: multipart/mixed; boundary="b1"`, "",
+		"--b1", "Content-Type: text/plain; charset=utf-8", "", "Your personal information has been deleted. Our answer is attached.",
+		"--b1", "Content-Type: application/pdf", `Content-Disposition: attachment; filename="answer.pdf"`, "Content-Transfer-Encoding: base64", "",
+		"JVBERi0xLjQKJSBzYW1wbGUK", "--b1--")
+	p := parse(t, answer)
+	if kind := classify(p); kind != ReplyDeleted || strings.Contains(p.text, "PDF") {
+		t.Fatalf("answer with a PDF: %s, text %q", kind, p.text)
+	}
+	bounce := mime("From: Mail Delivery Subsystem <mailer-daemon@mail.test>", "Subject: Undelivered Mail Returned to Sender",
+		`Content-Type: multipart/report; report-type=delivery-status; boundary="b2"`, "",
+		"--b2", "Content-Type: text/plain", "", "Your message could not be delivered.",
+		"--b2", "Content-Type: message/delivery-status", "", "Reporting-MTA: dns; mail.test", "",
+		"Final-Recipient: rfc822; support@nuwber.com", "Action: failed", "Status: 5.1.1",
+		"--b2", "Content-Type: message/rfc822", "", "Message-ID: <"+ourLetter+">", "Subject: Consumer privacy request", "", "To Nuwber Inc",
+		"--b2--")
+	p = parse(t, bounce)
+	if ok, why := verify(p, map[string]bool{ourLetter: true}, "mx.mail.test"); !ok || classify(p) != ReplyBounced {
+		t.Fatalf("bounce with the letter attached: verified %v (%s), %s", ok, why, classify(p))
+	}
+}
+
+// mime joins a raw MIME message's lines.
+func mime(lines ...string) []byte {
+	return []byte("MIME-Version: 1.0\r\n" + strings.Join(lines, "\r\n") + "\r\n")
+}

@@ -90,14 +90,29 @@ func parseReply(raw []byte) (parsedReply, error) {
 		if err != nil {
 			break
 		}
+		// A part sent as an attachment, such as a PDF, comes with an
+		// AttachmentHeader, and so do a bounce's report and returned letter;
+		// of the attachments only those are read.
+		var contentType string
+		attachment := false
+		switch h := part.Header.(type) {
+		case *mail.InlineHeader:
+			contentType, _, _ = h.ContentType()
+		case *mail.AttachmentHeader:
+			contentType, _, _ = h.ContentType()
+			attachment = true
+		}
+		bounced := contentType == "message/rfc822" || contentType == "text/rfc822-headers" || contentType == "message/delivery-status"
+		if attachment && !bounced {
+			continue
+		}
 		content, _ := io.ReadAll(io.LimitReader(part.Body, 1<<20))
-		contentType, _, _ := part.Header.(*mail.InlineHeader).ContentType()
 		switch {
 		case contentType == "text/plain" && plain == "":
 			plain = string(content)
 		case contentType == "text/html" && rich == "":
 			rich = htmlText(content)
-		case contentType == "message/rfc822" || contentType == "text/rfc822-headers" || contentType == "message/delivery-status":
+		case bounced:
 			// A bounce quotes our letter's headers: they name its Message-ID.
 			plain += "\n" + string(content)
 		}
