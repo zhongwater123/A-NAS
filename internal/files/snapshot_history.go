@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"path"
 	"strings"
 	"time"
@@ -81,8 +80,19 @@ const liveMatch = "LEFT JOIN entries l ON l.space_id = ? AND l.relative_path = e
 // annotateChanges compares a folder level of a snapshot with the space and
 // marks folders that hold changes below them. The caller reconciled the space.
 func (s *Service) annotateChanges(ctx context.Context, snapshot Snapshot, parentID string) ([]SnapshotEntry, error) {
+	// Only a directory whose live counterpart is also a directory can
+	// have an "inside" change. The exclusive bounds are descendantRange(e.backend_key).
 	rows, err := s.store.db.QueryContext(ctx, `
-SELECT e.id, e.snapshot_id, e.parent_id, e.name, e.kind, e.size_bytes, e.modified_at, e.backend_key, l.kind, l.size_bytes, l.modified_at
+SELECT e.id, e.snapshot_id, e.parent_id, e.name, e.kind, e.size_bytes, e.modified_at, l.kind, l.size_bytes, l.modified_at,
+    CASE WHEN e.kind = 'directory' AND l.kind = 'directory' THEN EXISTS (
+        SELECT 1
+        FROM snapshot_entries child
+        LEFT JOIN entries live ON live.space_id = l.space_id AND live.relative_path = child.backend_key AND live.trashed = 0
+        WHERE child.snapshot_id = e.snapshot_id
+            AND child.backend_key > e.backend_key || '/' AND child.backend_key < e.backend_key || '0'
+            AND (live.id IS NULL OR live.kind <> child.kind OR (child.kind = 'file'
+                AND (live.size_bytes <> child.size_bytes OR (child.modified_at <> '' AND live.modified_at <> child.modified_at))))
+    ) ELSE 0 END
 FROM snapshot_entries e `+liveMatch+`
 WHERE e.snapshot_id = ? AND e.parent_id = ? ORDER BY e.kind, e.name COLLATE NOCASE`, snapshot.SpaceID, snapshot.ID, parentID)
 	if err != nil {
@@ -90,44 +100,24 @@ WHERE e.snapshot_id = ? AND e.parent_id = ? ORDER BY e.kind, e.name COLLATE NOCA
 	}
 	defer rows.Close()
 	var entries []SnapshotEntry
-	var folders []int
-	var keys []string
 	for rows.Next() {
 		var entry SnapshotEntry
-		var modifiedAt, key string
+		var modifiedAt string
 		var liveKind, liveModified sql.NullString
 		var liveSize sql.NullInt64
-		if err := rows.Scan(&entry.ID, &entry.SnapshotID, &entry.ParentID, &entry.Name, &entry.Kind, &entry.SizeBytes, &modifiedAt, &key,
-			&liveKind, &liveSize, &liveModified); err != nil {
+		var changedInside bool
+		if err := rows.Scan(&entry.ID, &entry.SnapshotID, &entry.ParentID, &entry.Name, &entry.Kind, &entry.SizeBytes, &modifiedAt,
+			&liveKind, &liveSize, &liveModified, &changedInside); err != nil {
 			return nil, err
 		}
 		entry.ModifiedAt = parseOptionalTime(modifiedAt)
 		entry.Change = changeOf(entry, modifiedAt, liveKind, liveSize, liveModified)
-		if entry.Kind == EntryKindDirectory && entry.Change == "" {
-			folders = append(folders, len(entries))
-			keys = append(keys, key)
+		if changedInside {
+			entry.Change = ChangeInside
 		}
 		entries = append(entries, entry)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	_ = rows.Close()
-	for index, position := range folders {
-		low, high := descendantRange(keys[index])
-		var changed bool
-		if err := s.store.db.QueryRowContext(ctx, `
-SELECT EXISTS (SELECT 1 FROM snapshot_entries e `+liveMatch+`
-WHERE e.snapshot_id = ? AND e.backend_key > ? AND e.backend_key < ?
-    AND (l.id IS NULL OR l.kind <> e.kind OR (e.kind = 'file' AND (l.size_bytes <> e.size_bytes OR (e.modified_at <> '' AND l.modified_at <> e.modified_at)))))`,
-			snapshot.SpaceID, snapshot.ID, low, high).Scan(&changed); err != nil {
-			return nil, err
-		}
-		if changed {
-			entries[position].Change = ChangeInside
-		}
-	}
-	return entries, nil
+	return entries, rows.Err()
 }
 
 // EntryVersions lists the versions of a file or folder that the snapshots of
@@ -296,13 +286,18 @@ func scanVersionRow(rows *sql.Rows) (versionRow, error) {
 		&row.version.SnapshotID, &row.version.SnapshotName, &row.version.Origin, &createdAt); err != nil {
 		return versionRow{}, err
 	}
-	row.version.ModifiedAt = parseOptionalTime(row.modifiedAt)
 	row.version.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
 	return row, nil
 }
 
 // versionGroups merges the snapshots holding the same version of a path.
-type versionGroups map[string]int
+type versionGroups map[versionGroupKey]int
+
+type versionGroupKey struct {
+	path, modifiedAt, snapshotID string
+	size                         int64
+	directory                    bool
+}
 
 func newVersionGroups() versionGroups { return versionGroups{} }
 
@@ -310,7 +305,16 @@ func newVersionGroups() versionGroups { return versionGroups{} }
 // first, so the first row of a version names its newest snapshot and the
 // last one its oldest.
 func (g versionGroups) add(match *SnapshotMatch, row versionRow) {
-	key := row.path + "\x00" + snapshotVersionKey(row.kind, row.version, row.modifiedAt)
+	key := versionGroupKey{path: row.path}
+	switch {
+	case row.kind == EntryKindDirectory:
+		key.directory = true
+	case row.modifiedAt == "":
+		// Historical files without modification time are distinct in each snapshot.
+		key.snapshotID = row.version.SnapshotID
+	default:
+		key.size, key.modifiedAt = row.version.SizeBytes, row.modifiedAt
+	}
 	if index, ok := g[key]; ok {
 		match.Versions[index].Snapshots++
 		match.Versions[index].OldestAt = row.version.CreatedAt
@@ -318,22 +322,9 @@ func (g versionGroups) add(match *SnapshotMatch, row versionRow) {
 	}
 	g[key] = len(match.Versions)
 	version := row.version
+	version.ModifiedAt = parseOptionalTime(row.modifiedAt)
 	version.Snapshots, version.OldestAt = 1, version.CreatedAt
 	match.Versions = append(match.Versions, version)
-}
-
-// snapshotVersionKey groups the snapshots holding the same version of a path:
-// a folder is one version, a file is its size and modification time. Files
-// recorded without a modification time are not grouped.
-func snapshotVersionKey(kind EntryKind, version SnapshotVersion, modifiedAt string) string {
-	switch {
-	case kind == EntryKindDirectory:
-		return "directory"
-	case modifiedAt == "":
-		return "snapshot:" + version.SnapshotID
-	default:
-		return fmt.Sprintf("%d|%s", version.SizeBytes, modifiedAt)
-	}
 }
 
 func formatOptionalTime(value time.Time) string {
