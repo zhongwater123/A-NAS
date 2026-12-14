@@ -313,6 +313,53 @@ describe("explicit file locations", () => {
     }
   });
 
+  it.each(["missing", "renamed", "focus elsewhere"] as const)(
+    "retires a preview after a successful same-folder read when it is %s",
+    async (change) => {
+      const image = entry("before.jpg", { id: "file:image", spaceId: space.id });
+      const target: TransferLocation = { spaceId: space.id, spaceKind: space.kind, folders: [] };
+      const handled = vi.fn();
+      let listed = [file, image];
+      serve({ spaces: [space] });
+      server.use(http.get("/api/v1/spaces/{spaceId}/entries", ({ response }) => response(200).json({ items: listed })));
+      const windows = (intent?: TransferLocation) => (
+        <>
+          {fileWindow(intent, handled)}
+          <button type="button">另一个窗口</button>
+        </>
+      );
+      const user = userEvent.setup();
+      const view = render(windows(), { reactStrictMode: true });
+      await user.dblClick(await screen.findByRole("row", { name: /before\.jpg/ }));
+      expect(await screen.findByRole("dialog", { name: "预览 before.jpg" })).toHaveFocus();
+      const other = screen.getByRole("button", { name: "另一个窗口" });
+      const list = screen.getByRole("table", { name: "文件列表" }).parentElement!;
+      const elsewhere = change === "focus elsewhere";
+      if (elsewhere) await user.click(other);
+
+      listed = change === "renamed" ? [file, { ...image, name: "renamed.bin" }] : [file];
+      view.rerender(windows(target));
+      await waitFor(() => {
+        expect(screen.queryByRole("row", { name: /before\.jpg/ })).toBeNull();
+        expect(screen.getByRole("table", { name: "文件列表" }).getAttribute("aria-busy")).toBe("false");
+        expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+        expect(elsewhere ? other : list).toHaveFocus();
+      });
+      expect(handled).toHaveBeenCalledExactlyOnceWith(target);
+      if (!elsewhere) {
+        await user.keyboard("{Control>}a{/Control}");
+        expect(screen.getByRole("row", { name: /A\.bin/ }).getAttribute("aria-selected")).toBe("true");
+      }
+
+      // A later listing can contain the same ID again without reopening it.
+      view.rerender(windows());
+      listed = [file, image];
+      view.rerender(windows({ ...target }));
+      await screen.findByRole("row", { name: /before\.jpg/ });
+      expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+    },
+  );
+
   it.each(["root", "child"] as const)("refreshes the already open %s after each restore is shown", async (target) => {
     const inFolder = target === "child";
     const parentId = inFolder ? directory.id : "";

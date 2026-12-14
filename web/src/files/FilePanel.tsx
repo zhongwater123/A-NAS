@@ -222,6 +222,18 @@ export function FilePanel({
     item.entry?.kind === "file" && isViewable(item.name) ? [item.entry] : [],
   );
   const viewingIndex = viewable.findIndex((entry) => entry.id === viewingID);
+  // A finished read can remove the preview without calling its close button.
+  // A search filter or an unfinished/failed read must not retire the preview.
+  if (
+    viewingID &&
+    viewingIndex < 0 &&
+    spaceID &&
+    !loading &&
+    !listingError &&
+    !entries.some((entry) => entry.id === viewingID && entry.kind === "file" && isViewable(entry.name))
+  ) {
+    setViewingID("");
+  }
   const selectedSpaceLabel = selectedSpace
     ? spaceLabel(selectedSpace, ownerName(selectedSpace))
     : kindLabel({ kind: "private" });
