@@ -71,12 +71,15 @@ func decodeMetadata(r io.ReadSeeker) (metadata Metadata) {
 	if err != nil {
 		return Metadata{}
 	}
+	// Each directory is encoded on its own: one that cannot be, such as the
+	// GPS tags a phone zeroed (their date is before year 0), is left out
+	// rather than losing the camera and capture time with it.
 	tags, err := json.Marshal(struct {
-		IFD0 any `json:"ifd0"`
-		Exif any `json:"exif"`
-		GPS  any `json:"gps"`
-	}{parsed.IFD0, parsed.ExifIFD, parsed.GPS})
-	if err == nil {
+		IFD0 json.RawMessage `json:"ifd0,omitempty"`
+		Exif json.RawMessage `json:"exif,omitempty"`
+		GPS  json.RawMessage `json:"gps,omitempty"`
+	}{encodeTags(parsed.IFD0), encodeTags(parsed.ExifIFD), encodeTags(parsed.GPS)})
+	if err == nil && string(tags) != "{}" {
 		metadata.EXIF = tags
 	}
 	latitude, longitude := parsed.GPS.Latitude(), parsed.GPS.Longitude()
@@ -88,4 +91,13 @@ func decodeMetadata(r io.ReadSeeker) (metadata Metadata) {
 		}
 	}
 	return metadata
+}
+
+// encodeTags is one EXIF directory as JSON, or nil when it cannot be encoded.
+func encodeTags(directory any) json.RawMessage {
+	encoded, err := json.Marshal(directory)
+	if err != nil {
+		return nil
+	}
+	return encoded
 }

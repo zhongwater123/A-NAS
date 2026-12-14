@@ -200,10 +200,12 @@ func (s *Service) importOrReuse(ctx context.Context, p Principal, lib library, n
 		metadata := staged.metadata
 		// A video that so far was only a Live Photo's has no size yet.
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO objects(id, size_bytes, media_type, width, height, orientation, created_at, live_id)
-			 VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET live_id = IFNULL(objects.live_id, excluded.live_id),
-			 width = IIF(objects.width = 0, excluded.width, objects.width), height = IIF(objects.height = 0, excluded.height, objects.height)`,
-			staged.id, staged.size, staged.mediaType, metadata.width, metadata.height, metadata.orientation, now, liveID); err != nil {
+			`INSERT INTO objects(id, size_bytes, media_type, width, height, orientation, created_at, live_id, location_removed)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET live_id = IFNULL(objects.live_id, excluded.live_id),
+			 width = IIF(objects.width = 0, excluded.width, objects.width), height = IIF(objects.height = 0, excluded.height, objects.height),
+			 location_removed = MAX(objects.location_removed, excluded.location_removed)`,
+			staged.id, staged.size, staged.mediaType, metadata.width, metadata.height, metadata.orientation, now, liveID,
+			metadata.locationRemoved); err != nil {
 			return err
 		}
 		if staged.video != nil {
@@ -212,8 +214,14 @@ func (s *Service) importOrReuse(ctx context.Context, p Principal, lib library, n
 			}
 		}
 		var takenAt any
-		if !metadata.takenAt.IsZero() {
-			takenAt = formatTime(metadata.takenAt)
+		taken := metadata.takenAt
+		if taken.IsZero() {
+			// Screenshots and pictures saved from chat apps often keep the
+			// time only in their names.
+			taken = takenAtFromName(name, s.location, s.now())
+		}
+		if !taken.IsZero() {
+			takenAt = formatTime(taken)
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO assets(id, library_id, directory_id, object_id, name, uploaded_by, imported_at, taken_at, modified_ms)

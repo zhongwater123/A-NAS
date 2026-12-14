@@ -56,6 +56,7 @@ export interface CardAnimationInput {
 
 /** A-NAS: a switch the card's state asked the chain for: the state, and the chain that made it. */
 interface SwitchMade {
+  vnasClip: boolean;
   chain: OwnAnimation;
   anim: string;
   once: boolean;
@@ -103,7 +104,7 @@ export function createCardAnimation(rt: CardAnimationRuntime) {
     const ownAnim = ownAnimRef.current;
     live.current.ownAnim = ownAnim;
 
-    const { anim, cuePlayback, once, seq } = card.state;
+    const { anim, cuePlayback, once, seq, vnasClip } = card.state;
 
     // A-NAS: the switch the effect below last made.
     const switched = useRef<SwitchMade | null>(null);
@@ -118,7 +119,7 @@ export function createCardAnimation(rt: CardAnimationRuntime) {
       // before that render (fetched and decoded first) was then fetched again and its command answered
       // cancelled. That run asks for nothing new and is skipped; a replay of the same clip bumps seq.
       const last = switched.current;
-      switched.current = { chain: ownAnim, anim, once, seq, cuePlayback };
+      switched.current = { chain: ownAnim, anim, once, seq, cuePlayback, vnasClip };
       if (
         cuePlayback === null &&
         last !== null &&
@@ -126,12 +127,13 @@ export function createCardAnimation(rt: CardAnimationRuntime) {
         last.chain === ownAnim &&
         last.anim === anim &&
         last.once === once &&
+        last.vnasClip === vnasClip &&
         last.seq === seq
       )
         return;
-      ownAnim.switchTo(anim, once, cuePlayback);
+      ownAnim.switchTo(anim, once, cuePlayback, vnasClip);
       // eslint-disable-next-line react-hooks/exhaustive-deps -- 依赖由 anim/once/seq/cuePlayback 的换源身份决定；ownAnim 是稳定引用，补它没有意义
-    }, [anim, once, seq, cuePlayback]);
+    }, [anim, once, seq, cuePlayback, vnasClip]);
 
     useEffect(() => {
       // A-NAS: in development React's StrictMode unmounts every component once more and mounts it

@@ -278,6 +278,16 @@ describe("activity sentences", () => {
         event({ category: "system", action: "system.update.restart", actor: alice, detail: `{"version":"${next}"}` }),
       ),
     ).toBe("alice 重启了设备以使用 A-NAS 1.0.1-rc.6 开发版 4e842653");
+    const lookup = describeActivity(
+      event({
+        category: "system",
+        action: "system.update.result.check-failed",
+        system: true,
+        detail: JSON.stringify({ by: "owner", problem: "candidate" }),
+      }),
+      owner.id,
+    );
+    expect(lookup.meta).toEqual(["无法读取候选版本", "由 owner 发起"]);
     const back = describeActivity(
       event({
         category: "system",

@@ -7094,7 +7094,7 @@ export interface components {
         SystemUpdatePhase: "up-to-date" | "available" | "downloading" | "ready" | "installing" | "rolling-back" | "rolled-back" | "check-failed" | "restart-pending";
         SystemUpdateProblem: {
             /** @enum {string} */
-            code: "unreachable" | "signature" | "disk_space" | "download" | "install" | "check" | "rollback" | "staging" | "not_installed" | "boot";
+            code: "unreachable" | "signature" | "disk_space" | "candidate" | "download" | "install" | "check" | "rollback" | "staging" | "not_installed" | "boot";
             /** @description What apt, systemd-sysupdate or a-nas-check said; for disk_space, the bytes still missing. */
             detail?: string;
         };
@@ -8036,6 +8036,8 @@ export interface components {
             };
             /** @description True for the still of an Apple Live Photo imported without its MOV; uploading that MOV to live-videos completes it. */
             liveVideoMissing?: boolean;
+            /** @description True when the uploaded photo has zero coordinates and a GPS timestamp consistent with redacted location. This suggests location may have been removed before upload. Older imports may lack this flag. */
+            locationRemoved?: boolean;
             /** Format: int64 */
             sizeBytes: number;
             uploadedBy: string;
@@ -8043,7 +8045,7 @@ export interface components {
             importedAt: string;
             /**
              * Format: date-time
-             * @description Capture time from the original's EXIF, or a video's recording time.
+             * @description Timeline time from EXIF DateTimeOriginal or the video's recording time. Fallbacks are EXIF DateTimeDigitized, IFD0 DateTime, then a timestamp in the file name. These may reflect digitization, editing or saving. If absent, the timeline sorts by import time.
              */
             takenAt?: string;
             /** @description Upright display width; 0 when unknown. */

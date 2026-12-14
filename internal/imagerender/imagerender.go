@@ -187,33 +187,71 @@ func Orient(img *image.NRGBA, orientation int) *image.NRGBA {
 	}
 }
 
-// ReadEXIF returns the orientation and capture time of a picture. Missing or
-// malformed EXIF yields orientation 1 and a zero time, including when the
-// parser panics on hostile input; site names the caller in that panic's log
-// line. A capture time recorded without an offset is the camera's wall clock
-// and is read in location.
+// EXIF is what a picture's EXIF says that A-NAS keeps at import.
+type EXIF struct {
+	// Orientation is the EXIF orientation, 1 (upright) to 8.
+	Orientation int
+	// TakenAt is when the picture was taken, zero when the EXIF does not say.
+	TakenAt time.Time
+	// LocationRemoved marks GPS tags whose values were all overwritten with
+	// zero bytes. Android does this to a photo it hands an app without the
+	// media location permission, a browser included, so the original the NAS
+	// receives no longer says where it was taken. A camera without a fix
+	// leaves the GPS date unset or real, not zeroed.
+	LocationRemoved bool
+}
+
+// ReadEXIF returns the orientation and capture time of a picture, as
+// ReadPictureEXIF does.
 func ReadEXIF(r io.ReadSeeker, location *time.Location, site string) (orientation int, takenAt time.Time) {
-	orientation = 1
+	read := ReadPictureEXIF(r, location, site)
+	return read.Orientation, read.TakenAt
+}
+
+// ReadPictureEXIF reads a picture's EXIF. Missing or malformed EXIF yields
+// orientation 1 and a zero time, including when the parser panics on hostile
+// input; site names the caller in that panic's log line.
+//
+// The capture time is DateTimeOriginal; without one, DateTimeDigitized, then
+// IFD0's DateTime, which an editing app that drops the others still writes
+// when it saves the picture. A time recorded without its offset is the
+// device's wall clock and is read in location.
+func ReadPictureEXIF(r io.ReadSeeker, location *time.Location, site string) (read EXIF) {
+	read.Orientation = 1
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			decodepanic.Log(site, recovered)
-			orientation, takenAt = 1, time.Time{}
+			read = EXIF{Orientation: 1}
 		}
 	}()
 	parsed, err := imagemeta.Decode(r)
 	if err != nil {
-		return 1, time.Time{}
+		return read
 	}
 	if value := int(parsed.IFD0.Orientation); value >= 1 && value <= 8 {
-		orientation = value
+		read.Orientation = value
 	}
-	takenAt = parsed.ExifIFD.GetDateTimeOriginal()
-	if takenAt.IsZero() || takenAt.Year() < 1900 {
-		return orientation, time.Time{}
+	for _, recorded := range []struct {
+		at     time.Time
+		offset *time.Location
+	}{
+		{parsed.ExifIFD.DateTimeOriginal, parsed.ExifIFD.OffsetTimeOriginal},
+		{parsed.ExifIFD.CreateDate, parsed.ExifIFD.OffsetTimeDigitized},
+		{parsed.IFD0.ModifyDate, parsed.IFD0.OffsetTime},
+	} {
+		at := recorded.at
+		if at.IsZero() || at.Year() < 1900 {
+			continue
+		}
+		if recorded.offset == nil {
+			at = time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), at.Minute(), at.Second(), at.Nanosecond(), location)
+		}
+		read.TakenAt = at
+		break
 	}
-	if parsed.ExifIFD.OffsetTimeOriginal == nil {
-		takenAt = time.Date(takenAt.Year(), takenAt.Month(), takenAt.Day(),
-			takenAt.Hour(), takenAt.Minute(), takenAt.Second(), takenAt.Nanosecond(), location)
-	}
-	return orientation, takenAt
+	// imagemeta reads an all-zero GPSDateStamp as day 0 of month 0 of year 0,
+	// which normalises to a year before 1; a missing one stays the zero time.
+	gps := parsed.GPS
+	read.LocationRemoved = gps.Latitude() == 0 && gps.Longitude() == 0 && gps.GPSTimestamp().Year() < 1
+	return read
 }

@@ -66,10 +66,11 @@ schemas:
           kind: { type: string, enum: [live-photo, motion-photo] }
           duration: { type: number, exclusiveMinimum: 0, maximum: 30 }
       liveVideoMissing: { type: boolean, description: "True for the still of an Apple Live Photo imported without its MOV; uploading that MOV to live-videos completes it." }
+      locationRemoved: { type: boolean, description: "True when the uploaded photo has zero coordinates and a GPS timestamp consistent with redacted location. This suggests location may have been removed before upload. Older imports may lack this flag." }
       sizeBytes: { type: integer, format: int64, minimum: 0 }
       uploadedBy: { type: string }
       importedAt: { type: string, format: date-time }
-      takenAt: { type: string, format: date-time, description: "Capture time from the original's EXIF, or a video's recording time." }
+      takenAt: { type: string, format: date-time, description: "Timeline time from EXIF DateTimeOriginal or the video's recording time. Fallbacks are EXIF DateTimeDigitized, IFD0 DateTime, then a timestamp in the file name. These may reflect digitization, editing or saving. If absent, the timeline sorts by import time." }
       width: { type: integer, minimum: 0, description: Upright display width; 0 when unknown. }
       height: { type: integer, minimum: 0, description: Upright display height; 0 when unknown. }
       thumbnail: { type: string, enum: [ready, pending, failed] }

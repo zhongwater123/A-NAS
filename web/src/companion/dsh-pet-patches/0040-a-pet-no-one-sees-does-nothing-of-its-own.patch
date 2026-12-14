@@ -1,0 +1,485 @@
+A pet no one sees does nothing of its own.
+
+The page may cover the pet without pausing it: a window fills a phone's screen
+over it, while the member goes on working in that window and VNAS may still ask
+the pet for things. A pause freezes the card and holds a command's clip back, so
+the page cannot use one there. With still set (a new prop), the card's own chain
+stops: pickNext rolls nothing, so no random clip, turn or walk, and after a
+command's clip or a freeze no idle clip comes either; the clip that ended holds
+its last frame. As still starts, the pet's own walk stops where it got to, and
+the clip in front stops on its frame unless a command asked for it. What VNAS
+asks for (commands, stages, sleep, moves) plays as ever. When still ends, a
+chain that waited on the clip still in front picks its next clip; otherwise the
+clip in front plays on, or a freeze leaves that to its own resume.
+
+The front slot keeps the origin of each clip. A pending switch keeps its turn
+until the first frame arrives, even if the user uncovers the pet meanwhile.
+
+diff --git a/client/pet/animation/animation.ts b/client/pet/animation/animation.ts
+index 842dc5a4..02b49af7 100644
+--- a/client/pet/animation/animation.ts
++++ b/client/pet/animation/animation.ts
+@@ -39,6 +39,7 @@ const stamp = (petId: string): string => new Date().toTimeString().slice(0, 8) +
+ 
+ /** 挂起的换源：世代号用于丢弃迟到的加载结果。 */
+ interface PendingSwap {
++  vnasClip: boolean;
+   anim: string;
+   once: boolean;
+   gen: number;
+@@ -93,7 +94,7 @@ export interface OwnAnimationDeps {
+ /** 动画链对外能力。 */
+ export interface OwnAnimation {
+   /** 换源播放；`cuePlaybackId` 非空表示这是一次第三方点播，要回执。 */
+-  switchTo: (next: string, once: boolean, cuePlaybackId: string | null) => void;
++  switchTo: (next: string, once: boolean, cuePlaybackId: string | null, vnasClip?: boolean) => void;
+   /** 前台播完的判定；回执在这里上报，React 状态由组件按 cue 改。 */
+   handleEnded: (event?: Event) => EndedCue;
+   /** 把前台的循环关掉并挂上 ended：正在循环的档位动画靠它播完即停。 */
+@@ -110,6 +111,10 @@ export interface OwnAnimation {
+   playingPlayback: () => string | null;
+   /** A-NAS: whether a command's clip is loading or playing. */
+   commandClip: () => boolean;
++  /** A switch waiting for its first frame owns the next clip, even while the previous one is in front. */
++  switchPending: () => boolean;
++  /** The clip already in front is a VNAS command, work stage or sleep transition/loop. */
++  frontRequested: () => boolean;
+   /** 卸载清理：中断在途请求、释放 blob，之后不可再用。 */
+   dispose: () => void;
+ }
+@@ -123,6 +128,7 @@ export interface OwnAnimation {
+ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
+   /** 当前前台槽位：0 = A，1 = B。 */
+   let front = 0;
++  let frontVnasClip = false;
+   /** 挂起的换源；`null` = 没有换源在等首帧。 */
+   let pending: PendingSwap | null = null;
+   /** 换源世代号，只增不减。 */
+@@ -180,7 +186,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
+           return;
+         }
+         if (swap.playbackId === null && !swap.retry) {
+-          start(swap.anim, swap.once, null, true);
++          start(swap.anim, swap.once, null, true, swap.vnasClip);
+           return;
+         }
+         const el = frontVideo();
+@@ -217,7 +223,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
+   };
+ 
+   /** A-NAS: switchTo, or with `retry` the one more try at a clip that did not play (clipFailed). */
+-  const start = (next: string, nextOnce: boolean, cuePlaybackId: string | null, retry: boolean): void => {
++  const start = (next: string, nextOnce: boolean, cuePlaybackId: string | null, retry: boolean, vnasClip: boolean): void => {
+     // 一次性消费点播编号：清空会再跑一趟 effect，那一趟落入防重分支。
+     if (cuePlaybackId !== null) deps.clearCuePlayback();
+     // url 交接位同样一次性取走，且必须早于任何 return：否则防重分支提前返回时，
+@@ -227,6 +233,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
+     cueUrl = null;
+     if (next === '') return;
+     if (pending !== null && pending.anim === next && pending.once === nextOnce) {
++      pending.vnasClip = vnasClip;
+       // A-NAS: the command takes over the switch already loading its clip, and is answered as that clip
+       // goes: playing once it shows and ended at its end. dsh-pet answered playing here, before the clip
+       // showed, and the switch, carrying no command, then answered the command cancelled when it showed.
+@@ -248,6 +255,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
+     const swapGen = (gen += 1);
+     const swap: PendingSwap = {
+       anim: next,
++      vnasClip,
+       once: nextOnce,
+       gen: swapGen,
+       playbackId: cuePlaybackId,
+@@ -356,6 +364,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
+       front = front === 0 ? 1 : 0;
+       pending = null;
+       playing = command;
++      frontVnasClip = swap.vnasClip;
+       el.style.transform = deps.facing() === 'right' ? 'scaleX(-1)' : '';
+       // A-NAS: a switch that began before the page paused the card and finished loading during the
+       // pause goes in front without playing (autoplay included), or a looping clip would decode for the
+@@ -432,8 +441,8 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
+     return cue;
+   };
+ 
+-  const switchTo = (next: string, nextOnce: boolean, cuePlaybackId: string | null): void =>
+-    start(next, nextOnce, cuePlaybackId, false);
++  const switchTo = (next: string, nextOnce: boolean, cuePlaybackId: string | null, vnasClip = false): void =>
++    start(next, nextOnce, cuePlaybackId, false, vnasClip);
+ 
+   return {
+     switchTo,
+@@ -470,6 +479,8 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
+     },
+     isFrozen: () => frozen,
+     frontVideo,
++    frontRequested: () => frontVnasClip || playing !== null,
++    switchPending: () => pending !== null,
+     playingPlayback: () => playing,
+     commandClip: () => playing !== null || (pending !== null && pending.playbackId !== null),
+     dispose: () => {
+diff --git a/client/pet/card/animation-flow.ts b/client/pet/card/animation-flow.ts
+index 85304234..3f7aace4 100644
+--- a/client/pet/card/animation-flow.ts
++++ b/client/pet/card/animation-flow.ts
+@@ -34,6 +34,13 @@ export interface AnimationFlow {
+   sleepPhase(): 'start' | 'loop' | 'end' | null;
+   /** A-NAS: the stage's clip to play at the next end, after the clip a command asked for (null: none). */
+   deferStage(stage: { name: string; once: boolean } | null): void;
++  /** A-NAS: the chain waits, on the clip in front, until the card is seen again (CardHub.still, stillEnded). */
++  holdStill(): void;
++  /**
++   * A-NAS: the card is seen again. A chain that waited on the clip still in front picks its next clip now; false
++   * when none did, or when something played since, which the chain goes on from at its end.
++   */
++  stillEnded(): boolean;
+ }
+ 
+ /** 注入的 react 能力。 */
+@@ -83,6 +90,24 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
+     const deferStage = (stage: { name: string; once: boolean } | null): void => {
+       deferredRef.current = stage;
+     };
++    // A-NAS: the clip in front the chain waits on while nothing shows (holdStill), as its element and source: a
++    // switch since puts another clip in front, in the other element or later in the same one.
++    const stillRef = useRef<{ el: HTMLVideoElement | null; src: string } | null>(null);
++    const holdStill = (): void => {
++      const el = hub.ownAnim.frontVideo();
++      stillRef.current = { el, src: el?.src ?? '' };
++    };
++    const stillEnded = (): boolean => {
++      const held = stillRef.current;
++      stillRef.current = null;
++      // Its first frame can still be loading into the back slot; leave the switch and its receipt alone.
++      if (hub.ownAnim.switchPending()) return true;
++      if (held === null) return false;
++      const el = hub.ownAnim.frontVideo();
++      if (el !== held.el || (el?.src ?? '') !== held.src) return false;
++      pickNext();
++      return true;
++    };
+     const sleep = (): ReturnType<typeof createSleepMachine> =>
+       (machineRef.current ??= createSleepMachine(hub, pickNext, log));
+     /** 此刻是否在睡（含两段过渡）。 */
+@@ -146,7 +171,7 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
+       const held = hub.ownAnim.frontVideo()?.ended === true;
+       if (own !== null && name === card.animRef.current && hub.cfg().stepReplayMs !== undefined && held)
+         holdThenReplay();
+-      card.actions.setAnim(name);
++      card.actions.setAnim(name, 'vnas');
+       return true;
+     };
+ 
+@@ -157,6 +182,12 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
+       if (hub.ownAnim.isFrozen()) return;
+       // 睡觉：随机链彻底停住（不掷骰、不转向、不走位），醒来由 applySleep 的 end 段收尾
+       if (sleeping()) return;
++      // A-NAS: nor while nothing the card shows is seen: no roll, turn or walk, and the clip that ended holds its
++      // last frame, decoding nothing; the chain picks again once the card is seen (stillEnded).
++      if (hub.still()) {
++        holdStill();
++        return;
++      }
+       const roll = Math.random();
+       // 宠物固定时，掷骰把「转向/移动」权重按 0 算；菜单点播与显式点播不走这里。
+       const kind = rollKind(roll, hub.cfg().animationWeights, { fixed: hub.cfg().fixedEnabled });
+@@ -197,13 +228,13 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
+       deferredRef.current = null;
+       if (stage !== null && workStatusRef.current?.state != null) {
+         card.actions.setOnce(stage.once);
+-        card.actions.setAnim(stage.name);
++        card.actions.setAnim(stage.name, 'vnas');
+         card.actions.bumpSeq();
+         return;
+       }
+       if (cue.kind === 'work-rotate') {
+         card.actions.setOnce(true); // 保持 once=true，下一段播完再轮换。
+-        card.actions.setAnim(cue.anim);
++        card.actions.setAnim(cue.anim, 'vnas');
+         card.actions.bumpSeq();
+         return;
+       }
+@@ -218,9 +249,14 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
+         holdThenReplay();
+         return;
+       }
+-      if (cue.kind === 'event-done') {
++      if (cue.kind === 'event-done' || cue.kind === 'interaction-done') {
+         // 事件动画抢占播完后立即恢复档位循环，否则长事件期间会误入随机链。
+         if (resumeWorkStatusAnim()) return;
++        // A-NAS: no idle clip while nothing shows: the chain waits on this one (pickNext).
++        if (hub.still()) {
++          pickNext();
++          return;
++        }
+         if (hub.anims().idle.length) card.actions.setAnim(pick(hub.anims().idle, card.animRef.current));
+         card.actions.setOnce(true);
+         card.actions.bumpSeq();
+@@ -234,14 +270,6 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
+         pickNext();
+         return;
+       }
+-      if (cue.kind === 'interaction-done') {
+-        // 互动动画播完：非终态恢复状态循环，否则回 idle。
+-        if (resumeWorkStatusAnim()) return;
+-        if (hub.anims().idle.length) card.actions.setAnim(pick(hub.anims().idle, card.animRef.current));
+-        card.actions.setOnce(true);
+-        card.actions.bumpSeq();
+-        return;
+-      }
+       pickNext();
+     };
+ 
+@@ -264,11 +292,22 @@ export function createAnimationFlow(rt: AnimationFlowRuntime) {
+       if (name !== null) {
+         hub.stopMotion();
+         card.actions.setOnce(true);
+-        card.actions.setAnim(name);
++        card.actions.setAnim(name, 'vnas');
+       }
+       hub.bubbles.showWhisper(text, { image, url }, duration);
+     };
+ 
+-    return { applyEndedCue, applySleep, deferStage, pickNext, resumeWorkStatusAnim, sleepPhase, sleeping, speak };
++    return {
++      applyEndedCue,
++      applySleep,
++      deferStage,
++      holdStill,
++      pickNext,
++      resumeWorkStatusAnim,
++      sleepPhase,
++      sleeping,
++      speak,
++      stillEnded,
++    };
+   };
+ }
+diff --git a/client/pet/card/animation.ts b/client/pet/card/animation.ts
+index 6610751e..9b10c461 100644
+--- a/client/pet/card/animation.ts
++++ b/client/pet/card/animation.ts
+@@ -56,6 +56,7 @@ export interface CardAnimationInput {
+ 
+ /** A-NAS: a switch the card's state asked the chain for: the state, and the chain that made it. */
+ interface SwitchMade {
++  vnasClip: boolean;
+   chain: OwnAnimation;
+   anim: string;
+   once: boolean;
+@@ -103,7 +104,7 @@ export function createCardAnimation(rt: CardAnimationRuntime) {
+     const ownAnim = ownAnimRef.current;
+     live.current.ownAnim = ownAnim;
+ 
+-    const { anim, cuePlayback, once, seq } = card.state;
++    const { anim, cuePlayback, once, seq, vnasClip } = card.state;
+ 
+     // A-NAS: the switch the effect below last made.
+     const switched = useRef<SwitchMade | null>(null);
+@@ -118,7 +119,7 @@ export function createCardAnimation(rt: CardAnimationRuntime) {
+       // before that render (fetched and decoded first) was then fetched again and its command answered
+       // cancelled. That run asks for nothing new and is skipped; a replay of the same clip bumps seq.
+       const last = switched.current;
+-      switched.current = { chain: ownAnim, anim, once, seq, cuePlayback };
++      switched.current = { chain: ownAnim, anim, once, seq, cuePlayback, vnasClip };
+       if (
+         cuePlayback === null &&
+         last !== null &&
+@@ -126,12 +127,13 @@ export function createCardAnimation(rt: CardAnimationRuntime) {
+         last.chain === ownAnim &&
+         last.anim === anim &&
+         last.once === once &&
++        last.vnasClip === vnasClip &&
+         last.seq === seq
+       )
+         return;
+-      ownAnim.switchTo(anim, once, cuePlayback);
++      ownAnim.switchTo(anim, once, cuePlayback, vnasClip);
+       // eslint-disable-next-line react-hooks/exhaustive-deps -- 依赖由 anim/once/seq/cuePlayback 的换源身份决定；ownAnim 是稳定引用，补它没有意义
+-    }, [anim, once, seq, cuePlayback]);
++    }, [anim, once, seq, cuePlayback, vnasClip]);
+ 
+     useEffect(() => {
+       // A-NAS: in development React's StrictMode unmounts every component once more and mounts it
+diff --git a/client/pet/card/cue-effects.ts b/client/pet/card/cue-effects.ts
+index f5bf78aa..99be3575 100644
+--- a/client/pet/card/cue-effects.ts
++++ b/client/pet/card/cue-effects.ts
+@@ -128,7 +128,7 @@ export function createCueEffects(rt: CueEffectsRuntime) {
+       }
+       hub.deferStage(null);
+       card.actions.setOnce(terminal || rotating || holding);
+-      card.actions.setAnim(name);
++      card.actions.setAnim(name, 'vnas');
+     };
+ 
+     /** 说话（碎碎念、命令气泡、对话回复、清空）：序号变化即执行清空或弹气泡。 */
+diff --git a/client/pet/card/hub.ts b/client/pet/card/hub.ts
+index 66269a08..68c921dd 100644
+--- a/client/pet/card/hub.ts
++++ b/client/pet/card/hub.ts
+@@ -56,4 +56,6 @@ export interface CardHub {
+   sleeping(): boolean;
+   /** 此刻是否被占用锁冻结：锁的语义是「把控制权交给第三方」，睡觉闸门对它让路。 */
+   locked(): boolean;
++  /** A-NAS: whether nothing the card shows is seen now (props.still): its own chain waits. */
++  still(): boolean;
+ }
+diff --git a/client/pet/card/props.ts b/client/pet/card/props.ts
+index f86018da..e901e46f 100644
+--- a/client/pet/card/props.ts
++++ b/client/pet/card/props.ts
+@@ -51,6 +51,10 @@ export interface PetCardProps {
+   /** A-NAS: the page is idle, hidden or under the screen saver. The card freezes as under a lock and
+    *  holds a flight too; the container sends it no commands meanwhile. */
+   paused?: boolean;
++  /** A-NAS: nothing the card shows is seen now (a window fills a phone's screen over it). Its own chain, turns
++   *  and walks stop where they are, and the clip in front stops on its frame unless a command asked for it;
++   *  what VNAS asks for plays as ever, which a pause would hold back. */
++  still?: boolean;
+   /** A-NAS: whether a command was answered before its clip showed, so that the card does not show it. The
+    *  page is the card's host and knows; dsh-pet's card heard of a command's answer from no one. */
+   playbackSettled?: (playbackId: string) => boolean;
+diff --git a/client/pet/card/runtime.ts b/client/pet/card/runtime.ts
+index e1f02498..71c22117 100644
+--- a/client/pet/card/runtime.ts
++++ b/client/pet/card/runtime.ts
+@@ -56,7 +56,7 @@ export function createCardRuntime(rt: PetRuntime) {
+   const useCardDrag = createCardDrag({ useRef, useEffect });
+ 
+   return function useCardRuntime(props: PetCardProps): CardViewProps {
+-    const { arena, cfg, lock, lockTick, paused, sleep, sleepTick, workStatus } = props;
++    const { arena, cfg, lock, lockTick, paused, sleep, sleepTick, still, workStatus } = props;
+     const { onFocusSession } = props;
+ 
+     // 实际渲染宽度：百分比只在挂载与配置变更时按当次视口宽解析一次，拖窗口不跟随。
+@@ -85,6 +85,9 @@ export function createCardRuntime(rt: PetRuntime) {
+     // A-NAS: the page's pause, for the animation chain's callbacks.
+     const pausedRef = useRef(paused === true);
+     pausedRef.current = paused === true;
++    // A-NAS: whether nothing the card shows is seen, for the animation chain's callbacks.
++    const stillRef = useRef(still === true);
++    stillRef.current = still === true;
+     const settledRef = useRef(props.playbackSettled);
+     settledRef.current = props.playbackSettled;
+ 
+@@ -236,11 +239,17 @@ export function createCardRuntime(rt: PetRuntime) {
+         // A-NAS: the freeze paused the frame in front; play it on. A stage's single loop, picked again
+         // below, is the same animation and would not switch, so it stayed still; anything else picked
+         // takes over once it is ready. A pet asleep under the freeze sleeps on.
++        // A-NAS: unless nothing the card shows is seen: it stays on its frame until it is (still, below).
+         const front = ownAnim.frontVideo();
+-        if (front?.paused && !front.ended) void front.play().catch(() => {});
++        if ((!stillRef.current || ownAnim.frontRequested()) && front?.paused && !front.ended) void front.play().catch(() => {});
+         if (liveRef.current.flow?.sleeping() ?? false) return;
+         // 解冻：非终态工作状态回档位循环，否则回 idle 一次，播完由动画链接回随机链。
+         if (liveRef.current.flow?.resumeWorkStatusAnim() ?? false) return;
++        // A-NAS: nor an idle clip: the chain waits on the frame in front, and picks its next clip once seen.
++        if (stillRef.current) {
++          if (!ownAnim.frontRequested() || front?.ended) liveRef.current.flow?.holdStill();
++          return;
++        }
+         if (petAnims.idle.length) {
+           actions.setAnim(pick(petAnims.idle, card.animRef.current));
+           actions.setOnce(true);
+@@ -278,6 +287,34 @@ export function createCardRuntime(rt: PetRuntime) {
+       // eslint-disable-next-line react-hooks/exhaustive-deps -- only a pause starting or ending moves anything
+     }, [paused]);
+ 
++    // A-NAS: while nothing the card shows is seen, the pet does nothing of its own, so that it is where it was
++    // and as it was when it is seen again, and decodes nothing meanwhile. Its own walk stops where it got to,
++    // and the clip in front stops on its frame, unless it is a command's, which plays on; the chain waits
++    // (animation-flow pickNext). What VNAS asks for meanwhile plays as ever: a pause (the card's freeze) would
++    // hold a command's clip back. Once seen, the chain picks its next clip if it waited on the clip still in
++    // front, or that clip plays on; a freeze leaves that to its own resume (onResumed).
++    const wasStillRef = useRef(still === true);
++    useEffect(() => {
++      if (wasStillRef.current === (still === true)) return;
++      wasStillRef.current = still === true;
++      const front = ownAnim.frontVideo();
++      if (still) {
++        if (ownAnim.frontRequested()) return;
++        if (petAnims.moves.actions.some((action) => action.name === card.animRef.current)) {
++          motion.walk.stop();
++          const box = motion.box();
++          const viewport = { width: window.innerWidth, height: window.innerHeight };
++          if (box) actions.setCustomPos(boxToRatio(box, viewport, { w: halfW, h: halfH }));
++          liveRef.current.flow?.holdStill();
++        }
++        front?.pause();
++        return;
++      }
++      if ((liveRef.current.flow?.stillEnded() ?? false) || ownAnim.isFrozen()) return;
++      if (front?.paused && !front.ended) void front.play().catch(() => {});
++      // eslint-disable-next-line react-hooks/exhaustive-deps -- only being seen or not changes anything
++    }, [still]);
++
+     // 共享运行时：状态容器、驱动与跨关注点动作拼成一份，指令处理按需取值。
+     const hub: CardHub = {
+       anims: () => cfgRef.current.animations,
+@@ -296,6 +333,7 @@ export function createCardRuntime(rt: PetRuntime) {
+       sleeping: () => liveRef.current.flow?.sleeping() ?? false,
+       // 占用锁：锁的语义是把控制权交给第三方，睡觉的菜单闸门与自动化闸门都对持锁者让路
+       locked: () => ownAnim.isFrozen(),
++      still: () => stillRef.current,
+       stopMotion: motion.stopMove,
+       stopWalk: () => motion.walk.stop(),
+       tryWalk: motion.walk.tryMove,
+diff --git a/client/pet/card/sleep-machine.ts b/client/pet/card/sleep-machine.ts
+index aa9f1831..cb2ef13a 100644
+--- a/client/pet/card/sleep-machine.ts
++++ b/client/pet/card/sleep-machine.ts
+@@ -43,7 +43,7 @@ export function createSleepMachine(
+   /** 换一段：`once` 决定播完是否触发 ended（循环段必须 false）。 */
+   const play = (name: string, once: boolean): void => {
+     hub.card.actions.setOnce(once);
+-    hub.card.actions.setAnim(name);
++    hub.card.actions.setAnim(name, 'vnas');
+     hub.card.actions.bumpSeq();
+   };
+ 
+diff --git a/client/pet/card/state.ts b/client/pet/card/state.ts
+index 3f9e28f9..73848c71 100644
+--- a/client/pet/card/state.ts
++++ b/client/pet/card/state.ts
+@@ -13,6 +13,7 @@ import type * as ReactNS from 'react';
+ 
+ /** 一张宠物卡的状态。 */
+ export interface CardState {
++  vnasClip: boolean;
+   /** 当前动画名，可能是一段绝对地址。 */
+   anim: string;
+   /** 这段只播一次；false 表示循环。 */
+@@ -37,8 +38,8 @@ export interface CardState {
+ 
+ /** 状态写入口；只读的消费方拿 state 即可。 */
+ export interface CardStateActions {
+-  /** 换成指定动画。 */
+-  setAnim(anim: string): void;
++  /** Change the clip, keeping VNAS-driven playback active behind a phone window. */
++  setAnim(anim: string, source?: 'vnas'): void;
+   /** 设置是否只播一次。 */
+   setOnce(once: boolean): void;
+   /** 递增换源序号，强制重播当前动画。 */
+@@ -110,7 +111,12 @@ export function createCardState(rt: CardStateRuntime) {
+   const { useState, useRef } = rt;
+ 
+   return function useCardState(init: CardStateInit): CardStateApi {
+-    const [anim, setAnim] = useState(init.anim);
++    const [anim, setName] = useState(init.anim);
++    const [vnasClip, setVnasClip] = useState(false);
++    const setAnim: CardStateActions['setAnim'] = (name, source) => {
++      setVnasClip(source === 'vnas');
++      setName(name);
++    };
+     const [once, setOnce] = useState(true);
+     const [seq, setSeq] = useState(0);
+     const [cuePlayback, setCuePlayback] = useState<string | null>(null);
+@@ -154,7 +160,7 @@ export function createCardState(rt: CardStateRuntime) {
+       animRef,
+       customPosRef,
+       facingRef,
+-      state: { anim, corner, cuePlayback, customPos, facing, margin, once, seq, size, tipOn },
++      state: { anim, vnasClip, corner, cuePlayback, customPos, facing, margin, once, seq, size, tipOn },
+     };
+   };
+ }

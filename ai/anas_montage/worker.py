@@ -111,19 +111,12 @@ def read_arrays(request, fds):
     return arrays
 
 
-def grey_image(jpeg, size=picture.GRID):
-    """The keyframe as the prototype reads it: grey, at size (store.grey_image)."""
+def keyframe_grey(jpeg):
+    """Decode the keyframe once; both quality measures read its grey pixels."""
     from PIL import Image
 
     with Image.open(io.BytesIO(jpeg)) as image:
-        return np.asarray(image.convert("L").resize(size), dtype=np.float32)
-
-
-def mean_light(jpeg):
-    from PIL import Image
-
-    with Image.open(io.BytesIO(jpeg)) as image:
-        return float(np.asarray(image.convert("L"), dtype=np.float32).mean())
+        return image.convert("L")
 
 
 def moves(frames):
@@ -166,8 +159,10 @@ def op_quality_part(request, arrays):
             raise Refused("shake frames are not 320 × 180")
         return {"moves": moves(frames)}
     if kind == "keyframe":
-        jpeg = arrays["jpeg"].tobytes()
-        return {"blocked": picture.blocked(grey_image(jpeg)), "light": round(mean_light(jpeg), 3)}
+        grey = keyframe_grey(arrays["jpeg"].tobytes())
+        blocked = picture.blocked(np.asarray(grey.resize(picture.GRID), dtype=np.float32))
+        light = round(float(np.asarray(grey, dtype=np.float32).mean()), 3)
+        return {"blocked": blocked, "light": light}
     if kind == "sharp":
         frame = arrays["frame"]
         if frame.ndim != 2:

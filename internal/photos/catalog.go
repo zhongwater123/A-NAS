@@ -652,6 +652,16 @@ DROP TABLE uploads;
 DROP INDEX assets_file_key;
 ALTER TABLE assets DROP COLUMN modified_ms;
 `},
+	// 25: an original whose GPS values the phone zeroed before uploading
+	// (imagerender.EXIF.LocationRemoved). Objects imported before this step
+	// keep 0 until the same bytes are uploaded again: the flag is only a
+	// hint, and reading every original again to set it is not worth the
+	// disk time.
+	{Up: `
+ALTER TABLE objects ADD COLUMN location_removed INTEGER NOT NULL DEFAULT 0;
+`, Down: `
+ALTER TABLE objects DROP COLUMN location_removed;
+`},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had
@@ -855,7 +865,7 @@ SELECT a.id, a.library_id, IFNULL(a.directory_id, ''), a.name, o.media_type, o.s
        END,
        a.object_id, IFNULL(a.motion_object_id, ''), a.motion_name, a.motion_kind, a.motion_duration,
        a.motion_object_id IS NULL AND IFNULL(o.live_id, '') <> '', IFNULL(v.duration, -1),
-       l.kind, IFNULL(l.owner_user_id, ''), l.created_at
+       o.location_removed, l.kind, IFNULL(l.owner_user_id, ''), l.created_at
 FROM assets a
 JOIN objects o ON o.id = a.object_id
 JOIN libraries l ON l.id = a.library_id
@@ -882,7 +892,7 @@ func scanAsset(row rowScanner) (assetRecord, error) {
 		&record.SizeBytes, &record.UploadedBy, &importedAt, &trashedAt, &trashedBy, &purgeAfter,
 		&takenAt, &metadata.width, &metadata.height, &metadata.orientation, &thumbnail, &duplicate,
 		&record.objectID, &record.motionObjectID, &record.motionName, &motion.Kind, &motion.Duration,
-		&record.LiveVideoMissing, &video.Duration, &record.library.kind, &record.library.ownerUserID, &libraryCreatedAt); err != nil {
+		&record.LiveVideoMissing, &video.Duration, &record.LocationRemoved, &record.library.kind, &record.library.ownerUserID, &libraryCreatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return assetRecord{}, ErrNotFound
 		}
