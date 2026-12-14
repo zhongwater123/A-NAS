@@ -356,7 +356,10 @@ func (t Transport) Send(ctx context.Context, m *Mailbox, to string, message []by
 	if err := client.SendMail(m.Address, []string{to}, bytes.NewReader(message)); err != nil {
 		return err
 	}
-	return client.Quit()
+	// The server has taken the letter: a connection that drops at QUIT does
+	// not undo that, and reporting it unsent would invite sending it twice.
+	_ = client.Quit()
+	return nil
 }
 
 // imapLogin dials the member's IMAP server over TLS and logs in; closing the

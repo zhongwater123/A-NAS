@@ -1,6 +1,7 @@
 package cloak
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,6 +65,7 @@ type sentMail struct {
 // fakeMail is a mail provider on 127.0.0.1 with a self-signed certificate.
 type fakeMail struct {
 	client       *tls.Config
+	server       *tls.Config
 	smtpTLS      int
 	smtpStartTLS int
 	imapPort     int
@@ -77,7 +80,7 @@ type fakeMail struct {
 func newFakeMail(t *testing.T) *fakeMail {
 	t.Helper()
 	serverTLS, clientTLS := testCertificate(t)
-	f := &fakeMail{client: clientTLS, mem: imapmemserver.New(), passwords: map[string]string{}, users: map[string]*imapmemserver.User{}}
+	f := &fakeMail{client: clientTLS, server: serverTLS, mem: imapmemserver.New(), passwords: map[string]string{}, users: map[string]*imapmemserver.User{}}
 
 	smtpServer := smtp.NewServer(smtpBackend{f})
 	smtpServer.Domain = "localhost"
@@ -352,4 +355,57 @@ func (f *fakeMail) closedPort(t *testing.T) int {
 		t.Fatal(err)
 	}
 	return port
+}
+
+// quitDropper is an SMTP server over TLS that takes every message, counting
+// them in taken, and drops the connection at QUIT without answering, as a
+// flaky provider can. It returns the server's port.
+func (f *fakeMail) quitDropper(t *testing.T, taken *atomic.Int32) int {
+	t.Helper()
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", f.server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve := func(conn net.Conn) {
+		defer func() { _ = conn.Close() }()
+		r := bufio.NewReader(conn)
+		say := func(lines ...string) { _, _ = io.WriteString(conn, strings.Join(lines, "\r\n")+"\r\n") }
+		say("220 localhost ESMTP")
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			switch command := strings.ToUpper(strings.TrimSpace(line)); {
+			case strings.HasPrefix(command, "EHLO"):
+				say("250-localhost", "250 AUTH PLAIN")
+			case strings.HasPrefix(command, "AUTH"):
+				say("235 2.7.0 accepted")
+			case command == "DATA":
+				say("354 go ahead")
+				for line != ".\r\n" {
+					if line, err = r.ReadString('\n'); err != nil {
+						return
+					}
+				}
+				taken.Add(1)
+				say("250 2.0.0 queued")
+			case command == "QUIT":
+				return
+			default:
+				say("250 ok")
+			}
+		}
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serve(conn)
+		}
+	}()
+	t.Cleanup(func() { _ = listener.Close() })
+	return listener.Addr().(*net.TCPAddr).Port
 }

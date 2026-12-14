@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,4 +176,23 @@ func TestMailServersMustBePublic(t *testing.T) {
 		_ = conn.Close()
 		t.Fatal("the check connected to a home address")
 	}
+}
+
+// A provider that takes a letter and then drops the connection at QUIT has
+// still taken it: the letter counts as sent, so it is not offered again.
+func TestLetterTakenBeforeQuitCountsAsSent(t *testing.T) {
+	fake := newFakeMail(t)
+	s, _ := newTestService(t, fake.transport())
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	var taken atomic.Int32
+	m := fake.mailbox("ben@mail.test", "Ben Sample")
+	m.SMTPPort = fake.quitDropper(t, &taken)
+	if _, err := s.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
+	}
+	_, result := confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom"}}, nil)
+	if taken.Load() != 1 || !strings.Contains(result, "已发出 1 封") {
+		t.Fatalf("taken %d: %s", taken.Load(), result)
+	}
+	expectCase(t, s, ben.ID, "acxiom", StateSubmitted, "")
 }
