@@ -20,8 +20,10 @@ type Photos interface {
 	ScreenMemory(ctx context.Context) (*ScreenMemory, error)
 	// SelectSpan picks a memory out of ids, the photos of a baby's channel,
 	// taken from from (inclusive) to to (exclusive) on the device's clock,
-	// by the memories' rules; nil when there is none. Only photos of the
-	// shared library that actor can see count.
+	// by the memories' rules; nil when there is none, ErrMemoriesOff when
+	// the photo service picks none now. Only photos of the shared library
+	// that actor can see count. Asked with no ids it only says whether it
+	// picks them: nil or ErrMemoriesOff.
 	SelectSpan(ctx context.Context, actor Actor, ids []string, from, to time.Time) (*SpanPicks, error)
 }
 

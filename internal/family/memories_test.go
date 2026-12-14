@@ -2,6 +2,7 @@ package family
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -163,5 +164,40 @@ func TestADayWithNothingToPickIsAskedAgainLater(t *testing.T) {
 	f.now = f.now.Add(memoryRetry)
 	if got := must(f.store.Memories(ctx, mom)); len(got) != 1 || spanCount(f) != 2 {
 		t.Fatalf("an hour later: %+v after %d picks", got, spanCount(f))
+	}
+}
+
+// While the photo service picks no babies' memories, nothing is kept and a
+// kept memory is not shown: the day's memory comes on the first read after
+// they are turned on, and goes on the first read after they are off.
+func TestADayIsNotKeptWhileTheMemoriesAreOff(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.family(t)
+	baby := must(f.store.AddBaby(ctx, mom, BabyFields{Name: "二宝", Sex: "male", BirthDate: "2026-09-29"}))
+	for i, id := range []string{"a", "b", "c"} {
+		f.photos.add(id, at(fmt.Sprintf("2026-10-0%d 09:00", i+3)), true)
+	}
+	must(f.store.AddRecord(ctx, mom, baby.ID, RecordInput{Kind: KindPhotos, Photos: []string{"a", "b", "c"}}))
+	f.photos.off = true
+	for range 2 {
+		if got := must(f.store.Memories(ctx, mom)); len(got) != 0 {
+			t.Fatalf("memories while off: %+v", got)
+		}
+	}
+	if spanCount(f) != 2 {
+		t.Fatalf("asked %d times while off, want each read", spanCount(f))
+	}
+	f.photos.off = false
+	if got := must(f.store.Memories(ctx, mom)); len(got) != 1 || !slices.Equal(got[0].Photos, []string{"a", "b", "c"}) {
+		t.Fatalf("turned on: %+v", got)
+	}
+	f.photos.off = true
+	if got := must(f.store.Memories(ctx, mom)); len(got) != 0 {
+		t.Fatalf("kept, turned off again: %+v", got)
+	}
+	f.photos.off = false
+	if got := must(f.store.Memories(ctx, mom)); len(got) != 1 || spanCount(f) != 3 || f.photos.probes != 2 {
+		t.Fatalf("on again: %+v after %d picks and %d probes; want the kept one", got, spanCount(f), f.photos.probes)
 	}
 }

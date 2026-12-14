@@ -17,9 +17,12 @@ import (
 // browsers never reach it.
 const SelectSpanPath = "/internal/photos/memories/select"
 
-// SelectSpanResponse is the memory picked, null when there is none.
+// SelectSpanResponse is the memory picked, null when there is none. Off
+// says the shared library picks none now (photos.ErrSpansOff): an answer
+// not to keep.
 type SelectSpanResponse struct {
 	Memory *photos.SpanPicks `json:"memory"`
+	Off    bool              `json:"off,omitempty"`
 }
 
 func (h *handler) selectSpan(w http.ResponseWriter, r *http.Request) {
@@ -29,6 +32,10 @@ func (h *handler) selectSpan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	picked, err := h.service.SelectSpan(r.Context(), principal, request)
+	if errors.Is(err, photos.ErrSpansOff) {
+		httpjson.Write(w, http.StatusOK, SelectSpanResponse{Off: true})
+		return
+	}
 	if errors.Is(err, photos.ErrTooManyIDs) || errors.Is(err, photos.ErrInvalidSpan) {
 		httpjson.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -41,10 +48,8 @@ func (h *handler) selectSpan(w http.ResponseWriter, r *http.Request) {
 }
 
 // DecodeSelectSpan reads a SelectSpanPath response.
-func DecodeSelectSpan(body io.Reader) (*photos.SpanPicks, error) {
+func DecodeSelectSpan(body io.Reader) (SelectSpanResponse, error) {
 	var document SelectSpanResponse
-	if err := json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(&document); err != nil {
-		return nil, err
-	}
-	return document.Memory, nil
+	err := json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(&document)
+	return document, err
 }

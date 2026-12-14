@@ -1544,6 +1544,7 @@ describe("PhotosPanel people and pets", () => {
           ...own,
           memories: change.memories ?? own.memories,
           publicScreens: change.publicScreens ?? own.publicScreens,
+          memoryTrial: change.memoryTrial ?? own.memoryTrial,
         };
         return response(200).json(own);
       }),
@@ -1566,6 +1567,16 @@ describe("PhotosPanel people and pets", () => {
     await user.click(within(sure).getByRole("button", { name: "上公共屏" }));
     expect(await screen.findByText("我的图库的回忆可以上公共屏了")).toBeTruthy();
     await waitFor(() => expect(screens.getAttribute("aria-checked")).toBe("true"));
+    // The memories on trial are off until the owner tries them; neither
+    // way deletes anything, so neither asks.
+    const trial = within(settings).getByRole("switch", { name: "我的图库的试用未评审的回忆" });
+    expect(trial.getAttribute("aria-checked")).toBe("false");
+    await user.click(trial);
+    expect(await screen.findByText("已在我的图库试用未评审的回忆，过几分钟重新挑今天的回忆")).toBeTruthy();
+    await waitFor(() => expect(trial.getAttribute("aria-checked")).toBe("true"));
+    await user.click(trial);
+    expect(await screen.findByText("我的图库不再试用未评审的回忆，过几分钟重新挑今天的回忆")).toBeTruthy();
+    await waitFor(() => expect(trial.getAttribute("aria-checked")).toBe("false"));
     // The member's own reminder, on until turned off.
     await waitFor(() =>
       expect(within(settings).getByRole("switch", { name: "回忆提醒" }).getAttribute("aria-checked")).toBe("true"),
@@ -1574,7 +1585,12 @@ describe("PhotosPanel people and pets", () => {
     const ask = await screen.findByRole("dialog", { name: "关闭我的图库的回忆？" });
     expect(within(ask).getByText(/隐藏、少推、喜欢的选择和存成的相册会保留/)).toBeTruthy();
     await user.click(within(ask).getByRole("button", { name: "关闭并删除" }));
-    expect(changes).toEqual([{ publicScreens: true }, { memories: false }]);
+    expect(changes).toEqual([
+      { publicScreens: true },
+      { memoryTrial: true },
+      { memoryTrial: false },
+      { memories: false },
+    ]);
     expect(await screen.findByText("已关闭我的图库的回忆")).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole("region", { name: "回忆" })).toBeNull());
   });

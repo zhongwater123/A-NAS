@@ -27,6 +27,11 @@ type fakePhotos struct {
 	photos map[string]Photo
 	hidden map[string]bool
 	down   bool
+	// off answers SelectSpan as a photo service whose babies' memories
+	// are off; probes counts the SelectSpans asked with no photos, which
+	// only ask whether they are on.
+	off    bool
+	probes int
 	screen *ScreenMemory
 	spans  []span
 }
@@ -34,9 +39,16 @@ type fakePhotos struct {
 func (f *fakePhotos) SelectSpan(_ context.Context, actor Actor, ids []string, from, to time.Time) (*SpanPicks, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.spans = append(f.spans, span{actor: actor.AccountID, ids: ids, from: from, to: to})
+	if len(ids) == 0 {
+		f.probes++
+	} else {
+		f.spans = append(f.spans, span{actor: actor.AccountID, ids: ids, from: from, to: to})
+	}
 	if f.down {
 		return nil, errors.New("photo service down")
+	}
+	if f.off {
+		return nil, ErrMemoriesOff
 	}
 	// The photo service's rules, simply: the visible shared photos taken in
 	// the span on the device's clock.

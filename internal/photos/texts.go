@@ -193,6 +193,9 @@ func (s *Service) publicSwitches(ctx context.Context, p Principal, lib library) 
 	if public.PublicScreens, err = publicScreensOn(ctx, s.db, lib.id); err != nil {
 		return Library{}, err
 	}
+	if public.MemoryTrial, err = memoryTrialOn(ctx, s.db, lib.id); err != nil {
+		return Library{}, err
+	}
 	public.CanSetPeople = canSetPeople(p, lib)
 	return public, nil
 }

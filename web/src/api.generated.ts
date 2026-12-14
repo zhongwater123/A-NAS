@@ -4070,7 +4070,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Turn a library's people and pets, its reading of the text in photos, its memories, or its memories on the public screens (e-ink screens, the desktop companion) on or off; the owner of a private library and an administrator for the shared library may. People off clears the faces, pets and automatic people found there and keeps names and what members decided; texts off clears the text read from photos no library that reads holds and keeps what members corrected; memories off deletes the memories made there and keeps what members decided; on scans or routes the library again, and memories come with the next morning's pass */
+        /** Turn a library's people and pets, its reading of the text in photos, its memories, its memories on the public screens (e-ink screens, the desktop companion), or its memories on trial on or off; the owner of a private library and an administrator for the shared library may. People off clears the faces, pets and automatic people found there and keeps names and what members decided; texts off clears the text read from photos no library that reads holds and keeps what members corrected; memories off deletes the memories made there and keeps what members decided; on scans or routes the library again, and memories come with the next morning's pass. memoryTrial tries the memories still waiting for their owner review (people and pets, themes, and for the shared library the babies' memories); today's memories are made again within minutes */
         patch: operations["changePhotoLibrary"];
         trace?: never;
     };
@@ -8157,6 +8157,8 @@ export interface components {
             memories?: boolean;
             /** @description Whether the library's memories may go on the public screens (e-ink screens, the desktop companion); off until its owner turns it on. */
             publicScreens?: boolean;
+            /** @description Whether the library tries the memories still waiting for their owner review: people and pets, themes and, for the shared library, the babies' memories of the family center. Off until its owner turns it on. */
+            memoryTrial?: boolean;
             /** @description Whether the caller may turn people and pets, reading text and memories on or off: the owner of a private library, an administrator for the shared library. */
             canSetPeople?: boolean;
             /** @description Present when the caller sees this member library only through Administrative Viewing Mode; access is read-only. */
@@ -18719,6 +18721,7 @@ export interface operations {
                     texts?: boolean;
                     memories?: boolean;
                     publicScreens?: boolean;
+                    memoryTrial?: boolean;
                 };
             };
         };

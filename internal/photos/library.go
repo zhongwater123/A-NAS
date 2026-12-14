@@ -75,8 +75,12 @@ func (s *Service) withPeople(ctx context.Context, p Principal, libraries []Libra
 		if err != nil {
 			return nil, err
 		}
+		trial, err := memoryTrialOn(ctx, s.db, libraries[i].ID)
+		if err != nil {
+			return nil, err
+		}
 		libraries[i].People, libraries[i].Texts, libraries[i].Memories = on, texts, memories
-		libraries[i].PublicScreens = public
+		libraries[i].PublicScreens, libraries[i].MemoryTrial = public, trial
 		libraries[i].CanSetPeople = canSetPeople(p, read[libraries[i].ID])
 	}
 	return libraries, nil

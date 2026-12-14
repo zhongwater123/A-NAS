@@ -54,8 +54,9 @@ type Options struct {
 
 // Product is the daily pass as the product runs it.
 // People and pets, themes and the babies' memories stay off until each
-// passes its owner review (gate ②, decided 2026-12-11): until then they
-// are tried with photos.Options.MemoryTrial. Learn stays off until a month
+// passes its owner review (gate ②, decided 2026-12-11): until then a
+// library's owner may try them there (Trial, photos' memorytrial.go).
+// Learn stays off until a month
 // of real behaviour has set Prior and the weights of learn.go (decided
 // 2026-12-14); the behaviour is recorded all along.
 var Product = Options{Weights: Weights, Pick: Adopted, SceneGapHours: SceneGapHours, SharedDays: SharedDays,

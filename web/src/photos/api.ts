@@ -223,6 +223,11 @@ export const setLibraryMemories = (libraryId: string, memories: boolean) =>
 // (e-ink screens, the desktop companion), or takes them off.
 export const setLibraryPublicScreens = (libraryId: string, publicScreens: boolean) =>
   call(client.PATCH("/api/v1/photos/libraries/{libraryId}", { ...library(libraryId), body: { publicScreens } }));
+// setLibraryMemoryTrial lets a library try the memories still waiting for
+// their owner review (people and pets, themes, the babies' memories), or
+// stops trying them.
+export const setLibraryMemoryTrial = (libraryId: string, memoryTrial: boolean) =>
+  call(client.PATCH("/api/v1/photos/libraries/{libraryId}", { ...library(libraryId), body: { memoryTrial } }));
 // The text local AI read from a photo, its document's fields, and the changes
 // members made to them (docs/architecture/photo-ocr.md).
 export const getPhotoText = (assetId: string) =>

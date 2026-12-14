@@ -55,6 +55,10 @@ var (
 	// ErrPhotosUnavailable means the photo service could not answer, so
 	// nothing that depends on photos is written.
 	ErrPhotosUnavailable = errors.New("photos are unavailable")
+	// ErrMemoriesOff means the photo service picks no babies' memories now:
+	// the shared library's memories are off, or the babies' memories are
+	// neither reviewed nor on trial there.
+	ErrMemoriesOff = errors.New("the babies' memories are off")
 )
 
 // TrashDays is how long deleted records and babies stay restorable.

@@ -47,7 +47,7 @@ func (s *Service) RunMemories(ctx context.Context, admit func() bool) (int, erro
 	today := memories.DateOf(local)
 	day := today.Format(dayLayout)
 	libraries, err := s.strings(ctx, `SELECT id FROM libraries WHERE memories = 1 AND NOT EXISTS
-(SELECT 1 FROM memory_runs r WHERE r.library_id = libraries.id AND (r.day = ? OR NOT ?)) ORDER BY id`, day, inHours)
+(SELECT 1 FROM memory_runs r WHERE r.library_id = libraries.id AND NOT r.stale AND (r.day = ? OR NOT ?)) ORDER BY id`, day, inHours)
 	if err != nil {
 		return 0, err
 	}
@@ -79,7 +79,10 @@ func (s *Service) runLibraryMemories(ctx context.Context, library string, today 
 	if err != nil {
 		return err
 	}
-	opts := s.memoryOptions()
+	opts, err := s.memoryOptions(ctx, library)
+	if err != nil {
+		return err
+	}
 	if opts.Learn {
 		if history.Learning, err = s.memoryLearning(ctx, library, today, objectOf); err != nil {
 			return err
@@ -513,19 +516,8 @@ AND story_key NOT IN (SELECT story_key FROM stories WHERE library_id = ?)`, libr
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO memory_runs(library_id, day, stories, finished_at, places) VALUES(?, ?, ?, ?, ?)
 ON CONFLICT(library_id) DO UPDATE SET day = excluded.day, stories = excluded.stories, finished_at = excluded.finished_at,
-places = excluded.places`, library, day, len(chosen), now, places); err != nil {
+places = excluded.places, stale = 0`, library, day, len(chosen), now, places); err != nil {
 		return err
 	}
 	return tx.Commit()
-}
-
-// memoryOptions is how this service runs the memories: the product's, with
-// the kinds on trial and the learning on where the service was asked to.
-func (s *Service) memoryOptions() memories.Options {
-	opts := memories.Product
-	if s.memoryTrial {
-		opts = memories.Trial()
-	}
-	opts.Learn = opts.Learn || s.memoryLearn
-	return opts
 }

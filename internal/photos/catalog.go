@@ -829,6 +829,18 @@ DROP TABLE memory_reminders;
 DROP TABLE memory_settings;
 ALTER TABLE libraries DROP COLUMN public_screens;
 `},
+	// 33: memories on trial (docs/architecture/photo-memories.md#目标与范围).
+	// The kinds still waiting for their owner review (people and pets,
+	// themes, the babies' memories) are made in a library only when its
+	// owner turns the trial on. A stale run is made again today; its
+	// stories show until then.
+	{Up: `
+ALTER TABLE libraries ADD COLUMN memory_trial INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE memory_runs ADD COLUMN stale INTEGER NOT NULL DEFAULT 0;
+`, Down: `
+ALTER TABLE memory_runs DROP COLUMN stale;
+ALTER TABLE libraries DROP COLUMN memory_trial;
+`},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had

@@ -10,10 +10,12 @@ import styles from "./photos.module.css";
 // What local AI does with a library's photos, switched per library: people
 // and pets (docs/architecture/photo-people.md) and the text in photos
 // (docs/architecture/photo-ocr.md), and memories
-// (docs/architecture/photo-memories.md) and whether they may go on the
-// public screens. The owner of a private library decides, an administrator
-// for the shared one. Below them, each member's own: the memories' reminder.
-export type AISwitch = "people" | "texts" | "memories" | "publicScreens";
+// (docs/architecture/photo-memories.md), whether they may go on the public
+// screens, and whether the library tries the memories still waiting for
+// their owner review. The owner of a private library decides, an
+// administrator for the shared one. Below them, each member's own: the
+// memories' reminder.
+export type AISwitch = "people" | "texts" | "memories" | "publicScreens" | "memoryTrial";
 
 const switches: Array<{ name: AISwitch; label: string; text: string }> = [
   { name: "people", label: "人物与宠物", text: "认出反复出现的人、猫和狗" },
@@ -24,11 +26,17 @@ const switches: Array<{ name: AISwitch; label: string; text: string }> = [
     label: "回忆上公共屏",
     text: "回忆可以出现在水墨屏和桌宠上，进屋的人都看得到；人物回忆不上屏，早上不放有人脸的照片",
   },
+  {
+    name: "memoryTrial",
+    label: "试用未评审的回忆",
+    text: "人物与宠物、主题的回忆，共享图库还有宝宝的月龄回忆；还在评审，可能挑得不准",
+  },
 ];
 
-// Off unless turned on: the public screens are for whoever is in the room.
+// Off unless turned on: the public screens are for whoever is in the room,
+// the memories on trial for whoever wants to try them.
 const isOn = (library: PhotoLibrary, name: AISwitch) =>
-  name === "publicScreens" ? library.publicScreens === true : library[name] !== false;
+  name === "publicScreens" || name === "memoryTrial" ? library[name] === true : library[name] !== false;
 
 // Reminders is the member's own switch of the memories' reminder on the desktop.
 function Reminders() {
@@ -161,7 +169,7 @@ export function AISettings({
           })}
           <Reminders />
           <p className={styles.phAiSettingsNote}>
-            关闭人物与宠物会删除识别出的人脸与宠物，起的名字和做过的更正保留；关闭照片中的文字会删除读出的文字，更正和修改记录保留。重新开启后随识别结果回来。关闭回忆会删除已挑好的回忆和看过的记录，隐藏、少推、喜欢的选择和存成的相册保留，重新开启后过几分钟重新挑选。
+            关闭人物与宠物会删除识别出的人脸与宠物，起的名字和做过的更正保留；关闭照片中的文字会删除读出的文字，更正和修改记录保留。重新开启后随识别结果回来。关闭回忆会删除已挑好的回忆和看过的记录，隐藏、少推、喜欢的选择和存成的相册保留，重新开启后过几分钟重新挑选。打开或关闭试用后，过几分钟按新设置重新挑今天的回忆；关闭试用不删除什么，这几类回忆只是不再出现。
           </p>
         </Dialog.Content>
       </div>

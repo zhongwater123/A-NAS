@@ -18,7 +18,8 @@ import (
 
 // On a baby's 百天 the family is shown the channel's photos of the first
 // hundred days that the photo service picked, through the product API and
-// its contract; an account outside the family is refused.
+// its contract, once the shared library tries the babies' memories; an
+// account outside the family is refused.
 func TestABabysMemoryThroughTheProductAPI(t *testing.T) {
 	dir := t.TempDir()
 	controlDB := filepath.Join(dir, "control.db")
@@ -28,9 +29,7 @@ func TestABabysMemoryThroughTheProductAPI(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	users := accounts.NewService(store, apiCredentials{}, accounts.Options{})
-	photoService, err := photos.Open(filepath.Join(dir, "photos"), photos.Options{DisableCapacityReserve: true, Location: time.Local,
-		// The babies' memories are on trial until their owner review.
-		MemoryTrial: true})
+	photoService, err := photos.Open(filepath.Join(dir, "photos"), photos.Options{DisableCapacityReserve: true, Location: time.Local})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +79,17 @@ func TestABabysMemoryThroughTheProductAPI(t *testing.T) {
 	var listed struct {
 		Items []family.BabyMemory `json:"items"`
 	}
+	// Until the babies' memories pass their owner review there are none,
+	// unless an administrator tries them in the shared library.
+	decode(t, owner.do(http.MethodGet, "/api/v1/family/memories", "", nil, http.StatusOK).Body, &listed)
+	if len(listed.Items) != 0 {
+		t.Fatalf("memories before the trial = %+v", listed.Items)
+	}
+	var library photos.Library
+	decode(t, owner.do(http.MethodPatch, "/api/v1/photos/libraries/"+shared, `{"memoryTrial":true}`, nil, http.StatusOK).Body, &library)
+	if !library.MemoryTrial {
+		t.Fatalf("the shared library after the trial came on = %+v", library)
+	}
 	decode(t, owner.do(http.MethodGet, "/api/v1/family/memories", "", nil, http.StatusOK).Body, &listed)
 	if len(listed.Items) != 1 {
 		t.Fatalf("memories = %+v", listed.Items)
@@ -90,4 +100,11 @@ func TestABabysMemoryThroughTheProductAPI(t *testing.T) {
 		t.Fatalf("memory = %+v; want the four photos %v", memory, uploaded)
 	}
 	bob.do(http.MethodGet, "/api/v1/family/memories", "", nil, http.StatusForbidden)
+
+	// Trial off: the kept memory is not shown.
+	owner.do(http.MethodPatch, "/api/v1/photos/libraries/"+shared, `{"memoryTrial":false}`, nil, http.StatusOK)
+	decode(t, owner.do(http.MethodGet, "/api/v1/family/memories", "", nil, http.StatusOK).Body, &listed)
+	if len(listed.Items) != 0 {
+		t.Fatalf("memories after the trial went off = %+v", listed.Items)
+	}
 }

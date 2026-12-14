@@ -182,6 +182,19 @@ WHERE library_id = ? AND day = ? ORDER BY story_key`, library, day)
 	return out, rows.Err()
 }
 
+// PutStory stores a chosen story of a library's day, as the daily pass
+// would, for kinds a test cannot make from its photos.
+func (s *Service) PutStory(ctx context.Context, library, day, key, kind string, picks []string) error {
+	data, err := json.Marshal(picks)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO stories(library_id, day, story_key, kind, shown, anchor_date, picks,
+       cover_asset_id, score, content, candidates, created_at) VALUES(?, ?, ?, ?, 1, ?, ?, ?, 1, 1, ?, ?)`,
+		library, day, key, kind, day, string(data), picks[0], len(picks), formatTime(s.now()))
+	return err
+}
+
 // AddPersonFace puts a face of a person of the asset's library in the
 // asset's photo, founding the person when it is new, as clustering would.
 func (s *Service) AddPersonFace(ctx context.Context, assetID, personID string, hidden bool) error {

@@ -26,6 +26,7 @@ schemas:
       texts: { type: boolean, description: "Whether the library reads the text in photos: documents, receipts, cards, screenshots." }
       memories: { type: boolean, description: "Whether the library makes memories: each morning's stories of its photos." }
       publicScreens: { type: boolean, description: "Whether the library's memories may go on the public screens (e-ink screens, the desktop companion); off until its owner turns it on." }
+      memoryTrial: { type: boolean, description: "Whether the library tries the memories still waiting for their owner review: people and pets, themes and, for the shared library, the babies' memories of the family center. Off until its owner turns it on." }
       canSetPeople: { type: boolean, description: "Whether the caller may turn people and pets, reading text and memories on or off: the owner of a private library, an administrator for the shared library." }
       viewing:
         description: Present when the caller sees this member library only through Administrative Viewing Mode; access is read-only.

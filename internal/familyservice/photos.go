@@ -76,11 +76,16 @@ func (p Photos) SelectSpan(ctx context.Context, actor family.Actor, ids []string
 	if response.status != http.StatusOK {
 		return nil, fmt.Errorf("the memory span answered %d", response.status)
 	}
-	picked, err := photosapi.DecodeSelectSpan(&response.body)
-	if err != nil || picked == nil {
+	answer, err := photosapi.DecodeSelectSpan(&response.body)
+	switch {
+	case err != nil:
 		return nil, err
+	case answer.Off:
+		return nil, family.ErrMemoriesOff
+	case answer.Memory == nil:
+		return nil, nil
 	}
-	return &family.SpanPicks{Picks: picked.Picks, CoverID: picked.CoverID}, nil
+	return &family.SpanPicks{Picks: answer.Memory.Picks, CoverID: answer.Memory.CoverID}, nil
 }
 
 // ScreenMemory implements family.Photos. The request carries no session:

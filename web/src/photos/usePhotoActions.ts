@@ -25,6 +25,7 @@ import {
   renameAlbum,
   restorePhoto,
   setLibraryMemories,
+  setLibraryMemoryTrial,
   setLibraryPeople,
   setLibraryPublicScreens,
   setLibraryTexts,
@@ -254,9 +255,13 @@ export function usePhotoActions({
   const setAISwitch = async (library: PhotoLibrary, which: AISwitch, on: boolean) => {
     const name = libraryName(caller, library);
     const people = which === "people";
-    const label = { people: "人物与宠物", texts: "照片中的文字", memories: "回忆", publicScreens: "回忆上公共屏" }[
-      which
-    ];
+    const label = {
+      people: "人物与宠物",
+      texts: "照片中的文字",
+      memories: "回忆",
+      publicScreens: "回忆上公共屏",
+      memoryTrial: "试用未评审的回忆",
+    }[which];
     if (which === "publicScreens") {
       if (
         on &&
@@ -269,6 +274,7 @@ export function usePhotoActions({
       )
         return;
     } else if (
+      which !== "memoryTrial" &&
       !on &&
       !(await dialogs.confirm(
         which === "memories"
@@ -303,6 +309,7 @@ export function usePhotoActions({
         texts: setLibraryTexts,
         memories: setLibraryMemories,
         publicScreens: setLibraryPublicScreens,
+        memoryTrial: setLibraryMemoryTrial,
       }[which];
       const changed = await set(library.id, on);
       setLibraries((items) =>
@@ -314,6 +321,7 @@ export function usePhotoActions({
                 texts: changed.texts,
                 memories: changed.memories,
                 publicScreens: changed.publicScreens,
+                memoryTrial: changed.memoryTrial,
                 canSetPeople: changed.canSetPeople,
               }
             : item,
@@ -324,12 +332,16 @@ export function usePhotoActions({
         text: !on
           ? which === "publicScreens"
             ? `${name}的回忆不再上公共屏`
-            : `已关闭${name}的${label}`
+            : which === "memoryTrial"
+              ? `${name}不再试用未评审的回忆，过几分钟重新挑今天的回忆`
+              : `已关闭${name}的${label}`
           : which === "publicScreens"
             ? `${name}的回忆可以上公共屏了`
-            : which === "memories"
-              ? `已开启${name}的回忆，第二天早上开始挑`
-              : `已开启${name}的${label}，本地 AI 会在空闲时${people ? "重新识别" : "读取"}`,
+            : which === "memoryTrial"
+              ? `已在${name}试用未评审的回忆，过几分钟重新挑今天的回忆`
+              : which === "memories"
+                ? `已开启${name}的回忆，第二天早上开始挑`
+                : `已开启${name}的${label}，本地 AI 会在空闲时${people ? "重新识别" : "读取"}`,
       });
     } catch (caught) {
       reportError(messageOf(caught));

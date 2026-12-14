@@ -253,6 +253,9 @@ type memoryFilter struct {
 	// publicScreens, read for the public surfaces only, whether its owner
 	// lets its memories go on them.
 	peopleOn, publicScreens bool
+	// trialShown says whether stories of the kinds on trial show: the
+	// product makes them, or the library tries them (memorytrial.go).
+	trialShown bool
 	// hidden is p's decisions by scope and key; less is not read here.
 	hidden map[string]bool
 	// hiddenPeople is the library's hidden people; showingHidden the
@@ -273,6 +276,11 @@ func (s *Service) memoryFilter(ctx context.Context, p Principal, lib library) (*
 	if err := s.db.QueryRowContext(ctx, `SELECT people FROM libraries WHERE id = ?`, lib.id).Scan(&f.peopleOn); err != nil {
 		return nil, err
 	}
+	opts, err := s.memoryOptions(ctx, lib.id)
+	if err != nil {
+		return nil, err
+	}
+	f.trialShown = opts.PeopleAndThemes
 	if f.hidden, err = s.hiddenDecisions(ctx, p, lib.id); err != nil {
 		return nil, err
 	}
@@ -375,7 +383,8 @@ func minimumShown(kind string, chosen int) int {
 // apply filters one stored story for p: whether it is shown, and with
 // which photos.
 func (f *memoryFilter) apply(ctx context.Context, s *Service, p Principal, story storedStory) (Memory, []Asset, bool) {
-	if f.hidden["story\x1f"+story.key] || f.hidden["kind\x1f"+story.kind] {
+	if f.hidden["story\x1f"+story.key] || f.hidden["kind\x1f"+story.kind] ||
+		!f.trialShown && slices.Contains(trialKinds, story.kind) {
 		return Memory{}, nil, false
 	}
 	people := storyPeople(story.kind, story.key)

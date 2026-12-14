@@ -164,7 +164,9 @@ func (s *Store) Memories(ctx context.Context, actor Actor) ([]BabyMemory, error)
 
 // memoryPicks is the kept pick of a baby's memory day, picked now when
 // there is none: none yet, kept for another birth date, or an empty pick
-// older than memoryRetry. nil means there is nothing to show.
+// older than memoryRetry. nil means there is nothing to show. A kept pick
+// is shown only while the photo service picks the babies' memories, so
+// that turning them off hides it at once (spansOn).
 func (s *Store) memoryPicks(ctx context.Context, actor Actor, babyID string, day memoryDay) (*SpanPicks, error) {
 	var storedDay, picks, cover, pickedAt string
 	err := s.db.QueryRowContext(ctx, `SELECT day, picks, cover_id, picked_at FROM baby_memories
@@ -175,6 +177,11 @@ WHERE baby_id = ? AND memory_key = ?`, babyID, day.Key).Scan(&storedDay, &picks,
 		if json.Unmarshal([]byte(picks), &kept) == nil && (len(kept) > 0 || s.now().Sub(parseTime(pickedAt)) < memoryRetry) {
 			if len(kept) == 0 {
 				return nil, nil
+			}
+			if err := s.spansOn(ctx, actor, day); errors.Is(err, ErrMemoriesOff) {
+				return nil, nil
+			} else if err != nil {
+				return nil, err
 			}
 			return &SpanPicks{Picks: kept, CoverID: cover}, nil
 		}
@@ -192,6 +199,10 @@ WHERE baby_id = ? AND memory_key = ?`, babyID, day.Key).Scan(&storedDay, &picks,
 		return nil, ErrPhotosUnavailable
 	}
 	picked, err := s.photos.SelectSpan(ctx, actor, ids, day.From, day.To)
+	if errors.Is(err, ErrMemoriesOff) {
+		// Nothing is kept: the memory comes as soon as they are on.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, ErrPhotosUnavailable
 	}
@@ -214,6 +225,19 @@ ON CONFLICT(baby_id, memory_key) DO UPDATE SET day = excluded.day, picks = exclu
 		return nil, nil
 	}
 	return &kept, nil
+}
+
+// spansOn asks the photo service whether it picks the babies' memories now:
+// asked with no photos, it only says so. ErrMemoriesOff means it does not.
+func (s *Store) spansOn(ctx context.Context, actor Actor, day memoryDay) error {
+	if s.photos == nil {
+		return ErrPhotosUnavailable
+	}
+	_, err := s.photos.SelectSpan(ctx, actor, nil, day.From, day.To)
+	if err != nil && !errors.Is(err, ErrMemoriesOff) {
+		return ErrPhotosUnavailable
+	}
+	return err
 }
 
 // channelPhotosIn lists the photos of a baby's channel that may have been

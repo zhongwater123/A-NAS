@@ -28,6 +28,7 @@ type librarySettingsRequest struct {
 	Texts         *bool `json:"texts"`
 	Memories      *bool `json:"memories"`
 	PublicScreens *bool `json:"publicScreens"`
+	MemoryTrial   *bool `json:"memoryTrial"`
 }
 
 type assignRequest struct {
@@ -57,14 +58,15 @@ func (h *handler) changeLibrary(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	if request.People == nil && request.Texts == nil && request.Memories == nil && request.PublicScreens == nil {
+	if request.People == nil && request.Texts == nil && request.Memories == nil && request.PublicScreens == nil &&
+		request.MemoryTrial == nil {
 		httpjson.WriteError(w, http.StatusBadRequest, "invalid_request",
 			"say whether the library recognises people and pets, reads the text in photos or makes memories")
 		return
 	}
 	library, err := h.service.SetSwitches(r.Context(), principal, r.PathValue("libraryID"),
 		photos.LibrarySwitches{People: request.People, Texts: request.Texts, Memories: request.Memories,
-			PublicScreens: request.PublicScreens})
+			PublicScreens: request.PublicScreens, MemoryTrial: request.MemoryTrial})
 	if err != nil {
 		h.fail(w, r, err)
 		return
