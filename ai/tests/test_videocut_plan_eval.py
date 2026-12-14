@@ -582,16 +582,19 @@ class PlanEvalTest(unittest.TestCase):
             # What the server notes of the results it hands over, each a tool and its text.
             with tempfile.TemporaryDirectory() as folder:
                 kept = Path(folder) / "handed.jsonl"
-                self.assertEqual(self.eval.notes(kept), [])
                 for tool, text in said:
                     self.assertEqual(server.hand(str(kept), tool, text), text)
                 return self.eval.notes(kept)
 
+        self.assertEqual(self.eval.notes(Path("no such notes")), [])
         handed = noted(*whole)
         self.assertEqual(handed[0], {"tool": "mcp__videocut__videocut_brief", "print": server.mark(brief), "chars": 500})
 
         def changed(events, of=None, given=None, stopped=None):
-            return self.eval.changed(handed if given is None else given, events, of or tools, stopped)
+            return self.eval.reading(handed if given is None else given, events, of or tools).changed(stopped)
+
+        def refused(events, of=None):
+            return self.eval.reading(handed, events, of or tools).refused
 
         self.assertFalse(changed(stream(*whole)))
         # The product's server gave up on a brief and said so in its place; the model asked again and read it whole,
@@ -610,10 +613,10 @@ class PlanEvalTest(unittest.TestCase):
         # A result the command line made itself and flagged as an error, for a call the server never had, is a call
         # that failed, as one may for a member: arguments that do not fit the tool's schema. The round counts, with
         # the number of such calls; a result the server handed over is no such call, whatever it is flagged as.
-        refused = "Input validation error: 'attemptToken' is a required property"
-        retried = stream(*whole[:2], ("videocut_shots_brief", refused), whole[2], flagged=(2,))
-        self.assertEqual((changed(retried), self.eval.cli_errors(handed, retried, tools)), (False, 1))
-        self.assertEqual((changed(stream(*whole, flagged=(2,))), self.eval.cli_errors(handed, stream(*whole, flagged=(2,)), tools)), (False, 0))
+        invalid = "Input validation error: 'attemptToken' is a required property"
+        retried = stream(*whole[:2], ("videocut_shots_brief", invalid), whole[2], flagged=(2,))
+        self.assertEqual((changed(retried), refused(retried)), (False, 1))
+        self.assertEqual((changed(stream(*whole, flagged=(2,))), refused(stream(*whole, flagged=(2,)))), (False, 0))
         # But a flagged error in the place of what the server handed over (a brief over the command line's limit
         # said as an error, a call it gave up on after the server answered) is not what a member's model reads.
         too_long = "MCP tool response (31000 tokens) exceeds maximum allowed tokens (25000)"
@@ -621,7 +624,7 @@ class PlanEvalTest(unittest.TestCase):
         # Nor in a round stopped after it: a stop excuses only the results of calls left unanswered.
         self.assertTrue(changed(stream(*whole[:2], ("videocut_shots_brief", too_long), flagged=(2,)), stopped="budget"))
         # What it did not flag and the server did not hand over is a brief cut or changed, flagged or not elsewhere.
-        self.assertTrue(changed(stream(*whole[:2], ("videocut_shots_brief", refused), ("videocut_shots_brief", shots_brief[:100]), flagged=(2,))))
+        self.assertTrue(changed(stream(*whole[:2], ("videocut_shots_brief", invalid), ("videocut_shots_brief", shots_brief[:100]), flagged=(2,))))
         # A call still unanswered when the process was stopped has no result, and a tool of another server is not
         # looked at; in a round that was not stopped, a result handed over and never read is no member's round.
         unanswered = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u", "name": "mcp__videocut__videocut_shots_brief"}]}}]
@@ -631,14 +634,13 @@ class PlanEvalTest(unittest.TestCase):
         # Nor is a tool the round does not have, which the model named all the same: the server was never asked, and
         # the command line's refusal is what a member's model would read too.
         made_up = stream(*whole, ("videocut_make_film", "No such tool available"), flagged=(3,))
-        self.assertEqual((changed(made_up), self.eval.cli_errors(handed, made_up, tools)), (False, 0))
-        self.assertEqual(self.eval.cli_errors(handed, made_up, [*tools, server.PREFIX + "videocut_make_film"]), 1)
+        self.assertEqual((changed(made_up), refused(made_up)), (False, 0))
+        self.assertEqual(refused(made_up, [*tools, server.PREFIX + "videocut_make_film"]), 1)
         # A call the server could not answer is noted as such, and is no result handed over.
         with tempfile.TemporaryDirectory() as folder:
             kept = Path(folder) / "handed.jsonl"
             server.fail(str(kept), "videocut_shots_brief", RuntimeError("坏了"))
             self.assertEqual(self.eval.notes(kept), [{"tool": "mcp__videocut__videocut_shots_brief", "error": "RuntimeError: 坏了"}])
-            self.assertFalse(changed(stream(*whole), given=handed + self.eval.notes(kept)))
         # A text in an event may hold a character that ends a line anywhere but in JSON: the event is still one line.
         for mark in ("\u2028", "\u2029", "\x85"):
             line = json.dumps(stream(("videocut_shots_brief", "镜" + mark + "头"), flagged=(0,))[1], ensure_ascii=False)

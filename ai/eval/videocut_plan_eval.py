@@ -65,6 +65,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 import jsonschema
 
@@ -161,7 +162,7 @@ def step_rules(template: str) -> dict[str, str]:
 
 
 def load_case(path: Path) -> dict:
-    case = json.loads(Path(path).read_text(encoding="utf-8"))
+    case = record_at(Path(path), "a case")
     missing = [key for key in ("name", "cards", "music") if key not in case]
     if missing:
         raise ValueError(f"{path}: a case needs {', '.join(missing)}")
@@ -457,44 +458,47 @@ def results(stream: list[dict]) -> list[tuple[str, str, bool]]:
     return found
 
 
-def unanswered(stream: list[dict], tools: list[str]) -> int:
-    """How many calls of the round's planning tools have no result in the conversation: those of a round stopped
-    while they were being answered."""
-    called = {str(block.get("id")) for block in blocks(stream) if block.get("type") == "tool_use" and block.get("name") in tools}
-    return len(called - {str(block.get("tool_use_id")) for block in blocks(stream) if block.get("type") == "tool_result"})
+class Reading(NamedTuple):
+    """What the model read for the round's planning tools, held to what the server handed over (videocut_plan_server
+    .hand), to the character and as many times as each was handed, whichever call it answers. A tool the round does
+    not have is not looked at: the server was never asked."""
+
+    refused: int     # results the command line made and flagged as errors, for calls the server never had
+    made: int        # results it did not flag and the server did not hand over: a brief cut (Claude Code 2.1.319
+    #                  cuts one over its limit and adds a notice, as a result like any other) or changed
+    unread: int      # results the server handed over that the model did not read: an error put in a brief's place,
+    #                  a call given up on after the server answered, so the stand-in took what the model did not see
+    unanswered: int  # calls with no result in the conversation, as a round stopped while they were answered has
+
+    def changed(self, stopped: str | None) -> bool:
+        """Whether the round was not played as a member's is: the model read what the server did not hand over, or
+        did not read what it handed over. A stopped round may leave unread as many as it left calls unanswered, and
+        no more. A refused call is no change: to the model it is a call that failed, as one may with a member's
+        Hermes, and it counts in its own column."""
+        return bool(self.made) or self.unread > (self.unanswered if stopped else 0)
 
 
-def unhanded(handed: list[dict], stream: list[dict], tools: list[str]) -> list[bool]:
-    """The results the model read for the round's planning tools that the server did not hand over for that tool, to
-    the character and whichever call they answer: for each, whether the command line flagged it as an error. A tool
-    the round does not have is not looked at: the server was never asked."""
-    noted = {(one["tool"], one["print"]) for one in handed if "print" in one}
-    return [flagged for tool, text, flagged in results(stream) if tool in tools and (tool, server.mark(text)) not in noted]
-
-
-def unread(handed: list[dict], stream: list[dict]) -> int:
-    """How many results the server handed over did not reach the model as they were handed over: the command line
-    put something else in their place (an error for a brief over its limit, a call it gave up on after the server
-    answered), so the stand-in took what the model did not see taken. Counted as many times as each was handed."""
-    read = Counter((tool, server.mark(text)) for tool, text, _flagged in results(stream))
-    return (Counter((one["tool"], one["print"]) for one in handed if "print" in one) - read).total()
-
-
-def changed(handed: list[dict], stream: list[dict], tools: list[str], stopped: str | None = None) -> bool:
-    """Whether the model read as a tool's result what the server did not hand over: a brief the command line cut
-    (Claude Code 2.1.319 cuts a result over its limit and adds a notice, as a result like any other), or changed;
-    or did not read what the server handed over (unread). The round then was not played as a member's is. A stopped
-    round may have been stopped while calls were answered: as many results as it has calls left unanswered may be
-    unread, and no more."""
-    return not all(unhanded(handed, stream, tools)) or unread(handed, stream) > (unanswered(stream, tools) if stopped else 0)
-
-
-def cli_errors(handed: list[dict], stream: list[dict], tools: list[str]) -> int:
-    """How many results the command line made itself and flagged as errors for calls that never reached the server
-    (arguments it refused): in a round not changed, every result the server handed over was read as it was, but for
-    a stopped round's calls left unanswered, so these are the rest. To the model it is a call that failed, as one
-    may with a member's Hermes, so the round counts, with this number in its own column."""
-    return sum(unhanded(handed, stream, tools))
+def reading(handed: list[dict], stream: list[dict], tools: list[str]) -> Reading:
+    """The model's reading of a round's tool results (Reading): handed is the server's notes of the results it handed
+    over."""
+    left = Counter((one["tool"], one["print"]) for one in handed)
+    refused = made = 0
+    called, answered = set(), set()
+    for block in blocks(stream):
+        if block.get("type") == "tool_use" and block.get("name") in tools:
+            called.add(str(block.get("id")))
+        elif block.get("type") == "tool_result":
+            answered.add(str(block.get("tool_use_id")))
+    for tool, text, flagged in results(stream):
+        if tool not in tools:
+            continue
+        if left[key := (tool, server.mark(text))] > 0:
+            left[key] -= 1
+        elif flagged:
+            refused += 1
+        else:
+            made += 1
+    return Reading(refused, made, left.total(), len(called - answered))
 
 
 def offered(stream: list[dict]) -> list[str]:
@@ -642,15 +646,16 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
     began_with = next((event for event in stream if event.get("subtype") == "init"), {})
     usage = cli.get("usage") or {}
     stopped = stopped or STOPS.get(cli.get("subtype"))
-    handed = notes(folder / "handed.jsonl")
+    noted = notes(folder / "handed.jsonl")
     # The stand-in or the server failing is no answer VideoCut would give: the model read what neither noted
     # (the product's server says such a failure as VideoCut being unavailable, or the MCP SDK as an error).
-    broke = round_.broke + [f"{one['tool']}: {one['error']}" for one in handed if "error" in one]
+    broke = round_.broke + [f"{one['tool']}: {one['error']}" for one in noted if "error" in one]
+    read = reading([one for one in noted if "error" not in one], stream, tools)
     if not error and broke:
         error = f"the evaluation's own stand-in or server failed: {'; '.join(broke)}"[:500]
     if not error and offered(stream) != tools:
         error = f"the command line began with the tools {offered(stream)}, not the round's {tools}"
-    if not error and changed(handed, stream, tools, stopped):
+    if not error and read.changed(stopped):
         error = "the model read for a planning tool other than what the server handed over"
     if not error and cli.get("is_error") and not stopped:
         error = str(cli.get("result") or cli.get("errors") or cli.get("subtype"))[:500]
@@ -665,7 +670,7 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
         # The command line says what a round cost and used in its result: a round without one has none of them.
         "input": sum(usage.get(key) or 0 for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")) if cli else None,
         "output": usage.get("output_tokens"), "turns": cli.get("num_turns"), "seconds": seconds,
-        "stopped": stopped, "error": error, "cliErrors": cli_errors(handed, stream, tools),
+        "stopped": stopped, "error": error, "cliErrors": read.refused,
         "calls": round_.calls, "film": film(case, round_)}
     keep_round(folder, round_)
     (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -725,16 +730,17 @@ def write_new(path: Path, text: str):
     fails if another has just made it (FileExistsError). A process stopped on the way leaves no half a file there.
     Where the disk has no links (a share), it is made under its name and written there."""
     made = path.with_name(f".{path.name}.{secrets.token_hex(8)}")
-    made.write_text(text, encoding="utf-8")
     try:
-        os.link(made, path)
-    except FileExistsError:
-        raise
-    except OSError:
-        with path.open("x", encoding="utf-8") as kept:
-            kept.write(text)
+        made.write_text(text, encoding="utf-8")
+        try:
+            os.link(made, path)
+        except FileExistsError:
+            raise
+        except OSError:
+            with path.open("x", encoding="utf-8") as kept:
+                kept.write(text)
     finally:
-        made.unlink()
+        made.unlink(missing_ok=True)
 
 
 def set_aside(out: Path, left: Path):

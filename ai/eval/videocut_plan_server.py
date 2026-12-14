@@ -63,18 +63,22 @@ def mark(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def hand(notes: str, tool: str, text: str) -> str:
-    """Note a result as it is handed to the command line: the tool as the model names it, and the text's print."""
+def note(notes: str, tool: str, **said):
+    """Add a line to the notes on a call of a tool, named as the model names it."""
     with open(notes, "a", encoding="utf-8") as kept:
-        kept.write(json.dumps({"tool": PREFIX + tool, "print": mark(text), "chars": len(text)}) + "\n")
+        kept.write(json.dumps({"tool": PREFIX + tool, **said}, ensure_ascii=False) + "\n")
+
+
+def hand(notes: str, tool: str, text: str) -> str:
+    """Note a result as it is handed to the command line: the text's print."""
+    note(notes, tool, print=mark(text), chars=len(text))
     return text
 
 
 def fail(notes: str, tool: str, error: Exception):
     """Note that the server could not answer a call: the MCP SDK says it to the model as an error the evaluation
     cannot tell from the command line's own, so the round is not counted."""
-    with open(notes, "a", encoding="utf-8") as kept:
-        kept.write(json.dumps({"tool": PREFIX + tool, "error": f"{type(error).__name__}: {error}"}, ensure_ascii=False) + "\n")
+    note(notes, tool, error=f"{type(error).__name__}: {error}")
 
 
 def main():
