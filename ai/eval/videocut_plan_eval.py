@@ -397,17 +397,34 @@ def events(stream: str) -> list[dict]:
     return found
 
 
-def shown(stream: list[dict]) -> list[int]:
-    """The length of each tool result as the model was shown it, in the conversation's order."""
+def shown(stream: list[dict], tools: tuple[str, ...] | None = None) -> list[int]:
+    """The length of each tool result as the model was shown it, in the conversation's order: of the tools named
+    (as the command line names them, mcp__videocut__...) if given, by the call each result answers. A result the
+    command line made itself (is_error: the call never reached the server) is left out."""
+    called: dict[str, str] = {}
     sizes = []
     for event in stream:
-        content = (event.get("message") or {}).get("content") if event.get("type") == "user" else None
+        content = (event.get("message") or {}).get("content") if event.get("type") in ("assistant", "user") else None
         for block in content if isinstance(content, list) else []:
-            if isinstance(block, dict) and block.get("type") == "tool_result":
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                called[str(block.get("id"))] = str(block.get("name"))
+            elif block.get("type") == "tool_result" and not block.get("is_error") \
+                    and (tools is None or called.get(str(block.get("tool_use_id"))) in tools):
                 inner = block.get("content")
                 sizes.append(len(inner) if isinstance(inner, str) else
                              sum(len(part.get("text") or "") for part in inner or [] if isinstance(part, dict)))
     return sizes
+
+
+def cut(round_: "Round", stream: list[dict]) -> bool:
+    """Whether a brief reached the model shorter or other than the server sent it: each call of a brief tool is
+    paired, in order, with the result the model was shown for it."""
+    briefs = ("brief", "shots-brief")
+    sent = [call.get("chars") for call in round_.calls if call["tool"] in briefs]
+    seen = shown(stream, tuple(server.PREFIX + NAMES[tool] for tool in briefs))
+    return any(chars is not None and (n >= len(seen) or seen[n] != chars) for n, chars in enumerate(sent))
 
 
 def fingerprint(case: dict, variant: Variant, model: str, effort: str) -> str:
@@ -418,14 +435,22 @@ def fingerprint(case: dict, variant: Variant, model: str, effort: str) -> str:
     return hashlib.sha256(said.encode()).hexdigest()[:16]
 
 
-def failed(case: dict, variant: Variant, folder: Path, *, model: str, effort: str, error: str) -> dict:
-    """The record of a round that could not be played, kept like a played one: the report counts it as an error."""
+def failed(case: dict, variant: Variant, folder: Path, *, model: str, effort: str, budget: float, error: str,
+           round_: "Round | None" = None) -> dict:
+    """The record of a round that could not be played or counted, kept like a played one: the report counts it as an
+    error. The answers the stand-in took and the calls it answered stay, if the round got that far."""
     folder.mkdir(parents=True, exist_ok=True)
-    record = {"case": case["name"], "variant": variant.name, "model": model, "effort": effort,
-              "fingerprint": fingerprint(case, variant, model, effort), "completed": False, "error": error, "calls": [], "film": []}
-    (folder / "answers.json").write_text("{}", encoding="utf-8")
+    record = {"case": case["name"], "variant": variant.name, "model": model, "effort": effort, "budget": budget,
+              "fingerprint": fingerprint(case, variant, model, effort), "completed": False, "error": error,
+              "calls": round_.calls if round_ else [], "film": []}
+    (folder / "answers.json").write_text(json.dumps(round_.answers if round_ else {}, ensure_ascii=False, indent=1), encoding="utf-8")
     (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     return record
+
+
+# What a round was played under besides its fingerprint: the budget can stop a round, and another command line may
+# show the model other words. Rounds kept before these were recorded lack them; a lack is not a difference.
+CONDITIONS = ("budget", "cli")
 
 
 def mixed(records: list[dict]) -> list[str]:
@@ -433,7 +458,14 @@ def mixed(records: list[dict]) -> list[str]:
     prints: dict[tuple[str, str], set] = {}
     for record in records:
         prints.setdefault((record["case"], record["variant"]), set()).add(record.get("fingerprint"))
-    return [f"{case}/{variant}" for (case, variant), seen in sorted(prints.items()) if len(seen) > 1]
+    apart = {key for key, seen in prints.items() if len(seen) > 1}
+    for key in CONDITIONS:
+        values: dict[tuple[str, str], set] = {}
+        for record in records:
+            if record.get(key) is not None:
+                values.setdefault((record["case"], record["variant"]), set()).add(record[key])
+        apart |= {group for group, seen in values.items() if len(seen) > 1}
+    return [f"{case}/{variant}" for case, variant in sorted(apart)]
 
 
 def cli_env() -> dict[str, str]:
@@ -446,10 +478,21 @@ def play(case: dict, variant: Variant, folder: Path, *, model: str, effort: str,
     """One round with the Claude Code command line, which reads no settings and has the four planning tools alone.
     Keeps the prompt, the conversation (transcript.jsonl), the answers and the record (run.json) in folder."""
     round_ = Round(case, variant)
+    try:
+        return played(round_, folder, model=model, effort=effort, mcp_python=mcp_python, binary=binary,
+                      budget=budget, timeout=timeout)
+    except Exception as error:  # noqa: BLE001 - kept as an error with what the round has, not lost
+        return failed(case, variant, folder, model=model, effort=effort, budget=budget,
+                      error=f"{type(error).__name__}: {error}", round_=round_)
+
+
+def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python: str, binary: str, budget: float,
+           timeout: float) -> dict:
+    case, variant = round_.case, round_.variant
     folder.mkdir(parents=True, exist_ok=True)
     prompt = round_.prompt()
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
-    stream, error = [], ""
+    error = ""
     with serving(round_) as path:
         config = folder / "mcp.json"
         config.write_text(json.dumps({"mcpServers": {"videocut": {
@@ -463,26 +506,30 @@ def play(case: dict, variant: Variant, folder: Path, *, model: str, effort: str,
                  "--no-session-persistence", "--disable-slash-commands", "--system-prompt", SYSTEM,
                  "--max-budget-usd", str(budget)],
                 input=prompt, capture_output=True, text=True, timeout=timeout, check=False, env=cli_env())
-            (folder / "transcript.jsonl").write_text(ran.stdout, encoding="utf-8")
-            stream = events(ran.stdout)
-            if not any(event.get("type") == "result" for event in stream):
+            printed = ran.stdout
+            if not any(event.get("type") == "result" for event in events(printed)):
                 error = (ran.stderr or ran.stdout)[-500:]
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as stopped:
+            # What the command line printed before it was stopped: the conversation so far, and what it cost if it
+            # said. The exception holds it as bytes, whatever text= said.
+            out = stopped.stdout or b""
+            printed = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
             error = f"no answer in {timeout:.0f} s"
+        (folder / "transcript.jsonl").write_text(printed, encoding="utf-8")
+        stream = events(printed)
         seconds = round(time.perf_counter() - began, 1)
     cli = next((event for event in reversed(stream) if event.get("type") == "result"), {})
     began_with = next((event for event in stream if event.get("subtype") == "init"), {})
     usage = cli.get("usage") or {}
     # A brief the model was not shown as long as it is was cut or changed on the way: the round does not count.
-    cut = bool({call["chars"] for call in round_.calls if call["status"] == "brief"} - set(shown(stream)))
     record = {
-        "case": case["name"], "variant": variant.name, "model": model, "effort": effort,
+        "case": case["name"], "variant": variant.name, "model": model, "effort": effort, "budget": budget,
         "fingerprint": fingerprint(case, variant, model, effort), "cli": began_with.get("claude_code_version"), "promptChars": len(prompt),
         "rulesChars": sum(len(text) for text in round_.rules.values()), **measure(case, round_),
         "silent": str(cli.get("result") or "").strip() == SILENT, "usd": cli.get("total_cost_usd"),
         "input": sum(usage.get(key) or 0 for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
         "output": usage.get("output_tokens"), "turns": cli.get("num_turns"), "seconds": seconds,
-        "error": error or ("a brief was cut before the model read it" if cut else "")
+        "error": error or ("a brief was cut before the model read it" if cut(round_, stream) else "")
         or (str(cli.get("result"))[:500] if cli.get("is_error") else ""),
         "calls": round_.calls, "film": film(case, round_)}
     (folder / "answers.json").write_text(json.dumps(round_.answers, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -527,13 +574,18 @@ def table(records: list[dict]) -> str:
 
 def kept(out: Path, cases: list[dict]) -> list[dict]:
     """The rounds kept under out. Those of the cases given are counted again from their answers, so that a count
-    added or changed since a round was played applies to it too."""
+    added or changed since a round was played applies to it too; but only a round played with that same case and
+    prompt (its fingerprint), since its answers name that case's cards. Any other keeps the counts it was played with."""
     by_name = {case["name"]: case for case in cases}
-    records = []
+    records, stale = [], []
     for path in sorted((out / "runs").glob("*/run.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
         case = by_name.get(record["case"])
-        if case and record["variant"] in VARIANTS:
+        same = case is not None and record["variant"] in VARIANTS and record.get("fingerprint") == fingerprint(
+            case, VARIANTS[record["variant"]], record.get("model", ""), record.get("effort", ""))
+        if case and not same:
+            stale.append(path.parent.name)
+        if same:
             round_ = Round(case, VARIANTS[record["variant"]])
             round_.answers = json.loads((path.parent / "answers.json").read_text(encoding="utf-8"))
             round_.calls = record["calls"]
@@ -541,6 +593,9 @@ def kept(out: Path, cases: list[dict]) -> list[dict]:
                 round_.built(step)
             record |= {**measure(case, round_), "film": film(case, round_)}
         records.append(record)
+    if stale:
+        print(f"{len(stale)} rounds were played with another case or prompt than the one given, or before that was "
+              f"recorded, and keep the counts they were played with: {', '.join(stale[:3])}", file=sys.stderr)
     return records
 
 
@@ -573,6 +628,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--budget", type=float, default=2.0, help="the most one round may cost, in US dollars")
     parser.add_argument("--timeout", type=float, default=1800.0, help="seconds one round may take")
     parser.add_argument("--jobs", type=int, default=2, help="rounds played at the same time")
+    parser.add_argument("--retry-errors", action="store_true",
+                        help="play again the rounds kept with an error (not signed in, a socket, a timeout)")
     args = parser.parse_args(argv)
     cases, variants = [load_case(path) for path in args.cases], [VARIANTS[name] for name in args.variants]
     names = [case["name"] for case in cases]
@@ -589,14 +646,17 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("run needs the claude command line and --mcp-python, a Python with the pinned MCP SDK")
         todo = [(case, variant, args.out / "runs" / f"{case['name']}-{variant.name}-{n}")
                 for case in cases for variant in variants for n in range(1, args.repeats + 1)]
+        kept_runs = {folder: json.loads((folder / "run.json").read_text(encoding="utf-8"))
+                     for _case, _variant, folder in todo if (folder / "run.json").exists()}
         # A round kept is not played again, so it must have been played under these conditions.
-        other = [folder.name for case, variant, folder in todo if (folder / "run.json").exists()
-                 and json.loads((folder / "run.json").read_text(encoding="utf-8")).get("fingerprint")
-                 != fingerprint(case, variant, args.model, args.effort)]
+        other = [folder.name for case, variant, folder in todo if folder in kept_runs
+                 and (kept_runs[folder].get("fingerprint") != fingerprint(case, variant, args.model, args.effort)
+                      or kept_runs[folder].get("budget", args.budget) != args.budget)]
         if other:
-            parser.error(f"{args.out} keeps rounds played with another model, effort, prompt or case "
+            parser.error(f"{args.out} keeps rounds played with another model, effort, budget, prompt or case "
                          f"({', '.join(other[:3])}): give another --out")
-        todo = [(case, variant, folder) for case, variant, folder in todo if not (folder / "run.json").exists()]
+        todo = [(case, variant, folder) for case, variant, folder in todo
+                if folder not in kept_runs or (args.retry_errors and kept_runs[folder].get("error"))]
 
         def one(job):
             case, variant, folder = job
@@ -604,7 +664,7 @@ def main(argv: list[str] | None = None) -> int:
                 record = play(case, variant, folder, model=args.model, effort=args.effort, mcp_python=args.mcp_python,
                               binary=binary, budget=args.budget, timeout=args.timeout)
             except Exception as error:  # noqa: BLE001 - one round's failure must not stop the others or the report
-                record = failed(case, variant, folder, model=args.model, effort=args.effort,
+                record = failed(case, variant, folder, model=args.model, effort=args.effort, budget=args.budget,
                                 error=f"{type(error).__name__}: {error}")
             print(f"{folder.name}: completed={record['completed']} usd={record.get('usd')} seconds={record.get('seconds')} "
                   f"{record['error']}", file=sys.stderr, flush=True)
