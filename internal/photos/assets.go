@@ -453,8 +453,10 @@ func (s *Service) newestFirst(ctx context.Context, p Principal, condition string
 		if _, err := parseTime(at); err != nil {
 			return Page{}, ErrInvalidCursor
 		}
-		where += " AND (" + sortKey + " < ? OR (" + sortKey + " = ? AND a.id < ?))"
-		args = append(args, at, at, id)
+		// Give SQLite an upper bound on the timeline index so a deep page
+		// starts at the cursor timestamp rather than scanning from the top.
+		where += " AND " + sortKey + " <= ? AND (" + sortKey + " < ? OR (" + sortKey + " = ? AND a.id < ?))"
+		args = append(args, at, at, at, id)
 	}
 	records, err := s.queryAssets(ctx, s.db, where+" ORDER BY "+sortKey+" DESC, a.id DESC LIMIT ?", append(args, limit+1)...)
 	if err != nil {
