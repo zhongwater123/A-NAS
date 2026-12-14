@@ -13,6 +13,7 @@ import { partName } from "../../app/parts";
 import { shotAt, usePlayer, usePlayerMedia, usePlayerView } from "../../app/player";
 import { clock, timecode } from "../../lib/time";
 import { messages } from "../../ui/messages";
+import venus from "../../ui/venus.module.css";
 import layout from "../layout.module.css";
 import styles from "./player.module.css";
 
@@ -59,7 +60,7 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
       <div className={styles.transport}>
         <button
           type="button"
-          className={`${styles.button} ${styles.play}`}
+          className={`${venus.iconButton} ${styles.play}`}
           aria-label={playLabel}
           title={playLabel}
           onClick={toggle}
@@ -122,7 +123,7 @@ function FullScreen({ target }: { target: RefObject<HTMLDivElement | null> }) {
   return (
     <button
       type="button"
-      className={styles.button}
+      className={venus.iconButton}
       aria-label={messages.fullScreen}
       aria-pressed={full}
       title={messages.fullScreen}

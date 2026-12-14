@@ -15,7 +15,6 @@
 .download {
   min-height: 28px;
   border: 0;
-  border-radius: var(--radius-sm);
   font: inherit;
   white-space: nowrap;
   cursor: pointer;
@@ -36,6 +35,7 @@
 
 .download {
   padding: 0;
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--vn-text);
 }
@@ -457,8 +457,7 @@ button.candidate {
 }
 
 /* 撤销、重做、刷新 (M6-5): the prototype's #hist, a 1 × 20 divider then
-   three 28 px ghost icon buttons 8 apart (.divider, .btn.icon.ghost).
-   .history button outranks ActionButton's .action for 撤销 and 重做. */
+   three 28 px ghost icon buttons (ui/venus.module.css .iconButton) 8 apart. */
 .history {
   display: flex;
   gap: var(--space-2);
@@ -471,33 +470,6 @@ button.candidate {
   margin: 0 6px;
   background: var(--vn-line);
   content: "";
-}
-
-.history button,
-.back {
-  display: inline-grid;
-  place-items: center;
-  width: 28px;
-  min-width: 28px;
-  height: 28px;
-  min-height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: none;
-  color: var(--vn-muted);
-  cursor: pointer;
-}
-
-.history button:hover:not(:disabled),
-.back:hover {
-  background: var(--vn-raised);
-  color: var(--vn-text);
-}
-
-.history button:disabled {
-  opacity: 0.35;
-  cursor: default;
 }
 
 /* AI 助手 (M8): the conversation scrolls between its title and the box;

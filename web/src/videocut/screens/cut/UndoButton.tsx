@@ -6,6 +6,7 @@ import { useRefresh } from "../../app/features";
 import { isMaking } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages } from "../../ui/messages";
+import venus from "../../ui/venus.module.css";
 import styles from "./cut.module.css";
 
 // 撤销、重做与刷新 (M6-5): three icons in the top bar, each named by its
@@ -26,6 +27,7 @@ export function UndoButton({ workId }: { workId: string }) {
   return (
     <span className={styles.history}>
       <ActionButton
+        className={venus.iconButton}
         title={messages.undo}
         aria-label={messages.undo}
         disabled={!editor.canUndo}
@@ -34,6 +36,7 @@ export function UndoButton({ workId }: { workId: string }) {
         <Undo2 size={16} strokeWidth={1.5} aria-hidden="true" />
       </ActionButton>
       <ActionButton
+        className={venus.iconButton}
         title={messages.redo}
         aria-label={messages.redo}
         disabled={!editor.canRedo}
@@ -44,6 +47,7 @@ export function UndoButton({ workId }: { workId: string }) {
       {/* Not an edit: the sample may be read again too. */}
       <button
         type="button"
+        className={venus.iconButton}
         title={messages.refresh}
         aria-label={messages.refresh}
         disabled={busy || mode === "exporting"}

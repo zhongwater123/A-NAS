@@ -5,7 +5,7 @@
    PartChips and DragPartsHint sit in the shot track's tool row (ShotTrack). */
 .overview {
   display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
+  grid-template-columns: var(--track-label) minmax(0, 1fr);
   align-items: center;
   height: 40px;
   padding-right: var(--space-3);

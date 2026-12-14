@@ -216,31 +216,15 @@
   opacity: 0.4;
 }
 
+/* .inspectorHead .collapse outranks .iconButton's display. */
 .inspectorTitle,
-.collapse {
+.inspectorHead .collapse {
   display: none;
 }
 
 .inspectorTitle {
   flex: 1;
   font-weight: 500;
-}
-
-.collapse {
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: none;
-  color: var(--vn-muted);
-  cursor: pointer;
-}
-
-.collapse:hover {
-  background: var(--vn-raised);
-  color: var(--vn-text);
 }
 
 .processing {
@@ -346,6 +330,8 @@
 /* The rows draw their own lines and room, as the prototype's .tl
    (cut/parts.module.css, cut/tracks.module.css). */
 .tracks {
+  /* The rows' label column (段落, 镜头), the prototype's --w-tllabel. */
+  --track-label: 56px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   border-top: 1px solid var(--vn-line);
@@ -354,7 +340,7 @@
 /* While the film is made: 生成完成后出现 where the cards go, right of the
    label column (the prototype's .empty-hint). */
 .makingShots {
-  margin: var(--space-3) var(--space-3) var(--space-3) 56px;
+  margin: var(--space-3) var(--space-3) var(--space-3) var(--track-label);
 }
 
 .parts {
@@ -446,8 +432,8 @@
   .inspectorTitle {
     display: block;
   }
-  .collapse {
-    display: grid;
+  .inspectorHead .collapse {
+    display: inline-grid;
   }
   .inspectorBody[data-making] {
     grid-template-rows: auto minmax(0, 1fr);

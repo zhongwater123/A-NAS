@@ -5,15 +5,16 @@
 // 搜索中… in the conversation, 用户 12-04), while an
 // edit is being made, and while the film exports. It stays open while
 // searching does not work: those replies say so (search_unavailable).
-import { ArrowUp, X } from "lucide-react";
+import { ArrowUp } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
-import { awaitingReply, type ChatEntry, select, useCut, useCutStore } from "../../app/cutStore";
+import { awaitingReply, type ChatEntry, useCut, useCutStore } from "../../app/cutStore";
 import { useAssistant, useAssistantWarm, useTimeline } from "../../app/features";
 import { shotAt } from "../../app/player";
 import { messages } from "../../ui/messages";
 import styles from "./cut.module.css";
 import { Reply } from "./Reply";
+import { Untarget } from "./Untarget";
 
 // MAX_SENTENCE is the contract's longest sentence: the box cuts a longer one, saying nothing.
 const MAX_SENTENCE = 500;
@@ -118,16 +119,7 @@ export function Assistant({ workId, tag = messages.chat.defaultTag }: { workId: 
       {selected !== null && (
         <p className={styles.target}>
           <span>{messages.chat.target(selected)}</span>
-          <button
-            type="button"
-            className={styles.icon}
-            title={messages.chat.untarget}
-            aria-label={messages.chat.untarget}
-            disabled={editing || exporting}
-            onClick={() => store.set(select(null))}
-          >
-            <X size={12} />
-          </button>
+          <Untarget />
         </p>
       )}
       <form className={styles.box} onSubmit={submit}>

@@ -2,9 +2,7 @@
 // 添加素材 (M7-4) and 删除 (M7-3). M7-1 is the sample the other operations
 // follow: read through a capability (useCandidates), change through
 // useEditor, and leave the lock, the replay and the toast to them.
-import { X } from "lucide-react";
-
-import { select, useCut, useCutStore } from "../../app/cutStore";
+import { useCutStore } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
 import { useCandidates, useTimeline } from "../../app/features";
 import { frameURL } from "../../app/media";
@@ -17,10 +15,9 @@ import { AddFootage } from "./AddFootage";
 import styles from "./cut.module.css";
 import { DeleteShot } from "./DeleteShot";
 import { InPoint } from "./InPoint";
+import { Untarget } from "./Untarget";
 
 export function ThisShot({ workId, slot }: { workId: string; slot: number }) {
-  const store = useCutStore();
-  const locked = useCut((state) => state.busy || state.mode === "exporting");
   const timeline = useTimeline(workId, false).data;
   const shot = timeline?.shots.find((s) => s.slot === slot);
   if (!shot) return null;
@@ -34,16 +31,7 @@ export function ThisShot({ workId, slot }: { workId: string; slot: number }) {
           {messages.shot(slot)}
           {part && <span>{messages.shotPart(part)}</span>}
         </h2>
-        <button
-          type="button"
-          className={styles.icon}
-          title={messages.chat.untarget}
-          aria-label={messages.chat.untarget}
-          disabled={locked}
-          onClick={() => store.set(select(null))}
-        >
-          <X size={12} aria-hidden="true" />
-        </button>
+        <Untarget />
       </div>
       <img className={styles.still} src={frameURL(workId, shot.assetId, shot.from)} alt="" />
       <p className={styles.facts}>

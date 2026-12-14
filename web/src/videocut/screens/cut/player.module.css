@@ -89,30 +89,14 @@
   border-top: 1px solid var(--vn-line);
 }
 
-/* Full screen is a ghost icon (.btn.icon.ghost); 播放 has a fill (.btn.icon). */
-.button {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: 4px;
-  background: none;
-  color: var(--vn-muted);
-  cursor: pointer;
-}
-
-.button:hover {
+/* Both are the window's .iconButton (ui/venus.module.css): full screen a
+   ghost (.btn.icon.ghost), 播放 with a fill (.btn.icon). */
+.transport .play {
   background: var(--vn-raised);
   color: var(--vn-text);
 }
 
-.play {
-  background: var(--vn-raised);
-  color: var(--vn-text);
-}
-
-.button[aria-pressed="true"] {
+.transport [aria-pressed="true"] {
   color: var(--vn-brand);
 }
 

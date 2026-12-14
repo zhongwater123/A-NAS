@@ -107,7 +107,7 @@ function Film({ work }: { work: Project }) {
         <header className={styles.topBar}>
           <button
             type="button"
-            className={cut.back}
+            className={venus.iconButton}
             title={messages.back}
             aria-label={messages.back}
             onClick={nav.toStart}
@@ -260,7 +260,7 @@ function CollapseButton({ close }: { close: () => void }) {
   return (
     <button
       type="button"
-      className={styles.collapse}
+      className={`${venus.iconButton} ${venus.small} ${styles.collapse}`}
       title={messages.collapse}
       aria-label={messages.collapse}
       onClick={close}
