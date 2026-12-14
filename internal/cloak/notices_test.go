@@ -133,13 +133,11 @@ func TestNoticesTellEachStepOnce(t *testing.T) {
 	// Two devices telling the server at once lose neither.
 	var wg sync.WaitGroup
 	for _, n := range got {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if err := s.MarkNoticesSeen("ava", []string{n.Key}); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if left := noticesOf(t, s, "ava"); len(left) != 0 {
