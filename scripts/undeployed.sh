@@ -47,7 +47,11 @@ git merge-base "$deployed" "$tip" >/dev/null || {
 # failed walk cannot publish a partial count or list.
 listing=$(
   git log --merges --first-parent --no-show-signature --abbrev=12 -z --format='%h%x00%s%x00%b' "$deployed..$tip" -- |
-    while IFS= read -r -d '' hash && IFS= read -r -d '' subject && IFS= read -r -d '' body; do
+    while IFS= read -r -d '' hash || [[ -n $hash ]]; do
+      if ! IFS= read -r -d '' subject || ! IFS= read -r -d '' body; then
+        echo 'undeployed: incomplete merge record' >&2
+        exit 1
+      fi
       # GitHub puts the PR title on the first nonempty line of the body.
       if [[ $subject =~ ^Merge\ pull\ request\ \#([0-9]+)\  ]]; then
         # Strip only empty lines, not whitespace, without a large here-string:

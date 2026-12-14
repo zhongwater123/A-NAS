@@ -84,8 +84,9 @@ class UndeployedTest(unittest.TestCase):
     def test_long_report_counts_every_row_without_temp_writes(self):
         tip = "origin/main"
         rows = ["- #7 Feature title"]
-        for number in range(100, 420):
-            title = f"Review {number}: " + "ordinary change notes " * 10
+        # Exceed 64 KiB with few Git processes, even on a slow filesystem.
+        for number in range(100, 108):
+            title = f"Review {number}: " + "ordinary change notes " * 400
             tip = self.merge(tip, f"Merge pull request #{number} from owner/review\n\n{title}\n")
             rows.append(f"- #{number} {title}")
         ran = self.run_without_temp_writes(tip)
@@ -119,6 +120,10 @@ class UndeployedTest(unittest.TestCase):
             shim = Path(directory) / "git"
             shim.write_text(
                 """#!/bin/sh
+if [ "$TRUNCATE" = yes ] && [ "$2" = --merges ]; then
+    printf 'abc\\000first\\000body\\000def\\000second\\000partial'
+    exit 0
+fi
 "$REAL_GIT" "$@" || exit $?
 for arg do
     if [ "$arg" = --merges ]; then exit 67; fi
@@ -129,9 +134,11 @@ exit 0
             )
             shim.chmod(0o755)
             env = self.repository.environment
-            ran = self.repository.run(
-                SCRIPT, environment={**env, "PATH": directory + os.pathsep + env["PATH"], "REAL_GIT": GIT},
-            )
+            env = {**env, "PATH": directory + os.pathsep + env["PATH"], "REAL_GIT": GIT}
+            ran = self.repository.run(SCRIPT, environment={**env, "TRUNCATE": "no"})
+            truncated = self.repository.run(SCRIPT, environment={**env, "TRUNCATE": "yes"})
+        self.assertNotEqual(truncated.returncode, 0)
+        self.assertEqual(truncated.stdout, "")
         self.assertEqual(ran.returncode, 67)
         self.assertEqual(ran.stdout, "")
 
