@@ -409,3 +409,30 @@ func (f *fakeMail) quitDropper(t *testing.T, taken *atomic.Int32) int {
 	t.Cleanup(func() { _ = listener.Close() })
 	return listener.Addr().(*net.TCPAddr).Port
 }
+
+// hangingIMAP is an IMAP server over TLS that greets and then never answers,
+// counting its connections in conns. It returns the server's port.
+func (f *fakeMail) hangingIMAP(t *testing.T, conns *atomic.Int32) int {
+	t.Helper()
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", f.server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			go func() {
+				defer func() { _ = conn.Close() }()
+				if _, err := io.WriteString(conn, "* OK IMAP4rev1 ready\r\n"); err == nil {
+					_, _ = io.Copy(io.Discard, conn)
+				}
+			}()
+		}
+	}()
+	t.Cleanup(func() { _ = listener.Close() })
+	return listener.Addr().(*net.TCPAddr).Port
+}

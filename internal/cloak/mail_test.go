@@ -196,3 +196,58 @@ func TestLetterTakenBeforeQuitCountsAsSent(t *testing.T) {
 	}
 	expectCase(t, s, ben.ID, "acxiom", StateSubmitted, "")
 }
+
+// An IMAP server that stops answering holds neither a mailbox check nor a
+// read of the inbox past their time, and checks asked for while one runs
+// share it.
+func TestStalledIMAPServerIsCutOff(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeMail(t)
+	var conns atomic.Int32
+	m := fake.mailbox("ben@mail.test", "Ben Sample")
+	m.IMAPPort = fake.hangingIMAP(t, &conns)
+	transport := fake.transport()
+	transport.Timeout = time.Second
+	s, _ := newTestService(t, transport)
+	if _, err := s.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
+	}
+
+	began := time.Now()
+	checks := make(chan MailboxCheck, 5)
+	ask := func() {
+		check, err := s.CheckMailbox(ctx, "ben")
+		if err != nil {
+			t.Error(err)
+		}
+		checks <- check
+	}
+	go ask()
+	for deadline := time.Now().Add(10 * time.Second); conns.Load() == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the check never reached the IMAP server")
+		}
+	}
+	for range 4 {
+		go ask()
+	}
+	for range 5 {
+		if check := <-checks; !check.SMTP.OK || check.IMAP.OK || !strings.Contains(check.IMAP.Problem, "超时") {
+			t.Fatalf("check = %+v", check)
+		}
+	}
+	if elapsed := time.Since(began); elapsed > 10*time.Second {
+		t.Fatalf("the checks took %v", elapsed)
+	}
+	if n := conns.Load(); n != 1 {
+		t.Fatalf("five checks opened %d IMAP connections", n)
+	}
+
+	quick := fake.transport()
+	quick.Timeout = 300 * time.Millisecond
+	began = time.Now()
+	_, err := quick.Read(ctx, &m, inboxState{}, start, 0, func([]byte) bool { return true }, func(fetched) bool { return true })
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(began) > 10*time.Second {
+		t.Fatalf("read of a stalled inbox: %v after %v", err, time.Since(began))
+	}
+}

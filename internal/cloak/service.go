@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/atomicfile"
+	"golang.org/x/sync/singleflight"
 )
 
 var (
@@ -112,6 +113,8 @@ type Service struct {
 	// sendMu serializes sending; sent holds each mailbox's recent letters.
 	sendMu sync.Mutex
 	sent   map[string][]time.Time
+	// checks runs one mailbox check per account at a time.
+	checks singleflight.Group
 }
 
 // New opens the cloak kept in options.Dir.

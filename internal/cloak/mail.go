@@ -309,6 +309,9 @@ func (t Transport) tlsConfig(host string) *tls.Config {
 	return config
 }
 
+// readRounds is how many timeouts one read of an inbox may take in all.
+const readRounds = 10
+
 func (t Transport) timeout() time.Duration {
 	if t.Timeout > 0 {
 		return t.Timeout
@@ -377,6 +380,10 @@ func (t Transport) imapLogin(ctx context.Context, m *Mailbox) (*imapclient.Clien
 	}
 	if err := client.Login(m.Username, m.Password).Wait(); err != nil {
 		done()
+		if ctx.Err() != nil {
+			// A server that never answered did not refuse the password.
+			return nil, nil, ctx.Err()
+		}
 		return nil, nil, fmt.Errorf("%w: %v", ErrMailAuth, err)
 	}
 	return client, done, nil
@@ -386,6 +393,15 @@ func (t Transport) imapLogin(ctx context.Context, m *Mailbox) (*imapclient.Clien
 // read-only, sending nothing and changing nothing: whether the settings work
 // before any letter depends on them.
 func (t Transport) Check(ctx context.Context, m *Mailbox) (smtpErr, imapErr error) {
+	// The SMTP connection has its own deadline; an IMAP server that stops
+	// answering after the handshake is cut off here.
+	ctx, cancel := context.WithTimeout(ctx, 2*t.timeout())
+	defer cancel()
+	defer func() {
+		if imapErr != nil && ctx.Err() != nil {
+			imapErr = ctx.Err()
+		}
+	}()
 	if client, err := t.smtpLogin(ctx, m); err != nil {
 		smtpErr = err
 	} else {
@@ -415,8 +431,23 @@ type CheckResult struct {
 	Problem string `json:"problem,omitempty"`
 }
 
-// CheckMailbox tries account's kept mailbox (MailboxCheck).
+// CheckMailbox tries account's kept mailbox (MailboxCheck). One check per
+// account runs at a time: a request that comes while one runs gets its
+// answer, so repeated requests hold no more connections than one.
 func (s *Service) CheckMailbox(ctx context.Context, account string) (MailboxCheck, error) {
+	// Apart from the request that started it, so that one leaving does not
+	// cut the check short for the others; Transport.Check bounds its time.
+	result := s.checks.DoChan(account, func() (any, error) { return s.checkMailbox(context.WithoutCancel(ctx), account) })
+	select {
+	case r := <-result:
+		check, _ := r.Val.(MailboxCheck)
+		return check, r.Err
+	case <-ctx.Done():
+		return MailboxCheck{}, ctx.Err()
+	}
+}
+
+func (s *Service) checkMailbox(ctx context.Context, account string) (MailboxCheck, error) {
 	m, err := s.mailbox(account)
 	if err != nil {
 		return MailboxCheck{}, err
@@ -479,9 +510,13 @@ var headerFields = []string{"From", "Subject", "Message-Id", "In-Reply-To", "Ref
 // wanted says to. Nothing in the mailbox changes: no flag is set, nothing
 // moves. visit gets each downloaded message in UID order and returns false
 // to stop there; the returned state is how far it got. A message larger than
-// limit is not downloaded: visit gets its header fields and size.
+// limit is not downloaded: visit gets its header fields and size. A server
+// that stops answering ends the read after readRounds timeouts in all; the
+// next poll goes on from the state returned.
 func (t Transport) Read(ctx context.Context, m *Mailbox, from inboxState, since time.Time, limit int64,
 	wanted func(header []byte) bool, visit func(fetched) bool) (inboxState, error) {
+	ctx, cancel := context.WithTimeout(ctx, readRounds*t.timeout())
+	defer cancel()
 	client, done, err := t.imapLogin(ctx, m)
 	if err != nil {
 		return from, err
