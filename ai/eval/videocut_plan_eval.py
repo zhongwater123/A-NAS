@@ -28,8 +28,8 @@ round's files hold its case's descriptions, so --out names a folder outside the 
 A folder holds one comparison and all it was made with. run begins a new folder and writes its plan.json: every
 argument it was given, the command line's version, a print of the code and prompts, and the cases themselves.
 resume plays the rounds that run did not get to, from the plan and nothing else: it takes no argument a round is
-played with. Before and after every round the command line's version and the code's print are held to the plan,
-and a round played while either changed is not kept. What a folder does not hold: the environment's variables
+played with. Before every round the command line's version and the code's print are held to the plan, and after
+it the code's print again: a round played while the code changed is not kept. What a folder does not hold: the environment's variables
 (a proxy, ANTHROPIC_…), the versions of NumPy, jsonschema and the MCP SDK, and the model behind the model's name.
 
 A round is played in playing/ and moved to runs/ when all its files are written, so runs/ never holds half a round.
@@ -40,6 +40,7 @@ answers to count from.
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import http.server
 import itertools
@@ -380,8 +381,7 @@ def returns(places: list[str]) -> int:
 
 
 def measure(case: dict, round_: Round) -> dict:
-    """What a round did and what its plan is like, counted from the answers kept. The names follow the planning
-    experiments' compare.py where it has the same count (sameCardNext, sameVideoNext)."""
+    """What a round did and what its plan is like, counted from the answers kept."""
     out = {"completed": {"outline", "shots"} <= round_.answers.keys(), "toolCalls": len(round_.calls),
            "outlineRejected": sum(1 for c in round_.calls if c["tool"] == "outline" and c["status"] == "rejected"),
            "shotsRejected": sum(1 for c in round_.calls if c["tool"] == "shots" and c["status"] == "rejected"),
@@ -453,9 +453,9 @@ def changed(handed: list[dict], stream: list[dict], tools: list[str]) -> bool:
 
 
 def offered(stream: list[dict]) -> list[str]:
-    """The planning tools the command line said it began with: none if their server did not start."""
+    """The tools the command line said it began with: no planning tool among them if their server did not start."""
     init = next((event for event in stream if event.get("subtype") == "init"), {})
-    return sorted(tool for tool in init.get("tools") or [] if isinstance(tool, str) and tool.startswith(server.PREFIX))
+    return sorted(str(tool) for tool in init.get("tools") or [])
 
 
 def notes(path: Path) -> list[dict]:
@@ -494,16 +494,20 @@ def version(binary: str) -> str:
     return said.stdout.strip()
 
 
-class Moved(Exception):
-    """The command line or the code is no longer what a folder's plan says."""
+class Refused(Exception):
+    """A folder's rounds cannot be played now: why, to follow the folder's name."""
 
 
-def hold(plan: dict):
-    """Raise Moved unless the command line and the code are, now, those of the folder's plan."""
-    now = {"cli": version(plan["args"]["claude"]), "code": code_print()}
-    if other := [said for key, said in HELD.items() if plan.get(key) != now[key]]:
-        raise Moved(f"was begun with another {' and another '.join(other)}: its rounds cannot be added to. "
-                    f"Begin a new folder with run")
+def hold(plan: dict, ask: bool = True):
+    """Raise Refused unless the code is, now, that of the folder's plan, and with ask the command line too. The
+    command line is asked before a round and not after it: the round was played by the one asked before."""
+    now = {"code": code_print(), **({"cli": version(plan["args"]["claude"])} if ask else {})}
+    if ask and not now["cli"]:
+        # Not a change: nothing says the folder is to be given up.
+        raise Refused(f"cannot go on now: {plan['args']['claude']} --version says nothing")
+    if other := [said for key, said in HELD.items() if key in now and plan.get(key) != now[key]]:
+        raise Refused(f"was begun with another {' and another '.join(other)}: its rounds cannot be added to. "
+                      f"Begin a new folder with run")
 
 
 def failed(case: dict, variant: Variant, folder: Path, *, model: str, effort: str, budget: float, error: str,
@@ -561,7 +565,8 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
                 env=cli_env())
             printed = ran.stdout
             if not any(event.get("type") == "result" for event in events(printed)):
-                error = (ran.stderr or ran.stdout)[-500:] or "the command line ended without a result"
+                # What it said of itself, not the end of the conversation, which is the case's descriptions.
+                error = ran.stderr[-500:].strip() or "the command line ended without a result and said nothing"
         except subprocess.TimeoutExpired as late:
             # What the command line printed before it was stopped: the conversation so far, and what it cost if it
             # said. The exception holds it as bytes, whatever text= said.
@@ -576,7 +581,7 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
     usage = cli.get("usage") or {}
     stopped = stopped or STOPS.get(cli.get("subtype"))
     if not error and offered(stream) != tools:
-        error = f"the command line began with the planning tools {offered(stream)}, not the round's {tools}"
+        error = f"the command line began with the tools {offered(stream)}, not the round's {tools}"
     if not error and changed(notes(folder / "handed.jsonl"), stream, tools):
         error = "the model read for a planning tool what the server did not hand over"
     if not error and cli.get("is_error") and not stopped:
@@ -644,8 +649,10 @@ def rounds(out: Path, plan: dict, retry_errors: bool = False):
 
     A round is played in playing/ and moved to runs/ once all its files are written, so runs/ never holds half a
     round. One played again takes the old one's place in two moves, the old one out and the new one in: a run killed
-    between them leaves neither in runs/, and the round is played again. Before and after each round the command
-    line and the code are held to the plan (Moved): a round played while they changed is not one of the folder's.
+    between them leaves neither in runs/, and the round is played again. Before each round the command line and
+    the code are held to the plan, and after it the code again (Refused): a round played while the code changed is
+    not one of the folder's. One process plays a folder at a time: another would play the same rounds in the same
+    places.
 
     An interrupt from the keyboard reaches the command lines too, so the rounds being played then end as errors,
     kept as such: resume --retry-errors plays them again."""
@@ -655,26 +662,48 @@ def rounds(out: Path, plan: dict, retry_errors: bool = False):
     there = {record_of.parent.name: json.loads(record_of.read_text(encoding="utf-8")) for record_of in (out / "runs").glob("*/run.json")}
     todo = [job for job in todo if job[2] not in there or (retry_errors and there[job[2]].get("error"))]
 
-    def one(job):
-        case, variant, name = job
-        # A round's name ends in its number, so the old round set aside has the name of no other.
-        playing, final, aside = out / "playing" / name, out / "runs" / name, out / "playing" / f"{name}.replaced"
-        for left in (playing, aside):
-            shutil.rmtree(left, ignore_errors=True)
-        hold(plan)
-        record = play(case, variant, playing, model=how["model"], effort=how["effort"], mcp_python=how["mcp_python"],
-                      binary=how["claude"], budget=how["budget"], timeout=how["timeout"])
-        hold(plan)
-        final.parent.mkdir(parents=True, exist_ok=True)
-        if final.exists():
-            os.replace(final, aside)
-        os.replace(playing, final)
-        shutil.rmtree(aside, ignore_errors=True)
-        print(f"{name}: completed={record['completed']} stopped={record.get('stopped')} usd={record.get('usd')} "
-              f"seconds={record.get('seconds')} {record['error']}", file=sys.stderr, flush=True)
+    over = threading.Event()
 
-    with ThreadPoolExecutor(max_workers=max(1, how["jobs"])) as pool:
-        list(pool.map(one, todo))
+    def one(job):
+        # Once a round is refused or the run is interrupted, no round still waiting is begun.
+        if over.is_set():
+            return
+        case, variant, name = job
+        try:
+            # A round's name ends in its number, so the old round set aside has the name of no other.
+            playing, final, aside = out / "playing" / name, out / "runs" / name, out / "playing" / f"{name}.replaced"
+            for left in (playing, aside):
+                shutil.rmtree(left, ignore_errors=True)
+            hold(plan)
+            record = play(case, variant, playing, model=how["model"], effort=how["effort"], mcp_python=how["mcp_python"],
+                          binary=how["claude"], budget=how["budget"], timeout=how["timeout"])
+            hold(plan, ask=False)
+            final.parent.mkdir(parents=True, exist_ok=True)
+            if final.exists():
+                os.replace(final, aside)
+            os.replace(playing, final)
+            shutil.rmtree(aside, ignore_errors=True)
+            print(f"{name}: completed={record['completed']} stopped={record.get('stopped')} usd={record.get('usd')} "
+                  f"seconds={record.get('seconds')} {record['error']}", file=sys.stderr, flush=True)
+        except BaseException:
+            over.set()
+            raise
+
+    out.mkdir(parents=True, exist_ok=True)
+    folder = os.open(out, os.O_RDONLY)
+    try:
+        # The lock is the process's, and goes with it however it ends.
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Refused("is being played by another run or resume: wait for it, or stop it") from None
+        with ThreadPoolExecutor(max_workers=max(1, how["jobs"])) as pool:
+            try:
+                list(pool.map(one, todo))
+            finally:
+                over.set()
+    finally:
+        os.close(folder)
 
 
 def dry(cases: list[dict], variants: list[Variant]):
@@ -724,6 +753,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.what == "dry":
         dry(cases, [VARIANTS[name] for name in args.variants])
         return 0
+    # The folder's name goes to other processes (the MCP server's notes), which may run elsewhere.
+    args.out = Path(os.path.abspath(args.out))
     planned = args.out / "plan.json"
     try:
         if args.what == "run":
@@ -743,8 +774,8 @@ def main(argv: list[str] | None = None) -> int:
             # The MCP server's Python is kept as it was named, not followed to what it links to: it is the Python
             # of a virtual environment only by that name.
             plan = {"args": {**{key: value for key, value in vars(args).items() if key not in ("what", "out", "cases")},
-                             "claude": binary, "mcp_python": os.path.abspath(args.mcp_python)},
-                    "cli": version(binary), "code": code_print(), "cases": cases}
+                             "claude": os.path.abspath(binary), "mcp_python": os.path.abspath(args.mcp_python)},
+                    "cli": version(os.path.abspath(binary)), "code": code_print(), "cases": cases}
             if not plan["cli"]:
                 parser.error(f"{binary} --version says nothing: a folder is held to its command line's version")
             args.out.mkdir(parents=True, exist_ok=True)
@@ -756,8 +787,8 @@ def main(argv: list[str] | None = None) -> int:
             plan = json.loads(planned.read_text(encoding="utf-8"))
             hold(plan)
             rounds(args.out, plan, args.retry_errors)
-    except Moved as moved:
-        parser.error(f"{args.out} {moved}")
+    except Refused as why:
+        parser.error(f"{args.out} {why}")
     records = kept(args.out)
     if not records:
         print(f"no rounds under {args.out}", file=sys.stderr)

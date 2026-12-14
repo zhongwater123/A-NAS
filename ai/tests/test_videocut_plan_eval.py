@@ -8,6 +8,7 @@ the runtime's lock NumPy)."""
 
 import ast
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
@@ -284,7 +285,19 @@ class PlanEvalTest(unittest.TestCase):
             (out / "plan.json").write_text(json.dumps({**plan, "args": {**plan["args"], "claude": str(Path(folder) / "gone")}}), encoding="utf-8")
             with contextlib.redirect_stderr(io.StringIO()) as refused, self.assertRaises(SystemExit):
                 self.eval.main(["resume", "--out", str(out)])
-            self.assertIn("another version of the command line", refused.getvalue())
+            self.assertIn("--version says nothing", refused.getvalue())
+            # A folder being played is not played by another process at the same time.
+            (out / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+            taken = os.open(out, os.O_RDONLY)
+            fcntl.flock(taken, fcntl.LOCK_EX)
+            try:
+                with contextlib.redirect_stderr(io.StringIO()) as refused, self.assertRaises(SystemExit):
+                    self.eval.main(["resume", "--out", str(out), "--retry-errors"])
+            finally:
+                os.close(taken)
+            self.assertIn("is being played by another", refused.getvalue())
+            with mock.patch.object(self.eval, "play", side_effect=play), quiet()[0], quiet()[1]:
+                self.assertEqual(self.eval.main(["resume", "--out", str(out)]), 0)
             # A folder that run did not begin, such as one of rounds kept before there were plans, is only reported.
             (out / "plan.json").unlink()
             with contextlib.redirect_stderr(io.StringIO()) as refused, self.assertRaises(SystemExit):
@@ -318,6 +331,19 @@ class PlanEvalTest(unittest.TestCase):
             self.assertEqual((played, [one["case"] for one in self.eval.kept(out)], table.getvalue()),
                              (["tiny-staged-1", "tiny-staged-2"], ["tiny"], ""))
             self.assertEqual(sorted(path.name for path in (out / "runs").iterdir()), ["tiny-staged-1"])
+            # The command line is asked its version before a round and not after it, so one that cannot say it for
+            # a moment costs no round already played: the run stops before the next, and says it is no change.
+            code[0], out = "as it was", Path(folder) / "others"
+            del played[:]
+            with mock.patch.object(self.eval, "play", side_effect=play), mock.patch.object(self.eval, "code_print", side_effect=lambda: "as it was"), \
+                    mock.patch.object(self.eval, "version", side_effect=["1.0", "1.0", ""]) as asked, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+                self.eval.main(["run", "--cases", str(path), "--variants", "staged", "--repeats", "4", "--out", str(out),
+                                "--claude", sys.executable, "--mcp-python", sys.executable, "--jobs", "1"])
+            self.assertIn("--version says nothing", said.getvalue())
+            self.assertNotIn("Begin a new folder", said.getvalue())
+            self.assertEqual((played, asked.call_count, sorted(path.name for path in (out / "runs").iterdir())),
+                             (["tiny-staged-1"], 3, ["tiny-staged-1"]))
 
     def test_a_case_no_brief_can_be_built_from_stops_the_run_before_a_round_is_paid_for(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -748,7 +774,10 @@ class PlanEvalTest(unittest.TestCase):
             self.assertIn("| tiny | staged | 1 |", self.eval.table([record]))
             self.assertEqual(played["cut"]["error"], "the model read for a planning tool what the server did not hand over")
             # A command line that began without the planning tools (their server did not start) played no round.
-            self.assertIn("began with the planning tools [], not the round's ['mcp__videocut__videocut_brief'", played["down"]["error"])
+            self.assertIn("began with the tools [], not the round's ['mcp__videocut__videocut_brief'", played["down"]["error"])
+            # Nor did one that began with a tool more than the round's, such as one of its own.
+            self.assertEqual(self.eval.offered([{"subtype": "init", "tools": ["mcp__videocut__videocut_brief", "Bash"]}]),
+                             ["Bash", "mcp__videocut__videocut_brief"])
             # Stopped by the command line at its budget, the round was played: no error, and what it cost is counted.
             self.assertEqual([played["stop"][key] for key in ("stopped", "error", "usd")], ["budget", "", 0.25])
             stream = self.eval.events((Path(folder) / "whole" / "transcript.jsonl").read_text(encoding="utf-8"))
