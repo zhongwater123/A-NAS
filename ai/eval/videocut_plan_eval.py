@@ -18,21 +18,23 @@ builds it in build/companion-mcp-sdk):
     python -m eval.videocut_plan_eval dry --cases <folder>/case-*.json
     python -m eval.videocut_plan_eval run --cases <folder>/case-*.json --variants baseline two-messages --repeats 2 \
         --out <folder>/results --mcp-python ../build/companion-mcp-sdk/bin/python
+    python -m eval.videocut_plan_eval resume --out <folder>/results
     python -m eval.videocut_plan_eval report --out <folder>/results
 
 The command line reads the conversation's messages as stream-json on its input, one process a round: a variant
 that says the second step's rules in a message of their own sends it once the outline is accepted.
 
 dry calls no model: it prints what the model would read. run costs money: every round is a planning conversation
-with the model, capped by --budget. report reads the runs kept under --out and writes results.json and a table;
-given the cases, it counts their rounds again from the answers and the briefs kept with them. A round's files hold
-its case's descriptions, so run and report assume no folder: --out names one outside the repository, such as the
-cases' own.
+with the model, capped by --budget. report prints the rounds of a folder as a table and writes results.json. A
+round's files hold its case's descriptions, so --out names a folder outside the repository, such as the cases' own.
 
-A folder of rounds is played under one set of conditions (conditions.json: the model, its effort, the budget, the
-command line's version, and a print of the code and prompts a round is made from). run adds rounds to a folder
-only under the conditions it was begun with, so the rounds of a folder can be averaged without asking what else
-may have differed between them.
+A folder holds one comparison and all it was made with. run begins a new folder and writes its plan.json: every
+argument it was given, the command line's version, a print of the code and prompts, and the cases themselves.
+resume plays the rounds that run did not get to, from the plan and nothing else, so the rounds of a folder cannot
+differ in what they were played with; it takes no argument that could. A round is played in playing/ and moved to
+runs/ when all its files are written, so a round is there whole or not at all. A round's numbers are counted when
+it is played, from that day's briefs and cards, and report prints them as they were counted: it counts nothing
+again. Whoever wants another count of old rounds has each round's film, calls and answers to count from.
 """
 
 import argparse
@@ -43,7 +45,6 @@ import itertools
 import json
 import math
 import os
-import queue
 import re
 import secrets
 import shutil
@@ -98,9 +99,12 @@ SILENT = "[SILENT]"
 # counts as one that did not complete. Any other error of the command line means the round could not be played.
 STOPS = {"error_max_budget_usd": "budget", "error_max_turns": "turns"}
 # What a round is made from besides its case: the product's planning code and prompts, its MCP server, and this
-# evaluation with its variants.
+# evaluation with its variants. Their files of these kinds are the code's print; a test sees that they have no other.
 SOURCES = (HERE.parent / "anas_videocut", HERE.parent / "assistant" / "anas_videocut_mcp.py",
            HERE / "videocut_plan_eval.py", HERE / "videocut_plan_server.py", HERE / "videocut_plan_variants")
+PRINTED = (".py", ".md")
+# What resume holds a folder's plan to, and how it says one that differs.
+HELD = {"cli": "version of the command line", "code": "state of the code and prompts"}
 # The command line cuts an MCP tool's result at 25 000 tokens unless told otherwise, and a brief of a large catalog is
 # longer. Hermes passes the product's briefs on whole.
 CLI_ENV = {"MAX_MCP_OUTPUT_TOKENS": "400000"}
@@ -322,24 +326,6 @@ class Round:
         return 200, {"status": "rejected", "reasons": reasons}
 
 
-def keep(path: Path, value: object):
-    """Write a round's file whole or not at all: a run stopped halfway leaves no half of one."""
-    partial = path.with_name(path.name + ".partial")
-    partial.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(partial, path)
-
-
-def load(path: Path):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise SystemExit(f"{path} cannot be read ({error}): delete its folder, and run plays that round again") from error
-
-
-def case_print(case: dict) -> str:
-    return server.mark(json.dumps(case, ensure_ascii=False, sort_keys=True))
-
-
 def read(tool: str, answer: dict) -> dict:
     """How long a brief is as the model reads it (chars), and whether Hermes would keep it in a file and show the
     model only its beginning (spilled). The product's server says a brief as its JSON (line)."""
@@ -482,9 +468,8 @@ def events(stream: str) -> list[dict]:
 
 
 def results(stream: list[dict]) -> list[tuple[str, str]]:
-    """Each tool result as the model was shown it, in the conversation's order: the tool it answers (as the command
-    line names it, mcp__videocut__...) and its text. A result the command line made itself (is_error: the call
-    never reached the server) is left out."""
+    """Each tool result the model was shown, in the conversation's order: the tool it answers (as the command line
+    names it, mcp__videocut__...) and its text."""
     called: dict[str, str] = {}
     found = []
     for event in stream:
@@ -494,23 +479,19 @@ def results(stream: list[dict]) -> list[tuple[str, str]]:
                 continue
             if block.get("type") == "tool_use":
                 called[str(block.get("id"))] = str(block.get("name"))
-            elif block.get("type") == "tool_result" and not block.get("is_error"):
+            elif block.get("type") == "tool_result":
                 inner = block.get("content")
                 found.append((called.get(str(block.get("tool_use_id")), ""), inner if isinstance(inner, str) else
                               "".join(part.get("text") or "" for part in inner or [] if isinstance(part, dict))))
     return found
 
 
-def shown(stream: list[dict]) -> list[int]:
-    """The length of each tool result the model was shown."""
-    return [len(text) for _tool, text in results(stream)]
-
-
 def changed(handed: list[dict], stream: list[dict]) -> bool:
-    """Whether the model read a planning tool's result other than as the server handed it over (cut, or changed on
-    the way): every such result in the conversation is, to the character, one the server noted for that tool. Nothing
-    is paired by its place or told apart by its length, so a call that never reached the server, one asked twice or
-    one the product's server gave up on (it says so in the brief's place, and notes that) is not mistaken for a cut."""
+    """Whether the model read, for a planning tool, anything the server did not hand over: every result of such a
+    tool in the conversation is, to the character, one the server noted for that tool. So a result the command line
+    cut, changed or made itself (it cuts one over its limit and adds a notice) is told, whatever it is flagged as.
+    Nothing is paired by its place or told apart by its length. A result the server handed over and the model never
+    read is no result in the conversation: the process ended before the call was answered."""
     noted = {(one["tool"], one["print"]) for one in handed}
     return any((tool, server.mark(text)) not in noted for tool, text in results(stream) if tool.startswith(server.PREFIX))
 
@@ -520,43 +501,31 @@ def notes(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
 
-def code_print() -> str:
-    """A print of the files a round is made from (SOURCES), so that any change to them is a change of conditions,
-    whatever it changes."""
-    digest = hashlib.sha256()
+def sources() -> list[Path]:
+    """The files a round is made from: those of SOURCES, without hidden ones and Python's compiled ones."""
+    found = []
     for source in SOURCES:
         for path in sorted(source.rglob("*")) if source.is_dir() else [source]:
-            if path.is_file() and "__pycache__" not in path.parts:
-                digest.update(str(path.relative_to(HERE.parent)).encode() + b"\0" + path.read_bytes() + b"\0")
+            inside = path.relative_to(source.parent).parts
+            if path.is_file() and "__pycache__" not in inside and not any(part.startswith(".") for part in inside):
+                found.append(path)
+    return found
+
+
+def code_print() -> str:
+    """A print of the code and prompts a round is made from, so that any change to them is told, whatever it
+    changes."""
+    digest = hashlib.sha256()
+    for path in sources():
+        if path.suffix in PRINTED:
+            digest.update(str(path.relative_to(HERE.parent)).encode() + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()[:16]
 
 
-def conditions(binary: str, model: str, effort: str, budget: float) -> dict:
-    """What every round of a folder is played under, besides its case and variant."""
-    version = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=60, check=False, env=cli_env())
-    return {"model": model, "effort": effort, "budget": budget, "cli": version.stdout.strip(), "code": code_print()}
-
-
-def begun(out: Path, now: dict) -> str:
-    """Begin a folder of rounds under these conditions, or go on with it: what stands against that, if anything."""
-    kept_as, rounds = out / "conditions.json", list((out / "runs").glob("*/run.json"))
-    if not kept_as.exists():
-        if rounds:
-            return "rounds whose conditions were not recorded"
-        out.mkdir(parents=True, exist_ok=True)
-        keep(kept_as, now)
-        return ""
-    before = load(kept_as)
-    other = [key for key in now if before.get(key) != now[key]]
-    return f"rounds played with another {', '.join(other)}" if other else ""
-
-
-def kept_files(folder: Path, record: dict, round_: "Round | None"):
-    """A round's files: the answers the stand-in took, the briefs it built, and last its record, so that a folder
-    with a record has the other two whole. The report counts a round again from these, never from briefs built anew."""
-    keep(folder / "answers.json", round_.answers if round_ else {})
-    keep(folder / "briefs.json", round_.briefs if round_ else {})
-    keep(folder / "run.json", record)
+def version(binary: str) -> str:
+    """The command line's version, as it says it."""
+    said = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=60, check=False, env=cli_env())
+    return said.stdout.strip()
 
 
 def failed(case: dict, variant: Variant, folder: Path, *, model: str, effort: str, budget: float, error: str,
@@ -565,9 +534,9 @@ def failed(case: dict, variant: Variant, folder: Path, *, model: str, effort: st
     error. The answers the stand-in took and the calls it answered stay, if the round got that far."""
     folder.mkdir(parents=True, exist_ok=True)
     record = {"case": case["name"], "variant": variant.name, "model": model, "effort": effort, "budget": budget,
-              "casePrint": case_print(case), "completed": False, "stopped": None, "error": error,
-              "calls": round_.calls if round_ else [], "film": []}
-    kept_files(folder, record, round_)
+              "completed": False, "stopped": None, "error": error, "calls": round_.calls if round_ else [], "film": []}
+    (folder / "answers.json").write_text(json.dumps(round_.answers if round_ else {}, ensure_ascii=False, indent=1), encoding="utf-8")
+    (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     return record
 
 
@@ -583,72 +552,76 @@ def message(text: str) -> str:
 
 
 class Conversation:
-    """The command line in one process, its messages written to its input and its events read as they come. A turn
-    ends with its result event; the process ends once its input is closed. Past the deadline it is killed. Its
-    standard error goes to errors, a file the caller owns."""
+    """The command line in one process: its messages are written to its input, and one thread reads its output,
+    keeps every line and notes each turn's result event. Whoever waits, waits for the next result or for the
+    output's end, until the deadline. So what the process printed is kept whole however the conversation ended,
+    and a process that ends without a result is seen at once. Its standard error goes to errors, a file the caller
+    owns."""
 
     def __init__(self, command: list[str], deadline: float, errors):
-        self.deadline, self.lines, self.out, self.errors = deadline, queue.Queue(), [], errors
+        self.deadline, self.errors = deadline, errors
+        self.out: list[str] = []      # every line the process has printed
+        self.turns: list[dict] = []   # the result events among them: one a turn
+        self.ended = False            # the process has closed its output
+        self.news = threading.Condition()
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors,
-                                        text=True, encoding="utf-8", env=cli_env())
+                                        text=True, encoding="utf-8", errors="replace", env=cli_env())
         self.reading = threading.Thread(target=self._read, daemon=True)
         self.reading.start()
 
     def _read(self):
-        # Every line is kept as it is read, whoever waits for it: what the process printed is whole however it ended.
-        with self.process.stdout:
-            for line in self.process.stdout:
-                self.out.append(line)
-                self.lines.put(line)
-        self.lines.put(None)
-
-    def _next(self) -> str | None:
-        """The next line out, or None once the process has closed its output. TimeoutError past the deadline."""
         try:
-            return self.lines.get(timeout=max(0.0, self.deadline - time.perf_counter()))
-        except queue.Empty:
-            raise TimeoutError from None
+            with self.process.stdout:
+                for line in self.process.stdout:
+                    with self.news:
+                        self.out.append(line)
+                        self.turns += [event for event in events(line) if event.get("type") == "result"]
+                        self.news.notify_all()
+        finally:
+            with self.news:
+                self.ended = True
+                self.news.notify_all()
 
-    def _write(self, text: str, failed: list):
-        try:
+    def _write(self, text: str):
+        # A process that has ended has no input left to write to: say then finds its output ended.
+        with contextlib.suppress(OSError, ValueError):
             self.process.stdin.write(text)
             self.process.stdin.flush()
-        except (OSError, ValueError) as error:
-            failed.append(error)
+
+    def _left(self) -> float:
+        return max(0.0, self.deadline - time.perf_counter())
 
     def say(self, text: str) -> dict | None:
-        """Send a message and wait for its turn's result event: None when the process ended without one. The
-        message is written on a thread of its own: one that brings a brief is longer than a pipe holds, and a
-        command line that does not read it would otherwise hold the round past its deadline (TimeoutError; killing
-        the process then ends the write)."""
-        failed: list = []
-        writing = threading.Thread(target=self._write, args=(message(text), failed), daemon=True)
+        """Send a message and wait for its turn's result event: None when the output ended without one, TimeoutError
+        past the deadline. The message is written on a thread of its own: one that brings a brief is longer than a
+        pipe holds, and a command line that does not read it would otherwise hold the round past its deadline."""
+        with self.news:
+            before = len(self.turns)
+        writing = threading.Thread(target=self._write, args=(message(text),), daemon=True)
         writing.start()
-        writing.join(timeout=max(0.0, self.deadline - time.perf_counter()))
-        if writing.is_alive():
-            raise TimeoutError
-        if failed:
-            return None
-        while (line := self._next()) is not None:
-            if result := next((event for event in events(line) if event.get("type") == "result"), None):
-                return result
-        return None
+        writing.join(timeout=self._left())
+        with self.news:
+            if writing.is_alive() or not self.news.wait_for(lambda: len(self.turns) > before or self.ended, timeout=self._left()):
+                raise TimeoutError
+            return self.turns[before] if len(self.turns) > before else None
 
-    def end(self):
-        """Close the input and let the process finish what it prints."""
-        with contextlib.suppress(OSError):
-            self.process.stdin.close()
-        while self._next() is not None:
-            pass
-        self.process.wait(timeout=max(1.0, self.deadline - time.perf_counter()))
-
-    def kill(self):
-        """End the process if it has not ended, and wait until all it printed is read."""
+    def close(self, now: bool, grace: float = 5.0) -> tuple[str, bool]:
+        """End the process: what it printed, and whether that was read to its end (it was not if something the
+        process started still holds its output open). Unless now, its input is closed first and it has a moment to
+        leave by itself; now is for a conversation cut off, whose message may still be being written: the process is
+        killed first, which ends that write. How the process leaves changes nothing of what the conversation was."""
+        if not now:
+            with contextlib.suppress(OSError, ValueError):
+                self.process.stdin.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.process.wait(timeout=grace)
         self.process.kill()
         self.process.wait()
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError):
             self.process.stdin.close()
-        self.reading.join(timeout=10)
+        self.reading.join(timeout=grace)
+        with self.news:
+            return "".join(self.out), self.ended
 
     def stderr(self) -> str:
         self.errors.seek(0)
@@ -661,8 +634,9 @@ def play(case: dict, variant: Variant, folder: Path, *, model: str, effort: str,
     Its messages go in as stream-json: the first, and a second one when the variant has it and it is due. Keeps the
     messages (prompt.txt, second.txt), the conversation (transcript.jsonl), the answers and the record (run.json)
     in folder."""
-    round_ = Round(case, variant)
+    round_ = None
     try:
+        round_ = Round(case, variant)
         return played(round_, folder, model=model, effort=effort, mcp_python=mcp_python, binary=binary,
                       budget=budget, timeout=timeout)
     except Exception as error:  # noqa: BLE001 - kept as an error with what the round has, not lost
@@ -683,7 +657,6 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
         config = folder / "mcp.json"
         config.write_text(json.dumps({"mcpServers": {"videocut": {
             "command": mcp_python, "args": [server.__file__, path, str(folder / "handed.jsonl")]}}}), encoding="utf-8")
-        (folder / "handed.jsonl").unlink(missing_ok=True)
         began = time.perf_counter()
         errors = stack.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8"))
         talk = Conversation(
@@ -696,6 +669,7 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
              "--no-session-persistence", "--disable-slash-commands", "--system-prompt", SYSTEM,
              # The budget is the process's, all its messages together.
              "--max-budget-usd", str(budget)], began + timeout, errors)
+        finished = False
         try:
             first = talk.say(prompt)
             # A first turn that failed (its budget spent, say) is not told more.
@@ -707,28 +681,31 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
                 if second is not None:
                     (folder / "second.txt").write_text(second, encoding="utf-8")
                     talk.say(second)
-            talk.end()
-        except (TimeoutError, subprocess.TimeoutExpired):
+            finished = True
+        except TimeoutError:
+            # A message said had no result by the deadline: nothing else stops a round for time.
             stopped = "time"
         finally:
-            talk.kill()
-        seconds = round(time.perf_counter() - began, 1)
-        (folder / "transcript.jsonl").write_text("".join(talk.out), encoding="utf-8")
-        stream = events("".join(talk.out))
-        results = [event for event in stream if event.get("type") == "result"]
-        if not stopped and len(results) < said:
-            error = (talk.stderr() or "".join(talk.out))[-500:] or "the command line ended without a result"
-    cli = results[-1] if results else {}
+            seconds = round(time.perf_counter() - began, 1)
+            printed, to_its_end = talk.close(now=not finished)
+        (folder / "transcript.jsonl").write_text(printed, encoding="utf-8")
+        stream = events(printed)
+        turns = [event for event in stream if event.get("type") == "result"]
+        if not to_its_end:
+            error = "the command line's output did not end: the conversation kept may lack its last lines"
+        elif not stopped and len(turns) < said:
+            error = (talk.stderr() or printed)[-500:] or "the command line ended without a result"
+    cli = turns[-1] if turns else {}
     began_with = next((event for event in stream if event.get("subtype") == "init"), {})
     # Each result's usage is its own turn's; its cost is the whole process's so far. So what a round cost and used
     # is known only when every message said had its turn end: a round stopped in its second message would
     # otherwise be counted at the first's cost.
-    whole = bool(results) and len(results) >= said
-    usage = [event.get("usage") or {} for event in results]
-    failed_turn = next((event for event in results if event.get("is_error")), {})
+    whole = len(turns) >= said
+    usage = [event.get("usage") or {} for event in turns]
+    failed_turn = next((event for event in turns if event.get("is_error")), {})
     stopped = stopped or STOPS.get(failed_turn.get("subtype"))
     if not error and changed(notes(folder / "handed.jsonl"), stream):
-        error = "the model read a tool's result other than as the server handed it over"
+        error = "the model read for a planning tool what the server did not hand over"
     if not error and failed_turn and not stopped:
         error = str(failed_turn.get("result") or failed_turn.get("errors") or failed_turn.get("subtype"))[:500]
     # A round ends in one of three ways. With an error it could not be played as a member's is, and counts in
@@ -736,14 +713,15 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
     # counts, or a prompt that runs out of budget would look the better for it. Otherwise completed says the rest.
     record = {
         "case": case["name"], "variant": variant.name, "model": model, "effort": effort, "budget": budget,
-        "casePrint": case_print(case), "cli": began_with.get("claude_code_version"), "promptChars": len(prompt),
+        "cli": began_with.get("claude_code_version"), "promptChars": len(prompt),
         "rulesChars": sum(len(text) for text in round_.rules.values()), "messages": said, **measure(case, round_),
         "silent": str(cli.get("result") or "").strip() == SILENT, "usd": cli.get("total_cost_usd") if whole else None,
         "input": sum(turn.get(key) or 0 for turn in usage for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")) if whole else None,
         "output": sum(turn.get("output_tokens") or 0 for turn in usage) if whole else None,
-        "turns": sum(event.get("num_turns") or 0 for event in results) if whole else None, "seconds": seconds,
+        "turns": sum(event.get("num_turns") or 0 for event in turns) if whole else None, "seconds": seconds,
         "stopped": stopped, "error": error, "calls": round_.calls, "film": film(case, round_)}
-    kept_files(folder, record, round_)
+    (folder / "answers.json").write_text(json.dumps(round_.answers, ensure_ascii=False, indent=1), encoding="utf-8")
+    (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     return record
 
 
@@ -783,29 +761,36 @@ def table(records: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def kept(out: Path, cases: list[dict]) -> list[dict]:
-    """The rounds kept under out. A round of a case given is counted again, so that a count added or changed since
-    it was played applies to it too: from the answers and the briefs kept with it, and never from briefs built anew,
-    which would be today's code's. A round of a case that has changed since (its print), or kept without its briefs,
-    keeps the counts it was played with."""
-    by_name = {case["name"]: case for case in cases}
-    records, stale = [], []
-    for path in sorted((out / "runs").glob("*/run.json")):
-        record = load(path)
-        case = by_name.get(record["case"])
-        if case is not None:
-            if record.get("casePrint") == case_print(case) and (path.parent / "briefs.json").exists() and record["variant"] in VARIANTS:
-                round_ = Round(case, VARIANTS[record["variant"]])
-                round_.answers, round_.briefs = load(path.parent / "answers.json"), load(path.parent / "briefs.json")
-                round_.calls = record["calls"]
-                record |= {**measure(case, round_), "film": film(case, round_)}
-            else:
-                stale.append(path.parent.name)
-        records.append(record)
-    if stale:
-        print(f"{len(stale)} rounds were played with another case than the one given, or kept without their briefs, "
-              f"and keep the counts they were played with: {', '.join(stale[:3])}", file=sys.stderr)
-    return records
+def kept(out: Path) -> list[dict]:
+    """The records of the rounds played under out, as they were counted when they were played."""
+    return [json.loads(path.read_text(encoding="utf-8")) for path in sorted((out / "runs").glob("*/run.json"))]
+
+
+def rounds(out: Path, plan: dict, retry_errors: bool = False):
+    """Play the rounds of a folder's plan that are not there yet, and with retry_errors those kept with an error.
+    A round is played in playing/ and takes its place in runs/ once all its files are written: a run stopped at any
+    moment leaves a round played or not played, never half of one, and a round played again replaces the one before
+    only when it is whole."""
+    how = plan["args"]
+    todo = [(case, VARIANTS[variant], f"{case['name']}-{variant}-{n}")
+            for case in plan["cases"] for variant in how["variants"] for n in range(1, how["repeats"] + 1)]
+    there = {record_of.parent.name: json.loads(record_of.read_text(encoding="utf-8")) for record_of in (out / "runs").glob("*/run.json")}
+    todo = [job for job in todo if job[2] not in there or (retry_errors and there[job[2]].get("error"))]
+
+    def one(job):
+        case, variant, name = job
+        playing, played_ = out / "playing" / name, out / "runs" / name
+        shutil.rmtree(playing, ignore_errors=True)
+        record = play(case, variant, playing, model=how["model"], effort=how["effort"], mcp_python=how["mcp_python"],
+                      binary=how["claude"], budget=how["budget"], timeout=how["timeout"])
+        shutil.rmtree(played_, ignore_errors=True)
+        played_.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(playing, played_)
+        print(f"{name}: completed={record['completed']} stopped={record.get('stopped')} usd={record.get('usd')} "
+              f"seconds={record.get('seconds')} {record['error']}", file=sys.stderr, flush=True)
+
+    with ThreadPoolExecutor(max_workers=max(1, how["jobs"])) as pool:
+        list(pool.map(one, todo))
 
 
 def dry(cases: list[dict], variants: list[Variant]):
@@ -827,67 +812,69 @@ def dry(cases: list[dict], variants: list[Variant]):
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
-    parser.add_argument("what", choices=("dry", "run", "report"))
-    parser.add_argument("--cases", nargs="*", default=[], type=Path, help="case files")
-    parser.add_argument("--variants", nargs="*", default=list(VARIANTS), choices=list(VARIANTS))
-    parser.add_argument("--repeats", type=int, default=1)
-    parser.add_argument("--out", type=Path, help="where run and report keep the rounds: a folder outside the repository")
-    parser.add_argument("--model", default="claude-opus-5-5")
-    parser.add_argument("--effort", default="high", choices=("low", "medium", "high", "xhigh", "max"))
-    parser.add_argument("--mcp-python", default=os.environ.get("ANAS_VIDEOCUT_EVAL_MCP_PYTHON", ""),
-                        help="a Python with the pinned MCP SDK (build/companion-mcp-sdk/bin/python)")
-    parser.add_argument("--claude", default="claude", help="the Claude Code command line")
-    parser.add_argument("--budget", type=float, default=2.0, help="the most one round may cost, in US dollars")
-    parser.add_argument("--timeout", type=float, default=1800.0, help="seconds one round may take")
-    parser.add_argument("--jobs", type=int, default=2, help="rounds played at the same time")
-    parser.add_argument("--retry-errors", action="store_true",
-                        help="play again the rounds kept with an error (not signed in, a socket, a timeout)")
+    verbs = parser.add_subparsers(dest="what", required=True)
+    dry_ = verbs.add_parser("dry", help="print what the model would read; calls no model")
+    run = verbs.add_parser("run", help="play a comparison's rounds into a new folder; costs money")
+    resume = verbs.add_parser("resume", help="play the rounds a run did not get to, from the folder's own plan")
+    report = verbs.add_parser("report", help="print a folder's rounds as a table and write its results.json")
+    for verb in (dry_, run):
+        verb.add_argument("--cases", nargs="+", required=True, type=Path, help="case files")
+        verb.add_argument("--variants", nargs="+", default=list(VARIANTS), choices=list(VARIANTS))
+    for verb in (run, resume, report):
+        verb.add_argument("--out", type=Path, required=True, help="the comparison's folder, outside the repository")
+    run.add_argument("--repeats", type=int, default=1)
+    run.add_argument("--model", default="claude-opus-5-5")
+    run.add_argument("--effort", default="high", choices=("low", "medium", "high", "xhigh", "max"))
+    run.add_argument("--mcp-python", default=os.environ.get("ANAS_VIDEOCUT_EVAL_MCP_PYTHON", ""),
+                     help="a Python with the pinned MCP SDK (build/companion-mcp-sdk/bin/python)")
+    run.add_argument("--claude", default="claude", help="the Claude Code command line")
+    run.add_argument("--budget", type=float, default=2.0, help="the most one round may cost, in US dollars")
+    run.add_argument("--timeout", type=float, default=1800.0, help="seconds one round may take")
+    run.add_argument("--jobs", type=int, default=2, help="rounds played at the same time")
+    resume.add_argument("--retry-errors", action="store_true",
+                        help="play again the rounds kept with an error (not signed in, a socket)")
     args = parser.parse_args(argv)
-    cases, variants = [load_case(path) for path in args.cases], [VARIANTS[name] for name in args.variants]
-    names = [case["name"] for case in cases]
-    if len(set(names)) < len(names):
-        parser.error("two cases have the same name, which names their rounds' folders")
+    if args.what in ("dry", "run"):
+        cases = [load_case(path) for path in args.cases]
+        names = [case["name"] for case in cases]
+        if len(set(names)) < len(names):
+            parser.error("two cases have the same name, which names their rounds' folders")
     if args.what == "dry":
-        dry(cases, variants)
+        dry(cases, [VARIANTS[name] for name in args.variants])
         return 0
-    if args.out is None:
-        parser.error("run and report need --out, a folder outside the repository to keep the rounds in")
+    planned = args.out / "plan.json"
     if args.what == "run":
         binary = shutil.which(args.claude)
         if not binary or not args.mcp_python or not Path(args.mcp_python).exists():
             parser.error("run needs the claude command line and --mcp-python, a Python with the pinned MCP SDK")
-        todo = [(case, variant, args.out / "runs" / f"{case['name']}-{variant.name}-{n}")
-                for case in cases for variant in variants for n in range(1, args.repeats + 1)]
-        if against := begun(args.out, conditions(binary, args.model, args.effort, args.budget)):
-            parser.error(f"{args.out} keeps {against}: give another --out")
-        kept_runs = {folder: load(folder / "run.json") for _case, _variant, folder in todo if (folder / "run.json").exists()}
-        # A round kept is not played again, so it must be of this case as it is now.
-        other = [folder.name for case, _variant, folder in todo
-                 if folder in kept_runs and kept_runs[folder].get("casePrint") != case_print(case)]
-        if other:
-            parser.error(f"{args.out} keeps rounds of a case that has changed since ({', '.join(other[:3])}): give another --out")
-        todo = [(case, variant, folder) for case, variant, folder in todo
-                if folder not in kept_runs or (args.retry_errors and kept_runs[folder].get("error"))]
-
-        def one(job):
-            case, variant, folder = job
-            try:
-                record = play(case, variant, folder, model=args.model, effort=args.effort, mcp_python=args.mcp_python,
-                              binary=binary, budget=args.budget, timeout=args.timeout)
-            except Exception as error:  # noqa: BLE001 - one round's failure must not stop the others or the report
-                record = failed(case, variant, folder, model=args.model, effort=args.effort, budget=args.budget,
-                                error=f"{type(error).__name__}: {error}")
-            print(f"{folder.name}: completed={record['completed']} stopped={record.get('stopped')} usd={record.get('usd')} "
-                  f"seconds={record.get('seconds')} {record['error']}", file=sys.stderr, flush=True)
-
-        with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            list(pool.map(one, todo))
-    records = kept(args.out, cases)
+        if planned.exists() or any((args.out / "runs").glob("*")):
+            parser.error(f"{args.out} has a comparison's rounds already: resume it, or give another --out")
+        # A case no brief can be built from stops the run here, before a round is paid for.
+        for case in cases:
+            for name in args.variants:
+                Round(case, VARIANTS[name]).brief("outline")
+        # Every argument but the folder's own name is the plan's: none is picked out as a condition by hand.
+        plan = {"args": {**{key: value for key, value in vars(args).items() if key not in ("what", "out", "cases")},
+                         "claude": binary, "mcp_python": str(Path(args.mcp_python).resolve())},
+                "cli": version(binary), "code": code_print(), "cases": cases}
+        args.out.mkdir(parents=True, exist_ok=True)
+        planned.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+        rounds(args.out, plan)
+    if args.what == "resume":
+        if not planned.exists():
+            parser.error(f"{args.out} has no plan.json: it is not a folder that run began")
+        plan = json.loads(planned.read_text(encoding="utf-8"))
+        now = {"cli": version(plan["args"]["claude"]), "code": code_print()}
+        if other := [said for key, said in HELD.items() if plan.get(key) != now[key]]:
+            parser.error(f"{args.out} was begun with another {' and another '.join(other)}: its rounds cannot be "
+                         f"added to. Begin a new folder with run")
+        rounds(args.out, plan, args.retry_errors)
+    records = kept(args.out)
     if not records:
-        print(f"no runs under {args.out}", file=sys.stderr)
+        print(f"no rounds under {args.out}", file=sys.stderr)
         return 1
     slim = [{key: value for key, value in record.items() if key not in ("calls", "film")} for record in records]
-    keep(args.out / "results.json", slim)
+    (args.out / "results.json").write_text(json.dumps(slim, ensure_ascii=False, indent=1), encoding="utf-8")
     print(table(records))
     return 0
 
