@@ -9,6 +9,7 @@ the runtime's lock NumPy)."""
 
 import ast
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
@@ -325,7 +326,19 @@ class PlanEvalTest(unittest.TestCase):
             (out / "plan.json").write_text(json.dumps({**plan, "args": {**plan["args"], "claude": str(Path(folder) / "gone")}}), encoding="utf-8")
             with contextlib.redirect_stderr(io.StringIO()) as refused, self.assertRaises(SystemExit):
                 self.eval.main(["resume", "--out", str(out)])
-            self.assertIn("another version of the command line", refused.getvalue())
+            self.assertIn("--version says nothing", refused.getvalue())
+            # A folder being played is not played by another process at the same time.
+            (out / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+            taken = os.open(out, os.O_RDONLY)
+            fcntl.flock(taken, fcntl.LOCK_EX)
+            try:
+                with contextlib.redirect_stderr(io.StringIO()) as refused, self.assertRaises(SystemExit):
+                    self.eval.main(["resume", "--out", str(out), "--retry-errors"])
+            finally:
+                os.close(taken)
+            self.assertIn("is being played by another", refused.getvalue())
+            with mock.patch.object(self.eval, "play", side_effect=play), quiet()[0], quiet()[1]:
+                self.assertEqual(self.eval.main(["resume", "--out", str(out)]), 0)
             # A folder that run did not begin, such as one of rounds kept before there were plans, is only reported.
             (out / "plan.json").unlink()
             with contextlib.redirect_stderr(io.StringIO()) as refused, self.assertRaises(SystemExit):
@@ -359,6 +372,19 @@ class PlanEvalTest(unittest.TestCase):
             self.assertEqual((played, [one["case"] for one in self.eval.kept(out)], table.getvalue()),
                              (["tiny-staged-1", "tiny-staged-2"], ["tiny"], ""))
             self.assertEqual(sorted(path.name for path in (out / "runs").iterdir()), ["tiny-staged-1"])
+            # The command line is asked its version before a round and not after it, so one that cannot say it for
+            # a moment costs no round already played: the run stops before the next, and says it is no change.
+            code[0], out = "as it was", Path(folder) / "others"
+            del played[:]
+            with mock.patch.object(self.eval, "play", side_effect=play), mock.patch.object(self.eval, "code_print", side_effect=lambda: "as it was"), \
+                    mock.patch.object(self.eval, "version", side_effect=["1.0", "1.0", ""]) as asked, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+                self.eval.main(["run", "--cases", str(path), "--variants", "staged", "--repeats", "4", "--out", str(out),
+                                "--claude", sys.executable, "--mcp-python", sys.executable, "--jobs", "1"])
+            self.assertIn("--version says nothing", said.getvalue())
+            self.assertNotIn("Begin a new folder", said.getvalue())
+            self.assertEqual((played, asked.call_count, sorted(path.name for path in (out / "runs").iterdir())),
+                             (["tiny-staged-1"], 3, ["tiny-staged-1"]))
 
     def test_a_case_no_brief_can_be_built_from_stops_the_run_before_a_round_is_paid_for(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -441,7 +467,7 @@ class PlanEvalTest(unittest.TestCase):
             began = time.perf_counter()
             talk = self.eval.Conversation([sys.executable, "-c", "import time; time.sleep(60)"], began + 2, errors)
             try:
-                with self.assertRaises(TimeoutError):
+                with self.assertRaises(self.eval.Late):
                     talk.say("材" * 1_000_000)
             finally:
                 printed, whole_and_gone = talk.close(now=True)
@@ -853,8 +879,32 @@ class PlanEvalTest(unittest.TestCase):
                 self.assertEqual(self.eval.server.shown("videocut_brief", json.dumps(brief, ensure_ascii=False), brief) in first, push)
                 self.assertEqual(self.eval.server.shown("videocut_shots_brief", json.dumps(shots_brief, ensure_ascii=False), shots_brief)
                                  in second, push)
-                # The rules come last, after the data.
+                # The rules come last, after the data, in each message that has rules; a second message without
+                # them ends with its brief, or is the guiding words alone.
                 self.assertTrue(first.endswith(round_.fill(rules["shots" if not split else "outline"])))
+                guide = round_.fill(self.eval.VARIANTS[name].second.read_text(encoding="utf-8"))
+                self.assertTrue(second.startswith(guide))
+                self.assertTrue(second.endswith(round_.fill(rules["shots"]) if split else round_.pushed("shots") if push else guide), second[-40:])
+                self.assertLess(second.find(round_.pushed("shots")) if push else -1, second.find(round_.fill(rules["shots"])) if split else len(second))
+                # No second message for a round that is over, or once it has been said, or whose shots are in.
+                round_.over = True
+                self.assertIsNone(round_.second())
+                round_.over, round_.message = False, 2
+                self.assertIsNone(round_.second())
+                round_.message, round_.answers["shots"] = 1, {"unmet": []}
+                self.assertIsNone(round_.second())
+        # What a message brings in a brief's place is, to the character, what the model would read had it called the
+        # tool: the product's server's answer, shown as the evaluation's server shows it.
+        product, round_ = videocut_server(), self.round("pushed")
+        names = {"jobId": round_.job.removeprefix("job:"), "attemptToken": round_.token}
+        with self.eval.serving(round_) as path:
+            product.SOCKET = path
+            for step, tool in (("outline", "videocut_brief"), ("shots", "videocut_shots_brief")):
+                handed = product.call(tool, names)
+                self.assertEqual(self.eval.server.shown(tool, handed.content[0].text, handed.structured_content), round_.pushed(step), step)
+                if step == "outline":
+                    self.assertEqual(product.call("videocut_submit_outline", {**names, "answer": picked}).content[0].text,
+                                     product.SAID["outline_accepted"])
 
     def test_a_pushing_variant_has_the_submitting_tools_alone(self):
         picked = outline([["a-1"], ["b-1"], ["c-1"]])
@@ -919,6 +969,9 @@ class PlanEvalTest(unittest.TestCase):
             record, took = play(folder, "lingers", f"sys.stdin.readline()\n{result}time.sleep(30)\n", 300)
             self.assertLess(took, 30)
             self.assertEqual((record["stopped"], record["error"], record["usd"], record["silent"]), (None, "", 0.1, True))
+            # Two results for one message: which is the message's is not known, nor what the round cost.
+            record, took = play(folder, "twice", f"sys.stdin.readline()\n{result}{result}", 300)
+            self.assertEqual((record["stopped"], record["error"]), (None, "the command line printed 2 results for 1 message"))
             # Something the command line started keeps its output open after it is gone, as the command line
             # itself would behind a script that does not exec it: it may be running still and the conversation
             # kept may lack its last lines. The round says so and counts in nothing, soon and not when that ends.
@@ -932,7 +985,7 @@ class PlanEvalTest(unittest.TestCase):
                 child = "import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'], stdout=subprocess.DEVNULL)\ntime.sleep(30)\n"
                 talk = self.eval.Conversation([sys.executable, "-c", child], started + 1, errors)
                 try:
-                    with self.assertRaises(TimeoutError):
+                    with self.assertRaises(self.eval.Late):
                         talk.say("材" * 1_000_000)
                 finally:
                     printed, whole_and_gone = talk.close(now=True)
@@ -945,7 +998,7 @@ class PlanEvalTest(unittest.TestCase):
         with tempfile.TemporaryFile("w+", encoding="utf-8") as errors:
             talk = self.eval.Conversation([sys.executable, "-c", printing], time.perf_counter() + 2, errors)
             try:
-                with self.assertRaises(TimeoutError):
+                with self.assertRaises(self.eval.Late):
                     talk.say("一条消息")
             finally:
                 printed, whole_and_gone = talk.close(now=True)
@@ -1023,7 +1076,10 @@ class PlanEvalTest(unittest.TestCase):
             self.assertIn("| tiny | staged | 1 |", self.eval.table([record]))
             self.assertEqual(played["cut"]["error"], "the model read for a planning tool what the server did not hand over")
             # A command line that began without the planning tools (their server did not start) played no round.
-            self.assertIn("began with the planning tools [], not the round's ['mcp__videocut__videocut_brief'", played["down"]["error"])
+            self.assertIn("began with the tools [], not the round's ['mcp__videocut__videocut_brief'", played["down"]["error"])
+            # Nor did one that began with a tool more than the round's, such as one of its own.
+            self.assertEqual(self.eval.offered([{"subtype": "init", "tools": ["mcp__videocut__videocut_brief", "Bash"]}]),
+                             ["Bash", "mcp__videocut__videocut_brief"])
             # Stopped by the command line at its budget, the round was played: no error, and what it cost is counted.
             self.assertEqual([played["stop"][key] for key in ("stopped", "error", "usd")], ["budget", "", 0.25])
             stream = self.eval.events((Path(folder) / "whole" / "transcript.jsonl").read_text(encoding="utf-8"))
