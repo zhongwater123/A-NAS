@@ -76,6 +76,7 @@ const EDGE = 8;
 const FamilyNotices = lazyCode(() => import("../family/FamilyNotices").then((module) => module.FamilyNotices));
 const MontageNotices = lazyCode(() => import("../montage/MontageNotices").then((module) => module.MontageNotices));
 const TodoNotices = lazyCode(() => import("../todos/TodoNotices").then((module) => module.TodoNotices));
+const CloakNotices = lazyCode(() => import("../cloak/CloakNotices").then((module) => module.CloakNotices));
 
 // An app's access read again that says the same keeps the old value.
 const sameScoring = (current: ScoringAccess, next: ScoringAccess) =>
@@ -512,6 +513,16 @@ export function Desktop({
                 shared={isLocalConsole()}
                 onWake={isLocalConsole() ? onLocalConsoleDismissed : undefined}
                 onOpen={(todoId) => open("todos", { todoId })}
+              />
+            </Suspense>
+          </ShellPart>
+          <ShellPart name="cloak hints">
+            <Suspense fallback={null}>
+              <CloakNotices
+                account={session.user.id}
+                shared={isLocalConsole()}
+                onWake={isLocalConsole() ? onLocalConsoleDismissed : undefined}
+                onOpen={() => openSettings("cloak", "cloak-todo")}
               />
             </Suspense>
           </ShellPart>

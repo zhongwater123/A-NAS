@@ -1,7 +1,7 @@
 // A notice a feature leaves on the desktop, under the status bar: what needs
 // the member, a line each, and a way into the feature's window. It hides
 // itself after a while unless the pointer or the focus is on it. 家庭中心,
-// 剪辑中心 and 待办 show theirs with it; the desktop stacks the notices one
+// 剪辑中心, 待办 and 隐形斗篷 show theirs with it; the desktop stacks the notices one
 // under another, and each feature sets its colours through the --desk-notice-*
 // variables of a class of its own.
 import { ChevronRight, X } from "lucide-react";

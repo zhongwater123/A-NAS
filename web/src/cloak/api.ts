@@ -1,6 +1,6 @@
 // Client for /api/v1/cloak (internal/cloakapi): the member's own mailbox for the cloak's
 // letters, a check of it that sends nothing, and where their cloak stands
-// (docs/architecture/cloak.md). Profiles, letters and DROP records change only through VNAS
+// (docs/architecture/cloak.md), and the desktop's notices of what waits for them. Profiles, letters and DROP records change only through VNAS
 // and its cards; this page reads them. The mailbox's password goes from this form to the
 // device and is never read back.
 import { APIError, call, client } from "../api/client";
@@ -10,6 +10,7 @@ import type {
   CloakMailbox,
   CloakMailboxCheck,
   CloakMailboxFields,
+  CloakNotice,
   CloakProfile,
   CloakSmtpSecurity,
   CloakStatus,
@@ -22,6 +23,7 @@ export type {
   CloakMailbox,
   CloakMailboxCheck,
   CloakMailboxFields,
+  CloakNotice,
   CloakProfile,
   CloakStatus,
   CloakTodo,
@@ -48,6 +50,12 @@ export async function readMailbox(): Promise<CloakMailbox | null> {
     throw error;
   }
 }
+
+// What waits for the member that the desktop has not told them yet, and telling the device it did
+// (CloakNotices).
+export const listNotices = async (signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/cloak/notices", { signal }))).items;
+export const markNoticesSeen = (keys: string[]) => call(client.POST("/api/v1/cloak/notices/seen", { body: { keys } }));
 
 export const saveMailbox = (fields: CloakMailboxFields) => call(client.PUT("/api/v1/cloak/mailbox", { body: fields }));
 export const deleteMailbox = () => call(client.DELETE("/api/v1/cloak/mailbox"));
