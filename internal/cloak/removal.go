@@ -10,7 +10,7 @@ import (
 
 // RemoveAccount forgets a deleted account (docs/specs/account-enable-and-delete.md):
 // its own profile and the minors it alone looks after, with their ledgers and
-// evidence; its mailbox and how far its inbox was read; its cards. A minor
+// evidence; its mailbox, how far its inbox was read and what the desktop told it; its cards. A minor
 // with another guardian stays with that guardian, ledger and all. Removing an
 // account twice, or one the cloak never knew, does nothing.
 func (s *Service) RemoveAccount(account string) error {
@@ -82,7 +82,7 @@ func RemoveAccountFiles(dir, account string) error {
 			return err
 		}
 	}
-	for _, path := range []string{files.mailboxPath(account), files.inboxStatePath(account)} {
+	for _, path := range []string{files.mailboxPath(account), files.inboxStatePath(account), files.noticesPath(account)} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

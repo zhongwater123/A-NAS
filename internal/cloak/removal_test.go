@@ -48,10 +48,18 @@ func TestRemoveAccountForgetsItsFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for _, account := range []string{"ava", "ben"} {
+		if err := os.MkdirAll(filepath.Dir(s.noticesPath(account)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(s.noticesPath(account), []byte(`{"seen":["mailbox"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	gone := []string{s.profilePath(ava.ID), s.profilePath(cleo.ID), filepath.Join(s.dir, "ledger", cleo.ID),
-		filepath.Join(s.dir, "evidence", cleo.ID), s.mailboxPath("ava"), s.inboxStatePath("ava")}
+		filepath.Join(s.dir, "evidence", cleo.ID), s.mailboxPath("ava"), s.inboxStatePath("ava"), s.noticesPath("ava")}
 	kept := []string{s.profilePath(ben.ID), s.profilePath(dora.ID), filepath.Join(s.dir, "ledger", ben.ID),
-		filepath.Join(s.dir, "evidence", dora.ID), s.mailboxPath("ben"), s.inboxStatePath("ben")}
+		filepath.Join(s.dir, "evidence", dora.ID), s.mailboxPath("ben"), s.inboxStatePath("ben"), s.noticesPath("ben")}
 	for _, path := range append(slices.Clone(gone), kept...) {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("before the deletion: %v", err)
