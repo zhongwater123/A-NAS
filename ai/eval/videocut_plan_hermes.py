@@ -284,7 +284,7 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
         **spent(model, found), "seconds": seconds,
         "stopped": None, "error": error or ("a brief was cut before the model read it" if longest and cut(round_, longest) else ""),
         "calls": round_.calls, "film": ev.film(case, round_)}
-    (folder / "answers.json").write_text(json.dumps(round_.answers, ensure_ascii=False, indent=1), encoding="utf-8")
+    ev.keep_round(folder, round_)
     (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     return record
 
