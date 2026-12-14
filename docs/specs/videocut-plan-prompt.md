@@ -13,7 +13,7 @@
 
 成员看到的流程和结果不变：成片怎样规划、页面上显示什么都一样；大纲少被退回，就少等一会儿。
 
-剪辑规划提示词的整改只用一个 issue（[#1132](https://github.com/zhongwater123/A-NAS/issues/1132)）跟踪；之前拆开的调研和开发 issue 已并入本规格。
+剪辑规划提示词的整改由 [#1132](https://github.com/zhongwater123/A-NAS/issues/1132) 跟踪，待做的改动 4–7 各有一个子 issue（见[改动](#改动)），子 issue 只摘录本规格，以本规格为准；之前拆开的调研和开发 issue 已并入本规格。
 
 ## 非目标
 
@@ -51,10 +51,10 @@ Venus 的一轮规划，模型按先后收到这些内容（pj 样本，2026-12-
 | 1 | `design` 上限放宽到 300 字 | 已合入（[#1140](https://github.com/zhongwater123/A-NAS/pull/1140)） | — |
 | 2 | 第一步 Schema 的卡片 id 只写一遍 | 已合入（[#1145](https://github.com/zhongwater123/A-NAS/pull/1145)） | — |
 | 3 | 文字上限写进 Schema | 暂不做（调研 3） | — |
-| 4 | 规划发起方取材料放进消息，模型只交答案 | 待做，方向已定（调研 3） | 在 Hermes 里实测余下 3 项 |
-| 5 | 三份模板合成“入口 + 规则片段” | 待做 | 改动 4 定下消息怎么拼 |
-| 6 | 规则的写法：编号、只写一处、带原因、术语表、样例 | 待做 | 改动 5 |
-| 7 | 任务编号和 token 由 MCP 服务器代传 | 待做 | 在 Hermes 里实测 |
+| 4 | 规划发起方取材料放进消息，模型只交答案 | 待做，方向已定（调研 3）；[#1177](https://github.com/zhongwater123/A-NAS/issues/1177) | 在 Hermes 里实测余下 3 项 |
+| 5 | 三份模板合成“入口 + 规则片段” | 待做；[#1178](https://github.com/zhongwater123/A-NAS/issues/1178) | 改动 4 定下消息怎么拼 |
+| 6 | 规则的写法：编号、只写一处、带原因、术语表、样例 | 待做；[#1179](https://github.com/zhongwater123/A-NAS/issues/1179) | 改动 5 |
+| 7 | 任务编号和 token 由 MCP 服务器代传 | 待做；[#1180](https://github.com/zhongwater123/A-NAS/issues/1180) | 在 Hermes 里实测 |
 
 每一项上线前都在评测里加一种写法，和现状比（见[验收](#验收)）。
 
@@ -201,7 +201,7 @@ Venus 的一轮规划，模型按先后收到这些内容（pj 样本，2026-12-
 
 ## 关联
 
-- Issue：[#1132](https://github.com/zhongwater123/A-NAS/issues/1132)
+- Issue：[#1132](https://github.com/zhongwater123/A-NAS/issues/1132)；子 issue [#1177](https://github.com/zhongwater123/A-NAS/issues/1177)（改动 4）、[#1178](https://github.com/zhongwater123/A-NAS/issues/1178)（改动 5）、[#1179](https://github.com/zhongwater123/A-NAS/issues/1179)（改动 6）、[#1180](https://github.com/zhongwater123/A-NAS/issues/1180)（改动 7）
 - 架构：[规划会话](../architecture/videocut-planning-session.md)；[剪辑中心](../architecture/videocut-center.md) 的“规则、数据与 Schema 分开”
 - 决定：[规划改为 VNAS 会话](../decisions/2026-11-20-montage-planning-as-a-vnas-session.md)；[V1 用云端模型](../decisions/2026-11-17-assistant-v1-cloud-model.md)
 - 代码：`ai/anas_videocut/prompts/`、`ai/anas_videocut/ops/brief.py`、`ai/anas_videocut/algo/plan.py`、`ai/assistant/videocut-planner.py`、`ai/assistant/anas_videocut_mcp.py`、`internal/videocut/app/briefs.go`
