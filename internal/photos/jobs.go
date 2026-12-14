@@ -220,13 +220,20 @@ WHERE derivation = ? AND state = 'running' AND lease_until <= ? AND attempts >= 
 	var job claimedJob
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		now := formatTime(s.now())
+		args := []any{derivation, now, now}
+		var objectFilter string
+		if objectID != "" {
+			// A companion scan for this original can use the jobs primary key.
+			objectFilter = " AND j.object_id = ?"
+			args = append(args, objectID)
+		}
 		if err := tx.QueryRowContext(ctx, `
 SELECT j.object_id, j.derivation, j.attempts, o.orientation, v.object_id IS NOT NULL, IFNULL(v.duration, 0)
 FROM jobs j JOIN objects o ON o.id = j.object_id LEFT JOIN videos v ON v.object_id = j.object_id
-WHERE j.derivation = ? AND ((j.state = 'pending' AND j.not_before <= ?) OR (j.state = 'running' AND j.lease_until <= ?))
-  AND (? = '' OR j.object_id = ?) AND (`+ready+`)
+WHERE j.derivation = ? AND ((j.state = 'pending' AND j.not_before <= ?) OR (j.state = 'running' AND j.lease_until <= ?))`+objectFilter+`
+  AND (`+ready+`)
 ORDER BY `+order+`
-LIMIT 1`, derivation, now, now, objectID, objectID).Scan(&job.objectID, &job.derivation, &job.attempts, &job.orientation, &job.video, &job.duration); err != nil {
+LIMIT 1`, args...).Scan(&job.objectID, &job.derivation, &job.attempts, &job.orientation, &job.video, &job.duration); err != nil {
 			return err
 		}
 		job.attempts++
