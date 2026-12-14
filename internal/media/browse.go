@@ -245,6 +245,9 @@ func (s *Service) Home(ctx context.Context, actor accounts.User) (Home, error) {
 	home.Shows = make([]Title, 0, min(showCount, homeRow))
 	home.Others = make([]Title, 0, min(otherCount, homeRow))
 	for _, title := range recent {
+		if len(home.Movies) == cap(home.Movies) && len(home.Shows) == cap(home.Shows) && len(home.Others) == cap(home.Others) {
+			break
+		}
 		switch title.Type {
 		case TypeMovie:
 			if len(home.Movies) < homeRow {
