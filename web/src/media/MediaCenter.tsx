@@ -1,6 +1,7 @@
 import { ArrowLeft, CircleAlert, PanelLeft, RefreshCw, Search, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { dropReadMessage } from "../api/errorMessages";
 import type { Space } from "../api.generated";
 import { listSpaces } from "../files/api";
 import {
@@ -34,7 +35,7 @@ import styles from "./media.module.css";
 import { Player, type PlayRequest } from "./Player";
 import { type Section, Sidebar } from "./Sidebar";
 import { DropOverlay, hasFiles, UploadDialog, UploadPill, uploadTargets } from "./Upload";
-import { dropReadMessage, readMediaDrop, useUploads } from "./uploads";
+import { readMediaDrop, useUploads } from "./uploads";
 
 type UploadTarget = { scope: Category; preferred?: string };
 type PageDropVisit = { target: UploadTarget; opened: boolean };

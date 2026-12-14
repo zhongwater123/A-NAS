@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { CSSProperties, DragEvent, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
+import { dropReadMessage } from "../api/errorMessages";
 import type { FileEntry } from "../api.generated";
 import { createDirectory, listEntries } from "../files/api";
 import { formatBytes } from "../lib/bytes";
@@ -31,7 +32,6 @@ import styles from "./media.module.css";
 import {
   acceptedTypes,
   type Destination,
-  dropReadMessage,
   type FileRole,
   pickedFromList,
   readMediaDrop,

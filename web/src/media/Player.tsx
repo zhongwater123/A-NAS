@@ -246,6 +246,7 @@ export function Player({
   const lastSaved = useRef(0);
   // Only a video that actually played goes into the history.
   const started = useRef(false);
+  const latestVariant = useRef<AbortController | undefined>(undefined);
   const exitSource = useRef<{ request: PlayRequest; signal: ExitClockSignal }>(undefined);
   const exitProgress = useRef<ExitProgress>(undefined);
   const hideTimer = useRef(0);
@@ -388,24 +389,23 @@ export function Player({
   }, [request, caps]);
 
   const save = useCallback(
-    (force = false, measuredPosition?: number) => {
+    (force = false) => {
       if (!detail || !playback || !started.current) return;
+      const progress = exitProgress.current;
+      if (progress?.request !== request) return;
       const now = Date.now();
       if (!force && now - lastSaved.current < saveEvery) return;
       lastSaved.current = now;
-      const position = measuredPosition ?? absolute();
+      const position = readExitClock(video.current, progress.clock) ?? progress.last;
       if (position <= 0 && !force) return;
       saveProgress(detail.id, position, duration).then(onSaved, () => undefined);
     },
-    [detail, playback, absolute, duration, onSaved],
+    [detail, playback, request, duration, onSaved],
   );
 
   // Read the current video's clock while the child ref is still attached.
   // A passive cleanup would run after React cleared it.
-  const saveOnClose = useEffectEvent(() => {
-    const progress = exitProgress.current;
-    if (progress?.request === request) save(true, readExitClock(video.current, progress.clock) ?? progress.last);
-  });
+  const saveOnClose = useEffectEvent(() => save(true));
   useLayoutEffect(() => () => saveOnClose(), []);
   // The control that moved on, a panel's episode or the countdown's button,
   // goes away with the video, so the player keeps the keyboard itself.
@@ -440,6 +440,7 @@ export function Player({
   const seek = (target: number, settle = 0) => {
     const element = video.current;
     if (!element || !playback) return;
+    latestVariant.current?.abort();
     target = Math.max(0, Math.min(duration ? duration - 1 : target, target));
     setCountdown(undefined);
     setTime(target);
@@ -457,6 +458,9 @@ export function Player({
       return;
     }
     pendingSeek.current = target;
+    // Unlike a quality change, the seek itself is the user's new position,
+    // even when they pause before the replacement stream has a clock.
+    if (started.current) exitProgress.current = { request, last: target };
     setJump(target);
     const playing = !element.paused || resumePlaying.current;
     restart.current = window.setTimeout(() => {
@@ -469,34 +473,34 @@ export function Player({
   const position = () => pendingSeek.current ?? absolute();
 
   // Only the newest settings decision for this playback request can change the player.
-  const latestVariant = useRef<symbol | undefined>(undefined);
   useLayoutEffect(
     () => () => {
-      latestVariant.current = undefined;
+      latestVariant.current?.abort();
     },
     [request],
   );
 
   const reconfigure = async (options: { audio?: number; quality?: Quality }) => {
     if (!detail || !playback) return;
-    const variant = Symbol();
+    latestVariant.current?.abort();
+    const variant = new AbortController();
     latestVariant.current = variant;
     const position = absolute();
-    const playing = !(video.current?.paused ?? true);
     setMenu(undefined);
     try {
       const decision = await getPlayback(detail.id, {
+        signal: variant.signal,
         caps,
         audio: options.audio ?? playback.audio,
         quality: options.quality ?? playback.quality,
       });
-      if (latestVariant.current !== variant) return;
+      if (variant.signal.aborted) return;
       holdFrame();
       // The old stream can play past the captured position while this
       // decision is pending. Metadata alone does not show the new picture.
-      begin(decision, position, playing, "playing");
+      begin(decision, position, video.current?.paused === false, "playing");
     } catch (caught) {
-      if (latestVariant.current === variant) setFailure(messageOf(caught));
+      if (!variant.signal.aborted) setFailure(messageOf(caught));
     }
   };
 

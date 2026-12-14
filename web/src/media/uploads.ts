@@ -35,8 +35,6 @@ export const pickedFromList = (files: FileList | null): Picked[] => pickedFromIn
 
 const pickedFromDrop = async (transfer: DataTransfer): Promise<Picked[]> => (await pickFromDrop(transfer)).map(picked);
 
-export const dropReadMessage = "无法读取拖入的文件";
-
 // Staging a drop is all-or-nothing. Recover only a file-reading callback
 // failure; an unexpected bug should not look like a missing local file.
 export function readMediaDrop(transfer: DataTransfer, onRead: (files: Picked[]) => void, onUnreadable: () => void) {

@@ -1608,7 +1608,8 @@ describe("MediaCenter", () => {
       else expect(await within(player).findByRole("alert")).toHaveTextContent(currentError);
       await act(async () => {
         release();
-        await playbackReads.mock.results[1]?.value;
+        expect(playbackReads.mock.calls[1]?.[1].signal?.aborted).toBe(true);
+        await playbackReads.mock.results[1]?.value.catch(() => undefined);
       });
 
       if (outcome === "accepted") {
@@ -1717,7 +1718,7 @@ async function openWithExitProgress(mode: "direct" | "remux", start = 600) {
     http.get("/api/v1/media/videos/{videoId}", ({ params, response }) =>
       response(200).json(
         params.videoId === resuming.id
-          ? detail(resuming, { progress: { position, duration: 9300, watched: false } })
+          ? detail(resuming, { nextId: film.id, progress: { position, duration: 9300, watched: false } })
           : detail(film),
       ),
     ),
@@ -1837,6 +1838,8 @@ it.each([
   { transition: "loading", position: 640 },
   { transition: "metadata", position: 640 },
   { transition: "metadata at the resume floor", position: 33 },
+  { transition: "pause before playing", position: 640 },
+  { transition: "next before playing", position: 640 },
   { transition: "paused", position: 641 },
 ] as const)(
   "exit progress: samples the correct clock after a quality switch ($transition)",
@@ -1874,7 +1877,9 @@ it.each([
       expect(video.currentSrc).toBe(oldURL);
       expect(video.currentTime).toBe(40);
     }
-    if (transition === "paused") {
+    if (transition === "next before playing") {
+      await user.click(within(player).getByRole("button", { name: "下一集" }));
+    } else if (transition === "paused" || transition === "pause before playing") {
       Object.defineProperty(video, "paused", { configurable: true, value: true });
       fireEvent.pause(video);
     } else await close("window");

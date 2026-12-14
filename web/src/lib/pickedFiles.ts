@@ -59,8 +59,8 @@ export function carriesFiles(transfer: DataTransfer | null): boolean {
   return Boolean(transfer && Array.from(transfer.types).includes("Files"));
 }
 
-// Only the browser's failure callbacks become a recoverable drop read
-// error. An exception thrown by the rest of the code keeps its identity.
+// Browser read failures include file items with neither an entry nor a
+// file. An exception thrown by the rest of the code keeps its identity.
 export class DropReadError extends Error {
   constructor(cause: unknown) {
     super("Could not read dropped files", { cause });
@@ -74,18 +74,17 @@ const rejectRead = (reject: (reason: unknown) => void) => (cause: unknown) => re
 // read afterwards, all at once. A dropped file the browser offers no entry
 // for comes as it is, outside any folder. Empty folders carry no file and are
 // not uploaded.
-export function pickedFromDrop(transfer: DataTransfer): Promise<PickedFile[]> {
-  const dropped = Array.from(transfer.items ?? []).flatMap((item): Array<FileSystemEntry | PickedFile> => {
-    if (item.kind !== "file") return [];
+export async function pickedFromDrop(transfer: DataTransfer): Promise<PickedFile[]> {
+  const items = Array.from(transfer.items ?? []).filter((item) => item.kind === "file");
+  if (!items.length) return Array.from(transfer.files).map((file) => ({ file, directories: [] }));
+  const dropped = items.map((item, index): FileSystemEntry | PickedFile => {
     const entry = item.webkitGetAsEntry?.() ?? null;
-    if (entry) return [entry];
-    const file = item.getAsFile();
-    return file ? [{ file, directories: [] }] : [];
+    if (entry) return entry;
+    const file = item.getAsFile() ?? (transfer.files.length === items.length ? transfer.files[index] : undefined);
+    if (!file) throw new DropReadError(null);
+    return { file, directories: [] };
   });
-  if (!dropped.length) return Promise.resolve(Array.from(transfer.files).map((file) => ({ file, directories: [] })));
-  return Promise.all(dropped.map((item) => ("directories" in item ? [item] : walk(item, [])))).then((lists) =>
-    lists.flat(),
-  );
+  return (await Promise.all(dropped.map((item) => ("directories" in item ? [item] : walk(item, []))))).flat();
 }
 
 async function walk(entry: FileSystemEntry, directories: string[]): Promise<PickedFile[]> {

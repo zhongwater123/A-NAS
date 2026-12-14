@@ -142,6 +142,29 @@ func (f *raceFixture) upload(parentID, name, content string) files.Entry {
 	return entry
 }
 
+func TestTreeDoesNotReportEmptyWhenRootMovesDuringScan(t *testing.T) {
+	f := newRaceFixture(t)
+	root := f.mkdir("", "old")
+	child := f.upload(root.ID, "film.mp4", "content")
+	f.fs.hooks(func(path string) {
+		if path != filepath.Join(f.root, "old") {
+			return
+		}
+		f.fs.hooks(nil, nil)
+		if _, err := f.service.Move(f.ctx, f.owner, root.ID, f.space.ID, "", "new"); err != nil {
+			t.Fatal(err)
+		}
+	}, nil)
+	tree, err := f.service.Tree(f.ctx, f.owner, f.space.ID, root.ID)
+	if !files.IsLocationUnresolved(err) {
+		t.Fatalf("expected unresolved location, got %v, %v", tree, err)
+	}
+	tree, err = f.service.Tree(f.ctx, f.owner, f.space.ID, root.ID)
+	if err != nil || len(tree) != 1 || tree[0].ID != child.ID {
+		t.Fatalf("next scan lost child: %v, %v", tree, err)
+	}
+}
+
 // ids lists a folder as name → ID.
 func (f *raceFixture) ids(parentID string) map[string]string {
 	f.t.Helper()
