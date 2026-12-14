@@ -190,6 +190,8 @@ python3 -m venv ~/.local/opt/ai-tools
 
 `make race-test` 以竞态检测器、每次 4 个包运行 `internal/webui` 以外的全部 Go 测试，需要 gcc，不需要 Node.js；CI 另开作业运行，修改并发代码时本地也运行。测试注入的时钟与 ID 生成器也会被后台 goroutine 调用，要像 `time.Now` 一样可以并发调用：时钟用 `internal/clocktest`，不要在闭包里改写捕获的变量，否则这个作业会偶发失败。测试启动的后台操作也要在测试返回前等它结束：之后才写进 `t.TempDir()` 的 goroutine 会让清理报 `directory not empty`（[调查](../investigations/2026-11-04-volume-test-writes-after-cleanup.md)）。存储或服务自己启动的后台工作，由它的 `Close` 停下并等它结束（如 [`internal/scoring/store.go`](../../internal/scoring/store.go) 的 `Close`），不在测试里补等待。
 
+编辑钩子用 Python 3 标准库读取事件（Windows 可用 WSL 中的 Python），按编辑时的工作目录解析路径。只有未指定文件的事件才回退到 Git 变更清单。纯删除、解析失败或没有可格式化文件时跳过，避免改动其他未提交文件。排查时在 Linux 或 WSL 运行 `python3 -m unittest discover -s scripts -p test_format_changed.py`，手动 `make fmt` 不需要解析钩子事件。
+
 Web 代码由 Biome 格式化并排列导入（`web/biome.json`：先 Node 与 npm 包，空一行，再相对路径）：提交前运行 `make fmt`，它只格式化改动的 Go 与 Web 文件，Claude Code 与 Codex 的钩子在每次编辑后也运行它（[编码工具](../../AGENTS.md#编码工具)）；整个 `web/` 仍可用 `cd web && npm run format`。2026-10-22 对全部 Web 代码的一次格式化提交列在 `.git-blame-ignore-revs`，GitHub 的 blame 跳过它，本地运行 `git config blame.ignoreRevsFile .git-blame-ignore-revs`。在它之前分出的分支先合并它的父提交，在分支上运行 `npm run format` 并提交，再合并 `main`，这样只剩真正的冲突。
 
 各作业的 Go 版本取自 `.go-version`，Node.js 版本取自 `.nvmrc`；`package.json` 的 `engines` 只是允许的范围。竞态作业不装 Node.js：`make race-test` 不跑只服务前端构建产物的 `internal/webui`，它由 `make check` 覆盖。系统测试的 Debian 13 镜像按构建脚本、`a-nas-host` 与 `a-nas-docker-policy` 的包定义、`deploy/upstream/packages.json` 的哈希及所在的周缓存，这些文件改了或过了一周才重新组装。镜像只由 `main` 保存：改了这些文件的 PR 每次运行都重新组装，它自己的一份（约 390 MB）别的 PR 用不上。
