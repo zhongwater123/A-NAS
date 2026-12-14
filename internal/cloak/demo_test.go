@@ -261,8 +261,24 @@ func expectCase(t *testing.T, s *Service, profile, broker, state, outcome string
 	}
 }
 
+// checkMemberWords: the settings page shows each thing waiting in the
+// member's own words, with no tool names and no "tell me".
+func checkMemberWords(t *testing.T, s *Service, account string) {
+	t.Helper()
+	items, err := s.Todo(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.Member == "" || strings.Contains(item.Member, "cloak_") || strings.Contains(item.Member, "告诉我") {
+			t.Errorf("%s: the settings page would say %q (assistant: %q)", account, item.Member, item.What)
+		}
+	}
+}
+
 func hasTodo(t *testing.T, s *Service, account, what string) bool {
 	t.Helper()
+	checkMemberWords(t, s, account)
 	items, err := s.Todo(account)
 	if err != nil {
 		t.Fatal(err)

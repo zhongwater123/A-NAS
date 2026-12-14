@@ -101,7 +101,7 @@ func viewStatus(status cloak.Status, todo []cloak.TodoItem) statusView {
 		out.Profiles = append(out.Profiles, v)
 	}
 	for _, item := range todo {
-		out.Todo = append(out.Todo, todoView{Profile: item.Profile, Name: item.Name, Broker: item.Broker, What: item.What, Since: moment(item.Since)})
+		out.Todo = append(out.Todo, todoView{Profile: item.Profile, Name: item.Name, Broker: item.Broker, What: item.Member, Since: moment(item.Since)})
 	}
 	return out
 }

@@ -102,4 +102,9 @@ func TestCloakMailboxIsTheMembersOwn(t *testing.T) {
 	client.do(http.MethodPut, cloakapi.MailboxPath, strings.Replace(fields, `"owner@mail.test","displayName"`, `"not an address","displayName"`, 1), nil, http.StatusUnprocessableEntity)
 	client.do(http.MethodDelete, cloakapi.MailboxPath, "", nil, http.StatusNoContent)
 	client.do(http.MethodDelete, cloakapi.MailboxPath, "", nil, http.StatusNotFound)
+	// What waits is said in the member's words, not the assistant's.
+	status = client.do(http.MethodGet, cloakapi.StatusPath, "", nil, http.StatusOK).Body.String()
+	if !strings.Contains(status, "“发信邮箱”里填") || strings.Contains(status, "不经过对话") || strings.Contains(status, "cloak_") {
+		t.Fatalf("the settings page's todo = %s", status)
+	}
 }

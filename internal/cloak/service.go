@@ -500,6 +500,9 @@ type TodoItem struct {
 	Reply   string    `json:"reply,omitempty"`
 	What    string    `json:"what"`
 	Since   time.Time `json:"since,omitzero"`
+	// Member is the same in the member's own words, for the settings page:
+	// What speaks to the assistant, with its tools' names.
+	Member string `json:"-"`
 }
 
 // Todo lists what waits for account: reminders that came due, replies to
@@ -512,7 +515,8 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 	now := s.now()
 	items := []TodoItem{}
 	if _, err := s.mailbox(account); errors.Is(err, ErrNotFound) && len(list) > 0 {
-		items = append(items, TodoItem{What: "还没有填发信用的邮箱：在 A-NAS 的斗篷设置里填你自己的邮箱和应用专用密码（密码不经过对话）。"})
+		items = append(items, TodoItem{What: "还没有填发信用的邮箱：在 A-NAS 的斗篷设置里填你自己的邮箱和应用专用密码（密码不经过对话）。",
+			Member: "还没有填发信用的邮箱：在上面的“发信邮箱”里填你自己的邮箱和应用专用密码，删除信才寄得出去。"})
 	}
 	for _, p := range list {
 		if !p.Active() {
@@ -523,7 +527,8 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 			return nil, err
 		}
 		if strings.EqualFold(p.State, "CA") && !p.Minor && cases[dropCase] == nil {
-			items = append(items, TodoItem{Profile: p.ID, Name: p.Name, Broker: dropCase, What: "开始加州 DROP：cloak_guide 有一步步的说明。"})
+			items = append(items, TodoItem{Profile: p.ID, Name: p.Name, Broker: dropCase, What: "开始加州 DROP：cloak_guide 有一步步的说明。",
+				Member: "可以开始加州 DROP 了：一次提交覆盖全部登记的经纪商。在 VNAS 里说“带我走 DROP”，它会一步步带你。"})
 		}
 		keys := make([]string, 0, len(cases))
 		for key := range cases {
@@ -534,34 +539,47 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 			c := cases[key]
 			v := s.view(c, now)
 			item := TodoItem{Profile: p.ID, Name: p.Name, Broker: key, Since: c.Updated}
+			// say gives the sentence for the assistant and, when it differs,
+			// the member's own.
+			say := func(what string, member ...string) {
+				item.What, item.Member = what, what
+				if len(member) > 0 {
+					item.Member = member[0]
+				}
+			}
 			switch {
 			case key == dropCase && v.Overdue && c.DropStage == DropStarted:
-				item.What = "DROP 开始一周了还没提交：回 " + DropURL + " 完成身份核实并提交，再截图入账。"
+				say("DROP 开始一周了还没提交：回 "+DropURL+" 完成身份核实并提交，再截图入账。",
+					"DROP 开始一周了还没提交：回 "+DropURL+" 完成身份核实并提交，再把截图交给 VNAS 记进账本。")
 			case key == dropCase && v.Overdue:
-				item.What = "该回 DROP 看各家经纪商的处理情况了：截一张状态页，用 cloak_record_drop（stage=status）入账。"
+				say("该回 DROP 看各家经纪商的处理情况了：截一张状态页，用 cloak_record_drop（stage=status）入账。",
+					"该回 DROP 看各家经纪商的处理情况了：截一张状态页，交给 VNAS 记进账本。")
 			case key == dropCase:
 				continue
 			case c.Outcome == "verify_link":
-				item.What = v.BrokerName + " 要你点邮件里的确认链接：在你自己的邮箱里打开它的回信点链接，然后告诉我。"
+				say(v.BrokerName+" 要你点邮件里的确认链接：在你自己的邮箱里打开它的回信点链接，然后告诉我。",
+					v.BrokerName+" 要你点邮件里的确认链接：在你自己的邮箱里打开它的回信点链接，再告诉 VNAS 点过了。")
 			case c.Outcome == "needs_info":
-				item.What = v.BrokerName + " 要补材料：看它的回信，决定要不要补。"
+				say(v.BrokerName + " 要补材料：看它的回信，决定要不要补。")
 			case c.Outcome == "rejected" && c.Appealed:
-				item.What = v.BrokerName + " 连上诉也拒绝了：多数州法要它告诉你怎样向州检察长投诉，看它的回信。"
+				say(v.BrokerName + " 连上诉也拒绝了：多数州法要它告诉你怎样向州检察长投诉，看它的回信。")
 			case c.Outcome == "rejected" && s.appealable(c):
-				item.What = v.BrokerName + " 拒绝了：看它给的理由。州法允许上诉，可以用 cloak_send_appeal 寄上诉信。"
+				say(v.BrokerName+" 拒绝了：看它给的理由。州法允许上诉，可以用 cloak_send_appeal 寄上诉信。",
+					v.BrokerName+" 拒绝了：看它给的理由。州法允许上诉一次，想上诉就在 VNAS 里说一声，它会把上诉信拿给你确认。")
 			case c.Outcome == "rejected":
-				item.What = v.BrokerName + " 拒绝了：看它给的理由。这封信是自愿请求或所在州没有法定上诉，不能按州法上诉。"
+				say(v.BrokerName + " 拒绝了：看它给的理由。这封信是自愿请求或所在州没有法定上诉，不能按州法上诉。")
 			case c.Outcome == "bounced":
-				item.What = v.BrokerName + " 的地址退信了：要另找它收隐私请求的地址。"
+				say(v.BrokerName + " 的地址退信了：要另找它收隐私请求的地址。")
 			case v.Overdue:
-				item.What = v.BrokerName + " 过了答复期限还没有可信的回信。"
+				say(v.BrokerName + " 过了答复期限还没有可信的回信。")
 			}
 			if item.What != "" {
 				items = append(items, item)
 			}
 			for _, reply := range c.Review {
 				items = append(items, TodoItem{Profile: p.ID, Name: p.Name, Broker: key, Reply: reply, Since: c.Updated,
-					What: "有一封回信分不出真假或分不出是什么，用 cloak_status 看摘要，再用 cloak_review_reply 记下你的判断。"})
+					What:   "有一封回信分不出真假或分不出是什么，用 cloak_status 看摘要，再用 cloak_review_reply 记下你的判断。",
+					Member: "有一封 " + v.BrokerName + " 的回信分不出真假或分不出是什么：在你自己的邮箱里看过原信，再告诉 VNAS 你的判断。"})
 			}
 		}
 	}
