@@ -113,15 +113,21 @@ func TestCloakMailboxIsTheMembersOwn(t *testing.T) {
 		t.Fatalf("the settings page's todo = %s", status)
 	}
 
-	// Without a mailbox, the desktop tells the member once.
+	// Without a mailbox, the desktop tells the member once, as it does each
+	// broker that takes no email.
 	var notices struct {
 		Items []cloak.Notice `json:"items"`
 	}
 	told := client.do(http.MethodGet, cloakapi.NoticesPath, "", nil, http.StatusOK)
-	if err := json.Unmarshal(told.Body.Bytes(), &notices); err != nil || len(notices.Items) != 1 || notices.Items[0].Kind != cloak.TodoMailbox {
+	if err := json.Unmarshal(told.Body.Bytes(), &notices); err != nil || len(notices.Items) < 2 || notices.Items[0].Kind != cloak.TodoMailbox ||
+		notices.Items[1].Kind != cloak.TodoBrokerTask {
 		t.Fatalf("notices = %s", told.Body.String())
 	}
-	client.do(http.MethodPost, cloakapi.NoticesSeenPath, `{"keys":["`+notices.Items[0].Key+`"]}`, nil, http.StatusNoContent)
+	keys := make([]string, len(notices.Items))
+	for i, n := range notices.Items {
+		keys[i] = `"` + n.Key + `"`
+	}
+	client.do(http.MethodPost, cloakapi.NoticesSeenPath, `{"keys":[`+strings.Join(keys, ",")+`]}`, nil, http.StatusNoContent)
 	if left := client.do(http.MethodGet, cloakapi.NoticesPath, "", nil, http.StatusOK).Body.String(); !strings.Contains(left, `"items":[]`) {
 		t.Fatalf("notices once told = %s", left)
 	}
