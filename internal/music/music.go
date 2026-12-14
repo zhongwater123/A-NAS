@@ -691,32 +691,40 @@ const (
 	playlistTrackBatchSize = 250
 )
 
-func (s *Service) Playlists(ctx context.Context, actor accounts.User) ([]Playlist, error) {
-	// One row per playlist avoids repeating its name and timestamps for
-	// every track. The aggregate runs inside the same read snapshot and
-	// retains duplicate and missing track IDs in position order.
-	rows, err := s.store.db.QueryContext(ctx, `
+// Aggregate in the same snapshot. Track IDs retain position order,
+// including duplicates and references to songs that are now missing.
+const playlistQuery = `
 SELECT p.id, p.name, p.created_at, p.updated_at,
        (SELECT json_group_array(t.track_id ORDER BY t.position)
         FROM playlist_tracks t WHERE t.playlist_id = p.id)
-FROM playlists p
-WHERE p.user_id = ? ORDER BY p.created_at, p.id`, actor.ID)
+FROM playlists p WHERE p.user_id = ?`
+
+func scanPlaylist(row rowScanner) (Playlist, error) {
+	var item Playlist
+	var created, updated string
+	var tracks []byte
+	if err := row.Scan(&item.ID, &item.Name, &created, &updated, &tracks); err != nil {
+		return Playlist{}, err
+	}
+	item.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	item.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+	if err := json.Unmarshal(tracks, &item.TrackIDs); err != nil {
+		return Playlist{}, fmt.Errorf("decode playlist %q track IDs: %w", item.ID, err)
+	}
+	return item, nil
+}
+
+func (s *Service) Playlists(ctx context.Context, actor accounts.User) ([]Playlist, error) {
+	rows, err := s.store.db.QueryContext(ctx, playlistQuery+" ORDER BY p.created_at, p.id", actor.ID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []Playlist{}
 	for rows.Next() {
-		var item Playlist
-		var created, updated string
-		var tracks []byte
-		if err := rows.Scan(&item.ID, &item.Name, &created, &updated, &tracks); err != nil {
+		item, err := scanPlaylist(rows)
+		if err != nil {
 			return nil, err
-		}
-		item.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
-		item.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
-		if err := json.Unmarshal(tracks, &item.TrackIDs); err != nil {
-			return nil, fmt.Errorf("decode playlist %q track IDs: %w", item.ID, err)
 		}
 		items = append(items, item)
 	}
@@ -725,43 +733,19 @@ WHERE p.user_id = ? ORDER BY p.created_at, p.id`, actor.ID)
 
 func requirePlaylist(ctx context.Context, db musicReader, actor accounts.User, id string) error {
 	var present bool
-	if err := db.QueryRowContext(ctx, "SELECT 1 FROM playlists WHERE id = ? AND user_id = ?", id, actor.ID).Scan(&present); errors.Is(err, sql.ErrNoRows) {
+	err := db.QueryRowContext(ctx, "SELECT 1 FROM playlists WHERE id = ? AND user_id = ?", id, actor.ID).Scan(&present)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
-	} else {
-		return err
 	}
+	return err
 }
 
 func readPlaylist(ctx context.Context, db musicReader, actor accounts.User, id string) (Playlist, error) {
-	var item Playlist
-	var created, updated string
-	err := db.QueryRowContext(ctx, "SELECT id, name, created_at, updated_at FROM playlists WHERE id = ? AND user_id = ?", id, actor.ID).
-		Scan(&item.ID, &item.Name, &created, &updated)
+	item, err := scanPlaylist(db.QueryRowContext(ctx, playlistQuery+" AND p.id = ?", actor.ID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Playlist{}, ErrNotFound
 	}
-	if err != nil {
-		return Playlist{}, err
-	}
-	item.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
-	item.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
-	rows, err := db.QueryContext(ctx, "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position", id)
-	if err != nil {
-		return Playlist{}, err
-	}
-	defer rows.Close()
-	item.TrackIDs = []string{}
-	for rows.Next() {
-		var trackID string
-		if err := rows.Scan(&trackID); err != nil {
-			return Playlist{}, err
-		}
-		item.TrackIDs = append(item.TrackIDs, trackID)
-	}
-	if err := rows.Err(); err != nil {
-		return Playlist{}, err
-	}
-	return item, nil
+	return item, err
 }
 
 // finishPlaylist reads this transaction's result, not a later edit that
