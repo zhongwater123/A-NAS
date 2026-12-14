@@ -283,11 +283,13 @@
   min-height: 47px;
   flex: none;
   display: grid;
-  /* The path takes three parts of the room to the search box's one. A
+  /* The path takes two parts of the room to the search box's one. A
      search track with a fixed maximum grew to it before the path got
      anything, so in a 900 px window the path had 130 px and cut
-     "个人空间 › 旅行照片" down to "个人… › 旅…". */
-  grid-template-columns: auto minmax(130px, 3fr) minmax(124px, 1fr);
+     "个人空间 › 旅行照片" down to "个人… › 旅…". The search track also
+     holds the 所有空间 switch; at three parts to one, a maximized window
+     left 44 px for the typed words. */
+  grid-template-columns: auto minmax(130px, 2fr) minmax(168px, 1fr);
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
@@ -416,6 +418,9 @@
 }
 .file-search-scope {
   height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 0 7px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -424,6 +429,10 @@
   font-size: 10px;
   white-space: nowrap;
   cursor: pointer;
+}
+.file-search-scope svg {
+  width: 13px;
+  height: 13px;
 }
 .file-search-scope:hover {
   background: #e6ebf0;
@@ -1679,6 +1688,13 @@
     display: none;
   }
   .file-command-button > span {
+    display: none;
+  }
+  /* The switch keeps its icon, so the typed words keep the room. */
+  .file-search-scope {
+    padding: 0 5px;
+  }
+  .file-search-scope > span {
     display: none;
   }
   .file-action-bar {

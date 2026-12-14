@@ -13,6 +13,7 @@ import {
   FolderOpen,
   FolderPlus,
   Grid2X2,
+  Layers,
   List,
   Pencil,
   Pin,
@@ -152,10 +153,12 @@ export function FileNavigationBar({
           type="button"
           className={styles.fileSearchScope}
           aria-pressed={searchAll}
+          aria-label="所有空间"
           title={searchAll ? "改为只筛选当前目录" : "按名称搜索所有空间"}
           onClick={() => onSearchAll(!searchAll)}
         >
-          所有空间
+          <Layers aria-hidden="true" />
+          <span>所有空间</span>
         </button>
       </div>
     </div>
