@@ -18,7 +18,7 @@ const id = encodeURIComponent;
 const track = (trackId: string) => ({ params: { path: { trackId } } });
 const playlist = (playlistId: string) => ({ params: { path: { playlistId } } });
 
-export const getMusicStatus = () => call(client.GET("/api/v1/music/library"));
+export const getMusicStatus = (signal: AbortSignal) => call(client.GET("/api/v1/music/library", { signal }));
 export const scanMusic = () => call(client.POST("/api/v1/music/library/scan"));
 export const readTracks = (signal?: AbortSignal) => call(client.GET("/api/v1/music/tracks", { signal }));
 export const listTracks = () => readTracks();

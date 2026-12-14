@@ -391,7 +391,7 @@ describe("MusicPanel", () => {
     expect(within(panel).queryByText("接下来播放")).toBeNull();
     expect(within(panel).queryByRole("button", { name: "清空接下来" })).toBeNull();
     expect(within(player).getByText(b.title)).toBeTruthy();
-    const expectedOriginal = [a.id, b.id, a.id, b.id];
+    const expectedOriginal = [a.id, b.id, b.id];
     expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
       queue: [b.id, a.id, b.id],
       original: expectedOriginal,
@@ -404,7 +404,7 @@ describe("MusicPanel", () => {
     expect(within(player).getByText(b.title)).toBeTruthy();
     expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
       queue: expectedOriginal,
-      index: 1,
+      index: 2,
       repeat: "one",
       shuffle: false,
     });
@@ -431,6 +431,65 @@ describe("MusicPanel", () => {
     expect(state).toMatchObject({ queue: [], index: -1, shuffle: false, repeat: "off" });
     expect(state.original).toBeUndefined();
     expect(played).toEqual([]);
+  });
+
+  it("keeps the source dialog open until its pending save settles", async () => {
+    let release = () => {};
+    const saving = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(...musicHandlers({ tracks: library }));
+    server.use(
+      http.put("/api/v1/music/sources", async ({ response }) => {
+        await saving;
+        return response(200).json({ custom: false, items: [] });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("晴天");
+    await user.click(screen.getByRole("button", { name: "音乐文件夹" }));
+    const dialog = within(screen.getByRole("dialog", { name: "音乐文件夹" }));
+    try {
+      await user.click(dialog.getByRole("button", { name: "保存并重新整理" }));
+      expect(dialog.getByRole("button", { name: "关闭" })).toBeDisabled();
+      expect(dialog.getByRole("button", { name: "取消" })).toBeDisabled();
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "音乐文件夹" })).toBeNull());
+  });
+
+  it("cancels an outstanding scan status read when minimized and resumes on restore", async () => {
+    let pending: AbortSignal | undefined;
+    let reads = 0;
+    server.use(...musicHandlers({ tracks: library }));
+    server.use(
+      http.post("/api/v1/music/library/scan", ({ response }) =>
+        response(202).json(musicStatus(3, { scan: { state: "scanning", done: 0, total: 1 } })),
+      ),
+      http.get("/api/v1/music/library", async ({ request, response }) => {
+        if (++reads === 1) {
+          pending = request.signal;
+          await new Promise<void>((resolve) =>
+            request.signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+        }
+        return response(200).json(musicStatus(3));
+      }),
+    );
+    const { container } = render(
+      <div data-window-id="music">
+        <MusicPanel userId="user:u1" />
+      </div>,
+    );
+    const frame = container.querySelector<HTMLElement>("[data-window-id]")!;
+    await waitFor(() => expect(pending).toBeDefined(), { timeout: 4000 });
+    frame.hidden = true;
+    await waitFor(() => expect(pending?.aborted).toBe(true));
+    frame.hidden = false;
+    expect(await screen.findByText("音乐库已是最新", {}, { timeout: 4000 })).toBeTruthy();
+    expect(reads).toBe(2);
   });
 
   it("keeps favorites and shows them under 我的收藏", async () => {
