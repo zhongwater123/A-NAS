@@ -8,11 +8,14 @@ untrusted data (agent/tool_dispatch_helpers.py, _maybe_wrap_untrusted). The Clau
 model a result's structured content and not its text, so the server here answers with Hermes's string as its
 only text, which the command line passes on as it is.
 
-Run with a Python that has the pinned MCP SDK: python videocut_plan_server.py <socket>. The functions that make
-the string need the standard library alone, and the evaluation measures with them what the model reads.
+Run with a Python that has the pinned MCP SDK: python videocut_plan_server.py <socket> <notes>. The functions that
+make the string need the standard library alone, and the evaluation measures with them what the model reads. Each
+result handed to the command line is noted in the file <notes>, so that the evaluation can tell whether the model
+read it as it was handed over.
 """
 
 import contextlib
+import hashlib
 import json
 import re
 import sys
@@ -55,6 +58,18 @@ def shown(tool: str, text: str, structured: object) -> str:
     return wrapped(tool, rendered(text, structured))
 
 
+def mark(text: str) -> str:
+    """A short print of a text, to tell whether two are the same."""
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def hand(notes: str, tool: str, text: str) -> str:
+    """Note a result as it is handed to the command line: the tool as the model names it, and the text's print."""
+    with open(notes, "a", encoding="utf-8") as kept:
+        kept.write(json.dumps({"tool": PREFIX + tool, "print": mark(text), "chars": len(text)}) + "\n")
+    return text
+
+
 def main():
     import anyio
     from mcp_types import CallToolResult, TextContent
@@ -68,7 +83,8 @@ def main():
     def as_hermes(tool, arguments):
         result = call(tool, arguments)
         text = "\n".join(block.text for block in result.content)
-        return CallToolResult(content=[TextContent(type="text", text=shown(tool, text, result.structured_content))], is_error=False)
+        handed = hand(sys.argv[2], tool, shown(tool, text, result.structured_content))
+        return CallToolResult(content=[TextContent(type="text", text=handed)], is_error=False)
 
     # The server's handler looks the function up when a tool is called.
     product.call = as_hermes
