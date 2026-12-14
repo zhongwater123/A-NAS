@@ -339,3 +339,17 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return data
 }
+
+// closedPort is a port on 127.0.0.1 that nothing listens on.
+func (f *fakeMail) closedPort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return port
+}

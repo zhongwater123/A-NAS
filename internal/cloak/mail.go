@@ -248,38 +248,131 @@ func (t Transport) timeout() time.Duration {
 	return 60 * time.Second
 }
 
-// Send delivers one message from the member's own account.
-func (t Transport) Send(ctx context.Context, m *Mailbox, to string, message []byte) error {
+// smtpLogin dials the member's SMTP server, encrypted, and logs in.
+func (t Transport) smtpLogin(ctx context.Context, m *Mailbox) (*smtp.Client, error) {
 	address := net.JoinHostPort(m.SMTPHost, strconv.Itoa(m.SMTPPort))
 	dialer := &net.Dialer{Timeout: t.timeout()}
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	_ = conn.SetDeadline(time.Now().Add(t.timeout()))
 	var client *smtp.Client
 	if m.SMTPSecurity == SecurityTLS {
 		tlsConn := tls.Client(conn, t.tlsConfig(m.SMTPHost))
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			conn.Close()
-			return err
+			_ = conn.Close()
+			return nil, err
 		}
 		client = smtp.NewClient(tlsConn)
 	} else {
 		client, err = smtp.NewClientStartTLS(conn, t.tlsConfig(m.SMTPHost))
 		if err != nil {
-			conn.Close()
-			return err
+			_ = conn.Close()
+			return nil, err
 		}
 	}
-	defer func() { _ = client.Close() }()
 	if err := client.Auth(sasl.NewPlainClient("", m.Username, m.Password)); err != nil {
-		return fmt.Errorf("%w: %v", ErrMailAuth, err)
+		_ = client.Close()
+		return nil, fmt.Errorf("%w: %v", ErrMailAuth, err)
 	}
+	return client, nil
+}
+
+// Send delivers one message from the member's own account.
+func (t Transport) Send(ctx context.Context, m *Mailbox, to string, message []byte) error {
+	client, err := t.smtpLogin(ctx, m)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = client.Close() }()
 	if err := client.SendMail(m.Address, []string{to}, bytes.NewReader(message)); err != nil {
 		return err
 	}
 	return client.Quit()
+}
+
+// imapLogin dials the member's IMAP server over TLS and logs in; closing the
+// client also ends a command that ctx cancelled.
+func (t Transport) imapLogin(ctx context.Context, m *Mailbox) (*imapclient.Client, func(), error) {
+	address := net.JoinHostPort(m.IMAPHost, strconv.Itoa(m.IMAPPort))
+	client, err := imapclient.DialTLS(address, &imapclient.Options{TLSConfig: t.tlsConfig(m.IMAPHost), Dialer: &net.Dialer{Timeout: t.timeout()}})
+	if err != nil {
+		return nil, nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
+	done := func() {
+		stop()
+		_ = client.Close()
+	}
+	if err := client.Login(m.Username, m.Password).Wait(); err != nil {
+		done()
+		return nil, nil, fmt.Errorf("%w: %v", ErrMailAuth, err)
+	}
+	return client, done, nil
+}
+
+// Check logs in to the member's SMTP and IMAP servers and opens the inbox
+// read-only, sending nothing and changing nothing: whether the settings work
+// before any letter depends on them.
+func (t Transport) Check(ctx context.Context, m *Mailbox) (smtpErr, imapErr error) {
+	if client, err := t.smtpLogin(ctx, m); err != nil {
+		smtpErr = err
+	} else {
+		smtpErr = client.Quit()
+		_ = client.Close()
+	}
+	client, done, err := t.imapLogin(ctx, m)
+	if err != nil {
+		return smtpErr, err
+	}
+	defer done()
+	if _, err := client.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		return smtpErr, err
+	}
+	return smtpErr, client.Logout().Wait()
+}
+
+// MailboxCheck is how a check of a member's mailbox went, in their words.
+type MailboxCheck struct {
+	SMTP CheckResult `json:"smtp"`
+	IMAP CheckResult `json:"imap"`
+}
+
+// CheckResult is one server's part of a check; Problem is empty when it worked.
+type CheckResult struct {
+	OK      bool   `json:"ok"`
+	Problem string `json:"problem,omitempty"`
+}
+
+// CheckMailbox tries account's kept mailbox (MailboxCheck).
+func (s *Service) CheckMailbox(ctx context.Context, account string) (MailboxCheck, error) {
+	m, err := s.mailbox(account)
+	if err != nil {
+		return MailboxCheck{}, err
+	}
+	smtpErr, imapErr := s.transport.Check(ctx, m)
+	return MailboxCheck{SMTP: checkResult(smtpErr, m.SMTPHost, m.SMTPPort), IMAP: checkResult(imapErr, m.IMAPHost, m.IMAPPort)}, nil
+}
+
+func checkResult(err error, host string, port int) CheckResult {
+	var certificate *tls.CertificateVerificationError
+	var dial *net.OpError
+	var timeout interface{ Timeout() bool }
+	switch {
+	case err == nil:
+		return CheckResult{OK: true}
+	case errors.Is(err, ErrMailAuth):
+		return CheckResult{Problem: "服务器不接受这个用户名和密码。多数邮箱要用专门生成的应用专用密码，而不是登录密码。"}
+	case errors.As(err, &certificate):
+		return CheckResult{Problem: "服务器的证书不可信，没有登录。请核对服务器地址。"}
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return CheckResult{Problem: fmt.Sprintf("连接 %s:%d 超时。", host, port)}
+	case errors.As(err, &dial) && dial.Op == "dial":
+		return CheckResult{Problem: fmt.Sprintf("连不上 %s:%d，请核对服务器地址和端口。", host, port)}
+	default:
+		return CheckResult{Problem: "服务器回答出错：" + err.Error()}
+	}
 }
 
 // ErrMailAuth reports that the member's mail server refused the password.
@@ -313,17 +406,11 @@ var headerFields = []string{"From", "Subject", "Message-Id", "In-Reply-To", "Ref
 // to stop there; the returned state is how far it got.
 func (t Transport) Read(ctx context.Context, m *Mailbox, from inboxState, since time.Time,
 	wanted func(header []byte) bool, visit func(fetched) bool) (inboxState, error) {
-	address := net.JoinHostPort(m.IMAPHost, strconv.Itoa(m.IMAPPort))
-	client, err := imapclient.DialTLS(address, &imapclient.Options{TLSConfig: t.tlsConfig(m.IMAPHost), Dialer: &net.Dialer{Timeout: t.timeout()}})
+	client, done, err := t.imapLogin(ctx, m)
 	if err != nil {
 		return from, err
 	}
-	defer func() { _ = client.Close() }()
-	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
-	defer stop()
-	if err := client.Login(m.Username, m.Password).Wait(); err != nil {
-		return from, fmt.Errorf("%w: %v", ErrMailAuth, err)
-	}
+	defer done()
 	selected, err := client.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
 	if err != nil {
 		return from, err

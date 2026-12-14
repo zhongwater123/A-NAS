@@ -1072,6 +1072,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloak/mailbox/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Log in to the caller's kept mailbox, SMTP and IMAP, and open the inbox read-only: nothing is sent and nothing in the mailbox changes. Each server's part says in the member's words what is wrong, if anything */
+        post: operations["checkCloakMailbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloak/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where the caller's cloak stands (docs/architecture/cloak.md): their own profile and those of the minors they manage, each one's legal channel, DROP and the case with each broker, and what waits for them. Read-only: changes go through VNAS and its cards */
+        get: operations["getCloakStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/web-search": {
         parameters: {
             query?: never;
@@ -6946,6 +6980,91 @@ export interface components {
             imapPort: number;
             trustedAuthServId?: string;
         };
+        CloakCheckResult: {
+            ok: boolean;
+            /** @description What went wrong, in the member's words; absent when it worked. */
+            problem?: string;
+        };
+        /** @description A check of the member's mailbox: logging in to each server, sending nothing. */
+        CloakMailboxCheck: {
+            smtp: components["schemas"]["CloakCheckResult"];
+            imap: components["schemas"]["CloakCheckResult"];
+        };
+        /** @description The legal channel a person's letters go by: their state's law pack, or the universal voluntary request. */
+        CloakChannel: {
+            /** @description The state law the letters cite; absent for the universal request. */
+            law?: string;
+            universal: boolean;
+            /** @description California: the state's DROP comes before any letter. */
+            dropFirst: boolean;
+            /** @description Whether a lawyer reviewed the pack; false for all of remove-your-data's packs. */
+            legalReview: boolean;
+            /** @description The date the pack is due for review. */
+            reviewBy: string;
+            note: string;
+        };
+        /** @description One person's case with one broker, or their California DROP (broker drop). */
+        CloakCase: {
+            broker: string;
+            brokerName: string;
+            /** @description Where the case stands, in the member's words. */
+            label: string;
+            /** @enum {string} */
+            outcome?: "deleted" | "no_data" | "verify_link" | "needs_info" | "rejected" | "bounced" | "received";
+            /** Format: date-time */
+            sentAt?: string;
+            /**
+             * Format: date-time
+             * @description When the broker's answer is due by the channel's clock.
+             */
+            due?: string;
+            /**
+             * Format: date-time
+             * @description DROP: when to look at the brokers' statuses again.
+             */
+            nextCheck?: string;
+            overdue: boolean;
+            /** @description Replies the member has to judge, which the cloak could not. */
+            reviews: number;
+            /** Format: date-time */
+            updated: string;
+        };
+        /** @description A person the member's cloak works for: the member, or a minor they manage. Only the name and state; VNAS shows the rest on its cards. */
+        CloakProfile: {
+            id: string;
+            name: string;
+            /** @description Two letters. */
+            state: string;
+            stateName: string;
+            minor: boolean;
+            /** @description The member's own profile, not a minor's. */
+            mine: boolean;
+            /** @description False once consent was withdrawn: no letter goes in this name. */
+            active: boolean;
+            channel: components["schemas"]["CloakChannel"];
+            drop?: components["schemas"]["CloakCase"];
+            dropNote?: string;
+            cases: components["schemas"]["CloakCase"][];
+            /** @description Brokers on the list no letter went to yet. */
+            unsentBrokers: number;
+        };
+        /** @description Something only the person can do: a DROP step, a link to click, a reply to judge, a broker that did not answer. */
+        CloakTodo: {
+            profile?: string;
+            name?: string;
+            broker?: string;
+            what: string;
+            /** Format: date-time */
+            since?: string;
+        };
+        /** @description The member's cloak as their settings page shows it. */
+        CloakStatus: {
+            /** @description The address letters go from; absent before the member sets one. */
+            mailbox?: string;
+            note: string;
+            profiles: components["schemas"]["CloakProfile"][];
+            todo: components["schemas"]["CloakTodo"][];
+        };
         /**
          * @description A tab of the window; torrents only while an administrator has turned it on.
          * @enum {string}
@@ -10179,6 +10298,13 @@ export type SystemLogPage = components['schemas']['SystemLogPage'];
 export type CloakSmtpSecurity = components['schemas']['CloakSMTPSecurity'];
 export type CloakMailbox = components['schemas']['CloakMailbox'];
 export type CloakMailboxFields = components['schemas']['CloakMailboxFields'];
+export type CloakCheckResult = components['schemas']['CloakCheckResult'];
+export type CloakMailboxCheck = components['schemas']['CloakMailboxCheck'];
+export type CloakChannel = components['schemas']['CloakChannel'];
+export type CloakCase = components['schemas']['CloakCase'];
+export type CloakProfile = components['schemas']['CloakProfile'];
+export type CloakTodo = components['schemas']['CloakTodo'];
+export type CloakStatus = components['schemas']['CloakStatus'];
 export type WebSearchCategory = components['schemas']['WebSearchCategory'];
 export type WebSearchStatus = components['schemas']['WebSearchStatus'];
 export type PhoneHotspotStatus = components['schemas']['PhoneHotspotStatus'];
@@ -12656,6 +12782,53 @@ export interface operations {
                 content?: never;
             };
             404: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    checkCloakMailbox: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How the check went */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloakMailboxCheck"];
+                };
+            };
+            404: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    getCloakStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's cloak */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloakStatus"];
+                };
+            };
             500: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };

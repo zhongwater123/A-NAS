@@ -28,3 +28,21 @@
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "500": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/mailbox/check:
+  post:
+    operationId: checkCloakMailbox
+    summary: "Log in to the caller's kept mailbox, SMTP and IMAP, and open the inbox read-only: nothing is sent and nothing in the mailbox changes. Each server's part says in the member's words what is wrong, if anything"
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    responses:
+      "200": { description: How the check went, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakMailboxCheck" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/status:
+  get:
+    operationId: getCloakStatus
+    summary: "Where the caller's cloak stands (docs/architecture/cloak.md): their own profile and those of the minors they manage, each one's legal channel, DROP and the case with each broker, and what waits for them. Read-only: changes go through VNAS and its cards"
+    responses:
+      "200": { description: The caller's cloak, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakStatus" } } } }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }

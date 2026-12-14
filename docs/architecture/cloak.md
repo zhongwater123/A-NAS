@@ -9,12 +9,12 @@
 ## 组成
 
 ```text
-VNAS 窗口（成员的浏览器）
-   │ 确认卡片（kind: cloak），成员自己的会话
-   ▼
+VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成员的浏览器）
+   │ 确认卡片（kind: cloak）            │ 邮箱、检查邮箱、账本（只读）
+   ▼                                    ▼
 产品服务 anas-api
    ├─ internal/assistantapi：把 cloak_* 写工具的审批配成确认卡片（与“提交更改”同一条路）
-   ├─ internal/cloakapi：伙伴套接字上的 /cloak/*（按对端 UID 认成员）；/api/v1/cloak/mailbox（成员会话）
+   ├─ internal/cloakapi：伙伴套接字上的 /cloak/*（按对端 UID 认成员）；/api/v1/cloak/{mailbox,mailbox/check,status}（成员会话）
    └─ internal/cloak：档案、通道表、账本、DROP 引导、删除信、发信（SMTP）、收信（IMAP）、回信判定
           │ 数据在 $ANAS_STATE_DIR/cloak/（a-nas 用户，0700）
           ▼ 出网：成员自己的邮箱服务器（SMTP 465/587，IMAP 993）
@@ -93,6 +93,13 @@ VNAS 窗口（成员的浏览器）
 - 节流照 delistd：两封之间至少 2 秒，每个邮箱滚动 24 小时最多 450 封；同一档案对同一家，状态到了 `submitted` 及之后就不再发。
 - 收信（go-imap v2）：只读打开收件箱（`EXAMINE`）、只用 `BODY.PEEK`、不改任何邮件，按 `UIDVALIDITY` + 最大 UID 续取；先只取信头，只下载引用了我们 Message-ID 或来自名单里经纪商域名的回信。产品服务每 10 分钟查一次有在途信件的邮箱。
 
+## 设置页
+
+- 设置 → 隐形斗篷（`web/src/settings/CloakSection.tsx`），每个成员都有；设备没开斗篷时侧栏不列这一项。
+- 发信邮箱：预设了 Gmail、iCloud、Yahoo、Fastmail 的服务器，其他邮箱自己填。Outlook、Hotmail 的 SMTP/IMAP 现在只收 OAuth，斗篷不支持。密码只经这个表单进设备，保存后不再显示。
+- 检查（`POST /api/v1/cloak/mailbox/check`）：登录 SMTP、登录 IMAP 并只读打开收件箱，不寄任何信、不改任何邮件；每台服务器用成员的话说哪里不对（密码不对、连不上、超时、证书不可信）。保存后自动检查一次。
+- 账本（`GET /api/v1/cloak/status`）：每份档案的通道、DROP、每家经纪商的状态和待你做的事。只读，页面上没有寄信的按钮；接口只给姓名和所在州，不给曾用名、地址、电话、邮箱。
+
 ## 要确认的动作
 
 沙箱里的 `anas` MCP 服务器是 `trust: untrusted`，没有 `readOnlyHint` 的工具每次调用前 Hermes 都要审批。产品服务把审批配成确认卡片（`kind: cloak`），与“提交更改”同一套：卡片由工具开始时的参数生成；本人在自己的会话里点确认，产品服务记一次性授权（账号、工具、参数摘要，24 小时）；工具随后到 `/cloak/apply`，只执行授权过、参数相同、没用过的那一次。拒绝、超时、停止这一轮都等于没做。
@@ -120,7 +127,8 @@ VNAS 窗口（成员的浏览器）
 5. **一张卡最多 12 封信**，每封全文都在卡上，点一次发这一批。要不要改成一封一张卡。
 6. **通道表**：方案第一期写“加州、德州、康州、纽约和加拿大五份”。现在是 remove-your-data 的 20 个州加通用包；纽约没有州法，走通用自愿请求；加拿大不在包里，本期不做。
 7. **孩子**：删除信从监护人邮箱、以监护人名义发；DROP 不引导。
-8. **邮箱密码的入口**只有网页接口 `/api/v1/cloak/mailbox`（契约里有），设置界面本期没做；真实试用前要补。
+8. **邮箱密码的入口**是设置 → 隐形斗篷（见“设置页”），不经过 VNAS。预设的四家服务器地址是公开的常用值，没有在真实账号上试过。
+9. **设置页对所有成员可见**（斗篷开着时），不像网页搜索那样只给管理员：档案和邮箱都是成员自己的。
 
 ## 许可与出处
 
@@ -133,7 +141,8 @@ VNAS 窗口（成员的浏览器）
 ## 测试与演示
 
 - 测试只用合成身份和进程内的假 SMTP、IMAP 服务器（go-smtp 的服务端、go-imap 的 `imapmemserver`），不连任何真实经纪商或查人网站。
-- 各层的测试：`internal/cloak`（通道、账本、回信判定、发信收信、确认授权、演示）、`internal/cloakapi`、`internal/assistantapi/cloak_test.go`（审批变成 `kind: cloak` 的卡片；没开斗篷时拒绝）、`internal/httpapi/cloak_test.go`（邮箱接口与契约）、`ai/tests/test_anas_mcp.py`（工具原样转交参数、截图只读 `/nas/`）、`web/src/assistant/cards.test.tsx`（卡片）。
+- 各层的测试：`internal/cloak`（通道、账本、回信判定、发信收信、确认授权、演示）、`internal/cloakapi`、`internal/assistantapi/cloak_test.go`（审批变成 `kind: cloak` 的卡片；没开斗篷时拒绝）、`internal/httpapi/cloak_test.go`（邮箱、检查、账本接口与契约；账本不带档案细节）、`ai/tests/test_anas_mcp.py`（工具原样转交参数、截图只读 `/nas/`）、`web/src/assistant/cards.test.tsx`（卡片）、`web/src/settings/CloakSection.test.tsx`（设置页）。
+- `internal/cloak/mail_test.go` 的检查邮箱：能登录、密码不对、端口不通、证书不可信，检查时一封信都不寄。
 - `go test ./internal/cloak -run TestFamilyDemo -v`：一家三口，加州的 Ava 走 DROP（开始、提交、截图、到期提醒）；德州的 Ben 按德州法发信；纽约的 Cleo（16 岁，Ava 代管）按通用请求从 Ava 的邮箱发信。假经纪商回信（真回信、伪造的回信、退信、要补材料），账本逐步打印。
 
 ## 关联

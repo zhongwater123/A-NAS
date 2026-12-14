@@ -5,8 +5,9 @@
 // which knows the member by the caller's UID: the read-only ones answer at
 // once, and those that change something run only what the member approved on
 // a confirmation card, which the assistant API raises through this package
-// (assistantapi.Cloak). The web sets the member's own mailbox here; its
-// password never passes through the assistant.
+// (assistantapi.Cloak). The web sets and checks the member's own mailbox
+// here, whose password never passes through the assistant, and shows where
+// the member's cloak stands.
 package cloakapi
 
 import (
@@ -53,6 +54,8 @@ func (a *API) Routes() []apiroute.Route {
 		{Method: http.MethodGet, Pattern: MailboxPath, Posture: apiroute.Session, Handler: a.ready(a.mailbox)},
 		{Method: http.MethodPut, Pattern: MailboxPath, Posture: apiroute.Mutation, Handler: a.ready(a.setMailbox)},
 		{Method: http.MethodDelete, Pattern: MailboxPath, Posture: apiroute.Mutation, Handler: a.ready(a.deleteMailbox)},
+		{Method: http.MethodPost, Pattern: MailboxCheckPath, Posture: apiroute.Mutation, Handler: a.ready(a.checkMailbox)},
+		{Method: http.MethodGet, Pattern: StatusPath, Posture: apiroute.Session, Handler: a.ready(a.status)},
 	}
 }
 

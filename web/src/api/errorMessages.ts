@@ -177,6 +177,12 @@ const domains = {
     invalid_query: "搜索内容为空或太长",
     search_interrupted: "搜索中断，请重试",
   },
+  cloak: {
+    cloak_unavailable: "这台 NAS 没有打开隐形斗篷",
+    cloak_mailbox_not_found: "还没有填写发信邮箱",
+    invalid_mailbox: "邮箱设置不完整或有误：请核对地址、密码、服务器和端口（只能用 TLS 或 STARTTLS）",
+    cloak_failed: "隐形斗篷没能完成，请稍后重试",
+  },
   assistantKey: {
     invalid_key: "这不是 DeepSeek 的 API 密钥，请检查后重新粘贴",
     acknowledgement_required: "请先确认同意这些内容发往 DeepSeek",

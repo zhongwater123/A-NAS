@@ -87,3 +87,51 @@ func TestMailboxNeverShowsPassword(t *testing.T) {
 		t.Fatalf("deleted mailbox still there: %v", err)
 	}
 }
+
+func TestCheckMailboxSendsNothingAndSaysWhatIsWrong(t *testing.T) {
+	fake := newFakeMail(t)
+	s, _ := newTestService(t, fake.transport())
+	if _, err := s.CheckMailbox(context.Background(), "ben"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("no mailbox: %v", err)
+	}
+	m := fake.mailbox("ben@mail.test", "Ben Sample")
+	if _, err := s.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
+	}
+	check, err := s.CheckMailbox(context.Background(), "ben")
+	if err != nil || !check.SMTP.OK || !check.IMAP.OK {
+		t.Fatalf("check = %+v, %v", check, err)
+	}
+	if sent := fake.sentCount(); sent != 0 {
+		t.Fatalf("a check sent %d messages", sent)
+	}
+
+	wrong := m
+	wrong.Password = "wrong"
+	if _, err := s.SetMailbox("ben", wrong); err != nil {
+		t.Fatal(err)
+	}
+	check, _ = s.CheckMailbox(context.Background(), "ben")
+	if check.SMTP.OK || check.IMAP.OK || !strings.Contains(check.SMTP.Problem, "应用专用密码") || !strings.Contains(check.IMAP.Problem, "应用专用密码") {
+		t.Fatalf("wrong password: %+v", check)
+	}
+
+	closed := m
+	closed.SMTPPort, closed.IMAPPort = fake.closedPort(t), fake.closedPort(t)
+	if _, err := s.SetMailbox("ben", closed); err != nil {
+		t.Fatal(err)
+	}
+	check, _ = s.CheckMailbox(context.Background(), "ben")
+	if check.SMTP.OK || !strings.Contains(check.SMTP.Problem, "连不上 127.0.0.1:") || !strings.Contains(check.IMAP.Problem, "连不上") {
+		t.Fatalf("closed ports: %+v", check)
+	}
+
+	untrusted, _ := newTestService(t, Transport{Timeout: 5 * time.Second})
+	if _, err := untrusted.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
+	}
+	check, _ = untrusted.CheckMailbox(context.Background(), "ben")
+	if check.SMTP.OK || !strings.Contains(check.SMTP.Problem, "证书不可信") || !strings.Contains(check.IMAP.Problem, "证书不可信") {
+		t.Fatalf("untrusted certificate: %+v", check)
+	}
+}
