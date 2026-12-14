@@ -2,7 +2,7 @@
 
 墨水屏是挂在家里各处的电池小屏：平时整机关电，到点由时钟芯片叫醒，连 Wi-Fi 问 NAS 该显示什么，要换就拉图全刷，再关电。NAS 一侧的行为见[墨水屏规格](../../docs/specs/eink-screens.md)与[第二批规格](../../docs/specs/eink-screens-second-batch.md)，设备接口的样例两边共用（[`internal/eink/testdata/device/`](../../internal/eink/testdata/device/README.md)）。
 
-这里是屏上跑的固件（ESP-IDF 5.4.4，C）、写配置与抓日志的工具，以及编译好的烧写文件。
+这里是屏上跑的固件（ESP-IDF 5.4.4，C）以及写配置与抓日志的工具。编译好的烧写文件不进 Git，作为 GitHub Release 的附件发布；这里只记烧写地址和 SHA-256。
 
 ## 硬件
 
@@ -10,7 +10,7 @@
 
 - **只能连 2.4 GHz Wi-Fi**，连不了 5 GHz：芯片本身没有 5 GHz 射频，改固件也加不出来。
 - 只支持“Wi-Fi 名称 + 密码”（WPA2 个人），不支持每人用工号登录的企业认证（802.1X），也过不了网页登录。
-- 按键：**短按 PWR** 立刻醒来问一次（NAS 收到 `force=手动`）；**开机后按住 PWR 约 2 秒**是“收起”：贴上“停止更新”底条、不再自己醒，再短按一次恢复；按住约 6 秒是电源芯片的强制关机；**按住 BOOT 再按一下 PWR** 进下载模式（烧写、写配置、读 MAC 都要在这个模式下）。
+- 按键：**轻点 PWR** 立刻醒来问一次（NAS 收到 `force=手动`），没问到就马上贴上“停止更新”底条，一看就知道没更新上；**开机后按住 PWR 约 2 秒**是“收起”：贴上底条、不再自己醒，再轻点一次恢复，一直按到屏刷完也没事；按住约 10 秒是电源芯片的强制关机；**按住 BOOT 再按一下 PWR** 进下载模式（烧写、写配置、读 MAC 都要在这个模式下）。
 
 ## 目录
 
@@ -19,18 +19,19 @@
 | `device/` | ESP-IDF 工程：`main/` 是醒来流程与联网，`components/` 是屏幕、电源芯片、时钟芯片与温湿度的驱动（上游代码与许可见各自的 `VENDOR.md`） |
 | `tests/native/` | 在电脑上跑的单元测试：协议、HTTP、Wi-Fi 快连、醒来判断、图槽，以及与 NAS 共用的样例；`decoder_fuzz.c` 是 nvs 小状态和图槽两个二进制解码的 fuzz 测试 |
 | `tools/` | `provision.py` 写配置，`serial_log.py` 抓串口日志，`idf.ps1` Windows 上编译，`png2bin.py` 把图转成屏的字节格式，`test_*.py` 测试 |
-| `release/<版本>/` | 编译好的烧写文件和 `SHA256SUMS` |
 
-## 当前版本：0.2.13-s3
+## 当前版本：0.2.16-s3
+
+烧写文件在 Release [`eink-fw-0.2.16`](https://github.com/zhongwater123/A-NAS/releases/tag/eink-fw-0.2.16) 的附件里。下载后按下表核对 SHA-256（以仓库里的这张表为准，不以 Release 页面为准）：
 
 | 文件 | 烧到 | SHA-256 |
 |---|---|---|
-| `release/0.2.13-s3/bootloader.bin` | `0x0` | `ad8405ce562feffd42628146085455dfaced7998a18539714dcfb140152c6419` |
-| `release/0.2.13-s3/partition-table.bin` | `0x8000` | `b7af52e8767ce0aefe647772cb470d291b52c47a738653d40654ce126465444b` |
-| `release/0.2.13-s3/ota_data_initial.bin` | `0xf000` | `7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f` |
-| `release/0.2.13-s3/eink_device.bin` | `0x20000` | `cc616aa652d688d85c85335caae9fadc0686fad58bd0ba135d4c3bec2c940eed` |
+| `bootloader.bin` | `0x0` | `0def83cbc44d1125c5214f78644fc7bb0791c6ae777b580cf9c3e829a624e60c` |
+| `partition-table.bin` | `0x8000` | `b7af52e8767ce0aefe647772cb470d291b52c47a738653d40654ce126465444b` |
+| `ota_data_initial.bin` | `0xf000` | `7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f` |
+| `eink_device.bin` | `0x20000` | `0b085028fc0324890990e38965e3c242efece5608ef496f37f29bdd0c6eadcd4` |
 
-由本目录的源码在 Windows 上用 `tools/idf.ps1 device build` 编出（ESP-IDF v5.4.4，默认配置）。**目前不能逐字节复现**：镜像里写着编译时间（应用 `Dec  9 2026 18:18:15`，bootloader `Dec  4 2026 11:28:19`）和 IDF 版本串 `v5.4.4-dirty`，从干净检出重编得到的 SHA-256 会和上表不同，只有在同一个编译目录里增量重编才一致。可复现构建（`CONFIG_APP_REPRODUCIBLE_BUILD`、干净的 v5.4.4、固定的工具链，在两个全新目录各编一次核对）留到下一次改版重编时打开，并在“编译”一节写出完整步骤；打开它会改变镜像，所以不在 0.2.13 上补。
+用下面“编译”一节的命令（ESP-IDF v5.4.4 正式发布包、可复现构建）在两个全新目录各编一次，四个文件的 SHA-256 都和上表一致。
 
 各版本做了什么：
 
@@ -40,6 +41,9 @@
 - 0.2.11：任务看门狗从 12 秒放宽到 30 秒，慢的 HTTPS 请求不再被看门狗重启。
 - 0.2.12：问 NAS、拉图、拉底条连不上或超时，就换一个新连接再问一次（时间够才问：第一次只给 6 秒，至少留 3.5 秒给第二次）。
 - 0.2.13：刷屏前先记“屏上不确定”（dirty=1），新图存好才清掉。刷到一半断电时，下次带 dirty=1 去问，NAS 让它全刷，不会因为编号没变把刷坏的屏留着。以前只有局刷版这样做。
+- 0.2.14：轻点 PWR 就开机（电源芯片的开机键时长从 1 秒改为 128 ms），以前要按满 1 秒，轻点像没按。
+- 0.2.15：有人按了 PWR 却没问到，这次就贴底条，不用等满 60 分钟；强制关机从 6 秒改为 10 秒（电源芯片最长一档），按住收起时一直按到底条刷完也不会被切电；收尾时不再被 27 秒上限多记一次失败；`provision.py` 写完配置后看板子第一次来问，用一句话说成没成、哪里不对。
+- 0.2.16：只改编译方式，打开可复现构建（`CONFIG_APP_REPRODUCIBLE_BUILD`），用 ESP-IDF v5.4.4 正式发布包编；行为和 0.2.15 相同。
 
 ## 醒来做什么
 
@@ -48,7 +52,7 @@
 3. 先 ping 网关（热点不给网关就 ping DNS 服务器）确认真的通了，再问 `GET <服务端>/api/v1/eink/next`，带上电量、固件版本、信号、温湿度、最近几次醒来等上报字段。
 4. 要换画面就拉整屏图，每次都拉底条；全刷，图和底条存进 Flash 的图槽。
 5. 用回答里的 `server_time` 校时钟，按 `next_at` 定闹钟，整机关电。整次醒来最多 27 秒，到点不管卡在哪都收尾关电。
-6. 失败时屏幕不动，按退避表定下次：第一次失败后第 5、15、30、60 分钟各试一次，之后每小时一次。**连续失败满 60 分钟**才贴“停止更新 · 画面停在 …”底条，偶尔失败一两次屏上看不出来；恢复后 NAS 会让它全刷擦掉底条。
+6. 失败时屏幕不动，按退避表定下次：第一次失败后第 5、15、30、60 分钟各试一次，之后每小时一次。**连续失败满 60 分钟**才贴“停止更新 · 画面停在 …”底条，偶尔失败一两次屏上看不出来；有人按了 PWR 却没问到，这次就贴。恢复后 NAS 会让它全刷擦掉底条。
 
 ## 分区
 
@@ -58,10 +62,22 @@
 
 用 esptool（ESP-IDF 自带，或 `pip install esptool`）。板子插 USB，**按住 BOOT 再按一下 PWR** 进下载模式，屏不会刷新；Windows 上出现一个 USB 串行设备（如 `COM5`），macOS 上是 `/dev/cu.usbmodem…`。
 
-- **新板子，或者换了分区表**：四个文件一起烧。
+先把四个文件下载到一个空目录，并核对 SHA-256（`gh` 要登录过；也可以在 Release 页面上逐个下载）：
+
+```bash
+mkdir eink-fw-0.2.16 && cd eink-fw-0.2.16
+gh release download eink-fw-0.2.16 --repo zhongwater123/A-NAS
+sha256sum -c <<'EOF'
+0def83cbc44d1125c5214f78644fc7bb0791c6ae777b580cf9c3e829a624e60c  bootloader.bin
+b7af52e8767ce0aefe647772cb470d291b52c47a738653d40654ce126465444b  partition-table.bin
+7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f  ota_data_initial.bin
+0b085028fc0324890990e38965e3c242efece5608ef496f37f29bdd0c6eadcd4  eink_device.bin
+EOF
+```
+
+- **新板子，或者换了分区表**：四个文件一起烧（在上面的目录里）。
 
   ```bash
-  cd firmware/eink-screen/release/0.2.13-s3 && sha256sum -c SHA256SUMS
   python -m esptool --chip esp32s3 -p <串口> --after no_reset write_flash --flash_mode dio --flash_size 16MB --flash_freq 80m \
     0x0 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin 0x20000 eink_device.bin
   ```
@@ -75,10 +91,11 @@
 固件只读 nvs 里 `cfg` 命名空间的四项。在下载模式下运行（这个 Python 要装 `esptool` 和 `esp-idf-nvs-partition-gen`，ESP-IDF 的虚拟环境里都有）：
 
 ```bash
-python -I firmware/eink-screen/tools/provision.py <串口>
+python -I firmware/eink-screen/tools/provision.py <串口>              # 写完看第一次来问
+python -I firmware/eink-screen/tools/provision.py <串口> --no-watch   # 只写，不看
 ```
 
-按提示输入四项，密码和令牌输入时不显示、不存盘：
+串口必须写明，脚本不猜默认值，免得写到别的设备上。按提示输入四项，密码和令牌输入时不显示、不存盘：
 
 | 项 | 填什么 |
 |---|---|
@@ -88,7 +105,8 @@ python -I firmware/eink-screen/tools/provision.py <串口>
 
 - 四项每次都要重输：换 Wi-Fi 也要把令牌再输一遍。令牌只认屏、不认网络，换网络后旧令牌照样能用；找不到了就在设置页重新添加一块屏拿新令牌，再把旧的那条移除。
 - 令牌不要截图、不要发给别人，日志里也不打印 Wi-Fi 名称、密码和令牌。
-- 写完脚本会复位板子，但 2026-12-09 实测它仍停在下载模式：用下一节的命令让它开机。
+- Wi-Fi 密码和令牌是明文存在 nvs 里的（还没做 nvs 加密、Flash 加密和 Secure Boot），拿到屏的人插上 USB 就能读出来。**屏丢了，马上在 NAS「设置 → 墨水屏」移除这块屏**，令牌随即作废；Wi-Fi 密码也考虑换掉。
+- 写完脚本用看门狗复位让板子开机（普通复位会停在下载模式，见下一节），再读串口看第一次来问，最多 60 秒，用一句话说结果：成功，或者令牌不对、地址带了路径、证书域名不对、连不到地址、没连上 Wi-Fi（带原因）。日志里没有密码和令牌。没装 pyserial 时只提示去设置页看。
 
 ## 退出下载模式
 
@@ -134,10 +152,27 @@ python -I firmware/eink-screen/tools/serial_log.py <串口> <秒数> <日志文�
 
 ## 编译
 
-ESP-IDF v5.4.4，目标 `esp32s3`。版本号在 `device/CMakeLists.txt`，上报给 NAS 的 `fw` 就是它；每次改动加一个版本号，编好后把烧写文件放进 `release/<版本>/` 并更新 `SHA256SUMS` 和上面的表。
+ESP-IDF v5.4.4，目标 `esp32s3`。版本号在 `device/CMakeLists.txt`，上报给 NAS 的 `fw` 就是它；每次改动加一个版本号。`device/sdkconfig.defaults` 打开了可复现构建（`CONFIG_APP_REPRODUCIBLE_BUILD`）：镜像里不写编译时间，源码和工具的路径换成固定前缀，同一份源码、同一个工具链在哪个目录编都得到同样的文件。
 
-- **Linux、macOS**：`idf.py -C firmware/eink-screen/device build`（路径里不能有中文）。
-- **Windows**：ESP-IDF 5.4 在中文路径下编不过（Python 按 GBK 读、GCC 不认中文路径），用 `.\firmware\eink-screen\tools\idf.ps1 device build`：先把源码同步到纯英文的 `D:\eink-tools\build\device` 再编，改代码只改仓库里的。
+**发布用的编译**：在 Linux（Windows 上用 WSL）装 ESP-IDF v5.4.4 的正式发布包 `esp-idf-v5.4.4.zip`（1988234779 字节，SHA-256 `906eeceaa7fe3a5eb7478ef6bf16f5640dabd64766d55bfe57d5ff36ce04f1dd`，在 [GitHub Release](https://github.com/espressif/esp-idf/releases/tag/v5.4.4)，国内可从 `https://dl.espressif.cn/github_assets/espressif/esp-idf/releases/download/v5.4.4/esp-idf-v5.4.4.zip` 下载）。工具链版本由它的 `tools/tools.json` 钉住，`install.sh` 按这个表装。然后从干净检出把 `device/` 复制到一个全新目录再编：
+
+```bash
+# 装一次（国内下载慢时先 export IDF_GITHUB_ASSETS=dl.espressif.cn/github_assets）
+unzip -q esp-idf-v5.4.4.zip -d ~/esp && ~/esp/esp-idf-v5.4.4/install.sh esp32s3
+. ~/esp/esp-idf-v5.4.4/export.sh
+# 每次发布：在全新目录编
+out=$(mktemp -d) && git archive HEAD firmware/eink-screen/device | tar -x -C "$out"
+idf.py -C "$out/firmware/eink-screen/device" build
+cd "$out/firmware/eink-screen/device/build"
+sha256sum bootloader/bootloader.bin partition_table/partition-table.bin ota_data_initial.bin eink_device.bin
+```
+
+0.2.16 用的工具链是 v5.4.4 的 `tools/tools.json` 钉住的 `xtensa-esp-elf` esp-14.2.0_20260121（GCC 14.2.0）；编出的应用描述里版本串是 `v5.4.4`，编译时间和日期为空。换一个全新目录再编一次，两次的 SHA-256 应该和“当前版本”的表一致。发布：新建 Release（标签 `eink-fw-<版本>`），四个文件作为附件上传，再更新上面的表和下载命令里的标签。**烧写文件不提交进 Git。**
+
+改代码时的日常编译：
+
+- **Linux、macOS**：`idf.py -C firmware/eink-screen/device build`（路径里不能有中文），用上面装好的 ESP-IDF 就行。
+- **Windows**：ESP-IDF 5.4 在中文路径下编不过（Python 按 GBK 读、GCC 不认中文路径），用 `.\firmware\eink-screen\tools\idf.ps1 device build`：先把源码同步到纯英文的 `D:\eink-tools\build\device` 再编，改代码只改仓库里的。本机装的 IDF 版本串可能带 `-dirty`（Windows 检出的文件权限位），编出的 SHA-256 和发布的不同，只用来调试。
 - 局刷测试版（`-DEINK_PARTIAL=1`，版本号 `-s4p`）和 USB 调试版（`-DEINK_USB_BENCH=1`）见 `device/CMakeLists.txt` 与 `device/main/Kconfig.projbuild`。
 
 ## 测试

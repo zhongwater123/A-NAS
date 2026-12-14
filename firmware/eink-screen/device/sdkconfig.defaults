@@ -21,3 +21,6 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
 # 不查证书有效期：醒来时时钟芯片的时间可能不对（没校准时是 2000 年），要等问完服务端才按 server_time 校准
 # CONFIG_MBEDTLS_HAVE_TIME_DATE is not set
+# 0.2.16：可复现构建。镜像里不写编译时间，源码和 ESP-IDF 的路径换成固定前缀；同一份源码用同一个 ESP-IDF 版本
+# （README.md「编译」一节）在哪个目录编都得到同样的四个文件，发布的 SHA-256 别人能核对。
+CONFIG_APP_REPRODUCIBLE_BUILD=y
