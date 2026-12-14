@@ -299,16 +299,45 @@ export const listAlbumPhotos = (albumId: string, cursor = "", limit = 200) =>
   call(
     client.GET("/api/v1/photos/albums/{albumId}/assets", { params: { path: { albumId }, query: page(cursor, limit) } }),
   );
+const postAlbumAsset = (albumId: string, assetId: string) =>
+  client.POST("/api/v1/photos/albums/{albumId}/assets", { ...album(albumId), body: { assetId } });
 // Adding a photo of another library copies it into the album's library; the
 // result is the photo the album holds.
-export const addToAlbum = (albumId: string, assetId: string) =>
-  call(client.POST("/api/v1/photos/albums/{albumId}/assets", { ...album(albumId), body: { assetId } }));
+export const addToAlbum = (albumId: string, assetId: string) => call(postAlbumAsset(albumId, assetId));
+export const undoRemoveFromAlbum = (albumId: string, removed: PhotoAsset) =>
+  confirmUndoReceipt(postAlbumAsset(albumId, removed.id), removed);
 export const removeFromAlbum = (albumId: string, assetId: string) =>
   call(client.DELETE("/api/v1/photos/albums/{albumId}/assets/{assetId}", { params: { path: { albumId, assetId } } }));
-export const addPhotoTag = (assetId: string, name: string) =>
-  call(client.POST("/api/v1/photos/assets/{assetId}/tags", { ...asset(assetId), body: { name } }));
+const postAssetTag = (assetId: string, name: string) =>
+  client.POST("/api/v1/photos/assets/{assetId}/tags", { ...asset(assetId), body: { name } });
+export const addPhotoTag = (assetId: string, name: string) => call(postAssetTag(assetId, name));
+export const undoRemovePhotoTag = (name: string, removed: PhotoAsset) =>
+  confirmUndoReceipt(postAssetTag(removed.id, name), removed);
 export const removePhotoTag = (assetId: string, name: string) =>
   call(client.DELETE("/api/v1/photos/assets/{assetId}/tags/{name}", { params: { path: { assetId, name } } }));
+// Undo can only confirm the original asset. A successful-looking response
+// without that complete receipt does not tell us whether the write happened.
+const receiptDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
+function confirmUndoReceipt(pending: Parameters<typeof call<PhotoAsset>>[0], removed: PhotoAsset) {
+  return call(
+    pending.then(async (result) => {
+      const { data, response } = result;
+      if (!response.ok) return result;
+      if (response.status === 200 && data?.id === removed.id && data.libraryId === removed.libraryId) {
+        const { validatePhotoAsset } = await import("../api.validators.generated");
+        if (
+          validatePhotoAsset(data) &&
+          receiptDateTime.test(data.importedAt) &&
+          Number.isFinite(Date.parse(data.importedAt))
+        ) {
+          return result;
+        }
+      }
+      throw new APIError(response.status, "malformed_response");
+    }),
+  );
+}
+
 export const thumbnailURL = (assetId: string) => `/api/v1/photos/assets/${id(assetId)}/thumbnail`;
 
 export const originalURL = (assetId: string, download = false) =>

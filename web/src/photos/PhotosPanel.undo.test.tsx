@@ -25,7 +25,19 @@ afterEach(() => {
 });
 
 type Group = "album" | "tag";
-type UndoError = "unavailable" | "lost" | "details";
+type UndoError =
+  | "unavailable"
+  | "lost"
+  | "details"
+  | "accepted"
+  | "empty"
+  | "incomplete"
+  | "invalid"
+  | "invalid-date"
+  | "date-only"
+  | "null"
+  | "wrong-asset"
+  | "wrong-library";
 interface Outcome {
   name: string;
   removeFails?: string[];
@@ -40,6 +52,19 @@ const outcomes: Outcome[] = [
   { name: "one initial removal fails and only the confirmed removal is undone", removeFails: [b] },
   { name: "a committed write loses its response", undoErrors: { [b]: "lost" } },
   { name: "a committed write cannot return its details", undoErrors: { [b]: "details" } },
+  { name: "an accepted reply is not a confirmed undo", undoErrors: { [b]: "accepted" } },
+  { name: "an empty 204 reply does not confirm the undo", undoErrors: { [b]: "empty" } },
+  { name: "a 200 reply with only the photo identity does not confirm the undo", undoErrors: { [b]: "incomplete" } },
+  { name: "a 200 reply with an invalid photo field does not confirm the undo", undoErrors: { [b]: "invalid" } },
+  { name: "a clearly invalid import time does not confirm the undo", undoErrors: { [b]: "invalid-date" } },
+  { name: "an import date without its time does not confirm the undo", undoErrors: { [b]: "date-only" } },
+  { name: "a 200 null reply does not confirm the undo", undoErrors: { [b]: "null" } },
+  { name: "a 200 complete reply for another photo does not confirm the undo", undoErrors: { [b]: "wrong-asset" } },
+  { name: "a 200 complete reply for another library does not confirm the undo", undoErrors: { [b]: "wrong-library" } },
+  {
+    name: "no photo becomes visible when both successful-looking replies are unconfirmed",
+    undoErrors: { [a]: "incomplete", [b]: "wrong-asset" },
+  },
 ];
 
 function serveGroup(
@@ -76,8 +101,18 @@ function serveGroup(
     if (error === "lost") return HttpResponse.error();
     if (error === "details") return HttpResponse.json(apiError("request_failed"), { status: 500 });
     if (error === "unavailable") return HttpResponse.json(apiError("photos_unavailable"), { status: 503 });
+    if (error === "accepted") return HttpResponse.json(asset(id), { status: 202 });
+    if (error === "empty") return new HttpResponse(null, { status: 204 });
+    if (error === "incomplete") return HttpResponse.json({ id, libraryId: privateLibrary.id });
+    if (error === "invalid") return HttpResponse.json({ ...asset(id), width: "4000" });
+    if (error === "invalid-date") return HttpResponse.json(asset(id, { importedAt: "not a date" }));
+    if (error === "date-only") return HttpResponse.json(asset(id, { importedAt: "2026-10-08" }));
+    if (error === "null") return HttpResponse.json(null);
+    if (error === "wrong-asset") return HttpResponse.json(asset("photo:another"));
+    if (error === "wrong-library") return HttpResponse.json(asset(id, { libraryId: "library:another" }));
     return null;
   };
+  const receipt = (id: string) => asset(id, { importedAt: "2026-10-08T09:00:00.123456789+08:00" });
   const nameOfAlbum = (id: string) => [first, second].find((item) => item.id === id)?.name ?? id;
   server.use(
     ...photosHandlers({
@@ -105,7 +140,7 @@ function serveGroup(
       http.post("/api/v1/photos/albums/{albumId}/assets", async ({ params, request, response }) => {
         const { assetId } = await request.json();
         const error = await restore(nameOfAlbum(params.albumId), assetId);
-        return error ? response.untyped(error) : response(200).json(asset(assetId));
+        return error ? response.untyped(error) : response(200).json(receipt(assetId));
       }),
     );
   } else {
@@ -121,7 +156,7 @@ function serveGroup(
       http.post("/api/v1/photos/assets/{assetId}/tags", async ({ params, request, response }) => {
         const { name } = await request.json();
         const error = await restore(name, params.assetId);
-        return error ? response.untyped(error) : response(200).json(asset(params.assetId));
+        return error ? response.untyped(error) : response(200).json(receipt(params.assetId));
       }),
     );
   }
@@ -177,6 +212,8 @@ describe.each(["album", "tag"] as const)("PhotosPanel %s undo receipts", (group)
       expect(shownPhotos()).toEqual(expected);
       const receipt = screen.getByText(new RegExp(`${unknown.length} 张未确认撤销`));
       expect(receipt).toHaveTextContent(`重新打开${group === "album" ? "相册" : "标签"}核对`);
+      if (confirmed.length) expect(receipt).toHaveTextContent(`已撤销 ${confirmed.length} 张`);
+      else expect(receipt).not.toHaveTextContent("已撤销");
       await user.click(within(receipt.parentElement!).getByRole("button", { name: "原因" }));
       for (const id of unknown) {
         expect(within(receipt.parentElement!).getByText(new RegExp(`${id}\\.jpg`))).toBeTruthy();
@@ -185,9 +222,8 @@ describe.each(["album", "tag"] as const)("PhotosPanel %s undo receipts", (group)
       await waitFor(() => expect(shownPhotos()).toEqual(expected));
     }
     expect(fixture.undone.toSorted()).toEqual(eligible.map((id) => [first.name, id]));
-    const actual = candidates.filter(
-      (id) => expected.includes(id) || undoErrors?.[id] === "lost" || undoErrors?.[id] === "details",
-    );
+    const writtenDespiteUnknown = unknown.filter((id) => undoErrors?.[id] !== "unavailable");
+    const actual = candidates.filter((id) => expected.includes(id) || writtenDespiteUnknown.includes(id));
     expect([...fixture.groups.get(first.name)!].toSorted()).toEqual(actual);
     expect(fixture.reads).toEqual([first.name]);
     if (actual.length !== expected.length) {

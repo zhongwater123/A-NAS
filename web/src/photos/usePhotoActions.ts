@@ -1,11 +1,11 @@
 import { type Dispatch, type SetStateAction, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { APIError } from "../api/client";
 import type { FamilyBaby } from "../family/api";
 import { endViewing } from "../settings/api";
 import type { useDialogs, useToasts } from "../ui/feedback";
 import type { AISwitch } from "./AISettings";
 import {
-  addPhotoTag,
   addToAlbum,
   copyPhoto,
   createAlbum,
@@ -27,6 +27,8 @@ import {
   setLibraryPeople,
   setLibraryTexts,
   trashPhoto,
+  undoRemoveFromAlbum,
+  undoRemovePhotoTag,
   updatePerson,
 } from "./api";
 import { assetsLabel, type Caller, libraryName, libraryOf, messageOf, type Place, runEach } from "./model";
@@ -126,11 +128,11 @@ export function usePhotoActions({
     else toast({ text, ...extra });
   };
 
-  const undoRemoval = async <R>(
+  const undoRemoval = async (
     origin: UndoPlace,
     visit: symbol | undefined,
     assets: PhotoAsset[],
-    putBack: (asset: PhotoAsset) => Promise<R>,
+    putBack: (asset: PhotoAsset) => Promise<PhotoAsset>,
   ) => {
     const { succeeded, failed } = await runEach(assets, putBack);
     const current = currentVisit.current;
@@ -152,7 +154,13 @@ export function usePhotoActions({
     toast({
       text: `${group}“${name}”：${succeeded.length ? `${confirmed}，` : ""}${unconfirmed}`,
       tone: "error",
-      details: failed.map(({ item, error }) => `${item.name}：${messageOf(error)}`),
+      details: failed.map(({ item, error }) => {
+        const reason =
+          error instanceof APIError && error.code === "malformed_response"
+            ? "未收到与这张照片匹配的完整回执"
+            : messageOf(error);
+        return `${item.name}：${reason}`;
+      }),
     });
   };
 
@@ -236,7 +244,7 @@ export function usePhotoActions({
         ? {
             action: {
               label: "撤销",
-              run: () => void undoRemoval(place, visit, removed, (asset) => addToAlbum(album.id, asset.id)),
+              run: () => void undoRemoval(place, visit, removed, (asset) => undoRemoveFromAlbum(album.id, asset)),
             },
           }
         : undefined,
@@ -361,7 +369,7 @@ export function usePhotoActions({
         ? {
             action: {
               label: "撤销",
-              run: () => void undoRemoval(place, visit, untagged, (asset) => addPhotoTag(asset.id, name)),
+              run: () => void undoRemoval(place, visit, untagged, (asset) => undoRemovePhotoTag(name, asset)),
             },
           }
         : undefined,
