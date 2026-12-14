@@ -20,7 +20,7 @@
 #
 # Usage: make packages && scripts/build-system-test-image.sh &&
 #        scripts/system-test.sh [IMAGE]
-# Needs Docker and Go. Prints PASS/FAIL lines and exits non-zero on any
+# Needs Docker, Go, and flock. Prints PASS/FAIL lines and exits non-zero on any
 # failure.
 #
 # The AI assistant (ai/assistant-spike/system-test.sh) runs on the content
@@ -51,6 +51,11 @@ if [[ "${1:-}" != --inside ]]; then
   ((${#products[@]} == 1)) || { echo "build/packages needs exactly one a-nas package: run make packages" >&2; exit 2; }
   # The photo scoring module is not in the packages; its own script installs it (ADR 0037).
   [[ -x "$repo/build/anas-scoring" ]] || { echo "missing build/anas-scoring: run make build-binaries" >&2; exit 2; }
+  # The temporary repository and the package receipt belong to one run.
+  # Keep this lock file: unlinking it could let two callers lock different inodes.
+  command -v flock >/dev/null || { echo "flock is needed to serialize system tests in this checkout" >&2; exit 2; }
+  exec {system_test_lock}>>"$repo/build/.system-test.lock"
+  flock -n "$system_test_lock" || { echo "cannot lock the checkout: another system test may already be running" >&2; exit 2; }
   real=()
   if [[ -n "${ANAS_SYSTEM_TEST_CONTENT:-}" ]]; then
     content=build/content-packages

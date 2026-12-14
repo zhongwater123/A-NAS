@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -21,6 +22,7 @@ FAKE = r"""
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 repo = Path(os.environ["FIXTURE_REPO"])
@@ -40,6 +42,9 @@ def put(path, data="fixture"):
 if tool == "check":
     pass
 elif tool == "content":
+    if scenario == "competing":
+        put(build / "competing-touched-content")
+        raise SystemExit(41)
     if "--aesthetic-scorer-only" in args:
         put(work / "scorer" / "scorer_1_all.deb")
         print("scorer")
@@ -94,6 +99,13 @@ elif tool == "docker":
         print("running")
     elif args[0] == "exec" and args[-1] == "--inside":
         product = packages / "a-nas_1.0_amd64.deb"
+        if scenario == "held":
+            put(build / "first-is-testing")
+            deadline = time.monotonic() + 15
+            while not (build / "finish-first").exists():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("finish-first")
+                time.sleep(0.01)
         if scenario in {"replace", "same-bytes"}:
             staged = packages / ".rebuilt"
             put(staged, "rebuilt" if scenario == "replace" else product.read_text())
@@ -148,6 +160,9 @@ class SystemTestReceiptTests(unittest.TestCase):
             (models / "qwen35-4b-aesthetic-scorer.json").write_text('{"sha256":"' + "0" * 64 + '"}')
             receipt = build / ".system-tested"
             receipt.write_text("an earlier receipt\n")
+            if scenario in {"overlap", "overlap-rebuilt"}:
+                self.run_overlapping(repo, scenario == "overlap-rebuilt")
+                return
             result = subprocess.run(
                 ["/bin/bash", str(scripts / SCRIPT.name)], capture_output=True, text=True, check=False, timeout=15,
                 env={"PATH": f"{tools}:/usr/bin:/bin", "FIXTURE_REPO": str(repo), "FIXTURE_SCENARIO": scenario},
@@ -166,6 +181,64 @@ class SystemTestReceiptTests(unittest.TestCase):
                 self.assertTrue((build / "failure-log-copied").exists())
                 if scenario != "test-failure":
                     self.assertIn("build/packages changed or could not be verified", result.stderr)
+
+    def run_overlapping(self, repo, rebuilt):
+        build = repo / "build"
+        receipt = build / ".system-tested"
+        lock = build / ".system-test.lock"
+        product = build / "packages" / PRODUCT
+        command = ["/bin/bash", str(repo / "scripts" / SCRIPT.name)]
+
+        def env(scenario):
+            return {"PATH": f"{repo / 'tools'}:/usr/bin:/bin", "FIXTURE_REPO": str(repo), "FIXTURE_SCENARIO": scenario}
+
+        first = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env("held"))
+        try:
+            deadline = time.monotonic() + 10
+            while not (build / "first-is-testing").exists():
+                self.assertIsNone(first.poll(), "first run ended before reaching the fake tests")
+                self.assertLess(time.monotonic(), deadline, "first run never reached the fake tests")
+                time.sleep(0.01)
+            if rebuilt:
+                replacement = product.with_suffix(".rebuilt")
+                replacement.write_text("not tested")
+                replacement.replace(product)
+
+            competing = subprocess.run(command, capture_output=True, text=True, timeout=10, env=env("competing"))
+            self.assertEqual(competing.returncode, 2, competing.stderr)
+            self.assertIn("another system test may already be running", competing.stderr)
+            self.assertFalse((build / "competing-touched-content").exists())
+            inode = lock.stat().st_ino
+            self.assertFalse(receipt.exists())
+            (build / "finish-first").touch()
+            _, stderr = first.communicate(timeout=10)
+            self.assertEqual(first.returncode, 1 if rebuilt else 0, stderr)
+            self.assertEqual(lock.stat().st_ino, inode)
+            if rebuilt:
+                self.assertFalse(receipt.exists())
+                self.assertIn("build/packages changed or could not be verified", stderr)
+            else:
+                self.assertIn(hashlib.sha256(b"tested").hexdigest(), receipt.read_text())
+
+            # A later independent run can acquire the same inode and publish its own evidence.
+            next_run = subprocess.run(command, capture_output=True, text=True, timeout=10, env=env("unchanged"))
+            self.assertEqual(next_run.returncode, 0, next_run.stderr)
+            self.assertEqual(lock.stat().st_ino, inode)
+            expected = hashlib.sha256(product.read_bytes()).hexdigest()
+            self.assertIn(f"{expected}  {PRODUCT}\n", receipt.read_text())
+        finally:
+            if first.poll() is None:
+                (build / "finish-first").touch()
+                try:
+                    first.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    first.kill()
+                    first.communicate(timeout=5)
+
+    def test_overlapping_runner_fails_before_touching_shared_evidence(self):
+        for scenario in ("overlap", "overlap-rebuilt"):
+            with self.subTest(scenario=scenario):
+                self.run_case(scenario)
 
     def test_stable_package_bytes_are_recorded(self):
         for scenario in ("unchanged", "same-bytes"):
