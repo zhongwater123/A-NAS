@@ -49,6 +49,20 @@ def phase(*, fallback=False):
     ])
 
 
+def version_receipt():
+    source = SOURCE.read_text()
+    boot_check = source.index("if ! boot_until_up 3; then\n")
+    after_boot = source.index("\nfi\n", boot_check) + len("\nfi\n")
+    end = source.index('if [[ -n "$account" ]]; then', after_boot)
+    check = re.search(r"^check\(\).*?^\}\n", source, re.MULTILINE | re.DOTALL).group()
+    mocks = """\
+failures=0
+note() { printf '%s\\n' "$*"; }
+booted() { printf '%s\\n' "$VERSION"; return "$READ_STATUS"; }
+"""
+    return "\n".join([mocks, check, source[after_boot:end], "((failures == 0))"])
+
+
 class TestImagePowerCutOracle(unittest.TestCase):
     def replay(self, *, hit=0, miss=1, writer="42", kill=0, wait=137, boot=0, fallback=False):
         with tempfile.TemporaryDirectory() as scratch:
@@ -122,6 +136,24 @@ class TestImagePowerCutOracle(unittest.TestCase):
         self.assertTrue(any("did not boot" in line for line in lines))
         self.assertFalse(any(line.startswith("PASS") for line in lines))
         self.assertNotIn("next scenario", lines)
+
+    def test_prior_base_requires_a_successful_version_read(self):
+        for version, read_status, status, message in (
+            ("1001", 0, 0, "PASS the device boots the prior base"),
+            ("1001", 255, 1, "FAIL power-cut case: could not read the booted base version"),
+            ("1003", 0, 1, "FAIL the device boots the prior base"),
+            ("", 0, 1, "FAIL the device boots the prior base"),
+        ):
+            with self.subTest(version=version, read_status=read_status):
+                result = subprocess.run(
+                    ["/bin/bash", "--noprofile", "--norc", "-c", version_receipt()],
+                    env={"VERSION": version, "READ_STATUS": str(read_status)},
+                    timeout=5, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertEqual(len(result.stdout.splitlines()), 1)
+                self.assertIn(message, result.stdout)
+                self.assertEqual(result.stderr, "")
 
     def test_best_effort_fallback_retains_its_old_contract(self):
         status, lines, count = self.replay(fallback=True, kill=1, wait=3)

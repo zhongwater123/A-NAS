@@ -432,7 +432,13 @@ if ! boot_until_up 3; then
   note "FAIL power-cut case: VM did not boot after the cut"
   exit 1
 fi
-check "the device boots the prior base after a cut with the offset writer observed" test "$(booted)" = 1001
+# A failed read may have printed a valid-looking version.
+if boot_version=$(booted); then
+  check "the device boots the prior base after a cut with the offset writer observed" test "$boot_version" = 1001
+else
+  note "FAIL power-cut case: could not read the booted base version"
+  failures=$((failures + 1))
+fi
 if [[ -n "$account" ]]; then
   check "an account that a package script made comes back at the next boot ($account)" \
     test "$(g "id -u $account")" = "$account_id"
