@@ -280,6 +280,7 @@ docker run --rm --privileged -e CGO_ENABLED=1 \
 root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不到正式 systemd unit 的沙箱。[ADR 0008 升级后 Web 文件无法使用](../investigations/2026-10-08-host-agent-loses-setuid-under-systemd.md)正是这类缺口。系统测试在以 systemd 为 PID 1 的 Debian 13 容器中，从签名软件源用 apt 安装 A-NAS 的软件包（[ADR 0034](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)），再按用户检查：
 
 - 软件包：先装上一 release、再升级到本 release，`a-nas-check` 通过，`dpkg --verify` 没有差异；软件源里被改过的包、签名之后被改过的索引，apt 都拒绝；本机设置从 `site.conf` 经 `a-nas-site` 生效；升级前数据库被复制；升级带上本版本的 `a-nas-archive-keyring`，回滚不降级它；
+- [模拟安装中断](../../scripts/system-test.sh)要等更新服务写入 `installing` 且 dpkg 正在解包。只按进程名中断可能打断安装前的只读检查。恢复后若再次提供安装，须核对所有包（含依赖）的状态和版本都没改变，且 `dpkg --audit` 成功、无输出，见[安装中断电或重启](../specs/system-update.md#安装中断电或重启)；
 - 装好的单元经与 NAS 相同版本的 `systemd-analyze verify` 校验，警告也算失败。`make ops-check` 的 grep 只核对单元中的约定值，不做这项：校验要求单元启动的命令与依赖的单元都存在，开发机与 CI 的检查作业没有它们；
 - Host Agent 保留 `CAP_SETUID`/`CAP_SETGID` 并通过启动自检；
 - Web 文件的读写、下载、删除与恢复以登录用户 UID 落盘，成员与管理员互相不可见；

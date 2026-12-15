@@ -467,7 +467,7 @@ describe("AppCenterPanel", () => {
 
     const progress = await screen.findByRole("dialog", { name: "安装进度" });
     expect(within(progress).getByText("正在安装 Memos")).toBeTruthy();
-    expect(within(progress).getAllByText("Pulling images").length).toBeGreaterThan(0);
+    expect((await within(progress).findAllByText("Pulling images")).length).toBeGreaterThan(0);
 
     memos = {
       ...memos,
