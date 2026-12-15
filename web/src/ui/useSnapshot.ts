@@ -30,6 +30,8 @@ export function useSnapshot<T>(read: (signal: AbortSignal) => Promise<T>, shown 
   const enabled = shown && visible;
   // Each reader has its own client, so no reading outlives what shows it.
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
+  // Without a QueryClientProvider nothing mounts the client, and an unmounted
+  // client does not hear the network come back.
   useEffect(() => {
     client.mount();
     return () => client.unmount();
@@ -52,6 +54,8 @@ export function useSnapshot<T>(read: (signal: AbortSignal) => Promise<T>, shown 
   return {
     data: query.data,
     error: query.error ? errorText(query.error) : "",
+    // A refetch would read even while disabled. The buttons that call this are
+    // out of sight then, so a call that comes anyway does nothing.
     retry: () => {
       if (enabled) void query.refetch();
     },
