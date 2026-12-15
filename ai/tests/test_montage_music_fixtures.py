@@ -110,6 +110,11 @@ class MusicFixturesTest(unittest.TestCase):
         self.assert_zero_cases_fails(actual, self.structures, "Cannot read")
         self.assertFalse(self.out.exists())
 
+    def test_directory_named_like_a_structure_does_not_count_as_a_case(self):
+        (self.structures / "structure-folder.json").mkdir(parents=True)
+        actual = self.cli("montage_music_golden", ANAS_MONTAGE_SAMPLES=str(self.samples))
+        self.assert_zero_cases_fails(actual, self.structures, "structure-folder.json")
+
     def test_help_needs_no_corpus_or_model_configuration(self):
         for module in ("montage_music_golden", "montage_music_allin1"):
             with self.subTest(module=module):

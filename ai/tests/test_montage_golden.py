@@ -105,8 +105,21 @@ class GoldenQualityTest(unittest.TestCase):
 
     def test_later_missing_input_is_not_silently_ignored_after_mismatch(self):
         self.video_paths[2].unlink()
-        with self.assertRaises(FileNotFoundError):
+        with self.assertRaises(FileNotFoundError) as caught:
             self.quality(self.mixed(), set())
+        notes = " ".join(getattr(caught.exception, "__notes__", []))
+        self.assertIn("incomplete", notes)
+        self.assertIn("shake-only", notes)
+        self.assertIn("reason-only", notes)
+
+    def test_wrong_card_id_never_reuses_another_cards_expected_measurements(self):
+        path = self.card_dir / f"cards-{self.key}.json"
+        cards = golden.load(path)
+        cards["matching"]["id"] = "shake-only"
+        self.write(path, cards)
+        (passed, _), calls = self.quality(self.matched(), set())
+        self.assertFalse(passed)
+        self.assertEqual(calls, 0)
 
     def run_main(self, answers):
         self.write(self.cut_dir / f"cut-{self.key}-recut-1.json", {"music": "music.json"})
