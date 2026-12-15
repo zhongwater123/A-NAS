@@ -45,7 +45,7 @@ export interface FeedbackPanelProps {
   composer: ReturnType<typeof useFeedbackDraft>;
   loadError: string;
   // Applies a write the server has answered to the list.
-  onItems: (update: (items: FeedbackItem[] | undefined) => FeedbackItem[] | undefined) => void;
+  onItems: (update: (items: FeedbackItem[]) => FeedbackItem[]) => void;
   // An accepted full read, or undefined when no new list was verified.
   onRefresh: () => Promise<FeedbackItem[] | undefined>;
   onClose: () => void;
@@ -78,8 +78,8 @@ export function FeedbackPanel({
     onClose();
     setLingering([]);
   };
-  const replace = (next: FeedbackItem) => onItems((list) => list?.map((item) => (item.id === next.id ? next : item)));
-  const remove = (id: string) => onItems((list) => list?.filter((item) => item.id !== id));
+  const replace = (next: FeedbackItem) => onItems((list) => list.map((item) => (item.id === next.id ? next : item)));
+  const remove = (id: string) => onItems((list) => list.filter((item) => item.id !== id));
   const choose = (next: Filter) => {
     setFilter(next);
     setLingering([]);
@@ -94,7 +94,7 @@ export function FeedbackPanel({
         draft.added.map((image) => image.blob),
       );
       composer.sent(draft);
-      onItems((list) => [item, ...(list ?? []).filter((existing) => existing.id !== item.id)]);
+      onItems((list) => [item, ...list.filter((existing) => existing.id !== item.id)]);
       if (filter === "resolved") setFilter("open");
     } catch (error) {
       composer.setError(describeFeedbackError(error));

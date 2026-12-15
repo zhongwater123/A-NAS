@@ -197,14 +197,15 @@ describe("反馈桌面徽标", () => {
     try {
       await user.type(within(composer).getByLabelText("新反馈内容"), item.text);
       await user.keyboard("{Control>}{Enter}{/Control}");
-      await within(panel).findByText(item.text);
+      await waitFor(() => expect(lists).toBe(2));
+      expect(within(panel).getByText("正在读取反馈…")).toBeVisible();
       await user.click(within(panel).getByRole("button", { name: "关闭问题反馈" }));
       await waitFor(() => expect(summaries).toBe(2));
       expect(screen.getByRole("button", { name: "问题反馈，12 条待处理" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: "问题反馈，1 条待处理" })).toBeNull();
       await act(async () => fresh.resolve());
       await badge(13);
-      expect([summaries, lists, posts]).toEqual([2, 1, 1]);
+      expect([summaries, lists, posts]).toEqual([2, 2, 1]);
     } finally {
       await act(async () => {
         list.resolve();
@@ -310,7 +311,7 @@ it("keeps the latest verified summary after a receipt from a previously opened l
 });
 
 // Append to exact FeedbackBadge.test.tsx; standalone helpers are defined above.
-it("keeps a confirmed creation when an earlier automatic full read finishes in the same open panel", async () => {
+it("lists everyone's feedback when one is submitted before the first full read arrives", async () => {
   signedIn("test-reader");
   const oldList = deferred();
   const oldTransportFinished = deferred();
@@ -348,7 +349,8 @@ it("keeps a confirmed creation when an earlier automatic full read finishes in t
     await user.type(within(composer).getByLabelText("新反馈内容"), item.text);
     await user.keyboard("{Control>}{Enter}{/Control}");
     await within(panel).findByText(item.text);
-    expect(posts).toBe(1);
+    expect(within(panel).getByText(olderItem.text)).toBeVisible();
+    expect([lists, posts]).toEqual([2, 1]);
 
     await act(async () => {
       oldList.resolve();
@@ -356,7 +358,7 @@ it("keeps a confirmed creation when an earlier automatic full read finishes in t
       await new Promise<void>((done) => setTimeout(done, 0));
     });
     expect(within(panel).getByText(item.text)).toBeVisible();
-    expect(posts).toBe(1);
+    expect([lists, posts]).toEqual([2, 1]);
   } finally {
     await act(async () => oldList.resolve());
     server.events.removeListener("response:mocked", watchOldResponse);
@@ -636,4 +638,41 @@ it("replaces a pre-conflict poll but keeps the explicit version check across clo
       explicit.resolve();
     });
   }
+});
+
+it("reads the list again when feedback is submitted after the first read failed", async () => {
+  signedIn("test-reader");
+  const olderItem = feedbackItem("feedback:older", { text: "原有反馈" });
+  let answer: "failed" | "listed" = "failed";
+  let reads = 0;
+  server.use(
+    http.get(summaryPath, ({ response }) => response(200).json({ pending: 1 })),
+    http.get(listPath, ({ response }) => {
+      reads++;
+      if (answer === "failed") return response(503).json(apiError("feedback_unavailable"));
+      return response(200).json({ items: [item, olderItem] });
+    }),
+    http.post(listPath, ({ response }) => response(201).json(item)),
+  );
+  const user = userEvent.setup();
+  render(<FeedbackChannel />);
+  await user.click(await badge(1));
+  const panel = await screen.findByRole("dialog", { name: "问题反馈" });
+  const submit = async () => {
+    const composer = within(panel).getByRole("form", { name: "新反馈" });
+    await user.type(within(composer).getByLabelText("新反馈内容"), item.text);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+  };
+  await within(panel).findByRole("button", { name: "重试" });
+
+  // The written item alone would look like the whole list.
+  await submit();
+  await waitFor(() => expect(reads).toBe(2));
+  await within(panel).findByRole("button", { name: "重试" });
+  expect(within(panel).queryByRole("list", { name: "反馈清单" })).toBeNull();
+
+  answer = "listed";
+  await submit();
+  await within(panel).findByText(olderItem.text);
+  expect(within(panel).getByRole("tab", { name: "待处理 2" })).toBeVisible();
 });

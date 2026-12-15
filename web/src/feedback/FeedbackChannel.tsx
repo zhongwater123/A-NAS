@@ -142,12 +142,13 @@ function useFeedbackList(open: boolean) {
 
   const confirmedWrites = useRef(0);
   // confirm applies a write the server has answered. The reads on their way
-  // may predate it, so they are dropped, and the count is read again.
-  const confirm = (update: (items: FeedbackItem[] | undefined) => FeedbackItem[] | undefined) => {
+  // may predate it, so they are dropped, and the count is read again. Before
+  // the list was ever read, so is the list: what was written is not all of it.
+  const confirm = (update: (items: FeedbackItem[]) => FeedbackItem[]) => {
     confirmedWrites.current += 1;
     void client.cancelQueries();
-    client.setQueryData<FeedbackItem[]>(LIST_KEY, update);
-    void client.invalidateQueries({ queryKey: PENDING_KEY });
+    const listed = client.setQueryData<FeedbackItem[]>(LIST_KEY, (before) => before && update(before));
+    void client.invalidateQueries(listed ? { queryKey: PENDING_KEY } : undefined);
   };
   // refresh reads the list now, in place of a read already on its way, and
   // answers undefined when it could not. A write confirmed meanwhile drops
