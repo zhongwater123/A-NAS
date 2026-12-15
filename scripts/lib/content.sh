@@ -73,7 +73,25 @@ model_files() {
   jq -er --arg base "$base" '
     if (.parts // []) == [] then [$base, .file, .sizeBytes, .sha256]
     else .parts | to_entries[] | ["\($base)-part\(.key + 1)", .value.file, .value.sizeBytes, .value.sha256]
-    end | if (.[1] | type == "string" and length > 0) then @tsv else error("missing model filename") end' "$1"
+    end |
+    if (.[1] | type != "string" or length == 0) then error("missing model filename")
+    elif (.[2] | type == "number" and . > 0 and floor == .)
+      and (.[3] | type == "string" and test("^[0-9a-f]{64}$")) then @tsv
+    else error("invalid model pin") end' "$1"
+}
+
+# An absent or null member list denotes a plain
+# model file, while a declared bundle must have members to extract. The
+# names are read one per line below; Bash would also discard NUL in a
+# command substitution.
+archive_members() {
+  jq -r '
+    .members |
+    if . == null then empty
+    elif type == "array" and length > 0 and all(.[]; type == "string" and length > 0
+         and (contains("\r") or contains("\n") or contains("\u0000") | not))
+    then .[] else error("expected a nonempty array of single-line member names without NUL") end
+  ' "$1"
 }
 
 # model_link_file MANIFEST: the file in the model's directory that the AI
@@ -81,9 +99,11 @@ model_files() {
 # llama.cpp finds the others. Nothing for a bundle, whose link is the
 # directory itself.
 model_link_file() {
-  jq -er 'if .members then ""
-    else (if (.parts // []) == [] then .file else .parts[0].file end)
-      | select(type == "string" and length > 0) end' "$1"
+  local names
+  names=$(archive_members "$1") || return
+  if [[ -n "$names" ]]; then return 0; fi
+  jq -er '(if (.parts // []) == [] then .file else .parts[0].file end)
+      | select(type == "string" and length > 0)' "$1"
 }
 
 # model_link MANIFEST: where the AI Worker's link for the model points.

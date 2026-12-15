@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("build-packages.sh").resolve()
@@ -154,6 +155,15 @@ command -p "$tool" "$@"
         self.assertTrue(all(current[name] == data for name, data in previous.items()))
         self.assertEqual(list(blocked.iterdir()), [blocked / "note"])
         self.assertEqual((blocked / "note").read_text(encoding="utf-8"), "not a package")
+
+    def test_concurrent_versions_leave_only_one_complete_set(self):
+        versions = ("1.2.3", "1.2.4")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for result in pool.map(self.build_packages, versions):
+                self.assertEqual(result.returncode, 0, result.stderr)
+        version = next(self.output.glob("a-nas_*_amd64.deb")).name.split("_")[1]
+        self.assertIn(version, versions)
+        self.assert_complete(version)
 
     def test_success_replaces_product_set_and_cleans_an_old_optional_package(self):
         ran = self.build_packages("1.2.3", optional=True)

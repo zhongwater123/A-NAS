@@ -73,8 +73,8 @@ class ContentPackageInputsTest(unittest.TestCase):
         self.assertEqual(self.packager_log.read_text().splitlines(), [PACKAGE])
         self.assertEqual(artifact.read_text(), expected)
 
-    def test_explicitly_empty_members_use_single_file_layout(self):
-        result = self.build(file="model.bin", members=[])
+    def test_null_members_use_single_file_layout(self):
+        result = self.build(file="model.bin", members=None)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [PACKAGE])
         self.assertEqual((self.output / f"{PACKAGE}_1_all.deb").read_text(), f"./{SHA}/model.bin\n")
@@ -101,8 +101,16 @@ class ContentPackageInputsTest(unittest.TestCase):
             "missing model filename",
         )
 
+    def test_invalid_second_pin_never_packages_the_first_part(self):
+        first = {"file": "first.gguf", "sizeBytes": 1, "sha256": "b" * 64}
+        for bad in ({"sizeBytes": 0}, {"sizeBytes": 1.5}, {"sha256": "bad"}):
+            with self.subTest(bad=bad):
+                second = {**first, "file": "second.gguf", **bad}
+                self.assert_rejected(self.build(parts=[first, second]), "invalid model pin")
+
     def test_unreadable_member_list_does_not_fall_back_to_single_file(self):
-        self.assert_rejected(self.build(file="bundle.tar", members="model/weights.bin"), "Cannot iterate")
+        self.assert_rejected(self.build(file="bundle.tar", members="model/weights.bin"), "cannot read model members")
+        self.assert_rejected(self.build(file="bundle.tar", members=[]), "cannot read model members")
 
 
 if __name__ == "__main__":

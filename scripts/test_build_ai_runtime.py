@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from test_runtime_manifest import TARGET_PYTHON
+
 REPO = Path(__file__).resolve().parents[1]
 CLEAN = "No broken requirements found."
 OPENCV = "mediapipe 0.10.35 requires opencv-contrib-python, which is not installed."
@@ -42,9 +44,9 @@ class BuildAiRuntimeTest(unittest.TestCase):
         self.stub("uv", f'if [[ "$1" == "--version" ]]; then echo "uv {uv}"; fi')
         self.stub(
             "docker",
-            r'''
+            f"TARGET_PYTHON={TARGET_PYTHON}\n" + r'''
 if [[ "$3" != "-v" ]]; then
-  echo '3.13'
+  echo "$TARGET_PYTHON"
 else
   # Rebase the runtime's container-only absolute path into the fixture.
   script=${!#}

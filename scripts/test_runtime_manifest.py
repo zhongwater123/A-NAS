@@ -10,9 +10,13 @@ import subprocess
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
+TARGET_PYTHON = subprocess.check_output(
+    ["bash", "-c", '. "$1"; printf %s "$TARGET_PYTHON"', "-", SCRIPTS / "lib/content.sh"], text=True
+)
 KINDS = ("ai", "search", "montage-music")
 TARBALL = b"synthetic runtime"
 WHEELS = {"madmom-0-cp313-cp313-linux_x86_64.whl": b"one", "natten-0-cp313-cp313-linux_x86_64.whl": b"two"}
@@ -37,7 +41,7 @@ class CachedRuntime:
 
         self.put("ai/requirements-dev.txt", b"uv==0.0.0\n")
         lock = b"# synthetic lock\n"
-        identity = lock + b"python=3.13\n"
+        identity = lock + f"python={TARGET_PYTHON}\n".encode()
         if kind == "ai":
             self.put("ai/requirements.txt", lock)
             self.put("ai/requirements.excludes", b"")
@@ -77,7 +81,7 @@ class CachedRuntime:
             sources = json.dumps({"packages": packages}).encode()
             self.put("deploy/montage-music/requirements.txt", lock)
             self.put("deploy/montage-music/sources.json", sources)
-            identity = lock + sources + b"python=3.13\n"
+            identity = lock + sources + f"python={TARGET_PYTHON}\n".encode()
         self.id = sha(identity)[:16]
         self.tarball = self.put(f"build/{kind}-runtime/{self.id}.tar.gz", TARBALL)
         self.wheel_dir = self.tarball.with_name(f"{self.id}.wheels")
@@ -86,7 +90,7 @@ class CachedRuntime:
                 self.put(self.wheel_dir.relative_to(root) / name, data)
 
         self.stub("uv", '[[ "$*" == --version ]] || exit 96\necho "uv 0.0.0"')
-        self.stub("docker", '[[ "$1 $2 $4" == "run --rm python3" ]] || exit 97\necho "3.13"')
+        self.stub("docker", f'[[ "$1 $2 $4" == "run --rm python3" ]] || exit 97\necho "{TARGET_PYTHON}"')
         self.stub("curl", 'echo "unexpected curl" >&2\nexit 98')
         self.environment = {
             **os.environ,
@@ -127,7 +131,7 @@ class CachedRuntime:
     def expected_bytes(self):
         data = {
             "id": self.id,
-            "python": "3.13",
+            "python": TARGET_PYTHON,
             "file": self.tarball.name,
             "sizeBytes": len(TARBALL),
             "sha256": sha(TARBALL),
@@ -250,13 +254,37 @@ fi
                             diagnostic=b"synthetic manifest publication failure",
                         )
 
+    def test_two_cold_builds_compile_only_once(self):
+        fixture = self.runtime("ai")
+        fixture.tarball.unlink()
+        fixture.stub("docker", f"""
+if [[ "$4" == python3 ]]; then echo "{TARGET_PYTHON}"; exit; fi
+mkdir "$TEST_TARBALL.started" || exit 83
+sleep 0.3
+printf %s 'synthetic runtime' > "$TEST_TARBALL.partial"
+""")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: fixture.run(), range(2)))
+        for result in results:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, fixture.expected_bytes())
+        self.assert_clean(fixture)
+
+    def test_partial_source_list_does_not_replace_the_manifest(self):
+        fixture = self.runtime("montage-music")
+        self.assert_success(fixture)
+        fixture.wrapper("jq", 'if [[ "$*" == *"@tsv"* ]]; then "$real" "$@" | head -n1; exit 43; fi')
+        self.assert_failure(fixture, previous=fixture.expected_bytes())
+
     def test_montage_requires_successful_wheel_reads_as_before(self):
-        for failed_wheels in ("missing", "read-failure"):
+        for failed_wheels in ("missing", "incomplete", "read-failure"):
             with self.subTest(failed_wheels=failed_wheels):
                 fixture = self.runtime("montage-music")
                 self.assert_success(fixture)
                 if failed_wheels == "missing":
                     fixture.wheel_dir.rename(fixture.wheel_dir.with_name("temporarily-away"))
+                elif failed_wheels == "incomplete":
+                    (fixture.wheel_dir / next(iter(WHEELS))).unlink()
                 else:
                     fixture.wrapper(
                         "sha256sum",

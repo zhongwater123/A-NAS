@@ -69,7 +69,7 @@ fi
 id=$(search_runtime_id "$repo")
 out=$repo/build/search-runtime
 tarball=$out/$id.tar.gz
-mkdir -p "$out"
+prepare_runtime_output "$out" "$tarball"
 if [[ ! -f "$tarball" ]]; then
   # Without a Git checkout SearXNG reads its version from this module.
   frozen=$(printf '%s = "%s"\n' VERSION_STRING "$version" VERSION_TAG "$version" DOCKER_TAG "${version/+/-}" \

@@ -57,16 +57,17 @@ fi
 
 # The sources, each checked against sources.json.
 sources=$repo/build/montage-music-sources
+source_rows=$(jq -er '.packages[] | [.source, .file, .sizeBytes, .sha256] | @tsv' "$music/sources.json")
 while IFS=$'\t' read -r -u 3 url file size sha; do
   ensure_runtime_source "$url" "$sources/$file" "$size" "$sha"
-done 3< <(jq -r '.packages[] | [.source, .file, .sizeBytes, .sha256] | @tsv' "$music/sources.json")
+done 3<<<"$source_rows"
 natten=$(jq -er '.packages[] | select(.name == "natten") | .file' "$music/sources.json")
 madmom=$(jq -er '.packages[] | select(.name == "madmom") | .file' "$music/sources.json")
 
 id=$(montage_music_runtime_id "$repo")
 out=$repo/build/montage-music-runtime
 tarball=$out/$id.tar.gz
-mkdir -p "$out"
+prepare_runtime_output "$out" "$tarball"
 if [[ ! -f "$tarball" ]]; then
   # uv installs the lock again with --require-hashes, so a wheel it does not
   # pin fails the build. pip compiles bytecode as it installs and uv does not,
@@ -93,7 +94,7 @@ if [[ ! -f "$tarball" ]]; then
     \"\$runtime/bin/python\" -m pip wheel --quiet --no-deps --no-build-isolation --wheel-dir /out/wheels.partial \
       /sources/$natten /tmp/madmom
     uv pip install --quiet --python \"\$runtime/bin/python\" --no-deps --compile-bytecode /out/wheels.partial/*.whl
-    problems=\$(\"\$runtime/bin/python\" -m pip check || true)
+    problems=\$(\"\$runtime/bin/python\" -m pip check)
     if [[ \"\$problems\" != 'No broken requirements found.' ]]; then
       echo \"pip check: \$problems\" >&2
       exit 1
@@ -113,5 +114,8 @@ if [[ ! -f "$tarball" ]]; then
 fi
 # The wheels this build compiled, by SHA-256: compiling again need not give
 # the same bytes, so the runtime's manifest records the ones it holds.
-wheels=$(cd "$out/$id.wheels" && sha256sum -- *.whl | jq -Rn '[inputs | split("  ") | {file: .[1], sha256: .[0]}]')
+wheels=$(cd "$out/$id.wheels" && sha256sum -- *.whl | jq -Ren '
+  [inputs | split("  ") | {file: .[1], sha256: .[0]}] |
+  if (map(.file | split("-")[0]) | sort) == ["madmom", "natten"]
+  then . else error("expected one madmom and one natten wheel") end')
 write_runtime_manifest "$tarball" "$id" "$python" "$repo/build/montage-music-runtime.json" "$wheels"

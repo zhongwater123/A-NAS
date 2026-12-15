@@ -11,7 +11,7 @@ import unittest
 from contextlib import ExitStack
 from pathlib import Path
 
-from test_runtime_manifest import CachedRuntime, sha
+from test_runtime_manifest import TARGET_PYTHON, CachedRuntime, sha
 
 CURL = r"""
 while (($#)); do
@@ -57,7 +57,7 @@ class RuntimeSourceStagingTest(unittest.TestCase):
             pin.write_text(json.dumps({**data, "sha256": checksum, "sizeBytes": len(content)}), encoding="utf-8")
             cached = root / "build/search-source" / checksum / "searxng.tar.gz"
             lock = (root / "deploy/search/requirements.txt").read_bytes()
-            id_ = sha(lock + f"python=3.13\nsearxng={checksum}\n".encode())[:16]
+            id_ = sha(lock + f"python={TARGET_PYTHON}\nsearxng={checksum}\n".encode())[:16]
             fixture.put(f"build/search-runtime/{id_}.tar.gz", b"synthetic runtime")
             fixture.stub(
                 "uv",

@@ -49,7 +49,7 @@ fi
 id=$(ai_runtime_id "$repo")
 out=$repo/build/ai-runtime
 tarball=$out/$id.tar.gz
-mkdir -p "$out"
+prepare_runtime_output "$out" "$tarball"
 if [[ ! -f "$tarball" ]]; then
   # uv resolves the lock again with the same excludes, so a dependency missing
   # from it fails the build, and --require-hashes refuses any wheel it does not

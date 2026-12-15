@@ -54,6 +54,16 @@ ensure_runtime_source() (
   mv -fT -- "$download" "$target"
 )
 
+# Cold builds share temporary output names. Hold the directory lock for
+# the rest of this process, then let the caller check for a winner again.
+prepare_runtime_output() {
+  mkdir -p "$1"
+  if [[ ! -f "$2" ]]; then
+    exec 9<"$1"
+    flock -x 9
+  fi
+}
+
 # write_runtime_manifest TARBALL ID PYTHON MANIFEST [WHEELS_JSON]:
 # publish build evidence only after its metadata and JSON are complete.
 # Keep the temporary directory and its cleanup trap local to this call.

@@ -279,7 +279,9 @@ if "$montage_music"; then
   build "$root"
 fi
 
-
+# Serialize only the publication step of builds targeting this directory.
+exec 9<"$out"
+flock -x 9
 # Detect known conflicts before moving any completed archive. Other changes
 # during publication can still interrupt it; each move protects its filename
 # from a partial archive, not the whole output set as a transaction.
