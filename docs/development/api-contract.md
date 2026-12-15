@@ -12,15 +12,16 @@
 - `api/paths/<领域>.yaml` 写路径与操作，`api/components/<领域>.yaml` 写参数、响应与 schema，跨领域共用的错误响应、CSRF 头与两个公共类型在 `api/components/common.yaml`；
 - 新增路径或组件时写进它所属领域的文件，再在根文件同一领域的分组中加一行引用。根文件列出组件，打包后的组件名就是根文件中的键。
 
-改了 `api/` 下的任一文件，运行 `make api`（或在 `web/` 中 `npm run generate`），把它写出的三个文件一起提交：
+改了 `api/` 下的任一文件，运行 `make api`（或在 `web/` 中 `npm run generate`），把它写出的四个文件一起提交：
 
 | 生成文件 | 来源与用途 |
 |---|---|
 | `api/openapi.bundle.yaml` | Redocly CLI 打包的单个文档；Go 契约测试经 `internal/openapitest` 加载它（`api` 包嵌入） |
 | `web/src/api.generated.ts` | openapi-typescript 从打包结果生成的路径、操作与 schema 类型，每个 schema 以自己的名字导出 |
 | `web/src/api.validators.generated.ts` | Ajv 预编译的响应校验函数，只覆盖 `tools/openapi/validators.mjs` 列出的操作 |
+| `web/src/photos.validators.generated.ts` | 同一脚本生成的照片校验函数，只由相册窗口核对撤销的回执时使用，所以不放进每个页面都先载入的上一个文件 |
 
-`make check` 的第一步 `make api-check` 先用 Redocly CLI 检查契约（`redocly lint`，规则在 [`api/redocly.yaml`](../../api/redocly.yaml)，逐条核对过的例外在 `api/.redocly.lint-ignore.yaml`），再重新生成这三个文件，与已提交的不一致即失败。Go 契约测试读的是打包结果，改了契约先运行 `make api` 再跑 `go test`。两个分支都改了契约时，生成文件冲突不必手工合并：取任一边，解决源文件的冲突后重新运行 `make api`。
+`make check` 的第一步 `make api-check` 先用 Redocly CLI 检查契约（`redocly lint`，规则在 [`api/redocly.yaml`](../../api/redocly.yaml)，逐条核对过的例外在 `api/.redocly.lint-ignore.yaml`），再重新生成这四个文件，与已提交的不一致即失败。Go 契约测试读的是打包结果，改了契约先运行 `make api` 再跑 `go test`。两个分支都改了契约时，生成文件冲突不必手工合并：取任一边，解决源文件的冲突后重新运行 `make api`。
 
 生成工具在 [`tools/openapi`](../../tools/openapi/package.json) 中有独立的 npm 包，与 `tools/golangci-lint` 同理：openapi-typescript 依赖 TypeScript 5 的编译器 API，而 Web 客户端用 TypeScript 7。Makefile 以 `REDOCLY_TELEMETRY=off` 运行 Redocly CLI，并关闭更新检查，生成过程不联网。
 

@@ -27,13 +27,12 @@ import {
   setLibraryPeople,
   setLibraryTexts,
   trashPhoto,
-  undoRemoveFromAlbum,
-  undoRemovePhotoTag,
   updatePerson,
 } from "./api";
 import { assetsLabel, type Caller, libraryName, libraryOf, messageOf, type Place, runEach } from "./model";
 import { personName } from "./People";
 import type { useSelection } from "./selection";
+import { undoRemoveFromAlbum, undoRemovePhotoTag } from "./undoReceipts";
 
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
