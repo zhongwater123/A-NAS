@@ -2824,7 +2824,10 @@ export interface paths {
         /** The caller's montage projects (剪辑中心, ADR 0038), newest first, 50 a page. Served only while ANAS_MONTAGE_ENABLED is on; otherwise the path answers 404 */
         get: operations["listMontageProjects"];
         put?: never;
-        /** Make a project of videos the caller can see, registering the photo library's grant for them. The same requestKey again returns the same project (200), waiting for that request while it runs; the key of another request is a conflict. No videos is refused, never all of them (validation_failed); more than 500 is too_many_assets. A video that is missing, hidden, in the trash or not a video answers assets_unavailable alike */
+        /**
+         * Make a project of videos the caller can see, registering the photo library's grant for them. The same requestKey again returns the same project (200), waiting for that request while it runs; the key of another request is a conflict. No videos is refused, never all of them (validation_failed); more than 500 is too_many_assets. A video that is missing, hidden, in the trash or not a video answers assets_unavailable alike
+         * @description Answers 404 while the montage center is switched off.
+         */
         post: operations["createMontageProject"];
         delete?: never;
         options?: never;
@@ -2994,7 +2997,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The desktop's notices of the caller's jobs: waiting for VNAS to plan them (with why, when there is a reason), being planned by a round of VNAS, needing the member, and films saved or jobs failed in the last day */
+        /**
+         * The desktop's notices of the caller's jobs: waiting for VNAS to plan them (with why, when there is a reason), being planned by a round of VNAS, needing the member, and films saved or jobs failed in the last day
+         * @description Answers 404 while the montage center is switched off.
+         */
         get: operations["listMontageNotices"];
         put?: never;
         post?: never;
@@ -3498,7 +3504,10 @@ export interface paths {
         /** Every batch with its import progress and coverage, newest first */
         get: operations["listScoringAdminBatches"];
         put?: never;
-        /** Start importing a folder as a new batch */
+        /**
+         * Start importing a folder as a new batch
+         * @description The JSON request body is limited to 64 KiB.
+         */
         post: operations["createScoringBatch"];
         delete?: never;
         options?: never;
@@ -11578,6 +11587,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoragePlan"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
             423: components["responses"]["ProductError"];
@@ -11611,6 +11621,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoragePlan"];
                 };
             };
+            404: components["responses"]["ProductError"];
             410: components["responses"]["ProductError"];
         };
     };
@@ -11645,6 +11656,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoragePlan"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
@@ -11695,6 +11707,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoragePlan"];
                 };
             };
+            404: components["responses"]["ProductError"];
         };
     };
     listSpaces: {
@@ -12136,6 +12149,7 @@ export interface operations {
                     };
                 };
             };
+            403: components["responses"]["ProductError"];
         };
     };
     createSnapshot: {
@@ -12167,6 +12181,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
         };
     };
     getSnapshotSchedule: {
@@ -12248,6 +12263,7 @@ export interface operations {
                     };
                 };
             };
+            403: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
     };
@@ -12305,6 +12321,7 @@ export interface operations {
                     "application/json": components["schemas"]["FileEntry"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -12332,6 +12349,7 @@ export interface operations {
                     };
                 };
             };
+            404: components["responses"]["ProductError"];
         };
     };
     restoreSnapshotEntry: {
@@ -12361,6 +12379,7 @@ export interface operations {
                     "application/json": components["schemas"]["FileEntry"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -12412,6 +12431,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
         };
     };
     deleteSnapshot: {
@@ -12434,6 +12454,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: components["responses"]["ProductError"];
         };
     };
     listActivity: {
@@ -15489,8 +15510,10 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspacePageSummary"];
                 };
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
     };
@@ -15693,6 +15716,7 @@ export interface operations {
             400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
         };
     };
     clearWorkspaceViewing: {
@@ -15745,8 +15769,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
     };
@@ -16081,6 +16107,7 @@ export interface operations {
             };
             400: components["responses"]["ProductError"];
             401: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
@@ -16424,6 +16451,7 @@ export interface operations {
                     "application/json": components["schemas"]["MontageNotices"];
                 };
             };
+            404: components["responses"]["ProductError"];
         };
     };
     getMontageSong: {
@@ -17352,6 +17380,7 @@ export interface operations {
             };
             400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
             507: components["responses"]["ProductError"];
         };
@@ -18594,6 +18623,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoAsset"];
                 };
             };
+            400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             413: components["responses"]["ProductError"];
             415: components["responses"]["ProductError"];
@@ -18815,6 +18845,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoDirectory"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
@@ -18889,6 +18920,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -18923,7 +18955,9 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
         };
     };
     getPhotoAsset: {
@@ -18972,6 +19006,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
         };
     };
     changePhotoAsset: {
@@ -19005,7 +19040,9 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
         };
     };
     uploadLivePhoto: {
@@ -19047,6 +19084,7 @@ export interface operations {
             415: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
+            507: components["responses"]["ProductError"];
         };
     };
     attachLivePhotoVideo: {
@@ -19681,6 +19719,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -19706,6 +19745,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoAsset"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -19729,6 +19769,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -21180,6 +21221,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
         };
     };
     listApps: {
