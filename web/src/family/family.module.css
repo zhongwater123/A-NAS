@@ -1652,6 +1652,13 @@
   gap: 10px;
   margin-bottom: 20px;
 }
+.fc-letters-failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+}
 .fc-letters {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));

@@ -27,7 +27,7 @@ import { montageEnabled } from "../montage/status";
 import { forgetPeople, loadPeople, rememberPerson } from "../people/people";
 import { noScoring, type ScoringAccess, scoringAccess } from "../scoring/status";
 import type { SettingsSection } from "../settings/SettingsPanel";
-import { useStoragePlan } from "../settings/storagePlan";
+import { useStoragePlanSlot } from "../settings/storagePlanSlot";
 import { SharesProvider, useShares } from "../shares/SharesProvider";
 import { transferStore } from "../transfers/store";
 import { TransferIndicator, TransferToasts } from "../transfers/TransferNotices";
@@ -249,7 +249,7 @@ export function Desktop({
     if (vnasMaximized !== before.maximized) dispatch({ type: "maximize", id: "assistant" });
   }, [vnasOpen, vnasMaximized]);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("overview");
-  const storagePlan = useStoragePlan();
+  const storagePlan = useStoragePlanSlot();
   // anchor brings a row of the section into view, as the search does: one there already shows again.
   const openSettings = useCallback(
     (section?: SettingsSection, anchor?: string) => {
@@ -464,6 +464,7 @@ export function Desktop({
                 id: window.id,
                 title: apps[window.id].title,
                 minimized: window.minimized,
+                opened: window.opened,
                 icon: apps[window.id].icon,
                 tone: apps[window.id].tone,
               }))}
@@ -519,7 +520,7 @@ export function Desktop({
           />
         </ShellPart>
         <ShellPart name="feedback">
-          <FeedbackChannel />
+          <FeedbackChannel key={session.user.id} />
         </ShellPart>
       </main>
     </SharesProvider>
