@@ -1,4 +1,4 @@
-import { keepPreviousData, QueryClient, useQuery } from "@tanstack/react-query";
+import { QueryClient, useQuery } from "@tanstack/react-query";
 import { ArrowDownWideNarrow, Check, ChevronDown, RefreshCw, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { ContextMenu, DropdownMenu, Tooltip } from "radix-ui";
@@ -101,9 +101,14 @@ export function TrashPanel({
     {
       queryKey: ["trash", userId, workspace],
       queryFn: ({ signal }) => readBin(workspace, userId, signal),
-      // The files stay listed while the pages are read, once the desktop
-      // knows that the account uses 共享工作区.
-      placeholderData: keepPreviousData,
+      // Once the desktop knows that the account uses 共享工作区, the pages are
+      // read too. That read starts from the files listed so far, so they stay
+      // when it fails; placeholderData would drop them.
+      initialData: () =>
+        client
+          .getQueriesData<Bin>({ queryKey: ["trash", userId] })
+          .map(([, data]) => data)
+          .find(Boolean),
     },
     client,
   );

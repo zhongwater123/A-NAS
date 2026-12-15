@@ -374,6 +374,23 @@ describe("TrashPanel", () => {
     expect(names()).toEqual(["计划.docx", "需求文档"]);
   });
 
+  it("keeps the files and what is picked when the first read with the shared pages fails", async () => {
+    serve([plan, photos]);
+    const { rerender } = render(<Bin />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("checkbox", { name: "选择 旅行照片" }));
+    server.use(
+      http.get("/api/v1/trash", ({ response }) =>
+        response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 })),
+      ),
+      ...workspaceHandlers(workspaceStore()),
+    );
+    rerender(<Bin workspace />);
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(names()).toEqual(["计划.docx", "旅行照片"]);
+    expect(screen.getByRole("checkbox", { name: "选择 旅行照片" })).toBeChecked();
+  });
+
   it("restores to the original folder at once and shows where it went", async () => {
     const shown = vi.fn();
     const { restores } = serve([plan, photos]);
