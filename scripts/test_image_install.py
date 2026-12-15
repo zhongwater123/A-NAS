@@ -14,10 +14,13 @@ SCRIPT = Path(__file__).with_name("build-image.sh")
 
 class ImageInstallTest(unittest.TestCase):
     def setUp(self):
+        self.fixture("update files")
+
+    def fixture(self, update_dir):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.updates = self.root / "update files" / "x86-64"
+        self.updates = self.root / update_dir / "x86-64"
         self.install = self.updates / "install"
         self.old = self.install / "a-nas_1.raw.zst"
         self.new = self.install / "a-nas_2.raw.zst"
@@ -93,7 +96,7 @@ for arg in "$@"; do
   case $arg in --image-version=*) number=${arg#*=} ;; esac
 done
 disk=$WORK/out/a-nas_$number
-if [[ $FAIL == changed-base ]]; then
+if [[ $FAIL == changed-base || -f $FIXTURE/changed-base ]]; then
   echo '{"packages":[{"name":"example","version":"2"}]}' >"$disk.manifest"
 else
   echo '{"packages":[]}' >"$disk.manifest"
@@ -205,6 +208,201 @@ if [[ $FAIL == size && ${!#} == */a-nas-product_2.raw ]]; then exit 44; fi
         for name, data in original.items():
             self.assertEqual((product / name).read_bytes(), data)
         self.assertEqual((product / "a-nas-release_notes.txt").read_text(), "not a release")
+
+    def test_failed_rebuilds_keep_files_referenced_by_published_releases(self):
+        for update_dir in ("update-files", "update files"):
+            with self.subTest(update_dir=update_dir):
+                self.fixture(update_dir)
+                self.assert_repeated_failures_preserve_published_images()
+
+    def assert_repeated_failures_preserve_published_images(self):
+        self.marker.unlink()
+        self.old.unlink()
+        for sequence in ("1", "2"):
+            result = self.build(sequence=sequence)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        retained = {}
+        for sequence in (1, 2):
+            name = f"product/a-nas-release_{sequence}.json"
+            data = (self.updates / name).read_bytes()
+            retained[name] = data
+            for path, metadata in json.loads(data)["files"].items():
+                payload = (self.updates / path).read_bytes()
+                self.assertEqual(len(payload), metadata["size"])
+                self.assertEqual(hashlib.sha256(payload).hexdigest(), metadata["sha256"])
+                retained[path] = payload
+        installer = (self.install / "a-nas_2.raw.zst").read_bytes()
+
+        def assert_retained_bytes():
+            for path, data in retained.items():
+                self.assertEqual((self.updates / path).read_bytes(), data, path)
+
+        # Both failed attempts and the successful retry use the same new inputs.
+        # A failed generation must still not serve as a reusable cache.
+        (self.root / "changed-base").touch()
+        (self.root / "scripts/lib/content.sh").write_text('content_roles() { echo "model other"; }\n')
+        (self.root / "pool/other_1_all.deb").touch()
+        for sequence, failure, status in (("4", "compress", 42), ("7", "sums", 43)):
+            result = self.build(failure, sequence)
+            self.assertEqual(result.returncode, status, result.stderr)
+            self.assertEqual(self.marker.read_text(), "2\n")
+            self.assertEqual((self.install / "a-nas_2.raw.zst").read_bytes(), installer)
+            assert_retained_bytes()
+        result = self.build(sequence="5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_indexed_releases(1, 2, 5)
+        assert_retained_bytes()
+        latest = json.loads((self.updates / "product/a-nas-release_5.json").read_bytes())
+        self.assertEqual((latest["base"], latest["content"]["model"]), ("5", "5"))
+        self.assertFalse((self.updates / "content-model/a-nas-content-model_4.raw").exists())
+
+    def test_repeated_failures_at_capacity_restore_product_and_keep_referenced_bytes(self):
+        self.fixture("update-files")
+        self.marker.unlink()
+        self.old.unlink()
+
+        def next_input(sequence, failure=""):
+            name = f"model-{sequence}"
+            (self.root / "scripts/lib/content.sh").write_text(
+                f'content_roles() {{ echo "model {name}"; }}\n'
+            )
+            (self.root / f"pool/{name}_1_all.deb").touch()
+            return self.build(failure, sequence)
+
+        for sequence in ("1", "2", "3", "4", "5"):
+            result = next_input(sequence)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        retained = {}
+        for sequence in (1, 2, 3, 4, 5):
+            name = f"product/a-nas-release_{sequence}.json"
+            data = (self.updates / name).read_bytes()
+            retained[name] = data
+            for path, metadata in json.loads(data)["files"].items():
+                payload = (self.updates / path).read_bytes()
+                self.assertEqual(hashlib.sha256(payload).hexdigest(), metadata["sha256"])
+                retained[path] = payload
+        manifest = self.updates / "product/a-nas-release_1.json"
+        manifest.unlink()
+        manifest.mkdir()
+        sentinel = manifest / "note"
+        sentinel.write_bytes(b"leave manifest directory untouched")
+        calls = self.root / "calls"
+        sign_count = calls.read_text().splitlines().count("sums")
+        result = next_input("6")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("cannot retire non-regular manifest", result.stderr)
+        self.assertEqual(calls.read_text().splitlines().count("sums"), sign_count)
+        self.assertEqual(self.marker.read_text(), "5\n")
+        self.assertEqual(sentinel.read_bytes(), b"leave manifest directory untouched")
+        self.assertEqual((manifest.parent / "a-nas-product_1.raw").read_bytes(),
+                         retained["product/a-nas-product_1.raw"])
+        sentinel.unlink()
+        manifest.rmdir()
+        manifest.write_bytes(retained["product/a-nas-release_1.json"])
+
+        for failure, status in (("stage-manifest", 49), ("sums", 43), ("sums", 43), ("marker", 46)):
+            self.stub("mv", '''
+if [[ $FAIL == stage-manifest && ${!#} == */.retire.*/a-nas-release_1.json ]]; then exit 49; fi
+if [[ $FAIL == marker && ${!#} == "$UPDATES/index/sequence" ]]; then exit 46; fi
+command -p mv "$@"
+''')
+            result = next_input("6", failure)
+            self.assertEqual(result.returncode, status, result.stderr)
+            self.assertEqual(self.marker.read_text(), "5\n")
+            self.assertFalse(any((self.updates / "product").glob(".retire.*")))
+            for path, data in retained.items():
+                self.assertEqual((self.updates / path).read_bytes(), data, path)
+            self.assertEqual((self.install / "a-nas_5.raw.zst").read_bytes(), b"installer\n")
+
+        result = next_input("6")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_indexed_releases(2, 3, 4, 5, 6)
+        self.assertFalse((self.updates / "product/a-nas-release_1.json").exists())
+        first_content = self.updates / "content-model/a-nas-content-model_1.raw"
+        self.assertTrue(first_content.exists())  # still spared during the successful attempt
+        result = next_input("7")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_indexed_releases(3, 4, 5, 6, 7)
+        self.assertFalse(first_content.exists())
+
+        # The marker move succeeded, but a later read cannot confirm that.
+        # Do not reintroduce an expired product into the newly signed index.
+        self.stub("mv", '''
+command -p mv "$@"
+if [[ $FAIL == unreadable && ${!#} == "$UPDATES/index/sequence" ]]; then
+  touch "$FIXTURE/receipt-unreadable"
+fi
+''')
+        self.stub("cat", '''
+if [[ ${1:-} == "$UPDATES/index/sequence" && -e "$FIXTURE/receipt-unreadable" ]]; then exit 47; fi
+command -p cat "$@"
+''')
+        product = self.updates / "product"
+        non_file = product / "a-nas-product_1.raw"
+        non_file.mkdir()
+        (non_file / "note").write_bytes(b"leave directory untouched")
+        aged = (product / "a-nas-product_3.raw").read_bytes()
+        result = next_input("8", "unreadable")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("publication receipt unknown", result.stderr)
+        self.assert_indexed_releases(4, 5, 6, 7, 8)
+        stages = list(product.glob(".retire.7.8.*"))
+        self.assertEqual(len(stages), 1)
+        self.assertEqual((stages[0] / "a-nas-product_3.raw").read_bytes(), aged)
+        self.assertTrue((stages[0] / "a-nas-release_3.json").is_file())
+        self.assertFalse((product / "a-nas-product_3.raw").exists())
+        self.assertEqual((non_file / "note").read_bytes(), b"leave directory untouched")
+        (self.root / "receipt-unreadable").unlink()
+        response = next_input("9")
+        self.assertEqual(response.returncode, 2)
+        self.assertIn("unfinished product retention stage", response.stderr)
+        self.assertTrue(stages[0].is_dir())
+
+    def test_early_pruning_frees_excess_failed_assets_before_mkosi(self):
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for generation in (8, 9, 10, 11):
+            for name in (f"os/a-nas_{generation}.efi", f"os/a-nas_{generation}.usr.raw.xz",
+                         f"content-model/a-nas-content-model_{generation}.raw"):
+                (self.updates / name).write_bytes(b"failed old attempt")
+        mkosi = self.root / "bin/mkosi"
+        script = mkosi.read_text().replace("set -eu\n", '''set -eu
+[[ ! -e "$UPDATES/os/a-nas_8.efi" && ! -e "$UPDATES/os/a-nas_8.usr.raw.xz" ]]
+[[ ! -e "$UPDATES/content-model/a-nas-content-model_8.raw" ]]
+[[ -f "$UPDATES/os/a-nas_2.efi" && -f "$UPDATES/content-model/a-nas-content-model_2.raw" ]]
+''', 1)
+        mkosi.write_text(script)
+        result = self.build(sequence="3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_interrupted_product_stage_is_not_overwritten(self):
+        stage = self.updates / "product/.retire.leftover"
+        stage.mkdir(parents=True)
+        item = stage / "a-nas-product_1.raw"
+        item.write_bytes(b"old product")
+        result = self.build()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("unfinished product retention stage", result.stderr)
+        self.assertEqual(item.read_bytes(), b"old product")
+        self.assertEqual(self.marker.read_text(), "1\n")
+        self.assertEqual(self.old.read_bytes(), b"previous")
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_unreadable_retained_inventory_skips_optional_pruning(self):
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.updates / "product/a-nas-release_2.json").write_text('{"files":[]}')
+        role = self.updates / "content-model"
+        older = role / "a-nas-content-model_1.raw"
+        older.write_bytes(b"could be referenced")
+        (self.root / "scripts/lib/content.sh").write_text('content_roles() { echo "model other"; }\n')
+        (self.root / "pool/other_1_all.deb").touch()
+        result = self.build(sequence="3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("retained release inventory unreadable", result.stderr)
+        self.assertEqual(older.read_bytes(), b"could be referenced")
+
 
     def test_large_unconfirmed_filenames_are_not_compared_with_shell_integers(self):
         last = 9223372036854775806
