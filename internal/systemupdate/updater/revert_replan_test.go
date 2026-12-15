@@ -89,6 +89,33 @@ func TestRevertCandidatePlanResumesAfterInterruption(t *testing.T) {
 	}
 }
 
+// A plan apt makes again ends the run of identical failures, so the same
+// failure after it is a new record.
+func TestPlanAfterRevertEndsTheSeriesOfFailedPlans(t *testing.T) {
+	host := newFakeHost()
+	service, _ := newService(t, host)
+	run(t, service, RequestCheck)
+	run(t, service, RequestInstall)
+	host.versions = append(host.versions, "3")
+	run(t, service, RequestCheck)
+	host.urisErr = errExit
+	failed := run(t, service, RequestCheck)
+	if failed.Phase != PhaseCheckFailed || failed.Candidate != "3" || failed.Records[0].Kind != RecordCheckFailed {
+		t.Fatalf("setup must leave 3 known and its last plan failed: %+v", failed)
+	}
+
+	host.urisErr = nil
+	reverted := run(t, service, RequestRevert)
+	if reverted.Phase != PhaseReady || reverted.Candidate != "3" || reverted.Records[0].Kind != RecordReverted {
+		t.Fatalf("revert = %+v; want 3 planned again from version 1", reverted)
+	}
+	host.urisErr = errExit
+	again := run(t, service, RequestCheck)
+	if again.Phase != PhaseCheckFailed || len(again.Records) != len(reverted.Records)+1 || again.Records[0].Kind != RecordCheckFailed {
+		t.Fatalf("after a plan that worked, the same failure left records %+v; want a new one", again.Records)
+	}
+}
+
 func cutRevertPlan(t *testing.T, service *Service, host *fakeHost, request string) {
 	t.Helper()
 	cut := errors.New("test stopped during read-only package planning")

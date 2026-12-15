@@ -295,19 +295,18 @@ func (s *Service) checkSource(ctx context.Context, state *State, request Request
 	}
 	if problem := s.offerCandidate(ctx, state, candidate); problem != nil {
 		s.checkFailed(state, request.By, problem)
-	} else {
-		state.LastCheckProblem = nil
 	}
 }
 
 // offerCandidate re-evaluates the download from apt's existing package lists
 // and the packages currently installed. It does not fetch or install anything.
+// A plan that works ends the series of failures LastCheckProblem stands for.
 func (s *Service) offerCandidate(ctx context.Context, state *State, candidate string) *Problem {
 	files, err := s.downloads(ctx, s.releaseArguments(ctx, candidate))
 	if err != nil {
 		return &Problem{Code: ProblemInstall, Detail: err.Error()}
 	}
-	state.Candidate, state.Problem = candidate, nil
+	state.Candidate, state.Problem, state.LastCheckProblem = candidate, nil, nil
 	state.DownloadBytes, state.DownloadedBytes = downloadTotal(files), 0
 	if state.DownloadBytes == 0 {
 		state.Phase = PhaseReady
