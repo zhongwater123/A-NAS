@@ -71,7 +71,7 @@
 - 桌面页面与静态资源返回 `X-Frame-Options: DENY` 与 CSP：`default-src 'self'`、`script-src 'self'`、`style-src 'self' 'unsafe-inline'`、`img-src 'self' data: blob:`、`media-src 'self' blob:`、`connect-src 'self' data: blob:`、`frame-src 'self'`、`object-src 'none'`、`base-uri 'none'`、`form-action 'self'`、`frame-ancestors 'none'`。`/api/` 与 `/healthz` 返回 `X-Frame-Options: SAMEORIGIN`，桌面仍可嵌入自己的 PDF 预览。
 - 应用页面仍能覆盖或挤掉桌面的会话 Cookie，让用户回到登录页，但不能取得会话（[ADR 0012](../adr/0012-serve-the-web-desktop-on-the-lan-over-http-through-caddy.md) 后果）。
 - 应用中心的安装策略拒绝 1024 以下的端口并保留 8080，应用不会占用入口端口（[ADR 0010](../adr/0010-vendor-a-reviewed-app-catalog-with-an-install-policy.md)）。
-- `anas-site.service` 在写入前用 `caddy validate` 校验配置，校验失败时报告失败且不改动现有配置。首次接管管理员配置前把 `/etc/caddy/Caddyfile` 保存为 `/etc/caddy/Caddyfile.before-a-nas`，已有普通备份文件保持不变。备份路径是目录或符号链接、备份失败、生成或替换失败时，保留原配置，报告失败且不重载 Caddy。
+- `anas-site.service` 在写入前用 `caddy validate` 校验配置，校验失败时报告失败且不改动现有配置。只把首行为 `# Managed by A-NAS.` 的配置视为已托管。首次接管管理员配置前把 `/etc/caddy/Caddyfile` 保存为 `/etc/caddy/Caddyfile.before-a-nas`，已有普通备份文件保持不变。备份路径是目录或符号链接、备份失败、生成或替换失败时，保留原配置，报告失败且不重载 Caddy。
 - Caddy 停止或配置错误时局域网 Web 不可用，其他入口不受影响。
 - 登录密码（同时是 SMB 密码）、会话 Cookie 与文件内容在局域网明文传输，只适用于设备所有者认可的可信内网。浏览器地址栏显示“不安全”，功能不受影响。
 

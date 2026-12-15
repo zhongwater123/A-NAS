@@ -90,7 +90,7 @@ class DeploymentProbeTest(unittest.TestCase):
         short = response(self.snapshot, headers=(("Content-Length", len(self.snapshot) + 5),))
         result, out, errors, requests = self.run_mode("--agent-only", short, complete(self.catalog))
         self.assertEqual(result, 1)
-        self.assertIn("FAIL: /v1/snapshot: truncated response", errors)
+        self.assertIn("FAIL: /v1/snapshot: HTTP 200: truncated response", errors)
         self.assertNotIn("/v1/snapshot: HTTP 200", out)
         self.assertEqual(requests[1], b"")
 
@@ -100,7 +100,7 @@ class DeploymentProbeTest(unittest.TestCase):
         )
         result, out, errors, requests = self.desktop(short)
         self.assertEqual(result, 1)
-        self.assertIn("FAIL: /fixture.mp4:", errors)
+        self.assertIn("FAIL: /fixture.mp4: HTTP 206: truncated response", errors)
         self.assertNotIn("/fixture.mp4: HTTP 206", out)
         self.assertIn(b"Range: bytes=0-1023\r\n", requests[-1])
 
@@ -118,6 +118,13 @@ class DeploymentProbeTest(unittest.TestCase):
         closed = response(self.catalog, headers=(("Connection", "close"),))
         result, _, errors, _ = self.run_mode("--agent-only", chunked, closed)
         self.assertEqual((result, errors), (0, ""))
+
+    def test_incomplete_chunk_never_passes_as_valid_json(self):
+        short = response(b"100\r\n" + self.snapshot, headers=(("Transfer-Encoding", "chunked"),))
+        result, out, errors, _ = self.run_mode("--agent-only", short)
+        self.assertEqual(result, 1)
+        self.assertIn("FAIL: /v1/snapshot: HTTP 200:", errors)
+        self.assertNotIn("/v1/snapshot: HTTP 200", out)
 
     def test_wrong_status_and_oversize_remain_distinct(self):
         result, _, errors, _ = self.desktop(complete(b"", "404 Not Found"))

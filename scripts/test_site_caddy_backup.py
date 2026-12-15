@@ -159,6 +159,13 @@ esac""",
         self.assertFalse(any(call.startswith(("systemctl ", "backup-")) for call in self.called()))
         self.assert_no_staging()
 
+    def test_admin_file_with_a_later_marker_is_preserved(self):
+        self.live.write_bytes(ADMIN + MANAGED)
+        ran = self.apply()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.backup.read_bytes(), ADMIN + MANAGED)
+        self.assertEqual(self.live.read_bytes(), MANAGED)
+
     def test_directory_is_not_a_backup(self):
         self.backup.mkdir()
         ran = self.apply()

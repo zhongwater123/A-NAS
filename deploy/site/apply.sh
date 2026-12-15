@@ -106,7 +106,7 @@ if command -v caddy >/dev/null; then
   site=/etc/caddy/Caddyfile
   if ! install -d -o root -g root -m 0755 /etc/caddy; then
     fail "Could not prepare /etc/caddy"
-  elif [[ -f "$site" ]] && ! grep -Fqx '# Managed by A-NAS.' "$site" && ! backup_caddy; then
+  elif [[ -f "$site" && $(head -n 1 -- "$site") != '# Managed by A-NAS.' ]] && ! backup_caddy; then
     fail "Could not save $site.before-a-nas; $site stays as it was"
   elif ! rm -f -- "$site.incoming" || ! render_caddy >"$site.incoming"; then
     rm -f -- "$site.incoming"

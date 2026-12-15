@@ -83,8 +83,9 @@ journalctl() { echo "fixture journal"; return 1; }
         self.check_install()
 
     def test_wrong_unauthorized_response(self):
-        self.serve((401, "unexpected"))
+        requests = self.serve((401, "unexpected"))
         self.check_install()
+        self.assertTrue(requests)
 
     def test_recovery_requires_a_real_response(self):
         requests = self.serve((503, "unavailable"), (401, "truncated"), READY)
