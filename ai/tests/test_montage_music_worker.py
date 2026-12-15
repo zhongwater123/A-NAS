@@ -138,7 +138,15 @@ class WorkerTest(unittest.TestCase):
             np.testing.assert_array_equal(samples.view("<u4"), mono[:, 0].view("<u4"))
             return np.array([0.25], "<f4")
 
-        original_structure = worker.structure
+        original_structure, original_read = worker.structure, worker.read_stream
+        checked = []
+
+        def read_stream(*args, **kwargs):
+            # NumPy's isfinite is every library's: count it only while a stream is read.
+            with patch.object(worker.np, "isfinite", wraps=np.isfinite) as finite:
+                samples = original_read(*args, **kwargs)
+            checked.extend(call.args[0].nbytes for call in finite.call_args_list)
+            return samples
 
         def structure(models, samples):
             self.assertTrue(samples.flags.writeable)
@@ -148,16 +156,16 @@ class WorkerTest(unittest.TestCase):
         with (
             patch.object(worker, "rms_curve", loudness),
             patch.object(worker, "structure", structure),
-            patch.object(worker.np, "isfinite", wraps=np.isfinite) as finite,
+            patch.object(worker, "read_stream", read_stream),
         ):
             answer = self.call(request, [stereo.tobytes(), mono.tobytes()], confirm=True)
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(answer["frames"], len(stereo))
         self.assertEqual(base64.b64decode(answer["loudness"]), struct.pack("<f", 0.25))
-        self.assertTrue(finite.call_args_list)
-        # The caller sent over 2 MiB in stereo alone. A check should not materialize
-        # a whole-stream mask; the bound is independent of a song's duration.
-        self.assertLessEqual(max(call.args[0].nbytes for call in finite.call_args_list), 1 << 20)
+        # Every sample is checked, and no check makes a mask of a whole stream: the
+        # stereo alone is over 2 MiB.
+        self.assertEqual(sum(checked), stereo.nbytes + mono.nbytes)
+        self.assertLessEqual(max(checked), 1 << 20)
 
     def test_read_stream_keeps_boundaries_and_checks_the_tail(self):
         exact = tone(2, 100, 2).astype("<f4").tobytes()
