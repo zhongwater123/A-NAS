@@ -5549,6 +5549,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/feedback/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Unresolved feedback count for the desktop's closed feedback panel */
+        get: operations["getFeedbackSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/feedback/{feedbackId}": {
         parameters: {
             query?: never;
@@ -9837,6 +9854,10 @@ export interface components {
             /** @description Current answers to photos shown again; rows with include repeats. */
             repeats: number;
         };
+        FeedbackSummary: {
+            /** @description The number of unresolved feedback items. */
+            pending: number;
+        };
     };
     responses: {
         /** @description Product operation error. */
@@ -10351,6 +10372,7 @@ export type ScoringDimensionChoice = components['schemas']['ScoringDimensionChoi
 export type ScoringDimensionStats = components['schemas']['ScoringDimensionStats'];
 export type ScoringExportField = components['schemas']['ScoringExportField'];
 export type ScoringExportSummary = components['schemas']['ScoringExportSummary'];
+export type FeedbackSummary = components['schemas']['FeedbackSummary'];
 export type ResponseProductError = components['responses']['ProductError'];
 export type ResponseMethodNotAllowed = components['responses']['MethodNotAllowed'];
 export type ResponseStateUnavailable = components['responses']['StateUnavailable'];
@@ -21649,6 +21671,37 @@ export interface operations {
             400: components["responses"]["ProductError"];
             413: components["responses"]["ProductError"];
             415: components["responses"]["ProductError"];
+        };
+    };
+    getFeedbackSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unresolved feedback count */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedbackSummary"];
+                };
+            };
+            401: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            /** @description feedback_unavailable: the feedback list is not running */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     editFeedback: {

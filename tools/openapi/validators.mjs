@@ -63,6 +63,7 @@ const VALIDATED = [
   "listUsers",
   "createUser",
   "scheduleUserDeletion",
+  "getFeedbackSummary",
 ];
 
 const [bundlePath, outPath] = process.argv.slice(2);
