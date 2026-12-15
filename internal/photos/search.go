@@ -81,7 +81,7 @@ type SearchPage struct {
 	// Next continues the results; empty on the last page.
 	Next string
 	// Semantic is false when the AI Worker could not encode the query; the
-	// results then match names and user tags only.
+	// results can still match names, user tags and text read from photos.
 	Semantic bool
 	// Closest counts the results, over all pages, in the closest group: the
 	// name and user tag matches, the photos whose text holds the query, then
