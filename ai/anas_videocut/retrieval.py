@@ -25,7 +25,7 @@ def fuse(*routes):
         for rank, i in enumerate(route[:20], 1):
             scores[i] = scores.get(i, 0) + 1 / (60 + rank)
             best[i] = min(rank, best.get(i, 21))
-    # Caller supplies documents in beat ID order. Keep the union until Go
+    # Caller supplies documents in catalog order. Keep the union until Go
     # has excluded used/blocked beats and applied the member's filters.
     return [{"index": i, "score": scores[i]}
             for i in sorted(scores, key=lambda i: (-scores[i], best[i], i))]
@@ -82,7 +82,6 @@ def providers():
     root = Path(os.environ.get("ANAS_JD_MODEL", "/usr/lib/a-nas/ai/videocut-jd.bundle"))
     if jieba.__version__ != "0.42.1" or not root.is_dir():
         raise RuntimeError("missing VideoCut search bundle")
-    torch.set_num_threads(min(torch.get_num_threads(), 6))
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
     tokenizer.enable_padding()
     tokenizer.enable_truncation(max_length=256)
@@ -107,7 +106,7 @@ def providers():
         return linear(output.transpose(1, 2).reshape_as(x), prefix + "output.dense")
 
     @torch.inference_mode()
-    def encode(texts):
+    def encode_batch(texts):
         batch = tokenizer.encode_batch(texts)
         ids = torch.tensor([item.ids for item in batch])
         mask = (ids != 0)[:, None, None, :]
@@ -119,6 +118,14 @@ def providers():
             hidden = fn.gelu(linear(x, prefix + "intermediate.dense"))
             x = norm(x + linear(hidden, prefix + "output.dense"), prefix + "output.LayerNorm")
         return fn.normalize(x[:, 0], dim=1).numpy()
+
+    def encode(texts):
+        threads = torch.get_num_threads()
+        torch.set_num_threads(min(threads, 6))
+        try:
+            return encode_batch(texts)
+        finally:
+            torch.set_num_threads(threads)
 
     return encode, segmenter.cut_for_search
 

@@ -100,7 +100,7 @@ func (s *Store) searchVenus(ctx context.Context, round db.AssistantRoundRow, que
 	}
 	ranked, err := s.retrieve(ctx, project.row.GrantID, query, input, generated.videos)
 	if err != nil {
-		if errors.Is(err, domain.ErrSearchUnavailable) || errors.Is(err, domain.ErrSearchModel) {
+		if !errors.Is(err, errRetrievalWorker) && (errors.Is(err, domain.ErrSearchUnavailable) || errors.Is(err, domain.ErrSearchModel)) {
 			s.searchDown.Store(true)
 		}
 		return domain.VenusSearch{}, "", err

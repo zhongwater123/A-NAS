@@ -13,6 +13,7 @@ FILES = {
     "tokenizer.json": "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26",
 }
 JIEBA = "055ca12f62674fafed09427f176506079bc135638a14e23e25be909131928db2"
+BUNDLE = "30b2a29023b24b38a0d6f7d1a9468f582e598c552fa5cec46cf260857fbad6e2"
 
 
 def check(path, digest):
@@ -22,6 +23,8 @@ def check(path, digest):
 
 
 def prepare(model, jieba, output):
+    if output.exists():
+        raise FileExistsError(output)
     check(jieba, JIEBA)
     for name, digest in FILES.items():
         check(model / name, digest)
@@ -32,12 +35,24 @@ def prepare(model, jieba, output):
         bundle.addfile(entry, io.BytesIO(data))
 
     # Only the search-mode segmenter and dictionaries. Never execute setup.py.
-    with tarfile.open(output, "x", format=tarfile.USTAR_FORMAT) as bundle, tarfile.open(jieba) as source:
-        add(bundle, "model.safetensors", (model / "complete.safetensors").read_bytes())
-        add(bundle, "tokenizer.json", (model / "tokenizer.json").read_bytes())
-        for member in SEGMENTER:
-            with source.extractfile("jieba-0.42.1/jieba/" + member) as stream:
-                add(bundle, "jieba/" + member, stream.read())
+    partial = output.with_name(output.name + ".partial")
+    target = partial.open("xb")
+    try:
+        with (
+            target,
+            tarfile.open(fileobj=target, mode="w", format=tarfile.USTAR_FORMAT) as bundle,
+            tarfile.open(jieba) as source,
+        ):
+            add(bundle, "model.safetensors", (model / "complete.safetensors").read_bytes())
+            add(bundle, "tokenizer.json", (model / "tokenizer.json").read_bytes())
+            for member in SEGMENTER:
+                with source.extractfile("jieba-0.42.1/jieba/" + member) as stream:
+                    add(bundle, "jieba/" + member, stream.read())
+        check(partial, BUNDLE)
+        partial.rename(output)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
 
 
 if __name__ == "__main__":
@@ -46,4 +61,3 @@ if __name__ == "__main__":
         parser.add_argument(arg, type=Path)
     args = parser.parse_args()
     prepare(args.model, args.jieba, args.output)
-    check(args.output, "30b2a29023b24b38a0d6f7d1a9468f582e598c552fa5cec46cf260857fbad6e2")

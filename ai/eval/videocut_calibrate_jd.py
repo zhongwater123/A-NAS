@@ -13,6 +13,9 @@ def fit(rows):
     columns = list(zip(*features, strict=True))
     mean = tuple(map(statistics.fmean, columns))
     std = tuple(map(statistics.pstdev, columns))
+    for name, scale in zip(("peak", "dense", "keyword"), std, strict=True):
+        if scale == 0:
+            raise ValueError(f"zero standard deviation: {name}")
     scores = [sum((v - m) / s for v, m, s in zip(x, mean, std, strict=True)) / 3 for x in features]
     unique = sorted(set(scores))
     cuts = [unique[0] - 1e-7, *((x + y) / 2 for x, y in pairwise(unique)), unique[-1] + 1e-7]

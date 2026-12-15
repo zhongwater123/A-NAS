@@ -202,7 +202,7 @@ var ErrWorkerRefused = errors.New("the worker refused the input")
 // in all (worker.MAX_ARRAY_BYTES).
 const MaxComputeArrayBytes = 64 << 20
 
-// RetrievalRequest orders documents by beat ID. No paths or grant identifiers
+// RetrievalRequest lists documents in catalog order. No paths or grant identifiers
 // cross the worker boundary. Peak covers even windows outside the catalog.
 type RetrievalRequest struct {
 	Query     string           `json:"query"`

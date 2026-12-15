@@ -1,7 +1,6 @@
 package app
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +10,8 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
+
+var errRetrievalWorker = errors.New("retrieval worker failed")
 
 type rankedBeat struct {
 	domain.SearchBeat
@@ -79,7 +80,6 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 	if len(beats) == 0 {
 		return nil, nil
 	}
-	slices.SortFunc(beats, func(a, b domain.SearchBeat) int { return cmp.Compare(a.Beat, b.Beat) })
 	var last string
 	var about cardAbout
 	for _, b := range beats {
@@ -104,7 +104,7 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, errors.Join(domain.ErrSearchUnavailable, err)
+		return nil, errors.Join(domain.ErrSearchUnavailable, errRetrievalWorker, err)
 	}
 	out := make([]rankedBeat, 0, len(matches))
 	for _, m := range matches {
