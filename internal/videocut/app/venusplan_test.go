@@ -127,18 +127,6 @@ func TestWaitingForVNASFailsAfterFifteenMinutesInAll(t *testing.T) {
 	}
 }
 
-// venusBriefs is the compute stand-in briefing a Venus job's planning with
-// the Venus template, as the Worker does.
-type venusBriefs struct{ *compute }
-
-func (c venusBriefs) PlanBrief(ctx context.Context, request videocutcompute.PlanBriefRequest) (videocutcompute.PlanBrief, error) {
-	brief, err := c.compute.PlanBrief(ctx, request)
-	if request.Venus {
-		brief.Template = app.VenusTemplate
-	}
-	return brief, err
-}
-
 // A Venus project whose round the planner found DeepSeek refusing VNAS's
 // key for fails at once as service_down, and says it was the key, which an
 // administrator mends in 设置 → VNAS; tried again, it no longer says so
@@ -154,7 +142,7 @@ func TestAKeyDeepSeekRefusesFailsTheVenusProjectAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	lib := newLibrary()
-	store, err := app.Open(t.Context(), root, app.Options{Grants: lib, JobCompute: venusBriefs{&compute{}}, Editing: &editing{},
+	store, err := app.Open(t.Context(), root, app.Options{Grants: lib, JobCompute: &compute{}, Editing: &editing{},
 		Markers: external.PlanMarkers{Dir: markers}, Now: c.now, Plans: 1})
 	if err != nil {
 		t.Fatal(err)
