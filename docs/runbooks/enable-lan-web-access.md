@@ -31,7 +31,7 @@ Caddy 随 A-NAS 的软件包装上，`anas-site.service` 把它配置成局域�
 
    - 预期：`Installed` 的版本来自 A-NAS 软件源（`/var/local/a-nas-repository`），不低于 [`packages.json`](../../deploy/upstream/packages.json) 固定的版本；带 `proxy_protocol` 模块，互联网入口需要它（[启用互联网访问](enable-internet-access.md)）。
    - 完成标准：`systemctl is-active caddy` 为 `active`。
-3. 以 root 运行 `a-nas-site`；装包时同样会做这一步。`anas-site.service` 首次接管时先把原 `/etc/caddy/Caddyfile` 备份为 `/etc/caddy/Caddyfile.before-a-nas`，再校验并应用 A-NAS 配置。备份失败时保留原配置，不触发 Caddy 重载；检查该目录是否可写且支持硬链接，修复后重试 `a-nas-site`。以后开机仍会核对配置，只在校验通过且内容变化时替换并重载。
+3. 以 root 运行 `a-nas-site`；装包时同样会做这一步。`anas-site.service` 首次接管时先把原 `/etc/caddy/Caddyfile` 备份为 `/etc/caddy/Caddyfile.before-a-nas`，再校验并应用 A-NAS 配置。备份、生成或替换失败时保留原配置，不触发 Caddy 重载。检查备份路径是否被目录或符号链接占用，确认目录可写且支持硬链接。已有的普通备份文件不会被覆盖，若旧版曾中断备份，请先人工核对内容。修复后重试 `a-nas-site`。以后开机仍会核对配置，只在校验通过且内容变化时替换并重载。
    - 预期：`a-nas-site` 正常结束，`head -n 1 /etc/caddy/Caddyfile` 输出 `# Managed by A-NAS.`。
    - 完成标准：`systemctl is-active caddy anas-api` 均为 `active`。
 

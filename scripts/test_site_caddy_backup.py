@@ -159,6 +159,39 @@ esac""",
         self.assertFalse(any(call.startswith(("systemctl ", "backup-")) for call in self.called()))
         self.assert_no_staging()
 
+    def test_directory_is_not_a_backup(self):
+        self.backup.mkdir()
+        ran = self.apply()
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        self.assertEqual(self.live.read_bytes(), ADMIN)
+        self.assertTrue(self.backup.is_dir())
+        self.assertEqual(self.called(), [])
+
+    def test_link_back_to_live_file_is_not_a_backup(self):
+        self.backup.symlink_to(self.live)
+        ran = self.apply()
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        self.assertEqual(self.live.read_bytes(), ADMIN)
+        self.assertTrue(self.backup.is_symlink())
+        self.assertEqual(self.called(), [])
+
+    def test_generation_failure_never_installs_a_stale_candidate(self):
+        (self.share / "Caddyfile").unlink()
+        (self.caddy / "Caddyfile.incoming").write_bytes(MANAGED)
+        ran = self.apply()
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        self.assertEqual(self.live.read_bytes(), ADMIN)
+        self.assertFalse(any(call.startswith(("caddy ", "systemctl ")) for call in self.called()))
+        self.assert_no_staging()
+
+    def test_failed_replacement_does_not_report_success(self):
+        self.stub("mv", "exit 1")
+        ran = self.apply()
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        self.assertEqual(self.live.read_bytes(), ADMIN)
+        self.assertFalse(any(call.startswith("systemctl ") for call in self.called()))
+        self.assert_no_staging()
+
     def test_rejected_new_config_does_not_replace_the_admin_file(self):
         ran = self.apply("validate")
         self.assertEqual(ran.returncode, 1, ran.stderr)
