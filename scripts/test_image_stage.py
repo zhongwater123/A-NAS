@@ -1,21 +1,17 @@
 """The VM update test only requests an update after staging succeeds.
 
-Extract the actual push function and its three call sites from the Bash harness.
-Guest commands and file transfer are stand-ins; never start QEMU or use SSH.
+Sourcing the harness defines its functions alone. Guest commands and file
+transfer are stand-ins; never start QEMU or use SSH.
 """
 
 import os
-import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-SOURCE = Path(__file__).with_name("image-test-vm.sh").read_text(encoding="utf-8")
-PUSH = re.search(r"^push\(\) \{\n.*?^\}", SOURCE, re.MULTILINE | re.DOTALL)[0]
-CALLS = {n: re.search(rf"^push {n}[^\n]*$", SOURCE, re.MULTILINE)[0] for n in (1002, 1003, 1004)}
+HARNESS = Path(__file__).with_name("image-test-vm.sh")
 STAND_INS = r"""
-set -uo pipefail
 T=$FIXTURE U=$FIXTURE/updates STAGING=/stage
 note() { printf '%s\n' "$*"; }
 g() {
@@ -83,7 +79,7 @@ class ImageStageTest(unittest.TestCase):
                 (fixture / "updates" / "product" / "payload file").unlink()
 
             return subprocess.run(
-                ["bash", "-c", f"{STAND_INS}\n{PUSH}\n{CALLS[sequence]}\nprintf 'request update\\n'\n"],
+                ["bash", "-c", f". \"$1\"\n{STAND_INS}\npush \"$2\"\nprintf 'request update\\n'\n", "test", HARNESS, str(sequence)],
                 env={**os.environ, "FIXTURE": str(fixture), "FAILURE": failure},
                 text=True, capture_output=True, check=False, timeout=5,
             )
@@ -94,13 +90,11 @@ class ImageStageTest(unittest.TestCase):
         self.assertNotIn("request update", result.stdout)
 
     def test_transfers_each_group_then_syncs_before_requesting_update(self):
-        for sequence in CALLS:
-            with self.subTest(sequence=sequence):
-                result = self.run_push(sequence)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("input updates/os/payload file", result.stdout)
-                self.assertIn("input updates/product/payload file", result.stdout)
-                self.assertEqual(result.stdout.splitlines()[-2:], ["guest sync", "request update"])
+        result = self.run_push()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("input updates/os/payload file", result.stdout)
+        self.assertIn("input updates/product/payload file", result.stdout)
+        self.assertEqual(result.stdout.splitlines()[-2:], ["guest sync", "request update"])
 
     def test_keeps_optional_signatures_even_without_matching_payloads(self):
         result = self.run_push(damage="optional signature only")
@@ -116,12 +110,10 @@ class ImageStageTest(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines()[-2:], ["guest sync", "request update"])
 
     def test_does_not_sync_or_request_update_after_three_failed_attempts(self):
-        for sequence in CALLS:
-            with self.subTest(sequence=sequence):
-                result = self.run_push(sequence, failure="scp")
-                self.assert_stop(result, f"FAIL push {sequence} product: transfer did not finish")
-                self.assertEqual(result.stdout.count("copy root@127.0.0.1:/stage/product/"), 3)
-                self.assertNotIn("guest sync", result.stdout)
+        result = self.run_push(1003, failure="scp")
+        self.assert_stop(result, "FAIL push 1003 product: transfer did not finish")
+        self.assertEqual(result.stdout.count("copy root@127.0.0.1:/stage/product/"), 3)
+        self.assertNotIn("guest sync", result.stdout)
 
     def test_missing_stage_inputs_do_not_become_an_update_test(self):
         for damage, reason in (

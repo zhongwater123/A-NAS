@@ -99,19 +99,14 @@ fi
         }
         setup = """. "$1"; trap 'echo preserved > "$CALLER_EXIT"' EXIT; """
         if dispatch:
-            source = IMAGE_TEST.read_text()
-            default = next(line for line in source.splitlines() if "set -- build vm" in line)
-            _, separator, loop = source.rpartition("\nfor step; do\n")
-            self.assertTrue(separator)
-            command = (
-                setup + 'WORK=$2; shift 2; step_build() { echo step-build; }; '
-                'step_vm() { echo step-vm; }; step_clean() { echo step-clean; }\n'
-                + default + separator + loop
-            )
+            source = IMAGE_TEST
+            env["IMAGE_TEST_DIR"] = str(self.work.parent)
+            command = setup + "step_build() { echo step-build; }; step_vm() { echo step-vm; }; run_steps"
         else:
+            source = SOURCE
             command = setup + 'image_builder_start "$2" && echo prospective-build'
         return subprocess.run(
-            ["bash", "-euo", "pipefail", "-c", command, "fixture", SOURCE, self.work],
+            ["bash", "-euo", "pipefail", "-c", command, "fixture", source, self.work],
             check=False,
             capture_output=True,
             text=True,

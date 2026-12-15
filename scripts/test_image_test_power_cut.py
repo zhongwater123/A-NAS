@@ -1,13 +1,14 @@
-"""Exercise the VM power-cut decision with Bash stand-ins, never QEMU or SSH."""
+"""Exercise the VM power-cut decision with Bash stand-ins, never QEMU or SSH.
+
+Sourcing the harness defines its functions alone.
+"""
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
 
-SOURCE = Path(__file__).with_name("image-test-vm.sh")
+HARNESS = Path(__file__).with_name("image-test-vm.sh")
 MOCKS = r"""
-set -uo pipefail
 export LC_ALL=C
 vm=9000
 failures=0
@@ -30,41 +31,13 @@ note() { printf '%s\n' "$*"; }
 kill() { printf 'kill %s\n' "$*"; return "$KILL"; }
 wait() { printf 'wait %s\n' "$*"; return "$WAIT"; }
 boot_until_up() { printf 'boot %s\n' "$*"; return "$BOOT"; }
-booted() { printf '1001'; }
+booted() { printf '%s\n' "$VERSION"; return "$READ_STATUS"; }
 """
-
-
-def phase(*, fallback=False):
-    source = SOURCE.read_text()
-    begin = source.index("ask install >/dev/null 2>&1 &\n")
-    finish = source.index('if [[ -n "$account" ]]; then', begin)
-    functions = [
-        re.search(rf"^{name}\(\).*?^\}}\n", source, re.MULTILINE | re.DOTALL).group()
-        for name in ("check", "power_cut")
-    ]
-    if fallback:
-        return "\n".join([MOCKS, *functions, "power_cut", 'note "next scenario"'])
-    return "\n".join([
-        MOCKS, *functions, source[begin:finish], 'note "next scenario"', "((failures == 0))",
-    ])
-
-
-def version_receipt():
-    source = SOURCE.read_text()
-    boot_check = source.index("if ! boot_until_up 3; then\n")
-    after_boot = source.index("\nfi\n", boot_check) + len("\nfi\n")
-    end = source.index('if [[ -n "$account" ]]; then', after_boot)
-    check = re.search(r"^check\(\).*?^\}\n", source, re.MULTILINE | re.DOTALL).group()
-    mocks = """\
-failures=0
-note() { printf '%s\\n' "$*"; }
-booted() { printf '%s\\n' "$VERSION"; return "$READ_STATUS"; }
-"""
-    return "\n".join([mocks, check, source[after_boot:end], "((failures == 0))"])
 
 
 class TestImagePowerCutOracle(unittest.TestCase):
-    def replay(self, *, hit=0, miss=1, writer="42", kill=0, wait=137, boot=0, fallback=False):
+    def replay(self, command="cut_base_write", *, hit=0, miss=1, writer="42", kill=0, wait=137,
+               boot=0, version="1001", read_status=0):
         with tempfile.TemporaryDirectory() as scratch:
             trace = Path(scratch) / "probe-count"
             trace.write_text("0\n")
@@ -72,9 +45,11 @@ class TestImagePowerCutOracle(unittest.TestCase):
                 "PATH": "/usr/bin:/bin", "TRACE": str(trace), "HIT": str(hit),
                 "MISS": str(miss), "WRITER": writer, "KILL": str(kill),
                 "WAIT": str(wait), "BOOT": str(boot),
+                "VERSION": version, "READ_STATUS": str(read_status),
             }
             result = subprocess.run(
-                ["/bin/bash", "--noprofile", "--norc", "-c", phase(fallback=fallback)],
+                ["/bin/bash", "--noprofile", "--norc", "-c",
+                 f'. "$1"\n{MOCKS}\n{command}\nnote "next scenario"\n((failures == 0))', "test", HARNESS],
                 env=env, cwd=scratch, timeout=15, capture_output=True, text=True,
                 check=False,
             )
@@ -145,17 +120,13 @@ class TestImagePowerCutOracle(unittest.TestCase):
             ("", 0, 1, "FAIL the device boots the prior base"),
         ):
             with self.subTest(version=version, read_status=read_status):
-                result = subprocess.run(
-                    ["/bin/bash", "--noprofile", "--norc", "-c", version_receipt()],
-                    env={"VERSION": version, "READ_STATUS": str(read_status)},
-                    timeout=5, capture_output=True, text=True, check=False,
-                )
-                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
-                self.assertEqual(len(result.stdout.splitlines()), 1)
-                self.assertIn(message, result.stdout)
-                self.assertEqual(result.stderr, "")
+                result, lines, _ = self.replay(hit=1, version=version, read_status=read_status)
+                self.assertEqual(result, status, lines)
+                verdicts = [line for line in lines if line.startswith(("PASS", "FAIL"))]
+                self.assertEqual(len(verdicts), 1)
+                self.assertIn(message, verdicts[0])
 
     def test_best_effort_fallback_retains_its_old_contract(self):
-        status, lines, count = self.replay(fallback=True, kill=1, wait=3)
+        status, lines, count = self.replay("power_cut", kill=1, wait=3)
         self.assertEqual((status, count), (0, 0))
         self.assertEqual(lines, ["kill -9 9000", "wait 9000", "next scenario"])

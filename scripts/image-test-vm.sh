@@ -12,9 +12,7 @@ U=$T/updates/x86-64
 VM=/var/tmp/a-nas-vm
 # The device's ANAS_UPDATE_STAGING, where a push leaves the update files.
 STAGING=/var/tmp/a-nas-push
-mkdir -p "$VM" /work/logs
 L=/work/logs
-: >"$L/results.log"
 failures=0
 note() { printf '%s %s\n' "$(date +%T)" "$*" | tee -a "$L/results.log"; }
 check() { # check NAME COMMAND...
@@ -101,7 +99,6 @@ extensions() { g 'ls -A /var/lib/extensions | tr "\n" " "'; }
 manifest() { g 'find /etc/a-nas/image-test /var/lib/a-nas/image-test -type f -print0 | sort -z | xargs -0 sha256sum'; }
 # content_merged: each kind of content the first image holds has its release
 # file in the merged /usr.
-kinds=$(find "$T/stage-1001" -mindepth 1 -maxdepth 1 -name 'content-*' | wc -l)
 content_merged() {
   ((kinds > 0)) &&
     (($(g 'ls /usr/lib/extension-release.d' | sed -n 's/^extension-release\.a-nas-content-\(.*\)_[0-9]*$/\1/p' | sort -u | wc -l) == kinds))
@@ -227,17 +224,18 @@ PY
 }
 # push STAGE: what a development machine's push after image STAGE leaves in
 # the device's staging directory: each directory's signed SHA256SUMS and its
-# files, with their times, as rsync keeps them.
+# files, with their times, as rsync keeps them. A push that fails ends the
+# test: an update asked for after it would fail for the test's own reasons.
 push() {
   local sequence=$1 stage=$T/stage-$1 path dir try listing os='' product=''
   local -a listed files
   if [[ ! -d "$stage/os" || ! -d "$stage/product" ]]; then
     note "FAIL push $sequence: missing os or product stage directory"
-    return 1
+    exit 1
   fi
   if [[ ! -f "$stage/files" ]] || ! listing=$(cat -- "$stage/files"); then
     note "FAIL push $sequence: cannot read the staged file list"
-    return 1
+    exit 1
   fi
   mapfile -t listed <<<"$listing"
   for path in "${listed[@]}"; do
@@ -248,11 +246,11 @@ push() {
   done
   if [[ -z "$os" || -z "$product" ]]; then
     note "FAIL push $sequence: os or product files missing from the stage list"
-    return 1
+    exit 1
   fi
   if ! g "rm -rf $STAGING && mkdir -p $STAGING"; then
     note "FAIL push $sequence: cannot prepare the guest staging directory"
-    return 1
+    exit 1
   fi
   for dir in "$stage"/*/; do
     dir=${dir%/}
@@ -271,13 +269,13 @@ push() {
       note "push $sequence $dir: try $try failed"
     done
     note "FAIL push $sequence $dir: transfer did not finish"
-    return 1
+    exit 1
   done
   # On the disk before anything else happens: the test cuts the power
   # moments later.
   if ! g sync; then
     note "FAIL push $sequence: guest sync did not finish"
-    return 1
+    exit 1
   fi
 }
 # ask KIND [BY]: a request as the Host Agent leaves it in the update
@@ -309,13 +307,67 @@ keep() {
     >"$L/update-$1.log" 2>&1
 }
 
+# cut_base_write: installs the base on offer, cuts the power once systemd-pull
+# writes it to its partition, and checks that the device still boots 1001.
+# Seeing that process says neither how much is written nor that it still writes
+# when QEMU stops, so nothing waits between the two. Only a writer seen, a QEMU
+# that SIGKILL ended and a device that answers again earn the check.
+cut_base_write() {
+  local writer='' status version
+  ask install >/dev/null 2>&1 &
+  for _ in $(seq 1 360); do
+    if writer=$(g "pgrep -f 'systemd-pull raw .*-[-]offset'"); then
+      if [[ ! "$writer" =~ ^[1-9][0-9]*$ ]]; then
+        note "FAIL power-cut case: ambiguous base offset writer observation"
+        exit 1
+      fi
+      break
+    else
+      status=$?
+      if ((status != 1)); then
+        note "FAIL power-cut case: base offset writer probe failed (status $status)"
+        exit 1
+      fi
+      writer=
+    fi
+    sleep 0.5
+  done
+  if [[ -z "$writer" ]]; then
+    note "FAIL power-cut case: did not observe the base offset writer"
+    exit 1
+  fi
+  if ! power_cut confirmed; then
+    note "FAIL power-cut case: VM termination was not confirmed"
+    exit 1
+  fi
+  note "cut after observing base offset writer PID $writer; byte progress not measured"
+  if ! boot_until_up 3; then
+    note "FAIL power-cut case: VM did not boot after the cut"
+    exit 1
+  fi
+  # A failed read may have printed a valid-looking version.
+  if version=$(booted); then
+    check "the device boots the prior base after a cut with the offset writer observed" test "$version" = 1001
+  else
+    note "FAIL power-cut case: could not read the booted base version"
+    failures=$((failures + 1))
+  fi
+}
+
 cleanup() {
   [[ -z "$vm" ]] || { kill -9 "$vm" 2>/dev/null; wait "$vm" 2>/dev/null; }
   cp "$L"/* "$T/logs/" 2>/dev/null
   [[ -z "${ANAS_OWNER:-}" ]] || chown -R "$ANAS_OWNER" "$T/logs"
   rm -rf -- "$VM"
 }
-mkdir -p "$T/logs"
+
+# Sourced by scripts/test_image_stage.py and scripts/test_image_test_power_cut.py,
+# this file only defines its functions.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
+mkdir -p "$VM" "$L" "$T/logs"
+: >"$L/results.log"
+kinds=$(find "$T/stage-1001" -mindepth 1 -maxdepth 1 -name 'content-*' | wc -l)
 trap cleanup EXIT
 
 # --- 1001: the disk a new device gets, on a disk larger than the image.
@@ -359,7 +411,7 @@ steps=$(probe_table)
 steps=${steps%%:*}
 
 # --- 1002: a new product, without a restart, then back to the one before.
-push 1002 || exit 1
+push 1002
 esp_before=$(esp) extensions_before=$(extensions)
 ask check
 keep 1002-check
@@ -394,51 +446,10 @@ g rm /etc/a-nas-image-test-factory/removed-by-the-device
 # A check that already fails does not hold the new base back: a-nas-kiosk
 # gets a shell, which a-nas-check reports; the install records the baseline.
 g "sed -i 's|^\(a-nas-kiosk:.*:\)/usr/sbin/nologin\$|\1/bin/sh|' /etc/passwd"
-push 1003 || exit 1
+push 1003
 ask check
 check "a new base is offered, with a restart" test "$(state phase)/$(state image.restart)" = "ready/true"
-ask install >/dev/null 2>&1 &
-# Look for the base offset writer before trying the cut. This process
-# observation is not proof of byte progress or that the write is still active
-# when QEMU stops; leave no deliberate delay between observation and cut.
-writer_pid=
-for _ in $(seq 1 360); do
-  if writer_pid=$(g "pgrep -f 'systemd-pull raw .*-[-]offset'"); then
-    if [[ ! "$writer_pid" =~ ^[1-9][0-9]*$ ]]; then
-      note "FAIL power-cut case: ambiguous base offset writer observation"
-      exit 1
-    fi
-    break
-  else
-    probe_status=$?
-    if ((probe_status != 1)); then
-      note "FAIL power-cut case: base offset writer probe failed (status $probe_status)"
-      exit 1
-    fi
-    writer_pid=
-  fi
-  sleep 0.5
-done
-if [[ -z "$writer_pid" ]]; then
-  note "FAIL power-cut case: did not observe the base offset writer"
-  exit 1
-fi
-if ! power_cut confirmed; then
-  note "FAIL power-cut case: VM termination was not confirmed"
-  exit 1
-fi
-note "cut after observing base offset writer PID $writer_pid; byte progress not measured"
-if ! boot_until_up 3; then
-  note "FAIL power-cut case: VM did not boot after the cut"
-  exit 1
-fi
-# A failed read may have printed a valid-looking version.
-if boot_version=$(booted); then
-  check "the device boots the prior base after a cut with the offset writer observed" test "$boot_version" = 1001
-else
-  note "FAIL power-cut case: could not read the booted base version"
-  failures=$((failures + 1))
-fi
+cut_base_write
 if [[ -n "$account" ]]; then
   check "an account that a package script made comes back at the next boot ($account)" \
     test "$(g "id -u $account")" = "$account_id"
@@ -489,7 +500,7 @@ check "the base before still starts the gateway with the key" key_works back-bas
 
 # --- 1004: a base whose check fails, installed as in the install window: the
 # device restarts at once, and systemd-boot goes back after three tries.
-push 1004 || exit 1
+push 1004
 ask check
 check "1004 is offered" test "$(state phase)/$(state candidate)" = "ready/$first+next3"
 ask install automatic
