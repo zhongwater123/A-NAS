@@ -7178,7 +7178,7 @@ export interface components {
             checkedAt?: string;
             /** Format: date-time */
             installedAt?: string;
-            /** @description The version an operation in progress installs, or that waits for a restart. */
+            /** @description The target of the requested operation or the version awaiting restart. During automatic rollback this identifies the failed version, not the version being restored. */
             target?: string;
             /** Format: date-time */
             startedAt?: string;

@@ -14056,7 +14056,7 @@ components:
           format: date-time
         target:
           type: string
-          description: The version an operation in progress installs, or that waits for a restart.
+          description: The target of the requested operation or the version awaiting restart. During automatic rollback this identifies the failed version, not the version being restored.
         startedAt:
           type: string
           format: date-time

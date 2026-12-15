@@ -59,10 +59,9 @@ func (s *Service) aptUnpackEstimate(ctx context.Context, packages []string, rein
 		keys = append(keys, aptMetadataKey(fields[1], fields[2], fields[3]))
 	}
 
-	// Batch the usual case to avoid reopening the apt indexes for each
-	// selected package. If any exact record is missing, ambiguous or bad,
-	// retry separately so a known shortage still wins over an unrelated
-	// metadata error, just as it does when only one package is needed.
+	// Keep unambiguous batch results and retry omitted keys individually.
+	// If the whole response is suspect, retry every key so a known
+	// shortage still takes priority over an unrelated metadata error.
 	var sizes map[string]installedSize
 	if len(keys) > 1 {
 		sizes, _ = s.aptInstalledSizes(ctx, keys)
@@ -142,7 +141,7 @@ func (s *Service) aptInstalledSizes(ctx context.Context, keys []string) (map[str
 	}
 	for _, key := range keys {
 		if _, ok := results[key]; !ok {
-			return nil, fmt.Errorf("apt did not return matching metadata for %s", key)
+			return results, fmt.Errorf("apt did not return matching metadata for %s", key)
 		}
 	}
 	return results, nil

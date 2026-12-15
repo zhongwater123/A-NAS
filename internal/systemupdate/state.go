@@ -213,7 +213,7 @@ type State struct {
 	// Saved before an apt package revert so a restarted updater can restore
 	// the old display if the attempt fails without changing a package.
 	RevertBefore *RevertDisplay `json:"revertBefore,omitempty"`
-	// RevertReplan is a known newer package release whose download plan was
+	// RevertReplan is a candidate saved with its revert record. Its plan was
 	// invalidated by a completed revert. It is not offered until re-planned.
 	RevertReplan string `json:"revertReplan,omitempty"`
 	// DpkgBefore sums what dpkg recorded of every package before the install
@@ -271,7 +271,7 @@ type Image struct {
 // operation that a power cut, reboot or kill stopped, or a restart since a
 // new base was written (bootID is the running boot's).
 func (s State) Unsettled(bootID string) bool {
-	if s.Phase.Busy() {
+	if s.Phase.Busy() || s.RevertReplan != "" {
 		return true
 	}
 	return s.Phase == PhaseRestartPending && s.Image != nil && bootID != "" && s.Image.BootID != bootID

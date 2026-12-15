@@ -10,10 +10,11 @@ import (
 
 func TestRevertCandidatePlanResumesAfterInterruption(t *testing.T) {
 	for _, tc := range []struct {
-		name, request      string
-		cutAgain, failPlan bool
+		name, request                  string
+		cutAgain, failPlan, cutCompare bool
 	}{
 		{name: "boot completes the local plan", request: RequestBoot},
+		{name: "cut during version comparison", request: RequestBoot, cutCompare: true},
 		{name: "timer completes it without reboot", request: RequestTick},
 		{name: "two process cuts still leave one revert", request: RequestBoot, cutAgain: true},
 		{name: "missing local package is a failed check", request: RequestBoot, failPlan: true},
@@ -34,7 +35,7 @@ func TestRevertCandidatePlanResumesAfterInterruption(t *testing.T) {
 				t.Fatal(err)
 			}
 			host.uris = "'https://example.invalid/a-nas_3_amd64.deb' a-nas_3_amd64.deb 100 SHA256:00\n"
-			cutRevertPlan(t, service, host, RequestRevert)
+			cutRevertPlan(t, service, host, RequestRevert, tc.cutCompare)
 			interrupted := load(t, service)
 			if interrupted.Current != "1" || interrupted.Phase.Busy() || interrupted.Reverting ||
 				len(interrupted.Records) != len(before.Records)+1 || interrupted.Records[0].Kind != RecordReverted ||
@@ -46,7 +47,7 @@ func TestRevertCandidatePlanResumesAfterInterruption(t *testing.T) {
 			restarted.Store = service.Store
 			restarted.Now = func() time.Time { return now.Add(time.Minute) }
 			if tc.cutAgain {
-				cutRevertPlan(t, restarted, host, tc.request)
+				cutRevertPlan(t, restarted, host, tc.request, false)
 			}
 			host.calls = nil
 			if tc.failPlan {
@@ -120,12 +121,30 @@ func TestPlanAfterRevertEndsTheSeriesOfFailedPlans(t *testing.T) {
 	}
 }
 
-func cutRevertPlan(t *testing.T, service *Service, host *fakeHost, request string) {
+func TestRevertComparisonFailureIsNotANegativeComparison(t *testing.T) {
+	host := newFakeHost()
+	service, _ := newService(t, host)
+	run(t, service, RequestCheck)
+	run(t, service, RequestInstall)
+	host.versions = append(host.versions, "3")
+	run(t, service, RequestCheck)
+	service.Commands = answering{Commands: host, answers: map[string]answer{"dpkg --compare-versions 3 gt 2": {"comparison unavailable", exitStatus(2)}}}
+	state := run(t, service, RequestRevert)
+	if state.Current != "1" || state.Phase != PhaseCheckFailed || state.Problem == nil || state.Problem.Code != ProblemCandidate || state.Records[0].Kind != RecordCheckFailed || state.Records[1].Kind != RecordReverted {
+		t.Fatalf("comparison failure erased: %+v", state)
+	}
+}
+
+func cutRevertPlan(t *testing.T, service *Service, host *fakeHost, request string, compare bool) {
 	t.Helper()
 	cut := errors.New("test stopped during read-only package planning")
-	host.onPlan = func() { panic(cut) }
+	if compare {
+		host.onCompare = func() { panic(cut) }
+	} else {
+		host.onPlan = func() { panic(cut) }
+	}
 	defer func() {
-		host.onPlan = nil
+		host.onPlan, host.onCompare = nil, nil
 		got := recover()
 		if err, ok := got.(error); !ok || !errors.Is(err, cut) {
 			t.Fatalf("expected to cut during apt planning; got %v", got)

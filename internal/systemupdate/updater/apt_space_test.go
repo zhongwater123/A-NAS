@@ -271,12 +271,13 @@ func TestAptCapacityFallsBackWithoutLosingKnownShortage(t *testing.T) {
 	const foreign = "model:i386=1"
 	const local = "Package: model\nVersion: 1\nArchitecture: amd64\nInstalled-Size: 8192\n"
 	for _, c := range []struct {
-		name  string
-		batch answer
+		name        string
+		batch       answer
+		retryNative bool
 	}{
-		{"one exact result silently omitted", answer{local, nil}},
-		{"duplicate result", answer{local + "\n" + local, nil}},
-		{"apt returned an error", answer{"E: no package found", errors.New("exit status 100")}},
+		{"one exact result silently omitted", answer{local, nil}, false},
+		{"duplicate result", answer{local + "\n" + local, nil}, true},
+		{"apt returned an error", answer{"E: no package found", errors.New("exit status 100")}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var queries []string
@@ -299,7 +300,12 @@ func TestAptCapacityFallsBackWithoutLosingKnownShortage(t *testing.T) {
 				state.Problem.Detail != strconv.Itoa(8192*1024) {
 				t.Fatalf("problem = %+v; want shortage from the known architecture", state.Problem)
 			}
-			if want := []string{sim, prefix + native + " " + foreign, prefix + native, prefix + foreign}; !slices.Equal(queries, want) {
+			want := []string{sim, prefix + native + " " + foreign}
+			if c.retryNative {
+				want = append(want, prefix+native)
+			}
+			want = append(want, prefix+foreign)
+			if !slices.Equal(queries, want) {
 				t.Fatalf("queries = %q; want failed batch followed by exact one-package reads %q", queries, want)
 			}
 		})
@@ -381,7 +387,7 @@ func TestAptSizeNoticeGoesWithTheCandidate(t *testing.T) {
 		if err := service.Store.Save(before); err != nil {
 			t.Fatal(err)
 		}
-		cutRevertPlan(t, service, host.fakeHost, RequestRevert)
+		cutRevertPlan(t, service, host.fakeHost, RequestRevert, false)
 		host.urisErr = errExit
 		state := run(t, service, RequestBoot)
 		if state.Phase != PhaseCheckFailed || state.Current != "1" || state.Candidate != "" || state.SpaceEstimateIncomplete {

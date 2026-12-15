@@ -50,6 +50,9 @@ func TestUntouchedRevertFailureKeepsAnAlreadyReadyCandidate(t *testing.T) {
 		t.Fatalf("refused revert must leave packages untouched and record failure: current=%q, installed=%q, record=%+v",
 			after.Current, host.installed["a-nas"], after.Records[0])
 	}
+	if after.Problem != nil || after.Records[0].Problem == nil {
+		t.Fatalf("revert failure belongs in history only: %+v", after)
+	}
 	if after.Phase != before.Phase || after.Candidate != before.Candidate || after.RevertBefore != nil {
 		t.Fatalf("revert refused before changing any package hid the already ready candidate: phase=%q, candidate=%q",
 			after.Phase, after.Candidate)

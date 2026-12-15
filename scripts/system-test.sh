@@ -163,7 +163,7 @@ if [[ "${1:-}" != --inside ]]; then
   # ones build-content-packages.sh named as built are checked.
   content_debs=()
   for name in $built; do content_debs+=("$repo/$content/$name"_1_*.deb); done
-  for deb in "$repo"/build/packages/*.deb "$work"/next/*.deb "$work"/keyring/*.deb "$work"/scorer/*.deb \
+  for deb in "$work"/packages/*.deb "$work"/next/*.deb "$work"/keyring/*.deb "$work"/scorer/*.deb \
     "${content_debs[@]}"; do
     size=$(dpkg-deb -f "$deb" Installed-Size)
     [[ "$size" =~ ^[1-9][0-9]*$ ]] || { echo "${deb##*/} has no usable Installed-Size" >&2; exit 2; }

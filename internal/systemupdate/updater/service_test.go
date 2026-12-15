@@ -38,6 +38,7 @@ type fakeHost struct {
 	uris          string
 	urisErr       error
 	onPlan        func()
+	onCompare     func()
 	content       []string // installed content packages
 	removed       []string
 	calls         []string
@@ -125,10 +126,13 @@ func (h *fakeHost) Run(_ context.Context, name string, args ...string) ([]byte, 
 		case "--audit":
 			return []byte(h.auditOutput), nil
 		case "--compare-versions":
+			if h.onCompare != nil {
+				h.onCompare()
+			}
 			if args[1] > args[3] {
 				return nil, nil
 			}
-			return nil, errors.New("exit status 1")
+			return nil, exitStatus(1)
 		}
 		return nil, nil
 	case "apt-get":

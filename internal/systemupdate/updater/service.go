@@ -83,7 +83,7 @@ func (s *Service) Run(ctx context.Context, request Request) error {
 	if request.By == "" {
 		request.By = ByAutomatic
 	}
-	if (state.Phase.Busy() || state.RevertReplan != "") && request.Kind != RequestBoot {
+	if state.Unsettled("") && request.Kind != RequestBoot {
 		err = s.boot(ctx, &state)
 		if err == nil {
 			s.refreshSpacePreviewIfChanged(ctx, &state, previousCurrent, previousCandidate)
@@ -281,7 +281,11 @@ func (s *Service) checkSource(ctx context.Context, state *State, request Request
 	}
 	newer := false
 	if candidate != "" && !slices.Contains(state.Rejected, candidate) {
-		newer = s.newer(ctx, candidate, current)
+		newer, err = s.newer(ctx, candidate, current)
+		if err != nil {
+			s.checkFailed(state, request.By, &Problem{Code: ProblemCandidate, Detail: err.Error()})
+			return
+		}
 	}
 	keepWarning := keepRollbackWarning(ctx, state, newer, s.checkInstalled)
 	if !newer || keepWarning {
@@ -496,9 +500,17 @@ func (s *Service) updatesHotspotRadio(ctx context.Context, version string) bool 
 }
 
 // newer reports whether a is a later Debian version than b.
-func (s *Service) newer(ctx context.Context, a, b string) bool {
+func (s *Service) newer(ctx context.Context, a, b string) (bool, error) {
 	_, err := s.Commands.Run(ctx, "dpkg", "--compare-versions", a, "gt", b)
-	return err == nil
+	if err == nil {
+		return true, nil
+	}
+	// Only exit 1 means the comparison was false.
+	var exit interface{ ExitCode() int }
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("compare package versions %s and %s: %w", a, b, err)
 }
 
 // releaseArguments are the release's packages at a version, as apt-get
@@ -883,14 +895,14 @@ func (s *Service) reverting(ctx context.Context, state *State) error {
 	}
 	state.Reject(state.From)
 	state.Record(Record{At: s.now(), Kind: RecordReverted, Version: state.Target, From: state.From, By: state.By})
-	candidate, from := state.Candidate, state.From
+	candidate := state.Candidate
 	state.Current, state.Previous, state.InstalledAt, state.Phase = state.Target, "", s.now(), PhaseUpToDate
 	state.RevertBefore = nil
 	state.Reverting, state.Target, state.From, state.By, state.DpkgBefore = false, "", "", "", ""
 	withdrawCandidate(state)
 	// Keep a newer release visible, but don't reuse the download plan from
 	// before reverting: apt may now need different packages.
-	if candidate != "" && !slices.Contains(state.Rejected, candidate) && s.newer(ctx, candidate, from) {
+	if candidate != "" && !slices.Contains(state.Rejected, candidate) {
 		// Commit the successful revert and the pending local plan together.
 		// A cut can repeat planning without replaying the completed revert.
 		state.RevertReplan = candidate
@@ -920,12 +932,7 @@ func (s *Service) finishFailedRevert(state *State, failure *Problem, untouched b
 	}
 	state.Record(Record{At: s.now(), Kind: RecordFailed, Version: state.Target, From: state.From, By: state.By, Problem: state.Problem})
 	if untouched && state.RevertBefore != nil {
-		state.Phase = state.RevertBefore.Phase
-		// Keep a previously shown problem. Otherwise the failed revert can
-		// still explain itself beside the unchanged status, as before.
-		if state.RevertBefore.Problem != nil {
-			state.Problem = state.RevertBefore.Problem
-		}
+		state.Phase, state.Problem = state.RevertBefore.Phase, state.RevertBefore.Problem
 	}
 	state.RevertBefore = nil
 	state.Reverting, state.Target, state.From, state.By, state.DpkgBefore = false, "", "", "", ""
@@ -935,6 +942,20 @@ func (s *Service) finishFailedRevert(state *State, failure *Problem, untouched b
 func (s *Service) replanAfterRevert(ctx context.Context, state *State) {
 	candidate := state.RevertReplan
 	state.RevertReplan = ""
+	// Run resumes planning before it accepts another request. The first
+	// record was saved with the candidate and names the version we left.
+	if len(state.Records) == 0 || state.Records[0].Kind != RecordReverted || state.Records[0].From == "" {
+		s.checkFailed(state, ByAutomatic, &Problem{Code: ProblemCandidate, Detail: "missing completed revert record"})
+		return
+	}
+	newer, err := s.newer(ctx, candidate, state.Records[0].From)
+	if err != nil {
+		s.checkFailed(state, ByAutomatic, &Problem{Code: ProblemCandidate, Detail: err.Error()})
+		return
+	}
+	if !newer {
+		return
+	}
 	if problem := s.offerCandidate(ctx, state, candidate); problem != nil {
 		s.checkFailed(state, ByAutomatic, problem)
 	}
