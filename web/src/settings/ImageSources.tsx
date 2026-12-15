@@ -197,20 +197,18 @@ function FileSource({ onPick }: { onPick: (entry: FileEntry) => void }) {
   }
   useEffect(() => {
     if (!spaceID) return;
-    let current = true;
-    void listEntries(spaceID, folder)
+    const request = new AbortController();
+    void listEntries(spaceID, folder, request.signal)
       .then((items) => {
-        if (current) setEntries(items);
+        if (!request.signal.aborted) setEntries(items);
       })
       .catch((caught) => {
-        if (current) {
+        if (!request.signal.aborted) {
           setEntries([]);
           setError(messageOf(caught));
         }
       });
-    return () => {
-      current = false;
-    };
+    return () => request.abort();
   }, [spaceID, folder]);
   const folders = (entries ?? []).filter((entry) => entry.kind === "directory" && !entry.name.startsWith("."));
   const images = (entries ?? []).filter((entry) => entry.kind === "file" && isPreviewableImage(entry.name));
