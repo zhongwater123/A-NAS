@@ -180,7 +180,7 @@ function Letters({ baby }: { baby: FamilyBaby }) {
           onChange={(event) => wall.edit(event.target.value)}
           aria-label="留言"
         />
-        <button type="submit" className={styles.fcPrimary} disabled={!wall.draft.trim() || wall.sending}>
+        <button type="submit" className={styles.fcPrimary} disabled={wall.denied || !wall.draft.trim() || wall.sending}>
           留言
         </button>
       </form>
@@ -195,7 +195,7 @@ function Letters({ baby }: { baby: FamilyBaby }) {
           </button>
         </div>
       )}
-      {wall.hasHistory && wall.messages.length === 0 && <p className={styles.fcNote}>还没有留言。</p>}
+      {wall.hasHistory && !wall.hasOlder && wall.messages.length === 0 && <p className={styles.fcNote}>还没有留言。</p>}
       <ul className={styles.fcLetters}>
         {wall.messages.map((message) => {
           const who = nameOf(message.authorId, message.authorName);

@@ -70,6 +70,49 @@ async function sendWall(user: ReturnType<typeof userEvent.setup>, text: string) 
 }
 
 describe("Family wall read and send recovery", () => {
+  it("reuses the request key after a lost reply only until the draft changes", async () => {
+    const keys: string[] = [];
+    server.use(
+      http.get("/api/v1/family/babies/{babyId}/wall", ({ response }) => response(200).json({ items: [] })),
+      http.post("/api/v1/family/babies/{babyId}/wall", async ({ request, response }) => {
+        keys.push((await request.json()).requestKey ?? "");
+        return keys.length < 3 ? HttpResponse.error() : response(201).json(sent);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    await openWall(user);
+    const submit = wall().getByRole("button", { name: "留言" });
+    await sendWall(user, sent.text);
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+    await waitFor(() => expect(keys).toHaveLength(2));
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.clear(wall().getByRole("textbox", { name: "留言" }));
+    await sendWall(user, sent.text);
+    await letters().findByText(sent.text);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it("does not report an empty wall after removing the only loaded letter with more pages", async () => {
+    server.use(
+      http.get("/api/v1/family/babies/{babyId}/wall", ({ response }) =>
+        response(200).json({ items: [earlier], next: "more" }),
+      ),
+      http.delete("/api/v1/family/comments/{commentId}", ({ response }) => response(204).empty()),
+    );
+    const user = userEvent.setup();
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    await openWall(user);
+    await user.click(await wall().findByRole("button", { name: "留言操作" }));
+    await user.click(screen.getByRole("menuitem", { name: "删除留言" }));
+    await waitFor(() => expect(wall().queryByText(earlier.text)).toBeNull());
+    expect(wall().getByRole("button", { name: "读取更早的留言" })).toBeEnabled();
+    expect(wall().queryByText("还没有留言。")).toBeNull();
+  });
+
   it("offers retry after a failed first read and reports empty only on a successful read", async () => {
     const checked = latch();
     const first = latch();
@@ -309,6 +352,8 @@ describe("Family wall read and send recovery", () => {
     await user.click(wall().getByRole("button", { name: "重试读取留言" }));
     expect(await wall().findByRole("alert")).toHaveTextContent("暂时无法读取留言");
     expect(wall().queryByText(earlier.text)).toBeNull();
+    await user.type(wall().getByRole("textbox", { name: "留言" }), sent.text);
+    expect(wall().getByRole("button", { name: "留言" })).toBeDisabled();
     expect(cursors).toEqual(["", "older", ""]);
   });
 

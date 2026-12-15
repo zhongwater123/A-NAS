@@ -54,7 +54,7 @@ export function TodoDialog({
   const [problem, setProblem] = useState("");
   // One key for every attempt from this dialog, so a retry adds it once.
   const key = useRef<string>(undefined);
-  const unconfirmed = useRef<{ fields: TodoFields; varied: boolean }>(undefined);
+  const unconfirmed = useRef(false);
   const [recovery, setRecovery] = useState<{ existing: Todo; editing: boolean }>();
   const needsEdit = recovery && !recovery.editing;
   const editingTodo = todo ?? (recovery?.editing ? recovery.existing : undefined);
@@ -85,10 +85,9 @@ export function TodoDialog({
       else {
         key.current ??= requestKey();
         const saved = await addTodo({ requestKey: key.current, ...fields });
-        const previous = unconfirmed.current;
-        if (previous && (previous.varied || !sameFields(previous.fields, fields)) && !sameFields(saved, fields)) {
-          // A repeated create returns the current row, not a confirmation of
-          // the changed submission. Use its version only after the user opts to edit.
+        if (unconfirmed.current && !sameFields(saved, fields)) {
+          // Another member may have edited the item even if this draft
+          // never changed. Show the current row before offering an edit.
           setRecovery({ existing: saved, editing: false });
           onRecovered(saved);
           setProblem("待办已存在，但未能确认这次填写的内容已保存。");
@@ -104,11 +103,7 @@ export function TodoDialog({
         if (!editingTodo && caught instanceof APIError && (caught.status === 0 || caught.status >= 500)) {
           // The server may have saved it and not got to say so: the connection
           // broke, or the web entry answered 502 as the service restarted.
-          // Keep the first unanswered submission and whether another one
-          // differed. The last unanswered body may not be the one that won.
-          const previous = unconfirmed.current;
-          if (!previous) unconfirmed.current = { fields, varied: false };
-          else if (!sameFields(previous.fields, fields)) previous.varied = true;
+          unconfirmed.current = true;
         }
         setProblem(errorText(caught, "todos"));
       }

@@ -23,6 +23,11 @@ import { FamilyContext } from "./context";
 import styles from "./family.module.css";
 import { useFamilyWindow } from "./queries";
 
+function canKeepFamily(error: unknown, overview: FamilyOverview | undefined, intent: Props["intent"]) {
+  if (error instanceof APIError && [401, 403, 404].includes(error.status)) return false;
+  return overview?.me.status === "member" && (!intent || overview.babies.some((baby) => baby.id === intent.babyId));
+}
+
 interface Props {
   userId: string;
   onShowPhoto: (assetId: string) => void;
@@ -37,7 +42,9 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   const { data, error, refetch } = useFamilyWindow(userId);
   const overview = data?.overview;
   const catalog = data?.catalog;
-  const failed = !data && error !== null;
+  // A failed refresh keeps the last data. Do not offer a stale join form
+  // or acknowledge a channel request that this copy cannot answer.
+  const failed = error !== null && !canKeepFamily(error, overview, intent);
   const [selected, setSelected] = useState<string>();
   const [adding, setAdding] = useState(false);
   const [codeDialog, setCodeDialog] = useState(false);
@@ -77,8 +84,12 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   useEffect(() => {
     if (!intent || failed) return;
     let current = true;
-    const read = async () => (await refetch({ cancelRefetch: false })).data?.overview.babies;
     const named = (babies: FamilyBaby[]) => babies.some((baby) => baby.id === intent.babyId);
+    const read = async () => {
+      const result = await refetch({ cancelRefetch: false });
+      if (result.error && !canKeepFamily(result.error, result.data?.overview, intent)) return;
+      return result.data?.overview.babies;
+    };
     void (async () => {
       let babies = await read();
       if (current && babies && !named(babies)) babies = await read();
@@ -157,6 +168,16 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
       <MotionConfig reducedMotion="user">
         <div className={`${styles.fcApp} ${styles.fcLayout}`} ref={root}>
           <nav className={styles.fcRail} aria-label="宝宝">
+            {error && (
+              <button
+                type="button"
+                className={styles.fcSecondary}
+                title={familyError(error)}
+                onClick={() => void refetch()}
+              >
+                重试读取
+              </button>
+            )}
             {overview.babies.map((item) => (
               <button
                 key={item.id}

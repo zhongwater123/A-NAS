@@ -108,6 +108,9 @@ export function useAcknowledgeReminders(account: string) {
   return useMutation(
     {
       mutationKey: keys.acknowledge(account),
+      // The local NAS may still be reachable. Never queue this acknowledgement
+      // for a later connection, when another account could be signed in.
+      networkMode: "always",
       mutationFn: (acknowledged: string[]) => acknowledgeTodoReminders(acknowledged),
       onSuccess: async (_result, acknowledged) => {
         // A read already on its way may have left before the confirmation.

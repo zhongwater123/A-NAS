@@ -149,6 +149,30 @@ describe("FamilyPanel", () => {
     },
   );
 
+  it("after joining, retries only the read if the updated family could not be loaded", async () => {
+    const outside = familyOverview({ me: { status: "none", guardian: false }, members: [], babies: [] });
+    const joined = familyOverview();
+    const writes = vi.fn();
+    server.use(...familyHandlers({ overview: outside }));
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    await screen.findByRole("heading", { name: "加入家庭中心" });
+    server.use(
+      http.post("/api/v1/family/join", ({ response }) => {
+        writes();
+        return response(200).json(joined.me);
+      }),
+      http.get("/api/v1/family", ({ response }) => response(200).json(joined)),
+    );
+    const after = holdNext("/api/v1/family");
+    await userEvent.click(screen.getByRole("radio", { name: "妈妈" }));
+    await userEvent.click(screen.getByRole("button", { name: "申请加入" }));
+    await waitFor(() => expect(after.reached).toHaveBeenCalledOnce());
+    after.reply(HttpResponse.error());
+    await userEvent.click(await screen.findByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("button", { name: "米米" })).toBeVisible();
+    expect(writes).toHaveBeenCalledOnce();
+  });
+
   it("keeps a successful join when a channel asked for before it was still being read", async () => {
     const outside = familyOverview({ me: { status: "none", guardian: false }, members: [], babies: [] });
     server.use(...familyHandlers({ overview: outside }));
@@ -263,6 +287,26 @@ describe("FamilyPanel", () => {
     await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(intent));
   });
 
+  it("does not acknowledge an unknown channel on a failed refresh", async () => {
+    const second = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
+    const props = { userId: "user:mom", onShowPhoto: vi.fn(), onIntentHandled: vi.fn() };
+    server.use(...familyHandlers());
+    const panel = render(<FamilyPanel {...props} />);
+    await screen.findByRole("complementary", { name: "小米粒的资料" });
+    const fresh = familyOverview({ babies: [familyBaby(), second] });
+    server.use(http.get("/api/v1/family", ({ response }) => response(200).json(fresh)));
+    const refresh = holdNext("/api/v1/family");
+    const intent = { babyId: second.id };
+    panel.rerender(<FamilyPanel {...props} intent={intent} />);
+    await waitFor(() => expect(refresh.reached).toHaveBeenCalledOnce());
+    refresh.reply(HttpResponse.error());
+    const retry = await screen.findByRole("button", { name: "重试" });
+    expect(props.onIntentHandled).not.toHaveBeenCalled();
+    await userEvent.click(retry);
+    expect(await screen.findByRole("complementary", { name: "二宝的资料" })).toBeVisible();
+    await waitFor(() => expect(props.onIntentHandled).toHaveBeenCalledExactlyOnceWith(intent));
+  });
+
   it("shows a channel it already knows when the family cannot be read again", async () => {
     const second = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
     server.use(...familyHandlers({ overview: familyOverview({ babies: [familyBaby(), second] }) }));
@@ -299,6 +343,7 @@ describe("FamilyPanel", () => {
     });
     expect(screen.getByRole("complementary", { name: "小米粒的资料" })).toBeVisible();
     expect(screen.queryByRole("heading", { name: "还没有宝宝" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "重试读取" })).toBeVisible();
   });
 
   it("does not finish a pending open after closing the window", async () => {

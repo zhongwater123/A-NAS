@@ -452,6 +452,15 @@ describe("to-do create receipts", () => {
     flow.expectSameCreate(2);
   });
 
+  it("checks an unchanged draft against a shared item edited after a lost response", async () => {
+    const flow = await openCreateWithLostReceipt();
+    flow.changeOnServer({ title: "家人改过的名称", version: 2 });
+    await flow.save();
+    expect(await flow.dialog.findByRole("alert")).toHaveTextContent("待办已存在");
+    expect(flow.dialog.getByText(/重试时查到的内容/)).toHaveTextContent("家人改过的名称");
+    expect(flow.patched).toEqual([]);
+  });
+
   it("checks a repeated edited submission even when its last unconfirmed body was identical", async () => {
     const flow = await openCreateWithLostReceipt({ lost: 2 });
     fireEvent.change(flow.amount, { target: { value: "30" } });

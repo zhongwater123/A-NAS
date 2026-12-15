@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
@@ -41,6 +42,22 @@ const car = reminder({
 const passport = reminder({ todoId: "passport", title: "换护照", category: "id_document", due: daysFromToday(3) });
 
 describe("TodoNotices", () => {
+  it("sends acknowledgements to the local NAS even when the browser is offline", async () => {
+    const served = todosHandlers({ reminders: [rent] });
+    server.use(...served.handlers);
+    const user = userEvent.setup();
+    const view = render(<TodoNotices userId="user:mom" shared={false} onOpen={vi.fn()} />);
+    const button = await screen.findByRole("button", { name: "知道了" });
+    try {
+      onlineManager.setOnline(false);
+      await user.click(button);
+      await waitFor(() => expect(served.sent.acknowledged).toEqual([[rent.key]]));
+      view.unmount();
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
   it("tells what is due and acknowledges only the reminders it shows", async () => {
     const served = todosHandlers({ reminders: [car, water, rent, passport] });
     server.use(...served.handlers);

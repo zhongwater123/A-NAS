@@ -1,5 +1,5 @@
 import { type InfiniteData, useInfiniteQuery, useMutation } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { addWallMessage, deleteComment, type FamilyComment, familyError, listWall, requestKey } from "./api";
@@ -11,7 +11,12 @@ type Page =
   | { kind: "denied"; error: string };
 type WallData = InfiniteData<Page, string>;
 type Receipt = { kind: "sent"; note: FamilyComment } | { kind: "deleted"; id: string };
-type Draft = { text: string };
+// Generate a key only when submitted. Retrying the same draft after a lost
+// response must replay the receipt, even if the first write succeeded.
+function newDraft(text: string) {
+  let key: string | undefined;
+  return { text, send: (babyId: string) => addWallMessage(babyId, text.trim(), (key ??= requestKey())) };
+}
 
 async function readPage(babyId: string, cursor: string, signal: AbortSignal): Promise<Page> {
   try {
@@ -35,8 +40,10 @@ function applyReceipt(data: WallData | undefined, receipt: Receipt, error: strin
     ...data,
     pages: data.pages.map((page, index) => {
       if (page.kind === "denied") return page;
+      const prepend = receipt.kind === "sent" && index === 0;
+      if (!prepend && !page.items.some((note) => note.id === id)) return page;
       const items = page.items.filter((note) => note.id !== id);
-      if (receipt.kind === "sent" && index === 0) items.unshift(receipt.note);
+      if (prepend) items.unshift(receipt.note);
       return { ...page, items, ...(page.kind === "receipt" && error ? { error } : {}) };
     }),
   };
@@ -44,7 +51,7 @@ function applyReceipt(data: WallData | undefined, receipt: Receipt, error: strin
 
 export function useWall(userId: string, babyId: string, onWriteError: (error: unknown) => void) {
   const [queries] = useState(familyQueryClient);
-  const [draft, setDraft] = useState<Draft>({ text: "" });
+  const [draft, setDraft] = useState(() => newDraft(""));
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -98,11 +105,11 @@ export function useWall(userId: string, babyId: string, onWriteError: (error: un
   const send = useMutation(
     {
       mutationKey: sendKey,
-      mutationFn: (submitted: Draft) => addWallMessage(babyId, submitted.text.trim(), requestKey()),
+      mutationFn: (submitted: typeof draft) => submitted.send(babyId),
       onSuccess: (note, submitted) => {
         if (!mounted.current) return;
         // The user may have already written another draft, even with the same text.
-        setDraft((current) => (current === submitted ? { text: "" } : current));
+        setDraft((current) => (current === submitted ? newDraft("") : current));
         return publish({ kind: "sent", note });
       },
       onError: writeFailed,
@@ -131,15 +138,20 @@ export function useWall(userId: string, babyId: string, onWriteError: (error: un
           : "");
   return {
     draft: draft.text,
-    edit: (text: string) => setDraft({ text }),
+    edit: (text: string) => setDraft(newDraft(text)),
+    denied: Boolean(denied),
     sending: send.isPending,
     send: () => {
       // sending shows a moment later, so a second press in that moment is
       // told from the mutation itself; it would send the message twice.
-      if (draft.text.trim() && !queries.isMutating({ mutationKey: sendKey, exact: true })) send.mutate(draft);
+      if (!denied && draft.text.trim() && !queries.isMutating({ mutationKey: sendKey, exact: true }))
+        send.mutate(draft);
     },
     remove: remove.mutate,
-    messages: denied ? [] : (wall.data?.pages.flatMap((page) => (page.kind === "denied" ? [] : page.items)) ?? []),
+    messages: useMemo(
+      () => (denied ? [] : (wall.data?.pages.flatMap((page) => (page.kind === "denied" ? [] : page.items)) ?? [])),
+      [denied, wall.data],
+    ),
     hasHistory: !denied && first?.kind === "history",
     reading,
     error,
