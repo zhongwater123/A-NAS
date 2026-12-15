@@ -75,7 +75,8 @@ class Instance:
 
     def say(self, text):
         if self.handed:
-            assert self.round == ("s1", self.handed[0]["roundId"]), "the client would refuse this submission"
+            if self.round != ("s1", self.handed[0]["roundId"]):
+                raise AssertionError("the client would refuse this submission")
             self.names = {key: self.handed[0][key] for key in ("jobId", "attemptToken")}
         elif self.names is None:
             self.names = {"jobId": text.split("任务编号 ")[1].split("，")[0], "attemptToken": text.split("token 是 ")[1].split("（")[0]}

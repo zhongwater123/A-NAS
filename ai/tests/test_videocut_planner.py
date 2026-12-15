@@ -316,7 +316,7 @@ class PlannerTests(unittest.TestCase):
             self.claim |= {"roundId": "round:" + letter * 26, "targetSeconds": target}
             planner.Planner().cycle(self.now)
             firsts.append(self.hermes.calls("prompt.submit")[0]["params"]["text"])
-        alike = os.path.commonprefix(firsts)
+        alike = "".join(a for a, *_ in itertools.takewhile(lambda each: len(set(each)) == 1, zip(*firsts, strict=False)))
         self.assertTrue(alike.endswith("这一轮的成片约 "), alike[-40:])
         self.assertIn("## 工具的回答", alike)
 
