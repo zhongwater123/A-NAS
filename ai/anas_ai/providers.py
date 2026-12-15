@@ -940,20 +940,27 @@ class ReadingRun:
                     sock.shutdown(socket.SHUT_RDWR)
 
 
-def ocr_manifest(path):
-    """Read one OCR model identity before the Worker advertises the reader."""
-    manifest = read_manifest(path)
+def ocr_model(model_path, manifest_path):
+    """Returns a model's manifest and files (model_parts) once the manifest gives all the reader takes from it.
+
+    The files are hashed only before the first reading: a manifest that lacks
+    something must say so now, before the Worker offers to read text.
+    """
+    manifest = read_manifest(manifest_path)
     name = manifest.get("name")
     if not isinstance(name, str) or not name.strip():
-        raise Unavailable(f"the manifest {path} gives no model name")
-    check_ocr_digest(path, manifest)
-    return manifest
-
-
-def check_ocr_digest(path, pin):
-    digest = pin.get("sha256")
-    if not isinstance(digest, str) or re.fullmatch("[0-9a-f]{64}", digest) is None:
-        raise Unavailable(f"the manifest {path} gives no valid sha256")
+        raise Unavailable(f"the manifest {manifest_path} gives no model name")
+    files = model_parts(model_path, manifest)
+    for path, pin in files:
+        size = pin.get("sizeBytes")
+        if type(size) is not int or size < 0:
+            raise Unavailable(f"the manifest {manifest_path} gives no valid sizeBytes for {path}")
+    # The manifest's own digest names the model, also when its parts have theirs.
+    for pin in (manifest, *(pin for _, pin in files)):
+        digest = pin.get("sha256")
+        if not isinstance(digest, str) or re.fullmatch("[0-9a-f]{64}", digest) is None:
+            raise Unavailable(f"the manifest {manifest_path} gives no valid sha256")
+    return manifest, files
 
 
 class LlamaReader:
@@ -969,7 +976,8 @@ class LlamaReader:
 
     def __init__(self, server, model_path, model_manifest, mmproj_path, mmproj_manifest, runtime_manifest,
                  threads=None, cache_dir=None):
-        model, mmproj = ocr_manifest(model_manifest), ocr_manifest(mmproj_manifest)
+        model, model_files = ocr_model(model_path, model_manifest)
+        mmproj, mmproj_files = ocr_model(mmproj_path, mmproj_manifest)
         try:
             with open(runtime_manifest, encoding="utf-8") as file:
                 runtime = json.load(file)
@@ -978,18 +986,9 @@ class LlamaReader:
         version = runtime.get("version") if isinstance(runtime, dict) else None
         if not isinstance(version, str) or not version.strip():
             raise Unavailable(f"the llama.cpp manifest {runtime_manifest} gives no version")
-
         self._server = list(server)
-        model_files = model_parts(model_path, model)
-        self._files = (*model_files, (mmproj_path, mmproj))
-        for manifest_path, files in ((model_manifest, model_files), (mmproj_manifest, ((mmproj_path, mmproj),))):
-            for path, pin in files:
-                size = pin.get("sizeBytes")
-                if type(size) is not int or size < 0:
-                    raise Unavailable(f"the manifest {manifest_path} gives no valid sizeBytes for {path}")
-                if pin is not model and pin is not mmproj:
-                    check_ocr_digest(manifest_path, pin)
-        self._model_file, self._mmproj_file = model_files[0][0], mmproj_path
+        self._files = (*model_files, *mmproj_files)
+        self._model_file, self._mmproj_file = model_files[0][0], mmproj_files[0][0]
         self._cache_dir = cache_dir
         self._verified = False
         self._process = None
