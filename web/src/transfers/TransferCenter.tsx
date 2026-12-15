@@ -387,7 +387,7 @@ function LeftBehind({ count, ids, onResult }: { count: number; ids: string[]; on
       </span>
       <div>
         <strong>{count} 个上传在上次中断</strong>
-        <span>浏览器不能自动读取原来的文件。重新选择相同的文件，上传会从中断处继续，已上传的部分不必重传。</span>
+        <span>请重新选择原来的文件。只有与中断记录一一对应的文件，才会从已有进度继续。</span>
       </div>
       <button
         type="button"
@@ -413,12 +413,12 @@ function LeftBehind({ count, ids, onResult }: { count: number; ids: string[]; on
           const files = Array.from(event.target.files ?? []);
           event.target.value = "";
           if (!files.length) return;
-          const { matched, unmatched } = transferStore.reattach(files);
-          onResult(
-            matched
-              ? `已继续 ${matched} 个上传${unmatched ? `，${unmatched} 个文件与中断的上传不一致` : ""}。`
-              : "选择的文件与中断的上传不一致：名称、大小和修改时间都需要相同。",
-          );
+          const { matched, ambiguous, unmatched } = transferStore.reattach(files);
+          const notes: string[] = [];
+          if (matched) notes.push(`已继续 ${matched} 个上传。`);
+          if (ambiguous) notes.push(`${ambiguous} 个文件无法与中断的上传一一对应，未继续，已有进度仍保留。`);
+          if (unmatched) notes.push(`${unmatched} 个文件与中断的上传不匹配，请检查名称、大小和修改时间。`);
+          onResult(notes.join(""));
         }}
       />
     </div>
