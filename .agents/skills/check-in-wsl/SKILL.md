@@ -11,7 +11,7 @@ description: 在 Windows 开发机的 WSL 中运行 A-NAS 的完整门禁（make
 
 - 开发机的 Go、Node、jq 与 ShellCheck 只在 WSL 中；开发机 B 由 `. ~/.anas-env` 加入 `PATH`。
 - 在 `/mnt/<盘符>` 上运行时 vitest worker 启动超时，复制到 WSL 的 ext4 目录后正常。复制时排除 `.git`、`web/node_modules` 与 `build`。
-- 副本没有 `.git`，所以运行 `make -k check-steps`。它就是 `make check` 的全部检查，`-k` 让一步失败后其余各步照常运行；`make check` 之后还要用 `git rev-parse` 写部署用的 `build/.validated-build`，只在部署前需要，见[测试与验证](../../../docs/development/testing.md)和[暂存注意事项](../../../docs/runbooks/provision-v1.0.1-experimental-storage.md#开发机暂存注意事项)。
+- 副本没有 `.git`，所以运行 `make -k check-steps`。它就是 `make check` 的全部检查，`-k` 让一步失败后其余各步照常运行。副本不会生成 `build/.validated-build`。部署前在有 Git 元数据的干净检出运行完整 `make check`。凭证生成条件见[测试与验证](../../../docs/development/testing.md)和[暂存注意事项](../../../docs/runbooks/provision-v1.0.1-experimental-storage.md#开发机暂存注意事项)。
 
 ## 一次只跑一个门禁
 
