@@ -1,7 +1,7 @@
 # 剪辑规划提示词的评测
 
 > 状态：调研 1–3 完成（2026-12-10 至 12-14）；结论已写进[规格](../specs/videocut-plan-prompt.md)  
-> 更新日期：2026-12-14  
+> 更新日期：2026-12-15  
 > 适用范围：`videocut-center` 的 `plan-v4.md`（Venus 规划）；调研 1、2 用 Claude Opus 5.5 与 Claude Code 命令行，调研 3 用演示机上真实的 Hermes（上游 `8fd9f706`，`ai/assistant-spike/run.sh` 固定的提交）与 deepseek-flash  
 > 关联：方案见[剪辑规划提示词](../specs/videocut-plan-prompt.md)（[#1161](https://github.com/zhongwater123/A-NAS/pull/1161)），进度见 [#1132](https://github.com/zhongwater123/A-NAS/issues/1132)；评测脚本与用法见[剪辑规划提示词评测](../development/ai-development.md#剪辑规划提示词评测)（[#1084](https://github.com/zhongwater123/A-NAS/pull/1084)、[#1140](https://github.com/zhongwater123/A-NAS/pull/1140)；经真实 Hermes 跑的驱动在分支 `feat/videocut-plan-eval-hermes`，还没合入）；原来的调研 issue [#1083](https://github.com/zhongwater123/A-NAS/issues/1083)、[#1133](https://github.com/zhongwater123/A-NAS/issues/1133)、[#1144](https://github.com/zhongwater123/A-NAS/issues/1144) 已关闭，正文以本文为准
 
@@ -26,9 +26,9 @@
 
 ## 对方案的影响
 
-- 改动 4 按“发起方取材料放进消息”做，规则全放第一条（结论 1、2）。
+- 改动 4 按“发起方取材料放进消息”做，规则全放第一条（结论 1、2）。**规则放哪条后来改了**：三次调研用的都是改写前的规则，2026-12-15 用改写后的规则重评，用户改定为每条消息只放当前这一步的规则，见[规格的已定事项](../specs/videocut-plan-prompt.md#已定事项)。
 - `design` 上限放宽到 300 字（结论 3，维护者 2026-12-12 定）；文字上限写进 Schema 暂不做，因为放宽后退回已经没有了（结论 3）。
-- 不为分步拆规则；三份模板合并的理由是少维护重复的文字，不是省上下文（结论 1、4）。
+- 不为分步拆规则（同上，后来改了）；三份模板合并的理由是少维护重复的文字，不是省上下文（结论 1、4）。
 - 上线前的评测以经 Hermes、用网关配置的模型跑的为准：Claude Code 命令行那条路没有 Hermes 的 2.2 万字系统提示词，开销也不代表产品（结论 2、4）。
 
 ## 调研 1：规范审查与第一次对照（2026-12-10）
