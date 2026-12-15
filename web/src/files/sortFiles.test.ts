@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { type FileOrder, type OrderableFile, sortFiles } from "./useFileOrder";
 
-const base: FileOrder = { sortBy: "name", direction: "ascending", pinned: [], manual: [] };
+const base: FileOrder = { sortBy: "name", direction: "ascending", pinned: new Set<string>([]), manual: [] };
 const file = (id: string, name: string, kind: OrderableFile["kind"] = "directory"): OrderableFile => ({
   id,
   name,
@@ -26,9 +26,9 @@ describe("large folder ordering", () => {
       ),
       shared,
     ];
-    const pins = ["a", "f", "10", "a"];
-    const indexedPins = [...pins, ...Array.from({ length: 32 }, (_, i) => "stale" + i)];
-    const includes = vi.spyOn(indexedPins, "includes");
+    const pins = new Set(["a", "f", "10", "a"]);
+    const indexedPins = new Set([...pins, ...Array.from({ length: 32 }, (_, i) => "stale" + i)]);
+    const iterate = vi.spyOn(indexedPins, Symbol.iterator);
     const manual = ["10", "f", "a", "stale", "a"];
     for (const sortBy of ["name", "modifiedAt", "type", "sizeBytes", "manual"] as const) {
       for (const direction of ["ascending", "descending"] as const) {
@@ -38,33 +38,33 @@ describe("large folder ordering", () => {
         actual.forEach((item, i) => expect(item).toBe(expected[i]));
       }
     }
-    expect(includes).not.toHaveBeenCalled();
+    expect(iterate).not.toHaveBeenCalled();
     expect(items[0]).toBe(shared);
     expect(items.at(-1)).toBe(shared);
   });
 
-  it("indexes stale pins only when enough of the listed rows are directories", () => {
+  it("never scans stale pins, regardless of the number of listed directories", () => {
     for (const count of [0, 1, 8, 16, 17, 32, 64, 65]) {
       const items = Array.from({ length: 80 }, (_, i) =>
         file("entry-" + i, "item " + (i + 1), i < count ? "directory" : "file"),
       );
-      const pinned = ["entry-0", ...Array.from({ length: 10_000 }, (_, i) => "stale-" + i)];
+      const pinned = new Set(["entry-0", ...Array.from({ length: 10_000 }, (_, i) => "stale-" + i)]);
       const iterate = vi.spyOn(pinned, Symbol.iterator);
-      const expected = sortFiles(items, { ...base, pinned: ["entry-0"] });
+      const expected = sortFiles(items, { ...base, pinned: new Set<string>(["entry-0"]) });
       const actual = sortFiles(items, { ...base, pinned });
       actual.forEach((item, i) => expect(item).toBe(expected[i]));
-      expect(iterate).toHaveBeenCalledTimes(count > 64 ? 1 : 0);
+      expect(iterate).not.toHaveBeenCalled();
     }
   });
 
-  it("stops reading stored pins once all listed directories are accounted for", () => {
+  it("looks up only directories even when every folder is pinned", () => {
     const directories = Array.from({ length: 65 }, (_, i) => file("entry-" + i, "item " + (i + 1)));
     const items = [...directories, file("file", "file", "file")];
-    const pinned = [...directories.map((item) => item.id), "stale", "file"];
-    const readStale = vi.fn(() => "stale");
-    Object.defineProperty(pinned, directories.length, { get: readStale });
+    const pinned = new Set([...directories.map((item) => item.id), "stale", "file"]);
+    const has = vi.spyOn(pinned, "has");
     expect(sortFiles(items, { ...base, pinned })).toEqual(items);
-    expect(readStale).not.toHaveBeenCalled();
+    expect(has).not.toHaveBeenCalledWith("file");
+    expect(has).not.toHaveBeenCalledWith("stale");
   });
 
   it("builds manual ranks only for the manual sort and preserves them across automatic sorts", () => {
@@ -81,7 +81,7 @@ describe("large folder ordering", () => {
 
   it("returns independent arrays for empty or one-row folders", () => {
     for (const items of [[], [file("a", "a")]]) {
-      const pins = Array.from({ length: 64 }, (_, i) => "pin-" + i);
+      const pins = new Set(Array.from({ length: 64 }, (_, i) => "pin-" + i));
       const manual = ["a", "missing"];
       const map = vi.spyOn(manual, "map");
       const result = sortFiles(items, { ...base, sortBy: "manual", pinned: pins, manual });

@@ -169,12 +169,13 @@ export function sortedBy(order: FileOrder, sort: FileSort, shown: FileBrowserIte
 
 // withPins pins the folders, or unpins them when all of them are pinned.
 export function withPins(order: FileOrder, folders: FileBrowserItem[]): FileOrder {
-  const ids = folders.map((item) => item.id);
-  const allPinned = folders.length > 0 && folders.every((item) => isPinned(item, order));
-  return {
-    ...order,
-    pinned: allPinned ? order.pinned.filter((id) => !ids.includes(id)) : [...new Set([...order.pinned, ...ids])],
-  };
+  const pinned = new Set(order.pinned);
+  const unpin = folders.every((item) => isPinned(item, order));
+  for (const item of folders) {
+    if (unpin) pinned.delete(item.id);
+    else pinned.add(item.id);
+  }
+  return { ...order, pinned };
 }
 
 export function messageOf(error: unknown): string {

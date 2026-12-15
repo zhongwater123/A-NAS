@@ -39,6 +39,19 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("file listing request lifetime", () => {
+  it("drops the old trail before falling back to another space", async () => {
+    const { result } = renderHook(() => useFileListing());
+    await waitFor(() => expect(result.current.spaceID).toBe("space:a"));
+    act(() => result.current.setTrail([{ id: "only-in-a", name: "A" }]));
+    vi.mocked(api.listSpaces).mockResolvedValue([result.current.spaces[1]]);
+    vi.mocked(api.listEntries).mockClear();
+    await act(async () => {
+      await result.current.loadSpaces();
+    });
+    expect(result.current.trail).toEqual([]);
+    expect(vi.mocked(api.listEntries).mock.calls.map(([space, parent]) => [space, parent])).toEqual([["space:b", ""]]);
+  });
+
   it.each(["folder", "space"])("ignores a late success after changing %s", async (destination) => {
     const old = pendingList();
     const current = pendingList();

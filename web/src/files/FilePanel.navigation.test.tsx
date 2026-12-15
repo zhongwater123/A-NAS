@@ -176,6 +176,19 @@ function RestoreWindows({ onHandled }: { onHandled: (location: TransferLocation)
 }
 
 describe("explicit file locations", () => {
+  it("dismisses a pending deletion on a new location request", async () => {
+    serve({ spaces: [space], entries: [file, directory] });
+    const user = userEvent.setup();
+    const view = renderFiles();
+    await user.click(await screen.findByRole("row", { name: /A.bin/ }));
+    await user.keyboard("{Delete}");
+    await screen.findByRole("alertdialog", { name: "移到回收站？" });
+    view.rerender(
+      fileWindow({ spaceId: space.id, spaceKind: space.kind, folders: [{ id: directory.id, name: directory.name }] }),
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
   it.each(["directory", "space"] as const)(
     "dismisses an old preview on a location request to a different %s",
     async (kind) => {
@@ -272,7 +285,7 @@ describe("explicit file locations", () => {
     expect(request).toHaveFocus();
   });
 
-  it("keeps the open preview during a same-folder location refresh even if that read fails", async () => {
+  it.each([true, false])("keeps the preview selection on a same-folder refresh (offline: %s)", async (offline) => {
     const image = entry("before.jpg", { id: "file:image", spaceId: space.id });
     const target: TransferLocation = { spaceId: space.id, spaceKind: space.kind, folders: [] };
     const handled = vi.fn();
@@ -286,6 +299,7 @@ describe("explicit file locations", () => {
         reads.push(query.get("parentId") ?? "");
         if (!fail) return response(200).json({ items: [image] });
         await blocked;
+        if (!offline) return response(200).json({ items: [image] });
         return response(423).json(apiError("volume_unavailable", "data volume is offline"));
       }),
     );
@@ -300,12 +314,13 @@ describe("explicit file locations", () => {
       expect(screen.getByRole("dialog", { name: "预览 before.jpg" })).toBe(preview);
       view.rerender(fileWindow(undefined, handled));
       await act(async () => release());
-      await screen.findByText("数据卷当前不可用，请检查存储状态后重试");
+      if (offline) await screen.findByText("数据卷当前不可用，请检查存储状态后重试");
       expect(screen.getByRole("dialog", { name: "预览 before.jpg" })).toBe(preview);
       expect(handled).toHaveBeenCalledExactlyOnceWith(target);
       expect(reads).toEqual(["", ""]);
 
       await user.keyboard("{Escape}");
+      expect(screen.getByRole("row", { name: /before.jpg/ })).toHaveAttribute("aria-selected", "true");
       expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
       expect(screen.getByRole("table", { name: "文件列表" }).parentElement).toHaveFocus();
     } finally {

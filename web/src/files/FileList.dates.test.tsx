@@ -39,7 +39,7 @@ const files = [
   entry("invalid.bin", { modifiedAt: "not a date" }),
   entry("missing.bin", { modifiedAt: "" }),
 ];
-const order: FileOrder = { sortBy: "name", direction: "ascending", pinned: [], manual: [] };
+const order: FileOrder = { sortBy: "name", direction: "ascending", pinned: new Set<string>([]), manual: [] };
 // These fixtures have a known space and may be waiting for its file listing.
 const settledSpace = { hasSpace: true, discoveringSpaces: false, readFailed: false };
 const noop = () => undefined;

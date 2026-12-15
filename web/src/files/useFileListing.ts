@@ -27,7 +27,6 @@ export function useFileListing() {
   // A completed operation invalidates the open listing, even if its caller
   // retained reload before navigating elsewhere. The effect owns the request.
   const [revision, setRevision] = useState(0);
-  const [lastSuccessfulListing, setLastSuccessfulListing] = useState<ListingRevision>();
   const reload = useCallback(() => setRevision((value) => value + 1), []);
   const refreshVolume = useCallback(
     () =>
@@ -44,7 +43,6 @@ export function useFileListing() {
       .then((items) => {
         if (request.signal.aborted) return;
         setSpaces(items);
-        setSpaceID((current) => (items.some((space) => space.id === current) ? current : (items[0]?.id ?? "")));
       })
       .catch((caught: unknown) => {
         if (!request.signal.aborted) setSpaceError(messageOf(caught));
@@ -63,28 +61,32 @@ export function useFileListing() {
     void refreshVolume();
     return () => spaceRequest.current?.abort();
   }, [readSpaces, refreshVolume]);
+  // Apply discovery to the latest location, including requests from other
+  // windows that arrived while the space list was in flight.
+  const [previousSpaces, setPreviousSpaces] = useState(spaces);
+  if (previousSpaces !== spaces) {
+    setPreviousSpaces(spaces);
+    if (!spaces.some((space) => space.id === spaceID)) {
+      setSpaceID(spaces[0]?.id ?? "");
+      setTrail([]);
+    }
+  }
   // Never show the previous folder's entries under the new breadcrumb.
   const [listedFor, setListedFor] = useState<ListingRevision>();
   if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID || listedFor.revision !== revision) {
     if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID) setFolderEntries([]);
-    // Returning to a folder can start a new read at the same revision.
-    setLastSuccessfulListing(undefined);
     setListedFor({ spaceID, parentID, revision });
     setLoading(Boolean(spaceID));
     setListingError("");
     setError("");
   }
   useEffect(() => {
-    const setEntries = (items: FileEntry[]) => {
-      setFolderEntries(items);
-      setLastSuccessfulListing({ spaceID, parentID, revision });
-    };
     if (!spaceID) return;
     const request = new AbortController();
     void listEntries(spaceID, parentID, request.signal)
       .then((items) => {
         if (!request.signal.aborted) {
-          setEntries(items);
+          setFolderEntries(items);
           setListingError("");
         }
       })
@@ -134,9 +136,6 @@ export function useFileListing() {
     reload,
     refreshVolume,
     // Existing rows can survive a failed reload. They are not a fresh listing.
-    listingFresh:
-      lastSuccessfulListing?.spaceID === spaceID &&
-      lastSuccessfulListing.parentID === parentID &&
-      lastSuccessfulListing.revision === revision,
+    listingFresh: Boolean(spaceID) && !loading && !listingError,
   };
 }

@@ -17,10 +17,19 @@ const spaceButton = (name: RegExp) =>
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const fileRow = (name: string) => screen.findByRole("row", { name: new RegExp(name) });
 
-function setup(mode: "复制" | "剪切", failure: "conflict" | "lost" | "first" = "conflict", extra: FileEntry[] = []) {
+function setup(
+  mode: "复制" | "剪切",
+  failure: "conflict" | "lost" | "first" | "unread" = "conflict",
+  extra: FileEntry[] = [],
+) {
   const user = userEvent.setup();
   const conflict = entry(failure === "first" ? "A.bin" : "B.bin", { id: "existing:conflict" });
-  const entries = [...sources, otherFolder, ...(failure === "lost" ? [] : [conflict]), ...extra];
+  const entries = [
+    ...sources,
+    otherFolder,
+    ...(failure === "lost" || failure === "unread" ? [] : [conflict]),
+    ...extra,
+  ];
   const writes: { source: string; target: string }[] = [];
   // A cross-space move consumes the original ID. A lost reply can follow a real write.
   function write(source: string, body: FileTransfer, move: boolean) {
@@ -37,7 +46,10 @@ function setup(mode: "复制" | "剪切", failure: "conflict" | "lost" | "first"
     const result = entry(body.name, { spaceId: body.spaceId, parentId: body.parentId, id: "placed:" + writes.length });
     entries.push(result);
     if (move) entries.splice(index, 1);
-    return failure === "lost" && source === sources[1].id ? "lost" : result;
+    if (failure === "unread" && source === sources[1].id) {
+      server.use(http.get("/api/v1/spaces/{spaceId}/entries", () => HttpResponse.error(), { once: true }));
+    }
+    return (failure === "lost" || failure === "unread") && source === sources[1].id ? "lost" : result;
   }
   server.use(
     ...filesHandlers({ spaces: [ownSpace, sharedSpace], entries }),
@@ -89,6 +101,17 @@ beforeEach(() => localStorage.clear());
 afterEach(() => transferStore.reset());
 
 describe("batch paste", () => {
+  it("requires a fresh listing before resuming a paste after a lost reply", async () => {
+    const { user, start, written } = setup("复制", "unread");
+    await start();
+    const retry = await screen.findByRole("button", { name: "重试读取目录" });
+    expect(button("继续剩余 2 项")).toBeDisabled();
+    await user.click(retry);
+    await fileRow("B.bin");
+    expect(button("继续剩余 2 项")).toBeEnabled();
+    expect(written()).toEqual([sources[0].id, sources[1].id]);
+  });
+
   it.each(["复制", "剪切"] as const)(
     "%s: refreshes acknowledged items and resumes only the unconfirmed suffix",
     async (mode) => {

@@ -153,12 +153,11 @@ export function FilePanel({
   const [stoppedRemoval, setStoppedRemoval] = useState<StoppedRemoval>();
   const removalHere =
     stoppedRemoval?.spaceID === spaceID && stoppedRemoval.parentID === parentID ? stoppedRemoval : undefined;
-  const removalReadReady = listingFresh && !loading;
   // Selections made while the affected listing was stale are not a fresh
   // choice, even if an item still appears after the read.
-  if (removalHere && removalHere.listingWasReady !== removalReadReady) {
-    setStoppedRemoval({ ...removalHere, listingWasReady: removalReadReady });
-    if (removalReadReady) {
+  if (removalHere && removalHere.listingWasReady !== listingFresh) {
+    setStoppedRemoval({ ...removalHere, listingWasReady: listingFresh });
+    if (listingFresh) {
       setSelectedItemID("");
       setSelectedItemIDs([]);
       setPendingDelete(undefined);
@@ -170,22 +169,32 @@ export function FilePanel({
   const panes = usePaneWidths(managerRef);
   const { order, save: saveOrder, storageError, scope: orderScope } = useFileOrder(userID, spaceID, parentID);
 
-  // A transfer's location opens here.
+  // A location change can also come from the space list when the current
+  // space disappears. Only a refresh in place can retain an open viewer.
+  const [previousScope, setPreviousScope] = useState(orderScope);
   const [intentBefore, setIntentBefore] = useState<TransferLocation>();
-  if (intentBefore !== intent) {
-    setIntentBefore(intent);
-    if (intent) {
-      // A viewer belongs to its folder, not to a later listing in this window.
-      if (intent.spaceId !== spaceID || (intent.folders.at(-1)?.id ?? "") !== parentID) setViewingID("");
-      setSpaceID(intent.spaceId);
-      setTrail(intent.folders.map((folder) => ({ id: folder.id, name: folder.name })));
-      // Another window may have changed the contents of the open directory.
-      reload();
-      setQuery("");
+  const moved = previousScope !== orderScope;
+  const requested = intent && intentBefore !== intent;
+  if (moved) {
+    setPreviousScope(orderScope);
+    setViewingID("");
+    setRenaming(undefined);
+    setCreatingDirectory(false);
+  }
+  if (intentBefore !== intent) setIntentBefore(intent);
+  if (requested) {
+    setSpaceID(intent.spaceId);
+    setTrail(intent.folders.map((folder) => ({ id: folder.id, name: folder.name })));
+    reload();
+  }
+  if (moved || requested) {
+    setQuery("");
+    if (moved || !viewingID) {
       setSelectedItemID("");
       setSelectedItemIDs([]);
-      setContextMenu(undefined);
     }
+    setPendingDelete(undefined);
+    setContextMenu(undefined);
   }
   const intentHandled = useEffectEvent(onIntentHandled);
   useEffect(() => {
@@ -291,12 +300,13 @@ export function FilePanel({
   });
   // At a stopped destination, only the explicit continuation may send writes.
   const can = stoppedHere ? { ...available, paste: false } : available;
-  const canRemove = can.mutate && (!removalHere || removalReadReady);
+  const canRemove = can.mutate && (!removalHere || listingFresh);
   const canCreate = Boolean(spaceID) && !viewing && !activity;
   const canReorder = order.sortBy === "manual" && !normalizedQuery && !loading && !activity;
-  const reorderPeers = selectedItem
-    ? orderedItems.filter((item) => isPinned(item, order) === isPinned(selectedItem, order))
-    : [];
+  const reorderPeers =
+    canReorder && selectedItem
+      ? orderedItems.filter((item) => isPinned(item, order) === isPinned(selectedItem, order))
+      : [];
   const selectedPosition = reorderPeers.findIndex((item) => item.id === selectedID);
   const canMove = (delta: number) =>
     canReorder &&
@@ -351,11 +361,6 @@ export function FilePanel({
   };
   const openDirectory = (entry: FileEntry) => {
     setTrail((value) => [...value, { id: entry.id, name: entry.name }]);
-    setQuery("");
-    setSelectedItemID("");
-    setSelectedItemIDs([]);
-    setCreatingDirectory(false);
-    setContextMenu(undefined);
   };
   const refreshAll = () => {
     if (!spaceID) void loadSpaces();
@@ -517,7 +522,7 @@ export function FilePanel({
     },
   };
   const pasteEntry = async (continuation?: StoppedPaste) => {
-    if (!clipboard || !available.paste || continuation !== stoppedHere || (continuation && loading)) return;
+    if (!clipboard || !available.paste || continuation !== stoppedHere || (continuation && !listingFresh)) return;
     const { entries, mode } = clipboard;
     const updateThisClipboard = (next: PasteClipboard | undefined) =>
       setClipboard((current) => (current === clipboard ? next : current));
@@ -774,7 +779,7 @@ export function FilePanel({
               已确认完成 {stoppedHere.confirmed} 项。粘贴停在“{stoppedHere.name}”：{stoppedHere.reason}
               。请先核对目标目录。
             </span>
-            <button disabled={!available.paste || loading} onClick={() => void pasteEntry(stoppedHere)}>
+            <button disabled={!available.paste || !listingFresh} onClick={() => void pasteEntry(stoppedHere)}>
               继续剩余 {stoppedHere.remaining} 项
             </button>
           </div>
@@ -789,7 +794,7 @@ export function FilePanel({
                 : "尚未确认任何项目移到回收站。"}
               “{removalHere.name}”的结果未确认：<span>{removalHere.reason}</span>。
               {removalHere.unsent > 0 && `另有 ${removalHere.unsent} 项尚未发送。`}
-              {removalReadReady
+              {listingFresh
                 ? "请核对当前列表，再重新选择要移到回收站的项目。"
                 : loading
                   ? "正在刷新文件列表。"

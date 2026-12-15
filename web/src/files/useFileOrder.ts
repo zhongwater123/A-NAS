@@ -6,7 +6,7 @@ export type FileSort = "name" | "modifiedAt" | "type" | "sizeBytes" | "manual";
 export type FileOrder = {
   sortBy: FileSort;
   direction: "ascending" | "descending";
-  pinned: string[];
+  pinned: ReadonlySet<string>;
   manual: string[];
 };
 export type OrderableFile = {
@@ -17,7 +17,7 @@ export type OrderableFile = {
   type: string;
   sizeBytes: number;
 };
-const defaults: FileOrder = { sortBy: "name", direction: "ascending", pinned: [], manual: [] };
+const defaults: FileOrder = { sortBy: "name", direction: "ascending", pinned: new Set(), manual: [] };
 
 export function fileOrderKey(userID: string, spaceID: string, parentID: string) {
   return `a-nas.file-order.v1:${JSON.stringify([userID, spaceID, parentID])}`;
@@ -45,7 +45,7 @@ function parseOrder(raw: string | null): FileOrder {
     return {
       sortBy: value.sortBy,
       direction: value.direction,
-      pinned: [...new Set<string>(value.pinned)],
+      pinned: new Set<string>(value.pinned),
       manual: [...new Set<string>(value.manual)],
     };
   } catch {
@@ -67,7 +67,7 @@ export function useFileOrder(userID: string, spaceID: string, parentID: string) 
   const save = (next: FileOrder) => {
     setCache((current) => ({ ...current, [key]: next }));
     try {
-      localStorage.setItem(key, JSON.stringify(next));
+      localStorage.setItem(key, JSON.stringify({ ...next, pinned: [...next.pinned] }));
       setStorageError("");
     } catch {
       setStorageError("浏览器无法保存排序偏好；本次打开期间仍然有效。");
@@ -77,36 +77,15 @@ export function useFileOrder(userID: string, spaceID: string, parentID: string) 
 }
 
 export function isPinned(item: OrderableFile, order: FileOrder) {
-  return item.kind === "directory" && order.pinned.includes(item.id);
+  return item.kind === "directory" && order.pinned.has(item.id);
 }
 
 export function sortFiles<T extends OrderableFile>(items: T[], order: FileOrder): T[] {
   if (items.length < 2) return [...items];
   const ranks = order.sortBy === "manual" ? new Map(order.manual.map((id, index) => [id, index])) : undefined;
-  // Only directories use pins. Avoid indexing stale pins for file-heavy
-  // listings; stop counting once there are enough directories to index.
-  const linearPinLimit = 16;
-  const linearDirectoryLimit = 64;
-  let directories = 0;
-  const indexPins =
-    order.pinned.length > linearPinLimit &&
-    items.length > linearDirectoryLimit &&
-    items.some((item) => item.kind === "directory" && ++directories > linearDirectoryLimit);
-  const pins = indexPins ? new Set<string>() : undefined;
-  if (pins) {
-    // Persisted pins can outlive thousands of deleted or moved directories.
-    // Index only the IDs in this sort, and stop if they are all matched.
-    const remaining = new Set<string>();
-    for (const item of items) if (item.kind === "directory") remaining.add(item.id);
-    for (const id of order.pinned) {
-      if (remaining.delete(id)) pins.add(id);
-      if (remaining.size === 0) break;
-    }
-  }
-  const pinned = (item: T) => item.kind === "directory" && (pins ? pins.has(item.id) : order.pinned.includes(item.id));
   const nameCompare = (a: T, b: T) => compareNames(a.name, b.name) || a.id.localeCompare(b.id);
   return [...items].sort((a, b) => {
-    const pin = order.pinned.length ? Number(pinned(b)) - Number(pinned(a)) : 0;
+    const pin = order.pinned.size ? Number(isPinned(b, order)) - Number(isPinned(a, order)) : 0;
     if (pin) return pin;
     if (ranks) {
       return (
