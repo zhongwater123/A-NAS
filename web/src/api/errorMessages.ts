@@ -78,6 +78,7 @@ const domains = {
     expired: "超过一天没有继续，已自动清除",
     not_started: "浏览器没有开始下载，可能被拦截",
     canceled: "已在其他设备上取消",
+    archive_changed: "打包时文件发生变化，请等写入结束后重新下载",
     interrupted: "连接中断",
     transfer_state: "传输状态已变化",
     internal_error: "NAS 处理失败",

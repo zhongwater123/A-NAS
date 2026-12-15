@@ -678,6 +678,7 @@ var failures = []struct {
 	{"transfer_state", "the transfer state does not allow this", []error{ErrState, files.ErrUploadOffset, files.ErrUploadIncomplete}},
 	{"canceled", "the transfer was canceled", []error{ErrCanceled}},
 	{"upload_receipt_pending", "the upload receipt is not yet available", []error{ErrUploadReceiptPending}},
+	{"archive_changed", errArchiveChanged.Error(), []error{errArchiveChanged}},
 	{"interrupted", "the connection dropped during the transfer", []error{ErrInterrupted}},
 }
 

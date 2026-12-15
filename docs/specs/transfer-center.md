@@ -102,8 +102,8 @@
 ### 下载文件、文件夹或多个项目
 
 - When：双击文件、右键“下载”，或对文件夹、多个选中项目选择“打包下载”。
-- Then：单个文件按原样下载；文件夹或多个项目打包为一个 ZIP（文件夹名.zip，或“第一项 等 N 项.zip”），文件按原样存储不压缩。传输中心显示 NAS 已发送的大小、速度和完成状态。打包时无法打开或在写入成员头前无法读取文件信息的文件被跳过，并在压缩包内的“未能读取的文件.txt”中列出，记录写明本次打包跳过的数量，重新下载后以新的结果为准。开始读取后检测到文件发生变化时，NAS 中断本次下载，传输记录显示失败；持续写入中的日志、录像等文件可能反复触发中断，请等待写入结束后重新下载，或去掉这些文件再打包。
-- 连接断开的下载记为“连接中断”并进入传输记录；单个文件可由浏览器续传，或在传输记录中“重新下载”，两者都会让这条记录重新开始并显示进度。按修改时间续传以打开的文件为准，发现索引和文件的修改时间在同一秒内不同也从头下载。压缩包只能重新下载。取消下载会断开连接，浏览器把下载标为失败。浏览器在 15 分钟内没有开始的下载（例如被拦截）记为“浏览器没有开始下载”。
+- Then：单个文件按原样下载；文件夹或多个项目打包为一个 ZIP（文件夹名.zip，或“第一项 等 N 项.zip”），文件按原样存储不压缩。传输中心显示 NAS 已发送的大小、速度和完成状态。打包时无法打开或在写入成员头前无法读取文件信息的文件被跳过，并在压缩包内的“未能读取的文件.txt”中列出，记录写明本次打包跳过的数量，重新下载后以新的结果为准。写入 ZIP 成员时检测到源文件发生变化，NAS 中断本次打包，传输记录说明文件发生变化；持续写入中的日志、录像等文件可能反复触发中断，请等待写入结束后重新下载，或去掉这些文件再打包。
+- 连接断开的下载记为“连接中断”并进入传输记录；单个文件可由浏览器续传，或在传输记录中“重新下载”，两者都会让这条记录重新开始并显示进度。单文件下载只在开始发送时核验打开的文件，无法识别发送途中的所有原地改写。按修改时间续传以打开的文件为准，发现索引和文件的修改时间在同一秒内不同也从头下载。压缩包只能重新下载。取消下载会断开连接，浏览器把下载标为失败。浏览器在 15 分钟内没有开始的下载（例如被拦截）记为“浏览器没有开始下载”。
 
 ### 从任何浏览器管理
 
@@ -146,4 +146,5 @@
 - 架构：[存储与文件架构](../architecture/storage-and-files.md#上传与下载)
 - ADR：[0019：上传经 tus 分片到达，写入文件代理以用户身份创建的临时文件](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)、[0008：统一身份与文件 ACL](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)
 - 代码：[上传会话](../../internal/files/upload.go)、[下载清单](../../internal/files/download.go)、[传输服务](../../internal/transfers/transfers.go)、[tus 数据存储](../../internal/transfersapi/uploads.go)、[传输 API](../../internal/transfersapi/handler.go)、[接口契约](../../api/openapi.yaml)、[传输队列](../../web/src/transfers/store.ts)、[传输中心窗口](../../web/src/transfers/TransferCenter.tsx)、[桌面提示](../../web/src/transfers/TransferNotices.tsx)
-- 测试：见“验收证据”
+- 续传与下载测试：[选择文件时的任务变化](../../web/src/transfers/TransferCenter.reattach.test.tsx)、[单文件续传](../../internal/transfers/download_if_range_test.go)、[打包一致性](../../internal/transfers/download_archive_consistency_test.go)、[重新打包](../../internal/transfers/download_archive_retry_test.go)。
+- 回执与轮询测试：[终态持久化](../../internal/transfers/upload_terminal_test.go)、[读取失败](../../internal/transfers/upload_receipt_http_test.go)、[列表查询](../../internal/transfers/store_list_test.go)、[取消与清除历史](../../web/src/transfers/TransferCenter.cancel.test.tsx)、[浏览器客户端重试](../../web/src/transfers/replay.test.ts)。其余测试见“验收证据”。
