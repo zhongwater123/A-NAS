@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -204,6 +204,31 @@ describe("Family wall read and send recovery", () => {
       }
     },
   );
+
+  it("sends a message once when the button is pressed twice in a row", async () => {
+    const answer = latch();
+    let writes = 0;
+    server.use(
+      http.get("/api/v1/family/babies/{babyId}/wall", ({ response }) => response(200).json({ items: [] })),
+      http.post("/api/v1/family/babies/{babyId}/wall", async ({ response }) => {
+        writes += 1;
+        await answer.promise;
+        return response(201).json(sent);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    await openWall(user);
+    await user.type(wall().getByRole("textbox", { name: "留言" }), sent.text);
+    const button = wall().getByRole("button", { name: "留言" });
+    // Both presses arrive before the button is drawn as disabled.
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toBeDisabled());
+    answer.release();
+    expect(await letters().findByText(sent.text)).toBeTruthy();
+    expect(writes).toBe(1);
+  });
 
   it("does not resurrect a removed letter from a pending first page", async () => {
     const leaveFirst = latch();

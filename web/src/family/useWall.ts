@@ -134,6 +134,8 @@ export function useWall(userId: string, babyId: string, onWriteError: (error: un
     edit: (text: string) => setDraft({ text }),
     sending: send.isPending,
     send: () => {
+      // sending shows a moment later, so a second press in that moment is
+      // told from the mutation itself; it would send the message twice.
       if (draft.text.trim() && !queries.isMutating({ mutationKey: sendKey, exact: true })) send.mutate(draft);
     },
     remove: remove.mutate,
