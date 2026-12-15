@@ -178,6 +178,10 @@ case "${1:-} $#" in
     # still belong to the original, not the restored database.
     [[ ! -e $stage/workspace.db && ! -L $stage/workspace.db ]] ||
       die "switch did not finish; keep the service stopped and preserve $root and $stage"
+    # The first rollback took original's files away, so say what happened
+    # rather than that there never were any.
+    [[ ! -e $stage/restored ]] ||
+      die "$stage/restored exists: a rollback already ran here; nothing was moved now"
     [[ -f $stage/original/workspace.db ]] ||
       die "$stage/original holds no original workspace.db to roll back to; the database in place was not changed"
     swap "$stage/restored" "$stage/original"

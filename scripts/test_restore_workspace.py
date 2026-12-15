@@ -206,7 +206,10 @@ class RestoreWorkspaceTest(unittest.TestCase):
         self.assertFalse((self.root / "workspace.db-shm").exists())
         self.assertEqual((stage / "restored" / "workspace.db").read_bytes(), self.backup)
         self.assertEqual((stage / "restored" / "workspace.db-shm").read_bytes(), b"restored shm")
-        self.assertEqual(self.run_script("rollback", str(stage)).returncode, 1)
+        again = self.run_script("rollback", str(stage))
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("a rollback already ran here", again.stderr)
+        self.assertEqual(self.live.read_bytes(), b"running database")
 
     def test_rollback_refuses_when_a_switch_stopped_before_publishing(self):
         source = self.scratch / "wal-source.db"
