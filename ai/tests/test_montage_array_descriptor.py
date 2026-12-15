@@ -1,7 +1,6 @@
 """The montage compute Worker consumes its existing sealed array descriptors."""
 
 import errno
-import fcntl
 import json
 import os
 import socket
@@ -11,14 +10,19 @@ from unittest.mock import patch
 
 from tests.test_montage_worker import RUNTIME
 
-if RUNTIME:
+# Sealed memfds are Linux's, as the Worker is.
+RUNS = RUNTIME and hasattr(os, "memfd_create")
+
+if RUNS:
+    import fcntl
+
     import numpy as np
 
     from anas_ai import protocol
     from anas_montage import worker
 
 
-@unittest.skipUnless(RUNTIME, "NumPy and Pillow are in the AI runtime")
+@unittest.skipUnless(RUNS, "NumPy and Pillow are in the AI runtime, sealed memfds on Linux")
 class ArrayDescriptorTest(unittest.TestCase):
     def descriptor(self, array):
         fd = os.memfd_create("array-test", os.MFD_ALLOW_SEALING)
