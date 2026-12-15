@@ -355,17 +355,15 @@ func (s *Service) PlanVolume(ctx context.Context, actor accounts.User, diskIDs [
 	if latest, stillExists := s.currentVolumeLocked(); stillExists != exists || latest.FilesystemUUID != current.FilesystemUUID {
 		return ExecutionPlan{}, ErrPlanState
 	}
-	for id, pending := range s.plans {
+	for _, pending := range s.plans {
 		if pending.State == PlanStatePlanned || pending.State == PlanStateConfirmed {
 			pending.State = PlanStateCancelled
-			s.plans[id] = pending
-			if err := s.savePlanLocked(context.Background(), pending, actor.ID); err != nil {
+			if err := s.commitPlanLocked(context.Background(), pending, actor.ID); err != nil {
 				return ExecutionPlan{}, err
 			}
 		}
 	}
-	s.plans[plan.ID] = plan
-	if err := s.savePlanLocked(context.Background(), plan, actor.ID); err != nil {
+	if err := s.commitPlanLocked(context.Background(), plan, actor.ID); err != nil {
 		return ExecutionPlan{}, err
 	}
 	return clonePlan(plan), nil
@@ -523,8 +521,7 @@ func (s *Service) ConfirmPlan(ctx context.Context, actor accounts.User, planID, 
 		return clonePlan(plan), ErrConfirmation
 	}
 	plan.State = PlanStateConfirmed
-	s.plans[planID] = plan
-	if err := s.savePlanLocked(ctx, plan, actor.ID); err != nil {
+	if err := s.commitPlanLocked(ctx, plan, actor.ID); err != nil {
 		return ExecutionPlan{}, err
 	}
 	return clonePlan(plan), nil
@@ -568,18 +565,19 @@ func (s *Service) ExecutePlan(ctx context.Context, actor accounts.User, planID s
 		return clonePlan(plan), ErrPlanState
 	}
 	current, exists := s.currentVolumeLocked()
-	if retry && exists != (plan.Kind == PlanKindAddDisks) {
+	needsVolume := plan.Kind == PlanKindAddDisks || plan.Kind == PlanKindReplaceDisk
+	if retry && exists != needsVolume {
 		s.mu.Unlock()
 		return clonePlan(plan), ErrPlanState
 	}
 	// Every call to the host before the operation runs shares one deadline.
 	deadline := time.Now().Add(operationCallTimeout)
-	addition := !retry && plan.Kind == PlanKindAddDisks && exists && s.executor != nil
+	addition := plan.Kind == PlanKindAddDisks && exists && s.executor != nil
 	var problem error
 	if addition {
 		var err error
 		plan, problem, err = s.preflightAdditionLocked(ctx, plan, current, deadline)
-		if err != nil || plan.State != PlanStateConfirmed {
+		if err != nil || plan.State == PlanStateRunning || plan.State == PlanStateSucceeded {
 			s.mu.Unlock()
 			return clonePlan(plan), err
 		}
@@ -587,11 +585,10 @@ func (s *Service) ExecutePlan(ctx context.Context, actor accounts.User, planID s
 	plan.State, plan.Step, plan.Failure = PlanStateRunning, "", ""
 	// The plan runs only once that is stored: shown running without a start,
 	// nothing would follow it, and no other plan could take its place.
-	if err := s.savePlanLocked(ctx, plan, actor.ID); err != nil {
+	if err := s.commitPlanLocked(ctx, plan, actor.ID); err != nil {
 		s.mu.Unlock()
 		return ExecutionPlan{}, err
 	}
-	s.plans[planID] = plan
 	s.mu.Unlock()
 
 	if s.executor == nil {
@@ -661,12 +658,11 @@ func (s *Service) ExecutePlan(ctx context.Context, actor accounts.User, planID s
 	return s.track(planID, operation)
 }
 
-// preflightAdditionLocked reads the host before a confirmed addition first
-// runs, and returns the plan as it is now: s.mu is released during the read,
-// so that another click may start the plan, or the administrator cancel it.
-// Only a plan that comes back confirmed, without an error, may start.
+// preflightAdditionLocked checks a first addition, including a retry the host
+// never received. A journalled operation may already have changed the disks:
+// only the host can resume it. Recheck the plan after releasing s.mu for I/O.
 //
-// An error leaves the plan confirmed and unstarted, as when fresh usage shows
+// An error leaves the plan unchanged, as when fresh usage shows
 // that the files no longer fit. problem is a failed check that the caller
 // records once the plan runs, as for the other plans: it needs attention.
 func (s *Service) preflightAdditionLocked(ctx context.Context, plan ExecutionPlan, current Volume, deadline time.Time) (latest ExecutionPlan, problem, err error) {
@@ -675,14 +671,23 @@ func (s *Service) preflightAdditionLocked(ctx context.Context, plan ExecutionPla
 	}
 	readCtx, cancel := context.WithDeadline(ctx, deadline)
 	s.mu.Unlock()
-	state, readErr := s.reader.Read(readCtx)
+	retry := plan.State == PlanStateNeedsAttention
+	var state hoststate.State
+	var readErr error
+	if retry {
+		_, readErr = s.executor.VolumeOperation(readCtx, plan.ID)
+	}
+	resume := retry && readErr == nil
+	if !retry || errors.Is(readErr, ErrOperationNotFound) {
+		state, readErr = s.reader.Read(readCtx)
+	}
 	cancel()
 	s.mu.Lock()
 	latest = s.plans[plan.ID]
 	switch latest.State {
 	case PlanStateRunning, PlanStateSucceeded:
 		return latest, nil, nil
-	case PlanStateConfirmed:
+	case plan.State:
 	default:
 		// Do not turn this click into a retry of a plan that another click
 		// has already started and stopped.
@@ -692,15 +697,16 @@ func (s *Service) preflightAdditionLocked(ctx context.Context, plan ExecutionPla
 	if err := ctx.Err(); err != nil {
 		return latest, nil, err
 	}
-	if !s.now().UTC().Before(latest.ExpiresAt) {
+	if !retry && !s.now().UTC().Before(latest.ExpiresAt) {
 		return s.expirePlanLocked(ctx, latest), nil, ErrPlanExpired
 	}
 	volume, exists := s.currentVolumeLocked()
-	if s.runningPlanLocked() != nil || !exists || !latest.CreatedAt.Equal(plan.CreatedAt) ||
+	if s.runningPlanLocked() != nil || (retry && s.supersededLocked(latest)) ||
+		!exists || !latest.CreatedAt.Equal(plan.CreatedAt) ||
 		volume.FilesystemUUID != current.FilesystemUUID || volume.Layout != current.Layout || !slices.Equal(volume.DiskIDs, current.DiskIDs) {
 		return latest, nil, ErrPlanState
 	}
-	if readErr != nil {
+	if resume || readErr != nil {
 		return latest, readErr, nil
 	}
 	if err := verifyPlanDisks(latest, current, state); err != nil {
@@ -791,8 +797,7 @@ func (s *Service) CancelPlan(ctx context.Context, actor accounts.User, planID st
 		return clonePlan(plan), ErrPlanState
 	}
 	plan.State = PlanStateCancelled
-	s.plans[planID] = plan
-	if err := s.savePlanLocked(ctx, plan, actor.ID); err != nil {
+	if err := s.commitPlanLocked(ctx, plan, actor.ID); err != nil {
 		return ExecutionPlan{}, err
 	}
 	return clonePlan(plan), nil
@@ -1115,6 +1120,16 @@ func (s *Service) loadPlans(ctx context.Context) error {
 	for _, plan := range plans {
 		s.plans[plan.ID] = plan
 	}
+	return nil
+}
+
+// commitPlanLocked publishes an administrator's change only after both
+// the plan and its audit entry have committed.
+func (s *Service) commitPlanLocked(ctx context.Context, plan ExecutionPlan, actorID string) error {
+	if err := s.savePlanLocked(ctx, plan, actorID); err != nil {
+		return err
+	}
+	s.plans[plan.ID] = plan
 	return nil
 }
 

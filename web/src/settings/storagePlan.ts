@@ -1,3 +1,4 @@
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
 
 import { APIError } from "../api/client";
@@ -30,7 +31,7 @@ export class StoragePlanStore {
   private listeners = new Set<() => void>();
   // following is the run of the plan being followed. Its reads end with it: a
   // slow one must not answer for the next run of the same plan.
-  private following?: { timer: ReturnType<typeof setInterval>; reads: AbortController };
+  private following?: QueryObserver<StoragePlan>;
   private check?: AbortController;
   private ended = false;
 
@@ -52,8 +53,7 @@ export class StoragePlanStore {
   }
 
   private unfollow() {
-    clearInterval(this.following?.timer);
-    this.following?.reads.abort();
+    this.following?.destroy();
     this.following = undefined;
   }
 
@@ -61,18 +61,27 @@ export class StoragePlanStore {
     this.view = { ...this.view, ...change };
     const { plan } = this.view;
     if (plan?.state !== "running" || this.ended) this.unfollow();
-    else if (!this.following) {
-      const reads = new AbortController();
-      this.following = { timer: setInterval(() => void this.follow(plan, reads.signal), followEvery), reads };
-    }
+    else if (!this.following) this.follow(plan);
     for (const listener of this.listeners) listener();
   }
 
-  // follow reads a running plan until the device finishes it.
-  private async follow(plan: StoragePlan, signal: AbortSignal) {
-    // The device runs the plan regardless; the next check may reach it.
-    const next = await about(plan, getStoragePlan(plan.id, signal)).catch(() => undefined);
-    if (next && !signal.aborted) this.set({ plan: next });
+  // Each run owns its observer. A slow read stays the only read in flight,
+  // even when settings closes, and cannot answer for a later retry.
+  private follow(plan: StoragePlan) {
+    this.following = new QueryObserver<StoragePlan>(new QueryClient(), {
+      queryKey: ["storagePlan", plan.id],
+      queryFn: ({ signal }) => about(plan, getStoragePlan(plan.id, signal)),
+      initialData: plan,
+      refetchOnMount: false,
+      refetchInterval: followEvery,
+      refetchIntervalInBackground: true,
+      networkMode: "always",
+      gcTime: 0,
+      retry: false,
+    });
+    this.following.subscribe(({ data, isFetching, isSuccess }) => {
+      if (!isFetching && isSuccess) this.set({ plan: data });
+    });
   }
 
   setPhrase = (phrase: string) => this.set({ phrase });
@@ -100,22 +109,18 @@ export class StoragePlanStore {
   // execute starts a confirmed plan, or retries one that needs attention.
   execute = async () => {
     const { plan, awaitingReceipt } = this.view;
-    if (!plan || awaitingReceipt) return;
+    if (!plan || awaitingReceipt || this.view.busy || this.ended) return;
     this.set({ busy: "execute", error: "" });
     try {
       this.set({ plan: await about(plan, executeStoragePlan(plan.id)), busy: undefined });
     } catch (caught) {
-      if (plan.state === "confirmed" && answerLost(caught)) {
+      if (this.ended) return;
+      if (answerLost(caught) || (caught instanceof APIError && caught.code === "operation_needs_attention")) {
         this.set({ awaitingReceipt: true, busy: undefined });
         await this.checkReceipt();
         return;
       }
-      // A plan that stopped on the device says where and why.
-      const stopped =
-        (caught as { code?: string }).code === "operation_needs_attention"
-          ? await about(plan, getStoragePlan(plan.id)).catch(() => undefined)
-          : undefined;
-      this.set({ ...(stopped ? { plan: stopped } : { error: storageErrorText(caught) }), busy: undefined });
+      this.set({ error: storageErrorText(caught), busy: undefined });
     }
   };
 
@@ -200,7 +205,12 @@ async function about(plan: StoragePlan, answer: Promise<StoragePlan>): Promise<S
 // answerLost: the request may have reached the device all the same. Every
 // other failure is the device's own refusal.
 function answerLost(error: unknown): boolean {
-  return error instanceof APIError && (error.code === "network_error" || error.code === "malformed_response");
+  return (
+    error instanceof APIError &&
+    (error.code === "network_error" ||
+      error.code === "malformed_response" ||
+      (error.status >= 500 && error.code === "request_failed"))
+  );
 }
 
 // storageErrorText turns the storage API's error codes into what to do.

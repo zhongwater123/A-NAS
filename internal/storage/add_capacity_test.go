@@ -205,7 +205,7 @@ func TestAddDiskCapacityDoesNotReplaceFirstRunChecks(t *testing.T) {
 			service := newService(t, reader, host, storage.Options{Now: clock.Now})
 			t.Cleanup(service.Close)
 			plan := confirmedMirrorAddition(t, service, reader, clock)
-			observeAddCapacity(reader, clock, 492*gb)
+			observeAddCapacity(reader, clock, 480*gb)
 			want := storage.ErrVolumeBusy
 			switch change {
 			case "disk":
@@ -225,6 +225,12 @@ func TestAddDiskCapacityDoesNotReplaceFirstRunChecks(t *testing.T) {
 			if !errors.Is(err, storage.ErrOperationAttention) || got.State != storage.PlanStateNeedsAttention ||
 				!strings.Contains(got.Failure, want.Error()) || len(host.added) != 0 {
 				t.Fatalf("ExecutePlan() = %+v, %v, starts=%d; want preserved preflight failure %v", got, err, len(host.added), want)
+			}
+			if change == "balance" {
+				observeAddCapacity(reader, clock, 492*gb)
+				if _, err := service.ExecutePlan(t.Context(), storageAdministrator, plan.ID); !errors.Is(err, storage.ErrLayoutTooSmall) || len(host.added) != 0 {
+					t.Fatalf("retry before the host took the plan = %v, starts=%d; want capacity refusal", err, len(host.added))
+				}
 			}
 		})
 	}
@@ -519,7 +525,7 @@ func TestFirstAddDiskRejectsAnIncompleteRunningReceipt(t *testing.T) {
 	t.Cleanup(service.Close)
 	plan := confirmedMirrorAddition(t, service, reader, clock)
 
-	observer, allowRunning := rejectRunningRecords(t, path)
+	observer, allowRunning := rejectPlanAudit(t, path)
 	if _, err := service.ExecutePlan(t.Context(), storageAdministrator, plan.ID); err == nil ||
 		!strings.Contains(err.Error(), "synthetic audit write failure") || len(host.added) != 0 {
 		t.Fatalf("first add = %v, fake starts = %d; want rejected and never started", err, len(host.added))

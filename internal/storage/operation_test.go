@@ -184,7 +184,7 @@ func TestAPlanWhoseStartWasNotStoredStaysAsItWas(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, allowRunning := rejectRunningRecords(t, path)
+			_, allowRunning := rejectPlanAudit(t, path)
 			if _, err := service.ExecutePlan(t.Context(), storageAdministrator, plan.ID); err == nil {
 				t.Fatal("ExecutePlan() succeeded without its record")
 			}
@@ -201,9 +201,30 @@ func TestAPlanWhoseStartWasNotStoredStaysAsItWas(t *testing.T) {
 	}
 }
 
-// rejectRunningRecords makes storing a plan as running fail at its audit
-// event, after the plan itself was written, until allow is called.
-func rejectRunningRecords(t *testing.T, path string) (observer *sql.DB, allow func()) {
+func TestFailedPlanAuditDoesNotChangeVisibleState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "storage.db")
+	service := followingService(t, fake.NewHealthy(), newHostOperations(), openStore(t, path))
+	plan, err := service.PlanVolume(t.Context(), storageAdministrator, []string{"disk:fake-data-01"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejectPlanAudit(t, path)
+	for _, action := range []string{"confirm", "cancel", "cancel"} {
+		if action == "confirm" {
+			_, err = service.ConfirmPlan(t.Context(), storageAdministrator, plan.ID, plan.ConfirmationPhrase)
+		} else {
+			_, err = service.CancelPlan(t.Context(), storageAdministrator, plan.ID)
+		}
+		got, readErr := service.GetPlan(plan.ID)
+		if err == nil || !strings.Contains(err.Error(), "synthetic audit write failure") || readErr != nil || got.State != storage.PlanStatePlanned {
+			t.Errorf("%s with rejected audit: %v, visible state %q, read %v", action, err, got.State, readErr)
+		}
+	}
+}
+
+// Reject the audit insert after the plan has already been written in the
+// same transaction, until the test allows changes again.
+func rejectPlanAudit(t *testing.T, path string) (*sql.DB, func()) {
 	t.Helper()
 	observer, err := sqlitedb.Open(path, sqlitedb.Options{})
 	if err != nil {
@@ -216,11 +237,11 @@ func rejectRunningRecords(t *testing.T, path string) (observer *sql.DB, allow fu
 			t.Fatal(err)
 		}
 	}
-	change(`CREATE TRIGGER test_reject_running_audit BEFORE INSERT ON audit_events
-WHEN NEW.action = 'storage.plan.running' BEGIN
+	change(`CREATE TRIGGER test_reject_plan_audit BEFORE INSERT ON audit_events
+WHEN NEW.action IN ('storage.plan.running','storage.plan.confirmed','storage.plan.cancelled') BEGIN
  SELECT RAISE(ABORT, 'synthetic audit write failure');
 END`)
-	return observer, func() { t.Helper(); change("DROP TRIGGER test_reject_running_audit") }
+	return observer, func() { t.Helper(); change("DROP TRIGGER test_reject_plan_audit") }
 }
 
 // Once a later plan has run, a stopped plan is history: it is neither shown

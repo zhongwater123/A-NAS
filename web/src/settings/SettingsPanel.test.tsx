@@ -1969,7 +1969,7 @@ describe("storage execution receipts", () => {
     expect(posts).toEqual([executePath]);
   });
 
-  it.each(["before read", "during read"] as const)(
+  it.each(["before read", "during read", "before stop response"] as const)(
     "keeps the plan off the next desktop and starts no read after this one closes %s",
     async (when) => {
       serve({ plan });
@@ -1983,11 +1983,13 @@ describe("storage execution receipts", () => {
       let postSignal: AbortSignal | undefined;
       let readSignal: AbortSignal | undefined;
       server.use(
-        http.post("/api/v1/storage/plans/{planId}/execute", async ({ request }) => {
+        http.post("/api/v1/storage/plans/{planId}/execute", async ({ request, response }) => {
           posts++;
           postSignal = request.signal;
-          if (when === "before read") await hold;
-          return HttpResponse.error();
+          if (when !== "during read") await hold;
+          return when === "before stop response"
+            ? response.untyped(HttpResponse.json(apiError("operation_needs_attention"), { status: 409 }))
+            : HttpResponse.error();
         }),
         http.get("/api/v1/operations/{operationId}", async ({ request, response }) => {
           reads++;
@@ -2011,7 +2013,7 @@ describe("storage execution receipts", () => {
         if (when === "during read") await waitFor(() => expect(reads).toBe(1));
         unmount();
         // The device goes on with what it was asked to change; only the read stops.
-        if (when === "before read") expect(postSignal?.aborted).toBe(false);
+        if (when !== "during read") expect(postSignal?.aborted).toBe(false);
         else expect(readSignal?.aborted).toBe(true);
         const next = desktop();
         expect(next.result.current.plan).toBeUndefined();
@@ -2026,7 +2028,34 @@ describe("storage execution receipts", () => {
         release();
       }
       expect(posts).toBe(1);
-      expect(reads).toBe(when === "before read" ? 0 : 1);
+      expect(reads).toBe(when === "during read" ? 1 : 0);
+    },
+  );
+
+  it.each(["network", "gateway"])(
+    "checks a retry's missing %s response before allowing another write",
+    async (mode) => {
+      setSession(owner);
+      serve({ plan });
+      let posts = 0;
+      let reads = 0;
+      server.use(
+        http.post("/api/v1/storage/plans/{planId}/execute", ({ response }) => {
+          posts++;
+          return mode === "network" ? HttpResponse.error() : response.untyped(new HttpResponse(null, { status: 502 }));
+        }),
+        http.get("/api/v1/operations/{operationId}", () => {
+          reads++;
+          return HttpResponse.error();
+        }),
+      );
+      const { result } = renderHook(() => useStoragePlan(useStoragePlanSlot()));
+      act(() => result.current.resume({ ...plan, state: "needs_attention" }));
+      await act(async () => result.current.execute());
+      expect(result.current.awaitingReceipt).toBe(true);
+      await act(async () => result.current.execute());
+      expect(posts).toBe(1);
+      expect(reads).toBe(1);
     },
   );
 
@@ -2049,7 +2078,7 @@ describe("storage execution receipts", () => {
           reads++;
           if (reads === 1) await hold;
           delivered++;
-          return response(200).json(reads > 2 ? running : stopped);
+          return response(200).json(reads > 1 ? running : stopped);
         }),
       );
       const { result } = renderHook(() => useStoragePlan(useStoragePlanSlot()));
@@ -2057,16 +2086,15 @@ describe("storage execution receipts", () => {
       await act(() => vi.advanceTimersByTimeAsync(1500));
       await waitFor(() => expect(reads).toBe(1));
       await act(() => vi.advanceTimersByTimeAsync(1500));
+      expect(reads).toBe(1);
+      await act(async () => release());
       await waitFor(() => expect(result.current.plan?.state).toBe("needs_attention"));
+      expect(delivered).toBe(1);
       await act(async () => result.current.execute());
       expect(result.current.plan?.state).toBe("running");
-
-      await act(async () => release());
-      await waitFor(() => expect(delivered).toBe(2));
-      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-      expect(result.current.plan?.state).toBe("running");
       await act(() => vi.advanceTimersByTimeAsync(1500));
-      await waitFor(() => expect(reads).toBe(3));
+      await waitFor(() => expect(reads).toBe(2));
+      expect(result.current.plan?.state).toBe("running");
     } finally {
       release();
       vi.useRealTimers();
