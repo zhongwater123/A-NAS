@@ -285,8 +285,9 @@ describe("TodosPanel", () => {
 });
 
 // The real endpoint returns the row found by the same create key, including
-// any later family edit. A transport error can arrive after that row is stored.
-async function openCreateWithLostReceipt({ committed = true, lost = 1 } = {}) {
+// any later family edit. A transport error, or the web entry's 502, can arrive
+// after that row is stored.
+async function openCreateWithLostReceipt({ committed = true, lost = 1, badGateway = false } = {}) {
   const defaults = todosHandlers({ todos: [] });
   const rows = new Map<string, Todo>();
   const posted: TodoFields[] = [];
@@ -301,7 +302,9 @@ async function openCreateWithLostReceipt({ committed = true, lost = 1 } = {}) {
       if (posted.length === 1 && !committed) return HttpResponse.error();
       const item = rows.get(requestKey) ?? todo({ id: `todo_${rows.size + 1}`, ...fields });
       rows.set(requestKey, item);
-      return posted.length <= lost ? HttpResponse.error() : response(201).json(item);
+      if (posted.length > lost) return response(201).json(item);
+      // The contract does not list what Caddy answers while the service is away.
+      return badGateway ? response.untyped(new HttpResponse(null, { status: 502 })) : HttpResponse.error();
     }),
     http.patch("/api/v1/todos/{todoId}", async ({ params, request, response }) => {
       const { version, ...fields } = await request.json();
@@ -328,7 +331,7 @@ async function openCreateWithLostReceipt({ committed = true, lost = 1 } = {}) {
     await waitFor(() => expect(screen.queryByRole("button", { name: /正在保存/ })).toBeNull());
   };
   await save();
-  await dialog.findByText(/连接中断/);
+  await dialog.findByText(badGateway ? /请求失败/ : /连接中断/);
   expect(posted).toHaveLength(1);
   const current = () => {
     expect(rows.size).toBe(1);
@@ -378,6 +381,18 @@ describe("to-do create receipts", () => {
     expect(flow.patched).toEqual([{ id: "todo_1", version: 1 }]);
     expect(flow.current().due).toBe(corrected);
     flow.expectSameCreate(2);
+  });
+
+  it("keeps a corrected draft when the first answer was the web entry's 502", async () => {
+    const flow = await openCreateWithLostReceipt({ badGateway: true });
+    fireEvent.change(flow.amount, { target: { value: "20" } });
+    await flow.save();
+
+    flow.expectSameCreate(2);
+    expect(await flow.dialog.findByRole("button", { name: "编辑已存在待办" })).toBeTruthy();
+    expect(flow.amount).toHaveValue("20");
+    expect(screen.queryByText("已新建“交物业费”")).toBeNull();
+    expect(flow.patched).toEqual([]);
   });
 
   it("does not equate zero with an omitted amount on the current returned version", async () => {

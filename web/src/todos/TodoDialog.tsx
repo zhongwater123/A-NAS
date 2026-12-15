@@ -101,7 +101,9 @@ export function TodoDialog({
       setBusy(false);
       if (editingTodo && caught instanceof APIError && caught.code === "changed") onChanged();
       else {
-        if (!editingTodo && caught instanceof APIError && caught.status === 0) {
+        if (!editingTodo && caught instanceof APIError && (caught.status === 0 || caught.status >= 500)) {
+          // The server may have saved it and not got to say so: the connection
+          // broke, or the web entry answered 502 as the service restarted.
           // Keep the first unanswered submission and whether another one
           // differed. The last unanswered body may not be the one that won.
           const previous = unconfirmed.current;
