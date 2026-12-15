@@ -1,0 +1,230 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import type { FileEntry, FileTransfer } from "../api.generated";
+import { SharesProvider } from "../shares/SharesProvider";
+import { entry, filesHandlers, folder, ownSpace, sharedSpace } from "../test/handlers/files";
+import { apiError, http, server } from "../test/server";
+import { transferStore } from "../transfers/store";
+import { FilePanel } from "./FilePanel";
+
+const sources = ["A.bin", "B.bin", "C.bin"].map((name) => entry(name, { spaceId: ownSpace.id }));
+const otherFolder = folder("另一个目录");
+const spaceButton = (name: RegExp) =>
+  within(screen.getByRole("complementary", { name: "目录树" })).getByRole("button", { name });
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+const fileRow = (name: string) => screen.findByRole("row", { name: new RegExp(name) });
+
+function setup(mode: "复制" | "剪切", failure: "conflict" | "lost" | "first" = "conflict", extra: FileEntry[] = []) {
+  const user = userEvent.setup();
+  const conflict = entry(failure === "first" ? "A.bin" : "B.bin", { id: "existing:conflict" });
+  const entries = [...sources, otherFolder, ...(failure === "lost" ? [] : [conflict]), ...extra];
+  const writes: { source: string; target: string }[] = [];
+  // A cross-space move consumes the original ID. A lost reply can follow a real write.
+  function write(source: string, body: FileTransfer, move: boolean) {
+    const target = body.parentId || "";
+    writes.push({ source, target });
+    const index = entries.findIndex((item) => item.id === source);
+    if (index < 0) return "missing";
+    if (
+      entries.some(
+        (item) => item.spaceId === body.spaceId && (item.parentId ?? "") === target && item.name === body.name,
+      )
+    )
+      return "conflict";
+    const result = entry(body.name, { spaceId: body.spaceId, parentId: body.parentId, id: "placed:" + writes.length });
+    entries.push(result);
+    if (move) entries.splice(index, 1);
+    return failure === "lost" && source === sources[1].id ? "lost" : result;
+  }
+  server.use(
+    ...filesHandlers({ spaces: [ownSpace, sharedSpace], entries }),
+    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
+    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+    http.post("/api/v1/files/{fileId}/copies", async ({ params, request, response }) => {
+      const result = write(params.fileId, await request.json(), false);
+      if (result === "conflict") return response(409).json(apiError("name_conflict"));
+      if (result === "lost") return response.untyped(HttpResponse.error());
+      if (result === "missing") return response(404).json(apiError("not_found"));
+      return response(201).json(result);
+    }),
+    http.patch("/api/v1/files/{fileId}", async ({ params, request, response }) => {
+      const result = write(params.fileId, await request.json(), true);
+      if (result === "conflict") return response(409).json(apiError("name_conflict"));
+      if (result === "lost") return response.untyped(HttpResponse.error());
+      if (result === "missing") return response(404).json(apiError("not_found"));
+      return response(200).json(result);
+    }),
+  );
+  const noop = () => undefined;
+  render(
+    <SharesProvider userId="user:owner" active={false} onOpen={noop}>
+      <FilePanel
+        userID="user:owner"
+        onIntentHandled={noop}
+        onOpenTransfers={noop}
+        onOpenPhotos={noop}
+        onOpenMedia={noop}
+        onOpenMusic={noop}
+      />
+    </SharesProvider>,
+  );
+  async function start() {
+    await user.click(await fileRow("A.bin"));
+    await user.keyboard("{Control>}a{/Control}");
+    await user.click(button(mode));
+    if (mode === "剪切") expect(button("粘贴")).toBeDisabled(); // Same-folder move stays a no-op.
+    await user.click(spaceButton(/共享空间/));
+    await fileRow(otherFolder.name);
+    await user.click(button("粘贴"));
+  }
+  const clearConflict = () => entries.splice(entries.indexOf(conflict), 1);
+  const written = (target = "") => writes.filter((item) => item.target === target).map((item) => item.source);
+  return { user, start, written, clearConflict };
+}
+
+beforeEach(() => localStorage.clear());
+afterEach(() => transferStore.reset());
+
+describe("batch paste", () => {
+  it.each(["复制", "剪切"] as const)(
+    "%s: refreshes acknowledged items and resumes only the unconfirmed suffix",
+    async (mode) => {
+      const { user, start, written, clearConflict } = setup(mode);
+      await start();
+      await waitFor(() => expect(written()).toEqual([sources[0].id, sources[1].id]));
+      await fileRow("A.bin");
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("已确认完成 1 项");
+      expect(alert).toHaveTextContent("B.bin");
+      expect(alert).toHaveTextContent("同名");
+      expect(button("粘贴")).toBeDisabled();
+      await user.click(button("刷新文件列表"));
+      await waitFor(() => expect(button("刷新文件列表")).toBeEnabled());
+      expect(alert).toHaveTextContent("同名");
+      expect(written()).toEqual([sources[0].id, sources[1].id]);
+      clearConflict();
+      await user.click(within(alert).getByRole("button", { name: "继续剩余 2 项" }));
+      await fileRow("C.bin");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(written()).toEqual([sources[0].id, sources[1].id, sources[1].id, sources[2].id]);
+      if (mode === "剪切") expect(button("粘贴")).toBeDisabled();
+    },
+  );
+
+  it.each(["复制", "剪切"] as const)("%s: keeps the stopped batch scoped to its target", async (mode) => {
+    const { user, start, written, clearConflict } = setup(mode);
+    await start();
+    await screen.findByRole("alert");
+    await user.dblClick(await fileRow(otherFolder.name));
+    await waitFor(() => expect(button("向上一级")).toBeEnabled());
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(button("粘贴"));
+    await fileRow("C.bin");
+    const next = mode === "复制" ? sources : sources.slice(1);
+    expect(written(otherFolder.id)).toEqual(next.map((item) => item.id));
+    await user.click(button("向上一级"));
+    await fileRow("A.bin");
+    if (mode === "剪切") {
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(button("粘贴")).toBeDisabled();
+    } else {
+      clearConflict();
+      await user.click(button("继续剩余 2 项"));
+      await fileRow("C.bin");
+      expect(written()).toEqual([sources[0].id, sources[1].id, sources[1].id, sources[2].id]);
+    }
+  });
+
+  it("replacing the clipboard discards the old continuation, even between two space roots", async () => {
+    const { user, start, written } = setup("复制");
+    await start();
+    await screen.findByRole("alert");
+    await user.click(spaceButton(/个人空间/));
+    await user.click(await fileRow("C.bin"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(button("复制"));
+    await user.click(spaceButton(/共享空间/));
+    await fileRow(otherFolder.name);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(button("粘贴"));
+    await fileRow("C.bin");
+    expect(written()).toEqual(sources.map((item) => item.id));
+  });
+
+  it("refreshes after a lost acknowledgement without replaying the entry that may already exist", async () => {
+    const { user, start, written } = setup("复制", "lost");
+    await start();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("已确认完成 1 项");
+    expect(alert).toHaveTextContent("B.bin");
+    expect(alert).toHaveTextContent("网络连接中断");
+    expect(alert).toHaveTextContent("核对目标目录");
+    await fileRow("B.bin"); // The write itself landed before the response was lost.
+    expect(screen.queryByRole("row", { name: /C.bin/ })).toBeNull();
+    expect(written()).toEqual([sources[0].id, sources[1].id]);
+    // Refresh and the normal paste shortcut are not consent to replay an unknown write.
+    await user.click(button("刷新文件列表"));
+    await user.click(await fileRow("B.bin"));
+    await user.keyboard("{Control>}v{/Control}");
+    expect(written()).toEqual([sources[0].id, sources[1].id]);
+  });
+
+  it("a rejected move to another folder does not clear the original lost-reply stop", async () => {
+    const { user, start, written } = setup("剪切", "lost");
+    await start();
+    expect(await screen.findByRole("alert")).toHaveTextContent("网络连接中断");
+    await fileRow("B.bin"); // Cross-space move landed and consumed the source ID.
+
+    await user.dblClick(await fileRow(otherFolder.name));
+    await waitFor(() => expect(button("向上一级")).toBeEnabled());
+    await user.click(button("粘贴"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("内容已不存在");
+    expect(written(otherFolder.id)).toEqual([sources[1].id]);
+
+    await waitFor(() => expect(button("向上一级")).toBeEnabled());
+    await user.click(button("向上一级"));
+    await user.click(await fileRow("B.bin"));
+    await user.keyboard("{Control>}v{/Control}");
+    const original = await screen.findByRole("alert");
+    expect(written()).toEqual([sources[0].id, sources[1].id]);
+    expect(original).toHaveTextContent("网络连接中断");
+    expect(button("粘贴")).toBeDisabled();
+    expect(within(original).getByRole("button", { name: "继续剩余 2 项" })).toBeEnabled();
+  });
+
+  it("a confirmed move elsewhere clears only stops for the consumed source", async () => {
+    const conflictElsewhere = entry("C.bin", { id: "existing:c", parentId: otherFolder.id });
+    const { user, start, written } = setup("剪切", "conflict", [conflictElsewhere]);
+    await start();
+    expect(await screen.findByRole("alert")).toHaveTextContent("B.bin");
+    await user.dblClick(await fileRow(otherFolder.name));
+    await fileRow("C.bin");
+    await user.click(button("粘贴"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("C.bin");
+    expect(written(otherFolder.id)).toEqual([sources[1].id, sources[2].id]);
+
+    await waitFor(() => expect(button("向上一级")).toBeEnabled());
+    await user.click(button("向上一级"));
+    await fileRow("A.bin");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(button("粘贴"));
+    await fileRow("C.bin");
+    expect(written()).toEqual([sources[0].id, sources[1].id, sources[2].id]);
+  });
+
+  it("keeps a first-item rejection visible through a successful list refresh", async () => {
+    const { user, start, written } = setup("复制", "first");
+    await start();
+    const alert = await screen.findByRole("alert");
+    await user.click(button("刷新文件列表"));
+    await waitFor(() => expect(button("刷新文件列表")).toBeEnabled());
+    expect(alert).toHaveTextContent("已确认完成 0 项");
+    expect(alert).toHaveTextContent("A.bin");
+    expect(alert).toHaveTextContent("同名");
+    expect(within(alert).getByRole("button", { name: "继续剩余 3 项" })).toBeEnabled();
+    expect(written()).toEqual([sources[0].id]);
+  });
+});
