@@ -23,9 +23,11 @@ interface ReplyDraft {
   text: string;
   error: string;
   pendingKey?: string;
-  uncertain?: { key: string; text: string };
+  // The request key of each text sent without a known result, so sending that
+  // text again cannot store it twice.
+  uncertain: ReadonlyMap<string, string>;
 }
-const emptyDraft: ReplyDraft = { text: "", error: "" };
+const emptyDraft: ReplyDraft = { text: "", error: "", uncertain: new Map() };
 
 // useThread keeps one private conversation of a share current. It runs while
 // the conversation is collapsed too, so the header can show the newest line.
@@ -183,11 +185,10 @@ export function Conversation({
   }, [active, atBottom, messages, share.id, recipientId, acknowledge]);
   const send = async () => {
     if (busy || sending.current.has(recipientId) || !text.trim() || !open || !contact) return;
-    // Editing the draft is not a send. Compare the actual submitted text.
-    const retry = draft.uncertain?.text === text ? draft.uncertain : undefined;
+    // Editing the draft is not a send: a key belongs to the text it was sent with.
     let key: string;
     try {
-      key = retry?.key ?? requestKey();
+      key = draft.uncertain.get(text) ?? requestKey();
     } catch (error) {
       updateDraft((current) => ({ ...current, error: errorText(error) }));
       return;
@@ -216,7 +217,7 @@ export function Conversation({
               pendingKey: undefined,
               error: errorText(error),
               // A refusal does not settle a previous uncertain send.
-              uncertain: rejected ? current.uncertain : { key, text },
+              uncertain: rejected ? current.uncertain : new Map(current.uncertain).set(text, key),
             }
           : current,
       );

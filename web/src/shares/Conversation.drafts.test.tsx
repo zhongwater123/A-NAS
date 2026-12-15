@@ -174,6 +174,23 @@ it("reuses a lost receipt's exact key when a temporary edit is reverted before t
   expect.soft(posts[1].requestId).toBe(posts[0].requestId);
 });
 
+it("reuses each lost text's own key after another text was lost too", async () => {
+  const { posts, records } = serve("lost", "lost");
+  const { send } = await openSent();
+  for (const text of ["第一句", "第二句"]) {
+    change(text);
+    await send();
+    await waitFor(() => expect(sendError()).toHaveTextContent("网络连接中断"));
+  }
+  change("第一句");
+  await send();
+  await waitFor(() => expect(editor()).toHaveValue(""));
+  expect(posts.map(({ text }) => text)).toEqual(["第一句", "第二句", "第一句"]);
+  expect(posts[1].requestId).not.toBe(posts[0].requestId);
+  expect(posts[2].requestId).toBe(posts[0].requestId);
+  expect(records("s1", "bob").map(({ text }) => text)).toEqual(["第一句", "第二句"]);
+});
+
 it.each(["edit", "first refusal"] as const)("gets a new key after %s", async (kind) => {
   const { posts, records } = serve(kind === "edit" ? "lost" : "refused");
   const { send } = await openSent();
