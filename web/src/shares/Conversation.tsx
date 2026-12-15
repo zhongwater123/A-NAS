@@ -19,6 +19,15 @@ interface Read {
   recipientId: string;
   through: number;
 }
+interface ReplyDraft {
+  text: string;
+  error: string;
+  pendingKey?: string;
+  // A confirmed reply clears the editor, but the follow-up read can fail.
+  // Keep other keys until the corresponding words appear in this discussion.
+  uncertain: ReadonlyMap<string, { key: string; after: number; checkHistory: boolean }>;
+}
+const emptyDraft: ReplyDraft = { text: "", error: "", uncertain: new Map() };
 
 // useThread keeps one private conversation of a share current. It runs while
 // the conversation is collapsed too, so the header can show the newest line.
@@ -29,9 +38,9 @@ export function useThread(shareId: string, recipientId: string, visible = true) 
   const key = threadKey(shareId, recipientId);
   const thread = useQuery({
     queryKey: key,
-    // Each read asks only for what came after the last message held. With
-    // nothing new the list is equal to the last, which the query keeps, so
-    // nothing renders again.
+    // Messages are append-only. Keep the cached list on an idle poll and
+    // reuse its message objects on append, without a full history comparison.
+    structuralSharing: false,
     queryFn: async ({ signal }) => {
       const previous = queries.getQueryData<Message[]>(key) ?? noMessages;
       const collected: Message[] = [];
@@ -43,7 +52,7 @@ export function useThread(shareId: string, recipientId: string, visible = true) 
         if (page.length < 100 || !fresh.length) break;
         after = fresh[fresh.length - 1].id;
       }
-      return [...previous, ...collected];
+      return collected.length ? previous.concat(collected) : previous;
     },
     enabled: Boolean(recipientId) && visible,
     refetchInterval: pollInterval,
@@ -52,10 +61,13 @@ export function useThread(shareId: string, recipientId: string, visible = true) 
     messages: thread.data ?? noMessages,
     error: thread.error ? errorText(thread.error) : "",
     loaded: thread.data !== undefined,
-    reload: () => void thread.refetch(),
   };
 }
 export type Thread = ReturnType<typeof useThread>;
+
+// refused says that an answer came back and it was a refusal (4xx).
+const refused = (error: unknown): error is APIError =>
+  error instanceof APIError && error.status >= 400 && error.status < 500;
 
 // A run is consecutive messages from one person within five minutes; it
 // shares one avatar and one time.
@@ -88,26 +100,42 @@ export function Conversation({
 }) {
   const context = useShares();
   const people = usePeople();
-  const [text, setText] = useState("");
-  const [sendError, setSendError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const queries = useQueryClient();
+  // ShareDetail stays mounted when its chat is collapsed and is keyed by the
+  // selected share. Drafts live only in that open share, never in query data.
+  const [drafts, setDrafts] = useState(() => new Map<string, ReplyDraft>());
+  const draft = drafts.get(recipientId) ?? emptyDraft;
+  const { text, error: sendError } = draft;
+  const busy = draft.pendingKey !== undefined;
+  const sending = useRef(new Set<string>());
+  const updateDraft = (update: (current: ReplyDraft) => ReplyDraft) => {
+    setDrafts((current) => {
+      const before = current.get(recipientId) ?? emptyDraft;
+      const next = update(before);
+      if (next === before) return current;
+      const updated = new Map(current);
+      if (next === emptyDraft) updated.delete(recipientId);
+      else updated.set(recipientId, next);
+      return updated;
+    });
+  };
+  const setText = (value: string) =>
+    updateDraft((current) => (current.pendingKey || current.text === value ? current : { ...current, text: value }));
   const [documentVisible, setDocumentVisible] = useState(document.visibilityState !== "hidden");
   const log = useRef<HTMLDivElement>(null);
-  const [atBottom, setAtBottom] = useState(true);
+  const [scroll, setScroll] = useState({ recipientId, atBottom: true });
+  if (scroll.recipientId !== recipientId) setScroll({ recipientId, atBottom: true });
+  const { atBottom } = scroll;
+  const setAtBottom = (value: boolean) =>
+    setScroll((current) =>
+      current.recipientId === recipientId && current.atBottom !== value ? { recipientId, atBottom: value } : current,
+    );
   const through = useRef(0);
-  const attempt = useRef<{ text: string; key: string } | undefined>(undefined);
   const { messages } = thread;
   const sender = share.sender.id === context.userId;
+  const contact = share.recipients.find((item) => item.userId === recipientId);
   const active = context.active && documentVisible && visible;
   const open = isActive(share);
-  // Each conversation has its own draft and read position.
-  const [recipientBefore, setRecipientBefore] = useState(recipientId);
-  if (recipientBefore !== recipientId) {
-    setRecipientBefore(recipientId);
-    setText("");
-    setSendError("");
-    setAtBottom(true);
-  }
   const { thread: setThread, refresh } = context;
   // The read position the conversation shows now; an acknowledgement that a
   // newer one replaced, or whose conversation closed, stops retrying.
@@ -123,7 +151,7 @@ export function Conversation({
     // An acknowledgement lost to the connection or the server is sent again
     // until it arrives, even when no new message comes to send it again; the
     // server only moves the cursor on. One the server refused stays refused.
-    retry: (_, error) => !(error instanceof APIError && error.status >= 400 && error.status < 500),
+    retry: (_, error) => !refused(error),
     retryDelay: pollInterval,
     onSuccess: (_, read) => {
       if (wanted.current !== read) return;
@@ -134,7 +162,6 @@ export function Conversation({
   const readError = readFailure ? errorText(readFailure) : "";
   useEffect(() => {
     through.current = 0;
-    attempt.current = undefined;
     forgetRead();
   }, [recipientId, forgetRead]);
   useEffect(() => {
@@ -160,28 +187,67 @@ export function Conversation({
     };
   }, [active, atBottom, messages, share.id, recipientId, acknowledge]);
   const send = async () => {
-    if (busy || !text.trim() || !open) return;
-    setBusy(true);
-    setSendError("");
+    if (busy || sending.current.has(recipientId) || !text.trim() || !open || !contact) return;
+    // Editing the draft is not a send: a key belongs to the text it was sent with.
+    const previous = draft.uncertain.get(text);
+    const delivered =
+      previous?.checkHistory &&
+      messages.some(
+        (message) => message.id > previous.after && message.sender.id === context.userId && message.text === text,
+      );
+    const retry = delivered ? undefined : previous;
+    const after = retry?.after ?? Math.max(contact.lastMessage, messages.at(-1)?.id ?? 0);
+    let key: string;
     try {
-      if (attempt.current?.text !== text) attempt.current = { text, key: requestKey() };
-      await sendMessage(share.id, { recipientId, requestId: attempt.current.key, text });
-      setAtBottom(true);
-      setText("");
-      attempt.current = undefined;
-      thread.reload();
-      context.refresh();
+      key = retry?.key ?? requestKey();
     } catch (error) {
-      setSendError(errorText(error));
+      updateDraft((current) => ({ ...current, error: errorText(error) }));
+      return;
+    }
+    sending.current.add(recipientId);
+    updateDraft((current) => ({ ...current, pendingKey: key, error: "" }));
+    try {
+      await sendMessage(share.id, { recipientId, requestId: key, text }, context.userId);
+      setAtBottom(true);
+      updateDraft((current) => {
+        if (current.pendingKey !== key) return current;
+        if (!current.uncertain.size) return emptyDraft;
+        const uncertain = new Map(current.uncertain);
+        uncertain.delete(text);
+        for (const [words, lost] of uncertain) uncertain.set(words, { ...lost, checkHistory: true });
+        return uncertain.size ? { ...emptyDraft, uncertain } : emptyDraft;
+      });
+      // The currently rendered thread can have changed during the send.
+      void queries.invalidateQueries({ queryKey: threadKey(share.id, recipientId), exact: true });
+      refresh();
+    } catch (error) {
+      // Only a refusal the NAS itself worded proves that it stored nothing.
+      const rejected =
+        refused(error) &&
+        error.status !== 408 &&
+        error.code !== "request_failed" &&
+        error.code !== "malformed_response";
+      updateDraft((current) =>
+        current.pendingKey === key
+          ? {
+              ...current,
+              pendingKey: undefined,
+              error: errorText(error),
+              // A refusal does not settle a previous uncertain send.
+              uncertain: rejected
+                ? current.uncertain
+                : new Map(current.uncertain).set(text, { key, after, checkHistory: false }),
+            }
+          : current,
+      );
     } finally {
-      setBusy(false);
+      sending.current.delete(recipientId);
     }
   };
-  const contact = share.recipients.find((item) => item.userId === recipientId);
   const otherId = sender ? recipientId : share.sender.id;
   const otherName = sender ? nameOf(people, recipientId) : nameOf(people, share.sender.id, share.sender.username);
   const otherRead = sender ? contact?.readThrough : contact?.senderReadThrough;
-  const lastOwn = [...messages].reverse().find((message) => message.sender.id === context.userId);
+  const lastOwn = messages.findLast((message) => message.sender.id === context.userId);
   const state = sender && contact ? receipt(contact) : undefined;
   const error = thread.error || readError || sendError;
   return (

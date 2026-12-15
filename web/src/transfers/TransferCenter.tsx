@@ -27,10 +27,11 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { formatBytes, formatRate } from "../lib/bytes";
 import { isAudioFile, isPreviewableImage, isVideoFile } from "../lib/fileTypes";
+import { useWindowShown } from "../ui/useWindowShown";
 import type { Transfer, TransferLocation } from "./api";
 import {
   dayLabel,
@@ -50,7 +51,17 @@ import {
   transferTotals,
 } from "./model";
 import notices from "./notices.module.css";
-import { type ConflictChoice, type Hold, resumableUploads, transferStore, useTransfers } from "./store";
+import {
+  type ConflictChoice,
+  type Hold,
+  hasFailedReceipt,
+  historyClearBlock,
+  resumableUploads,
+  sendingEmptyFile,
+  transferStore,
+  unknownOutcome,
+  useTransfers,
+} from "./store";
 import styles from "./transfers.module.css";
 
 type View = "current" | "uploads" | "downloads" | "history";
@@ -67,7 +78,9 @@ export function TransferCenter({
   onOpenLocation: (location: TransferLocation) => void;
 }) {
   const snapshot = useTransfers();
-  useEffect(() => transferStore.watch(), []);
+  const root = useRef<HTMLDivElement>(null);
+  const shown = useWindowShown(root);
+  useEffect(() => (shown ? transferStore.watch() : undefined), [shown]);
   const [view, setView] = useState<View>("current");
   const [filter, setFilter] = useState<HistoryFilter>("all");
   const [notice, setNotice] = useState("");
@@ -75,6 +88,8 @@ export function TransferCenter({
   const totals = useMemo(() => transferTotals(items, snapshot.rates), [items, snapshot.rates]);
   const current = items.filter(isCurrent);
   const history = items.filter((item) => !isCurrent(item));
+  const clearBlocked = historyClearBlock(snapshot);
+  const historyHintID = useId();
   // A batch stays in progress, finished files included, until its last file
   // finishes; then all of it moves to the history.
   const groups = useMemo(() => {
@@ -108,7 +123,7 @@ export function TransferCenter({
   };
 
   return (
-    <div className={`${styles.tcShell} ${notices.tcShell}`}>
+    <div ref={root} className={`${styles.tcShell} ${notices.tcShell}`}>
       <aside className={styles.tcSide} aria-label="传输分类">
         <Overview totals={totals} active={current.length} />
         <nav className={styles.tcNav}>
@@ -157,7 +172,7 @@ export function TransferCenter({
         <header className={styles.tcHead}>
           <div>
             <h2>{titles[view][0]}</h2>
-            <p>{titles[view][1]}</p>
+            <p id={historyHintID}>{view === "history" && clearBlocked ? clearBlocked : titles[view][1]}</p>
           </div>
           <div className={styles.tcHeadActions}>
             {view !== "history" && paused && (
@@ -184,6 +199,8 @@ export function TransferCenter({
               <button
                 type="button"
                 className={`${styles.tcButton} ${notices.tcButton}`}
+                disabled={Boolean(clearBlocked)}
+                aria-describedby={clearBlocked ? historyHintID : undefined}
                 onClick={() => void transferStore.clearFinished()}
               >
                 <Trash2 />
@@ -434,7 +451,8 @@ function BatchCard({
   const status = groupStatus(group);
   const count = group.items.length;
   const done = group.counts.completed ?? 0;
-  const failed = group.counts.failed ?? 0;
+  const unconfirmed = group.items.filter((item) => item.local && unknownOutcome(item.local)).length;
+  const failed = (group.counts.failed ?? 0) - unconfirmed;
   const conflicts = group.items.filter((item) => item.status === "conflict");
   const moving = (group.counts.running ?? 0) + (group.counts.queued ?? 0) + (group.counts.waiting ?? 0);
   const percent = group.total ? Math.round((group.transferred / group.total) * 100) : done === count ? 100 : 0;
@@ -446,6 +464,7 @@ function BatchCard({
     "queued",
     "paused",
     "interrupted",
+    "canceling",
     "completed",
     "skipped",
     "canceled",
@@ -465,7 +484,16 @@ function BatchCard({
         <div className={styles.tcBatchCopy}>
           <div className={styles.tcTitleLine}>
             <strong>上传 {count} 个文件</strong>
-            <StatusChip status={status} />
+            <StatusChip
+              status={status}
+              label={
+                status === "failed" && unconfirmed > 0 && !failed
+                  ? "有上传结果未确认"
+                  : status === "canceled" && group.items.some(nasCancellationLabel)
+                    ? "NAS 报告取消"
+                    : undefined
+              }
+            />
           </div>
           {group.label ? (
             <span className={styles.tcLocation}>{group.label}</span>
@@ -502,7 +530,8 @@ function BatchCard({
         <span>
           已完成 {done}
           {failed ? <em className={`${styles.danger} ${notices.danger}`}> · 失败 {failed}</em> : null}
-          {count - done - failed > 0 ? ` · 剩余 ${count - done - failed}` : ""}
+          {unconfirmed > 0 ? ` · 结果未确认 ${unconfirmed}` : ""}
+          {count - done - failed - unconfirmed > 0 ? ` · 剩余 ${count - done - failed - unconfirmed}` : ""}
         </span>
         {group.speed > 0 && (
           <span className={styles.tcSpeed}>{speedText(group.speed, group.total - group.transferred)}</span>
@@ -562,7 +591,7 @@ function ItemRow({
       <div className={styles.tcRowBody}>
         <div className={styles.tcTitleLine}>
           <strong title={item.name}>{item.name}</strong>
-          {item.status !== "running" && <StatusChip status={item.status} />}
+          {item.status !== "running" && <StatusChip status={item.status} label={outcomeLabel(item)} />}
         </div>
         {!compact &&
           (item.label ? (
@@ -653,12 +682,16 @@ function RowDetail({ item }: { item: TransferItem }) {
       </>
     );
   }
+  if (nasCancellationLabel(item))
+    return <span className={`${styles.warning} ${notices.warning}`}>文件可能已保存，请检查目标文件夹</span>;
   if (item.failure && (item.status === "failed" || item.status === "canceled"))
     return <span className={`${styles.danger} ${notices.danger}`}>{item.failure}</span>;
   if (item.status === "waiting" && item.hold)
     return <span className={`${styles.warning} ${notices.warning}`}>{holdText[item.hold].title}</span>;
   if (item.status === "conflict")
     return <span className={`${styles.warning} ${notices.warning}`}>目标位置已有同名文件</span>;
+  if (item.status === "canceling" && item.local?.cancelUnconfirmed)
+    return <span className={`${styles.warning} ${notices.warning}`}>取消结果未确认</span>;
   if (item.status === "interrupted" && item.direction === "upload" && !item.local)
     return <span className={`${styles.warning} ${notices.warning}`}>在其他页面中断，可选择文件继续</span>;
   if (item.status === "interrupted")
@@ -678,29 +711,52 @@ function RowActions({ item }: { item: TransferItem }) {
       </IconButton>
     ) : null;
   if (local) {
+    if (unknownOutcome(local)) {
+      return (
+        <IconButton label="从列表移除" onClick={() => transferStore.dismiss(local.key)}>
+          <X />
+        </IconButton>
+      );
+    }
     return (
       <>
-        {(item.status === "running" || item.status === "queued" || item.status === "waiting") && (
-          <IconButton label="暂停" onClick={() => transferStore.pause(local.key)}>
-            <Pause />
-          </IconButton>
-        )}
+        {!sendingEmptyFile(local) &&
+          (item.status === "running" || item.status === "queued" || item.status === "waiting") && (
+            <IconButton label="暂停" onClick={() => transferStore.pause(local.key)}>
+              <Pause />
+            </IconButton>
+          )}
         {item.status === "paused" && (
           <IconButton label="继续" onClick={() => transferStore.resume(local.key)}>
             <Play />
           </IconButton>
         )}
         {item.status === "failed" && !local.refused?.lasting && (
-          <IconButton label="重试" onClick={() => transferStore.resume(local.key)}>
+          <IconButton label="重试" onClick={() => transferStore.retry(local.key)}>
             <RotateCcw />
           </IconButton>
         )}
-        {["running", "queued", "waiting", "paused", "conflict", "failed"].includes(item.status) && (
-          <IconButton label="取消" danger onClick={() => transferStore.cancel(local.key)}>
+        {!hasFailedReceipt(local) &&
+          ["running", "queued", "waiting", "paused", "conflict", "failed"].includes(item.status) && (
+            <IconButton label="取消" danger onClick={() => transferStore.cancel(local.key)}>
+              <X />
+            </IconButton>
+          )}
+        {item.status === "canceling" && local.cancelUnconfirmed && (
+          <IconButton label="查询取消结果" onClick={() => void transferStore.checkCancellation(local.key)}>
+            <RotateCcw />
+          </IconButton>
+        )}
+        {item.status === "canceling" && local.cancelUnconfirmed === "active" && (
+          <IconButton
+            label="再次请求取消"
+            danger
+            onClick={() => void transferStore.checkCancellation(local.key, "cancel")}
+          >
             <X />
           </IconButton>
         )}
-        {["completed", "canceled", "skipped"].includes(item.status) && (
+        {(hasFailedReceipt(local) || ["completed", "canceled", "skipped"].includes(item.status)) && (
           <IconButton label="从列表移除" onClick={() => transferStore.dismiss(item.id)}>
             <X />
           </IconButton>
@@ -742,7 +798,9 @@ function HistoryList({
     (left, right) => (right.finishedAt ?? right.createdAt) - (left.finishedAt ?? left.createdAt),
   )) {
     const label = dayLabel(group.finishedAt ?? group.createdAt);
-    days.set(label, [...(days.get(label) ?? []), group]);
+    const entries = days.get(label);
+    if (entries) entries.push(group);
+    else days.set(label, [group]);
   }
   return (
     <div className={styles.tcHistory}>
@@ -764,6 +822,23 @@ function HistoryList({
   );
 }
 
+function outcomeLabel(item: TransferItem): string | undefined {
+  if (item.local && unknownOutcome(item.local))
+    return item.local.error?.code === "upload_creation_unconfirmed" ? "创建结果未确认" : "上传结果未确认";
+  return nasCancellationLabel(item);
+}
+
+function nasCancellationLabel(item: TransferItem): string | undefined {
+  if (
+    item.status === "canceled" &&
+    item.direction === "upload" &&
+    item.local?.transferId &&
+    !item.local.target.destination
+  ) {
+    return "NAS 报告取消";
+  }
+}
+
 function HistoryRow({
   item,
   onOpenLocation,
@@ -775,6 +850,7 @@ function HistoryRow({
   if (item.savedName) notes.push(`已保存为“${item.savedName}”`);
   if (item.replaced) notes.push("原文件已移到回收站");
   if (item.skipped) notes.push(`${item.skipped} 个文件无法读取，未打包`);
+  if (nasCancellationLabel(item)) notes.push("文件可能已保存，请检查目标文件夹");
   if (item.failure && item.status !== "completed") notes.push(item.failure);
   return (
     <div className={`${styles.tcHistoryRow} ${styles[item.status] ?? ""}`}>
@@ -782,7 +858,7 @@ function HistoryRow({
       <div className={styles.tcRowBody}>
         <div className={styles.tcTitleLine}>
           <strong title={item.name}>{item.name}</strong>
-          {item.status !== "completed" && <StatusChip status={item.status} />}
+          {item.status !== "completed" && <StatusChip status={item.status} label={nasCancellationLabel(item)} />}
         </div>
         <div className={styles.tcHistorySub}>
           {item.label ? (
@@ -833,7 +909,12 @@ function HistoryBatch({
         <div className={styles.tcRowBody}>
           <div className={styles.tcTitleLine}>
             <strong>上传 {group.items.length} 个文件</strong>
-            {other > 0 && <StatusChip status="failed" label={`${other} 个未完成`} />}
+            {other > 0 && (
+              <StatusChip
+                status="failed"
+                label={`${other} 个${group.items.some(nasCancellationLabel) ? "未确认完成" : "未完成"}`}
+              />
+            )}
           </div>
           <div className={styles.tcHistorySub}>
             {group.label ? (

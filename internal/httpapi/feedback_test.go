@@ -90,6 +90,23 @@ func feedbackRequest(account signedIn, method, path, contentType, body string, c
 	return recorder
 }
 
+const feedbackSummaryPath = "/api/v1/feedback/summary"
+
+func checkFeedbackPending(t *testing.T, account signedIn, want int) {
+	t.Helper()
+	response := feedbackRequest(account, http.MethodGet, feedbackSummaryPath, "", "", false)
+	if response.Code != http.StatusOK {
+		t.Fatalf("feedback summary = %d %s", response.Code, response.Body.String())
+	}
+	var body map[string]int
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if pending, ok := body["pending"]; !ok || len(body) != 1 || pending != want {
+		t.Fatalf("feedback summary = %v, want only pending=%d", body, want)
+	}
+}
+
 func sendFeedbackForm(t *testing.T, account signedIn, method, path string, form feedbackForm) *httptest.ResponseRecorder {
 	t.Helper()
 	body, contentType := form.encode(t)
@@ -130,8 +147,16 @@ func TestFeedbackIsOneListEverySignedInAccountEdits(t *testing.T) {
 	if anonymous.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous list = %d", anonymous.Code)
 	}
+	anonymous = httptest.NewRecorder()
+	handler.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, feedbackSummaryPath, nil))
+	if anonymous.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous feedback summary = %d", anonymous.Code)
+	}
+
 	owner := signIn(t, handler, "owner", "correct horse battery staple")
 	member := signIn(t, handler, "member", "member horse battery staple")
+	checkFeedbackPending(t, owner, 0)
+	checkFeedbackPending(t, member, 0)
 
 	body, contentType := feedbackForm{text: "无 CSRF"}.encode(t)
 	if forged := feedbackRequest(member, http.MethodPost, "/api/v1/feedback", contentType, body, false); !refusedForCSRF(forged) {
@@ -145,6 +170,9 @@ func TestFeedbackIsOneListEverySignedInAccountEdits(t *testing.T) {
 	if item.CreatedBy != "member" || len(item.Images) != 1 {
 		t.Fatalf("created = %+v", item)
 	}
+
+	checkFeedbackPending(t, owner, 1)
+	checkFeedbackPending(t, member, 1)
 
 	// The administrator sees the member's item and its screenshot.
 	listed := feedbackRequest(owner, http.MethodGet, "/api/v1/feedback", "", "", false)
@@ -175,6 +203,8 @@ func TestFeedbackIsOneListEverySignedInAccountEdits(t *testing.T) {
 	if resolved.Code != http.StatusOK || decodeItem(t, resolved).ResolvedBy != "member" {
 		t.Fatalf("resolve = %d %s", resolved.Code, resolved.Body.String())
 	}
+	checkFeedbackPending(t, owner, 0)
+	checkFeedbackPending(t, member, 0)
 	if bad := feedbackRequest(member, http.MethodPatch, "/api/v1/feedback/"+item.ID, "application/json", `{}`, true); bad.Code != http.StatusBadRequest {
 		t.Fatalf("resolve without a state = %d", bad.Code)
 	}
@@ -217,9 +247,17 @@ func TestFeedbackIsOneListEverySignedInAccountEdits(t *testing.T) {
 		t.Fatalf("delete comment twice = %d %s", missing.Code, missing.Body.String())
 	}
 
+	checkFeedbackPending(t, member, 0)
+	reopened := feedbackRequest(member, http.MethodPatch, "/api/v1/feedback/"+item.ID, "application/json", `{"resolved":false}`, true)
+	if reopened.Code != http.StatusOK || decodeItem(t, reopened).Resolved {
+		t.Fatalf("reopen = %d %s", reopened.Code, reopened.Body.String())
+	}
+	checkFeedbackPending(t, owner, 1)
+
 	if deleted := feedbackRequest(owner, http.MethodDelete, "/api/v1/feedback/"+item.ID, "", "", true); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete = %d %s", deleted.Code, deleted.Body.String())
 	}
+	checkFeedbackPending(t, member, 0)
 	if listed := feedbackRequest(member, http.MethodGet, "/api/v1/feedback", "", "", false); strings.Contains(listed.Body.String(), item.ID) {
 		t.Fatalf("list after delete = %s", listed.Body.String())
 	}

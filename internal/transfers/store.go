@@ -33,9 +33,15 @@ func openStore(path string) (*store, error) {
 
 func (s *store) close() error { return s.db.Close() }
 
-const transferColumns = `id, direction, kind, name, location, entries, total_bytes, transferred_bytes, state,
-error_code, error_message, batch, relative_path, last_modified, entry_id, saved_name, replaced, skipped,
-created_at, updated_at, finished_at`
+const (
+	transferIdentity = `id, direction, kind, name, location, `
+	transferStatus   = `, total_bytes, transferred_bytes, state, error_code, error_message, batch, relative_path,
+last_modified, entry_id, saved_name, replaced, skipped, created_at, updated_at, finished_at`
+	transferColumns = transferIdentity + `entries` + transferStatus
+	// The polling response never uses the archive's selected entry IDs.
+	// Keep the column position for scanTransfer without loading the payload.
+	transferListColumns = transferIdentity + `NULL AS entries` + transferStatus
+)
 
 func (s *store) save(ctx context.Context, ownerID string, t Transfer) error {
 	return saveTransfer(ctx, s.db, ownerID, t)
@@ -87,9 +93,9 @@ func (s *store) get(ctx context.Context, ownerID, id string) (Transfer, error) {
 // newest first.
 func (s *store) list(ctx context.Context, ownerID string, finishedLimit int) ([]Transfer, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT `+transferColumns+` FROM transfers WHERE owner_id = ?1 AND finished_at = ''
+SELECT `+transferListColumns+` FROM transfers WHERE owner_id = ?1 AND finished_at = ''
 UNION ALL
-SELECT * FROM (SELECT `+transferColumns+` FROM transfers WHERE owner_id = ?1 AND finished_at <> '' ORDER BY finished_at DESC LIMIT ?2)
+SELECT * FROM (SELECT `+transferListColumns+` FROM transfers WHERE owner_id = ?1 AND finished_at <> '' ORDER BY finished_at DESC LIMIT ?2)
 ORDER BY created_at DESC`, ownerID, finishedLimit)
 	if err != nil {
 		return nil, err
@@ -122,13 +128,32 @@ func (s *store) clearFinished(ctx context.Context, ownerID string) error {
 	return err
 }
 
-// recover settles what a restart interrupted. Uploads lost the temporary
-// file they wrote to and must start again; a download being sent failed,
-// and a browser that resumes it starts it again.
+// markFinalizing fences automatic replay across a crash between committing
+// the file and saving the receipt. The terminal save replaces this marker.
+func (s *store) markFinalizing(ctx context.Context, ownerID, id string) error {
+	r, err := s.db.ExecContext(ctx, `UPDATE transfers SET error_code = 'upload_receipt_pending'
+WHERE owner_id = ? AND id = ? AND direction = 'upload' AND finished_at = ''`, ownerID, id)
+	if err != nil {
+		return err
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// recover distinguishes lost temporary bytes from an uncertain final save.
 func (s *store) recover(ctx context.Context, now time.Time) error {
 	at := formatTime(now)
 	if _, err := s.db.ExecContext(ctx, `
-UPDATE transfers SET state = 'failed', error_code = 'service_restarted', error_message = 'the service restarted during the upload',
+UPDATE transfers SET state = 'failed',
+error_code = CASE WHEN error_code = 'upload_receipt_pending' THEN 'upload_result_unknown' ELSE 'service_restarted' END,
+error_message = CASE WHEN error_code = 'upload_receipt_pending' THEN 'check the destination after the restart'
+    ELSE 'the service restarted during the upload' END,
 updated_at = ?1, finished_at = ?1 WHERE direction = 'upload' AND finished_at = ''`, at); err != nil {
 		return err
 	}
@@ -174,7 +199,8 @@ type rowScanner interface{ Scan(...any) error }
 
 func scanTransfer(row rowScanner) (Transfer, error) {
 	var t Transfer
-	var location, entries, code, message, created, updated, finished string
+	var location, code, message, created, updated, finished string
+	var entries sql.NullString
 	if err := row.Scan(&t.ID, &t.Direction, &t.Kind, &t.Name, &location, &entries, &t.TotalBytes, &t.TransferredBytes, &t.State,
 		&code, &message, &t.Batch, &t.RelativePath, &t.LastModified, &t.EntryID, &t.SavedName, &t.Replaced, &t.Skipped,
 		&created, &updated, &finished); err != nil {
@@ -183,8 +209,10 @@ func scanTransfer(row rowScanner) (Transfer, error) {
 	if err := json.Unmarshal([]byte(location), &t.Location); err != nil {
 		return Transfer{}, err
 	}
-	if err := json.Unmarshal([]byte(entries), &t.entries); err != nil {
-		return Transfer{}, err
+	if entries.Valid {
+		if err := json.Unmarshal([]byte(entries.String), &t.entries); err != nil {
+			return Transfer{}, err
+		}
 	}
 	if code != "" {
 		t.Error = &Failure{Code: code, Message: message}

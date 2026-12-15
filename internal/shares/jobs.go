@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -17,59 +18,86 @@ func selectedEntries(r *record, ids []string) ([]Entry, error) {
 	if len(ids) == 0 || len(ids) > MaxEntries {
 		return nil, ErrInvalid
 	}
-	selected := map[string]bool{}
-	folders := []string{}
+	entries := r.Share.Entries
+	// Duplicate request IDs count toward the limit, but select each entry once.
+	requested := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
-		found := false
-		for _, e := range r.Share.Entries {
-			if e.ID == id {
-				found = true
-				selected[id] = true
-				if e.IsDir {
-					folders = append(folders, e.Path+"/")
-				}
-				break
-			}
+		requested[id] = struct{}{}
+	}
+	out := make([]Entry, 0, len(requested))
+	var folders []string
+	hasNestedSelection := false
+	// The published manifest has one entry per generated ID.
+	for _, e := range entries {
+		if _, ok := requested[e.ID]; !ok {
+			continue
 		}
-		if !found {
-			return nil, ErrInvalid
+		out = append(out, e)
+		if e.IsDir {
+			folders = append(folders, e.Path+"/")
+		}
+		hasNestedSelection = hasNestedSelection || strings.Contains(e.Path, "/")
+		if len(out) == len(requested) {
+			break
 		}
 	}
-	out := []Entry{}
-	for _, e := range r.Share.Entries {
-		include := selected[e.ID]
-		for _, folder := range folders {
-			include = include || strings.HasPrefix(e.Path, folder)
+	if len(out) != len(requested) {
+		return nil, ErrInvalid
+	}
+
+	sortEntriesByPath(out)
+	if len(out) == len(entries) || (len(folders) == 0 && !hasNestedSelection) {
+		return out, nil
+	}
+	// Keep only disjoint, slash-terminated subtree prefixes. Once sorted,
+	// the predecessor of an entry's path is its only possible subtree match.
+	slices.Sort(folders)
+	roots := folders[:0]
+	for _, folder := range folders {
+		if len(roots) == 0 || !strings.HasPrefix(folder, roots[len(roots)-1]) {
+			roots = append(roots, folder)
 		}
-		if include {
+	}
+
+	// Only explicit selections are needed to find ancestors: any directory
+	// inside a selected subtree will already be included by its root.
+	picks := out
+	for _, e := range entries {
+		if _, ok := requested[e.ID]; ok {
+			continue
+		}
+		if inSelectedSubtree(roots, e.Path) || (e.IsDir && hasNestedSelection && hasSelectedDescendant(picks, e.Path)) {
 			out = append(out, e)
 		}
 	}
-	// A nested selection authorizes only its required ancestors, not siblings.
-	for _, e := range r.Share.Entries {
-		if !e.IsDir || selected[e.ID] {
-			continue
-		}
-		found := false
-		for _, included := range out {
-			if included.ID == e.ID {
-				found = true
-				break
-			}
-		}
-		if found {
-			continue
-		}
-		for _, included := range out {
-			if strings.HasPrefix(included.Path, e.Path+"/") {
-				out = append(out, e)
-				break
-			}
-		}
+	if len(out) > len(picks) {
+		sortEntriesByPath(out)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil
 }
+
+func inSelectedSubtree(roots []string, path string) bool {
+	switch len(roots) {
+	case 0:
+		return false
+	case 1:
+		return strings.HasPrefix(path, roots[0])
+	default:
+		i, _ := slices.BinarySearch(roots, path)
+		return i > 0 && strings.HasPrefix(path, roots[i-1])
+	}
+}
+
+func hasSelectedDescendant(picks []Entry, path string) bool {
+	prefix := path + "/"
+	i := sort.Search(len(picks), func(i int) bool { return picks[i].Path >= prefix })
+	return i < len(picks) && strings.HasPrefix(picks[i].Path, prefix)
+}
+
+func sortEntriesByPath(entries []Entry) {
+	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Path, b.Path) })
+}
+
 func (s *Store) Save(ctx context.Context, u User, shareID string, req SaveRequest) (Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -129,7 +157,7 @@ func (s *Store) Save(ctx context.Context, u User, shareID string, req SaveReques
 	taskCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.running[job.ID] = running{shareID: shareID, cancel: cancel, save: true, ctx: taskCtx, user: u}
 	s.wg.Add(1)
-	go s.save(taskCtx, u, shareID, job.ID, entries, target)
+	go s.save(taskCtx, u, shareID, job.ID, entries, r.Share.Entries, target)
 	return copyJob(job), nil
 }
 func copyJob(j Job) Job {
@@ -153,8 +181,62 @@ func (s *Store) jobAllowed(ctx context.Context, u User, r *record, j *storedJob)
 	}
 	return s.volume(ctx)
 }
-func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries []Entry, target Target) {
+func nonemptyFolders(manifest []Entry) map[string]bool {
+	// Required folders are published before their children. Only a folder
+	// that was empty in the full share is itself a saved item.
+	hasChildren := map[string]bool{}
+	for _, e := range manifest {
+		for parent := path.Dir(e.Path); parent != "." && !hasChildren[parent]; parent = path.Dir(parent) {
+			hasChildren[parent] = true
+		}
+	}
+	return hasChildren
+}
+
+// Older versions marked a recipient saved on the first published node.
+// Correct that flag only when the complete job history proves that every
+// published node was a nonempty folder. Unknown IDs are not proof.
+func correctFolderReceipts(r *record) {
+	var candidates map[string]*Recipient
+	for i := range r.Share.Recipients {
+		p := &r.Share.Recipients[i]
+		if p.Saved && !p.SaveUncertain && p.SavedFiles == 0 && len(r.Saved[p.UserID]) == 0 {
+			if candidates == nil {
+				candidates = make(map[string]*Recipient)
+			}
+			candidates[p.UserID] = p
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	parents := nonemptyFolders(r.Share.Entries)
+	shells := make(map[string]bool, len(parents))
+	for _, e := range r.Share.Entries {
+		if e.IsDir && parents[e.Path] {
+			shells[e.ID] = true
+		}
+	}
+	for _, j := range r.Jobs {
+		user := j.Job.UserID
+		p := candidates[user]
+		if p == nil {
+			continue
+		}
+		for _, id := range j.Job.CompletedIDs {
+			if !shells[id] {
+				p.Saved = true
+				delete(candidates, user)
+				break
+			}
+			p.Saved = false
+		}
+	}
+}
+
+func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries, manifest []Entry, target Target) {
 	defer s.wg.Done()
+	hasChildren := nonemptyFolders(manifest)
 	allowed := map[string]Entry{}
 	for _, e := range entries {
 		allowed[e.ID] = e
@@ -181,7 +263,8 @@ func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries
 		defer s.mu.Unlock()
 		r := s.records[shareID]
 		j := r.Jobs[jobID]
-		if _, ok := allowed[id]; !ok || publish == nil {
+		e, ok := allowed[id]
+		if !ok || publish == nil {
 			return ErrInvalid
 		}
 		if err := s.jobAllowed(ctx, u, r, j); err != nil {
@@ -195,11 +278,13 @@ func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries
 		}
 		j.Job.CompletedIDs = append(j.Job.CompletedIDs, id)
 		p := recipient(r, u.ID)
-		p.Saved = true
+		if !e.IsDir || !hasChildren[e.Path] {
+			p.Saved = true
+		}
 		if r.Saved[u.ID] == nil {
 			r.Saved[u.ID] = map[string]bool{}
 		}
-		if !allowed[id].IsDir {
+		if !e.IsDir {
 			r.Saved[u.ID][id] = true
 		}
 		p.SavedFiles = len(r.Saved[u.ID])
