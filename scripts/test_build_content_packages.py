@@ -32,7 +32,7 @@ class BuildContentPackagesTest(unittest.TestCase):
         work = self.root / "work"
         for folder in (self.out, self.content, work):
             folder.mkdir()
-        for path in ("scripts/build-content-packages.sh", "scripts/lib/content.sh"):
+        for path in ("scripts/build-content-packages.sh", "scripts/lib/content.sh", "scripts/lib/deb-metadata.sh"):
             self.copy(path)
         self.env = {
             "PATH": os.environ.get("PATH", os.defpath),

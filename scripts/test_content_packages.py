@@ -26,7 +26,8 @@ class ContentPackageInputsTest(unittest.TestCase):
         self.script = self.root / "scripts/build-content-packages.sh"
         (self.script.parent / "lib").mkdir(parents=True)
         shutil.copyfile(SCRIPTS / self.script.name, self.script)
-        shutil.copyfile(SCRIPTS / "lib/content.sh", self.script.parent / "lib/content.sh")
+        for library in ("content.sh", "deb-metadata.sh"):
+            shutil.copyfile(SCRIPTS / "lib" / library, self.script.parent / "lib" / library)
         self.manifest = self.root / "deploy/models" / f"{MODEL}.json"
         self.manifest.parent.mkdir(parents=True)
         stub = self.root / "bin/dpkg-deb"
