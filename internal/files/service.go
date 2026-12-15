@@ -167,6 +167,10 @@ func (s *Store) migrate(ctx context.Context) error {
 var databaseSchema = sqlitedb.Schema{
 	Name:     "files.db",
 	Baseline: func(ctx context.Context, db *sql.DB) error { return (&Store{db: db}).baseline(ctx) },
+	Steps: []sqlitedb.Step{{
+		Up:   "ALTER TABLE snapshot_schedules ADD COLUMN cadence_revision INTEGER NOT NULL DEFAULT 0",
+		Down: "ALTER TABLE snapshot_schedules DROP COLUMN cadence_revision",
+	}},
 }
 
 // baseline is the structure the store made before it had steps.
