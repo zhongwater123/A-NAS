@@ -130,8 +130,9 @@ export function StorageSection({
   // The wizard the administrator opened, until a plan takes its place.
   const [wizardOpen, setWizardOpen] = useState<WizardMode>();
   // Hide only the UI, not the desktop's unresolved receipt or its write guard.
-  const [collapsedReceiptID, setCollapsedReceiptID] = useState<string>();
-  const receiptCollapsed = flow.awaitingReceipt && collapsedReceiptID === flow.plan?.id;
+  const [receiptCollapsed, setReceiptCollapsed] = useState(false);
+  // It lasts as long as that receipt: the same plan may run again and lose the next one.
+  if (receiptCollapsed && !flow.awaitingReceipt) setReceiptCollapsed(false);
   const allowStorageWrites = isAdmin && !flow.awaitingReceipt;
   const { stopped, failed: planReadFailed, refresh: refreshPlan } = useUnfinishedPlan(isAdmin, flow);
   const planState = flow.plan?.state;
@@ -195,7 +196,7 @@ export function StorageSection({
             <h3>存储操作结果待确认</h3>
             <p>{planKinds[flow.plan.kind]}。点“刷新存储状态”继续核对，不要重复执行。</p>
           </div>
-          <button className={styles.setBtn} onClick={() => setCollapsedReceiptID(undefined)}>
+          <button className={styles.setBtn} onClick={() => setReceiptCollapsed(false)}>
             查看待确认计划
           </button>
         </div>
@@ -208,7 +209,7 @@ export function StorageSection({
           volume={volume}
           flow={flow}
           onClose={() => setWizardOpen(undefined)}
-          onCollapseReceipt={() => setCollapsedReceiptID(flow.plan?.id)}
+          onCollapseReceipt={() => setReceiptCollapsed(true)}
           onFinish={finish}
           onCancel={async () => {
             if (await flow.cancel()) setWizardOpen(undefined);

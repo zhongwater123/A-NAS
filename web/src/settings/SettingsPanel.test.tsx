@@ -1863,6 +1863,30 @@ describe("storage execution receipts", () => {
     },
   );
 
+  it("shows the wizard again when a plan run a second time loses its answer too", async () => {
+    serve({ plan });
+    let offline = true;
+    server.use(
+      http.post("/api/v1/storage/plans/{planId}/execute", () => HttpResponse.error()),
+      http.get("/api/v1/operations/{operationId}", ({ response }) =>
+        offline ? HttpResponse.error() : response(200).json({ ...plan, state: "confirmed" }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    const first = await confirmedWizard(user);
+    await user.click(await first.findByRole("button", { name: "清除硬盘并创建数据卷" }));
+    await waitFor(() => expectAwaitingReceipt(first));
+    await user.click(first.getByRole("button", { name: "收起向导，查看存储概况" }));
+    offline = false;
+    await user.click(screen.getByRole("button", { name: "刷新存储状态" }));
+    const second = within(await screen.findByRole("region", { name: "初始化数据卷" }));
+    offline = true;
+    await user.click(second.getByRole("button", { name: "清除硬盘并创建数据卷" }));
+    await waitFor(() => expectAwaitingReceipt(second));
+    expect(screen.queryByRole("heading", { name: "存储操作结果待确认" })).toBeNull();
+  });
+
   it.each([
     ["expired", "计划已过期"],
     ["cancelled", "计划已取消"],
