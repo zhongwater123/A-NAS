@@ -111,13 +111,12 @@ function ViewerPhoto({
   returnFocus: () => void;
 }) {
   const [attempt, setAttempt] = useState<PreviewAttempt>({ number: 0, status: "loading" });
-  const full = useRef<HTMLImageElement>(null);
   const ready = attempt.status === "ready";
   const failed = attempt.status === "failed";
-  const settle = (element: HTMLImageElement, status: "ready" | "failed") => {
-    if (element !== full.current) return;
+  // An image keeps the handlers of the attempt it was shown for, so a late
+  // event of one a retry replaced finds another attempt here and changes nothing.
+  const settle = (status: "ready" | "failed") =>
     setAttempt((current) => (current === attempt && current.status === "loading" ? { ...current, status } : current));
-  };
   const retry = () => {
     returnFocus();
     setAttempt((current) =>
@@ -147,13 +146,12 @@ function ViewerPhoto({
             )}
             <img
               key={attempt.number}
-              ref={full}
               className={`${styles.phViewerFull}${ready ? ` ${styles.ready}` : ""}`}
               src={src}
               alt={asset.name}
               draggable={false}
-              onLoad={(event) => settle(event.currentTarget, "ready")}
-              onError={(event) => settle(event.currentTarget, "failed")}
+              onLoad={() => settle("ready")}
+              onError={() => settle("failed")}
             />
           </div>
         </TransformComponent>
