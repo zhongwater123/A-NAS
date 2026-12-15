@@ -97,12 +97,20 @@ engines() {
     END { for (name in busy) print name, busy[name] }' | sort
 }
 
-start=$(date +%s.%N)
+# Sample boot time next to the cgroup reads. Wall time can jump on sync.
+sample_time() {
+  local uptime
+  read -r uptime _ </proc/uptime || return 1
+  [[ $uptime =~ ^[0-9]+[.][0-9]+$ ]] || return 1
+  printf '%s\n' "$uptime"
+}
+start=$(sample_time) || measurement_failed "the elapsed time could not be measured"
 before_scope=$(usage "$cgroup") || measurement_failed "cannot read the initial session CPU counter"
 before_slice=$(usage "$slice") || measurement_failed "cannot read the initial user slice CPU counter"
 before_threads=$(threads)
 before_engines=$(engines)
 sleep "$seconds"
+end=$(sample_time) || measurement_failed "the elapsed time could not be measured"
 after_scope=$(usage "$cgroup") || measurement_failed "cannot read the final session CPU counter"
 after_slice=$(usage "$slice") || measurement_failed "cannot read the final user slice CPU counter"
 after_threads=$(threads)
@@ -116,7 +124,7 @@ if ! awk -v s1="$before_scope" -v s2="$after_scope" -v u1="$before_slice" -v u2=
   measurement_failed "a CPU counter decreased during the sample"
 fi
 # Rates are over the time actually elapsed, reading the counters included.
-seconds=$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { if (b - a < 0.05) exit 1; printf "%.1f", b - a }') ||
+seconds=$(awk -v a="$start" -v b="$end" 'BEGIN { if (b - a < 0.05) exit 1; printf "%.2f", b - a }') ||
   measurement_failed "the elapsed time could not be measured"
 
 cores() { awk -v a="$1" -v b="$2" -v s="$seconds" 'BEGIN { printf "%.3f", (b - a) / 1e6 / s }'; }

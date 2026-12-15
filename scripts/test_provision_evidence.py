@@ -26,9 +26,13 @@ date() { printf 'capture=%s\n' "$FIXTURE_TAG"; }
 dpkg-query() {
   case "$FIXTURE_FAILURE" in
     dpkg) return 61 ;;
+    unpacked)
+      if [[ "$*" == *db:Status-Status* ]]; then printf 'unpacked %s' "$VERSION"; else printf '%s' "$VERSION"; fi
+      return 0 ;;
     version-empty) return 0 ;;
     version-different) printf '%s' '1.0.1~rc.98'; return 0 ;;
   esac
+  if [[ "$*" == *db:Status-Status* ]]; then printf 'installed '; fi
   printf '%s' "$VERSION"
 }
 timedatectl() { case "$1" in status) echo clock-ok;; *) return 1;; esac; }
@@ -98,6 +102,10 @@ class ProvisionEvidenceTest(unittest.TestCase):
         self.assertEqual(ran.returncode, 74, ran)
         self.assertNotIn("Host acceptance evidence:", ran.stdout)
         self.assertEqual(self.assert_complete("first"), original)
+
+    def test_same_version_unpacked_but_not_configured_is_not_installed(self):
+        self.assert_version_unproven(self.run_stage("half-installed", "unpacked"))
+        self.assertEqual(list(self.directory.iterdir()), [])
 
     def test_failed_package_query_cannot_publish_a_versionless_record(self):
         ran = self.run_stage("no package answer", "dpkg")

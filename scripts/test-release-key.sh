@@ -58,24 +58,22 @@ publish() { as "$1" "$apt_repository" publish "$work/$2" dev "$work/$1" "${@:3}"
 accepts() {
   local out status=0
   out=$(docker run --rm -v "$work/$1:/repo:ro" -v "$2:/keyring.pgp:ro" "$IMAGE" bash -c '
+    set -e
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
     install -D -m 0644 /keyring.pgp /etc/apt/keyrings/a-nas.pgp
     printf "Types: deb\nURIs: file:/repo\nSuites: dev\nComponents: main\nSigned-By: /etc/apt/keyrings/a-nas.pgp\n" \
       >/etc/apt/sources.list.d/a-nas.sources
-    apt-get -o APT::Sandbox::User=root update 2>&1' 2>&1) || status=$?
+    apt-get -o APT::Sandbox::User=root -o APT::Update::Error-Mode=any update 2>&1' 2>&1) || status=$?
   printf '%s\n' "$out"
   ((status == 0)) || return "$status"
   grep -q 'file:/repo dev InRelease' <<<"$out" && ! grep -qiE 'verification failed|NO_PUBKEY|not signed|revoked' <<<"$out"
 }
 # refuses REPO KEYRING: apt refuses REPO's index because its signing key is revoked.
 refuses() {
-  local out
-  if out=$(accepts "$@"); then
-    echo "$out"
-    return 1
-  fi
-  echo "$out"
-  grep -qi 'revoked' <<<"$out"
+  local out status=0
+  out=$(accepts "$@") || status=$?
+  printf '%s\n' "$out"
+  ((status == 100)) && grep -Fq 'file:/repo dev InRelease' <<<"$out" && grep -qi 'revoked' <<<"$out"
 }
 # packages REPO: the versions of the keyring package in REPO's index.
 packages() { sed -n 's/^Version: //p' "$work/$1/dists/dev/main/binary-amd64/Packages" | sort | paste -sd ' ' -; }
@@ -155,7 +153,7 @@ installs_from() {
     for _ in $(seq 1 50); do python3 -c "import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8000/InRelease\")" 2>/dev/null && break; sleep 0.1; done
     printf "Types: deb\nURIs: http://127.0.0.1:8000/\nSuites: ./\nSigned-By: /etc/apt/keyrings/a-nas.pgp\n" \
       >/etc/apt/sources.list.d/a-nas.sources
-    apt-get -o APT::Sandbox::User=root update 2>&1
+    apt-get -o APT::Sandbox::User=root -o APT::Update::Error-Mode=any update 2>&1
     apt-get -o APT::Sandbox::User=root install -y --no-install-recommends a-nas-archive-keyring 2>&1
     dpkg-query -W -f "installed \${Version}\n" a-nas-archive-keyring' 2>&1) || status=$?
   printf '%s\n' "$out"

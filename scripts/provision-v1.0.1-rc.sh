@@ -309,12 +309,12 @@ install -d -o root -g a-nas -m 0750 "$evidence_dir"
   trap 'rm -f -- "$evidence_tmp"' EXIT
   {
     date -Is
-    installed_version=$(dpkg-query -W -f='${Version}' a-nas)
-    if [[ "$installed_version" != "$VERSION" ]]; then
-      warn "Host acceptance evidence was not recorded: installed a-nas version is missing or differs from $VERSION." >&3
+    installed_package=$(dpkg-query -W -f='${db:Status-Status} ${Version}' a-nas)
+    if [[ "$installed_package" != "installed $VERSION" ]]; then
+      warn "Host acceptance evidence was not recorded: installed a-nas version is missing or differs from $VERSION, or the package is not configured." >&3
       exit 1
     fi
-    printf 'release=a-nas %s\n' "$installed_version"
+    printf 'release=a-nas %s\n' "$VERSION"
     timedatectl status
     timedatectl timesync-status || true
     lsblk -e7 -o NAME,PATH,TYPE,SIZE,MODEL,SERIAL,WWN,TRAN,RM,HOTPLUG,FSTYPE,UUID,MOUNTPOINTS

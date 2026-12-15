@@ -33,20 +33,16 @@ elif name == "getconf":
 elif name == "date":
     if args == ["+%s.%N"]:
         if (root / "advanced").exists():
-            print("99.000000000" if os.environ["MODE"] == "clock_reset" else "110.000000000")
+            print("3710.000000000" if os.environ["MODE"] == "wall_jump" else "110.000000000")
         else:
             print("100.000000000")
     else:
         assert args == ["--iso-8601=seconds"], args
         print("2026-12-12T18:30:00+00:00")
-elif name == "ps":
-    assert args[:3] == ["-o", "user=", "-p"], args
-    print("other-account" if args[3] == "10" else "a-nas-kiosk")
 elif name == "pgrep":
     known = {
         ("-o", "-x", "cage"): (10,),
         ("-u", "a-nas-kiosk", "-o", "-x", "cage"): (100,),
-        ("-x", "cage"): (10, 100),
         ("-f", "^/usr/lib/chromium/chromium --type=gpu-process"): (11, 101),
         ("-f", "^/usr/lib/chromium/chromium"): (11, 21, 101, 102, 103, 104, 105),
     }
@@ -121,6 +117,10 @@ class ConsoleMeasurementTest(unittest.TestCase):
                 (103, CONSOLE, "renderer", 330 + t, 20 + t * 800, "ReusedTID", None, None),
                 (105 if t else 104, CONSOLE, "renderer", 340, 500, "OneSampleOnly", None, None),
             ])
+        uptime = 99 if mode == "clock_reset" else 110
+        (directory / "proc").mkdir(exist_ok=True)
+        if not (next_sample and mode == "missing_time"):
+            (directory / "proc/uptime").write_text(f"{uptime if next_sample else 100}.00 1.00\n")
         for pid, scope, kind, stamp, ticks, label, video, driver in cases:
             self.process(directory, pid, scope, kind, uid_start=stamp, ticks=ticks,
                          label=label, video=video, driver=driver)
@@ -142,7 +142,7 @@ class ConsoleMeasurementTest(unittest.TestCase):
             shim = commands / "shim"
             shim.write_text(f"#!{sys.executable}\n{SHIM}", encoding="utf-8")
             shim.chmod(0o755)
-            for name in ("pgrep", "getconf", "sleep", "date", "ps"):
+            for name in ("pgrep", "getconf", "sleep", "date"):
                 (commands / name).symlink_to(shim)
             return subprocess.run(
                 ["bash", str(private_script), "10"],
@@ -164,6 +164,11 @@ class ConsoleMeasurementTest(unittest.TestCase):
         self.assertNotIn("ReusedTID", result.stdout)
         self.assertNotIn("OneSampleOnly", result.stdout)
 
+    def test_wall_clock_correction_does_not_dilute_cpu_rates(self):
+        result = self.measure("wall_jump")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("session scope: 0.200 cores", result.stdout)
+
     def test_a_foreign_readable_gpu_cannot_fill_unavailable_kiosk_counters(self):
         result = self.measure("unreadable")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -184,6 +189,7 @@ class ConsoleMeasurementTest(unittest.TestCase):
             ("counter_reset", "CPU counter decreased"),
             ("slice_reset", "CPU counter decreased"),
             ("clock_reset", "elapsed time could not be measured"),
+            ("missing_time", "elapsed time could not be measured"),
             ("missing_counter", "cannot read the final session"),
             ("not_logind", "cannot identify the local console's logind session"),
         ):

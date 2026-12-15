@@ -86,6 +86,14 @@ cat "$work/log"
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("FAIL fixture", result.stdout)
 
+    def test_failure_mentioning_revocation_is_not_enough(self):
+        for status, transcript in ((125, INDEX + "\n" + EXPECTED_REJECTION), (100, EXPECTED_REJECTION),
+                                   (0, INDEX + "\n" + EXPECTED_REJECTION)):
+            with self.subTest(status=status):
+                result = self.run_probe("refuses", status, transcript)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("FAIL fixture", result.stdout)
+
     def test_revoked_key_negative_check_still_accepts_the_expected_rejection(self):
         result = self.run_probe("refuses", 100, INDEX + "\n" + EXPECTED_REJECTION)
         self.assertEqual(result.returncode, 0, result.stdout)
