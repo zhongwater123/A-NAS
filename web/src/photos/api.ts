@@ -317,6 +317,9 @@ export const removePhotoTag = (assetId: string, name: string) =>
   call(client.DELETE("/api/v1/photos/assets/{assetId}/tags/{name}", { params: { path: { assetId, name } } }));
 // Undo can only confirm the original asset. A successful-looking response
 // without that complete receipt does not tell us whether the write happened.
+// The generated validators leave formats to the server (validators.mjs), so
+// the import time is checked here: ajv-formats would turn formats on for all
+// of them and need a run-time import in their chunk.
 const receiptDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
 function confirmUndoReceipt(pending: Parameters<typeof call<PhotoAsset>>[0], removed: PhotoAsset) {
   return call(

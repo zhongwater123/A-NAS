@@ -136,6 +136,7 @@ export function usePhotoActions({
   ) => {
     const { succeeded, failed } = await runEach(assets, putBack);
     const current = currentVisit.current;
+    // The window is closed, and its toasts with it: nothing is left to tell.
     if (!current) return;
     const sameVisit = current === visit;
     if (sameVisit && succeeded.length) unhide(succeeded.map(({ item }) => item.id));
@@ -240,6 +241,7 @@ export function usePhotoActions({
       hide(ids);
       selection.finishRemoval(selectedAtStart, ids);
     }
+    // The album list counts photos wherever the member went meanwhile.
     setAlbumsKey((value) => value + 1);
     report(
       `已从“${album.name}”移出 ${removed.length} 张，照片仍在图库中`,

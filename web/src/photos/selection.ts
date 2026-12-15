@@ -84,8 +84,10 @@ export function useSelection(order: PhotoAsset[]) {
   const finishRemoval = useCallback((started: ReadonlySet<string>, removed: string[]) => {
     const hidden = new Set(removed);
     if (anchor.current !== undefined && hidden.has(anchor.current)) anchor.current = undefined;
-    // A selection gesture may already be queued. Reset the old anchor only
-    // when the unchanged selection actually commits as cleared.
+    // A gesture may be queued. It has moved the anchor already, but its
+    // selection comes with the next render, so only then is it known whether
+    // this clears the selection or leaves the gesture's. An updater must not
+    // touch the ref: the layout effect resets the anchor once cleared commits.
     const cleared = new Set<string>();
     emptiedByRemoval.current.add(cleared);
     setSelected((current) => {
