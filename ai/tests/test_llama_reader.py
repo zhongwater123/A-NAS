@@ -349,6 +349,7 @@ class LlamaReaderTest(unittest.TestCase):
             (partial + b"\xe5\x9b", UnicodeDecodeError),
             (partial + b"\n\n", json.JSONDecodeError),
             (status + b"\r\n" + token + b"data: null\n\n", AttributeError),
+            (status + b"\r\n" + finish.replace(b'"ok"', b'["bad"]'), TypeError),
         ):
             with self.subTest(broken=broken):
                 reader = self.reader()

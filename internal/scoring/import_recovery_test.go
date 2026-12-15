@@ -4,6 +4,7 @@ package scoring
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -25,6 +26,52 @@ func (p *countingImportSource) Scan(ctx context.Context, name string, skip files
 		p.scans.Add(1)
 	}
 	return p.Photos.Scan(ctx, name, skip)
+}
+
+func TestSourceOrFileRemovedAfterScan(t *testing.T) {
+	for _, wholeSource := range []bool{false, true} {
+		t.Run(map[bool]string{false: "file", true: "directory"}[wholeSource], func(t *testing.T) {
+			h := newHarness(t)
+			ctx := t.Context()
+			source := filepath.Join(h.photos, "Camera")
+			file := filepath.Join(source, "sample.jpg")
+			write(t, file, jpegPicture(t, 16, 12, 42))
+			batch, err := h.store.CreateBatch(ctx, "user:admin", BatchInput{
+				Name: "Camera", Source: "Camera", Required: 1, Dimensions: []string{Overall},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.store.importStep(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			moved := file
+			if wholeSource {
+				moved = source
+			}
+			if err := os.Rename(moved, moved+".away"); err != nil {
+				t.Fatal(err)
+			}
+			_, err = h.store.importStep(ctx, nil)
+			if wholeSource {
+				var unavailable *unlistedSourceError
+				if !errors.As(err, &unavailable) || unavailable.batch != batch.ID {
+					t.Fatalf("missing source: %v", err)
+				}
+				if err := os.Rename(moved+".away", moved); err != nil {
+					t.Fatal(err)
+				}
+				_, err = h.store.importStep(ctx, nil)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := h.store.Batch(ctx, batch.ID)
+			if err != nil || (wholeSource && got.Imported != 1) || (!wholeSource && got.Skipped != 1) {
+				t.Fatalf("after source change: %+v, %v", got, err)
+			}
+		})
+	}
 }
 
 func TestMissingImportSourceDoesNotHoldOtherBatches(t *testing.T) {

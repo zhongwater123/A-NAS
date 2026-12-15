@@ -50,6 +50,26 @@ class WorkerModelsTest(unittest.TestCase):
                 answers.append(json.loads(reply.read(size)))
         return answers
 
+    def test_incomplete_detector_pin_leaves_search_available(self):
+        for field in ("sizeBytes", "sha256"):
+            with self.subTest(field=field), self.assertLogs(worker.log, "ERROR"):
+                pin = self.pin.copy()
+                del pin[field]
+                self.manifest.write_text(json.dumps(pin), encoding="utf-8")
+                info, detection, query = self.serve("--fake", "--detector", str(self.model),
+                                                    "--detector-manifest", str(self.manifest))
+                self.assertNotIn("detector", info)
+                self.assertEqual(detection["error"]["code"], "unavailable")
+                self.assertTrue(query["ok"])
+
+    def test_unavailable_worker_waits_only_the_remaining_time_after_a_late_request(self):
+        listener = mock.Mock()
+        listener.accept.side_effect = [(mock.MagicMock(), None), TimeoutError()]
+        with mock.patch.object(worker, "time") as clock, mock.patch.object(worker, "handle", return_value=False):
+            clock.monotonic.side_effect = [0, 0, 599]
+            worker.serve(listener, None, "model unreadable", idle_seconds=600)
+        listener.settimeout.assert_called_with(1)
+
     def test_unreadable_detector_does_not_disable_search(self):
         # Stat succeeds, but opening a directory for reading does not.
         self.model.unlink()

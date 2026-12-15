@@ -27,7 +27,6 @@ import base64
 import contextlib
 import errno
 import logging
-import math
 import os
 import resource
 import select
@@ -106,22 +105,22 @@ def serve(listener, provider, unavailable_reason=None, idle_seconds=IDLE_SECONDS
     animals = animals or Detector(reason="no animal model")
     reader = reader or Detector(reason="no text reader")
     scorer = scorer or Detector(reason="no aesthetic scorer")
-    listener.settimeout(idle_seconds)
-    leave_at = math.inf if unavailable_reason is None else time.monotonic() + idle_seconds
+    leave_at = None if unavailable_reason is None else time.monotonic() + idle_seconds
     while True:
+        remaining = idle_seconds if leave_at is None else leave_at - time.monotonic()
+        if remaining <= 0:
+            break
+        listener.settimeout(remaining)
         try:
             conn, _ = listener.accept()
         except TimeoutError:
-            log.info("idle for %d s; exiting", idle_seconds)
-            return
+            break
         with conn:
             conn.settimeout(None)
             if handle(conn, provider, unavailable_reason, detector, faces, animals, started, reader, scorer):
                 log.info("released everything; exiting")
                 return
-        if time.monotonic() >= leave_at:
-            log.info("unavailable for %d s; exiting for a new start to read the model again", idle_seconds)
-            return
+    log.info("%s for %d s; exiting", "idle" if leave_at is None else "unavailable", idle_seconds)
 
 
 def handle(conn, provider, unavailable_reason, detector, faces=None, animals=None, started=0, reader=None,

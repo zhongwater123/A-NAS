@@ -87,7 +87,7 @@ type importBatch struct {
 	scanned    bool
 }
 
-// unlistedSourceError is scan's when the batch's folder could not be listed.
+// unlistedSourceError means the batch's folder is no longer available.
 // Only that batch waits for it; other errors pause the whole import rather
 // than skip a write.
 type unlistedSourceError struct {
@@ -100,7 +100,9 @@ func (e *unlistedSourceError) Unwrap() error { return e.error }
 // nextImport picks the oldest batch still importing that is not deferred, or
 // returns sql.ErrNoRows. Its rows are closed before the batch is worked on.
 func (s *Store) nextImport(ctx context.Context, deferred map[string]bool) (importBatch, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, source, scanned FROM batches WHERE state = 'importing' ORDER BY created_at, id")
+	// At most len(deferred) earlier batches can be waiting. Keep the
+	// usual one-row limit when no source has failed.
+	rows, err := s.db.QueryContext(ctx, "SELECT id, source, scanned FROM batches WHERE state = 'importing' ORDER BY created_at, id LIMIT ?", len(deferred)+1)
 	if err != nil {
 		return importBatch{}, err
 	}
@@ -198,11 +200,22 @@ func (s *Store) scan(ctx context.Context, batch importBatch) error {
 
 // importFile hashes one original, renders its preview unless another batch
 // already did, and adds it to the batch. A file it cannot use is skipped
-// with the reason, never retried.
+// with the reason unless the whole source has gone away since the scan.
 func (s *Store) importFile(ctx context.Context, batchID, source, file string, anchor sql.NullInt64) error {
 	content, reason, err := s.render(ctx, filepath.Join(s.photosDir, source, filepath.FromSlash(file)))
 	if err != nil {
 		return err
+	}
+	if reason == "missing" || reason == "unreadable" {
+		// Distinguish a lost source from a single missing file without
+		// walking a large directory again for every skipped file.
+		info, err := s.photos.Lstat(ctx, filepath.Join(s.photosDir, source))
+		if err != nil {
+			return &unlistedSourceError{err, batchID}
+		}
+		if info.Kind != filesystem.KindDirectory {
+			return &unlistedSourceError{fmt.Errorf("source %q is no longer a directory", source), batchID}
+		}
 	}
 	return s.within(ctx, func(tx *sql.Tx) error {
 		if reason != "" {

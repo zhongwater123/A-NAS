@@ -103,6 +103,10 @@ def verify_file(model_path, manifest, stopped=None):
     stopped, when given, is asked between chunks and raises Cancelled once it
     says so: hashing gigabytes takes seconds.
     """
+    if (not isinstance(manifest, dict) or type(manifest.get("sizeBytes")) is not int
+            or not isinstance(manifest.get("sha256"), str)):
+        raise Unavailable(f"model file {model_path} needs a sizeBytes and sha256 pin")
+
     def check_size(size):
         if size != manifest["sizeBytes"]:
             raise Unavailable(f"model file {model_path} has {size} bytes, the manifest pins {manifest['sizeBytes']}")
@@ -1133,6 +1137,8 @@ class LlamaReader:
                         break
                     for choice in event.get("choices") or []:
                         piece = (choice.get("delta") or {}).get("content")
+                        if piece is not None and not isinstance(piece, str):
+                            raise TypeError("llama-server returned non-text content")
                         if piece:
                             text.append(piece)
                         tokens.extend(
