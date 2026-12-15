@@ -412,6 +412,15 @@ function Results({
           </p>
         )}
         {error && pages.length > 0 && <Failure error={error} onRetry={onRetry} inline />}
+        {/* An answer or infobox alone, with engines that could still find links. */}
+        {results.length === 0 && silent > 0 && loading === undefined && pending === 0 && !error && (
+          <div className={styles.wsEmptyActions}>
+            <button type="button" className={styles.wsRetry} onClick={onRetry}>
+              <RotateCw />
+              重试
+            </button>
+          </div>
+        )}
         {loading === undefined &&
           pending === 0 &&
           !error &&

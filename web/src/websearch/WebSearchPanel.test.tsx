@@ -262,6 +262,25 @@ describe("网页搜索", () => {
     expect(screen.queryByRole("button", { name: "更多结果" })).not.toBeInTheDocument();
   });
 
+  it("offers a retry beside an infobox on its own while engines gave no answer", async () => {
+    let silent = true;
+    const sent = serve({
+      answer: (query) =>
+        silent
+          ? { ...pageFor(query), results: [], unresponsive: ["百度", "搜狗"] }
+          : { ...pageFor(query), unresponsive: [] },
+    });
+    render(<WebSearchPanel />);
+    const user = await search("天气");
+    expect(await screen.findByRole("complementary", { name: "天气" })).toHaveTextContent("百科摘要");
+    expect(screen.getByRole("button", { name: "2 个搜索来源没有回答" })).toBeInTheDocument();
+    silent = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("link", { name: "天气 第 1 条" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试" })).not.toBeInTheDocument();
+    expect(sent.queries.map(({ page }) => page)).toEqual([1, 1]);
+  });
+
   it("retries a page that was interrupted before its first result without replacing earlier pages", async () => {
     let interrupted = true;
     const sent = serve({
