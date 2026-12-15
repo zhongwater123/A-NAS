@@ -14,7 +14,7 @@ import { finishExitAnimation } from "./test/animation";
 import { deferred } from "./test/deferred";
 import { healthyState, metricsState, session as signIn } from "./test/fixtures";
 import { appsHandlers } from "./test/handlers/apps";
-import { assistantHandlers, assistantSession } from "./test/handlers/assistant";
+import { assistantHandlers, assistantSession, taskNotice } from "./test/handlers/assistant";
 import { containerSnapshot, dockerHandlers } from "./test/handlers/docker";
 import { entry, filesHandlers, folder, ownSpace, sharedSpace, space } from "./test/handlers/files";
 import { photosHandlers } from "./test/handlers/photos";
@@ -1174,6 +1174,40 @@ describe("A-NAS v1.0.1 desktop", () => {
     expect(await screen.findByRole("button", { name: "登录" })).toBeTruthy();
     expect(signOuts).toHaveBeenCalledOnce();
   });
+});
+
+it("shows nothing of one account's VNAS results to the next account signing in on the page", async () => {
+  const result = taskNotice("notification:1", {
+    taskId: "aaaaaaaaaaaa",
+    sessionId: "cron_aaaaaaaaaaaa_20261007_080000",
+    name: "体检报告小结",
+    status: "ok",
+    ranAt: "2026-10-07T08:00:00Z",
+  });
+  serveDesktop({ notifications: [result], assistant: { available: true } });
+  let held = false;
+  server.use(
+    http.delete("/api/v1/session", ({ response }) => response(204).empty()),
+    http.post("/api/v1/session", ({ response }) =>
+      response(200).json({ ...session, user: { ...session.user, id: "user:alice", username: "alice" } }),
+    ),
+    // The next account's own notices have not arrived yet.
+    http.get("/api/v1/notifications", async ({ response }) => {
+      if (held) await new Promise(() => undefined);
+      return response(200).json({ items: [result] });
+    }),
+  );
+  const user = userEvent.setup();
+  render(<App />);
+  expect(await screen.findByText(/体检报告小结/)).toBeTruthy();
+  held = true;
+  await user.click(screen.getByRole("button", { name: "账号（owner）" }));
+  await user.click(screen.getByRole("menuitem", { name: "退出登录" }));
+  await user.type(await screen.findByLabelText("账号"), "alice");
+  await user.type(screen.getByLabelText("密码"), "correct horse battery staple");
+  await user.click(screen.getByRole("button", { name: "登录" }));
+  expect(await screen.findByRole("button", { name: "账号（alice）" })).toBeTruthy();
+  expect(screen.queryByText(/体检报告小结/)).toBeNull();
 });
 
 describe("Windows stay apart", () => {
