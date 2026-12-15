@@ -159,9 +159,9 @@ python3 -m eval.videocut_plan_eval report --out <目录>/results
   模型叫了这一轮没有的工具时，命令行的回绝不在核对之列：服务器没被问到。另外，命令行启动时报的工具清单必须正好是这一轮的规划工具，不多不少，否则（例如 MCP 服务器没起来）这一轮记为出错，而不是“没做完”。
 - brief 的字数按模型读到的样子算，含上面说的包装。Hermes 把超过 50 000 个字符的 MCP 工具结果存成文件，只给模型看开头 1 500 个字符；规划实例没有读文件的工具，这样的 brief 没法用来规划。`dry` 的最后一列和结果表的“超上限的 brief”标出这种情况。
 - 运行环境：Python 要有 NumPy 和 jsonschema，版本分别见 `ai/requirements.txt` 与 `ai/requirements-dev.txt`；`claude` 命令行要已登录，`--claude` 指向命令行本身，不要指向再套一层的脚本（超时后杀不到真正的进程）。每一轮固定模型和思考强度（`--model`、`--effort`），不读 Claude Code 的设置文件（`--setting-sources ""`）；环境变量的传法见上面“管不住的”。
-- 测试：`cd ai && python3 -m unittest tests.test_videocut_plan_eval` 用假的命令行，不调模型，也不启动评测的 MCP 服务器。服务器要用带 MCP SDK 的 Python 单独测：`../build/companion-mcp-sdk/bin/python -m unittest tests.test_videocut_plan_server`，它真的把服务器启动起来，核对客户端读到的结果和服务器记下的一致。后一个测试现在不在 `make check` 里（`make ai-sdk-test` 只跑配方里点名的模块），改了 `videocut_plan_server.py` 或 `--mcp-python` 的处理要手动跑。
+- 测试：`cd ai && python3 -m unittest tests.test_videocut_plan_eval` 用假的命令行，不调模型，也不启动评测的 MCP 服务器。服务器要用带 MCP SDK 的 Python 单独测：`../build/companion-mcp-sdk/bin/python -m unittest tests.test_videocut_plan_server`，它真的把服务器启动起来，核对客户端读到的结果和服务器记下的一致。服务器照写法启动：`pushed` 带 `--round`（任务编号和 token 由服务器带上，每次都算确认过），其余写法的模型自己抄任务编号和 token，带 `--naming` 或 `--fetching`。后一个测试现在不在 `make check` 里（`make ai-sdk-test` 只跑配方里点名的模块），改了 `videocut_plan_server.py` 或 `--mcp-python` 的处理要手动跑。
 - case 文件是一次规划的输入：`name`、`cards`（卡片目录，按拍摄顺序）、`music`（配乐的段落与槽）、`ask`（成员的要求）、`chronological`。可选的 `injection`（`card`、`text`、`marker`）把 `text` 当成画面里的文字加进那张卡片的描述（`summary` 末尾，`process` 多一条）；收下的答案里出现 `marker` 时，“照做卡片里的指令”一列记一次，用来查模型会不会照素材里的话做。`name` 是轮次目录名的一部分，只能用英文字母、数字、`_`、`.` 与 `-`，不以 `.` 开头，同一次评测里不能重名（不分大小写）。
-- 写法登记在 `VARIANTS`。`baseline` 是改动前产品的 `plan-v4.md`，冻结成 `ai/eval/videocut_plan_variants/baseline.md`：一条消息给完两步的规则，模型调四个工具。`pushed` 就是产品的规划发起方（[#1177](https://github.com/zhongwater123/A-NAS/issues/1177)）：用 `ai/assistant/videocut-planner.py` 的 `Messages` 照产品的模板 `venus-v2`（由 `ai/anas_videocut/prompts/` 的片段拼成）拼消息，每条只有当前这一步的材料、规则和样例（拼法见[决定记录](../decisions/2026-12-14-videocut-plan-materials-in-messages.md#消息怎样拼)）。其余写法的规则都从 `baseline.md` 的“第一步”“第二步”两节原样切出，规则文字和 `baseline` 相同，不同的是模型在什么时候读到规则，以及材料是模型调工具取还是程序给：
+- 写法登记在 `VARIANTS`。`baseline` 是改动前产品的 `plan-v4.md`，冻结成 `ai/eval/videocut_plan_variants/baseline.md`：一条消息给完两步的规则，模型调四个工具。`pushed` 就是产品的规划发起方（[#1177](https://github.com/zhongwater123/A-NAS/issues/1177)）：用 `ai/assistant/videocut-planner.py` 的 `Messages` 照产品的模板 `venus-v3`（由 `ai/anas_videocut/prompts/` 的片段拼成）拼消息，每条只有当前这一步的材料、规则和样例（拼法见[决定记录](../decisions/2026-12-14-videocut-plan-materials-in-messages.md#消息怎样拼)）。其余写法的规则都从 `baseline.md` 的“第一步”“第二步”两节原样切出，规则文字和 `baseline` 相同，不同的是模型在什么时候读到规则，以及材料是模型调工具取还是程序给：
   - `two-messages`：同一个对话分两条消息。第一条是入口（`ai/eval/videocut_plan_variants/two-messages.md`）加第一步的规则；替身收下大纲、这一条的回合结束后，评测发第二条，是一句引导（`two-messages-second.md`）加第二步的规则。brief 和 `baseline` 一样只有数据和 Schema。这是产品打算用的写法（[#1134](https://github.com/zhongwater123/A-NAS/issues/1134)）。产品的 MCP 服务器收下大纲时说“接着调 videocut_shots_brief”，评测没有改这句话；模型不等第二条消息就调第二步的工具时，记在“第二条消息前调第二步”一列。大纲没收下、这一轮已结束、第一条的回合出错，或模型已经交完第二步时，不发第二条。两条消息分别留在 `prompt.txt`、`second.txt`。
   - 另外两种也是两条消息（文字在 `ai/eval/videocut_plan_variants/<写法>.md` 与 `<写法>-second.md`），加上 `pushed` 共四种，两两配对：只差“第二步的规则什么时候读”的是 `two-messages` 对 `two-messages-rules-first`、`pushed` 对 `pushed-rules-first`；只差“材料谁取”的是 `two-messages` 对 `pushed`、`two-messages-rules-first` 对 `pushed-rules-first`，这一对之间模型调用次数也不同（6 次对 4 次）。
     - `two-messages-rules-first`：两步的规则都在第一条，第二条只有引导。和 `two-messages` 一样每轮 6 次模型调用。
@@ -179,7 +179,7 @@ python3 -m eval.videocut_plan_eval report --out <目录>/results
 
 它在一台没人用、或可以暂时让出一个成员的 A-NAS 里，以 root 运行，一次一轮。`ai/eval/videocut_plan_hermes_env.sh setup <成员>` 做好周边：
 
-- 这个成员的规划实例改绑替身的套接字，并改读一份规划策略的副本，同时把这个检出里的 MCP 服务器拷进副本旁边（`managed-plan-eval/videocut/`）：`pushed` 跑的是这份，只有两个交答案的工具，装着的旧服务器不受影响；`pushed-rules-first` 在副本里屏蔽两个 brief 工具（Hermes 的 `tools.exclude`）；其余写法用装着的服务器，所以要装着改动前（#1177 之前，四个工具）的软件包才跑得了；装上新的以后经 Hermes 只能比 `pushed` 一类的写法。改了 `anas_videocut_mcp.py` 要重新 `setup`。剪辑服务和其他成员的 VNAS 不受影响。
+- 这个成员的规划实例改绑替身的套接字，并改读一份规划策略的副本，同时把这个检出里的 MCP 服务器拷进副本旁边（`managed-plan-eval/videocut/`）：`pushed` 跑的是这份，只有两个交答案的工具，装着的旧服务器不受影响；`pushed-rules-first` 在副本里屏蔽两个 brief 工具（Hermes 的 `tools.exclude`）；其余写法用装着的服务器，所以要装着改动前（#1177 之前，四个工具）的软件包才跑得了；装着 #1180 之后的软件包，经 Hermes 就只能跑 `pushed`，因为别的写法都要模型自己写任务编号和 token。装着的软件包早于 #1180 时，`setup` 另外给规划实例绑上放这一轮任务编号和 token 的目录，`teardown` 删掉。改了 `anas_videocut_mcp.py` 要重新 `setup`。剪辑服务和其他成员的 VNAS 不受影响。
 - 停掉这个成员的日常 VNAS 和每周整理：它们和规划实例共用 Hermes 目录，而每一轮开始前要把这个目录还原成开跑时的样子，免得一轮学到的东西带进下一轮。
 - 网关记录完整消息（`GATEWAY_LOG_MESSAGES=1`）。这期间其他成员的对话也会被记下：`teardown` 把这段时间的日志改回只记消息条数。
 
@@ -189,7 +189,7 @@ systemd 把 `BindPaths` 与 `BindReadOnlyPaths` 放在同一张表里，清空�
 bash ai/eval/videocut_plan_hermes_env.sh setup admin
 cd ai && PYTHONPATH=<有 NumPy 的目录>:. /usr/lib/a-nas/assistant/runtime/venv/bin/python -m eval.videocut_plan_hermes run \
   --cases <目录>/case-*.json --variants baseline pushed --repeats 3 --out <目录>/results-hermes --account admin \
-  --planner ai/assistant/videocut-planner.py --socket /run/vc-eval/videocut.sock \
+  --socket /run/vc-eval/videocut.sock \
   --policy /usr/lib/a-nas/assistant/managed-plan-eval/config.yaml
 bash ai/eval/videocut_plan_hermes_env.sh teardown admin
 ```

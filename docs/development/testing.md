@@ -265,6 +265,7 @@ docker run --rm --privileged -e CGO_ENABLED=1 \
 - 能生成就生成：接缝两边有一边能导出 JSON Schema 时，另一边按它校验，不再手写一份。
 - 剪辑中心的领取、简报、答案、填槽请求与选段还没有共用的样例（[规划会话的“测试”](../architecture/videocut-planning-session.md#测试)）；简报请求里只有 Venus 风格换成的 `ask` 与 `chronological` 有：[`venus-style-planning.json`](../../internal/videocut/domain/testdata/venus-style-planning.json)。
 - 规划的模板清单 [`plan-templates.json`](../../internal/videocut/domain/testdata/plan-templates.json)：领取回答里的模板名（`template`）、它的模式（`mode`）、这个模式的简报请求比别的多带哪几项（`request`）、只有这个模式的数据带的字段（`data`，它的规则提到这些字段）。剪辑中心的测试核对 `templateOf` 与简报请求，规划发起方的测试核对它认的模板名与拼出的文字，计算 Worker 的测试核对它给的数据。加模式或改版本号时先改这份清单。
+- 交答案前的确认 [`plan-round-confirm.json`](../../internal/videocut/domain/testdata/plan-round-confirm.json)：MCP 服务器问的话，和真实 Hermes 据此发给规划发起方的审批请求。MCP 服务器与规划发起方的测试都读它；`round.json` 的格式由 MCP 服务器的测试用规划发起方的 `hand_round` 真写一份来核对。升级 Hermes 时重录。
 
 ## 系统测试
 

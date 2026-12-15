@@ -95,6 +95,7 @@
 - [2026-12-14：剪辑规划的材料由发起方放进消息：取法、消息怎样拼、大纲何时算收下、时限](2026-12-14-videocut-plan-materials-in-messages.md)（pending）
 - [2026-12-15：剪辑规划：一个部分给几个画面](2026-12-15-videocut-one-picture-a-shot.md)
 - [2026-12-15：剪辑规划：每条消息只放当前这一步的规则](2026-12-15-videocut-each-message-one-step.md)
+- [2026-12-15：剪辑规划：这一轮的任务编号和 token 怎样不经过模型](2026-12-15-videocut-round-credentials.md)
 
 ### 家庭待办
 

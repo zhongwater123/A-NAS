@@ -143,7 +143,7 @@
 
 ### 3. Venus 的规划模板
 
-- 新加 `ai/anas_videocut/prompts/plan-v4.md`，照 `plan-v2.md` 的规则、只出一版（`plan-v3.md` 是重剪的模板，不照它）。任务种类 `venus` 用它：`app/planning.go` 的 `templateOf` 按种类给 `plan-v4`，`app/briefs.go` 的模板校验认它。规则只在模板里（[`internal/videocut/AGENTS.md`](../../internal/videocut/AGENTS.md)）。[#1178](https://github.com/zhongwater123/A-NAS/issues/1178) 之后三份模板合成片段，这一份叫 `venus-v1`（[#1179](https://github.com/zhongwater123/A-NAS/issues/1179) 改写规则后为 `venus-v2`），和首版不同的说法在 `plan-venus.md`，运行时不再核对模板名（见[剪辑中心技术设计](videocut-center.md#规划)）。
+- 新加 `ai/anas_videocut/prompts/plan-v4.md`，照 `plan-v2.md` 的规则、只出一版（`plan-v3.md` 是重剪的模板，不照它）。任务种类 `venus` 用它：`app/planning.go` 的 `templateOf` 按种类给 `plan-v4`，`app/briefs.go` 的模板校验认它。规则只在模板里（[`internal/videocut/AGENTS.md`](../../internal/videocut/AGENTS.md)）。[#1178](https://github.com/zhongwater123/A-NAS/issues/1178) 之后三份模板合成片段，这一份叫 `venus-v1`（[#1179](https://github.com/zhongwater123/A-NAS/issues/1179) 改写规则后为 `venus-v2`，[#1180](https://github.com/zhongwater123/A-NAS/issues/1180) 起 `venus-v3`），和首版不同的说法在 `plan-venus.md`，运行时不再核对模板名（见[剪辑中心技术设计](videocut-center.md#规划)）。
 - 与 `plan-v2.md` 不同的规则：一个卡位放一个片段；片段从中间取；每个画面列出的节拍不少于它分到的卡位数，再多列两个备用；高潮段不合并卡位。星标素材不在规划里标出（用户 12-07 定，原先标“必须用”）：星标的段由编排放进成片，见下面“星标”。
 - 第二步的卡位分配（`algo/music.py` 的 `slotted`）加一个不合并的开关，Venus 打开，首版不变，第八版黄金比对不受影响。
 - **简报请求怎样标明 Venus**（用户 12-05 选 A）：`internal/videocutcompute` 的 `PlanBriefRequest` 加一个可省略的字段 `venus`（布尔）。带 `venus` 的请求按 `plan-v4` 出简报、`slotted` 不合并、每个画面的节拍下限是镜头数加 2；首版的请求不带这个字段，Worker 收到的内容与之前完全相同。原先还有 `starred`（星标素材的卡片 id，用来标“必须用”），12-07 随“必须用”一起删掉；已收下的规划照用，Venus 规划的版本（`venus-plan/v1`）不升。没选的 B：把这项放进 Go 传给 Python 的 `music` 里，不改那个包，但语义不对。两边的测试读 `internal/videocut/domain/testdata/venus-plan-brief.json`，带与不带这个字段各测一次。这个包主要由 Mr-Trizzy 写，PR 说明里单列。
@@ -315,7 +315,7 @@ PRD 3.1：每个卡位 6 到 8 个，不含已在片中的同一片段与黑名�
 |---|---|
 | `internal/videocut/db/schema.go`、`db/jobs.go`、`db/venus.go`、新 `db/venustimeline.go` | 迁移；任务挂 Venus 作品、领取按可空读；失败落库；时间线表 |
 | `internal/videocut/app/steps.go`、`runner.go` | `venus` 种类的步骤表；各步骤与 `checkAssets` 按种类不停下等成员；`settleJob` 对 `venus` 种类翻译失败、跳过 `releaseSong` |
-| `internal/videocut/app/planning.go`、`briefs.go` | `templateOf` 给 `venus` 种类 `plan-v4`（#1178 起叫 `venus-v1`，#1179 起 `venus-v2`）；模板校验认它（#1178 删掉） |
+| `internal/videocut/app/planning.go`、`briefs.go` | `templateOf` 给 `venus` 种类 `plan-v4`（#1178 起叫 `venus-v1`，#1179 起 `venus-v2`，#1180 起 `venus-v3`）；模板校验认它（#1178 删掉） |
 | 新 `internal/videocut/app/venusjob.go` | 建任务（`venusJobFor`）、让位并建任务（`startQueuedVenus`）、清扫补建、收尾、结局翻译、`POST /retry`（新写，参照 `Replan`） |
 | `internal/videocut/db/venus.go` 的 `StartQueuedVenus`；`app/venus.go` 的 `DeleteVenusProject`、`SweepVenus`、`sweepVenusEvery`；`app/projects.go` 的 `RemoveAccount` | `StartQueuedVenus` 返回被启动的作品 id、按 `queued_at` 取；三处调用改调 `startQueuedVenus`；清扫加补建；`sweepVenusEvery` 进循环前先跑一次 `SweepVenus`；`app/venusassets.go` 的 `arrived` 转排队中时写 `queued_at` |
 | 新 `internal/videocut/app/venusmusic.go` | 歌的步骤与 `GET /song` |
