@@ -483,8 +483,8 @@ func (s *Service) updatesHotspotRadio(ctx context.Context, version string) bool 
 			return true
 		}
 	}
-	available, _ := s.packageAvailable(ctx, hotspotRadio, version)
-	return available
+	available, err := s.packageAvailable(ctx, hotspotRadio, version)
+	return err != nil || available
 }
 
 // newer reports whether a is a later Debian version than b.
