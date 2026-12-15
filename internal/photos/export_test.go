@@ -53,6 +53,14 @@ func (s *Service) QueueDescribe(ctx context.Context, object string) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error { return s.queueDescribe(ctx, tx, object) })
 }
 
+// SetMinTimelineRangeAssets sets how many assets a library has before its
+// months are counted in ranges, and returns a function that restores it.
+func SetMinTimelineRangeAssets(n int) func() {
+	previous := minTimelineRangeAssets
+	minTimelineRangeAssets = n
+	return func() { minTimelineRangeAssets = previous }
+}
+
 // WaitUploads waits for the imports of resumable uploads already started.
 func (s *Service) WaitUploads() { s.uploadWork.Wait() }
 

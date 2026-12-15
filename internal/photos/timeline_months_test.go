@@ -87,8 +87,11 @@ func TestTimelineMonthRangesFallBackAtOutOfRangeBoundary(t *testing.T) {
 	}
 }
 
+// newMonthRangeFixture opens a service that counts months in ranges from 256
+// assets on, so that small fixtures reach them through TimelineMonths too.
 func newMonthRangeFixture(t *testing.T, location *time.Location) (*Service, Principal, library) {
 	t.Helper()
+	t.Cleanup(SetMinTimelineRangeAssets(256))
 	s, err := Open(filepath.Join(t.TempDir(), "photos"), Options{Location: location, DisableCapacityReserve: true})
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +132,24 @@ VALUES(?,?,?,?,?,?,?,?,?,?)`, id, lib, id, id, owner, imported, capture, trashed
 		if _, err := s.db.ExecContext(ctx, "INSERT INTO videos(object_id,duration,info) VALUES(?,1,'{}')", id); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestTimelineMonthRangesStartAtTheMinimum(t *testing.T) {
+	s, member, lib := newMonthRangeFixture(t, time.UTC)
+	t.Cleanup(SetMinTimelineRangeAssets(3))
+	for i := range 3 {
+		if ranges, err := s.prefersTimelineMonthRanges(t.Context(), member, lib.id); err != nil || ranges {
+			t.Fatalf("%d assets counted in ranges = %t, %v", i, ranges, err)
+		}
+		seedMonthAsset(t, s, lib.id, member.UserID, fmt.Sprintf("asset-%d", i),
+			time.Date(2026, 4, 1+i, 0, 0, 0, 0, time.UTC), false, false, true)
+	}
+	if ranges, err := s.prefersTimelineMonthRanges(t.Context(), member, lib.id); err != nil || !ranges {
+		t.Fatalf("at the minimum, counted in ranges = %t, %v", ranges, err)
+	}
+	if ranges, err := s.prefersTimelineMonthRanges(t.Context(), Principal{UserID: member.UserID, Assistant: true}, lib.id); err != nil || ranges {
+		t.Fatalf("the assistant's view counted in ranges = %t, %v", ranges, err)
 	}
 }
 

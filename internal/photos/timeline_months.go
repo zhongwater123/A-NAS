@@ -11,23 +11,31 @@ func timelineMonthsWhere(p Principal) string {
 	return " FROM assets a WHERE a.library_id = ? AND " + listedAssets(p, "a")
 }
 
-// Small libraries are cheaper to stream, especially when their few assets
-// are spread across many months. Stop the probe at the crossover.
+// minTimelineRangeAssets is how many assets a library has before its months
+// are counted in ranges. A range takes two queries, about 25 µs together, and
+// earns them back once some 170 assets are in it: 10,000 assets break even at
+// 60 months, 1,000 assets in 60 months take half as long again as the scan.
+// Below this many the scan is done within about 15 ms anyway, and looking
+// this far costs a library under 0.5 ms (BenchmarkTimelineMonthSummary on the
+// development server, 2026-12-15). Tests lower it.
+var minTimelineRangeAssets = 8192
+
+// prefersTimelineMonthRanges reports whether the library is large enough.
 func (s *Service) prefersTimelineMonthRanges(ctx context.Context, p Principal, libraryID string) (bool, error) {
 	// The assistant's filter can leave very few qualifying photos in
 	// a large video library. Avoid probing those hidden rows twice.
 	if p.Assistant {
 		return false, nil
 	}
-	const minRangeAssets = 256
 	var enough bool
 	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1"+timelineMonthsWhere(p)+" LIMIT 1 OFFSET ?)",
-		libraryID, minRangeAssets-1).Scan(&enough)
+		libraryID, minTimelineRangeAssets-1).Scan(&enough)
 	return enough, err
 }
 
 // Bound the number of count and seek pairs while the read transaction
-// holds the catalog connection. Beyond this budget, use the one-pass scan.
+// holds the catalog connection: 160 cover 13 years of months and take about
+// 4 ms besides the rows they count. Beyond this budget, use the one-pass scan.
 const maxTimelineMonthRanges = 160
 
 type timelineMonthBand struct {
@@ -67,6 +75,9 @@ func (s *Service) timelineMonthsByRange(ctx context.Context, p Principal, librar
 			// Roll back the read transaction before the caller scans instead.
 			return nil, false, nil
 		}
+		// SQLite sorts numbers before and blobs after every text clock, so
+		// the counts, bounded by text clocks, would leave such rows out
+		// without noticing. The seeks do meet them, first or last.
 		if clockType != "text" {
 			return nil, false, nil
 		}
