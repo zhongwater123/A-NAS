@@ -1,16 +1,13 @@
-"""The compute Worker's quality parts avoid repeating image preparation."""
+"""The compute Worker prepares a shake part's frames one at a time (the keyframe: test_montage_keyframe_decode.py)."""
 
 import importlib.util
-import io
 import json
 import unittest
-from unittest.mock import patch
 
 RUNTIME = bool(importlib.util.find_spec("numpy") and importlib.util.find_spec("PIL"))
 
 if RUNTIME:
     import numpy as np
-    from PIL import Image, UnidentifiedImageError
 
     from anas_montage import worker
     from anas_montage.domain import picture
@@ -44,28 +41,3 @@ class QualityPartsTest(unittest.TestCase):
         self.assertEqual(worker.moves(frames), [[0.0, 0.0]] * 3)
         self.assertNotIn(frames.shape, shapes)
         self.assertTrue(all(shape == (180, 320) for shape in shapes))
-
-    def test_keyframe_keeps_both_measurements_with_one_decode(self):
-        rng = np.random.default_rng(17)
-        pixels = rng.integers(5, 100, size=(289, 512, 3), dtype=np.uint8)
-        pixels[197:, 36:408, :] = (135, 155, 175)
-        data = io.BytesIO()
-        Image.fromarray(pixels).save(data, format="JPEG", quality=85)
-        jpeg = data.getvalue()
-
-        with Image.open(io.BytesIO(jpeg)) as image:
-            grey = image.convert("L")
-            reduced = np.asarray(grey.resize(picture.GRID), dtype=np.float32)
-            light = round(float(np.asarray(grey, dtype=np.float32).mean()), 3)
-            blocked = picture.blocked(reduced)
-        self.assertNotEqual(light, round(float(reduced.mean()), 3))
-        self.assertGreater(blocked, 0.0)
-
-        with patch.object(Image, "open", wraps=Image.open) as opens:
-            result = worker.op_quality_part({"kind": "keyframe"}, {"jpeg": np.frombuffer(jpeg, dtype=np.uint8)})
-        self.assertEqual(result, {"blocked": blocked, "light": light})
-        self.assertEqual(opens.call_count, 1)
-
-    def test_non_image_is_still_rejected(self):
-        with self.assertRaises(UnidentifiedImageError):
-            worker.op_quality_part({"kind": "keyframe"}, {"jpeg": np.frombuffer(b"not a jpeg", dtype=np.uint8)})
