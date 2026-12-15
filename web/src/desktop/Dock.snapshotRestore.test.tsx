@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { useReducer } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { deferred } from "../test/deferred";
 import { AppWindow } from "./AppWindow";
 import { apps } from "./apps";
 import { Dock } from "./Dock";
@@ -15,16 +16,6 @@ const emptyMask = { display: "", opacity: "", animation: "", pointerEvents: "", 
 const snapshotMask = { display: "flex", opacity: "0", animation: "none", pointerEvents: "none", inert: true };
 const thumbnail = "data:image/png;base64,c3ludGhldGlj";
 const box = { width: 224, height: 146 };
-
-function deferredDrawing() {
-  let resolve!: (image: string) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<string>((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -101,7 +92,7 @@ async function hoverRestore(name: string) {
 it.each(["completed", "icon", "preview"] as const)(
   "makes the restored window visible and interactive using %s",
   async (route) => {
-    const drawing = deferredDrawing();
+    const drawing = deferred<string>();
     domToPng.mockReturnValue(drawing.promise);
     render(<DesktopFrame />);
     const frame = frameFor("trash");
@@ -131,12 +122,29 @@ it.each(["completed", "icon", "preview"] as const)(
   },
 );
 
+it.each(["restored and minimized again", "minimized"] as const)(
+  "drops what was drawn of a window %s before the drawing ended",
+  async (route) => {
+    const drawing = deferred<string>();
+    domToPng.mockReturnValue(drawing.promise);
+    render(<DesktopFrame />);
+    if (route === "minimized") fireEvent.click(control("恢复回收站"));
+    const drawn = snapshotWindow("trash", box);
+    await waitFor(() => expect(domToPng).toHaveBeenCalledTimes(1));
+    if (route === "restored and minimized again") fireEvent.click(control("恢复回收站"));
+    fireEvent.click(control("最小化回收站"));
+    expect(frameFor("trash").hidden).toBe(true);
+    drawing.resolve(thumbnail);
+    await expect(drawn).resolves.toBeUndefined();
+  },
+);
+
 it.each(["resolve", "reject"] as const)(
   "does not clear a newer reveal or a different window when the first drawing later %ss",
   async (settle) => {
-    const old = deferredDrawing();
-    const next = deferredDrawing();
-    const settings = deferredDrawing();
+    const old = deferred<string>();
+    const next = deferred<string>();
+    const settings = deferred<string>();
     domToPng.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise).mockReturnValueOnce(settings.promise);
     render(<DesktopFrame withSettings />);
     const trash = frameFor("trash");
@@ -186,8 +194,8 @@ it.each(["resolve", "reject"] as const)(
 );
 
 it("shows only the new result after closing and quickly reopening the same app", async () => {
-  const old = deferredDrawing();
-  const next = deferredDrawing();
+  const old = deferred<string>();
+  const next = deferred<string>();
   const oldImage = "data:image/png;base64,b2xk";
   const newImage = "data:image/png;base64,bmV3";
   const preview = () => within(screen.getByRole("group", { name: "回收站窗口预览" }));
@@ -244,7 +252,7 @@ it("keeps the existing open sequence stable until the next actual open", () => {
 });
 
 it("keeps a minimized window hidden when its drawing fails, then restores it normally", async () => {
-  const drawing = deferredDrawing();
+  const drawing = deferred<string>();
   domToPng.mockReturnValue(drawing.promise);
   render(<DesktopFrame />);
   const frame = frameFor("trash");

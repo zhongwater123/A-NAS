@@ -63,8 +63,11 @@ export async function snapshotWindow(id: string, box: { width: number; height: n
       },
       timeout: 4000,
     });
+    // Minimized while the renderer still waited for its pictures, a window
+    // without a reveal in force lost its layout and may be drawn blank.
+    const laidOut = !element.hidden || (release !== undefined && reveals.get(element) === release);
     // A close and reopen can reuse the id, but not this window element.
-    return isCurrentWindow() ? url : undefined;
+    return laidOut && isCurrentWindow() ? url : undefined;
   } finally {
     release?.();
   }
