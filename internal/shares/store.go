@@ -177,6 +177,7 @@ func Open(dbPath, contentDir string, options Options) (*Store, error) {
 				changed = true
 			}
 		}
+		correctFolderReceipts(r)
 		if changed {
 			if err = s.persist(r); err != nil {
 				_ = db.Close()

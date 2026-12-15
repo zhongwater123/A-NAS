@@ -23,11 +23,9 @@ interface ReplyDraft {
   text: string;
   error: string;
   pendingKey?: string;
-  // The request key of each text sent without a known result, so sending that
-  // text again cannot store it twice. A confirmed reply ends them all: it reads
-  // the conversation again, which shows the lost ones that arrived, and the
-  // same words after that are a new message, not a retry the NAS would drop.
-  uncertain: ReadonlyMap<string, string>;
+  // A confirmed reply clears the editor, but the follow-up read can fail.
+  // Keep other keys until the corresponding words appear in this discussion.
+  uncertain: ReadonlyMap<string, { key: string; after: number; checkHistory: boolean }>;
 }
 const emptyDraft: ReplyDraft = { text: "", error: "", uncertain: new Map() };
 
@@ -191,9 +189,17 @@ export function Conversation({
   const send = async () => {
     if (busy || sending.current.has(recipientId) || !text.trim() || !open || !contact) return;
     // Editing the draft is not a send: a key belongs to the text it was sent with.
+    const previous = draft.uncertain.get(text);
+    const delivered =
+      previous?.checkHistory &&
+      messages.some(
+        (message) => message.id > previous.after && message.sender.id === context.userId && message.text === text,
+      );
+    const retry = delivered ? undefined : previous;
+    const after = retry?.after ?? Math.max(contact.lastMessage, messages.at(-1)?.id ?? 0);
     let key: string;
     try {
-      key = draft.uncertain.get(text) ?? requestKey();
+      key = retry?.key ?? requestKey();
     } catch (error) {
       updateDraft((current) => ({ ...current, error: errorText(error) }));
       return;
@@ -201,9 +207,16 @@ export function Conversation({
     sending.current.add(recipientId);
     updateDraft((current) => ({ ...current, pendingKey: key, error: "" }));
     try {
-      await sendMessage(share.id, { recipientId, requestId: key, text });
+      await sendMessage(share.id, { recipientId, requestId: key, text }, context.userId);
       setAtBottom(true);
-      updateDraft((current) => (current.pendingKey === key ? emptyDraft : current));
+      updateDraft((current) => {
+        if (current.pendingKey !== key) return current;
+        if (!current.uncertain.size) return emptyDraft;
+        const uncertain = new Map(current.uncertain);
+        uncertain.delete(text);
+        for (const [words, lost] of uncertain) uncertain.set(words, { ...lost, checkHistory: true });
+        return uncertain.size ? { ...emptyDraft, uncertain } : emptyDraft;
+      });
       // The currently rendered thread can have changed during the send.
       void queries.invalidateQueries({ queryKey: threadKey(share.id, recipientId), exact: true });
       refresh();
@@ -221,7 +234,9 @@ export function Conversation({
               pendingKey: undefined,
               error: errorText(error),
               // A refusal does not settle a previous uncertain send.
-              uncertain: rejected ? current.uncertain : new Map(current.uncertain).set(text, key),
+              uncertain: rejected
+                ? current.uncertain
+                : new Map(current.uncertain).set(text, { key, after, checkHistory: false }),
             }
           : current,
       );

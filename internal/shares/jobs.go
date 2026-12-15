@@ -181,8 +181,7 @@ func (s *Store) jobAllowed(ctx context.Context, u User, r *record, j *storedJob)
 	}
 	return s.volume(ctx)
 }
-func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries, manifest []Entry, target Target) {
-	defer s.wg.Done()
+func nonemptyFolders(manifest []Entry) map[string]bool {
 	// Required folders are published before their children. Only a folder
 	// that was empty in the full share is itself a saved item.
 	hasChildren := map[string]bool{}
@@ -191,6 +190,53 @@ func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries
 			hasChildren[parent] = true
 		}
 	}
+	return hasChildren
+}
+
+// Older versions marked a recipient saved on the first published node.
+// Correct that flag only when the complete job history proves that every
+// published node was a nonempty folder. Unknown IDs are not proof.
+func correctFolderReceipts(r *record) {
+	var candidates map[string]*Recipient
+	for i := range r.Share.Recipients {
+		p := &r.Share.Recipients[i]
+		if p.Saved && !p.SaveUncertain && p.SavedFiles == 0 && len(r.Saved[p.UserID]) == 0 {
+			if candidates == nil {
+				candidates = make(map[string]*Recipient)
+			}
+			candidates[p.UserID] = p
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	parents := nonemptyFolders(r.Share.Entries)
+	shells := make(map[string]bool, len(parents))
+	for _, e := range r.Share.Entries {
+		if e.IsDir && parents[e.Path] {
+			shells[e.ID] = true
+		}
+	}
+	for _, j := range r.Jobs {
+		user := j.Job.UserID
+		p := candidates[user]
+		if p == nil {
+			continue
+		}
+		for _, id := range j.Job.CompletedIDs {
+			if !shells[id] {
+				p.Saved = true
+				delete(candidates, user)
+				break
+			}
+			p.Saved = false
+		}
+	}
+}
+
+func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries, manifest []Entry, target Target) {
+	defer s.wg.Done()
+	hasChildren := nonemptyFolders(manifest)
 	allowed := map[string]Entry{}
 	for _, e := range entries {
 		allowed[e.ID] = e

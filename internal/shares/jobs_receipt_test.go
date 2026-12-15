@@ -3,6 +3,7 @@ package shares
 import (
 	"context"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -170,6 +171,43 @@ func TestSaveReceiptCountsContentsNotDirectoryShells(t *testing.T) {
 				assertSenderSaveReceipt(t, s, share.ID, true, 1)
 			}
 		})
+	}
+}
+
+func TestLegacySaveReceipt(t *testing.T) {
+	dir := t.TempDir()
+	opts := Options{Backend: &testBackend{}, Active: func(context.Context, string) (bool, error) { return true, nil }}
+	open := func() *Store {
+		t.Helper()
+		s, err := Open(filepath.Join(dir, "db"), filepath.Join(dir, "content"), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	// Old versions marked every published directory as saved.
+	r := &record{Share: Share{ID: newID(), Sender: sender, Status: "revoked",
+		Entries:    []Entry{{ID: "parent", Path: "album", IsDir: true}, {ID: "empty", Path: "album/empty", IsDir: true}},
+		Recipients: []Recipient{{UserID: bob.ID, Saved: true}, {UserID: carol.ID, Saved: true}}},
+		Jobs: map[string]*storedJob{
+			"a": {Job: Job{Status: "failed", UserID: bob.ID, CompletedIDs: []string{"parent"}}},
+			"b": {Job: Job{Status: "completed", UserID: carol.ID, CompletedIDs: []string{"parent", "empty"}}},
+		}}
+	if err := s.persist(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := open()
+	defer func() { _ = reopened.Close() }()
+	view, err := reopened.Get(context.Background(), sender, r.Share.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Recipients[0].Saved || !view.Recipients[1].Saved {
+		t.Fatalf("reopened receipts: %+v", view.Recipients)
 	}
 }
 

@@ -4,6 +4,7 @@ import { HttpResponse } from "msw";
 import { expect, it } from "vitest";
 
 import type { MemberShareMessage, operations } from "../api.generated";
+import { deferred } from "../test/deferred";
 import { memberShare, message, readCursors, recipient, sharesHandlers } from "../test/handlers/shares";
 import { apiError, http, server } from "../test/server";
 import { SharesPanel } from "./SharesPanel";
@@ -17,14 +18,11 @@ const secondShare = memberShare({
   entries: [{ ...firstShare.entries[0], path: "另一个分享.txt" }],
 });
 type Reply = operations["sendShareMessage"]["requestBody"]["content"]["application/json"];
-type Delivery = "lost" | "refused" | { wait: Promise<void>; lost: boolean };
+type Delivery = "lost" | "refused" | "wrong" | "empty" | "invalid" | { wait: Promise<void>; lost: boolean };
 
-function deferred(lost = false) {
-  let release!: () => void;
-  const wait = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { wait, lost, release };
+function delayedReply(lost = false) {
+  const { promise, resolve } = deferred();
+  return { wait: promise, lost, release: resolve };
 }
 
 function serve(...plans: Delivery[]) {
@@ -64,6 +62,9 @@ function serve(...plans: Delivery[]) {
       // The member's message exists before a successful response can reach the client.
       if (typeof plan === "object") await plan.wait;
       if (plan === "lost" || (typeof plan === "object" && plan.lost)) return HttpResponse.error();
+      if (plan === "empty") return response.untyped(new HttpResponse(null, { status: 204 }));
+      if (plan === "wrong") return response(201).json({ ...reply, text: "另一条" });
+      if (plan === "invalid") return response(201).json({ ...reply, createdAt: "2026-02-30T11:22:33Z" });
       return response(201).json(reply);
     }),
   );
@@ -191,6 +192,42 @@ it("reuses each lost text's own key after another text was lost too", async () =
   expect(records("s1", "bob").map(({ text }) => text)).toEqual(["第一句", "第二句"]);
 });
 
+it("keeps the other lost receipt through a successful retry if rereading the discussion fails", async () => {
+  const { posts, records } = serve("lost", "lost");
+  const { choose, send } = await openSent();
+  server.use(http.get("/api/v1/shares/{shareId}/messages", () => HttpResponse.error()));
+  for (const text of ["第一句", "第二句", "第一句"]) {
+    change(text);
+    await send();
+    await waitFor(() => expect(editor()).toBeEnabled());
+  }
+  expect(editor()).toHaveValue("");
+  await choose("carol");
+  await choose("bob");
+  change("第二句");
+  await send();
+  await waitFor(() => expect(editor()).toHaveValue(""));
+  expect(posts[3].requestId).toBe(posts[1].requestId);
+  expect(records("s1", "bob")).toHaveLength(2);
+});
+
+it.each(["wrong", "empty", "invalid"] as const)(
+  "preserves the draft and key after a %s success receipt",
+  async (plan) => {
+    const { posts, records } = serve(plan);
+    const { send } = await openSent();
+    change("请查收");
+    await send();
+    await waitFor(() => expect(editor()).toBeEnabled());
+    expect(editor()).toHaveValue("请查收");
+    expect(sendError()).toBeInTheDocument();
+    await send();
+    await waitFor(() => expect(editor()).toHaveValue(""));
+    expect(posts[1].requestId).toBe(posts[0].requestId);
+    expect(records("s1", "bob")).toHaveLength(1);
+  },
+);
+
 it("sends the words of a lost reply anew once a later reply shows that it arrived", async () => {
   const { posts, records } = serve("lost", "lost");
   const { send } = await openSent();
@@ -229,7 +266,7 @@ it.each(["edit", "first refusal"] as const)("gets a new key after %s", async (ki
 });
 
 it.each([false, true])("routes a late receipt back only to its originating recipient (lost: %s)", async (lost) => {
-  const bob = deferred(lost);
+  const bob = delayedReply(lost);
   const { posts } = serve(bob);
   const { choose, send } = await openSent();
   try {
@@ -261,7 +298,7 @@ it.each([false, true])("routes a late receipt back only to its originating recip
 });
 
 it("does not carry drafts or late receipts across a different open share", async () => {
-  const late = deferred();
+  const late = delayedReply();
   const { posts } = serve(late);
   // Explicitly observe the re-read caused by settling the old successful send.
   const secondShareReads: string[] = [];

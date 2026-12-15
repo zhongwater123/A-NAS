@@ -1,5 +1,5 @@
 import { ChevronRight, Folder, FolderPlus, HardDrive, LoaderCircle, Users, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { FileEntry, Space } from "../api.generated";
 import { createDirectory, listSpaces } from "../files/api";
@@ -108,7 +108,7 @@ export function SaveDialog({
     layer.current?.querySelector<HTMLElement>(`.${styles.shSaveSpaces} button`)?.focus();
   }, [spaces.length]);
 
-  const { chosen, bytes } = summarizeSelection(share.entries, entryIds);
+  const { chosen, bytes } = useMemo(() => summarizeSelection(share.entries, entryIds), [share.entries, entryIds]);
   const summary = chosen.length === 1 ? leaf(chosen[0].path) : `${leaf(chosen[0]?.path ?? "")} 等 ${chosen.length} 项`;
   const space = spaces.find((item) => item.id === spaceId);
   const place = [space ? spaceName(space) : "", ...trail.map((entry) => entry.name)].filter(Boolean).join(" / ");
