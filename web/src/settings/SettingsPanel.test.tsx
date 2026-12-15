@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { useState } from "react";
@@ -14,6 +14,7 @@ import { type SettingsOptions, settingsHandlers, terminalHandlers } from "../tes
 import { disk, storagePlan, volume } from "../test/handlers/storage";
 import { nextVersion, systemUpdateStatus } from "../test/handlers/systemupdate";
 import { accountHandlers, alice, membersHandlers } from "../test/handlers/users";
+import { holdImageDecodes } from "../test/heldImageDecodes";
 import { apiError, http, pathOf, server } from "../test/server";
 import { SettingsPanel, type SettingsSection, useStoragePlan } from "./SettingsPanel";
 import type { SessionStatus } from "./terminal";
@@ -1544,6 +1545,79 @@ describe("Avatars and nicknames", () => {
     expect(account.sent.avatarRemovals).toBe(1);
     expect(myAccount().querySelector("img")).toBeNull();
     expect(myAccount().textContent).toContain("A");
+  });
+
+  it("keeps the newest avatar crop if an older pasted picture fails later", async () => {
+    const pictures = holdImageDecodes();
+    serve();
+    const account = accountHandlers(alice);
+    server.use(...account.handlers);
+    const user = userEvent.setup();
+    renderSettings(member);
+    await openSection(user, "我的账号");
+    await user.click(screen.getByRole("button", { name: "更换头像" }));
+    const picker = screen.getByRole("dialog", { name: "更换头像" });
+    await user.upload(within(picker).getByLabelText("从本机选择图片"), pictures.file("older.png"));
+    pictures.paste("newer.png");
+
+    await pictures.complete("newer.png");
+    expect(within(picker).getByTestId("cropper").getAttribute("data-image")).toBe("blob:newer.png");
+    await pictures.complete("older.png", false);
+    expect(within(picker).queryByRole("alert")).toBeNull();
+    expect(within(picker).getByTestId("cropper").getAttribute("data-image")).toBe("blob:newer.png");
+    expect(pictures.revoke.mock.calls).toEqual([["blob:older.png"]]);
+    expect(account.sent.avatars).toHaveLength(0);
+
+    await user.click(within(picker).getByRole("button", { name: "保存头像" }));
+    expect(await screen.findByText("头像已更新。")).toBeTruthy();
+    expect(pictures.draw).toHaveBeenCalledWith(
+      expect.objectContaining({ src: "blob:newer.png" }),
+      40,
+      0,
+      320,
+      320,
+      0,
+      0,
+      320,
+      320,
+    );
+    expect(account.sent.avatars).toEqual([{ type: "image/jpeg", csrf: member.csrfToken, bytes: "jpeg" }]);
+    expect(pictures.revoke.mock.calls).toEqual([["blob:older.png"], ["blob:newer.png"]]);
+  });
+
+  it("keeps an opening avatar on a tab change but retires it on a rejected new selection", async () => {
+    const pictures = holdImageDecodes();
+    serve();
+    const account = accountHandlers(alice);
+    server.use(
+      ...account.handlers,
+      http.get("/api/v1/spaces", ({ response }) => response(200).json({ items: [] })),
+    );
+    const user = userEvent.setup();
+    renderSettings(member);
+    await openSection(user, "我的账号");
+    await user.click(screen.getByRole("button", { name: "更换头像" }));
+    const picker = screen.getByRole("dialog", { name: "更换头像" });
+    await user.upload(within(picker).getByLabelText("从本机选择图片"), pictures.file("older.png"));
+
+    await user.click(within(picker).getByRole("tab", { name: "NAS 文件" }));
+    expect(within(picker).getByText("正在打开图片…")).toBeTruthy();
+    expect(pictures.revoke).not.toHaveBeenCalled();
+    await user.click(within(picker).getByRole("tab", { name: "本机图片" }));
+
+    fireEvent.paste(window, { clipboardData: { files: [], getData: () => "ordinary text" } });
+    expect(within(picker).getByText("正在打开图片…")).toBeTruthy();
+    expect(pictures.revoke).not.toHaveBeenCalled();
+
+    const oversized = pictures.file("oversized.png");
+    Object.defineProperty(oversized, "size", { value: 64 * 1024 * 1024 + 1 });
+    pictures.paste(oversized);
+    await pictures.complete("older.png", false);
+    expect(within(picker).getByRole("alert").textContent).toContain("64 MB 以内");
+    expect(within(picker).queryByTestId("cropper")).toBeNull();
+    expect(within(picker).queryByRole("button", { name: "保存头像" })).toBeNull();
+    expect(account.sent.avatars).toHaveLength(0);
+    expect(pictures.revoke.mock.calls).toEqual([["blob:older.png"]]);
   });
 
   it("picks the avatar from a picture on the NAS, but not from a space being viewed", async () => {
