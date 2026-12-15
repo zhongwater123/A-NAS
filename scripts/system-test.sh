@@ -553,17 +553,16 @@ check "no link the installer made is left in /etc" \
 check "the vector index's socket is on after the takeover" \
   test "$(systemctl is-active anas-vectors-proxy@a-nas-photos.socket)" = active
 
-# reinstall NAME [VERSION]: installs the product's packages at VERSION, this
-# release's unless given, with apt, the runbook's command, which runs their
-# scripts as an upgrade does even over the same version; the content packages
-# stay as they are. Then waits until the restarted Product Service answers and
-# the photo service is ready again. apt's output goes to /tmp/NAME.log.
+# install_release NAME VERSION [APT_OPTION...]: installs the product's packages
+# at VERSION with apt, as the runbook does; the content packages stay as they
+# are. Then waits until the restarted Product Service answers and the photo
+# service is ready again. apt's output goes to /tmp/NAME.log.
 # shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
-reinstall() {
+install_release() {
   local since
   since=$(journal_mark) || return 1
-  if ! apt-get install -y --no-install-recommends --allow-downgrades --reinstall \
-    "a-nas=${2:-$version}" "a-nas-host=${2:-$version}" >"/tmp/$1.log" 2>&1; then
+  if ! apt-get install -y --no-install-recommends --allow-downgrades "${@:3}" \
+    "a-nas=$2" "a-nas-host=$2" >"/tmp/$1.log" 2>&1; then
     echo "  apt failed; the end of /tmp/$1.log:"
     tail -n 30 "/tmp/$1.log" | sed 's/^/  | /'
     return 1
@@ -577,6 +576,10 @@ reinstall() {
   systemctl status --no-pager --lines=10 anas-api anas-photos | sed 's/^/  | /'
   return 1
 }
+# reinstall NAME [VERSION]: the same at this release's version unless given,
+# and runs the packages' scripts as an upgrade does even over that version.
+# shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
+reinstall() { install_release "$1" "${2:-$version}" --reinstall; }
 # site_apply NAME: a-nas-site applies site.conf and internet.env, as the
 # runbooks run it; its output goes to /tmp/NAME.log.
 # shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
@@ -3134,7 +3137,9 @@ steps=${steps%%:*}
 # Out of room while preinst copies the databases, the upgrade stops before the
 # product is unpacked: dpkg's old postinst starts what preinst stopped, and no
 # part of a copy stays. A small file system over the copies stands for the full
-# disk; with it gone, the upgrade below is the administrator's second try.
+# disk; with it gone, the upgrade below is the administrator's second try, with
+# the runbook's command: dpkg has unpacked the next a-nas-host without
+# configuring it, which apt cannot --reinstall.
 mount -t tmpfs -o size=16k,mode=0700 tmpfs /var/backups/a-nas
 check "an upgrade without room for the databases' copies stops" fails reinstall upgrade-no-room "$next"
 check "apt shows why" grep -q 'No space left on device' /tmp/upgrade-no-room.log
@@ -3145,7 +3150,7 @@ check "this release stays installed" test "$(dpkg-query -W -f='${Version} ${db:S
 for unit in anas-api anas-photos anas-shares anas-family anas-montage anas-workspace; do
   check "$unit runs again after the stopped upgrade" systemctl is-active --quiet "$unit"
 done
-check "apt upgrades to a release with a newer database step" reinstall upgrade-next "$next"
+check "apt upgrades to a release with a newer database step" install_release upgrade-next "$next"
 check "the newer release applied its step" test "$(probe_table)" = "$((steps + 1)):1"
 check "the newer release brought its keyring" test "$(dpkg-query -W -f='${Version}' a-nas-archive-keyring)" = "$next"
 check "the upgrade copied the databases first" \
