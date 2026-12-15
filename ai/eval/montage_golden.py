@@ -13,7 +13,8 @@ compares the timeline with the prototype's cut-<group>-recut-1.json clip by
 clip; and it cuts the cards again from the prototype's window vectors and
 compares their bounds and keyframes with cards-<group>.json. It also checks
 quality from the prototype's sources and keyframes and reports input hashes.
-The saved prototype results must match in all three comparisons.
+The saved prototype results must match in all three comparisons. A quality
+mismatch reports the affected cards separately for shake and reasons.
 """
 
 import hashlib
@@ -175,6 +176,8 @@ def quality_case(root, key, index, hashed):
     measures = load(card_dir / f"quality-{key}.json")
     if not cards or set(cards) - set(measures):
         return False, f"{key}: incomplete prototype quality fixtures"
+    shake_differences, reason_differences = [], []
+    differing, first = 0, None
     for card in cards.values():
         measured = measures[card["id"]]
         video = root / "videos" / windows[card["video"]]["file"]
@@ -200,8 +203,23 @@ def quality_case(root, key, index, hashed):
         # prototype's FFmpeg adapter and are retained in the result file.
         blurs = [float(v) if np.isfinite(v) else None for v in measured["blurs"]]
         actual = worker.op_quality({"blurs": blurs, "blocked": blocked, "points": points, "moves": pairs}, {})
-        if actual["shake"] != measured["shake"] or actual["reasons"] != qualityrules.reasons(measured):
-            return False, f"{key}: quality differs for {card['id']}"
+        shake_differs = actual["shake"] != measured["shake"]
+        reasons_differ = actual["reasons"] != qualityrules.reasons(measured)
+        if shake_differs or reasons_differ:
+            cid = str(card["id"])
+            if first is None:
+                first = cid
+            differing += 1
+            if shake_differs:
+                shake_differences.append(cid)
+            if reasons_differ:
+                reason_differences.append(cid)
+    if differing:
+        return False, "\n".join((
+            f"{key}: quality differs for {first} (first; {differing} of {len(cards)} cards differ)",
+            f"{key}: shake differences ({len(shake_differences)}): {', '.join(shake_differences) or 'none'}",
+            f"{key}: reasons differences ({len(reason_differences)}): {', '.join(reason_differences) or 'none'}",
+        ))
     return True, f"{key}: shake and quality reasons identical for {len(cards)} cards"
 
 
