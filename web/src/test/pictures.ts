@@ -1,12 +1,14 @@
 import { act, fireEvent } from "@testing-library/react";
 import { vi } from "vitest";
 
-// Let tests finish real picker image opens in the opposite order to selection.
-export function holdImageDecodes() {
-  const pending = new Map<string, DeferredImage>();
-  class DeferredImage {
-    naturalWidth = 500;
-    naturalHeight = 400;
+// stubPictures stands in for what jsdom lacks: it neither decodes images nor
+// draws on a canvas. A picture opens at once; with hold, each one waits for
+// complete, so a test chooses the order.
+export function stubPictures({ width = 500, height = 400, hold = false } = {}) {
+  const pending = new Map<string, StubImage>();
+  class StubImage {
+    naturalWidth = width;
+    naturalHeight = height;
     decoding = "";
     onload?: () => void;
     onerror?: () => void;
@@ -17,11 +19,12 @@ export function holdImageDecodes() {
     }
     set src(value: string) {
       this.source = value;
-      pending.set(value, this);
+      if (hold) pending.set(value, this);
+      else queueMicrotask(() => this.onload?.());
     }
   }
 
-  vi.stubGlobal("Image", DeferredImage);
+  vi.stubGlobal("Image", StubImage);
   const revoke = vi.fn();
   vi.stubGlobal(
     "URL",

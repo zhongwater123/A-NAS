@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSession } from "../api/client";
 import { session } from "../test/fixtures";
 import { type PersonalizationOptions, personalizationHandlers } from "../test/handlers/settings";
-import { holdImageDecodes } from "../test/heldImageDecodes";
+import { stubPictures } from "../test/pictures";
 import { server } from "../test/server";
 import { PersonalizationSection } from "./PersonalizationSection";
 
@@ -16,36 +16,6 @@ function serve(options: PersonalizationOptions = {}) {
   const personalization = personalizationHandlers(options);
   server.use(...personalization.handlers);
   return personalization.sent;
-}
-
-// jsdom neither decodes images nor draws on a canvas.
-function stubPictures() {
-  class DecodedImage {
-    naturalWidth = 5000;
-    naturalHeight = 2500;
-    decoding = "";
-    onload?: () => void;
-    onerror?: () => void;
-    private source = "";
-    get src() {
-      return this.source;
-    }
-    set src(value: string) {
-      this.source = value;
-      queueMicrotask(() => this.onload?.());
-    }
-  }
-  vi.stubGlobal("Image", DecodedImage);
-  vi.stubGlobal(
-    "URL",
-    Object.assign(URL, { createObjectURL: vi.fn(() => "blob:wallpaper-source"), revokeObjectURL: vi.fn() }),
-  );
-  const drawImage = vi.fn();
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillRect: vi.fn(), drawImage } as never);
-  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((callback) =>
-    callback(new Blob(["jpeg"], { type: "image/jpeg" })),
-  );
-  return drawImage;
 }
 
 describe("Settings → 个性化", () => {
@@ -110,7 +80,7 @@ describe("Settings → 个性化", () => {
   });
 
   it("sets a picture from this computer as the wallpaper after showing it on the desktop", async () => {
-    const drawImage = stubPictures();
+    const pictures = stubPictures({ width: 5000, height: 2500 });
     const sent = serve();
     const user = userEvent.setup();
     render(<PersonalizationSection />);
@@ -128,7 +98,7 @@ describe("Settings → 个性化", () => {
     expect(await screen.findByText("自定义图片")).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "更换壁纸" })).toBeNull();
     expect(screen.getByText("800 × 600 像素")).toBeTruthy();
-    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 3840, 1920);
+    expect(pictures.draw).toHaveBeenCalledWith(expect.anything(), 0, 0, 3840, 1920);
     expect(sent.images).toEqual([{ type: "image/jpeg", csrf: signedIn.csrfToken, bytes: "jpeg" }]);
     expect(screen.getByRole("img", { name: "当前桌面壁纸的预览" }).style.backgroundImage).toContain(
       "/api/v1/wallpaper/image?v=0123456789abcdef",
@@ -136,7 +106,7 @@ describe("Settings → 个性化", () => {
   });
 
   it("keeps the newest pasted wallpaper preview and saves only that image", async () => {
-    const pictures = holdImageDecodes();
+    const pictures = stubPictures({ hold: true });
     const sent = serve();
     const user = userEvent.setup();
     render(<PersonalizationSection />);
@@ -161,7 +131,7 @@ describe("Settings → 个性化", () => {
   });
 
   it("keeps the latest wallpaper opening until it settles even when an older picture opens first", async () => {
-    const pictures = holdImageDecodes();
+    const pictures = stubPictures({ hold: true });
     const sent = serve();
     const user = userEvent.setup();
     render(<PersonalizationSection />);
@@ -188,7 +158,7 @@ describe("Settings → 个性化", () => {
   ] as const)(
     "keeps a rejected wallpaper selection after the older decode (%s, decoded=%s)",
     async (method, decoded) => {
-      const pictures = holdImageDecodes();
+      const pictures = stubPictures({ hold: true });
       const sent = serve();
       const user = userEvent.setup();
       render(<PersonalizationSection />);
@@ -231,7 +201,7 @@ describe("Settings → 个性化", () => {
   );
 
   it("releases an unopened wallpaper draft on close without touching the next picker", async () => {
-    const pictures = holdImageDecodes();
+    const pictures = stubPictures({ hold: true });
     const sent = serve();
     const user = userEvent.setup();
     render(<PersonalizationSection />);

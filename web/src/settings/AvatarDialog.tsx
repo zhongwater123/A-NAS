@@ -18,14 +18,12 @@ import { type PickedImage, useImageDraft } from "./useImageDraft";
 const croppedEdge = 512;
 
 export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (user: User) => void }) {
-  const { picked, opening, error, setError, open, repick, rejectSelection, discard } = useImageDraft();
+  const { picked, opening, error, setError, open, reset } = useImageDraft();
   const [saving, setSaving] = useState(false);
 
   const close = useCallback(() => {
-    if (saving) return;
-    discard();
-    onClose();
-  }, [saving, discard, onClose]);
+    if (!saving) onClose();
+  }, [saving, onClose]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") close();
@@ -56,7 +54,7 @@ export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSave
       <div className={`${styles.setDialog} ${styles.avd}`} role="dialog" aria-modal="true" aria-label="更换头像">
         <header className={styles.avdHead}>
           {picked ? (
-            <button className={styles.setIconBtn} aria-label="重新选择图片" onClick={repick} disabled={saving}>
+            <button className={styles.setIconBtn} aria-label="重新选择图片" onClick={() => reset()} disabled={saving}>
               <ArrowLeft />
             </button>
           ) : (
@@ -88,7 +86,7 @@ export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSave
             opening={opening}
             onPick={(url, revoke) => void open(url, revoke)}
             onClearError={() => setError("")}
-            onReject={rejectSelection}
+            onReject={reset}
           />
         )}
       </div>

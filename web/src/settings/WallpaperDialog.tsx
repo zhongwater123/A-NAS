@@ -27,14 +27,12 @@ export function WallpaperDialog({
   onClose: () => void;
   onSaved: (wallpaper: Wallpaper) => void;
 }) {
-  const { picked, opening, error, setError, open, repick, rejectSelection, discard } = useImageDraft();
+  const { picked, opening, error, setError, open, reset } = useImageDraft();
   const [saving, setSaving] = useState(false);
 
   const close = useCallback(() => {
-    if (saving) return;
-    discard();
-    onClose();
-  }, [saving, discard, onClose]);
+    if (!saving) onClose();
+  }, [saving, onClose]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") close();
@@ -71,7 +69,7 @@ export function WallpaperDialog({
       >
         <header className={styles.avdHead}>
           {picked ? (
-            <button className={styles.setIconBtn} aria-label="重新选择图片" onClick={repick} disabled={saving}>
+            <button className={styles.setIconBtn} aria-label="重新选择图片" onClick={() => reset()} disabled={saving}>
               <ArrowLeft />
             </button>
           ) : (
@@ -119,7 +117,7 @@ export function WallpaperDialog({
             opening={opening}
             onPick={(url, revoke) => void open(url, revoke)}
             onClearError={() => setError("")}
-            onReject={rejectSelection}
+            onReject={reset}
           />
         )}
       </div>

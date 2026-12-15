@@ -14,7 +14,7 @@ import { type SettingsOptions, settingsHandlers, terminalHandlers } from "../tes
 import { disk, storagePlan, volume } from "../test/handlers/storage";
 import { nextVersion, systemUpdateStatus } from "../test/handlers/systemupdate";
 import { accountHandlers, alice, membersHandlers } from "../test/handlers/users";
-import { holdImageDecodes } from "../test/heldImageDecodes";
+import { stubPictures } from "../test/pictures";
 import { apiError, http, pathOf, server } from "../test/server";
 import { SettingsPanel, type SettingsSection, useStoragePlan } from "./SettingsPanel";
 import type { SessionStatus } from "./terminal";
@@ -1445,36 +1445,6 @@ describe("Settings", () => {
 });
 
 describe("Avatars and nicknames", () => {
-  // jsdom neither decodes images nor draws on a canvas.
-  function stubPictures() {
-    class DecodedImage {
-      naturalWidth = 400;
-      naturalHeight = 320;
-      decoding = "";
-      onload?: () => void;
-      onerror?: () => void;
-      private source = "";
-      get src() {
-        return this.source;
-      }
-      set src(value: string) {
-        this.source = value;
-        queueMicrotask(() => (value.includes("broken") ? this.onerror?.() : this.onload?.()));
-      }
-    }
-    vi.stubGlobal("Image", DecodedImage);
-    vi.stubGlobal(
-      "URL",
-      Object.assign(URL, { createObjectURL: vi.fn(() => "blob:avatar-source"), revokeObjectURL: vi.fn() }),
-    );
-    const drawImage = vi.fn();
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillRect: vi.fn(), drawImage } as never);
-    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((callback) =>
-      callback(new Blob(["jpeg"], { type: "image/jpeg" })),
-    );
-    return drawImage;
-  }
-
   // My account in the navigation shows the signed-in account as Settings has it.
   const myAccount = () => within(sections()).getByRole("button", { name: "我的账号" });
 
@@ -1512,7 +1482,7 @@ describe("Avatars and nicknames", () => {
 
   // That the desktop's account button shows the avatar too is the desktop's test.
   it("crops a picture from this computer into the avatar and can remove it again", async () => {
-    const drawImage = stubPictures();
+    const pictures = stubPictures({ width: 400, height: 320 });
     serve();
     const account = accountHandlers(alice);
     server.use(...account.handlers);
@@ -1527,14 +1497,14 @@ describe("Avatars and nicknames", () => {
       new File(["png"], "me.png", { type: "image/png" }),
     );
 
-    expect((await within(picker).findByTestId("cropper")).getAttribute("data-image")).toBe("blob:avatar-source");
+    expect((await within(picker).findByTestId("cropper")).getAttribute("data-image")).toBe("blob:me.png");
     expect(within(picker).getByRole("heading", { name: "调整头像" })).toBeTruthy();
     await user.click(within(picker).getByRole("button", { name: "保存头像" }));
     expect(await screen.findByText("头像已更新。")).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "更换头像" })).toBeNull();
 
     // The page sends the chosen square, drawn on white at no more than 512 px.
-    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 40, 0, 320, 320, 0, 0, 320, 320);
+    expect(pictures.draw).toHaveBeenCalledWith(expect.anything(), 40, 0, 320, 320, 0, 0, 320, 320);
     expect(account.sent.avatars).toEqual([{ type: "image/jpeg", csrf: member.csrfToken, bytes: "jpeg" }]);
     expect(myAccount().querySelector("img")?.getAttribute("src")).toBe(
       "/api/v1/users/user%3Aalice/avatar?v=0123456789abcdef",
@@ -1548,7 +1518,7 @@ describe("Avatars and nicknames", () => {
   });
 
   it("keeps the newest avatar crop if an older pasted picture fails later", async () => {
-    const pictures = holdImageDecodes();
+    const pictures = stubPictures({ hold: true });
     serve();
     const account = accountHandlers(alice);
     server.use(...account.handlers);
@@ -1586,7 +1556,7 @@ describe("Avatars and nicknames", () => {
   });
 
   it("keeps an opening avatar on a tab change but retires it on a rejected new selection", async () => {
-    const pictures = holdImageDecodes();
+    const pictures = stubPictures({ hold: true });
     serve();
     const account = accountHandlers(alice);
     server.use(
