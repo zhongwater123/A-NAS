@@ -9,6 +9,7 @@ import type { ActivityPage, Disk, FileEntry, Session, Space, Volume } from "../a
 import { companionMode, setCompanionMode } from "../companion/quiet";
 import { useHostState } from "../desktop/useHostState";
 import { reloadSystemUpdate, resetSystemUpdate } from "../systemupdate/status";
+import { deferred } from "../test/deferred";
 import { healthyState, session as signIn } from "../test/fixtures";
 import { type SettingsOptions, settingsHandlers, terminalHandlers } from "../test/handlers/settings";
 import { disk, storagePlan, volume } from "../test/handlers/storage";
@@ -1700,14 +1701,6 @@ describe("Settings confirmed member receipts", () => {
   const createdToast = "已添加成员 carol。";
   const rowMenu = (name: string) => screen.getByRole("button", { name: `${name} 的更多操作` });
 
-  function hold() {
-    let release!: () => void;
-    const untilReleased = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    return { untilReleased, release };
-  }
-
   async function addCarol(user: ReturnType<typeof userEvent.setup>) {
     await user.click(screen.getByRole("button", { name: "添加成员" }));
     const form = screen.getByRole("form", { name: "添加成员" });
@@ -1793,7 +1786,7 @@ describe("Settings confirmed member receipts", () => {
       serve();
       const initial = [owner.user, pending, unrelated];
       const members = membersHandlers(initial);
-      const earlier = hold();
+      const earlier = deferred();
       let earlierSignal: AbortSignal | undefined;
       let earlierReturned = false;
       let reads = 0;
@@ -1803,7 +1796,7 @@ describe("Settings confirmed member receipts", () => {
           if (++reads === 1) return HttpResponse.json({ items: initial });
           if (reads === 2) {
             earlierSignal = request.signal;
-            await earlier.untilReleased;
+            await earlier.promise;
             earlierReturned = true;
             return HttpResponse.json({ items: initial });
           }
@@ -1823,7 +1816,7 @@ describe("Settings confirmed member receipts", () => {
         else await keepAlice(user);
         await screen.findByText(order === "cancel then create" ? createdToast : deletedToast);
         await screen.findByText(networkError);
-        await act(async () => earlier.release());
+        await act(async () => earlier.resolve());
         await waitFor(() => expect(earlierReturned).toBe(true));
 
         expect(reads).toBe(3);
@@ -1838,7 +1831,7 @@ describe("Settings confirmed member receipts", () => {
         expect(screen.getByRole("menuitem", { name: "重新启用…" })).toBeVisible();
         expect(members.sent.enabled).toHaveLength(0);
       } finally {
-        earlier.release();
+        earlier.resolve();
       }
     },
   );
@@ -1885,8 +1878,8 @@ describe("Settings confirmed member receipts", () => {
       serve();
       const initial = [owner.user, pending];
       const members = membersHandlers(initial);
-      const readback = hold();
-      const receipt = hold();
+      const readback = deferred();
+      const receipt = deferred();
       const latestAccount = {
         ...carol,
         id: identity === "different ID" ? "user:other-carol" : carol.id,
@@ -1901,7 +1894,7 @@ describe("Settings confirmed member receipts", () => {
         http.untyped.get("/api/v1/users", async () => {
           if (++reads === 1) return HttpResponse.json({ items: initial });
           if (reads === 2) {
-            await readback.untilReleased;
+            await readback.promise;
             return HttpResponse.json({ items: [owner.user, disabled, latestAccount] });
           }
           if (reads === 4) {
@@ -1911,7 +1904,7 @@ describe("Settings confirmed member receipts", () => {
         }),
         http.untyped.post("/api/v1/users", async () => {
           creates++;
-          await receipt.untilReleased;
+          await receipt.promise;
           return HttpResponse.json(carol, { status: 201 });
         }),
       );
@@ -1925,9 +1918,9 @@ describe("Settings confirmed member receipts", () => {
         await waitFor(() => expect(reads).toBe(2));
         await addCarol(user);
         await waitFor(() => expect(creates).toBe(1));
-        await act(async () => readback.release());
+        await act(async () => readback.resolve());
         expect(await screen.findByText("已更新昵称")).toBeVisible();
-        await act(async () => receipt.release());
+        await act(async () => receipt.resolve());
         if (identity === "same identity") {
           expect(await screen.findByText(createdToast)).toBeVisible();
         } else {
@@ -1955,8 +1948,8 @@ describe("Settings confirmed member receipts", () => {
         }
         expect(creates).toBe(1);
       } finally {
-        readback.release();
-        receipt.release();
+        readback.resolve();
+        receipt.resolve();
       }
     },
   );
@@ -1965,8 +1958,8 @@ describe("Settings confirmed member receipts", () => {
     serve();
     const initial = [owner.user, pending];
     const members = membersHandlers(initial);
-    const readback = hold();
-    const receipt = hold();
+    const readback = deferred();
+    const receipt = deferred();
     const rescheduled = { ...pending, deletion: { ...pending.deletion, dueAt: "2027-01-20T10:00:00Z" } };
     let reads = 0;
     let cancelled = false;
@@ -1975,14 +1968,14 @@ describe("Settings confirmed member receipts", () => {
       http.untyped.get("/api/v1/users", async () => {
         if (++reads === 1) return HttpResponse.json({ items: initial });
         if (reads === 2) {
-          await readback.untilReleased;
+          await readback.promise;
           return HttpResponse.json({ items: [owner.user, rescheduled, carol] });
         }
         return HttpResponse.error();
       }),
       http.untyped.delete("/api/v1/users/:userId/deletion", async () => {
         cancelled = true;
-        await receipt.untilReleased;
+        await receipt.promise;
         return new HttpResponse(null, { status: 204 });
       }),
     );
@@ -1997,17 +1990,17 @@ describe("Settings confirmed member receipts", () => {
       await keepAlice(user);
       await waitFor(() => expect(cancelled).toBe(true));
       // The later list already knows about a new deletion planned after the one cancelled.
-      await act(async () => readback.release());
+      await act(async () => readback.resolve());
       await waitFor(() => expect(screen.getByText(pendingLabel).textContent).not.toBe(oldLabel));
       const newLabel = screen.getByText(pendingLabel).textContent;
-      await act(async () => receipt.release());
+      await act(async () => receipt.resolve());
       await screen.findByText(deletedToast);
       await screen.findByText(networkError);
       expect(screen.getByText(pendingLabel).textContent).toBe(newLabel);
       expect(reads).toBe(3);
     } finally {
-      readback.release();
-      receipt.release();
+      readback.resolve();
+      receipt.resolve();
     }
   });
 
@@ -2053,7 +2046,7 @@ describe("Settings confirmed member receipts", () => {
     "does not project an incomplete member confirmation (%s)",
     async (body) => {
       serve();
-      const held = hold();
+      const held = deferred();
       let reads = 0;
       let writes = 0;
       const received = {
@@ -2065,7 +2058,7 @@ describe("Settings confirmed member receipts", () => {
       server.use(
         http.untyped.get("/api/v1/users", async () => {
           if (++reads === 1) return HttpResponse.json({ items: [owner.user, alice] });
-          await held.untilReleased;
+          await held.promise;
           return HttpResponse.json({ items: [owner.user, alice, carol] });
         }),
         http.untyped.post("/api/v1/users", () => {
@@ -2088,12 +2081,12 @@ describe("Settings confirmed member receipts", () => {
         expect(screen.queryByText(/undefined/)).toBeNull();
         expect(screen.getByText("2 个")).toBeVisible();
         expect(writes).toBe(1);
-        await act(async () => held.release());
+        await act(async () => held.resolve());
         expect(await screen.findByRole("button", { name: "carol 的更多操作" })).toBeVisible();
         expect(screen.getByText("3 个")).toBeVisible();
         expect(writes).toBe(1);
       } finally {
-        held.release();
+        held.resolve();
       }
     },
   );
@@ -2122,14 +2115,14 @@ describe("Settings confirmed member receipts", () => {
   it("keeps the last read error visible until the new authoritative list succeeds", async () => {
     serve();
     const members = membersHandlers([owner.user, pending]);
-    const held = hold();
+    const held = deferred();
     let reads = 0;
     server.use(...members.handlers);
     server.use(
       http.untyped.get("/api/v1/users", async () => {
         if (++reads === 1) return HttpResponse.json({ items: [owner.user, pending] });
         if (reads === 2) return HttpResponse.error();
-        await held.untilReleased;
+        await held.promise;
         return HttpResponse.json({ items: [owner.user, disabled, carol] });
       }),
     );
@@ -2146,10 +2139,10 @@ describe("Settings confirmed member receipts", () => {
       await waitFor(() => expect(reads).toBe(3));
       expect(await screen.findByRole("button", { name: "carol 的更多操作" })).toBeVisible();
       expect(screen.getByText(networkError)).toBeVisible();
-      await act(async () => held.release());
+      await act(async () => held.resolve());
       await waitFor(() => expect(screen.queryByText(networkError)).toBeNull());
     } finally {
-      held.release();
+      held.resolve();
     }
   });
 
@@ -2191,11 +2184,11 @@ describe("Settings confirmed member receipts", () => {
     serve();
     let reads = 0;
     const writes = vi.fn();
-    const held = hold();
+    const held = deferred();
     server.use(
       http.untyped.get("/api/v1/users", async () => {
         if (++reads === 1) return HttpResponse.error();
-        await held.untilReleased;
+        await held.promise;
         return HttpResponse.json({ items: [owner.user, alice] });
       }),
       http.untyped.post("/api/v1/users", () => {
@@ -2214,12 +2207,12 @@ describe("Settings confirmed member receipts", () => {
       await waitFor(() => expect(reads).toBe(2));
       expect(retry).toBeDisabled();
       expect(screen.getByText("正在读取账号…")).toBeVisible();
-      await act(async () => held.release());
+      await act(async () => held.resolve());
       expect(await screen.findByRole("button", { name: "alice 的更多操作" })).toBeVisible();
       expect(screen.queryByRole("button", { name: "重新读取账号" })).toBeNull();
       expect(writes).not.toHaveBeenCalled();
     } finally {
-      held.release();
+      held.resolve();
     }
   });
 
@@ -2294,7 +2287,7 @@ describe("Settings confirmed member receipts", () => {
 
   it("does not refresh or put a late receipt into a reopened settings window", async () => {
     serve();
-    const late = hold();
+    const late = deferred();
     let reads = 0;
     let sent = 0;
     let returned = false;
@@ -2305,7 +2298,7 @@ describe("Settings confirmed member receipts", () => {
       }),
       http.untyped.post("/api/v1/users", async () => {
         sent++;
-        await late.untilReleased;
+        await late.promise;
         returned = true;
         return HttpResponse.json(carol, { status: 201 });
       }),
@@ -2321,13 +2314,13 @@ describe("Settings confirmed member receipts", () => {
       settings.reopen();
       await screen.findByRole("button", { name: "alice 的更多操作" });
       expect(reads).toBe(2);
-      await act(async () => late.release());
+      await act(async () => late.resolve());
       await waitFor(() => expect(returned).toBe(true));
       expect(screen.queryByText(createdToast)).toBeNull();
       expect(screen.queryByRole("button", { name: "carol 的更多操作" })).toBeNull();
       expect(reads).toBe(2);
     } finally {
-      late.release();
+      late.resolve();
     }
   });
 });

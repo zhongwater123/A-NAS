@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { onSessionEnded } from "../../api/client";
 import type { Session, TaskManagerDeviceResponse, TaskManagerMetricStatus } from "../../api.generated";
+import { deferred } from "../../test/deferred";
 import { taskManagerDevice as device, taskManagerTasks as tasks } from "../../test/fixtures";
 import { type TaskManagerSamples, taskManagerHandlers } from "../../test/handlers/taskmanager";
 import { apiError, http, server } from "../../test/server";
@@ -96,15 +97,12 @@ it("cancels the device request when Settings is minimized and reads once when re
   serve();
   let reads = 0;
   let pending: AbortSignal | undefined;
-  let release = () => {};
-  const slow = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const slow = deferred();
   server.use(
     http.get("/api/v1/task-manager/device", async ({ request, response }) => {
       if (++reads === 1) {
         pending = request.signal;
-        await slow;
+        await slow.promise;
       }
       return response(200).json(device);
     }),
@@ -126,7 +124,7 @@ it("cancels the device request when Settings is minimized and reads once when re
     expect(reads).toBe(2);
     expect(screen.queryByRole("alert")).toBeNull();
   } finally {
-    release();
+    slow.resolve();
   }
 });
 
