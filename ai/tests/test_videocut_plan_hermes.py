@@ -257,10 +257,14 @@ class PlanHermesTest(unittest.TestCase):
                 self.run_main(*more)
             self.assertIn(why, said.getvalue())
 
-    def test_a_pushing_variant_leaves_the_brief_tools_out_of_the_planning_policy(self):
+    def planning_policy(self):
+        """The planning instance's policy as the package builds it: the assistant's, with VideoCut's server."""
         assistant = Path(self.hermes.__file__).resolve().parents[1] / "assistant"
-        policy = (assistant / "managed-config.yaml").read_text(encoding="utf-8").replace(
+        return (assistant / "managed-config.yaml").read_text(encoding="utf-8").replace(
             "mcp_servers:\n", "mcp_servers:\n" + (assistant / "videocut-mcp.yaml").read_text(encoding="utf-8"), 1)
+
+    def test_a_pushing_variant_leaves_the_brief_tools_out_of_the_planning_policy(self):
+        policy = self.planning_policy()
         path = self.folder / "config.yaml"
         path.write_text(policy, encoding="utf-8")
         with self.hermes.policy_for(self.ev.VARIANTS["pushed-rules-first"], str(path)):
@@ -284,9 +288,7 @@ class PlanHermesTest(unittest.TestCase):
             self.hermes.excluding("mcp_servers:\n  anas:\n    tools:\n", self.hermes.BRIEF_TOOLS)
 
     def test_the_products_variant_runs_this_checkouts_server(self):
-        assistant = Path(self.hermes.__file__).resolve().parents[1] / "assistant"
-        policy = (assistant / "managed-config.yaml").read_text(encoding="utf-8").replace(
-            "mcp_servers:\n", "mcp_servers:\n" + (assistant / "videocut-mcp.yaml").read_text(encoding="utf-8"), 1)
+        policy = self.planning_policy()
         path, server = self.folder / "config.yaml", self.folder / "anas_videocut_mcp.py"
         path.write_text(policy, encoding="utf-8")
         with self.assertRaisesRegex(FileNotFoundError, "setup copies"), self.hermes.policy_for(self.ev.VARIANTS["pushed"], str(path), str(server)):
