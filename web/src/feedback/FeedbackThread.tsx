@@ -15,7 +15,7 @@ import {
   MAX_COMMENT_IMAGES,
   MAX_COMMENT_TEXT,
 } from "./api";
-import { Draft, emptyDraft, releaseDraft } from "./draft";
+import type { useFeedbackDraft } from "./draft";
 import { EditConflict } from "./EditConflict";
 import { FeedbackEditor } from "./FeedbackEditor";
 import styles from "./feedback.module.css";
@@ -28,8 +28,7 @@ interface ThreadProps {
   // Opening an empty thread is asking to write in it.
   focusComposer: boolean;
   // The card keeps the draft, so closing the thread does not lose it.
-  draft: Draft;
-  onDraft: (draft: Draft) => void;
+  composer: ReturnType<typeof useFeedbackDraft>;
   onChange: (item: FeedbackItem) => void;
   onRemove: (id: string) => void;
   onKeepVisible: () => void;
@@ -44,8 +43,7 @@ export function FeedbackThread({
   id,
   item,
   focusComposer,
-  draft,
-  onDraft,
+  composer,
   onChange,
   onRemove,
   onKeepVisible,
@@ -53,8 +51,7 @@ export function FeedbackThread({
   onPreview,
   onCaptured,
 }: ThreadProps) {
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState("");
+  const { draft, sending, setSending, error, setError } = composer;
 
   const send = async () => {
     setSending(true);
@@ -65,8 +62,7 @@ export function FeedbackThread({
         draft.text,
         draft.added.map((image) => image.blob),
       );
-      releaseDraft(draft);
-      onDraft(emptyDraft);
+      composer.sent(draft);
       onChange(next);
     } catch (caught) {
       if (caught instanceof APIError && caught.code === "not_found") onRemove(item.id);
@@ -100,8 +96,8 @@ export function FeedbackThread({
         label="写评论"
         draft={draft}
         onChange={(next) => {
-          onDraft(next);
-          setError("");
+          onKeepVisible();
+          composer.change(next);
         }}
         placeholder="写评论，可以粘贴截图…"
         submitLabel="评论"
@@ -145,8 +141,6 @@ function CommentRow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const edit = useEdit(comment, async () => {
-    // Someone ticking the item off meanwhile should not hide this editor.
-    onKeepVisible();
     const list = await onRefresh();
     const latest = list?.find((candidate) => candidate.id === item.id);
     return list && (latest?.comments.find((candidate) => candidate.id === comment.id) ?? null);
@@ -167,6 +161,8 @@ function CommentRow({
   };
 
   const startEdit = () => {
+    // A poll may move the item out of the filter even before the first save.
+    onKeepVisible();
     edit.start();
     setError("");
     setMode("edit");

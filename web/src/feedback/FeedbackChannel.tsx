@@ -106,10 +106,13 @@ function useFeedbackList(open: boolean) {
   const [client] = useState(
     () => new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false, refetchOnReconnect: false } } }),
   );
-  const { data: pending, dataUpdatedAt: countedAt } = useQuery(
+  // The queries overlap when the panel closes. Compare when each read
+  // began, not when it finished, without cancelling an edit's conflict check.
+  const order = useRef(0);
+  const { data: count } = useQuery(
     {
       queryKey: PENDING_KEY,
-      queryFn: ({ signal }) => countPendingFeedback(signal),
+      queryFn: async ({ signal }) => ({ order: ++order.current, pending: await countPendingFeedback(signal) }),
       enabled: !open,
       networkMode: "always",
       refetchInterval: CLOSED_REFRESH,
@@ -121,14 +124,13 @@ function useFeedbackList(open: boolean) {
   // A list read on its way when the panel closes still finishes, and opening
   // the panel again shares it.
   const {
-    data: items,
-    dataUpdatedAt: listedAt,
+    data: list,
     error,
     refetch,
   } = useQuery(
     {
       queryKey: LIST_KEY,
-      queryFn: ({ signal }) => listFeedback(signal),
+      queryFn: async ({ signal }) => ({ order: ++order.current, items: await listFeedback(signal) }),
       enabled: open,
       networkMode: "always",
       refetchInterval: OPEN_REFRESH,
@@ -148,10 +150,10 @@ function useFeedbackList(open: boolean) {
   const confirm = (update: (items: FeedbackItem[]) => FeedbackItem[]) => {
     confirmedWrites.current += 1;
     void client.cancelQueries();
-    const listed = client.setQueryData<FeedbackItem[]>(LIST_KEY, (before) => before && update(before), {
-      // Still as old as the read it changes: see openCount.
-      updatedAt: client.getQueryState(LIST_KEY)?.dataUpdatedAt,
-    });
+    const listed = client.setQueryData<typeof list>(
+      LIST_KEY,
+      (before) => before && { ...before, items: update(before.items) },
+    );
     void client.invalidateQueries(listed ? { queryKey: PENDING_KEY } : undefined);
   };
   // refresh reads the list now, in place of a read already on its way, and
@@ -160,12 +162,15 @@ function useFeedbackList(open: boolean) {
   const refresh = async () => {
     const before = confirmedWrites.current;
     const read = await refetch();
-    return read.isSuccess && confirmedWrites.current === before ? read.data : undefined;
+    return read.isSuccess && confirmedWrites.current === before ? read.data?.items : undefined;
   };
   // Whichever was read last: as the panel closes, the list it showed; then the
   // count. A list from before the last count may miss what others have added.
-  const openCount = items && listedAt >= countedAt ? items.filter((item) => !item.resolved).length : (pending ?? 0);
-  return { items, loadError: error ? describeFeedbackError(error) : "", openCount, refresh, confirm };
+  const openCount =
+    list && (!count || list.order > count.order)
+      ? list.items.filter((item) => !item.resolved).length
+      : (count?.pending ?? 0);
+  return { items: list?.items, loadError: error ? describeFeedbackError(error) : "", openCount, refresh, confirm };
 }
 
 // PanelMissing stands in for the panel when its code did not download. React

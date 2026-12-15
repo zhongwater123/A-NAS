@@ -130,6 +130,50 @@ describe("反馈桌面徽标", () => {
     expect([counts(), lists]).toEqual([3, 2]);
   });
 
+  it("does not replace a newer badge with an earlier list that finished last", async () => {
+    signIn("test-reader");
+    countReads(2, 3);
+    const stale = gate();
+    let asked = false;
+    server.use(
+      http.get(listPath, async ({ response }) => {
+        asked = true;
+        await stale.opened;
+        return response(200).json({ items: [item] });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    const panel = await openFrom(user, 2);
+    await waitFor(() => expect(asked).toBe(true));
+    await close(user, panel);
+    await badge(3);
+    await stale.open();
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 30));
+    });
+    expect(badgeNow(3)).toBeVisible();
+  });
+
+  it("keeps an editor while a poll moves its item out of the current filter", async () => {
+    signIn("test-reader");
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    countReads(1);
+    let resolved = false;
+    server.use(http.get(listPath, ({ response }) => response(200).json({ items: [{ ...item, resolved }] })));
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    const panel = await openFrom(user, 1);
+    await user.click(await within(panel).findByRole("button", { name: "编辑反馈" }));
+    const field = within(panel).getByLabelText("编辑反馈内容");
+    await user.type(field, "还在写");
+    resolved = true;
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    await within(panel).findByRole("tab", { name: "已处理 1" });
+    expect(field).toBeInTheDocument();
+    expect(field).toHaveValue(item.text + "还在写");
+  });
+
   it("ignores an older summary after a close/open/close transition", async () => {
     signIn("test-reader");
     const stale = gate();

@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useId, useState } from "react";
+import { useId, useState } from "react";
 
 import { APIError } from "../api/client";
 import { PersonAvatar } from "../people/PersonAvatar";
@@ -25,7 +25,7 @@ import {
   resolveFeedback,
 } from "./api";
 import { FEEDBACK_UI } from "./capture";
-import { Draft, emptyDraft, releaseDraft, type useFeedbackDraft } from "./draft";
+import { useFeedbackDraft } from "./draft";
 import { EditConflict } from "./EditConflict";
 import { FeedbackEditor } from "./FeedbackEditor";
 import { FeedbackThread } from "./FeedbackThread";
@@ -68,11 +68,10 @@ export function FeedbackPanel({
   onClose,
 }: FeedbackPanelProps) {
   const [filter, setFilter] = useState<Filter>("open");
-  // Items ticked off, reopened or being checked after an edit conflict stay
+  // Items ticked off, reopened or being edited stay
   // in the current view until it changes.
   const [lingering, setLingering] = useState<string[]>([]);
-  const [sending, setSending] = useState(false);
-  const { draft } = composer;
+  const { draft, sending, setSending } = composer;
   const [preview, setPreview] = useState<Preview>();
   const [flash, setFlash] = useState(0);
 
@@ -272,17 +271,14 @@ function FeedbackCard({
   const [optimistic, setOptimistic] = useState<boolean>();
   const [expanded, setExpanded] = useState(false);
   const edit = useEdit(item, async () => {
-    // Someone ticking the item off meanwhile should not hide this editor.
-    onKeepVisible(item.id);
     const list = await onRefresh();
     return list && (list.find((candidate) => candidate.id === item.id) ?? null);
   });
   // Comments stay folded until asked for; the draft survives folding them.
   const [threadOpen, setThreadOpen] = useState(false);
   const [focusComposer, setFocusComposer] = useState(false);
-  const [commentDraft, setCommentDraft] = useState<Draft>(emptyDraft);
-  const releaseOnLeave = useEffectEvent(() => releaseDraft(commentDraft));
-  useEffect(() => () => releaseOnLeave(), []);
+  const comment = useFeedbackDraft();
+  const commentDraft = comment.draft;
   const threadID = useId();
   const commentCount = item.comments.length;
 
@@ -313,6 +309,8 @@ function FeedbackCard({
   };
 
   const startEdit = () => {
+    // A poll may move the item out of the filter even before the first save.
+    onKeepVisible(item.id);
     edit.start();
     setError("");
     setMode("edit");
@@ -507,8 +505,7 @@ function FeedbackCard({
             id={threadID}
             item={item}
             focusComposer={focusComposer}
-            draft={commentDraft}
-            onDraft={setCommentDraft}
+            composer={comment}
             onChange={onChange}
             onRemove={onRemove}
             onKeepVisible={() => onKeepVisible(item.id)}

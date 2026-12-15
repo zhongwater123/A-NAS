@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import { forgetPeople, rememberPerson } from "../people/people";
+import { deferred } from "../test/deferred";
 import { feedbackComment, feedbackHandlers, feedbackItem, feedbackSummaryHandler } from "../test/handlers/feedback";
 import { apiError, formOf, http, server } from "../test/server";
 import type { FeedbackItem } from "./api";
+import { captureDesktop } from "./capture";
 import { FeedbackChannel } from "./FeedbackChannel";
 import { describeTime } from "./time";
 
@@ -342,6 +344,54 @@ describe("问题反馈", () => {
     await user.click(within(panel).getByRole("tab", { name: "已处理 1" }));
     await user.click(within(panel).getByRole("tab", { name: "待处理 1" }));
     expect(within(panel).queryByText("希望相册支持 HEIC")).toBeNull();
+  });
+
+  it("discards a late capture from a cancelled edit before making a preview", async () => {
+    const shot = deferred<Blob>();
+    vi.mocked(captureDesktop).mockReturnValueOnce(shot.promise);
+    server.use(...feedbackHandlers(() => [heic]));
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    const panel = await openPanel(user);
+    const edit = async () => {
+      await user.click(await within(panel).findByRole("button", { name: "编辑反馈" }));
+      return within(within(panel).getByRole("form", { name: "编辑反馈" }));
+    };
+    const old = await edit();
+    await user.click(old.getByRole("button", { name: "截取界面" }));
+    await user.click(old.getByRole("button", { name: "取消" }));
+    const next = await edit();
+    const field = next.getByRole("textbox");
+    await user.type(field, "第二份");
+    await act(async () => shot.resolve(png()));
+    expect(field).toHaveValue(heic.text + "第二份");
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("holds a submitted edit steady until the save returns", async () => {
+    const saved = deferred();
+    server.use(
+      ...feedbackHandlers(() => [upload]),
+      http.put("/api/v1/feedback/{feedbackId}", async ({ response }) => {
+        await saved.promise;
+        return response(200).json({ ...upload, version: upload.version + 1 });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    const panel = await openPanel(user);
+    await user.click(await within(panel).findByRole("button", { name: "编辑反馈" }));
+    const editor = within(within(panel).getByRole("form", { name: "编辑反馈" }));
+    await user.click(editor.getByRole("button", { name: "保存" }));
+    try {
+      expect(editor.getByRole("textbox")).toHaveAttribute("readonly");
+      expect(editor.getByRole("button", { name: "移除附图 1" })).toBeDisabled();
+      fireEvent.paste(editor.getByRole("textbox"), { clipboardData: { files: [png()], types: ["Files"] } });
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => saved.resolve());
+    }
+    await within(panel).findByText(upload.text, shown);
   });
 
   it("edits from the version it read and saves over a concurrent edit after showing it", async () => {
@@ -756,6 +806,40 @@ describe("问题反馈", () => {
 });
 
 describe("问题反馈的评论", () => {
+  it("keeps a newer comment draft when the earlier submission returns after folding", async () => {
+    const sent = deferred();
+    server.use(
+      ...feedbackHandlers(() => [heic]),
+      http.post("/api/v1/feedback/{feedbackId}/comments", async ({ response }) => {
+        await sent.promise;
+        return response(201).json({ ...heic, comments: [reply] });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    const panel = await openPanel(user);
+    const row = within((await within(panel).findByText(heic.text)).closest("li")!);
+    const toggle = row.getByRole("button", { name: "写评论" });
+    await user.click(toggle);
+    await user.type(row.getByLabelText("写评论内容"), reply.text);
+    await user.click(row.getByRole("button", { name: "评论" }));
+    await user.click(toggle);
+    await user.click(toggle);
+    const field = row.getByLabelText("写评论内容");
+    await user.clear(field);
+    await user.type(field, "下一条");
+    fireEvent.paste(field, { clipboardData: { files: [png()], types: ["Files"] } });
+    try {
+      expect(row.getByRole("button", { name: "评论" })).toBeDisabled();
+    } finally {
+      await act(async () => sent.resolve());
+    }
+    await row.findByText(reply.text, shown);
+    expect(field).toHaveValue("下一条");
+    expect(row.getByText("1/3")).toBeVisible();
+    expect(row.getByRole("button", { name: "评论" })).toBeEnabled();
+  });
+
   it("opens a thread from the comment count and replies with a pasted image", async () => {
     const answered: FeedbackItem = {
       ...heic,
