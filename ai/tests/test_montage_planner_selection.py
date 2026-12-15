@@ -2,6 +2,7 @@
 
 import errno
 import importlib.util
+import json
 import os
 import tempfile
 import unittest
@@ -15,7 +16,8 @@ SPEC = importlib.util.spec_from_file_location("montage_planner_selection", SOURC
 planner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(planner)
 
-NO_WORK = (409, {"error": {"code": planner.NO_PLAN_WANTED}})
+CLAIM = json.loads((Path(__file__).parent / "fixtures" / "montage-no-work.json").read_text(encoding="utf-8"))
+NO_WORK = CLAIM["status"], CLAIM["body"]
 ROUND = "round:" + "C" * 26
 
 
@@ -52,6 +54,25 @@ class PlannerSelectionTest(unittest.TestCase):
         planner.Planner().cycle(self.now)
         self.assertEqual(self.accounts_claimed(), ["alice", "bob"])
         self.converse.assert_awaited_once_with("bob", f"bob|{self.issued}", ROUND, "synthetic prompt", "synthetic title")
+
+    def test_skip_a_grant_that_expired_while_another_member_was_checked(self):
+        clock = Mock(monotonic=Mock(return_value=10))
+
+        def claim(account, _):
+            if account == "alice":
+                clock.monotonic.return_value = 13
+                return NO_WORK
+            return 200, {"roundId": ROUND}
+
+        def grant(account, now):
+            if account == "bob" and now > self.now + 2:
+                return None
+            return self.issued, 5
+
+        self.claim.side_effect = claim
+        with patch.multiple(planner, plan_grant=grant, time=clock):
+            planner.Planner().cycle(self.now)
+        self.assertEqual(self.accounts_claimed(), ["alice", "cara"])
 
     def test_vanished_marker_does_not_hide_a_ready_member(self):
         real_scandir = os.scandir
@@ -115,3 +136,13 @@ class PlannerSelectionTest(unittest.TestCase):
         cycle.cycle(self.now + 1)
         self.assertEqual(self.accounts_claimed(), ["alice", "bob"])
         self.converse.assert_not_awaited()
+
+        self.claim.side_effect = [NO_WORK, planner.Unreachable("still down")]
+        retry = cycle.until
+        cycle.cycle(retry)
+        self.assertEqual(self.accounts_claimed(), ["alice", "bob"] * 2)
+        self.assertEqual(cycle.until, retry + planner.MONTAGE_WAITS[1])
+
+        self.claim.side_effect = [NO_WORK] * 3
+        cycle.cycle(cycle.until)
+        self.assertEqual(cycle.waits, 0)

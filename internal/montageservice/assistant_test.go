@@ -13,7 +13,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/accountid"
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/httpjson"
 	"github.com/zhongwater123/A-NAS/internal/montage"
 	"github.com/zhongwater123/A-NAS/internal/montageapi"
 )
@@ -36,21 +36,24 @@ func (a uidAccounts) ResolveAccountUID(_ context.Context, uid int) (accountid.Se
 	return accountid.SessionUser{}, accountid.ErrUserNotFound
 }
 
-// plannersNoPlanWanted is the error code at which the planner
-// (ai/assistant/montage-planner.py) goes on to the next member, read from the
-// planner itself: under another code a member with nothing to plan would hold
-// up those after them, and neither side's own tests would tell.
-func plannersNoPlanWanted(t *testing.T) string {
+// The Python selection test feeds this same reply to the real planner.
+func checkNoWork(t *testing.T, status int, body string) {
 	t.Helper()
-	script, err := os.ReadFile("../../ai/assistant/montage-planner.py")
+	data, err := os.ReadFile("../../ai/tests/fixtures/montage-no-work.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := regexp.MustCompile(`(?m)^NO_PLAN_WANTED = "([a-z_]+)"$`).FindSubmatch(script)
-	if found == nil {
-		t.Fatal("montage-planner.py has no NO_PLAN_WANTED")
+	var want struct {
+		Status int
+		Body   httpjson.Error
 	}
-	return string(found[1])
+	if err := json.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
+	var got httpjson.Error
+	if err := json.Unmarshal([]byte(body), &got); err != nil || got.Error.Code == "" || status != want.Status || got.Error.Code != want.Body.Error.Code {
+		t.Fatalf("claim with nothing to plan = %d %s, want %s", status, body, data)
+	}
 }
 
 // The assistant socket knows the member by the peer's UID alone, and its
@@ -105,17 +108,7 @@ func TestTheAssistantSocketKnowsTheMemberByUID(t *testing.T) {
 		return response.StatusCode, strings.TrimSpace(string(body))
 	}
 	status, body := post("/v1/rounds/claim")
-	var refused struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(body), &refused); err != nil {
-		t.Fatalf("claim with nothing to plan = %d %s", status, body)
-	}
-	if want := plannersNoPlanWanted(t); status != http.StatusConflict || refused.Error.Code != want {
-		t.Fatalf("claim with nothing to plan = %d %s, the planner tries the next member at %q", status, body, want)
-	}
+	checkNoWork(t, status, body)
 	if status, _ := post("/v1/files"); status != http.StatusNotFound {
 		t.Fatalf("an unknown route = %d", status)
 	}
@@ -241,9 +234,7 @@ func TestTheAssistantSocketFollowsTheStore(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	if body := waitFor(http.StatusConflict); !strings.Contains(body, "no_plan_wanted") {
-		t.Fatalf("claim = %s", body)
-	}
+	checkNoWork(t, http.StatusConflict, waitFor(http.StatusConflict))
 	if info, err := os.Stat(markers); err != nil || !info.IsDir() {
 		t.Fatalf("the planning markers' directory: %v", err)
 	}

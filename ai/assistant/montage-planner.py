@@ -56,9 +56,6 @@ ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 ROUND_ID = re.compile(r"round:[A-Z2-7]{26}")
 JOB_ID = re.compile(r"job:[A-Z2-7]{26}")
 TOKEN = re.compile(r"[0-9a-f]{32}")
-# The error a claim is answered with when none of the member's jobs waits for a plan. The assistant socket's Go test
-# (internal/montageservice/assistant_test.go) reads it here.
-NO_PLAN_WANTED = "no_plan_wanted"
 TEMPLATE = re.compile(r"plan-v[0-9]+")
 STORED = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 LOGIN_LINE = "HERMES_DASHBOARD_SESSION_TOKEN="  # the line that holds the instance's secret
@@ -530,7 +527,7 @@ def plan_round(account, key):
     status, claim = montage(account, "/v1/rounds/claim")
     if status != 200:
         error = claim.get("error") if isinstance(claim, dict) else None
-        if status == 409 and isinstance(error, dict) and error.get("code") == NO_PLAN_WANTED:
+        if status == 409 and isinstance(error, dict) and error.get("code") == "no_plan_wanted":
             say(f"{account}: no job to plan")
             return True
         say(f"{account}: the claim answered {status}")
@@ -561,6 +558,7 @@ class Planner:
 
     def cycle(self, now):
         """Give the first member who may plan now a round."""
+        started = time.monotonic()
         members = []
         for account in marked():
             grant = plan_grant(account, now)
@@ -573,6 +571,7 @@ class Planner:
             self.until = 0.0
         prune(now)
         counts = load_state()["counts"]
+        answered = False
         for account, (issued, rounds) in members:
             key = f"{account}|{issued}"
             if counts.get(key, 0) >= rounds or not os.path.isfile(os.path.join(TOKENS, f"{account}.env")):
@@ -582,6 +581,10 @@ class Planner:
                     continue
             except Unreachable:
                 continue
+            # Earlier members and the account check can take time. Do not
+            # claim against an expired, revoked or replaced grant.
+            if plan_grant(account, now + (time.monotonic() - started)) != (issued, rounds):
+                continue
             try:
                 try_next = plan_round(account, key)
             except Unreachable as broken:
@@ -590,9 +593,12 @@ class Planner:
                 self.since, self.until = now, now + wait
                 say(f"the montage center does not answer ({broken}); claiming again in {wait // 60} minutes")
                 return
-            self.waits = 0
+            answered = True
             if not try_next:
-                return
+                break
+        # A no-work reply must not reset the backoff if a later claim failed.
+        if answered:
+            self.waits = 0
 
 
 def main():
