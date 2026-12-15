@@ -20,7 +20,7 @@
 #
 # Usage: make packages && scripts/build-system-test-image.sh &&
 #        scripts/system-test.sh [IMAGE]
-# Needs Docker and Go. Prints PASS/FAIL lines and exits non-zero on any
+# Needs Docker, Go, and flock. Prints PASS/FAIL lines and exits non-zero on any
 # failure.
 #
 # The AI assistant (ai/assistant-spike/system-test.sh) runs on the content
@@ -51,6 +51,11 @@ if [[ "${1:-}" != --inside ]]; then
   ((${#products[@]} == 1)) || { echo "build/packages needs exactly one a-nas package: run make packages" >&2; exit 2; }
   # The photo scoring module is not in the packages; its own script installs it (ADR 0037).
   [[ -x "$repo/build/anas-scoring" ]] || { echo "missing build/anas-scoring: run make build-binaries" >&2; exit 2; }
+  # The temporary repository and the package receipt belong to one run.
+  # Keep this lock file: unlinking it could let two callers lock different inodes.
+  command -v flock >/dev/null || { echo "flock is needed to serialize system tests in this checkout" >&2; exit 2; }
+  exec {system_test_lock}>>"$repo/build/.system-test.lock"
+  flock -n "$system_test_lock" || { echo "cannot lock the checkout: another system test may already be running" >&2; exit 2; }
   real=()
   if [[ -n "${ANAS_SYSTEM_TEST_CONTENT:-}" ]]; then
     content=build/content-packages
@@ -63,10 +68,20 @@ if [[ "${1:-}" != --inside ]]; then
   # The repository, signed with a key made for this run; GnuPG and aptly
   # run in the same image (scripts/apt-repository.sh).
   export IMAGE=$image
-  version=$(dpkg-deb --field "${products[0]}" Version)
   work=$repo/build/system-test
   rm -rf -- "$work"
+  mkdir -p "$work"
   trap 'rm -rf -- "$work"' EXIT
+  # Keep the package evidence from before the repository reads its inputs.
+  # A rebuild that remains visible by the end must not get this run's receipt.
+  package_hashes() (
+    cd "$repo/build/packages" || return
+    local packages=(*.deb)
+    ((${#packages[@]} > 0)) || return 1
+    sha256sum -- "${packages[@]}"
+  )
+  package_hashes >"$work/packages.before"
+  version=$(dpkg-deb --field "${products[0]}" Version)
   bash "$repo/scripts/apt-repository.sh" key "$work/gnupg" >/dev/null
   # Exercise internal model packaging outside the signed repository.
   scorer=$(bash "$repo/scripts/build-content-packages.sh" --stand-in --aesthetic-scorer-only "$work/scorer" "$repo/build")
@@ -164,7 +179,12 @@ if [[ "${1:-}" != --inside ]]; then
   rm -f "$repo/build/.system-tested"
   docker exec "$name" bash /src/scripts/system-test.sh --inside || status=$?
   if ((status == 0)); then
-    (cd "$repo/build/packages" && sha256sum -- *.deb >"$repo/build/.system-tested")
+    if package_hashes >"$work/packages.after" && cmp -s "$work/packages.before" "$work/packages.after"; then
+      mv -fT -- "$work/packages.before" "$repo/build/.system-tested" || status=$?
+    else
+      echo "build/packages changed or could not be verified during the system test; rerun make system-test" >&2
+      status=1
+    fi
   fi
   # The container goes with this script, so the logs a failed run gathered
   # come out first; CI uploads them (#318).
@@ -1422,16 +1442,17 @@ check "Web reads the replacement bytes, not the equal-sized original" \
   resumed_hash_matches /tmp/resumable-after-overwrite.bin "$resumed_replacement_hash"
 
 # --- One recycle bin per user for Web and SMB deletes.
-trash_id=$(curl -fsS -X DELETE -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" "$api/api/v1/files/$alice_file" | jq -r .id || true)
-check "Web delete removes the file from the space" \
-  test ! -e "$data/spaces/private/alice/alice.txt" -a -n "$trash_id"
-check "Web-deleted bytes are in the member's recycle bin" in_trash alice "$data/spaces/private/alice" /tmp/alice.txt
-check "Web restore brings the file back" test "$(status_of -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" \
-  -H 'Content-Type: application/json' -d '{"name":"alice.txt"}' "$api/api/v1/trash/$trash_id/restore")" = 200
-check "SMB delete" quiet smb alice alice "del alice-smb.txt"
-check "SMB delete appears in the member's Web recycle bin" \
-  grep -qx alice-smb.txt <(curl -fsS -b /tmp/alice.jar "$api/api/v1/trash" | jq -r '.items[].name')
-check "SMB-deleted bytes are in the same recycle bin" in_trash alice "$data/spaces/private/alice" /tmp/alice-smb.txt
+# shellcheck source=lib/system-test-recycle-bin.sh
+. /src/scripts/lib/system-test-recycle-bin.sh
+# Keep the CSRF token out of check's logged arguments.
+# shellcheck disable=SC2317,SC2329 # invoked through quiet (SC2317 in older ShellCheck)
+recycle_alice_round_trip() {
+  recycle_round_trip "$api" "$alice_private" "$alice_csrf" "$data/spaces/private/alice" "$@"
+}
+check "Web-deleted file can be restored from the recycle bin and read intact through Web and SMB" \
+  quiet recycle_alice_round_trip web alice.txt /tmp/alice.txt "$alice_file"
+check "SMB-deleted file can be restored from the recycle bin and read intact through Web and SMB" \
+  quiet recycle_alice_round_trip smb alice-smb.txt /tmp/alice-smb.txt
 
 # --- Cross-space moves (#180) preserve times through the confined Worker
 # and recycle the source instead of deleting it permanently.
@@ -1463,14 +1484,88 @@ check "the restored source keeps its content" cmp -s /tmp/alice.txt "$move_sourc
 # Host Agent's reply used to be cut at, and the sweep that removes what a
 # failed or interrupted snapshot leaves on the volume or in the catalog.
 alice_root="$data/spaces/private/alice"
+snapshot_source='snapshot-restore-source.txt'
+snapshot_copy='snapshot-restore-copy.txt'
 subvolume_of() { # SNAPSHOT_ID -> the Host Agent's subvolume path for it
-  printf '%s/.a-nas-snapshots/%s' "$data" "$(printf 'a-nas:snapshot:v1\0%s' "$1" | sha256sum | cut -c1-32)"
+  local hash
+  [[ -n "$1" ]] || return 1
+  hash=$(printf 'a-nas:snapshot:v1\0%s' "$1" | sha256sum | cut -c1-32) || return 1
+  [[ "$hash" =~ ^[[:xdigit:]]{32}$ ]] || return 1
+  printf '%s/.a-nas-snapshots/%s' "$data" "$hash"
 }
-snapshot_ids() { curl -fsS -b /tmp/alice.jar "$api/api/v1/spaces/$alice_private/snapshots" | jq -r '.items[].id'; }
+snapshot_id() { jq -ers 'select(length == 1) | .[0].id | strings | select(length > 0)'; }
+snapshot_catalog_contains() { # PRESENT_ID [ABSENT_ID]
+  local present=$1 absent=${2:-}
+  [[ -n "$present" ]] || return 1
+  if (($# > 1)) && [[ -z "$absent" || "$present" == "$absent" ]]; then return 1; fi
+  # A successful list must contain the control record; neither a failed read
+  # nor an empty or invalid collection can prove that another record is gone.
+  curl -fsS -b /tmp/alice.jar "$api/api/v1/spaces/$alice_private/snapshots" |
+    jq -es --arg present "$present" --arg absent "$absent" '
+      length == 1 and (.[0].items | type == "array"
+        and all(.[]; (.id | type == "string" and length > 0))
+        and any(.[]; .id == $present)
+        and all(.[]; .id != $absent))' >/dev/null
+}
+snapshot_browses_folder() { # SNAPSHOT_ID NAME
+  local id=$1 name=$2
+  [[ -n "$id" ]] || return 1
+  curl -fsS -b /tmp/alice.jar "$api/api/v1/snapshots/$id/entries" |
+    jq -es --arg id "$id" --arg name "$name" '
+      length == 1 and (.[0].items | type == "array"
+        and any(.[]; .snapshotId == $id and .name == $name and .kind == "directory"))' >/dev/null
+}
+delete_missing_snapshot() { # SNAPSHOT_ID SURVIVOR_ID
+  local snapshot=$1 survivor=$2 path code
+  [[ -n "$snapshot" && -n "$survivor" && "$snapshot" != "$survivor" ]] || return 1
+  path=$(subvolume_of "$snapshot") || return 1
+  if [[ ! -d "$path" ]]; then echo "the snapshot fixture has no subvolume: $snapshot" >&2; return 1; fi
+  snapshot_catalog_contains "$snapshot" || return 1
+  btrfs subvolume delete "$path" || return 1
+  if [[ -e "$path" ]]; then echo "the snapshot fixture subvolume still exists: $snapshot" >&2; return 1; fi
+  code=$(status_of -X DELETE -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" "$api/api/v1/snapshots/$snapshot") || return 1
+  [[ "$code" == 204 ]] && snapshot_catalog_contains "$survivor" "$snapshot"
+}
 take_snapshot() { # NAME -> the snapshot JSON
   curl -fsS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
     -d "{\"name\":\"$1\"}" "$api/api/v1/spaces/$alice_private/snapshots"
 }
+# shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
+snapshot_restore_proof() (
+  local snapshot=$1 work code entry_id restored_id
+  [[ -n "$snapshot" && ! -e "$alice_root/$snapshot_copy" && ! -L "$alice_root/$snapshot_copy" ]] || return 1
+  work=$(mktemp -d) || return 1
+  trap 'rm -rf -- "$work"' EXIT
+  # A different, same-length live file must not be mistaken for the saved one.
+  printf 'captured B bytes\n' | as alice tee "$alice_root/$snapshot_source" >/dev/null || return 1
+  code=$(curl -fsS -b /tmp/alice.jar -o "$work/list" -w '%{http_code}' "$api/api/v1/snapshots/$snapshot/entries") || return 1
+  [[ "$code" == 200 ]] || { echo "snapshot entries returned HTTP $code" >&2; return 1; }
+  entry_id=$(jq -ers --arg snapshot "$snapshot" --arg name "$snapshot_source" '
+    select(length == 1) | .[0].items | arrays
+    | [.[] | select(.snapshotId == $snapshot and .name == $name and .kind == "file")]
+    | select(length == 1) | .[0].id | strings | select(length > 0)' "$work/list") || return 1
+  code=$(curl -fsS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
+    -d "{\"name\":\"$snapshot_copy\"}" -o "$work/receipt" -w '%{http_code}' \
+    "$api/api/v1/snapshots/$snapshot/entries/$entry_id/restore") || return 1
+  [[ "$code" == 201 ]] || { echo "snapshot restore returned HTTP $code" >&2; return 1; }
+  restored_id=$(jq -ers --arg space "$alice_private" --arg name "$snapshot_copy" '
+    select(length == 1) | .[0]
+    | select(.spaceId == $space and .name == $name and .kind == "file" and ((has("parentId") | not) or .parentId == ""))
+    | .id | strings | select(length > 0)' "$work/receipt") || return 1
+  code=$(curl -fsS -b /tmp/alice.jar -o "$work/content" -w '%{http_code}' \
+    "$api/api/v1/files/$restored_id/content") || return 1
+  [[ "$code" == 200 ]] || { echo "restored file download returned HTTP $code" >&2; return 1; }
+  if ! cmp -s "$work/content" <(printf 'captured A bytes\n') ||
+     ! cmp -s "$work/content" "$alice_root/$snapshot_copy"; then
+    echo "restored file or download differs from the captured bytes" >&2
+    return 1
+  fi
+  [[ $(stat -c %y "$alice_root/$snapshot_copy") == "$snapshot_mtime" &&
+     $(owner_uid "$alice_root/$snapshot_copy") == "$alice_id" ]] ||
+    { echo "restored file did not keep its modification time or belong to the member" >&2; return 1; }
+  cmp -s "$alice_root/$snapshot_source" <(printf 'captured B bytes\n') ||
+    { echo "restoring a copy changed the original live file" >&2; return 1; }
+)
 as alice python3 - "$alice_root/快照压力" <<'PY'
 import os, sys
 for folder in range(100):
@@ -1479,20 +1574,22 @@ for folder in range(100):
     for index in range(1000):
         open(os.path.join(path, f"照片_{index:04d}.jpg"), "wb").close()
 PY
-large_snapshot=$(take_snapshot 十万个文件 || true)
-large_snapshot_id=$(jq -r '.id // empty' <<<"$large_snapshot" 2>/dev/null || true)
-check "a snapshot of a space with 100,000 files succeeds" \
-  test "$(jq -r '.fileCount // 0' <<<"$large_snapshot" 2>/dev/null || echo 0)" -ge 100000
-check "the backup center lists it" grep -qx "$large_snapshot_id" <(snapshot_ids)
-check "its folders can be browsed" grep -qx 快照压力 \
-  <(curl -fsS -b /tmp/alice.jar "$api/api/v1/snapshots/$large_snapshot_id/entries" | jq -r '.items[].name')
+printf 'captured A bytes\n' | as alice tee "$alice_root/$snapshot_source" >/dev/null
+as alice touch -m -d '2020-01-02 03:04:05.123456789 UTC' "$alice_root/$snapshot_source"
+snapshot_mtime=$(stat -c %y "$alice_root/$snapshot_source")
+if ! large_snapshot=$(take_snapshot 十万个文件); then large_snapshot=; fi
+if ! large_snapshot_id=$(snapshot_id <<<"$large_snapshot" 2>/dev/null); then large_snapshot_id=; fi
+check "a snapshot of a space with 100,000 files succeeds" quiet jq -es '
+  length == 1 and (.[0] | (.id | type == "string" and length > 0)
+    and (.fileCount | type == "number" and . >= 100000))' <<<"$large_snapshot"
+check "the backup center lists it" quiet snapshot_catalog_contains "$large_snapshot_id"
+check "its folders can be browsed" quiet snapshot_browses_folder "$large_snapshot_id" 快照压力
 # Later sections list this space; keep them quick.
 rm -rf "$alice_root/快照压力"
-gone_snapshot=$(take_snapshot 卷上已删除 | jq -r '.id // empty' || true)
-btrfs subvolume delete "$(subvolume_of "$gone_snapshot")" >/dev/null 2>&1 || true
-check "a snapshot already gone from the volume can still be deleted" \
-  test "$(status_of -X DELETE -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" "$api/api/v1/snapshots/$gone_snapshot")" = 204
-check "its record is gone" fails grep -qx "$gone_snapshot" <(snapshot_ids)
+check "restoring a snapshot copy serves the captured bytes without replacing the live file" quiet snapshot_restore_proof "$large_snapshot_id"
+rm -f -- "$alice_root/$snapshot_source" "$alice_root/$snapshot_copy"
+if ! gone_snapshot=$(take_snapshot 卷上已删除 | snapshot_id); then gone_snapshot=; fi
+check "a snapshot already gone from the volume can still be deleted" quiet delete_missing_snapshot "$gone_snapshot" "$large_snapshot_id"
 # What a crash leaves: a subvolume noted as pending and a record without a
 # subvolume. The Product Service sweeps both when it starts, and leaves a
 # subvolume the catalog never noted, as one of a lost catalog (#269).
@@ -1516,12 +1613,14 @@ check "after the Product Service restarts, Web resolves the SMB-renamed upload o
   quiet resumed_web_read /tmp/resumable-after-restart.bin
 check "the SMB replacement hash survives the Product Service restart" \
   resumed_hash_matches /tmp/resumable-after-restart.bin "$resumed_replacement_hash"
-# shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
-lost_record_gone() { snapshot_ids >/tmp/snapshot-ids.txt && ! grep -qx snapshot:lost /tmp/snapshot-ids.txt; }
-for _ in $(seq 1 100); do test ! -e "$orphan" && lost_record_gone && break; sleep 0.2; done
+for _ in $(seq 1 100); do
+  test ! -e "$orphan" && snapshot_catalog_contains "$large_snapshot_id" snapshot:lost 2>/dev/null && break
+  sleep 0.2
+done
 check "on start the Product Service deletes a snapshot whose taking never finished" test ! -e "$orphan"
-check "and the record of a snapshot gone from the volume" lost_record_gone
+check "the missing record is gone but the recorded snapshot remains in the catalog" quiet snapshot_catalog_contains "$large_snapshot_id" snapshot:lost
 check "recorded snapshots survive the sweep" test -d "$(subvolume_of "$large_snapshot_id")"
+check "the recorded snapshot can still be browsed after the sweep" quiet snapshot_browses_folder "$large_snapshot_id" 快照压力
 check "a snapshot the catalog never noted survives too" test -d "$foreign"
 curl -fsS -b /tmp/owner.jar "$api/api/v1/activity?category=file" | jq -r '.items[].action' >/tmp/sweep-actions.txt || true
 check "the sweep is in the activity log" grep -qx snapshot.missing /tmp/sweep-actions.txt
