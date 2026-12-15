@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -156,6 +157,65 @@ func TestListingReconcilesOnlyTheListedFolder(t *testing.T) {
 	}
 	if written := f.writes() - before; written != 0 {
 		t.Fatalf("listing unchanged folders wrote %d rows, want 0", written)
+	}
+}
+
+func TestWholeReconcileDropsManyMissingRowsAtomically(t *testing.T) {
+	f := newScopeFixture(t)
+	const count = 520
+	for i := range count {
+		f.smb(fmt.Sprintf("已移除/%04d.txt", i), "old")
+	}
+	f.smb("保留.txt", "keep")
+	f.smb("回收.txt", "trash")
+	original := f.tree("")
+	trashed, err := f.service.Delete(f.ctx, f.owner, f.space.ID, original["回收.txt"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(f.root, "已移除")); err != nil {
+		t.Fatal(err)
+	}
+
+	// A failure beyond the first batch must roll back every catalog deletion.
+	if _, err := f.db.Exec(`
+CREATE TABLE test_deleted_counter(n INTEGER NOT NULL);
+INSERT INTO test_deleted_counter VALUES(0);
+CREATE TRIGGER test_late_delete_failure BEFORE DELETE ON entries BEGIN
+  UPDATE test_deleted_counter SET n = n + 1;
+  SELECT CASE WHEN (SELECT n FROM test_deleted_counter) = 257 THEN RAISE(ABORT, 'test delete failure') END;
+END;`); err != nil {
+		t.Fatal(err)
+	}
+	writes := f.writes()
+	if _, err := f.service.Tree(f.ctx, f.owner, f.space.ID, ""); err == nil || !strings.Contains(err.Error(), "test delete failure") {
+		t.Fatalf("whole tree error = %v, want the simulated late delete failure", err)
+	}
+	var stillListed int
+	if err := f.db.QueryRow("SELECT count(*) FROM entries WHERE space_id = ? AND trashed = 0", f.space.ID).Scan(&stillListed); err != nil {
+		t.Fatal(err)
+	}
+	if stillListed != count+2 || f.writes() != writes {
+		t.Fatalf("after failure: %d catalog rows and %d writes, want %d rows and no writes", stillListed, f.writes()-writes, count+2)
+	}
+
+	if _, err := f.db.Exec("DROP TRIGGER test_late_delete_failure"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.tree(""); len(got) != 1 || got["保留.txt"] != original["保留.txt"] {
+		t.Fatalf("whole tree = %v, want the original remaining entry only", got)
+	}
+	if changed := f.writes() - writes; changed != count+1 {
+		t.Fatalf("catalog wrote %d rows, want the %d files and their folder", changed, count)
+	}
+	trash, err := f.service.ListTrash(f.ctx, f.owner)
+	if err != nil || len(trash) != 1 || trash[0].ID != trashed.ID {
+		t.Fatalf("trash = %+v, %v; want unchanged item %s", trash, err, trashed.ID)
+	}
+	writes = f.writes()
+	f.tree("")
+	if changed := f.writes() - writes; changed != 0 {
+		t.Fatalf("unchanged follow-up wrote %d rows", changed)
 	}
 }
 
