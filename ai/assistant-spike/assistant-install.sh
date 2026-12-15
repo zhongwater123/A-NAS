@@ -60,7 +60,8 @@ ln -sfn /opt/a-nas/assistant-runtimes/spike "$lib/runtime"
 
 # The mount points of the package's tmpfiles.d.
 install -d -m 0755 /run/a-nas-assistant /run/a-nas-assistant-plan /run/anas-assistant-gw /run/anas-assistant-skills \
-  /run/anas-assistant-photos /run/anas-assistant-companion /run/anas-assistant-videocut /run/anas-change-agent
+  /run/anas-assistant-photos /run/anas-assistant-companion /run/anas-assistant-videocut /run/anas-assistant-videocut/round /run/anas-change-agent
+install -d -m 0700 /run/anas-videocut-planner
 for file in /run/anas-assistant-photos/photos.sock /run/anas-assistant-companion/companion.sock /run/anas-assistant-videocut/videocut.sock; do
   [[ -e "$file" ]] || : > "$file"
 done

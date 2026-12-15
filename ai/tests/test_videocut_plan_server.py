@@ -23,29 +23,40 @@ SERVER = Path(__file__).resolve().parents[1] / "eval" / "videocut_plan_server.py
 
 @unittest.skipUnless(importlib.util.find_spec("mcp"), "needs the MCP SDK (build/companion-mcp-sdk/bin/python)")
 class PlanServerTest(unittest.TestCase):
-    def test_a_client_reads_what_the_server_notes_it_handed_over(self):
+    def calling(self, center, how, tool, arguments):
+        """(the tools listed, the call's result, what the server noted) of one call on the server started with how."""
         import anyio
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
 
+        async def read(notes):
+            started = StdioServerParameters(command=sys.executable, args=[str(SERVER), center.path, notes, *how])
+            async with stdio_client(started) as (reading, writing), ClientSession(reading, writing) as session:
+                await session.initialize()
+                listed = await session.list_tools()
+                return [tool.name for tool in listed.tools], await session.call_tool(tool, arguments)
+
+        with tempfile.TemporaryDirectory() as folder:
+            notes = Path(folder) / "handed.jsonl"
+            names, result = anyio.run(read, str(notes))
+            return names, result, [json.loads(line) for line in notes.read_text(encoding="utf-8").splitlines()]
+
+    def test_the_products_server_submits_for_the_round_it_is_started_with(self):
+        center = companion_tests._Companion(self, types.SimpleNamespace(SOCKET=""), attribute="SOCKET")
+        center.serve(200, {"status": "accepted"})
+        claim = {"roundId": "round:" + "A" * 26, "jobId": "job:" + "A" * 26, "attemptToken": "a-token", "template": "venus-v3"}
+        names, result, _ = self.calling(center, ["--round", json.dumps(claim)], "videocut_submit_outline", {"answer": {"design": "海"}})
+        self.assertEqual(names, ["videocut_submit_outline", "videocut_submit_shots"])
+        self.assertEqual(center.received, [("/v1/tools/outline", {"jobId": claim["jobId"], "attemptToken": "a-token", "answer": {"design": "海"}})])
+        self.assertIn("大纲已收下", result.content[0].text)
+
+    def test_a_client_reads_what_the_server_notes_it_handed_over(self):
         from eval import videocut_plan_server as server
 
         brief = {"data": {"cards": ["材" * 40]}, "schema": {"type": "object"}, "rules": "先看全部卡片"}
         center = companion_tests._Companion(self, types.SimpleNamespace(SOCKET=""), attribute="SOCKET")
         center.serve(200, brief)
-
-        async def read(notes):
-            started = StdioServerParameters(command=sys.executable, args=[str(SERVER), center.path, notes])
-            async with stdio_client(started) as (reading, writing), ClientSession(reading, writing) as session:
-                await session.initialize()
-                listed = await session.list_tools()
-                return [tool.name for tool in listed.tools], await session.call_tool(
-                    "videocut_brief", {"jobId": "A" * 26, "attemptToken": "a-token"})
-
-        with tempfile.TemporaryDirectory() as folder:
-            notes = Path(folder) / "handed.jsonl"
-            names, result = anyio.run(read, str(notes))
-            noted = [json.loads(line) for line in notes.read_text(encoding="utf-8").splitlines()]
+        names, result, noted = self.calling(center, ["--fetching"], "videocut_brief", {"jobId": "A" * 26, "attemptToken": "a-token"})
         text = result.content[0].text
         self.assertEqual(len(names), 4, names)
         self.assertEqual(center.received, [("/v1/tools/brief", {"jobId": "job:" + "A" * 26, "attemptToken": "a-token"})])

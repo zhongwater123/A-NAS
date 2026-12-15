@@ -1,0 +1,27 @@
+{
+  "why": "剪辑中心的 MCP 服务器交答案前问规划发起方“这次调用是不是这一轮的”：服务器发的 elicitation（question），和固定提交的 Hermes 据此发给那个会话的客户端的审批请求（approval，由真实 Hermes 录得，只换掉了编号）。anas_videocut_mcp.py 与 videocut-planner.py 的测试读同一份。",
+  "roundId": "round:AAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "question": "videocut round round:AAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "approval": {
+    "jsonrpc": "2.0",
+    "id": "srq-000000000001",
+    "method": "approval",
+    "params": {
+      "session_id": "00000001",
+      "command": "videocut round round:AAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "description": "Approval requested by MCP server 'videocut'.",
+      "pattern_key": "mcp_elicitation",
+      "pattern_keys": [
+        "mcp_elicitation"
+      ],
+      "allow_session": false,
+      "allow_permanent": false,
+      "request_id": "00000000000000000000000000000001",
+      "timeout_s": 86400,
+      "choices": [
+        "once",
+        "deny"
+      ]
+    }
+  }
+}

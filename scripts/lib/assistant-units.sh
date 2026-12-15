@@ -5,7 +5,8 @@
 # planning instance for VideoCut with the socket that starts it
 # (docs/architecture/videocut-planning-session.md). None of them has the
 # companion's socket, which only a conversation's window answers (#412). The
-# planning instance alone binds VideoCut's socket, reads the policy
+# planning instance alone binds VideoCut's socket and the folder where root's planner
+# leaves the running round's job and token, reads the policy
 # and the member settings that add its planning server (managed-plan,
 # config-plan.yaml) and gives the model the videocut, memory and skill tools
 # alone. The curator also prunes Hermes's image cache, which serve never does
@@ -54,14 +55,19 @@ derive_assistant_units() {
     "$units/anas-assistant@.service" >"$units/anas-assistant-curator@.service"
   # The planning instance: a second `hermes serve` on port 9120 of the same sandbox, Hermes
   # home and network, started by its own socket for root's planner and stopped once that
-  # bridge exits idle, as the member's instance is by anas-assistant-api@.
+  # bridge exits idle, as the member's instance is by anas-assistant-api@. The folder of the
+  # round is made by the unit, for the film page's assistant may start the instance before any
+  # round. Its bind may be missing (-) for that command alone: systemd sets the binds up for
+  # every command of a unit, also one run as root (+), and without the - this one would fail
+  # for want of what it makes; the instance itself starts after it and has the bind.
   sed -e 's#^Description=.*#Description=A-NAS assistant (VNAS) of %i, planning for VideoCut#' \
     -e '\#a-nas-companion-assistant#d' \
     -e '/^Environment=HOME=/a Environment=ANAS_ASSISTANT_CHANNEL=plan HERMES_TUI_TOOLSETS=videocut,memory,skills' \
     -e "s#HERMES_MANAGED_DIR=$lib/managed\\b#HERMES_MANAGED_DIR=$lib/managed-plan#" \
     -e 's#members/%i/config.yaml:#members/%i/config-plan.yaml:#' \
     -e 's#wait-port.sh 9119#wait-port.sh 9120#' \
-    -e '\#anas-assistant-photos/photos.sock#a BindReadOnlyPaths=-/run/a-nas-videocut-assistant/assistant.sock:/run/anas-assistant-videocut/videocut.sock' \
+    -e '/^ExecStart=/i ExecStartPre=+/usr/bin/install -d -g %i -m 0750 /run/anas-videocut-planner/%i' \
+    -e '\#anas-assistant-photos/photos.sock#a BindReadOnlyPaths=-/run/a-nas-videocut-assistant/assistant.sock:/run/anas-assistant-videocut/videocut.sock\nBindReadOnlyPaths=-/run/anas-videocut-planner/%i:/run/anas-assistant-videocut/round' \
     "$units/anas-assistant@.service" >"$units/anas-assistant-plan@.service"
   sed -e 's#^Description=.*#Description=A-NAS assistant planning socket for %i#' \
     -e 's#/run/a-nas-assistant/#/run/a-nas-assistant-plan/#' \
@@ -74,6 +80,7 @@ derive_assistant_units() {
   local unit line
   for unit in plan@.service:HERMES_TUI_TOOLSETS=videocut,memory,skills plan@.service:HERMES_MANAGED_DIR=$lib/managed-plan \
     plan@.service:members/%i/config-plan.yaml: plan@.service:'wait-port.sh 9120' plan@.service:a-nas-videocut-assistant/assistant.sock \
+    plan@.service:ExecStartPre=+/usr/bin/install plan@.service:BindReadOnlyPaths=-/run/anas-videocut-planner/%i: \
     planapi@.socket:ListenStream=/run/a-nas-assistant-plan/%i.sock planapi@.service:anas-assistant-plan@%i.service \
     planapi@.service:127.0.0.1:9120; do
     line=${unit#*:}
@@ -88,7 +95,7 @@ derive_assistant_units() {
     fi
   done
   if grep -q 'a-nas-companion-assistant\|members/%i/config.yaml:' "$units/anas-assistant-plan@.service" ||
-    grep -q 'a-nas-videocut-assistant' "$units/anas-assistant-cron@.service" "$units/anas-assistant-curator@.service"; then
+    grep -q 'a-nas-videocut-assistant\|anas-videocut-planner' "$units"/anas-assistant{,-cron,-curator}@.service; then
     echo "a unit made from anas-assistant@.service binds what it must not" >&2
     return 1
   fi

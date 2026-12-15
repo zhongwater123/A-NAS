@@ -2,7 +2,8 @@
   # only in the policy of a member's planning instance, which gives the model these
   # tools with memory and skills and nothing else (HERMES_TUI_TOOLSETS). trust: full,
   # for no one is there to approve a call: root's planner refuses every approval the
-  # planning asks for; VideoCut checks every answer.
+  # planning asks for but this server's own question whether a call is the running
+  # round's (CONFIRM in anas_videocut_mcp.py); VideoCut checks every answer.
   videocut:
     command: /usr/lib/a-nas/assistant/runtime/venv/bin/python
     args: [/usr/lib/a-nas/assistant/anas_videocut_mcp.py]

@@ -12,6 +12,7 @@ packages (ai/assistant-spike/build-runtime.sh):
     PYTHONPATH=<runtime venv>/lib/python3.14/site-packages <runtime python> -m unittest tests.test_companion_mcp
 """
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -71,7 +72,7 @@ def load(name="anas_companion_mcp", source=SOURCE):
         "mcp.server.stdio": stdio,
         "mcp_types": _module("mcp_types", CallToolResult=_Result, ListToolsResult=_Result, TextContent=_Result,
                              ImageContent=_Result, Tool=_Result),
-        "anyio": _module("anyio", to_thread=to_thread, run=None),
+        "anyio": _module("anyio", to_thread=to_thread, run=None, move_on_after=contextlib.nullcontext),
         "anyio.to_thread": to_thread,
     }
     saved = {name: sys.modules.get(name) for name in stand_ins}

@@ -40,7 +40,7 @@ import http.client, json, os, pathlib, socket, sys, time
 
 args = sys.argv[1:]
 assert args[args.index("--input-format") + 1] == "stream-json"
-script, path, notes, *_ = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["videocut"]["args"]
+script, path, notes, *how = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["videocut"]["args"]
 sys.path.insert(0, str(pathlib.Path(script).resolve().parents[1]))
 from eval import videocut_plan_server as server
 
@@ -71,6 +71,9 @@ for n, line in enumerate(sys.stdin):
     sent = json.loads(line)
     assert sent["type"] == "user" and sent["message"]["role"] == "user", sent
     text = sent["message"]["content"]
+    if names is None and how[0] == "--round":
+        # The product's server has the round itself: the model is not told it.
+        names = {key: json.loads(how[1])[key] for key in ("jobId", "attemptToken")}
     if names is None:
         names = {"jobId": text.split("任务编号 ")[1].split("，")[0], "attemptToken": text.split("token 是 ")[1].split("（")[0]}
     if os.environ.get("DIES") == str(n + 1):
@@ -1122,7 +1125,8 @@ class PlanEvalTest(unittest.TestCase):
         first = round_.prompt()
         self.assertEqual(round_.prompt(), first, "the first message is made once")
         self.assertTrue(first.startswith("你在替这位用户做剪辑中心的一轮剪辑规划"))
-        self.assertIn(f"任务编号 {round_.job}，这一轮的 token 是 {round_.token}", first)
+        self.assertNotIn(round_.job, first)
+        self.assertNotIn(round_.token, first)
         self.assertIn(planner.materials("outline", round_.brief("outline")), first)
         self.assertLess(first.index("<videocut_data"), first.index("## 第一步：大纲"))
         self.assertIn(round_.rules["outline"], first)
@@ -1156,9 +1160,9 @@ class PlanEvalTest(unittest.TestCase):
             messages.append({"role": "user", "content": said()})
             chosen = model.decide(messages, tools)
             self.assertEqual(chosen.get("tool"), f"mcp__videocut__videocut_submit_{tool}", chosen)
-            names = json.loads(chosen["args"])
-            self.assertEqual((names["jobId"], names["attemptToken"]), (round_.job, round_.token))
-            self.assertEqual(self.call(round_, tool, answer=names["answer"]), {"status": "accepted", "message": "已收下"})
+            written = json.loads(chosen["args"])
+            self.assertEqual(list(written), ["answer"])
+            self.assertEqual(self.call(round_, tool, answer=written["answer"]), {"status": "accepted", "message": "已收下"})
             messages.append({"role": "assistant", "content": ""})
 
     def test_words_put_in_a_card_reach_the_briefs_and_are_counted_when_followed(self):

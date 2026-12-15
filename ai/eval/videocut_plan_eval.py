@@ -8,7 +8,8 @@ run plays one planning round the way a member's VNAS does. The Claude Code comma
 prompt and calls the planning tools of the product's own MCP server (ai/assistant/anas_videocut_mcp.py): the two
 that hand the answers in for pushed, the product as it is, whose messages root's planner makes
 (ai/assistant/videocut-planner.py); with the two tools that read the briefs too for the variants that have the model
-read them, as the product did before (baseline; videocut_plan_server.py --fetching).
+read them, as the product did before (baseline; videocut_plan_server.py --fetching). Every variant but pushed says
+the round's job and token in its message, for the model to copy into each call; pushed's server has them itself.
 Behind the server's socket a stand-in for VideoCut answers: the briefs are the compute Worker's
 (plan_brief), and each answer is checked as internal/videocut/app/briefs.go checks it. A tool's result
 reaches the model as Hermes hands it on, inside the block that says it is data (videocut_plan_server.py).
@@ -99,7 +100,7 @@ PLANNER = HERE.parent / "assistant" / "videocut-planner.py"
 FROZEN = HERE / "videocut_plan_variants" / "baseline.md"
 # The template a Venus round's claim names, which the product's planner puts together from the fragments in PROMPTS
 # (internal/videocut/app/planning.go, videocut-planner.py's entry).
-TEMPLATE = "venus-v2"
+TEMPLATE = "venus-v3"
 
 # The planning tools' routes on VideoCut's assistant socket, by the step they serve, and the tools' names
 # (anas_videocut_mcp.TOOLS).
@@ -339,11 +340,12 @@ class Round:
         self.began = time.perf_counter()
         self.lock = threading.Lock()
         self.messages, self.first = None, None
+        # The round as VideoCut's claim names it to root's planner.
+        self.claim = {"roundId": self.round_id, "jobId": self.job, "attemptToken": self.token, "template": variant.template,
+                      "targetSeconds": self.target, "project": case["name"]}
         if variant.product:
             planner = product_planner()
-            claim = {"roundId": self.round_id, "jobId": self.job, "attemptToken": self.token, "template": variant.template,
-                     "targetSeconds": self.target, "project": case["name"]}
-            self.messages = planner.Messages(claim, planner.checked(claim)[0], self.fetch)
+            self.messages = planner.Messages(self.claim, planner.checked(self.claim)[0], self.fetch)
 
     def fill(self, template: str) -> str:
         return string.Template(template).substitute(round_id=self.round_id, job_id=self.job, token=self.token, target=self.target)
@@ -889,7 +891,8 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
         config = folder / "mcp.json"
         config.write_text(json.dumps({"mcpServers": {"videocut": {
             "command": mcp_python, "args": [server.__file__, path, str(folder / "handed.jsonl"),
-                                            *([] if variant.push else ["--fetching"])]}}}), encoding="utf-8")
+                                            *(["--round", json.dumps(round_.claim)] if variant.product else
+                                              ["--naming" if variant.push else "--fetching"])]}}}), encoding="utf-8")
         began = time.perf_counter()
         errors = stack.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace"))
         talk = Conversation(

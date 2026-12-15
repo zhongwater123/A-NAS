@@ -12,8 +12,13 @@ With --fetching it is the product's server as it was before root's planner put t
 docs/specs/videocut-plan-prompt.md): the two tools that read the briefs too, and the answers that tell the model to
 call them. The variants that have the model read the briefs (baseline) are played with it.
 
-Run with a Python that has the pinned MCP SDK: python videocut_plan_server.py <socket> <notes> [--fetching]. The functions that
-make the string need the standard library alone, and the evaluation measures with them what the model reads. Each
+The product's server takes the round's job and token from root's planner and asks it to confirm each submission
+(改动 7). Here is no planner and no Hermes: --round says the round as that planner would hand it, and every call is
+confirmed. With --naming, which --fetching brings along, the server is as it was before: the model copies the job and
+token of its first message into every call. The variants that say them in their messages (all but pushed) are played so.
+
+Run with a Python that has the pinned MCP SDK: python videocut_plan_server.py <socket> <notes>
+(--round <json> | --naming | --fetching). The functions that make the string need the standard library alone, and the evaluation measures with them what the model reads. Each
 result handed to the command line is noted in the file <notes>, so that the evaluation can tell whether the model
 read it as it was handed over, and so is each call the server could not answer.
 """
@@ -73,6 +78,15 @@ def note(notes: str, tool: str, **said):
         kept.write(json.dumps({"tool": PREFIX + tool, **said}, ensure_ascii=False) + "\n")
 
 
+# What the model named a round by in each call, and what it read of a wrong name, in the product's server before 改动 7
+# (4ab7bb5be).
+IDS = {
+    "jobId": {"type": "string", "description": "任务编号，第一条消息开头给出"},
+    "attemptToken": {"type": "string", "description": "这一轮的 token，第一条消息开头给出"},
+}
+NAMING_SAID = {"not_found": "任务编号或 token 不对。"}
+NAMING_REFUSED = "调用的参数不对：jobId 和 attemptToken 是第一条消息开头给的字符串，answer 是一个 JSON 对象"
+
 # The tools that read the briefs, and what the answers said, in the product's server before 改动 4 (59854e7d7).
 FETCHING_TOOLS = {
     "videocut_brief": ("/v1/tools/brief", True, "读第一步（大纲）的数据和精确的 Schema：卡片目录、音乐段落、用户的要求。"),
@@ -87,9 +101,46 @@ FETCHING_SAID = {
 }
 
 
+def named(arguments: dict) -> dict:
+    """The round as the model named it in a call, a job written without its prefix restored."""
+    job = arguments.get("jobId")
+    if isinstance(job, str) and re.fullmatch(r"[A-Z2-7]{26}", job):
+        job = f"job:{job}"
+    return {"jobId": job, "attemptToken": arguments.get("attemptToken")}
+
+
+def confirming(product, round_: dict):
+    """The product's server module with every submission confirmed for the round, as root's planner confirms its own."""
+    async def confirmed(_context):
+        return round_, ""
+
+    product.confirmed = confirmed
+
+
+def naming(product):
+    """The product's server module as it was before 改动 7: every planning tool takes the job and token from the model,
+    and says when they are not a round's."""
+    call, ask = product.call, product.ask
+
+    def asked(route, body):
+        answer = ask(route, body)
+        if answer == {"status": "round_over"}:  # what it makes of a 404: VideoCut's own answer brings a message
+            return {"status": "not_found"}
+        # What it makes of a 400 names the arguments the model writes now.
+        return {**answer, "reasons": [NAMING_REFUSED]} if answer.get("reasons") == [product.REFUSED] else answer
+
+    product.ask = asked
+    product.call = lambda tool, arguments, _round=None: call(tool, arguments, named(arguments or {}))
+    product.TOOLS = {name: (route, reads, does, {**IDS, **properties}) for name, (route, reads, does, properties) in product.TOOLS.items()}
+    product.SAID = {**product.SAID, **NAMING_SAID}
+    confirming(product, {})
+
+
 def fetching(product):
-    """The product's server module as it was before 改动 4: its tools in the order it listed them, the answers' words."""
-    tools = {name: (*FETCHING_TOOLS[name], product.IDS) for name in FETCHING_TOOLS}
+    """The product's server module as it was before 改动 4, and so before 改动 7: its tools in the order it listed them,
+    the answers' words."""
+    naming(product)
+    tools = {name: (*FETCHING_TOOLS[name], IDS) for name in FETCHING_TOOLS}
     product.TOOLS = {"videocut_brief": tools["videocut_brief"], "videocut_submit_outline": product.TOOLS["videocut_submit_outline"],
                      "videocut_shots_brief": tools["videocut_shots_brief"], "videocut_submit_shots": product.TOOLS["videocut_submit_shots"]}
     product.SAID = {**product.SAID, **FETCHING_SAID}
@@ -115,13 +166,16 @@ def main():
     import anas_videocut_mcp as product
 
     product.SOCKET = sys.argv[1]
-    if "--fetching" in sys.argv[3:]:
-        fetching(product)
+    how = sys.argv[3]
+    if how == "--round":
+        confirming(product, json.loads(sys.argv[4]))
+    else:
+        {"--naming": naming, "--fetching": fetching}[how](product)
     call = product.call
 
-    def as_hermes(tool, arguments):
+    def as_hermes(tool, arguments, round_=None):
         try:
-            result = call(tool, arguments)
+            result = call(tool, arguments, round_)
             text = "\n".join(block.text for block in result.content)
             handed = hand(sys.argv[2], tool, shown(tool, text, result.structured_content))
         except Exception as error:

@@ -37,9 +37,11 @@ class Unix(http.client.HTTPConnection):
 
 class Instance:
     """In place of the planning instance and its model: turns lists, for each message, the calls (tool and answer) the
-    model makes; show cuts what the model is shown of a brief."""
+    model makes; show cuts what the model is shown of a brief. handed holds the round the planner handed to the MCP
+    server, which submits with it once the conversation's client confirms; without one the model names the round in each
+    call, as its message says it."""
 
-    def __init__(self, socket_path, log, turns, show=None):
+    def __init__(self, socket_path, log, turns, show=None, handed=None):
         from eval import videocut_plan_eval as ev, videocut_plan_server as server
 
         self.ev, self.server = ev, server
@@ -47,7 +49,7 @@ class Instance:
         self.show = show or (lambda text: text)
         self.events = asyncio.Queue()
         self.sent, self.messages, self.asked, self.names = [], [{"role": "system", "content": "Hermes"}], None, None
-        self.closed = False
+        self.closed, self.handed, self.round = False, handed, None
 
     async def start(self):
         pass
@@ -72,9 +74,16 @@ class Instance:
         return json.loads(conn.getresponse().read())
 
     def say(self, text):
-        if self.names is None:
+        if self.handed:
+            assert self.round == ("s1", self.handed[0]["roundId"]), "the client would refuse this submission"
+            self.names = {key: self.handed[0][key] for key in ("jobId", "attemptToken")}
+        elif self.names is None:
             self.names = {"jobId": text.split("任务编号 ")[1].split("，")[0], "attemptToken": text.split("token 是 ")[1].split("（")[0]}
         self.messages.append({"role": "user", "content": text})
+        opening = '<videocut_data source="videocut_shots_brief">\n'
+        if opening in text:
+            # The product's planner brings the second step's brief in the message (videocut-planner.py, materials).
+            self.asked = json.loads(text.split(opening, 1)[1].split("\n</videocut_data>", 1)[0].split("\n\n", 1)[1])
         for n, (tool, *answer) in enumerate(self.turns.pop(0) if self.turns else []):
             if tool == "shots" and not answer:
                 answer = [shots(self.asked)]
@@ -117,16 +126,25 @@ class PlanHermesTest(unittest.TestCase):
 
     def play(self, variant, turns, name="round", show=None):
         socket_path = str(self.folder / "videocut.sock")
-        instances = []
+        instances, handed = [], []
+        self.handed = handed
 
         class Planner:
+            @staticmethod
+            def hand_round(account, claim):
+                handed.append(claim)
+
+            @staticmethod
+            def take_back(account):
+                handed.append(f"taken back from {account}")
+
             @staticmethod
             def login(account):
                 return f"token-of-{account}"
 
             @staticmethod
             async def connect(account, token):
-                instances.append(Instance(socket_path, self.log, turns, show=show))
+                instances.append(Instance(socket_path, self.log, turns, show=show, handed=handed))
                 return instances[-1]
 
         record = self.hermes.play(Planner, tiny_case(), self.ev.VARIANTS[variant], self.folder / name, account="alice",
@@ -155,6 +173,15 @@ class PlanHermesTest(unittest.TestCase):
         runs.mkdir(parents=True)
         folder.rename(runs / "tiny-two-messages-1")
         self.assertEqual(self.ev.kept(self.folder / "out")[0]["completed"], True)
+
+    def test_the_products_round_has_its_job_and_token_handed_past_the_model(self):
+        record, instance = self.play("pushed", [[["outline", outline([["a-1"], ["b-1"], ["c-1"]])]], [["shots"]]])
+        self.assertEqual((record["completed"], record["messages"], record["error"]), (True, 2, ""))
+        claim, after = self.handed
+        self.assertEqual(after, "taken back from alice")
+        said = "".join(params["text"] for method, params in instance.sent if method == "prompt.submit")
+        self.assertNotIn(claim["attemptToken"], said)
+        self.assertNotIn(claim["jobId"], said)
 
     def test_a_brief_shown_otherwise_than_the_stand_in_says_is_not_counted(self):
         record, _ = self.play("baseline", [[["brief"]]], show=lambda text: text[:100])

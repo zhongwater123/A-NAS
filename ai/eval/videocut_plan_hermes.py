@@ -3,7 +3,8 @@
 videocut_plan_eval.py plays a round with the Claude Code command line in place of Hermes. This plays it the way the
 product does: the conversation is the member's planning instance (a second `hermes serve` in the member's sandbox,
 with Hermes's system prompt and the videocut, memory and skill tools), reached as root's planner reaches it
-(ai/assistant/videocut-planner.py: Hermes's login, then session.create and prompt.submit on /api/ws), and the model
+(this checkout's ai/assistant/videocut-planner.py: Hermes's login, then session.create and prompt.submit on /api/ws;
+for pushed also the round's job and token handed to the MCP server, and each submission confirmed), and the model
 is the one the gateway sends it to. Only VideoCut is a stand-in, the same one (videocut_plan_eval.Round), listening
 on VideoCut's own planning socket, which the planning instance binds when it starts.
 
@@ -14,9 +15,9 @@ the cost and what the model was shown are read. One round at a time,
 for a member has one planning instance. Before each round the member's Hermes home is what it was when the run began,
 so that no round learns from another; after it, the planning instance is stopped. pushed, the product as it is,
 has the planning instance run this checkout's MCP server, which setup copies beside the policy's copy (SERVED): the
-installed one may be older. Another variant that pushes the briefs has the two brief tools left out of the installed
-server (tools.exclude) for its rounds; baseline, which reads them, needs an installed server that still has them,
-one from before 改动 4 of docs/specs/videocut-plan-prompt.md.
+installed one may be older. Every other variant has the model name the round in each call, so it needs an installed
+server from before 改动 7 of docs/specs/videocut-plan-prompt.md. One that pushes the briefs has the two brief tools left
+out of it (tools.exclude) for its rounds; baseline, which reads them, needs one that still has them, from before 改动 4.
 
 The rounds are kept as videocut_plan_eval keeps them, under --out/runs, and its report reads them:
 
@@ -42,7 +43,7 @@ from pathlib import Path
 
 from . import videocut_plan_eval as ev
 
-PLANNER = "/usr/lib/a-nas/assistant/videocut-planner.py"
+PLANNER = str(ev.PLANNER)
 SOCKET = "/run/a-nas-videocut-assistant/assistant.sock"
 POLICY = "/usr/lib/a-nas/assistant/managed-plan/config.yaml"
 GATEWAY_LOG = "/var/log/anas-assistant-gateway/requests.jsonl"
@@ -230,7 +231,8 @@ async def turn(hermes, session: str, limit: float) -> tuple[str, str, str]:
 
 async def converse(planner, round_: ev.Round, folder: Path, account: str, limit: float) -> tuple[str, int, str]:
     """The round's conversation with the member's planning instance: (what went wrong, messages said, the model's
-    last words). A variant's second message goes into the same conversation once the first turn ended well."""
+    last words). A variant's second message goes into the same conversation once the first turn ended well. The
+    product's variant has its submissions confirmed as the planner's conversation does."""
     token = await asyncio.to_thread(planner.login, account)
     hermes = await planner.connect(account, token)
     said, words = 1, ""
@@ -242,6 +244,9 @@ async def converse(planner, round_: ev.Round, folder: Path, account: str, limit:
         if not isinstance(session, str):
             return f"session.create answered {json.dumps(created, ensure_ascii=False)[:200]}", said, words
         await hermes.call("session.title", {"session_id": session, "title": f"剪辑规划评测 · {folder.name} · {time.time():.0f}"})
+        if round_.variant.product:
+            planner.hand_round(account, round_.claim)
+            hermes.round = session, round_.round_id
         deadline = time.monotonic() + limit
         await hermes.call("prompt.submit", {"session_id": session, "text": round_.prompt()})
         result, wrong, words = await turn(hermes, session, deadline - time.monotonic())
@@ -258,6 +263,8 @@ async def converse(planner, round_: ev.Round, folder: Path, account: str, limit:
         result, wrong, words = await turn(hermes, session, deadline - time.monotonic())
         return wrong if result != "complete" else "", said, words
     finally:
+        if round_.variant.product:
+            planner.take_back(account)
         await hermes.close()
 
 

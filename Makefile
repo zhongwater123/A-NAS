@@ -315,6 +315,12 @@ ops-check:
 	test "$$(grep -c 'videocut-assistant' deploy/systemd/system/anas-assistant@.service)" = 0
 	grep -Fq 'BindReadOnlyPaths=-/run/a-nas-videocut-assistant/assistant.sock:/run/anas-assistant-videocut/videocut.sock' scripts/lib/assistant-units.sh
 	grep -Fq 'HERMES_TUI_TOOLSETS=videocut,memory,skills' scripts/lib/assistant-units.sh
+	@# The running round's job and token: in root's own directory, bound into the members' planning instances alone.
+	grep -Fqx 'd /run/anas-videocut-planner 0700 root root -' deploy/tmpfiles.d/a-nas.conf
+	grep -Fqx 'ReadWritePaths=/run/anas-videocut-planner' deploy/systemd/system/anas-videocut-planner.service
+	grep -Fq '"/run/anas-videocut-planner"' ai/assistant/videocut-planner.py
+	test "$$(grep -c 'anas-videocut-planner' deploy/systemd/system/anas-assistant@.service)" = 0
+	grep -Fq 'BindReadOnlyPaths=-/run/anas-videocut-planner/%i:/run/anas-assistant-videocut/round' scripts/lib/assistant-units.sh
 	grep -Fqx 'ExecStart=/usr/lib/a-nas/assistant/runtime/venv/bin/python -I /usr/lib/a-nas/assistant/videocut-planner.py' deploy/systemd/system/anas-videocut-planner.service
 	grep -Fqx 'ConditionPathExists=/etc/credstore.encrypted/a-nas-assistant-deepseek' deploy/systemd/system/anas-videocut-planner.service
 	test "$$(grep -c '^      systemctl stop anas-videocut-assistant.socket || true$$' deploy/debian/a-nas/DEBIAN/prerm)" = 2
@@ -498,7 +504,7 @@ $(AI_SDK_STAMP): ai/assistant/companion-mcp-sdk.txt
 	$(call pinned-venv,$(AI_SDK_VENV),$<)
 
 ai-sdk-test: $(AI_SDK_STAMP)
-	cd ai && ANAS_COMPANION_MCP_SDK=required PYTHONDONTWRITEBYTECODE=1 $(abspath $(AI_SDK_VENV))/bin/python -m unittest tests.test_companion_mcp tests.test_desktop_mcp tests.test_worker.ScorerBundleTest
+	cd ai && ANAS_COMPANION_MCP_SDK=required PYTHONDONTWRITEBYTECODE=1 $(abspath $(AI_SDK_VENV))/bin/python -m unittest tests.test_companion_mcp tests.test_desktop_mcp tests.test_videocut_mcp.SdkRoundTests tests.test_worker.ScorerBundleTest
 
 # Modifies accounts, groups, and Samba state: disposable privileged container only.
 root-integration-test:
