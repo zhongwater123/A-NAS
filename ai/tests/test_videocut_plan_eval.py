@@ -876,8 +876,8 @@ class PlanEvalTest(unittest.TestCase):
 
     def test_the_prompts_sample_is_an_answer_videocut_takes(self):
         """The sample (plan-samples.md) is whole and good: the schemas the compute Worker would give for it and
-        VideoCut's checks take both its answers. Each of its parts has a picture for every shot: a sample with one
-        card's picture over two shots had the model put the same card twice in a row (#1179's first evaluation)."""
+        VideoCut's checks take both its answers. Each of its parts has a picture for every shot, as a good outline
+        has where the cards allow: the same card came twice in a row only in films short of pictures (#1179)."""
         text = (self.eval.PROMPTS / "plan-samples.md").read_text(encoding="utf-8")
         picked, beats = (json.loads(line) for line in text.splitlines() if line.startswith("{"))
         shots_of = [int(n) for n in re.findall(r"(\d+) 个镜头", text)]
