@@ -259,6 +259,8 @@ export function BackupCenter({
               await loadSpace(id, signal);
               return null;
             },
+            // Refocus only catches up on a missed poll, not every tab switch.
+            staleTime: refreshEvery,
             refetchInterval: refreshEvery,
             retry: false,
             gcTime: 0,

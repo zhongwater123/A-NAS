@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
@@ -16,6 +17,7 @@ import { filesHandlers } from "../test/handlers/files";
 import { apiError, http, server } from "../test/server";
 import { fixToday } from "../test/today";
 import type { RemovedEntry, Snapshot, SnapshotEntry, SnapshotMatch, SnapshotSchedule } from "./api";
+import * as backupAPI from "./api";
 import { BackupCenter } from "./BackupCenter";
 
 fixToday();
@@ -125,6 +127,24 @@ function serveSchedules(schedules: SnapshotSchedule[]) {
 }
 
 describe("BackupCenter", () => {
+  it("does not reread fresh snapshots when returning to the browser tab", async () => {
+    serve();
+    const reads = vi.spyOn(backupAPI, "listSnapshots");
+    try {
+      render(<BackupCenter userId={owner} isAdmin />);
+      await screen.findByRole("heading", { name: "共享空间还没有开启定时快照" });
+      expect(reads).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      expect(reads).toHaveBeenCalledTimes(2);
+    } finally {
+      reads.mockRestore();
+      focusManager.setFocused(undefined);
+    }
+  });
+
   it("cancels polling when minimized and reloads on return", async () => {
     serve();
     const signals: AbortSignal[] = [];

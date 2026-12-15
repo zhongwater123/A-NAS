@@ -299,7 +299,8 @@ FROM snapshot_schedules `+where+` ORDER BY space_id`, args...)
 }
 
 // latestSlot is the most recent time at or before now that the schedule
-// named, in the given time zone.
+// named, in the given time zone. Keep the effective clock fields here
+// in sync with cadence_revision in UpdateSnapshotSchedule.
 func (s SnapshotSchedule) latestSlot(now time.Time, location *time.Location) time.Time {
 	local := now.In(location)
 	year, month, day := local.Date()
