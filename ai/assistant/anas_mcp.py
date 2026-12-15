@@ -23,6 +23,7 @@ model writes the handle in its answer and the A-NAS window shows the member
 the number in its place, so no tool here ever holds one.
 """
 import base64
+import contextlib
 import http.client
 import io
 import json
@@ -122,12 +123,14 @@ class PhotoError(Exception):
 def refused(status: int, raw: bytes) -> PhotoError:
     """What the photo API said when it answered anything but 200."""
     try:
-        error = json.loads(raw or b"{}").get("error") or {}
+        error = json.loads(raw or b"{}").get("error", {})
+        code, message = error.get("code", ""), error.get("message", "")
     except (ValueError, AttributeError):
         return PhotoError(f"相册返回了看不懂的结果（{status}）")
+    if not isinstance(code, str) or not isinstance(message, str):
+        return PhotoError(f"相册返回了看不懂的结果（{status}）")
     # What to do next, in the tools' own words; the API's message says only what happened.
-    code = error.get("code") or ""
-    return PhotoError(NEXT_STEP.get(code) or error.get("message") or f"相册返回 {status}", code)
+    return PhotoError(NEXT_STEP.get(code) or message or f"相册返回 {status}", code)
 
 
 # Refusals an assistant can act on, by the photo API's error code.
@@ -167,7 +170,7 @@ def photos(path: str, **query) -> dict:
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        raise PhotoError("相册返回了看不懂的结果（200）")
+        raise PhotoError("相册返回了看不懂的结果")
     return data
 
 
@@ -261,6 +264,14 @@ def read_text(photo_id: str, whole: bool) -> dict:
     return data
 
 
+def optional_text(photo_id: str, *, whole: bool) -> dict:
+    # A failed extra read says nothing about the photo or whether it has text.
+    try:
+        return read_text(photo_id, whole)
+    except PhotoError:
+        return {"text_status": "本次未能读取这张照片的文字，请稍后再试"}
+
+
 def result(data: dict) -> CallToolResult:
     # The text is the structured result itself, so Hermes passes it on once.
     return CallToolResult(content=[TextContent(type="text", text=json.dumps(data, ensure_ascii=False))],
@@ -306,12 +317,7 @@ def search_photos(query: str, page: str = ""):
         # The results that matched by name or by their text lead the first page; what was read
         # from them comes along, so that one search answers what a document says.
         for item in items[:min(found.get("names", 0) + found.get("texts", 0), TEXT_RESULTS)]:
-            try:
-                item.update(read_text(item["id"], whole=False))
-            except PhotoError:
-                # This extra read failed, not the search. It says nothing
-                # about whether the photo has text or what it says.
-                item["text_status"] = "本次未能读取这张照片的文字"
+            item.update(optional_text(item["id"], whole=False))
     data = {"query": query, "closest": found.get("closest", 0), "photos": items}
     if not found.get("semantic"):
         data["note"] = "本次未按画面相似度搜索，结果可能不全。"
@@ -366,7 +372,7 @@ def photo_details(photo_id: str):
         if asset.get("mediaType", "").startswith("image/"):
             data.update(photos(f"/assets/{quoted}/metadata"))
         if asset.get("text"):
-            data.update(read_text(photo_id, whole=True))
+            data.update(optional_text(photo_id, whole=True))
     except PhotoError as error:
         return failed(error)
     data.update(width=asset["width"], height=asset["height"], bytes=asset["sizeBytes"])

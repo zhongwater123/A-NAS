@@ -161,9 +161,10 @@ class PhotoToolTests(unittest.TestCase):
         self.answers["/assets/photo%3Ashot"] = asset("photo:shot", "IMG.png", text="read")
         self.answers["/assets/photo%3Ashot/metadata"] = {}
         self.answers["/assets/photo%3Ashot/text"] = {"status": "read", "fields": []}
-        result = anas.photo_details("photo:shot")
-        self.assertTrue(result.is_error)
-        self.assertIn("文字", result.content[0].text)
+        details = self.data(anas.photo_details("photo:shot"))
+        self.assertEqual(details["id"], "photo:shot")
+        self.assertNotIn("text", details)
+        self.assertIn("未能读取", details["text_status"])
         for status in ("none", "off", "future"):
             self.answers["/assets/photo%3Ashot/text"] = {"status": status}
             details = self.data(anas.photo_details("photo:shot"))
@@ -233,7 +234,10 @@ class PhotoResponseTests(unittest.TestCase):
                       {**SCREENSHOT, "fields": {}}, {**SCREENSHOT, "fields": [None]},
                       {**SCREENSHOT, "fields": [{"name": "标题", "value": "未核对"}]},
                       {**SCREENSHOT, "text": None}, {**SCREENSHOT, "kind": []}]
-        for broken in (reply(SCREENSHOT)[:-2], reply(b""), reply(b"not JSON"), reply(None), *map(reply, incomplete)):
+        refusals = [reply({"error": error}, "503 Service Unavailable")
+                    for error in ("busy", {"code": ["busy"]}, {"message": ["busy"]})]
+        for broken in (reply(SCREENSHOT)[:-2], reply(b""), reply(b"not JSON"), reply(None),
+                       *map(reply, incomplete), *refusals):
             with self.subTest(length=len(broken)):
                 result = self.exchange(lambda: anas.search_photos("ticket"),
                                        ("/search?q=ticket&limit=30", reply(found)), ("/libraries", reply(libs)),

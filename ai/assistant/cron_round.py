@@ -17,7 +17,7 @@ job resumed. From there they are jobs that are due.
 
 The execution ledger says whether a run is live and whether a due job has a handover receipt.
 The gateway's own discovery says whether it is ready. These are internal to Hermes: an upgrade
-that moves them fails this round loudly (docs/research/hermes-agent-runtime.md, "以后怎么升级").
+that renames a query fails the round; changed job fields can delay or shorten the wait (docs/research/hermes-agent-runtime.md, "以后怎么升级").
 """
 
 import os
@@ -69,6 +69,7 @@ def requested():
 
 def queue(jobs):
     """Queues each job for the next tick. Only the job store changes, so no gateway is needed yet."""
+    queued = []
     for job in jobs:
         try:
             found = trigger_job(job)
@@ -77,32 +78,48 @@ def queue(jobs):
             say(f"{job} cannot run now: {error}")
             continue
         say(f"{job} queued to run now" if found else f"{job} is not a job of this member")
+        if found:
+            # A running gateway may restore next_run_at before the next store read.
+            queued.append(found)
+    return due(queued)
 
 
 def live():
     return len(live_executions([str(job["id"]) for job in load_jobs()]))
 
 
-def due():
-    """The jobs due now with their scheduled instants and explicit Run now markers."""
+def active(job):
+    return job is not None and job.get("enabled", True) and job.get("state") != "paused"
+
+
+def due(jobs):
+    """Remember the instant before Hermes advances it, including any still pending dispatch."""
     now, marks = datetime.now(UTC), {}
-    for job in load_jobs():
-        if not job.get("enabled", True) or job.get("state") == "paused":
+    for job in jobs:
+        if not active(job):
             continue
+        value = job.get("next_run_at")
+        manual = value is not None and job.get("manual_run_at") == value
+        pending = job.get("pending_slot")
+        schedule = job.get("schedule")
+        recurring = isinstance(schedule, dict) and schedule.get("kind") in {"cron", "interval"}
+        if recurring and not manual and isinstance(pending, dict):
+            value = pending.get("scheduled_at") or value
         try:
-            when = datetime.fromisoformat(str(job.get("next_run_at")))
+            when = datetime.fromisoformat(str(value))
         except ValueError:
             continue
-        # Hermes stores a canonical UTC instant for a scheduled occurrence, but not for
-        # Run now (its marker is an exact copy of the original timestamp) or naive dates.
-        # Only an explicit Run now asks us to recognize a receipt without a scheduled instant.
-        manual = job.get("manual_run_at") == job.get("next_run_at")
-        manual_at = when if when.tzinfo is not None and manual else None
-        instant = None if manual else scheduled_instant(job.get("next_run_at"))
+        # An unzoned legacy date has no exact identity in the Hermes ledger.
+        # Bound the wait rather than crediting an unrelated manual execution.
         if when.tzinfo is None:
             when = when.replace(tzinfo=UTC)
+            mark = (None, None)
+        elif manual:
+            mark = (None, when)
+        else:
+            mark = (scheduled_instant(value), None)
         if when <= now:
-            marks[str(job["id"])] = (instant, manual_at)
+            marks[str(job["id"])] = mark
     return marks
 
 
@@ -123,7 +140,8 @@ def wait_ready(gateway, home):
         time.sleep(0.5)
 
 
-def acknowledges(receipt, instant, manual_at, started_at, job):
+def acknowledges(receipt, mark, started_at, job):
+    instant, manual_at = mark
     if not receipt or (instant is None and manual_at is None) or receipt.get("scheduled_instant") != instant:
         return False
     # A previous unbound execution can start after this round, but before its new Run now.
@@ -136,6 +154,10 @@ def acknowledges(receipt, instant, manual_at, started_at, job):
     if receipt.get("status") != "missed":
         return True
 
+    return missed_is_final(instant, job)
+
+
+def missed_is_final(instant, job):
     # Hermes writes a missed summary for both a deliberate skip and a
     # collapsed backlog. In the latter case it saves a pending slot BEFORE
     # writing the summary, and persists the actual receipt before clearing it.
@@ -169,14 +191,9 @@ def wait_handover(before, started_at, deadline):
         # A missed row is written only after the job store was saved.
         # Read that store after the ledger so we can see its pending slot.
         jobs = {str(job["id"]): job for job in load_jobs()}
-        for job_id, (instant, manual_at) in list(waiting.items()):
+        for job_id, mark in list(waiting.items()):
             job = jobs.get(job_id)
-            if (
-                job is None
-                or not job.get("enabled", True)
-                or job.get("state") == "paused"
-                or acknowledges(receipts.get(job_id), instant, manual_at, started_at, job)
-            ):
+            if not active(job) or acknowledges(receipts.get(job_id), mark, started_at, job):
                 del waiting[job_id]
         if waiting:
             time.sleep(1)
@@ -228,18 +245,26 @@ def stop(gateway, deadline):
     return False, hermes("gateway", "stop", "--yes", timeout=STOP) == 0
 
 
+def hand_over(before, started_at, deadline):
+    # Include jobs which came due during gateway startup, without losing a
+    # slot that the gateway already advanced before signalling readiness.
+    marks = due(load_jobs()) | before
+    tick = hermes("cron", "tick", timeout=TICK)
+    wait_handover(marks, started_at, deadline)
+    return tick
+
+
 def main():
     home = get_hermes_home().resolve()
     started = time.monotonic()
     started_at = datetime.now(UTC)
     deadline = started + ROUND
-    queue(requested())
+    queued = queue(requested())
+    before = due(load_jobs()) | queued
     if ready(home).state == "ready":
         # Somebody else's gateway serves the home: its jobs run there, and it is not this round's to stop.
         say("a gateway already serves this home; handing it the jobs that are due")
-        before = due()
-        tick = hermes("cron", "tick", timeout=TICK)
-        wait_handover(before, started_at, deadline)
+        tick = hand_over(before, started_at, deadline)
         idle = wait_idle(deadline)
         say(f"ended after {time.monotonic() - started:.0f} s")
         return 0 if tick == 0 and idle else 1
@@ -248,9 +273,7 @@ def main():
     try:
         wait_ready(gateway, home)
         say(f"the gateway is ready after {time.monotonic() - started:.0f} s")
-        before = due()
-        tick = hermes("cron", "tick", timeout=TICK)
-        wait_handover(before, started_at, deadline)
+        tick = hand_over(before, started_at, deadline)
         stopped, stopping = stop(gateway, deadline)
         status = 0 if tick == 0 and stopped else 1
     finally:

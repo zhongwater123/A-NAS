@@ -339,6 +339,44 @@ class CronRoundTests(unittest.TestCase):
                 self.assertGreaterEqual(waited, 2 + mod.QUIET)
                 self.assertLess(waited, mod.HANDOVER)
 
+    def test_gateway_advances_a_job_before_becoming_ready(self):
+        world = _StaggeredWorld([(JOB, 1, 2, PAST), (SECOND, 12, 15, PAST)])
+        module = load(world)
+
+        def start(command):
+            world.jobs[1]["next_run_at"] = FUTURE
+            return world.popen(command)
+
+        module.subprocess.Popen = start
+        self.assertEqual(module.main(), 0)
+        waited = world.said("gateway stop")[0] - world.ticked
+        self.assertGreaterEqual(waited, 15)
+        self.assertLess(waited, module.HANDOVER)
+
+    def test_pending_slot_already_advanced_at_round_start(self):
+        world = _StaggeredWorld([(JOB, 1, 2, PAST), (SECOND, 12, 15, PAST)])
+        world.jobs[1].update(next_run_at=FUTURE, schedule={"kind": "interval"}, pending_slot={"scheduled_at": PAST})
+        module = load(world)
+        self.assertEqual(module.main(), 0)
+        waited = world.said("gateway stop")[0] - world.ticked
+        self.assertGreaterEqual(waited, 15)
+        self.assertLess(waited, module.HANDOVER)
+
+    def test_a_gateway_can_restore_the_schedule_before_the_first_read(self):
+        world = self.round(due=False, live=[(12, 15)])
+        self.asked(JOB)
+
+        def trigger(job):
+            queued = world.trigger_job(job)
+            world.jobs[0]["next_run_at"] = FUTURE
+            return queued
+
+        self.module.trigger_job = trigger
+        self.assertEqual(self.module.main(), 0)
+        waited = world.said("gateway stop")[0] - world.ticked
+        self.assertGreaterEqual(waited, 15)
+        self.assertLess(waited, self.module.HANDOVER)
+
     def test_an_unbound_receipt_does_not_acknowledge_a_naive_scheduled_date(self):
         world = _StaggeredWorld([(JOB, 1, 2, PAST), (SECOND, 1, 2, None)])
         world.jobs[1]["next_run_at"] = "2020-01-01T00:00:00"
