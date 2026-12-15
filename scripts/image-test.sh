@@ -151,7 +151,10 @@ step_clean() {
 
 for step; do
   case "$step" in
-    build) image_builder_start "$WORK" && step_build ;;
+    build)
+      image_builder_start "$WORK" || exit $?
+      step_build
+      ;;
     vm) step_vm ;;
     clean) step_clean ;;
     *) echo "image-test.sh: unknown step $step" >&2; exit 2 ;;
