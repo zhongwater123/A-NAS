@@ -91,6 +91,13 @@ class ProductReadinessTest(unittest.TestCase):
             unended_chunks, response(body),
         ]), (0, 2, 1))
 
+    def test_a_response_cut_short_before_its_body_is_retried(self):
+        ready = response(b'{"status":"ok"}')
+        for cut in (b"HTT", b"HTTP/1.1 2"):
+            with self.subTest(cut=cut):
+                self.assertEqual(self.probe([cut, ready]), (0, 2, 1))
+                self.assertEqual(self.probe([cut] * 30), (1, 30, 30))
+
     def test_invalid_or_unavailable_still_use_the_existing_attempt_budget(self):
         self.assertEqual(self.probe(
             [OSError("fixture offline"), response(b'{')] * 15,

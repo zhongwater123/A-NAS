@@ -269,9 +269,10 @@ for _ in range(30):
                 health = json.load(response)
                 if isinstance(health, dict) and health.get("status") == "ok":
                     raise SystemExit(0)
-    except (OSError, ValueError, http.client.IncompleteRead):
-        # A truncated body (even one containing complete JSON) is not a
-        # response the service finished. Retry within the same budget.
+    except (OSError, ValueError, http.client.HTTPException):
+        # A response cut short in its status line, headers or body (even a
+        # body that is complete JSON) is not one the service finished. Retry
+        # within the same budget.
         pass
     time.sleep(1)
 raise SystemExit(1)
