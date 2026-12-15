@@ -383,3 +383,38 @@ func TestAptSizeNoticeGoesWithTheCandidate(t *testing.T) {
 		}
 	})
 }
+
+// A disk already below the margin is told everything the update needs at
+// once, not first the margin and, with that freed, the packages.
+func TestAptCapacityNamesTheWholeShortageAtOnce(t *testing.T) {
+	const free = int64(1 << 30)
+	const modelBytes, archiveBytes = int64(12800 * 1024), int64(45_000_000)
+	for _, tc := range []struct {
+		request string
+		phase   Phase
+	}{{RequestDownload, PhaseAvailable}, {RequestInstall, PhaseReady}} {
+		t.Run(tc.request, func(t *testing.T) {
+			host := &aptCapacityHost{fakeHost: newFakeHost()}
+			service, _ := newService(t, host.fakeHost)
+			service.Commands = host
+			service.FreeBytes = func(string) (int64, error) { return free, nil }
+			host.uris = networkPackage
+			if err := service.Store.Save(State{Phase: tc.phase, Candidate: "2", Current: "1"}); err != nil {
+				t.Fatal(err)
+			}
+			state := run(t, service, tc.request)
+			want := strconv.FormatInt(spaceMargin+modelBytes+archiveBytes-free, 10)
+			if state.Phase != tc.phase || state.Problem == nil || state.Problem.Code != ProblemDiskSpace || state.Problem.Detail != want {
+				t.Fatalf("state = %+v, problem = %+v; want a shortage of %s bytes", state, state.Problem, want)
+			}
+
+			// apt may fail to plan on a full disk; the shortage is the reason.
+			host.urisErr = errExit
+			state = run(t, service, tc.request)
+			want = strconv.FormatInt(spaceMargin-free, 10)
+			if state.Problem == nil || state.Problem.Code != ProblemDiskSpace || state.Problem.Detail != want {
+				t.Fatalf("with apt failing, problem = %+v; want the known shortage of %s bytes", state.Problem, want)
+			}
+		})
+	}
+}

@@ -165,6 +165,21 @@ func (s *Service) refreshSpacePreviewIfChanged(ctx context.Context, state *State
 	}
 }
 
+// roomFor plans what fetching and unpacking the packages takes and checks the
+// system disk for all of it, so that a shortage names everything missing. It
+// returns the files to fetch, or false with the reason left in the state.
+func (s *Service) roomFor(ctx context.Context, state *State, packages []string, reinstall bool, problemCode string) ([]download, bool) {
+	files, err := s.aptDownloads(ctx, packages, reinstall)
+	if err != nil {
+		// apt may have failed because the disk is full: that is the reason then.
+		if s.enoughSpace(state, 0) {
+			state.Problem = &Problem{Code: problemCode, Detail: err.Error()}
+		}
+		return nil, false
+	}
+	return files, s.aptEnoughSpace(ctx, state, packages, files, reinstall, problemCode)
+}
+
 func (s *Service) aptEnoughSpace(ctx context.Context, state *State, packages []string, files []download, reinstall bool, problemCode string) bool {
 	if s.FreeBytes == nil {
 		return true

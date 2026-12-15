@@ -142,11 +142,12 @@ func leftAlone(t *testing.T, before, after State, calls []string) {
 	}
 }
 
-// The command lines of apt's download and of its plan of one, as the fake
-// host records them, up to the packages.
+// The command lines of apt's download, of its plan of one and of an install,
+// as the fake host records them, up to the packages.
 var (
-	aptDownload = "apt-get " + strings.Join(aptInstall(nil, "--download-only"), " ")
-	aptPlan     = "apt-get " + strings.Join(aptInstall(nil, "--print-uris", "-qq"), " ")
+	aptDownload  = "apt-get " + strings.Join(aptInstall(nil, "--download-only"), " ")
+	aptPlan      = "apt-get " + strings.Join(aptInstall(nil, "--print-uris", "-qq"), " ")
+	aptReinstall = "apt-get " + strings.Join(aptInstall(nil, "--reinstall"), " ")
 )
 
 // networkPackage is what apt's plan lists for a version it has to download.
@@ -990,7 +991,8 @@ func TestDiskSpaceStopsAnInstall(t *testing.T) {
 		state.Target != "" || len(state.Records) != 0 {
 		t.Fatalf("state = %+v, want the install held for space", state)
 	}
-	if host.installed["a-nas"] != "1" || host.ran("apt-get") {
+	// apt only plans, to name the whole shortage.
+	if host.installed["a-nas"] != "1" || host.ran(aptReinstall) {
 		t.Fatalf("apt ran without room: %v", host.calls)
 	}
 }

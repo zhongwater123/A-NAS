@@ -577,16 +577,9 @@ func (s *Service) download(ctx context.Context, state *State) error {
 	if state.Phase != PhaseAvailable || state.Candidate == "" {
 		return nil
 	}
-	if !s.enoughSpace(state, 0) {
-		return nil
-	}
 	packages := s.releaseArguments(ctx, state.Candidate)
-	files, err := s.downloads(ctx, packages)
-	if err != nil {
-		state.Problem = &Problem{Code: ProblemDownload, Detail: err.Error()}
-		return nil
-	}
-	if !s.aptEnoughSpace(ctx, state, packages, files, false, ProblemDownload) {
+	files, ok := s.roomFor(ctx, state, packages, false, ProblemDownload)
+	if !ok {
 		return nil
 	}
 	state.Phase, state.StartedAt = PhaseDownloading, s.now()
@@ -684,19 +677,9 @@ func (s *Service) install(ctx context.Context, state *State, by string) error {
 	if state.Phase != PhaseReady || state.Candidate == "" {
 		return nil
 	}
-	if !s.enoughSpace(state, 0) {
-		return nil
-	}
 	packages := s.releaseArguments(ctx, state.Candidate)
-	if s.FreeBytes != nil {
-		files, err := s.aptDownloads(ctx, packages, true)
-		if err != nil {
-			state.Problem = &Problem{Code: ProblemInstall, Detail: err.Error()}
-			return nil
-		}
-		if !s.aptEnoughSpace(ctx, state, packages, files, true, ProblemInstall) {
-			return nil
-		}
+	if _, ok := s.roomFor(ctx, state, packages, true, ProblemInstall); !ok {
+		return nil
 	}
 	state.Phase, state.Target, state.From, state.By = PhaseInstalling, state.Candidate, state.Current, by
 	state.StartedAt, state.Problem, state.BackupName = s.now(), nil, ""
