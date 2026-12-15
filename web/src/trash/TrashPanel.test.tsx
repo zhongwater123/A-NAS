@@ -5,6 +5,7 @@ import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Space, TrashItem } from "../api.generated";
+import { deferred } from "../test/deferred";
 import { filesHandlers, folder } from "../test/handlers/files";
 import { type Restore, restoredAs, trashHandlers, trashItem } from "../test/handlers/trash";
 import { other, reader, version, workspaceHandlers, workspacePage, workspaceStore } from "../test/handlers/workspace";
@@ -105,12 +106,6 @@ function Bin(props: Partial<ComponentProps<typeof TrashPanel>>) {
 const rows = () => screen.getAllByRole("listitem");
 const row = (name: string) => rows().find((element) => element.querySelector("strong")?.textContent === name)!;
 const names = () => rows().map((element) => element.querySelector("strong")?.textContent);
-
-function deferred() {
-  let resolve = () => {};
-  const promise = new Promise<void>((done) => (resolve = done));
-  return { promise, resolve };
-}
 
 // serveReads counts the reads of the files in the bin and answers them with
 // what items says when each is asked for; the second waits for release.

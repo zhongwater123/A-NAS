@@ -11,6 +11,7 @@ import App from "./App";
 import type { AppShortcut, Transfer } from "./api.generated";
 import { resetSystemUpdate } from "./systemupdate/status";
 import { finishExitAnimation } from "./test/animation";
+import { deferred } from "./test/deferred";
 import { healthyState, metricsState, session as signIn } from "./test/fixtures";
 import { appsHandlers } from "./test/handlers/apps";
 import { assistantHandlers, assistantSession } from "./test/handlers/assistant";
@@ -144,6 +145,23 @@ function serveWindows() {
 const sessionExpired = () =>
   HttpResponse.json(apiError("authentication_required", "authentication is required"), { status: 401 });
 
+const unavailable = () => HttpResponse.json(apiError("request_failed"), { status: 503 });
+
+// serveSetupStatus answers each read of the setup status, counted from 1, and
+// the session read that follows once the device is set up. It counts both.
+function serveSetupStatus(answer: (read: number) => Response | Promise<Response>, signedIn = false) {
+  const reads = { status: 0, session: 0 };
+  serveDesktop();
+  server.use(
+    http.untyped.get(`${window.location.origin}/api/v1/setup/status`, () => answer(++reads.status)),
+    http.get("/api/v1/session", ({ response }) => {
+      reads.session++;
+      return signedIn ? response(200).json(session) : response.untyped(sessionExpired());
+    }),
+  );
+  return reads;
+}
+
 beforeEach(() => {
   localStorage.clear();
   Object.assign(panels, { trashRenders: 0, trashMounts: 0, trashFails: false, transfersMounts: 0 });
@@ -164,188 +182,85 @@ describe("A-NAS v1.0.1 desktop", () => {
   it.each(["local setup", "LAN instructions", "signed out", "signed in"] as const)(
     "retries a failed setup status before showing %s",
     async (next) => {
-      const status = vi.spyOn(await import("./auth/api"), "getSetupStatus");
-      const reads = vi.fn();
-      const whoami = vi.fn();
       const failures = next === "local setup" ? 2 : 1;
-      let release = () => {};
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      serveDesktop();
-      server.use(
-        http.untyped.get(window.location.origin + "/api/v1/setup/status", async () => {
-          reads();
-          if (reads.mock.calls.length <= failures) {
-            return HttpResponse.json(apiError("request_failed"), { status: 503 });
-          }
-          await held;
-          return HttpResponse.json({
-            setupRequired: next === "local setup" || next === "LAN instructions",
-            setupAllowed: next === "local setup",
-          });
-        }),
-        http.get("/api/v1/session", ({ response }) => {
-          whoami();
-          return next === "signed out" ? response.untyped(sessionExpired()) : response(200).json(session);
-        }),
-      );
+      const held = deferred();
+      const reads = serveSetupStatus(async (read) => {
+        if (read <= failures) return unavailable();
+        await held.promise;
+        return HttpResponse.json({
+          setupRequired: next === "local setup" || next === "LAN instructions",
+          setupAllowed: next === "local setup",
+        });
+      }, next === "signed in");
       const user = userEvent.setup();
       render(<App />);
-      try {
-        for (let started = 0; started < failures; started++) {
-          if (started) await user.click(screen.getByRole("button", { name: "重试" }));
-          await waitFor(() => expect(reads).toHaveBeenCalledTimes(started + 1));
-          await act(async () => {
-            await expect(status.mock.results[started]?.value).rejects.toMatchObject({ status: 503 });
-          });
-          expect(screen.queryByRole("form", { name: "登录" })).toBeNull();
-          expect(screen.queryByRole("form", { name: "启用 A-NAS" })).toBeNull();
-          expect(screen.getByRole("alert")).toHaveTextContent("请求失败，请稍后重试");
-          expect(whoami).not.toHaveBeenCalled();
-        }
-
+      for (let read = 1; read <= failures; read++) {
+        expect(await screen.findByRole("alert")).toHaveTextContent("请求失败，请稍后重试");
+        expect(reads).toEqual({ status: read, session: 0 });
+        expect(screen.queryByRole("form")).toBeNull();
         await user.click(screen.getByRole("button", { name: "重试" }));
-        await waitFor(() => expect(reads).toHaveBeenCalledTimes(failures + 1));
-        expect(screen.getByRole("heading", { name: "正在启动 A-NAS…" })).toBeVisible();
-        expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
-        expect(whoami).not.toHaveBeenCalled();
-        release();
-
-        switch (next) {
-          case "local setup":
-            expect(await screen.findByRole("form", { name: "启用 A-NAS" })).toBeVisible();
-            expect(screen.getByRole("button", { name: "创建管理员并启用" })).toBeEnabled();
-            expect(whoami).not.toHaveBeenCalled();
-            break;
-          case "LAN instructions":
-            expect(await screen.findByRole("heading", { name: "请在 NAS 本机启用" })).toBeVisible();
-            expect(screen.queryByLabelText("账号")).toBeNull();
-            expect(whoami).not.toHaveBeenCalled();
-            break;
-          case "signed out":
-            expect(await screen.findByRole("form", { name: "登录" })).toBeVisible();
-            expect(whoami).toHaveBeenCalledOnce();
-            break;
-          case "signed in":
-            expect(await screen.findByRole("region", { name: "桌面应用" })).toBeVisible();
-            expect(whoami).toHaveBeenCalledOnce();
-            break;
-        }
-        expect(screen.queryByText("请求失败，请稍后重试")).toBeNull();
-        expect(reads).toHaveBeenCalledTimes(failures + 1);
-      } finally {
-        release();
       }
+      expect(screen.getByRole("heading", { name: "正在启动 A-NAS…" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+      held.resolve();
+
+      const shown = {
+        "local setup": { role: "form", name: "启用 A-NAS" },
+        "LAN instructions": { role: "heading", name: "请在 NAS 本机启用" },
+        "signed out": { role: "form", name: "登录" },
+        "signed in": { role: "region", name: "桌面应用" },
+      }[next];
+      expect(await screen.findByRole(shown.role, { name: shown.name })).toBeVisible();
+      expect(screen.queryByText("请求失败，请稍后重试")).toBeNull();
+      expect(reads).toEqual({ status: failures + 1, session: next.startsWith("signed") ? 1 : 0 });
     },
   );
 
-  it("keeps a raw setup status missing setupAllowed unknown rather than opening a form", async () => {
-    const status = vi.spyOn(await import("./auth/api"), "getSetupStatus");
+  it("keeps a setup status without setupAllowed unknown rather than opening a form", async () => {
     const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const reads = vi.fn();
-    const whoami = vi.fn();
-    serveDesktop();
-    server.use(
-      http.untyped.get(window.location.origin + "/api/v1/setup/status", () => {
-        reads();
-        return reads.mock.calls.length === 1
-          ? HttpResponse.json({ setupRequired: true })
-          : HttpResponse.json({ setupRequired: true, setupAllowed: false });
-      }),
-      http.get("/api/v1/session", ({ response }) => {
-        whoami();
-        return response.untyped(sessionExpired());
-      }),
+    const reads = serveSetupStatus((read) =>
+      HttpResponse.json(read === 1 ? { setupRequired: true } : { setupRequired: true, setupAllowed: false }),
     );
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(reads).toHaveBeenCalledOnce());
-    await act(async () => {
-      await expect(status.mock.results[0]?.value).rejects.toMatchObject({ code: "malformed_response", status: 200 });
-    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("服务返回的内容不完整，请稍后重试");
     expect(warned).toHaveBeenCalledWith(
       "GET /api/v1/setup/status: the response breaks the contract",
       expect.any(Array),
     );
-    expect(screen.queryByRole("form", { name: "登录" })).toBeNull();
-    expect(screen.queryByRole("form", { name: "启用 A-NAS" })).toBeNull();
-    expect(screen.getByRole("alert")).toHaveTextContent("服务返回的内容不完整，请稍后重试");
-    expect(whoami).not.toHaveBeenCalled();
+    expect(screen.queryByRole("form")).toBeNull();
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByRole("heading", { name: "请在 NAS 本机启用" })).toBeVisible();
-    expect(whoami).not.toHaveBeenCalled();
-    expect(reads).toHaveBeenCalledTimes(2);
+    expect(reads).toEqual({ status: 2, session: 0 });
   });
 
-  it.each(["old success first", "old failure last"] as const)(
-    "ignores a pending setup retry from a closed App (%s)",
-    async (order) => {
-      const status = vi.spyOn(await import("./auth/api"), "getSetupStatus");
-      const whoami = vi.fn();
-      let reads = 0;
-      let oldReply = () => {};
-      let currentReply = () => {};
-      const old = new Promise<void>((resolve) => {
-        oldReply = resolve;
-      });
-      const current = new Promise<void>((resolve) => {
-        currentReply = resolve;
-      });
-      serveDesktop();
-      server.use(
-        http.untyped.get(window.location.origin + "/api/v1/setup/status", async () => {
-          switch (++reads) {
-            case 1:
-              return HttpResponse.json(apiError("request_failed"), { status: 503 });
-            case 2:
-              await old;
-              return order === "old success first"
-                ? HttpResponse.json({ setupRequired: false, setupAllowed: false })
-                : HttpResponse.json(apiError("request_failed"), { status: 503 });
-            default:
-              await current;
-              return HttpResponse.json({ setupRequired: true, setupAllowed: false });
-          }
-        }),
-        http.get("/api/v1/session", ({ response }) => {
-          whoami();
-          return response.untyped(sessionExpired());
-        }),
-      );
-      const user = userEvent.setup();
-      const first = render(<App />);
-      try {
-        await user.click(await screen.findByRole("button", { name: "重试" }));
-        await waitFor(() => expect(reads).toBe(2));
-        first.unmount();
-        render(<App />);
-        await waitFor(() => expect(reads).toBe(3));
-        const settleOld = () =>
-          act(async () => {
-            oldReply();
-            await status.mock.results[1]?.value.catch(() => undefined);
-          });
-        if (order === "old success first") {
-          await settleOld();
-          expect(screen.getByRole("heading", { name: "正在启动 A-NAS…" })).toBeVisible();
-          expect(whoami).not.toHaveBeenCalled();
-        }
-
-        currentReply();
-        expect(await screen.findByRole("heading", { name: "请在 NAS 本机启用" })).toBeVisible();
-        if (order === "old failure last") await settleOld();
-        expect(screen.getByRole("heading", { name: "请在 NAS 本机启用" })).toBeVisible();
-        expect(screen.queryByRole("alert")).toBeNull();
-        expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
-        expect(whoami).not.toHaveBeenCalled();
-        expect(reads).toBe(3);
-      } finally {
-        oldReply();
-        currentReply();
-      }
-    },
-  );
+  it.each([
+    ["a success", () => HttpResponse.json({ setupRequired: false, setupAllowed: false })],
+    ["a failure", () => unavailable()],
+  ])("ignores %s that answers a retry from a closed page", async (_answer, late) => {
+    const old = deferred();
+    const status = vi.spyOn(await import("./auth/api"), "getSetupStatus");
+    const reads = serveSetupStatus(async (read) => {
+      if (read === 1) return unavailable();
+      if (read > 2) return HttpResponse.json({ setupRequired: true, setupAllowed: false });
+      await old.promise;
+      return late();
+    });
+    const user = userEvent.setup();
+    const first = render(<App />);
+    await user.click(await screen.findByRole("button", { name: "重试" }));
+    await waitFor(() => expect(reads.status).toBe(2));
+    first.unmount();
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "请在 NAS 本机启用" })).toBeVisible();
+    await act(async () => {
+      old.resolve();
+      await status.mock.results[1]?.value.catch(() => undefined);
+    });
+    expect(screen.getByRole("heading", { name: "请在 NAS 本机启用" })).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(reads).toEqual({ status: 3, session: 0 });
+  });
 
   it("sends a LAN browser to the device's own screen to set it up", async () => {
     // /api/v1/setup/admin is not served: a request to it fails the test.

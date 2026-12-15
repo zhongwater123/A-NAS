@@ -36,7 +36,7 @@ export default function App() {
       })
       .catch((caught) => {
         if (active) {
-          setError(errorText(caught) || "无法连接 A-NAS 产品服务");
+          setError(errorText(caught));
           setMode("setup-unavailable");
         }
       });
