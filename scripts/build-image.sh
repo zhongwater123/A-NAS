@@ -58,14 +58,26 @@ if [[ "${1:-}" != --inside ]]; then
   [[ "$sequence" =~ ^[1-9][0-9]*$ ]] || { echo "SEQUENCE is a number, not $sequence" >&2; exit 2; }
   mkdir -p "$4/$arch"
   updates=$(cd "$4/$arch" && pwd)
+  # Keep one writer through staging, signing and EXIT cleanup.
+  exec 8<"$updates"
+  flock -n 8 || { echo "update directory already in use: $updates" >&2; exit 2; }
   gnupg=$(cd "$5" && pwd)
-  last=$(cat "$updates/index/sequence" 2>/dev/null || echo 0)
-  ((sequence > last)) || { echo "$updates published image $last already: SEQUENCE $sequence must be above it" >&2; exit 2; }
+  # shellcheck source=lib/image-updates.sh
+  . "$repo_root/scripts/lib/image-updates.sh"
+  last=$(published_sequence "$updates")
+  above "$sequence" "$last" || { echo "$updates published image $last already: SEQUENCE $sequence must be above it" >&2; exit 2; }
+  for remnant in "$updates"/product/.retire.*; do
+    [[ -e "$remnant" || -L "$remnant" ]] || continue
+    echo "unfinished product retention stage $remnant; verify the published sequence and restore or remove it before continuing" >&2
+    exit 2
+  done
   work=${WORK:-$repo_root/build/image-work}
   # shellcheck source=lib/content.sh
   . "$repo_root/scripts/lib/content.sh"
   # shellcheck source=lib/signing.sh
   . "$repo_root/scripts/lib/signing.sh"
+  # shellcheck source=lib/stage.sh
+  . "$repo_root/scripts/lib/stage.sh"
   # shellcheck source=image-builder.sh
   . "$repo_root/scripts/image-builder.sh"
 
@@ -95,15 +107,25 @@ if [[ "${1:-}" != --inside ]]; then
   # fields: a file name drops the epoch, and upstream's need not follow
   # Debian's pattern.
   deb() {
-    local file found=()
+    local file fields found=()
+    find "$repository/pool" -name "${1}_*.deb" -print0 >"$inputs/candidates" || return
     while IFS= read -r -d '' file; do
-      [[ "$(dpkg-deb --field "$file" Package Version | paste -sd ' ' -)" == "Package: $1 Version: $2" ]] && found+=("$file")
-    done < <(find "$repository/pool" -name "${1}_*.deb" -print0)
+      fields=$(dpkg-deb --field "$file" Package Version | paste -sd ' ' -) || return
+      [[ "$fields" == "Package: $1 Version: $2" ]] && found+=("$file")
+    done <"$inputs/candidates"
     ((${#found[@]} == 1)) || { echo "the repository has ${#found[@]} files of $1 $2" >&2; return 1; }
     echo "${found[0]}"
   }
   inputs=$(mktemp -d)
-  trap 'rm -rf -- "$inputs"' EXIT
+  disk_stage='' index_stage='' product_stage=''
+  # shellcheck disable=SC2329 # invoked by the EXIT trap
+  cleanup() {
+    local status=$?
+    settle_products "$updates" "$last" "$sequence"
+    rm -rf -- "$inputs" "$disk_stage" "$index_stage" || true
+    return "$status"
+  }
+  trap cleanup EXIT
   mkdir -p "$inputs/base" "$inputs/product" "$inputs/content"
   # The base image: what the release needs from Debian and upstream.
   for package in a-nas-host a-nas-console a-nas-archive-keyring a-nas-docker-policy; do
@@ -115,15 +137,29 @@ if [[ "${1:-}" != --inside ]]; then
   done <<<"$upstream_packages"
   cp "$(deb a-nas "$version")" "$inputs/product/a-nas.deb"
   # The content, by role; the release's checkout names what it pins.
+  role_names=()
   while read -r role packages; do
+    role_names+=("$role")
     mkdir -p "$inputs/content/$role"
     for package in $packages; do cp "$(deb "$package" 1)" "$inputs/content/$role/"; done
   done <<<"$roles"
   if [[ -n "${ANAS_IMAGE_EXTRA:-}" ]]; then cp -r "$ANAS_IMAGE_EXTRA" "$inputs/extra"; fi
 
+  # Keep the previous installer while the builder compresses this one and
+  # the host checks the update files. Stage on install/'s own file system.
+  mkdir -p "$updates/install"
+  disk_stage=$(stage_dir "$updates/install" disk)
   image_builder_start "$work"
+  # What failed attempts left goes before the build: the products, and the
+  # excess base and content images that no published release names.
+  discard_unpublished_products "$updates" "$last"
+  declare -A retained=()
+  may_prune_images=true
+  if retain_images "$updates"; then prune_images "$updates" "$last" early "${role_names[@]}"; else may_prune_images=false; fi
   image_builder_run -v "$repo_root:/src:ro" -v "$inputs:/inputs:ro" -v "$updates:/updates" -- \
-    bash /src/scripts/build-image.sh --inside "$version" "$sequence" "$(id -u):$(id -g)"
+    bash /src/scripts/build-image.sh --inside "$version" "$sequence" "$(id -u):$(id -g)" "${disk_stage##*/}" "$last"
+  disk=a-nas_$sequence.raw.zst
+  [[ -f "$disk_stage/$disk" && -s "$disk_stage/$disk" ]] || { echo "missing or empty installer: $disk" >&2; exit 1; }
 
   # The release file: which base, product and content this release is, each
   # file with its size and SHA-256. The device's update service checks it
@@ -139,10 +175,14 @@ if [[ "${1:-}" != --inside ]]; then
   done <"$updates/index/content"
   listed='{}'
   for name in "${files[@]}"; do
-    listed=$(jq -c --arg name "$name" --argjson size "$(stat -c %s "$updates/$name")" \
-      --arg sum "$(sha256sum "$updates/$name" | cut -d ' ' -f 1)" '. + {($name): {size: $size, sha256: $sum}}' <<<"$listed")
+    # jq's status alone would hide an error reading the file.
+    size=$(stat -c %s "$updates/$name")
+    sum=$(sha256sum "$updates/$name" | cut -d ' ' -f 1)
+    listed=$(jq -c --arg name "$name" --argjson size "$size" --arg sum "$sum" \
+      '. + {($name): {size: $size, sha256: $sum}}' <<<"$listed")
   done
-  jq -n --arg sequence "$sequence" --arg version "$version" --arg arch "$arch" --arg host "$(cat "$updates/index/host")" \
+  host=$(cat "$updates/index/host")
+  jq -n --arg sequence "$sequence" --arg version "$version" --arg arch "$arch" --arg host "$host" \
     --arg base "$base" --argjson content "$content" --argjson files "$listed" \
     '{sequence: $sequence, version: $version, architecture: $arch, hostId: $host, base: $base, content: $content, files: $files}' \
     >"$updates/product/a-nas-release_$sequence.json"
@@ -150,6 +190,15 @@ if [[ "${1:-}" != --inside ]]; then
     kept=${file##*/a-nas-release_}
     [[ -f "$updates/product/a-nas-product_${kept%.json}.raw" ]] || rm -f -- "$file"
   done
+
+  # retained still has what the last publication names, even if one of those
+  # products leaves the signed index on this attempt.
+  if "$may_prune_images" && retain_images "$updates"; then
+    prune_images "$updates" "$last" signed "${role_names[@]}"
+  else
+    echo "retained release inventory unreadable; keeping base and content images" >&2
+  fi
+  retire_products "$updates" "$last" "$sequence"
 
   # Every directory systemd-sysupdate reads gets a signed SHA256SUMS, in one
   # container, so that the passphrase is given once.
@@ -163,15 +212,32 @@ if [[ "${1:-}" != --inside ]]; then
   else
     bash "$repo_root/scripts/apt-repository.sh" sums "$gnupg" "${dirs[@]}"
   fi
-  echo "$sequence" >"$updates/index/sequence"
-  echo "image $sequence ($version): $(cat "$updates/index/summary")"
+
+  # The update signatures do not cover install/. Publish the complete disk
+  # before advancing the sequence; prune earlier disks only after both moves.
+  description=$(cat "$updates/index/summary")
+  index_stage=$(stage_dir "$updates/index" publish)
+  echo "$sequence" >"$index_stage/sequence"
+  mv -fT -- "$disk_stage/$disk" "$updates/install/$disk"
+  mv -fT -- "$index_stage/sequence" "$updates/index/sequence"
+  for old in "$updates"/install/a-nas_*.raw.zst; do
+    [[ ${old##*/} =~ ^a-nas_([1-9][0-9]*)\.raw\.zst$ ]] || continue
+    above "$sequence" "${BASH_REMATCH[1]}" || continue
+    rm -f -- "$old" || echo "image $sequence published; could not remove old installer $old" >&2
+  done
+  echo "image $sequence ($version): $description"
   exit 0
 fi
 
 # ---- inside the builder ----------------------------------------------------
-version=$2 sequence=$3 owner=$4
-W=/work
-U=/updates
+version=$2 sequence=$3 owner=$4 disk_stage=$5 published=$6
+# Where the builder container has the work disk, UPDATES, the inputs and this
+# checkout. For tests only: without a container, ANAS_IMAGE_BUILDER_ROOT is the
+# directory that has them instead of /.
+root=${ANAS_IMAGE_BUILDER_ROOT:-}
+W=$root/work U=$root/updates I=$root/inputs S=$root/src
+# shellcheck source=lib/image-updates.sh
+. "$S/scripts/lib/image-updates.sh"
 # The update files belong to the user who builds them, who signs and copies
 # them next.
 trap 'chown -R "$owner" "$U"' EXIT
@@ -215,7 +281,7 @@ package_contents() {
 # executable.
 config=$W/config
 rm -rf -- "$config"
-cp -r /src/deploy/image "$config"
+cp -r "$S/deploy/image" "$config"
 find "$config" -type d -exec chmod 0755 {} +
 find "$config" -type f -exec chmod 0644 {} +
 chmod 0755 "$config/mkosi.postinst" "$config/mkosi.finalize" "$config"/mkosi.extra/usr/lib/a-nas-image/*
@@ -227,7 +293,7 @@ chmod 0755 "$config/mkosi.postinst" "$config/mkosi.finalize" "$config"/mkosi.ext
 # ANAS_IMAGE_EXTRA does not count.
 host_id=$(
   {
-    for package in /inputs/base/a-nas-*.deb; do
+    for package in "$I"/base/a-nas-*.deb; do
       echo "$(dpkg-deb -f "$package" Package): $(dpkg-deb -f "$package" Depends | sed -E 's/ \([^)]*\)//g')"
       package_contents "$package"
     done
@@ -241,7 +307,7 @@ echo "$host_id" >"$U/index/host"
 # is an extension of its own name, so that a device merges the one before
 # beside it.
 declare -A content_version=() content_packages=()
-for role_dir in /inputs/content/*/; do
+for role_dir in "$I"/content/*/; do
   role=$(basename "$role_dir")
   name=a-nas-content-$role
   packages=$(cd "$role_dir" && find . -name '*.deb' -printf '%P\n' | LC_ALL=C sort | paste -sd ' ' -)
@@ -249,20 +315,18 @@ for role_dir in /inputs/content/*/; do
   previous=$(awk -v r="$role" '$1 == r { $1 = ""; print substr($0, 2) }' "$U/index/content")
   had=${previous%% *}
   dir=$U/content-$role
-  if [[ -n "$had" && "${previous#* }" == "$packages" && -f "$dir/${name}_$had.raw" ]]; then
+  if [[ "${previous#* }" == "$packages" ]] && reusable "$published" "$had" "$dir/${name}_$had.raw"; then
     content_version[$role]=$had
     continue
   fi
   tree=$W/content/$role
   rm -rf -- "$tree"
   mkdir -p "$tree" "$dir"
-  for package in $packages; do dpkg-deb -x "/inputs/content/$role/$package" "$tree"; done
+  for package in $packages; do dpkg-deb -x "$I/content/$role/$package" "$tree"; done
   extension "${name}_$sequence" "$tree" "$dir/${name}_$sequence.raw" ID=_any "ARCHITECTURE=$arch"
   rm -rf -- "$tree"
   content_version[$role]=$sequence
   summary+=("content $role $sequence")
-  # Two versions stay: the one before, for a device that goes back.
-  find "$dir" -maxdepth 1 -name "${name}_*.raw" | sort -V | head -n -2 | xargs -r rm -f --
 done
 for role in "${!content_version[@]}"; do
   echo "$role ${content_version[$role]} ${content_packages[$role]}"
@@ -274,12 +338,11 @@ mv "$U/index/content.new" "$U/index/content"
 tree=$W/product
 rm -rf -- "$tree"
 mkdir -p "$tree"
-dpkg-deb -x /inputs/product/a-nas.deb "$tree"
+dpkg-deb -x "$I/product/a-nas.deb" "$tree"
 extension a-nas-product "$tree" "$U/product/a-nas-product_$sequence.raw" ID=debian VERSION_ID=13 \
   "ARCHITECTURE=$arch" "A_NAS_VERSION=$version" "A_NAS_SEQUENCE=$sequence" "A_NAS_HOST_ID=$host_id"
 rm -rf -- "$tree"
 summary+=("product $sequence")
-find "$U/product" -maxdepth 1 -name 'a-nas-product_*.raw' | sort -V | head -n -5 | xargs -r rm -f --
 
 # What a new device starts with: this release's product and content, where
 # systemd-sysext and the update service expect them, and the product linked
@@ -296,11 +359,11 @@ done
 
 # The base image.
 extra=()
-if [[ -d /inputs/extra ]]; then extra=(--extra-tree=/inputs/extra); fi
+if [[ -d "$I/extra" ]]; then extra=("--extra-tree=$I/extra"); fi
 out=$W/out
 rm -rf -- "$out"
 mkdir -p "$out" "$W/cache" "$W/pkgcache"
-if ! mkosi --directory="$config" --image-version="$sequence" --package-directory=/inputs/base \
+if ! mkosi --directory="$config" --image-version="$sequence" --package-directory="$I/base" \
   --environment="A_NAS_HOST_ID=$host_id" --extra-tree="$first" "${extra[@]}" --output-directory="$out" \
   --cache-directory="$W/cache" --package-cache-directory="$W/pkgcache" --workspace-directory=/var/tmp \
   --manifest-format=json -f build >"$W/mkosi.log" 2>&1; then
@@ -314,11 +377,12 @@ fingerprint=$(
   {
     echo "host $host_id"
     jq -r '.packages[] | select(.name | startswith("a-nas") | not) | "\(.name) \(.version)"' "$out/a-nas_$sequence.manifest"
-    if [[ -d /inputs/extra ]]; then cd /inputs/extra && find . -type f | LC_ALL=C sort | xargs sha256sum; fi
+    if [[ -d "$I/extra" ]]; then cd "$I/extra" && find . -type f | LC_ALL=C sort | xargs sha256sum; fi
   } | sha256sum | cut -d ' ' -f 1
 )
 read -r base had <"$U/index/base" || true
-if [[ "${had:-}" == "$fingerprint" && -f "$U/os/a-nas_$base.efi" ]]; then
+if [[ "${had:-}" == "$fingerprint" ]] &&
+  reusable "$published" "$base" "$U/os/a-nas_$base.efi" "$U/os/a-nas_$base.usr.raw.xz"; then
   summary+=("base $base, unchanged")
 else
   mkdir -p "$U/os"
@@ -326,12 +390,7 @@ else
   cp "$out/a-nas_$sequence.efi" "$U/os/"
   echo "$sequence $fingerprint" >"$U/index/base"
   summary+=("base $sequence")
-  # Three bases stay: a device keeps two, and goes back only to its own.
-  for kind in usr.raw.xz efi; do
-    find "$U/os" -maxdepth 1 -name "a-nas_*.$kind" | sort -V | head -n -3 | xargs -r rm -f --
-  done
 fi
-rm -f -- "$U"/install/a-nas_*.raw.zst
-zstd -q -T0 -3 "$out/a-nas_$sequence.raw" -o "$U/install/a-nas_$sequence.raw.zst"
+zstd -q -T0 -3 "$out/a-nas_$sequence.raw" -o "$U/install/$disk_stage/a-nas_$sequence.raw.zst"
 rm -rf -- "$out" "$first"
 printf '%s; ' "${summary[@]}" | sed 's/; $/\n/' >"$U/index/summary"
