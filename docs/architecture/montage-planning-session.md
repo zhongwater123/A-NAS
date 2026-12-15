@@ -22,6 +22,7 @@
 
 - 由 `scripts/lib/assistant-units.sh` 从 `anas-assistant@.service` 生成，与定时任务、整理单元同法：同样的挂载（同它们一样不绑定伙伴的套接字，没有窗口）、同一个 Hermes 主目录（记忆、技能、对话记录共用）、同一个私有网络与模型桥（`JoinsNamespaceOf=anas-assistant-net@%i.service`），端口换成 9120（`ANAS_ASSISTANT_CHANNEL=plan`，`assistant-start.sh`）。生成时核对每处替换都生效，模板变了在打包时失败。
 - **工具在进程级固定**：`HERMES_TUI_TOOLSETS=montage,memory,skills`。`hermes serve` 不能按单次对话收窄工具，工具组整个进程一致，所以只能用一个单独的进程。实测模型只拿到 `memory`、`skill_manage`、`skill_view`、`skills_list` 与剪辑的 4 个工具。
+- **简报不能太长**：Hermes 把超过 50,000 个字符的 MCP 工具结果存成文件，只给模型看开头 1,500 个字符（固定版本的 `tools/budget_config.py`、`tools/tool_result_storage.py`），规划进程没有读文件的工具；模型的上下文按 128,000 token 配置（`managed-config.yaml`）。目录更长时，计算 Worker 交得出简报，规划仍做不成。
 - **自己的托管策略**：`managed-plan/` = 普通托管策略加上剪辑的 MCP 服务器（`montage-mcp.yaml`），把 `skills.creation_nudge_interval` 设为 1，每次规划结束都复盘。Host Agent 按它写 `members/<账号>/config-plan.yaml`，单元绑定成 Hermes 的 `config.yaml`。原来的 `managed-cron/` 与 `config-cron.yaml` 只为规划而有，一并去掉，定时任务单元回到普通策略。
 - **只有它绑定剪辑套接字**（`/run/a-nas-montage-assistant/assistant.sock` → 沙箱内 `/run/anas-assistant-montage/montage.sock`）；成员平时的 VNAS、定时任务与整理单元都不绑定。
 - **自己的入口**：`anas-assistant-planapi@.socket`（`/run/a-nas-assistant-plan/<账号>.sock`，root 0600）与 `anas-assistant-planapi@.service`（`systemd-socket-proxyd --exit-idle-time=45s 127.0.0.1:9120`），由 `anas-assistant-api@` 的两个单元生成。连接来了才起进程，没有连接 45 秒后退出（`StopWhenUnneeded=yes`）。Host Agent 与 `anas-assistant-api@.socket` 一样为每个有 VNAS 的成员启用这个套接字；账号停用时连同 `anas-assistant-plan@` 一起屏蔽，删掉密钥时停下。
@@ -74,7 +75,7 @@ root 的长驻服务（`ai/assistant/montage-planner.py`），取代唤醒服务
 
 - **规划链路的系统测试**（带真实运行环境时，`ai/assistant-spike/system-test.sh`）：真实的 Hermes、规划进程与入口、剪辑服务、规划发起方；脚本化模型（`fake_model.py` 的规划模式：读 brief，交 Schema 允许的最小答案）扮演 VNAS 调四个剪辑工具、交两个方案；检查答案收下、任务越过规划步骤、对话带标题留在历史里、复盘写出技能、模型只拿到规定的工具；第一次模型调用长于 2 分钟。规划之前的步骤要系统测试没装的模型（相册的视频分析、allin1 的配乐分析），所以测试在剪辑服务停着时给任务写进一份 4 张卡片的目录、给歌写进分析（`montage-plan-seed.py`），之后的键与 brief 都由任务自己算，brief 的数据与 Schema 由计算 Worker 的替身写；产品没有为测试开任何入口。用真实内容（`ANAS_SYSTEM_TEST_AI=real`）时这一节跳过：真实的计算 Worker 不认这些卡片。
 - **契约测试**：Go 与 Python 共用的样例（领取、简报、答案、填槽请求、选段）。还没有做。
-- 单元测试：规划发起方（`ai/tests/test_montage_planner.py`，假的剪辑套接字、登录与 JSON-RPC）、剪辑服务的 root 对端与账号头（`internal/montageservice/assistant_test.go`）、重试与等待说明（`internal/montage/planning_test.go`），规划发起方认得剪辑中心生成的编号（`internal/montage/planner_ids_test.go`）。
+- 单元测试：规划发起方（`ai/tests/test_montage_planner.py`，假的剪辑套接字、登录与 JSON-RPC）、剪辑服务的 root 对端与账号头（`internal/montageservice/assistant_test.go`）、重试与等待说明（`internal/montage/planning_test.go`），规划发起方认得剪辑中心生成的编号（`internal/montage/planner_ids_test.go`）与“没有要规划的任务”的错误码（`internal/montageservice/assistant_test.go`）。
 
 ## 关联
 
