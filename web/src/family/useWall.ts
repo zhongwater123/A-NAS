@@ -77,7 +77,7 @@ export function useWall(userId: string, babyId: string, onWriteError: (error: un
       const current = queries.getQueryState<WallData>(queryKey);
       if (!current || current.data?.pages.some((page) => page.kind === "denied")) return;
       if (current.fetchStatus === "fetching") {
-        resume = current.data?.pages[0]?.kind === "history" ? "older" : "first";
+        resume = current.fetchMeta?.fetchMore ? "older" : "first";
         await queries.cancelQueries({ queryKey, exact: true });
         continue;
       }
