@@ -54,12 +54,12 @@ const VALIDATED = [
   "deleteFeedbackComment",
   "getTerminalStatus",
   "listApps",
-  "installApp",
   "getAppInstallPlan",
   "getContainerSnapshot",
   "listFamilyHints",
   "listTodoReminders",
   "listMontageNotices",
+  "installApp",
 ];
 
 const [bundlePath, outPath] = process.argv.slice(2);
