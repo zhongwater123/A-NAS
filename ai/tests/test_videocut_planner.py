@@ -736,13 +736,13 @@ class TemplateTests(unittest.TestCase):
         named = {name for names in planner.MESSAGES.values() for name in names}
         for fragment in PROMPTS.glob("plan-*.md"):
             named |= set(re.findall(r"\$([a-z_]+)", fragment.read_text(encoding="utf-8")))
-        for name in ("plan-defaults", *("plan-" + mode["mode"].replace("_", "-") for mode in self.modes)):
+        modes = {"plan-defaults", *("plan-" + mode["mode"].replace("_", "-") for mode in self.modes)}
+        for name in sorted(modes):
             with self.subTest(file=name):
                 self.assertLessEqual(set(planner.parts(name)), named)
         # Nor is a fragment no message has.
         files = {fragment.stem for fragment in PROMPTS.glob("plan-*.md")}
-        self.assertEqual(files - {"plan-defaults", *("plan-" + mode["mode"].replace("_", "-") for mode in self.modes)},
-                         {name for name in named if name.startswith("plan-")})
+        self.assertEqual(files - modes, {name for name in named if name.startswith("plan-")})
 
     def test_one_versions_modes_say_so_and_venus_cuts_a_beat_a_shot(self):
         two, recut, venus = (self.messages[mode]["first"] + self.messages[mode]["shots"] for mode in ("two_versions", "recut", "venus"))

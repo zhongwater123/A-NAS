@@ -271,9 +271,9 @@ def check(schema: dict, answer: object, step: str) -> list[str]:
         most = MAX_DESIGN if step == "outline" and path == ("design",) else MAX_RUNES
         if len(text) > most:
             reasons.append(f"/{'/'.join(path)}：{len(text)} 字，超过 {most} 字")
-    if step == "outline" and total > MAX_TEXT:
-        reasons.append(f"文字合计 {total} 字，超过 {MAX_TEXT} 字")
     if step == "outline":
+        if total > MAX_TEXT:
+            reasons.append(f"文字合计 {total} 字，超过 {MAX_TEXT} 字")
         reasons += repeats(schema, answer)
     return reasons
 
@@ -284,20 +284,15 @@ def repeats(schema: dict, outline: dict) -> list[str]:
     with fewer cards in the catalog than parts a card may be used again."""
     reasons, queries, cards = [], {}, {}
     catalog = schema.get("$defs", {}).get("cardId", {}).get("enum", [])
-    short = 0 < len(catalog) < len(outline.get("parts") or [])
-    for i, part in enumerate(outline.get("parts") or []):
-        for j, scene in enumerate(part.get("scenes") or [] if isinstance(part, dict) else []):
+    parts = outline.get("parts", [])
+    short = 0 < len(catalog) < len(parts)
+    for i, part in enumerate(parts):
+        for j, scene in enumerate(part.get("scenes", [])):
             at = f"/parts/{i}/scenes/{j}"
-            scene = scene if isinstance(scene, dict) else {}
-            if isinstance(scene.get("query"), str):
-                query = scene["query"].strip()
-                if query in queries:
-                    reasons.append(f"{at}/query：“{query}”和 {queries[query]}/query 重复，所有部分的 query 要互不重复")
-                else:
-                    queries[query] = at
-            for k, card in enumerate(scene.get("cards") or []):
-                if not isinstance(card, str):
-                    continue
+            query = scene["query"].strip()
+            if queries.setdefault(query, at) != at:
+                reasons.append(f"{at}/query：“{query}”和 {queries[query]}/query 重复，所有部分的 query 要互不重复")
+            for k, card in enumerate(scene["cards"]):
                 if cards.setdefault(card, at) != at and not short:
                     reasons.append(f"{at}/cards/{k}：卡片 {card} 已经放进 {cards[card]}，一张卡片只放进一个画面")
     return reasons

@@ -72,7 +72,8 @@ type pickedDoc struct {
 		Name    string `json:"name"`
 		Summary string `json:"summary"`
 		Scenes  []struct {
-			Query string `json:"query"`
+			Query string   `json:"query"`
+			Cards []string `json:"cards"`
 		} `json:"scenes"`
 	} `json:"parts"`
 }

@@ -46,7 +46,7 @@ func TestAnOutlinesCardsAreCheckedAgainstTheCatalogWrittenOnce(t *testing.T) {
 	schema := json.RawMessage(`{"$defs":{"cardId":{"type":"string","enum":["v1-0","v2-0"]}},"type":"object","required":["parts"],` +
 		`"properties":{"parts":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[` + part + `,` + part + `],"items":false}}}`)
 	answer := func(second string) json.RawMessage {
-		return json.RawMessage(`{"parts":[{"scenes":[{"cards":["v1-0"]}]},{"scenes":[{"cards":["v2-0",` + second + `]}]}]}`)
+		return json.RawMessage(`{"parts":[{"scenes":[{"query":"海","cards":["v1-0"]}]},{"scenes":[{"query":"山","cards":["v2-0",` + second + `]}]}]}`)
 	}
 	if reasons := checkAnswer(schema, answer(`"v2-0"`), StepOutline); len(reasons) != 0 {
 		t.Fatalf("cards of the catalog = %v", reasons)

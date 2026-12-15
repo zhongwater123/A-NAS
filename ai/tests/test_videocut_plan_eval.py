@@ -22,6 +22,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests import test_companion_mcp as companion_tests
 from tests.test_videocut_mcp import videocut_server
 
 DEPENDENCIES = all(importlib.util.find_spec(name) for name in ("numpy", "jsonschema"))
@@ -1156,10 +1157,8 @@ class PlanEvalTest(unittest.TestCase):
         message's words and answers with the least VideoCut takes: without a Hermes runtime the system test leaves
         its planning out, and a change of those words or checks would go unseen."""
         path = Path(__file__).resolve().parents[1] / "assistant-spike" / "fake_model.py"
-        spec = importlib.util.spec_from_file_location("fake_model", path)
-        model = importlib.util.module_from_spec(spec)
         with mock.patch("sys.argv", [str(path), "model.sock", "model.jsonl"]):
-            spec.loader.exec_module(model)
+            model = companion_tests._exec("fake_model", path)
         round_, tools = self.round("pushed"), ["mcp__videocut__videocut_submit_outline", "mcp__videocut__videocut_submit_shots"]
         messages = []
         for said, tool in ((round_.prompt, "outline"), (round_.second, "shots")):
