@@ -169,7 +169,10 @@ class Variant:
       inside the block Hermes would put the tool's result in, and the model has the two submitting tools alone: two
       calls of the model fewer.
     - product: the product's planner makes the messages, from its fragments (template) and the stand-in's briefs,
-      and decides on the second as it does in a member's round (videocut-planner.py, Messages)."""
+      and decides on the second as it does in a member's round (videocut-planner.py, Messages).
+    - later, with product: the second step's rules (plan-step-2.md, as the product fills it) come at the end of the
+      second message instead of in the first, word for word (moved_later). A comparison only: the product says all
+      its rules in the first message."""
     name: str
     entry: Path | None
     rules_from: Path | None = None
@@ -178,6 +181,7 @@ class Variant:
     push: bool = False
     product: bool = False
     template: str = ""
+    later: bool = False
 
     @property
     def staged(self) -> bool:
@@ -196,8 +200,32 @@ VARIANTS = {v.name: v for v in (
     two_messages("two-messages"),
     two_messages("two-messages-rules-first", split=False),
     Variant("pushed", None, push=True, product=True, template=TEMPLATE),
+    Variant("pushed-rules-later", None, push=True, product=True, template=TEMPLATE, later=True),
     two_messages("pushed-rules-first", split=False, push=True),
 )}
+
+
+# Where the product's messages say that the second step's rules are in the first, and what they say when those come
+# with the second message (Variant.later).
+SAID_FIRST = "- 两步的规则都在这一条消息里。"
+SAID_LATER = "- 这一条只有第一步的规则，第二步的规则在下一条消息里。"
+SECOND_LEAD = "规则是第一条消息里“第二步：挑节拍”的规则。"
+SECOND_LATER = "规则是这一条消息末尾“第二步：挑节拍”的规则。"
+
+
+def moved_later(texts: dict[str, str], template: str) -> dict[str, str]:
+    """The product's messages (videocut-planner.py's checked) with the second step's rules moved from the first to the
+    end of the second, word for word; only the two lines that say where those rules are change with them."""
+    planner = product_planner()
+    first, second = texts[template], texts[planner.FOLLOWING["shots"]]
+    begin = first.index("## 第二步：挑节拍")
+    end = first.index(planner.prompt_file("plan-samples").lstrip("\n").partition("\n")[0], begin)
+    rules = first[begin:end]
+    for text, line in ((first, SAID_FIRST), (second, SECOND_LEAD)):
+        if text.count(line) != 1:
+            raise ValueError(f"the product's messages do not say once: {line}")
+    return {**texts, template: (first[:begin] + first[end:]).replace(SAID_FIRST, SAID_LATER),
+            planner.FOLLOWING["shots"]: second.rstrip("\n").replace(SECOND_LEAD, SECOND_LATER) + "\n\n" + rules.rstrip("\n") + "\n"}
 
 
 @functools.cache
@@ -339,7 +367,8 @@ class Round:
             planner = product_planner()
             claim = {"roundId": self.round_id, "jobId": self.job, "attemptToken": self.token, "template": variant.template,
                      "targetSeconds": self.target, "project": case["name"]}
-            self.messages = planner.Messages(claim, planner.checked(claim)[0], self.fetch)
+            said = planner.checked(claim)[0]
+            self.messages = planner.Messages(claim, moved_later(said, variant.template) if variant.later else said, self.fetch)
 
     def fill(self, template: str) -> str:
         return string.Template(template).substitute(round_id=self.round_id, job_id=self.job, token=self.token, target=self.target)
