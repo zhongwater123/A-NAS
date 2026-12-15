@@ -218,6 +218,7 @@ export function TodoDialog({
                 type="button"
                 className={styles.tdPrimary}
                 onClick={() => {
+                  setProblem("");
                   setRecovery({ ...recovery, editing: true });
                   titleInput.current?.focus();
                 }}

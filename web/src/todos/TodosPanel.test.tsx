@@ -374,6 +374,9 @@ describe("to-do create receipts", () => {
     const edit = within(await screen.findByRole("dialog", { name: "编辑待办" }));
     expect(edit.getByLabelText("截止日")).toHaveValue(corrected);
     expect(edit.getByRole("textbox", { name: "什么事" })).toHaveFocus();
+    // Saving now edits that to-do, so the warning about the last save is gone.
+    expect(edit.queryByRole("alert")).toBeNull();
+    expect(edit.getByText(/重试时查到的内容/)).toBeTruthy();
     expect(flow.patched).toEqual([]);
     await flow.user.click(edit.getByRole("button", { name: "保存" }));
 
