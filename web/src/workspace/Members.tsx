@@ -32,6 +32,9 @@ export function Members({
   const members = useQuery({ queryKey: membersKey, queryFn: ({ signal }) => listMembers(signal) });
   // Roles come from the accounts list, which administrators read.
   const users = useQuery({ queryKey: ["workspace", "users"], queryFn: ({ signal }) => listUsers(signal) });
+  // Roles read once stay when reading them again fails. The members do not: a
+  // switch shows its change before it is saved, and only a new answer tells.
+  const rolesFailed = users.isError && !users.data;
   const admins = new Set(users.data?.filter((user) => user.role === "admin").map((user) => user.id));
   const change = useMutation({
     mutationFn: ({ account, member }: { account: WorkspaceMemberAccount; member: boolean }) =>
@@ -46,7 +49,7 @@ export function Members({
   });
   return (
     <Modal title="成员" container={container} onClose={onClose}>
-      {members.isError || users.isError ? (
+      {members.isError || rolesFailed ? (
         <Failed
           error={members.isError ? members.error : users.error}
           retrying={(members.isError && members.isFetching) || (users.isError && users.isFetching)}
