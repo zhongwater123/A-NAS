@@ -190,6 +190,20 @@ exec "$REAL_AWK" "$@"
                     self.assertEqual(self.calls(), [])
 
 
+    def test_duplicate_published_fields_stop_before_any_add(self):
+        conventional = "Package: one\nVersion: 1\nArchitecture: all\nFilename: pool/one.deb\n"
+        earlier = conventional.replace("Package: one", "Package: earlier").replace("/one.", "/earlier.")
+        later = conventional.replace("Package: one", "Package: later").replace("/one.", "/later.")
+        # A valid earlier stanza lets the parser emit a partial result. The
+        # next two records lost their blank separator, so do not use it.
+        self.fixture([], [])
+        self.index.write_text(earlier + "\n" + conventional + later)
+        result = self.publish()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("duplicate required package field", result.stderr)
+        self.assertEqual(self.calls(), [])
+
+
 class PublishedIndexParserTest(unittest.TestCase):
     def parse(self, contents, *, inventory=""):
         # Exercise the production AWK program directly: no publish command,
@@ -236,6 +250,24 @@ class PublishedIndexParserTest(unittest.TestCase):
                     result = self.parse(contents)
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn("incomplete package stanza", result.stderr)
+
+
+    def test_missing_separator_is_not_a_single_latest_record(self):
+        old = "Package: old\nVersion: 1\nArchitecture: all\nFilename: pool/old.deb\n"
+        latest = "Package: latest\nVersion: 2\nArchitecture: all\nFilename: pool/latest.deb\n"
+        valid = self.parse(old + "\n" + latest)
+        self.assertEqual((valid.returncode, valid.stdout), (0, "pool/old.deb\npool/latest.deb\n"))
+        invalid = self.parse(old + latest)
+        self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))
+        self.assertIn("duplicate required package field", invalid.stderr)
+
+    def test_duplicate_required_field_is_rejected_even_with_the_same_value(self):
+        fields = ["Package: sample", "Version: 2", "Architecture: all", "Filename: pool/sample.deb"]
+        for repeated in fields:
+            with self.subTest(field=repeated):
+                result = self.parse("\n".join([*fields, repeated]) + "\n")
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
+                self.assertIn("duplicate required package field", result.stderr)
 
 
 class PublishedIndexPreflightTest(unittest.TestCase):

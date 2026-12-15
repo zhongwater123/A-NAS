@@ -213,21 +213,33 @@ case "${1:-}" in
         # index once. Capture the result so an index read error stops publish.
         files=$(awk '\''
           inventory { if (/^  /) present[substr($0, 3)] = 1; next }
-          function finish() {
+          function required(field, value) {
+            if (seen[field]++) duplicate = 1
+            return value
+          }
+          function finish(    field) {
             if (stanza) {
-              if (p == "" || v == "" || a == "" || f == "") {
+              if (duplicate) {
+                print "duplicate required package field in " FILENAME > "/dev/stderr"
+                invalid = 1
+              } else if (p == "" || v == "" || a == "" || f == "") {
                 print "incomplete package stanza in " FILENAME > "/dev/stderr"
                 invalid = 1
               } else if (!((p "_" v "_" a) in present)) print f
+              for (field in seen) delete seen[field]
             }
-            stanza = 0
+            duplicate = stanza = 0
             p = v = a = f = ""
           }
           # A nonblank stanza is not empty just because identity fields are absent.
           /^[ \t]*$/ { finish(); next }
           { stanza = 1 }
-          /^Package: / { p = $2 } /^Version: / { v = $2 } /^Architecture: / { a = $2 }
-          /^Filename: / { f = $2 } END { finish(); if (invalid) exit 2 }
+          # If a separator is lost, do not let the later record overwrite the earlier one.
+          /^Package: / { p = required("Package", $2) }
+          /^Version: / { v = required("Version", $2) }
+          /^Architecture: / { a = required("Architecture", $2) }
+          /^Filename: / { f = required("Filename", $2) }
+          END { finish(); if (invalid) exit 2 }
         '\'' inventory=1 - inventory=0 "$index" <<<"$have")
         if [[ -n "$files" ]]; then
           mapfile -t missing <<<"$files"
