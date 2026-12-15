@@ -88,6 +88,7 @@ func (s *Store) DraftCandidates(ctx context.Context, owner, draftID string, quer
 		return candidate.Scene == query.Scene
 	}
 	var results []domain.Candidate
+	var evidence map[string]domain.SearchBeat
 	searching := q != ""
 	if !searching {
 		for _, id := range src.catalog {
@@ -110,15 +111,22 @@ func (s *Store) DraftCandidates(ctx context.Context, owner, draftID string, quer
 		if err != nil {
 			return domain.Candidates{}, err
 		}
+		evidence = make(map[string]domain.SearchBeat, len(found))
 		for _, hit := range found {
+			evidence[hit.Beat] = hit.SearchBeat
 			score := hit.score
 			add(&results, hit.Beat, &score)
 		}
 	}
 	for _, candidate := range results {
-		if keep(candidate) && (!searching || len(answer.Results) < maxResults) {
+		if keep(candidate) {
 			answer.Results = append(answer.Results, candidate)
 		}
+	}
+	if searching {
+		// Cap before LR: a rejected beat leaves its position empty.
+		answer.Results = answer.Results[:min(len(answer.Results), maxResults)]
+		answer.Results = slices.DeleteFunc(answer.Results, func(c domain.Candidate) bool { return !evidence[c.Beat].KeepSegment() })
 	}
 	return answer, nil
 }

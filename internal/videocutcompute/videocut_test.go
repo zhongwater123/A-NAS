@@ -210,7 +210,7 @@ retrieval.providers = lambda: (encode, list)
 	}
 	client := startWorker(t, prelude)
 	got, err := client.Retrieve(t.Context(), request)
-	if err != nil || len(got) != 3 || got[0].Index != 1 || got[0].Score != 3.0/61 {
+	if err != nil || len(got) != 3 || got[0].Index != 1 || got[0].Score != 3.0/61 || got[0].Text.Dense <= 0 || got[0].Text.BM25 <= 0 || got[2].Text.BM25 != 0 {
 		t.Fatalf("retrieve: %v, %v", got, err)
 	}
 	request.Query = "不存在"
@@ -218,5 +218,13 @@ retrieval.providers = lambda: (encode, list)
 	got, err = client.Retrieve(t.Context(), request)
 	if err != nil || len(got) != 0 {
 		t.Fatalf("empty: %v, %v", got, err)
+	}
+}
+
+func TestRetrieveRejectsLegacyWorkerWithoutRawScores(t *testing.T) {
+	client := startWorker(t, `worker.OPS["retrieve"] = lambda request, arrays: {"matches": [{"index": 0, "score": .02}]}`)
+	_, err := client.Retrieve(t.Context(), videocutcompute.RetrievalRequest{Query: "鲸鱼", Documents: []videocutcompute.SearchDocument{{Scene: "海面"}}})
+	if !errors.Is(err, videocutcompute.ErrWorkerRefused) {
+		t.Fatalf("legacy matches without scores: %v", err)
 	}
 }

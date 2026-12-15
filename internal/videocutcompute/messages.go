@@ -217,7 +217,14 @@ type SearchDocument struct {
 	Visual  *float64 `json:"visual,omitempty"`
 }
 
+// SearchText holds raw similarities, independent of RRF contributions.
+type SearchText struct {
+	Dense float64 `json:"dense"`
+	BM25  float64 `json:"bm25"`
+}
+
 type SearchMatch struct {
-	Index int     `json:"index"`
-	Score float64 `json:"score"`
+	Text  *SearchText `json:"text"`
+	Index int         `json:"index"`
+	Score float64     `json:"score"`
 }

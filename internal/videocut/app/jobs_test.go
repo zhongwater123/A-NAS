@@ -1502,7 +1502,7 @@ func (*compute) Retrieve(_ context.Context, r videocutcompute.RetrievalRequest) 
 	var matches []videocutcompute.SearchMatch
 	for i, d := range r.Documents {
 		if d.Visual != nil && *d.Visual == 0.9 {
-			matches = append(matches, videocutcompute.SearchMatch{Index: i, Score: 1.0 / 61})
+			matches = append(matches, videocutcompute.SearchMatch{Index: i, Score: 1.0 / 61, Text: &videocutcompute.SearchText{Dense: .7}})
 		}
 	}
 	return matches, nil

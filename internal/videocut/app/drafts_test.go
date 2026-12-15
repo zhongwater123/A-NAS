@@ -693,8 +693,13 @@ func TestCandidatesForAShot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(names(found.Results), []string{"c3/1", "c2/2"}) || *found.Results[0].Score != 0.9/20 {
+	if !slices.Equal(names(found.Results), []string{"c3/1"}) || *found.Results[0].Score != 0.9/20 {
 		t.Fatalf("found = %v", names(found.Results))
+	}
+	env.search.hits = []photos.WindowMatch{{AssetID: videoA, Window: 15, Score: .4}}
+	empty, err := env.store.DraftCandidates(ctx, editOwner, draft.ID, domain.CandidateQuery{Shot: 1, Q: "山"})
+	if err != nil || len(empty.Results) != 0 || len(empty.SameCard) != 2 || len(empty.Planned) != 1 {
+		t.Fatalf("empty search must leave suggestions alone: %+v, %v", empty, err)
 	}
 	// Words as long as a search may be, with blank around them, are searched
 	// for without it, as the photo library counts them.
@@ -1167,7 +1172,7 @@ func (*editCompute) Retrieve(_ context.Context, r videocutcompute.RetrievalReque
 	var matches []videocutcompute.SearchMatch
 	for i, d := range r.Documents {
 		if d.Visual != nil {
-			matches = append(matches, videocutcompute.SearchMatch{Index: i, Score: *d.Visual / 20})
+			matches = append(matches, videocutcompute.SearchMatch{Index: i, Score: *d.Visual / 20, Text: &videocutcompute.SearchText{Dense: .65}})
 		}
 	}
 	slices.Reverse(matches)
@@ -1184,7 +1189,7 @@ func (c *captureRetrieval) Retrieve(_ context.Context, r videocutcompute.Retriev
 	if len(r.Documents) == 0 {
 		return nil, nil
 	}
-	return []videocutcompute.SearchMatch{{Index: 0, Score: 1.0 / 61}}, nil
+	return []videocutcompute.SearchMatch{{Index: 0, Score: 1.0 / 61, Text: &videocutcompute.SearchText{Dense: .65}}}, nil
 }
 
 func TestRetrievalChecksTextOnlyAssetsAndKeepsPeakOutsideCatalog(t *testing.T) {

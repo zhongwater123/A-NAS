@@ -5,9 +5,22 @@ from pathlib import Path
 from unittest.mock import patch
 
 from anas_videocut import retrieval as jd
+from eval import videocut_fit_segments
 
 
 class Retrieval(unittest.TestCase):
+    def test_segment_training_excludes_unknowns(self):
+        def case(q, key=""):
+            return {"g": "g", "q": q, "key": key, "top": "a b c d e f", "evidence": json.dumps([[.5, .7, 2]] * 6)}
+
+        gates = [{"method": "S", "rule": "fallback", "g": "g", "q": q, "truth": q, "bits": "10????"}
+                 for q in ("有", "没有", "难负", "rank")]
+        labels = [{"method": "JD", "key": "k", "q": "rank", "ids": "a b c d e f", "bits": "10????"}]
+        rows = [case("有"), case("没有"), case("难负"), case("rank", "k")]
+        with patch.object(videocut_fit_segments, "read", side_effect=[gates, labels, rows]):
+            samples = list(videocut_fit_segments.samples(Path(".")))
+        self.assertEqual([label for _, label in samples], [0] * 6 + [1, 0])
+
     def test_gate(self):
         self.assertFalse(jd.passes(.70, 1, 0))
         self.assertFalse(jd.passes(.98, .46, 0))
@@ -39,6 +52,8 @@ class Retrieval(unittest.TestCase):
                                        ["为这个句子生成表示以用于检索相关文章：鲸鱼"]])
             self.assertEqual([m["index"] for m in result["matches"]], [1, 0, 2])
             self.assertEqual(result["matches"][2]["score"], 1 / 62)
+            self.assertEqual(result["matches"][2]["text"], {"dense": 1., "bm25": 0})
+            self.assertGreater(result["matches"][0]["text"]["bm25"], 0)
             request["documents"][0]["visual"] = .95
             request["query"] = "的了在有里上"
             request["peak"] = .69

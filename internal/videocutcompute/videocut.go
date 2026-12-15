@@ -131,7 +131,7 @@ func (c Client) Retrieve(ctx context.Context, request RetrievalRequest) ([]Searc
 	}
 	seen := map[int]bool{}
 	for _, m := range *answer.Matches {
-		if m.Index < 0 || m.Index >= len(request.Documents) || seen[m.Index] || !(m.Score > 0 && m.Score <= 3.0/61) {
+		if m.Text == nil || m.Text.BM25 < 0 || m.Index < 0 || m.Index >= len(request.Documents) || seen[m.Index] || !(m.Score > 0 && m.Score <= 3.0/61) {
 			return nil, ErrWorkerRefused
 		}
 		seen[m.Index] = true

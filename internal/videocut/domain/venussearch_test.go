@@ -3,6 +3,7 @@ package domain_test
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -38,6 +39,9 @@ func hit(video string, start, score float64) domain.VenusWindowHit {
 // These fixtures isolate frame mapping and business filters from JD.
 func offerVisual(input domain.VenusSearchInput, hits []domain.VenusWindowHit) domain.VenusSearch {
 	beats := domain.SearchFootage(input, hits)
+	for i := range beats {
+		beats[i].Dense = .95
+	}
 	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return b.Visual == nil })
 	slices.SortStableFunc(beats, func(a, b domain.SearchBeat) int { return cmp.Compare(*b.Visual, *a.Visual) })
 	return domain.VenusSearchHits(input, beats)
@@ -207,5 +211,52 @@ func TestASearchOffersAShortVideoWhole(t *testing.T) {
 	got := offerVisual(domain.VenusSearchInput{In: in, Length: 3}, hits)
 	if len(got.Items) != 1 || got.Items[0].From != 0 || got.Items[0].To != 1.2 || *got.Items[0].At != 0.6 {
 		t.Fatalf("short = %+v", got)
+	}
+}
+
+func TestSegmentRawScores(t *testing.T) {
+	b := domain.SearchBeat{Dense: .5, BM25: 4}
+	if math.Abs(b.SegmentProbability()-.32049121569453065) > 1e-12 || !b.KeepSegment() {
+		t.Fatalf("raw BM25, missing visual: %v", b.SegmentProbability())
+	}
+	mean := .6691088648857894
+	b.Visual = &mean
+	if math.Abs(b.SegmentProbability()-.32049121569453065) > 1e-12 {
+		t.Fatal("missing visual must use its training mean")
+	}
+	zero := 0.0
+	b.Visual = &zero
+	if b.KeepSegment() {
+		t.Fatal("an observed zero is not missing")
+	}
+	b.Visual = nil
+	b.BM25 = 3
+	if b.KeepSegment() {
+		t.Fatal("low BM25 should fail here")
+	}
+}
+
+func TestSegmentFilterAfterBusinessTopSix(t *testing.T) {
+	in := searchFootage(10, 1)
+	input := domain.VenusSearchInput{In: in, InFilm: map[string]bool{"c2/1": true}, Blocked: []string{"c3/1"}}
+	beats := domain.SearchFootage(input, nil)
+	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return b.Start != 0 })
+	for i := range beats {
+		beats[i].Dense = .8
+	}
+	// c1 is fitted last. The eligible head is c4..c9. Reject c4 and c6,
+	// keep c5 before higher-probability c7, and never promote c10 or c1.
+	beats[3].Dense = .1
+	beats[4].Dense = .65
+	beats[5].Dense = .1
+	got := domain.VenusSearchHits(input, beats)
+	if !slices.Equal(offeredBeats(got.Items), []string{"c5/1", "c7/1", "c8/1", "c9/1"}) {
+		t.Fatalf("filtered: %+v", got)
+	}
+	for i := 3; i < 9; i++ {
+		beats[i].Dense = .1
+	}
+	if empty := domain.VenusSearchHits(input, beats); empty.None != domain.VenusFoundNothing || len(empty.Items) != 0 {
+		t.Fatalf("no rescue or refill: %+v", empty)
 	}
 }

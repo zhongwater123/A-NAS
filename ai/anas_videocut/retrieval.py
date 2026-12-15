@@ -60,9 +60,15 @@ class Index:
         keyword = self.bm25(query)
         if not passes(peak, float(max(dense)), max(keyword)):
             return []
-        return fuse(sorted(range(len(dense)), key=lambda i: -dense[i]),
-                    sorted((i for i, v in enumerate(visual) if v is not None), key=lambda i: -visual[i]),
-                    sorted((i for i, v in enumerate(keyword) if v > 0), key=lambda i: -keyword[i]))
+        matches = fuse(sorted(range(len(dense)), key=lambda i: -dense[i]),
+                       sorted((i for i, v in enumerate(visual) if v is not None), key=lambda i: -visual[i]),
+                       sorted((i for i, v in enumerate(keyword) if v > 0), key=lambda i: -keyword[i]))
+        # A route can score a candidate even if it didn't vote for it.
+        # Go applies the classifier only to the business-filtered Top-6.
+        for match in matches:
+            i = match["index"]
+            match["text"] = {"dense": float(dense[i]), "bm25": keyword[i]}
+        return matches
 
 
 @lru_cache(maxsize=1)

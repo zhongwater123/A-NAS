@@ -60,6 +60,7 @@ type SearchBeat struct {
 	Beat, Video    string
 	Start, End, At float64
 	Visual         *float64
+	Dense, BM25    float64
 }
 
 // SearchFootage keeps text-only candidates at the beat midpoint.
@@ -156,6 +157,22 @@ func SearchFootage(input VenusSearchInput, hits []VenusWindowHit) []SearchBeat {
 	return out
 }
 
+// SegmentProbability is the raw-score LR fitted by videocut_fit_segments.py.
+// Missing windows (e.g. outside the top 200) have no observed similarity.
+// Impute the training mean, giving the visual term zero standardized weight.
+func (b SearchBeat) SegmentProbability() float64 {
+	z := -1.734867499196044
+	z += 1.0485382221532284 * ((b.Dense - 0.4168827599345672) / 0.14092106734164833)
+	if b.Visual != nil {
+		z += 1.1190412571741715 * ((*b.Visual - 0.6691088648857894) / 0.04445329130466212)
+	}
+	z += 0.4424837834654933 * ((b.BM25 - 1.7194035810859427) / 2.7654168266581274)
+	return 1 / (1 + math.Exp(-z))
+}
+
+// KeepSegment only decides inclusion. Never use this score for ordering.
+func (b SearchBeat) KeepSegment() bool { return b.SegmentProbability() >= 0.3 }
+
 // VenusSearchHits filters the ranked union before applying the six-item cap.
 func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
 	if len(beats) == 0 {
@@ -166,7 +183,6 @@ func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
 	used := false
 	for _, b := range beats {
 		switch {
-
 		case input.InFilm[b.Beat] || slices.Contains(input.Blocked, b.Beat):
 			used = true
 		case venusRound3(in.Videos[b.Video].Duration) <= 0:
@@ -191,6 +207,10 @@ func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
 		return 0
 	})
 	offered = offered[:min(len(offered), VenusSearchMax)]
+	offered = slices.DeleteFunc(offered, func(b SearchBeat) bool { return !b.KeepSegment() })
+	if len(offered) == 0 {
+		return VenusSearch{None: VenusFoundNothing}
+	}
 	items := make([]VenusCandidate, len(offered))
 	for i, b := range offered {
 		video := in.Videos[b.Video]

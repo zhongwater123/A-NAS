@@ -108,7 +108,9 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 	}
 	out := make([]rankedBeat, 0, len(matches))
 	for _, m := range matches {
-		out = append(out, rankedBeat{beats[m.Index], m.Score})
+		beat := beats[m.Index]
+		beat.Dense, beat.BM25 = m.Text.Dense, m.Text.BM25
+		out = append(out, rankedBeat{beat, m.Score})
 	}
 	return out, nil
 }
