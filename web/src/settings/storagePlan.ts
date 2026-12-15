@@ -15,7 +15,7 @@ interface StoragePlanView {
   busy?: PlanStep;
   error: string;
   // awaitingReceipt: the plan was sent to run and no usable answer came back,
-  // so nothing else is offered until a read of the same plan tells its state.
+  // so nothing else is offered until the same plan can be read.
   awaitingReceipt: boolean;
   checkingReceipt: boolean;
 }
@@ -123,12 +123,16 @@ export class StoragePlanStore {
     const check = new AbortController();
     this.check = check;
     this.set({ checkingReceipt: true });
-    // A read that fails cannot tell whether the device took the request.
     const next = await about(plan, getStoragePlan(plan.id, check.signal)).catch(() => undefined);
     if (this.check !== check) return;
-    // Nor can a plan that is still confirmed.
-    if (!next || next.state === "confirmed") this.set({ checkingReceipt: false });
-    else this.set({ plan: next, awaitingReceipt: false, checkingReceipt: false });
+    // A read that fails cannot tell whether the device took the request.
+    if (!next) return this.set({ checkingReceipt: false });
+    // A plan still confirmed has not started, and the device reads one whose
+    // time ran out as confirmed too: waiting on would never end. The
+    // administrator runs or cancels it again, which is safe if the request
+    // does arrive late: the device starts a plan once and cancels none that runs.
+    const error = next.state === "confirmed" ? "没有收到执行结果。刚才核对时，设备还没有开始执行这项计划。" : "";
+    this.set({ plan: next, error, awaitingReceipt: false, checkingReceipt: false });
   };
 
   // cancel gives up a plan that has not run and forgets it; it reports

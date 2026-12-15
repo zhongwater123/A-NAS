@@ -1704,8 +1704,6 @@ describe("storage execution receipts", () => {
             return response.untyped(HttpResponse.json(null));
           case 4:
             return response(200).json({ ...plan, id: "plan:unrelated", state: "succeeded" });
-          case 5:
-            return response(200).json({ ...plan, state: "confirmed", expiresAt: "2000-01-01T00:00:00Z" });
           default:
             return response(200).json({ ...plan, state: "succeeded" });
         }
@@ -1727,7 +1725,7 @@ describe("storage execution receipts", () => {
     expect(reads).toEqual([operationPath]);
 
     const refresh = screen.getByRole("button", { name: "刷新存储状态" });
-    for (const count of [2, 3, 4, 5]) {
+    for (const count of [2, 3, 4]) {
       await waitFor(() => expect(refresh).toBeEnabled());
       await user.click(refresh);
       await waitFor(() => expect(reads).toHaveLength(count));
@@ -1736,13 +1734,13 @@ describe("storage execution receipts", () => {
     await waitFor(() => expect(refresh).toBeEnabled());
     await user.click(refresh);
     expect(await wizard.findByText("数据卷已创建")).toBeVisible();
-    expect(reads).toEqual(Array(6).fill(operationPath));
+    expect(reads).toEqual(Array(5).fill(operationPath));
     expect(posts).toEqual([executePath]);
     expect(sent.plans).toHaveLength(1);
     expect(sent.requests).toEqual(["POST /api/v1/storage/plans/plan%3Areceipt/confirm"]);
   });
 
-  it("allows read-only storage overview while the same plan is still unconfirmed", async () => {
+  it("allows read-only storage overview while the plan cannot be read", async () => {
     const sent = serve({ plan });
     const posts: string[] = [];
     const reads: string[] = [];
@@ -1755,11 +1753,7 @@ describe("storage execution receipts", () => {
       }),
       http.get("/api/v1/operations/{operationId}", ({ request, response }) => {
         reads.push(pathOf(request));
-        return response(200).json(
-          settled
-            ? { ...plan, state: "succeeded" }
-            : { ...plan, state: "confirmed", expiresAt: "2000-01-01T00:00:00Z" },
-        );
+        return settled ? response(200).json({ ...plan, state: "succeeded" }) : HttpResponse.error();
       }),
       http.get("/api/v1/volumes", ({ response }) => {
         volumeReads++;
@@ -1808,9 +1802,7 @@ describe("storage execution receipts", () => {
     let items: Volume[] = [];
     server.use(
       http.post("/api/v1/storage/plans/{planId}/execute", () => HttpResponse.error()),
-      http.get("/api/v1/operations/{operationId}", ({ response }) =>
-        response(200).json({ ...plan, state: "confirmed" }),
-      ),
+      http.get("/api/v1/operations/{operationId}", () => HttpResponse.error()),
       http.get("/api/v1/volumes", ({ response }) => response(200).json({ items })),
     );
     const user = userEvent.setup();
@@ -1824,6 +1816,52 @@ describe("storage execution receipts", () => {
     expect(await screen.findByRole("heading", { name: "数据卷" })).toBeVisible();
     expect(screen.queryByRole("button", { name: label })).toBeNull();
   });
+
+  // The device keeps a plan whose time ran out as confirmed until it is asked to run it.
+  it.each(["again", "cancel", "too late"] as const)(
+    "gives a plan the device has not started back to the administrator: %s",
+    async (next) => {
+      const sent = serve({ plan });
+      const posts: string[] = [];
+      let reads = 0;
+      server.use(
+        http.post("/api/v1/storage/plans/{planId}/execute", ({ request, response }) => {
+          posts.push(pathOf(request));
+          return posts.length === 1 ? HttpResponse.error() : response(202).json({ ...plan, state: "succeeded" });
+        }),
+        http.get("/api/v1/operations/{operationId}", ({ response }) => {
+          reads++;
+          const late = next === "too late" ? { expiresAt: "2000-01-01T00:00:00Z" } : {};
+          return response(200).json({ ...plan, ...late, state: "confirmed" });
+        }),
+      );
+      const user = userEvent.setup();
+      renderSettings();
+      const wizard = await confirmedWizard(user);
+      await user.click(await wizard.findByRole("button", { name: "清除硬盘并创建数据卷" }));
+      expect(await wizard.findByText(/设备还没有开始执行这项计划/)).toBeVisible();
+      expect(wizard.queryByText("执行结果待确认")).toBeNull();
+      expect(posts).toEqual([executePath]);
+      expect(reads).toBe(1);
+      if (next === "again") {
+        await user.click(wizard.getByRole("button", { name: "清除硬盘并创建数据卷" }));
+        expect(await wizard.findByText("数据卷已创建")).toBeVisible();
+        expect(wizard.queryByRole("alert")).toBeNull();
+        expect(posts).toEqual([executePath, executePath]);
+        return;
+      }
+      if (next === "cancel") {
+        await user.click(wizard.getByRole("button", { name: "取消计划" }));
+        expect(await screen.findByRole("button", { name: "初始化数据卷…" })).toBeVisible();
+        expect(sent.requests).toContain("POST /api/v1/storage/plans/plan%3Areceipt/cancel");
+      } else {
+        expect(wizard.queryByRole("button", { name: "清除硬盘并创建数据卷" })).toBeNull();
+        await user.click(wizard.getByRole("button", { name: "重新开始" }));
+        expect(await wizard.findByRole("button", { name: "生成格式化计划" })).toBeVisible();
+      }
+      expect(posts).toEqual([executePath]);
+    },
+  );
 
   it.each([
     ["expired", "计划已过期"],
