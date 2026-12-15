@@ -24,6 +24,7 @@ llama-server as a child, which release and the Worker's exit stop.
 import argparse
 import base64
 import contextlib
+import errno
 import logging
 import os
 import resource
@@ -348,8 +349,9 @@ def detected(detector, fd, conn, key):
 
 
 def image_read_failure(error):
+    """Answers for one input that could not be read; the log tells a failing disk from a full table or memory."""
     name = type(error).__name__
-    log.warning("could not read an input image descriptor: %s", name)
+    log.warning("could not read an input image descriptor: %s (%s)", name, errno.errorcode.get(error.errno, error.errno))
     return protocol.failure(protocol.CODE_INTERNAL, name)
 
 

@@ -131,7 +131,7 @@ class WorkerInputReadTest(unittest.TestCase):
         self.assertEqual(errors, [protocol.failure(protocol.CODE_INTERNAL, "OSError")] * len(failures))
         release.assert_not_called()
         read_warnings = [record.getMessage() for record in messages.records if record.levelname == "WARNING"]
-        self.assertEqual(read_warnings, ["could not read an input image descriptor: OSError"] * 5)
+        self.assertEqual(read_warnings, ["could not read an input image descriptor: OSError (EIO)"] * 5)
         self.assertEqual(empty["error"]["code"], protocol.CODE_INVALID_INPUT)
         self.assertEqual(oversized, protocol.failure(protocol.CODE_INVALID_INPUT, "image larger than 32 bytes"))
 
@@ -158,4 +158,4 @@ class WorkerInputReadTest(unittest.TestCase):
         self.assertEqual(invalid["error"]["code"], protocol.CODE_INVALID_RESULT)
         release.assert_not_called()
         self.assertEqual([record.getMessage() for record in messages.records],
-                         ["could not read an input image descriptor: OSError"])
+                         ["could not read an input image descriptor: OSError (EIO)"])
