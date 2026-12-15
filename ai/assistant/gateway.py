@@ -105,34 +105,46 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
     def forward(self, method, body=b""):
-        upstream = upstream_connection()
         headers = {"Authorization": f"Bearer {KEY}", "Content-Type": "application/json", "Accept": self.headers.get("Accept", "*/*"),
                    "User-Agent": USER_AGENT}
-        upstream.request(method, PREFIX + urllib.parse.urlsplit(self.path).path, body=body or None, headers=headers)
-        resp = upstream.getresponse()
+        with contextlib.closing(upstream_connection()) as upstream:
+            upstream.request(method, PREFIX + urllib.parse.urlsplit(self.path).path, body=body or None, headers=headers)
+            with upstream.getresponse() as resp:
+                return self.relay(resp)
+
+    def relay(self, resp):
+        # Buffer ordinary replies as before, but read them before queuing
+        # the status line: a failed read must leave room for a single 502.
+        content_type = resp.getheader("Content-Type", "application/json")
+        data = None if "text/event-stream" in content_type else resp.read()
         self.send_response(resp.status)
-        self.send_header("Content-Type", resp.getheader("Content-Type", "application/json"))
+        self.send_header("Content-Type", content_type)
         self.send_header("Connection", "close")
-        streaming = "text/event-stream" in (resp.getheader("Content-Type") or "")
-        usage, tail = None, b""
-        if not streaming:
-            data = resp.read()
+        if data is not None:
             self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
+        # end_headers can itself write only part of the response. From
+        # here on, close on error; never append another status to a stream.
+        self.response_started = True
+        self.close_connection = True
+        self.end_headers()
+        usage = None
+        if data is not None:
             self.wfile.write(data)
             with contextlib.suppress(ValueError, AttributeError):
                 usage = json.loads(data).get("usage")
         else:
-            self.end_headers()
+            tail = b""
             while chunk := resp.read1(65536):
                 self.wfile.write(chunk)
                 self.wfile.flush()
                 tail = (tail + chunk)[-8192:]
+            # read1 can return EOF without raising for a short fixed-length response.
+            if resp.length:
+                raise http.client.IncompleteRead(b"", resp.length)
             for line in tail.decode("utf-8", "replace").splitlines():
                 if line.startswith("data: {") and '"usage"' in line:
                     with contextlib.suppress(ValueError, AttributeError):
                         usage = json.loads(line[6:]).get("usage") or usage
-        self.close_connection = True
         return resp.status, usage
 
     def handle_request(self, method):
@@ -155,12 +167,14 @@ class Handler(BaseHTTPRequestHandler):
         if NO_CACHE and method == "POST" and body:
             # LiteLLM's per-request switch; a Cache-Control header does not reach its cache.
             raw = json.dumps({**body, "cache": {"no-cache": True}}, ensure_ascii=False).encode()
+        self.response_started = False
         try:
             status, usage = self.forward(method, raw)
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
             log({**record, "status": "unreachable", "error": type(error).__name__})
-            with contextlib.suppress(OSError):
-                self.refuse(502)
+            if not self.response_started:
+                with contextlib.suppress(OSError):
+                    self.refuse(502)
             return
         tools = body.get("tools") if isinstance(body.get("tools"), list) else []
         messages = body.get("messages") if isinstance(body.get("messages"), list) else []
@@ -186,10 +200,11 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
 
-if os.path.exists(SOCK):
-    os.unlink(SOCK)
-with Server(SOCK, Handler) as server:
-    # Only members' bridges connect; each runs as the member, in the group a-nas-users.
-    os.chown(SOCK, -1, grp.getgrnam(MEMBERS).gr_gid)
-    os.chmod(SOCK, 0o660)
-    server.serve_forever()
+if __name__ == "__main__":
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+    with Server(SOCK, Handler) as server:
+        # Only members' bridges connect; each runs as the member, in the group a-nas-users.
+        os.chown(SOCK, -1, grp.getgrnam(MEMBERS).gr_gid)
+        os.chmod(SOCK, 0o660)
+        server.serve_forever()
