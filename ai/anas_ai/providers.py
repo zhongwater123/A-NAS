@@ -22,6 +22,7 @@ import math
 import multiprocessing
 import os
 import pathlib
+import re
 import shutil
 import socket
 import struct
@@ -102,18 +103,23 @@ def verify_file(model_path, manifest, stopped=None):
     stopped, when given, is asked between chunks and raises Cancelled once it
     says so: hashing gigabytes takes seconds.
     """
-    try:
-        size = os.stat(model_path).st_size
-    except OSError as error:
-        raise Unavailable(f"model file {model_path}: {error.strerror}") from error
-    if size != manifest["sizeBytes"]:
-        raise Unavailable(f"model file {model_path} has {size} bytes, the manifest pins {manifest['sizeBytes']}")
+    def check_size(size):
+        if size != manifest["sizeBytes"]:
+            raise Unavailable(f"model file {model_path} has {size} bytes, the manifest pins {manifest['sizeBytes']}")
+
     digest = hashlib.sha256()
-    with open(model_path, "rb") as file:
-        for chunk in iter(lambda: file.read(1 << 20), b""):
-            if stopped is not None and stopped():
-                raise Cancelled()
-            digest.update(chunk)
+    try:
+        # Reject a size mismatch before opening, then check the file we
+        # actually hash in case the path changed between stat and open.
+        check_size(os.stat(model_path).st_size)
+        with open(model_path, "rb") as file:
+            check_size(os.fstat(file.fileno()).st_size)
+            for chunk in iter(lambda: file.read(1 << 20), b""):
+                if stopped is not None and stopped():
+                    raise Cancelled()
+                digest.update(chunk)
+    except OSError as error:
+        raise Unavailable(f"model file {model_path}: {error.strerror or error}") from error
     if digest.hexdigest() != manifest["sha256"]:
         raise Unavailable(f"model file {model_path} does not match the manifest's SHA-256")
 
@@ -128,12 +134,14 @@ def model_parts(model_path, manifest):
     part first: llama.cpp opens the first and finds the others by its name.
     """
     parts = manifest.get("parts")
+    if parts is not None and not isinstance(parts, list):
+        raise Unavailable(f"the manifest of {model_path} must list its parts as an array")
     if not parts:
         return ((model_path, manifest),)
     directory = os.path.dirname(os.path.realpath(model_path))
     files = []
     for part in parts:
-        name = part.get("file")
+        name = part.get("file") if isinstance(part, dict) else None
         if not isinstance(name, str) or not name or os.path.basename(name) != name:
             raise Unavailable(f"the manifest of {model_path} lists a part without a plain file name")
         files.append((os.path.join(directory, name), part))
@@ -309,6 +317,7 @@ class OnnxDetector:
         pixels = detector_pixels(data)
         size = numpy.array([[DETECTOR_INPUT, DETECTOR_INPUT]], dtype=numpy.int64)
         _check_cancelled(run)
+        session = None
         try:
             session = self._load()
             _check_cancelled(run)
@@ -319,6 +328,10 @@ class OnnxDetector:
             if not run.terminate:
                 raise
             labels = None
+        finally:
+            # A caller holding an exception traceback must not pin a session
+            # after release() drops the provider's own reference.
+            del session
         # Raised outside the handler, so no traceback keeps this frame, or the
         # session it ran, alive after a release.
         if labels is None:
@@ -513,12 +526,14 @@ class FaceProvider:
         height, width = image.shape[:2]
         _check_cancelled(run)
         detector = self._load_detector()
+        try:
+            _check_cancelled(run)
+            detector.setInputSize((width, height))
+            _check_cancelled(run)
+            _, found = detector.detect(image)
+        finally:
+            del detector
         _check_cancelled(run)
-        detector.setInputSize((width, height))
-        _check_cancelled(run)
-        _, found = detector.detect(image)
-        if run.terminate:
-            raise Cancelled()
         rows = [] if found is None else [row for row in found.tolist() if row[14] >= FACE_MIN_SCORE]
         rows.sort(key=lambda row: -row[14])
         rows = rows[:MAX_FACES]
@@ -541,31 +556,33 @@ class FaceProvider:
         return faces
 
     def _embed(self, crops, run):
-        _check_cancelled(run)
         import cv2
         import numpy
 
+        _check_cancelled(run)
         if self.kind == "sface":
             recognizer = self._load_embedder()
             vectors = []
             for crop in crops:
-                if run.terminate:
-                    raise Cancelled()
+                _check_cancelled(run)
                 vectors.append(recognizer.feature(crop).reshape(-1))
             vectors = numpy.stack(vectors)
         else:
             session = self._load_embedder()
-            _check_cancelled(run)
-            blob = cv2.dnn.blobFromImages(crops, 1 / 127.5, (ALIGNED_FACE, ALIGNED_FACE), (127.5, 127.5, 127.5),
-                                          swapRB=True)
-            _check_cancelled(run)
             try:
-                vectors = session.run(None, {session.get_inputs()[0].name: blob}, run)[0]
-            except Exception:  # pylint: disable=broad-except
-                # A terminated run fails with ONNX Runtime's generic error.
-                if not run.terminate:
-                    raise
-                vectors = None
+                _check_cancelled(run)
+                blob = cv2.dnn.blobFromImages(crops, 1 / 127.5, (ALIGNED_FACE, ALIGNED_FACE), (127.5, 127.5, 127.5),
+                                              swapRB=True)
+                _check_cancelled(run)
+                try:
+                    vectors = session.run(None, {session.get_inputs()[0].name: blob}, run)[0]
+                except Exception:  # pylint: disable=broad-except
+                    # A terminated run fails with ONNX Runtime's generic error.
+                    if not run.terminate:
+                        raise
+                    vectors = None
+            finally:
+                del session
             if vectors is None:
                 raise Cancelled()
         return vectors / numpy.linalg.norm(vectors, axis=1, keepdims=True)
@@ -713,20 +730,21 @@ class AnimalProvider:
         crops = []
         for box in boxes:
             _check_cancelled(run)
-            bgr = cv2.resize(animal_crop(image, box), (ANIMAL_INPUT, ANIMAL_INPUT), interpolation=cv2.INTER_AREA)
-            crops.append(((bgr[:, :, ::-1].astype(numpy.float32) / 255 - mean) / std).transpose(2, 0, 1))
-        _check_cancelled(run)
+            crop = cv2.resize(animal_crop(image, box), (ANIMAL_INPUT, ANIMAL_INPUT), interpolation=cv2.INTER_AREA)
+            crops.append(((crop[:, :, ::-1].astype(numpy.float32) / 255 - mean) / std).transpose(2, 0, 1))
         batch = numpy.stack(crops)
         _check_cancelled(run)
         session = self._load()
-        _check_cancelled(run)
         try:
+            _check_cancelled(run)
             found = session.run(None, {session.get_inputs()[0].name: batch}, run)[0]
         except Exception:  # pylint: disable=broad-except
             # A terminated run fails with ONNX Runtime's generic error.
             if not run.terminate:
                 raise
             found = None
+        finally:
+            del session
         if found is None:
             raise Cancelled()
         # last_hidden_state: the CLS token after the final norm.
@@ -942,6 +960,22 @@ class ReadingRun:
                     sock.shutdown(socket.SHUT_RDWR)
 
 
+def ocr_manifest(path):
+    """Read one OCR model identity before the Worker advertises the reader."""
+    manifest = read_manifest(path)
+    name = manifest.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise Unavailable(f"the manifest {path} gives no model name")
+    check_ocr_digest(path, manifest)
+    return manifest
+
+
+def check_ocr_digest(path, pin):
+    digest = pin.get("sha256")
+    if not isinstance(digest, str) or re.fullmatch("[0-9a-f]{64}", digest) is None:
+        raise Unavailable(f"the manifest {path} gives no valid sha256")
+
+
 class LlamaReader:
     """Reads the text in photos through a llama-server child of the Worker.
 
@@ -955,15 +989,26 @@ class LlamaReader:
 
     def __init__(self, server, model_path, model_manifest, mmproj_path, mmproj_manifest, runtime_manifest,
                  threads=None, cache_dir=None):
-        model, mmproj = read_manifest(model_manifest), read_manifest(mmproj_manifest)
+        model, mmproj = ocr_manifest(model_manifest), ocr_manifest(mmproj_manifest)
         try:
             with open(runtime_manifest, encoding="utf-8") as file:
-                version = json.load(file)["version"]
-        except (OSError, ValueError, KeyError) as error:
+                runtime = json.load(file)
+        except (OSError, ValueError) as error:
             raise Unavailable(f"the llama.cpp manifest {runtime_manifest}: {error}") from error
+        version = runtime.get("version") if isinstance(runtime, dict) else None
+        if not isinstance(version, str) or not version.strip():
+            raise Unavailable(f"the llama.cpp manifest {runtime_manifest} gives no version")
+
         self._server = list(server)
         model_files = model_parts(model_path, model)
         self._files = (*model_files, (mmproj_path, mmproj))
+        for manifest_path, files in ((model_manifest, model_files), (mmproj_manifest, ((mmproj_path, mmproj),))):
+            for path, pin in files:
+                size = pin.get("sizeBytes")
+                if type(size) is not int or size < 0:
+                    raise Unavailable(f"the manifest {manifest_path} gives no valid sizeBytes for {path}")
+                if pin is not model and pin is not mmproj:
+                    check_ocr_digest(manifest_path, pin)
         self._model_file, self._mmproj_file = model_files[0][0], mmproj_path
         self._cache_dir = cache_dir
         self._verified = False
