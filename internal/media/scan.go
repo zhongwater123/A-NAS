@@ -277,6 +277,8 @@ func scanErrorMessage(err error) string {
 		return "数据卷暂时不可用"
 	case errors.Is(err, files.ErrForbidden):
 		return "没有读取这些文件夹的权限"
+	case files.IsLocationUnresolved(err):
+		return "有文件夹的位置暂未确认，稍后会自动重试"
 	default:
 		return "扫描失败，稍后会自动重试"
 	}
@@ -310,6 +312,12 @@ func (s *Service) scanLocked(ctx context.Context, actor accounts.User, library l
 	for i := range folders {
 		folder := &folders[i]
 		tree, err := s.files.Tree(ctx, actor, library.SpaceID, folder.entryID)
+		// A missing location is not a confirmed missing folder. Roots can
+		// overlap after a move, so their previous video assignments do not
+		// tell us which indexed videos it is safe to remove.
+		if files.IsLocationUnresolved(err) {
+			return err
+		}
 		if errors.Is(err, files.ErrNotFound) {
 			folder.missing = true
 			continue
@@ -824,12 +832,16 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			continue
 		}
 		changed := previous.size != video.entry.SizeBytes || previous.modified != modified
+		// A successful scan finding the same entry can retry a probe whose
+		// open did not find it. Other failures still need a revision change
+		// or an explicit retry. Keep any finished frame of this revision.
 		if _, err := tx.ExecContext(ctx, `
 UPDATE videos SET kind=?, show_id=?, season=?, episode=?, title=?, episode_title=?, original_title=?, year=?, plot=?, genres=?, rating=?,
 collection=?, root_entry=?, folder=?, file_name=?, size_bytes=?, modified_at=?, poster_entry=?, backdrop_entry=?, thumb_entry=?,
 nfo_entry=?, nfo_modified=?, nfo=?, subtitles=?,
-probe_state = CASE WHEN ? THEN 'pending' ELSE probe_state END,
-frame_state = CASE WHEN ? THEN 'pending' ELSE frame_state END
+probe_state = CASE WHEN ? OR (probe_state = 'failed' AND probe_error = 'missing') THEN 'pending' ELSE probe_state END,
+frame_state = CASE WHEN ? OR (probe_state = 'failed' AND probe_error = 'missing' AND frame_state = 'failed')
+    THEN 'pending' ELSE frame_state END
 WHERE id = ?`,
 			video.kind, showID, video.season, video.episode, video.title, video.episodeTitle, video.originalTitle, video.year, video.plot,
 			string(genres), video.rating, video.collection, video.rootEntry, video.folder, video.entry.Name, video.entry.SizeBytes, modified,

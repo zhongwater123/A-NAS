@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
-import type { MediaLibraryInput } from "../api.generated";
+import type { MediaLibraryInput, MediaPlayback } from "../api.generated";
 import { session } from "../test/fixtures";
 import { entry, filesHandlers, folder, sharedSpace, space } from "../test/handlers/files";
 import { type MediaOptions, mediaHandlers, mediaHome, mediaLibrary, playback } from "../test/handlers/media";
@@ -11,6 +11,7 @@ import { transfersHandlers } from "../test/handlers/transfers";
 import { apiError, http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import type { Episode, MediaLibrary, ShowDetail, Title, TitleResults, VideoDetail } from "./api";
+import { LibraryDialog } from "./Libraries";
 import { MediaCenter } from "./MediaCenter";
 import { Player } from "./Player";
 
@@ -168,6 +169,364 @@ function withPath(file: File, path: string): File {
   return file;
 }
 
+async function dropOnMediaPage(dataTransfer: unknown) {
+  const area = screen.getByRole("main");
+  expect(fireEvent.dragOver(area, { dataTransfer })).toBe(false);
+  fireEvent.dragEnter(area, { dataTransfer });
+  expect(fireEvent.drop(await screen.findByText(/松开即可上传/), { dataTransfer })).toBe(false);
+}
+
+const droppedVideo = (name: string) => ({ types: ["Files"], items: [], files: [new File(["synthetic"], name)] });
+
+function entryDrop(result: "file failure" | "directory failure" | "delayed success") {
+  let goodReads = 0;
+  let failedReads = 0;
+  let directoryPages = 0;
+  let finishDirectory: (() => void) | undefined;
+  // Legacy browser callback implementations don't always give a DOMException instance.
+  const unavailable = { name: "NotReadableError" };
+  const good = new File(["synthetic video"], "同批可读.mp4");
+  const goodEntry = {
+    name: good.name,
+    isFile: true,
+    isDirectory: false,
+    file: (done: (file: File) => void) => {
+      goodReads++;
+      done(good);
+    },
+  };
+  const brokenEntry = {
+    name: "无法读取.mp4",
+    isFile: true,
+    isDirectory: false,
+    file: (_done: unknown, fail: (error: unknown) => void) => {
+      failedReads++;
+      fail(new DOMException("synthetic", "NotReadableError"));
+    },
+  };
+  const folder = {
+    name: "合成片集",
+    isFile: false,
+    isDirectory: true,
+    createReader: () => ({
+      readEntries: (done: (entries: unknown[]) => void, fail: (error: unknown) => void) => {
+        directoryPages++;
+        if (directoryPages === 1) done(result === "file failure" ? [goodEntry, brokenEntry] : [goodEntry]);
+        else if (result === "file failure") done([]);
+        else {
+          finishDirectory = () => {
+            if (result === "delayed success") {
+              done([]);
+              return;
+            }
+            failedReads++;
+            fail(unavailable);
+          };
+        }
+      },
+    }),
+  };
+  return {
+    data: { types: ["Files"], items: [{ kind: "file", webkitGetAsEntry: () => folder }], files: [] },
+    counts: () => [directoryPages, goodReads, failedReads],
+    finishRemainingPage: async () => {
+      await waitFor(() => expect(finishDirectory).toBeTypeOf("function"));
+      await act(async () => finishDirectory?.());
+    },
+  };
+}
+
+const uploadWindow = () => screen.findByRole("dialog", { name: "上传视频" });
+const localDropProblem = /无法读取拖入的文件/;
+
+describe("local media drop failures", () => {
+  it("reports a late directory page failure on the homepage without staging the partial folder", async () => {
+    serve([library]);
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    await screen.findByRole("region", { name: "精选" });
+    const bad = entryDrop("directory failure");
+    await dropOnMediaPage(bad.data);
+    await bad.finishRemainingPage();
+    expect(bad.counts()).toEqual([2, 0, 1]);
+    expect(await screen.findByText(localDropProblem)).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "上传视频" })).toBeNull();
+    expect(transferStore.getSnapshot().uploads).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "打开上传" }));
+    const view = within(await uploadWindow());
+    expect(view.queryByText("同批可读.mp4")).toBeNull();
+    expect(view.getByRole("button", { name: "选择文件" })).toBeVisible();
+    fireEvent.change(view.getByLabelText("选择要上传的文件"), {
+      target: { files: [new File(["manual"], "重新选择.mp4")] },
+    });
+    expect(await view.findByText("重新选择.mp4")).toBeVisible();
+    expect(screen.queryByText(localDropProblem)).toBeNull();
+    expect(tus.uploads).toHaveLength(0);
+    await user.click(view.getByRole("button", { name: "上传 1 个文件" }));
+    expect(tus.uploads.map((upload) => upload.metadata.filename)).toEqual(["重新选择.mp4"]);
+  });
+
+  it("reports an unreadable file in its dialog, preserving the staged file and chosen target", async () => {
+    const other: MediaLibrary = {
+      ...library,
+      id: "library:other",
+      name: "家庭备选",
+      folders: [{ entryId: "file:other", name: "备选", path: "备选" }],
+    };
+    serve([library, other]);
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    await screen.findByRole("region", { name: "精选" });
+    await dropOnMediaPage(droppedVideo("先前已暂存.mp4"));
+    const dialog = await uploadWindow();
+    const view = within(dialog);
+    expect(await view.findByText("先前已暂存.mp4")).toBeVisible();
+    await user.click(view.getByRole("radio", { name: /家庭备选/ }));
+    const bad = entryDrop("file failure");
+    expect(fireEvent.drop(dialog, { dataTransfer: bad.data })).toBe(false);
+
+    expect(await view.findByRole("alert")).toHaveTextContent(localDropProblem);
+    expect(bad.counts()).toEqual([2, 1, 1]);
+    expect(view.getByText("先前已暂存.mp4")).toBeVisible();
+    expect(view.queryByText("同批可读.mp4")).toBeNull();
+    expect(view.getByRole("navigation", { name: "保存位置" })).toHaveTextContent("家庭备选");
+    expect(tus.uploads).toHaveLength(0);
+    fireEvent.change(view.getByLabelText("选择要上传的文件"), {
+      target: { files: [new File(["manual"], "重新选择.mp4")] },
+    });
+    expect(await view.findByText("重新选择.mp4")).toBeVisible();
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.getByText("先前已暂存.mp4")).toBeVisible();
+    expect(tus.uploads).toHaveLength(0);
+    await user.click(view.getByRole("button", { name: "上传 2 个文件" }));
+    expect(tus.uploads.map((upload) => [upload.metadata.filename, upload.metadata.parentId])).toEqual([
+      ["先前已暂存.mp4", "file:other"],
+      ["重新选择.mp4", "file:other"],
+    ]);
+  });
+
+  it.each(["directory failure", "delayed success"] as const)(
+    "does not apply a late page drop to a later explicitly opened window (%s)",
+    async (result) => {
+      serve([library]);
+      const user = userEvent.setup();
+      render(<MediaCenter userId="user:admin" isAdmin />);
+      await screen.findByRole("region", { name: "精选" });
+      const dropped = entryDrop(result);
+      await dropOnMediaPage(dropped.data);
+      await waitFor(() => expect(dropped.counts()[0]).toBe(2));
+
+      const nav = screen.getByRole("navigation", { name: "影视中心导航" });
+      await user.click(within(nav).getByRole("button", { name: /电影/ }));
+      await user.click(await screen.findByRole("button", { name: "上传" }));
+      const dialog = await uploadWindow();
+      const view = within(dialog);
+      fireEvent.change(view.getByLabelText("选择要上传的文件"), {
+        target: { files: [new File(["manual"], "新窗口手选.mp4")] },
+      });
+      expect(await view.findByText("新窗口手选.mp4")).toBeVisible();
+      await dropped.finishRemainingPage();
+
+      expect(dropped.counts()).toEqual(result === "directory failure" ? [2, 0, 1] : [2, 1, 0]);
+      expect(view.getByText("新窗口手选.mp4")).toBeVisible();
+      expect(view.queryByText("同批可读.mp4")).toBeNull();
+      expect(view.getByRole("button", { name: "上传 1 个文件" })).toBeVisible();
+      expect(screen.queryByText(localDropProblem)).toBeNull();
+      expect(view.getByRole("navigation", { name: "保存位置" })).toHaveTextContent("家庭影院");
+      expect(tus.uploads).toHaveLength(0);
+    },
+  );
+
+  it("does not apply an old upload window's delayed read to the next visit", async () => {
+    serve([library]);
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    const nav = await screen.findByRole("navigation", { name: "影视中心导航" });
+    await user.click(within(nav).getByRole("button", { name: /电影/ }));
+    const open = await screen.findByRole("button", { name: "上传" });
+    await user.click(open);
+    const old = await uploadWindow();
+    const dropped = entryDrop("delayed success");
+    expect(fireEvent.drop(old, { dataTransfer: dropped.data })).toBe(false);
+    await waitFor(() => expect(dropped.counts()[0]).toBe(2));
+    fireEvent.keyDown(old, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "上传视频" })).toBeNull();
+    await user.click(open);
+    const view = within(await uploadWindow());
+    fireEvent.change(view.getByLabelText("选择要上传的文件"), {
+      target: { files: [new File(["manual"], "重新打开手选.mp4")] },
+    });
+    expect(await view.findByText("重新打开手选.mp4")).toBeVisible();
+    await dropped.finishRemainingPage();
+
+    expect(dropped.counts()).toEqual([2, 1, 0]);
+    expect(view.queryByText("同批可读.mp4")).toBeNull();
+    expect(view.getByRole("button", { name: "上传 1 个文件" })).toBeVisible();
+    expect(tus.uploads).toHaveLength(0);
+  });
+
+  it.each(["delayed success", "directory failure"] as const)(
+    "keeps consecutive page drops in the same upload visit (%s first)",
+    async (result) => {
+      serve([library]);
+      render(<MediaCenter userId="user:admin" isAdmin />);
+      await screen.findByRole("region", { name: "精选" });
+      const first = entryDrop(result);
+      await dropOnMediaPage(first.data);
+      await waitFor(() => expect(first.counts()[0]).toBe(2));
+      const second = droppedVideo("第二批保留.mp4");
+      // The base opens its dialog before the first browser read finishes.
+      const active = screen.queryByRole("dialog", { name: "上传视频" });
+      if (active) expect(fireEvent.drop(active, { dataTransfer: second })).toBe(false);
+      else await dropOnMediaPage(second);
+      const view = within(await uploadWindow());
+      expect(await view.findByText("第二批保留.mp4")).toBeVisible();
+      await first.finishRemainingPage();
+
+      if (result === "delayed success") {
+        expect(first.counts()).toEqual([2, 1, 0]);
+        expect(await view.findByText("同批可读.mp4")).toBeVisible();
+        expect(view.getByRole("button", { name: "上传 2 个文件" })).toBeVisible();
+        expect(screen.queryByText(localDropProblem)).toBeNull();
+      } else {
+        expect(first.counts()).toEqual([2, 0, 1]);
+        expect(await screen.findByText(localDropProblem)).toBeVisible();
+        expect(view.queryByText("同批可读.mp4")).toBeNull();
+        expect(view.getByRole("button", { name: "上传 1 个文件" })).toBeVisible();
+      }
+      expect(tus.uploads).toHaveLength(0);
+    },
+  );
+
+  it.each(["before", "after"] as const)(
+    "keeps the read warning if the first drop fails %s another batch is staged",
+    async (order) => {
+      serve([library]);
+      render(<MediaCenter userId="user:admin" isAdmin />);
+      await screen.findByRole("region", { name: "精选" });
+      await dropOnMediaPage(droppedVideo("先前已暂存.mp4"));
+      const dialog = await uploadWindow();
+      const view = within(dialog);
+      const bad = entryDrop("directory failure");
+      expect(fireEvent.drop(dialog, { dataTransfer: bad.data })).toBe(false);
+      await waitFor(() => expect(bad.counts()[0]).toBe(2));
+      if (order === "before") {
+        await bad.finishRemainingPage();
+        expect(await view.findByRole("alert")).toHaveTextContent(localDropProblem);
+      }
+
+      expect(fireEvent.drop(dialog, { dataTransfer: droppedVideo("同窗口下一批.mp4") })).toBe(false);
+      expect(await view.findByText("同窗口下一批.mp4")).toBeVisible();
+      if (order === "after") await bad.finishRemainingPage();
+
+      expect(bad.counts()).toEqual([2, 0, 1]);
+      expect(view.getByRole("alert")).toHaveTextContent(localDropProblem);
+      expect(view.getByText("先前已暂存.mp4")).toBeVisible();
+      expect(view.queryByText("同批可读.mp4")).toBeNull();
+      expect(view.getByRole("button", { name: "上传 2 个文件" })).toBeVisible();
+      expect(transferStore.getSnapshot().uploads).toHaveLength(0);
+      expect(tus.uploads).toHaveLength(0);
+    },
+  );
+
+  it("clears the read warning on a nonempty explicit folder selection", async () => {
+    serve([library]);
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    await screen.findByRole("region", { name: "精选" });
+    await dropOnMediaPage(droppedVideo("先前已暂存.mp4"));
+    const dialog = await uploadWindow();
+    const view = within(dialog);
+    const bad = entryDrop("file failure");
+    expect(fireEvent.drop(dialog, { dataTransfer: bad.data })).toBe(false);
+    expect(await view.findByRole("alert")).toHaveTextContent(localDropProblem);
+
+    const input = view.getByLabelText("选择要上传的文件夹");
+    fireEvent.change(input, { target: { files: [] } });
+    expect(view.getByRole("alert")).toHaveTextContent(localDropProblem);
+
+    const picked = withPath(new File(["manual"], "重新选择.mp4"), "重选片集/重新选择.mp4");
+    fireEvent.change(input, { target: { files: [picked] } });
+    expect(await view.findByText("重新选择.mp4")).toBeVisible();
+    expect(view.getByText(/重选片集 ·/)).toBeVisible();
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.getByText("先前已暂存.mp4")).toBeVisible();
+    expect(transferStore.getSnapshot().uploads).toHaveLength(0);
+    expect(tus.uploads).toHaveLength(0);
+  });
+
+  it("does not reuse a failed drop's target for a new category", async () => {
+    const movies: MediaLibrary = { ...library, id: "library:movies", kind: "movies", name: "仅电影库" };
+    const shows: MediaLibrary = { ...library, id: "library:shows", kind: "shows", name: "仅剧集库" };
+    serve([movies, shows]);
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    await screen.findByRole("region", { name: "精选" });
+    const nav = within(screen.getByRole("navigation", { name: "影视中心导航" }));
+    await user.click(nav.getByRole("button", { name: /电影/ }));
+    await dropOnMediaPage(entryDrop("file failure").data);
+    expect(await screen.findByText(localDropProblem)).toBeVisible();
+    await user.click(nav.getByRole("button", { name: /电视剧/ }));
+    await dropOnMediaPage(droppedVideo("新剧集.mp4"));
+    const view = within(await uploadWindow());
+
+    expect(await view.findByText("新剧集.mp4")).toBeVisible();
+    expect(view.getByRole("navigation", { name: "保存位置" })).toHaveTextContent("仅剧集库");
+    expect(tus.uploads).toHaveLength(0);
+  });
+
+  it("reports an unreadable drop even without any uploaded library", async () => {
+    serve([]);
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    await screen.findByRole("button", { name: "新建媒体库" });
+    const bad = entryDrop("file failure");
+    await dropOnMediaPage(bad.data);
+    expect(await screen.findByText(localDropProblem)).toBeVisible();
+    expect(bad.counts()).toEqual([2, 1, 1]);
+    expect(screen.queryByRole("dialog", { name: "上传视频" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "打开上传" }));
+    expect(within(await uploadWindow()).getByText("还没有媒体库")).toBeVisible();
+    expect(tus.uploads).toHaveLength(0);
+  });
+
+  it.each([false, true])("does not reset earlier staging for a failed page drop (success: %s)", async (success) => {
+    serve([library]);
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    await screen.findByRole("region", { name: "精选" });
+    await dropOnMediaPage(droppedVideo("先传.mp4"));
+    const view = within(await uploadWindow());
+    await user.click(await view.findByRole("button", { name: "上传 1 个文件" }));
+    expect(tus.uploads.map((upload) => upload.metadata.filename)).toEqual(["先传.mp4"]);
+    fireEvent.change(view.getByLabelText("选择要上传的文件"), {
+      target: { files: [new File(["staged"], "此前暂存.mp4")] },
+    });
+    expect(await view.findByText("此前暂存.mp4")).toBeVisible();
+    await user.click(view.getByRole("button", { name: "在后台上传" }));
+    await act(async () => tus.uploads[0].options.onSuccess());
+    expect(await screen.findByText("已上传 1 个文件，新视频稍后出现在影视中心")).toBeVisible();
+
+    if (success) {
+      await dropOnMediaPage(droppedVideo("这批新选.mp4"));
+      const next = within(await uploadWindow());
+      expect(await next.findByText("这批新选.mp4")).toBeVisible();
+      // A successful new visit still resets previous inactive items as before.
+      expect(next.queryByText("此前暂存.mp4")).toBeNull();
+    } else {
+      const bad = entryDrop("file failure");
+      await dropOnMediaPage(bad.data);
+      expect(await screen.findByText(localDropProblem)).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "打开上传" }));
+      const next = within(await uploadWindow());
+      expect(next.getByText("此前暂存.mp4")).toBeVisible();
+      expect(next.queryByText("同批可读.mp4")).toBeNull();
+      expect(next.getByRole("button", { name: "上传 1 个文件" })).toBeVisible();
+    }
+    expect(tus.uploads).toHaveLength(1);
+  });
+});
+
 beforeEach(() => {
   setSession(session({ id: "user:admin" }, { csrfToken: "csrf", expiresAt: "2099-01-01T00:00:00Z" }));
   vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
@@ -185,6 +544,32 @@ afterEach(() => {
 });
 
 describe("MediaCenter", () => {
+  it("cancels an abandoned directory read when going back in the library wizard", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const reads: AbortSignal[] = [];
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", async ({ request, response }) => {
+        reads.push(request.signal);
+        await pending;
+        return response(200).json({ items: [folder("旧目录")] });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<LibraryDialog spaces={[sharedSpace]} isAdmin onClose={vi.fn()} onSaved={vi.fn()} />);
+    try {
+      const dialog = await screen.findByRole("dialog", { name: "新建媒体库" });
+      await user.click(within(dialog).getByRole("button", { name: "下一步" }));
+      await waitFor(() => expect(reads).toHaveLength(1));
+      expect(reads[0].aborted).toBe(false);
+      await user.click(within(dialog).getByRole("button", { name: "上一步" }));
+      expect(reads[0].aborted).toBe(true);
+      expect(within(dialog).queryByText("旧目录")).toBeNull();
+    } finally {
+      release();
+    }
+  });
+
   it("guides a new household to create a library from folders of a space", async () => {
     const created: MediaLibrary = {
       ...library,
@@ -1074,6 +1459,203 @@ describe("MediaCenter", () => {
     expect(within(player).getByRole("button", { name: "媒体库：全部媒体库，切换到家庭影院" })).toBeTruthy();
   });
 
+  it.each(["late old source", "late old error", "current episode error"] as const)(
+    "keeps the selected episode when a variant returns out of order (%s)",
+    async (outcome) => {
+      const chapter = (number: number): Episode => ({
+        id: "video:blossoms-" + number,
+        season: 1,
+        episode: number,
+        title: "第 " + number + " 集",
+        addedAt: film.addedAt,
+        artwork: art,
+        duration: 2700,
+      });
+      const first = chapter(1);
+      const second = chapter(2);
+      const videoDetail = (episode: Episode, overrides: Partial<VideoDetail> = {}) =>
+        detail({ ...film, ...episode, type: "episode", showId: show.id, showTitle: show.title }, overrides);
+      const showDetail: ShowDetail = {
+        ...show,
+        collections: [],
+        next: first,
+        seasonList: [{ number: 1, episodes: [first, second] }],
+      };
+      const a = "/api/v1/media/videos/video%3Ablossoms-1";
+      const b = "/api/v1/media/videos/video%3Ablossoms-2";
+      const qualities: MediaPlayback["qualities"] = ["original", "720p", "480p"];
+      const playbackReads = vi.spyOn(await import("./api"), "getPlayback");
+      const variant = vi.fn();
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      serve([library], {
+        videos: [
+          videoDetail(first, {
+            nextId: second.id,
+            audio: [
+              { index: 0, label: "英语", codec: "AAC", default: true },
+              { index: 1, label: "国语", codec: "AAC", default: false },
+            ],
+          }),
+          videoDetail(second),
+        ],
+        shows: [showDetail],
+      });
+      server.use(
+        http.get("/api/v1/media/videos/{videoId}/playback", async ({ params, query, response }) => {
+          if (params.videoId === second.id) {
+            if (outcome === "current episode error") return response(423).json(apiError("media_busy"));
+            return response(200).json(playback(b + "/file"));
+          }
+          const quality = query.get("quality");
+          const audio = query.get("audio");
+          if (quality === "original" && audio === "-1") {
+            return response(200).json(playback(a + "/file", { qualities }));
+          }
+          variant(params.videoId, quality, audio);
+          await held;
+          if (outcome === "late old error") return response(404).json(apiError("not_found"));
+          return response(200).json(
+            playback(a + "/stream?mode=transcode&audio=0&quality=720p", {
+              mode: "transcode",
+              quality: "720p",
+              qualities,
+            }),
+          );
+        }),
+      );
+      const user = userEvent.setup();
+      render(<MediaCenter userId="user:admin" isAdmin />);
+      try {
+        await user.click(
+          within(await screen.findByRole("region", { name: "最近添加" })).getByRole("button", { name: "打开繁花" }),
+        );
+        await user.click(await screen.findByRole("button", { name: "播放 S1 · E1" }));
+        const player = await screen.findByRole("dialog", { name: "播放 繁花" });
+        const media = player.querySelector("video")!;
+        expect(media.getAttribute("src")).toBe(a + "/file");
+        await user.click(within(player).getByRole("button", { name: "播放设置" }));
+        if (outcome === "late old error") {
+          await user.click(within(player).getByRole("menuitem", { name: /音轨/ }));
+          await user.click(within(player).getByRole("menuitemradio", { name: "国语" }));
+          await waitFor(() => expect(variant).toHaveBeenCalledExactlyOnceWith(first.id, "original", "1"));
+        } else {
+          await user.click(within(player).getByRole("menuitem", { name: /画质/ }));
+          await user.click(within(player).getByRole("menuitemradio", { name: /720p/ }));
+          await waitFor(() => expect(variant).toHaveBeenCalledExactlyOnceWith(first.id, "720p", "0"));
+        }
+
+        await user.click(within(player).getByRole("button", { name: "下一集" }));
+        const currentError = "设备正在为其他人转码，请稍后再试。";
+        if (outcome === "current episode error") {
+          expect(await within(player).findByRole("alert")).toHaveTextContent(currentError);
+        } else {
+          expect(await within(player).findByText("S1 · E2")).toBeVisible();
+          expect(media.getAttribute("src")).toBe(b + "/file");
+        }
+        const acceptedSource = media.getAttribute("src");
+        await act(async () => {
+          release();
+          await playbackReads.mock.results[1]?.value.catch(() => undefined);
+        });
+
+        if (outcome === "current episode error") {
+          expect(within(player).getByRole("alert")).toHaveTextContent(currentError);
+        } else {
+          expect(within(player).getByText("S1 · E2")).toBeVisible();
+          expect(within(player).queryByRole("alert")).toBeNull();
+        }
+        expect(media.getAttribute("src")).toBe(acceptedSource);
+        expect(playbackReads.mock.calls.map(([id]) => id)).toEqual([first.id, first.id, second.id]);
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it.each(["accepted", "rejected"] as const)("keeps the latest same-episode variant when it is %s", async (outcome) => {
+    const episode = detail(film, {
+      audio: [
+        { index: 0, label: "英语", codec: "AAC", default: true },
+        { index: 1, label: "国语", codec: "AAC", default: false },
+      ],
+    });
+    const source = "/api/v1/media/videos/video%3Aheat";
+    const qualities: MediaPlayback["qualities"] = ["original", "720p", "480p"];
+    const chosen = vi.fn();
+    const playbackReads = vi.spyOn(await import("./api"), "getPlayback");
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    serve([library], { videos: [episode] });
+    server.use(
+      http.get("/api/v1/media/videos/{videoId}/playback", async ({ params, query, response }) => {
+        const quality = query.get("quality");
+        if (quality === "original") return response(200).json(playback(source + "/file", { qualities, audio: 1 }));
+        chosen(params.videoId, quality, query.get("audio"));
+        if (quality === "720p") {
+          await held;
+        } else if (outcome === "rejected") {
+          return response(423).json(apiError("media_busy"));
+        }
+        const variant = quality === "720p" ? "720p" : "480p";
+        return response(200).json(
+          playback(source + "/stream?mode=transcode&audio=1&quality=" + variant, {
+            mode: "transcode",
+            quality: variant,
+            qualities,
+            audio: 1,
+          }),
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    render(<Player request={{ videoId: episode.id }} onClose={vi.fn()} onNavigate={vi.fn()} onSaved={vi.fn()} />);
+    try {
+      const player = await screen.findByRole("dialog", { name: "播放 盗火线" });
+      const media = player.querySelector("video")!;
+      media.currentTime = 95;
+      const settings = within(player).getByRole("button", { name: "播放设置" });
+      await user.click(settings);
+      await user.click(within(player).getByRole("menuitem", { name: /倍速/ }));
+      await user.click(within(player).getByRole("menuitemradio", { name: "1.5×" }));
+      for (const quality of [/720p/, /480p/]) {
+        await user.click(settings);
+        await user.click(within(player).getByRole("menuitem", { name: /画质/ }));
+        await user.click(within(player).getByRole("menuitemradio", { name: quality }));
+        await waitFor(() => expect(chosen).toHaveBeenLastCalledWith(episode.id, quality.source, "1"));
+      }
+
+      const newest = source + "/stream?mode=transcode&audio=1&quality=480p&start=95.000";
+      const currentError = "设备正在为其他人转码，请稍后再试。";
+      if (outcome === "accepted") await waitFor(() => expect(media.getAttribute("src")).toBe(newest));
+      else expect(await within(player).findByRole("alert")).toHaveTextContent(currentError);
+      await act(async () => {
+        release();
+        expect(playbackReads.mock.calls[1]?.[1].signal?.aborted).toBe(true);
+        await playbackReads.mock.results[1]?.value.catch(() => undefined);
+      });
+
+      if (outcome === "accepted") {
+        expect(media.getAttribute("src")).toBe(newest);
+        expect(media.playbackRate).toBe(1.5);
+        expect(within(player).queryByRole("alert")).toBeNull();
+      } else {
+        expect(within(player).getByRole("alert")).toHaveTextContent(currentError);
+        expect(media.getAttribute("src")).toBe(source + "/file");
+      }
+      expect(chosen.mock.calls).toEqual([
+        [episode.id, "720p", "1"],
+        [episode.id, "480p", "1"],
+      ]);
+    } finally {
+      release();
+    }
+  });
+
   it("plays what a converted stream already holds and restarts it once after quick skips", async () => {
     const stream = "/api/v1/media/videos/video%3Adune/stream?mode=remux&audio=0&quality=original";
     serve([library], {
@@ -1129,3 +1711,285 @@ describe("MediaCenter", () => {
     expect(sources).toEqual([`${stream}&start=640.000`]);
   });
 });
+
+async function openWithExitProgress(mode: "direct" | "remux", start = 600) {
+  const stream = `/api/v1/media/videos/video%3Adune/stream?mode=${mode}`;
+  const writes: Array<{ id: string; position: number; duration: number }> = [];
+  let position = start;
+  let acknowledgeQuality!: () => void;
+  const qualityRequested = new Promise<void>((resolve) => {
+    acknowledgeQuality = resolve;
+  });
+  let releaseQuality!: () => void;
+  const waitForQuality = new Promise<void>((resolve) => {
+    releaseQuality = resolve;
+  });
+  serve([library], { videos: [detail(resuming), detail(film)] });
+  server.use(
+    http.get("/api/v1/media/videos/{videoId}/playback", async ({ params, request, response }) => {
+      if (params.videoId !== resuming.id) return response(200).json(playback("/second.mp4"));
+      if (new URL(request.url).searchParams.get("quality") === "720p") {
+        acknowledgeQuality();
+        await waitForQuality;
+        return response(200).json(
+          playback("/api/v1/media/videos/video%3Adune/stream?mode=transcode&quality=720p", {
+            mode: "transcode",
+            duration: 9300,
+            quality: "720p",
+            qualities: ["original", "720p"],
+          }),
+        );
+      }
+      return response(200).json(playback(stream, { mode, duration: 9300, qualities: ["original", "720p"] }));
+    }),
+    http.get("/api/v1/media/videos/{videoId}", ({ params, response }) =>
+      response(200).json(
+        params.videoId === resuming.id
+          ? detail(resuming, { nextId: film.id, progress: { position, duration: 9300, watched: false } })
+          : detail(film),
+      ),
+    ),
+    http.put("/api/v1/media/videos/{videoId}/progress", async ({ params, request, response }) => {
+      const { position: sentPosition, duration = 0 } = await request.json();
+      writes.push({ id: params.videoId, position: sentPosition, duration });
+      // The production service also stores 0 below the resume floor.
+      const watched = duration > 0 && sentPosition >= 0.9 * duration;
+      position = sentPosition >= 30 && !watched ? sentPosition : 0;
+      return response(200).json({ position, duration, watched });
+    }),
+  );
+  const user = userEvent.setup();
+  const window = render(<MediaCenter userId="user:admin" isAdmin />);
+  const open = async () => {
+    const hero = await screen.findByRole("region", { name: "精选" });
+    await user.click(within(hero).getByRole("button", { name: /继续播放/ }));
+    const player = await screen.findByRole("dialog", { name: "播放 沙丘" });
+    const video = player.querySelector("video")!;
+    await waitFor(() => expect(video.getAttribute("src")).toContain(stream));
+    return { player, video };
+  };
+  const { player, video } = await open();
+  const close = async (mode: "button" | "escape" | "window" = "button") => {
+    if (mode === "escape") fireEvent.keyDown(player, { key: "Escape" });
+    else if (mode === "window") window.unmount();
+    else await user.click(within(player).getByRole("button", { name: "退出播放" }));
+    expect(screen.queryByRole("dialog", { name: "播放 沙丘" })).toBeNull();
+  };
+  return {
+    user,
+    player,
+    video,
+    writes,
+    close,
+    qualityRequested,
+    releaseQuality,
+    savedPosition: () => position,
+  };
+}
+
+it.each(["button", "escape", "window"] as const)(
+  "exit progress: direct playback %s saves an actual video sample with no pause",
+  async (mode) => {
+    const s = await openWithExitProgress("direct");
+    fireEvent.playing(s.video);
+    s.video.currentTime = 638;
+    expect(s.writes).toHaveLength(0);
+    await s.close(mode);
+    await waitFor(() => expect(s.writes).toHaveLength(1));
+    expect(s.writes).toEqual([{ id: "video:dune", position: 638, duration: 9300 }]);
+  },
+);
+it("exit progress: remux keeps source offset plus elapsed time after periodic write", async () => {
+  const s = await openWithExitProgress("remux");
+  fireEvent.playing(s.video);
+  Object.defineProperty(s.video, "paused", { configurable: true, get: () => false });
+  s.video.currentTime = 32;
+  fireEvent.timeUpdate(s.video);
+  await waitFor(() => expect(s.writes.map((entry) => entry.position)).toEqual([632]));
+  s.video.currentTime = 37;
+  await s.close("escape");
+  await waitFor(() => expect(s.writes).toHaveLength(2));
+  expect(s.writes.map((entry) => entry.position)).toEqual([632, 637]);
+});
+it("exit progress: explicit start over can save zero", async () => {
+  const s = await openWithExitProgress("direct");
+  fireEvent.playing(s.video);
+  s.video.currentTime = 632;
+  await s.user.click(within(s.player).getByRole("button", { name: "从头播放" }));
+  expect(s.video.currentTime).toBe(0);
+  await s.close();
+  await waitFor(() => expect(s.writes.map((entry) => entry.position)).toEqual([0]));
+});
+it("exit progress: ended write stays watched and is not replayed on exit", async () => {
+  const s = await openWithExitProgress("direct");
+  fireEvent.playing(s.video);
+  s.video.currentTime = 9300;
+  fireEvent.ended(s.video);
+  await waitFor(() => expect(s.writes.map((entry) => entry.position)).toEqual([9300]));
+  await s.close();
+  expect(s.writes.map((entry) => entry.position)).toEqual([9300]);
+});
+it("exit progress: never-played video doesn't create an exit write", async () => {
+  const s = await openWithExitProgress("direct");
+  await s.close();
+  expect(s.writes).toHaveLength(0);
+});
+
+it.each([false, true])("exit progress: keeps A and B separate when B played: %s", async (played) => {
+  const { user, player, video, writes, close } = await openWithExitProgress("remux");
+  fireEvent.playing(video);
+  video.currentTime = 37;
+  expect(writes).toEqual([]);
+
+  await user.click(within(player).getByRole("button", { name: "片库" }));
+  const titles = await within(player).findByRole("list", { name: "影片" });
+  await user.click(within(titles).getByRole("button", { name: /盗火线/ }));
+  const second = await screen.findByRole("dialog", { name: "播放 盗火线" });
+  const secondVideo = second.querySelector("video")!;
+  expect(secondVideo.getAttribute("src")).toBe("/second.mp4");
+  if (played) {
+    secondVideo.currentTime = 0;
+    fireEvent.playing(secondVideo);
+    secondVideo.currentTime = 64;
+  }
+  await close("window");
+
+  const expected = [{ id: "video:dune", position: 637, duration: 9300 }];
+  if (played) expected.push({ id: "video:heat", position: 64, duration: 10200 });
+  await waitFor(() => expect(writes).toHaveLength(expected.length));
+  expect(writes).toEqual(expected);
+});
+
+it.each([
+  { transition: "playing", position: 641 },
+  { transition: "loading", position: 640 },
+  { transition: "metadata", position: 640 },
+  { transition: "metadata at the resume floor", position: 33 },
+  { transition: "pause before playing", position: 640 },
+  { transition: "next before playing", position: 640 },
+  { transition: "paused", position: 641 },
+] as const)(
+  "exit progress: samples the correct clock after a quality switch ($transition)",
+  async ({ transition, position }) => {
+    const nearResumeFloor = transition === "metadata at the resume floor";
+    const startedAt = nearResumeFloor ? 0 : 600;
+    const atSelection = nearResumeFloor ? 29 : 37;
+    const atSwap = nearResumeFloor ? 33 : 40;
+    const { user, player, video, writes, close, qualityRequested, releaseQuality, savedPosition } =
+      await openWithExitProgress("remux", startedAt);
+    const oldURL = video.src;
+    Object.defineProperty(video, "currentSrc", { configurable: true, value: oldURL });
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    fireEvent.playing(video);
+    video.currentTime = atSelection; // no timeupdate or pause before swapping the source
+    await user.click(within(player).getByRole("button", { name: "播放设置" }));
+    await user.click(within(player).getByRole("menuitem", { name: /画质/ }));
+    await user.click(within(player).getByRole("menuitemradio", { name: /720p/ }));
+    await qualityRequested;
+    video.currentTime = atSwap; // the old source kept playing while the request was pending
+    releaseQuality();
+    const variantStart = (startedAt + atSelection).toFixed(3);
+    await waitFor(() => expect(video.getAttribute("src")).toContain(`quality=720p&start=${variantStart}`));
+    expect(writes).toEqual([]);
+
+    if (transition !== "loading") {
+      Object.defineProperty(video, "currentSrc", { configurable: true, value: video.src });
+      const playing = transition === "playing" || transition === "paused";
+      video.currentTime = playing ? 4 : 0;
+      fireEvent.loadedMetadata(video);
+      if (playing) fireEvent.playing(video);
+    } else {
+      // New src has committed but a new clock is not yet available; jsdom (and
+      // a retiring source) can still report its previous local time of 40.
+      expect(video.currentSrc).toBe(oldURL);
+      expect(video.currentTime).toBe(40);
+    }
+    if (transition === "next before playing") {
+      await user.click(within(player).getByRole("button", { name: "下一集" }));
+    } else if (transition === "paused" || transition === "pause before playing") {
+      Object.defineProperty(video, "paused", { configurable: true, value: true });
+      fireEvent.pause(video);
+    } else await close("window");
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes).toEqual([{ id: "video:dune", position, duration: 9300 }]);
+    expect(savedPosition()).toBe(position);
+  },
+);
+
+it("exit progress: a retiring stream cannot undo a pending forward skip", async () => {
+  const { player, video, writes, close } = await openWithExitProgress("remux");
+  fireEvent.playing(video);
+  video.currentTime = 37;
+  fireEvent.keyDown(player, { key: "ArrowRight" });
+  fireEvent.playing(video);
+  await close("window");
+  await waitFor(() => expect(writes.map((entry) => entry.position)).toEqual([647]));
+});
+
+it("exit progress: preserves an explicit converted restart at zero before the new stream plays", async () => {
+  const { user, player, video, writes, close } = await openWithExitProgress("remux");
+  fireEvent.playing(video);
+  video.currentTime = 37;
+  await user.click(within(player).getByRole("button", { name: "从头播放" }));
+  await waitFor(() => expect(video.getAttribute("src")).toContain("start=0.000"));
+  expect(writes).toEqual([]);
+  await close("window");
+
+  await waitFor(() => expect(writes.map((entry) => entry.position)).toEqual([0]));
+});
+
+it.each([
+  { mode: "direct", restart: "before metadata", target: 0 },
+  { mode: "direct", restart: "after metadata", target: 0 },
+  { mode: "direct", restart: false, target: 649 },
+  { mode: "remux", restart: false, target: 649 },
+] as const)(
+  "exit progress: keeps an explicit seek to $target on the $mode replacement (restart $restart)",
+  async ({ mode, restart, target }) => {
+    const { user, player, video, writes, close, qualityRequested, releaseQuality } = await openWithExitProgress(mode);
+    Object.defineProperty(video, "currentSrc", { configurable: true, get: () => video.src });
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    fireEvent.playing(video);
+    video.currentTime = mode === "direct" ? 637 : 37;
+    for (const quality of [/720p/, /原画/]) {
+      await user.click(within(player).getByRole("button", { name: "播放设置" }));
+      await user.click(within(player).getByRole("menuitem", { name: /画质/ }));
+      await user.click(within(player).getByRole("menuitemradio", { name: quality }));
+      if (quality.source === "720p") {
+        await qualityRequested;
+        releaseQuality();
+        await waitFor(() => expect(video.getAttribute("src")).toContain("quality=720p&start=637.000"));
+        video.currentTime = 2;
+        fireEvent.playing(video);
+        if (!restart) {
+          Object.defineProperty(video, "paused", { configurable: true, value: true });
+          fireEvent.pause(video);
+          await waitFor(() => expect(writes.map((entry) => entry.position)).toEqual([639]));
+        }
+      }
+    }
+    await waitFor(() => expect(video.getAttribute("src")).toContain("mode=" + mode));
+    video.currentTime = 0;
+    const offset = mode === "direct" ? 0 : 639;
+    if (restart === "before metadata") {
+      await user.click(within(player).getByRole("button", { name: "从头播放" }));
+      fireEvent.loadedMetadata(video);
+      fireEvent.playing(video);
+    } else {
+      fireEvent.loadedMetadata(video);
+      expect(video.currentTime).toBe(639 - offset);
+    }
+    if (restart === "after metadata") await user.click(within(player).getByRole("button", { name: "从头播放" }));
+    if (!restart) {
+      Object.defineProperty(video, "buffered", {
+        configurable: true,
+        get: () => ({ length: 1, start: () => 0, end: () => 30 }),
+      });
+      fireEvent.keyDown(player, { key: "ArrowRight" });
+    }
+    expect(video.currentTime).toBe(target - offset);
+    await close("window");
+    await waitFor(() => expect(writes).toHaveLength(restart ? 1 : 2));
+    expect(writes.at(-1)).toEqual({ id: "video:dune", position: target, duration: 9300 });
+  },
+);

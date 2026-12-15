@@ -259,7 +259,7 @@ func (s *ImageService) Run(ctx context.Context, request Request) error {
 	case RequestTick:
 		err = s.tick(ctx, &state)
 	case RequestCheck:
-		err = s.check(ctx, &state, true)
+		s.check(ctx, &state, request)
 	case RequestDownload:
 		err = s.download(ctx, &state)
 	case RequestInstall:
@@ -285,14 +285,12 @@ func (s *ImageService) tick(ctx context.Context, state *State) error {
 	if state.Phase.Busy() || state.Phase == PhaseRestartPending {
 		return nil
 	}
-	pushed, err := s.syncPush(state)
+	pushed, err := s.syncPush(state, ByAutomatic)
 	if err != nil {
 		return nil // recorded in the state; the next tick tries again
 	}
 	if pushed || s.now().Sub(state.CheckedAt) >= checkInterval || state.Phase == PhaseCheckFailed {
-		if err := s.check(ctx, state, false); err != nil {
-			return err
-		}
+		s.check(ctx, state, Request{Kind: RequestTick, By: ByAutomatic})
 	}
 	if state.Phase == PhaseAvailable && state.Settings.AutoDownload {
 		return s.download(ctx, state)
@@ -302,7 +300,7 @@ func (s *ImageService) tick(ctx context.Context, state *State) error {
 
 // syncPush takes a push into Updates, as Service.syncStaging does into the
 // local apt source. A device that downloads from Source takes no push.
-func (s *ImageService) syncPush(state *State) (bool, error) {
+func (s *ImageService) syncPush(state *State, by string) (bool, error) {
 	if s.Staging == "" || s.downloads() {
 		return false, nil
 	}
@@ -325,9 +323,9 @@ func (s *ImageService) syncPush(state *State) (bool, error) {
 			problem = &Problem{Code: ProblemDiskSpace, Detail: strconv.FormatInt(space.missing, 10)}
 		}
 		if result.Files == 0 && result.Removed == 0 && (state.Phase == PhaseAvailable || state.Phase == PhaseReady) {
-			s.recordCheckFailed(state, problem)
+			s.recordCheckFailed(state, by, problem)
 		} else {
-			s.checkFailed(state, problem)
+			s.checkFailed(state, by, problem)
 		}
 		return false, err
 	}
@@ -368,21 +366,21 @@ func (s *ImageService) running() (running, *Problem) {
 // check reads the signed list of releases and finds the candidate: the
 // newest release, when it is newer than the product that runs and was not
 // rejected.
-func (s *ImageService) check(ctx context.Context, state *State, takePush bool) error {
+func (s *ImageService) check(ctx context.Context, state *State, request Request) {
 	if state.Phase.Busy() || state.Phase == PhaseRestartPending {
-		return nil
+		return
 	}
-	if takePush {
-		if _, err := s.syncPush(state); err != nil {
+	if request.Kind == RequestCheck {
+		if _, err := s.syncPush(state, request.By); err != nil {
 			state.CheckedAt = s.now()
-			return nil
+			return
 		}
 	}
 	state.CheckedAt = s.now()
 	now, problem := s.running()
 	if problem != nil {
-		s.checkFailed(state, problem)
-		return nil
+		s.checkFailed(state, request.By, problem)
+		return
 	}
 	img := state.Image
 	state.Current, img.Base, img.Product = now.version, now.base, now.product
@@ -394,8 +392,8 @@ func (s *ImageService) check(ctx context.Context, state *State, takePush bool) e
 	}
 	sums, problem := s.index(ctx)
 	if problem != nil {
-		s.checkFailed(state, problem)
-		return nil
+		s.checkFailed(state, request.By, problem)
+		return
 	}
 	newest := ""
 	for name := range sums {
@@ -409,8 +407,8 @@ func (s *ImageService) check(ctx context.Context, state *State, takePush bool) e
 	if newest != "" && sequenceLess(img.Product, newest) {
 		candidate, problem = s.release(ctx, sums, newest)
 		if problem != nil {
-			s.checkFailed(state, problem)
-			return nil
+			s.checkFailed(state, request.By, problem)
+			return
 		}
 	}
 	newer := candidate.Version != "" && !slices.Contains(state.Rejected, candidate.Version)
@@ -421,12 +419,12 @@ func (s *ImageService) check(ctx context.Context, state *State, takePush bool) e
 		if !keepWarning {
 			state.Phase, state.Problem = PhaseUpToDate, nil
 		}
-		return nil
+		return
 	}
 	missing, problem := s.missing(candidate, img)
 	if problem != nil {
-		s.checkFailed(state, problem)
-		return nil
+		s.checkFailed(state, request.By, problem)
+		return
 	}
 	state.Candidate, state.Problem, state.LastCheckProblem = candidate.Version, nil, nil
 	img.Candidate, img.Restart = candidate.Sequence, candidate.Base != img.Base
@@ -439,7 +437,6 @@ func (s *ImageService) check(ctx context.Context, state *State, takePush bool) e
 	} else {
 		state.Phase = PhaseAvailable
 	}
-	return nil
 }
 
 // mergedContent lists the content extensions in Extensions.

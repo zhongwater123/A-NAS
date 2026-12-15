@@ -1,3 +1,4 @@
+import { QueryClient, useQueries } from "@tanstack/react-query";
 import { CalendarClock, Camera, FileSearch, HardDriveUpload, LayoutDashboard, PanelLeft } from "lucide-react";
 import {
   createContext,
@@ -16,6 +17,7 @@ import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
 import { spaceLabel } from "../lib/spaces";
 import type { TransferLocation } from "../transfers/api";
+import { useWindowShown } from "../ui/useWindowShown";
 import { Dialog, Spinner, type Toast, useToasts } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
@@ -45,6 +47,15 @@ export interface SpaceData {
   // Why the snapshots could not be listed; offline is the data volume.
   error?: string;
   offline?: boolean;
+  scheduleError?: string;
+}
+
+// Cached snapshots and schedules remain useful to their own views, but a
+// failed read is not evidence that the space is currently protected.
+export function protectionReadState(data?: SpaceData): "reading" | "unconfirmed" | "offline" | "ready" {
+  if (data?.offline) return "offline";
+  if (data?.error || data?.scheduleError) return "unconfirmed";
+  return data?.snapshots && data.schedule ? "ready" : "reading";
 }
 
 interface Backup {
@@ -78,6 +89,30 @@ export function useBackup(): Backup {
   const value = useContext(BackupContext);
   if (!value) throw new Error("useBackup outside the backup center");
   return value;
+}
+
+export function SpaceReadRetry({ space }: { space: Space }) {
+  const { refresh } = useBackup();
+  const [retrying, setRetrying] = useState(false);
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      await refresh(space.id);
+    } finally {
+      setRetrying(false);
+    }
+  };
+  return (
+    <button
+      type="button"
+      className={workspaceStyles.bkSecondary}
+      aria-label={`重试读取${spaceLabel(space)}的保护状态`}
+      disabled={retrying}
+      onClick={() => void retry()}
+    >
+      {retrying ? "正在重试…" : "重试"}
+    </button>
+  );
 }
 
 const refreshEvery = 60_000;
@@ -114,16 +149,21 @@ export function BackupCenter({
 }) {
   const [page, setPage] = useState<Page>("overview");
   const [spaces, setSpaces] = useState<Space[]>();
+  const [spaceAttempt, setSpaceAttempt] = useState(0);
   const [failure, setFailure] = useState("");
   const [spaceId, setSpaceId] = useState("");
   const [focus, setFocus] = useState<string>();
   const [data, setData] = useState<Record<string, SpaceData>>({});
+  const spaceReads = useRef(new Map<string, { started: number; applied: number; saves: number }>());
+  const manual = useRef<AbortSignal | null>(null);
   const [creating, setCreating] = useState<Space>();
   const [restores, setRestores] = useState<RestoreJob[]>([]);
   const [restored, setRestored] = useState(0);
   const [width, setWidth] = useState(1000);
   const [drawer, setDrawer] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const shown = useWindowShown(root);
+  const [client] = useState(() => new QueryClient());
   const restoreKey = useRef(0);
   const { toast, element: toasts } = useToasts();
   const narrow = width < narrowWidth;
@@ -139,10 +179,10 @@ export function BackupCenter({
   // Viewing another member's space is for browsing files, not for managing
   // its snapshots, so the backup center shows only the user's own spaces.
   useEffect(() => {
-    let live = true;
-    listSpaces()
+    const controller = new AbortController();
+    listSpaces(controller.signal)
       .then((items) => {
-        if (!live) return;
+        if (controller.signal.aborted) return;
         const own = items
           .filter((space) => !space.viewing)
           .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "private" ? -1 : 1));
@@ -150,20 +190,33 @@ export function BackupCenter({
         setSpaceId((current) => current || own[0]?.id || "");
       })
       .catch((caught) => {
-        if (live) setFailure(messageOf(caught));
+        if (!controller.signal.aborted) setFailure(messageOf(caught));
       });
-    return () => {
-      live = false;
-    };
-  }, []);
+    return () => controller.abort();
+  }, [spaceAttempt]);
 
-  const loadSpace = useCallback(async (id: string) => {
-    const [snapshots, schedule] = await Promise.allSettled([listSnapshots(id), getSchedule(id)]);
+  const loadSpace = useCallback(async (id: string, signal: AbortSignal) => {
+    const read = spaceReads.current.get(id) ?? { started: 0, applied: 0, saves: 0 };
+    spaceReads.current.set(id, read);
+    const attempt = ++read.started;
+    const before = read.saves;
+    const [snapshots, schedule] = await Promise.allSettled([listSnapshots(id, signal), getSchedule(id, signal)]);
+    // Allow progress while newer reads wait, but never replace a newer
+    // applied result or update after the polling lifecycle ends.
+    if (signal.aborted || attempt < read.applied) return;
+    read.applied = attempt;
+    // A confirmed schedule save makes an earlier read's value or error
+    // stale for this space, but the separate snapshot list still applies.
+    const scheduleIsCurrent = read.saves === before;
     setData((current) => ({
       ...current,
       [id]: {
+        ...current[id],
         snapshots: snapshots.status === "fulfilled" ? snapshots.value : current[id]?.snapshots,
-        schedule: schedule.status === "fulfilled" ? schedule.value : current[id]?.schedule,
+        ...(scheduleIsCurrent && {
+          schedule: schedule.status === "fulfilled" ? schedule.value : current[id]?.schedule,
+          scheduleError: schedule.status === "rejected" ? messageOf(schedule.reason) : undefined,
+        }),
         error: snapshots.status === "rejected" ? messageOf(snapshots.reason) : undefined,
         offline: snapshots.status === "rejected" && isVolumeOffline(snapshots.reason),
       },
@@ -172,19 +225,50 @@ export function BackupCenter({
 
   const refresh = useCallback(
     async (id?: string) => {
+      const signal = manual.current;
+      if (!signal) return;
       const targets = id ? [id] : (spaces ?? []).map((space) => space.id);
-      await Promise.all(targets.map(loadSpace));
+      await Promise.all(targets.map((target) => loadSpace(target, signal)));
     },
     [loadSpace, spaces],
   );
 
-  // Scheduled snapshots appear without the window being reopened.
   useEffect(() => {
-    if (!spaces) return;
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), refreshEvery);
-    return () => window.clearInterval(timer);
-  }, [refresh, spaces]);
+    client.mount();
+    return () => client.unmount();
+  }, [client]);
+
+  // A manual refresh may overlap polling and must not cancel a useful
+  // earlier response. Both kinds of reads stop when the window is hidden.
+  useEffect(() => {
+    if (!shown) return;
+    const controller = new AbortController();
+    manual.current = controller.signal;
+    return () => {
+      manual.current = null;
+      controller.abort();
+    };
+  }, [shown]);
+
+  useQueries(
+    {
+      queries: shown
+        ? (spaces ?? []).map(({ id }) => ({
+            queryKey: ["backup", userId, id],
+            queryFn: async ({ signal }: { signal: AbortSignal }) => {
+              await loadSpace(id, signal);
+              return null;
+            },
+            // Refocus only catches up on a missed poll, not every tab switch.
+            staleTime: refreshEvery,
+            refetchInterval: refreshEvery,
+            retry: false,
+            gcTime: 0,
+          }))
+        : [],
+    },
+    client,
+  );
 
   const navigate = useCallback((next: Page, options?: { spaceId?: string; focus?: string }) => {
     if (options?.spaceId) setSpaceId(options.spaceId);
@@ -200,7 +284,12 @@ export function BackupCenter({
     [data, isAdmin, userId],
   );
   const setSchedule = useCallback((schedule: SnapshotSchedule) => {
-    setData((current) => ({ ...current, [schedule.spaceId]: { ...current[schedule.spaceId], schedule } }));
+    const read = spaceReads.current.get(schedule.spaceId);
+    if (read) read.saves++;
+    setData((current) => ({
+      ...current,
+      [schedule.spaceId]: { ...current[schedule.spaceId], schedule, scheduleError: undefined },
+    }));
   }, []);
   const restore = useCallback((request: RestoreRequest) => {
     setRestores((current) => [...current, { key: ++restoreKey.current, request, background: false }]);
@@ -332,7 +421,19 @@ export function BackupCenter({
           {!spaces ? (
             <div className={styles.bkLoading}>
               {failure ? (
-                <p>{failure}</p>
+                <>
+                  <p role="alert">{failure}</p>
+                  <button
+                    type="button"
+                    className={workspaceStyles.bkSecondary}
+                    onClick={() => {
+                      setFailure("");
+                      setSpaceAttempt((attempt) => attempt + 1);
+                    }}
+                  >
+                    重试
+                  </button>
+                </>
               ) : (
                 <>
                   <Spinner />
@@ -356,7 +457,7 @@ export function BackupCenter({
             onClose={() => setCreating(undefined)}
             onCreated={(snapshot) => {
               setCreating(undefined);
-              void loadSpace(snapshot.spaceId);
+              void refresh(snapshot.spaceId);
               toast(`已创建快照“${snapshot.name}”`, "success", {
                 label: "查看",
                 run: () => navigate("snapshots", { spaceId: snapshot.spaceId, focus: snapshot.id }),
@@ -401,17 +502,24 @@ export function BackupCenter({
 // SidebarStatus sums up protection at the bottom of the navigation.
 function SidebarStatus({ spaces, data }: { spaces: Space[]; data: Record<string, SpaceData> }) {
   if (!spaces.length) return null;
-  const offline = spaces.some((space) => data[space.id]?.offline);
+  const reads = spaces.map((space) => protectionReadState(data[space.id]));
+  const offline = reads.includes("offline");
+  const unconfirmed = reads.includes("unconfirmed");
+  const reading = reads.includes("reading");
   const failed = spaces.some((space) => data[space.id]?.schedule?.lastRun?.status === "failed");
   const scheduled = spaces.filter((space) => data[space.id]?.schedule?.enabled).length;
-  const tone = offline || failed ? "warning" : scheduled === spaces.length ? "ok" : "idle";
+  const tone = offline || unconfirmed || failed ? "warning" : !reading && scheduled === spaces.length ? "ok" : "idle";
   const text = offline
     ? "数据卷离线"
-    : failed
-      ? "最近一次定时快照失败"
-      : scheduled
-        ? `${scheduled}/${spaces.length} 个空间已开启定时快照`
-        : "尚未开启定时快照";
+    : unconfirmed
+      ? "保护状态未确认"
+      : reading
+        ? "正在检查保护状态…"
+        : failed
+          ? "最近一次定时快照失败"
+          : scheduled
+            ? `${scheduled}/${spaces.length} 个空间已开启定时快照`
+            : "尚未开启定时快照";
   return (
     <div className={`${styles.bkSidebarStatus} ${styles[tone] ?? ""}`}>
       <i />

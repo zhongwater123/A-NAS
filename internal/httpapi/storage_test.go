@@ -88,7 +88,7 @@ func storageAdmin(t *testing.T, executor storage.VolumeExecutor) *contractClient
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	storageService, err := storage.OpenService(fake.NewWithSpareDisk(), executor, storage.Options{})
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 import { ArrowLeft, CircleAlert, PanelLeft, RefreshCw, Search, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { dropReadMessage } from "../api/errorMessages";
 import type { Space } from "../api.generated";
 import { listSpaces } from "../files/api";
 import {
@@ -34,7 +35,10 @@ import styles from "./media.module.css";
 import { Player, type PlayRequest } from "./Player";
 import { type Section, Sidebar } from "./Sidebar";
 import { DropOverlay, hasFiles, UploadDialog, UploadPill, uploadTargets } from "./Upload";
-import { pickedFromDrop, useUploads } from "./uploads";
+import { readMediaDrop, useUploads } from "./uploads";
+
+type UploadTarget = { scope: Category; preferred?: string };
+type PageDropVisit = { target: UploadTarget; opened: boolean };
 
 type Place =
   | { kind: "home" }
@@ -84,6 +88,8 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
   const [libraries, setLibraries] = useState<MediaLibrary[]>();
   const [processing, setProcessing] = useState(true);
   const [home, setHome] = useState<Home>();
+  const [homeFailure, setHomeFailure] = useState("");
+  const [homeRetry, setHomeRetry] = useState(0);
   const [failure, setFailure] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [query, setQuery] = useState("");
@@ -169,12 +175,26 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
   }, []);
   // Uploads outlive their dialog; a finished batch is announced only when
   // the dialog is not there to show it.
-  const [uploading, setUploading] = useState<{ scope: Category; preferred?: string }>();
+  const [uploading, setUploading] = useState<UploadTarget>();
   const uploadShown = useRef(false);
   useEffect(() => {
     uploadShown.current = Boolean(uploading);
   }, [uploading]);
-  const lastUpload = useRef<{ scope: Category; preferred?: string }>({ scope: "all" });
+  const lastUpload = useRef<UploadTarget>({ scope: "all" });
+  // Consecutive drops can belong to the same upload visit before its dialog
+  // opens. A separate open or close still ends that visit and its pending reads.
+  const pageDropVisit = useRef<PageDropVisit>(undefined);
+  useLayoutEffect(
+    () => () => {
+      pageDropVisit.current = undefined;
+    },
+    [],
+  );
+  const showUpload = (next: UploadTarget, visit?: PageDropVisit) => {
+    pageDropVisit.current = visit;
+    if (visit) visit.opened = true;
+    setUploading(next);
+  };
   const uploads = useUploads({
     onUploaded: follow,
     onSettled: (settled) => {
@@ -186,18 +206,24 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
         toast({
           text: `${failed} 个文件上传失败`,
           tone: "error",
-          action: { label: "查看", run: () => setUploading(lastUpload.current) },
+          action: { label: "查看", run: () => showUpload(lastUpload.current) },
         });
       else if (done) toast({ text: `已上传 ${done} 个文件，新视频稍后出现在影视中心` });
     },
   });
-  const openUpload = (scope: Category, preferred?: string) => {
+  const openUpload = (
+    scope: Category,
+    preferred?: string,
+    { keepStaged = false, visit }: { keepStaged?: boolean; visit?: PageDropVisit } = {},
+  ) => {
     // A new visit starts clean unless uploads are still going or some failed.
-    if (!uploads.running && !uploads.items.some((item) => item.state === "failed")) uploads.clear();
+    // Opening from an unreadable drop must leave the earlier staged files.
+    if (!keepStaged && !uploads.running && !uploads.items.some((item) => item.state === "failed")) uploads.clear();
     lastUpload.current = { scope, preferred };
-    setUploading({ scope, preferred });
+    showUpload(lastUpload.current, visit);
   };
   const closeUpload = () => {
+    pageDropVisit.current = undefined;
     setUploading(undefined);
     if (!uploads.running) uploads.clear();
   };
@@ -221,19 +247,19 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
 
   useEffect(() => {
     if (place.kind !== "home") return;
-    let live = true;
-    getHome().then(
+    const request = new AbortController();
+    getHome(request.signal).then(
       (value) => {
-        if (live) setHome(value);
+        if (request.signal.aborted) return;
+        setHome(value);
+        setHomeFailure("");
       },
       (caught) => {
-        if (live) onError(messageOf(caught));
+        if (!request.signal.aborted) setHomeFailure(messageOf(caught));
       },
     );
-    return () => {
-      live = false;
-    };
-  }, [place.kind, refreshKey, onError]);
+    return () => request.abort();
+  }, [place.kind, refreshKey, homeRetry]);
 
   const closePlayer = () => {
     setPlay(undefined);
@@ -348,6 +374,39 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
   // category page offers the libraries whose titles it lists.
   const uploadScope: Category = place.kind === "category" ? place.category : "all";
   const uploadPreferred = place.kind === "library" ? place.id : undefined;
+  const readPageDrop = (transfer: DataTransfer) => {
+    const current = pageDropVisit.current;
+    const visit =
+      current?.target.scope === uploadScope && current.target.preferred === uploadPreferred
+        ? current
+        : { target: { scope: uploadScope, preferred: uploadPreferred }, opened: false };
+    pageDropVisit.current = visit;
+    const { scope, preferred } = visit.target;
+    readMediaDrop(
+      transfer,
+      (files) => {
+        if (pageDropVisit.current !== visit) return;
+        if (!visit.opened) openUpload(scope, preferred, { visit });
+        uploads.add(files);
+      },
+      () => {
+        if (pageDropVisit.current !== visit) return;
+        toast({
+          text: dropReadMessage,
+          tone: "error",
+          action: visit.opened
+            ? undefined
+            : {
+                label: "打开上传",
+                run: () => {
+                  if (pageDropVisit.current === visit && !visit.opened)
+                    openUpload(scope, preferred, { keepStaged: true, visit });
+                },
+              },
+        });
+      },
+    );
+  };
   const dropLabel =
     place.kind === "library"
       ? `“${libraryOf(place.id)?.name ?? "媒体库"}”`
@@ -358,21 +417,45 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
   let page;
   switch (place.kind) {
     case "home":
-      page = !home ? (
-        <Loading />
-      ) : (
-        <HomePage
-          home={home}
-          canCreate={canCreate}
-          onLibraries={() => navigate({ kind: "libraries" }, false)}
-          onCreateLibrary={() => void openLibraryDialog()}
-          onUpload={uploadTargets(libraries ?? [], "all").length ? () => openUpload("all") : undefined}
-          onCategory={(category) => {
-            if (category === "favorites") navigate({ kind: "favorites" }, false);
-            else if (category === "history") navigate({ kind: "history" }, false);
-            else navigate({ kind: "category", category }, false);
-          }}
-        />
+      page = (
+        <>
+          {homeFailure && (
+            <div className={`${styles.mcPage} ${styles.mcHomeNotice}`}>
+              <div className={styles.mcNote}>
+                <CircleAlert aria-hidden="true" />
+                <span role="alert">
+                  {home ? "影视首页刷新失败，以下是上次的内容" : "影视首页读取失败"}。{homeFailure}
+                </span>
+                <button
+                  type="button"
+                  className={`${styles.mcGlass} ${styles.small}`}
+                  onClick={() => {
+                    setHomeFailure("");
+                    setHomeRetry((attempt) => attempt + 1);
+                  }}
+                >
+                  重试
+                </button>
+              </div>
+            </div>
+          )}
+          {home ? (
+            <HomePage
+              home={home}
+              canCreate={canCreate}
+              onLibraries={() => navigate({ kind: "libraries" }, false)}
+              onCreateLibrary={() => void openLibraryDialog()}
+              onUpload={uploadTargets(libraries ?? [], "all").length ? () => openUpload("all") : undefined}
+              onCategory={(category) => {
+                if (category === "favorites") navigate({ kind: "favorites" }, false);
+                else if (category === "history") navigate({ kind: "history" }, false);
+                else navigate({ kind: "category", category }, false);
+              }}
+            />
+          ) : (
+            !homeFailure && <Loading />
+          )}
+        </>
       );
       break;
     case "history":
@@ -623,7 +706,7 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
               )}
             </label>
             <span className={styles.mcTopbarGap} />
-            {!uploading && <UploadPill uploads={uploads} onOpen={() => setUploading(lastUpload.current)} />}
+            {!uploading && <UploadPill uploads={uploads} onOpen={() => showUpload(lastUpload.current)} />}
             {place.kind === "libraries" && libraries?.some((library) => library.canManage) && (
               <button
                 type="button"
@@ -661,8 +744,7 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
               onLeave={() => setDropping(false)}
               onDrop={(event) => {
                 setDropping(false);
-                void pickedFromDrop(event.dataTransfer).then(uploads.add);
-                openUpload(uploadScope, uploadPreferred);
+                readPageDrop(event.dataTransfer);
               }}
             />
           )}
