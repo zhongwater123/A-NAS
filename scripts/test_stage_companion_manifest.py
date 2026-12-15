@@ -4,6 +4,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,6 +31,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+@unittest.skipUnless(sys.platform == "linux", "the staging script uses GNU tools")
 class StageCompanionManifestTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="anas-stage-companion-")

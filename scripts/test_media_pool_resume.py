@@ -4,7 +4,9 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -16,6 +18,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+@unittest.skipUnless(sys.platform == "linux", "the staging script uses GNU tools")
 class MediaStageResumeTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="anas-media-stage-")
@@ -94,6 +97,23 @@ class MediaStageResumeTest(unittest.TestCase):
                 after = self.stage(kind, "missing", blobs, pool)
                 self.assertEqual(after.returncode, 0, after.stderr)
                 self.assertEqual(after.stdout, "")
+
+    def test_missing_clears_what_a_killed_run_left_a_day_ago(self):
+        _, objects, pools, blobs, _, manifest = self.setup_pool("companion", [b"wanted"])
+        (pools / ".incoming.sums").write_bytes(manifest)
+        for age, name in ((2, "old"), (0, "new")):
+            seed = objects / f".seed.{name}"
+            seed.mkdir()
+            (seed / "object").write_bytes(b"video")
+            copy = pools / f".manifest.{name}"
+            copy.write_bytes(manifest)
+            changed = time.time() - age * 86400
+            for path in (seed, copy):
+                os.utime(path, (changed, changed))
+        result = self.stage("companion", "missing", blobs, None)
+        self.assertEqual((result.returncode, result.stdout.split()), (0, list(blobs)), result.stderr)
+        self.assertEqual([path.name for path in objects.iterdir()], [".seed.new"])
+        self.assertEqual({path.name for path in pools.iterdir()}, {".incoming.sums", ".manifest.new"})
 
     def test_commit_rechecks_a_pending_object_after_the_probe(self):
         kind = "screensavers"

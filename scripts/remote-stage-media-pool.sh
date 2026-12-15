@@ -120,6 +120,10 @@ seed() (
 
 case $action in
   missing)
+    # A run that was killed leaves its private files behind. A .seed link holds
+    # its video's room after the release it came from is gone.
+    find "$staging/objects" "$staging/pools" -mindepth 1 -maxdepth 1 \( -name '.seed.*' -o -name '.manifest.*' \) \
+      -mmin +1440 -exec rm -rf -- {} +
     for hash in "${hashes[@]}"; do
       object=$staging/objects/$hash$suffix
       pending=$object.incoming
