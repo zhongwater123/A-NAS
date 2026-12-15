@@ -69,6 +69,8 @@ Windows SMB ── SMB3 ── 个人子卷 / Shared 子卷
 - 对账以 `openat2(RESOLVE_NO_SYMLINKS)` 打开每个目录，`chown`、`setfacl` 等只作用于已打开的目录（`/proc/<pid>/fd/<n>`），因此能改写父目录条目的用户无法在检查与修改之间把 root 引到别处。回收站路径上若出现非目录（例如在可写的共享空间中放置的符号链接），将改名为 `<名称>.displaced-<时间>` 后重建，不跟随也不删除。
 - 只读快照位于 `.a-nas-snapshots/<snapshot-hash>`，不由 Samba 发布；恢复复制到普通空间的新位置。
 
+文件服务在同一 Go 包内分开维护两项基础约束：[`catalog.go`](../../internal/files/catalog.go) 打开并迁移 `files.db`，[`volume.go`](../../internal/files/volume.go) 核对挂载的数据卷。文件读写、空间授权和对账仍由文件服务协调，不另设接口。
+
 ## 身份与一致性
 
 - 磁盘以 WWN（缺少时为规范化型号与序列号）派生的 `disk:*` ID 标识，执行前重新验证型号、容量、传输类型和指纹。缺少或重复硬件身份时只生成 `observation:*` 展示键，不能用于操作，也不能当作稳定身份保存；状态观测保留设备角色、占用和文件系统事实，并把单个设备的异常传到产品 API。资格与显示规则见[基础存储规格](../specs/basic-storage-and-sharing.md#服务与错误)。
