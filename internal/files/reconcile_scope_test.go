@@ -177,7 +177,8 @@ func TestWholeReconcileDropsManyMissingRowsAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A failure beyond the first batch must roll back every catalog deletion.
+	// Fail on the first row of the second 256-row batch in deleteMissing.
+	// Even the first batch must roll back.
 	if _, err := f.db.Exec(`
 CREATE TABLE test_deleted_counter(n INTEGER NOT NULL);
 INSERT INTO test_deleted_counter VALUES(0);

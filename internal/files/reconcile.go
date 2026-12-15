@@ -252,9 +252,8 @@ func dropMissing(ctx context.Context, q queryer, spaceID string, sc scope, known
 	return wrote, nil
 }
 
-// Only a whole-space pass can prove entries are gone. Its deletes are by
-// ID and independent of path order; partial passes still unplace parents
-// and descendants in order. All batches use the same scan transaction.
+// deleteMissing batches confirmed deletions by ID in the full scan's
+// transaction. Unlike unplacing moved entries, deletion needs no path order.
 func deleteMissing(ctx context.Context, q queryer, known map[uint64]knownRow, seen map[uint64]struct{}) (bool, error) {
 	const batchSize = 256
 	var ids []any
