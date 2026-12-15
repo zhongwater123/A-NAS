@@ -67,21 +67,32 @@ export function PageView({
   const page = query.data;
   const [load, setLoad] = useState<Load>();
   const [incoming, setIncoming] = useState<WorkspaceVersion>();
-  const [seen, setSeen] = useState(0);
+  const [seen, setSeen] = useState<{ version: number; key?: string }>();
+  const [generation, setGeneration] = useState(0);
   const [scrollY, setScrollY] = useState(0);
   // A newer version than the page had: the reader's own is shown at once,
   // another member's is announced. An older version the reader chose stays.
-  if (page && page.latest.version > seen) {
+  if (page && (seen?.version !== page.latest.version || seen.key !== page.historyKey)) {
     const latest = page.latest;
-    setSeen(latest.version);
-    if (seen === 0) {
+    setSeen({ version: latest.version, key: page.historyKey });
+    if (!seen) {
       const asked = page.versions.find((item) => item.version === opening);
       setLoad(asked ? { version: asked.version, highlight: asked.changed } : { version: latest.version });
-    } else if (latest.savedBy.id === userId) {
+    } else if (latest.version < seen.version || (latest.version === seen.version && seen.key && page.historyKey)) {
+      // Restoring a backup can reuse the same version URL with different
+      // bytes. Discard the old frame, selection and pending version notice.
+      setGeneration(generation + 1);
       setIncoming(undefined);
-      setLoad({ version: latest.version, highlight: changedFrom(latest, load?.version), scroll: scrollY });
-    } else {
-      setIncoming(latest);
+      const retained = load && page.versions.some((v) => v.version === load.version);
+      setLoad(retained ? { version: load.version, scroll: scrollY } : { version: latest.version });
+      if (!retained) setScrollY(0);
+    } else if (latest.version > seen.version) {
+      if (latest.savedBy.id === userId) {
+        setIncoming(undefined);
+        setLoad({ version: latest.version, highlight: changedFrom(latest, load?.version), scroll: scrollY });
+      } else {
+        setIncoming(latest);
+      }
     }
   }
   const missing = query.error instanceof APIError && query.error.status === 404;
@@ -112,7 +123,7 @@ export function PageView({
       document.removeEventListener("visibilitychange", shownOrHidden);
       window.removeEventListener("focus", report);
     };
-  }, [pageId, version]);
+  }, [pageId, version, generation]);
   useEffect(() => {
     // keepalive: a closing tab does not wait for the answer.
     const leave = () => void stopViewing(true).catch(() => undefined);
@@ -140,7 +151,7 @@ export function PageView({
   };
   return (
     <Viewer
-      key={pageId}
+      key={pageId + ":" + generation}
       page={page}
       userId={userId}
       load={load}

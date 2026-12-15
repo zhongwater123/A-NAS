@@ -181,7 +181,9 @@ func describe(ctx context.Context, q queryer, pageID string, version int, conten
 		query += "?"
 		arguments = append(arguments, version)
 	} else {
-		query += "p.latest_version"
+		// Validate the pointer against the last entry in the page's version
+		// index, even on a poll that omits the full history.
+		query += "(SELECT MAX(last.version) FROM versions last WHERE last.page_id = p.id)"
 	}
 	info, err := scanVersion(q.QueryRowContext(ctx, query, arguments...).Scan, targets...)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -193,6 +195,9 @@ func describe(ctx context.Context, q queryer, pageID string, version int, conten
 	}
 	if err != nil {
 		return PageSummary{}, 0, err
+	}
+	if version == 0 && info.Version != latest {
+		return PageSummary{}, 0, fmt.Errorf("page %s lost its latest version, v%d (last stored v%d)", pageID, latest, info.Version)
 	}
 	summary.Latest, summary.CreatedAt = info, parseTime(createdAt)
 	return summary, latest, nil
@@ -358,7 +363,11 @@ func (s *Store) EditPage(ctx context.Context, actor Actor, pageID string, base i
 		positions := make([]int, 0, len(spans))
 		for _, span := range spans {
 			lines = append(lines, [2]int{LineAt(updated, span.start), LineAt(updated, max(span.start, span.end-1))})
-			positions = append(positions, span.start)
+			// A deletion has a line for the receipt, but no remaining
+			// bytes to highlight. Its start may now be the next sibling.
+			if span.start < span.end {
+				positions = append(positions, span.start)
+			}
 		}
 		return updated, Deepest(updated, positions), nil
 	}, via, note)

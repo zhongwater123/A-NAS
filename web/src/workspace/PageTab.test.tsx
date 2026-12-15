@@ -150,6 +150,56 @@ describe("共享页面的标签页", () => {
     expect(screen.queryByRole("img", { name: /正在看/ })).toBeNull();
   });
 
+  it.each([1, 2])("reloads an open page when restored history ends at v%i", async (latest) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let key = "before";
+    server.use(
+      http.get("/api/v1/workspace/pages/{pageId}", ({ response }) =>
+        response(200).json({ ...store.pages[0], historyKey: key }),
+      ),
+    );
+    render(<PageTab pageId="page_prd" />);
+    const prior = await frame();
+    key = "restored";
+    store.pages[0] = workspacePage(
+      "page_prd",
+      "恢复的页面",
+      latest === 1 ? [version(1)] : [version(1), version(2, { note: " restored" })],
+    );
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    await screen.findByRole("heading", { name: "恢复的页面" });
+    const restored = await frame();
+    expect(restored).not.toBe(prior);
+    expect(restored.getAttribute("src")).toContain("/versions/" + latest + "/view");
+    expect(screen.getByRole("link", { name: "导出" })).toHaveAttribute(
+      "href",
+      "/api/v1/workspace/pages/page_prd/versions/" + latest + "/file",
+    );
+    key = "appended";
+    addVersion(store, "page_prd", { note: "恢复后新增" });
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    await waitFor(async () =>
+      expect((await frame()).getAttribute("src")).toContain("/versions/" + (latest + 1) + "/view"),
+    );
+  });
+
+  it("keeps the older version the reader chose when the service restarts", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let key = "before";
+    server.use(
+      http.get("/api/v1/workspace/pages/{pageId}", ({ response }) =>
+        response(200).json({ ...store.pages[0], historyKey: key }),
+      ),
+    );
+    render(<PageTab pageId="page_prd" version={1} />);
+    const prior = await frame();
+    await fromFrame({ type: "anas:scrolled", y: 360 });
+    key = "after";
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    await waitFor(async () => expect(await frame()).not.toBe(prior));
+    expect((await frame()).getAttribute("src")).toBe("/api/v1/workspace/pages/page_prd/versions/1/view?scroll=360");
+  });
+
   it("reuses unchanged history while showing current presence and a newly saved version", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });

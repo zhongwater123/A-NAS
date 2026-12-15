@@ -38,6 +38,22 @@ func TestAReplacementDoesNotHighlightTextRemovedByALaterEdit(t *testing.T) {
 	}
 }
 
+func TestDeletionDoesNotHighlightTheNextElement(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	page, err := f.store.CreatePage(ctx, f.alice, "synthetic.html", []byte("<p>A</p><p>B</p>"), workspace.Web, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.store.EditPage(ctx, f.alice, page.ID, 1, []workspace.Edit{{OldText: "A", NewText: "X"}, {OldText: "<p>X</p>", NewText: ""}}, claude("synthetic:agent"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Version.Changed) != 0 || !slices.Equal(res.Lines, [][2]int{{1, 1}}) {
+		t.Fatalf("deletion should report its line without marking B: %+v", res)
+	}
+}
+
 func TestAnOverlappingMatchRefusesTheWholeEdit(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

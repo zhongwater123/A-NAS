@@ -28,6 +28,17 @@ func TestAPageThatLostItsLatestVersionIsNotTakenForADeletedOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.db.ExecContext(ctx, "UPDATE pages SET latest_version = 1 WHERE id = ?", page.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, known := range []string{"", key} {
+		if _, _, err := store.PageWithHistory(ctx, page.ID, known); err == nil || errors.Is(err, ErrNotFound) {
+			t.Fatalf("stale latest pointer hid a newer version: %v", err)
+		}
+	}
+	if _, err := store.db.ExecContext(ctx, "UPDATE pages SET latest_version = 2 WHERE id = ?", page.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.db.ExecContext(ctx, "DELETE FROM versions WHERE page_id = ? AND version = 2", page.ID); err != nil {
 		t.Fatal(err)
 	}
