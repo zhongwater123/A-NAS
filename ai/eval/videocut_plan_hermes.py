@@ -138,8 +138,8 @@ def reprice(out: Path, model: str) -> int:
         kept = path.parent / "requests.jsonl"
         if not kept.exists():
             continue
-        found = [json.loads(line) for line in kept.read_text(encoding="utf-8").splitlines() if line.strip()]
-        record = json.loads(path.read_text(encoding="utf-8"))
+        found = ev.events(kept.read_text(encoding="utf-8"))
+        record = ev.record_at(path)
         record.update(spent(record.get("model") or model, found))
         path.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
         counted += 1
@@ -232,24 +232,20 @@ async def converse(planner, round_: ev.Round, folder: Path, account: str, limit:
             return f"session.create answered {json.dumps(created, ensure_ascii=False)[:200]}", said, words
         await hermes.call("session.title", {"session_id": session, "title": f"剪辑规划评测 · {folder.name} · {time.time():.0f}"})
         deadline = time.monotonic() + limit
-        await hermes.call("prompt.submit", {"session_id": session, "text": round_.prompt()})
-        result, wrong, words = await turn(hermes, session, deadline - time.monotonic())
-        if result == "timeout":
-            raise ev.Late(wrong)
-        if result != "complete":
-            return wrong, said, words
-        with round_.lock:
-            second = round_.second()
-            if second is not None:
+        text = round_.prompt()
+        while True:
+            await hermes.call("prompt.submit", {"session_id": session, "text": text})
+            result, wrong, words = await turn(hermes, session, deadline - time.monotonic())
+            if result == "timeout":
+                raise ev.Late(wrong)
+            if result != "complete":
+                return wrong, said, words
+            with round_.lock:
+                text = round_.second()  # none after the second message
+                if text is None:
+                    return "", said, words
                 round_.message = said = 2
-        if second is None:
-            return "", said, words
-        (folder / "second.txt").write_text(second, encoding="utf-8")
-        await hermes.call("prompt.submit", {"session_id": session, "text": second})
-        result, wrong, words = await turn(hermes, session, deadline - time.monotonic())
-        if result == "timeout":
-            raise ev.Late(wrong)
-        return wrong if result != "complete" else "", said, words
+            (folder / "second.txt").write_text(text, encoding="utf-8")
     finally:
         await hermes.close()
 
@@ -359,13 +355,13 @@ def main(argv: list[str] | None = None) -> int:
     args.out = Path(os.path.abspath(args.out))
     planned, kept = args.out / "plan.json", args.out / "hermes-home"
     if planned.exists():
-        if json.loads(planned.read_text(encoding="utf-8")) != json.loads(json.dumps(plan)):
+        if ev.record_at(planned, "a folder's plan") != json.loads(json.dumps(plan)):
             parser.error(f"{args.out} was begun with other arguments, cases or code: give another --out")
     elif args.out.exists() and any(args.out.iterdir()):
         parser.error(f"{args.out} is not empty and has no plan.json: give another --out")
     else:
         args.out.mkdir(parents=True, exist_ok=True)
-        planned.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+        ev.write_new(planned, json.dumps(plan, ensure_ascii=False, indent=1))
     planner = load_planner(args.planner)
     stop(args.account)
     if not kept.exists():
@@ -394,7 +390,7 @@ def rounds(args: argparse.Namespace, plan: dict, cases: list[dict], planner, hom
                 for n in range(1, args.repeats + 1):
                     folder = args.out / "runs" / f"{case['name']}-{name}-{n}"
                     if (folder / "run.json").exists():
-                        old = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+                        old = ev.record_at(folder / "run.json")
                         if not (args.retry_errors and old.get("error")):
                             continue
                     record = play(planner, case, variant, folder, account=args.account, model=args.model,

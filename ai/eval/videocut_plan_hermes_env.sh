@@ -68,7 +68,6 @@ setup)
   systemctl stop "anas-assistant-api@$account.socket" "anas-assistant-curator@$account.timer"
   systemctl mask --runtime "${others[@]}"
   systemctl stop "anas-assistant-api@$account.service" "anas-assistant@$account.service" "${others[@]}" "$unit" || true
-  date +%s.%N > /run/vc-eval/logging-since
   systemctl restart anas-assistant-gateway.service
   systemctl is-active anas-assistant-gateway.service
   systemctl show "$unit" -p Environment | tr ' ' '\n' | grep HERMES_MANAGED_DIR
