@@ -31,15 +31,8 @@ function summarizeSelection(entries: Share["entries"], entryIds: string[]) {
   }
 
   function hasSelectedAncestor(path: string) {
-    // With at most two lengths, check their exact boundaries without walking deep paths.
-    if (lengths.size <= 2) {
-      for (const length of lengths) {
-        if (path[length] === "/" && paths.has(path.slice(0, length))) return true;
-      }
-      return false;
-    }
-
-    // For larger sets, visit actual separators and only look up prefixes that can match.
+    // Cutting a deep path at every separator is slow: look up only the prefixes
+    // as long as a selected path.
     for (
       let slash = path.indexOf("/", shortest);
       slash !== -1 && slash <= longest;
