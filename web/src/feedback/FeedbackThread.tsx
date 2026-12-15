@@ -1,5 +1,5 @@
 import { Pencil, Trash2 } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { APIError } from "../api/client";
 import { PersonAvatar } from "../people/PersonAvatar";
@@ -16,9 +16,11 @@ import {
   MAX_COMMENT_TEXT,
 } from "./api";
 import { Draft, emptyDraft, releaseDraft } from "./draft";
+import { EditConflict } from "./EditConflict";
 import { FeedbackEditor } from "./FeedbackEditor";
 import styles from "./feedback.module.css";
 import { describeTime, fullTime } from "./time";
+import { useEdit } from "./useEdit";
 
 interface ThreadProps {
   id: string;
@@ -142,22 +144,13 @@ function CommentRow({
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [draft, setDraft] = useState<Draft>(emptyDraft);
-  const [detached, setDetached] = useState<string[]>([]);
-  // The revision, quoted text and attachment choices must describe the
-  // same comment, not a newer background read we have not reviewed.
-  const [editBase, setEditBase] = useState(comment);
-  const [conflict, setConflict] = useState<"checking" | "unverified" | "reviewed">();
-  const editRun = useRef(0);
-  const currentDraft = useRef(draft);
-  useLayoutEffect(
-    () => () => {
-      editRun.current += 1;
-      releaseDraft(currentDraft.current);
-      currentDraft.current = emptyDraft;
-    },
-    [],
-  );
+  const edit = useEdit(comment, async () => {
+    // Someone ticking the item off meanwhile should not hide this editor.
+    onKeepVisible();
+    const list = await onRefresh();
+    const latest = list?.find((candidate) => candidate.id === item.id);
+    return list && (latest?.comments.find((candidate) => candidate.id === comment.id) ?? null);
+  });
   const imageURLs = comment.images.map((image) => feedbackImageURL(item.id, image.id));
 
   const fail = (caught: unknown) => {
@@ -173,74 +166,38 @@ function CommentRow({
     setError(describeFeedbackError(caught, "comment"));
   };
 
-  const changeDraft = (next: Draft) => {
-    currentDraft.current = next;
-    setDraft(next);
-  };
-  const discardDraft = () => {
-    releaseDraft(currentDraft.current);
-    changeDraft(emptyDraft);
-  };
   const startEdit = () => {
-    editRun.current += 1;
-    changeDraft({ text: comment.text, added: [] });
-    setDetached([]);
-    setEditBase(comment);
-    setConflict(undefined);
+    edit.start();
     setError("");
     setMode("edit");
   };
-  const cancelEdit = () => {
-    editRun.current += 1;
-    discardDraft();
-    setMode("view");
-    setConflict(undefined);
+  const leaveEdit = () => {
+    edit.leave();
     setError("");
-  };
-
-  const checkConflict = async (run: number, rejectedVersion: number) => {
-    setConflict("checking");
-    // A concurrent resolved/unresolved change must not hide the comment
-    // editor; a genuinely missing item or comment still leaves the list.
-    onKeepVisible();
-    const latest = (await onRefresh())
-      ?.find((candidate) => candidate.id === item.id)
-      ?.comments.find((candidate) => candidate.id === comment.id);
-    if (editRun.current !== run) return;
-    if (latest && latest.version > rejectedVersion) {
-      setEditBase(latest);
-      setConflict("reviewed");
-    } else {
-      setConflict("unverified");
-    }
+    setMode("view");
   };
 
   const save = async () => {
-    if (busy || conflict === "checking" || conflict === "unverified") return;
-    const run = editRun.current;
+    const stillEditing = edit.track();
     setBusy(true);
     setError("");
     try {
-      const keep = editBase.images.filter((image) => !detached.includes(image.id)).map((image) => image.id);
       const next = await editComment(
         item.id,
         comment.id,
-        editBase.version,
-        draft.text,
-        keep,
-        draft.added.map((image) => image.blob),
+        edit.base.version,
+        edit.draft.text,
+        edit.images.map((image) => image.id),
+        edit.draft.added.map((image) => image.blob),
       );
       onChange(next);
-      if (editRun.current !== run) return;
-      discardDraft();
-      setMode("view");
+      if (stillEditing()) leaveEdit();
     } catch (caught) {
-      if (editRun.current !== run) return;
-      if (caught instanceof APIError && caught.code === "comment_changed") {
-        void checkConflict(run, editBase.version);
-      } else fail(caught);
+      if (!stillEditing()) return;
+      if (caught instanceof APIError && caught.code === "comment_changed") void edit.check();
+      else fail(caught);
     } finally {
-      // Closing the editor cancels only its review, never the in-flight PUT.
+      // Leaving the editor does not take back a save on its way.
       setBusy(false);
     }
   };
@@ -256,59 +213,30 @@ function CommentRow({
   };
 
   if (mode === "edit") {
-    const attached = editBase.images
-      .filter((image) => !detached.includes(image.id))
-      .map((image) => ({ id: image.id, url: feedbackImageURL(item.id, image.id) }));
     return (
       <li className={`${styles.fbComment} ${styles.editing}`}>
         <FeedbackEditor
           compact
           label="编辑评论"
-          draft={draft}
-          onChange={changeDraft}
-          attached={attached}
-          onDetach={(id) => setDetached((ids) => [...ids, id])}
+          draft={edit.draft}
+          onChange={edit.change}
+          attached={edit.images.map((image) => ({ id: image.id, url: feedbackImageURL(item.id, image.id) }))}
+          onDetach={edit.detach}
           placeholder="评论内容"
           submitLabel="保存"
           busy={busy}
-          submitDisabled={conflict === "checking" || conflict === "unverified"}
+          submitDisabled={edit.blocked}
           error={error}
           autoFocus
           maxImages={MAX_COMMENT_IMAGES}
           maxText={MAX_COMMENT_TEXT}
           notice={
-            conflict && (
-              <div className={styles.fbConflict} role="status">
-                {conflict === "reviewed" ? (
-                  <>
-                    <strong>
-                      {editBase.updatedBy
-                        ? nameOfAccount(people, editBase.updatedById, editBase.updatedBy)
-                        : nameOfAccount(people, editBase.createdById, editBase.createdBy)}{" "}
-                      刚刚修改了这条评论
-                    </strong>
-                    {editBase.text && <blockquote>{editBase.text}</blockquote>}
-                    <span>你的内容还在下面。核对后可再次保存。</span>
-                  </>
-                ) : conflict === "checking" ? (
-                  <span>正在核对这条评论的最新版本…</span>
-                ) : (
-                  <>
-                    <span>没能核对最新版本。你的内容仍在，请先核对再保存。</span>
-                    <button
-                      type="button"
-                      className={styles.fbGhost}
-                      onClick={() => void checkConflict(editRun.current, editBase.version)}
-                    >
-                      核对最新版本
-                    </button>
-                  </>
-                )}
-              </div>
+            edit.conflict && (
+              <EditConflict what="评论" conflict={edit.conflict} latest={edit.base} onCheck={() => void edit.check()} />
             )
           }
           onSubmit={() => void save()}
-          onCancel={cancelEdit}
+          onCancel={leaveEdit}
           onPreview={onPreview}
           onCaptured={onCaptured}
         />

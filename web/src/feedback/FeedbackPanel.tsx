@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useState } from "react";
 
 import { APIError } from "../api/client";
 import { PersonAvatar } from "../people/PersonAvatar";
@@ -26,11 +26,13 @@ import {
 } from "./api";
 import { FEEDBACK_UI } from "./capture";
 import { Draft, emptyDraft, releaseDraft, type useFeedbackDraft } from "./draft";
+import { EditConflict } from "./EditConflict";
 import { FeedbackEditor } from "./FeedbackEditor";
 import { FeedbackThread } from "./FeedbackThread";
 import styles from "./feedback.module.css";
 import { Lightbox } from "./Lightbox";
 import { describeTime, fullTime } from "./time";
+import { useEdit } from "./useEdit";
 
 type Filter = "open" | "resolved" | "all";
 type Preview = { urls: string[]; index: number };
@@ -269,21 +271,17 @@ function FeedbackCard({
   const [error, setError] = useState("");
   const [optimistic, setOptimistic] = useState<boolean>();
   const [expanded, setExpanded] = useState(false);
-  // Edit state: the draft, the saved images to drop and the version it started from.
-  const [draft, setDraft] = useState<Draft>(emptyDraft);
-  const [detached, setDetached] = useState<string[]>([]);
-  const [baseVersion, setBaseVersion] = useState(item.version);
-  const [conflict, setConflict] = useState<"checking" | "unverified" | FeedbackItem>();
-  const editRun = useRef(0);
-  const reviewed = typeof conflict === "object" ? conflict : undefined;
+  const edit = useEdit(item, async () => {
+    // Someone ticking the item off meanwhile should not hide this editor.
+    onKeepVisible(item.id);
+    const list = await onRefresh();
+    return list && (list.find((candidate) => candidate.id === item.id) ?? null);
+  });
   // Comments stay folded until asked for; the draft survives folding them.
   const [threadOpen, setThreadOpen] = useState(false);
   const [focusComposer, setFocusComposer] = useState(false);
   const [commentDraft, setCommentDraft] = useState<Draft>(emptyDraft);
-  const releaseOnLeave = useEffectEvent(() => {
-    editRun.current += 1;
-    releaseDraft(commentDraft);
-  });
+  const releaseOnLeave = useEffectEvent(() => releaseDraft(commentDraft));
   useEffect(() => () => releaseOnLeave(), []);
   const threadID = useId();
   const commentCount = item.comments.length;
@@ -315,66 +313,36 @@ function FeedbackCard({
   };
 
   const startEdit = () => {
-    editRun.current += 1;
-    setDraft({ text: item.text, added: [] });
-    setDetached([]);
-    setBaseVersion(item.version);
-    setConflict(undefined);
+    edit.start();
     setError("");
     setMode("edit");
   };
-  const cancelEdit = () => {
-    editRun.current += 1;
-    setConflict(undefined);
-    releaseDraft(draft);
-    setDraft(emptyDraft);
-    setMode("view");
+  const leaveEdit = () => {
+    edit.leave();
     setError("");
-  };
-
-  const checkConflict = async (run: number, rejectedVersion: number) => {
-    setConflict("checking");
-    // A concurrent move between filters should not hide this editor during
-    // the check. A successful full list with no item still removes it.
-    onKeepVisible(item.id);
-    const list = await onRefresh();
-    if (editRun.current !== run) return;
-    const latest = list?.find((candidate) => candidate.id === item.id);
-    if (latest && latest.version > rejectedVersion) {
-      setBaseVersion(latest.version);
-      setConflict(latest);
-    } else if (list && !latest) {
-      onRemove(item.id);
-    } else {
-      // Failure or an unchanged/stale version is not proof of deletion.
-      setConflict("unverified");
-    }
+    setMode("view");
   };
 
   const save = async () => {
-    const run = editRun.current;
+    const stillEditing = edit.track();
     setBusy(true);
     setError("");
     try {
-      const keep = (reviewed ?? item).images.filter((image) => !detached.includes(image.id)).map((image) => image.id);
       const next = await editFeedback(
         item.id,
-        baseVersion,
-        draft.text,
-        keep,
-        draft.added.map((image) => image.blob),
+        edit.base.version,
+        edit.draft.text,
+        edit.images.map((image) => image.id),
+        edit.draft.added.map((image) => image.blob),
       );
       onChange(next);
-      if (editRun.current !== run) return;
-      releaseDraft(draft);
-      setDraft(emptyDraft);
-      setMode("view");
+      if (stillEditing()) leaveEdit();
     } catch (caught) {
-      if (editRun.current !== run) return;
-      if (caught instanceof APIError && caught.code === "feedback_changed") {
-        void checkConflict(run, baseVersion);
-      } else fail(caught);
+      if (!stillEditing()) return;
+      if (caught instanceof APIError && caught.code === "feedback_changed") void edit.check();
+      else fail(caught);
     } finally {
+      // Leaving the editor does not take back a save on its way.
       setBusy(false);
     }
   };
@@ -391,56 +359,27 @@ function FeedbackCard({
   };
 
   if (mode === "edit") {
-    const attached = (reviewed ?? item).images
-      .filter((image) => !detached.includes(image.id))
-      .map((image) => ({ id: image.id, url: feedbackImageURL(item.id, image.id) }));
     return (
       <li className={`${styles.fbItem} ${styles.editing}`}>
         <FeedbackEditor
           label="编辑反馈"
-          draft={draft}
-          onChange={setDraft}
-          attached={attached}
-          onDetach={(id) => setDetached((ids) => [...ids, id])}
+          draft={edit.draft}
+          onChange={edit.change}
+          attached={edit.images.map((image) => ({ id: image.id, url: feedbackImageURL(item.id, image.id) }))}
+          onDetach={edit.detach}
           placeholder="反馈内容"
           submitLabel="保存"
           busy={busy}
-          submitDisabled={conflict === "checking" || conflict === "unverified"}
+          submitDisabled={edit.blocked}
           error={error}
           autoFocus
           notice={
-            conflict && (
-              <div className={styles.fbConflict} role="status">
-                {reviewed ? (
-                  <>
-                    <strong>
-                      {reviewed.updatedBy
-                        ? nameOfAccount(people, reviewed.updatedById, reviewed.updatedBy)
-                        : nameOfAccount(people, reviewed.createdById, reviewed.createdBy)}{" "}
-                      刚刚修改了这条反馈
-                    </strong>
-                    {reviewed.text && <blockquote>{reviewed.text}</blockquote>}
-                    <span>你的内容还在下面。核对后可再次保存。</span>
-                  </>
-                ) : conflict === "checking" ? (
-                  <span>正在核对这条反馈的最新版本…</span>
-                ) : (
-                  <>
-                    <span>没能核对最新版本。你的内容仍在，请先核对再保存。</span>
-                    <button
-                      type="button"
-                      className={styles.fbGhost}
-                      onClick={() => void checkConflict(editRun.current, baseVersion)}
-                    >
-                      核对最新版本
-                    </button>
-                  </>
-                )}
-              </div>
+            edit.conflict && (
+              <EditConflict what="反馈" conflict={edit.conflict} latest={edit.base} onCheck={() => void edit.check()} />
             )
           }
           onSubmit={() => void save()}
-          onCancel={cancelEdit}
+          onCancel={leaveEdit}
           onPreview={onPreview}
           onCaptured={onCaptured}
         />

@@ -690,6 +690,20 @@ describe("问题反馈", () => {
     }
   });
 
+  it("frees the pasted images of an edit that closing the panel leaves behind", async () => {
+    server.use(...feedbackHandlers(() => [heic]));
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    const panel = await openPanel(user);
+    await user.click(await within(panel).findByRole("button", { name: "编辑反馈" }));
+    const field = within(panel).getByRole("textbox", { name: "编辑反馈内容" });
+    fireEvent.paste(field, { clipboardData: { files: [png()], types: ["Files"] } });
+    await within(panel).findByRole("button", { name: "移除粘贴的图片" });
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    await user.click(within(panel).getByRole("button", { name: "关闭问题反馈" }));
+    await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview-1"));
+  });
+
   it("deletes an item only after confirming", async () => {
     const deleted: string[] = [];
     server.use(
