@@ -43,12 +43,12 @@ export function useImageDraft() {
     [discard],
   );
 
-  const repick = () => {
+  const resetDraft = (message: string) => {
     discard();
     setPicked(undefined);
     setOpening(false);
-    setError("");
+    setError(message);
   };
 
-  return { picked, opening, error, setError, open, repick, discard };
+  return { picked, opening, error, setError, open, repick: () => resetDraft(""), rejectSelection: resetDraft, discard };
 }

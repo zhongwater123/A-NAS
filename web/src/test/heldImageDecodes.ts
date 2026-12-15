@@ -39,10 +39,9 @@ export function holdImageDecodes() {
     draw,
     revoke,
     file: (name: string) => new File(["picture"], name, { type: "image/png" }),
-    paste(name: string) {
-      fireEvent.paste(window, {
-        clipboardData: { files: [new File(["picture"], name, { type: "image/png" })] },
-      });
+    paste(picture: string | File) {
+      const file = typeof picture === "string" ? new File(["picture"], picture, { type: "image/png" }) : picture;
+      fireEvent.paste(window, { clipboardData: { files: [file] } });
     },
     async complete(name: string, decoded = true) {
       const url = `blob:${name}`;

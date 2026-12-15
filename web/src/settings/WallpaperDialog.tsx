@@ -27,7 +27,7 @@ export function WallpaperDialog({
   onClose: () => void;
   onSaved: (wallpaper: Wallpaper) => void;
 }) {
-  const { picked, opening, error, setError, open, repick, discard } = useImageDraft();
+  const { picked, opening, error, setError, open, repick, rejectSelection, discard } = useImageDraft();
   const [saving, setSaving] = useState(false);
 
   const close = useCallback(() => {
@@ -115,7 +115,12 @@ export function WallpaperDialog({
             </footer>
           </>
         ) : (
-          <ImageSources opening={opening} onPick={(url, revoke) => void open(url, revoke)} onError={setError} />
+          <ImageSources
+            opening={opening}
+            onPick={(url, revoke) => void open(url, revoke)}
+            onClearError={() => setError("")}
+            onReject={rejectSelection}
+          />
         )}
       </div>
     </div>

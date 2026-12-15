@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -179,6 +179,56 @@ describe("Settings → 个性化", () => {
     expect(pictures.revoke.mock.calls).toEqual([["blob:older.png"], ["blob:newer.png"]]);
     expect(sent.images).toHaveLength(0);
   });
+
+  it.each([
+    ["paste", true],
+    ["paste", false],
+    ["chooser", true],
+    ["drop", true],
+  ] as const)(
+    "keeps a rejected wallpaper selection after the older decode (%s, decoded=%s)",
+    async (method, decoded) => {
+      const pictures = holdImageDecodes();
+      const sent = serve();
+      const user = userEvent.setup();
+      render(<PersonalizationSection />);
+      await user.click(await screen.findByRole("button", { name: "更换图片…" }));
+      const dialog = screen.getByRole("dialog", { name: "更换壁纸" });
+      await user.upload(within(dialog).getByLabelText("从本机选择图片"), pictures.file("older.png"));
+
+      const oversized = pictures.file("oversized.png");
+      Object.defineProperty(oversized, "size", { value: 64 * 1024 * 1024 + 1 });
+      if (method === "paste") pictures.paste(oversized);
+      if (method === "chooser") await user.upload(within(dialog).getByLabelText("从本机选择图片"), oversized);
+      if (method === "drop") {
+        fireEvent.drop(within(dialog).getByText("把照片拖到这里"), {
+          dataTransfer: { files: [new File(["notes"], "notes.txt", { type: "text/plain" })] },
+        });
+      }
+      const error = method === "drop" ? "请选择图片文件" : "64 MB 以内";
+      expect(within(dialog).getByRole("alert").textContent).toContain(error);
+      const openingAfterRejection = within(dialog).queryByRole("status");
+      const releasedOnRejection = pictures.revoke.mock.calls.length;
+      await pictures.complete("older.png", decoded);
+      expect(within(dialog).getByRole("alert").textContent).toContain(error);
+      expect(within(dialog).queryByRole("status")).toBeNull();
+      expect(within(dialog).queryByRole("img", { name: "新壁纸在桌面上的预览" })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: "设为壁纸" })).toBeNull();
+      expect(pictures.revoke.mock.calls).toEqual([["blob:older.png"]]);
+      expect(openingAfterRejection).toBeNull();
+      expect(releasedOnRejection).toBe(1);
+      expect(sent.images).toHaveLength(0);
+
+      pictures.paste("valid.png");
+      await pictures.complete("valid.png");
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+      await user.click(within(dialog).getByRole("button", { name: "设为壁纸" }));
+      await screen.findByText("自定义图片");
+      expect(pictures.draw).toHaveBeenCalledWith(expect.objectContaining({ src: "blob:valid.png" }), 0, 0, 500, 400);
+      expect(sent.images).toEqual([{ type: "image/jpeg", csrf: signedIn.csrfToken, bytes: "jpeg" }]);
+      expect(pictures.revoke.mock.calls).toEqual([["blob:older.png"], ["blob:valid.png"]]);
+    },
+  );
 
   it("releases an unopened wallpaper draft on close without touching the next picker", async () => {
     const pictures = holdImageDecodes();

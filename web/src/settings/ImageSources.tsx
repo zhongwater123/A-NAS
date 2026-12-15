@@ -44,16 +44,18 @@ const sources: Array<{ id: Source; label: string; icon: LucideIcon }> = [
 const maxLocalBytes = 64 << 20;
 
 // ImageSources hands the chosen picture over as a URL the page can load;
-// revoke frees a picture read from this computer. onError reports a file
-// that cannot be used, and "" when the user moves to another source.
+// revoke frees a picture read from this computer. A rejected selection
+// replaces an opening draft; switching source only clears the error.
 export function ImageSources({
   opening,
   onPick,
-  onError,
+  onClearError,
+  onReject,
 }: {
   opening: boolean;
   onPick: (url: string, revoke?: () => void) => void;
-  onError: (message: string) => void;
+  onClearError: () => void;
+  onReject: (message: string) => void;
 }) {
   const [source, setSource] = useState<Source>("device");
   return (
@@ -67,7 +69,7 @@ export function ImageSources({
             className={source === id ? styles.active : ""}
             onClick={() => {
               setSource(id);
-              onError("");
+              onClearError();
             }}
           >
             <Icon />
@@ -85,11 +87,11 @@ export function ImageSources({
           <DeviceSource
             onPick={(file) => {
               if (!file.type.startsWith("image/")) {
-                onError("请选择图片文件。");
+                onReject("请选择图片文件。");
                 return;
               }
               if (file.size > maxLocalBytes) {
-                onError("这张图片太大了，请选择 64 MB 以内的图片。");
+                onReject("这张图片太大了，请选择 64 MB 以内的图片。");
                 return;
               }
               const url = URL.createObjectURL(file);

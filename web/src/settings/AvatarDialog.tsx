@@ -18,7 +18,7 @@ import { type PickedImage, useImageDraft } from "./useImageDraft";
 const croppedEdge = 512;
 
 export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (user: User) => void }) {
-  const { picked, opening, error, setError, open, repick, discard } = useImageDraft();
+  const { picked, opening, error, setError, open, repick, rejectSelection, discard } = useImageDraft();
   const [saving, setSaving] = useState(false);
 
   const close = useCallback(() => {
@@ -84,7 +84,12 @@ export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSave
         {picked ? (
           <CropStage picked={picked} saving={saving} onCancel={close} onSave={(pixels) => void save(pixels)} />
         ) : (
-          <ImageSources opening={opening} onPick={(url, revoke) => void open(url, revoke)} onError={setError} />
+          <ImageSources
+            opening={opening}
+            onPick={(url, revoke) => void open(url, revoke)}
+            onClearError={() => setError("")}
+            onReject={rejectSelection}
+          />
         )}
       </div>
     </div>
