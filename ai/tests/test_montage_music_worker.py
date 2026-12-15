@@ -12,12 +12,15 @@ it too, and the test of the loudness itself is skipped."""
 
 import base64
 import importlib.util
+import io
 import json
 import os
 import socket
 import struct
+import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 RUNTIME = bool(importlib.util.find_spec("numpy"))
 LIBROSA = RUNTIME and bool(importlib.util.find_spec("librosa"))
@@ -123,6 +126,80 @@ class WorkerTest(unittest.TestCase):
         answer = self.call(request, [b"", mono.tobytes()])
         self.assertEqual(answer["error"]["code"], "invalid_input")
 
+    def test_assembling_pcm_preserves_exact_writable_channels_and_checks_bounded_blocks(self):
+        stereo = tone(7, worker.STEREO_RATE, 2).astype("<f4")
+        stereo[:, 1] *= -0.25
+        stereo[-1, 1] = -0.0
+        mono = tone(7, worker.MONO_RATE, 1).astype("<f4")
+        request = {"op": "analyze", "confirm": True, "streams": self.streams()}
+
+        def loudness(samples):
+            self.assertTrue(samples.flags.writeable)
+            np.testing.assert_array_equal(samples.view("<u4"), mono[:, 0].view("<u4"))
+            return np.array([0.25], "<f4")
+
+        original_structure = worker.structure
+
+        def structure(models, samples):
+            self.assertTrue(samples.flags.writeable)
+            np.testing.assert_array_equal(samples.view("<u4"), stereo.view("<u4"))
+            return original_structure(models, samples)
+
+        with (
+            patch.object(worker, "rms_curve", loudness),
+            patch.object(worker, "structure", structure),
+            patch.object(worker.np, "isfinite", wraps=np.isfinite) as finite,
+        ):
+            answer = self.call(request, [stereo.tobytes(), mono.tobytes()], confirm=True)
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(answer["frames"], len(stereo))
+        self.assertEqual(base64.b64decode(answer["loudness"]), struct.pack("<f", 0.25))
+        self.assertTrue(finite.call_args_list)
+        # The caller sent over 2 MiB in stereo alone. A check should not materialize
+        # a whole-stream mask; the bound is independent of a song's duration.
+        self.assertLessEqual(max(call.args[0].nbytes for call in finite.call_args_list), 1 << 20)
+
+    def test_read_stream_keeps_boundaries_and_checks_the_tail(self):
+        exact = tone(2, 100, 2).astype("<f4").tobytes()
+
+        class Fragments(io.FileIO):
+            def read(self, size):
+                return super().read(min(7, size))
+
+        def open_fragments(fd, mode, *, buffering):
+            return Fragments(fd, mode, closefd=True)
+
+        def read(data, seconds=2, rate=100, fragmented=False):
+            with tempfile.TemporaryFile("w+b") as f:
+                f.write(data)
+                f.seek(0)
+                if fragmented:
+                    with patch.object(worker.os, "fdopen", open_fragments):
+                        return worker.read_stream(f.fileno(), 2, seconds=seconds, rate=rate)
+                return worker.read_stream(f.fileno(), 2, seconds=seconds, rate=rate)
+
+        # Short reads may break floats and stereo frames. The writable backing
+        # survives the duplicated stream and original tempfile both closing.
+        samples = read(exact, fragmented=True)
+        self.assertEqual(samples.tobytes(), exact)
+        samples[-1, -1] = -0.0
+        self.assertEqual(samples.tobytes()[-4:], struct.pack("<f", -0.0))
+
+        nonfinite = struct.pack("<f", float("nan"))
+        # Keep error precedence: too long, then malformed frame, then
+        # too short; only a well-framed stream of legal duration is scanned.
+        with self.assertRaisesRegex(worker.Refused, "longer than"):
+            read(nonfinite + exact[4:] + b"x")
+        with self.assertRaisesRegex(worker.Refused, "not whole float32 frames"):
+            read(nonfinite + exact[4:-4])
+        with self.assertRaisesRegex(worker.Refused, "holds no song"):
+            read(nonfinite + exact[4: 99 * 2 * 4])
+        self.assertEqual(len(read(exact[: 100 * 2 * 4])), 100)
+
+        with self.assertRaisesRegex(worker.Refused, "samples that are not numbers"):
+            # The nonfinite sample is after the first megabyte.
+            read(bytes(2 << 20) + struct.pack("<ff", 0.0, float("inf")), seconds=8, rate=44100)
+
     @unittest.skipUnless(LIBROSA, "librosa is in the music runtime")
     def test_a_song_is_analysed_with_the_eighth_versions_loudness(self):
         stereo, mono = tone(3, 44100, 2), tone(3, 22050, 1)
@@ -163,8 +240,6 @@ class WorkerTest(unittest.TestCase):
                 os.close(r)
 
     def test_the_manifest_digests_are_checked(self):
-        import tempfile
-
         folder = tempfile.mkdtemp()
         with open(os.path.join(folder, "a.pth"), "wb") as f:
             f.write(b"weights")

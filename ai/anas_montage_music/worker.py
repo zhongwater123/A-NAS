@@ -41,6 +41,7 @@ import argparse
 import base64
 import contextlib
 import hashlib
+import io
 import json
 import logging
 import os
@@ -66,6 +67,7 @@ STEREO_RATE, MONO_RATE = 44100, 22050
 FRAME, HOP = 2048, 512
 # Fewer samples than this are no song.
 SHORTEST_SECONDS = 1.0
+STREAM_BLOCK_BYTES = 1 << 20
 SEED = 0
 # allin1's harmonix-all: its eight folds, as allin1.models.loaders names them.
 FOLDS = [
@@ -157,26 +159,24 @@ class Models:
 def read_stream(fd, channels, seconds=LONGEST_SECONDS, rate=STEREO_RATE):
     """A stream's samples to its end: (n, channels) float32."""
     most = int(seconds * rate) * channels * 4
-    chunks, total = [], 0
+    data = io.BytesIO()
+    total = 0
     with os.fdopen(os.dup(fd), "rb", buffering=0) as stream:
-        while True:
-            chunk = stream.read(1 << 20)
-            if not chunk:
-                break
+        while chunk := stream.read(STREAM_BLOCK_BYTES):
             total += len(chunk)
             if total > most:
                 raise Refused("the song is longer than the montage center takes")
-            chunks.append(chunk)
-    # Writable, for PyTorch to take as it is.
-    data = bytearray().join(chunks)
-    del chunks
-    if len(data) % (4 * channels):
+            data.write(chunk)
+    if total % (4 * channels):
         raise Refused("the stream is not whole float32 frames")
-    samples = np.frombuffer(data, "<f4").reshape(-1, channels)
+    # getbuffer gives NumPy (and PyTorch) writable samples without a second copy.
+    samples = np.frombuffer(data.getbuffer(), "<f4").reshape(-1, channels)
     if len(samples) < SHORTEST_SECONDS * rate:
         raise Refused("the stream holds no song")
-    if not np.isfinite(samples).all():
-        raise Refused("the stream has samples that are not numbers")
+    block_frames = STREAM_BLOCK_BYTES // (4 * channels)
+    for start in range(0, len(samples), block_frames):
+        if not np.isfinite(samples[start:start + block_frames]).all():
+            raise Refused("the stream has samples that are not numbers")
     return samples
 
 
