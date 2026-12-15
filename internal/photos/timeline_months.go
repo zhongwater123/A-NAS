@@ -30,6 +30,10 @@ func (s *Service) prefersTimelineMonthRanges(ctx context.Context, p Principal, l
 // holds the catalog connection. Beyond this budget, use the one-pass scan.
 const maxTimelineMonthRanges = 160
 
+type timelineMonthBand struct {
+	month, lower, upper string
+}
+
 // timelineMonthsByRange counts visible assets in indexed time intervals
 // without transferring a timestamp for each asset to Go. The bool is false
 // when the range budget is exhausted or a catalog date needs the scan path.
@@ -50,28 +54,19 @@ func (s *Service) timelineMonthsByRange(ctx context.Context, p Principal, librar
 	} else if err != nil {
 		return nil, false, err
 	}
-	// Each band is also inside one UTC month, between two valid catalog
-	// times. Thus its UTC year, month and day bounds are already known.
-	// Spot noncanonical clocks and preserve the scan's handling of them.
-	const digit = "[0-9]"
-	const fraction = digit + digit + digit + digit + digit + digit + digit + digit + digit
-	const canonical = "length(CAST(" + key + " AS BLOB)) = 30 AND " + key +
-		" GLOB '????-??-" + digit + digit + "T[0-2]" + digit + ":[0-5]" + digit + ":[0-5]" + digit + "." + fraction + "Z' AND " +
-		"substr(" + key + ",12,2) <= '23'"
-	count := "SELECT COUNT(*), COALESCE(SUM(NOT " + notVideo("a.object_id") + "), 0), " +
-		"COUNT(CASE WHEN " + canonical + " THEN 1 END)"
-	countStmt, err := tx.PrepareContext(ctx, count+where+" AND "+key+" >= ? AND "+key+" <= ?")
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() { _ = countStmt.Close() }()
 	nextStmt, err := tx.PrepareContext(ctx, lastQuery+" AND "+key+" < ?"+order)
 	if err != nil {
 		return nil, false, err
 	}
 	defer func() { _ = nextStmt.Close() }()
-	months := []TimelineMonth{}
-	for range maxTimelineMonthRanges {
+	// Discover all bands before counting any. A long catalog can exceed the
+	// seek budget; in that case, don't aggregate part of it and then scan it again.
+	bands := make([]timelineMonthBand, 0, 16)
+	for {
+		if len(bands) == maxTimelineMonthRanges {
+			// Roll back the read transaction before the caller scans instead.
+			return nil, false, nil
+		}
 		if clockType != "text" {
 			return nil, false, nil
 		}
@@ -99,10 +94,34 @@ func (s *Service) timelineMonthsByRange(ctx context.Context, p Principal, librar
 			first = utcFirst
 		}
 		lower := formatTime(first)
-		var month TimelineMonth
-		month.Month = local.Format(monthLayout)
+		bands = append(bands, timelineMonthBand{month: local.Format(monthLayout), lower: lower, upper: latest})
+		if err := nextStmt.QueryRowContext(ctx, libraryID, lower).Scan(&latest, &clockType); errors.Is(err, sql.ErrNoRows) {
+			break
+		} else if err != nil {
+			return nil, false, err
+		}
+	}
+
+	// Each band is also inside one UTC month, between two valid catalog
+	// times. Thus its UTC year, month and day bounds are already known.
+	// Spot noncanonical clocks and preserve the scan's handling of them.
+	const digit = "[0-9]"
+	const fraction = digit + digit + digit + digit + digit + digit + digit + digit + digit
+	const canonical = "length(CAST(" + key + " AS BLOB)) = 30 AND " + key +
+		" GLOB '????-??-" + digit + digit + "T[0-2]" + digit + ":[0-5]" + digit + ":[0-5]" + digit + "." + fraction + "Z' AND " +
+		"substr(" + key + ",12,2) <= '23'"
+	count := "SELECT COUNT(*), COALESCE(SUM(NOT " + notVideo("a.object_id") + "), 0), " +
+		"COUNT(CASE WHEN " + canonical + " THEN 1 END)"
+	countStmt, err := tx.PrepareContext(ctx, count+where+" AND "+key+" >= ? AND "+key+" <= ?")
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = countStmt.Close() }()
+	months := make([]TimelineMonth, 0, len(bands))
+	for _, band := range bands {
+		month := TimelineMonth{Month: band.month}
 		var canonicalCount int
-		if err := countStmt.QueryRowContext(ctx, libraryID, lower, latest).Scan(&month.Photos, &month.Videos, &canonicalCount); err != nil {
+		if err := countStmt.QueryRowContext(ctx, libraryID, band.lower, band.upper).Scan(&month.Photos, &month.Videos, &canonicalCount); err != nil {
 			return nil, false, err
 		}
 		if month.Photos == 0 || canonicalCount != month.Photos {
@@ -116,13 +135,6 @@ func (s *Service) timelineMonthsByRange(ctx context.Context, p Principal, librar
 		} else {
 			months = append(months, month)
 		}
-		if err := nextStmt.QueryRowContext(ctx, libraryID, lower).Scan(&latest, &clockType); errors.Is(err, sql.ErrNoRows) {
-			return months, true, nil
-		} else if err != nil {
-			return nil, false, err
-		}
 	}
-	// Do not return a partial summary. The deferred rollback releases the
-	// connection before the caller starts the original scan.
-	return nil, false, nil
+	return months, true, nil
 }

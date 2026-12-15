@@ -183,7 +183,10 @@ func TestTimelineMonthRangesRespectBudgetWithoutReturningPartialMonths(t *testin
 	s, member, lib := newMonthRangeFixture(t, time.UTC)
 	day := time.Date(2010, 1, 12, 12, 0, 0, 0, time.UTC)
 	for i := range maxTimelineMonthRanges {
-		seedMonthAsset(t, s, lib.id, member.UserID, fmt.Sprintf("month-%03d", i), day.AddDate(0, i, 0), false, false, true)
+		at := day.AddDate(0, i, 0)
+		seedMonthAsset(t, s, lib.id, member.UserID, fmt.Sprintf("month-%03d", i), at, false, false, true)
+		// Reach the production range probe before exercising its fallback.
+		seedMonthAsset(t, s, lib.id, member.UserID, fmt.Sprintf("second-%03d", i), at.AddDate(0, 0, 1), false, false, true)
 	}
 	ctx := t.Context()
 	if got, handled, err := s.timelineMonthsByRange(ctx, member, lib.id); err != nil || !handled || len(got) != maxTimelineMonthRanges {
@@ -194,9 +197,16 @@ func TestTimelineMonthRangesRespectBudgetWithoutReturningPartialMonths(t *testin
 	if got, handled, err := s.timelineMonthsByRange(ctx, member, lib.id); err != nil || handled || got != nil {
 		t.Fatalf("past budget: %d months, handled=%t, err=%v", len(got), handled, err)
 	}
-	// A normal catalog read is still possible after using all the ranges.
-	got, err := s.timelineMonthsByScan(ctx, member, lib.id)
-	if err != nil || len(got) != maxTimelineMonthRanges+1 || got[0].Photos != 1 || got[0].Videos != 1 {
-		t.Fatalf("scan after fallback: %d months, err=%v", len(got), err)
+	// The production entry point must still return the entire scan, not
+	// any subset of the 160 bands discovered before the budget ran out.
+	want, err := s.timelineMonthsByScan(ctx, member, lib.id)
+	if err != nil || len(want) != maxTimelineMonthRanges+1 || want[0].Photos != 1 || want[0].Videos != 1 {
+		t.Fatalf("scan after fallback: %d months, err=%v", len(want), err)
+	}
+	if useRanges, err := s.prefersTimelineMonthRanges(ctx, member, lib.id); err != nil || !useRanges {
+		t.Fatalf("dense fixture did not take range path: %t, %v", useRanges, err)
+	}
+	if got, err := s.TimelineMonths(ctx, member, lib.id); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("public fallback: %d months, err=%v; want the entire %d-month scan", len(got), err, len(want))
 	}
 }

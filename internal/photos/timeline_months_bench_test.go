@@ -16,6 +16,7 @@ func BenchmarkTimelineMonthSummary(b *testing.B) {
 		{"1000", 1000, 1578},
 		{"10000", 10000, 1578},
 		{"100000", 100000, 1578},
+		{"24000-long-span", 24000, 15780},
 	} {
 		n := fixture.count
 		b.Run(fixture.name, func(b *testing.B) {
