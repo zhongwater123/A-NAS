@@ -61,6 +61,21 @@ signing_key() {
 }
 absolute() { mkdir -p "$1" && (cd "$1" && pwd); }
 
+# Metadata for this distribution marks a copy of an existing publication.
+# A readable empty Packages file is still a valid inventory.
+preflight_published_index() {
+  local directory=$1 arch=$2 index
+  index=$directory/main/binary-$arch/Packages
+  if [[ -e "$directory/Release" || -L "$directory/Release" ||
+        -e "$directory/InRelease" || -L "$directory/InRelease" ]] &&
+     [[ ! -f "$index" || ! -r "$index" ]]; then
+    printf 'cannot read published package index %s; copy the complete repository before publishing\n' "$index" >&2
+    return 2
+  fi
+  check_packages_index "$directory" "$arch" || return 2
+  if [[ -f "$index" ]]; then printf 'present\n'; else printf 'absent\n'; fi
+}
+
 case "${1:-}" in
   key)
     [[ $# -eq 2 ]] || { echo "usage: $0 key GNUPGHOME" >&2; exit 2; }
@@ -129,9 +144,9 @@ case "${1:-}" in
     ;;
   publish)
     [[ $# -ge 5 ]] || { echo "usage: $0 publish REPO DIST GNUPGHOME DEB..." >&2; exit 2; }
-    repo=$(absolute "$2")
+    repo=$2
     dist=$3
-    gnupg=$(absolute "$4")
+    gnupg=$4
     shift 4
     [[ "$dist" == release || "$dist" == dev ]] || { echo "DIST is release or dev, not $dist" >&2; exit 2; }
     arch=${ANAS_TARGET_ARCH:-$(dpkg --print-architecture)}
@@ -145,6 +160,9 @@ case "${1:-}" in
       [[ ! -f "$release" ]] || grep -qx "Architectures: $arch" "$release" ||
         { echo "repository architecture differs: publish $arch to a separate directory" >&2; exit 2; }
     done
+    import_index=$(preflight_published_index "$repo/dists/$dist" "$arch")
+    repo=$(absolute "$repo")
+    gnupg=$(absolute "$gnupg")
     key=$(signing_key "$gnupg") || { echo "no key in $gnupg can sign (apt-repository.sh key, release-key.sh install)" >&2; exit 2; }
     # A protected key needs its passphrase, which reaches aptly in a tmpfs.
     secret=() sign=(-gpg-key="$key!")
@@ -177,11 +195,12 @@ case "${1:-}" in
       debs+=("${seen[$directory]}/$(basename "$deb")")
     done
     # shellcheck disable=SC2016 # the script expands its variables in the image
-    in_image "${secret[@]}" "$gnupg:/gnupg" "$base:/base" "${mounts[@]}" -- \
-      env APTLY_CONFIG="/base/$state/aptly.conf" PUBLISHED="/base/$name" bash -c '
+    in_image "${secret[@]}" "$gnupg:/gnupg" "$base:/base" "${mounts[@]}" \
+      "$repo_root/scripts/lib/packages-index.awk:/packages-index.awk:ro" -- \
+      env APTLY_CONFIG="/base/$state/aptly.conf" PUBLISHED="/base/$name" PACKAGES_INDEX=/packages-index.awk bash -c '
       set -euo pipefail
-      dist=$1 sign=$2 arch=$3
-      shift 3
+      dist=$1 sign=$2 arch=$3 import_index=$4
+      shift 4
       IFS=, read -ra sign <<<"$sign"
       aptly=(aptly -config="$APTLY_CONFIG")
       "${aptly[@]}" repo show "$dist" >/dev/null 2>&1 ||
@@ -190,14 +209,19 @@ case "${1:-}" in
       # when this machine carries on a repository that another machine
       # published and copied here (docs/runbooks/manage-release-key.md).
       index=$PUBLISHED/dists/$dist/main/binary-$arch/Packages
-      if [[ -f "$index" ]]; then
-        have=$("${aptly[@]}" repo show -with-packages "$dist" | sed -n "s/^  //p")
-        missing=()
-        while IFS=" " read -r key file; do
-          grep -qxF "$key" <<<"$have" || missing+=("$PUBLISHED/$file")
-        done < <(awk '\''/^Package: / { p = $2 } /^Version: / { v = $2 } /^Architecture: / { a = $2 }
-          /^Filename: / { f = $2 } /^$/ { if (p != "") print p "_" v "_" a, f; p = "" } END { if (p != "") print p "_" v "_" a, f }'\'' "$index")
-        if ((${#missing[@]} > 0)); then
+      if [[ "$import_index" == present ]]; then
+        have=$("${aptly[@]}" repo show -with-packages "$dist")
+        # Both are captured, so that an index that cannot be read whole stops
+        # the publish before anything is added.
+        entries=$(awk -f "$PACKAGES_INDEX" "$index")
+        # The files of the packages that aptly does not have, in order.
+        files=$(awk '\''
+          NR == FNR { if (/^  /) present[substr($0, 3)] = 1; next }
+          NF && !(($1 "_" $2 "_" $3) in present) { print $4 }
+        '\'' <(printf "%s\n" "$have") <(printf "%s\n" "$entries"))
+        if [[ -n "$files" ]]; then
+          mapfile -t missing <<<"$files"
+          for i in "${!missing[@]}"; do missing[i]=$PUBLISHED/${missing[i]}; done
           "${aptly[@]}" repo add "$dist" "${missing[@]}" >/dev/null
           echo "$dist: took ${#missing[@]} package versions from the published repository"
         fi
@@ -211,7 +235,7 @@ case "${1:-}" in
         "${aptly[@]}" publish repo -batch "${sign[@]}" -origin=A-NAS -label=A-NAS "$dist" filesystem:repository: >/dev/null
       fi
       echo "$dist: $("${aptly[@]}" repo show "$dist" | sed -n "s/^Number of packages: //p") package versions"' \
-      publish "$dist" "$(IFS=,; echo "${sign[*]}")" "$arch" "${debs[@]}"
+      publish "$dist" "$(IFS=,; echo "${sign[*]}")" "$arch" "$import_index" "${debs[@]}"
     ;;
   sums)
     [[ $# -ge 3 ]] || { echo "usage: $0 sums GNUPGHOME DIR..." >&2; exit 2; }
