@@ -186,7 +186,7 @@ function Letters({ baby }: { baby: FamilyBaby }) {
       </form>
       {wall.reading && <span className="loader small" role="status" aria-label="正在读取留言" />}
       {wall.error && (
-        <div>
+        <div className={styles.fcLettersFailed}>
           <p className={styles.fcNote} role="alert">
             暂时无法读取留言：{wall.error}
           </p>
