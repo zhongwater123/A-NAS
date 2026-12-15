@@ -114,6 +114,25 @@ fi
             env=env,
         )
 
+    def test_busy_work_image_never_reaches_docker(self):
+        self.work.parent.mkdir()
+        self.work.write_text(FORMATTED)
+        command = """
+. "$1"
+image_builder_work=$2
+docker() { echo unexpected; }
+exec 7<"$2"
+flock -n 7
+image_builder_run -- true
+"""
+        result = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", command, "fixture", SOURCE, self.work],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already in use", result.stderr)
+        self.assertEqual(result.stdout, "")
+
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
@@ -144,6 +163,7 @@ fi
         running = self.work.parent / f".image-work.{os.getpid()}.abcdef"
         for stage in self.work.parent / f".image-work.{ended.pid}.abcdef", running:
             stage.mkdir()
+            (stage / ".a-nas-stage").touch()
             (stage / "work.img").write_text("half formatted")
         result = self.prepare()
         self.assertEqual(result.returncode, 0, result.stderr)

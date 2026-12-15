@@ -239,6 +239,11 @@ push() {
   fi
   mapfile -t listed <<<"$listing"
   for path in "${listed[@]}"; do
+    dir=${path%%/*}
+    if [[ ! "$dir" =~ ^[a-zA-Z0-9_-]+$ || "$path" != "$dir/"?* || ! -d "$stage/$dir" ]]; then
+      note "FAIL push $sequence: missing stage directory for $path"
+      exit 1
+    fi
     case "$path" in
       os/?*) os=1 ;;
       product/?*) product=1 ;;

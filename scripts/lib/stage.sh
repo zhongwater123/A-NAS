@@ -8,12 +8,15 @@
 # image, so the ones whose script no longer runs go first. A process that has
 # such a number by now keeps it until a later call.
 stage_dir() {
-  local dir=$1 name=$2 left pid
+  local dir=$1 name=$2 left pid stage
   for left in "$dir/.$name".*; do
     pid=${left#"$dir/.$name."}
     pid=${pid%%.*}
-    [[ -d "$left" && "$pid" =~ ^[1-9][0-9]*$ && ! -e "/proc/$pid" ]] || continue
+    [[ -d "$left" && ! -L "$left" && -f "$left/.a-nas-stage" ]] || continue
+    [[ "${left#"$dir/.$name."}" =~ ^[1-9][0-9]*[.][a-zA-Z0-9]{6}$ && ! -e "/proc/$pid" ]] || continue
     rm -rf -- "$left" || echo "could not remove $left, which an interrupted build left" >&2
   done
-  mktemp -d "$dir/.$name.$$.XXXXXX"
+  stage=$(mktemp -d "$dir/.$name.$$.XXXXXX") || return
+  : >"$stage/.a-nas-stage" || return
+  printf '%s\n' "$stage"
 }

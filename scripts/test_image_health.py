@@ -110,6 +110,15 @@ exec {self.command("sort")} "$@"
         self.assertNotIn("previous-a", result.stdout)
         self.assertEqual(self.baseline.read_text(encoding="utf-8"), original)
 
+    def test_interrupted_record_never_reports_old_failures_as_current(self):
+        self.baseline.write_text("old-check\n")
+        self.failing_sort("!=")
+        result = self.assess("new-check\n", status=1, mode="record")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("could not record", result.stderr)
+        self.assertNotIn("old-check", result.stdout)
+        self.assertEqual(self.baseline.read_text(), "old-check\n")
+
     def test_recorded_failures_become_the_baseline(self):
         result = self.assess("old-z\nold-a\nold-z\n", status=1, mode="record")
         self.assertEqual(result.returncode, 0, result.stderr)

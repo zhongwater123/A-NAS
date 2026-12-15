@@ -36,9 +36,14 @@ now=$(mktemp)
 trap 'rm -f -- "$now"' EXIT
 case "${1:-}" in
   record)
-    failed "$now"
-    install -d -m 0700 "${baseline%/*}"
-    LC_ALL=C sort -u "$now" >"$baseline.new" && mv -f -- "$baseline.new" "$baseline"
+    if [[ -z "$now" ]] || ! failed "$now" ||
+      ! install -d -m 0700 "${baseline%/*}" ||
+      ! LC_ALL=C sort -u -- "$now" >"$baseline.new" ||
+      ! mv -fT -- "$baseline.new" "$baseline"; then
+      # Recording is best effort. Never report the previous baseline as a new result.
+      echo "a-nas-health: could not record the baseline" >&2
+      exit 0
+    fi
     echo "a-nas-health: the baseline fails: $(paste -sd ' ' "$baseline")"
     exit 0
     ;;

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import lzma
+import fcntl
 import os
 import shutil
 import subprocess
@@ -150,6 +151,40 @@ if [[ $FAIL == size && ${!#} == */a-nas-product_2.raw ]]; then exit 44; fi
         self.assertEqual(self.marker.read_text(), "1\n")
         self.assertEqual(list(self.install.iterdir()), [self.old])
         self.assertEqual(self.old.read_bytes(), b"previous")
+
+    def test_another_builder_cannot_prune_a_generation_in_progress(self):
+        product = self.updates / "product"
+        product.mkdir()
+        pending = product / "a-nas-product_2.raw"
+        pending.write_bytes(b"other build")
+        fd = os.open(self.updates, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            result = self.build(sequence="3")
+        finally:
+            os.close(fd)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already in use", result.stderr)
+        self.assertEqual(pending.read_bytes(), b"other build")
+        self.assertEqual(self.marker.read_text(), "1\n")
+
+    def test_sequence_comparison_does_not_wrap_on_long_decimals(self):
+        self.marker.write_text("18446744073709551617\n")
+        result = self.build(sequence="2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be above", result.stderr)
+        self.assertEqual(self.old.read_bytes(), b"previous")
+
+    def test_partial_product_inventory_cannot_reach_signing(self):
+        self.stub("find", r"""
+command -p find "$@"
+if [[ "$*" == *"-regextype posix-extended"* ]]; then exit 47; fi
+""")
+        result = self.build()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.marker.read_text(), "1\n")
+        self.assertEqual(self.old.read_bytes(), b"previous")
+        self.assertEqual((self.root / "calls").read_text().splitlines(), ["compress"])
 
     def test_partial_compression(self):
         self.assert_retained("compress")
@@ -447,10 +482,15 @@ command -p cat "$@"
         stages = [running, self.install / f".disk.{ended.pid}.abcdef", self.marker.parent / f".publish.{ended.pid}.abcdef"]
         for stage in stages:
             stage.mkdir()
+            (stage / ".a-nas-stage").touch()
             (stage / "a-nas_2.raw.zst").write_text("interrupted build")
+        unrelated = self.install / f".disk.{ended.pid}.backup"
+        unrelated.mkdir()
+        (unrelated / "keep").write_text("admin")
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([stage for stage in stages if stage.exists()], [running])
+        self.assertEqual((unrelated / "keep").read_text(), "admin")
         self.assertEqual(self.new.read_bytes(), b"installer\n")
 
     def test_incomplete_inputs_stop_before_any_cleanup(self):

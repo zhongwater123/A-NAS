@@ -2,7 +2,8 @@
 # What scripts/build-image.sh keeps in UPDATES from release to release: the
 # last sequence it published, the files that its release files still name, and
 # what may go. Both halves of that script source this file. It defines
-# functions only; they count on the script's errexit and inherit_errexit.
+# functions only; the caller supplies the private scratch directory inputs.
+# They count on the script's errexit and inherit_errexit.
 
 # above A B: sequence A is above B. Compared as text: the name of a leftover
 # need not fit in Bash arithmetic.
@@ -100,6 +101,7 @@ prune_images() {
 prune_unreferenced_images() {
   local updates=$1 last=$2 phase=$3 dir=$1/$4 pattern=$5 keep=$6 file generation
   [[ -d "$dir" ]] || return 0
+  find "$dir" -maxdepth 1 -name "$pattern" -print0 | sort -zV | head -z -n "-$keep" >"${inputs:?}/prune" || return
   while IFS= read -r -d '' file; do
     [[ ! ${retained["${file#"$updates/"}"]+yes} ]] || continue
     generation=${file##*_}
@@ -107,7 +109,7 @@ prune_unreferenced_images() {
     [[ $generation =~ ^[1-9][0-9]*$ ]] || continue
     if [[ $phase == early ]] && ! above "$generation" "$last"; then continue; fi
     rm -f -- "$file"
-  done < <(find "$dir" -maxdepth 1 -name "$pattern" -print0 | sort -zV | head -z -n "-$keep")
+  done <"$inputs/prune"
 }
 
 # retire_products UPDATES LAST SEQUENCE: keeps the five newest products in the
@@ -117,6 +119,8 @@ prune_unreferenced_images() {
 # not that directory.
 retire_products() {
   local updates=$1 last=$2 sequence=$3 file generation manifest has_manifest
+  find "$updates/product" -regextype posix-extended -maxdepth 1 -type f \
+    -regex '.*/a-nas-product_[1-9][0-9]*[.]raw' -print0 | sort -zV | head -z -n -5 >"${inputs:?}/retire" || return
   while IFS= read -r -d '' file; do
     generation=${file##*/a-nas-product_}
     manifest=$updates/product/a-nas-release_${generation%.raw}.json
@@ -128,8 +132,7 @@ retire_products() {
     [[ -n "$product_stage" ]] || product_stage=$(mktemp -d "$updates/product/.retire.$last.$sequence.XXXXXX")
     mv -T -- "$file" "$product_stage/${file##*/}"
     if "$has_manifest"; then mv -T -- "$manifest" "$product_stage/${manifest##*/}"; fi
-  done < <(find "$updates/product" -regextype posix-extended -maxdepth 1 -type f \
-    -regex '.*/a-nas-product_[1-9][0-9]*[.]raw' -print0 | sort -zV | head -z -n -5)
+  done <"$inputs/retire"
 }
 
 # settle_products UPDATES LAST SEQUENCE: at the end of the attempt at

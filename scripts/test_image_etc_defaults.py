@@ -33,7 +33,7 @@ class ImageDefaultsTest(unittest.TestCase):
                  "LIVE": str(self.live), "OFFERED": str(self.offered), "FAIL": fail},
             text=True, capture_output=True, timeout=10,
         )
-        self.assertEqual(list(self.root.rglob(".a-nas-etc.??????")), [])
+        self.assertEqual(list(self.root.rglob(".a-nas-stage")), [])
         if not fail:
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
@@ -122,10 +122,12 @@ fi
     def test_stages_of_an_interrupted_run_are_removed(self):
         (self.factory / "settings").mkdir()
         (self.factory / "settings/default").write_text("from image")
-        kept = self.live / "settings/.a-nas-etc.conf"
+        kept = self.live / "settings/.a-nas-etc.backup/note"
         for stage in self.live / "settings/.a-nas-etc.AbCd12", self.offered.parent / ".a-nas-etc.Ef3456":
             stage.mkdir(parents=True)
+            (stage / ".a-nas-stage").touch()
             (stage / "default").write_text("half copied")
+        kept.parent.mkdir()
         kept.write_text("custom")
         self.run_service()
         self.assertEqual((self.live / "settings/default").read_text(), "from image")
@@ -176,12 +178,25 @@ fi
         self.run_service()
         self.assertFalse((config / "default").exists())
 
+    def test_a_local_directory_link_is_not_followed_to_install_defaults(self):
+        outside = self.root / "other"
+        outside.mkdir()
+        (self.live / "folder").symlink_to(outside)
+        (self.factory / "folder").mkdir()
+        (self.factory / "folder/new").write_text("new")
+        (self.factory / "later").write_text("ordinary default")
+        self.run_service()
+        self.assertFalse((outside / "new").exists())
+        self.assertTrue((self.live / "folder").is_symlink())
+        self.assertEqual((self.live / "later").read_text(), "ordinary default")
+
     def test_failed_ledger_publication_preserves_history_and_completed_files(self):
         self.offered.parent.mkdir()
         history = b"retired\nremoved\nretired\n"
         self.offered.write_bytes(history)
         (self.factory / "removed").write_text("old")
         (self.factory / "-new file").write_text("new")
+        (self.factory / "another").write_text("new")
         self.stub("mv", r'''
 if [[ $FAIL == ledger && ${!#} == "$OFFERED" ]]; then exit 46; fi
 command -p mv "$@"
@@ -191,7 +206,9 @@ command -p mv "$@"
         self.assertEqual(self.offered.read_bytes(), history)
         self.assertFalse((self.live / "removed").exists())
         self.assertEqual((self.live / "-new file").read_text(), "new")
+        (self.live / "another").unlink()
         (self.live / "-new file").write_text("edited after copy")
         self.run_service()
         self.assertEqual((self.live / "-new file").read_text(), "edited after copy")
-        self.assertEqual(self.offered.read_bytes(), b"-new file\nremoved\nretired\n")
+        self.assertFalse((self.live / "another").exists())
+        self.assertEqual(self.offered.read_bytes(), b"-new file\nanother\nremoved\nretired\n")

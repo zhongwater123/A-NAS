@@ -12,17 +12,30 @@ live=/etc
 [[ -d "$factory" ]] || exit 0
 install -d -m 0755 "${offered%/*}"
 # A power cut runs no trap: what an interrupted run staged goes first.
-find "${offered%/*}" "$live" -type d -name '.a-nas-etc.??????' -prune -exec rm -rf -- {} + ||
+# A matching name alone could be a local backup. Only collect our own stages.
+find "${offered%/*}" "$live" -xdev -type d -name '.a-nas-etc.??????' -prune \
+  -exec test -f '{}/.a-nas-stage' \; -exec rm -rf -- {} + ||
   echo "a-nas-etc: could not remove what an interrupted run left" >&2
 work=$(mktemp -d "${offered%/*}/.a-nas-etc.XXXXXX")
 stage=''
+: >"$work/.a-nas-stage"
 trap 'rm -rf -- "$work" "$stage"' EXIT
 
 # Finish both inventories and their comparison before changing /etc. A
 # process substitution would hide a failed sort or a partial comm result.
 (cd "$factory" && find . -mindepth 1 ! -type d -printf '%P\n' | LC_ALL=C sort) >"$work/current"
-if [[ -e "$offered" ]]; then
-  LC_ALL=C sort -u "$offered" >"$work/previous"
+# Keep completed entries across a failure to publish the final ledger.
+# The pending file is local state, never part of a shipped image.
+pending=$offered.pending
+history=()
+for record in "$offered" "$pending"; do
+  if [[ -e "$record" || -L "$record" ]]; then
+    [[ -f "$record" && ! -L "$record" ]] || exit 1
+    history+=("$record")
+  fi
+done
+if ((${#history[@]})); then
+  LC_ALL=C sort -u "${history[@]}" >"$work/previous"
 else
   : >"$work/previous"
 fi
@@ -30,34 +43,41 @@ LC_ALL=C comm -23 "$work/current" "$work/previous" >"$work/new"
 LC_ALL=C sort -mu "$work/previous" "$work/current" >"$work/union"
 
 while IFS= read -r path; do
-  if [[ -e "$live/$path" || -L "$live/$path" ]]; then continue; fi
   # Copy only the missing suffix: cp -a --parents would also change existing
   # directories. Stage beside the first missing entry so a failed copy never
   # looks like an administrator's file at the next boot.
   parent=.
   rest=$path
-  while [[ "$rest" == */* && -d "$live/$parent/${rest%%/*}" ]]; do
+  while [[ "$rest" == */* ]]; do
+    child=$live/$parent/${rest%%/*}
+    # The administrator owns this path. Never install through a local
+    # symlink or replace a local file with a directory.
+    if [[ -L "$child" || ( -e "$child" && ! -d "$child" ) ]]; then
+      echo "a-nas-etc: /etc/$path left out: $child is not a directory in the local configuration"
+      continue 2
+    fi
+    [[ -d "$child" ]] || break
     parent+=/${rest%%/*}
     rest=${rest#*/}
   done
+  if [[ -e "$live/$path" || -L "$live/$path" ]]; then continue; fi
   first=${rest%%/*}
-  # A file, or a link to nothing, where the image has a directory is the
-  # administrator's choice too. It must not keep the entries after it out of
-  # /etc, at this boot and every later one.
-  if [[ "$rest" == */* ]] && [[ -e "$live/$parent/$first" || -L "$live/$parent/$first" ]]; then
-    echo "a-nas-etc: /etc/$path left out: /etc/${path%"$rest"}$first is not a directory"
-    continue
-  fi
   stage=$(mktemp -d "$live/$parent/.a-nas-etc.XXXXXX")
-  (cd "$factory/$parent" && cp -a --parents -- "$rest" "$stage/")
-  mv -nT -- "$stage/$first" "$live/$parent/$first"
+  : >"$stage/.a-nas-stage"
+  mkdir "$stage/files"
+  (cd "$factory/$parent" && cp -a --parents -- "$rest" "$stage/files/")
+  mv -nT -- "$stage/files/$first" "$live/$parent/$first"
   # If the destination appeared during the copy, mv -n can succeed without
   # moving anything. A nonempty stage must stop us from recording success.
+  rmdir -- "$stage/files"
+  rm -- "$stage/.a-nas-stage"
   rmdir -- "$stage"
   stage=''
+  printf '%s\n' "$path" >>"$pending"
   echo "a-nas-etc: /etc/$path from this image"
 done <"$work/new"
 
 # Publication is per entry, not a transaction across /etc. A retry skips
 # completed entries and offers the rest again until the ledger is published.
 mv -fT -- "$work/union" "$offered"
+rm -f -- "$pending"

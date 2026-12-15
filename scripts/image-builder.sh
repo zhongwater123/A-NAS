@@ -61,7 +61,10 @@ image_builder_init_work() (
 
 # image_builder_run [DOCKER-OPTION...] -- COMMAND...: COMMAND as root in a
 # privileged builder container, with WORK at /work.
-image_builder_run() {
+image_builder_run() (
+  # A ready work image must still be mounted by just one builder at a time.
+  exec 9<"$image_builder_work" || return
+  flock -n 9 || { echo "image work already in use: $image_builder_work" >&2; return 1; }
   local options=()
   while [[ "$1" != -- ]]; do
     options+=("$1")
@@ -75,4 +78,4 @@ image_builder_run() {
   else
     docker run --rm --privileged -v "$image_builder_work:/work" "${options[@]}" "$image_builder" "$@"
   fi
-}
+)

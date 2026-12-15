@@ -71,6 +71,9 @@ class ImageStageTest(unittest.TestCase):
                     location.rmdir()
             elif damage == "group missing in manifest":
                 manifest.write_text("os/payload file\n")
+            elif damage == "missing listed group":
+                with manifest.open("a") as output:
+                    output.write("content-model/payload.raw\n")
             elif damage == "optional signature only":
                 (stage / "content-optional").mkdir()
                 for filename in ("SHA256SUMS", "SHA256SUMS.gpg"):
@@ -120,6 +123,7 @@ class ImageStageTest(unittest.TestCase):
             ("manifest missing", "cannot read the staged file list"),
             ("directory missing", "missing os or product stage directory"),
             ("group missing in manifest", "os or product files missing from the stage list"),
+            ("missing listed group", "missing stage directory for"),
             ("payload missing", "transfer did not finish"),
         ):
             with self.subTest(damage=damage):

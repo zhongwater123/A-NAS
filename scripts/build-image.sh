@@ -58,6 +58,9 @@ if [[ "${1:-}" != --inside ]]; then
   [[ "$sequence" =~ ^[1-9][0-9]*$ ]] || { echo "SEQUENCE is a number, not $sequence" >&2; exit 2; }
   mkdir -p "$4/$arch"
   updates=$(cd "$4/$arch" && pwd)
+  # Keep one writer through staging, signing and EXIT cleanup.
+  exec 8<"$updates"
+  flock -n 8 || { echo "update directory already in use: $updates" >&2; exit 2; }
   gnupg=$(cd "$5" && pwd)
   # shellcheck source=lib/image-updates.sh
   . "$repo_root/scripts/lib/image-updates.sh"
@@ -104,10 +107,12 @@ if [[ "${1:-}" != --inside ]]; then
   # fields: a file name drops the epoch, and upstream's need not follow
   # Debian's pattern.
   deb() {
-    local file found=()
+    local file fields found=()
+    find "$repository/pool" -name "${1}_*.deb" -print0 >"$inputs/candidates" || return
     while IFS= read -r -d '' file; do
-      [[ "$(dpkg-deb --field "$file" Package Version | paste -sd ' ' -)" == "Package: $1 Version: $2" ]] && found+=("$file")
-    done < <(find "$repository/pool" -name "${1}_*.deb" -print0)
+      fields=$(dpkg-deb --field "$file" Package Version | paste -sd ' ' -) || return
+      [[ "$fields" == "Package: $1 Version: $2" ]] && found+=("$file")
+    done <"$inputs/candidates"
     ((${#found[@]} == 1)) || { echo "the repository has ${#found[@]} files of $1 $2" >&2; return 1; }
     echo "${found[0]}"
   }
