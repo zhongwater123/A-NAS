@@ -19,40 +19,32 @@ import { load } from "js-yaml";
 // clients used to check their shape by hand. A body that breaks the contract
 // fails the call instead of the desktop (docs/investigations/2026-10-07-blank-disk-plan-ui-crash.md).
 // Each needs a Go contract test, so that the server keeps to what is checked.
-// Keep registration order explicit so a new check can be appended without
-// renumbering the existing generated validators.
 const VALIDATED = [
-  "getHostState",
-  "getHostMetrics",
   "getSetupStatus",
   "setupAdministrator",
-  "createSession",
   "getSession",
-  "listProfiles",
+  "createSession",
+  "getHostState",
+  "getHostMetrics",
   "listNotifications",
-  "getLocalDisplay",
+  "listProfiles",
   "getWallpaper",
+  "getLocalDisplay",
+  "listAppShortcuts",
+  "getAssistantStatus",
   "getWebSearch",
-  "listTransfers",
-  "createDownload",
-  "getTransfer",
-  "pauseUpload",
-  "cancelTransfer",
-  "listMemberShares",
-  "listShareNotifications",
-  "countUnreadMemberShares",
-  "getMemberShare",
-  "listShareMessages",
-  "listFamilyHints",
-  "listTodoReminders",
-  "listMontageNotices",
   "listModules",
   "getScoringMe",
-  "listApps",
-  "listAppShortcuts",
-  "getAppInstallPlan",
-  "getContainerSnapshot",
-  "getTerminalStatus",
+  "listShareNotifications",
+  "countUnreadMemberShares",
+  "listMemberShares",
+  "getMemberShare",
+  "listShareMessages",
+  "listTransfers",
+  "getTransfer",
+  "createDownload",
+  "pauseUpload",
+  "cancelTransfer",
   "listFeedback",
   "createFeedback",
   "editFeedback",
@@ -60,7 +52,13 @@ const VALIDATED = [
   "addFeedbackComment",
   "editFeedbackComment",
   "deleteFeedbackComment",
-  "getAssistantStatus",
+  "getTerminalStatus",
+  "listApps",
+  "getAppInstallPlan",
+  "getContainerSnapshot",
+  "listFamilyHints",
+  "listTodoReminders",
+  "listMontageNotices",
   "listUsers",
   "createUser",
 ];
@@ -87,24 +85,22 @@ ajv.addSchema(bundle, "openapi.json");
 
 const exports = {};
 const keys = [];
-const operations = new Map();
+const found = new Set();
 for (const [path, item] of Object.entries(bundle.paths)) {
   for (const [method, operation] of Object.entries(item)) {
-    if (operation?.operationId) operations.set(operation.operationId, { path, method, operation });
+    if (!VALIDATED.includes(operation?.operationId)) continue;
+    found.add(operation.operationId);
+    for (const [status, response] of Object.entries(operation.responses)) {
+      if (!/^2\d\d$/.test(status) || !response.content?.["application/json"]?.schema) continue;
+      const name = `validate${keys.length}`;
+      ajv.addSchema({ $ref: `openapi.json${pointer("paths", path, method, "responses", status, "content", "application/json", "schema")}` }, name);
+      exports[name] = name;
+      keys.push([`${method.toUpperCase()} ${path} ${status}`, name]);
+    }
   }
 }
-const missing = VALIDATED.filter((operationId) => !operations.has(operationId));
+const missing = VALIDATED.filter((operationId) => !found.has(operationId));
 if (missing.length) throw new Error(`no such operation in the contract: ${missing.join(", ")}`);
-for (const operationId of VALIDATED) {
-  const { path, method, operation } = operations.get(operationId);
-  for (const [status, response] of Object.entries(operation.responses)) {
-    if (!/^2\d\d$/.test(status) || !response.content?.["application/json"]?.schema) continue;
-    const name = `validate${keys.length}`;
-    ajv.addSchema({ $ref: `openapi.json${pointer("paths", path, method, "responses", status, "content", "application/json", "schema")}` }, name);
-    exports[name] = name;
-    keys.push([`${method.toUpperCase()} ${path} ${status}`, name]);
-  }
-}
 
 const code = standaloneCode(ajv, exports);
 if (/\brequire\(/.test(code)) throw new Error("the validators need Ajv at run time; keep to keywords standalone code covers itself");
