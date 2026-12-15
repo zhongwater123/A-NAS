@@ -48,7 +48,7 @@ export function Authentication({
     return (
       <AuthStage>
         <section className={styles.authPanel} aria-label="启用状态">
-          <AuthHero eyebrow="PLEASE STAND BY" title="无法读取 A-NAS 启用状态" />
+          <AuthHero eyebrow="PLEASE STAND BY" title="无法读取启用状态" />
           <div className={styles.authFields}>
             <AuthError text={initialError} />
             <AuthSubmit label="重试" onClick={onRetrySetup} />
