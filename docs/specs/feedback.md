@@ -1,7 +1,7 @@
 # 问题反馈
 
 状态：implemented
-更新时间：2026-12-07
+更新时间：2026-12-15
 
 ## 目标
 
@@ -107,7 +107,9 @@
 - 编辑以读取时的版本号提交，版本不一致时返回 `409 feedback_changed`；标记已处理不改变版本，不会让别人正在进行的编辑失效。重复标记已处理时保留第一次的处理人。
 - 评论有自己的版本号，编辑冲突返回 `409 comment_changed`；添加或删除评论不改变条目的版本。评论文字最多 2000 字、图片最多 3 张，图片规则与条目相同，通过所属条目的图片地址读取。
 - 条目或图片已被删除时返回 `404`，面板把它从清单中移除；评论已被删除时返回 `404 comment_not_found`，面板刷新清单。删除条目同时删除它的全部评论与评论图片。
-- 面板打开时每 15 秒刷新清单（包括评论），收起时每 60 秒只读取待处理数量，不取清单、评论或附件。徽标取最近一次读到的结果：刚收起时是面板里的待处理数，读到新的数量后换成它；数量比清单新时不用清单估算。提交、修改或删除已确认后，之前发出的读取不能把清单和数量盖回旧状态。刷新失败时保留已显示的清单；首次读取失败时显示“无法读取反馈”和重试按钮。清单还没读到时提交了反馈，提交成功后立即重新读取清单，不把这一条当成全部。
+- 打开面板时读取清单（包括评论），之后每 15 秒刷新；第一次打开时先显示“正在读取反馈…”，再次打开时先显示上次的清单。刷新失败时保留已显示的清单；首次读取失败时显示“无法读取反馈”和重试按钮。
+- 收起时每 60 秒只读取待处理数量，不取清单、评论或附件。徽标显示最近一次读到的结果：刚收起时是面板里的待处理数，读到新的数量后换成它；数量比清单新时不用清单估算。
+- 提交、修改或删除已确认后，之前发出的读取不能把清单和数量盖回旧状态。清单还没读到时提交了反馈，提交成功后立即重新读取清单，不把这一条当成全部。
 - “截取界面”在浏览器中把浏览器窗口里的整个页面（桌面、窗口，以及画在桌面外层的菜单、预览与提示）绘制成 WebP，分辨率按屏幕像素比（最多 2 倍），完全在窗口外的元素不画；VNAS 看桌面用的是同一个画法（[`desktopPicture.ts`](../../web/src/desktop/desktopPicture.ts)）；局域网入口是明文 HTTP，浏览器不允许那里使用屏幕录制接口。截图失败时提示改用系统截图后粘贴。截图库在第一次截图时才加载。
 - 打开面板时光标落在撰写框，但不滚动桌面：窗口超出屏幕时桌面本身可以被滚动，滚动后整个桌面会错位。
 - 系统偏好减少动态效果时取消面板、条目与查看器的动画和截图闪光，划线直接出现。
@@ -115,8 +117,8 @@
 
 ## 验收证据
 
-- Go 测试：[反馈存储测试](../../internal/feedback/feedback_test.go) 覆盖多账号编辑、版本冲突、已处理与重开、删除连带图片、内容校验与按时间排序；[评论存储测试](../../internal/feedback/comments_test.go) 覆盖任何账号评论、修改与删除评论、评论版本冲突、评论内容校验、评论图片只能经所属条目读取、删除条目连带评论，以及打开没有评论表的旧数据库；[产品 API 测试](../../internal/httpapi/feedback_test.go) 覆盖未登录拒绝、缺少 CSRF 拒绝、成员与管理员读写同一条目与同一条评论、图片响应头、过期编辑与 SVG 拒绝；[OpenAPI 契约测试](../../internal/httpapi/openapi_test.go) 覆盖全部路由的请求与响应。
-- React 行为测试：[反馈面板测试](../../web/src/feedback/FeedbackChannel.test.tsx) 覆盖待处理数量、筛选、粘贴与截图后提交、草稿保留、勾选划线并停留、编辑冲突后重新保存、确认删除、图片查看器与时间描述；评论覆盖按数量展开讨论区、空讨论区直接聚焦评论框、粘贴图片并受 3 张限制、发出评论、修改他人评论时的冲突提示与重新保存、确认后删除评论。[外部入口测试](../../web/src/feedback/entry.test.tsx) 覆盖没有桌面时不可用且调用不出错、从外部打开后写字截图提交、收起后焦点回到打开它的按钮（按钮已移除或隐藏时回到标签）、桌面离开页面后不再可用；预填覆盖带作品名与来源打开时的预填文字和光标位置、提交的正文、成员清空预填、只给一项、未改动的预填被下一次调用替换（面板开着或收起时）、成员写过字或已有草稿时不覆盖，不给内容时不预填，以及慢网下连续提交两部作品时草稿和图片预览的保留与释放。
+- Go 测试：[反馈存储测试](../../internal/feedback/feedback_test.go) 覆盖多账号编辑、版本冲突、已处理与重开、删除连带图片、内容校验与按时间排序；[评论存储测试](../../internal/feedback/comments_test.go) 覆盖任何账号评论、修改与删除评论、评论版本冲突、评论内容校验、评论图片只能经所属条目读取、删除条目连带评论，以及打开没有评论表的旧数据库；[产品 API 测试](../../internal/httpapi/feedback_test.go) 覆盖未登录拒绝、缺少 CSRF 拒绝、成员与管理员读写同一条目与同一条评论、待处理数量随提交、处理、重开与删除变化、图片响应头、过期编辑与 SVG 拒绝；[OpenAPI 契约测试](../../internal/httpapi/openapi_test.go) 覆盖全部路由的请求与响应。
+- React 行为测试：[反馈面板测试](../../web/src/feedback/FeedbackChannel.test.tsx) 覆盖待处理数量、筛选、粘贴与截图后提交、草稿保留、勾选划线并停留、编辑冲突后重新保存、确认删除、图片查看器与时间描述，以及旧清单不盖回已确认的提交与删除、编辑冲突后读取失败或只读到旧版本时保留草稿并要求先核对；评论覆盖按数量展开讨论区、空讨论区直接聚焦评论框、粘贴图片并受 3 张限制、发出评论、修改他人评论时的冲突提示与重新保存、确认后删除评论。[徽标与读取测试](../../web/src/feedback/FeedbackBadge.test.tsx) 覆盖收起时只读数量、打开时只读清单、收起瞬间与迟到回执的数量、换账号后不显示旧读取，以及清单未读到或读取失败时提交后重新读取。[外部入口测试](../../web/src/feedback/entry.test.tsx) 覆盖没有桌面时不可用且调用不出错、从外部打开后写字截图提交、收起后焦点回到打开它的按钮（按钮已移除或隐藏时回到标签）、桌面离开页面后不再可用；预填覆盖带作品名与来源打开时的预填文字和光标位置、提交的正文、成员清空预填、只给一项、未改动的预填被下一次调用替换（面板开着或收起时）、成员写过字或已有草稿时不覆盖，不给内容时不预填，以及慢网下连续提交两部作品时草稿和图片预览的保留与释放。
 - 浏览器检查：Fake 模式预览中检查右侧标签、拖动定位、面板、勾选划线、编辑、删除确认、图片查看器，以及打开文件管理窗口后“截取界面”得到的截图不含反馈面板；评论在 1280×860 的无头 Chrome 中检查收起时的数量、展开的讨论区、空讨论区的评论框与评论编辑，已处理条目的说明行不换行。
 
 ## 关联
@@ -124,5 +126,5 @@
 - 规格：[系统快捷栏](system-rail.md)、[Web 桌面宿主机状态](web-desktop-host-state.md)
 - 架构：[架构总览](../architecture/OVERVIEW.md)
 - ADR：不涉及
-- 代码：[反馈存储](../../internal/feedback/feedback.go)、[反馈 API](../../internal/feedbackapi/handler.go)、[产品 API 挂载](../../internal/httpapi/routes.go)、[接口契约](../../api/openapi.yaml)、[反馈按钮](../../web/src/feedback/FeedbackChannel.tsx)、[外部入口](../../web/src/feedback/entry.ts)、[反馈面板](../../web/src/feedback/FeedbackPanel.tsx)、[撰写框](../../web/src/feedback/FeedbackEditor.tsx)、[评论区](../../web/src/feedback/FeedbackThread.tsx)、[评论存储](../../internal/feedback/comments.go)、[界面截图](../../web/src/feedback/capture.ts) 与[桌面画法](../../web/src/desktop/desktopPicture.ts)
-- 测试：[反馈存储测试](../../internal/feedback/feedback_test.go)、[评论存储测试](../../internal/feedback/comments_test.go)、[产品 API 测试](../../internal/httpapi/feedback_test.go)、[反馈面板测试](../../web/src/feedback/FeedbackChannel.test.tsx)、[外部入口测试](../../web/src/feedback/entry.test.tsx)
+- 代码：[反馈存储](../../internal/feedback/feedback.go)、[反馈 API](../../internal/feedbackapi/handler.go)、[产品 API 挂载](../../internal/httpapi/routes.go)、[接口契约](../../api/openapi.yaml)、[反馈按钮](../../web/src/feedback/FeedbackChannel.tsx)、[外部入口](../../web/src/feedback/entry.ts)、[反馈面板](../../web/src/feedback/FeedbackPanel.tsx)、[撰写框](../../web/src/feedback/FeedbackEditor.tsx)、[评论区](../../web/src/feedback/FeedbackThread.tsx)、[编辑与冲突核对](../../web/src/feedback/useEdit.ts)、[评论存储](../../internal/feedback/comments.go)、[界面截图](../../web/src/feedback/capture.ts) 与[桌面画法](../../web/src/desktop/desktopPicture.ts)
+- 测试：[反馈存储测试](../../internal/feedback/feedback_test.go)、[评论存储测试](../../internal/feedback/comments_test.go)、[产品 API 测试](../../internal/httpapi/feedback_test.go)、[反馈面板测试](../../web/src/feedback/FeedbackChannel.test.tsx)、[徽标与读取测试](../../web/src/feedback/FeedbackBadge.test.tsx)、[外部入口测试](../../web/src/feedback/entry.test.tsx)

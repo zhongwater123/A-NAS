@@ -690,6 +690,19 @@ describe("问题反馈", () => {
     }
   });
 
+  it("offers the saved images again after an edit that removed one is cancelled", async () => {
+    server.use(...feedbackHandlers(() => [upload]));
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    const panel = await openPanel(user);
+    await user.click(await within(panel).findByRole("button", { name: "编辑反馈" }));
+    await user.click(within(panel).getByRole("button", { name: "移除附图 1" }));
+    expect(within(panel).queryByRole("button", { name: "移除附图 1" })).toBeNull();
+    await user.click(within(panel).getByRole("button", { name: "取消" }));
+    await user.click(within(panel).getByRole("button", { name: "编辑反馈" }));
+    expect(within(panel).getByRole("button", { name: "移除附图 1" })).toBeTruthy();
+  });
+
   it("frees the pasted images of an edit that closing the panel leaves behind", async () => {
     server.use(...feedbackHandlers(() => [heic]));
     const user = userEvent.setup();
