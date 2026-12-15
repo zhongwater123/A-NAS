@@ -91,10 +91,13 @@ describe("PhotosPanel album list recovery", () => {
     expect(sidebar().getByRole("button", { name: "重试读取相册" })).toBeTruthy();
     await user.click(albumOverview());
     expect(overview().getByRole("alert")).toHaveTextContent("相册列表读取失败");
+    // The card alone is how a library without albums looks.
+    expect(overview().queryByRole("button", { name: /^新建相册/ })).toBeNull();
     expect(screen.getAllByRole("button", { name: "重试读取相册" })).toHaveLength(1);
     expect(reads).toEqual([privateLibrary.id]);
     await user.click(overview().getByRole("button", { name: "重试读取相册" }));
     expect(await overview().findByRole("button", { name: "打开相册 旅行" })).toBeTruthy();
+    expect(overview().getByRole("button", { name: /^新建相册/ })).toBeTruthy();
     expect(albumInSidebar()).toBeTruthy();
     expect(reads).toEqual([privateLibrary.id, privateLibrary.id]);
   });
@@ -131,13 +134,18 @@ describe("PhotosPanel album list recovery", () => {
     expect(viewedReads).toBe(3);
   });
 
-  it("keeps old current-library rows marked as such after a transient mutation refresh failure", async () => {
+  it.each([
+    ["a lost connection", undefined],
+    ["a timed out request", 408],
+    ["too many requests", 429],
+  ] as const)("keeps old current-library rows marked as such when a mutation refresh meets %s", async (_, status) => {
     let reads = 0;
     const renames: unknown[] = [];
     server.use(
       http.get("/api/v1/photos/libraries/{libraryId}/albums", ({ response }) => {
         reads += 1;
-        return reads === 2 ? HttpResponse.error() : response(200).json({ items: [reads === 1 ? trip : shore] });
+        if (reads !== 2) return response(200).json({ items: [reads === 1 ? trip : shore] });
+        return status ? response.untyped(HttpResponse.json(apiError("busy"), { status })) : HttpResponse.error();
       }),
       http.patch("/api/v1/photos/albums/{albumId}", async ({ request, response }) => {
         renames.push(await request.json());

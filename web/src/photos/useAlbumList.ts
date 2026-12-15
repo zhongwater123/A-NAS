@@ -21,13 +21,18 @@ async function readAlbums(libraryId: string, signal: AbortSignal): Promise<Album
   } catch (error) {
     // A rejected/missing library replaces the successful snapshot. If the
     // next read is still pending or fails, it cannot revive that snapshot.
-    if (error instanceof APIError && error.status >= 400 && error.status < 500) return { unavailable: error };
+    if (error instanceof APIError && error.status >= 400 && !transient(error)) return { unavailable: error };
     throw error;
   }
 }
 
-function transient(error: Error): boolean {
-  return error instanceof APIError && (error.code === "network_error" || error.status >= 500);
+// transient errors may pass, so they say nothing about the library: a timed
+// out request and too many of them (408, 429) are such, unlike other 4xx.
+function transient(error: unknown): boolean {
+  return (
+    error instanceof APIError &&
+    (error.code === "network_error" || error.status >= 500 || error.status === 408 || error.status === 429)
+  );
 }
 
 // Only the visible sidebar or album overview observes the effective library,

@@ -26,7 +26,9 @@ export function AlbumReadNotice({ view, compact }: { view: AlbumList; compact?: 
   );
 }
 
-// AlbumsView shows a library's albums as covers.
+// AlbumsView shows a library's albums as covers. A library of one's own
+// without albums shows just the card that makes one, so that card waits for
+// a list too: beside a failed read it would say there are none.
 export function AlbumsView({ readOnly, view, topInset, onOpen, onCreate }: AlbumsProps) {
   const { albums, error, available } = view;
   return (
@@ -34,8 +36,8 @@ export function AlbumsView({ readOnly, view, topInset, onOpen, onCreate }: Album
       {error && <AlbumReadNotice view={view} />}
       {!available ? (
         <Empty icon={<CircleAlert />} title="图库暂时不可用" text="请选择仍可访问的图库。" />
-      ) : albums === undefined && !error ? (
-        <Loading topInset={0} />
+      ) : albums === undefined ? (
+        !error && <Loading topInset={0} />
       ) : (
         <div className={styles.phCards}>
           {!readOnly && (
@@ -47,7 +49,7 @@ export function AlbumsView({ readOnly, view, topInset, onOpen, onCreate }: Album
               <small>相册只是分组，照片不会被复制</small>
             </button>
           )}
-          {albums?.map((album) => (
+          {albums.map((album) => (
             <button
               type="button"
               key={album.id}
@@ -62,7 +64,7 @@ export function AlbumsView({ readOnly, view, topInset, onOpen, onCreate }: Album
               <small>{album.photos} 张</small>
             </button>
           ))}
-          {readOnly && albums?.length === 0 && !error && (
+          {readOnly && !albums.length && !error && (
             <Empty icon={<Images />} title="没有相册" text="这个图库还没有相册。" />
           )}
         </div>
