@@ -40,21 +40,10 @@ if [[ ! "$commit" =~ ^[0-9a-f]{40}$ || ! "$source_sha" =~ ^[0-9a-f]{64}$ || ! "$
   echo "invalid SearXNG manifest: $pin" >&2
   exit 2
 fi
-# pinned FILE: FILE is the archive the manifest pins.
-pinned() {
-  [[ -f "$1" && "$(stat -c %s "$1")" == "$source_size" ]] &&
-    printf '%s  %s\n' "$source_sha" "$1" | sha256sum --check --quiet - >/dev/null 2>&1
-}
+# shellcheck source=lib/content.sh
+. "$repo/scripts/lib/content.sh"
 archive=$repo/build/search-source/$source_sha/searxng.tar.gz
-if ! pinned "$archive"; then
-  mkdir -p "$(dirname "$archive")"
-  curl --fail --location --silent --show-error --proto '=https' --retry 3 --output "$archive.partial" "$source_url"
-  if ! pinned "$archive.partial"; then
-    echo "the downloaded SearXNG archive does not match its manifest: $source_url" >&2
-    exit 4
-  fi
-  mv -f -- "$archive.partial" "$archive"
-fi
+ensure_runtime_source "$source_url" "$archive" "$source_size" "$source_sha"
 top=searxng-$commit
 
 if [[ "${1:-}" == --lock ]]; then
@@ -72,8 +61,6 @@ fi
 
 image=${1:-anas-systemd:trixie}
 python=$(image_python "$image")
-# shellcheck source=lib/content.sh
-. "$repo/scripts/lib/content.sh"
 if [[ "$python" != "$TARGET_PYTHON" ]]; then
   echo "$image has Python $python; the runtime is for Debian 13's $TARGET_PYTHON (scripts/lib/content.sh)" >&2
   exit 2

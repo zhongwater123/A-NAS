@@ -57,19 +57,8 @@ fi
 
 # The sources, each checked against sources.json.
 sources=$repo/build/montage-music-sources
-mkdir -p "$sources"
 while IFS=$'\t' read -r -u 3 url file size sha; do
-  target=$sources/$file
-  if ! { [[ -f "$target" && "$(stat -c %s "$target")" == "$size" ]] &&
-    printf '%s  %s\n' "$sha" "$target" | sha256sum --check --quiet - >/dev/null 2>&1; }; then
-    curl --fail --location --silent --show-error --proto '=https' --retry 3 --output "$target.partial" "$url"
-    if [[ "$(stat -c %s "$target.partial")" != "$size" ]] ||
-      ! printf '%s  %s\n' "$sha" "$target.partial" | sha256sum --check --quiet - >/dev/null 2>&1; then
-      echo "the download does not match deploy/montage-music/sources.json: $url" >&2
-      exit 4
-    fi
-    mv -f -- "$target.partial" "$target"
-  fi
+  ensure_runtime_source "$url" "$sources/$file" "$size" "$sha"
 done 3< <(jq -r '.packages[] | [.source, .file, .sizeBytes, .sha256] | @tsv' "$music/sources.json")
 natten=$(jq -er '.packages[] | select(.name == "natten") | .file' "$music/sources.json")
 madmom=$(jq -er '.packages[] | select(.name == "madmom") | .file' "$music/sources.json")
@@ -122,10 +111,7 @@ if [[ ! -f "$tarball" ]]; then
   mv "$out/wheels.partial" "$out/$id.wheels"
   mv "$tarball.partial" "$tarball"
 fi
-write_runtime_manifest "$tarball" "$id" "$python" "$repo/build/montage-music-runtime.json" >/dev/null
 # The wheels this build compiled, by SHA-256: compiling again need not give
 # the same bytes, so the runtime's manifest records the ones it holds.
 wheels=$(cd "$out/$id.wheels" && sha256sum -- *.whl | jq -Rn '[inputs | split("  ") | {file: .[1], sha256: .[0]}]')
-jq --argjson wheels "$wheels" '. + {builtWheels: $wheels}' "$repo/build/montage-music-runtime.json" >"$repo/build/montage-music-runtime.json.partial"
-mv -f -- "$repo/build/montage-music-runtime.json.partial" "$repo/build/montage-music-runtime.json"
-cat "$repo/build/montage-music-runtime.json"
+write_runtime_manifest "$tarball" "$id" "$python" "$repo/build/montage-music-runtime.json" "$wheels"
