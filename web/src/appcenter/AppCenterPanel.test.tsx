@@ -152,6 +152,50 @@ describe("AppCenterPanel", () => {
     }
   });
 
+  it("gives up a status read that never answers, says so, and reads again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const never = new Promise<void>(() => {});
+    const reads: AbortSignal[] = [];
+    server.use(
+      http.get("/api/v1/apps", async ({ request, response }) => {
+        reads.push(request.signal);
+        if (reads.length === 2) await never;
+        return response(200).json({
+          dataSource: "simulated",
+          apps: [
+            reads.length === 1
+              ? app("memos", { state: "installing", job: job() })
+              : app("memos", { state: "installed", total: 1, running: 1 }),
+          ],
+        });
+      }),
+    );
+    const interrupted = "连接中断，正在显示上次读取的应用状态";
+    const { unmount } = render(<AppCenterPanel />);
+    try {
+      await screen.findByLabelText("有任务进行中");
+      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      await waitFor(() => expect(reads).toHaveLength(2));
+      // The container agent may take 20 s: no poll and no return to the page ends the read before that.
+      await act(async () => vi.advanceTimersByTimeAsync(25_000));
+      await refresh();
+      expect(reads).toHaveLength(2);
+      expect(reads[1].aborted).toBe(false);
+      expect(screen.queryByText(interrupted)).toBeNull();
+
+      await act(async () => vi.advanceTimersByTimeAsync(5_000));
+      expect(reads[1].aborted).toBe(true);
+      expect(await screen.findByText(interrupted)).toBeTruthy();
+      expect(screen.getByLabelText("有任务进行中")).toBeTruthy();
+      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      expect(await screen.findByRole("button", { name: "Memos，已安装" })).toBeTruthy();
+      expect(screen.queryByText(interrupted)).toBeNull();
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("pauses hidden polling, recovers on return, and stops reads when closed", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let visible = true;

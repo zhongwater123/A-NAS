@@ -13,6 +13,11 @@ import { preloadMarkdown } from "./parts";
 
 const busyPollInterval = 1_500;
 const idlePollInterval = 10_000;
+// The Product Service gives the container agent 20 s for the list
+// (requestTimeout in internal/appstore/agent/agent.go) and then answers 503, so
+// a read still open 10 s later lost its connection. The browser itself may
+// keep such a read open for minutes.
+const readLimit = 30_000;
 
 type View = { kind: "discover" } | { kind: "installed" } | { kind: "category"; id: string };
 type Modal = { kind: "install" | "uninstall"; appId: string };
@@ -287,6 +292,15 @@ function FullState({
   );
 }
 
+// readAppsInTime fails a read that readLimit did not bring an answer to.
+// AbortSignal.any would join the two signals, but Safari has it only since 17.4.
+function readAppsInTime(cancelled: AbortSignal) {
+  const read = new AbortController();
+  cancelled.addEventListener("abort", () => read.abort(cancelled.reason), { once: true });
+  const limit = setTimeout(() => read.abort(new DOMException("no answer in time", "TimeoutError")), readLimit);
+  return readApps(read.signal).finally(() => clearTimeout(limit));
+}
+
 function useAppList() {
   // The catalog can include generated logins. Keep it inside this window,
   // with no shared cache for another opening or another account.
@@ -307,9 +321,10 @@ function useAppList() {
       queryKey: ["app-center"],
       // The browser may report offline even while the local NAS is reachable.
       networkMode: "always",
-      queryFn: ({ signal }) => readApps(signal),
+      queryFn: ({ signal }) => readAppsInTime(signal),
       // TanStack waits on an in-flight read instead of aborting it at the
-      // next interval or when the page becomes visible again.
+      // next interval or when the page becomes visible again, so only
+      // readLimit ends a read that never answers.
       refetchInterval: ({ state }) => (state.data?.apps.some(isBusy) ? busyPollInterval : idlePollInterval),
       refetchIntervalInBackground: false,
     },
