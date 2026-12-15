@@ -1,44 +1,40 @@
-import { FolderPlus, Images } from "lucide-react";
-import { ReactNode, useEffect, useEffectEvent, useState } from "react";
+import { CircleAlert, FolderPlus, Images } from "lucide-react";
+import type { ReactNode } from "react";
 
-import { listAlbums, type PhotoAlbum, thumbnailURL } from "./api";
-import { messageOf } from "./model";
+import { type PhotoAlbum, thumbnailURL } from "./api";
 import styles from "./photos.module.css";
+import type { AlbumList } from "./useAlbumList";
 
 interface AlbumsProps {
-  libraryId: string;
   readOnly: boolean;
-  refreshKey: number;
+  view: AlbumList;
   topInset: number;
   onOpen: (album: PhotoAlbum) => void;
   onCreate: () => void;
-  onError: (message: string) => void;
+}
+
+export function AlbumReadNotice({ view, compact }: { view: AlbumList; compact?: boolean }) {
+  return (
+    <div className={compact ? styles.phNavEmpty : undefined}>
+      <p role="alert">
+        {view.albums?.length ? "相册列表刷新失败，以下是上次的结果" : "相册列表读取失败"}。{view.error}
+      </p>
+      <button type="button" className={styles.phButton} disabled={view.fetching} onClick={view.retry}>
+        重试读取相册
+      </button>
+    </div>
+  );
 }
 
 // AlbumsView shows a library's albums as covers.
-export function AlbumsView({ libraryId, readOnly, refreshKey, topInset, onOpen, onCreate, onError }: AlbumsProps) {
-  const [albums, setAlbums] = useState<PhotoAlbum[]>();
-  const reportError = useEffectEvent(onError);
-  useEffect(() => {
-    let live = true;
-    listAlbums(libraryId).then(
-      (items) => {
-        if (live) setAlbums(items);
-      },
-      (caught) => {
-        if (live) {
-          setAlbums([]);
-          reportError(messageOf(caught));
-        }
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [libraryId, refreshKey]);
+export function AlbumsView({ readOnly, view, topInset, onOpen, onCreate }: AlbumsProps) {
+  const { albums, error, available } = view;
   return (
     <div className={styles.phCardsScroll} style={{ paddingTop: topInset }}>
-      {albums === undefined ? (
+      {error && <AlbumReadNotice view={view} />}
+      {!available ? (
+        <Empty icon={<CircleAlert />} title="图库暂时不可用" text="请选择仍可访问的图库。" />
+      ) : albums === undefined && !error ? (
         <div className={styles.phLoading}>
           <span className={styles.phSpinner} />
         </div>
@@ -53,7 +49,7 @@ export function AlbumsView({ libraryId, readOnly, refreshKey, topInset, onOpen, 
               <small>相册只是分组，照片不会被复制</small>
             </button>
           )}
-          {albums.map((album) => (
+          {albums?.map((album) => (
             <button
               type="button"
               key={album.id}
@@ -68,7 +64,9 @@ export function AlbumsView({ libraryId, readOnly, refreshKey, topInset, onOpen, 
               <small>{album.photos} 张</small>
             </button>
           ))}
-          {readOnly && !albums.length && <Empty icon={<Images />} title="没有相册" text="这个图库还没有相册。" />}
+          {readOnly && albums?.length === 0 && !error && (
+            <Empty icon={<Images />} title="没有相册" text="这个图库还没有相册。" />
+          )}
         </div>
       )}
     </div>
