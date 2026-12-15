@@ -349,11 +349,16 @@ def detector_pixels(data):
 
     try:
         with Image.open(io.BytesIO(data)) as opened:
-            image = ImageOps.exif_transpose(opened).convert("RGB")
+            # The photo service sends upright RGB JPEGs. Avoid copying that
+            # decoded image for both orientation and RGB conversion.
+            ImageOps.exif_transpose(opened, in_place=True)
+            image = opened if opened.mode == "RGB" else opened.convert("RGB")
             resized = image.resize((DETECTOR_INPUT, DETECTOR_INPUT), Image.Resampling.BILINEAR)
     except (UnidentifiedImageError, OSError, ValueError) as error:
         raise InvalidInput(f"not an image: {error}") from error
-    return (numpy.asarray(resized, dtype=numpy.float32) / 255.0).transpose(2, 0, 1)[None]
+    pixels = numpy.asarray(resized, dtype=numpy.float32)
+    pixels /= 255.0
+    return pixels.transpose(2, 0, 1)[None]
 
 
 def kept_boxes(labels, boxes, scores):
