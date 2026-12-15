@@ -35,9 +35,7 @@ export function AlbumsView({ readOnly, view, topInset, onOpen, onCreate }: Album
       {!available ? (
         <Empty icon={<CircleAlert />} title="图库暂时不可用" text="请选择仍可访问的图库。" />
       ) : albums === undefined && !error ? (
-        <div className={styles.phLoading}>
-          <span className={styles.phSpinner} />
-        </div>
+        <Loading topInset={0} />
       ) : (
         <div className={styles.phCards}>
           {!readOnly && (
@@ -69,6 +67,26 @@ export function AlbumsView({ readOnly, view, topInset, onOpen, onCreate }: Album
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+// EmptyPlace is where a grid shows its empty state. A taller toolbar, such as
+// one with a search box under it, moves it down with it; below puts it after
+// what the grid already shows instead of over it.
+export function EmptyPlace({ topInset, below, children }: { topInset: number; below?: boolean; children: ReactNode }) {
+  return (
+    <div className={styles.phEmptyPlace} style={below ? { position: "static" } : { top: Math.max(0, topInset - 72) }}>
+      {children}
+    </div>
+  );
+}
+
+// Loading stands for a grid whose first read has not answered yet.
+export function Loading({ topInset }: { topInset: number }) {
+  return (
+    <div className={styles.phLoading} style={{ paddingTop: topInset }}>
+      <span className={styles.phSpinner} />
     </div>
   );
 }

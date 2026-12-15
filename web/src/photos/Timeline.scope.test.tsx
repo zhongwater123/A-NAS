@@ -7,6 +7,7 @@ import { asset, privateLibrary, sharedLibrary } from "../test/handlers/photos";
 import { sizedScrollers } from "../test/layout";
 import { http, server } from "../test/server";
 import * as photosAPI from "./api";
+import styles from "./photos.module.css";
 import { Timeline } from "./Timeline";
 
 sizedScrollers();
@@ -96,17 +97,22 @@ it("hides the old Retry while a fresh first read from the same library is alread
       return response(200).json({ items: [] });
     }),
   );
-  const { rerender } = render(<Timeline {...options} />);
+  const { container, rerender } = render(<Timeline {...options} />);
+  const loading = () => container.querySelector(`.${styles.phLoading}`);
   try {
+    expect(loading()).toBeVisible();
     expect(await screen.findByRole("button", { name: "重试" })).toBeVisible();
+    expect(loading()).toBeNull();
     rerender(<Timeline {...options} refreshKey={1} />);
     await waitFor(() => expect(reads).toBe(2));
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(loading()).toBeVisible();
     expect(screen.queryByText("图库没有照片")).toBeNull();
     expect(options.onError).not.toHaveBeenCalled();
 
     release();
     expect(await screen.findByText("图库没有照片")).toBeVisible();
+    expect(loading()).toBeNull();
     expect(reads).toBe(2);
     expect(options.onError).not.toHaveBeenCalled();
   } finally {

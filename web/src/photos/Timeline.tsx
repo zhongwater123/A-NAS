@@ -2,7 +2,7 @@ import { CircleAlert, RotateCcw } from "lucide-react";
 import { ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { listTimelineMonth, listTimelineMonths, type PhotoAsset, type PhotoMonth } from "./api";
-import { Empty } from "./Collections";
+import { Empty, EmptyPlace, Loading } from "./Collections";
 import { DayHeader, type GridProps, gridInset, scrubberInset, usePendingThumbnails, useTileRenderer } from "./grid";
 import { type Entry, type MonthState, type PendingPhoto, timelineEntries } from "./layout";
 import { countLabel, messageOf } from "./model";
@@ -230,10 +230,8 @@ export function Timeline(props: Props) {
       handle={props.scroller}
     >
       {initialError ? (
-        <div
-          className={styles.phEmptyPlace}
-          style={entries.length ? { position: "static" } : { top: Math.max(0, props.topInset - 72) }}
-        >
+        // Photos being uploaded show even when the library's own did not load.
+        <EmptyPlace topInset={props.topInset} below={entries.length > 0}>
           <Empty
             icon={<CircleAlert />}
             title="没能载入照片"
@@ -252,9 +250,9 @@ export function Timeline(props: Props) {
               </button>
             }
           />
-        </div>
+        </EmptyPlace>
       ) : (
-        months && !entries.length && props.empty
+        !entries.length && (months ? props.empty : <Loading topInset={props.topInset} />)
       )}
     </PhotoScroller>
   );

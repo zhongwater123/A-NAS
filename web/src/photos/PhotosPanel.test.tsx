@@ -336,6 +336,8 @@ describe("PhotosPanel timeline", () => {
         expect(await screen.findByRole("heading", { name: newName })).toBeVisible();
         await user.click(screen.getByRole("button", { name: "关闭查看" }));
         await waitFor(() => expect(requested).toHaveBeenCalledOnce());
+        // Nothing has read another library yet, so the last read is the held one.
+        const refresh = reads.mock.results.at(-1)?.value;
 
         if (navigation === "switching libraries") {
           await user.click(screen.getByRole("tab", { name: "共享" }));
@@ -344,7 +346,7 @@ describe("PhotosPanel timeline", () => {
 
         await act(async () => {
           release();
-          await expect(reads.mock.results[1]?.value).rejects.toMatchObject({ code: "network_error" });
+          await expect(refresh).rejects.toMatchObject({ code: "network_error" });
         });
         const connection = "网络连接中断，请检查网络后重试";
         if (navigation === "staying open") {
