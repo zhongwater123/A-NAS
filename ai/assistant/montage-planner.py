@@ -521,19 +521,21 @@ async def converse(account, key, round_id, text, title):
 
 
 def plan_round(account, key):
-    """Claim and finish a round. Only definite no-work lets the cycle try a different member."""
+    """Claim a round for the member and see it through. True lets the cycle try the next member: the montage center
+    said that this one has nothing to plan. Any other answer may stand for a round, so the cycle ends with it.
+    Unreachable when the montage center does not answer."""
     status, claim = montage(account, "/v1/rounds/claim")
     if status != 200:
         error = claim.get("error") if isinstance(claim, dict) else None
         if status == 409 and isinstance(error, dict) and error.get("code") == "no_plan_wanted":
             say(f"{account}: no job to plan")
-            return False
+            return True
         say(f"{account}: the claim answered {status}")
-        return True
+        return False
     round_id = claim.get("roundId", "") if isinstance(claim, dict) else ""
     if not isinstance(round_id, str) or not ROUND_ID.fullmatch(round_id):
         say(f"{account}: the claim named no round")
-        return True
+        return False
     say(f"{account}: round {round_id} of job {claim.get('jobId')} claimed")
     try:
         text, title = prompt(claim)
@@ -541,7 +543,7 @@ def plan_round(account, key):
         abandon(account, round_id, "error", f"the claim cannot be planned here: {broken}")
     else:
         asyncio.run(converse(account, key, round_id, text, title))
-    return True
+    return False
 
 
 # --- the loop ---
@@ -578,7 +580,7 @@ class Planner:
             except Unreachable:
                 continue
             try:
-                end_cycle = plan_round(account, key)
+                try_next = plan_round(account, key)
             except Unreachable as broken:
                 wait = MONTAGE_WAITS[min(self.waits, len(MONTAGE_WAITS) - 1)]
                 self.waits += 1
@@ -586,7 +588,7 @@ class Planner:
                 say(f"the montage center does not answer ({broken}); claiming again in {wait // 60} minutes")
                 return
             self.waits = 0
-            if end_cycle:
+            if not try_next:
                 return
 
 
