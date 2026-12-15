@@ -137,8 +137,9 @@ func (f *fakeDocker) ProjectContainers(_ context.Context, project string) ([]eng
 }
 
 type fakeRunner struct {
-	mu    sync.Mutex
-	calls [][]string
+	logDeadline time.Time
+	mu          sync.Mutex
+	calls       [][]string
 	// at is when each call started; running counts the calls under way
 	// and most the largest count seen.
 	at      []time.Time
@@ -171,6 +172,9 @@ func (f *fakeRunner) ComposeVersion(context.Context) (string, error) {
 
 func (f *fakeRunner) Run(ctx context.Context, args []string, output io.Writer) error {
 	f.mu.Lock()
+	if slices.Contains(args, "logs") {
+		f.logDeadline, _ = ctx.Deadline()
+	}
 	f.calls = append(f.calls, args)
 	f.at = append(f.at, time.Now())
 	f.running++
@@ -664,6 +668,14 @@ func TestInstallFailsWhenAContainerKeepsRestarting(t *testing.T) {
 	if verbs := runner.verbs(); !slices.Equal(verbs, pullsThen(plan, "up", "logs", "down")) {
 		t.Fatalf("compose ran %v, want pull, up, logs, down", verbs)
 	}
+	checkLogDeadline(t, runner.logDeadline)
+}
+
+func checkLogDeadline(t *testing.T, deadline time.Time) {
+	t.Helper()
+	if deadline.IsZero() || time.Until(deadline) > 10*time.Second {
+		t.Errorf("diagnostic logs can delay rollback past the log budget: deadline %v", deadline)
+	}
 }
 
 func TestInstalledAppsSayWhyAContainerIsNotRunning(t *testing.T) {
@@ -864,7 +876,9 @@ func TestStoppingTheAgentRollsBackARunningInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-runner.held
-	store.Stop()
+	if err := store.Stop(); err != nil {
+		t.Fatal(err)
+	}
 
 	if verbs := runner.verbs(); !slices.Equal(verbs, pullsThen(plan, "up", "down")) {
 		t.Fatalf("compose ran %v, want up cancelled and then down", verbs)

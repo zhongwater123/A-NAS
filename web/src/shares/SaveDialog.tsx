@@ -1,5 +1,5 @@
 import { ChevronRight, Folder, FolderPlus, HardDrive, LoaderCircle, Users, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { FileEntry, Space } from "../api.generated";
 import { createDirectory, listSpaces } from "../files/api";
@@ -14,6 +14,42 @@ import styles from "./shares.module.css";
 // The spaces as the file manager names them: the shared space's stored name
 // is "Shared", which the desktop shows as 共享空间 everywhere else.
 const spaceName = (space: Space) => (space.kind === "shared" ? "共享空间" : "个人空间");
+
+function summarizeSelection(entries: Share["entries"], entryIds: string[]) {
+  const selected = new Set(entryIds);
+  const chosen = entries.filter((entry) => selected.has(entry.id));
+  if (!chosen.length) return { chosen, bytes: 0 };
+
+  const paths = new Set(chosen.map((entry) => entry.path));
+  const lengths = new Set<number>();
+  let shortest = Infinity;
+  let longest = 0;
+  for (const path of paths) {
+    lengths.add(path.length);
+    shortest = Math.min(shortest, path.length);
+    longest = Math.max(longest, path.length);
+  }
+
+  function hasSelectedAncestor(path: string) {
+    // Cutting a deep path at every separator is slow: look up only the prefixes
+    // as long as a selected path.
+    for (
+      let slash = path.indexOf("/", shortest);
+      slash !== -1 && slash <= longest;
+      slash = path.indexOf("/", slash + 1)
+    ) {
+      if (lengths.has(slash) && paths.has(path.slice(0, slash))) return true;
+    }
+    return false;
+  }
+
+  let bytes = 0;
+  for (const entry of entries) {
+    // Count each file once, even when both it and one or more of its ancestors are selected.
+    if (!entry.isDir && (selected.has(entry.id) || hasSelectedAncestor(entry.path))) bytes += entry.size;
+  }
+  return { chosen, bytes };
+}
 
 // SaveDialog picks a folder the reader may write to and starts a save job on
 // the NAS; it does not wait for the copy.
@@ -72,12 +108,7 @@ export function SaveDialog({
     layer.current?.querySelector<HTMLElement>(`.${styles.shSaveSpaces} button`)?.focus();
   }, [spaces.length]);
 
-  const chosen = share.entries.filter((entry) => entryIds.includes(entry.id));
-  const bytes = share.entries
-    .filter(
-      (entry) => !entry.isDir && chosen.some((item) => item.id === entry.id || entry.path.startsWith(`${item.path}/`)),
-    )
-    .reduce((sum, entry) => sum + entry.size, 0);
+  const { chosen, bytes } = useMemo(() => summarizeSelection(share.entries, entryIds), [share.entries, entryIds]);
   const summary = chosen.length === 1 ? leaf(chosen[0].path) : `${leaf(chosen[0]?.path ?? "")} 等 ${chosen.length} 项`;
   const space = spaces.find((item) => item.id === spaceId);
   const place = [space ? spaceName(space) : "", ...trail.map((entry) => entry.name)].filter(Boolean).join(" / ");

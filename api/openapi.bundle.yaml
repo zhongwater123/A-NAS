@@ -935,6 +935,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
         '422':
@@ -967,13 +969,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '410':
           $ref: '#/components/responses/ProductError'
   /api/v1/storage/plans/{planId}/execute:
     post:
       operationId: executeStoragePlan
       x-anas-posture: admin
-      description: 'Starts a confirmed plan on the Host Agent, which runs it apart from this request: closing the page or restarting the product service does not stop it. 202 with the plan running, whose step tells how far it came; GET /api/v1/operations/{planId} follows it. 200 when it already ended. A plan in needs_attention is retried: the Host Agent checks the disks again and continues after the steps that are done, and takes over a data volume the plan made before it stopped. Executing a running or succeeded plan returns it unchanged.'
+      description: 'Starts a confirmed plan on the Host Agent, which runs it apart from this request: closing the page or restarting the product service does not stop it. 202 with the plan running, whose step tells how far it came; GET /api/v1/operations/{planId} follows it. 200 when it already ended. A plan in needs_attention is retried: the Host Agent checks the disks again and continues after the steps that are done, and takes over a data volume the plan made before it stopped. Executing a running or succeeded plan returns it unchanged. 422 layout_too_small when fresh usage shows the files no longer fit an unstarted add-disk plan; the plan stays confirmed until its original expiry.'
       parameters:
         - $ref: '#/components/parameters/PlanID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -990,7 +994,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
@@ -1030,6 +1038,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/spaces:
     get:
       operationId: listSpaces
@@ -1434,6 +1444,8 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Snapshot'
+        '403':
+          $ref: '#/components/responses/ProductError'
     post:
       operationId: createSnapshot
       parameters:
@@ -1459,6 +1471,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Snapshot'
         '403':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
   /api/v1/spaces/{spaceId}/snapshot-schedule:
     get:
@@ -1532,6 +1546,8 @@ paths:
                   truncated:
                     type: boolean
                     description: More paths matched than were returned.
+        '403':
+          $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
   /api/v1/spaces/{spaceId}/removed-entries:
@@ -1584,6 +1600,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FileEntry'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/snapshots/{snapshotId}/entries:
@@ -1611,6 +1629,8 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/SnapshotEntry'
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/snapshots/{snapshotId}/entries/{entryId}/restore:
     post:
       operationId: restoreSnapshotEntry
@@ -1635,6 +1655,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FileEntry'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/snapshots/{snapshotId}/entries/{entryId}/content:
@@ -1677,6 +1699,8 @@ paths:
                 $ref: '#/components/schemas/Snapshot'
         '403':
           $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/snapshots/{snapshotId}:
     delete:
       operationId: deleteSnapshot
@@ -1686,6 +1710,8 @@ paths:
       responses:
         '204':
           description: Snapshot deleted
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/activity:
     get:
       operationId: listActivity
@@ -4579,9 +4605,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspacePageSummary'
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '413':
           $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
@@ -4765,6 +4795,8 @@ paths:
           $ref: '#/components/responses/ProductError'
         '404':
           $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
   /api/v1/workspace/viewing/{tab}:
     parameters:
       - name: tab
@@ -4808,9 +4840,13 @@ paths:
       responses:
         '204':
           description: Recorded
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '413':
           $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
@@ -5035,6 +5071,7 @@ paths:
     post:
       operationId: createMontageProject
       summary: Make a project of videos the caller can see, registering the photo library's grant for them. The same requestKey again returns the same project (200), waiting for that request while it runs; the key of another request is a conflict. No videos is refused, never all of them (validation_failed); more than 500 is too_many_assets. A video that is missing, hidden, in the trash or not a video answers assets_unavailable alike
+      description: Answers 404 while the montage center is switched off.
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
       requestBody:
@@ -5072,6 +5109,8 @@ paths:
         '400':
           $ref: '#/components/responses/ProductError'
         '401':
+          $ref: '#/components/responses/ProductError'
+        '404':
           $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
@@ -5357,6 +5396,7 @@ paths:
     get:
       operationId: listMontageNotices
       summary: 'The desktop''s notices of the caller''s jobs: waiting for VNAS to plan them (with why, when there is a reason), being planned by a round of VNAS, needing the member, and films saved or jobs failed in the last day'
+      description: Answers 404 while the montage center is switched off.
       responses:
         '200':
           description: The notices, newest first
@@ -5364,6 +5404,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MontageNotices'
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/montage/projects/{projectId}/song:
     put:
       operationId: putMontageSong
@@ -6200,6 +6242,7 @@ paths:
     post:
       operationId: createScoringBatch
       summary: Start importing a folder as a new batch
+      description: The JSON request body is limited to 64 KiB.
       x-anas-posture: admin
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
@@ -6219,6 +6262,8 @@ paths:
         '400':
           $ref: '#/components/responses/ProductError'
         '403':
+          $ref: '#/components/responses/ProductError'
+        '413':
           $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
@@ -7355,6 +7400,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PhotoAsset'
+        '400':
+          $ref: '#/components/responses/ProductError'
         '404':
           $ref: '#/components/responses/ProductError'
         '413':
@@ -7566,6 +7613,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PhotoDirectory'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
         '422':
@@ -7641,7 +7690,11 @@ paths:
                 $ref: '#/components/schemas/PhotoDirectory'
         '403':
           $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
     delete:
       operationId: deletePhotoDirectory
@@ -7651,6 +7704,8 @@ paths:
       responses:
         '204':
           description: Empty virtual directory removed
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/assets/{assetId}:
@@ -7697,7 +7752,11 @@ paths:
                 $ref: '#/components/schemas/PhotoAsset'
         '403':
           $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
     delete:
       operationId: trashPhotoAsset
@@ -7712,6 +7771,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/PhotoAsset'
         '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/libraries/{libraryId}/live-photos:
     post:
@@ -7759,6 +7820,8 @@ paths:
         '422':
           $ref: '#/components/responses/ProductError'
         '503':
+          $ref: '#/components/responses/ProductError'
+        '507':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/libraries/{libraryId}/live-videos:
     post:
@@ -8333,6 +8396,8 @@ paths:
                 $ref: '#/components/schemas/PhotoAsset'
         '403':
           $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/assets/{assetId}/restore:
@@ -8348,6 +8413,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PhotoAsset'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/trash/{assetId}:
@@ -8359,6 +8426,8 @@ paths:
       responses:
         '204':
           description: Photo asset permanently deleted
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/media/libraries:
@@ -9594,6 +9663,8 @@ paths:
                 $ref: '#/components/schemas/MusicPlaylist'
         '404':
           $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
   /api/v1/apps:
     get:
       operationId: listApps
@@ -9997,6 +10068,27 @@ paths:
           $ref: '#/components/responses/ProductError'
         '415':
           $ref: '#/components/responses/ProductError'
+  /api/v1/feedback/summary:
+    get:
+      operationId: getFeedbackSummary
+      summary: Unresolved feedback count for the desktop's closed feedback panel
+      responses:
+        '200':
+          description: Unresolved feedback count
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackSummary'
+        '401':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          description: 'feedback_unavailable: the feedback list is not running'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/feedback/{feedbackId}:
     parameters:
       - $ref: '#/components/parameters/FeedbackID'
@@ -16492,7 +16584,7 @@ components:
           type: string
         semantic:
           type: boolean
-          description: False when local AI could not encode the query and only names and user tags were matched.
+          description: False when local AI could not encode the query. Names, user tags and text read from photos can still match.
         closest:
           type: integer
           minimum: 0
@@ -20699,3 +20791,13 @@ components:
           type: integer
           minimum: 0
           description: Current answers to photos shown again; rows with include repeats.
+    FeedbackSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - pending
+      properties:
+        pending:
+          type: integer
+          minimum: 0
+          description: The number of unresolved feedback items.

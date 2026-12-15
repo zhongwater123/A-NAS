@@ -1,14 +1,15 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse } from "msw";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { onSessionEnded } from "../../api/client";
 import type { Session, TaskManagerDeviceResponse, TaskManagerMetricStatus } from "../../api.generated";
+import { deferred } from "../../test/deferred";
 import { taskManagerDevice as device, taskManagerTasks as tasks } from "../../test/fixtures";
 import { type TaskManagerSamples, taskManagerHandlers } from "../../test/handlers/taskmanager";
 import { apiError, http, server } from "../../test/server";
-import { SettingsPanel, type SettingsSection, type StoragePlanFlow } from "../SettingsPanel";
+import { SettingsPanel, type SettingsSection } from "../SettingsPanel";
 
 vi.mock("../AvatarDialog", () => ({ AvatarDialog: () => null }));
 vi.mock("../TerminalSection", () => ({ TerminalSection: () => null }));
@@ -33,7 +34,7 @@ function Panel() {
       section={section}
       onSectionChange={setSection}
       host={{ loading: true, refreshing: false, disconnected: false, refresh: vi.fn() }}
-      storagePlan={{ phrase: "", error: "" } as StoragePlanFlow}
+      storagePlan={{}}
       onUserChange={vi.fn()}
       onLogout={vi.fn()}
     />
@@ -90,6 +91,41 @@ it("lets a member navigate every device page and view services and processes", a
   expect(rows()).toEqual(["ten"]);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "missing" } });
   expect(screen.getByText("没有匹配的进程")).toBeTruthy();
+});
+
+it("cancels the device request when Settings is minimized and reads once when restored", async () => {
+  serve();
+  let reads = 0;
+  let pending: AbortSignal | undefined;
+  const slow = deferred();
+  server.use(
+    http.get("/api/v1/task-manager/device", async ({ request, response }) => {
+      if (++reads === 1) {
+        pending = request.signal;
+        await slow.promise;
+      }
+      return response(200).json(device);
+    }),
+  );
+  const frame = (hidden: boolean) => (
+    <div data-window-id="settings" hidden={hidden}>
+      <Panel />
+    </div>
+  );
+  const { rerender } = render(frame(false));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
+    await waitFor(() => expect(pending).toBeDefined());
+    rerender(frame(true));
+    await waitFor(() => expect(pending?.aborted).toBe(true));
+    expect(reads).toBe(1);
+    rerender(frame(false));
+    expect(await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ })).toBeTruthy();
+    expect(reads).toBe(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    slow.resolve();
+  }
 });
 
 it("keeps a failed service observation distinct from an empty running list", async () => {

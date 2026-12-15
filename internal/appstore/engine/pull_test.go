@@ -360,7 +360,9 @@ func TestStoppingTheAgentEndsAPullBackoff(t *testing.T) {
 		}
 
 		start := time.Now()
-		store.Stop()
+		if err := store.Stop(); err != nil {
+			t.Fatal(err)
+		}
 		if elapsed := time.Since(start); elapsed != 0 {
 			t.Fatalf("Stop advanced the virtual clock by %s; want it to cancel immediately", elapsed)
 		}

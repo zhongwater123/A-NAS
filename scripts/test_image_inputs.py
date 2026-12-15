@@ -21,9 +21,10 @@ class ImageInputsTest(unittest.TestCase):
         self.env = {"PATH": f"{self.root / 'bin'}:{os.defpath}", "LC_ALL": "C", "TRACE": str(self.trace),
                     "WORK": str(self.root / "work"), "TMPDIR": str(self.root)}
         self.tree = self.root / "src"
-        for path in ("scripts/build-image.sh", "scripts/lib/content.sh", "deploy/qdrant/qdrant.json",
-                     "deploy/llama/llama.json", "deploy/search/searxng.json", "deploy/search/requirements.txt",
-                     "ai/requirements.txt", "ai/assistant/runtime.json"):
+        for path in ("scripts/build-image.sh", "scripts/lib/content.sh", "scripts/lib/image-updates.sh",
+                     "scripts/lib/stage.sh", "deploy/qdrant/qdrant.json", "deploy/llama/llama.json",
+                     "deploy/search/searxng.json", "deploy/search/requirements.txt", "ai/requirements.txt",
+                     "ai/assistant/runtime.json"):
             dest = self.tree / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO / path, dest)

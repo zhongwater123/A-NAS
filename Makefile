@@ -66,8 +66,9 @@ $(OPENAPI_DEPS_STAMP): tools/openapi/package.json tools/openapi/package-lock.jso
 # to) into api/openapi.bundle.yaml, which the Go contract tests load, and
 # generates from the bundle the Web client's types (web/src/api.generated.ts)
 # and the validators of the responses its desktop shell depends on
-# (web/src/api.validators.generated.ts). Run it after changing the contract
-# and commit what it writes.
+# (web/src/api.validators.generated.ts) and of the schemas that only one window
+# checks (WINDOW_SCHEMAS in tools/openapi/validators.mjs). Run it after
+# changing the contract and commit what it writes.
 api: api-install
 	@mkdir -p $(API_OUT)/api $(API_OUT)/web/src
 	@bundle=$(API_OUT)/api/openapi.bundle.yaml; \
@@ -81,9 +82,10 @@ api: api-install
 # file differs from what `make api` writes.
 api-check: api-install
 	@$(REDOCLY) lint --config api/redocly.yaml api/openapi.yaml
-	@out="$$(mktemp -d)"; trap 'rm -rf "$$out"' EXIT; \
+	@out="$$(mktemp -d)" || exit 1; trap 'rm -rf "$$out"' EXIT; \
 	$(MAKE) --no-print-directory api API_OUT="$$out" || exit 1; \
-	for file in api/openapi.bundle.yaml web/src/api.generated.ts web/src/api.validators.generated.ts; do \
+	for generated in "$$out"/api/* "$$out"/web/src/*; do \
+		file=$${generated#"$$out"/}; \
 		if ! cmp -s "$$file" "$$out/$$file"; then \
 			diff -u "$$file" "$$out/$$file" | head -n 40; \
 			echo "$$file is out of date: run make api and commit the result" >&2; exit 1; \
@@ -318,7 +320,7 @@ ops-check:
 	grep -Fqx 'ExecStart=/usr/lib/a-nas/assistant/runtime/venv/bin/python -I /usr/lib/a-nas/assistant/montage-planner.py' deploy/systemd/system/anas-montage-planner.service
 	grep -Fqx 'ConditionPathExists=/etc/credstore.encrypted/a-nas-assistant-deepseek' deploy/systemd/system/anas-montage-planner.service
 	test "$$(grep -c '^      systemctl stop anas-montage-assistant.socket || true$$' deploy/debian/a-nas/DEBIAN/prerm)" = 2
-	grep -Fqx '  systemctl stop anas-montage-assistant.socket 2>/dev/null || true' deploy/debian/a-nas/DEBIAN/preinst
+	grep -Fqx '  stop_writers anas-montage-assistant.socket' deploy/debian/a-nas/DEBIAN/preinst
 	@# Planning grants are in the Host Agent's own state, never under a service's directory.
 	grep -Fq '"/var/lib/a-nas-host/assistant/plans"' ai/assistant/montage-planner.py
 	! grep -rq 'a-nas/assistant-plans' ai/assistant cmd internal deploy scripts
