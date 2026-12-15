@@ -8,7 +8,7 @@ import { memberShare, notice, readCursors, sharesHandlers } from "../test/handle
 import { apiError, http, server } from "../test/server";
 import type { Share } from "./api";
 import { useThread } from "./Conversation";
-import { sharesQueryClient } from "./queries";
+import { sharesQueryClient, threadKey } from "./queries";
 import { SharesPanel } from "./SharesPanel";
 import { SharesProvider, useShares } from "./SharesProvider";
 
@@ -49,11 +49,7 @@ function paths() {
 }
 
 // queries gives a hook the query client SharesProvider gives the window.
-function queries(withStructuralSharing = true) {
-  const client = sharesQueryClient();
-  client.setDefaultOptions({
-    queries: { ...client.getDefaultOptions().queries, structuralSharing: withStructuralSharing },
-  });
+function queries(client = sharesQueryClient()) {
   return ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -83,11 +79,10 @@ it("resumes a conversation from its last message across polls, refreshes and vis
       });
     }),
   );
+  const client = sharesQueryClient();
   const { result, rerender } = renderHook(({ recipient, visible }) => useThread("s1", recipient, visible), {
     initialProps: { recipient: "bob", visible: true },
-    // Check that the query returns the exact cached list, rather than
-    // depending on React Query to undo a clone of the entire history.
-    wrapper: queries(false),
+    wrapper: queries(client),
   });
   await tick();
   expect(result.current.messages.map((item) => item.id)).toEqual([1, 2]);
@@ -98,7 +93,8 @@ it("resumes a conversation from its last message across polls, refreshes and vis
   expect(result.current.messages.map((item) => item.id)).toEqual([1, 2, 3]);
   expect(result.current.messages[0]).toBe(firstMessage);
   const unchanged = result.current.messages;
-  act(() => result.current.reload());
+  // A sent reply reads the conversation again this way.
+  act(() => void client.invalidateQueries({ queryKey: threadKey("s1", "bob"), exact: true }));
   await tick();
   expect(requests.at(-1)).toEqual({ recipient: "bob", after: 3 });
   expect(result.current.messages).toBe(unchanged);

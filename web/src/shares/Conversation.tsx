@@ -61,10 +61,13 @@ export function useThread(shareId: string, recipientId: string, visible = true) 
     messages: thread.data ?? noMessages,
     error: thread.error ? errorText(thread.error) : "",
     loaded: thread.data !== undefined,
-    reload: () => void thread.refetch(),
   };
 }
 export type Thread = ReturnType<typeof useThread>;
+
+// refused says that an answer came back and it was a refusal (4xx).
+const refused = (error: unknown): error is APIError =>
+  error instanceof APIError && error.status >= 400 && error.status < 500;
 
 // A run is consecutive messages from one person within five minutes; it
 // shares one avatar and one time.
@@ -148,7 +151,7 @@ export function Conversation({
     // An acknowledgement lost to the connection or the server is sent again
     // until it arrives, even when no new message comes to send it again; the
     // server only moves the cursor on. One the server refused stays refused.
-    retry: (_, error) => !(error instanceof APIError && error.status >= 400 && error.status < 500),
+    retry: (_, error) => !refused(error),
     retryDelay: pollInterval,
     onSuccess: (_, read) => {
       if (wanted.current !== read) return;
@@ -203,10 +206,9 @@ export function Conversation({
       void queries.invalidateQueries({ queryKey: threadKey(share.id, recipientId), exact: true });
       refresh();
     } catch (error) {
+      // Only a refusal the NAS itself worded proves that it stored nothing.
       const rejected =
-        error instanceof APIError &&
-        error.status >= 400 &&
-        error.status < 500 &&
+        refused(error) &&
         error.status !== 408 &&
         error.code !== "request_failed" &&
         error.code !== "malformed_response";
