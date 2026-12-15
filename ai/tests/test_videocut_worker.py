@@ -384,6 +384,7 @@ class BriefTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             worker.op_plan_brief({**request, "step": "shots"}, {})
 
+
 @unittest.skipUnless(RUNTIME, "NumPy and Pillow are in the AI runtime")
 class ProtocolTest(unittest.TestCase):
     def setUp(self):

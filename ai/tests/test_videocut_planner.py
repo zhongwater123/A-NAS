@@ -560,6 +560,10 @@ class PlannerTests(unittest.TestCase):
                     (self.root / "prompts" / f"{broken['missing']}.md").unlink()
                 planner.Planner().cycle(self.now)
                 self.assertEqual([a["failure"] for a in self.abandoned], ["error"])
+                if "missing" in broken:
+                    # Put back, so that the next is abandoned for its own.
+                    self.assertIn(broken["missing"] + ".md", self.abandoned[0]["outcome"])
+                    shutil.copy(PROMPTS / f"{broken['missing']}.md", self.root / "prompts")
         self.assertEqual(self.connected, [])
         self.assertFalse(any(path.startswith("/v1/tools/") for _, path, _, _ in self.videocut_calls))
 
@@ -650,13 +654,14 @@ class TemplateTests(unittest.TestCase):
         for mode in self.modes:
             text = self.entries[mode["mode"]]
             with self.subTest(mode=mode["mode"]):
-                # Only the round's own fields are left, each once where the planner fills it.
+                # Only the round's own fields are left, and the brief goes in once.
                 self.assertEqual(sorted(set(re.findall(r"\$[a-z_]+", text))),
                                  sorted("$" + field for field in planner.ROUND_FIELDS))
                 self.assertEqual(text.count("$materials"), 1)
-                # The data a mode's briefs alone carry is named in its words, and no other mode's is.
+                # The data a mode's briefs alone carry is named in its words, and no other mode's is. re.ASCII: a
+                # Chinese character beside the name does not make it another word.
                 for field in own:
-                    self.assertEqual(re.search(rf"\b{field}\b", text) is not None, field in mode["data"], field)
+                    self.assertEqual(re.search(rf"\b{field}\b", text, re.ASCII) is not None, field in mode["data"], field)
                 self.assertTrue(text.endswith("\n") and not text.endswith("\n\n"))
 
     def test_every_part_a_modes_file_writes_is_put_in(self):
