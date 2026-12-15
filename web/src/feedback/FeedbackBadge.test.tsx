@@ -297,6 +297,8 @@ describe("清单与写入", () => {
     await submit(user, panel, item.text);
     await waitFor(() => expect(lists).toBe(2));
     expect(within(panel).getByText("正在读取反馈…")).toBeVisible();
+    // Nor does it say 0 beside a badge that said 12.
+    expect(within(panel).getByRole("tab", { name: "待处理" })).toBeVisible();
     await close(user, panel);
     await waitFor(() => expect(counts()).toBe(2));
     expect(badgeNow(12)).toBeVisible();

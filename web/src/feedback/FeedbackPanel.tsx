@@ -164,7 +164,7 @@ export function FeedbackPanel({
             ).map(([value, label, count]) => (
               <button key={value} role="tab" aria-selected={filter === value} onClick={() => choose(value)}>
                 {label}
-                <span>{count}</span>
+                {items && <span>{count}</span>}
               </button>
             ))}
           </div>
