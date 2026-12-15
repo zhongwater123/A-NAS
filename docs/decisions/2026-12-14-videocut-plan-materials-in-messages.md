@@ -62,7 +62,7 @@
    - `$materials`：第一步的材料块（`source="videocut_brief"`）。
    - 第一步的规则和样例，材料在规则之前。本改动时两步的规则全放第一条；2026-12-15 用户改成[每条消息只放当前这一步的规则](2026-12-15-videocut-each-message-one-step.md)。
 2. **第二条**：`plan-shots.md`，一句话说大纲已收下，然后是第二步的材料块（`source="videocut_shots_brief"`）、第二步的规则和样例。
-3. **出两版**（`two_versions-v1`，之前叫 `plan-v2`）：第二步回答“还有下一版”后，发起方再取第一步的材料。数据里 `plan` 比上一版大时，发 `plan-next.md` 加这份材料（含 `earlierOutlines`），之后发下一版的第二步；规则前面给过，这两条只指回去（`plan-shots-again.md`）。一轮从第二版开始（第一版已经收下）时，第一条的材料就是第二版的。
+3. **出两版**（模式 `two_versions`，之前叫 `plan-v2`）：第二步回答“还有下一版”后，发起方再取第一步的材料。数据里 `plan` 比上一版大时，发 `plan-next.md` 加这份材料（含 `earlierOutlines`），之后发下一版的第二步；规则前面给过，这两条只指回去（`plan-shots-again.md`）。一轮从第二版开始（第一版已经收下）时，第一条的材料就是第二版的。
 4. **材料块**：
    ```
    <videocut_data source="videocut_brief">

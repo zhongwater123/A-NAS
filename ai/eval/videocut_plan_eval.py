@@ -98,7 +98,7 @@ PLANNER = HERE.parent / "assistant" / "videocut-planner.py"
 # variants that hand its rules out otherwise cut them from it.
 FROZEN = HERE / "videocut_plan_variants" / "baseline.md"
 # The template a Venus round's claim names, which the product's planner puts together from the fragments in PROMPTS
-# (internal/videocut/app/planning.go, videocut-planner.py's entry).
+# (internal/videocut/app/planning.go, videocut-planner.py's assembled).
 TEMPLATE = "venus-v2"
 
 # The planning tools' routes on VideoCut's assistant socket, by the step they serve, and the tools' names
@@ -274,14 +274,17 @@ def check(schema: dict, answer: object, step: str) -> list[str]:
     if step == "outline" and total > MAX_TEXT:
         reasons.append(f"文字合计 {total} 字，超过 {MAX_TEXT} 字")
     if step == "outline":
-        reasons += repeats(answer)
+        reasons += repeats(schema, answer)
     return reasons
 
 
-def repeats(outline: dict) -> list[str]:
+def repeats(schema: dict, outline: dict) -> list[str]:
     """Where an outline asks twice for the same, as VideoCut's outlineRepeats says it: a query another picture asks
-    already, a card another picture takes already. A card named twice in one picture is still that picture's."""
+    already, a card another picture takes already. A card named twice in one picture is still that picture's, and
+    with fewer cards in the catalog than parts a card may be used again."""
     reasons, queries, cards = [], {}, {}
+    catalog = schema.get("$defs", {}).get("cardId", {}).get("enum", [])
+    short = 0 < len(catalog) < len(outline.get("parts") or [])
     for i, part in enumerate(outline.get("parts") or []):
         for j, scene in enumerate(part.get("scenes") or [] if isinstance(part, dict) else []):
             at = f"/parts/{i}/scenes/{j}"
@@ -295,7 +298,7 @@ def repeats(outline: dict) -> list[str]:
             for k, card in enumerate(scene.get("cards") or []):
                 if not isinstance(card, str):
                     continue
-                if cards.setdefault(card, at) != at:
+                if cards.setdefault(card, at) != at and not short:
                     reasons.append(f"{at}/cards/{k}：卡片 {card} 已经放进 {cards[card]}，一张卡片只放进一个画面")
     return reasons
 
