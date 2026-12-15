@@ -184,6 +184,27 @@ class PlanHermesTest(unittest.TestCase):
         self.assertNotIn(claim["attemptToken"], said)
         self.assertNotIn(claim["jobId"], said)
 
+    def test_unmet_left_inside_parts_is_counted_from_what_the_model_wrote(self):
+        """The product's server mends it, so the stand-in never sees it."""
+        wrong, right = {"parts": {"段落1": {}, "unmet": []}}, {"parts": {"段落1": {}}, "unmet": []}
+        both = {"parts": {"段落1": {}, "unmet": []}, "unmet": []}
+        for tool, arguments, count in (
+                ("mcp__videocut__videocut_submit_shots", {"answer": wrong}, 1),
+                ("mcp__videocut__videocut_submit_shots", {"answer": json.dumps(wrong)}, 1),
+                ("mcp__videocut__videocut_submit_shots", {"answer": right}, 0),
+                ("mcp__videocut__videocut_submit_shots", {"answer": both}, 0),
+                ("mcp__videocut__videocut_submit_outline", {"answer": wrong}, 0),
+                ("mcp__videocut__videocut_submit_shots", "not JSON", 0),
+                ("mcp__videocut__videocut_submit_shots", None, 0)):
+            with self.subTest(tool=tool, arguments=arguments):
+                self.assertEqual(self.ev.misplaced([(tool, arguments)]), count)
+                # As Hermes keeps it: the arguments a JSON string.
+                kept = arguments if isinstance(arguments, str | None) else json.dumps(arguments)
+                messages = [{"role": "user", "content": "做"}, {"role": "assistant", "tool_calls": [{"id": "1", "function": {"name": tool, "arguments": kept}}]}]
+                self.assertEqual(self.ev.misplaced(self.hermes.model_calls(messages)), count)
+        record, _ = self.play("pushed", [[["outline", outline([["a-1"], ["b-1"], ["c-1"]])]], [["shots"]]])
+        self.assertEqual(record["unmetMisplaced"], 0)
+
     def test_a_brief_shown_otherwise_than_the_stand_in_says_is_not_counted(self):
         record, _ = self.play("baseline", [[["brief"]]], show=lambda text: text[:100])
         self.assertEqual(record["error"], "a brief was cut before the model read it")

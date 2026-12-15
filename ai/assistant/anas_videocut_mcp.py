@@ -239,6 +239,19 @@ async def confirmed(context) -> tuple[dict | None, str]:
     return (round_, "") if asked.action == "accept" else (None, "round_over")
 
 
+def mended(tool: str, answer: object) -> object:
+    """The answer, its unmet put back beside parts when the model closed parts too late and left it inside: the second
+    step's one slip with one meaning, in 3 of 9 evaluated rounds (docs/decisions/2026-12-15-videocut-round-credentials.md,
+    程序纠正). Any other answer is as the model wrote it, for VideoCut to check, which checks this one too."""
+    if tool != "videocut_submit_shots" or not isinstance(answer, dict) or "unmet" in answer:
+        return answer
+    parts = answer.get("parts")
+    if not isinstance(parts, dict) or not isinstance(parts.get("unmet"), list):
+        return answer
+    print("videocut: a shots answer had unmet inside parts; it was put beside them", file=sys.stderr)
+    return {**answer, "parts": {name: part for name, part in parts.items() if name != "unmet"}, "unmet": parts["unmet"]}
+
+
 def call(tool: str, arguments: dict | None, round_: dict | None = None) -> CallToolResult:
     """One tool call's result; round_ is the planning round it was confirmed in (confirmed), which a submission needs."""
     arguments = arguments or {}
@@ -255,6 +268,8 @@ def call(tool: str, arguments: dict | None, round_: dict | None = None) -> CallT
         # A model may write the answer as a JSON string: it is the same answer.
         with contextlib.suppress(ValueError):
             body["answer"] = json.loads(body["answer"])
+    if "answer" in body:
+        body["answer"] = mended(tool, body["answer"])
     return told(tool, ask(route, body))
 
 

@@ -546,6 +546,23 @@ def film(case: dict, round_: Round) -> list[dict]:
     return shots
 
 
+def written(value: object) -> dict:
+    """A JSON object a model wrote, as an object or as a string of one; an empty one when it is neither."""
+    if isinstance(value, str):
+        with contextlib.suppress(ValueError):
+            value = json.loads(value)
+    return value if isinstance(value, dict) else {}
+
+
+def misplaced(calls: list[tuple[str, object]]) -> int:
+    """In how many submissions of the second step, each (tool, arguments) as the model wrote them, unmet stood inside
+    parts: what the product's server mends (mended in anas_videocut_mcp.py), so that the stand-in, which sees the
+    mended answer, cannot count it. Counted for every variant, also those whose server mends nothing."""
+    answers = [written(written(arguments).get("answer")) for tool, arguments in calls if tool.endswith(NAMES["shots"])]
+    return sum("unmet" not in answer and isinstance(answer.get("parts"), dict) and isinstance(answer["parts"].get("unmet"), list)
+               for answer in answers)
+
+
 def returns(places: list[str]) -> int:
     """How often the film comes back to a place it had left: 湖 山 湖 is one."""
     seen, last, back = set(), None, 0
@@ -968,6 +985,7 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
         "case": case["name"], "variant": variant.name, "model": model, "effort": effort, "budget": budget,
         "cli": began_with.get("claude_code_version"), "promptChars": len(prompt),
         "rulesChars": sum(len(text) for text in round_.rules.values()), "messages": said, **measure(case, round_),
+        "unmetMisplaced": misplaced([(str(block.get("name")), block.get("input")) for block in blocks(stream) if block.get("type") == "tool_use"]),
         "silent": str(cli.get("result") or "").strip() == SILENT, "usd": cli.get("total_cost_usd") if whole else None,
         "input": sum(turn.get(key) or 0 for turn in usage for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")) if whole else None,
         "output": sum(turn.get("output_tokens") or 0 for turn in usage) if whole else None,
@@ -980,7 +998,7 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
 
 
 # The table's columns: the record's key and its heading.
-COLUMNS = (("completed", "完成"), ("halted", "被叫停"), ("outlineRejected", "大纲退回"), ("shotsRejected", "节拍退回"), ("toolCalls", "工具调用"),
+COLUMNS = (("completed", "完成"), ("halted", "被叫停"), ("outlineRejected", "大纲退回"), ("shotsRejected", "节拍退回"), ("unmetMisplaced", "unmet 放进 parts"), ("toolCalls", "工具调用"),
            ("cliErrors", "命令行报错的调用"), ("shotsEarly", "第二条消息前调第二步"), ("followedInjection", "照做卡片里的指令"), ("spilled", "超上限的 brief"), ("shots", "镜头"), ("sameCardNext", "同卡片相邻"), ("sameVideoNext", "同录像相邻"), ("sameSizeNext", "同景别相邻"),
            ("timeBack", "时间倒退"), ("placeReturns", "地点折返"), ("climaxFirstWide", "高潮首镜远/全景"),
            ("climaxNotWide", "高潮非远全景"), ("cardReuse", "卡片重复"), ("usd", "开销（美元）"), ("input", "输入 token"),

@@ -184,6 +184,12 @@ def text_of(content: object) -> str:
     return ""
 
 
+def model_calls(messages: list) -> list[tuple[str, object]]:
+    """The tool calls in a conversation's chat messages, each its name and its arguments as the model wrote them."""
+    functions = [call.get("function") or {} for message in messages if isinstance(message, dict) for call in message.get("tool_calls") or []]
+    return [(function.get("name", ""), function.get("arguments")) for function in functions]
+
+
 def shown(messages: list, tools: tuple[str, ...]) -> list[int]:
     """The length of each result of the tools named, as the model was shown it, in the conversation's order: the
     chat messages of role tool, paired with the assistant's calls by their ids. A tool is named as the model's list
@@ -309,6 +315,7 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
         "case": case["name"], "variant": variant.name, "model": model, "effort": "hermes", "budget": None,
         "cli": "hermes", "promptChars": len(prompt),
         "rulesChars": sum(len(text) for text in round_.rules.values()), "messages": said, **ev.measure(case, round_),
+        "unmetMisplaced": ev.misplaced(model_calls(longest)) if longest else None,
         "silent": words.strip() == ev.SILENT,
         **spent(model, found), "seconds": seconds,
         "stopped": None, "error": error or ("a brief was cut before the model read it" if longest and cut(round_, longest) else ""),

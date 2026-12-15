@@ -83,6 +83,44 @@ class VideoCutToolTests(unittest.TestCase):
         self.assertEqual(center.received, [("/v1/tools/outline", {"jobId": STANDING["jobId"], "attemptToken": STANDING["attemptToken"],
                                                                   "answer": {"design": "海"}})])
 
+    def submitted(self, tool, answer):
+        """(the answer VideoCut got, what the server wrote in its log) of one submission."""
+        center, log = self.center(200, {"status": "accepted"}), io.StringIO()
+        with contextlib.redirect_stderr(log):
+            self.module.call(tool, {"answer": answer}, STANDING)
+        return center.received[-1][1]["answer"], log.getvalue()
+
+    def test_unmet_left_inside_parts_is_put_beside_them(self):
+        """The second step's answer one closing bracket short, as the model wrote it in 3 of 9 evaluated rounds."""
+        part = {"画面1": {"beats": ["样例-1/1"], "shows": "渡轮靠岸", "link": "开场"}}
+        for unmet in ([], ["没有日出"]):
+            right = {"parts": {"段落1": part, "段落2": part}, "unmet": unmet}
+            wrong = {"parts": {"段落1": part, "段落2": part, "unmet": unmet}}
+            for form in (wrong, json.dumps(wrong, ensure_ascii=False)):
+                with self.subTest(unmet=unmet, form=type(form).__name__):
+                    got, log = self.submitted("videocut_submit_shots", form)
+                    self.assertEqual(got, right)
+                    self.assertEqual(log, "videocut: a shots answer had unmet inside parts; it was put beside them\n")
+            # The model's own call is left as it wrote it.
+            self.assertIn("unmet", wrong["parts"])
+
+    def test_any_other_answer_reaches_videocut_as_the_model_wrote_it(self):
+        shots, outline = "videocut_submit_shots", "videocut_submit_outline"
+        for what, tool, answer in (
+                ("right already", shots, {"parts": {"段落1": {}}, "unmet": []}),
+                ("in both places", shots, {"parts": {"段落1": {}, "unmet": ["一"]}, "unmet": ["二"]}),
+                ("in both places, its own of a wrong type", shots, {"parts": {"段落1": {}, "unmet": []}, "unmet": None}),
+                ("a string", shots, {"parts": {"段落1": {}, "unmet": "没有日出"}}),
+                ("null", shots, {"parts": {"段落1": {}, "unmet": None}}),
+                ("an object", shots, {"parts": {"段落1": {}, "unmet": {"一": "二"}}}),
+                ("deeper", shots, {"parts": {"段落1": {"unmet": []}}}),
+                ("parts a list", shots, {"parts": [{"unmet": []}]}),
+                ("nowhere", shots, {"parts": {"段落1": {}}}),
+                ("an outline", outline, {"design": "海", "parts": {"段落1": {}, "unmet": []}}),
+                ("no object", shots, ["unmet"])):
+            with self.subTest(what):
+                self.assertEqual(self.submitted(tool, answer), (answer, ""))
+
     def test_the_model_neither_writes_the_job_and_token_nor_changes_them(self):
         """改动 7: the answer is a submission's only argument. What a model writes beside it goes nowhere."""
         for name, (_route, _read_only, description, properties) in self.module.TOOLS.items():

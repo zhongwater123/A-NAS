@@ -50,6 +50,17 @@ class PlanServerTest(unittest.TestCase):
         self.assertEqual(center.received, [("/v1/tools/outline", {"jobId": claim["jobId"], "attemptToken": "a-token", "answer": {"design": "海"}})])
         self.assertIn("大纲已收下", result.content[0].text)
 
+    def test_only_the_products_server_mends_an_answer(self):
+        wrong, right = {"parts": {"段落1": {}, "unmet": []}}, {"parts": {"段落1": {}}, "unmet": []}
+        claim = {"roundId": "round:" + "A" * 26, "jobId": "job:" + "A" * 26, "attemptToken": "a-token"}
+        for how, names, sent in ((["--round", json.dumps(claim)], {}, right),
+                                 (["--naming"], {"jobId": claim["jobId"], "attemptToken": "a-token"}, wrong)):
+            with self.subTest(how=how[0]):
+                center = companion_tests._Companion(self, types.SimpleNamespace(SOCKET=""), attribute="SOCKET")
+                center.serve(200, {"status": "accepted"})
+                self.calling(center, how, "videocut_submit_shots", {**names, "answer": wrong})
+                self.assertEqual(center.received[-1][1]["answer"], sent)
+
     def test_a_client_reads_what_the_server_notes_it_handed_over(self):
         from eval import videocut_plan_server as server
 

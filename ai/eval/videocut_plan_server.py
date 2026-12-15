@@ -119,7 +119,7 @@ def confirming(product, round_: dict):
 
 def naming(product):
     """The product's server module as it was before 改动 7: every planning tool takes the job and token from the model,
-    and says when they are not a round's."""
+    and says when they are not a round's. It mended no answer then."""
     call, ask = product.call, product.ask
 
     def asked(route, body):
@@ -130,6 +130,7 @@ def naming(product):
         return {**answer, "reasons": [NAMING_REFUSED]} if answer.get("reasons") == [product.REFUSED] else answer
 
     product.ask = asked
+    product.mended = lambda _tool, answer: answer
     product.call = lambda tool, arguments, _round=None: call(tool, arguments, named(arguments or {}))
     product.TOOLS = {name: (route, reads, does, {**IDS, **properties}) for name, (route, reads, does, properties) in product.TOOLS.items()}
     product.SAID = {**product.SAID, **NAMING_SAID}
