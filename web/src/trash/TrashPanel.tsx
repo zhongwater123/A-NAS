@@ -1,7 +1,16 @@
 import { ArrowDownWideNarrow, Check, ChevronDown, RefreshCw, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { ContextMenu, DropdownMenu, Tooltip } from "radix-ui";
-import { type KeyboardEvent, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { APIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
@@ -26,6 +35,7 @@ import {
   locationOf,
   matches,
   messageOf,
+  type PageItem,
   purgeSchedule,
   restoredText,
   restoreSummary,
@@ -41,6 +51,11 @@ import styles from "./trash.module.css";
 
 const isCode = (caught: unknown, code: string) => caught instanceof APIError && caught.code === code;
 const typing = (target: EventTarget) => target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+
+function sameDeletion(left: PageItem, right: PageItem) {
+  // Keep the wire precision: two deletions can land in the same JS millisecond.
+  return left.deletedAt === right.deletedAt && left.page.deletedBy.id === right.page.deletedBy.id;
+}
 
 // readPages reads the trashed shared workspace pages the account uploaded or
 // deleted. The files are listed without them when the workspace cannot be
@@ -108,45 +123,72 @@ export function TrashPanel({
 
   // Only the newest read can replace the list. A successful removal also
   // wins over that read if its snapshot was taken before the removal.
-  const pendingRead = useRef<{ removed: Set<string> } | undefined>(undefined);
-  const fetchTrash = useCallback(() => {
-    const read = { removed: new Set<string>() };
-    pendingRead.current = read;
-    const latest = () => read === pendingRead.current;
-    return Promise.all([listTrash(), listSpaces(), readPages(workspace, userId)])
-      .then(([files, visible, pages]) => {
-        if (!latest()) return;
-        const next = [...files, ...pages.items].filter((item) => !read.removed.has(item.id));
-        setItems(next);
-        setSpaces(visible);
-        setError("");
-        setPageError(pages.error);
-        setSelected((current) => {
-          if (!current.size) return current;
-          const kept = new Set<string>();
-          for (const item of next) {
-            if (current.has(item.id)) kept.add(item.id);
+  const pendingRead = useRef<{ removed: Map<string, BinItem>; confirm: boolean } | undefined>(undefined);
+  const activeReader = useRef<(() => Promise<void>) | undefined>(undefined);
+  const displayedPages = useRef(new Map<string, PageItem>());
+  const fetchTrash = useCallback(
+    function readTrash(): Promise<void> {
+      if (activeReader.current !== readTrash) return Promise.resolve();
+      const read = { removed: new Map<string, BinItem>(), confirm: false };
+      pendingRead.current = read;
+      const latest = () => read === pendingRead.current;
+      return Promise.all([listTrash(), listSpaces(), readPages(workspace, userId)])
+        .then(([files, visible, pages]) => {
+          if (!latest()) return;
+          const nextPages = new Map<string, PageItem>();
+          const next = [...files, ...pages.items].filter((item) => {
+            const removed = read.removed.get(item.id);
+            if (item.kind === "page") {
+              // A restore receipt omits the deleted generation. In either order,
+              // only a read started after the receipt can resolve a new generation.
+              if (removed?.kind === "page" && !sameDeletion(item, removed)) read.confirm = true;
+              if (!removed) nextPages.set(item.id, item);
+            }
+            return !removed;
+          });
+          displayedPages.current = nextPages;
+          setItems(next);
+          setSpaces(visible);
+          setError("");
+          setPageError(pages.error);
+          setSelected((current) => {
+            if (!current.size) return current;
+            const kept = new Set<string>();
+            for (const item of next) {
+              if (current.has(item.id)) kept.add(item.id);
+            }
+            return kept.size === current.size ? current : kept;
+          });
+        })
+        .catch((caught: unknown) => {
+          if (latest()) setError(messageOf(caught));
+        })
+        .finally(() => {
+          if (latest()) {
+            pendingRead.current = undefined;
+            if (read.confirm) void readTrash();
+            else setLoading(false);
           }
-          return kept.size === current.size ? current : kept;
         });
-      })
-      .catch((caught: unknown) => {
-        if (latest()) setError(messageOf(caught));
-      })
-      .finally(() => {
-        if (latest()) {
-          pendingRead.current = undefined;
-          setLoading(false);
-        }
-      });
-  }, [workspace, userId]);
+    },
+    [workspace, userId],
+  );
   const refresh = useCallback(() => {
+    if (activeReader.current !== fetchTrash) return Promise.resolve();
     setLoading(true);
     return fetchTrash();
   }, [fetchTrash]);
-  useEffect(() => {
-    void fetchTrash();
+  useLayoutEffect(() => {
+    activeReader.current = fetchTrash;
+    return () => {
+      activeReader.current = undefined;
+      pendingRead.current = undefined;
+      displayedPages.current.clear();
+    };
   }, [fetchTrash]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
 
   useEffect(() => {
     if (conflicts || !refocusAfterConflicts.current) return;
@@ -183,11 +225,24 @@ export function TrashPanel({
   const filtered = Boolean(query.trim() || spaceFilter || day !== undefined);
 
   const forget = (gone: BinItem[]) => {
+    if (activeReader.current !== fetchTrash) return;
     const ids = new Set(gone.map((item) => item.id));
-    const removed = pendingRead.current?.removed;
-    if (removed) for (const id of ids) removed.add(id);
+    const pending = pendingRead.current;
+    let confirm = false;
+    for (const item of gone) {
+      pending?.removed.set(item.id, item);
+      if (item.kind !== "page") continue;
+      const shown = displayedPages.current.get(item.id);
+      if (shown && !sameDeletion(item, shown)) confirm = true;
+      displayedPages.current.delete(item.id);
+    }
     setItems((current) => current?.filter((item) => !ids.has(item.id)));
     setSelected((current) => new Set([...current].filter((id) => !ids.has(id))));
+    // The conflicting read might already be displayed when the receipt arrives.
+    if (confirm) {
+      if (pending) pending.confirm = true;
+      else void refresh();
+    }
   };
   // toggle picks or drops an item; with Shift, it picks every item from the
   // one picked last to this one.

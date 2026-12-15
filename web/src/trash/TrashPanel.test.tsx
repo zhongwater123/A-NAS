@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -104,6 +104,12 @@ function Bin(props: Partial<ComponentProps<typeof TrashPanel>>) {
 const rows = () => screen.getAllByRole("listitem");
 const row = (name: string) => rows().find((element) => element.querySelector("strong")?.textContent === name)!;
 const names = () => rows().map((element) => element.querySelector("strong")?.textContent);
+
+function deferred() {
+  let resolve = () => {};
+  const promise = new Promise<void>((done) => (resolve = done));
+  return { promise, resolve };
+}
 
 describe("TrashPanel", () => {
   it("says where each item came from, what it holds, when it was deleted and when it goes", async () => {
@@ -279,6 +285,154 @@ describe("TrashPanel", () => {
     store.trash = [trashed];
     await user.click(refresh);
     expect(await screen.findByRole("button", { name: "恢复 需求文档" })).toBeTruthy();
+  });
+
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ])(
+    "rechecks a different deletion generation (trashed after restore: %s; list already arrived: %s)",
+    async (trashedAfterRestore, listAlreadyArrived) => {
+      serve([plan]);
+      const store = workspaceStore();
+      const page = workspacePage("page_1", "需求文档", [version(1)]);
+      const original = at(-day).replace(/Z$/, "000001Z");
+      const newer = at(-day).replace(/Z$/, "000002Z");
+      const receipt = deferred();
+      const posted = deferred();
+      const sampled = deferred();
+      const list = deferred();
+      let deletedAt = original;
+      let reads = 0;
+      let posts = 0;
+      server.use(
+        http.get("/api/v1/workspace/trash", async ({ response }) => {
+          const items = deletedAt
+            ? [
+                {
+                  id: page.id,
+                  title: page.title,
+                  createdBy: page.createdBy,
+                  deletedBy: reader,
+                  deletedAt,
+                  purgeAt: at(29 * day),
+                  versions: page.latest.version,
+                  sizeBytes: page.versions[0].size,
+                },
+              ]
+            : [];
+          if (++reads === 2) {
+            sampled.resolve();
+            await list.promise;
+          }
+          return response(200).json({ items });
+        }),
+        http.post("/api/v1/workspace/trash/{pageId}/restore", async ({ response }) => {
+          posts += 1;
+          if (trashedAfterRestore) deletedAt = "";
+          posted.resolve();
+          await receipt.promise;
+          if (!trashedAfterRestore) deletedAt = "";
+          return response(200).json({
+            id: page.id,
+            title: page.title,
+            createdBy: page.createdBy,
+            createdAt: page.createdAt,
+            latest: page.latest,
+            presence: page.presence,
+          });
+        }),
+        ...workspaceHandlers(store),
+      );
+      const user = userEvent.setup();
+      render(<Bin workspace />);
+      const restore = await screen.findByRole("button", { name: "恢复 需求文档" });
+      const refresh = screen.getByRole("button", { name: "刷新" });
+      await waitFor(() => expect(refresh).toBeEnabled());
+      try {
+        await user.click(restore);
+        await posted.promise;
+        deletedAt = newer;
+        await user.click(refresh);
+        await sampled.promise;
+        if (listAlreadyArrived) {
+          list.resolve();
+          await waitFor(() => expect(refresh).toBeEnabled());
+        }
+        receipt.resolve();
+        expect(await screen.findByText("已恢复“需求文档”到 共享工作区")).toBeTruthy();
+        if (!listAlreadyArrived) expect(screen.queryByRole("button", { name: "恢复 需求文档" })).toBeNull();
+      } finally {
+        receipt.resolve();
+        list.resolve();
+      }
+      await waitFor(() => expect(reads).toBe(3));
+      await waitFor(() => expect(refresh).toBeEnabled());
+      expect(Boolean(screen.queryByRole("button", { name: "恢复 需求文档" }))).toBe(trashedAfterRestore);
+      expect(names()).toContain(plan.name);
+      expect(posts).toBe(1);
+    },
+  );
+
+  it("does not start a new list request after the recycle bin closes", async () => {
+    serve([plan]);
+    const page = workspacePage("page_1", "需求文档", [version(1)]);
+    const receipt = deferred();
+    const posted = deferred();
+    const answered = deferred();
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/workspace/trash", ({ response }) =>
+        response(200).json({
+          items: [
+            {
+              id: page.id,
+              title: page.title,
+              createdBy: page.createdBy,
+              deletedBy: reader,
+              deletedAt: at(-++reads * day),
+              purgeAt: at(29 * day),
+              versions: page.latest.version,
+              sizeBytes: page.versions[0].size,
+            },
+          ],
+        }),
+      ),
+      http.post("/api/v1/workspace/trash/{pageId}/restore", async ({ response }) => {
+        posted.resolve();
+        await receipt.promise;
+        answered.resolve();
+        return response(200).json({
+          id: page.id,
+          title: page.title,
+          createdBy: page.createdBy,
+          createdAt: page.createdAt,
+          latest: page.latest,
+          presence: page.presence,
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    const { unmount } = render(<Bin workspace />);
+    const restore = await screen.findByRole("button", { name: "恢复 需求文档" });
+    const refresh = screen.getByRole("button", { name: "刷新" });
+    try {
+      await user.click(restore);
+      await posted.promise;
+      await user.click(refresh);
+      await waitFor(() => expect(refresh).toBeEnabled());
+      expect(reads).toBe(2);
+      unmount();
+    } finally {
+      await act(async () => {
+        receipt.resolve();
+        await answered.promise;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+    expect(reads).toBe(2);
   });
 
   it("lists the files when the shared pages cannot be read", async () => {
