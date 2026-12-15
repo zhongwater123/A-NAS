@@ -75,6 +75,10 @@ TURN = 60 * 60  # the whole conversation, all its messages: VideoCut ends a star
 # VideoCut keeps each brief once it is built; the second step's, asked for before the job came to that step, may wait
 # behind the compute Worker's other work (the MCP server, which asked for them before, gave it 90 s).
 BRIEF = 120
+# Seconds before a brief VideoCut did not give is asked for once more, as the model was told to when it asked itself:
+# VideoCut or its compute Worker starting again must not cost a round whose outline is taken. Not more often: VideoCut
+# ends the round 65 minutes after it started, TURN and two tries are within that.
+BRIEF_AGAIN = 10
 # The two steps' briefs on VideoCut's assistant socket (internal/videocut/protocol/assistant.go), and the names the
 # templates know them by, those of the tools that read them before the planner did.
 BRIEFS = {"outline": "/v1/tools/brief", "shots": "/v1/tools/shots-brief"}
@@ -337,13 +341,22 @@ def materials(step, answer):
 def brief(account, claim, step):
     """VideoCut's answer to the step's brief for the claimed round, asked as root for the member with the round's job
     and token: the data and schema, or a status (outline_first, round_over, cancelled), as the model's tool read it
-    before. Unreachable when VideoCut does not answer."""
+    before. Unreachable when VideoCut does not answer, Broken when it answers neither, each after a second try."""
+    try:
+        return brief_once(account, claim, step)
+    except (Unreachable, Broken) as broken:
+        say(f"{account}: asking again for the {step} brief of round {claim['roundId']}: {broken}")
+    time.sleep(BRIEF_AGAIN)
+    return brief_once(account, claim, step)
+
+
+def brief_once(account, claim, step):
     status, answer = videocut(account, BRIEFS[step], {"jobId": claim["jobId"], "attemptToken": claim["attemptToken"]},
                               timeout=BRIEF)
     if status == 404:
         return {"status": "not_found"}
-    if status != 200 or not isinstance(answer, dict):
-        raise Broken(f"VideoCut answered {status} to the {step} brief")
+    if status != 200 or not isinstance(answer, dict) or not (briefed(answer) or answer.get("status")):
+        raise Broken(f"VideoCut answered {status} to the {step} brief" + (", and no brief" if status == 200 else ""))
     return answer
 
 
@@ -544,6 +557,8 @@ class Hermes:
             await self.call("prompt.submit", {"session_id": session, "text": text})
             said += 1
             result, outcome, _ = await self.turn(session, max(0.0, deadline - time.monotonic()))
+            if result == "timeout":
+                outcome = f"the conversation had not ended after {limit} s, at message {said}"
             if result != "complete":
                 return result, outcome, said
             try:
