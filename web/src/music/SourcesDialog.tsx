@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 
 import { errorText } from "../api/errorMessages";
 import type { FileEntry, Space } from "../api.generated";
-import { listEntries, listSpaces } from "../files/api";
+import { listSpaces } from "../files/api";
+import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
 import { spaceLabel } from "../lib/spaces";
 import feedbackStyles from "../ui/feedback.module.css";
 import type { MusicSources } from "./api";
@@ -173,8 +174,7 @@ function FolderPicker({ onPick, onCancel }: { onPick: (item: Chosen) => void; on
   const [spaces, setSpaces] = useState<Space[]>();
   const [space, setSpace] = useState<Space>();
   const [trail, setTrail] = useState<FileEntry[]>([]);
-  const [entries, setEntries] = useState<FileEntry[]>();
-  const [error, setError] = useState("");
+  const [spacesError, setError] = useState("");
   useEffect(() => {
     listSpaces().then(
       (items) => setSpaces(items.filter((item) => !item.viewing)),
@@ -182,26 +182,8 @@ function FolderPicker({ onPick, onCancel }: { onPick: (item: Chosen) => void; on
     );
   }, []);
   const parent = trail.at(-1);
-  const [browsedBefore, setBrowsedBefore] = useState({ space, parent });
-  if (browsedBefore.space !== space || browsedBefore.parent !== parent) {
-    setBrowsedBefore({ space, parent });
-    if (space) setEntries(undefined);
-  }
-  useEffect(() => {
-    if (!space) return;
-    let live = true;
-    listEntries(space.id, parent?.id ?? "").then(
-      (items) => {
-        if (live) setEntries(items.filter((item) => item.kind === "directory"));
-      },
-      () => {
-        if (live) setError("无法读取文件夹");
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [space, parent]);
+  const { data: entries, isError } = usePickerEntries(space?.id ?? "", parent?.id ?? "", foldersOnly);
+  const error = isError ? "无法读取文件夹" : spacesError;
   const path = trail.map((entry) => entry.name).join("/");
   return (
     <div className={styles.muPicker}>
@@ -229,7 +211,7 @@ function FolderPicker({ onPick, onCancel }: { onPick: (item: Chosen) => void; on
               <ChevronRight />
             </button>
           ))}
-        {space && !entries && (
+        {space && !entries && !error && (
           <p className={styles.muPickerNote}>
             <Loader2 className={styles.spin} />
             正在读取…

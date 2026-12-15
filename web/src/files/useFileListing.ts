@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type { FileEntry, Space, Volume } from "../api.generated";
 import { listVolumes } from "../settings/api";
@@ -6,16 +6,23 @@ import { transferStore } from "../transfers/store";
 import { listEntries, listSpaces } from "./api";
 import { FileFolder, messageOf } from "./model";
 
+type ListingRevision = { spaceID: string; parentID: string; revision: number };
+
 // useFileListing follows the open space and folder: the spaces there are,
 // the folder's entries and the data volume, each read again as it changes.
 export function useFileListing() {
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [spaceID, setSpaceID] = useState("");
-  const [entries, setEntries] = useState<FileEntry[]>([]);
+  const [entries, setFolderEntries] = useState<FileEntry[]>([]);
   const [volume, setVolume] = useState<Volume>();
   const [trail, setTrail] = useState<FileFolder[]>([]);
   const [loading, setLoading] = useState(false);
+  // An operation error can clear independently of a failed directory read.
   const [error, setError] = useState("");
+  const [listingError, setListingError] = useState("");
+  const [spaceError, setSpaceError] = useState("");
+  const [discoveringSpaces, setDiscoveringSpaces] = useState(true);
+  const spaceRequest = useRef<AbortController>(null);
   const parentID = trail.at(-1)?.id ?? "";
 
   // A completed operation invalidates the open listing, even if its caller
@@ -29,49 +36,68 @@ export function useFileListing() {
         .catch(() => setVolume(undefined)),
     [],
   );
-  const loadSpaces = useCallback(
-    () =>
-      listSpaces()
-        .then((items) => {
-          setSpaces(items);
-          setSpaceID((current) => (items.some((space) => space.id === current) ? current : (items[0]?.id ?? "")));
-        })
-        .catch((caught: unknown) => {
-          setError(messageOf(caught));
-        }),
-    [],
-  );
+  const readSpaces = useCallback(() => {
+    spaceRequest.current?.abort();
+    const request = new AbortController();
+    spaceRequest.current = request;
+    return listSpaces(request.signal)
+      .then((items) => {
+        if (request.signal.aborted) return;
+        setSpaces(items);
+      })
+      .catch((caught: unknown) => {
+        if (!request.signal.aborted) setSpaceError(messageOf(caught));
+      })
+      .finally(() => {
+        if (!request.signal.aborted) setDiscoveringSpaces(false);
+      });
+  }, []);
+  const loadSpaces = useCallback(() => {
+    setDiscoveringSpaces(true);
+    setSpaceError("");
+    return readSpaces();
+  }, [readSpaces]);
   useEffect(() => {
-    void loadSpaces();
+    void readSpaces();
     void refreshVolume();
-  }, [loadSpaces, refreshVolume]);
+    return () => spaceRequest.current?.abort();
+  }, [readSpaces, refreshVolume]);
+  // Apply discovery to the latest location, including requests from other
+  // windows that arrived while the space list was in flight.
+  const [previousSpaces, setPreviousSpaces] = useState(spaces);
+  if (previousSpaces !== spaces) {
+    setPreviousSpaces(spaces);
+    if (!spaces.some((space) => space.id === spaceID)) {
+      setSpaceID(spaces[0]?.id ?? "");
+      setTrail([]);
+    }
+  }
   // Never show the previous folder's entries under the new breadcrumb.
-  const [listedFor, setListedFor] = useState<{ spaceID: string; parentID: string; revision: number }>();
+  const [listedFor, setListedFor] = useState<ListingRevision>();
   if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID || listedFor.revision !== revision) {
-    if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID) setEntries([]);
+    if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID) setFolderEntries([]);
     setListedFor({ spaceID, parentID, revision });
     setLoading(Boolean(spaceID));
+    setListingError("");
     setError("");
   }
   useEffect(() => {
     if (!spaceID) return;
-    let live = true;
-    void listEntries(spaceID, parentID)
+    const request = new AbortController();
+    void listEntries(spaceID, parentID, request.signal)
       .then((items) => {
-        if (live) {
-          setEntries(items);
-          setError("");
+        if (!request.signal.aborted) {
+          setFolderEntries(items);
+          setListingError("");
         }
       })
       .catch((caught: unknown) => {
-        if (live) setError(messageOf(caught));
+        if (!request.signal.aborted) setListingError(messageOf(caught));
       })
       .finally(() => {
-        if (live) setLoading(false);
+        if (!request.signal.aborted) setLoading(false);
       });
-    return () => {
-      live = false;
-    };
+    return () => request.abort();
   }, [spaceID, parentID, revision]);
   // Files uploaded into this space show up without a manual refresh.
   const uploadedHere = useEffectEvent((spaceId: string) => spaceId === spaceID);
@@ -102,10 +128,15 @@ export function useFileListing() {
     setTrail,
     parentID,
     loading,
+    listingError,
+    spaceError,
+    discoveringSpaces,
     error,
     setError,
     loadSpaces,
     reload,
     refreshVolume,
+    // Existing rows can survive a failed reload. They are not a fresh listing.
+    listingFresh: Boolean(spaceID) && !loading && !listingError,
   };
 }
