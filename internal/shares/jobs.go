@@ -19,12 +19,7 @@ func selectedEntries(r *record, ids []string) ([]Entry, error) {
 		return nil, ErrInvalid
 	}
 	entries := r.Share.Entries
-	// Duplicate request IDs still count toward the limit, but select each
-	// entry only once. A single distinct ID needs no selection index.
-	if !slices.ContainsFunc(ids[1:], func(id string) bool { return id != ids[0] }) {
-		return selectOneEntry(entries, ids[0])
-	}
-
+	// Duplicate request IDs count toward the limit, but select each entry once.
 	requested := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		requested[id] = struct{}{}
@@ -79,32 +74,6 @@ func selectedEntries(r *record, ids []string) ([]Entry, error) {
 		sortEntriesByPath(out)
 	}
 	return out, nil
-}
-
-func selectOneEntry(entries []Entry, id string) ([]Entry, error) {
-	for i := range entries {
-		if entries[i].ID != id {
-			continue
-		}
-		picked := entries[i]
-		out := []Entry{picked}
-		nested := strings.Contains(picked.Path, "/")
-		if !picked.IsDir && !nested {
-			return out, nil
-		}
-		for _, e := range entries {
-			if (picked.IsDir && pathBelow(e.Path, picked.Path)) || (e.IsDir && nested && pathBelow(picked.Path, e.Path)) {
-				out = append(out, e)
-			}
-		}
-		sortEntriesByPath(out)
-		return out, nil
-	}
-	return nil, ErrInvalid
-}
-
-func pathBelow(child, dir string) bool {
-	return len(child) > len(dir) && child[len(dir)] == '/' && strings.HasPrefix(child, dir)
 }
 
 func inSelectedSubtree(roots []string, path string) bool {
