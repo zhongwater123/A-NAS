@@ -453,6 +453,25 @@ command -p cat "$@"
         self.assertEqual([stage for stage in stages if stage.exists()], [running])
         self.assertEqual(self.new.read_bytes(), b"installer\n")
 
+    def test_incomplete_inputs_stop_before_any_cleanup(self):
+        result = self.build("sums", "3")
+        self.assertEqual(result.returncode, 43, result.stderr)
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        (self.install / f".disk.{ended.pid}.abcdef").mkdir()
+        before = sorted(self.updates.rglob("*"))
+        self.assertIn(self.updates / "product/a-nas-product_3.raw", before)
+        manifest = self.root / "deploy/upstream/packages.json"
+        manifest.write_text('{"packages":[{"name":"example"}]}')
+        result = self.build()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("expected a package name and version", result.stderr)
+        self.assertEqual(sorted(self.updates.rglob("*")), before)
+        manifest.write_text('{"packages":[]}')
+        (self.root / "scripts/lib/content.sh").write_text('content_roles() { echo "model example"; return 1; }\n')
+        self.assertNotEqual(self.build().returncode, 0)
+        self.assertEqual(sorted(self.updates.rglob("*")), before)
+
     def test_product_checksums_without_a_receipt_leave_history_untouched(self):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
