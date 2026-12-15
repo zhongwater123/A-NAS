@@ -277,9 +277,9 @@ func TestSegmentFilterBeforeBusinessTopSix(t *testing.T) {
 	}
 }
 
-// The one relevant beat, filmed the other way, is offered however many
-// irrelevant fitted beats come before it (review of #1189).
-func TestIrrelevantFittedBeatsDoNotCrowdOutARelevantOne(t *testing.T) {
+// The one relevant beat, filmed the other way (fitted), is offered however
+// many irrelevant beats of the film's orientation come before it (review of #1189).
+func TestIrrelevantBeatsDoNotCrowdOutARelevantOne(t *testing.T) {
 	in := searchFootage(10, 1)
 	beats := domain.SearchFootage(domain.VenusSearchInput{In: in}, nil)
 	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return b.Start != 0 })
