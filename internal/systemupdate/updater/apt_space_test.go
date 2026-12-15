@@ -346,3 +346,40 @@ func TestAptCapacityDoesNotReusePreviewAfterManualRevert(t *testing.T) {
 		})
 	}
 }
+
+// A candidate that is withdrawn takes the notice about its sizes with it,
+// however the operation that withdrew it ended.
+func TestAptSizeNoticeGoesWithTheCandidate(t *testing.T) {
+	t.Run("the failed install went back", func(t *testing.T) {
+		host := &aptMixedCapacityHost{fakeHost: newFakeHost(), modelKiB: 1024}
+		service, _ := newService(t, host.fakeHost)
+		service.Commands = host
+		service.FreeBytes = func(string) (int64, error) { return 8 << 30, nil }
+		host.checkFails["2"] = true
+		if state := run(t, service, RequestCheck); state.Phase != PhaseReady || !state.SpaceEstimateIncomplete {
+			t.Fatalf("check = %+v; want 2 ready with the notice", state)
+		}
+		state := run(t, service, RequestInstall)
+		if state.Phase != PhaseRolledBack || state.Candidate != "" || state.SpaceEstimateIncomplete {
+			t.Fatalf("after going back = %+v; want neither the candidate nor its notice", state)
+		}
+	})
+	t.Run("the plan after a revert was cut and then failed", func(t *testing.T) {
+		host := &aptMixedCapacityHost{fakeHost: newFakeHost(), modelKiB: 1024}
+		host.versions = []string{"1", "2", "3"}
+		host.installed["a-nas"], host.installed["a-nas-host"] = "2", "2"
+		service, _ := newService(t, host.fakeHost)
+		service.Commands = host
+		service.FreeBytes = func(string) (int64, error) { return 8 << 30, nil }
+		before := State{Phase: PhaseReady, Current: "2", Previous: "1", Candidate: "3", SpaceEstimateIncomplete: true}
+		if err := service.Store.Save(before); err != nil {
+			t.Fatal(err)
+		}
+		cutRevertPlan(t, service, host.fakeHost, RequestRevert)
+		host.urisErr = errExit
+		state := run(t, service, RequestBoot)
+		if state.Phase != PhaseCheckFailed || state.Current != "1" || state.Candidate != "" || state.SpaceEstimateIncomplete {
+			t.Fatalf("after the resumed plan failed = %+v; want neither the candidate nor its notice", state)
+		}
+	})
+}

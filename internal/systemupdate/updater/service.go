@@ -282,7 +282,7 @@ func (s *Service) checkSource(ctx context.Context, state *State, request Request
 	}
 	keepWarning := keepRollbackWarning(ctx, state, newer, s.checkInstalled)
 	if !newer || keepWarning {
-		state.Candidate, state.DownloadBytes, state.DownloadedBytes, state.SpaceEstimateIncomplete = "", 0, 0, false
+		withdrawCandidate(state)
 		if previousErr != nil {
 			s.checkFailed(state, request.By, &Problem{Code: ProblemCandidate, Detail: previousErr.Error()})
 			return
@@ -314,6 +314,12 @@ func (s *Service) offerCandidate(ctx context.Context, state *State, candidate st
 		state.Phase = PhaseAvailable
 	}
 	return nil
+}
+
+// withdrawCandidate stops offering the candidate, and takes what the page
+// says about it along.
+func withdrawCandidate(state *State) {
+	state.Candidate, state.DownloadBytes, state.DownloadedBytes, state.SpaceEstimateIncomplete = "", 0, 0, false
 }
 
 // updateProblem reads what apt-get update said: a signature it refused, or a
@@ -745,7 +751,8 @@ func (s *Service) verify(ctx context.Context, state *State) error {
 	s.keepContent(ctx, state.Target, state.From)
 	state.Record(Record{At: s.now(), Kind: RecordUpdated, Version: state.Target, From: state.From, By: state.By})
 	state.Previous, state.Current, state.InstalledAt = state.From, state.Target, s.now()
-	state.Phase, state.Candidate, state.DownloadBytes, state.DownloadedBytes, state.SpaceEstimateIncomplete = PhaseUpToDate, "", 0, 0, false
+	state.Phase = PhaseUpToDate
+	withdrawCandidate(state)
 	state.Target, state.From, state.By, state.BackupName, state.DpkgBefore = "", "", "", "", ""
 	return nil
 }
@@ -828,7 +835,7 @@ func (s *Service) goBack(ctx context.Context, state *State, cause *Problem) erro
 	}
 	state.Record(Record{At: s.now(), Kind: kind, Version: failed, From: state.From, By: state.By, Problem: problem})
 	state.Current, state.Phase, state.Problem = state.From, PhaseRolledBack, problem
-	state.Candidate, state.DownloadBytes, state.DownloadedBytes = "", 0, 0
+	withdrawCandidate(state)
 	state.Target, state.From, state.By, state.BackupName, state.DpkgBefore = "", "", "", "", ""
 	return nil
 }
@@ -885,7 +892,7 @@ func (s *Service) reverting(ctx context.Context, state *State) error {
 	state.Current, state.Previous, state.InstalledAt, state.Phase = state.Target, "", s.now(), PhaseUpToDate
 	state.RevertBefore = nil
 	state.Reverting, state.Target, state.From, state.By, state.DpkgBefore = false, "", "", "", ""
-	state.Candidate, state.DownloadBytes, state.DownloadedBytes = "", 0, 0
+	withdrawCandidate(state)
 	// Keep a newer release visible, but don't reuse the download plan from
 	// before reverting: apt may now need different packages.
 	if candidate != "" && !slices.Contains(state.Rejected, candidate) && s.newer(ctx, candidate, from) {
