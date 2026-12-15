@@ -252,7 +252,7 @@ func TestSegmentRawScores(t *testing.T) {
 	}
 }
 
-func TestSegmentFilterAfterBusinessTopSix(t *testing.T) {
+func TestSegmentFilterBeforeBusinessTopSix(t *testing.T) {
 	in := searchFootage(10, 1)
 	input := domain.VenusSearchInput{In: in, InFilm: map[string]bool{"c2/1": true}, Blocked: []string{"c3/1"}}
 	beats := domain.SearchFootage(input, nil)
@@ -260,20 +260,35 @@ func TestSegmentFilterAfterBusinessTopSix(t *testing.T) {
 	for i := range beats {
 		beats[i].Dense = .8
 	}
-	// c1 is fitted last. The eligible head is c4..c9. Reject c4 and c6,
-	// keep c5 before higher-probability c7, and never promote c10 or c1.
+	// c1 is fitted last. Reject c4 and c6 first, so c10 moves up to fill
+	// the six; c5 stays before the higher-probability c7.
 	beats[3].Dense = .1
 	beats[4].Dense = .65
 	beats[5].Dense = .1
 	got := domain.VenusSearchHits(input, beats)
-	if !slices.Equal(offeredBeats(got.Items), []string{"c5/1", "c7/1", "c8/1", "c9/1"}) {
+	if !slices.Equal(offeredBeats(got.Items), []string{"c5/1", "c7/1", "c8/1", "c9/1", "c10/1", "c1/1"}) {
 		t.Fatalf("filtered: %+v", got)
 	}
-	// The used c2 and c3 are irrelevant too, so nothing is all used.
-	for i := 1; i < 9; i++ {
+	for i := range beats {
 		beats[i].Dense = .1
 	}
 	if empty := domain.VenusSearchHits(input, beats); empty.None != domain.VenusFoundNothing || len(empty.Items) != 0 {
-		t.Fatalf("no rescue or refill: %+v", empty)
+		t.Fatalf("nothing relevant: %+v", empty)
+	}
+}
+
+// The one relevant beat, filmed the other way, is offered however many
+// irrelevant fitted beats come before it (review of #1189).
+func TestIrrelevantFittedBeatsDoNotCrowdOutARelevantOne(t *testing.T) {
+	in := searchFootage(10, 1)
+	beats := domain.SearchFootage(domain.VenusSearchInput{In: in}, nil)
+	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return b.Start != 0 })
+	for i := range beats {
+		beats[i].Dense = .1
+	}
+	beats[0].Dense = .95
+	got := domain.VenusSearchHits(domain.VenusSearchInput{In: in}, beats)
+	if !slices.Equal(offeredBeats(got.Items), []string{"c1/1"}) || !got.Items[0].Fitted {
+		t.Fatalf("portrait whale: %+v", got)
 	}
 }

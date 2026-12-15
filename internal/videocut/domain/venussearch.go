@@ -173,38 +173,34 @@ func (b SearchBeat) SegmentProbability() float64 {
 // KeepSegment only decides inclusion. Never use this score for ordering.
 func (b SearchBeat) KeepSegment() bool { return b.SegmentProbability() >= 0.3 }
 
-// VenusSearchHits skips in-film and blocked beats and videos of unknown duration.
-// It puts orientation mismatches last, takes the first VenusSearchMax beats,
-// then drops those that fail KeepSegment without backfilling.
+// VenusSearchHits skips in-film and blocked beats, videos of unknown duration
+// and beats that fail KeepSegment. It then puts orientation mismatches last
+// and takes the first VenusSearchMax, so an irrelevant beat never takes the
+// place of a relevant one of the other orientation.
 func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
-	if len(beats) == 0 {
-		return VenusSearch{None: VenusFoundNothing}
-	}
 	in := input.In
 	var offered []SearchBeat
 	// Only relevant beats explain why nothing was offered (决策 3 第 6 条).
 	used, short := false, false
 	for _, b := range beats {
+		relevant := b.KeepSegment()
 		switch {
 		case input.InFilm[b.Beat] || slices.Contains(input.Blocked, b.Beat):
-			used = used || b.KeepSegment()
+			used = used || relevant
 		case venusRound3(in.Videos[b.Video].Duration) <= 0:
-			short = short || b.KeepSegment()
-		default:
+			short = short || relevant
+		case relevant:
 			offered = append(offered, b)
 		}
 	}
-	none := func() VenusSearch {
-		switch {
-		case used:
-			return VenusSearch{None: VenusFoundUsed}
-		case short:
-			return VenusSearch{None: VenusFoundTooShort}
-		}
+	switch {
+	case len(offered) > 0:
+	case used:
+		return VenusSearch{None: VenusFoundUsed}
+	case short:
+		return VenusSearch{None: VenusFoundTooShort}
+	default:
 		return VenusSearch{None: VenusFoundNothing}
-	}
-	if len(offered) == 0 {
-		return none()
 	}
 	slices.SortStableFunc(offered, func(a, b SearchBeat) int {
 		fa, fb := in.fitted(a.Video), in.fitted(b.Video)
@@ -217,10 +213,6 @@ func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
 		return 0
 	})
 	offered = offered[:min(len(offered), VenusSearchMax)]
-	offered = slices.DeleteFunc(offered, func(b SearchBeat) bool { return !b.KeepSegment() })
-	if len(offered) == 0 {
-		return none()
-	}
 	items := make([]VenusCandidate, len(offered))
 	for i, b := range offered {
 		video := in.Videos[b.Video]

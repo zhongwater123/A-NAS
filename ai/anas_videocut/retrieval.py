@@ -84,7 +84,7 @@ class Index:
                        sorted((i for i, v in enumerate(visual) if v is not None), key=lambda i: -visual[i]),
                        sorted((i for i, v in enumerate(keyword) if v > 0), key=lambda i: -keyword[i]))
         # A route can score a candidate even if it didn't vote for it.
-        # Go applies the classifier only to the business-filtered Top-6.
+        # Go applies the classifier to every business-filtered candidate before the Top-6.
         for match in matches:
             i = match["index"]
             match["text"] = {"dense": float(dense[i]), "bm25": keyword[i]}

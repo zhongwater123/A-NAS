@@ -124,9 +124,9 @@ func (s *Store) DraftCandidates(ctx context.Context, owner, draftID string, quer
 		}
 	}
 	if searching {
-		// Cap before LR: a rejected beat leaves its position empty.
-		answer.Results = answer.Results[:min(len(answer.Results), maxResults)]
+		// LR before the cap, as the assistant's search (VenusSearchHits).
 		answer.Results = slices.DeleteFunc(answer.Results, func(c domain.Candidate) bool { return !evidence[c.Beat].KeepSegment() })
+		answer.Results = answer.Results[:min(len(answer.Results), maxResults)]
 	}
 	return answer, nil
 }
