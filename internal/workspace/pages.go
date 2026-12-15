@@ -353,9 +353,17 @@ func applyEdits(source []byte, edits []Edit, latest int) ([]byte, []editSpan, er
 		if strings.Contains(text[at+1:], edit.OldText) {
 			return nil, nil, &EditConflictError{Index: i + 1, Ambiguous: true, Latest: latest}
 		}
+		// A byte-identical edit still has to match uniquely. It does not,
+		// however, change the page or overwrite earlier receipt ranges.
+		if edit.OldText == edit.NewText {
+			continue
+		}
 		oldEnd, newEnd := at+len(edit.OldText), at+len(edit.NewText)
 		text = text[:at] + edit.NewText + text[oldEnd:]
-		spans = updateEditSpans(spans, at, oldEnd, newEnd)
+		if len(spans) != 0 {
+			prefix, suffix := unchangedEditEdges(edit.OldText, edit.NewText)
+			spans = updateEditSpans(spans, at, oldEnd, newEnd, prefix, suffix)
+		}
 		spans = append(spans, editSpan{at, newEnd})
 	}
 	if text == string(source) {
@@ -364,9 +372,32 @@ func applyEdits(source []byte, edits []Edit, latest int) ([]byte, []editSpan, er
 	return []byte(text), spans, nil
 }
 
+// unchangedEditEdges finds equal prefix/suffix bytes without overlapping
+// or cutting a UTF-8 rune. It need not find equal runs inside the edit.
+func unchangedEditEdges(oldText, newText string) (prefix, suffix int) {
+	for prefix < min(len(oldText), len(newText)) && oldText[prefix] == newText[prefix] {
+		prefix++
+	}
+	isBoundary := func(s string, i int) bool {
+		return i == len(s) || utf8.RuneStart(s[i])
+	}
+	for prefix > 0 && (!isBoundary(oldText, prefix) || !isBoundary(newText, prefix)) {
+		prefix--
+	}
+	for suffix < min(len(oldText)-prefix, len(newText)-prefix) &&
+		oldText[len(oldText)-1-suffix] == newText[len(newText)-1-suffix] {
+		suffix++
+	}
+	for suffix > 0 && (!isBoundary(oldText, len(oldText)-suffix) || !isBoundary(newText, len(newText)-suffix)) {
+		suffix--
+	}
+	return prefix, suffix
+}
+
 // updateEditSpans moves or clips earlier ranges around a replacement. When a
-// prior range is fully replaced, the new edit supplies the only range there.
-func updateEditSpans(spans []editSpan, at, oldEnd, newEnd int) []editSpan {
+// prior range is fully replaced, the new edit supplies the only range there,
+// unless the full prior span lies within unchanged leading or trailing context.
+func updateEditSpans(spans []editSpan, at, oldEnd, newEnd, prefix, suffix int) []editSpan {
 	delta := newEnd - oldEnd
 	kept := spans[:0]
 	for _, span := range spans {
@@ -374,6 +405,11 @@ func updateEditSpans(spans []editSpan, at, oldEnd, newEnd int) []editSpan {
 		case span.end <= at:
 			// Before the replacement, including an earlier deletion at its start.
 		case span.start >= oldEnd:
+			span.start += delta
+			span.end += delta
+		case prefix > 0 && span.start >= at && span.end <= at+prefix:
+			// The entire earlier range is inside unchanged leading context.
+		case suffix > 0 && span.start >= oldEnd-suffix && span.end <= oldEnd:
 			span.start += delta
 			span.end += delta
 		case span.start < at && span.end > oldEnd:

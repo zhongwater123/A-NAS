@@ -3,6 +3,7 @@ package workspace_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,5 +58,98 @@ func TestAnOverlappingMatchRefusesTheWholeEdit(t *testing.T) {
 	got, summary, err := f.store.Content(ctx, page.ID, 0)
 	if err != nil || string(got) != source || summary.Latest.Version != 1 {
 		t.Fatalf("ambiguous second replacement saved part of the batch: %q, v%d, %v", got, summary.Latest.Version, err)
+	}
+}
+
+func TestByteIdenticalReplacementDoesNotWidenTheReceipt(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	source := "<article>\n<h2>Old heading</h2>\n<footer>Unchanged footer</footer>\n</article>"
+	final := strings.Replace(source, "Old heading", "New heading", 1)
+	page, err := f.store.CreatePage(ctx, f.alice, "synthetic.html", []byte(source), workspace.Web, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.store.EditPage(ctx, f.alice, page.ID, 1, []workspace.Edit{
+		{OldText: "Old heading", NewText: "New heading"},
+		{OldText: final, NewText: final},
+	}, claude("synthetic:agent"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := f.store.Content(ctx, page.ID, 2)
+	if err != nil || string(saved) != final {
+		t.Fatalf("saved bytes differ: %q (%v)", saved, err)
+	}
+	if len(res.Lines) != 1 || res.Lines[0] != [2]int{2, 2} {
+		t.Fatalf("receipt includes a byte-identical replacement: %v", res.Lines)
+	}
+	if len(res.Version.Changed) != 1 || res.Version.Changed[0] != strings.Index(final, "<h2>") {
+		t.Fatalf("receipt lost the actual edit's highlight: %v", res.Version.Changed)
+	}
+}
+
+func TestByteIdenticalReplacementStillRequiresAUniqueMatch(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	source := "<p>Old heading</p>\n<p>same text, same text</p>"
+	page, err := f.store.CreatePage(ctx, f.alice, "synthetic.html", []byte(source), workspace.Web, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.store.EditPage(ctx, f.alice, page.ID, 1, []workspace.Edit{
+		{OldText: "Old heading", NewText: "New heading"},
+		{OldText: "same text", NewText: "same text"},
+	}, claude("synthetic:agent"), "")
+	var conflict *workspace.EditConflictError
+	if !errors.As(err, &conflict) || !conflict.Ambiguous || conflict.Index != 2 || conflict.Latest != 1 {
+		t.Fatalf("a byte-identical replacement still needs a unique match: %v", err)
+	}
+	saved, summary, err := f.store.Content(ctx, page.ID, 0)
+	if err != nil || string(saved) != source || summary.Latest.Version != 1 {
+		t.Fatalf("ambiguous replacement saved part of the batch: %q, v%d, %v", saved, summary.Latest.Version, err)
+	}
+}
+
+func TestEnclosingReplacementKeepsEarlierChangesInItsMatchingContext(t *testing.T) {
+	const source = "<article>\n<h2>Old heading</h2>\n<footer>Old ending</footer>\n</article>"
+	for _, tt := range []struct {
+		name, before, after, contextBefore, contextAfter, tag string
+		line                                                  int
+	}{
+		{"same prefix", "Old heading", "New heading", "Old ending", "New ending", "<h2>", 2},
+		{"same suffix", "Old ending", "New ending", "Old heading", "New heading", "<footer>", 3},
+		{"insert before", "Old ending", "New ending", "<footer>", "<p>Inserted paragraph</p>\n<footer>", "<footer>", 4},
+		{"delete before", "Old ending", "New ending", "<h2>Old heading</h2>\n", "", "<footer>", 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := context.Background()
+			interim := strings.Replace(source, tt.before, tt.after, 1)
+			final := strings.Replace(interim, tt.contextBefore, tt.contextAfter, 1)
+			page, err := f.store.CreatePage(ctx, f.alice, "synthetic.html", []byte(source), workspace.Web, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := f.store.EditPage(ctx, f.alice, page.ID, 1, []workspace.Edit{
+				{OldText: tt.before, NewText: tt.after},
+				{OldText: interim, NewText: final},
+			}, claude("synthetic:agent"), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, _, err := f.store.Content(ctx, page.ID, 2)
+			if err != nil || string(saved) != final {
+				t.Fatalf("saved bytes differ: %q (%v)", saved, err)
+			}
+			wantLines := [][2]int{{tt.line, tt.line}, {1, 1 + strings.Count(final, "\n")}}
+			if !slices.Equal(res.Lines, wantLines) {
+				t.Fatalf("lines %v; want %v", res.Lines, wantLines)
+			}
+			wantChanged := []int{strings.Index(final, tt.tag), 0}
+			if !slices.Equal(res.Version.Changed, wantChanged) {
+				t.Fatalf("highlights %v; want %v", res.Version.Changed, wantChanged)
+			}
+		})
 	}
 }
