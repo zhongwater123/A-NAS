@@ -136,46 +136,48 @@ func (s *Service) wakeMedia() {
 // and needs no user session; an empty queue is rechecked every idle interval
 // or as soon as an import adds work.
 func (s *Service) RunMedia(ctx context.Context, idle time.Duration, logError func(error)) {
-	var workerRetry <-chan time.Time
-	for {
-		if workerRetry != nil {
+	next := func(localOnly bool) mediaJobResult {
+		result, err := s.processMediaJob(ctx, localOnly)
+		if err != nil {
+			if ctx.Err() == nil && logError != nil {
+				logError(err)
+			}
+			return mediaIdle
+		}
+		return result
+	}
+	// spendOnLocal gives a wait for the Worker to the jobs that do without
+	// it, and reports whether the wait ended before they ran out.
+	spendOnLocal := func(recheck <-chan time.Time) bool {
+		for {
 			select {
 			case <-ctx.Done():
-				return
+				return true
 			case <-s.mediaWake:
-				workerRetry = nil
-			case <-workerRetry:
-				workerRetry = nil
+				return true
+			case <-recheck:
+				return true
 			default:
 			}
-		}
-		result, err := s.processMediaJob(ctx, workerRetry != nil)
-		if err != nil && ctx.Err() == nil && logError != nil {
-			logError(err)
-		}
-		if err == nil {
-			switch result {
-			case mediaProcessed:
-				continue
-			case mediaWaitingForWorker:
-				if workerRetry == nil {
-					// Keep the existing wake and wait, but spend the time on
-					// ready local work instead of trying another Worker job.
-					workerRetry = time.After(idle)
-					continue
-				}
+			if next(true) != mediaProcessed {
+				return false
 			}
 		}
-		if workerRetry == nil {
-			workerRetry = time.After(idle)
+	}
+	for ctx.Err() == nil {
+		result := next(false)
+		if result == mediaProcessed {
+			continue
+		}
+		recheck := time.After(idle)
+		if result == mediaWaitingForWorker && spendOnLocal(recheck) {
+			continue
 		}
 		select {
 		case <-ctx.Done():
-			return
 		case <-s.mediaWake:
-		case <-workerRetry:
+		case <-recheck:
 		}
-		workerRetry = nil
 	}
 }
 
@@ -212,7 +214,8 @@ func (s *Service) processMediaJob(ctx context.Context, localOnly bool) (mediaJob
 	ready := "TRUE"
 	if localOnly {
 		// These still-image types are recorded from the immutable original's
-		// bytes at import and use only the built-in JPEG and PNG decoders.
+		// bytes at import and use only the built-in JPEG and PNG decoders. A
+		// type renderPhoto learns to decode without the Worker belongs here.
 		ready = "o.media_type IN ('image/jpeg', 'image/png') AND v.object_id IS NULL"
 	}
 	job, err := s.claimJobWhere(ctx, thumbnailDerivation, "", jobReadyOrder, ready)
