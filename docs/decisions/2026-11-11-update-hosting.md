@@ -26,7 +26,7 @@
 
 - **单独的公开仓库** `zhongwater123/A-NAS-dist`，只放发布文件。代码仓库以后改为私有，设备照样能更新；私有仓库的附件要令牌才能下载，设备上不放令牌。
 - **apt 的平铺软件源**：GitHub 的发布附件不能放在目录里，apt 要的 `dists/` 与 `pool/` 无法照搬。每个渠道是一个固定的发布（`apt-release`、`apt-dev`），签名索引（`InRelease`、`Release`、`Packages`）与全部软件包并排。索引由 `apt-ftparchive` 生成，用 A-NAS 存档密钥签名；软件包以 SHA-256 命名，因为 GitHub 会改掉文件名中的 `~` 与 `+`。开发机上的 aptly 软件源仍是正本，`make publish` 由它生成平铺的副本并上传（[`publish-github.sh`](../../scripts/publish-github.sh)）。`release` 保留每个版本，`dev` 只保留最近 20 个。
-- **单个文件 2 GiB 的上限**：OCR 模型（2.59 GiB）由 llama.cpp 自带的 `llama-gguf-split` 切成两份（1.80 GB 与 0.98 GB），各成一个内容包，llama-server 从第一份读起；AI Worker 逐份核对 SHA-256（[`split-model.sh`](../../scripts/split-model.sh)，[清单](../../deploy/models/qwen3.5-4b-q4_k_m.json)）。同一模型与工具切两次，结果相同。
+- **单个文件 2 GiB 的上限**：OCR 模型（2.59 GiB）由 llama.cpp 自带的 `llama-gguf-split` 切成两份（1.80 GB 与 0.98 GB），各成一个内容包，llama-server 从第一份读起；AI Worker 逐份核对 SHA-256（[`split-model.sh`](../../scripts/split-model.sh)，[清单](../../deploy/models/qwen3.5-4b-q4_k_m.json)）。同一模型与工具切两次，结果相同。新的分段清单要等每份内容在内容库中校验并就位后才替换；若拷贝失败，已就位的完整分段可重用，重跑不会再拷贝。
 - **公开分发**：模型都是 Apache-2.0 或 MIT 许可，可以再分发；许可说明随内容包附带。
 - **速度**：2026-11-12 从开发机与 Experimental NAS 下载 GitHub 的发布附件，都在 1.6–1.7 MB/s：产品更新约 45 MB，约 30 秒；首次装全部模型约 4.2 GB，约 45 分钟。
 - **以后**：家里的设备嫌慢时，改用国内的对象存储或 CDN，只是换设备取更新的地址；签名不变。
