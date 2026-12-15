@@ -360,6 +360,19 @@ def take_back(account):
             os.unlink(os.path.join(ROUNDS, account, name))
 
 
+@contextlib.contextmanager
+def submitting(hermes, session, account, claim):
+    """While this lasts, the conversation may submit for the claimed round: the instance has the round's job and token, and
+    this client confirms the session's calls (Hermes.confirms)."""
+    try:
+        hand_round(account, claim)
+        hermes.round = session, claim["roundId"]
+        yield
+    finally:
+        hermes.round = None
+        take_back(account)
+
+
 def forget_rounds():
     """Take back what a planner that died in a round left."""
     with contextlib.suppress(FileNotFoundError):
@@ -461,9 +474,9 @@ class Messages:
         self.step, self.plan, self.stopped = None, 0, ""
         self.ruled = False  # whether the second step's rules are in the conversation
 
-    def text(self, message, step, answer):
+    def text(self, message, answer):
         return string.Template(self.texts[message]).substitute(
-            target=self.claim["targetSeconds"], materials=materials(step, answer))
+            target=self.claim["targetSeconds"], materials=materials(self.step, answer))
 
     @staticmethod
     def plan_of(answer):
@@ -477,7 +490,7 @@ class Messages:
         if not briefed(answer):
             raise Broken(f"VideoCut gave no brief for the round: {STOPPED.get(answer['status'], answer['status'])}")
         self.step, self.plan = "outline", self.plan_of(answer)
-        return self.text("first", "outline", answer)
+        return self.text("first", answer)
 
     def next(self):
         """The next message once a message's turn completed, or None when VideoCut has none due."""
@@ -486,12 +499,12 @@ class Messages:
             if briefed(answer):
                 message = "shots-again" if self.ruled else "shots"
                 self.step, self.ruled = "shots", True
-                return self.text(message, "shots", answer)
+                return self.text(message, answer)
         else:
             answer = self.fetch("outline")
             if briefed(answer) and self.plan_of(answer) > self.plan:
                 self.step, self.plan = "outline", self.plan_of(answer)
-                return self.text("next", "outline", answer)
+                return self.text("next", answer)
             if briefed(answer):
                 return None  # the same 方案 still: its shots, the last, are in
         self.stopped = STOPPED.get(answer["status"], answer["status"])
@@ -740,13 +753,8 @@ async def converse(account, key, claim, texts, title):
         # Counted before the prompt goes in: a round is never planned uncounted, also if this process dies.
         count(key, 1)
         stage = "turn"
-        try:
-            hand_round(account, claim)
-            hermes.round = session, round_id
+        with submitting(hermes, session, account, claim):
             result, outcome, said = await hermes.conversation(session, text, messages, TURN)
-        finally:
-            hermes.round = None
-            take_back(account)
         stage = "after"
         if hermes.tools == 0 and result != "complete":
             count(key, -1)  # the model planned nothing: the round is given back

@@ -65,7 +65,11 @@ def load(name="anas_companion_mcp", source=SOURCE):
     """A server module with stand-ins for the MCP SDK and anyio."""
     stdio = _module("mcp.server.stdio", stdio_server=None)
     server = _module("mcp.server", Server=_Server, stdio=stdio)
-    to_thread = _module("anyio.to_thread", run_sync=lambda function, *args: function(*args))
+
+    async def run_sync(function, *args):
+        return function(*args)
+
+    to_thread = _module("anyio.to_thread", run_sync=run_sync)
     stand_ins = {
         "mcp": _module("mcp", server=server),
         "mcp.server": server,
@@ -127,7 +131,7 @@ class _Companion:
 
     def listen(self, handler):
         service = _Service(self.path, handler)
-        threading.Thread(target=service.serve_forever, daemon=True).start()
+        threading.Thread(target=service.serve_forever, args=(0.01,), daemon=True).start()  # seconds until it sees shutdown
         self.case.addCleanup(service.server_close)
         self.case.addCleanup(service.shutdown)
 

@@ -136,11 +136,11 @@ class PlanHermesTest(unittest.TestCase):
 
         class Planner:
             @staticmethod
-            def hand_round(account, claim):
+            @contextlib.contextmanager
+            def submitting(hermes, session, account, claim):
                 handed.append(claim)
-
-            @staticmethod
-            def take_back(account):
+                hermes.round = session, claim["roundId"]
+                yield
                 handed.append(f"taken back from {account}")
 
             @staticmethod

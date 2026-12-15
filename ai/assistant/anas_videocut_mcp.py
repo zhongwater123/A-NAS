@@ -259,18 +259,13 @@ def call(tool: str, arguments: dict | None, round_: dict | None = None) -> CallT
         # The film page's: VideoCut's table knows its tools, and refuses any other name as a result.
         data = ask_cut(tool, arguments)
         return CallToolResult(content=[TextContent(type="text", text=cut_line(data))], structured_content=data, is_error=False)
-    if round_ is None:
-        return told(tool, {"status": "round_over"})
-    route, _read_only, _description, properties = TOOLS[tool]
-    body = {key: arguments.get(key) for key in properties if arguments.get(key) is not None}
-    body |= {"jobId": round_["jobId"], "attemptToken": round_["attemptToken"]}
-    if isinstance(body.get("answer"), str):
+    body, answer = {"jobId": round_["jobId"], "attemptToken": round_["attemptToken"]}, arguments.get("answer")
+    if answer is not None:
         # A model may write the answer as a JSON string: it is the same answer.
         with contextlib.suppress(ValueError):
-            body["answer"] = json.loads(body["answer"])
-    if "answer" in body:
-        body["answer"] = mended(tool, body["answer"])
-    return told(tool, ask(route, body))
+            answer = json.loads(answer) if isinstance(answer, str) else answer
+        body["answer"] = mended(tool, answer)
+    return told(tool, ask(TOOLS[tool][0], body))
 
 
 def told(tool: str, data: dict) -> CallToolResult:

@@ -326,8 +326,15 @@ class Round:
         # Python's round() would go to the even number.
         self.target = math.floor(float(case["music"]["seconds"]) + 0.5)
         rules = variant.rules_from.read_text(encoding="utf-8") if variant.rules_from else None
+        self.claim, self.messages, self.first = None, None, None
         if variant.product:
-            rules = "\n\n".join(product_planner().assembled(variant.template, message) for message in ("first", "shots"))
+            planner = product_planner()
+            # The round as VideoCut's claim names it to root's planner.
+            self.claim = {"roundId": self.round_id, "jobId": self.job, "attemptToken": self.token, "template": variant.template,
+                          "targetSeconds": self.target, "project": case["name"]}
+            texts = planner.checked(self.claim)[0]
+            self.messages = planner.Messages(self.claim, texts, self.fetch)
+            rules = "\n\n".join(texts[message] for message in ("first", "shots"))
         self.rules = {step: self.fill(text) for step, text in step_rules(rules).items()} if rules else {}
         self.briefs: dict[str, dict] = {}     # by step (outline, shots): what the product's brief built
         self.answers: dict[str, dict] = {}    # by step: the answer kept
@@ -337,13 +344,6 @@ class Round:
         self.broke: list[str] = []            # the stand-in's own failures: no round is played as a member's with one
         self.began = time.perf_counter()
         self.lock = threading.Lock()
-        self.messages, self.first = None, None
-        # The round as VideoCut's claim names it to root's planner.
-        self.claim = {"roundId": self.round_id, "jobId": self.job, "attemptToken": self.token, "template": variant.template,
-                      "targetSeconds": self.target, "project": case["name"]}
-        if variant.product:
-            planner = product_planner()
-            self.messages = planner.Messages(self.claim, planner.checked(self.claim)[0], self.fetch)
 
     def fill(self, template: str) -> str:
         return string.Template(template).substitute(round_id=self.round_id, job_id=self.job, token=self.token, target=self.target)

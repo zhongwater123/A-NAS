@@ -193,20 +193,22 @@ def text_of(content: object) -> str:
     return ""
 
 
+def called(messages: list) -> list[tuple[str | None, dict]]:
+    """The tool calls in a conversation's chat messages, each its id and its function: name and arguments."""
+    return [(call.get("id"), call.get("function") or {}) for message in messages if isinstance(message, dict)
+            for call in message.get("tool_calls") or []]
+
+
 def model_calls(messages: list) -> list[tuple[str, object]]:
     """The tool calls in a conversation's chat messages, each its name and its arguments as the model wrote them."""
-    functions = [call.get("function") or {} for message in messages if isinstance(message, dict) for call in message.get("tool_calls") or []]
-    return [(function.get("name", ""), function.get("arguments")) for function in functions]
+    return [(function.get("name", ""), function.get("arguments")) for _, function in called(messages)]
 
 
 def shown(messages: list, tools: tuple[str, ...]) -> list[int]:
     """The length of each result of the tools named, as the model was shown it, in the conversation's order: the
     chat messages of role tool, paired with the assistant's calls by their ids. A tool is named as the model's list
     names it, or by its own name at the end of that."""
-    names = {}
-    for message in messages:
-        for called in (message.get("tool_calls") or []) if isinstance(message, dict) else []:
-            names[called.get("id")] = (called.get("function") or {}).get("name", "")
+    names = {id_: function.get("name", "") for id_, function in called(messages)}
     return [len(text_of(message.get("content"))) for message in messages
             if isinstance(message, dict) and message.get("role") == "tool"
             and any(names.get(message.get("tool_call_id"), "").endswith(tool) for tool in tools)]
@@ -261,27 +263,23 @@ async def converse(planner, round_: ev.Round, folder: Path, account: str, limit:
         if not isinstance(session, str):
             return f"session.create answered {json.dumps(created, ensure_ascii=False)[:200]}", said, words
         await hermes.call("session.title", {"session_id": session, "title": f"剪辑规划评测 · {folder.name} · {time.time():.0f}"})
-        if round_.variant.product:
-            planner.hand_round(account, round_.claim)
-            hermes.round = session, round_.round_id
-        deadline = time.monotonic() + limit
-        text = round_.prompt()
-        while True:
-            await hermes.call("prompt.submit", {"session_id": session, "text": text})
-            result, wrong, words = await turn(hermes, session, deadline - time.monotonic())
-            if result == "timeout":
-                raise ev.Late(wrong)
-            if result != "complete":
-                return wrong, said, words
-            with round_.lock:
-                text = round_.second()  # none after the second message
-                if text is None:
-                    return "", said, words
-                round_.message = said = 2
-            (folder / "second.txt").write_text(text, encoding="utf-8")
+        with planner.submitting(hermes, session, account, round_.claim) if round_.variant.product else contextlib.nullcontext():
+            deadline = time.monotonic() + limit
+            text = round_.prompt()
+            while True:
+                await hermes.call("prompt.submit", {"session_id": session, "text": text})
+                result, wrong, words = await turn(hermes, session, deadline - time.monotonic())
+                if result == "timeout":
+                    raise ev.Late(wrong)
+                if result != "complete":
+                    return wrong, said, words
+                with round_.lock:
+                    text = round_.second()  # none after the second message
+                    if text is None:
+                        return "", said, words
+                    round_.message = said = 2
+                (folder / "second.txt").write_text(text, encoding="utf-8")
     finally:
-        if round_.variant.product:
-            planner.take_back(account)
         await hermes.close()
 
 

@@ -145,8 +145,7 @@ class VideoCutToolTests(unittest.TestCase):
         words = {"outline_accepted": "大纲已收下", "shots_accepted": "全部方案都已收下", "next_plan": "还有下一版",
                  "rejected": "不合格", "outline_first": "大纲还没收下", "cancelled": "任务已取消", "round_over": "这一轮已结束",
                  "unavailable": "剪辑中心暂时连不上"}
-        self.assertEqual({key.removesuffix("_accepted") for key in self.module.SAID} - {"outline", "shots", "accepted"},
-                         set(words) - {"outline_accepted", "shots_accepted"})
+        self.assertEqual(set(self.module.SAID) - {"accepted"}, set(words))
         for status, word in words.items():
             self.assertIn(word, self.module.SAID[status], status)
             self.assertIn(f"“{word}”", rules, status)
@@ -227,13 +226,7 @@ class RoundTests(unittest.TestCase):
 
         context = types.SimpleNamespace(session=types.SimpleNamespace(elicit_form=elicit), request_id=7)
         params = types.SimpleNamespace(name=tool, arguments={"answer": {"design": "海"}})
-
-        # The stand-in's to_thread runs the call at once and gives its result, which the server awaits.
-        async def run_sync(function, *args):
-            return function(*args)
-
-        with patch.object(self.module.anyio.to_thread, "run_sync", run_sync):
-            result = asyncio.run(self.module.call_tool(context, params))
+        result = asyncio.run(self.module.call_tool(context, params))
         self.assertIs(result.is_error, False)
         return result.structured_content["status"]
 
@@ -297,11 +290,7 @@ class RoundTests(unittest.TestCase):
 
         with patch.object(self.module.anyio, "move_on_after", gives_up), contextlib.redirect_stderr(io.StringIO()):
             # Cut off in the question, as anyio cuts it: nothing after it in the block runs.
-            async def hang(*_):
-                raise TimeoutError
-
-            context = types.SimpleNamespace(session=types.SimpleNamespace(elicit_form=hang), request_id=7)
-            self.assertEqual(asyncio.run(self.module.confirmed(context)), (None, "unavailable"))
+            self.assertEqual(self.submit(TimeoutError()), "unavailable")
         self.assertEqual(waited, [self.module.CONFIRM_TIMEOUT])
         self.assertLessEqual(self.module.CONFIRM_TIMEOUT, 10)
 

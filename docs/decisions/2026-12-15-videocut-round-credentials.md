@@ -44,7 +44,7 @@ D 的问法是 MCP 自带的 elicitation：工具调用中途，服务器向客�
 
 - 同一个规划进程里的下一轮用自己的 token，不用重启；上一轮的会话再交，被拒。
 - 失败后重试是新的一轮，有新的 token。
-- 规划发起方中途退出，值会留下，但没有客户端能确认，交不了；它重新启动时先清掉。
+- 规划发起方中途退出，值会留下，但没有客户端能确认，交不了；它重新启动时先清掉，连同写到一半的临时文件。
 - 一轮结束后 token 作废，剪辑中心照旧核对，回答 404。
 - 客户端在提问时断开，服务器最多等 10 秒。不设上限时，下一轮的调用被 Hermes 排队压了 118.6 秒；设了以后整个等待 24.1 秒。
 
@@ -103,5 +103,5 @@ D 的问法是 MCP 自带的 elicitation：工具调用中途，服务器向客�
 ## 关联
 
 - 架构：[剪辑中心的规划会话](../architecture/videocut-planning-session.md#2-规划发起方anas-videocut-plannerservice)、[剪辑中心技术设计](../architecture/videocut-center.md#规划)；[ADR 0024](../adr/0024-run-a-sandboxed-hermes-agent-per-member.md)
-- 代码：`ai/assistant/videocut-planner.py`（`hand_round`、`Hermes.confirms`）、`ai/assistant/anas_videocut_mcp.py`（`confirmed`）、`scripts/lib/assistant-units.sh`
+- 代码：`ai/assistant/videocut-planner.py`（`submitting`、`hand_round`、`Hermes.confirms`）、`ai/assistant/anas_videocut_mcp.py`（`confirmed`）、`scripts/lib/assistant-units.sh`
 - 测试：`ai/tests/test_videocut_planner.py`、`ai/tests/test_videocut_mcp.py`（`test_the_members_everyday_vnas_cannot_submit` 等）
