@@ -22,8 +22,8 @@
 # ~/A-NAS-models on macOS. Without MANIFEST, fetch all except the internal evaluation scorer,
 # which takes its manifest given explicitly, and the montage center's music models (allin1,
 # htdemucs), which are not in the repository while their licence is pending: they come from
-# Hugging Face (docs/runbooks/enable-montage-music.md), and VideoCut's search
-# model (videocut-jd) until its release is published. Both forms need jq and gh signed in to an account that can read
+# Hugging Face (docs/runbooks/enable-montage-music.md). VideoCut's search model
+# (videocut-jd) is also left out until its release is published. Both forms need jq and gh signed in to an account that can read
 # (for --publish, write) the repository; ANAS_ASSETS_REPO names another one.
 set -euo pipefail
 

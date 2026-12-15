@@ -252,14 +252,20 @@ func TestSegmentRawScores(t *testing.T) {
 	}
 }
 
-func TestSegmentFilterBeforeBusinessTopSix(t *testing.T) {
-	in := searchFootage(10, 1)
-	input := domain.VenusSearchInput{In: in, InFilm: map[string]bool{"c2/1": true}, Blocked: []string{"c3/1"}}
+// firstBeats are the first beat of each video, in catalog order, all of dense.
+func firstBeats(input domain.VenusSearchInput, dense float64) []domain.SearchBeat {
 	beats := domain.SearchFootage(input, nil)
 	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return b.Start != 0 })
 	for i := range beats {
-		beats[i].Dense = .8
+		beats[i].Dense = dense
 	}
+	return beats
+}
+
+func TestSegmentFilterBeforeBusinessTopSix(t *testing.T) {
+	in := searchFootage(10, 1)
+	input := domain.VenusSearchInput{In: in, InFilm: map[string]bool{"c2/1": true}, Blocked: []string{"c3/1"}}
+	beats := firstBeats(input, .8)
 	// c1 is fitted last. Reject c4 and c6 first, so c10 moves up to fill
 	// the six; c5 stays before the higher-probability c7.
 	beats[3].Dense = .1
@@ -280,14 +286,10 @@ func TestSegmentFilterBeforeBusinessTopSix(t *testing.T) {
 // The one relevant beat, filmed the other way (fitted), is offered however
 // many irrelevant beats of the film's orientation come before it (review of #1189).
 func TestIrrelevantBeatsDoNotCrowdOutARelevantOne(t *testing.T) {
-	in := searchFootage(10, 1)
-	beats := domain.SearchFootage(domain.VenusSearchInput{In: in}, nil)
-	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return b.Start != 0 })
-	for i := range beats {
-		beats[i].Dense = .1
-	}
+	input := domain.VenusSearchInput{In: searchFootage(10, 1)}
+	beats := firstBeats(input, .1)
 	beats[0].Dense = .95
-	got := domain.VenusSearchHits(domain.VenusSearchInput{In: in}, beats)
+	got := domain.VenusSearchHits(input, beats)
 	if !slices.Equal(offeredBeats(got.Items), []string{"c1/1"}) || !got.Items[0].Fitted {
 		t.Fatalf("portrait whale: %+v", got)
 	}

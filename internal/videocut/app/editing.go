@@ -119,13 +119,12 @@ func (s *Store) DraftCandidates(ctx context.Context, owner, draftID string, quer
 		}
 	}
 	for _, candidate := range results {
-		if keep(candidate) {
+		// LR before the cap, as the assistant's search (VenusSearchHits).
+		if keep(candidate) && (!searching || evidence[candidate.Beat].KeepSegment()) {
 			answer.Results = append(answer.Results, candidate)
 		}
 	}
 	if searching {
-		// LR before the cap, as the assistant's search (VenusSearchHits).
-		answer.Results = slices.DeleteFunc(answer.Results, func(c domain.Candidate) bool { return !evidence[c.Beat].KeepSegment() })
 		answer.Results = answer.Results[:min(len(answer.Results), maxResults)]
 	}
 	return answer, nil
