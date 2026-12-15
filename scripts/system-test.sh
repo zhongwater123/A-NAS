@@ -54,11 +54,11 @@ if [[ "${1:-}" != --inside ]]; then
   real=()
   if [[ -n "${ANAS_SYSTEM_TEST_CONTENT:-}" ]]; then
     content=build/content-packages
-    bash "$repo/scripts/build-content-packages.sh" "$repo/$content" "$ANAS_SYSTEM_TEST_CONTENT" >/dev/null
+    built=$(bash "$repo/scripts/build-content-packages.sh" "$repo/$content" "$ANAS_SYSTEM_TEST_CONTENT")
     real=(-e ANAS_SYSTEM_TEST_AI=real -e ANAS_SYSTEM_TEST_SEARCH=real)
   else
     content=build/stand-in-content
-    bash "$repo/scripts/build-content-packages.sh" --stand-in "$repo/$content" "$repo/build" >/dev/null
+    built=$(bash "$repo/scripts/build-content-packages.sh" --stand-in "$repo/$content" "$repo/build")
   fi
   # The repository, signed with a key made for this run; GnuPG and aptly
   # run in the same image (scripts/apt-repository.sh).
@@ -137,8 +137,13 @@ if [[ "${1:-}" != --inside ]]; then
   for release in "$version" "$version+next"; do
     bash "$repo/scripts/apt-repository.sh" keyring "$work/keyring" "$release" "$work/gnupg" >/dev/null
   done
-  # Check newly built packages; unchanged content may reuse an older archive.
-  for deb in "$repo"/build/packages/*.deb "$work"/next/*.deb "$work"/keyring/*.deb "$work"/scorer/*.deb; do
+  # Every package built in this run says how much it unpacks. A content package
+  # the directory had already may be older than the field, so of those only the
+  # ones build-content-packages.sh named as built are checked.
+  content_debs=()
+  for name in $built; do content_debs+=("$repo/$content/$name"_1_*.deb); done
+  for deb in "$repo"/build/packages/*.deb "$work"/next/*.deb "$work"/keyring/*.deb "$work"/scorer/*.deb \
+    "${content_debs[@]}"; do
     size=$(dpkg-deb -f "$deb" Installed-Size)
     [[ "$size" =~ ^[1-9][0-9]*$ ]] || { echo "${deb##*/} has no usable Installed-Size" >&2; exit 2; }
   done
