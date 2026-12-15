@@ -20,8 +20,8 @@ import {
 import { CSSProperties, DragEvent, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { dropReadMessage } from "../api/errorMessages";
-import type { FileEntry } from "../api.generated";
-import { createDirectory, listEntries } from "../files/api";
+import { createDirectory } from "../files/api";
+import { usePickerEntries, visibleFolders } from "../files/usePickerEntries";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import type { Category, LibraryKind, MediaLibrary } from "./api";
@@ -203,9 +203,8 @@ export function UploadDialog({
   const root = roots.find((folder) => folder.entryId === rootId) ?? roots[0];
   const [trail, setTrail] = useState<{ id: string; name: string }[]>([]);
   const [browsing, setBrowsing] = useState(false);
-  const [folders, setFolders] = useState<FileEntry[]>();
   const [naming, setNaming] = useState<string>();
-  const [error, setError] = useState("");
+  const [operationError, setError] = useState("");
   const [dropUnreadable, setDropUnreadable] = useState(false);
   const pickerRevision = useRef(0);
   const [over, setOver] = useState(false);
@@ -220,31 +219,9 @@ export function UploadDialog({
 
   // Libraries are polled, so the listing follows the space, not the object.
   const spaceId = library?.spaceId ?? "";
-  // Each folder browsed shows nothing until its own folders arrive.
-  const browsed = browsing && spaceId && parentId ? JSON.stringify([spaceId, parentId]) : "";
-  const [browsedBefore, setBrowsedBefore] = useState(browsed);
-  if (browsedBefore !== browsed) {
-    setBrowsedBefore(browsed);
-    if (browsed) setFolders(undefined);
-  }
-  useEffect(() => {
-    if (!browsing || !spaceId || !parentId) return;
-    const request = new AbortController();
-    listEntries(spaceId, parentId, request.signal).then(
-      (items) => {
-        if (!request.signal.aborted)
-          setFolders(items.filter((item) => item.kind === "directory" && !item.name.startsWith(".")));
-      },
-      (caught) => {
-        if (!request.signal.aborted) {
-          setFolders([]);
-          setError(messageOf(caught));
-        }
-      },
-    );
-    return () => request.abort();
-  }, [browsing, spaceId, parentId]);
-
+  const listing = usePickerEntries(browsing && parentId ? spaceId : "", parentId, visibleFolders);
+  const folders = listing.data;
+  const error = operationError || (listing.error ? messageOf(listing.error) : "");
   const items = uploads.items;
   const ready = items.filter((item) => item.state === "ready");
   const readyBytes = ready.reduce((sum, item) => sum + item.file.size, 0);
@@ -479,7 +456,7 @@ export function UploadDialog({
               {browsing && (
                 <div className={styles.mcPicker}>
                   <div className={`${styles.mcPickerList} ${styles.short}`} role="list" aria-label="子文件夹">
-                    {!folders ? (
+                    {listing.isError ? null : !folders ? (
                       <span className={`${styles.mcSpinner} ${styles.small}`} />
                     ) : (
                       folders.map((entry) => (

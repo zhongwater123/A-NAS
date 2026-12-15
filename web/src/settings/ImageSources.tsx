@@ -12,8 +12,9 @@ import {
 import { DragEvent, ReactNode, useEffect, useRef, useState } from "react";
 
 import type { FileEntry, Space } from "../api.generated";
-import { listEntries, listSpaces } from "../files/api";
+import { listSpaces } from "../files/api";
 import { fileVisualURL } from "../files/preview";
+import { usePickerEntries } from "../files/usePickerEntries";
 import { isPreviewableImage } from "../lib/fileTypes";
 import { spaceLabel } from "../lib/spaces";
 import {
@@ -171,8 +172,7 @@ function FileSource({ onPick }: { onPick: (entry: FileEntry) => void }) {
   const [spaceID, setSpaceID] = useState("");
   // The folders opened below the space root, outermost first.
   const [trail, setTrail] = useState<FileEntry[]>([]);
-  const [entries, setEntries] = useState<FileEntry[]>();
-  const [error, setError] = useState("");
+  const [spacesError, setError] = useState("");
   useEffect(() => {
     void listSpaces()
       .then((items) => {
@@ -185,31 +185,8 @@ function FileSource({ onPick }: { onPick: (entry: FileEntry) => void }) {
       .catch((caught) => setError(messageOf(caught)));
   }, []);
   const folder = trail.at(-1)?.id ?? "";
-  // Each folder shows nothing until its own entries arrive.
-  const browsed = JSON.stringify([spaceID, folder]);
-  const [browsedBefore, setBrowsedBefore] = useState(browsed);
-  if (browsedBefore !== browsed) {
-    setBrowsedBefore(browsed);
-    if (spaceID) {
-      setEntries(undefined);
-      setError("");
-    }
-  }
-  useEffect(() => {
-    if (!spaceID) return;
-    const request = new AbortController();
-    void listEntries(spaceID, folder, request.signal)
-      .then((items) => {
-        if (!request.signal.aborted) setEntries(items);
-      })
-      .catch((caught) => {
-        if (!request.signal.aborted) {
-          setEntries([]);
-          setError(messageOf(caught));
-        }
-      });
-    return () => request.abort();
-  }, [spaceID, folder]);
+  const { data: entries, error: listingError } = usePickerEntries(spaceID, folder);
+  const error = listingError ? messageOf(listingError) : spacesError;
   const folders = (entries ?? []).filter((entry) => entry.kind === "directory" && !entry.name.startsWith("."));
   const images = (entries ?? []).filter((entry) => entry.kind === "file" && isPreviewableImage(entry.name));
   const space = spaces?.find((item) => item.id === spaceID);
