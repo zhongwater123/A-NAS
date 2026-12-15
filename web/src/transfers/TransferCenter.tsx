@@ -445,7 +445,8 @@ function BatchCard({
   const status = groupStatus(group);
   const count = group.items.length;
   const done = group.counts.completed ?? 0;
-  const failed = group.counts.failed ?? 0;
+  const unconfirmed = group.items.filter(uploadCreationUnconfirmed).length;
+  const failed = (group.counts.failed ?? 0) - unconfirmed;
   const conflicts = group.items.filter((item) => item.status === "conflict");
   const moving = (group.counts.running ?? 0) + (group.counts.queued ?? 0) + (group.counts.waiting ?? 0);
   const percent = group.total ? Math.round((group.transferred / group.total) * 100) : done === count ? 100 : 0;
@@ -479,7 +480,13 @@ function BatchCard({
             <strong>上传 {count} 个文件</strong>
             <StatusChip
               status={status}
-              label={status === "canceled" && group.items.some(nasCancellationLabel) ? "NAS 报告取消" : undefined}
+              label={
+                status === "failed" && unconfirmed > 0 && !failed
+                  ? "有创建结果未确认"
+                  : status === "canceled" && group.items.some(nasCancellationLabel)
+                    ? "NAS 报告取消"
+                    : undefined
+              }
             />
           </div>
           {group.label ? (
@@ -517,7 +524,8 @@ function BatchCard({
         <span>
           已完成 {done}
           {failed ? <em className={`${styles.danger} ${notices.danger}`}> · 失败 {failed}</em> : null}
-          {count - done - failed > 0 ? ` · 剩余 ${count - done - failed}` : ""}
+          {unconfirmed > 0 ? ` · 结果未确认 ${unconfirmed}` : ""}
+          {count - done - failed - unconfirmed > 0 ? ` · 剩余 ${count - done - failed - unconfirmed}` : ""}
         </span>
         {group.speed > 0 && (
           <span className={styles.tcSpeed}>{speedText(group.speed, group.total - group.transferred)}</span>
@@ -577,7 +585,12 @@ function ItemRow({
       <div className={styles.tcRowBody}>
         <div className={styles.tcTitleLine}>
           <strong title={item.name}>{item.name}</strong>
-          {item.status !== "running" && <StatusChip status={item.status} label={nasCancellationLabel(item)} />}
+          {item.status !== "running" && (
+            <StatusChip
+              status={item.status}
+              label={uploadCreationUnconfirmed(item) ? "创建结果未确认" : nasCancellationLabel(item)}
+            />
+          )}
         </div>
         {!compact &&
           (item.label ? (
@@ -697,6 +710,13 @@ function RowActions({ item }: { item: TransferItem }) {
       </IconButton>
     ) : null;
   if (local) {
+    if (uploadCreationUnconfirmed(item)) {
+      return (
+        <IconButton label="从列表移除" onClick={() => transferStore.dismiss(local.key)}>
+          <X />
+        </IconButton>
+      );
+    }
     return (
       <>
         {(item.status === "running" || item.status === "queued" || item.status === "waiting") && (
@@ -710,7 +730,7 @@ function RowActions({ item }: { item: TransferItem }) {
           </IconButton>
         )}
         {item.status === "failed" && !local.refused?.lasting && (
-          <IconButton label="重试" onClick={() => transferStore.resume(local.key)}>
+          <IconButton label="重试" onClick={() => transferStore.retry(local.key)}>
             <RotateCcw />
           </IconButton>
         )}
@@ -786,6 +806,10 @@ function HistoryList({
       ))}
     </div>
   );
+}
+
+function uploadCreationUnconfirmed(item: TransferItem): boolean {
+  return item.status === "failed" && item.local?.error?.code === "upload_creation_unconfirmed";
 }
 
 function nasCancellationLabel(item: TransferItem): string | undefined {

@@ -1316,7 +1316,10 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** One of the account's transfers */
+        /**
+         * One of the account's transfers
+         * @description While an upload's terminal receipt is not durable, retry this read later.
+         */
         get: operations["getTransfer"];
         put?: never;
         post?: never;
@@ -1373,7 +1376,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Stop a transfer from any browser: an upload's bytes are discarded, a download's connection is cut */
+        /**
+         * Request cancellation of a transfer from any browser
+         * @description Cancellation discards an upload only if it won before the file started saving; otherwise this returns the upload's durable outcome, or upload_receipt_pending if it is not yet available. A download's connection is cut.
+         */
         post: operations["cancelTransfer"];
         delete?: never;
         options?: never;
@@ -1392,7 +1398,7 @@ export interface paths {
         put?: never;
         /**
          * tus 1.0 creation (ADR 0019): open an upload of one file whose parts follow by PATCH
-         * @description Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once.
+         * @description Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once. If its creation answers 423 upload_receipt_pending, the file may have been saved; do not retry creation automatically.
          */
         post: operations["createUpload"];
         delete?: never;
@@ -1416,7 +1422,7 @@ export interface paths {
         /** tus termination: cancel an upload and discard its bytes */
         delete: operations["terminateUpload"];
         options?: never;
-        /** tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; a lost one answers 404 and starts over. */
+        /** tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; only an unknown upload answers 404. */
         head: operations["getUploadOffset"];
         /** tus append: write a part at Upload-Offset. The last part saves the file in its folder. */
         patch: operations["appendUpload"];
@@ -12947,6 +12953,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["ProductError"];
+            423: components["responses"]["ProductError"];
         };
     };
     removeTransfer: {
@@ -13051,7 +13058,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The canceled transfer; a finished one is returned unchanged */
+            /** @description The durable outcome; a finished transfer is returned unchanged */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -13061,6 +13068,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["ProductError"];
+            423: components["responses"]["ProductError"];
         };
     };
     createUpload: {
@@ -13123,6 +13131,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            423: components["responses"]["ProductError"];
         };
     };
     getUploadOffset: {
@@ -13147,9 +13156,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The upload is unknown, canceled, failed or lost in a restart */
+            /** @description The upload is unknown */
             404: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The offset or durable receipt is temporarily unavailable, or the known upload ended without a completed receipt. An Upload-Receipt-State header identifies a known terminal state that cannot resume. */
+            423: {
+                headers: {
+                    "Upload-Receipt-State"?: "failed" | "canceled";
                     [name: string]: unknown;
                 };
                 content?: never;

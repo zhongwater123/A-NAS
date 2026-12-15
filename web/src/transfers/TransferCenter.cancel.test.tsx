@@ -12,6 +12,8 @@ const tus = vi.hoisted(() => {
         onUploadUrlAvailable: () => void;
         onProgress: (sent: number, total: number) => void;
         onSuccess: () => void;
+        onError: (error: Error) => void;
+        onShouldRetry: (error: Error) => boolean;
       },
     ) {
       uploads.push(this);
@@ -82,13 +84,13 @@ function gate() {
   return { wait, open };
 }
 
-function setup() {
+function setup(first: Transfer | null = interrupted()) {
   const entries: FileEntry[] = [folderEntry];
-  let listed: Transfer = interrupted();
+  let listed = first;
   const reads: string[] = [];
   const reports = vi.fn();
   const unsubscribe = transferStore.onUploaded(reports);
-  const transfers = transfersHandlers(() => [listed]);
+  const transfers = transfersHandlers(() => (listed ? [listed] : []));
   server.use(
     ...filesHandlers({ spaces: [sharedSpace], entries, onList: (_, parentId) => reads.push(parentId) }),
     ...transfers.handlers,
@@ -105,7 +107,7 @@ function setup() {
   };
 }
 
-async function openAndUpload() {
+async function openAndUpload(acknowledged = true) {
   // Attach only one signed-in account; no real files or external network.
   transferStore.attach("user:alice");
   const noop = () => undefined;
@@ -127,12 +129,14 @@ async function openAndUpload() {
   const files = await screen.findByRole("region", { name: "文件浏览器" });
   const input = files.querySelector<HTMLInputElement>('input[type="file"]');
   expect(input).toBeTruthy();
-  await user.upload(input!, new File(["12345678"], originalName));
+  await user.upload(input!, new File(acknowledged ? ["12345678"] : [], originalName));
   expect(tus.uploads).toHaveLength(1);
-  act(() => {
-    tus.uploads[0].created(uploadID);
-    tus.uploads[0].options.onProgress(4, 8);
-  });
+  if (acknowledged) {
+    act(() => {
+      tus.uploads[0].created(uploadID);
+      tus.uploads[0].options.onProgress(4, 8);
+    });
+  }
   const row = () => screen.getByRole("article", { name: `上传 ${originalName}` });
   return {
     files,
@@ -148,6 +152,33 @@ beforeEach(() => {
   localStorage.clear();
 });
 afterEach(() => transferStore.reset());
+
+it("shows an unconfirmed zero-byte creation and only offers to remove its local row", async () => {
+  const fixture = setup(null);
+  try {
+    const ui = await openAndUpload(false);
+    const error = Object.assign(new Error("creation receipt unavailable"), {
+      originalRequest: { getMethod: () => "POST" },
+      originalResponse: {
+        getStatus: () => 423,
+        getBody: () => JSON.stringify({ error: { code: "upload_receipt_pending" } }),
+      },
+    });
+    const { options } = tus.uploads[0];
+    expect(options.onShouldRetry(error)).toBe(false);
+    act(() => options.onError(error));
+    const row = within(ui.row());
+    expect(row.getByText("创建结果未确认")).toBeInTheDocument();
+    expect(row.getByText(/文件可能已经保存，请检查目标文件夹/)).toBeInTheDocument();
+    expect(row.queryByRole("button", { name: /取消|^重试$/ })).toBeNull();
+    await ui.user.click(row.getByRole("button", { name: "从列表移除" }));
+    expect(screen.queryByRole("article", { name: `上传 ${originalName}` })).toBeNull();
+    expect(fixture.sent).toEqual([]);
+    expect(fixture.reports).not.toHaveBeenCalled();
+  } finally {
+    fixture.unsubscribe();
+  }
+});
 
 describe("canceling a file manager upload", () => {
   it("keeps a completed NAS receipt, actual name and exactly one target refresh even after an older poll arrives", async () => {

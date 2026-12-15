@@ -202,8 +202,18 @@ export function classifyUploadError(error: Error): ClassifiedFailure {
           : failure("server", "upload_offset");
     case 410:
       return failure("canceled", "canceled");
-    case 423:
+    case 423: {
+      // tusd finalizes a zero-byte upload on POST. A pending response
+      // may already have saved it, but tus-js-client has no upload URL on
+      // a non-2xx creation response. Retrying here would create it again.
+      if (detailed.originalRequest.getMethod() === "POST" && code === "upload_receipt_pending") {
+        return classified("invalid", status, "upload_creation_unconfirmed", message);
+      }
+      const terminal = response.getHeader?.("Upload-Receipt-State");
+      if (terminal === "failed") return classified("invalid", status, "upload_receipt_failed", message);
+      if (terminal === "canceled") return classified("canceled", status, "canceled", message);
       return code === "volume_unavailable" ? failure("volume", code) : failure("busy", "upload_locked");
+    }
     case 429:
       return failure("busy", "too_many_uploads");
     // Refused before any byte: this file alone does not fit.
@@ -391,7 +401,7 @@ export class TransferStore {
   resume(key: string) {
     const upload = this.find(key);
     if (!upload || !["paused", "failed", "waiting"].includes(upload.phase)) return;
-    if (upload.refused?.lasting) return;
+    if (upload.refused?.lasting || upload.error?.code === "upload_creation_unconfirmed") return;
     const redo = upload.phase === "failed" ? this.redos.get(key) : undefined;
     if (redo) {
       this.redos.delete(key);
@@ -424,11 +434,14 @@ export class TransferStore {
     });
   }
 
-  // An explicit retry of a canceled upload starts over. The cancellation
-  // receipt alone does not prove the destination has no saved file.
+  // A known terminal upload cannot resume. Starting it over requires an
+  // explicit retry; the receipt alone does not say the destination is empty.
   retry(key: string) {
     const upload = this.find(key);
-    if (upload?.phase === "canceled") {
+    if (
+      upload?.phase === "canceled" ||
+      (upload?.phase === "failed" && upload.error?.code === "upload_receipt_failed")
+    ) {
       this.update(key, {
         phase: "queued",
         transferId: undefined,
@@ -443,7 +456,7 @@ export class TransferStore {
   cancel(key: string) {
     const upload = this.find(key);
     if (!upload || !unfinishedPhases.concat("failed").includes(upload.phase)) return;
-    if (upload.phase === "canceling") return;
+    if (upload.phase === "canceling" || upload.error?.code === "upload_creation_unconfirmed") return;
     this.redos.delete(key);
     this.stop(key);
     const waitForNAS = Boolean(upload.transferId && !upload.target.destination);
