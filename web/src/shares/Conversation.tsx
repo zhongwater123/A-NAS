@@ -19,6 +19,13 @@ interface Read {
   recipientId: string;
   through: number;
 }
+interface ReplyDraft {
+  text: string;
+  error: string;
+  pendingKey?: string;
+  uncertain?: { key: string; text: string };
+}
+const emptyDraft: ReplyDraft = { text: "", error: "" };
 
 // useThread keeps one private conversation of a share current. It runs while
 // the conversation is collapsed too, so the header can show the newest line.
@@ -88,26 +95,42 @@ export function Conversation({
 }) {
   const context = useShares();
   const people = usePeople();
-  const [text, setText] = useState("");
-  const [sendError, setSendError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const queries = useQueryClient();
+  // ShareDetail stays mounted when its chat is collapsed and is keyed by the
+  // selected share. Drafts live only in that open share, never in query data.
+  const [drafts, setDrafts] = useState(() => new Map<string, ReplyDraft>());
+  const draft = drafts.get(recipientId) ?? emptyDraft;
+  const { text, error: sendError } = draft;
+  const busy = draft.pendingKey !== undefined;
+  const sending = useRef(new Set<string>());
+  const updateDraft = (update: (current: ReplyDraft) => ReplyDraft) => {
+    setDrafts((current) => {
+      const before = current.get(recipientId) ?? emptyDraft;
+      const next = update(before);
+      if (next === before) return current;
+      const updated = new Map(current);
+      if (next === emptyDraft) updated.delete(recipientId);
+      else updated.set(recipientId, next);
+      return updated;
+    });
+  };
+  const setText = (value: string) =>
+    updateDraft((current) => (current.pendingKey || current.text === value ? current : { ...current, text: value }));
   const [documentVisible, setDocumentVisible] = useState(document.visibilityState !== "hidden");
   const log = useRef<HTMLDivElement>(null);
-  const [atBottom, setAtBottom] = useState(true);
+  const [scroll, setScroll] = useState({ recipientId, atBottom: true });
+  if (scroll.recipientId !== recipientId) setScroll({ recipientId, atBottom: true });
+  const { atBottom } = scroll;
+  const setAtBottom = (value: boolean) =>
+    setScroll((current) =>
+      current.recipientId === recipientId && current.atBottom !== value ? { recipientId, atBottom: value } : current,
+    );
   const through = useRef(0);
-  const attempt = useRef<{ text: string; key: string } | undefined>(undefined);
   const { messages } = thread;
   const sender = share.sender.id === context.userId;
+  const contact = share.recipients.find((item) => item.userId === recipientId);
   const active = context.active && documentVisible && visible;
   const open = isActive(share);
-  // Each conversation has its own draft and read position.
-  const [recipientBefore, setRecipientBefore] = useState(recipientId);
-  if (recipientBefore !== recipientId) {
-    setRecipientBefore(recipientId);
-    setText("");
-    setSendError("");
-    setAtBottom(true);
-  }
   const { thread: setThread, refresh } = context;
   // The read position the conversation shows now; an acknowledgement that a
   // newer one replaced, or whose conversation closed, stops retrying.
@@ -134,7 +157,6 @@ export function Conversation({
   const readError = readFailure ? errorText(readFailure) : "";
   useEffect(() => {
     through.current = 0;
-    attempt.current = undefined;
     forgetRead();
   }, [recipientId, forgetRead]);
   useEffect(() => {
@@ -160,24 +182,48 @@ export function Conversation({
     };
   }, [active, atBottom, messages, share.id, recipientId, acknowledge]);
   const send = async () => {
-    if (busy || !text.trim() || !open) return;
-    setBusy(true);
-    setSendError("");
+    if (busy || sending.current.has(recipientId) || !text.trim() || !open || !contact) return;
+    // Editing the draft is not a send. Compare the actual submitted text.
+    const retry = draft.uncertain?.text === text ? draft.uncertain : undefined;
+    let key: string;
     try {
-      if (attempt.current?.text !== text) attempt.current = { text, key: requestKey() };
-      await sendMessage(share.id, { recipientId, requestId: attempt.current.key, text });
-      setAtBottom(true);
-      setText("");
-      attempt.current = undefined;
-      thread.reload();
-      context.refresh();
+      key = retry?.key ?? requestKey();
     } catch (error) {
-      setSendError(errorText(error));
+      updateDraft((current) => ({ ...current, error: errorText(error) }));
+      return;
+    }
+    sending.current.add(recipientId);
+    updateDraft((current) => ({ ...current, pendingKey: key, error: "" }));
+    try {
+      await sendMessage(share.id, { recipientId, requestId: key, text });
+      setAtBottom(true);
+      updateDraft((current) => (current.pendingKey === key ? emptyDraft : current));
+      // The currently rendered thread can have changed during the send.
+      void queries.invalidateQueries({ queryKey: threadKey(share.id, recipientId), exact: true });
+      refresh();
+    } catch (error) {
+      const rejected =
+        error instanceof APIError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408 &&
+        error.code !== "request_failed" &&
+        error.code !== "malformed_response";
+      updateDraft((current) =>
+        current.pendingKey === key
+          ? {
+              ...current,
+              pendingKey: undefined,
+              error: errorText(error),
+              // A refusal does not settle a previous uncertain send.
+              uncertain: rejected ? current.uncertain : { key, text },
+            }
+          : current,
+      );
     } finally {
-      setBusy(false);
+      sending.current.delete(recipientId);
     }
   };
-  const contact = share.recipients.find((item) => item.userId === recipientId);
   const otherId = sender ? recipientId : share.sender.id;
   const otherName = sender ? nameOf(people, recipientId) : nameOf(people, share.sender.id, share.sender.username);
   const otherRead = sender ? contact?.readThrough : contact?.senderReadThrough;
