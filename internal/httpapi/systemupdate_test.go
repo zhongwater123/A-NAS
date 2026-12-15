@@ -18,14 +18,23 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/systemupdateapi"
 )
 
+type sizeNoticeUpdater struct{ systemupdate.Updater }
+
+func (u sizeNoticeUpdater) SystemUpdate(ctx context.Context) (systemupdate.Status, error) {
+	status, err := u.Updater.SystemUpdate(ctx)
+	status.SpaceEstimateIncomplete = status.Candidate != ""
+	return status, err
+}
+
 type systemUpdateStatus struct {
-	Phase     string   `json:"phase"`
-	Running   bool     `json:"running"`
-	Current   string   `json:"current"`
-	Previous  string   `json:"previous"`
-	Candidate string   `json:"candidate"`
-	Waiting   []string `json:"waiting"`
-	Records   []struct {
+	Phase                   string   `json:"phase"`
+	Running                 bool     `json:"running"`
+	Current                 string   `json:"current"`
+	Previous                string   `json:"previous"`
+	Candidate               string   `json:"candidate"`
+	SpaceEstimateIncomplete bool     `json:"spaceEstimateIncomplete"`
+	Waiting                 []string `json:"waiting"`
+	Records                 []struct {
 		Kind string `json:"kind"`
 		By   string `json:"by"`
 	} `json:"records"`
@@ -47,7 +56,7 @@ func TestSystemUpdateFollowsTheContractForAdministratorsAlone(t *testing.T) {
 	work := func(context.Context) []string { return waiting }
 	handler := checkedProduct(t, httpapi.ProductDependencies{
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: accountService,
-		SystemUpdate: systemupdateapi.New(updater, work, accountService, logger), Logger: logger,
+		SystemUpdate: systemupdateapi.New(sizeNoticeUpdater{updater}, work, accountService, logger), Logger: logger,
 	})
 	f := &activityFixture{t: t, handler: handler, accounts: accountService, client: &contractClient{t: t, handler: handler}}
 	asAdmin := f.signIn("/api/v1/setup/admin", "owner", "correct horse battery staple", "172.18.45.10", http.StatusCreated)
@@ -79,7 +88,7 @@ func TestSystemUpdateFollowsTheContractForAdministratorsAlone(t *testing.T) {
 	asAlice.do(http.MethodPost, "/api/v1/system/update/actions", `{"action":"install"}`, nil, http.StatusForbidden)
 	asAlice.do(http.MethodPut, "/api/v1/system/update/settings", `{"autoDownload":true,"autoInstall":true,"windowStart":"03:00","windowEnd":"05:00"}`, nil, http.StatusForbidden)
 
-	if got := status(); got.Phase != "ready" || got.Candidate != "1.0.2" || got.Running {
+	if got := status(); got.Phase != "ready" || got.Candidate != "1.0.2" || got.Running || !got.SpaceEstimateIncomplete {
 		t.Fatalf("status = %+v, want 1.0.2 ready", got)
 	}
 	// An install waits while the services must not restart.
@@ -92,7 +101,7 @@ func TestSystemUpdateFollowsTheContractForAdministratorsAlone(t *testing.T) {
 	asAdmin.do(http.MethodPost, "/api/v1/system/update/actions", `{"action":"install"}`, nil, http.StatusAccepted)
 	asAdmin.do(http.MethodPost, "/api/v1/system/update/actions", `{"action":"check"}`, nil, http.StatusConflict)
 	got := settled()
-	if got.Phase != "up-to-date" || got.Current != "1.0.2" || got.Previous != "1.0.1" || got.Records[0].Kind != "updated" || got.Records[0].By != "owner" {
+	if got.Phase != "up-to-date" || got.Current != "1.0.2" || got.Previous != "1.0.1" || got.SpaceEstimateIncomplete || got.Records[0].Kind != "updated" || got.Records[0].By != "owner" {
 		t.Fatalf("after the install = %+v", got)
 	}
 	asAdmin.do(http.MethodPost, "/api/v1/system/update/actions", `{"action":"install"}`, nil, http.StatusConflict)

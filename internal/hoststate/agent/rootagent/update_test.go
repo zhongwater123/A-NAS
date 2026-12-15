@@ -3,10 +3,14 @@ package rootagent_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/hoststate/agent"
 	"github.com/zhongwater123/A-NAS/internal/hoststate/agent/rootagent"
+	"github.com/zhongwater123/A-NAS/internal/hoststate/agent/wire"
 	"github.com/zhongwater123/A-NAS/internal/systemupdate"
 )
 
@@ -37,12 +41,12 @@ func (f *fakeUpdater) SetSystemUpdateSettings(_ context.Context, settings system
 
 func TestClientDrivesTheSystemUpdateOverUnixSocket(t *testing.T) {
 	updater := &fakeUpdater{status: systemupdate.Status{State: systemupdate.State{
-		Phase: systemupdate.PhaseReady, Current: "1.0.1", Candidate: "1.0.2", Settings: systemupdate.DefaultSettings()}}}
+		Phase: systemupdate.PhaseReady, Current: "1.0.1", Candidate: "1.0.2", SpaceEstimateIncomplete: true, Settings: systemupdate.DefaultSettings()}}}
 	client := agent.NewClient(serve(t, rootagent.NewOperationsHandler(rootagent.Services{SystemUpdate: updater}, discardLogger())))
 	ctx := context.Background()
 
 	status, err := client.SystemUpdate(ctx)
-	if err != nil || status.Phase != systemupdate.PhaseReady || status.Candidate != "1.0.2" || status.Running {
+	if err != nil || status.Phase != systemupdate.PhaseReady || status.Candidate != "1.0.2" || status.Running || !status.SpaceEstimateIncomplete {
 		t.Fatalf("SystemUpdate() = %+v, %v", status, err)
 	}
 	status, err = client.RequestSystemUpdate(ctx, systemupdate.Request{Kind: systemupdate.RequestInstall, By: "owner"})
@@ -66,5 +70,33 @@ func TestClientDrivesTheSystemUpdateOverUnixSocket(t *testing.T) {
 	}
 	if _, err := client.SetSystemUpdateSettings(ctx, systemupdate.Settings{WindowStart: "25:00", WindowEnd: "04:00"}); err == nil {
 		t.Fatal("an install window that is not a time of day was accepted")
+	}
+}
+
+// Older Product Services strictly decode the original response, so they
+// must not see an unknown field when upgrading or going back.
+func TestSystemUpdateSizeNoticeKeepsTheOldHostResponseShape(t *testing.T) {
+	for _, candidate := range []struct{ method, path, payload string }{
+		{http.MethodGet, wire.SystemUpdatePath, ""},
+		{http.MethodPost, wire.SystemUpdatePath, `{"kind":"check","by":"owner"}`},
+		{http.MethodPut, wire.SystemUpdateSettingsPath, `{"autoDownload":true,"autoInstall":false,"windowStart":"03:00","windowEnd":"05:00"}`},
+	} {
+		t.Run(candidate.method, func(t *testing.T) {
+			for _, optedIn := range []bool{false, true} {
+				updater := &fakeUpdater{status: systemupdate.Status{State: systemupdate.State{
+					Phase: systemupdate.PhaseReady, Current: "1", Candidate: "2", SpaceEstimateIncomplete: true}}}
+				handler := rootagent.NewOperationsHandler(rootagent.Services{SystemUpdate: updater}, discardLogger())
+				target := candidate.path
+				if optedIn {
+					target += "?" + wire.SystemUpdateEstimateQuery + "=1"
+				}
+				res := httptest.NewRecorder()
+				handler.ServeHTTP(res, httptest.NewRequest(candidate.method, target, strings.NewReader(candidate.payload)))
+				if res.Code != http.StatusOK || strings.Contains(res.Body.String(), `"spaceEstimateIncomplete"`) != optedIn ||
+					(optedIn && !strings.Contains(res.Body.String(), `"spaceEstimateIncomplete":true`)) {
+					t.Fatalf("%s (%t) status=%d, body=%s", candidate.method, optedIn, res.Code, res.Body.String())
+				}
+			}
+		})
 	}
 }
