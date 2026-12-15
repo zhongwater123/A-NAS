@@ -66,9 +66,16 @@ arch=${ANAS_TARGET_ARCH:-$(dpkg --print-architecture)}
 case "$arch" in amd64 | arm64) ;; *) echo "unsupported release architecture: $arch" >&2; exit 2 ;; esac
 export ANAS_TARGET_ARCH=$arch
 
+incoming=$(mktemp -d "$repository/.incoming.XXXXXX")
+trap 'rm -rf -- "$incoming"' EXIT
+
 # The packages the gates passed, at this version.
 products=()
 if ! "$radio_only"; then
+  # Keep concurrent product builds from swapping the tested files between
+  # verification and taking a private copy. Do not hold the lock for signing.
+  exec 9<"$build/packages"
+  flock -s 9
   for package in a-nas a-nas-host a-nas-console a-nas-assistant-trial a-nas-docker-policy a-nas-hotspot-radio; do
     package_arch=all
     case "$package" in a-nas | a-nas-hotspot-radio) package_arch=$arch ;; esac
@@ -85,6 +92,9 @@ if ! "$radio_only"; then
   . "$repo/scripts/lib/system-test-receipt.sh"
   verify_system_test_receipt "$build/packages" "$build/.system-tested" "${products[@]}" ||
     { echo "the system test has not passed with these packages: make system-test (build/.system-tested)" >&2; exit 2; }
+  cp --reflink=auto -- "${products[@]}" "$incoming/"
+  exec 9<&-
+  products=("$incoming"/*.deb)
 fi
 
 # The key that signs, and the public key the keyring carries.
@@ -117,8 +127,6 @@ publish() {
 
 # The content packages the repository lacks, built next to it and removed
 # once published.
-incoming=$(mktemp -d "$repository/.incoming.XXXXXX")
-trap 'rm -rf -- "$incoming"' EXIT
 if "$radio_only"; then
   "$repo/scripts/build-hotspot-radio-package.sh" "$incoming" "$version"
   debs=("$incoming/a-nas-hotspot-radio_${version}_$arch.deb")
@@ -126,11 +134,12 @@ else
   ANAS_CONTENT_REPOSITORY=$repository "$repo/scripts/build-content-packages.sh" "$incoming" "$content"
   # Every content package this release depends on goes into its distributions.
   debs=("${products[@]}")
-  for name in $(content_packages "$repo"); do
+  required=$(content_packages "$repo")
+  while IFS= read -r name; do
     deb=$(find "$incoming" "$repository/pool" -name "${name}_1_*.deb" -print -quit 2>/dev/null)
     [[ -n "$deb" ]] || { echo "missing $name: its content in $content (scripts/build-content-packages.sh)" >&2; exit 2; }
     debs+=("$deb")
-  done
+  done <<<"$required"
   upstream=$("$repo/scripts/fetch-upstream-packages.sh" "$content/upstream")
   mapfile -t upstream <<<"$upstream"
   debs+=("${upstream[@]}")
