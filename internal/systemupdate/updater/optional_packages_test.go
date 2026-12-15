@@ -16,11 +16,11 @@ func TestUpdatePlanKeepsOptInPackagesAndRequiresAdvertisedRadio(t *testing.T) {
 		name           string
 		radio, console bool
 		metadata       answer
-		madison        string
+		madison        answer
 		want           []string
 	}{
 		{
-			name: "neither optional package was installed", metadata: answer{output: suggested}, madison: listed,
+			name: "neither optional package was installed", metadata: answer{output: suggested}, madison: answer{output: listed},
 			want: []string{"a-nas=2", "a-nas-host=2"},
 		},
 		{
@@ -41,8 +41,14 @@ func TestUpdatePlanKeepsOptInPackagesAndRequiresAdvertisedRadio(t *testing.T) {
 			want: []string{"a-nas=2", "a-nas-host=2", "a-nas-hotspot-radio=2"},
 		},
 		{
-			name: "matching radio in the source covers metadata without Suggests", radio: true, metadata: answer{output: product}, madison: listed,
-			want: []string{"a-nas=2", "a-nas-host=2", "a-nas-hotspot-radio=2"},
+			name: "matching radio in the source covers metadata without Suggests", radio: true, metadata: answer{output: product},
+			madison: answer{output: listed},
+			want:    []string{"a-nas=2", "a-nas-host=2", "a-nas-hotspot-radio=2"},
+		},
+		{
+			name: "a source that cannot be searched does not drop installed radio", radio: true, metadata: answer{output: product},
+			madison: answer{err: errors.New("cannot read the package lists")},
+			want:    []string{"a-nas=2", "a-nas-host=2", "a-nas-hotspot-radio=2"},
 		},
 		{
 			name: "legacy release leaves installed radio alone", radio: true, metadata: answer{output: product},
@@ -64,7 +70,7 @@ func TestUpdatePlanKeepsOptInPackagesAndRequiresAdvertisedRadio(t *testing.T) {
 				Commands: host,
 				answers: map[string]answer{
 					"apt-cache show a-nas=2":            tc.metadata,
-					"apt-cache madison " + hotspotRadio: {output: tc.madison},
+					"apt-cache madison " + hotspotRadio: tc.madison,
 				},
 			}
 			run(t, s, RequestCheck)

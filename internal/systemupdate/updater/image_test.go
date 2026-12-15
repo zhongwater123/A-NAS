@@ -77,6 +77,10 @@ func (h *fakeImage) Run(_ context.Context, name string, args ...string) ([]byte,
 	return nil, nil
 }
 
+func (h *fakeImage) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return h.Run(ctx, name, args...)
+}
+
 func (h *fakeImage) ran(prefix string) bool {
 	return slices.ContainsFunc(h.calls, func(call string) bool { return strings.HasPrefix(call, prefix) })
 }
@@ -138,6 +142,7 @@ func newImageService(t *testing.T) (*ImageService, *fakeImage) {
 		BootID:         func() string { return host.bootID },
 		HTTP:           http.DefaultClient,
 		BootWait:       time.Millisecond,
+		FreeBytes:      func(string) (int64, error) { return 1 << 40, nil },
 	}
 	host.service = s
 	for _, dir := range []string{s.Sysext, s.Extensions, s.Products, filepath.Join(s.ESP, "EFI", "Linux")} {

@@ -1361,6 +1361,7 @@ func (s *ImageService) revert(ctx context.Context, state *State, by string) erro
 		return nil
 	}
 	if !s.previousThere(img) {
+		s.revertRefused(state, by, "cannot start the revert: "+state.Previous+" is no longer on this device")
 		state.Previous, img.PreviousProduct, img.PreviousBase, img.PreviousContent = "", "", "", nil
 		return nil
 	}

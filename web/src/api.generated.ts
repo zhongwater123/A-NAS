@@ -7178,11 +7178,13 @@ export interface components {
             checkedAt?: string;
             /** Format: date-time */
             installedAt?: string;
-            /** @description The version an operation in progress installs, or that waits for a restart. */
+            /** @description The target of the requested operation or the version awaiting restart. During automatic rollback this identifies the failed version, not the version being restored. */
             target?: string;
             /** Format: date-time */
             startedAt?: string;
             problem?: components["schemas"]["SystemUpdateProblem"];
+            /** @description At least one package in the apt candidate's plan does not report its installed size. This notice does not by itself prevent download or installation. */
+            spaceEstimateIncomplete?: boolean;
             /** @description The last ten outcomes, newest first. */
             records: components["schemas"]["SystemUpdateRecord"][];
             settings: components["schemas"]["SystemUpdateSettings"];

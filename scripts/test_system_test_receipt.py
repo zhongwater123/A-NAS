@@ -69,7 +69,9 @@ elif tool == "packages":
                           ("a-nas-docker-policy", "all"), ("a-nas-hotspot-radio", "amd64")):
         put(Path(out) / f"{package}_{version}_{arch}.deb")
 elif tool == "dpkg-deb":
-    if args[0] == "--field":
+    if args[0] == "-f" and args[2:] == ["Installed-Size"]:
+        print("" if scenario == "missing-size" and Path(args[1]) == work / "packages" / "a-nas_1.0_amd64.deb" else "1")
+    elif args[0] == "--field":
         print(version)
     elif args[0] == "-x":
         model = Path(args[2]) / "opt/a-nas/models" / ("0" * 64)
@@ -173,6 +175,11 @@ class SystemTestReceiptTests(unittest.TestCase):
                 ["/bin/bash", str(scripts / SCRIPT.name)], capture_output=True, text=True, check=False, timeout=15,
                 env={"PATH": f"{tools}:/usr/bin:/bin", "FIXTURE_REPO": str(repo), "FIXTURE_SCENARIO": scenario},
             )
+            if scenario == "missing-size":
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"{PRODUCT} has no usable Installed-Size", result.stderr)
+                self.assertFalse((build / "ingested.json").exists())
+                return
             self.assertTrue((build / "ingested.json").exists(), result.stderr)
             self.assertIn(f'"{PRODUCT}": "tested"', (build / "ingested.json").read_text(), result.stderr)
             self.assertFalse((build / "system-test").exists())
@@ -245,6 +252,9 @@ class SystemTestReceiptTests(unittest.TestCase):
         for scenario in ("overlap", "overlap-rebuilt"):
             with self.subTest(scenario=scenario):
                 self.run_case(scenario)
+
+    def test_rejects_a_new_package_without_installed_size_before_publish(self):
+        self.run_case("missing-size")
 
     def test_stable_package_bytes_are_recorded(self):
         for scenario in ("unchanged", "same-bytes", "temporary-rebuild"):

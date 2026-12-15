@@ -137,6 +137,27 @@ describe("Settings → 系统更新", () => {
     expect(screen.getByRole("dialog", { name: "安装 A-NAS 2.0.0？" })).toBeVisible();
   });
 
+  it("shows the incomplete apt size warning without disabling install", async () => {
+    const sent = serve({
+      status: systemUpdateStatus({
+        phase: "ready",
+        candidate: nextVersion,
+        downloadBytes: 0,
+        spaceEstimateIncomplete: true,
+      }),
+    });
+    const user = userEvent.setup();
+    renderPage();
+    expect(await screen.findByText(/软件包未提供安装大小/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "安装" }));
+    const dialog = screen.getByRole("dialog", { name: `安装 A-NAS ${next}？` });
+    await user.click(within(dialog).getByRole("button", { name: "安装" }));
+    expect(await screen.findByRole("heading", { name: "已是最新版本" })).toBeTruthy();
+    expect(sent.actions).toEqual(["install"]);
+    expect(screen.queryByText(/软件包未提供安装大小/)).toBeNull();
+  });
+
   it("goes back to the version before once the administrator confirms", async () => {
     const sent = serve({ status: systemUpdateStatus({ current: nextVersion, previous: currentVersion }) });
     const user = userEvent.setup();
@@ -216,6 +237,15 @@ describe("Settings → 系统更新", () => {
             kind: "check-failed",
             by: "automatic",
             problem: { code: "unreachable" },
+          },
+          // A later manual revert can fail without changing the installed version.
+          {
+            at: new Date().toISOString(),
+            kind: "failed",
+            version: "1.0.1~rc.6+dev20261111.78+g0123456789ab",
+            from: currentVersion,
+            by: "owner",
+            problem: { code: "install", detail: "apt could not acquire its lock" },
           },
           {
             at: new Date().toISOString(),
