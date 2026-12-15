@@ -5,7 +5,9 @@ package montagecompute_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -14,9 +16,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/montage"
 	"github.com/zhongwater123/A-NAS/internal/montagecompute"
 )
 
@@ -121,6 +126,42 @@ func TestPythonWorkerSpeaksTheProtocol(t *testing.T) {
 		Blocked: []float64{0, 0, 0}, Points: []*float64{nil, nil, nil}})
 	if err != nil || quality.Blur == nil || math.Abs(*quality.Blur-3) > 1e-9 || len(quality.Reasons) != 0 {
 		t.Fatalf("Quality() = %+v, %v", quality, err)
+	}
+
+	// A catalog in Chinese whose brief is over a frame with every character
+	// escaped, as the Worker writes its answers, and within one as UTF-8: it
+	// comes back whole. The request outgrows a frame too, in its own array.
+	process := strings.Repeat("沿着海边的栈道往前走，", 60)
+	described, err := json.Marshal(map[string]any{"scene": "海边", "summary": "散步", "process": []string{process},
+		"beats": []map[string]any{{"frames": []int{1, 1}, "shot_size": "全景", "what": "海"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := make([]montage.Card, 400)
+	for i := range catalog {
+		catalog[i] = montage.Card{ID: fmt.Sprintf("v-%03d", i+1), Video: "photo:a", Start: float64(10 * i), End: float64(10*i + 10),
+			Times: []float64{float64(10*i + 1)}, Frames: []string{"1"}, Answer: described}
+	}
+	brief, err := client.PlanBrief(ctx, montage.PlanBriefRequest{Step: "pick", Cards: catalog, Chronological: true,
+		Music: json.RawMessage(`{"song": "/songs/a/海.mp3", "seconds": 8, "parts": [
+			{"start": 0, "end": 8, "level": "副歌", "slots": [[0, 2], [2, 4], [4, 6], [6, 8]]}]}`)})
+	if err != nil {
+		t.Fatalf("PlanBrief() = %v", err)
+	}
+	var data struct {
+		Catalog []string `json:"catalog"`
+	}
+	if err := json.Unmarshal(brief.Data, &data); err != nil || len(data.Catalog) != len(catalog) {
+		t.Fatalf("the brief lists %d cards of %d, %v", len(data.Catalog), len(catalog), err)
+	}
+	for i, line := range data.Catalog {
+		if !strings.HasPrefix(line, catalog[i].ID+" ") || !strings.HasSuffix(line, process) {
+			t.Fatalf("card %d reads %q", i+1, line)
+		}
+	}
+	const frame = 1 << 20
+	if escaped := len(strconv.QuoteToASCII(string(brief.Data))); escaped <= frame || len(brief.Data) >= frame {
+		t.Fatalf("the brief is %d bytes, %d escaped: it does not need UTF-8 to fit a frame", len(brief.Data), escaped)
 	}
 
 	// A refused request, then the Worker killed: the next connection starts

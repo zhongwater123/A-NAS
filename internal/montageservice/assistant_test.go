@@ -4,6 +4,7 @@ package montageservice
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,6 +34,23 @@ func (a uidAccounts) ResolveAccountUID(_ context.Context, uid int) (accountid.Se
 		return user, nil
 	}
 	return accountid.SessionUser{}, accountid.ErrUserNotFound
+}
+
+// plannersNoPlanWanted is the error code at which the planner
+// (ai/assistant/montage-planner.py) goes on to the next member, read from the
+// planner itself: under another code a member with nothing to plan would hold
+// up those after them, and neither side's own tests would tell.
+func plannersNoPlanWanted(t *testing.T) string {
+	t.Helper()
+	script, err := os.ReadFile("../../ai/assistant/montage-planner.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := regexp.MustCompile(`(?m)^NO_PLAN_WANTED = "([a-z_]+)"$`).FindSubmatch(script)
+	if found == nil {
+		t.Fatal("montage-planner.py has no NO_PLAN_WANTED")
+	}
+	return string(found[1])
 }
 
 // The assistant socket knows the member by the peer's UID alone, and its
@@ -85,8 +104,17 @@ func TestTheAssistantSocketKnowsTheMemberByUID(t *testing.T) {
 		body, _ := io.ReadAll(response.Body)
 		return response.StatusCode, strings.TrimSpace(string(body))
 	}
-	if status, body := post("/v1/rounds/claim"); status != http.StatusConflict || !strings.Contains(body, "no_plan_wanted") {
+	status, body := post("/v1/rounds/claim")
+	var refused struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &refused); err != nil {
 		t.Fatalf("claim with nothing to plan = %d %s", status, body)
+	}
+	if want := plannersNoPlanWanted(t); status != http.StatusConflict || refused.Error.Code != want {
+		t.Fatalf("claim with nothing to plan = %d %s, the planner tries the next member at %q", status, body, want)
 	}
 	if status, _ := post("/v1/files"); status != http.StatusNotFound {
 		t.Fatalf("an unknown route = %d", status)

@@ -56,6 +56,9 @@ ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 ROUND_ID = re.compile(r"round:[A-Z2-7]{26}")
 JOB_ID = re.compile(r"job:[A-Z2-7]{26}")
 TOKEN = re.compile(r"[0-9a-f]{32}")
+# The error a claim is answered with when none of the member's jobs waits for a plan. The assistant socket's Go test
+# (internal/montageservice/assistant_test.go) reads it here.
+NO_PLAN_WANTED = "no_plan_wanted"
 TEMPLATE = re.compile(r"plan-v[0-9]+")
 STORED = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 LOGIN_LINE = "HERMES_DASHBOARD_SESSION_TOKEN="  # the line that holds the instance's secret
@@ -185,10 +188,19 @@ def secret(account):
 
 def marked():
     """The members with a job waiting for a plan, the longest waiting first."""
+    entries = []
     try:
-        entries = [(e.stat(follow_symlinks=False).st_mtime, e.name) for e in os.scandir(MARKERS)
-                   if ACCOUNT.fullmatch(e.name) and e.is_file(follow_symlinks=False)]
-    except OSError:
+        with os.scandir(MARKERS) as markers:
+            for entry in markers:
+                if not ACCOUNT.fullmatch(entry.name):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue  # The montage center no longer needs this marker.
+                if stat.S_ISREG(info.st_mode):
+                    entries.append((info.st_mtime, entry.name))
+    except FileNotFoundError:
         return []
     return [name for _, name in sorted(entries)]
 
@@ -512,25 +524,29 @@ async def converse(account, key, round_id, text, title):
 
 
 def plan_round(account, key):
-    """Claim a round for the member and see it through. Unreachable when the montage center does not answer."""
+    """Claim a round for the member and see it through. True lets the cycle try the next member: the montage center
+    said that this one has nothing to plan. Any other answer may stand for a round, so the cycle ends with it.
+    Unreachable when the montage center does not answer."""
     status, claim = montage(account, "/v1/rounds/claim")
-    if status == 409:
-        say(f"{account}: no job to plan")
-        return
     if status != 200:
+        error = claim.get("error") if isinstance(claim, dict) else None
+        if status == 409 and isinstance(error, dict) and error.get("code") == NO_PLAN_WANTED:
+            say(f"{account}: no job to plan")
+            return True
         say(f"{account}: the claim answered {status}")
-        return
+        return False
     round_id = claim.get("roundId", "") if isinstance(claim, dict) else ""
     if not isinstance(round_id, str) or not ROUND_ID.fullmatch(round_id):
         say(f"{account}: the claim named no round")
-        return
+        return False
     say(f"{account}: round {round_id} of job {claim.get('jobId')} claimed")
     try:
         text, title = prompt(claim)
     except (OSError, ValueError, KeyError) as broken:
         abandon(account, round_id, "error", f"the claim cannot be planned here: {broken}")
-        return
-    asyncio.run(converse(account, key, round_id, text, title))
+    else:
+        asyncio.run(converse(account, key, round_id, text, title))
+    return False
 
 
 # --- the loop ---
@@ -567,7 +583,7 @@ class Planner:
             except Unreachable:
                 continue
             try:
-                plan_round(account, key)
+                try_next = plan_round(account, key)
             except Unreachable as broken:
                 wait = MONTAGE_WAITS[min(self.waits, len(MONTAGE_WAITS) - 1)]
                 self.waits += 1
@@ -575,7 +591,8 @@ class Planner:
                 say(f"the montage center does not answer ({broken}); claiming again in {wait // 60} minutes")
                 return
             self.waits = 0
-            return
+            if not try_next:
+                return
 
 
 def main():
