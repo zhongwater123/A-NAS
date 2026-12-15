@@ -229,6 +229,8 @@ def respond(request, fds, provider, unavailable_reason, detector, conn=None, fac
             frames = [read_limited(fd, MAX_KEYFRAME_BYTES) for fd in fds]
         except providers.InvalidInput as error:
             return protocol.failure(protocol.CODE_INVALID_INPUT, str(error))
+        except OSError as error:
+            return image_read_failure(error)
         found = watched(Describing(reader.provider, offsets, groups, duration), frames, conn, "description")
         if found is not None and found["ok"]:
             found["template"] = describe.TEMPLATE
@@ -340,7 +342,15 @@ def detected(detector, fd, conn, key):
         data = read_limited(fd, MAX_IMAGE_BYTES)
     except providers.InvalidInput as error:
         return protocol.failure(protocol.CODE_INVALID_INPUT, str(error))
+    except OSError as error:
+        return image_read_failure(error)
     return watched(detector, data, conn, key)
+
+
+def image_read_failure(error):
+    name = type(error).__name__
+    log.warning("could not read an input image descriptor: %s", name)
+    return protocol.failure(protocol.CODE_INTERNAL, name)
 
 
 def watched(detector, data, conn, key):
