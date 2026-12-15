@@ -56,6 +56,9 @@ ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 ROUND_ID = re.compile(r"round:[A-Z2-7]{26}")
 JOB_ID = re.compile(r"job:[A-Z2-7]{26}")
 TOKEN = re.compile(r"[0-9a-f]{32}")
+# The error a claim is answered with when none of the member's jobs waits for a plan. The assistant socket's Go test
+# (internal/montageservice/assistant_test.go) reads it here.
+NO_PLAN_WANTED = "no_plan_wanted"
 TEMPLATE = re.compile(r"plan-v[0-9]+")
 STORED = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 LOGIN_LINE = "HERMES_DASHBOARD_SESSION_TOKEN="  # the line that holds the instance's secret
@@ -527,7 +530,7 @@ def plan_round(account, key):
     status, claim = montage(account, "/v1/rounds/claim")
     if status != 200:
         error = claim.get("error") if isinstance(claim, dict) else None
-        if status == 409 and isinstance(error, dict) and error.get("code") == "no_plan_wanted":
+        if status == 409 and isinstance(error, dict) and error.get("code") == NO_PLAN_WANTED:
             say(f"{account}: no job to plan")
             return True
         say(f"{account}: the claim answered {status}")
