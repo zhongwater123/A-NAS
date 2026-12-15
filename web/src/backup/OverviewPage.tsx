@@ -15,7 +15,7 @@ import { spaceLabel } from "../lib/spaces";
 import { Notice } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import type { Snapshot } from "./api";
-import { type SpaceData, useBackup } from "./BackupCenter";
+import { protectionReadState, type SpaceData, SpaceReadRetry, useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
 import {
   describeSchedule,
@@ -39,11 +39,12 @@ interface SpaceState {
 }
 
 function stateOf(space: Space, data: SpaceData = {}): SpaceState {
-  const schedule = data.schedule;
+  const schedule = data.scheduleError ? undefined : data.schedule;
   let tone: Tone = "idle";
   if (data.offline || (schedule?.enabled && schedule.lastRun?.status === "failed")) tone = "danger";
   else if (schedule?.enabled) tone = "ok";
   else if (data.snapshots?.length) tone = "attention";
+  if (protectionReadState(data) === "unconfirmed" && tone !== "danger") tone = "attention";
   return { space, data, tone };
 }
 
@@ -52,23 +53,29 @@ const kicker: Record<Tone, string> = { ok: "防误删已开启", attention: "部
 export function OverviewPage() {
   const { spaces, data, navigate } = useBackup();
   const states = spaces.map((space) => stateOf(space, data[space.id]));
+  const reads = states.map((state) => protectionReadState(state.data));
+  const loading = reads.includes("reading");
+  const unconfirmed = reads.includes("unconfirmed");
+  const offline = reads.includes("offline");
+  const incomplete = loading || unconfirmed || offline;
   const scheduled = states.filter((state) => state.data.schedule?.enabled);
   const unscheduled = states.filter((state) => state.data.schedule && !state.data.schedule.enabled);
   // Only the spaces this person can set up are worth a button.
   const manageable = unscheduled.filter((state) => state.data.schedule?.canManage);
   const troubled = states.filter((state) => state.tone === "danger");
-  const all = states
-    .flatMap((state) => state.data.snapshots ?? [])
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  // Totals, earliest/latest dates and coverage describe all spaces, not
+  // the subset that happened to answer.
+  const all = incomplete
+    ? []
+    : states.flatMap((state) => state.data.snapshots ?? []).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const latest = all[0];
   const oldest = all.at(-1);
-  const upcoming = scheduled
-    .map((state) => ({ state, at: state.data.schedule?.nextRunAt }))
-    .filter((item): item is { state: SpaceState; at: string } => Boolean(item.at))
-    .sort((a, b) => a.at.localeCompare(b.at))[0];
-  // Until every space has answered, the page says nothing about protection:
-  // a moment of "not protected" would alarm people for no reason.
-  const loading = states.some((state) => !state.data.schedule && !state.data.error);
+  const upcoming = incomplete
+    ? undefined
+    : scheduled
+        .map((state) => ({ state, at: state.data.schedule?.nextRunAt }))
+        .filter((item): item is { state: SpaceState; at: string } => Boolean(item.at))
+        .sort((a, b) => a.at.localeCompare(b.at))[0];
   const plans = new Set(scheduled.map((state) => describeSchedule(state.data.schedule!)));
 
   let tone: Tone;
@@ -78,15 +85,19 @@ export function OverviewPage() {
     tone = "idle";
     headline = "";
     detail = "";
-  } else if (troubled.some((state) => state.data.offline)) {
+  } else if (offline) {
     tone = "danger";
     headline = "数据卷当前不可用";
     detail = "快照暂时无法读取。数据卷恢复后，错过的定时快照会自动补拍一份。";
+  } else if (unconfirmed) {
+    tone = "attention";
+    headline = "无法确认保护状态";
+    detail = "部分空间的快照或定时设置读取失败。可以在对应的空间重试。";
   } else if (troubled.length) {
     tone = "danger";
     headline = "最近一次定时快照没有成功";
     detail = `${troubled.map((state) => spaceLabel(state.space)).join("、")}的定时快照失败：${runErrorText(troubled[0].data.schedule!)}。15 分钟后会自动重试。`;
-  } else if (scheduled.length && !unscheduled.length) {
+  } else if (scheduled.length > 0 && scheduled.length === states.length) {
     tone = "ok";
     headline = "误删、改坏的文件都能找回";
     const who = states.length > 1 ? "每个空间" : spaceLabel(states[0].space);
@@ -104,7 +115,7 @@ export function OverviewPage() {
       ? "目前只有手动快照。开启定时快照后，每天自动留一份，误删的文件也能找回最近的版本。"
       : "快照会定时冻结空间里的全部文件，之后误删、改坏的文件都能从中找回。";
   }
-  const needsSchedule = !loading && manageable.length > 0 && !troubled.length;
+  const needsSchedule = !incomplete && manageable.length > 0 && !troubled.length;
 
   return (
     <div className={styles.bkPage}>
@@ -118,7 +129,9 @@ export function OverviewPage() {
       <section className={`${styles.bkHero} ${styles[tone] ?? ""}`} aria-label="保护状态" aria-busy={loading}>
         <ProtectionRing states={loading ? [] : states} />
         <div className={styles.bkHeroCopy}>
-          <span className={`${styles.bkHeroKicker} ${styles[tone] ?? ""}`}>{loading ? "正在检查…" : kicker[tone]}</span>
+          <span className={`${styles.bkHeroKicker} ${styles[tone] ?? ""}`}>
+            {loading ? "正在检查…" : unconfirmed && !offline ? "未确认" : kicker[tone]}
+          </span>
           {loading ? (
             <div className={styles.bkSkeleton} aria-hidden="true">
               <i className={`${styles.wide} ${workspaceStyles.wide}`} />
@@ -141,7 +154,7 @@ export function OverviewPage() {
                       {spaceLabel(spaces.find((space) => space.id === latest.spaceId) ?? { kind: "private" })}
                     </small>
                   </>
-                ) : loading ? (
+                ) : incomplete ? (
                   "—"
                 ) : (
                   "暂无"
@@ -156,7 +169,7 @@ export function OverviewPage() {
                     {formatUntil(upcoming.at)}
                     <small>{spaceLabel(upcoming.state.space)}</small>
                   </>
-                ) : loading ? (
+                ) : incomplete ? (
                   "—"
                 ) : (
                   "未安排"
@@ -171,7 +184,7 @@ export function OverviewPage() {
                     {formatDay(oldest.createdAt)}
                     <small>共 {formatCount(all.length)} 份快照</small>
                   </>
-                ) : loading ? (
+                ) : incomplete ? (
                   "—"
                 ) : (
                   "暂无"
@@ -211,7 +224,7 @@ export function OverviewPage() {
         </div>
       </section>
 
-      <Coverage protectedNow={all.length > 0} />
+      <Coverage protectedNow={all.length > 0} incomplete={incomplete} />
 
       <div className={styles.bkSpaceGrid}>
         {states.map((state) => (
@@ -225,7 +238,7 @@ export function OverviewPage() {
 // Coverage says plainly what snapshots guard against and what they do not,
 // next to the status rather than at the bottom of the page, so "protected"
 // is never read as "backed up".
-function Coverage({ protectedNow }: { protectedNow: boolean }) {
+function Coverage({ protectedNow, incomplete }: { protectedNow: boolean; incomplete: boolean }) {
   const { navigate } = useBackup();
   return (
     <section className={styles.bkCoverage} aria-label="能防范什么">
@@ -236,7 +249,9 @@ function Coverage({ protectedNow }: { protectedNow: boolean }) {
           <p>
             {protectedNow
               ? "删掉的到“找回文件”恢复；改坏的文档，在文件管理中右键它，选“历史版本”换回。"
-              : "有了快照之后，就能找回误删、改坏的文件。"}
+              : incomplete
+                ? "有快照的空间可以找回误删、改坏的文件。各空间的状态请看下方。"
+                : "有了快照之后，就能找回误删、改坏的文件。"}
           </p>
         </div>
       </div>
@@ -298,7 +313,7 @@ function ProtectionRing({ states }: { states: SpaceState[] }) {
 function SpaceCard({ state }: { state: SpaceState }) {
   const { navigate, canManage, createSnapshot } = useBackup();
   const { space, data, tone } = state;
-  const schedule = data.schedule;
+  const schedule = data.scheduleError ? undefined : data.schedule;
   const snapshots = data.snapshots;
   const latest = snapshots?.[0];
   const oldest = snapshots?.at(-1);
@@ -314,20 +329,23 @@ function SpaceCard({ state }: { state: SpaceState }) {
         <span className={`${styles.bkPill} ${styles[tone] ?? ""}`}>
           {data.offline
             ? "数据卷离线"
-            : !schedule
-              ? "…"
-              : !schedule.enabled
-                ? "未开启定时快照"
-                : schedule.lastRun?.status === "failed"
-                  ? `定时失败 · ${runErrorText(schedule)}`
-                  : `定时 · ${describeSchedule(schedule)}`}
+            : data.scheduleError
+              ? "定时设置未确认"
+              : !schedule
+                ? "正在读取…"
+                : !schedule.enabled
+                  ? "未开启定时快照"
+                  : schedule.lastRun?.status === "failed"
+                    ? `定时失败 · ${runErrorText(schedule)}`
+                    : `定时 · ${describeSchedule(schedule)}`}
         </span>
       </header>
+      {data.scheduleError && <Notice tone="danger">无法读取定时快照设置。{data.scheduleError}</Notice>}
       {data.error ? (
         <Notice tone={data.offline ? "warning" : "danger"}>
-          {data.offline ? "数据卷不可用，暂时无法读取快照。" : data.error}
+          {data.offline ? "数据卷不可用，暂时无法读取快照。" : `无法读取快照。${data.error}`}
         </Notice>
-      ) : (
+      ) : snapshots ? (
         <>
           <dl className={styles.bkSpaceStats}>
             <div>
@@ -343,10 +361,11 @@ function SpaceCard({ state }: { state: SpaceState }) {
               <dd>{schedule?.nextRunAt ? formatUntil(schedule.nextRunAt) : "—"}</dd>
             </div>
           </dl>
-          <ActivityStrip snapshots={snapshots ?? []} />
+          <ActivityStrip snapshots={snapshots} />
         </>
-      )}
+      ) : null}
       <footer>
+        {(data.error || data.scheduleError) && <SpaceReadRetry space={space} />}
         {manage && schedule && !schedule.enabled && !data.offline ? (
           <button
             type="button"

@@ -20,10 +20,10 @@ import {
   Video,
   X,
 } from "lucide-react";
-import { FormEvent, ReactNode, useEffect, useState } from "react";
+import { FormEvent, ReactNode, useState } from "react";
 
 import type { FileEntry, Space } from "../api.generated";
-import { listEntries } from "../files/api";
+import { usePickerEntries, visibleFolders } from "../files/usePickerEntries";
 import { formatBytes } from "../lib/bytes";
 import { artworkURL, createLibrary, type LibraryKind, type MediaLibrary, updateLibrary } from "./api";
 import { Empty, messageOf, PageHeader } from "./Browse";
@@ -311,35 +311,12 @@ export function LibraryDialog({
     library?.folders.map((folder) => ({ id: folder.entryId, name: folder.name, path: folder.path })) ?? [],
   );
   const [trail, setTrail] = useState<{ id: string; name: string }[]>([]);
-  const [entries, setEntries] = useState<FileEntry[]>();
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [operationError, setError] = useState("");
   const parent = trail.at(-1)?.id ?? "";
-  // Each folder browsed shows nothing until its own folders arrive.
-  const browsed = step === 2 && spaceId ? JSON.stringify([spaceId, parent]) : "";
-  const [browsedBefore, setBrowsedBefore] = useState(browsed);
-  if (browsedBefore !== browsed) {
-    setBrowsedBefore(browsed);
-    if (browsed) setEntries(undefined);
-  }
-  useEffect(() => {
-    if (step !== 2 || !spaceId) return;
-    let live = true;
-    listEntries(spaceId, parent).then(
-      (items) => {
-        if (live) setEntries(items.filter((item) => item.kind === "directory" && !item.name.startsWith(".")));
-      },
-      (caught) => {
-        if (live) {
-          setEntries([]);
-          setError(messageOf(caught));
-        }
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [step, spaceId, parent]);
+  const listing = usePickerEntries(step === 2 ? spaceId : "", parent, visibleFolders);
+  const entries = listing.data;
+  const error = operationError || (listing.error ? messageOf(listing.error) : "");
   const space = usable.find((candidate) => candidate.id === spaceId);
   const pathOf = (entry: FileEntry) => [...trail.map((crumb) => crumb.name), entry.name].join("/");
   const isPicked = (id: string) => picked.some((folder) => folder.id === id);
@@ -507,7 +484,7 @@ export function LibraryDialog({
                     }
                   />
                 )}
-                {!entries ? (
+                {listing.isError ? null : !entries ? (
                   <span className={`${styles.mcSpinner} ${styles.small}`} />
                 ) : !entries.length ? (
                   <p className={styles.mcPickerEmpty}>{here ? "里面没有子文件夹" : "这里没有文件夹"}</p>

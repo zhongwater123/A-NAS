@@ -330,6 +330,94 @@ describe("AppCenterPanel", () => {
     expect(posts).toHaveBeenCalledExactlyOnceWith("/api/v1/apps/memos/install", { digest: memosPlan.digest });
   });
 
+  it.each([
+    "truncated",
+    "empty",
+    "wrong action",
+    "wrong app",
+    "invalid start",
+    "non-server start",
+    "unexpected 200",
+    "truncated 200",
+    "unexpected 204",
+  ] as const)("checks install status on an unusable positive receipt (%s)", async (kind) => {
+    const previous = job({ state: "failed", startedAt: "2026-10-12T08:00:00Z", error: "older failure" });
+    const observed = job({ state: "succeeded", startedAt: "2026-10-12T09:00:00Z" });
+    let memos = app("memos", { job: previous });
+    const posts = vi.fn();
+    const reads = vi.fn();
+    server.use(
+      ...appsHandlers(() => {
+        reads(memos.state);
+        return [memos];
+      }),
+      http.post("/api/v1/apps/{appId}/install", async ({ request, response }) => {
+        posts(pathOf(request), await request.json());
+        if (kind === "truncated") {
+          return response.untyped(
+            new HttpResponse('{"appId":', { status: 202, headers: { "Content-Type": "application/json" } }),
+          );
+        }
+        if (kind === "empty") return response.untyped(new HttpResponse(null, { status: 202 }));
+        if (kind === "unexpected 200") return response.untyped(HttpResponse.json(observed, { status: 200 }));
+        if (kind === "truncated 200") {
+          return response.untyped(
+            new HttpResponse('{"appId":', { status: 200, headers: { "Content-Type": "application/json" } }),
+          );
+        }
+        if (kind === "unexpected 204") return response.untyped(new HttpResponse(null, { status: 204 }));
+        const unusable = {
+          "wrong action": { ...observed, action: "uninstall" },
+          "wrong app": { ...observed, appId: "navidrome" },
+          "invalid start": { ...observed, startedAt: "invalid" },
+          "non-server start": { ...observed, startedAt: "1" },
+        }[kind];
+        return response.untyped(HttpResponse.json(unusable, { status: 202 }));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<AppCenterPanel />);
+    await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+    const review = await screen.findByRole("dialog", { name: "安装计划" });
+    await within(review).findByText("app-memos");
+    const beforeInstall = reads.mock.calls.length;
+    await user.click(within(review).getByRole("button", { name: "确认安装" }));
+
+    const unknown = await screen.findByRole("dialog", { name: "安装状态未确认" });
+    expect(within(unknown).queryByRole("button", { name: "确认安装" })).toBeNull();
+    expect(within(unknown).queryByText("older failure")).toBeNull();
+    await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(beforeInstall));
+    expect(reads).toHaveBeenLastCalledWith("available");
+    expect(screen.getByRole("dialog", { name: "安装状态未确认" })).toBe(unknown);
+    memos = { ...memos, state: "installed", job: observed, running: 1, total: 1 };
+    await user.click(within(unknown).getByRole("button", { name: "刷新安装状态" }));
+    const done = await screen.findByRole("dialog", { name: "安装完成" });
+    expect(within(done).getByText("未收到安装回执，以下是应用的当前状态。")).toBeVisible();
+    expect(reads).toHaveBeenLastCalledWith("installed");
+    expect(posts).toHaveBeenCalledExactlyOnceWith("/api/v1/apps/memos/install", { digest: memosPlan.digest });
+  });
+
+  it("accepts a validated 202 job with a server timestamp using nanoseconds and an offset", async () => {
+    const posts = serve(
+      () => catalog(),
+      () =>
+        job({
+          state: "running",
+          startedAt: "2026-10-12T17:00:00.123456789+08:00",
+        }),
+    );
+    const user = userEvent.setup();
+    render(<AppCenterPanel />);
+    await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+    const plan = await screen.findByRole("dialog", { name: "安装计划" });
+    await within(plan).findByText("app-memos");
+    await user.click(within(plan).getByRole("button", { name: "确认安装" }));
+    const progress = await screen.findByRole("dialog", { name: "安装进度" });
+    expect(within(progress).queryByRole("note")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "安装状态未确认" })).toBeNull();
+    expect(posts).toEqual(["/api/v1/apps/memos/install"]);
+  });
+
   it("keeps a lost install receipt unconfirmed through unsupported observations and follows normal polling", async () => {
     const previous = job({ state: "failed", startedAt: "2026-10-12T09:00:00Z" });
     const newer = job({ state: "succeeded", startedAt: "2026-10-12T10:00:00Z" });
@@ -369,6 +457,13 @@ describe("AppCenterPanel", () => {
         ["unchanged job", { job: previous }],
         ["earlier job returned late", { job: { ...previous, startedAt: "2026-10-12T08:00:00Z" } }],
         ["same-second state change", { state: "installed", job: { ...previous, state: "succeeded" } }],
+        [
+          "same second with fraction and offset",
+          {
+            state: "installed",
+            job: { ...previous, state: "succeeded", startedAt: "2026-10-12T17:00:00.123456789+08:00" },
+          },
+        ],
         ["another app's job", { state: "installed", job: { ...newer, appId: navidrome.id } }],
         ["another operation", { job: { ...newer, action: "uninstall", state: "failed" } }],
         ["no job", { state: "installed" }],

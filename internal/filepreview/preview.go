@@ -47,6 +47,9 @@ type Image struct {
 	ETag        string
 }
 
+// Maximum encoded size accepted from a worker or the persistent cache.
+const maxPreviewBytes = 12 << 20
+
 // The previews kept in memory, on top of the disk cache.
 const (
 	memoryMaxEntries = 64
@@ -155,7 +158,7 @@ func (s *Service) Render(ctx context.Context, actor accounts.User, id string, si
 	if err != nil {
 		return Image{}, err
 	}
-	if !validImage(result) {
+	if previewContentType(result.Data) != result.ContentType {
 		return Image{}, ffmpegworker.ErrUnreadable
 	}
 	// A writer can edit an open source while the worker is decoding. Do not
@@ -230,15 +233,22 @@ func RenderHEIF(ctx context.Context, worker ffmpegworker.Worker, source *os.File
 	if err != nil {
 		return nil, err
 	}
-	if !validImage(Image{Data: data, ContentType: "image/png"}) {
+	if previewContentType(data) != "image/png" {
 		return nil, ffmpegworker.ErrUnreadable
 	}
 	return data, nil
 }
 
-func validImage(result Image) bool {
-	config, format, err := image.DecodeConfig(bytes.NewReader(result.Data))
-	return err == nil && "image/"+format == result.ContentType && len(result.Data) <= 12<<20 && config.Width > 0 && config.Height > 0 && int64(config.Width)*int64(config.Height) <= 16_000_000
+// previewContentType returns an empty string for an invalid preview.
+func previewContentType(data []byte) string {
+	if len(data) == 0 || len(data) > maxPreviewBytes {
+		return ""
+	}
+	config, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 16_000_000 {
+		return ""
+	}
+	return "image/" + format
 }
 
 func (s *Service) lookup(key string) (Image, bool) {
@@ -249,13 +259,11 @@ func (s *Service) lookup(key string) (Image, bool) {
 	}
 	s.mu.Unlock()
 	if s.disk != nil {
-		if data := s.disk.get(key); data != nil {
-			_, format, err := image.DecodeConfig(bytes.NewReader(data))
-			result := Image{Data: data, ContentType: "image/" + format, ETag: imageTag(key, data)}
-			if err == nil && validImage(result) {
-				s.remember(key, result)
-				return result, true
-			}
+		data := s.disk.get(key)
+		if contentType := previewContentType(data); contentType != "" {
+			result := Image{Data: data, ContentType: contentType, ETag: imageTag(key, data)}
+			s.remember(key, result)
+			return result, true
 		}
 	}
 	return Image{}, false

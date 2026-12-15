@@ -54,6 +54,7 @@ const VALIDATED = [
   "deleteFeedbackComment",
   "getTerminalStatus",
   "listApps",
+  "installApp",
   "getAppInstallPlan",
   "getContainerSnapshot",
   "listFamilyHints",

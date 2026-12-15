@@ -39,13 +39,19 @@ interface SheetProps {
   onClose: () => void;
 }
 
+// A server job time has a timezone, and may carry RFC3339 fractional seconds.
+function installStartSecond(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return NaN;
+  return Math.floor(Date.parse(value) / 1000);
+}
+
 // The list has a server start time, not a request ID. A same-second or
 // older record cannot establish a newer job; never compare it to this browser's clock.
 function observedInstallStage(app: CatalogApp, previousStart?: string) {
   const job = app.job;
   if (job?.appId !== app.id || job.action !== "install") return;
-  const start = Date.parse(job.startedAt);
-  if (!Number.isFinite(start) || (previousStart !== undefined && !(start > Date.parse(previousStart)))) return;
+  const start = installStartSecond(job.startedAt);
+  if (!Number.isFinite(start) || (previousStart !== undefined && !(start > installStartSecond(previousStart)))) return;
   if (job.state === "running" && app.state === "installing") return "running";
   if (job.state === "succeeded" && app.state === "installed") return "done";
   if (job.state === "failed" && (app.state === "available" || app.state === "failed")) return "failed";
@@ -101,12 +107,25 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
     let received = false;
     try {
       const job = await installApp(app.id, plan.digest);
+      if (
+        !job ||
+        job.appId !== app.id ||
+        job.action !== "install" ||
+        !Number.isFinite(installStartSecond(job.startedAt))
+      ) {
+        throw new APIError(202, "malformed_response");
+      }
       received = true;
       setStarted(job);
       setSubmitted(true);
       await onChanged();
     } catch (error) {
-      if (!received && error instanceof APIError && error.status === 0 && error.code === "network_error") {
+      if (
+        !received &&
+        error instanceof APIError &&
+        ((error.status === 0 && error.code === "network_error") ||
+          (error.status >= 200 && error.status < 300 && error.code === "malformed_response"))
+      ) {
         if (mounted.current) {
           setMissingReceipt({ previousStart });
           void onChanged();
