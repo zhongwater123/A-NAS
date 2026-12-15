@@ -173,7 +173,9 @@ func (b SearchBeat) SegmentProbability() float64 {
 // KeepSegment only decides inclusion. Never use this score for ordering.
 func (b SearchBeat) KeepSegment() bool { return b.SegmentProbability() >= 0.3 }
 
-// VenusSearchHits filters the ranked union before applying the six-item cap.
+// VenusSearchHits skips in-film and blocked beats and videos of unknown duration.
+// It puts orientation mismatches last, takes the first VenusSearchMax beats,
+// then drops those that fail KeepSegment without backfilling.
 func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
 	if len(beats) == 0 {
 		return VenusSearch{None: VenusFoundNothing}

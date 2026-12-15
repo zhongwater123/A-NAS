@@ -46,6 +46,7 @@ class Retrieval(unittest.TestCase):
 
         request = json.loads(Path(__file__).with_name("jd.json").read_text("utf8"))
         self.addCleanup(jd.index.cache_clear)
+        self.addCleanup(jd._vectors.clear)
         with patch.object(jd, "providers", return_value=(encode, list)):
             result = jd.retrieve(request, {})
             self.assertEqual(encoded, [["草地。远景。小狗", "海面。近景。鲸鱼", "山地。鲸鱼。树"],
@@ -62,3 +63,4 @@ class Retrieval(unittest.TestCase):
             request["documents"][1]["what"] = "船"
             jd.retrieve(request, {})
             self.assertEqual(len(encoded), 5)
+            self.assertEqual(encoded[3], ["海面。近景。船"])

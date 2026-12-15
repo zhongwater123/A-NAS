@@ -43,6 +43,7 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		return nil, localRetrievalError(fmt.Errorf("the search answered %d lists for 1 text", len(hits)))
 	}
 	if len(hits[0]) == 0 {
+		// The calibrated gate requires a visual peak.
 		return nil, nil
 	}
 
@@ -59,10 +60,10 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		}
 		return nil, localRetrievalError(err)
 	}
-	visible := map[string]string{}
-	for _, a := range assets {
+	visible := map[string]int{}
+	for i, a := range assets {
 		if searchableAsset(a) {
-			visible[a.AssetID] = a.ObjectID
+			visible[a.AssetID] = i
 		}
 	}
 	// A video recorded before object identities were kept (no ObjectID) is
@@ -72,11 +73,15 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 	spans := map[string]map[int][2]float64{}
 	input.Windows = map[string][][2]float64{}
 	for _, v := range videos {
-		object, ok := visible[v.AssetID]
-		if !ok || (v.ObjectID != "" && object != v.ObjectID) {
+		i, ok := visible[v.AssetID]
+		if !ok || (v.ObjectID != "" && assets[i].ObjectID != v.ObjectID) {
 			continue
 		}
 		shown[v.AssetID] = true
+		// Windows still being made, or failed, give no visual score.
+		if !windowsDone(assets[i]) {
+			continue
+		}
 		spans[v.AssetID] = map[int][2]float64{}
 		for _, w := range v.Windows {
 			span := [2]float64{float64(w.StartMs) / 1000, float64(w.EndMs) / 1000}
@@ -93,6 +98,7 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		}
 	}
 	if len(windows) == 0 {
+		// No usable window remains to supply the required visual peak.
 		return nil, nil
 	}
 	beats := domain.SearchFootage(input, windows)

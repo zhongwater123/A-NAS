@@ -19,5 +19,5 @@
   ],
   "memoryBytes": 368685056,
   "memoryNote": "Peak process working set on Windows CPU, isolated retrieval on 296 synthetic documents. Verify the full compute worker under its Linux cgroup before release.",
-  "license": "BGE-small-zh-v1.5 and Jieba 0.42.1: MIT. Include upstream notices before redistribution."
+  "license": "MIT: deploy/models/videocut-jd.LICENSE holds the upstream notices of BGE-small-zh-v1.5 (FlagEmbedding LICENSE) and Jieba 0.42.1 (its LICENSE at v0.42.1)."
 }
