@@ -9,7 +9,7 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
 | 位置 | 内容 |
 |---|---|
 | `main.tsx`、`App.tsx` | 入口：根错误边界，登录与桌面之间的切换 |
-| `api.generated.ts`、`api.validators.generated.ts`、`storage.validators.generated.ts` | `make api` 由契约生成，不手改 |
+| `api.generated.ts`、`api.validators.generated.ts`、`<领域>.validators.generated.ts` | `make api` 由契约生成，不手改 |
 | `styles/` | 全局样式：`index.css` 声明层顺序并引入其余文件；`tokens.css` 是[令牌](#令牌)；`base.css` 是重置；`utilities.css` 是各窗口共用、尚未做成 `ui/` 组件的几个类；`touch.css` 是触屏上长按不弹系统菜单、点按不闪高亮（[手机与触屏](#手机与触屏)） |
 | `api/` | `client.ts`：生成客户端的封装，包括请求、`APIError`、CSRF、写入闸门与带进度的上传；`errorMessages.ts`：错误码到文案的表（[规格](../specs/web-errors-and-time.md)） |
 | `desktop/` | 桌面外壳：窗口注册表 `apps.tsx`、窗口状态、`AppWindow`、程序坞、系统快捷栏、状态栏、桌面图标、通知、壁纸与屏保；外壳读取的接口在 `desktop/api.ts`，样式在 `desktop.module.css`（开机画面与根错误边界的兜底页也用它） |
