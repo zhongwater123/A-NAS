@@ -100,10 +100,22 @@ class FetchModelsTest(unittest.TestCase):
         self.assertTrue(target.is_file())
         self.assertEqual(target.read_bytes(), b"an older model")
 
+    def test_equal_length_corruption_does_not_make_skip_existing_skip_the_repair(self):
+        target = self.single_file_target()
+        (self.incoming / "model.onnx").write_bytes(b"badbad")
+        self.environment["STAGE"] = str(self.incoming / "model.onnx")
+        (self.bin / "gh").write_text(
+            '#!/bin/sh\nif [ "$2" = view ]; then echo "6 model.onnx"; elif [ ! -f "$STAGE" ]; then printf abcxyz > "$STAGE"; fi\n'
+        )
+        ran = self.fetch()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(target.read_bytes(), CONTENT)
+
     def test_a_single_file_replaces_the_old_one_only_after_verification(self):
         target = self.single_file_target()
         # The size alone doesn't prove that the complete file matches this pin.
-        (self.incoming / "model.onnx").write_bytes(b"badbad")
+        self.environment["STAGE"] = str(self.incoming / "model.onnx")
+        (self.bin / "gh").write_text('#!/bin/sh\nif [ "$2" = download ]; then printf badbad > "$STAGE"; fi\n')
         invalid = self.fetch()
         self.assertEqual(invalid.returncode, 4)
         self.assertIn("does not match its manifest", invalid.stderr)
@@ -189,6 +201,7 @@ class FetchModelsTest(unittest.TestCase):
         self.go_offline()
         for invalid in (CONTENT[:5], b"badbad", CONTENT + b"!"):
             with self.subTest(invalid=invalid):
+                self.incoming.mkdir(parents=True, exist_ok=True)
                 (self.incoming / "model.onnx").write_bytes(invalid)
                 failed = self.fetch()
                 self.assertEqual(failed.returncode, 4)

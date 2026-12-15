@@ -97,6 +97,9 @@ fetch() {
   # A failed placement can leave a verified join after its parts were removed.
   # Reuse it without requiring access to the release, but never trust its size alone.
   if ! pinned "$incoming/$2" "$3" "$4"; then
+    # --skip-existing would keep even a full-length file with a wrong
+    # digest. Discard just the failed candidate, keeping its split parts.
+    if [[ -f "$incoming/$2" ]]; then rm -f -- "$incoming/$2"; fi
     # gh writes an asset under its own name as it downloads, so a part an
     # interruption cut short goes before --skip-existing would keep it.
     if listing=$(gh release view "sha256-$4" --repo "$assets" --json assets --jq '.assets[] | "\(.size) \(.name)"'); then

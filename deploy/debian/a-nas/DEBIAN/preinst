@@ -64,10 +64,37 @@ fi
 # center's socket for planning stops before its service, which root's planner
 # or a member's planning instance would otherwise start again through it while
 # montage.db is copied; a release before it has no such unit.
+# When an image update calls preinst directly, no dpkg postinst runs on
+# abort. The old product is still in place, so resume its active units.
+resume=()
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+resume_on_failure() {
+  if (($? != 0 && ${#resume[@]})); then
+    systemctl start "${resume[@]}" || echo "a-nas: could not restart ${resume[*]}" >&2
+  fi
+}
+trap resume_on_failure EXIT
+stop_writers() {
+  local unit state
+  if [[ -z ${DPKG_MAINTSCRIPT_PACKAGE:-} ]]; then
+    for unit in "$@"; do
+      if systemctl is-active --quiet "$unit"; then resume+=("$unit"); fi
+    done
+  fi
+  systemctl stop "$@" 2>/dev/null && return 0
+  # Older releases may lack individual units. A failed group stop is safe
+  # only if every unit is inactive (including units that were never loaded).
+  for unit in "$@"; do
+    if ! state=$(systemctl show -p ActiveState --value "$unit") || [[ "$state" != inactive ]]; then
+      echo "a-nas: cannot confirm $unit stopped before database backup" >&2
+      return 1
+    fi
+  done
+}
 if [[ -d /run/systemd/system ]]; then
-  systemctl stop anas-montage-assistant.socket 2>/dev/null || true
-  systemctl stop anas-api.service anas-photos.service anas-shares.service anas-family.service anas-montage.service \
-    anas-workspace.service 2>/dev/null || true
+  stop_writers anas-montage-assistant.socket
+  stop_writers anas-api.service anas-photos.service anas-shares.service anas-family.service anas-montage.service \
+    anas-workspace.service
 fi
 # The system disk's copies go to /var/backups/a-nas; the data volume's stay on
 # it, where a copy shares the database's blocks until either changes. Both
@@ -114,7 +141,12 @@ copy() {
 # keep_two BACKUPS: the two newest copies stay.
 keep_two() {
   find "$1" -mindepth 1 -maxdepth 1 -type d -name '2*' -printf '%f\n' | sort -r | tail -n +3 |
-    while read -r old; do rm -rf -- "${1:?}/$old"; done
+    while read -r old; do
+      # A power cut between the two renames can leave a newer volume-only
+      # copy. Never let it evict the mate of a retained system backup.
+      if [[ -n "$system_stage" && "$1" == "$volume_backups" && -d "$system_backups/$old" ]]; then continue; fi
+      rm -rf -- "${1:?}/$old"
+    done
 }
 # A failed copy must not look like a recovery point or count toward retention.
 # Stage both sets before publishing either, on the same filesystem as its
@@ -145,7 +177,7 @@ promote() {
     return 1
   fi
 }
-trap cleanup EXIT
+trap 'resume_on_failure; cleanup' EXIT
 trap 'exit 1' HUP INT TERM
 
 # A power cut or SIGKILL runs no trap and leaves its staging behind, a whole
@@ -177,9 +209,10 @@ if [[ -n "$system_stage" ]]; then
   system_inode=$(stat -c '%d:%i' -- "$system_stage")
   promote "$system_stage" "$system_backups/$name"
 fi
-trap - EXIT HUP INT TERM
+trap resume_on_failure EXIT
+trap - HUP INT TERM
 
-if [[ -n "$volume_stage" ]]; then keep_two "$volume_backups"; fi
 keep_two "$system_backups"
+if [[ -n "$volume_stage" ]]; then keep_two "$volume_backups"; fi
 echo "a-nas: the databases of $from are copied to $system_backups/$name${stores:+ and $volume_backups/$name}"
 exit 0

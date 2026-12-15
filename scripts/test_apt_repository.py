@@ -1,5 +1,6 @@
 """Exercise the apt publish script's inventory reconciliation without Docker."""
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -236,9 +237,25 @@ exec "$REAL_AWK" "$@"
                         self.index.rmdir()
             (dist / metadata).unlink()
 
+    def test_complete_record_lost_after_copy_prevents_republication(self):
+        self.fixture([], [("sample", "2", "all", "pool/sample.deb")])
+        expected = self.index.read_bytes()
+        (self.root / "repo/dists/dev/Release").write_text(
+            f"Architectures: amd64\nSHA256:\n {hashlib.sha256(expected).hexdigest()} {len(expected)} main/binary-amd64/Packages\n"
+        )
+        self.index.write_bytes(b"")
+        ran = self.publish()
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual(self.calls(), [])
+        self.index.write_bytes(expected)
+        ran = self.publish()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+
     def test_signed_metadata_with_an_empty_index_publishes(self):
         self.fixture([], [])
-        (self.root / "repo/dists/dev/Release").write_text("Architectures: amd64\n")
+        (self.root / "repo/dists/dev/Release").write_text(
+            f"Architectures: amd64\nSHA256:\n {hashlib.sha256(b'').hexdigest()} 0 main/binary-amd64/Packages\n"
+        )
         result = self.publish()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), ["add", "/debs/0/fixture.deb", "update"])

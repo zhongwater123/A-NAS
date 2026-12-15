@@ -67,6 +67,21 @@ esac
             timeout=10,
         )
 
+    def test_inrelease_detects_a_lost_complete_record_before_signing(self):
+        first = self.entry("one", "1")
+        complete = first + "\n" + self.entry("two", "2")
+        digest = hashlib.sha256(complete.encode()).hexdigest()
+        (self.repo / "dists/dev/InRelease").write_text(
+            f"SHA256:\n {digest} {len(complete)} main/binary-amd64/Packages\n"
+        )
+        for changed in (first, complete.replace("Package: two", "Package: ten")):
+            with self.subTest(index=changed):
+                result = self.flat(changed)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.log.exists())
+        result = self.flat(complete)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_missing_fields_never_carry_over_from_the_previous_package(self):
         complete = self.entry("a-nas", "1")
         last = self.entry("a-nas-host", "2")

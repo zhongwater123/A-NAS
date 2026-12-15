@@ -107,7 +107,7 @@ if [[ "${1:-}" != --inside ]]; then
     "$legacy_product/usr/lib/systemd/system/anas-montage-compute.socket" \
     "$legacy_product/usr/lib/systemd/system/sockets.target.wants/anas-montage-compute.socket" \
     "$legacy_product/usr/lib/systemd/system/anas-montage-compute.service"
-  sed -i -e '/systemctl stop anas-montage-assistant\.socket/d' -e 's/ anas-montage-assistant\.socket//g' \
+  sed -i -e '/systemctl stop anas-montage-assistant\.socket/d' -e '/stop_writers anas-montage-assistant\.socket/d' -e 's/ anas-montage-assistant\.socket//g' \
     -e 's/ anas-montage-planner\.service//g' -e '/anas-montage-claim/d' -e '/^# VNAS runs while the administrator/,/^fi$/d' \
     -e 's/anas-montage\.service//g' -e "s/ 'anas-montage montage\/montage\.db montage'//" -e 's/ a-nas-montage:31003//' \
     -e 's/ anas-photos-grants\.socket//g' -e 's/ anas-montage-compute\.\(socket\|service\)//g' \

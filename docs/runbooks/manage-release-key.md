@@ -74,7 +74,7 @@ A-NAS 的软件源由 A-NAS 存档密钥签名，设备只信任这把密钥（[
 
 7. 把软件源目录（`dists` 与 `pool`）原样复制到另一台开发机，不需要旁边的 `.<目录名>.aptly`。在那台机器上照常 `make release REPO=<副本>`。
    - 预期：输出 `dev: took <N> package versions from the published repository`：它把已发布的各个版本接进本机的状态，签名后旧版本都还在。
-   - 如果提示找不到可读取的 `Packages` 索引，先重新完整复制原软件源的 `dists` 与 `pool`，不要把不完整的副本当作新软件源发布。
+   - 如果提示找不到可读取的 `Packages` 索引，或 `Release`、`InRelease` 中缺少对应的 SHA-256 或与索引不符，先重新完整复制原软件源的 `dists` 与 `pool`，不要把不完整的副本当作新软件源发布。
    - 软件源放在哪里定下之前，同一时间只由一台开发机发布；换回来时同样先把软件源复制回去。
 
 ### 增加子密钥

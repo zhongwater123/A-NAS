@@ -25,7 +25,15 @@ DATA = {
 }
 STAND_INS = {
     "getent": "exit 2",
-    "systemctl": 'echo "systemctl $1" >> "$FIXTURE/order"; exit 91',
+    "systemctl": """
+echo "systemctl $1" >> "$FIXTURE/order"
+case "$1" in
+  is-active) [ "$3" = anas-api.service ] ;;
+  start) echo "$*" >> "$FIXTURE/starts" ;;
+  stop) [ "$2" != anas-montage-assistant.socket ] || exit 0; exit "${STOP_STATUS:-0}" ;;
+  show) echo "${WRITER_STATE-inactive}" ;;
+esac
+""",
     "mountpoint": '[ "$1" = -q ] && [ "$2" = "$FIXTURE/srv/a-nas/data" ] && [ "$MOUNTED" = yes ]',
     "date": '''
 echo date >> "$FIXTURE/order"
@@ -125,6 +133,7 @@ class PreinstBackupsTest(unittest.TestCase):
             "PATH": f"{bin_dir}{os.pathsep}{os.defpath}",
             "FIXTURE": str(self.root),
             "MOUNTED": "yes",
+            "DPKG_MAINTSCRIPT_PACKAGE": "a-nas",
             "REAL_CP": shutil.which("cp", path=os.defpath),
             "REAL_MV": shutil.which("mv", path=os.defpath),
             "FAIL_COPY": "none",
@@ -244,6 +253,44 @@ class PreinstBackupsTest(unittest.TestCase):
         self.assert_names(self.volume, OLDER, PREVIOUS)
         self.assert_names(self.system, OLDER, PREVIOUS, CURRENT)
         self.assertEqual((self.system / CURRENT / "owner").read_text(), "other backup\n")
+
+    def test_stop_failure_must_not_copy_a_live_database(self):
+        (self.root / "run/systemd/system").mkdir(parents=True)
+        for state in ("active", "deactivating", ""):
+            with self.subTest(state=state):
+                failed = self.upgrade(STOP_STATUS="1", WRITER_STATE=state)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertNotIn("date", (self.root / "order").read_text())
+                for path in (self.system, self.volume):
+                    self.assert_names(path, OLDER, PREVIOUS)
+
+    def test_image_copy_failure_restarts_only_previously_active_units(self):
+        (self.root / "run/systemd/system").mkdir(parents=True)
+        starts = self.root / "starts"
+        for reason in ({"FAIL_COPY": "var/lib/a-nas/control.db"}, {"STOP_STATUS": "1", "WRITER_STATE": "active"}):
+            with self.subTest(reason=reason):
+                failed = self.upgrade(DPKG_MAINTSCRIPT_PACKAGE="", **reason)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertEqual(starts.read_text(), "start anas-api.service\n")
+                starts.unlink()
+        success = self.upgrade(DPKG_MAINTSCRIPT_PACKAGE="")
+        self.assertEqual(success.returncode, 0, success.stderr)
+        self.assertFalse(starts.exists())
+
+    def test_previous_release_can_lack_units(self):
+        (self.root / "run/systemd/system").mkdir(parents=True)
+        ran = self.upgrade(STOP_STATUS="5", WRITER_STATE="inactive")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assert_backup_bytes(CURRENT)
+
+    def test_power_loss_between_renames_does_not_displace_a_matching_copy(self):
+        (self.volume / CURRENT).mkdir()
+        ran = self.upgrade(stamp=NEXT)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assert_names(self.system, PREVIOUS, NEXT)
+        self.assertTrue((self.volume / PREVIOUS / "retained").is_file())
+        self.assertFalse((self.volume / OLDER).exists())
+        self.assert_backup_bytes(NEXT)
 
     def test_the_backup_is_named_once_the_writers_have_stopped(self):
         (self.root / "run/systemd/system").mkdir(parents=True)

@@ -45,6 +45,7 @@ flat() {
   index=$repo/dists/$dist/main/binary-$arch/Packages
   [[ -f "$index" ]] || { echo "no distribution $dist in $repo" >&2; return 2; }
   [[ ! -e "$out" ]] || { echo "$out exists: name a new directory" >&2; return 2; }
+  check_packages_index "$repo/dists/$dist" "$arch" || return 2
   entries=$(LC_ALL=C awk -f "$repo_root/scripts/lib/packages-index.awk" "$index") || return 2
   [[ -n "$entries" ]] || { echo "no packages in $index" >&2; return 2; }
   # With KEEP, the newest KEEP versions of each A-NAS package, by Debian's

@@ -72,6 +72,7 @@ preflight_published_index() {
     printf 'cannot read published package index %s; copy the complete repository before publishing\n' "$index" >&2
     return 2
   fi
+  check_packages_index "$directory" "$arch" || return 2
   if [[ -f "$index" ]]; then printf 'present\n'; else printf 'absent\n'; fi
 }
 
