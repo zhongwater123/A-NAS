@@ -69,7 +69,7 @@ with contextlib.ExitStack() as stack:
     runpy.run_path(script, run_name="__main__")
 if measure_retention == "True":
     assert 2 <= RetainedJSON.peak <= 4, f"retained {RetainedJSON.peak} field/check values"
-    assert RetainedJSON.live <= 2, f"{RetainedJSON.live} field/check values still live"
+    assert RetainedJSON.live == 0, f"{RetainedJSON.live} field/check values still live"
 """
 
 SCHEMA = """
@@ -178,10 +178,18 @@ class ReportPhotoTextTests(unittest.TestCase):
                     for index in range(45)
                 ],
             )
+            # Exercise both skipped and processed JSON columns, including the last row.
+            for index in range(45):
+                key = f"active-{index}"
+                db.execute("INSERT INTO objects VALUES (?, 'image/jpeg')", (key,))
+                db.execute("INSERT INTO assets VALUES (?, 'lib', 'image.jpg', NULL)", (key,))
+                db.execute("INSERT INTO texts VALUES (?, 'fixture', 'form', 'stop', ?, '{}', ?)",
+                           (key, '{"field":"synthetic"}', "2026-01-02T00:00:20Z"))
         before = self.catalog.read_bytes()
         result = self.report(check=False, measure_retention=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("  readings: 49  of live photos: 2", result.stdout)
+        self.assertIn("  readings: 94  of live photos: 47", result.stdout)
+        self.assertIn("  form: stored fields 47, passed 1/47", result.stdout)
         self.assertEqual(self.catalog.read_bytes(), before)
 
     def test_empty_catalog_does_not_invent_statistics(self):
@@ -196,6 +204,11 @@ class ReportPhotoTextTests(unittest.TestCase):
         result = self.report(check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("JSONDecodeError", result.stderr)
+        # The summary covers all rows even when the first row is malformed.
+        self.assertIn("  readings: 4  of live photos: 2\n  models: {'older': 1, 'newer': 1}\n"
+                      "  finish: {'stop': 1, 'length': 1}\n  kinds: {'form': 1, 'screen': 1}\n", result.stdout)
+        self.assertNotIn("stored fields", result.stdout)
+        self.assertNotIn("time between stored", result.stdout)
 
 
 if __name__ == "__main__":

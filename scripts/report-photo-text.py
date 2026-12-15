@@ -26,6 +26,52 @@ def share(part, whole):
     return f"{part}/{whole} ({100 * part / whole:.1f}%)" if whole else f"{part}/0"
 
 
+def report_readings(rows, photos):
+    # The timing report includes historical rows. Only live photos contribute
+    # to the other counts. Never retain a catalog's worth of field/check JSON.
+    timestamps = []
+    models = collections.Counter()
+    finishes = collections.Counter()
+    kinds = collections.Counter()
+    fields_by_kind = collections.defaultdict(collections.Counter)
+    reasons = collections.Counter()
+    field_error = None
+    for object_id, model, kind, finish, fields, checks, created_at in rows:
+        timestamps.append(created_at)
+        if object_id not in photos:
+            continue
+        models[model] += 1
+        finishes[finish] += 1
+        kinds[kind] += 1
+        if field_error is not None:
+            continue
+        try:
+            values = json.loads(fields or "null") or {}
+            results = json.loads(checks or "null") or {}
+            for name in values:
+                tally = fields_by_kind[kind]
+                tally["fields"] += 1
+                check = results.get(name, {})
+                if check.get("passed"):
+                    tally["passed"] += 1
+                for reason in check.get("reasons", []):
+                    reasons[reason] += 1
+        except (ValueError, TypeError, AttributeError, RecursionError) as error:
+            # Finish the independent counts as before, then fail without
+            # presenting partial field statistics as a complete report.
+            field_error = error
+    print("  readings:", len(timestamps), " of live photos:", models.total())
+    print("  models:", dict(models))
+    print("  finish:", dict(finishes))
+    print("  kinds:", dict(kinds.most_common()))
+    if field_error is not None:
+        raise field_error
+    for kind, tally in sorted(fields_by_kind.items()):
+        print(f"  {kind}: stored fields {tally['fields']}, passed {share(tally['passed'], tally['fields'])}")
+    print("  why not passed (a field can have several):", dict(reasons.most_common()))
+    return timestamps
+
+
 db = sqlite3.connect(f"{Path(CATALOG).resolve().as_uri()}?mode=ro", uri=True)
 q = db.execute
 q("BEGIN")
@@ -90,43 +136,9 @@ print(
 )
 
 print("\n== readings")
-# Keep only aggregate counters and the timestamps used below. Retaining the
-# field/check JSON from every reading at once costs memory on large catalogs.
-reading_count = live_count = 0
-created_times = []
-models = collections.Counter()
-finishes = collections.Counter()
-kinds = collections.Counter()
-fields_by_kind = collections.defaultdict(collections.Counter)
-reasons = collections.Counter()
-for object_id, model, kind, finish, fields, checks, created_at in q(
+created_times = report_readings(q(
     "SELECT object_id, model, kind, finish, fields, checks, created_at FROM texts"
-):
-    reading_count += 1
-    created_times.append(created_at)
-    if object_id not in photos:
-        continue
-    live_count += 1
-    models[model] += 1
-    finishes[finish] += 1
-    kinds[kind] += 1
-    # A reading without fields, such as a screenshot's, stores null.
-    values, results = json.loads(fields or "null") or {}, json.loads(checks or "null") or {}
-    for name in values:
-        tally = fields_by_kind[kind]
-        tally["fields"] += 1
-        check = results.get(name, {})
-        if check.get("passed"):
-            tally["passed"] += 1
-        for reason in check.get("reasons", []):
-            reasons[reason] += 1
-print("  readings:", reading_count, " of live photos:", live_count)
-print("  models:", dict(models))
-print("  finish:", dict(finishes))
-print("  kinds:", dict(kinds.most_common()))
-for kind, tally in sorted(fields_by_kind.items()):
-    print(f"  {kind}: stored fields {tally['fields']}, passed {share(tally['passed'], tally['fields'])}")
-print("  why not passed (a field can have several):", dict(reasons.most_common()))
+), photos)
 print(
     "  corrections:",
     q("SELECT COUNT(*) FROM text_corrections").fetchone()[0],
