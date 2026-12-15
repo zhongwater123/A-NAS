@@ -13,8 +13,9 @@
 set -uo pipefail
 baseline=/var/lib/a-nas-health/baseline
 
-# failed FILE: write the names of checks that fail to the prepared report.
-# Count a checker that cannot run or name its failures as a failure of its own.
+# failed FILE: writes the names of the checks that fail now to FILE, which
+# exists and is empty. An a-nas-check that cannot run or name its failures, as
+# when no product is merged, is a failure of its own.
 failed() {
   local status
   if [[ ! -x /usr/sbin/a-nas-check ]]; then
@@ -31,11 +32,10 @@ assessment_error() {
   exit 1
 }
 
+now=$(mktemp)
+trap 'rm -f -- "$now"' EXIT
 case "${1:-}" in
   record)
-    now=$(mktemp)
-    trap 'rm -f -- "$now"' EXIT
-    : >"$now"
     failed "$now"
     install -d -m 0700 "${baseline%/*}"
     LC_ALL=C sort -u "$now" >"$baseline.new" && mv -f -- "$baseline.new" "$baseline"
@@ -43,23 +43,16 @@ case "${1:-}" in
     exit 0
     ;;
   assess)
-    if ! scratch=$(mktemp -d) || [[ -z "$scratch" ]]; then
-      assessment_error "temporary report directory is unavailable"
-    fi
-    now="$scratch/current"
-    trap 'rm -f -- "$now" "$scratch/before"; rmdir -- "$scratch"' EXIT
-    : >"$now" || assessment_error "could not initialize the current report"
+    [[ -n "$now" ]] || assessment_error "no temporary file for the current report"
     failed "$now" || assessment_error "could not write the current report"
-
-    before=/dev/null
+    current=$(LC_ALL=C sort -u -- "$now") || assessment_error "could not read the current report"
+    before=
+    # A baseline that cannot be read is not an absent one.
     if [[ -e "$baseline" || -L "$baseline" ]]; then
-      before="$scratch/before"
-      LC_ALL=C sort -u -- "$baseline" >"$before" || assessment_error "could not prepare the baseline report"
+      before=$(LC_ALL=C sort -u -- "$baseline") || assessment_error "could not read the baseline"
     fi
-    # pipefail checks the report reader as well as the comparison.
-    if ! new=$(LC_ALL=C sort -u -- "$now" | LC_ALL=C comm -23 -- - "$before"); then
+    new=$(LC_ALL=C comm -23 <(printf '%s\n' "$current") <(printf '%s\n' "$before")) ||
       assessment_error "could not compare the reports"
-    fi
     if [[ -z "$new" ]]; then
       echo "a-nas-health: no check fails that passed before this version"
       exit 0

@@ -52,9 +52,9 @@ exit "$FAKE_STATUS"
         self.assertIsNotNone(executable, name)
         return shlex.quote(executable)
 
-    def assess(self, report="", status=0):
-        return subprocess.run(
-            ["/bin/bash", self.script, "assess"],
+    def assess(self, report="", status=0, mode="assess"):
+        result = subprocess.run(
+            ["/bin/bash", self.script, mode],
             env={
                 "PATH": str(self.bin) + os.pathsep + os.defpath,
                 "TMPDIR": str(self.tmp),
@@ -69,6 +69,8 @@ exit "$FAKE_STATUS"
             check=False,
             timeout=10,
         )
+        self.assertEqual(list(self.tmp.iterdir()), [])
+        return result
 
     def assert_passes(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -107,6 +109,13 @@ exec {self.command("sort")} "$@"
         self.assertIn("a-nas-health: this version fails: new-a new-z", result.stdout)
         self.assertNotIn("previous-a", result.stdout)
         self.assertEqual(self.baseline.read_text(encoding="utf-8"), original)
+
+    def test_recorded_failures_become_the_baseline(self):
+        result = self.assess("old-z\nold-a\nold-z\n", status=1, mode="record")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("a-nas-health: the baseline fails: old-a old-z", result.stdout)
+        self.assertEqual(self.baseline.read_text(encoding="utf-8"), "old-a\nold-z\n")
+        self.assert_passes(self.assess("old-a\n", status=1))
 
     def test_checker_failure_is_still_compared_with_the_baseline(self):
         self.checker.unlink()
