@@ -50,7 +50,16 @@ import {
   transferTotals,
 } from "./model";
 import notices from "./notices.module.css";
-import { type ConflictChoice, type Hold, hasPendingCancellation, resumableUploads, transferStore, useTransfers } from "./store";
+import {
+  type ConflictChoice,
+  type Hold,
+  hasFailedReceipt,
+  historyClearBlock,
+  resumableUploads,
+  transferStore,
+  unknownOutcome,
+  useTransfers,
+} from "./store";
 import styles from "./transfers.module.css";
 
 type View = "current" | "uploads" | "downloads" | "history";
@@ -75,7 +84,7 @@ export function TransferCenter({
   const totals = useMemo(() => transferTotals(items, snapshot.rates), [items, snapshot.rates]);
   const current = items.filter(isCurrent);
   const history = items.filter((item) => !isCurrent(item));
-  const clearBlocked = hasPendingCancellation(snapshot);
+  const clearBlocked = historyClearBlock(snapshot);
   const historyHintID = useId();
   // A batch stays in progress, finished files included, until its last file
   // finishes; then all of it moves to the history.
@@ -159,9 +168,7 @@ export function TransferCenter({
         <header className={styles.tcHead}>
           <div>
             <h2>{titles[view][0]}</h2>
-            <p id={historyHintID}>
-              {view === "history" && clearBlocked ? "还有上传的取消结果未确认。确认后可以清除记录。" : titles[view][1]}
-            </p>
+            <p id={historyHintID}>{view === "history" && clearBlocked ? clearBlocked : titles[view][1]}</p>
           </div>
           <div className={styles.tcHeadActions}>
             {view !== "history" && paused && (
@@ -188,7 +195,7 @@ export function TransferCenter({
               <button
                 type="button"
                 className={`${styles.tcButton} ${notices.tcButton}`}
-                disabled={clearBlocked}
+                disabled={Boolean(clearBlocked)}
                 aria-describedby={clearBlocked ? historyHintID : undefined}
                 onClick={() => void transferStore.clearFinished()}
               >
@@ -705,7 +712,7 @@ function RowActions({ item }: { item: TransferItem }) {
       </IconButton>
     ) : null;
   if (local) {
-    if (uploadCreationUnconfirmed(item)) {
+    if (unknownOutcome(local)) {
       return (
         <IconButton label="从列表移除" onClick={() => transferStore.dismiss(local.key)}>
           <X />
@@ -729,17 +736,18 @@ function RowActions({ item }: { item: TransferItem }) {
             <RotateCcw />
           </IconButton>
         )}
-        {["running", "queued", "waiting", "paused", "conflict", "failed"].includes(item.status) && (
-          <IconButton label="取消" danger onClick={() => transferStore.cancel(local.key)}>
-            <X />
-          </IconButton>
-        )}
+        {!hasFailedReceipt(local) &&
+          ["running", "queued", "waiting", "paused", "conflict", "failed"].includes(item.status) && (
+            <IconButton label="取消" danger onClick={() => transferStore.cancel(local.key)}>
+              <X />
+            </IconButton>
+          )}
         {item.status === "canceling" && local.cancelUnconfirmed && (
           <IconButton label="查询取消结果" onClick={() => void transferStore.checkCancellation(local.key)}>
             <RotateCcw />
           </IconButton>
         )}
-        {["completed", "canceled", "skipped"].includes(item.status) && (
+        {(hasFailedReceipt(local) || ["completed", "canceled", "skipped"].includes(item.status)) && (
           <IconButton label="从列表移除" onClick={() => transferStore.dismiss(item.id)}>
             <X />
           </IconButton>
@@ -811,7 +819,8 @@ function nasCancellationLabel(item: TransferItem): string | undefined {
   if (
     item.status === "canceled" &&
     item.direction === "upload" &&
-    (item.local ? item.local.transferId && !item.local.target.destination : item.server)
+    item.local?.transferId &&
+    !item.local.target.destination
   ) {
     return "NAS 报告取消";
   }

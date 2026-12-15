@@ -296,12 +296,14 @@ func TestTusHeadDistinguishesTerminalReceiptsFromMissingUploads(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertReceipt("failed")
-    for _, reason := range []string{"service_restarted", "expired"} {
-        if _, err := db.ExecContext(t.Context(), "UPDATE transfers SET error_code = ? WHERE id = ?", reason, id); err != nil { t.Fatal(err) }
-        if head := tus(f.member, http.MethodHead, path, nil, "", false); head.Code != http.StatusNotFound {
-            t.Errorf("%s HEAD = %d, want 404 to restart once",reason,head.Code)
-        }
-    }
+	for _, reason := range []string{"service_restarted", "expired"} {
+		if _, err := db.ExecContext(t.Context(), "UPDATE transfers SET error_code = ? WHERE id = ?", reason, id); err != nil {
+			t.Fatal(err)
+		}
+		if head := tus(f.member, http.MethodHead, path, nil, "", false); head.Code != http.StatusNotFound {
+			t.Errorf("%s HEAD = %d, want 404 to restart once", reason, head.Code)
+		}
+	}
 
 	if missing := tus(f.member, http.MethodHead, "/api/v1/uploads/unknown-upload", nil, "", false); missing.Code != http.StatusNotFound {
 		t.Fatalf("unknown HEAD = %d", missing.Code)

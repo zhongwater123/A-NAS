@@ -43,6 +43,7 @@ import type { Transfer, TransferLocation } from "./api";
 import { transferItems } from "./model";
 import { transferStore } from "./store";
 import { TransferCenter } from "./TransferCenter";
+import { TransferToasts } from "./TransferNotices";
 
 fixToday();
 
@@ -181,6 +182,91 @@ it("shows an unconfirmed zero-byte creation and only offers to remove its local 
 });
 
 describe("canceling a file manager upload", () => {
+  it("allows a failed receipt to be removed without canceling a terminal upload again", async () => {
+    const fixture = setup();
+    const failed: Transfer = {
+      ...interrupted(),
+      state: "failed",
+      error: { code: "upload_result_unknown", message: "unknown" },
+      finishedAt: new Date().toISOString(),
+    };
+    server.use(http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) => response(200).json(failed)));
+    try {
+      const ui = await openAndUpload();
+      await ui.cancel();
+      const row = within(ui.row());
+      expect(await row.findByText(/NAS 在保存时重启/)).toBeInTheDocument();
+      expect(row.queryByRole("button", { name: "取消" })).toBeNull();
+      await ui.user.click(row.getByRole("button", { name: "从列表移除" }));
+      expect(transferStore.getSnapshot().uploads).toHaveLength(0);
+      expect(tus.uploads).toHaveLength(1);
+    } finally {
+      fixture.unsubscribe();
+    }
+  });
+
+  it("waits to announce the batch until a late saved file is confirmed", async () => {
+    const fixture = setup();
+    const reply = gate();
+    server.use(
+      http.post("/api/v1/transfers/{transferId}/cancel", async ({ response }) => {
+        await reply.wait;
+        return response(200).json(completed());
+      }),
+    );
+    try {
+      const ui = await openAndUpload();
+      render(<TransferToasts hidden={false} onOpen={() => undefined} />);
+      await ui.cancel();
+      expect(screen.queryByText("已上传 1 个文件")).toBeNull();
+      reply.open();
+      expect(await screen.findByText("已上传 1 个文件")).toBeInTheDocument();
+    } finally {
+      reply.open();
+      fixture.unsubscribe();
+    }
+  });
+
+  it("never sends a bulk history delete that could overtake an active upload's cancel", async () => {
+    const fixture = setup();
+    const clear = vi.fn();
+    server.use(
+      http.delete("/api/v1/transfers", ({ response }) => {
+        clear();
+        return response(204).empty();
+      }),
+    );
+    try {
+      await openAndUpload();
+      await act(() => transferStore.clearFinished());
+      expect(clear).not.toHaveBeenCalled();
+    } finally {
+      fixture.unsubscribe();
+    }
+  });
+
+  it("lets the user leave a missing cancellation receipt without retrying or deleting on the NAS", async () => {
+    const fixture = setup();
+    server.use(
+      http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) => response.untyped(HttpResponse.error())),
+      http.get("/api/v1/transfers/{transferId}", ({ response }) =>
+        response.untyped(HttpResponse.json({ error: { code: "not_found", message: "gone" } }, { status: 404 })),
+      ),
+    );
+    try {
+      const ui = await openAndUpload();
+      await ui.cancel();
+      await ui.user.click(await screen.findByRole("button", { name: "查询取消结果" }));
+      const row = within(ui.row());
+      expect(await row.findByText(/找不到取消记录/)).toBeInTheDocument();
+      expect(row.queryByRole("button", { name: "重试" })).toBeNull();
+      await ui.user.click(row.getByRole("button", { name: "从列表移除" }));
+      expect(fixture.sent).toEqual([]);
+      expect(tus.uploads).toHaveLength(1);
+    } finally {
+      fixture.unsubscribe();
+    }
+  });
   it("keeps a completed NAS receipt, actual name and exactly one target refresh even after an older poll arrives", async () => {
     const fixture = setup();
     const requested: string[] = [];

@@ -286,25 +286,52 @@ func TestPendingUploadReceiptQueueContinuesAfterLastAttempt(t *testing.T) {
 }
 
 func TestRestartAfterCommitWithoutReceiptMustNotReplayUpload(t *testing.T) {
-    f := newFixture(t)
-    item := f.beginUpload(t, f.alice, "saved.txt", 5)
-    s := f.service
-    if _, err := s.WriteUpload(f.ctx, f.alice, item.ID, 0, strings.NewReader("hello")); err != nil {
-        t.Fatal(err)
-    }
-    if _, err := s.store.db.ExecContext(f.ctx, `
+	f := newFixture(t)
+	item := f.beginUpload(t, f.alice, "saved.txt", 5)
+	s := f.service
+	if _, err := s.WriteUpload(f.ctx, f.alice, item.ID, 0, strings.NewReader("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.db.ExecContext(f.ctx, `
 CREATE TRIGGER reject_completed_receipt BEFORE UPDATE ON transfers WHEN NEW.state = 'completed'
-BEGIN SELECT RAISE(ABORT, 'simulated receipt write failure'); END`); err != nil { t.Fatal(err) }
-    if _, err := s.FinishUpload(f.ctx, f.alice, item.ID); !errors.Is(err, ErrUploadReceiptPending) {
-        t.Fatal(err)
-    }
-    if err := s.Close(); err != nil { t.Fatal(err) }
-    f.open(t)
-    got := f.state(t, f.alice, item.ID)
-    if got.State != StateFailed || got.Error == nil || got.Error.Code != "upload_result_unknown" {
-        t.Fatalf("after restart committed file must not look like lost progress: %+v",got.Error)
-    }
-    if body,err := os.ReadFile(filepath.Join(f.root,"saved.txt")); err != nil || string(body)!="hello" {
-        t.Fatalf("saved file = %q, %v",body,err)
-    }
+BEGIN SELECT RAISE(ABORT, 'simulated receipt write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishUpload(f.ctx, f.alice, item.ID); !errors.Is(err, ErrUploadReceiptPending) {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.open(t)
+	got := f.state(t, f.alice, item.ID)
+	if got.State != StateFailed || got.Error == nil || got.Error.Code != "upload_result_unknown" {
+		t.Fatalf("after restart committed file must not look like lost progress: %+v", got.Error)
+	}
+	if body, err := os.ReadFile(filepath.Join(f.root, "saved.txt")); err != nil || string(body) != "hello" {
+		t.Fatalf("saved file = %q, %v", body, err)
+	}
+}
+
+func TestUploadMarkerFailureDoesNotCommit(t *testing.T) {
+	f := newFixture(t)
+	item := f.beginUpload(t, f.alice, "blocked.txt", 5)
+	s := f.service
+	if _, err := s.WriteUpload(f.ctx, f.alice, item.ID, 0, strings.NewReader("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.db.ExecContext(f.ctx, `
+CREATE TRIGGER reject_marker BEFORE UPDATE ON transfers WHEN NEW.error_code = 'upload_receipt_pending'
+BEGIN SELECT RAISE(ABORT, 'simulated marker failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishUpload(f.ctx, f.alice, item.ID); err == nil {
+		t.Fatal("missing marker must prevent commit")
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "blocked.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected destination after marker failure: %v", err)
+	}
+	if got := f.state(t, f.alice, item.ID); got.State != StateFailed {
+		t.Fatalf("state = %v", got.State)
+	}
 }

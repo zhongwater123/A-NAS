@@ -327,8 +327,6 @@ export function dayLabel(value: number, now = Date.now()): string {
 }
 
 export function failureText(code: string): string {
-  if (code === "upload_receipt_failed") return "NAS 报告上传失败，重试前请检查目标文件夹";
-  if (code === "upload_creation_unconfirmed") return "文件可能已经保存，请检查目标文件夹；确认没有文件后再手动上传";
   return errorCodeText(code, "transfers") ?? "传输失败";
 }
 

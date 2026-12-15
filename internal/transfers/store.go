@@ -122,13 +122,32 @@ func (s *store) clearFinished(ctx context.Context, ownerID string) error {
 	return err
 }
 
-// recover settles what a restart interrupted. Uploads lost the temporary
-// file they wrote to and must start again; a download being sent failed,
-// and a browser that resumes it starts it again.
+// markFinalizing fences automatic replay across a crash between committing
+// the file and saving the receipt. The terminal save replaces this marker.
+func (s *store) markFinalizing(ctx context.Context, ownerID, id string) error {
+	r, err := s.db.ExecContext(ctx, `UPDATE transfers SET error_code = 'upload_receipt_pending'
+WHERE owner_id = ? AND id = ? AND direction = 'upload' AND finished_at = ''`, ownerID, id)
+	if err != nil {
+		return err
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// recover distinguishes lost temporary bytes from an uncertain final save.
 func (s *store) recover(ctx context.Context, now time.Time) error {
 	at := formatTime(now)
 	if _, err := s.db.ExecContext(ctx, `
-UPDATE transfers SET state = 'failed', error_code = 'service_restarted', error_message = 'the service restarted during the upload',
+UPDATE transfers SET state = 'failed',
+error_code = CASE WHEN error_code = 'upload_receipt_pending' THEN 'upload_result_unknown' ELSE 'service_restarted' END,
+error_message = CASE WHEN error_code = 'upload_receipt_pending' THEN 'check the destination after the restart'
+    ELSE 'the service restarted during the upload' END,
 updated_at = ?1, finished_at = ?1 WHERE direction = 'upload' AND finished_at = ''`, at); err != nil {
 		return err
 	}

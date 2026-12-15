@@ -160,7 +160,11 @@ func (s *Service) FinishUpload(ctx context.Context, owner accounts.User, id stri
 	upload := live.upload
 	s.mu.Unlock()
 
-	committed, commitErr := s.files.CommitUpload(ctx, owner, upload)
+	var committed files.CommittedUpload
+	commitErr := s.store.markFinalizing(ctx, owner.ID, id)
+	if commitErr == nil {
+		committed, commitErr = s.files.CommitUpload(ctx, owner, upload)
+	}
 	if commitErr != nil {
 		s.abort(context.WithoutCancel(ctx), live)
 		s.mu.Lock()

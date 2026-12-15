@@ -95,6 +95,10 @@ func (u *upload) GetInfo(ctx context.Context) (tusd.FileInfo, error) {
 	case transfers.StateCompleted:
 		offset = t.TotalBytes
 	case transfers.StateFailed, transfers.StateCanceled:
+		// Only discard the upload URL when no final save could have happened.
+		if t.State == transfers.StateFailed && t.Error != nil && (t.Error.Code == "service_restarted" || t.Error.Code == "expired") {
+			return tusd.FileInfo{}, tusd.ErrNotFound
+		}
 		// A HEAD response has no body. Keep this distinct from genuine 404
 		// (which tus-js-client may use to create another upload).
 		status := tusupload.Error(http.StatusLocked, "upload_receipt_terminal", "the upload has a terminal receipt")
@@ -137,7 +141,7 @@ func (s uploadStore) uploadStatusFailure(ctx context.Context, err error) error {
 	if errors.Is(err, transfers.ErrNotFound) {
 		return tusd.ErrNotFound
 	}
-	if !errors.Is(err, transfers.ErrUploadReceiptPending) {
+	if ctx.Err() == nil && !errors.Is(err, transfers.ErrUploadReceiptPending) {
 		s.logger.ErrorContext(ctx, "read upload status", "error", err)
 	}
 	return s.failure(ctx, transfers.ErrUploadReceiptPending)

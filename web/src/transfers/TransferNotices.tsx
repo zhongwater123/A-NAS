@@ -27,11 +27,12 @@ import {
   transferTotals,
 } from "./model";
 import notices from "./notices.module.css";
-import { type Hold, transferStore, useTransfers } from "./store";
+import { type Hold, transferStore, unfinishedPhases, useTransfers } from "./store";
 
 // listOrder puts what moves first in the indicator's list.
 const listOrder: ItemStatus[] = [
   "running",
+  "canceling",
   "conflict",
   "waiting",
   "failed",
@@ -153,8 +154,7 @@ export function TransferToasts({ hidden, onOpen }: { hidden: boolean; onOpen: ()
     for (const batch of snapshot.batches) {
       const uploads = snapshot.uploads.filter((upload) => upload.batch === batch.id);
       if (!uploads.length || announced.has(batch.id)) continue;
-      if (uploads.some((upload) => ["queued", "running", "paused", "waiting", "conflict"].includes(upload.phase)))
-        continue;
+      if (uploads.some((upload) => unfinishedPhases.includes(upload.phase))) continue;
       ended.add(batch.id);
       const done = uploads.filter((upload) => upload.phase === "completed").length;
       const failed = uploads.filter((upload) => upload.phase === "failed").length;
