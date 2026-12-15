@@ -18,9 +18,11 @@
 # switch STAGE, with the service stopped, moves workspace.db and its -wal and
 # -shm into STAGE/original and the checked copy into their place. rollback
 # STAGE, with the service stopped again, moves the files in place into
-# STAGE/restored and STAGE/original's back. On a failed move, try to put the
-# earlier ones back without replacing any file. An incomplete undo requires
-# keeping the service stopped and preserving both sets of files.
+# STAGE/restored and STAGE/original's back. Only one of them runs at a time in
+# a workspace, whichever STAGE it names: a second one fails at once and moves
+# nothing. On a failed move, try to put the earlier ones back without replacing
+# any file. An incomplete undo requires keeping the service stopped and
+# preserving both sets of files.
 #
 # ANAS_WORKSPACE_ROOT names the folder, as it does for the service.
 set -euo pipefail
