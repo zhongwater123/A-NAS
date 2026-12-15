@@ -47,8 +47,6 @@ if [[ "${1:-}" != --inside ]]; then
   # would run in an environment nobody built for it (scripts/check-system-test-env.sh).
   bash "$repo/scripts/check-system-test-env.sh" --image "$image" || exit 2
   shopt -s nullglob
-  products=("$repo"/build/packages/a-nas_*.deb)
-  ((${#products[@]} == 1)) || { echo "build/packages needs exactly one a-nas package: run make packages" >&2; exit 2; }
   # The photo scoring module is not in the packages; its own script installs it (ADR 0037).
   [[ -x "$repo/build/anas-scoring" ]] || { echo "missing build/anas-scoring: run make build-binaries" >&2; exit 2; }
   # The temporary repository and the package receipt belong to one run.
@@ -72,15 +70,23 @@ if [[ "${1:-}" != --inside ]]; then
   rm -rf -- "$work"
   mkdir -p "$work"
   trap 'rm -rf -- "$work"' EXIT
-  # Keep the package evidence from before the repository reads its inputs.
-  # A rebuild that remains visible by the end must not get this run's receipt.
+  # Use the builder's directory lock only to take a private copy and later
+  # compare it. A rebuild could otherwise swap A for B during publication
+  # and put A back before we check the receipt.
+  mkdir "$work/packages"
+  exec 9<"$repo/build/packages"
+  flock -s 9
+  cp --reflink=auto -- "$repo"/build/packages/*.deb "$work/packages/"
+  exec 9<&-
+  products=("$work"/packages/a-nas_*.deb)
+  ((${#products[@]} == 1)) || { echo "build/packages needs exactly one a-nas package: run make packages" >&2; exit 2; }
   package_hashes() (
-    cd "$repo/build/packages" || return
+    cd "$1" || return
     local packages=(*.deb)
     ((${#packages[@]} > 0)) || return 1
     sha256sum -- "${packages[@]}"
   )
-  package_hashes >"$work/packages.before"
+  package_hashes "$work/packages" >"$work/packages.before"
   version=$(dpkg-deb --field "${products[0]}" Version)
   bash "$repo/scripts/apt-repository.sh" key "$work/gnupg" >/dev/null
   # Exercise internal model packaging outside the signed repository.
@@ -157,7 +163,7 @@ if [[ "${1:-}" != --inside ]]; then
   radio=$(bash "$repo/scripts/fetch-upstream-packages.sh" "$repo/build/upstream" "$repo/deploy/upstream/hotspot-radio-amd64.json")
   mapfile -t radio <<<"$radio"
   bash "$repo/scripts/apt-repository.sh" publish "$work/repository" dev "$work/gnupg" \
-    "$work"/previous/a-nas{,-host}_*.deb "$repo"/build/packages/a-nas{,-host,-docker-policy,-hotspot-radio}_*.deb \
+    "$work"/previous/a-nas{,-host}_*.deb "$work"/packages/a-nas{,-host,-docker-policy,-hotspot-radio}_*.deb \
     "$work"/next/a-nas{,-host,-docker-policy,-hotspot-radio}_*.deb \
     "$repo/$content"/*.deb "$work"/keyring/*.deb "${upstream[@]}" "${radio[@]}" >/dev/null
   assistant=()
@@ -179,12 +185,15 @@ if [[ "${1:-}" != --inside ]]; then
   rm -f "$repo/build/.system-tested"
   docker exec "$name" bash /src/scripts/system-test.sh --inside || status=$?
   if ((status == 0)); then
-    if package_hashes >"$work/packages.after" && cmp -s "$work/packages.before" "$work/packages.after"; then
+    exec 9<"$repo/build/packages"
+    flock -s 9
+    if package_hashes "$repo/build/packages" >"$work/packages.after" && cmp -s "$work/packages.before" "$work/packages.after"; then
       mv -fT -- "$work/packages.before" "$repo/build/.system-tested" || status=$?
     else
       echo "build/packages changed or could not be verified during the system test; rerun make system-test" >&2
       status=1
     fi
+    exec 9<&-
   fi
   # The container goes with this script, so the logs a failed run gathered
   # come out first; CI uploads them (#318).
@@ -970,20 +979,24 @@ header_of() { tr -d '\r' | sed -n "s/^$1: //Ip"; }
 head -c 3000000 /dev/urandom > /tmp/resumable.bin
 tus_location=$(curl -fsS -D - -o /dev/null -b /tmp/lan.jar -H "X-CSRF-Token: $lan_csrf" -H 'Tus-Resumable: 1.0.0' \
   -H 'Upload-Length: 3000000' -H "Upload-Metadata: $(tus_meta filename resumable.bin spaceId "$alice_private" relativePath 续传/2026)" \
-  -X POST "$lan/api/v1/uploads" | header_of Location || true)
+  -X POST "$lan/api/v1/uploads" | header_of Location) || tus_location=
 check "LAN upload address points back at the LAN entry" grep -q "^$lan/api/v1/uploads/" <<<"$tus_location"
+# shellcheck disable=SC2317,SC2329 # invoked through check
 tus_part() { # OFFSET COUNT
-  head -c "$(($1 + $2))" /tmp/resumable.bin | tail -c "$2" | curl -fsS -o /dev/null -b /tmp/lan.jar -H "X-CSRF-Token: $lan_csrf" \
-    -H 'Tus-Resumable: 1.0.0' -H "Upload-Offset: $1" -H 'Content-Type: application/offset+octet-stream' --data-binary @- -X PATCH "$tus_location"
+  local receipt
+  receipt=$(head -c "$(($1 + $2))" /tmp/resumable.bin | tail -c "$2" |
+    curl -fsS -o /dev/null -w '%{http_code} %header{upload-offset}' -b /tmp/lan.jar -H "X-CSRF-Token: $lan_csrf" \
+      -H 'Tus-Resumable: 1.0.0' -H "Upload-Offset: $1" -H 'Content-Type: application/offset+octet-stream' --data-binary @- -X PATCH "$tus_location") || return 1
+  [[ $receipt == "204 $(($1 + $2))" ]]
 }
-tus_part 0 1000000 || true
+check "the first upload part is acknowledged at byte 1000000" tus_part 0 1000000
 resumed_dir="$data/spaces/private/alice/续传/2026"
 temporary=$(find "$resumed_dir" -maxdepth 1 -name '.a-nas-upload-*' 2>/dev/null | head -n 1)
 check "an unfinished upload is a hidden temporary owned by the member" \
   test -n "$temporary" -a "$(owner_uid "$temporary" 2>/dev/null)" = "$alice_id"
 check "the NAS reports where the upload stopped" \
   test "$(curl -fsS -I -b /tmp/lan.jar -H 'Tus-Resumable: 1.0.0' "$tus_location" | header_of Upload-Offset)" = 1000000
-tus_part 1000000 2000000 || true
+check "the last upload part is acknowledged at byte 3000000" tus_part 1000000 2000000
 check "the resumed upload saves the whole file" cmp -s /tmp/resumable.bin "$resumed_dir/resumable.bin"
 check "the saved upload is owned by the member's UID" test "$(owner_uid "$resumed_dir/resumable.bin" 2>/dev/null)" = "$alice_id"
 check "a saved upload leaves no temporary" test -z "$(find "$resumed_dir" -name '.a-nas-upload-*' 2>/dev/null)"
@@ -1425,7 +1438,7 @@ resumed_web_read() { # LOCAL_FILE
   curl -fsS --max-time 15 -b /tmp/lan.jar -o "$1" "$lan/api/v1/files/$id/content"
 }
 
-resumed_before_rename=$(resumed_web_listing || true)
+resumed_before_rename=$(resumed_web_listing) || resumed_before_rename=
 check "Web sees the original upload before SMB rename" quiet resumed_entry_id "$resumed_before_rename" file resumable.bin
 check "negative control: without SMB rename Web cannot resolve the new name" \
   resumed_expected_mismatch resumed_entry_id "$resumed_before_rename" file "$resumed_web_name"

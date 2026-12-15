@@ -53,8 +53,13 @@ elif tool == "apt":
         Path(args[1]).mkdir(parents=True)
     elif args[0] == "publish":
         # Record what the publisher was actually given, not the mutable source at test end.
+        product = packages / "a-nas_1.0_amd64.deb"
+        if scenario == "temporary-rebuild":
+            put(product, "rebuilt")
         shipped = {Path(arg).name: Path(arg).read_text() for arg in args[4:]
-                   if Path(arg).parent == packages}
+                   if Path(arg).parent in (packages, work / "packages")}
+        if scenario == "temporary-rebuild":
+            put(product, "tested")
         put(build / "ingested.json", json.dumps(shipped))
 elif tool == "fetch":
     pass
@@ -125,6 +130,7 @@ else:
 """
 
 
+@unittest.skipUnless(sys.platform == "linux", "the outer system test uses Linux flock and GNU coreutils")
 class SystemTestReceiptTests(unittest.TestCase):
     def run_case(self, scenario):
         with tempfile.TemporaryDirectory() as folder:
@@ -170,7 +176,7 @@ class SystemTestReceiptTests(unittest.TestCase):
             self.assertTrue((build / "ingested.json").exists(), result.stderr)
             self.assertIn(f'"{PRODUCT}": "tested"', (build / "ingested.json").read_text(), result.stderr)
             self.assertFalse((build / "system-test").exists())
-            if scenario in {"unchanged", "same-bytes"}:
+            if scenario in {"unchanged", "same-bytes", "temporary-rebuild"}:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 expected = hashlib.sha256(b"tested").hexdigest()
                 self.assertEqual(receipt.read_text(), "".join(f"{expected}  {p}\n" for p in sorted(PACKAGES)))
@@ -241,7 +247,7 @@ class SystemTestReceiptTests(unittest.TestCase):
                 self.run_case(scenario)
 
     def test_stable_package_bytes_are_recorded(self):
-        for scenario in ("unchanged", "same-bytes"):
+        for scenario in ("unchanged", "same-bytes", "temporary-rebuild"):
             with self.subTest(scenario=scenario):
                 self.run_case(scenario)
 

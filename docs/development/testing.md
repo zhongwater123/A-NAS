@@ -137,7 +137,7 @@ gh 下载时直接写入最终文件名，中断后 `--skip-existing` 会保留�
 make check
 ```
 
-日常迭代先运行受影响的现有目标，例如 `go test ./internal/storage`、`make web-test` 或 `make ops-check`；RC 提交只运行一次完整 `make check`。版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)，ADR 0034），不再手写 `VERSION=`。未提交的改动仍可以跑完整检查。指定 `CHECK_STEPS` 子集或用 `-i` 忽略错误时不出具发布凭证。只有检查前后工作区都干净、HEAD 是同一提交，且构建使用的版本与检查结束时从 Git 读出的版本相同，检查通过后才会把提交、产品版本和两个二进制哈希写入可丢弃的 `build/.validated-build`。系统测试通过后把软件包的哈希写入 `build/.system-tested`；`make release` 只发布两者都对得上的软件包，`deploy-dev.ps1` 在对得上时不重跑门禁（[部署 A-NAS 软件包](../runbooks/deploy-a-nas-packages.md)）。普通发布按生成顺序核对检查凭证的四行记录，提交、版本和两个二进制摘要都必须唯一且与当前制品相符，且本次选中的每个产品包在 `build/.system-tested` 中各有一条可校验的记录。这样不会用“跳过测试”换速度，也不会为同一制品重复执行全量测试。
+日常迭代先运行受影响的现有目标，例如 `go test ./internal/storage`、`make web-test` 或 `make ops-check`；RC 提交只运行一次完整 `make check`。版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)，ADR 0034），不再手写 `VERSION=`。未提交的改动仍可以跑完整检查。指定 `CHECK_STEPS` 子集或用 `-i` 忽略错误时不出具发布凭证。只有检查前后工作区都干净、HEAD 是同一提交，且构建使用的版本与检查结束时从 Git 读出的版本相同，检查通过后才会把提交、产品版本和两个二进制哈希写入可丢弃的 `build/.validated-build`。同一检出同时只允许一个系统测试。系统测试在打包脚本的目录共享锁内复制产品包，从这份副本读取版本、建源并计算摘要。测试通过后重新加锁，只有当前包名和摘要仍与副本一致才把摘要写入 `build/.system-tested`；`make release` 只发布两者都对得上的软件包，`deploy-dev.ps1` 在对得上时不重跑门禁（[部署 A-NAS 软件包](../runbooks/deploy-a-nas-packages.md)）。普通发布按生成顺序核对检查凭证的四行记录，提交、版本和两个二进制摘要都必须唯一且与当前制品相符，且本次选中的每个产品包在 `build/.system-tested` 中各有一条可校验的记录。这样不会用“跳过测试”换速度，也不会为同一制品重复执行全量测试。
 
 完整检查中的 `make vuln-check` 用 `go.mod` 的 `tool` 指令固定的 govulncheck 扫描代码可达的已知漏洞，需要能访问 `vuln.go.dev`。它报告可达漏洞时检查失败：升级对应模块，或一起修改 `.go-version` 与 `go.mod` 的 `toolchain` 行来升级 Go。CI 每周一还在 `main` 上单独运行一次（`.github/workflows/vuln.yml`，也可手动触发），这样没有人推送时，新公布的漏洞也会报出；修改这个工作流的 PR 也会运行它，其他 PR 不运行，所以它不能设为必需检查。
 
@@ -289,7 +289,7 @@ root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不
 - 产品服务账号与相册服务进不了任何空间，相册上传在专用身份下工作；
 - Docker 与 Caddy 由 apt 从软件源装上，版本与 [`packages.json`](../../deploy/upstream/packages.json) 固定的相同；没有地址池时 Docker 不启动，有了按地址池分配网络，容器代理经它返回固定版本的 Docker 引擎；
 - `anas-site.service` 配置的 Caddy 局域网入口能转发登录与上传，经入口的登录拿不到本机长期会话；
-- 同一合成文件经 LAN tus 续传后，以加密 SMB 读取、改名和等长改写，再由 LAN Web 重新查找路径并核对新版 SHA-256；产品服务重启后重查，旧名仍不存在。负对照分别验证未经改名和改写时，相应的新名称与哈希断言不会通过；
+- 同一合成文件经 LAN tus 续传，每次 PATCH 都要返回 204 和正确的新偏移。续传后，以加密 SMB 读取、改名和等长改写，再由 LAN Web 重新查找路径并核对新版 SHA-256；产品服务重启后重查，旧名仍不存在。负对照分别验证未经改名和改写时，相应的新名称与哈希断言不会通过；
 - 活动记录为经入口的登录记下客户端地址、为本机屏幕登录记下来源；Host Agent 在正式单元的沙箱中以 `journalctl` 读到产品服务与 systemd 关于白名单单元的日志，成员读不到系统日志，白名单外的单元被拒绝（[ADR 0020](../adr/0020-read-service-logs-through-the-host-agent.md)）；
 - 重启 Host Agent 后以上行为保持；
 - 屏保视频的独立通道（[ADR 0014](../adr/0014-keep-screensaver-videos-as-system-disk-media-outside-releases.md)）：暂存只上传缺少的视频并复用旧 release 暂存过的视频；安装后的池成为当前池，release 升级保留它；共有的视频只存一份；重复安装同一个池不产生变化；切回已安装的池不需要暂存区；视频哈希不符或池 ID 与清单不符时拒绝且不留改动；
