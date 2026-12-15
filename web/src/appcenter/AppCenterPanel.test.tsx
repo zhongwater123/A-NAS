@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -80,6 +81,33 @@ afterEach(() => {
 });
 
 describe("AppCenterPanel", () => {
+  it("tries the NAS and retries a failed read even when the browser reports offline", async () => {
+    const user = userEvent.setup();
+    const wasOnline = onlineManager.isOnline();
+    const onlineHint = vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+    onlineManager.setOnline(false);
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/apps", ({ response }) => {
+        if (++reads === 1) return response(503).json(apiError("apps_unavailable"));
+        return response(200).json({ dataSource: "simulated", apps: catalog() });
+      }),
+    );
+    try {
+      render(<AppCenterPanel />);
+      const retry = await screen.findByRole("button", { name: "重新连接" });
+      expect(reads).toBe(1);
+
+      await user.click(retry);
+      expect(await screen.findByRole("button", { name: "Memos，可安装" })).toBeTruthy();
+      expect(reads).toBe(2);
+      expect(onlineManager.isOnline()).toBe(false);
+    } finally {
+      onlineHint.mockRestore();
+      onlineManager.setOnline(wasOnline);
+    }
+  });
+
   it("lets a slow install status read finish across multiple poll intervals", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let release = () => {};

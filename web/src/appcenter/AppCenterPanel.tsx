@@ -305,6 +305,8 @@ function useAppList() {
   } = useQuery(
     {
       queryKey: ["app-center"],
+      // The browser may report offline even while the local NAS is reachable.
+      networkMode: "always",
       queryFn: ({ signal }) => readApps(signal),
       // TanStack waits on an in-flight read instead of aborting it at the
       // next interval or when the page becomes visible again.
