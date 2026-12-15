@@ -3514,10 +3514,15 @@ systemctl daemon-reload
 rm /var/lib/a-nas-update/state.json
 update_ask check >/dev/null
 update_settled >/dev/null || true
+package_inventory() { dpkg-query -W -f='${binary:Package} ${db:Status-Status} ${Version}\n'; }
+before_cut=$(package_inventory)
 check "an administrator asks for an install that will be cut short" test "$(update_ask install)" = 202
 caught=false
 for _ in $(seq 1 1200); do
-  if pgrep -x dpkg >/dev/null; then
+  # Apt also runs dpkg for read-only queries, including before the updater
+  # records the install. Interrupt an actual unpack, not a preflight check.
+  if jq -e '.phase == "installing"' /var/lib/a-nas-update/state.json >/dev/null 2>&1 &&
+    pgrep -a -x dpkg | grep -Eq ' --unpack( |$)'; then
     systemctl kill --signal=KILL anas-update.service
     caught=true
     break
@@ -3532,14 +3537,20 @@ systemctl start --no-block anas-update.service
 state=$(update_settled || true)
 # shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
 finished_or_back() {
-  local got
+  local got after_cut
   got=$(jq -r '"\(.phase)|\(.current)|\(.records[0].kind)"' <<<"$state")
   echo "settled as $got" >>"$hidden"
-  [[ "$got" == "up-to-date|$next|updated" || "$got" == "rolled-back|$version|rolled-back" ||
-    "$got" == "ready|$version|failed" ]]
+  if [[ "$got" == "ready|$version|failed" ]]; then
+    # Offering the install again is safe only when even its dependencies are unchanged.
+    after_cut=$(package_inventory) && [[ -n "$before_cut" && "$after_cut" == "$before_cut" ]]
+  else
+    [[ "$got" == "up-to-date|$next|updated" || "$got" == "rolled-back|$version|rolled-back" ]]
+  fi
 }
 check "the next run finished the install, went back, or offers it again" finished_or_back
-check "dpkg has nothing left half done" test -z "$(dpkg --audit 2>&1)"
+# shellcheck disable=SC2317,SC2329 # invoked through check
+clean_dpkg() { dpkg --audit >"$hidden" 2>&1 && test ! -s "$hidden"; }
+check "dpkg has nothing left half done" clean_dpkg
 check "a-nas-check passes after the run that finished the install" quiet a-nas-check
 check "the activity log has the administrator's requests and the update's outcomes" \
   update_logged system.update.install system.update.revert system.update.result.updated \
