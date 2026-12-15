@@ -38,13 +38,14 @@ class ValidationManifestTest(unittest.TestCase):
         self.checkout.mkdir()
         home = self.root / "home"
         home.mkdir()
-        self.fixture = self.root / "fixture.mk"
-        self.fixture.write_text(CHECK_STEP, encoding="utf-8")
         for path in ("Makefile", "scripts/release-version.sh", "scripts/check-times.sh"):
             target = self.checkout / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO / path, target)
         (self.checkout / ".gitignore").write_text("build/\n", encoding="utf-8")
+        # Replace the default step list only in the disposable project.
+        with (self.checkout / "Makefile").open("a", encoding="utf-8") as makefile:
+            makefile.write("\nCHECK_STEPS = fixture-gate\n" + CHECK_STEP)
         self.source = self.checkout / "product-input"
         self.source.write_text("source at commit A\n", encoding="utf-8")
         self.manifest = self.checkout / "build/.validated-build"
@@ -61,7 +62,6 @@ class ValidationManifestTest(unittest.TestCase):
             "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
             "GIT_AUTHOR_DATE": "2026-12-12T00:00:00Z",
             "GIT_COMMITTER_DATE": "2026-12-12T00:00:00Z",
-            "MAKEFILES": str(self.fixture),
         }
         self.git("-c", "init.defaultBranch=main", "init", "-q")
         self.git("add", ".gitignore", "Makefile", "scripts", "product-input")
@@ -76,7 +76,7 @@ class ValidationManifestTest(unittest.TestCase):
         if git_dir is not None:
             env["GIT_DIR"] = str(git_dir)
         return subprocess.run(
-            ["make", *flags, make_target, "CHECK_STEPS=fixture-gate", "CHECK_JOBS=1", "CHECK_LOAD=100000"],
+            ["make", *flags, make_target, "CHECK_JOBS=1", "CHECK_LOAD=100000"],
             cwd=self.checkout, env=env, text=True, capture_output=True, timeout=20,
         )
 
@@ -84,6 +84,18 @@ class ValidationManifestTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("no release validation manifest", result.stderr)
         self.assertFalse(self.manifest.exists())
+
+    def test_custom_steps_cannot_certify_a_full_check(self):
+        self.assert_no_receipt(self.check(flags=("CHECK_STEPS=fixture-gate",)))
+        self.assertTrue(self.api.exists())
+
+    def test_ignored_errors_cannot_certify_a_full_check(self):
+        self.assert_no_receipt(self.check(flags=("-i",), mode="failed"))
+
+    def test_empty_version_cannot_shift_the_build_directory_into_package_version(self):
+        result = self.check(make_target="packages", flags=("-n", "-o", "build-binaries", "VERSION="))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot package without a product version", result.stderr)
 
     def test_clean_check_keeps_release_receipt_format_and_hashes(self):
         result = self.check()

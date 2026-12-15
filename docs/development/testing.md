@@ -137,7 +137,7 @@ gh 下载时直接写入最终文件名，中断后 `--skip-existing` 会保留�
 make check
 ```
 
-日常迭代先运行受影响的现有目标，例如 `go test ./internal/storage`、`make web-test` 或 `make ops-check`；RC 提交只运行一次完整 `make check`。版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)，ADR 0034），不再手写 `VERSION=`。未提交的改动仍可以跑完整检查。只有检查前后工作区都干净、HEAD 是同一提交，且构建使用的版本与检查结束时从 Git 读出的版本相同，检查通过后才会把提交、产品版本和两个二进制哈希写入可丢弃的 `build/.validated-build`。系统测试通过后把软件包的哈希写入 `build/.system-tested`；`make release` 只发布两者都对得上的软件包，`deploy-dev.ps1` 在对得上时不重跑门禁（[部署 A-NAS 软件包](../runbooks/deploy-a-nas-packages.md)）。普通发布还要求检查凭证恰好记录一次当前产品版本，且本次选中的每个产品包在 `build/.system-tested` 中各有一条可校验的记录。这样不会用“跳过测试”换速度，也不会为同一制品重复执行全量测试。
+日常迭代先运行受影响的现有目标，例如 `go test ./internal/storage`、`make web-test` 或 `make ops-check`；RC 提交只运行一次完整 `make check`。版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)，ADR 0034），不再手写 `VERSION=`。未提交的改动仍可以跑完整检查。指定 `CHECK_STEPS` 子集或用 `-i` 忽略错误时不出具发布凭证。只有检查前后工作区都干净、HEAD 是同一提交，且构建使用的版本与检查结束时从 Git 读出的版本相同，检查通过后才会把提交、产品版本和两个二进制哈希写入可丢弃的 `build/.validated-build`。系统测试通过后把软件包的哈希写入 `build/.system-tested`；`make release` 只发布两者都对得上的软件包，`deploy-dev.ps1` 在对得上时不重跑门禁（[部署 A-NAS 软件包](../runbooks/deploy-a-nas-packages.md)）。普通发布按生成顺序核对检查凭证的四行记录，提交、版本和两个二进制摘要都必须唯一且与当前制品相符，且本次选中的每个产品包在 `build/.system-tested` 中各有一条可校验的记录。这样不会用“跳过测试”换速度，也不会为同一制品重复执行全量测试。
 
 完整检查中的 `make vuln-check` 用 `go.mod` 的 `tool` 指令固定的 govulncheck 扫描代码可达的已知漏洞，需要能访问 `vuln.go.dev`。它报告可达漏洞时检查失败：升级对应模块，或一起修改 `.go-version` 与 `go.mod` 的 `toolchain` 行来升级 Go。CI 每周一还在 `main` 上单独运行一次（`.github/workflows/vuln.yml`，也可手动触发），这样没有人推送时，新公布的漏洞也会报出；修改这个工作流的 PR 也会运行它，其他 PR 不运行，所以它不能设为必需检查。
 
@@ -354,6 +354,7 @@ root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不
 
 ## 关联
 
+- [检查凭证生成测试](../../scripts/test_validation_manifest.py)、[发布前凭证核对](../../scripts/lib/release-validation-receipt.sh)、[系统测试包覆盖](../../scripts/test_system_test_receipt_coverage.py)
 - [Makefile](../../Makefile)
 - [CI 工作流](../../.github/workflows/ci.yml)、[范围判定脚本](../../scripts/ci-scope.sh)与[它的测试](../../scripts/test_ci_scope.py)
 - [安全工作流](../../.github/workflows/security.yml)与 [Gitleaks 的放行清单](../../.gitleaksignore)

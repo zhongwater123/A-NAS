@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 
-# Compare the whole matching line, so a second, even empty version record
-# cannot disappear when command substitution removes trailing newlines.
-verify_release_product_version() {
-  local receipt=$1 version=$2 recorded
-  [[ -n "$version" ]] || return 1
-  recorded=$(sed -n '/^product_version=/p' "$receipt") || return 1
-  [[ "$recorded" == "product_version=$version" ]]
+# The four lines are the complete format emitted by make check. Compare the
+# whole file so a second value (even an empty one) cannot be ignored.
+verify_release_receipt() {
+  local build=$1 commit=$2 version=$3 api agent
+  [[ -n "$commit" && -n "$version" ]] || return 1
+  api=$(sha256sum <"$build/anas-api") || return 1
+  agent=$(sha256sum <"$build/anas-host-agent") || return 1
+  printf 'commit=%s\nproduct_version=%s\napi_sha256=%s\nhost_agent_sha256=%s\n' \
+    "$commit" "$version" "${api%% *}" "${agent%% *}" | cmp -s -- "$build/.validated-build" -
 }

@@ -83,8 +83,10 @@ prelude='
     }
     [[ -s "$staged" ]] || { echo "no archive public key was exported; $target was not changed" >&2; return 2; }
     if [[ "${2:-}" == create ]]; then
-      mv -nT -- "$staged" "$target"
-      [[ ! -e "$staged" ]] || { echo "$target exists: the archive key is made once" >&2; return 2; }
+      ln -T -- "$staged" "$target" || {
+        echo "could not create $target without overwriting it; check the output directory before retrying" >&2
+        return 2
+      }
     else
       chmod --reference="$target" "$staged"
       mv -fT -- "$staged" "$target"
@@ -102,9 +104,17 @@ prelude='
 # was exported stay.
 # shellcheck disable=SC2016 # the container's shell expands these
 with_primary='
-  "${gpg_secret[@]}" --import /primary.asc 2>/dev/null
+  # Serialize the entire update, including the import of previous revocations.
+  exec 9<"/public"
+  flock -n 9 || { echo "cannot lock the archive public key directory" >&2; exit 2; }
   gpg --batch --quiet --import "/public/$PUBLIC" 2>/dev/null
-  fpr=$(primary "$(gpg --batch --with-colons --list-secret-keys)")
+  keys=$(gpg --batch --with-colons --list-keys)
+  archive=$(primary "$keys")
+  "${gpg_secret[@]}" --import /primary.asc 2>/dev/null
+  secret=$(gpg --batch --with-colons --list-secret-keys)
+  fpr=$(primary "$secret")
+  [[ -n "$fpr" && "$fpr" == "$archive" ]] ||
+    { echo "the primary key does not match the archive public key" >&2; exit 3; }
 '
 
 case "${1:-}" in

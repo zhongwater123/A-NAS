@@ -594,7 +594,7 @@ scoring-module:
 # The product's Debian packages at the product version (ADR 0034), in
 # build/packages; needs dpkg-deb and jq.
 packages: build-binaries
-	scripts/build-packages.sh $(BUILD_DIR)/packages $(VERSION) $(BUILD_DIR)
+	scripts/build-packages.sh $(BUILD_DIR)/packages $(or $(strip $(VERSION)),$(error cannot package without a product version)) $(BUILD_DIR)
 	scripts/check-no-songs.sh $(BUILD_DIR)/packages
 
 # check runs every step, past a failing one (CHECK_FLAGS=-k), so that one run
@@ -616,6 +616,10 @@ check:
 .PHONY: check-release-validation
 check-release-validation: check-steps
 	@set -eu; \
+	if [ "$(origin CHECK_STEPS)" != file ] || [ -n "$(findstring i,$(filter-out -%,$(firstword $(MAKEFLAGS))))" ]; then \
+		echo "No full check: no release validation manifest for custom steps or ignored errors." >&2; \
+		exit 0; \
+	fi; \
 	start_commit="$${ANAS_CHECK_START_COMMIT:?run make check to record release validation}"; \
 	end_commit="$$(git rev-parse --verify HEAD)"; \
 	end_dirty="$$(git status --porcelain --untracked-files=normal)"; \

@@ -33,6 +33,8 @@ class SplitModelTest(unittest.TestCase):
         for folder in (self.repo / "scripts", self.repo / "deploy/llama", self.work, self.bin):
             folder.mkdir(parents=True)
         shutil.copyfile(SCRIPT, self.repo / "scripts/split-model.sh")
+        (self.repo / "scripts/lib").mkdir()
+        shutil.copyfile(SCRIPT.parent / "lib/content.sh", self.repo / "scripts/lib/content.sh")
         model = b"stand-in unsplit model (not real GGUF data)"
         self.original = {"file": f"{PREFIX}.gguf", "sizeBytes": len(model), "sha256": digest(model)}
         self.manifest = self.root / "model.json"
@@ -45,6 +47,16 @@ class SplitModelTest(unittest.TestCase):
         buf = io.BytesIO()
         splitter = b'''#!/usr/bin/env bash
 set -eu
+if [[ "$FAULT" == missing ]]; then
+    echo one >"$5-00001-of-00003.gguf"
+    echo three >"$5-00003-of-00003.gguf"
+    exit 0
+fi
+if [[ "$FAULT" == empty ]]; then
+    echo one >"$5-00001-of-00002.gguf"
+    : >"$5-00002-of-00002.gguf"
+    exit 0
+fi
 printf 'first synthetic part\n' >"$5-00001-of-00002.gguf"
 printf 'second synthetic part\n' >"$5-00002-of-00002.gguf"
 '''
@@ -108,6 +120,29 @@ exec /usr/bin/sha256sum "$@"''')
         self.assertEqual(list(self.work.iterdir()), [])
         self.assertEqual(list(self.root.glob(".split-model-manifest.*")), [])
         self.assertEqual(list(self.models.glob(".split-model.*")), [])
+
+    def test_missing_or_empty_parts_never_reach_the_store(self):
+        old = self.manifest.read_bytes()
+        for fault in ("missing", "empty"):
+            with self.subTest(fault=fault):
+                self.assertNotEqual(self.run_split(fault).returncode, 0)
+                self.assertEqual(self.manifest.read_bytes(), old)
+                self.assertFalse(self.log.exists())
+                self.clean()
+
+    def test_failed_manifest_query_does_not_overwrite_existing_pins(self):
+        pins = {**self.original, "parts": list(reversed(self.parts()))}
+        self.manifest.write_text(json.dumps(pins))
+        self.shim("jq", 'if [[ "$*" == *has* ]]; then exit 5; fi\nexec /usr/bin/jq "$@"')
+        self.assertNotEqual(self.run_split().returncode, 0)
+        self.assertEqual(json.loads(self.manifest.read_text()), pins)
+        self.assertFalse(self.log.exists())
+
+    def test_existing_pin_check_fails_if_manifest_changes_during_copy(self):
+        self.manifest.write_text(json.dumps({**self.original, "parts": self.parts()}))
+        result = self.run_split("edit")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(self.manifest.read_text()), {"operatorEdit": True})
 
     def test_incomplete_copy_leaves_no_pins_and_retry_reuses_first(self):
         old = self.manifest.read_bytes()

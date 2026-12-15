@@ -17,7 +17,7 @@ NEW = b"the new complete public export\n"
 def has_gnu_file_tools():
     # The fake Docker fixture executes the Debian shell code on the host.
     environment = {**os.environ, "LC_ALL": "C"}
-    for command in ("chmod", "mv", "realpath"):
+    for command in ("chmod", "ln", "mv", "realpath"):
         try:
             version = subprocess.run(
                 [command, "--version"], env=environment, capture_output=True, check=False, timeout=5,
@@ -90,6 +90,9 @@ class PublishReleaseKeyTest(unittest.TestCase):
             elif "--list-secret-keys" in args:
                 print(f"fpr:::::::::{fingerprint}:")
             elif "--list-keys" in args:
+                primary = "C" * 40 if os.environ["EXPORT_MODE"] == "wrong-primary" else fingerprint
+                print("pub:u:")
+                print(f"fpr:::::::::{primary}:")
                 print("sub:r:" if (home / "revoked").exists() else "sub:u:")
                 print(f"fpr:::::::::{subkey}:")
             elif "--edit-key" in args:
@@ -155,29 +158,31 @@ class PublishReleaseKeyTest(unittest.TestCase):
         self.assertNotEqual(self.run_key("success", "create", self.root / "again", "alpha").returncode, 0)
 
     def test_create_does_not_overwrite_a_destination_that_appears_during_export(self):
-        # GNU mv revisions differ on whether skipping an existing file is
-        # an error. Both paths must refuse creation and preserve the winner.
-        for mv_status in (None, 0, 1):
-            with self.subTest(mv_status=mv_status):
-                if mv_status is not None:
-                    self.command("mv", f"""
-                        import sys
-                        from pathlib import Path
+        result = self.run_key("competing-create", "create", self.out, "alpha")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("could not create", result.stderr)
+        self.assertEqual(self.public.read_bytes(), b"another completed export\n")
+        self.assertEqual(list(self.public.parent.iterdir()), [self.public])
 
-                        assert sys.argv[1:3] == ["-nT", "--"]
-                        assert Path(sys.argv[3]).is_file() and Path(sys.argv[4]).is_file()
-                        print("fixture: skipped with status {mv_status}", file=sys.stderr)
-                        sys.exit({mv_status})
-                    """)
-                destination = self.root / f"competing-{mv_status}"
-                result = self.run_key("competing-create", "create", destination, "alpha")
-                self.assertNotEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, "")
-                if mv_status is not None:
-                    self.assertIn(f"fixture: skipped with status {mv_status}", result.stderr)
-                self.assertEqual(self.public.read_bytes(), b"another completed export\n")
-                self.assertEqual(list(self.public.parent.iterdir()), [self.public])
-                self.public.unlink()
+    def test_busy_public_directory_preserves_previous_export(self):
+        import fcntl
+
+        self.public.write_bytes(ORIGINAL)
+        directory = os.open(self.public.parent, os.O_RDONLY)
+        self.addCleanup(os.close, directory)
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        result = self.run_key("success", "revoke-subkey", self.primary, SUBKEY)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot lock", result.stderr)
+        self.assertEqual(self.public.read_bytes(), ORIGINAL)
+
+    def test_wrong_primary_must_not_replace_the_archive_key(self):
+        self.public.write_bytes(ORIGINAL)
+        result = self.run_key("wrong-primary", "add-subkey", self.primary, self.out, "beta")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.public.read_bytes(), ORIGINAL)
+        self.assertFalse((self.out / "signing-beta.asc").exists())
 
     def test_failed_add_or_revoke_keeps_original_bytes_mode_and_inode(self):
         self.public.write_bytes(ORIGINAL)

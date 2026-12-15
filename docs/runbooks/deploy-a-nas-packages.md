@@ -34,7 +34,7 @@ A-NAS 以签名软件源中的 Debian 软件包发布（[ADR 0034](../adr/0034-r
 
 ## 步骤
 
-1. 开发机：在要部署的提交上跑完门禁，再写进软件源。工作区必须干净；版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)）。 如果 Git 读取标签或提交计数失败，发布会在签名前停止，不会改用开发版本；检查 Git 检出后再重试。
+1. 开发机：在要部署的提交上跑完门禁，再写进软件源。工作区必须干净；版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)）。如果 Git 读取标签或提交计数失败，发布会在签名前停止，不会改用开发版本；检查 Git 检出后再重试。
    ```bash
    make check
    make system-test

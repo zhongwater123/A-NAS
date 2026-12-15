@@ -41,7 +41,7 @@ class ReleaseCheckoutStatusTest(unittest.TestCase):
         git.write_text(
             """#!/bin/bash
 set -eu
-[[ $# -eq 4 && $1 == -C && $3 == status && $4 == --porcelain ]] || exit 72
+[[ $# -eq 5 && $1 == -C && $3 == status && $4 == --porcelain && $5 == --untracked-files=normal ]] || exit 72
 printf '%s' "$FIXTURE_STATUS_OUTPUT"
 if [[ "$FIXTURE_STATUS_EXIT" != 0 ]]; then
   echo 'fixture git status error' >&2
