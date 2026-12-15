@@ -205,6 +205,10 @@ func (s *Service) serveArchive(ctx context.Context, w *countingWriter, owner acc
 			continue
 		}
 		count, err := copyArchiveFile(ctx, archive, header, file, func(bytes int64) { s.progress(live, copied+bytes) })
+		if errors.Is(err, errArchiveMetadata) {
+			skipped = append(skipped, item.Path)
+			continue
+		}
 		if err != nil {
 			// The stream has begun. Do not close the ZIP and write a valid
 			// central directory for a partial or inconsistent archive.
@@ -227,13 +231,16 @@ func (s *Service) serveArchive(ctx context.Context, w *countingWriter, owner acc
 	return archive.Close()
 }
 
+// Before the member header is sent we can still skip this file safely.
+var errArchiveMetadata = errors.New("cannot read archive member metadata")
+
 // copyArchiveFile checks the opened file, not the path or directory scan:
 // replacing the path does not change the already opened file.
 func copyArchiveFile(ctx context.Context, archive *zip.Writer, header *zip.FileHeader, file *os.File, report func(int64)) (int64, error) {
 	defer func() { _ = file.Close() }()
 	before, err := file.Stat()
 	if err != nil {
-		return 0, err
+		return 0, errArchiveMetadata
 	}
 	header.Modified = before.ModTime()
 	entry, err := archive.CreateHeader(header)
