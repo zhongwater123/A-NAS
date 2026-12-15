@@ -9,19 +9,19 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).with_name("system-test.sh")
+CHECKS = Path(__file__).with_name("lib") / "system-test-snapshots.sh"
 
 # The full guest suite requires Docker/systemd and a loop-backed filesystem.
-# Run only the real Bash checks, with shell stand-ins for its three external
-# calls. All paths any fixture can read or remove are below its temp directory.
+# Run only the Bash functions it checks snapshots with, over shell stand-ins
+# for their external calls. All paths any fixture can read or remove are below
+# its temp directory.
 FIXTURES = r"""
 set -euo pipefail
+. "$checks"
 api=fixture://backup
 alice_private=space:alice
 alice_csrf=fixture
 large_snapshot_id=snapshot:large
-hidden=$data/hidden.log
-failures=0
 
 curl() {
   case "${*: -1}" in
@@ -93,8 +93,6 @@ status_of() {
 RESTORE_FIXTURES = r"""
 alice_root=$data
 alice_id=123
-snapshot_source=snapshot-restore-source.txt
-snapshot_copy=snapshot-restore-copy.txt
 [[ "$scenario" != restore_no_snapshot ]] || large_snapshot_id=
 as() { [[ "$1" == alice ]] || return 99; shift; "$@"; }
 owner_uid() {
@@ -183,33 +181,24 @@ curl() {
 @unittest.skipUnless(shutil.which("bash") and shutil.which("jq") and shutil.which("sha256sum"),
                      "the snapshot checks need Bash, jq and sha256sum")
 class SnapshotEvidenceTest(unittest.TestCase):
-    def run_checks(self, scenario, first, last, *, existing=True):
+    def run_check(self, scenario, check, *, existing=True):
+        """Runs CHECK, Bash that calls the shared functions, as an if condition, as the system test's check does."""
         with tempfile.TemporaryDirectory() as directory:
             data = Path(directory)
             path_key = hashlib.sha256(b"a-nas:snapshot:v1\0snapshot:missing").hexdigest()[:32]
             fixture = data / ".a-nas-snapshots" / path_key
             if existing:
                 fixture.mkdir(parents=True)
-            if scenario.startswith("restart_"):
-                large_key = hashlib.sha256(b"a-nas:snapshot:v1\0snapshot:large").hexdigest()[:32]
-                (data / ".a-nas-snapshots" / large_key).mkdir(parents=True, exist_ok=True)
-            src = SCRIPT.read_text(encoding="utf-8")
-            common = src[src.index("\ncheck() {"):src.index("\n# refused USER")]
-            snapshot = src[src.index("\nsubvolume_of()"):src.index("\nas alice python3 - \"$alice_root/快照压力\"")]
-            start = src.rfind("\n", 0, src.index(first)) + 1
-            checks = src[start:src.index(last)]
             run = subprocess.run(
-                ["bash", "-c", FIXTURES + common + snapshot + '\norphan=$data/missing-orphan\n'
-                 + checks + '\nexit "$failures"\n'],
-                env={"PATH": os.environ["PATH"], "data": str(data), "fixture": str(fixture),
-                     "scenario": scenario},
+                ["bash", "-c", f"{FIXTURES}\nif {check}; then exit 0; else exit 1; fi\n"],
+                env={"PATH": os.environ["PATH"], "checks": str(CHECKS), "data": str(data),
+                     "fixture": str(fixture), "scenario": scenario},
                 capture_output=True, text=True, timeout=5, check=False,
             )
             return run, (data / "btrfs.called").exists(), (data / "delete.called").exists()
 
     def delete_checks(self, scenario, *, existing=True):
-        return self.run_checks(scenario, "gone_snapshot=$(", "# What a crash leaves:",
-                               existing=existing)
+        return self.run_check(scenario, 'delete_missing_snapshot "$large_snapshot_id"', existing=existing)
 
     def test_deleted_record_requires_an_actual_missing_subvolume(self):
         run, attempted_btrfs, attempted_delete = self.delete_checks("success")
@@ -243,35 +232,24 @@ class SnapshotEvidenceTest(unittest.TestCase):
     def test_folder_browse_requires_successful_read_and_directory(self):
         for scenario, expected in (("success", 0), ("partial_folder", 1), ("wrong_kind", 1), ("wrong_snapshot", 1)):
             with self.subTest(scenario=scenario):
-                run, attempted_btrfs, attempted_delete = self.run_checks(
-                    scenario, 'check "the backup center lists it"', "# Later sections",
-                )
+                run, attempted_btrfs, attempted_delete = self.run_check(
+                    scenario, 'snapshot_browses_folder "$large_snapshot_id" 快照压力')
                 self.assertFalse(attempted_btrfs or attempted_delete)
                 self.assertEqual(run.returncode, expected, run.stdout + run.stderr)
 
-    def test_restart_checks_catalog_and_existing_fixture_browse(self):
+    def test_only_a_successful_restart_read_proves_the_sweep(self):
         for scenario, expected in (
             ("restart_success", 0), ("restart_read_failed", 1),
             ("restart_lost_remains", 1), ("restart_partial_folder", 1),
         ):
             with self.subTest(scenario=scenario):
-                run, attempted_btrfs, attempted_delete = self.run_checks(
-                    scenario, 'check "on start the Product Service deletes a snapshot',
-                    'check "a snapshot the catalog never noted',
-                )
+                run, attempted_btrfs, attempted_delete = self.run_check(
+                    scenario, 'snapshot_catalog_contains "$large_snapshot_id" snapshot:lost &&'
+                    ' snapshot_browses_folder "$large_snapshot_id" 快照压力')
                 self.assertFalse(attempted_btrfs or attempted_delete)
                 self.assertEqual(run.returncode, expected, run.stdout + run.stderr)
 
     def test_restore_proof_requires_the_downloaded_and_placed_bytes(self):
-        src = SCRIPT.read_text(encoding="utf-8")
-        common = src[src.index("\ncheck() {"):src.index("\n# refused USER")]
-        begin = src.index("\nsnapshot_restore_proof()")
-        proof = src[begin:src.index("\nas alice python3", begin)]
-        begin = src.index("\nprintf 'captured A bytes")
-        seed = src[begin:src.index("\nif ! large_snapshot=", begin)]
-        begin = src.index('\ncheck "restoring a snapshot copy')
-        check = src[begin:src.index("\nif ! gone_snapshot=", begin)]
-
         for scenario, post, download in (
             ("restore_success", True, True),
             ("restore_no_snapshot", False, False),
@@ -302,9 +280,11 @@ class SnapshotEvidenceTest(unittest.TestCase):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
                 data = Path(directory)
                 run = subprocess.run(
-                    ["bash", "-c", FIXTURES + RESTORE_FIXTURES + common + proof + seed + check
-                     + '\nexit "$failures"\n'],
-                    env={"PATH": os.environ["PATH"], "TMPDIR": str(data),
+                    ["bash", "-c", FIXTURES + RESTORE_FIXTURES + """
+snapshot_restore_seed
+if snapshot_restore_proof "$large_snapshot_id"; then exit 0; else exit 1; fi
+"""],
+                    env={"PATH": os.environ["PATH"], "TMPDIR": str(data), "checks": str(CHECKS),
                          "data": str(data), "scenario": scenario},
                     capture_output=True, text=True, timeout=5, check=False,
                 )
@@ -312,6 +292,4 @@ class SnapshotEvidenceTest(unittest.TestCase):
                                  run.stdout + run.stderr)
                 self.assertEqual((data / "restore.called").exists(), post)
                 self.assertEqual((data / "download.called").exists(), download)
-                self.assertFalse((data / "snapshot-restore-source.txt").exists())
-                self.assertFalse((data / "snapshot-restore-copy.txt").exists())
                 self.assertFalse(any(path.is_dir() for path in data.iterdir()))
