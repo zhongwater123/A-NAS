@@ -1,4 +1,4 @@
-import { APIError } from "../api/client";
+import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import { calendarLabel, formatDate } from "../lib/time";
 import type { PhotoAlbum, PhotoAsset, PhotoLabelCount, PhotoLibrary, PhotoPerson, PhotoTagCount } from "./api";
@@ -185,11 +185,12 @@ export async function runEach<T, R>(
   onProgress?: (done: number) => void,
   concurrency = 3,
 ) {
+  const stillSignedIn = watchSession();
   const results: Array<{ item: T; value?: R; error?: unknown }> = [];
   let next = 0;
   let done = 0;
   const worker = async () => {
-    while (next < items.length) {
+    while (next < items.length && stillSignedIn()) {
       const item = items[next++];
       try {
         results.push({ item, value: await action(item) });

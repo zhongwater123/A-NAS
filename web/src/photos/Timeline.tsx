@@ -23,11 +23,12 @@ interface Props extends GridProps {
   badge?: (asset: PhotoAsset) => ReactNode;
 }
 
-async function loadMonth(libraryId: string, month: string) {
+async function loadMonth(libraryId: string, month: string, signal: AbortSignal) {
   const assets: PhotoAsset[] = [];
   let cursor = "";
   do {
-    const page = await listTimelineMonth(libraryId, month, cursor);
+    const page = await listTimelineMonth(libraryId, month, cursor, signal);
+    signal.throwIfAborted();
     assets.push(...page.items);
     cursor = page.next ?? "";
   } while (cursor);
@@ -46,7 +47,7 @@ export function Timeline(props: Props) {
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<Map<string, MonthState>>(new Map());
   const loading = useRef(new Set<string>());
-  const generation = useRef(0);
+  const activeRead = useRef<AbortSignal | undefined>(undefined);
   const loadedRef = useRef(loaded);
   useLayoutEffect(() => {
     loadedRef.current = loaded;
@@ -56,19 +57,21 @@ export function Timeline(props: Props) {
 
   const ensure = useCallback(
     (month: string) => {
-      if (loading.current.has(month) || loadedRef.current.get(month)?.assets) return;
+      const signal = activeRead.current;
+      if (!signal || signal.aborted || loading.current.has(month) || loadedRef.current.get(month)?.assets) return;
       loading.current.add(month);
-      const current = generation.current;
-      loadMonth(libraryId, month)
+      loadMonth(libraryId, month, signal)
         .then(
           (assets) => {
-            if (current === generation.current) setLoaded((value) => new Map(value).set(month, { assets }));
+            if (!signal.aborted) setLoaded((value) => new Map(value).set(month, { assets }));
           },
           () => {
-            if (current === generation.current) setLoaded((value) => new Map(value).set(month, { failed: true }));
+            if (!signal.aborted) setLoaded((value) => new Map(value).set(month, { failed: true }));
           },
         )
-        .finally(() => loading.current.delete(month));
+        .finally(() => {
+          if (!signal.aborted) loading.current.delete(month);
+        });
     },
     [libraryId],
   );
@@ -80,7 +83,9 @@ export function Timeline(props: Props) {
     const fresh = libraryRef.current !== libraryId;
     const first = fresh || months === undefined;
     libraryRef.current = libraryId;
-    const current = ++generation.current;
+    const controller = new AbortController();
+    const { signal } = controller;
+    activeRead.current = signal;
     loading.current.clear();
     if (first) setInitialError(undefined);
     if (fresh) {
@@ -90,16 +95,16 @@ export function Timeline(props: Props) {
     void (async () => {
       try {
         const nextMonths = await listTimelineMonths(libraryId);
-        if (current !== generation.current) return;
+        if (signal.aborted) return;
         const keep = fresh
           ? []
           : [...loadedRef.current.entries()]
               .filter(([month, state]) => state.assets && nextMonths.some((item) => item.month === month))
               .map(([month]) => month);
         const reloaded = await Promise.all(
-          keep.map(async (month) => [month, { assets: await loadMonth(libraryId, month) }] as const),
+          keep.map(async (month) => [month, { assets: await loadMonth(libraryId, month, signal) }] as const),
         );
-        if (current !== generation.current) return;
+        if (signal.aborted) return;
         setInitialError(undefined);
         setMonths(nextMonths);
         setLoaded(new Map(reloaded));
@@ -108,15 +113,13 @@ export function Timeline(props: Props) {
         for (const month of inView.current)
           if (!keep.includes(month) && nextMonths.some((item) => item.month === month)) ensure(month);
       } catch (caught) {
-        if (current !== generation.current) return;
+        if (signal.aborted) return;
         const message = messageOf(caught);
         if (first) setInitialError(message);
         else onError(message);
       }
     })();
-    return () => {
-      if (generation.current === current) generation.current = current + 1;
-    };
+    return () => controller.abort();
   });
   useEffect(() => reload(), [libraryId, refreshKey, attempt]);
 

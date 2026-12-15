@@ -164,6 +164,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
     viewAssets,
     setHidden,
     setAlbumsKey,
+    refreshKey,
     setRefreshKey,
     setLibraries,
     loadLibraries,

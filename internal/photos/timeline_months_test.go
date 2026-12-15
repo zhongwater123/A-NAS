@@ -61,7 +61,33 @@ func TestTimelineMonthRangesPreserveMonthOrderAcrossOffsetChange(t *testing.T) {
 		seedMonthAsset(t, s, lib.id, member.UserID, fmt.Sprintf("transition-%d", i),
 			midnight.Add(delta), i == 2, false, i != 1)
 	}
-	want := []TimelineMonth{{Month: "2009-11", Photos: 1}, {Month: "2009-10", Photos: 1, Videos: 1}, {Month: "2009-11", Photos: 1}, {Month: "2009-10", Photos: 1}}
+	want := []TimelineMonth{{Month: "2009-11", Photos: 2}, {Month: "2009-10", Photos: 2, Videos: 1}}
+	for month, ids := range map[string][]string{
+		"2009-11": {"transition-3", "transition-1"},
+		"2009-10": {"transition-2", "transition-0"},
+	} {
+		cursor := ""
+		var names []string
+		for range 4 {
+			page, err := s.TimelineInMonth(t.Context(), member, lib.id, month, cursor, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, asset := range page.Assets {
+				names = append(names, asset.ID)
+			}
+			cursor = page.Next
+			if cursor == "" {
+				break
+			}
+		}
+		if !slices.Equal(names, ids) || cursor != "" {
+			t.Errorf("%s pages = %v, want %v", month, names, ids)
+		}
+	}
+	if scanned, err := s.timelineMonthsByScan(t.Context(), member, lib.id); err != nil || !slices.Equal(scanned, want) {
+		t.Errorf("scanned months = %v, %v; want %v", scanned, err, want)
+	}
 	got, handled, err := s.timelineMonthsByRange(t.Context(), member, lib.id)
 	if err != nil || !handled || !slices.Equal(got, want) {
 		t.Fatalf("transition months = %v, %t, %v; want %v", got, handled, err, want)

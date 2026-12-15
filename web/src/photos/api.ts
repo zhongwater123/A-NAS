@@ -68,10 +68,11 @@ export const listTimeline = (libraryId: string, cursor = "", limit = 120) =>
   );
 export const listTimelineMonths = async (libraryId: string) =>
   (await call(client.GET("/api/v1/photos/libraries/{libraryId}/timeline/months", library(libraryId)))).items;
-export const listTimelineMonth = (libraryId: string, month: string, cursor = "", limit = 500) =>
+export const listTimelineMonth = (libraryId: string, month: string, cursor: string, signal: AbortSignal) =>
   call(
     client.GET("/api/v1/photos/libraries/{libraryId}/timeline", {
-      params: { path: { libraryId }, query: { month, ...page(cursor, limit) } },
+      params: { path: { libraryId }, query: { month, ...page(cursor, 500) } },
+      signal,
     }),
   );
 // viewing adds a member library the caller is viewing read-only; library

@@ -166,7 +166,8 @@
 
 - Given：用户在照片、相册、搜索结果或回收站中看到多张照片。
 - When：用户点击照片左上角的勾选圈进入选择模式，再单击照片、按住勾选圈拖过多张照片、在空白处拖出选框、按住 Shift 选择区间、点击日期标题选中整天，或按 Ctrl/⌘+A 选中已载入的照片。
-- Then：操作条显示选中数量和可执行的操作：加入相册、复制到共享图库或我的图库、下载原图、移到回收站；相册中另有“从相册移除”，回收站中是恢复和永久删除。只显示对全部选中照片都可执行的操作。批量操作逐张执行，结束后汇报成功和失败数量，失败原因可展开查看；移到回收站后提供撤销，撤销即恢复这些照片。Esc 或关闭按钮退出选择。
+- Then：操作条显示选中数量和可执行的操作：加入相册、复制到共享图库或我的图库、下载原图、移到回收站；相册中另有“从相册移除”，回收站中是恢复和永久删除。只显示对全部选中照片都可执行的操作。批量操作最多同时处理三张，切换登录会话后不再发起余下的操作。结束后汇报成功和失败数量，失败原因可展开查看。移到回收站后提供撤销，撤销即恢复这些照片。Esc 或关闭按钮退出选择。
+- 移出相册或去掉标签后，可以撤销已成功移出的照片。仅当回执与原照片、图库、导入时刻一致，且照片仍在目标相册或标签中、未进回收站时才确认。未确认的张数单列，提示重新打开核对，不自动重发。仍在原页面时恢复已确认的照片，期间列表刷新过则再读一次。离开后返回也算新页面，旧操作只提示结果，不覆盖新的选择和移除。
 
 ### 浏览图库中的相册
 
@@ -221,7 +222,7 @@
 
 ## 只读接口
 
-- `GET /api/v1/photos/libraries/{libraryId}/timeline/months`：图库中回收站以外照片的月份分布，按 NAS 本地时区归月，最新的月份在前；`photos` 含视频，`videos` 是其中的视频数。
+- `GET /api/v1/photos/libraries/{libraryId}/timeline/months`：图库中回收站以外照片的月份分布，按 NAS 本地时区归月，最新的月份在前。时钟回拨跨过月初时，同一月份也只出现一次，逐页读取只包含该本地月份内的照片。`photos` 含视频，`videos` 是其中的视频数。
 - `GET /api/v1/photos/libraries/{libraryId}/timeline?month=YYYY-MM`：只列出该月的照片，仍按游标分页。
 - `GET /api/v1/photos/labels[?viewing=<libraryId>]`：搜索范围内的 AI 聚合分组，含分类、照片数量与封面；`ready` 为 false 表示分组尚不可用。
 - `GET /api/v1/photos/labels/{labelId}/assets`：一个分组的照片，按把握从高到低，按游标分页。
@@ -261,7 +262,7 @@
 ## 验收证据
 
 - 前端：[`PhotosPanel.test.tsx`](../../web/src/photos/PhotosPanel.test.tsx)（时间线、上传、查看器、选择与批量操作、相册、回收站、AI 聚合首页与分组、两段式搜索结果、检测结果与找相似、以图搜图的选择/拖入/粘贴/失败重试/过期后重发、只读查看、服务不可用）与 [`layout.test.ts`](../../web/src/photos/layout.test.ts)（等高行、时间线条目与分隔线）。
-- 后端：[按月时间线](../../internal/photos/timeline_test.go)、[搜索的两段与分页](../../internal/photos/search_test.go)、[AI 聚合与“分组不参与搜索”](../../internal/photos/ailabels_test.go)、[以图搜图](../../internal/photos/imagesearch_test.go)、[API](../../internal/photosapi/handler_test.go)（[以图搜图](../../internal/photosapi/imagesearch_test.go)）与 [OpenAPI 契约](../../internal/httpapi/openapi_test.go)。
+- 后端：[按月时间线](../../internal/photos/timeline_test.go)、[月份计数与跨月回拨](../../internal/photos/timeline_months_test.go)、[搜索的两段与分页](../../internal/photos/search_test.go)、[AI 聚合与“分组不参与搜索”](../../internal/photos/ailabels_test.go)、[以图搜图](../../internal/photos/imagesearch_test.go)、[API](../../internal/photosapi/handler_test.go)（[以图搜图](../../internal/photosapi/imagesearch_test.go)）与 [OpenAPI 契约](../../internal/httpapi/openapi_test.go)。
 - 2026-10-10 在本地 systemd 环境（真实安装器、相册服务与 AI Worker，178 张测试照片）中用 Edge 无头浏览器以真实鼠标事件核对：Ctrl+滚轮缩放后指针下照片保持原位、框选与拖动勾选、拖到侧栏相册、拖入上传、查看器展开与收回动画、窄窗口布局。
 - 以图搜图，2026-10-13：
   - 环境：本地 systemd 环境，真实安装器，相册服务与 AI Worker 使用真实的 EmbeddingGemma 与 D-FINE，66 张测试照片。在应用内浏览器中向搜索框派发拖放与粘贴事件。

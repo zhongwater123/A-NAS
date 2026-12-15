@@ -140,14 +140,14 @@ command -p sort "$@"
         self.assert_started(kept=True, count=2)
 
     def test_damaged_stamp_rebuilds_instead_of_stopping_every_start(self):
-        for stamp in (b"", b"\n", b"\0" * 8, b"1.20", b"1.2x.7\n", b"1.019.1\n"):
+        for stamp in (b"", b"\n", b"\0" * 8, b"1.20", b"1.2x.7\n", b"1.019.1\n", b"1.2\0000.10\n", b"1.20.10\n\n"):
             with self.subTest(stamp=stamp):
                 self.populate(failed="1")
                 self.stamp.write_bytes(stamp)
                 self.assert_started(kept=False)
 
     def test_malformed_counter_is_not_evidence_of_two_starts(self):
-        for count in ("invalid", "02", "08", "3", "123456789123456789123456789"):
+        for count in ("invalid", "2\0", "2\n", "02", "08", "3", "123456789123456789123456789"):
             with self.subTest(count=count):
                 self.populate(failed=count)
                 self.assert_started(kept=True)

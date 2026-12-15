@@ -1,15 +1,18 @@
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { album, asset, photosHandlers, privateLibrary } from "../test/handlers/photos";
 import { sizedScrollers } from "../test/layout";
 import { apiError, http, server } from "../test/server";
+import { runEach } from "./model";
 import { PhotosPanel } from "./PhotosPanel";
 import { useSelection } from "./selection";
+import * as uploadHooks from "./usePlaceUploads";
 
 const alice = session({ id: "user:alice", username: "alice", role: "member" }, { csrfToken: "csrf-photo" });
 const first = album("album:first", "甲组");
@@ -40,6 +43,8 @@ type UndoError =
   | "wrong-time"
   | "null"
   | "wrong-asset"
+  | "trashed"
+  | "missing-group"
   | "wrong-library";
 interface Outcome {
   name: string;
@@ -63,6 +68,8 @@ const outcomes: Outcome[] = [
   { name: "an import date without its time does not confirm the undo", undoErrors: { [b]: "date-only" } },
   { name: "an import time on no calendar day does not confirm the undo", undoErrors: { [b]: "no-such-day" } },
   { name: "another import time does not confirm the undo", undoErrors: { [b]: "wrong-time" } },
+  { name: "a trashed photo does not confirm the undo", undoErrors: { [b]: "trashed" } },
+  { name: "a photo no longer in this group does not confirm the undo", undoErrors: { [b]: "missing-group" } },
   { name: "a 200 null reply does not confirm the undo", undoErrors: { [b]: "null" } },
   { name: "a 200 complete reply for another photo does not confirm the undo", undoErrors: { [b]: "wrong-asset" } },
   { name: "a 200 complete reply for another library does not confirm the undo", undoErrors: { [b]: "wrong-library" } },
@@ -115,6 +122,16 @@ function serveGroup(
     if (error === "date-only") return HttpResponse.json(asset(id, { importedAt: "2026-10-08" }));
     if (error === "no-such-day") return HttpResponse.json(asset(id, { importedAt: "2026-02-30T09:00:00Z" }));
     if (error === "wrong-time") return HttpResponse.json(asset(id, { importedAt: "2026-10-08T09:00:01Z" }));
+    if (error === "trashed")
+      return HttpResponse.json(
+        asset(id, {
+          albums: [{ id: first.id, name: first.name }],
+          tags: [first.name],
+          trash: { trashedAt: "2026-12-01T00:00:00Z", trashedBy: "user:alice", purgeAfter: "2026-12-16T00:00:00Z" },
+        }),
+      );
+    if (error === "missing-group")
+      return HttpResponse.json(asset(id, { albums: [{ id: second.id, name: second.name }], tags: [second.name] }));
     if (error === "null") return HttpResponse.json(null);
     if (error === "wrong-asset") return HttpResponse.json(asset("photo:another"));
     if (error === "wrong-library") return HttpResponse.json(asset(id, { libraryId: "library:another" }));
@@ -147,7 +164,9 @@ function serveGroup(
       http.post("/api/v1/photos/albums/{albumId}/assets", async ({ params, request, response }) => {
         const { assetId } = await request.json();
         const error = await restore(nameOfAlbum(params.albumId), assetId);
-        return error ? response.untyped(error) : response(200).json(asset(assetId));
+        return error
+          ? response.untyped(error)
+          : response(200).json(asset(assetId, { albums: [{ id: params.albumId, name: nameOfAlbum(params.albumId) }] }));
       }),
     );
   } else {
@@ -163,7 +182,7 @@ function serveGroup(
       http.post("/api/v1/photos/assets/{assetId}/tags", async ({ params, request, response }) => {
         const { name } = await request.json();
         const error = await restore(name, params.assetId);
-        return error ? response.untyped(error) : response(200).json(asset(params.assetId));
+        return error ? response.untyped(error) : response(200).json(asset(params.assetId, { tags: [name] }));
       }),
     );
   }
@@ -191,7 +210,38 @@ async function removeSelected(user: User, group: Group, ids: string[]) {
 
 const shownPhotos = () => candidates.filter((id) => screen.queryByRole("button", { name: `查看 ${id}.jpg` }));
 
+it("stops a photo batch before dispatching another write in a new session", async () => {
+  const held = deferred();
+  const write = vi.fn(() => held.promise);
+  const batch = runEach([1, 2, 3, 4], write);
+  expect(write).toHaveBeenCalledTimes(3);
+  setSession();
+  setSession(session({ id: "user:bob", username: "bob", role: "member" }, { csrfToken: "csrf-bob" }));
+  held.resolve();
+  await batch;
+  expect(write).toHaveBeenCalledTimes(3);
+});
+
 describe.each(["album", "tag"] as const)("PhotosPanel %s undo receipts", (group) => {
+  it("reloads a confirmed photo if an upload refreshed the grid while it was removed", async () => {
+    const uploads = vi.spyOn(uploadHooks, "usePlaceUploads");
+    try {
+      const fixture = serveGroup(group);
+      const user = userOf();
+      await openGroups(user, group);
+      await removeSelected(user, group, [a]);
+      const undo = await screen.findByRole("button", { name: "撤销" });
+      act(() => uploads.mock.lastCall![0].setRefreshKey((value) => value + 1));
+      await waitFor(() => expect(fixture.reads).toHaveLength(2));
+      await user.click(undo);
+      await screen.findByText(/已撤销 1 张/);
+      await waitFor(() => expect(shownPhotos()).toContain(a));
+      expect(fixture.undone).toEqual([[first.name, a]]);
+    } finally {
+      uploads.mockRestore();
+    }
+  });
+
   it("keeps the newer group and its selection when an earlier removal is confirmed", async () => {
     let release!: () => void;
     const delayed = new Promise<void>((resolve) => {

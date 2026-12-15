@@ -50,6 +50,7 @@ interface Options {
   viewAssets: PhotoAsset[];
   setHidden: Dispatch<SetStateAction<ReadonlySet<string>>>;
   setAlbumsKey: Dispatch<SetStateAction<number>>;
+  refreshKey: number;
   setRefreshKey: Dispatch<SetStateAction<number>>;
   setLibraries: Dispatch<SetStateAction<PhotoLibrary[] | undefined>>;
   loadLibraries: () => Promise<void>;
@@ -78,6 +79,7 @@ export function usePhotoActions({
   viewAssets,
   setHidden,
   setAlbumsKey,
+  refreshKey,
   setRefreshKey,
   setLibraries,
   loadLibraries,
@@ -138,7 +140,12 @@ export function usePhotoActions({
     // The window is closed, and its toasts with it: nothing is left to tell.
     if (!current) return;
     const sameVisit = current === visit;
-    if (sameVisit && succeeded.length) unhide(succeeded.map(({ item }) => item.id));
+    if (sameVisit && succeeded.length) {
+      unhide(succeeded.map(({ item }) => item.id));
+      // A refresh since the removal may have replaced the grid without
+      // these photos, or still be on its way. Only then read it again.
+      setRefreshKey((current) => (current === refreshKey ? current : current + 1));
+    }
     if (origin.kind === "album") setAlbumsKey((value) => value + 1);
 
     const group = origin.kind === "album" ? "相册" : "标签";

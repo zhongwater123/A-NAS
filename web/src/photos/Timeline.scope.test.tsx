@@ -3,6 +3,7 @@ import { HttpResponse } from "msw";
 import type { ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { deferred } from "../test/deferred";
 import { asset, privateLibrary, sharedLibrary } from "../test/handlers/photos";
 import { sizedScrollers } from "../test/layout";
 import { http, server } from "../test/server";
@@ -40,6 +41,27 @@ function timelineOptions() {
     onAssets: noop,
   } satisfies ComponentProps<typeof Timeline>;
 }
+
+it("does not request the next month page after the timeline closes", async () => {
+  const held = deferred();
+  const details = vi
+    .spyOn(photosAPI, "listTimelineMonth")
+    .mockImplementationOnce(async () => {
+      await held.promise;
+      return { items: [], next: "page2" };
+    })
+    .mockResolvedValue({ items: [] });
+  vi.spyOn(photosAPI, "listTimelineMonths").mockResolvedValue([{ month: "2026-05", photos: 2, videos: 0 }]);
+  const view = render(<Timeline {...timelineOptions()} />);
+  try {
+    await waitFor(() => expect(details).toHaveBeenCalledTimes(1));
+    view.unmount();
+    await act(async () => held.resolve());
+    expect(details).toHaveBeenCalledTimes(1);
+  } finally {
+    held.resolve();
+  }
+});
 
 it("does not load details for a superseded library's successful month index", async () => {
   let release = () => {};

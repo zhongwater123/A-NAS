@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -138,14 +139,60 @@ func (s *Service) timelineMonthsByRange(ctx context.Context, p Principal, librar
 		if month.Photos == 0 || canonicalCount != month.Photos {
 			return nil, false, nil
 		}
-		// Newest-to-oldest is the same traversal order as the scan.
-		// Merge neighbouring ranges in the same month, even across DST.
-		if i := len(months) - 1; i >= 0 && months[i].Month == month.Month {
-			months[i].Photos += month.Photos
-			months[i].Videos += month.Videos
-		} else {
-			months = append(months, month)
-		}
+		months = appendTimelineMonth(months, month)
 	}
 	return months, true, nil
+}
+
+// A clock change can cross back into the preceding month. The grid has
+// one row per month key even when that month occupies two UTC spans.
+func appendTimelineMonth(months []TimelineMonth, part TimelineMonth) []TimelineMonth {
+	i := len(months)
+	for i > 0 && months[i-1].Month < part.Month {
+		i--
+	}
+	if i > 0 && months[i-1].Month == part.Month {
+		months[i-1].Photos += part.Photos
+		months[i-1].Videos += part.Videos
+		return months
+	}
+	return slices.Insert(months, i, part)
+}
+
+type monthSpan struct{ start, end time.Time }
+
+// localMonthSpans takes the requested calendar month as a UTC label. In
+// each constant-offset zone interval, intersect it with the shifted month.
+// Look one day either side for IANA offsets. Merge touching spans so even
+// a normal DST month still takes one indexed range.
+func localMonthSpans(start time.Time, loc *time.Location) []monthSpan {
+	end := start.AddDate(0, 1, 0)
+	lower := start.Add(-24 * time.Hour)
+	upper := end.Add(24 * time.Hour)
+	var spans []monthSpan
+	for upper.After(lower) {
+		at := upper.Add(-time.Nanosecond).In(loc)
+		zoneStart, _ := at.ZoneBounds()
+		_, offset := at.Zone()
+		if zoneStart.IsZero() || zoneStart.Before(lower) {
+			zoneStart = lower
+		}
+		from := start.Add(-time.Duration(offset) * time.Second)
+		if zoneStart.After(from) {
+			from = zoneStart
+		}
+		to := end.Add(-time.Duration(offset) * time.Second)
+		if upper.Before(to) {
+			to = upper
+		}
+		if from.Before(to) {
+			if n := len(spans); n > 0 && spans[n-1].start.Equal(to) {
+				spans[n-1].start = from
+			} else {
+				spans = append(spans, monthSpan{from, to})
+			}
+		}
+		upper = zoneStart
+	}
+	return spans
 }

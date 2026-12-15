@@ -42,7 +42,9 @@ if [[ $present == *storage* && ! -d "$state/storage" ]]; then
 fi
 read_marker() {
   [[ -f "$1" ]] || { echo "not a regular Qdrant marker: $1" >&2; return 1; }
-  cat -- "$1"
+  # Bash drops NULs and trailing newlines from command substitutions.
+  # Keep a single line ending optional, but never turn damaged bytes into 2.
+  cat -- "$1" | LC_ALL=C tr '\000' '?' | paste -sd '?'
 }
 failed=0
 if [[ $present == *failed-starts* ]]; then
