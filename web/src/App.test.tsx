@@ -31,9 +31,16 @@ import { phoneLayoutQuery } from "./ui/usePhoneLayout";
 import { resetWebSearch } from "./websearch/status";
 
 // The trash and the transfer center count how often the desktop renders and
-// mounts them, and the trash can be made to fail, for the tests of window
-// isolation; otherwise they are the real windows.
-const panels = vi.hoisted(() => ({ trashRenders: 0, trashMounts: 0, trashFails: false, transfersMounts: 0 }));
+// mounts them, the share window how often it renders with a new share context,
+// and the trash can be made to fail, for the tests of window isolation;
+// otherwise they are the real windows.
+const panels = vi.hoisted(() => ({
+  trashRenders: 0,
+  trashMounts: 0,
+  trashFails: false,
+  transfersMounts: 0,
+  sharesRenders: 0,
+}));
 // The companion shows nothing without its animations: here it is a button that asks to talk, as a click on
 // it does, beside a hit area at the bottom right of the 1024×768 page.
 vi.mock("./companion/Companion", () => ({
@@ -55,6 +62,18 @@ vi.mock("./trash/TrashPanel", async (importOriginal) => {
       }, []);
       if (panels.trashFails) throw new Error("the trash failed");
       return <actual.TrashPanel {...props} />;
+    },
+  };
+});
+vi.mock("./shares/SharesPanel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./shares/SharesPanel")>();
+  const { useShares } = await import("./shares/SharesProvider");
+  return {
+    ...actual,
+    SharesPanel() {
+      useShares();
+      panels.sharesRenders++;
+      return <actual.SharesPanel />;
     },
   };
 });
@@ -164,7 +183,7 @@ function serveSetupStatus(answer: (read: number) => Response | Promise<Response>
 
 beforeEach(() => {
   localStorage.clear();
-  Object.assign(panels, { trashRenders: 0, trashMounts: 0, trashFails: false, transfersMounts: 0 });
+  Object.assign(panels, { trashRenders: 0, trashMounts: 0, trashFails: false, transfersMounts: 0, sharesRenders: 0 });
   xterm.mounts = 0;
 });
 
@@ -1185,6 +1204,32 @@ describe("Windows stay apart", () => {
     await user.click(trash);
     await user.click(transfers);
     expect(panels.trashRenders).toBe(rendered);
+  });
+
+  it("keeps the share window still while another window is dragged", async () => {
+    serveDesktop();
+    const user = userEvent.setup();
+    render(<App />);
+    const desktop = await screen.findByRole("region", { name: "桌面应用" });
+    const rail = screen.getByRole("complementary", { name: "系统快捷栏" });
+    await user.click(within(rail).getByRole("button", { name: "打开分享" }));
+    const shares = await screen.findByRole("dialog", { name: "分享" });
+    await within(shares).findByText("还没有收到分享");
+    await user.click(within(desktop).getByRole("button", { name: "打开传输中心" }));
+    const transfers = screen.getByRole("dialog", { name: "传输中心" });
+    await within(transfers).findByRole("heading", { name: "正在传输" });
+    const rendered = panels.sharesRenders;
+    expect(rendered).toBeGreaterThan(0);
+
+    const before = transfers.style.left;
+    await user.pointer([
+      { keys: "[MouseLeft>]", target: titleOf("传输中心"), coords: { clientX: 500, clientY: 100 } },
+      { coords: { clientX: 540, clientY: 120 } },
+      { coords: { clientX: 580, clientY: 140 } },
+      { keys: "[/MouseLeft]" },
+    ]);
+    expect(transfers.style.left).not.toBe(before);
+    expect(panels.sharesRenders).toBe(rendered);
   });
 
   it("shows a failed window's error in that window alone and reopens only it", async () => {

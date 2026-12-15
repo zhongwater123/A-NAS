@@ -189,6 +189,9 @@ export function Desktop({
     },
     [windowLayer],
   );
+  // The share context holds this: a new function on each render would render the
+  // share and file windows again while any window is dragged.
+  const openShares = useCallback(() => open("shares"), [open]);
   const intentHandled = useCallback(
     <ID extends keyof WindowIntentPayloads>(id: ID, handled: WindowIntentPayloads[ID]) =>
       setIntents((current) => (current[id] === handled ? { ...current, [id]: undefined } : current)),
@@ -389,7 +392,7 @@ export function Desktop({
       userId={session.user.id}
       active={focusedID === "shares"}
       windowVisible={windows.some((window) => window.id === "shares" && window.open && !window.minimized)}
-      onOpen={() => open("shares")}
+      onOpen={openShares}
     >
       {/* A click on the wallpaper is a pointer shortcut for 显示桌面, which the
           system rail offers to the keyboard. */}
@@ -417,7 +420,7 @@ export function Desktop({
             desktopView={desktopView}
             settingsFocused={focusedID === "settings"}
             sharesFocused={focusedID === "shares"}
-            onOpenShares={() => open("shares")}
+            onOpenShares={openShares}
             onToggleDesktop={toggleDesktop}
             onOpenSettings={openSettings}
             onLogout={onLogout}

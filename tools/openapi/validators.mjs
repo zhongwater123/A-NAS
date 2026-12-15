@@ -131,6 +131,8 @@ const WINDOW_SCHEMAS = [
   // The App Center orders jobs by their server timestamps. Validate dates
   // here without shipping Zod or tightening unrelated shell responses.
   { schema: "AppJob", file: "appcenter.validators.generated.ts", dates: true },
+  // A reply draft is cleared only after a complete message receipt.
+  { schema: "MemberShareMessage", file: "shares.validators.generated.ts", dates: true },
 ];
 for (const { schema, file, dates } of WINDOW_SCHEMAS) {
   const compiler = dates ? new Ajv2020({ ...options, validateFormats: true }) : ajv;
