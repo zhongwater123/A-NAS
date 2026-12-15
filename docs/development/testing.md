@@ -137,7 +137,7 @@ gh 下载时直接写入最终文件名，中断后 `--skip-existing` 会保留�
 make check
 ```
 
-日常迭代先运行受影响的现有目标，例如 `go test ./internal/storage`、`make web-test` 或 `make ops-check`；RC 提交只运行一次完整 `make check`。版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)，ADR 0034），不再手写 `VERSION=`。未提交的改动仍可以跑完整检查。指定 `CHECK_STEPS` 子集或用 `-i` 忽略错误时不出具发布凭证。只有检查前后工作区都干净、HEAD 是同一提交，且构建使用的版本与检查结束时从 Git 读出的版本相同，检查通过后才会把提交、产品版本和两个二进制哈希写入可丢弃的 `build/.validated-build`。系统测试通过后把软件包的哈希写入 `build/.system-tested`；`make release` 只发布两者都对得上的软件包，`deploy-dev.ps1` 在对得上时不重跑门禁（[部署 A-NAS 软件包](../runbooks/deploy-a-nas-packages.md)）。普通发布按生成顺序核对检查凭证的四行记录，提交、版本和两个二进制摘要都必须唯一且与当前制品相符，且本次选中的每个产品包在 `build/.system-tested` 中各有一条可校验的记录。这样不会用“跳过测试”换速度，也不会为同一制品重复执行全量测试。
+日常迭代先运行受影响的现有目标，例如 `go test ./internal/storage`、`make web-test` 或 `make ops-check`；RC 提交只运行一次完整 `make check`。版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)，ADR 0034），不再手写 `VERSION=`。未提交的改动仍可以跑完整检查。指定 `CHECK_STEPS` 子集或用 `-i` 忽略错误时不出具发布凭证。只有检查前后工作区都干净、HEAD 是同一提交，且构建使用的版本与检查结束时从 Git 读出的版本相同，检查通过后才会把提交、产品版本和两个二进制哈希写入可丢弃的 `build/.validated-build`。同一检出同时只允许一个系统测试。系统测试在打包脚本的目录共享锁内复制产品包，从这份副本读取版本、建源并计算摘要。测试通过后重新加锁，只有当前包名和摘要仍与副本一致才把摘要写入 `build/.system-tested`；`make release` 只发布两者都对得上的软件包，`deploy-dev.ps1` 在对得上时不重跑门禁（[部署 A-NAS 软件包](../runbooks/deploy-a-nas-packages.md)）。普通发布按生成顺序核对检查凭证的四行记录，提交、版本和两个二进制摘要都必须唯一且与当前制品相符，且本次选中的每个产品包在 `build/.system-tested` 中各有一条可校验的记录。这样不会用“跳过测试”换速度，也不会为同一制品重复执行全量测试。
 
 完整检查中的 `make vuln-check` 用 `go.mod` 的 `tool` 指令固定的 govulncheck 扫描代码可达的已知漏洞，需要能访问 `vuln.go.dev`。它报告可达漏洞时检查失败：升级对应模块，或一起修改 `.go-version` 与 `go.mod` 的 `toolchain` 行来升级 Go。CI 每周一还在 `main` 上单独运行一次（`.github/workflows/vuln.yml`，也可手动触发），这样没有人推送时，新公布的漏洞也会报出；修改这个工作流的 PR 也会运行它，其他 PR 不运行，所以它不能设为必需检查。
 
@@ -283,12 +283,13 @@ root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不
 - 装好的单元经与 NAS 相同版本的 `systemd-analyze verify` 校验，警告也算失败。`make ops-check` 的 grep 只核对单元中的约定值，不做这项：校验要求单元启动的命令与依赖的单元都存在，开发机与 CI 的检查作业没有它们；
 - Host Agent 保留 `CAP_SETUID`/`CAP_SETGID` 并通过启动自检；
 - Web 文件的读写、下载、删除与恢复以登录用户 UID 落盘，成员与管理员互相不可见；
-- SMB 与 Web 互相可见对方写入的文件，使用同一组 ACL、同一个回收站和同一个密码；
+- SMB 与 Web 互相可见对方写入的文件，使用同一组 ACL、同一个回收站和同一个密码；普通成员分别从 Web 和 SMB 删除个人文件，在 Web 从原回收站条目恢复，再从 Web 与 SMB 读回并比对原始字节，同时确认已恢复的条目离开回收站；
 - 禁用账号会断开它连着的 SMB 会话，之后产品服务启动时的身份同步照常成功。Host Agent 的沙箱让 Samba 命令在标准错误打印告警，root 集成测试碰不到这一点（[调查](../investigations/2026-10-26-smbstatus-warning-fails-identity-sync.md)）；
 - smbd 等 SMB 接口有了 IPv4 地址才启动：在一个暂时没有地址的接口上，smbd 不启动、超时后再试，加上地址后启动（[调查](../investigations/2026-11-04-smbd-starts-before-dhcp-address.md)）；
 - 产品服务账号与相册服务进不了任何空间，相册上传在专用身份下工作；
 - Docker 与 Caddy 由 apt 从软件源装上，版本与 [`packages.json`](../../deploy/upstream/packages.json) 固定的相同；没有地址池时 Docker 不启动，有了按地址池分配网络，容器代理经它返回固定版本的 Docker 引擎；
 - `anas-site.service` 配置的 Caddy 局域网入口能转发登录与上传，经入口的登录拿不到本机长期会话；
+- 同一合成文件经 LAN tus 续传，每次 PATCH 都要返回 204 和正确的新偏移。续传后，以加密 SMB 读取、改名和等长改写，再由 LAN Web 重新查找路径并核对新版 SHA-256；产品服务重启后重查，旧名仍不存在。负对照分别验证未经改名和改写时，相应的新名称与哈希断言不会通过；
 - 活动记录为经入口的登录记下客户端地址、为本机屏幕登录记下来源；Host Agent 在正式单元的沙箱中以 `journalctl` 读到产品服务与 systemd 关于白名单单元的日志，成员读不到系统日志，白名单外的单元被拒绝（[ADR 0020](../adr/0020-read-service-logs-through-the-host-agent.md)）；
 - 重启 Host Agent 后以上行为保持；
 - 屏保视频的独立通道（[ADR 0014](../adr/0014-keep-screensaver-videos-as-system-disk-media-outside-releases.md)）：暂存只上传缺少的视频并复用旧 release 暂存过的视频；安装后的池成为当前池，release 升级保留它；共有的视频只存一份；重复安装同一个池不产生变化；切回已安装的池不需要暂存区；视频哈希不符或池 ID 与清单不符时拒绝且不留改动；
@@ -310,7 +311,7 @@ root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不
 
 镜像准备、运行命令和结果读取统一见 [system-test](../../.agents/skills/system-test/SKILL.md)。以下流程按 Windows/WSL 的 Linux x86_64 环境验证；macOS/ARM64 的限制见[环境说明](environments/macos.md#运行检查)。
 
-- 系统测试启动前核对镜像是不是为本检出的输入构建的（`scripts/check-system-test-env.sh`），规则见 [system-test](../../.agents/skills/system-test/SKILL.md)。
+- 系统测试启动前核对镜像是不是为本检出的输入构建的（`scripts/check-system-test-env.sh`），规则见 [system-test](../../.agents/skills/system-test/SKILL.md)。构建中发现输入有变化时不发布新镜像，保留已有标签；请在输入稳定后重跑。
 - 镜像用 debootstrap 从 `deb.debian.org` 组装，因此不依赖 Docker Hub；镜像内 systemd 版本与实验 NAS 一致。镜像中的产品依赖取自 `a-nas-host` 包定义的 `Depends`（[ADR 0031](../adr/0031-declare-host-dependencies-in-debian-packages.md)）与 Docker、Caddy 的软件包依赖的 Debian 包，另加助手沙箱的工具与只供测试用的工具；Docker 与 Caddy 本身不在镜像中，由测试从软件源安装。
 - 系统测试按部署的顺序安装：外层脚本用 `make release` 的同一套脚本（aptly）做一个以临时测试密钥签名的软件源，含本 release、同样程序的“上一 release”与多一步迁移的“下一 release”（`go build -tags rollbacktest`），以及替身内容包与 `scripts/fetch-upstream-packages.sh` 取得的 Docker、Caddy 软件包；容器只读这个软件源，不联网。包列出了镜像中没有的依赖时，apt 安装失败。两个构建器若共用内容包缓存，每个包写完才就位，先就位的完整包会被复用；这不意味着能并行运行共用工作目录的整套系统测试。
 - 容器没有真实磁盘，脚本在 `lsblk` 边界把 loop 卷呈现为 SATA 数据盘，并写入与存储初始化相同的卷记录；`lsblk` 之上的 Host Agent、存储状态和卷校验均为正式代码。

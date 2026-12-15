@@ -577,6 +577,8 @@ describe("BackupCenter", () => {
           expect(dialog.queryByRole("alert")).toBeNull();
         }
       }
+      // The original location appears before its name-conflict check finishes.
+      await waitFor(() => expect(submit).toBeEnabled());
       await user.click(submit);
       await waitFor(() =>
         expect(sent).toEqual([

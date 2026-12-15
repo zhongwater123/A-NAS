@@ -70,7 +70,7 @@ ssh "$host" "rm -rf ~/$dir; ps -u \"\$USER\" -o pid,ppid,etime,args | grep -v -e
 - **只跑其中几项**：把 `check-steps` 换成对应目标，例如 `anas-gate -k docs-check ops-check vet test`。纯文档变更只要 `docs-check`。
 - **race 测试**：`anas-gate race-test`，和门禁一样占一个槽位。
 - **系统测试**：`anas-gate system-test` 独占全部槽位，排队期间别人的门禁也排在它后面。先看 `cat /opt/anas/lock/anas-gate.holder` 有没有长时间的占用，再用 `anas-images` 看共享镜像 `anas-systemd:trixie` 是否跟得上当前检出（[system-test](../system-test/SKILL.md) 的前提）。共享镜像不要改、不要删。
-- **长时间的评估、覆盖率或变异测试**：同样脱离会话运行，命令前加 `anas-batch`，并限制并行数。临时虚拟环境要自己装 NumPy 与 Pillow，见[共享开发服务器 · Python 环境](../../../docs/development/environments/shared-dev-server.md#python-环境)。
+- **长时间的评估、覆盖率或变异测试**：同样脱离会话运行，命令前加 `nice -n 15`（经 SSH 时 `anas-batch` 没有权限），并限制并行数。临时虚拟环境要自己装 NumPy 与 Pillow，见[共享开发服务器 · Python 环境](../../../docs/development/environments/shared-dev-server.md#python-环境)。
 
 ## 结果
 
