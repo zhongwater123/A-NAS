@@ -594,7 +594,7 @@ scoring-module:
 # The product's Debian packages at the product version (ADR 0034), in
 # build/packages; needs dpkg-deb and jq.
 packages: build-binaries
-	scripts/build-packages.sh $(BUILD_DIR)/packages $(VERSION) $(BUILD_DIR)
+	scripts/build-packages.sh $(BUILD_DIR)/packages $(or $(strip $(VERSION)),$(error cannot package without a product version)) $(BUILD_DIR)
 	scripts/check-no-songs.sh $(BUILD_DIR)/packages
 
 # check runs every step, past a failing one (CHECK_FLAGS=-k), so that one run
@@ -604,13 +604,38 @@ packages: build-binaries
 CHECK_FLAGS ?= -k
 
 check:
-	@rm -f $(VALIDATION_MANIFEST)
-	@$(MAKE) $(CHECK_FLAGS) --no-print-directory check-steps VERSION="$(VERSION)"
-	@commit="$$(git rev-parse --short=12 HEAD)"; \
-	api_sha="$$(sha256sum $(BUILD_DIR)/anas-api | cut -d ' ' -f 1)"; \
-	agent_sha="$$(sha256sum $(BUILD_DIR)/anas-host-agent | cut -d ' ' -f 1)"; \
+	@rm -f -- "$(VALIDATION_MANIFEST)"
+	@set -eu; \
+	start_commit="$$(git rev-parse --verify HEAD)"; \
+	start_dirty="$$(git status --porcelain --untracked-files=normal)"; \
+	start_clean=0; if [ -z "$$start_dirty" ]; then start_clean=1; fi; \
+	ANAS_CHECK_START_COMMIT="$$start_commit" ANAS_CHECK_START_CLEAN="$$start_clean" \
+		$(MAKE) $(CHECK_FLAGS) --no-print-directory check-release-validation VERSION="$(VERSION)"
+
+# Keep the receipt in a nonrecursive recipe: make -n executes recursive recipes.
+.PHONY: check-release-validation
+check-release-validation: check-steps
+	@set -eu; \
+	if [ "$(origin CHECK_STEPS)" != file ] || [ -n "$(findstring i,$(filter-out -%,$(firstword $(MAKEFLAGS))))" ]; then \
+		echo "No full check: no release validation manifest for custom steps or ignored errors." >&2; \
+		exit 0; \
+	fi; \
+	start_commit="$${ANAS_CHECK_START_COMMIT:?run make check to record release validation}"; \
+	end_commit="$$(git rev-parse --verify HEAD)"; \
+	end_dirty="$$(git status --porcelain --untracked-files=normal)"; \
+	if [ "$$start_commit" != "$$end_commit" ] || [ "$$ANAS_CHECK_START_CLEAN" != 1 ] || [ -n "$$end_dirty" ]; then \
+		echo "Checks passed, but no release validation manifest: rerun make check on a clean, unchanged commit." >&2; \
+		exit 0; \
+	fi; \
+	if ! git_version="$$(scripts/release-version.sh)" || [ -z "$(VERSION)" ] || [ "$(VERSION)" != "$$git_version" ]; then \
+		echo "Checks passed, but no release validation manifest: the build version does not match the Git version." >&2; \
+		exit 0; \
+	fi; \
+	commit="$$(git rev-parse --short=12 "$$start_commit")"; \
+	api_sha="$$(sha256sum -- "$(BUILD_DIR)/anas-api")"; \
+	agent_sha="$$(sha256sum -- "$(BUILD_DIR)/anas-host-agent")"; \
 	printf 'commit=%s\nproduct_version=%s\napi_sha256=%s\nhost_agent_sha256=%s\n' \
-		"$$commit" "$(VERSION)" "$$api_sha" "$$agent_sha" > $(VALIDATION_MANIFEST)
+		"$$commit" "$(VERSION)" "$${api_sha%% *}" "$${agent_sha%% *}" > "$(VALIDATION_MANIFEST)"
 
 # check-steps runs CHECK_JOBS steps at a time (make -j) and prints each one's
 # output in one piece when it ends. The slow steps come first, so that each
