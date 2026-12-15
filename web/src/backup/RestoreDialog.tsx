@@ -57,6 +57,8 @@ export function RestoreDialog({
   const { space, snapshot, entry } = request;
   const initialName = request.name ?? entry.name;
   const [target, setTarget] = useState<Crumb[]>();
+  const [lookupAttempt, setLookupAttempt] = useState(0);
+  const [lookupFailure, setLookupFailure] = useState<{ trail: Crumb[]; message: string }>();
   const [missing, setMissing] = useState("");
   const [original, setOriginal] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -90,7 +92,9 @@ export function RestoreDialog({
           trail.push({ id: match.id, name: match.name });
         }
       } catch (caught) {
-        if (live) setError(messageOf(caught));
+        // A failed read does not mean the next folder is absent.
+        if (live) setLookupFailure({ trail, message: messageOf(caught) });
+        return;
       }
       if (!live) return;
       setTarget(trail);
@@ -100,7 +104,7 @@ export function RestoreDialog({
     return () => {
       live = false;
     };
-  }, [request.folders, space.id]);
+  }, [request.folders, space.id, lookupAttempt]);
 
   // When the target already holds the name, the dialog suggests a new one
   // instead of letting the restore fail; back where the name is free, it
@@ -272,8 +276,8 @@ export function RestoreDialog({
           <span className={workspaceStyles.bkFieldLabel}>恢复到</span>
           <div className={`${workspaceStyles.bkLocation}${picking ? ` ${workspaceStyles.open}` : ""}`}>
             <MapPin />
-            <span className={workspaceStyles.bkLocationPath} title={location}>
-              {target ? location : "正在查找原位置…"}
+            <span className={workspaceStyles.bkLocationPath} title={target ? location : undefined}>
+              {target ? location : lookupFailure ? "尚未选择位置" : "正在查找原位置…"}
             </span>
             {original && target && !request.whole && (
               <span className={`${styles.bkBadge} ${workspaceStyles.bkBadge} ${workspaceStyles.neutral}`}>原位置</span>
@@ -281,24 +285,41 @@ export function RestoreDialog({
             <button
               type="button"
               className={`${styles.bkLink} ${workspaceStyles.bkLink}`}
-              disabled={!target || busy}
+              disabled={(!target && !lookupFailure) || busy}
               onClick={() => setPicking((value) => !value)}
             >
-              {picking ? "收起" : "更改"}
+              {picking ? "收起" : lookupFailure ? "选择位置" : "更改"}
             </button>
           </div>
+          {lookupFailure && (
+            <div className={workspaceStyles.bkInlineError} role="alert">
+              <span>无法查找原位置：{lookupFailure.message}</span>
+              <button
+                type="button"
+                className={`${styles.bkLink} ${workspaceStyles.bkLink}`}
+                onClick={() => {
+                  setPicking(false);
+                  setLookupFailure(undefined);
+                  setLookupAttempt((count) => count + 1);
+                }}
+              >
+                重试查找
+              </button>
+            </div>
+          )}
           {missing && !picking && (
             <small className={workspaceStyles.bkFieldHint}>
               原文件夹“{missing}”已不在空间中，将恢复到它还在的上一级。
             </small>
           )}
-          {picking && target && (
+          {picking && (target || lookupFailure) && (
             <FolderPicker
               space={space}
-              start={target}
+              start={target ?? lookupFailure?.trail ?? []}
               onPick={(trail) => {
                 setTarget(trail);
                 setOriginal(false);
+                setLookupFailure(undefined);
                 setMissing("");
                 setPicking(false);
               }}
