@@ -218,7 +218,7 @@ kiosk 中打不开 `chrome://gpu` 与 `chrome://media-internals`，开远程调�
 ssh a-nas 'bash -s 60' < scripts/measure-local-console-cpu.sh
 ```
 
-以 root 或 kiosk 账号运行时，还会列出各 GPU 引擎的忙碌比例与已加载的驱动。脚本不随 release 安装，像其他 root 步骤一样由暂存账号上传，root 复制到 `/root` 并核对 SHA-256 后运行。硬件解码生效时：
+线程、GPU 引擎和驱动只取 `a-nas-kiosk` 的 Cage 会话内进程；`user slice` 仍是该账号整个 slice 的 CPU。采样期间 Cage 重启、换会话，或 CPU 计数、计时异常时不报告结果，请复测。GPU 比例来自两次采样，不能证明期间所有客户端都未变化。以 root 或 kiosk 账号运行时，还会列出各 GPU 引擎的忙碌比例与已加载的驱动。脚本不随 release 安装，像其他 root 步骤一样由暂存账号上传，root 复制到 `/root` 并核对 SHA-256 后运行。硬件解码生效时：
 
 - `VA-API driver` 一行是 `iHD_drv_video.so`；
 - `GPU video` 的忙碌比例大于 0；
