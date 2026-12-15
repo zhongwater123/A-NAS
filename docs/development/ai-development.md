@@ -195,6 +195,7 @@ bash ai/eval/videocut_plan_hermes_env.sh teardown admin
 
 - 结果目录和命令行评测的一样自带 `plan.json`（参数、case 全文、代码摘要）：同一条命令再跑一次会接着跑没跑的轮次（`--retry-errors` 重跑出错的），参数、case 或代码变了就拒绝，要换 `--out`。出表用 `python -m eval.videocut_plan_eval report --out <目录>/results-hermes`。
 - 用规划实例自己的 Python：它有 websockets 与 jsonschema，NumPy 要另外解一个和它版本相同的 wheel 放进 `PYTHONPATH`。
+- 比较开销时按同一个时段的价格算：一种写法跑完才跑下一种，跨过高峰与低谷的分界（DeepSeek 低谷半价）时，汇总表的开销不能直接比（2026-12-15 实际 +50%，表里显示 −2%）。用各轮 `requests.jsonl` 里的 token 数按同一价格重算，或整次都放在同一时段跑。
 - 每一轮结束就停掉规划实例，不等 Hermes 事后的回顾，所以开销不含回顾那一两次请求。
 - 跑的期间不要以这个成员的身份做剪辑：规划器会把这个成员的轮次交给已经改绑替身的规划实例。
 

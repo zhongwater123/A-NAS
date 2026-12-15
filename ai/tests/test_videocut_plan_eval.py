@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -872,6 +873,27 @@ class PlanEvalTest(unittest.TestCase):
         self.assertTrue(self.eval.check(schema, "大纲", "outline")[0].startswith("/："))
         self.assertEqual(len(self.eval.check({"type": "object", "required": [f"k{n}" for n in range(20)]}, {}, "outline")),
                          self.eval.MOST_REASONS)
+
+    def test_the_prompts_sample_is_an_answer_videocut_takes(self):
+        """The sample (plan-samples.md) is whole and good: the schemas the compute Worker would give for it and
+        VideoCut's checks take both its answers. Each of its parts has a picture for every shot: a sample with one
+        card's picture over two shots had the model put the same card twice in a row (#1179's first evaluation)."""
+        text = (self.eval.PROMPTS / "plan-samples.md").read_text(encoding="utf-8")
+        picked, beats = (json.loads(line) for line in text.splitlines() if line.startswith("{"))
+        shots_of = [int(n) for n in re.findall(r"(\d+) 个镜头", text)]
+        self.assertEqual([len(part["scenes"]) for part in picked["parts"]], shots_of)
+        music = {"parts": [{"slots": [[2 * n, 2 * n + 2] for n in range(count)], "level": level}
+                           for count, level in zip(shots_of, ("中等", "高潮", "安静"), strict=True)]}
+        cards = {card: {"id": card, "start": 0, "end": 12, "times": [0, 4, 8],
+                        "answer": {"beats": [{"end": 4}, {"end": 8}, {"end": 12}]}}
+                 for part in picked["parts"] for scene in part["scenes"] for card in scene["cards"]}
+        self.assertEqual(self.eval.check(self.eval.planrules.pick_schema(list(cards.values()), music), picked, "outline"), [])
+        for venus in (False, True):
+            with self.subTest(venus=venus):
+                schema = self.eval.planrules.shots_plan(picked, cards, music, venus=venus)["schema"]
+                self.assertEqual(self.eval.check(schema, beats, "shots"), [])
+        listed = [beat for part in beats["parts"].values() for picture in part.values() for beat in picture["beats"]]
+        self.assertEqual(len(listed), len(set(listed)))
 
     def test_an_outline_asks_for_no_query_or_card_twice(self):
         # As answers_test.go has it: the schema cannot say either, so VideoCut checks them (改动 6 of

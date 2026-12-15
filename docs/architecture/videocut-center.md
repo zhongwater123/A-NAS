@@ -567,8 +567,8 @@ videocut/
 
 | 工具 | 输入 | 输出 |
 |---|---|---|
-| `videocut_submit_outline` | `jobId`、`attemptToken`、大纲 | `accepted`，附“这一条到此为止，等下一条消息”；或 `rejected` 与原因，让模型改了再交 |
-| `videocut_submit_shots` | `jobId`、`attemptToken`、镜头 | 同 `videocut_submit_outline`；还有方案要规划时回答 `next_plan`，全部收下时回答“做完了，只回答 [SILENT]” |
+| `videocut_submit_outline` | `jobId`、`attemptToken`、大纲 | `accepted`（“大纲已收下”），或 `rejected` 与原因。回答只报结果，接下来做什么写在第一条消息的“工具的回答”（`plan-common.md`，[#1179](https://github.com/zhongwater123/A-NAS/issues/1179)） |
+| `videocut_submit_shots` | `jobId`、`attemptToken`、镜头 | 同 `videocut_submit_outline`；还有方案要规划时回答 `next_plan`（“还有下一版”），全部收下时回答 `accepted`（“全部方案都已收下”） |
 
 两步的数据与精确 Schema 不是模型调工具取的：规划发起方在同一个套接字上调 `/v1/tools/brief`（第一步：卡片目录、音乐段落、成员的要求）与 `/v1/tools/shots-brief`（第二步：按收下的大纲生成的画面与可选节拍；大纲还没收下时回答 `outline_first`），放进发给模型的消息（[决定记录](../decisions/2026-12-14-videocut-plan-materials-in-messages.md)）。
 
