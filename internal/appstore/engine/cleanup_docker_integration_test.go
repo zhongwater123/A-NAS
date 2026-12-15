@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -166,6 +167,7 @@ volumes:
 			}
 			install()
 			if rollback {
+				checkLogDeadline(t, runner.logDeadline)
 				jobState(appstore.JobFailed)
 				assertClean(true)
 				return
@@ -245,12 +247,16 @@ volumes:
 }
 
 type cleanupRecordingRunner struct {
+	logDeadline time.Time
 	engine.CLIRunner
 	afterUp func() error
 	fail    bool
 }
 
 func (r *cleanupRecordingRunner) Run(ctx context.Context, args []string, output io.Writer) error {
+	if slices.Contains(args, "logs") {
+		r.logDeadline, _ = ctx.Deadline()
+	}
 	if err := r.CLIRunner.Run(ctx, args, output); err != nil {
 		return err
 	}

@@ -168,6 +168,7 @@ func (s *Store) end(job *appstore.Job, err error) {
 		// is taken without it.
 		s.unsavedJobEnds[job.AppID] = copyJob(job)
 		job.Output = append(job.Output, "无法保存任务记录："+saveErr.Error())
+		trimJobOutput(job)
 	} else {
 		delete(s.unsavedJobEnds, job.AppID)
 	}

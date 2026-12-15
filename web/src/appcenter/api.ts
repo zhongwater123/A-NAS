@@ -17,11 +17,12 @@ export const readApps = (signal?: AbortSignal) => call(client.GET("/api/v1/apps"
 export const readPlan = (appId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/apps/{appId}/plan", { params: { path: { appId } }, signal }));
 
-export const installApp = (appId: string, digest: string) =>
+export const installApp = (appId: string, digest: string, signal: AbortSignal) =>
   call(
     client.POST("/api/v1/apps/{appId}/install", {
       params: { path: { appId } },
       body: { digest },
+      signal,
       middleware: [
         {
           onResponse({ response }) {

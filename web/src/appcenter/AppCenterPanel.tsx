@@ -30,6 +30,17 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
   const [selected, setSelected] = useState<string>();
   const [modal, setModal] = useState<Modal>();
   const main = useRef<HTMLElement>(null);
+  // A write can finish after the whole window has closed.
+  const afterChange = async () => {
+    if (main.current) await refresh();
+  };
+  const offline =
+    error && list ? (
+      <div className={`${styles.acBannerNote} ${styles.error} ${styles.acOffline}`} role="status">
+        <CircleAlert />
+        连接中断，正在显示上次读取的应用状态
+      </div>
+    ) : null;
   // The list's scroll position, restored when the owner comes back from an app.
   const listScroll = useRef(0);
   // The control that opened a sheet; making the page inert takes its focus, so it is restored by hand.
@@ -226,19 +237,21 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
         </footer>
       </nav>
       <main className={styles.acMain} ref={main} inert={Boolean(modal)}>
-        {error && list && (
-          <div className={`${styles.acBannerNote} ${styles.error} ${styles.acOffline}`}>
-            <CircleAlert />
-            连接中断，正在显示上次读取的应用状态
-          </div>
-        )}
+        {modal?.kind !== "install" && offline}
         {page}
       </main>
       {modal?.kind === "install" && modalApp && (
-        <InstallSheet key={modalApp.id} app={modalApp} busyApp={busyApp} onChanged={refresh} onClose={closeModal} />
+        <InstallSheet
+          key={modalApp.id}
+          app={modalApp}
+          busyApp={busyApp}
+          offline={offline}
+          onChanged={afterChange}
+          onClose={closeModal}
+        />
       )}
       {modal?.kind === "uninstall" && modalApp && (
-        <UninstallDialog app={modalApp} onChanged={refresh} onClose={closeModal} />
+        <UninstallDialog app={modalApp} onChanged={afterChange} onClose={closeModal} />
       )}
     </div>
   );

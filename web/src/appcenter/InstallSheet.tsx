@@ -17,6 +17,7 @@ import {
 import { ReactNode, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
+import { validateAppJob } from "../appcenter.validators.generated";
 import { AppJob, CatalogApp, InstallPlan, installApp, readPlan, uninstallApp } from "./api";
 import styles from "./appcenter.module.css";
 import {
@@ -39,19 +40,20 @@ interface SheetProps {
   onClose: () => void;
 }
 
-// A server job time has a timezone, and may carry RFC3339 fractional seconds.
-function installStartSecond(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return NaN;
-  return Math.floor(Date.parse(value) / 1000);
-}
+// Planning and reserving each have a 20s agent deadline. Preparation has
+// a separate minute. Bound the receipt wait, not the background install.
+const receiptLimit = 120_000;
 
 // The list has a server start time, not a request ID. A same-second or
 // older record cannot establish a newer job; never compare it to this browser's clock.
 function observedInstallStage(app: CatalogApp, previousStart?: string) {
   const job = app.job;
-  if (job?.appId !== app.id || job.action !== "install") return;
-  const start = installStartSecond(job.startedAt);
-  if (!Number.isFinite(start) || (previousStart !== undefined && !(start > installStartSecond(previousStart)))) return;
+  if (job?.appId !== app.id || job.action !== "install" || !validateAppJob(job)) return;
+  if (
+    previousStart !== undefined &&
+    !(Math.floor(Date.parse(job.startedAt) / 1000) > Math.floor(Date.parse(previousStart) / 1000))
+  )
+    return;
   if (job.state === "running" && app.state === "installing") return "running";
   if (job.state === "succeeded" && app.state === "installed") return "done";
   if (job.state === "failed" && (app.state === "available" || app.state === "failed")) return "failed";
@@ -60,7 +62,13 @@ function observedInstallStage(app: CatalogApp, previousStart?: string) {
 // Plan → confirm → progress → result, in one sheet. Once the install is
 // submitted, the stage follows the app's state from the server, so closing
 // the sheet never stops the install.
-export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & { busyApp?: CatalogApp }) {
+export function InstallSheet({
+  app,
+  busyApp,
+  offline,
+  onChanged,
+  onClose,
+}: SheetProps & { busyApp?: CatalogApp; offline: ReactNode }) {
   const [submitted, setSubmitted] = useState(app.state === "installing");
   // The job this sheet started; until the list catches up, an earlier failed job is not ours.
   const [started, setStarted] = useState<AppJob>();
@@ -69,8 +77,9 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
   const [planning, setPlanning] = useState(app.state !== "installing");
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<string>();
-  const [missingReceipt, setMissingReceipt] = useState<{ previousStart?: string }>();
+  const [missingReceipt, setMissingReceipt] = useState<{ previousStart?: string; reason?: string }>();
   const mounted = useRef(false);
+  const deadline = useRef<number | undefined>(undefined);
 
   const fetchPlan = useCallback(
     () =>
@@ -96,6 +105,7 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
     planOnOpen();
     return () => {
       mounted.current = false;
+      window.clearTimeout(deadline.current);
     };
   }, []);
 
@@ -104,39 +114,37 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
     const previousStart = app.job?.startedAt;
     setSubmitting(true);
     setFailure(undefined);
-    let received = false;
+    const controller = new AbortController();
+    deadline.current = window.setTimeout(() => controller.abort(), receiptLimit);
     try {
-      const job = await installApp(app.id, plan.digest);
-      if (
-        !job ||
-        job.appId !== app.id ||
-        job.action !== "install" ||
-        !Number.isFinite(installStartSecond(job.startedAt))
-      ) {
+      const job = await installApp(app.id, plan.digest, controller.signal);
+      if (!mounted.current) return;
+      if (!validateAppJob(job) || job.appId !== app.id || job.action !== "install") {
         throw new APIError(202, "malformed_response");
       }
-      received = true;
       setStarted(job);
       setSubmitted(true);
-      await onChanged();
     } catch (error) {
+      if (!mounted.current) return;
+      // A lost response from CommitInstall can also reach the browser
+      // as a gateway error. Only a definite rejection allows another POST.
       if (
-        !received &&
         error instanceof APIError &&
-        ((error.status === 0 && error.code === "network_error") ||
-          (error.status >= 200 && error.status < 300 && error.code === "malformed_response"))
+        (error.code === "apps_disabled" || (error.status >= 400 && error.status < 500 && error.status !== 408))
       ) {
-        if (mounted.current) {
-          setMissingReceipt({ previousStart });
-          void onChanged();
-        }
-      } else {
         setFailure(describeError(error));
-        if (error instanceof APIError && error.code === "plan_changed") void loadPlan();
+        if (error.code === "plan_changed") void loadPlan();
+        return;
       }
+      setMissingReceipt({
+        previousStart,
+        reason: error instanceof APIError && error.status >= 500 ? describeError(error) : undefined,
+      });
     } finally {
+      window.clearTimeout(deadline.current);
       setSubmitting(false);
     }
+    void onChanged();
   };
   const retry = () => {
     setSubmitted(false);
@@ -160,6 +168,7 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
   };
   return (
     <Layer label={labels[stage]} onDismiss={submitting ? undefined : onClose}>
+      {offline}
       {stage === "plan" && (
         <Review
           app={app}
@@ -180,7 +189,10 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
         <>
           <SheetHead app={app} title={labels.unconfirmed} detail={app.title} />
           <div className={styles.acSheetBody}>
-            <p role="alert">未收到安装回执。请刷新查看应用状态；关闭此面板不会取消已开始的安装。</p>
+            <p role="alert">
+              {missingReceipt?.reason && <>{missingReceipt.reason}。</>}
+              未收到安装回执。请刷新查看应用状态；关闭此面板不会取消已开始的安装。
+            </p>
           </div>
           <footer className={styles.acSheetFoot}>
             <button className={styles.acBtn} onClick={onClose}>
@@ -199,7 +211,7 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
           未收到安装回执，以下是应用的当前状态。
         </div>
       )}
-      {stage === "running" && <Installing app={app} onClose={onClose} />}
+      {stage === "running" && <Installing app={app} started={started} onClose={onClose} />}
       {stage === "done" && <Finished app={app} onClose={onClose} />}
       {stage === "failed" && <Failed app={app} onClose={onClose} onRetry={retry} />}
     </Layer>
@@ -435,9 +447,10 @@ function PlanItem({
   );
 }
 
-function Installing({ app, onClose }: { app: CatalogApp; onClose: () => void }) {
-  const elapsed = useElapsed(app.job?.startedAt, app.job?.state === "running");
-  const latest = app.job?.output.at(-1);
+function Installing({ app, started, onClose }: { app: CatalogApp; started?: AppJob; onClose: () => void }) {
+  const job = started && started.startedAt !== app.job?.startedAt ? started : app.job;
+  const elapsed = useElapsed(job?.startedAt, job?.state === "running");
+  const latest = job?.output.at(-1);
   return (
     <>
       <div className={styles.acStage}>
@@ -448,7 +461,7 @@ function Installing({ app, onClose }: { app: CatalogApp; onClose: () => void }) 
         <p>拉取镜像和启动容器可能需要几分钟{elapsed && ` · 已用时 ${elapsed}`}</p>
         <Progress />
         <code className={styles.acLatest}>{latest ?? "正在准备文件夹与运行身份…"}</code>
-        {app.job && <JobOutput job={app.job} />}
+        {job && <JobOutput job={job} />}
       </div>
       <footer className={styles.acSheetFoot}>
         <small>关闭后安装会在后台继续。</small>

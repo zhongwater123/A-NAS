@@ -86,7 +86,7 @@ func isSaveProblem(line string) bool { return strings.HasPrefix(line, "无法保
 func newJobSaveFixture(t *testing.T) (jobSaveFixture, func()) {
 	t.Helper()
 	docker := &fakeDocker{}
-	runner := &fakeRunner{quiet: true, after: composeOn(docker, []engine.ContainerInfo{
+	runner := &fakeRunner{after: composeOn(docker, []engine.ContainerInfo{
 		{Name: stopTestApp, AppID: stopTestApp, Running: true},
 	})}
 	store, state := newStore(t, docker, runner)
@@ -105,6 +105,9 @@ func newJobSaveFixture(t *testing.T) (jobSaveFixture, func()) {
 		t.Fatalf("install did not pass its checks: %+v", status)
 	}
 	requireUnsavedSuccess(t, status.Job, appstore.JobInstall)
+	if len(status.Job.Output) != 40 {
+		t.Fatalf("after a failed save got %d log lines, want the last 40 including the warning", len(status.Job.Output))
+	}
 	return f, restore
 }
 

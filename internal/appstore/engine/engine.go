@@ -402,8 +402,11 @@ func (s *Store) install(ctx context.Context, id, digest string, identity appstor
 		if errors.Is(context.Cause(ctx), errStopping) {
 			failure = errStopping
 		} else if errors.Is(failure, appstore.ErrAppNotRunning) && ctx.Err() == nil {
-			// The app's own words on why it stopped go into the output.
-			_ = s.runner.Run(ctx, append(compose, "logs", "--no-color", "--tail", "20"), output)
+			// Diagnostics must not spend the remaining install budget while
+			// containers wait to be rolled back.
+			logs, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_ = s.runner.Run(logs, append(compose, "logs", "--no-color", "--tail", "20"), output)
+			cancel()
 		}
 		// Docker did not start the app, keep it inside its plan or keep it
 		// running, or the agent is stopping: roll it back, even when the
@@ -735,10 +738,14 @@ func (w *jobWriter) Write(data []byte) (int, error) {
 	w.store.mu.Lock()
 	defer w.store.mu.Unlock()
 	written, err := w.lines.Write(data)
-	if extra := len(w.job.Output) - outputTailLines; extra > 0 {
-		w.job.Output = append([]string(nil), w.job.Output[extra:]...)
-	}
+	trimJobOutput(w.job)
 	return written, err
+}
+
+func trimJobOutput(job *appstore.Job) {
+	if extra := len(job.Output) - outputTailLines; extra > 0 {
+		job.Output = append([]string(nil), job.Output[extra:]...)
+	}
 }
 
 // add keeps a line, cut to outputLineRunes; s.mu is held.
