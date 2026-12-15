@@ -38,6 +38,7 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   const [overview, setOverview] = useState<FamilyOverview>();
   const [catalog, setCatalog] = useState<FamilyCatalog>();
   const [failure, setFailure] = useState("");
+  const [openAttempt, setOpenAttempt] = useState(0);
   const [selected, setSelected] = useState<string>();
   const [adding, setAdding] = useState(false);
   const [codeDialog, setCodeDialog] = useState(false);
@@ -45,23 +46,46 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   // Each request to show a channel reads it again, as photos may have joined it.
   const [opened, setOpened] = useState(0);
   const root = useRef<HTMLDivElement>(null);
+  // Only a newer applied overview supersedes an older reply. A failed
+  // or abandoned intent must not discard a refresh after a saved edit.
+  const reads = useRef<{ issued: number; applied: number; active: boolean; overview?: FamilyOverview }>({
+    issued: 0,
+    applied: 0,
+    active: false,
+  });
+  const openedFor = useRef<Props["intent"]>(undefined);
   const { prompt, confirm, dialog } = useDialogs();
   const { toast, element: toasts } = useToasts();
 
+  const acceptOverview = useCallback((next: FamilyOverview, read: number, preferredId?: string) => {
+    const state = reads.current;
+    if (!state.active || read <= state.applied) return false;
+    state.applied = read;
+    state.overview = next;
+    setOverview(next);
+    setSelected(
+      (current) =>
+        next.babies.find((baby) => baby.id === preferredId)?.id ??
+        next.babies.find((baby) => baby.id === current)?.id ??
+        next.babies[0]?.id,
+    );
+    return true;
+  }, []);
+
   const reload = useCallback(async () => {
+    const state = reads.current;
+    if (!state.active) return undefined;
+    const read = ++state.issued;
     try {
       const next = await getFamily();
-      setOverview(next);
+      if (!acceptOverview(next, read)) return undefined;
       setFailure("");
-      setSelected((current) =>
-        next.babies.some((baby) => baby.id === current) ? current : (next.babies[0]?.id ?? undefined),
-      );
       return next;
     } catch (caught) {
-      setFailure(familyError(caught));
+      if (state.active && state.issued === read) setFailure(familyError(caught));
       return undefined;
     }
-  }, []);
+  }, [acceptOverview]);
 
   // The window's parts read the family through context; a new value only
   // when the family or the catalog changes keeps them from reading again.
@@ -73,38 +97,61 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
     [userId, overview, catalog, reload, toast, prompt, confirm, onShowPhoto],
   );
 
+  // An intent already waiting when the read starts can use that overview
+  // if it names a visible baby. A later or unresolved intent is handled
+  // by the ready panel, after a fresh read.
+  const openingIntent = useEffectEvent(() => intent);
+  const completeOpen = useEffectEvent(
+    (family: FamilyOverview, shipped: FamilyCatalog, read: number, initiallyAsked: Props["intent"]) => {
+      const requested = initiallyAsked === intent ? initiallyAsked : undefined;
+      const asked = requested && family.babies.find((baby) => baby.id === requested.babyId);
+      if (!acceptOverview(family, read, asked?.id)) return;
+      setCatalog(shipped);
+      setFailure("");
+      openedFor.current = asked ? requested : undefined;
+      if (asked && requested) onIntentHandled?.(requested);
+    },
+  );
+
   useEffect(() => {
-    let live = true;
-    Promise.all([getFamily(), getCatalog()]).then(
-      ([family, shipped]) => {
-        if (!live) return;
-        setOverview(family);
-        setCatalog(shipped);
-        // A channel another window asked for may have been chosen already.
-        setSelected((current) => current ?? family.babies[0]?.id);
-      },
+    const state = reads.current;
+    state.active = true;
+    const read = ++state.issued;
+    const asked = openingIntent();
+    void Promise.all([getFamily(), getCatalog()]).then(
+      ([family, shipped]) => completeOpen(family, shipped, read, asked),
       (caught: unknown) => {
-        if (live) setFailure(familyError(caught));
+        if (state.active && state.issued === read) setFailure(familyError(caught));
       },
     );
     return () => {
-      live = false;
+      // Replies from this attempt, including any refreshes, no longer belong
+      // to the panel after closing it or replacing the opening attempt.
+      state.active = false;
+      state.applied = state.issued;
     };
-  }, []);
+  }, [openAttempt]);
 
-  // A channel asked for from another window shows once the family is read
-  // again. An intent replaced before then is left to its successor.
+  // Once open, an intent needs only a fresh overview. An intent replaced
+  // before then is left to its successor.
+  const ready = !!overview && !!catalog;
   const intentHandled = useEffectEvent((handled: { babyId: string }) => onIntentHandled?.(handled));
   useEffect(() => {
-    if (!intent) return;
+    if (!intent) {
+      openedFor.current = undefined;
+      return;
+    }
+    if (!ready || openedFor.current === intent) return;
     let current = true;
-    getFamily()
+    const read = ++reads.current.issued;
+    void getFamily()
       .then(
         (next) => {
           if (!current) return;
-          setOverview(next);
-          if (next.babies.some((baby) => baby.id === intent.babyId)) {
-            setSelected(intent.babyId);
+          const accepted = acceptOverview(next, read, intent.babyId);
+          // If a newer read won, use its visible babies, not this reply's.
+          if (reads.current.overview?.babies.some((baby) => baby.id === intent.babyId)) {
+            if (!accepted) setSelected(intent.babyId);
             setOpened((value) => value + 1);
           }
         },
@@ -116,14 +163,21 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
     return () => {
       current = false;
     };
-  }, [intent]);
+  }, [acceptOverview, intent, ready]);
 
-  if (failure && !overview) {
+  if (failure && !ready) {
     return (
       <div className={styles.fcApp} ref={root}>
         <div className={styles.fcCentered}>
           <p className={styles.fcFailure}>{failure}</p>
-          <button type="button" className={styles.fcSecondary} onClick={() => void reload()}>
+          <button
+            type="button"
+            className={styles.fcSecondary}
+            onClick={() => {
+              setFailure("");
+              setOpenAttempt((attempt) => attempt + 1);
+            }}
+          >
             重试
           </button>
         </div>
