@@ -62,9 +62,23 @@ if [[ ! -f "$tarball" ]]; then
     python3 -m venv \"\$runtime\"
     uv pip install --quiet --python \"\$runtime/bin/python\" --require-hashes --only-binary :all: \
       --compile-bytecode --excludes /ai/requirements.excludes -r /ai/requirements.txt
-    problems=\$(\"\$runtime/bin/python\" -m pip check | grep -Ev \"requires (\$EXCLUDED), which is not installed\\.\$\" || true)
-    if [[ \"\$problems\" != 'No broken requirements found.' && -n \"\$problems\" ]]; then
-      echo \"pip check: \$problems\" >&2
+    # pip uses status 1 for missing dependencies and also checker failures,
+    # such as unreadable package metadata reported separately on stderr.
+    check_stderr=\$(mktemp)
+    check_status=0
+    problems=\$(\"\$runtime/bin/python\" -m pip check 2>\"\$check_stderr\") || check_status=\$?
+    cat \"\$check_stderr\" >&2
+    if ((check_status == 1)) && [[ -n \"\$problems\" && ! -s \"\$check_stderr\" ]]; then
+      filter_status=0
+      grep -Eqv \"^[^[:space:]]+ [^[:space:]]+ requires (\$EXCLUDED), which is not installed\\.\$\" <<<\"\$problems\" || filter_status=\$?
+      if ((filter_status == 1)); then
+        check_status=0
+        problems='No broken requirements found.'
+      fi
+    fi
+    rm -f -- \"\$check_stderr\"
+    if ((check_status != 0)) || [[ \"\$problems\" != 'No broken requirements found.' ]]; then
+      printf 'pip check failed (status %s): %s\n' \"\$check_status\" \"\$problems\" >&2
       exit 1
     fi
     \"\$runtime/bin/pip\" uninstall --quiet --yes pip
