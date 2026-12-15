@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -91,6 +91,70 @@ async function openPanel(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("问题反馈", () => {
+  it.each(["create", "delete"] as const)("keeps a confirmed %s when an older list read arrives", async (action) => {
+    const created = feedbackItem("feedback:new", { text: "提交后不能消失" });
+    const other = feedbackItem("feedback:other", { text: "后续刷新也能读到其他反馈" });
+    let items = [heic];
+    let reads = 0;
+    let oldSignal: AbortSignal | undefined;
+    let release = () => {};
+    const old = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("/api/v1/feedback", async ({ request, response }) => {
+        const snapshot = items;
+        if (++reads === 2) {
+          oldSignal = request.signal;
+          await old;
+        }
+        return response(200).json({ items: snapshot });
+      }),
+      http.post("/api/v1/feedback", ({ response }) => {
+        items = [created, heic];
+        return response(201).json(created);
+      }),
+      http.delete("/api/v1/feedback/{feedbackId}", ({ response }) => {
+        items = [];
+        return response(204).empty();
+      }),
+    );
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    try {
+      await screen.findByRole("button", { name: "问题反馈，1 条待处理" });
+      let panel = await openPanel(user);
+      await waitFor(() => expect(oldSignal).toBeDefined());
+      await user.click(within(panel).getByRole("button", { name: "关闭问题反馈" }));
+      panel = await openPanel(user);
+      expect(reads).toBe(2);
+      expect(oldSignal?.aborted).toBe(false);
+
+      if (action === "create") {
+        await user.type(within(panel).getByLabelText("新反馈内容"), created.text);
+        await user.click(within(panel).getByRole("button", { name: "提交" }));
+        expect(await within(panel).findByText(created.text, shown)).toBeTruthy();
+      } else {
+        const row = within(panel).getByText(heic.text, shown).closest("li") as HTMLElement;
+        await user.click(within(row).getByRole("button", { name: "删除反馈" }));
+        await user.click(within(row).getByRole("button", { name: "删除" }));
+        await waitFor(() => expect(within(panel).queryByText(heic.text, shown)).toBeNull());
+      }
+
+      expect(oldSignal?.aborted).toBe(true);
+      await act(async () => release());
+      if (action === "create") expect(within(panel).getByText(created.text, shown)).toBeTruthy();
+      else expect(within(panel).queryByText(heic.text, shown)).toBeNull();
+
+      items = [...items, other];
+      await user.click(within(panel).getByRole("button", { name: "关闭问题反馈" }));
+      const reopened = await openPanel(user);
+      expect(await within(reopened).findByText(other.text, shown)).toBeTruthy();
+    } finally {
+      release();
+    }
+  });
+
   it("hides its button behind a window on a phone, not on a computer", async () => {
     server.use(...feedbackHandlers(() => []));
     const { rerender } = render(
@@ -322,6 +386,304 @@ describe("问题反馈", () => {
     expect(within(panel).getByText("已编辑")).toBeTruthy();
   });
 
+  it("keeps the latest draft when a conflict cannot be read and only saves after a manual check", async () => {
+    const external = {
+      ...heic,
+      text: "其他人已改成第二版",
+      version: heic.version + 1,
+      updatedBy: "lin",
+      updatedAt: "2026-10-12T09:00:00Z",
+      resolved: true,
+      resolvedAt: "2026-10-12T09:00:00Z",
+      resolvedBy: "lin",
+    };
+    const advanced = { ...external, text: "其他人又改了一次", version: external.version + 1 };
+    let published = heic;
+    let nextRead: "normal" | "fail" | "stale" = "normal";
+    let reads = 0;
+    let release = () => {};
+    const failedRead = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const edits: Array<[string, string, number]> = [];
+    server.use(
+      http.get("/api/v1/feedback", async ({ response }) => {
+        reads += 1;
+        if (nextRead === "fail") {
+          await failedRead;
+          return response(503).json(apiError("feedback_unavailable"));
+        }
+        return response(200).json({ items: [nextRead === "stale" ? heic : published, upload] });
+      }),
+      http.put("/api/v1/feedback/{feedbackId}", ({ params, request, response }) => {
+        expect(params.feedbackId).toBe(heic.id);
+        const body = formOf(request);
+        const version = Number(body.get("version"));
+        const text = String(body.get("text"));
+        edits.push([params.feedbackId, text, version]);
+        if (version !== published.version) {
+          return response(409).json(apiError("feedback_changed"));
+        }
+        published = { ...published, text, version: version + 1 };
+        return response(200).json(published);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    try {
+      const panel = await openPanel(user);
+      const item = (await within(panel).findByText(heic.text)).closest("li")!;
+      await user.click(within(item).getByRole("button", { name: "编辑反馈" }));
+      const editor = within(panel).getByRole("form", { name: "编辑反馈" });
+      const field = within(editor).getByRole<HTMLTextAreaElement>("textbox");
+      const save = within(editor).getByRole<HTMLButtonElement>("button", { name: "保存" });
+      const first = "还没保存的文字";
+      const draft = `${first}，核对时继续编辑`;
+
+      await user.clear(field);
+      await user.type(field, first);
+      nextRead = "fail";
+      published = external;
+      const initialReads = reads;
+      await user.click(save);
+      await waitFor(() => expect(reads).toBe(initialReads + 1));
+      await user.type(field, "，核对时继续编辑");
+      await act(async () => release());
+
+      const retry = await within(panel).findByRole("button", { name: "核对最新版本" });
+      expect(within(panel).getByRole("form", { name: "编辑反馈" })).toBe(editor);
+      expect(field.value).toBe(draft);
+      expect(within(panel).getByText(upload.text)).toBeTruthy();
+      expect(save.disabled).toBe(true);
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      expect(edits).toEqual([[heic.id, first, heic.version]]);
+
+      nextRead = "stale";
+      await user.click(retry);
+      await waitFor(() =>
+        expect(within(editor).getByRole<HTMLButtonElement>("button", { name: "核对最新版本" }).disabled).toBe(false),
+      );
+      expect(field.value).toBe(draft);
+      expect(save.disabled).toBe(true);
+      expect(edits).toHaveLength(1);
+
+      nextRead = "normal";
+      await user.click(within(editor).getByRole("button", { name: "核对最新版本" }));
+      expect(await within(editor).findByText(external.text)).toBeTruthy();
+      expect(field.value).toBe(draft);
+      expect(edits).toHaveLength(1);
+
+      published = advanced;
+      await user.click(save);
+      expect(await within(editor).findByText(advanced.text)).toBeTruthy();
+      expect(edits).toEqual([
+        [heic.id, first, heic.version],
+        [heic.id, draft, external.version],
+      ]);
+      await user.click(save);
+      expect(await within(panel).findByText(draft, shown)).toBeTruthy();
+      expect(edits).toEqual([
+        [heic.id, first, heic.version],
+        [heic.id, draft, external.version],
+        [heic.id, draft, advanced.version],
+      ]);
+      expect(reads).toBe(initialReads + 4);
+    } finally {
+      release();
+    }
+  });
+
+  it.each(["not found", "missing from the list"] as const)(
+    "removes an editor only when the item is %s",
+    async (why) => {
+      let items = [heic, upload];
+      let reads = 0;
+      server.use(
+        ...feedbackHandlers(() => {
+          reads += 1;
+          return items;
+        }),
+        http.put("/api/v1/feedback/{feedbackId}", ({ response }) => {
+          items = [upload];
+          return why === "not found"
+            ? response(404).json(apiError("not_found"))
+            : response(409).json(apiError("feedback_changed"));
+        }),
+      );
+      const user = userEvent.setup();
+      render(<FeedbackChannel />);
+      const panel = await openPanel(user);
+      const row = (await within(panel).findByText(heic.text)).closest("li")!;
+      await user.click(within(row).getByRole("button", { name: "编辑反馈" }));
+      const editor = within(row).getByRole("form", { name: "编辑反馈" });
+      const readsBefore = reads;
+      await user.click(within(editor).getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(within(panel).queryByRole("form", { name: "编辑反馈" })).toBeNull());
+      expect(within(panel).getByText(upload.text)).toBeTruthy();
+      expect(within(panel).queryByText(heic.text)).toBeNull();
+      expect(reads - readsBefore).toBe(why === "not found" ? 0 : 1);
+    },
+  );
+
+  it.each(["cancel", "close", "another item", "new account"] as const)(
+    "does not apply a late conflict check to an editor after %s",
+    async (leave) => {
+      const updated = { ...heic, text: "之前核对返回的版本", version: heic.version + 1 };
+      const marker = feedbackItem("feedback:list-change", { text: "确认之前的清单回包已应用" });
+      let holdNextRead = false;
+      let heldSignal: AbortSignal | undefined;
+      let release = () => {};
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const writes: string[] = [];
+      server.use(
+        http.get("/api/v1/feedback", async ({ request, response }) => {
+          if (holdNextRead) {
+            holdNextRead = false;
+            heldSignal = request.signal;
+            await pending;
+            return response(200).json({ items: [updated, upload, marker] });
+          }
+          return response(200).json({ items: [heic, upload] });
+        }),
+        http.put("/api/v1/feedback/{feedbackId}", ({ request, params, response }) => {
+          expect(params.feedbackId).toBe(heic.id);
+          writes.push(String(formOf(request).get("version")));
+          return response(409).json(apiError("feedback_changed"));
+        }),
+      );
+      const user = userEvent.setup();
+      const page = render(<FeedbackChannel key="first-desktop" />);
+      try {
+        let panel = await openPanel(user);
+        const firstRow = (await within(panel).findByText(heic.text)).closest("li")!;
+        await user.click(within(firstRow).getByRole("button", { name: "编辑反馈" }));
+        const original = within(panel).getByRole("form", { name: "编辑反馈" });
+        holdNextRead = true;
+        await user.click(within(original).getByRole("button", { name: "保存" }));
+        await waitFor(() => expect(heldSignal).toBeDefined());
+        if (leave === "cancel" || leave === "another item") {
+          await user.click(within(original).getByRole("button", { name: "取消" }));
+        } else if (leave === "close") {
+          await user.click(within(panel).getByRole("button", { name: "关闭问题反馈" }));
+          panel = await openPanel(user);
+        } else {
+          // Logging out unmounts the old desktop; the next account mounts its own list.
+          setSession({
+            csrfToken: "csrf-another-test-account",
+            expiresAt: "2026-10-12T20:00:00Z",
+            user: {
+              id: "user:another",
+              username: "another",
+              role: "member",
+              status: "active",
+              createdAt: "2026-10-01T00:00:00Z",
+              mustChangePassword: false,
+            },
+          });
+          page.rerender(<FeedbackChannel key="second-desktop" />);
+          panel = await openPanel(user);
+        }
+
+        const next = leave === "another item" ? upload : heic;
+        const row = (await within(panel).findByText(next.text)).closest("li")!;
+        await user.click(within(row).getByRole("button", { name: "编辑反馈" }));
+        const editor = within(panel).getByRole("form", { name: "编辑反馈" });
+        const field = within(editor).getByRole<HTMLTextAreaElement>("textbox");
+        await user.clear(field);
+        await user.type(field, "这是另一份草稿");
+        await act(async () => release());
+        if (leave === "new account") {
+          expect(heldSignal?.aborted).toBe(true);
+          expect(within(panel).queryByText(marker.text)).toBeNull();
+        } else {
+          expect(await within(panel).findByText(marker.text)).toBeTruthy();
+        }
+        expect(field.value).toBe("这是另一份草稿");
+        expect(within(editor).queryByRole("status")).toBeNull();
+        expect(within(editor).getByRole<HTMLButtonElement>("button", { name: "保存" }).disabled).toBe(false);
+        expect(writes).toEqual([String(heic.version)]);
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it("does not treat a canceled lookup's newer cached version as a fresh conflict check", async () => {
+    const previous = { ...heic, text: "上次清单里的版本", version: heic.version + 1 };
+    const newest = { ...previous, text: "本次核对的版本", version: previous.version + 1 };
+    const other = { ...upload, text: "另一条反馈的新版本", version: upload.version + 1 };
+    const created = feedbackItem("feedback:added", { text: "检查期间新增的反馈" });
+    let items = [heic, upload];
+    let holdNext = false;
+    let heldSignal: AbortSignal | undefined;
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const edits: Array<[string, number]> = [];
+    server.use(
+      http.get("/api/v1/feedback", async ({ request, response }) => {
+        const snapshot = items;
+        if (holdNext) {
+          holdNext = false;
+          heldSignal = request.signal;
+          await pending;
+        }
+        return response(200).json({ items: snapshot });
+      }),
+      http.put("/api/v1/feedback/{feedbackId}", ({ params, request, response }) => {
+        edits.push([params.feedbackId, Number(formOf(request).get("version"))]);
+        if (params.feedbackId === upload.id) items = [previous, other];
+        else {
+          items = [newest, other];
+          holdNext = true;
+        }
+        return response(409).json(apiError("feedback_changed"));
+      }),
+      http.post("/api/v1/feedback", ({ response }) => {
+        items = [created, ...items];
+        return response(201).json(created);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    try {
+      const panel = await openPanel(user);
+      const row = (await within(panel).findByText(heic.text)).closest("li")!;
+      const otherRow = within(panel).getByText(upload.text).closest("li")!;
+      await user.click(within(row).getByRole("button", { name: "编辑反馈" }));
+      await user.click(within(otherRow).getByRole("button", { name: "编辑反馈" }));
+      const editor = within(row).getByRole("form", { name: "编辑反馈" });
+      const otherEditor = within(otherRow).getByRole("form", { name: "编辑反馈" });
+      // The other item's read puts a newer (but not current) version of our
+      // item in the cache while its editor still holds the original base.
+      await user.click(within(otherEditor).getByRole("button", { name: "保存" }));
+      expect(await within(otherEditor).findByText(other.text)).toBeTruthy();
+      await user.click(within(editor).getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(heldSignal).toBeDefined());
+
+      await user.type(within(panel).getByRole("textbox", { name: "新反馈内容" }), created.text);
+      await user.click(within(panel).getByRole("button", { name: "提交" }));
+      expect(await within(panel).findByText(created.text, shown)).toBeTruthy();
+      expect(heldSignal?.aborted).toBe(true);
+      await act(async () => release());
+      const retry = await within(editor).findByRole("button", { name: "核对最新版本" });
+      expect(within(editor).queryByText(previous.text)).toBeNull();
+
+      await user.click(retry);
+      expect(await within(editor).findByText(newest.text)).toBeTruthy();
+      expect(edits).toEqual([
+        [upload.id, upload.version],
+        [heic.id, heic.version],
+      ]);
+      expect(within(panel).getByText(created.text, shown)).toBeTruthy();
+    } finally {
+      release();
+    }
+  });
+
   it("deletes an item only after confirming", async () => {
     const deleted: string[] = [];
     server.use(
@@ -495,6 +857,113 @@ describe("问题反馈的评论", () => {
     await waitFor(() => expect(within(item).queryByText("已在 1.0.2 修复")).toBeNull());
     expect(deleted).toEqual([comment]);
     expect(within(item).getByRole("button", { name: "写评论" })).toBeTruthy();
+  });
+
+  it("keeps a conflicted comment draft until an explicit read confirms a newer revision", async () => {
+    const newer = {
+      ...reply,
+      text: "服务端已经更新评论",
+      images: [{ ...reply.images[0], id: "feedback-image:latest" }],
+      version: 2,
+    };
+    const reads: number[] = [];
+    const writes: FormData[] = [];
+    let read: "normal" | "failed" | "stale" | "newer" = "normal";
+    server.use(
+      http.get("/api/v1/feedback", ({ response }) => {
+        if (read === "failed") {
+          reads.push(503);
+          return response(503).json(apiError("feedback_unavailable", "temporarily unavailable"));
+        }
+        if (read !== "normal") reads.push(read === "stale" ? 1 : 2);
+        return response(200).json({ items: [{ ...subtitles, comments: [read === "newer" ? newer : reply] }] });
+      }),
+      http.put("/api/v1/feedback/{feedbackId}/comments/{commentId}", ({ request, response }) => {
+        const form = formOf(request);
+        writes.push(form);
+        if (form.get("version") !== "2") {
+          read = "failed";
+          return response(409).json(apiError("comment_changed", "comment changed"));
+        }
+        return response(200).json({ ...subtitles, comments: [{ ...newer, text: "浏览器中的草稿", version: 3 }] });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    const panel = await openPanel(user);
+    await user.click(await within(panel).findByRole("tab", { name: "已处理 1" }));
+    const item = within(panel).getByText(subtitles.text).closest("li")!;
+    await user.click(within(item).getByRole("button", { name: "1 条评论" }));
+    await user.click(within(item).getByRole("button", { name: "编辑评论" }));
+    const editor = within(item).getByRole("form", { name: "编辑评论" });
+    const field = within(editor).getByRole("textbox", { name: "编辑评论内容" });
+    await user.clear(field);
+    await user.type(field, "浏览器中的草稿");
+    fireEvent.paste(field, { clipboardData: { files: [png("draft.png")], types: ["Files"] } });
+    const save = within(editor).getByRole("button", { name: "保存" });
+    await user.click(save);
+
+    const retry = await within(editor).findByRole("button", { name: "核对最新版本" });
+    expect(field).toHaveValue("浏览器中的草稿");
+    expect(save).toBeDisabled();
+    fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+    expect(writes.map((form) => form.get("version"))).toEqual(["1"]);
+
+    read = "stale";
+    await user.click(retry);
+    await within(editor).findByRole("button", { name: "核对最新版本" });
+    expect(save).toBeDisabled();
+    expect(writes).toHaveLength(1);
+
+    read = "newer";
+    await user.click(within(editor).getByRole("button", { name: "核对最新版本" }));
+    expect(await within(editor).findByText(newer.text)).toBeTruthy();
+    expect(field).toHaveValue("浏览器中的草稿");
+    expect(writes).toHaveLength(1);
+    expect(reads).toEqual([503, 1, 2]);
+    await user.click(save);
+
+    expect(await within(item).findByText("浏览器中的草稿", shown)).toBeTruthy();
+    expect(writes.map((form) => [form.get("version"), form.getAll("keep"), form.getAll("image").length])).toEqual([
+      ["1", ["feedback-image:reply"], 1],
+      ["2", ["feedback-image:latest"], 1],
+    ]);
+  });
+
+  it("closes the conflicted comment editor when an authoritative retry confirms deletion", async () => {
+    let read: "normal" | "failed" | "deleted" = "normal";
+    const writes: string[] = [];
+    server.use(
+      http.get("/api/v1/feedback", ({ response }) => {
+        if (read === "failed") return response(503).json(apiError("feedback_unavailable", "temporarily unavailable"));
+        return response(200).json({ items: [{ ...subtitles, comments: read === "deleted" ? [] : [reply] }] });
+      }),
+      http.put("/api/v1/feedback/{feedbackId}/comments/{commentId}", ({ request, response }) => {
+        writes.push(String(formOf(request).get("version")));
+        read = "failed";
+        return response(409).json(apiError("comment_changed", "comment changed"));
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    const panel = await openPanel(user);
+    await user.click(await within(panel).findByRole("tab", { name: "已处理 1" }));
+    const item = within(panel).getByText(subtitles.text).closest("li")!;
+    await user.click(within(item).getByRole("button", { name: "1 条评论" }));
+    await user.click(within(item).getByRole("button", { name: "编辑评论" }));
+    const editor = within(item).getByRole("form", { name: "编辑评论" });
+    await user.type(within(editor).getByRole("textbox", { name: "编辑评论内容" }), "仍在的草稿");
+    await user.click(within(editor).getByRole("button", { name: "保存" }));
+    const retry = await within(editor).findByRole("button", { name: "核对最新版本" });
+
+    read = "deleted";
+    await user.click(retry);
+    await waitFor(() => expect(within(item).queryByRole("form", { name: "编辑评论" })).toBeNull());
+    expect(within(item).getByRole("button", { name: "写评论" })).toBeTruthy();
+    expect(within(item).getByText(subtitles.text)).toBeTruthy();
+    expect(writes).toEqual(["1"]);
   });
 });
 
