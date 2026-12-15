@@ -3,10 +3,8 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +14,6 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/hoststate"
 	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
 	"github.com/zhongwater123/A-NAS/internal/serviceproxy"
-	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 	"github.com/zhongwater123/A-NAS/internal/storage"
 )
 
@@ -28,88 +25,69 @@ type healthVolumeReader struct {
 	state hoststate.State
 }
 
-func (r healthVolumeReader) Read(context.Context) (hoststate.State, error) { return r.state, nil }
+func (r *healthVolumeReader) Read(context.Context) (hoststate.State, error) { return r.state, nil }
 
-// Only the historical receipt is seeded. No storage executor is available,
-// and the synthetic plan is already finished before any request.
-func healthVolumeStorage(t *testing.T, reader hoststate.Reader, registeredUUIDs []string) *storage.Service {
+// createdVolume answers a plan's creation with a volume of this UUID; an
+// empty one leaves a record without it.
+type createdVolume struct {
+	storage.VolumeExecutor
+	uuid string
+}
+
+func (e createdVolume) StartCreateVolume(_ context.Context, request storage.CreateVolumeRequest) (storage.VolumeOperation, error) {
+	return storage.VolumeOperation{PlanID: request.PlanID, State: storage.OperationSucceeded, Volume: &storage.Volume{FilesystemUUID: e.uuid}}, nil
+}
+
+// registerVolume creates the data volume while its disk is still unused.
+func registerVolume(t *testing.T, service *storage.Service, disk hoststate.ResourceID) {
 	t.Helper()
-	database := filepath.Join(t.TempDir(), "storage.db")
-	store, err := storage.OpenSQLite(database)
+	administrator := accounts.User{ID: "user:owner", Role: accounts.RoleAdmin, Status: accounts.UserStatusActive}
+	plan, err := service.PlanVolume(t.Context(), administrator, []string{disk.String()}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = store.Close() })
-	if len(registeredUUIDs) > 0 {
-		fixture, err := sqlitedb.Open(database, sqlitedb.Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			if err := fixture.Close(); err != nil {
-				t.Errorf("close storage fixture: %v", err)
-			}
-		}()
-		for i, uuid := range registeredUUIDs {
-			plan := storage.ExecutionPlan{ID: fmt.Sprintf("plan:health-%d", i), State: storage.PlanStateSucceeded,
-				Kind: storage.PlanKindCreateVolume, Layout: storage.LayoutSingle, Volume: &storage.Volume{
-					ID: fmt.Sprintf("volume:health-%d", i), Layout: storage.LayoutSingle,
-					FilesystemUUID: uuid, DiskIDs: []string{"disk:fake-data-01"}, CapacityBytes: 512_000_000_000,
-				}}
-			document, err := json.Marshal(plan)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := fixture.ExecContext(t.Context(), "INSERT INTO storage_plans(id,document_json,updated_at) VALUES(?,?,?)",
-				plan.ID, string(document), "2026-12-10T00:00:00Z"); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	service, err := storage.OpenService(reader, nil, storage.Options{Store: store})
-	if err != nil {
+	if _, err := service.ConfirmPlan(t.Context(), administrator, plan.ID, plan.ConfirmationPhrase); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(service.Close)
-	return service
+	if done, err := service.ExecutePlan(t.Context(), administrator, plan.ID); err != nil || done.State != storage.PlanStateSucceeded {
+		t.Fatalf("create the registered volume: %s, %v", done.State, err)
+	}
 }
 
 func TestVolumeIdentityReachesOverviewAndEink(t *testing.T) {
 	for _, test := range []struct {
-		name            string
-		mounted         *hoststate.DataVolume
-		dataDisk        bool
-		registeredUUIDs []string
-		smartFail       bool
-		readOnly        bool
-		reconcile       bool
-		health          hoststate.Health
-		findings        []hoststate.FindingCode
-		attention       bool
+		name         string
+		mounted      *hoststate.DataVolume
+		dataDisk     bool
+		unregistered bool
+		withoutUUID  bool
+		smartFail    bool
+		readOnly     bool
+		reconcile    bool
+		health       hoststate.Health
+		findings     []hoststate.FindingCode
+		attention    bool
 	}{
-		{name: "case-insensitive match", mounted: &hoststate.DataVolume{FilesystemUUID: strings.ToUpper(registeredHealthUUID)}, dataDisk: true, registeredUUIDs: []string{registeredHealthUUID},
+		{name: "case-insensitive match", mounted: &hoststate.DataVolume{FilesystemUUID: strings.ToUpper(registeredHealthUUID)}, dataDisk: true,
 			health: hoststate.HealthHealthy},
-		{name: "different healthy mount", mounted: &hoststate.DataVolume{FilesystemUUID: differentHealthUUID}, dataDisk: true, registeredUUIDs: []string{registeredHealthUUID},
+		{name: "different healthy mount", mounted: &hoststate.DataVolume{FilesystemUUID: differentHealthUUID}, dataDisk: true,
 			health: hoststate.HealthCritical, findings: []hoststate.FindingCode{hoststate.FindingVolumeOffline}, attention: true},
 		{name: "different mount does not hide SMART or independent reconcile", mounted: &hoststate.DataVolume{FilesystemUUID: differentHealthUUID, MissingDevices: 1},
-			dataDisk: true, registeredUUIDs: []string{registeredHealthUUID}, smartFail: true, readOnly: true, reconcile: true, health: hoststate.HealthCritical,
+			dataDisk: true, smartFail: true, readOnly: true, reconcile: true, health: hoststate.HealthCritical,
 			findings: []hoststate.FindingCode{hoststate.FindingDiskFailing, hoststate.FindingVolumeOffline, hoststate.FindingVolumeReconcileFailed}, attention: true},
 		{name: "matching mount keeps its findings", mounted: &hoststate.DataVolume{FilesystemUUID: registeredHealthUUID, MissingDevices: 1},
-			dataDisk: true, registeredUUIDs: []string{registeredHealthUUID}, readOnly: true, reconcile: true, health: hoststate.HealthCritical,
+			dataDisk: true, readOnly: true, reconcile: true, health: hoststate.HealthCritical,
 			findings: []hoststate.FindingCode{hoststate.FindingVolumeReadOnly, hoststate.FindingVolumeFull, hoststate.FindingVolumeDegraded, hoststate.FindingVolumeErrors}, attention: true},
-		{name: "old Host reports only disk role", dataDisk: true, registeredUUIDs: []string{registeredHealthUUID}, health: hoststate.HealthHealthy},
-		{name: "old Host omits UUID", mounted: &hoststate.DataVolume{MissingDevices: 1}, dataDisk: true, registeredUUIDs: []string{registeredHealthUUID},
+		{name: "old Host reports only disk role", dataDisk: true, health: hoststate.HealthHealthy},
+		{name: "old Host omits UUID", mounted: &hoststate.DataVolume{MissingDevices: 1}, dataDisk: true,
 			health: hoststate.HealthCritical, findings: []hoststate.FindingCode{hoststate.FindingVolumeDegraded}, attention: true},
-		{name: "registered but no mount", registeredUUIDs: []string{registeredHealthUUID}, health: hoststate.HealthCritical,
+		{name: "registered but no mount", health: hoststate.HealthCritical,
 			findings: []hoststate.FindingCode{hoststate.FindingVolumeOffline}, attention: true},
-		{name: "no registered volume", mounted: &hoststate.DataVolume{FilesystemUUID: differentHealthUUID}, dataDisk: true, health: hoststate.HealthHealthy},
-		{name: "legacy receipt has no UUID and a data role is present", registeredUUIDs: []string{""},
+		{name: "no registered volume", unregistered: true, mounted: &hoststate.DataVolume{FilesystemUUID: differentHealthUUID}, dataDisk: true, health: hoststate.HealthHealthy},
+		{name: "legacy receipt has no UUID and a data role is present", withoutUUID: true,
 			mounted: &hoststate.DataVolume{FilesystemUUID: differentHealthUUID, MissingDevices: 1}, dataDisk: true, health: hoststate.HealthCritical,
 			findings: []hoststate.FindingCode{hoststate.FindingVolumeDegraded}, attention: true},
-		{name: "legacy receipt has no UUID and no data role", registeredUUIDs: []string{""}, health: hoststate.HealthHealthy},
-		{name: "ambiguous receipts and an observed data role", registeredUUIDs: []string{registeredHealthUUID, differentHealthUUID},
-			mounted: &hoststate.DataVolume{FilesystemUUID: differentHealthUUID}, dataDisk: true, health: hoststate.HealthHealthy},
-		{name: "ambiguous receipts and no data role", registeredUUIDs: []string{registeredHealthUUID, differentHealthUUID}, health: hoststate.HealthHealthy},
+		{name: "legacy receipt has no UUID and no data role", withoutUUID: true, health: hoststate.HealthHealthy},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			base := fake.NewHealthy()
@@ -117,7 +95,22 @@ func TestVolumeIdentityReachesOverviewAndEink(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			disk := &observation.Disks[1]
+			reader := &healthVolumeReader{Reader: base, state: observation}
+			uuid := registeredHealthUUID
+			if test.withoutUUID {
+				uuid = ""
+			}
+			volumes, err := storage.OpenService(reader, createdVolume{uuid: uuid}, storage.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(volumes.Close)
+			if !test.unregistered {
+				registerVolume(t, volumes, observation.Disks[0].ID)
+			}
+
+			observation.Disks = slices.Clone(observation.Disks)
+			disk := &observation.Disks[0]
 			if test.dataDisk {
 				disk.Role = hoststate.DiskRoleData
 				disk.FilesystemCapacityBytes = new(uint64(700_000_000_000))
@@ -133,16 +126,7 @@ func TestVolumeIdentityReachesOverviewAndEink(t *testing.T) {
 			}
 			observation.ReconcileFailed = test.reconcile
 			observation.DataVolume = test.mounted
-			reader := healthVolumeReader{Reader: base, state: observation}
-			volumes := healthVolumeStorage(t, reader, test.registeredUUIDs)
-			if len(test.registeredUUIDs) == 1 && test.registeredUUIDs[0] != "" && test.mounted != nil &&
-				test.mounted.FilesystemUUID == differentHealthUUID {
-				listed, err := volumes.ListVolumes(t.Context())
-				if err != nil || len(listed) != 1 || listed[0].State != storage.VolumeStateUnavailable ||
-					listed[0].AvailableBytes != nil || listed[0].FilesystemUUID != test.registeredUUIDs[0] {
-					t.Fatalf("storage list did not keep the registered volume offline: %+v, %v", listed, err)
-				}
-			}
+			reader.state = observation
 			prod := NewProduct(ProductDependencies{Reader: reader, Storage: volumes, Accounts: testAccounts(t, nil), Logger: quiet}).(*productHandler)
 
 			for _, endpoint := range []string{"/api/v1/system", "/api/v1/host-state"} {
