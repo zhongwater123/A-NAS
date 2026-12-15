@@ -10,7 +10,7 @@ import { displayName } from "../people/people";
 import { PhotosGlyph } from "../photos/PhotosGlyph";
 import type { ScoringAccess } from "../scoring/status";
 import type { SettingsSection } from "../settings/SettingsPanel";
-import type { StoragePlanFlow } from "../settings/storagePlan";
+import type { StoragePlanSlot } from "../settings/storagePlanSlot";
 import type { TransferLocation } from "../transfers/api";
 import { lazyCode } from "../ui/lazyCode";
 import type { WorkspaceAccess } from "../workspace/status";
@@ -114,7 +114,7 @@ export interface SettingsState {
   host: HostStateView;
   section: SettingsSection;
   setSection: (section: SettingsSection) => void;
-  storagePlan: StoragePlanFlow;
+  storagePlan: StoragePlanSlot;
   // assistantKeyChanged reads again whether this account has VNAS.
   assistantKeyChanged: () => void;
 }

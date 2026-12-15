@@ -12,6 +12,7 @@ export type ItemStatus =
   | "waiting"
   | "conflict"
   | "interrupted"
+  | "canceling"
   | "completed"
   | "failed"
   | "canceled"
@@ -63,7 +64,16 @@ export interface TransferGroup {
   counts: Partial<Record<ItemStatus, number>>;
 }
 
-const activeStatuses: ItemStatus[] = ["queued", "pending", "running", "paused", "waiting", "conflict", "interrupted"];
+const activeStatuses: ItemStatus[] = [
+  "queued",
+  "pending",
+  "running",
+  "paused",
+  "waiting",
+  "conflict",
+  "interrupted",
+  "canceling",
+];
 export const isActive = (status: ItemStatus) => activeStatuses.includes(status);
 // Failed uploads of this browser stay with the active ones until retried or
 // dismissed; the NAS's history keeps the rest.
@@ -76,6 +86,7 @@ const phaseStatus: Record<UploadPhase, ItemStatus> = {
   paused: "paused",
   waiting: "waiting",
   conflict: "conflict",
+  canceling: "canceling",
   completed: "completed",
   failed: "failed",
   canceled: "canceled",
@@ -215,6 +226,7 @@ export function groupStatus(group: TransferGroup): ItemStatus {
     "pending",
     "interrupted",
     "paused",
+    "canceling",
     "failed",
   ] as ItemStatus[]) {
     if (group.counts[status]) return status;
@@ -326,6 +338,7 @@ export const statusText: Record<ItemStatus, string> = {
   waiting: "等待恢复",
   conflict: "同名冲突",
   interrupted: "已中断",
+  canceling: "正在确认取消",
   completed: "已完成",
   failed: "失败",
   canceled: "已取消",

@@ -973,7 +973,7 @@ paths:
     post:
       operationId: executeStoragePlan
       x-anas-posture: admin
-      description: 'Starts a confirmed plan on the Host Agent, which runs it apart from this request: closing the page or restarting the product service does not stop it. 202 with the plan running, whose step tells how far it came; GET /api/v1/operations/{planId} follows it. 200 when it already ended. A plan in needs_attention is retried: the Host Agent checks the disks again and continues after the steps that are done, and takes over a data volume the plan made before it stopped. Executing a running or succeeded plan returns it unchanged.'
+      description: 'Starts a confirmed plan on the Host Agent, which runs it apart from this request: closing the page or restarting the product service does not stop it. 202 with the plan running, whose step tells how far it came; GET /api/v1/operations/{planId} follows it. 200 when it already ended. A plan in needs_attention is retried: the Host Agent checks the disks again and continues after the steps that are done, and takes over a data volume the plan made before it stopped. Executing a running or succeeded plan returns it unchanged. 422 layout_too_small when fresh usage shows the files no longer fit an unstarted add-disk plan; the plan stays confirmed until its original expiry.'
       parameters:
         - $ref: '#/components/parameters/PlanID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -991,6 +991,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
@@ -2197,6 +2199,7 @@ paths:
     get:
       operationId: getTransfer
       summary: One of the account's transfers
+      description: While an upload's terminal receipt is not durable, retry this read later.
       responses:
         '200':
           description: The transfer
@@ -2205,6 +2208,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/Transfer'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '423':
+          $ref: '#/components/responses/ProductError'
+        '500':
           $ref: '#/components/responses/ProductError'
     delete:
       operationId: removeTransfer
@@ -2280,24 +2287,27 @@ paths:
   /api/v1/transfers/{transferId}/cancel:
     post:
       operationId: cancelTransfer
-      summary: 'Stop a transfer from any browser: an upload''s bytes are discarded, a download''s connection is cut'
+      summary: Request cancellation of a transfer from any browser
+      description: Cancellation discards an upload only if it won before the file started saving; otherwise this returns the upload's durable outcome, or upload_receipt_pending if it is not yet available. A download's connection is cut.
       parameters:
         - $ref: '#/components/parameters/TransferID'
         - $ref: '#/components/parameters/CSRFToken'
       responses:
         '200':
-          description: The canceled transfer; a finished one is returned unchanged
+          description: The durable outcome; a finished transfer is returned unchanged
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Transfer'
         '404':
           $ref: '#/components/responses/ProductError'
+        '423':
+          $ref: '#/components/responses/ProductError'
   /api/v1/uploads:
     post:
       operationId: createUpload
       summary: 'tus 1.0 creation (ADR 0019): open an upload of one file whose parts follow by PATCH'
-      description: 'Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once.'
+      description: 'Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once. If its creation answers 423 upload_receipt_pending, the file may have been saved; do not retry creation automatically.'
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
         - $ref: '#/components/parameters/TusResumable'
@@ -2341,7 +2351,7 @@ paths:
       - $ref: '#/components/parameters/TransferID'
     head:
       operationId: getUploadOffset
-      summary: 'tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; a lost one answers 404 and starts over.'
+      summary: 'tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; unknown uploads and progress lost to restart or expiry answer 404.'
       parameters:
         - $ref: '#/components/parameters/TusResumable'
       responses:
@@ -2359,7 +2369,25 @@ paths:
                 type: integer
                 minimum: 0
         '404':
-          description: The upload is unknown, canceled, failed or lost in a restart
+          description: Only an explicit lost state confirms that the upload can start again. An unknown ID may have lost its receipt.
+          headers:
+            Upload-Receipt-State:
+              required: false
+              schema:
+                type: string
+                enum:
+                  - lost
+        '423':
+          description: The offset or durable receipt is temporarily unavailable, or the known upload ended without a completed receipt. An Upload-Receipt-State header identifies a known terminal state that cannot resume.
+          headers:
+            Upload-Receipt-State:
+              required: false
+              schema:
+                type: string
+                enum:
+                  - failed
+                  - canceled
+                  - unknown
     patch:
       operationId: appendUpload
       summary: 'tus append: write a part at Upload-Offset. The last part saves the file in its folder.'
@@ -2393,7 +2421,18 @@ paths:
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
-          $ref: '#/components/responses/ProductError'
+          description: Only a lost state confirms that the upload can start again.
+          headers:
+            Upload-Receipt-State:
+              required: false
+              schema:
+                type: string
+                enum:
+                  - lost
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           $ref: '#/components/responses/ProductError'
         '410':
@@ -2404,7 +2443,7 @@ paths:
           $ref: '#/components/responses/ProductError'
     delete:
       operationId: terminateUpload
-      summary: 'tus termination: cancel an upload and discard its bytes'
+      summary: 'tus termination: discard an open upload. An already committed upload cannot be canceled and returns 423.'
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
         - $ref: '#/components/parameters/TusResumable'
@@ -2413,6 +2452,8 @@ paths:
           description: Canceled
         '404':
           description: The upload is unknown
+        '423':
+          $ref: '#/components/responses/ProductError'
   /api/v1/shares:
     get:
       operationId: listMemberShares
@@ -9958,6 +9999,27 @@ paths:
           $ref: '#/components/responses/ProductError'
         '415':
           $ref: '#/components/responses/ProductError'
+  /api/v1/feedback/summary:
+    get:
+      operationId: getFeedbackSummary
+      summary: Unresolved feedback count for the desktop's closed feedback panel
+      responses:
+        '200':
+          description: Unresolved feedback count
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackSummary'
+        '401':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          description: 'feedback_unavailable: the feedback list is not running'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/feedback/{feedbackId}:
     parameters:
       - $ref: '#/components/parameters/FeedbackID'
@@ -16450,7 +16512,7 @@ components:
           type: string
         semantic:
           type: boolean
-          description: False when local AI could not encode the query and only names and user tags were matched.
+          description: False when local AI could not encode the query. Names, user tags and text read from photos can still match.
         closest:
           type: integer
           minimum: 0
@@ -20657,3 +20719,13 @@ components:
           type: integer
           minimum: 0
           description: Current answers to photos shown again; rows with include repeats.
+    FeedbackSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - pending
+      properties:
+        pending:
+          type: integer
+          minimum: 0
+          description: The number of unresolved feedback items.

@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const tus = vi.hoisted(() => {
@@ -24,14 +25,20 @@ const tus = vi.hoisted(() => {
       this.url = `http://nas/api/v1/uploads/${id}`;
       this.options.onUploadUrlAvailable();
     }
-    fail(method: string, status: number, code = "") {
+    fail(method: string, status: number, code = "", receiptState?: "failed" | "canceled" | "lost" | "unknown") {
       const error = Object.assign(new Error(`${method} ${status}`), {
         originalRequest: { getMethod: () => method },
         originalResponse: status
-          ? { getStatus: () => status, getBody: () => (code ? JSON.stringify({ error: { code, message: code } }) : "") }
+          ? {
+              getStatus: () => status,
+              getBody: () => (code ? JSON.stringify({ error: { code, message: code } }) : ""),
+              getHeader: (name: string) => (name === "Upload-Receipt-State" ? receiptState : undefined),
+            }
           : null,
       });
+      const retries = this.options.onShouldRetry(error);
       this.options.onError(error);
+      return retries;
     }
   }
   const uploads: FakeUpload[] = [];
@@ -46,9 +53,10 @@ vi.mock("../api/client", async (original) => ({
 }));
 
 import { APIError } from "../api/client";
-import { transfersHandlers } from "../test/handlers/transfers";
+import { transfer, transfersHandlers } from "../test/handlers/transfers";
 import { http, server } from "../test/server";
 import type { Transfer } from "./api";
+import * as transferAPI from "./api";
 import { transferItems } from "./model";
 import { classifyUploadError, TransferStore, type UploadTarget } from "./store";
 
@@ -88,6 +96,75 @@ afterEach(() => {
 const phases = () => store.getSnapshot().uploads.map((upload) => upload.phase);
 
 describe("the upload queue", () => {
+  it("refreshes after clearing history even if the first list is still pending", async () => {
+    store.reset();
+    let answer!: (items: Transfer[]) => void;
+    const first = new Promise<Transfer[]>((resolve) => {
+      answer = resolve;
+    });
+    const list = vi.spyOn(transferAPI, "listTransfers").mockReturnValueOnce(first).mockResolvedValue([]);
+    try {
+      store.attach("user:alice");
+      const clearing = store.clearFinished();
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2), { timeout: 600 });
+      expect(list.mock.calls[0][0]?.aborted).toBe(true);
+      answer([transfer({ id: "removed" })]);
+      await clearing;
+      expect(store.getSnapshot().server).toEqual([]);
+    } finally {
+      answer([]);
+      list.mockRestore();
+    }
+  });
+
+  it("polls again after failure, preserving the last list, and stops on sign-out", async () => {
+    await store.refresh();
+    const current = transfer({ id: "recent" });
+    const list = vi
+      .spyOn(transferAPI, "listTransfers")
+      .mockResolvedValueOnce([current])
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue([]);
+    focusManager.setFocused(false);
+    const unwatch = store.watch();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.getSnapshot().server).toEqual([current]);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot().server).toEqual([current]);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(store.getSnapshot().server).toEqual([]);
+      store.reset();
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(list).toHaveBeenCalledTimes(3);
+    } finally {
+      focusManager.setFocused(undefined);
+      unwatch();
+      list.mockRestore();
+    }
+  });
+  it.each(["same", "different"])("ignores a delayed list after a newer poll for the %s account", async (account) => {
+    await store.refresh();
+    const old = transfer({ id: "old" });
+    const recent = transfer({ id: "recent" });
+    let answer!: (items: Transfer[]) => void;
+    const first = new Promise<Transfer[]>((resolve) => {
+      answer = resolve;
+    });
+    const list = vi.spyOn(transferAPI, "listTransfers").mockReturnValueOnce(first).mockResolvedValue([recent]);
+    try {
+      const pending = store.refresh();
+      if (account === "different") store.attach("user:bob");
+      else await store.refresh();
+      await vi.waitFor(() => expect(store.getSnapshot().server).toEqual([recent]));
+      answer([old]);
+      await pending;
+      expect(store.getSnapshot().server).toEqual([recent]);
+    } finally {
+      list.mockRestore();
+    }
+  });
   it("sends three files at a time and continues when one finishes", async () => {
     const uploaded = vi.fn();
     store.onUploaded(uploaded);
@@ -146,6 +223,38 @@ describe("the upload queue", () => {
     expect(tus.uploads[3].options).toMatchObject({ endpoint: null, uploadUrl: "/api/v1/uploads/upload-b" });
   });
 
+  it("does not abort an empty file waiting for its only reply when another file pauses the queue", () => {
+    store.enqueue([{ file: file("empty", 0) }, { file: file("full") }], target);
+    const task = store.getSnapshot().uploads[0];
+    tus.uploads[1].fail("PATCH", 507, "insufficient_storage");
+    store.pause(task.key);
+    store.release("space");
+    expect(tus.uploads.filter((u) => u.file.name === "empty")).toHaveLength(1);
+    expect(tus.uploads[0].aborted).toBe(0);
+    tus.uploads[0].options.onSuccess();
+    expect(phases()[0]).toBe("completed");
+  });
+
+  it("does not claim cancellation when an empty upload might already be saved", () => {
+    store.enqueue([{ file: file("empty", 0) }], target);
+    const key = store.getSnapshot().uploads[0].key;
+    store.cancel(key);
+    store.retry(key);
+    expect(tus.uploads).toHaveLength(1);
+    expect(store.getSnapshot().uploads[0].error?.code).toBe("upload_creation_unconfirmed");
+  });
+
+  it("cannot resume a save with an unknown result as a failed upload", () => {
+    store.enqueue([{ file: file("uncertain") }], target);
+    tus.uploads[0].created("uncertain");
+    expect(tus.uploads[0].fail("HEAD", 423, "", "unknown")).toBe(false);
+    const task = store.getSnapshot().uploads[0];
+    expect(task.error?.code).toBe("upload_result_unknown");
+    store.resumeBatch(task.batch);
+    store.retry(task.key);
+    expect(tus.uploads).toHaveLength(1);
+  });
+
   it("holds the queue while the volume is full until the user continues", () => {
     store.enqueue(
       [{ file: file("a.jpg") }, { file: file("b.jpg") }, { file: file("c.jpg") }, { file: file("d.jpg") }],
@@ -180,7 +289,7 @@ describe("the upload queue", () => {
   it("starts a lost upload again once, and fails the folder's uploads when it is gone", async () => {
     store.enqueue([{ file: file("a.jpg") }], target);
     tus.uploads[0].created("upload-a");
-    tus.uploads[0].fail("PATCH", 404, "ERR_UPLOAD_NOT_FOUND");
+    tus.uploads[0].fail("PATCH", 404, "ERR_UPLOAD_NOT_FOUND", "lost");
     expect(store.getSnapshot().uploads[0]).toMatchObject({
       phase: "running",
       restarted: true,
@@ -192,7 +301,7 @@ describe("the upload queue", () => {
     // (A request reaches MSW's handlers a few turns of the event loop later.)
     await vi.waitFor(() => expect(calls).toContainEqual({ path: "/api/v1/transfers/upload-a", method: "DELETE" }));
     tus.uploads[1].created("upload-a2");
-    tus.uploads[1].fail("HEAD", 404);
+    tus.uploads[1].fail("HEAD", 404, "", "lost");
     expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "failed", error: { code: "upload_lost" } });
 
     store.enqueue(
@@ -391,6 +500,7 @@ describe("the upload queue", () => {
   });
 
   it("pauses, resumes and cancels on the NAS as well", async () => {
+    listed = [transfer({ id: "upload-a", direction: "upload", state: "running", finishedAt: undefined })];
     store.enqueue([{ file: file("a.jpg") }], target);
     tus.uploads[0].created("upload-a");
     store.pause(store.getSnapshot().uploads[0].key);
@@ -400,9 +510,8 @@ describe("the upload queue", () => {
     store.resume(store.getSnapshot().uploads[0].key);
     expect(tus.uploads[1].options.uploadUrl).toBe("/api/v1/uploads/upload-a");
     store.cancel(store.getSnapshot().uploads[0].key);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(phases()).toEqual(["canceled"]);
-    await vi.waitFor(() => expect(calls).toContainEqual({ path: "/api/v1/transfers/upload-a/cancel", method: "POST" }));
+    await vi.waitFor(() => expect(phases()).toEqual(["canceled"]));
+    expect(calls).toContainEqual({ path: "/api/v1/transfers/upload-a/cancel", method: "POST" });
   });
 
   it("matches files picked again to uploads a closed page left behind", async () => {
@@ -513,13 +622,70 @@ describe("the upload queue", () => {
     expect(tus.uploads).toHaveLength(1);
   });
 
-  it("sends a canceled upload again from the beginning", () => {
+  it("only sends an upload again after the NAS has confirmed cancellation", async () => {
+    listed = [transfer({ id: "upload-a", direction: "upload", state: "running", finishedAt: undefined })];
     store.enqueue([{ file: file("a.jpg") }], target);
     tus.uploads[0].created("upload-a");
-    store.cancel(store.getSnapshot().uploads[0].key);
-    store.retry(store.getSnapshot().uploads[0].key);
+    const key = store.getSnapshot().uploads[0].key;
+    store.cancel(key);
+    store.retry(key);
+    expect(tus.uploads).toHaveLength(1);
+    await vi.waitFor(() => expect(phases()).toEqual(["canceled"]));
+    store.retry(key);
     expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "running", transferId: undefined, transferred: 0 });
     expect(tus.uploads[1].options.endpoint).toBe("/api/v1/uploads");
+  });
+
+  it("does not send bytes again for a known terminal HEAD without an explicit retry", () => {
+    store.enqueue([{ file: file("a.jpg") }], target);
+    tus.uploads[0].created("upload-a");
+    const key = store.getSnapshot().uploads[0].key;
+    expect(tus.uploads[0].fail("HEAD", 423, "", "failed")).toBe(false);
+    expect(store.getSnapshot().uploads[0]).toMatchObject({
+      phase: "failed",
+      transferId: "upload-a",
+      error: { code: "upload_receipt_failed" },
+    });
+    expect(tus.uploads).toHaveLength(1);
+
+    store.retry(key);
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "running", transferId: undefined });
+    expect(tus.uploads[1].options.endpoint).toBe("/api/v1/uploads");
+    expect(calls).toEqual([]);
+  });
+
+  it("keeps a known cancelled receipt without retrying its bytes", () => {
+    store.enqueue([{ file: file("a.jpg") }], target);
+    tus.uploads[0].created("upload-a");
+    expect(tus.uploads[0].fail("HEAD", 423, "", "canceled")).toBe(false);
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "canceled", transferId: "upload-a" });
+    expect(tus.uploads).toHaveLength(1);
+  });
+
+  it.each([
+    ["network", 0, ""],
+    ["gateway", 502, ""],
+    ["pending", 423, "upload_receipt_pending"],
+  ] as const)("does not repeat an empty upload after %s", async (_, status, code) => {
+    const empty = file("empty.txt", 0);
+    store.enqueue([{ file: empty }], target);
+    const key = store.getSnapshot().uploads[0].key;
+    expect(tus.uploads[0].fail("POST", status, code)).toBe(false);
+    expect(store.getSnapshot().uploads[0]).toMatchObject({
+      file: empty,
+      phase: "failed",
+      error: { code: "upload_creation_unconfirmed" },
+    });
+    expect(store.getSnapshot().uploads[0].transferId).toBeUndefined();
+    store.resume(key);
+    store.retry(key);
+    store.cancel(key);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(tus.uploads).toHaveLength(1);
+    expect(store.getSnapshot().uploads[0].error?.code).toBe("upload_creation_unconfirmed");
+    store.dismiss(key);
+    expect(store.getSnapshot().uploads).toEqual([]);
+    expect(calls).toEqual([]);
   });
 
   it("asks before the page closes while uploads are unfinished", () => {
@@ -547,6 +713,10 @@ describe("classifyUploadError", () => {
       "invalid",
     );
     expect(classifyUploadError(failure("PATCH", 423, "ERR_UPLOAD_LOCKED")).kind).toBe("busy");
+    expect(classifyUploadError(failure("POST", 423, "ERR_UPLOAD_LOCKED")).kind).toBe("busy");
+    expect(
+      classifyUploadError(failure("PATCH", 423, JSON.stringify({ error: { code: "upload_receipt_pending" } }))).kind,
+    ).toBe("busy");
     expect(
       classifyUploadError(failure("POST", 423, JSON.stringify({ error: { code: "volume_unavailable" } }))).kind,
     ).toBe("volume");
