@@ -46,7 +46,6 @@ const VALIDATED = [
   "pauseUpload",
   "cancelTransfer",
   "listFeedback",
-  "getFeedbackSummary",
   "createFeedback",
   "editFeedback",
   "resolveFeedback",
@@ -60,6 +59,7 @@ const VALIDATED = [
   "listFamilyHints",
   "listTodoReminders",
   "listMontageNotices",
+  "getFeedbackSummary",
 ];
 
 const [bundlePath, outPath] = process.argv.slice(2);
