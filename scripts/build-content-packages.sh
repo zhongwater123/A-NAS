@@ -122,7 +122,12 @@ fi
 for model in "${model_manifests[@]}"; do
   manifest=$repo/deploy/models/$model.json
   sha=$(pin_field "$manifest" sha256)
-  mapfile -t members < <(jq -r '(.members // [])[]' "$manifest")
+  # Finish both selectors before packaging any part of this model. A failed
+  # producer can leave an empty or partial list.
+  model_files "$manifest" >"$work/model-files"
+  [[ -s "$work/model-files" ]] || { echo "missing package list in $manifest" >&2; exit 1; }
+  jq -r '(.members // [])[]' "$manifest" >"$work/model-members"
+  mapfile -t members <"$work/model-members"
   while IFS=$'\t' read -r -u 3 name file size file_sha; do
     have "$name" all && continue
     target=$work/$name/opt/a-nas/models/$sha
@@ -158,7 +163,7 @@ for model in "${model_manifests[@]}"; do
  $what
  in /opt/a-nas/models/$sha.$("$stand_in" && printf '\n .\n A stand-in with random content for the system test.')" \
       "$(jq -r '"Source: \(.source // .weights // "see the manifest")\nLicense: \(.license // "see the manifest")"' "$manifest")"
-  done 3< <(model_files "$manifest")
+  done 3<"$work/model-files"
 done
 
 if "$aesthetic_only"; then exit 0; fi

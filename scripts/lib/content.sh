@@ -34,7 +34,15 @@ aesthetic_role=(
 )
 
 # pin_field FILE KEY: a field of a pin, failing when it is missing.
-pin_field() { jq -er --arg key "$2" '.[$key]' "$1"; }
+pin_field() {
+  # A digest names both a dependency and a directory. Use the same shape
+  # as the fetch scripts; jq -e alone accepts an empty string.
+  jq -er --arg key "$2" '
+    .[$key] |
+    if $key == "sha256" then select(type == "string" and test("^[0-9a-f]{64}$"))
+    elif $key == "name" then select(type == "string" and length > 0)
+    else . end' "$1" || { echo "cannot read a valid $2 from $1" >&2; return 1; }
+}
 
 # file_matches FILE SIZE SHA256: FILE is there with this size and SHA-256.
 file_matches() {
@@ -46,12 +54,12 @@ file_matches() {
 # SHA-256.
 file_matches_pin() { file_matches "$1" "$(pin_field "$2" sizeBytes)" "$(pin_field "$2" sha256)"; }
 
-# package_name TEXT: TEXT as a Debian package name.
-package_name() { tr 'A-Z_' 'a-z-' <<<"$1"; }
-
 # model_package MANIFEST: the package of a model.
 model_package() {
-  echo "a-nas-model-$(package_name "$(pin_field "$1" name)")-$(pin_field "$1" sha256 | cut -c1-12)"
+  local name sha
+  name=$(pin_field "$1" name | tr 'A-Z_' 'a-z-') || return
+  sha=$(pin_field "$1" sha256) || return
+  echo "a-nas-model-$name-${sha:0:12}"
 }
 
 # model_files MANIFEST: one line per package of a model, PACKAGE FILE SIZE
@@ -60,35 +68,44 @@ model_package() {
 # limit for a file (scripts/split-model.sh), has a package for each part; all
 # of them install into the model's directory.
 model_files() {
-  jq -r --arg base "$(model_package "$1")" '
-    if (.parts // []) == [] then [$base, .file, .sizeBytes, .sha256] | @tsv
-    else .parts | to_entries[] | ["\($base)-part\(.key + 1)", .value.file, .value.sizeBytes, .value.sha256] | @tsv
-    end' "$1"
+  local base
+  base=$(model_package "$1") || return
+  jq -er --arg base "$base" '
+    if (.parts // []) == [] then [$base, .file, .sizeBytes, .sha256]
+    else .parts | to_entries[] | ["\($base)-part\(.key + 1)", .value.file, .value.sizeBytes, .value.sha256]
+    end | if (.[1] | type == "string" and length > 0) then @tsv else error("missing model filename") end' "$1"
 }
 
 # model_link_file MANIFEST: the file in the model's directory that the AI
 # Worker's link points at: the model's file, or its first part, from which
 # llama.cpp finds the others. Nothing for a bundle, whose link is the
 # directory itself.
-model_link_file() { jq -r 'if .members then "" else (.parts // [])[0].file // .file end' "$1"; }
+model_link_file() {
+  jq -er 'if .members then ""
+    else (if (.parts // []) == [] then .file else .parts[0].file end)
+      | select(type == "string" and length > 0) end' "$1"
+}
 
 # model_link MANIFEST: where the AI Worker's link for the model points.
 model_link() {
-  local file
-  file=$(model_link_file "$1")
-  echo "/opt/a-nas/models/$(pin_field "$1" sha256)${file:+/$file}"
+  local file sha
+  file=$(model_link_file "$1") || return
+  sha=$(pin_field "$1" sha256) || return
+  echo "/opt/a-nas/models/$sha${file:+/$file}"
 }
 
 # ai_runtime_id REPO: the AI Worker's runtime, named by its lock and Python.
 ai_runtime_id() {
-  { cat "$1/ai/requirements.txt"; printf 'python=%s\n' "$TARGET_PYTHON"; } | sha256sum | cut -c1-16
+  { cat "$1/ai/requirements.txt" && printf 'python=%s\n' "$TARGET_PYTHON"; } | sha256sum | cut -c1-16
 }
 
 # search_runtime_id REPO: web search's runtime, named by its lock, Python and
 # the SearXNG archive it is built from.
 search_runtime_id() {
-  { cat "$1/deploy/search/requirements.txt"
-    printf 'python=%s\nsearxng=%s\n' "$TARGET_PYTHON" "$(pin_field "$1/deploy/search/searxng.json" sha256)"; } |
+  local sha
+  sha=$(pin_field "$1/deploy/search/searxng.json" sha256) || return
+  { cat "$1/deploy/search/requirements.txt" &&
+    printf 'python=%s\nsearxng=%s\n' "$TARGET_PYTHON" "$sha"; } |
     sha256sum | cut -c1-16
 }
 
@@ -105,22 +122,27 @@ montage_music_roles=(
 # montage_music_runtime_id REPO: the music analysis runtime, named by its
 # lock, the sources it compiles and Python.
 montage_music_runtime_id() {
-  { cat "$1/deploy/montage-music/requirements.txt" "$1/deploy/montage-music/sources.json"
+  { cat "$1/deploy/montage-music/requirements.txt" "$1/deploy/montage-music/sources.json" &&
     printf 'python=%s\n' "$TARGET_PYTHON"; } | sha256sum | cut -c1-16
 }
 
 # montage_music_packages REPO: the content packages a-nas-montage-music
 # depends on.
 montage_music_packages() {
-  local role
+  local role runtime
   for role in "${montage_music_roles[@]}"; do
-    model_files "$1/deploy/models/${role#*:}.json" | cut -f 1
+    model_files "$1/deploy/models/${role#*:}.json" | cut -f 1 || return
   done
-  echo "a-nas-montage-music-runtime-$(montage_music_runtime_id "$1")"
+  runtime=$(montage_music_runtime_id "$1") || return
+  echo "a-nas-montage-music-runtime-$runtime"
 }
 
 # pinned_package REPO KIND MANIFEST: the package of Qdrant or llama.cpp.
-pinned_package() { echo "a-nas-$2-$(pin_field "$1/$3" sha256 | cut -c1-12)"; }
+pinned_package() {
+  local sha
+  sha=$(pin_field "$1/$3" sha256) || return
+  echo "a-nas-$2-${sha:0:12}"
+}
 qdrant_package() { pinned_package "$1" qdrant deploy/qdrant/qdrant.json; }
 llama_package() { pinned_package "$1" llama deploy/llama/llama.json; }
 
@@ -130,14 +152,16 @@ assistant_runtime_package() { pinned_package "$1" assistant-runtime ai/assistant
 
 # content_packages REPO: every content package a-nas depends on.
 content_packages() {
-  local role
+  local role runtime
   for role in "${ai_roles[@]}"; do
-    model_files "$1/deploy/models/${role##*:}.json" | cut -f 1
+    model_files "$1/deploy/models/${role##*:}.json" | cut -f 1 || return
   done
-  echo "a-nas-ai-runtime-$(ai_runtime_id "$1")"
-  echo "a-nas-search-runtime-$(search_runtime_id "$1")"
-  qdrant_package "$1"
-  llama_package "$1"
+  runtime=$(ai_runtime_id "$1") || return
+  echo "a-nas-ai-runtime-$runtime"
+  runtime=$(search_runtime_id "$1") || return
+  echo "a-nas-search-runtime-$runtime"
+  qdrant_package "$1" || return
+  llama_package "$1" || return
   assistant_runtime_package "$1"
 }
 
@@ -145,13 +169,20 @@ content_packages() {
 # then its packages. A device that runs the A-NAS image updates each role as
 # a system extension of its own (scripts/build-image.sh).
 content_roles() {
-  local role
+  local role packages
   for role in "${ai_roles[@]}"; do
-    echo "model-${role%%:*} $(model_files "$1/deploy/models/${role##*:}.json" | cut -f 1 | paste -sd ' ' -)"
+    packages=$(model_files "$1/deploy/models/${role##*:}.json" | cut -f 1 | paste -sd ' ' -) || return
+    [[ -n "$packages" ]] || { echo "missing package list for $role" >&2; return 1; }
+    echo "model-${role%%:*} $packages"
   done
-  echo "ai-runtime a-nas-ai-runtime-$(ai_runtime_id "$1")"
-  echo "search-runtime a-nas-search-runtime-$(search_runtime_id "$1")"
-  echo "qdrant $(qdrant_package "$1")"
-  echo "llama $(llama_package "$1")"
-  echo "assistant-runtime $(assistant_runtime_package "$1")"
+  packages=$(ai_runtime_id "$1") || return
+  echo "ai-runtime a-nas-ai-runtime-$packages"
+  packages=$(search_runtime_id "$1") || return
+  echo "search-runtime a-nas-search-runtime-$packages"
+  packages=$(qdrant_package "$1") || return
+  echo "qdrant $packages"
+  packages=$(llama_package "$1") || return
+  echo "llama $packages"
+  packages=$(assistant_runtime_package "$1") || return
+  echo "assistant-runtime $packages"
 }
