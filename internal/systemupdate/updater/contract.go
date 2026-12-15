@@ -4,6 +4,8 @@ package updater
 
 import "github.com/zhongwater123/A-NAS/internal/systemupdate"
 
+type RevertDisplay = systemupdate.RevertDisplay
+
 type (
 	Phase    = systemupdate.Phase
 	Problem  = systemupdate.Problem
