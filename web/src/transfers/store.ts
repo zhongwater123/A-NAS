@@ -424,8 +424,8 @@ export class TransferStore {
     });
   }
 
-  // retry sends a failed or canceled upload again; a canceled one starts
-  // over, since the NAS discarded what it had.
+  // An explicit retry of a canceled upload starts over. The cancellation
+  // receipt alone does not prove the destination has no saved file.
   retry(key: string) {
     const upload = this.find(key);
     if (upload?.phase === "canceled") {
@@ -443,7 +443,7 @@ export class TransferStore {
   cancel(key: string) {
     const upload = this.find(key);
     if (!upload || !unfinishedPhases.concat("failed").includes(upload.phase)) return;
-    if (upload.phase === "canceling" && !upload.cancelUnconfirmed) return;
+    if (upload.phase === "canceling") return;
     this.redos.delete(key);
     this.stop(key);
     const waitForNAS = Boolean(upload.transferId && !upload.target.destination);
@@ -466,6 +466,24 @@ export class TransferStore {
     this.schedule();
   }
 
+  // Cancellation may already have reached the NAS. Check the receipt with a
+  // read-only request instead of repeating a mutation whose outcome is unknown.
+  async checkCancellation(key: string) {
+    const upload = this.find(key);
+    if (upload?.phase !== "canceling" || !upload.cancelUnconfirmed || !upload.transferId) return;
+    this.update(key, { cancelUnconfirmed: undefined });
+    try {
+      const transfer = await getTransfer(upload.transferId);
+      if (this.confirmCancellation(key, transfer)) {
+        this.merge(transfer);
+        return;
+      }
+    } catch {
+      // A failed check is not a cancellation receipt, even if the row is gone.
+    }
+    this.unconfirmedCancellation(upload);
+  }
+
   private unconfirmedCancellation(previous: LocalUpload) {
     const upload = this.find(previous.key);
     if (upload?.phase !== "canceling" || upload.transferId !== previous.transferId) return;
@@ -475,10 +493,14 @@ export class TransferStore {
 
   private confirmCancellation(key: string, transfer: Transfer) {
     const upload = this.find(key);
-    if (upload?.phase !== "canceling" || transfer.direction !== "upload" || upload.transferId !== transfer.id)
+    if (!upload || upload.target.destination || transfer.direction !== "upload" || upload.transferId !== transfer.id)
       return false;
     const phase = transfer.state;
+    // Older servers can report cancellation while the final save is already
+    // under way. A later completed receipt with a saved entry supersedes it.
+    if (upload.phase !== "canceling" && !(upload.phase === "canceled" && phase === "completed")) return false;
     if (phase !== "completed" && phase !== "canceled" && phase !== "failed") return false;
+    if (phase === "completed" && !transfer.entryId) return false;
 
     // A completed upload may have lost its last tus response before Cancel.
     // Publish the real destination once, not a second attempt to send the file.
@@ -734,15 +756,17 @@ export class TransferStore {
   async refresh() {
     if (!this.userID || this.snapshot.holds.includes("session")) return;
     // A poll already in flight when Cancel was clicked is not its answer.
-    const canceling = this.snapshot.uploads.filter((upload) => upload.phase === "canceling");
+    const cancellations = this.snapshot.uploads.filter(
+      (upload) => upload.transferId && !upload.target.destination && ["canceling", "canceled"].includes(upload.phase),
+    );
     try {
       const server = await listTransfers();
       this.countServer(server);
       this.set({ server, loaded: true });
       this.measure();
-      if (canceling.length) {
+      if (cancellations.length) {
         const byId = new Map(server.map((transfer) => [transfer.id, transfer]));
-        for (const upload of canceling) {
+        for (const upload of cancellations) {
           const transfer = upload.transferId ? byId.get(upload.transferId) : undefined;
           if (transfer) this.confirmCancellation(upload.key, transfer);
         }

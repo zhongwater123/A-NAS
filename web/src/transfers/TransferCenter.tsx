@@ -477,7 +477,10 @@ function BatchCard({
         <div className={styles.tcBatchCopy}>
           <div className={styles.tcTitleLine}>
             <strong>上传 {count} 个文件</strong>
-            <StatusChip status={status} />
+            <StatusChip
+              status={status}
+              label={status === "canceled" && group.items.some(nasCancellationLabel) ? "NAS 报告取消" : undefined}
+            />
           </div>
           {group.label ? (
             <span className={styles.tcLocation}>{group.label}</span>
@@ -574,7 +577,7 @@ function ItemRow({
       <div className={styles.tcRowBody}>
         <div className={styles.tcTitleLine}>
           <strong title={item.name}>{item.name}</strong>
-          {item.status !== "running" && <StatusChip status={item.status} />}
+          {item.status !== "running" && <StatusChip status={item.status} label={nasCancellationLabel(item)} />}
         </div>
         {!compact &&
           (item.label ? (
@@ -665,6 +668,8 @@ function RowDetail({ item }: { item: TransferItem }) {
       </>
     );
   }
+  if (nasCancellationLabel(item))
+    return <span className={`${styles.warning} ${notices.warning}`}>文件可能已保存，请检查目标文件夹</span>;
   if (item.failure && (item.status === "failed" || item.status === "canceled"))
     return <span className={`${styles.danger} ${notices.danger}`}>{item.failure}</span>;
   if (item.status === "waiting" && item.hold)
@@ -715,7 +720,7 @@ function RowActions({ item }: { item: TransferItem }) {
           </IconButton>
         )}
         {item.status === "canceling" && local.cancelUnconfirmed && (
-          <IconButton label="重新请求取消" danger onClick={() => transferStore.cancel(local.key)}>
+          <IconButton label="查询取消结果" onClick={() => void transferStore.checkCancellation(local.key)}>
             <RotateCcw />
           </IconButton>
         )}
@@ -783,6 +788,16 @@ function HistoryList({
   );
 }
 
+function nasCancellationLabel(item: TransferItem): string | undefined {
+  if (
+    item.status === "canceled" &&
+    item.direction === "upload" &&
+    (item.local ? item.local.transferId && !item.local.target.destination : item.server)
+  ) {
+    return "NAS 报告取消";
+  }
+}
+
 function HistoryRow({
   item,
   onOpenLocation,
@@ -794,6 +809,7 @@ function HistoryRow({
   if (item.savedName) notes.push(`已保存为“${item.savedName}”`);
   if (item.replaced) notes.push("原文件已移到回收站");
   if (item.skipped) notes.push(`${item.skipped} 个文件无法读取，未打包`);
+  if (nasCancellationLabel(item)) notes.push("文件可能已保存，请检查目标文件夹");
   if (item.failure && item.status !== "completed") notes.push(item.failure);
   return (
     <div className={`${styles.tcHistoryRow} ${styles[item.status] ?? ""}`}>
@@ -801,7 +817,7 @@ function HistoryRow({
       <div className={styles.tcRowBody}>
         <div className={styles.tcTitleLine}>
           <strong title={item.name}>{item.name}</strong>
-          {item.status !== "completed" && <StatusChip status={item.status} />}
+          {item.status !== "completed" && <StatusChip status={item.status} label={nasCancellationLabel(item)} />}
         </div>
         <div className={styles.tcHistorySub}>
           {item.label ? (
@@ -852,7 +868,12 @@ function HistoryBatch({
         <div className={styles.tcRowBody}>
           <div className={styles.tcTitleLine}>
             <strong>上传 {group.items.length} 个文件</strong>
-            {other > 0 && <StatusChip status="failed" label={`${other} 个未完成`} />}
+            {other > 0 && (
+              <StatusChip
+                status="failed"
+                label={`${other} 个${group.items.some(nasCancellationLabel) ? "未确认完成" : "未完成"}`}
+              />
+            )}
           </div>
           <div className={styles.tcHistorySub}>
             {group.label ? (

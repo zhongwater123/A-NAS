@@ -212,7 +212,7 @@ describe("canceling a file manager upload", () => {
     }
   });
 
-  it("waits for a real canceled receipt and does not refresh the file list", async () => {
+  it("attributes a canceled receipt to the NAS and honors a later completed receipt", async () => {
     const fixture = setup();
     const waitReply = gate();
     try {
@@ -235,12 +235,23 @@ describe("canceling a file manager upload", () => {
 
       await act(async () => waitReply.open());
       await ui.openHistory();
-      expect(await screen.findByText("已取消")).toBeInTheDocument();
+      expect(await screen.findByText("NAS 报告取消")).toBeInTheDocument();
+      expect(screen.getByText("文件可能已保存，请检查目标文件夹")).toBeInTheDocument();
       act(() => tus.uploads[0].options.onSuccess());
-      expect(screen.getByText("已取消")).toBeInTheDocument();
+      expect(screen.getByText("NAS 报告取消")).toBeInTheDocument();
       expect(fixture.reports).not.toHaveBeenCalled();
       expect(fixture.targetReads()).toBe(1);
       expect(tus.uploads).toHaveLength(1);
+
+      fixture.storeFile();
+      fixture.onList(completed());
+      await act(() => transferStore.refresh());
+      expect(await screen.findByText(`已保存为“${savedName}”`)).toBeInTheDocument();
+      await within(ui.files).findByRole("row", { name: /计划 \(1\)\.bin/ });
+      expect(screen.queryByText("NAS 报告取消")).toBeNull();
+      expect(fixture.reports).toHaveBeenCalledTimes(1);
+      expect(fixture.targetReads()).toBe(2);
+      expect(asked).toHaveBeenCalledExactlyOnceWith(uploadID);
     } finally {
       waitReply.open();
       fixture.unsubscribe();
@@ -336,7 +347,7 @@ describe("canceling a file manager upload", () => {
     }
   });
 
-  it("does not call an interrupted upload canceled when cancel loses its reply; a current poll resolves it", async () => {
+  it("does not call an interrupted upload canceled when cancel loses its reply; a read-only check resolves it", async () => {
     const fixture = setup();
     try {
       const asked = vi.fn();
@@ -354,17 +365,30 @@ describe("canceling a file manager upload", () => {
       expect(within(ui.row()).getByText(/取消结果未确认/)).toBeInTheDocument();
       expect(screen.queryByText("已取消")).toBeNull();
       expect(within(ui.row()).queryByRole("button", { name: /继续|^重试$|从列表移除/ })).toBeNull();
-      expect(within(ui.row()).getByRole("button", { name: "重新请求取消" })).toBeInTheDocument();
+      const query = () => within(ui.row()).getByRole("button", { name: "查询取消结果" });
+      const lookedUp = vi.fn();
+      let receipt = interrupted();
+      server.use(
+        http.get("/api/v1/transfers/{transferId}", ({ params, response }) => {
+          lookedUp(params.transferId);
+          return response(200).json(receipt);
+        }),
+      );
+      await ui.user.click(query());
+      expect(await screen.findByText("取消结果未确认")).toBeInTheDocument();
+      expect(lookedUp).toHaveBeenCalledExactlyOnceWith(uploadID);
+      expect(asked).toHaveBeenCalledExactlyOnceWith(uploadID);
 
       fixture.storeFile();
-      fixture.onList(completed());
-      await act(() => transferStore.refresh());
+      receipt = completed();
+      await ui.user.click(query());
       await ui.openHistory();
       expect(await screen.findByText(`已保存为“${savedName}”`)).toBeInTheDocument();
       await within(ui.files).findByRole("row", { name: /计划 \(1\)\.bin/ });
       expect(fixture.reports).toHaveBeenCalledTimes(1);
       expect(fixture.targetReads()).toBe(2);
       expect(asked).toHaveBeenCalledExactlyOnceWith(uploadID);
+      expect(lookedUp.mock.calls).toEqual([[uploadID], [uploadID]]);
       expect(tus.uploads).toHaveLength(1);
       expect(fixture.sent).toEqual([]);
     } finally {
