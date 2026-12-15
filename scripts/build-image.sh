@@ -116,6 +116,7 @@ if [[ "${1:-}" != --inside ]]; then
   }
   inputs=$(mktemp -d)
   disk_stage='' index_stage='' product_stage=''
+  # shellcheck disable=SC2329 # invoked by the EXIT trap
   cleanup() {
     local status=$? file observed=''
     if [[ -n "$product_stage" ]]; then
