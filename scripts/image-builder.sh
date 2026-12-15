@@ -7,6 +7,9 @@
 # scripts/build-image.sh and scripts/image-test.sh source this file; it
 # defines functions only.
 
+# shellcheck source=lib/stage.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/stage.sh"
+
 # What the builder installs; reprepro makes mkosi's local repository of the
 # release's packages. The image's tag follows the list, so a change to it
 # builds a new image.
@@ -43,7 +46,7 @@ image_builder_init_work() (
   local target=$1 directory incoming status
   directory=$(dirname -- "$target") || return
   mkdir -p -- "$directory" || return
-  incoming=$(mktemp -d "$directory/.image-work-XXXXXX") || return
+  incoming=$(stage_dir "$directory" image-work) || return
   trap 'rm -rf -- "$incoming"' EXIT
   docker run --rm -v "$incoming:/store" "$image_builder" \
     bash -c 'truncate -s 40G "/store/work.img" && mkfs.ext4 -q "/store/work.img"' || return

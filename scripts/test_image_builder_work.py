@@ -118,7 +118,7 @@ fi
         return self.log.read_text().splitlines() if self.log.exists() else []
 
     def assert_no_staging(self):
-        self.assertEqual(list(self.work.parent.glob(".image-work-*")), [])
+        self.assertEqual(list(self.work.parent.glob(".image-work.*")), [])
 
     def test_failed_format_does_not_publish_and_can_be_retried(self):
         failed = self.prepare(mkfs=73)
@@ -136,6 +136,19 @@ fi
         )
         self.assert_no_staging()
         self.assertEqual((self.root / "exit-").read_text(), "preserved\n")
+
+    def test_stage_of_a_killed_initializer_is_removed(self):
+        self.work.parent.mkdir()
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        running = self.work.parent / f".image-work.{os.getpid()}.abcdef"
+        for stage in self.work.parent / f".image-work.{ended.pid}.abcdef", running:
+            stage.mkdir()
+            (stage / "work.img").write_text("half formatted")
+        result = self.prepare()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.work.read_text(), FORMATTED)
+        self.assertEqual(list(self.work.parent.glob(".image-work.*")), [running])
 
     def test_existing_work_file_is_reused_without_formatting(self):
         self.work.parent.mkdir()

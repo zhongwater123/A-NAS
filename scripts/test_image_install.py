@@ -36,7 +36,7 @@ class ImageInstallTest(unittest.TestCase):
         scripts = self.root / "scripts"
         (scripts / "lib").mkdir(parents=True)
         self.script = scripts / SCRIPT.name
-        for name in (SCRIPT.name, "lib/image-updates.sh"):
+        for name in (SCRIPT.name, "lib/image-updates.sh", "lib/stage.sh"):
             shutil.copyfile(SCRIPT.parent / name, scripts / name)
         (scripts / "image-builder.sh").write_text(r'''
 image_builder_start() { image_builder_work=$1; mkdir -p "$1"; }
@@ -435,14 +435,23 @@ command -p cat "$@"
         self.assertFalse(self.marker.exists())
         note = self.install / "a-nas_notes.raw.zst"
         note.write_text("not an installer")
-        stage = self.install / ".disk.leftover"
-        stage.mkdir()
-        (stage / "a-nas_3.raw.zst").write_text("interrupted build")
         result = self.build(sequence="2")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_indexed_releases(2)
         self.assertEqual(note.read_text(), "not an installer")
-        self.assertTrue(stage.is_dir())
+
+    def test_stages_of_killed_builds_are_removed(self):
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        running = self.install / f".disk.{os.getpid()}.abcdef"
+        stages = [running, self.install / f".disk.{ended.pid}.abcdef", self.marker.parent / f".publish.{ended.pid}.abcdef"]
+        for stage in stages:
+            stage.mkdir()
+            (stage / "a-nas_2.raw.zst").write_text("interrupted build")
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([stage for stage in stages if stage.exists()], [running])
+        self.assertEqual(self.new.read_bytes(), b"installer\n")
 
     def test_product_checksums_without_a_receipt_leave_history_untouched(self):
         result = self.build()

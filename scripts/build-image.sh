@@ -73,6 +73,8 @@ if [[ "${1:-}" != --inside ]]; then
   . "$repo_root/scripts/lib/content.sh"
   # shellcheck source=lib/signing.sh
   . "$repo_root/scripts/lib/signing.sh"
+  # shellcheck source=lib/stage.sh
+  . "$repo_root/scripts/lib/stage.sh"
   # shellcheck source=image-builder.sh
   . "$repo_root/scripts/image-builder.sh"
 
@@ -127,7 +129,7 @@ if [[ "${1:-}" != --inside ]]; then
   # Keep the previous installer while the builder compresses this one and
   # the host checks the update files. Stage on install/'s own file system.
   mkdir -p "$updates/install"
-  disk_stage=$(mktemp -d "$updates/install/.disk.XXXXXX")
+  disk_stage=$(stage_dir "$updates/install" disk)
   image_builder_start "$work"
   # What failed attempts left goes before the build: the products, and the
   # excess base and content images that no published release names.
@@ -195,7 +197,7 @@ if [[ "${1:-}" != --inside ]]; then
   # The update signatures do not cover install/. Publish the complete disk
   # before advancing the sequence; prune earlier disks only after both moves.
   description=$(cat "$updates/index/summary")
-  index_stage=$(mktemp -d "$updates/index/.publish.XXXXXX")
+  index_stage=$(stage_dir "$updates/index" publish)
   echo "$sequence" >"$index_stage/sequence"
   mv -fT -- "$disk_stage/$disk" "$updates/install/$disk"
   mv -fT -- "$index_stage/sequence" "$updates/index/sequence"
