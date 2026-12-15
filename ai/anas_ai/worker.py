@@ -15,10 +15,11 @@ after IDLE_SECONDS without one, or when told to release everything, releasing
 the models' memory; systemd starts it again on the next connection.
 
 The image vector model is needed for search, so without it the Worker answers
-"unavailable" to everything. The object detector, the face models, the animal
-model, the text reader and the aesthetic scorer only serve background work:
-without one, only its operation is unavailable. The text reader runs
-llama-server as a child, which release and the Worker's exit stop.
+"unavailable" to everything, and exits after IDLE_SECONDS although it is asked,
+for the next start to read the model again. The object detector, the face
+models, the animal model, the text reader and the aesthetic scorer only serve
+background work: without one, only its operation is unavailable. The text
+reader runs llama-server as a child, which release and the Worker's exit stop.
 """
 
 import argparse
@@ -26,6 +27,7 @@ import base64
 import contextlib
 import errno
 import logging
+import math
 import os
 import resource
 import select
@@ -33,6 +35,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 
 from anas_ai import describe, protocol, providers
 
@@ -92,6 +95,10 @@ def serve(listener, provider, unavailable_reason=None, idle_seconds=IDLE_SECONDS
           animals=None, started=0, reader=None, scorer=None):
     """Answers connections until none arrives for idle_seconds or one asks it to release everything.
 
+    Without its image model it stays idle_seconds in all: the photo service
+    asks every minute while it has work, which would keep it from ever being
+    idle, and only a new start reads a model file that failed to read once.
+
     started is what the Worker held before serving, which info adds to its models' memory.
     """
     detector = detector or Detector(reason="no object detector")
@@ -100,6 +107,7 @@ def serve(listener, provider, unavailable_reason=None, idle_seconds=IDLE_SECONDS
     reader = reader or Detector(reason="no text reader")
     scorer = scorer or Detector(reason="no aesthetic scorer")
     listener.settimeout(idle_seconds)
+    leave_at = math.inf if unavailable_reason is None else time.monotonic() + idle_seconds
     while True:
         try:
             conn, _ = listener.accept()
@@ -111,6 +119,9 @@ def serve(listener, provider, unavailable_reason=None, idle_seconds=IDLE_SECONDS
             if handle(conn, provider, unavailable_reason, detector, faces, animals, started, reader, scorer):
                 log.info("released everything; exiting")
                 return
+        if time.monotonic() >= leave_at:
+            log.info("unavailable for %d s; exiting for a new start to read the model again", idle_seconds)
+            return
 
 
 def handle(conn, provider, unavailable_reason, detector, faces=None, animals=None, started=0, reader=None,
