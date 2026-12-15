@@ -11,6 +11,9 @@ offered=/var/lib/a-nas-image/etc-offered
 live=/etc
 [[ -d "$factory" ]] || exit 0
 install -d -m 0755 "${offered%/*}"
+# A power cut runs no trap: what an interrupted run staged goes first.
+find "${offered%/*}" "$live" -type d -name '.a-nas-etc.??????' -prune -exec rm -rf -- {} + ||
+  echo "a-nas-etc: could not remove what an interrupted run left" >&2
 work=$(mktemp -d "${offered%/*}/.a-nas-etc.XXXXXX")
 stage=''
 trap 'rm -rf -- "$work" "$stage"' EXIT

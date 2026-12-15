@@ -33,7 +33,7 @@ class ImageDefaultsTest(unittest.TestCase):
                  "LIVE": str(self.live), "OFFERED": str(self.offered), "FAIL": fail},
             text=True, capture_output=True, timeout=10,
         )
-        self.assertEqual(list(self.root.rglob(".a-nas-etc.*")), [])
+        self.assertEqual(list(self.root.rglob(".a-nas-etc.??????")), [])
         if not fail:
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
@@ -118,6 +118,18 @@ fi
         self.assertEqual((self.live / "first").read_text(), "custom")
         self.assertEqual((self.live / "new group/last.conf").read_text(), "complete")
         self.assertEqual(self.offered.read_bytes(), b"first\nnew group/last.conf\n")
+
+    def test_stages_of_an_interrupted_run_are_removed(self):
+        (self.factory / "settings").mkdir()
+        (self.factory / "settings/default").write_text("from image")
+        kept = self.live / "settings/.a-nas-etc.conf"
+        for stage in self.live / "settings/.a-nas-etc.AbCd12", self.offered.parent / ".a-nas-etc.Ef3456":
+            stage.mkdir(parents=True)
+            (stage / "default").write_text("half copied")
+        kept.write_text("custom")
+        self.run_service()
+        self.assertEqual((self.live / "settings/default").read_text(), "from image")
+        self.assertEqual(kept.read_text(), "custom")
 
     def test_file_link_and_directory_choices_survive_the_next_image(self):
         config = self.live / "settings"
