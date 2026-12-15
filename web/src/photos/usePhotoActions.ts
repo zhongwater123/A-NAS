@@ -232,10 +232,14 @@ export function usePhotoActions({
     if (place?.kind !== "album") return;
     const album = place.album;
     const visit = currentVisit.current;
+    const selectedAtStart = selection.selected;
     const result = await batch("正在移出相册", assets, (asset) => removeFromAlbum(album.id, asset.id));
     const removed = result.succeeded.map((entry) => entry.item);
-    hide(removed.map((asset) => asset.id));
-    selection.clear();
+    if (visit && currentVisit.current === visit) {
+      const ids = removed.map((asset) => asset.id);
+      hide(ids);
+      selection.finishRemoval(selectedAtStart, ids);
+    }
     setAlbumsKey((value) => value + 1);
     report(
       `已从“${album.name}”移出 ${removed.length} 张，照片仍在图库中`,
@@ -358,10 +362,14 @@ export function usePhotoActions({
     if (place?.kind !== "tag") return;
     const name = place.tag.name;
     const visit = currentVisit.current;
+    const selectedAtStart = selection.selected;
     const result = await batch("正在去掉标签", assets, (asset) => removePhotoTag(asset.id, name));
     const untagged = result.succeeded.map((entry) => entry.item);
-    hide(untagged.map((asset) => asset.id));
-    selection.clear();
+    if (visit && currentVisit.current === visit) {
+      const ids = untagged.map((asset) => asset.id);
+      hide(ids);
+      selection.finishRemoval(selectedAtStart, ids);
+    }
     report(
       `已从 ${untagged.length} 张照片上去掉“${name}”`,
       result.details,

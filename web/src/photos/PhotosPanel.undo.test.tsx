@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import { album, asset, photosHandlers, privateLibrary } from "../test/handlers/p
 import { sizedScrollers } from "../test/layout";
 import { apiError, http, server } from "../test/server";
 import { PhotosPanel } from "./PhotosPanel";
+import { useSelection } from "./selection";
 
 const alice = session({ id: "user:alice", username: "alice", role: "member" }, { csrfToken: "csrf-photo" });
 const first = album("album:first", "甲组");
@@ -74,6 +75,7 @@ function serveGroup(
     removeFails?: string[];
     undoErrors?: Partial<Record<string, UndoError>>;
     holdUndoResponse?: () => Promise<void>;
+    holdRemoveResponse?: () => Promise<void>;
   } = {},
 ) {
   const groups = new Map([first, second].map((item) => [item.name, new Set(candidates)]));
@@ -132,11 +134,11 @@ function serveGroup(
       http.get("/api/v1/photos/albums/{albumId}/assets", ({ params, response }) =>
         response(200).json({ items: list(nameOfAlbum(params.albumId)) }),
       ),
-      http.delete("/api/v1/photos/albums/{albumId}/assets/{assetId}", ({ params, response }) =>
-        remove(nameOfAlbum(params.albumId), params.assetId)
-          ? response(204).empty()
-          : response(403).json(apiError("forbidden")),
-      ),
+      http.delete("/api/v1/photos/albums/{albumId}/assets/{assetId}", async ({ params, response }) => {
+        if (!remove(nameOfAlbum(params.albumId), params.assetId)) return response(403).json(apiError("forbidden"));
+        await options.holdRemoveResponse?.();
+        return response(204).empty();
+      }),
       http.post("/api/v1/photos/albums/{albumId}/assets", async ({ params, request, response }) => {
         const { assetId } = await request.json();
         const error = await restore(nameOfAlbum(params.albumId), assetId);
@@ -148,11 +150,11 @@ function serveGroup(
       http.get("/api/v1/photos/tags/{name}/assets", ({ params, response }) =>
         response(200).json({ items: list(params.name) }),
       ),
-      http.delete("/api/v1/photos/assets/{assetId}/tags/{name}", ({ params, response }) =>
-        remove(params.name, params.assetId)
-          ? response(200).json(asset(params.assetId))
-          : response(403).json(apiError("forbidden")),
-      ),
+      http.delete("/api/v1/photos/assets/{assetId}/tags/{name}", async ({ params, response }) => {
+        if (!remove(params.name, params.assetId)) return response(403).json(apiError("forbidden"));
+        await options.holdRemoveResponse?.();
+        return response(200).json(asset(params.assetId));
+      }),
       http.post("/api/v1/photos/assets/{assetId}/tags", async ({ params, request, response }) => {
         const { name } = await request.json();
         const error = await restore(name, params.assetId);
@@ -185,6 +187,65 @@ async function removeSelected(user: User, group: Group, ids: string[]) {
 const shownPhotos = () => candidates.filter((id) => screen.queryByRole("button", { name: `查看 ${id}.jpg` }));
 
 describe.each(["album", "tag"] as const)("PhotosPanel %s undo receipts", (group) => {
+  it("keeps the newer group and its selection when an earlier removal is confirmed", async () => {
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fixture = serveGroup(group, { holdRemoveResponse: () => delayed });
+    const user = userOf();
+    await openGroups(user, group);
+
+    try {
+      await removeSelected(user, group, [a]);
+      await waitFor(() => expect(fixture.removed).toEqual([[first.name, a]]));
+      await user.click(screen.getByRole("button", { name: "取消选择" }));
+      await user.click(screen.getByRole("button", { name: "返回" }));
+      await openGroup(user, group, second.name);
+      await user.click(await screen.findByRole("checkbox", { name: `选择 ${b}.jpg` }));
+
+      expect(shownPhotos()).toEqual(candidates);
+      expect(screen.getByRole("checkbox", { name: `选择 ${b}.jpg`, checked: true })).toBeTruthy();
+      await act(async () => release());
+      expect(await screen.findByRole("button", { name: "撤销" })).toBeTruthy();
+      expect(shownPhotos()).toEqual(candidates);
+      expect(screen.getByRole("checkbox", { name: `选择 ${b}.jpg`, checked: true })).toBeTruthy();
+      expect([...fixture.groups.get(first.name)!]).toEqual([b]);
+      expect([...fixture.groups.get(second.name)!]).toEqual(candidates);
+      expect(fixture.removed).toEqual([[first.name, a]]);
+      expect(fixture.undone).toEqual([]);
+    } finally {
+      release();
+    }
+  });
+
+  it("preserves a photo selected while another photo's removal is pending in the same group", async () => {
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fixture = serveGroup(group, { holdRemoveResponse: () => delayed });
+    const user = userOf();
+    await openGroups(user, group);
+    try {
+      await removeSelected(user, group, [a]);
+      await waitFor(() => expect(fixture.removed).toEqual([[first.name, a]]));
+      await user.click(await screen.findByRole("checkbox", { name: `选择 ${b}.jpg` }));
+      expect(screen.getByText("已选 2 张")).toBeTruthy();
+
+      await act(async () => release());
+      expect(await screen.findByRole("button", { name: "撤销" })).toBeTruthy();
+      expect(shownPhotos()).toEqual([b]);
+      expect(screen.getByRole("checkbox", { name: `选择 ${b}.jpg`, checked: true })).toBeTruthy();
+      expect(screen.getByText("已选 1 张")).toBeTruthy();
+      expect([...fixture.groups.get(first.name)!]).toEqual([b]);
+      expect(fixture.removed).toEqual([[first.name, a]]);
+      expect(fixture.undone).toEqual([]);
+    } finally {
+      release();
+    }
+  });
+
   it.each(outcomes)("$name", async ({ removeFails, undoErrors }) => {
     const fixture = serveGroup(group, { removeFails, undoErrors });
     const user = userOf();
@@ -350,4 +411,100 @@ describe.each(["album", "tag"] as const)("PhotosPanel %s undo receipts", (group)
     expect(fixture.reads).toEqual([first.name, first.name, first.name]);
     expect(fixture.undone).toEqual([[first.name, a]]);
   });
+});
+
+it("clears the old range anchor when a batch clears its unchanged selection", () => {
+  const firstPhoto = asset(a);
+  const lastFailed = asset(b);
+  const newPhoto = asset("photo:next");
+  const order = [firstPhoto, lastFailed, newPhoto];
+  const { result } = renderHook(() => useSelection(order));
+
+  act(() => result.current.toggle(firstPhoto, false));
+  act(() => result.current.toggle(lastFailed, false));
+  const started = result.current.selected;
+  act(() => result.current.finishRemoval(started, [firstPhoto.id]));
+  expect(result.current.selected.size).toBe(0);
+
+  act(() => result.current.toggle(newPhoto, true));
+  expect([...result.current.selected]).toEqual([newPhoto.id]);
+});
+
+it("keeps the newer range anchor when a removal and a photo toggle are batched", () => {
+  const firstPhoto = asset(a);
+  const newAnchor = asset(b);
+  const middle = asset("photo:middle");
+  const last = asset("photo:last");
+  const { result } = renderHook(() => useSelection([firstPhoto, newAnchor, middle, last]));
+
+  act(() => result.current.toggle(firstPhoto, false));
+  const started = result.current.selected;
+  act(() => {
+    result.current.toggle(newAnchor, false);
+    result.current.finishRemoval(started, [firstPhoto.id]);
+  });
+  expect([...result.current.selected]).toEqual([newAnchor.id]);
+
+  act(() => result.current.toggle(last, true));
+  expect([...result.current.selected]).toEqual([newAnchor.id, middle.id, last.id]);
+});
+
+it("keeps the range anchor when the same photo is deselected and reselected in a removal batch", () => {
+  const firstPhoto = asset(a);
+  const sameAnchor = asset(b);
+  const middle = asset("photo:middle");
+  const last = asset("photo:last");
+  const { result } = renderHook(() => useSelection([firstPhoto, sameAnchor, middle, last]));
+
+  act(() => result.current.toggle(firstPhoto, false));
+  act(() => result.current.toggle(sameAnchor, false));
+  const started = result.current.selected;
+  act(() => {
+    result.current.toggle(sameAnchor, false);
+    result.current.toggle(sameAnchor, false);
+    result.current.finishRemoval(started, [firstPhoto.id]);
+  });
+  expect([...result.current.selected]).toEqual([sameAnchor.id]);
+
+  act(() => result.current.toggle(last, true));
+  expect([...result.current.selected]).toEqual([sameAnchor.id, middle.id, last.id]);
+});
+
+it("resets a range anchor actually removed from a selection changed since the request", () => {
+  const firstPhoto = asset(a);
+  const retained = asset(b);
+  const middle = asset("photo:middle");
+  const last = asset("photo:last");
+  const { result } = renderHook(() => useSelection([firstPhoto, retained, middle, last]));
+
+  act(() => result.current.toggle(firstPhoto, false));
+  const started = result.current.selected;
+  act(() => result.current.toggle(retained, false));
+  act(() => result.current.toggle(firstPhoto, false));
+  act(() => result.current.toggle(firstPhoto, false));
+  act(() => result.current.finishRemoval(started, [firstPhoto.id]));
+  expect([...result.current.selected]).toEqual([retained.id]);
+
+  act(() => result.current.toggle(last, true));
+  expect([...result.current.selected]).toEqual([retained.id, last.id]);
+});
+
+it("resets the old anchor when two removal completions coalesce into one unchanged clear", () => {
+  const firstPhoto = asset(a);
+  const unremovedAnchor = asset(b);
+  const middle = asset("photo:middle");
+  const last = asset("photo:last");
+  const { result } = renderHook(() => useSelection([firstPhoto, unremovedAnchor, middle, last]));
+
+  act(() => result.current.toggle(firstPhoto, false));
+  act(() => result.current.toggle(unremovedAnchor, false));
+  const started = result.current.selected;
+  act(() => {
+    result.current.finishRemoval(started, [firstPhoto.id]);
+    result.current.finishRemoval(started, []);
+  });
+  expect(result.current.selected.size).toBe(0);
+
+  act(() => result.current.toggle(last, true));
+  expect([...result.current.selected]).toEqual([last.id]);
 });
