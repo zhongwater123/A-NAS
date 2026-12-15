@@ -31,7 +31,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { formatBytes, formatRate } from "../lib/bytes";
 import { isAudioFile, isPreviewableImage, isVideoFile } from "../lib/fileTypes";
-import type { TransferLocation } from "./api";
+import type { Transfer, TransferLocation } from "./api";
 import {
   dayLabel,
   formatClock,
@@ -50,7 +50,7 @@ import {
   transferTotals,
 } from "./model";
 import notices from "./notices.module.css";
-import { type ConflictChoice, type Hold, transferStore, useTransfers } from "./store";
+import { type ConflictChoice, type Hold, resumableUploads, transferStore, useTransfers } from "./store";
 import styles from "./transfers.module.css";
 
 type View = "current" | "uploads" | "downloads" | "history";
@@ -94,12 +94,7 @@ export function TransferCenter({
       (group) => group.items.some(isCurrent) !== (view === "history"),
     );
   }, [items, view, filter, snapshot.rates.batches]);
-  const leftBehind = snapshot.server.filter(
-    (transfer) =>
-      transfer.direction === "upload" &&
-      (transfer.state === "interrupted" || transfer.state === "paused") &&
-      !snapshot.uploads.some((upload) => upload.transferId === transfer.id),
-  );
+  const leftBehind = resumableUploads(snapshot);
   const running = snapshot.uploads.some((upload) => ["queued", "running", "waiting"].includes(upload.phase));
   const paused = snapshot.uploads.some((upload) => upload.phase === "paused");
   const titles: Record<View, [string, string]> = {
@@ -201,11 +196,7 @@ export function TransferCenter({
         <div className={styles.tcScroll}>
           {view !== "history" && snapshot.holds.map((hold) => <HoldBanner key={hold} hold={hold} />)}
           {view !== "history" && view !== "downloads" && leftBehind.length > 0 && (
-            <LeftBehind
-              count={leftBehind.length}
-              ids={leftBehind.map((transfer) => transfer.id)}
-              onResult={setNotice}
-            />
+            <LeftBehind offers={leftBehind} onResult={setNotice} />
           )}
           {notice && (
             <div className={`${styles.tcBanner} ${styles.info}`} role="status">
@@ -378,7 +369,8 @@ function HoldBanner({ hold }: { hold: Hold }) {
 
 // LeftBehind offers to continue uploads that a closed or reloaded page
 // stopped: picking the same files again resumes them where they stopped.
-function LeftBehind({ count, ids, onResult }: { count: number; ids: string[]; onResult: (message: string) => void }) {
+function LeftBehind({ offers, onResult }: { offers: Transfer[]; onResult: (message: string) => void }) {
+  const opened = useRef<Transfer[] | undefined>(undefined);
   const input = useRef<HTMLInputElement>(null);
   return (
     <div className={`${styles.tcBanner} ${styles.info}`} role="status">
@@ -386,8 +378,8 @@ function LeftBehind({ count, ids, onResult }: { count: number; ids: string[]; on
         <FolderUp />
       </span>
       <div>
-        <strong>{count} 个上传在上次中断</strong>
-        <span>浏览器不能自动读取原来的文件。重新选择相同的文件，上传会从中断处继续，已上传的部分不必重传。</span>
+        <strong>{offers.length} 个上传在上次中断</strong>
+        <span>请重新选择原来的文件。只有与中断记录一一对应的文件，才会从已有进度继续。</span>
       </div>
       <button
         type="button"
@@ -400,25 +392,28 @@ function LeftBehind({ count, ids, onResult }: { count: number; ids: string[]; on
       <button
         type="button"
         className={`${styles.tcButton} ${notices.tcButton}`}
-        onClick={() => transferStore.abandon(ids)}
+        onClick={() => transferStore.abandon(offers.map((item) => item.id))}
       >
         全部放弃
       </button>
       <input
         ref={input}
         type="file"
+        onClick={() => {
+          opened.current = offers;
+        }}
         multiple
         hidden
         onChange={(event) => {
           const files = Array.from(event.target.files ?? []);
           event.target.value = "";
           if (!files.length) return;
-          const { matched, unmatched } = transferStore.reattach(files);
-          onResult(
-            matched
-              ? `已继续 ${matched} 个上传${unmatched ? `，${unmatched} 个文件与中断的上传不一致` : ""}。`
-              : "选择的文件与中断的上传不一致：名称、大小和修改时间都需要相同。",
-          );
+          const { matched, ambiguous, unmatched } = transferStore.reattach(files, opened.current);
+          const notes: string[] = [];
+          if (matched) notes.push(`已继续 ${matched} 个上传。`);
+          if (ambiguous) notes.push(`${ambiguous} 个文件无法与中断的上传一一对应，未继续，已有进度仍保留。`);
+          if (unmatched) notes.push(`${unmatched} 个文件与中断的上传不匹配，请检查名称、大小和修改时间。`);
+          onResult(notes.join(""));
         }}
       />
     </div>
