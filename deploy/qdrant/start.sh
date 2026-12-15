@@ -5,10 +5,10 @@
 # even while an upgrade replaces it, and empties the storage, for its owner to
 # rebuild from its Catalog, when that Qdrant cannot use it:
 #
-# - it has no version stamp, or another minor release or a newer release
-#   wrote it: a single node can neither
+# - another minor release wrote it, or a newer one: a single node can neither
 #   skip a minor release nor read what a newer release wrote, while patch
 #   upgrades within a minor release keep their storage;
+# - its version stamp is missing, or names no release, as after a power loss;
 # - the last two starts failed, as when a damaged segment makes Qdrant panic
 #   while loading: wait-ready.sh clears the count once a start succeeds.
 #
@@ -58,11 +58,10 @@ if [[ $present == *qdrant-version* ]]; then
 fi
 why=
 if [[ $present == *storage* && $written != "$version" ]]; then
-  if [[ $present != *qdrant-version* ]]; then
-    why="there is no Qdrant version stamp"
-  elif [[ ! $written =~ $version_pattern ]]; then
-    echo "cannot tell which Qdrant release wrote $stamp" >&2
-    exit 1
+  if [[ ! $written =~ $version_pattern ]]; then
+    # Missing, or read in full and damaged. Every start would stop here, before
+    # it is counted, so only a rebuild gets out of it without an administrator.
+    why="no valid version stamp says which Qdrant wrote it"
   elif [[ "${written%.*}" != "${version%.*}" ]]; then
     why="Qdrant $written wrote it, this is $version"
   else
