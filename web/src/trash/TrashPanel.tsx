@@ -1,16 +1,8 @@
+import { keepPreviousData, QueryClient, useQuery } from "@tanstack/react-query";
 import { ArrowDownWideNarrow, Check, ChevronDown, RefreshCw, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { ContextMenu, DropdownMenu, Tooltip } from "radix-ui";
-import {
-  type KeyboardEvent,
-  type MouseEvent,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type KeyboardEvent, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
@@ -35,7 +27,6 @@ import {
   locationOf,
   matches,
   messageOf,
-  type PageItem,
   purgeSchedule,
   restoredText,
   restoreSummary,
@@ -52,21 +43,31 @@ import styles from "./trash.module.css";
 const isCode = (caught: unknown, code: string) => caught instanceof APIError && caught.code === code;
 const typing = (target: EventTarget) => target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
 
-function sameDeletion(left: PageItem, right: PageItem) {
-  // Keep the wire precision: two deletions can land in the same JS millisecond.
-  return left.deletedAt === right.deletedAt && left.page.deletedBy.id === right.page.deletedBy.id;
-}
-
 // readPages reads the trashed shared workspace pages the account uploaded or
 // deleted. The files are listed without them when the workspace cannot be
 // read.
-async function readPages(workspace: boolean, userId: string) {
+async function readPages(workspace: boolean, userId: string, signal: AbortSignal) {
   if (!workspace) return { items: [], error: "" };
   try {
-    return { items: binPages(await listPageTrash(), userId), error: "" };
+    return { items: binPages(await listPageTrash(signal), userId), error: "" };
   } catch (caught) {
     return { items: [], error: errorText(caught, "workspace") };
   }
+}
+
+interface Bin {
+  items: BinItem[];
+  spaces: Space[];
+  pageError: string;
+}
+
+async function readBin(workspace: boolean, userId: string, signal: AbortSignal): Promise<Bin> {
+  const [files, spaces, pages] = await Promise.all([
+    listTrash(signal),
+    listSpaces(signal),
+    readPages(workspace, userId, signal),
+  ]);
+  return { items: [...files, ...pages.items], spaces, pageError: pages.error };
 }
 
 // TrashPanel lists what the signed-in account deleted, and the shared
@@ -88,11 +89,30 @@ export function TrashPanel({
   onShowInFiles: (location: TransferLocation) => void;
   onOpenWorkspace: () => void;
 }) {
-  const [items, setItems] = useState<BinItem[]>();
-  const [spaces, setSpaces] = useState<Space[]>([]);
-  const [error, setError] = useState("");
-  const [pageError, setPageError] = useState("");
-  const [loading, setLoading] = useState(true);
+  // The list is a query (TanStack Query, #271) that lasts as long as this
+  // window. The NAS's own screen reads it with the network cable out too.
+  const [client] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0, refetchOnWindowFocus: false, networkMode: "always" } },
+      }),
+  );
+  const bin = useQuery(
+    {
+      queryKey: ["trash", userId, workspace],
+      queryFn: ({ signal }) => readBin(workspace, userId, signal),
+      // The files stay listed while the pages are read, once the desktop
+      // knows that the account uses 共享工作区.
+      placeholderData: keepPreviousData,
+    },
+    client,
+  );
+  const items = bin.data?.items;
+  const spaces = useMemo(() => bin.data?.spaces ?? [], [bin.data]);
+  const error = bin.error ? messageOf(bin.error) : "";
+  const pageError = bin.data?.pageError ?? "";
+  const loading = bin.isFetching;
+  const refresh = () => void bin.refetch();
   const [sort, setSort] = useState<TrashSort>("deleted");
   const [query, setQuery] = useState("");
   const [spaceFilter, setSpaceFilter] = useState("");
@@ -121,75 +141,6 @@ export function TrashPanel({
   // The same after the dialog for taken names closes with the focus in it.
   const refocusAfterConflicts = useRef(false);
 
-  // Only the newest read can replace the list. A successful removal also
-  // wins over that read if its snapshot was taken before the removal.
-  const pendingRead = useRef<{ removed: Map<string, BinItem>; confirm: boolean } | undefined>(undefined);
-  const activeReader = useRef<(() => Promise<void>) | undefined>(undefined);
-  const displayedPages = useRef(new Map<string, PageItem>());
-  const fetchTrash = useCallback(
-    function readTrash(): Promise<void> {
-      if (activeReader.current !== readTrash) return Promise.resolve();
-      const read = { removed: new Map<string, BinItem>(), confirm: false };
-      pendingRead.current = read;
-      const latest = () => read === pendingRead.current;
-      return Promise.all([listTrash(), listSpaces(), readPages(workspace, userId)])
-        .then(([files, visible, pages]) => {
-          if (!latest()) return;
-          const nextPages = new Map<string, PageItem>();
-          const next = [...files, ...pages.items].filter((item) => {
-            const removed = read.removed.get(item.id);
-            if (item.kind === "page") {
-              // A restore receipt omits the deleted generation. In either order,
-              // only a read started after the receipt can resolve a new generation.
-              if (removed?.kind === "page" && !sameDeletion(item, removed)) read.confirm = true;
-              if (!removed) nextPages.set(item.id, item);
-            }
-            return !removed;
-          });
-          displayedPages.current = nextPages;
-          setItems(next);
-          setSpaces(visible);
-          setError("");
-          setPageError(pages.error);
-          setSelected((current) => {
-            if (!current.size) return current;
-            const kept = new Set<string>();
-            for (const item of next) {
-              if (current.has(item.id)) kept.add(item.id);
-            }
-            return kept.size === current.size ? current : kept;
-          });
-        })
-        .catch((caught: unknown) => {
-          if (latest()) setError(messageOf(caught));
-        })
-        .finally(() => {
-          if (latest()) {
-            pendingRead.current = undefined;
-            if (read.confirm) void readTrash();
-            else setLoading(false);
-          }
-        });
-    },
-    [workspace, userId],
-  );
-  const refresh = useCallback(() => {
-    if (activeReader.current !== fetchTrash) return Promise.resolve();
-    setLoading(true);
-    return fetchTrash();
-  }, [fetchTrash]);
-  useLayoutEffect(() => {
-    activeReader.current = fetchTrash;
-    return () => {
-      activeReader.current = undefined;
-      pendingRead.current = undefined;
-      displayedPages.current.clear();
-    };
-  }, [fetchTrash]);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
   useEffect(() => {
     if (conflicts || !refocusAfterConflicts.current) return;
     refocusAfterConflicts.current = false;
@@ -197,6 +148,14 @@ export function TrashPanel({
   }, [conflicts]);
 
   const all = useMemo(() => items ?? [], [items]);
+  // What left the list is no longer picked, should it come back.
+  const [listed, setListed] = useState(all);
+  if (listed !== all) {
+    setListed(all);
+    const ids = new Set(all.map((item) => item.id));
+    const kept = [...selected].filter((id) => ids.has(id));
+    if (kept.length < selected.size) setSelected(new Set(kept));
+  }
   const spaceOf = useCallback((item: BinItem) => spaces.find((space) => space.id === item.spaceId), [spaces]);
   const schedule = useMemo(() => purgeSchedule(all), [all]);
   // A day whose items are all gone no longer filters.
@@ -224,25 +183,30 @@ export function TrashPanel({
   const busy = Boolean(progress);
   const filtered = Boolean(query.trim() || spaceFilter || day !== undefined);
 
-  const forget = (gone: BinItem[]) => {
-    if (activeReader.current !== fetchTrash) return;
-    const ids = new Set(gone.map((item) => item.id));
-    const pending = pendingRead.current;
-    let confirm = false;
-    for (const item of gone) {
-      pending?.removed.set(item.id, item);
-      if (item.kind !== "page") continue;
-      const shown = displayedPages.current.get(item.id);
-      if (shown && !sameDeletion(item, shown)) confirm = true;
-      displayedPages.current.delete(item.id);
-    }
-    setItems((current) => current?.filter((item) => !ids.has(item.id)));
-    setSelected((current) => new Set([...current].filter((id) => !ids.has(id))));
-    // The conflicting read might already be displayed when the receipt arrives.
-    if (confirm) {
-      if (pending) pending.confirm = true;
-      else void refresh();
-    }
+  // forget takes what was restored or deleted for good off the list, and reads
+  // the list again only when that does not settle it, since the NAS goes
+  // through the deleted files on every read: when the bin took in a replaced
+  // file (added), a read is under way that may list the items still, the last
+  // read failed, or a page is listed for another deletion than the one undone.
+  const forget = async (gone: BinItem[], added = false) => {
+    const removed = new Map(gone.map((item) => [item.id, item.deletedAt]));
+    const unsettled = client
+      .getQueryCache()
+      .findAll()
+      .some(
+        ({ state }) =>
+          state.fetchStatus !== "idle" ||
+          state.status === "error" ||
+          (state.data as Bin | undefined)?.items.some(
+            (item) => removed.has(item.id) && removed.get(item.id) !== item.deletedAt,
+          ),
+      );
+    await client.cancelQueries();
+    client.setQueriesData<Bin>(
+      {},
+      (current) => current && { ...current, items: current.items.filter((item) => !removed.has(item.id)) },
+    );
+    if (added || unsettled) await client.invalidateQueries();
   };
   // toggle picks or drops an item; with Shift, it picks every item from the
   // one picked last to this one.
@@ -288,9 +252,7 @@ export function TrashPanel({
 
   const restoredOne = (item: TrashItem, restored: RestoredEntry, asked: string, choice: RestoreConflict) => {
     const location = locationOf(item, spaceOf(item));
-    forget([item]);
-    // A replaced file went to the recycle bin and is listed from now on.
-    if (restored.replaced) void refresh();
+    void forget([item], restored.replaced);
     toast(restoredText(restored, asked, location.text, choice), "success", {
       label: "在文件管理中显示",
       run: () => void showInFiles(spaceOf(item), location.folders),
@@ -305,13 +267,13 @@ export function TrashPanel({
     try {
       if (item.kind === "page") {
         await restorePage(item.page.id);
-        forget([item]);
+        void forget([item]);
         toast(`已恢复“${item.name}”到 ${workspaceName}`, "success", { label: "打开共享工作区", run: onOpenWorkspace });
       } else restoredOne(item, await restoreTrash(item.id, item.name, "ask"), item.name, "ask");
     } catch (caught) {
       if (item.kind !== "page" && isCode(caught, "name_conflict")) setTaken(item);
       else {
-        if (isCode(caught, "not_found")) forget([item]);
+        if (isCode(caught, "not_found")) void forget([item]);
         toast(messageOf(caught, item), "error");
       }
     } finally {
@@ -348,14 +310,12 @@ export function TrashPanel({
     }
     setProgress(undefined);
     refocus();
-    forget([...outcome.done, ...outcome.gone]);
+    void forget([...outcome.done, ...outcome.gone], outcome.replaced > 0);
     return conflicting;
   };
 
   const finishBatch = (outcome: BatchOutcome) => {
     setSelected(new Set(outcome.skipped.map((item) => item.id)));
-    // A replaced file went to the recycle bin and is listed from now on.
-    if (outcome.replaced) void refresh();
     const summary = restoreSummary(outcome);
     toast(summary.text, summary.tone);
   };
@@ -396,7 +356,7 @@ export function TrashPanel({
     setProgress(undefined);
     setPurging(undefined);
     refocus();
-    forget(removed);
+    void forget(removed);
     if (failure) toast(`已永久删除 ${removed.length} 项，其余未删除：${failure}`, "error");
     else toast(batch.length === 1 ? `已永久删除“${batch[0].name}”` : `已永久删除 ${removed.length} 项`);
   };
@@ -459,7 +419,7 @@ export function TrashPanel({
                     type="button"
                     className={`${styles.trBtn} ${styles.outline}`}
                     disabled={loading}
-                    onClick={() => void refresh()}
+                    onClick={refresh}
                   >
                     重试
                   </button>
@@ -559,7 +519,7 @@ export function TrashPanel({
                     aria-label="刷新"
                     title="刷新"
                     disabled={loading || busy}
-                    onClick={() => void refresh()}
+                    onClick={refresh}
                   >
                     <RefreshCw className={loading ? styles.trSpin : ""} />
                   </button>
@@ -686,7 +646,7 @@ export function TrashPanel({
                             <ContextMenu.Item className={styles.trMenuItem} onSelect={chooseAll}>
                               全选
                             </ContextMenu.Item>
-                            <ContextMenu.Item className={styles.trMenuItem} onSelect={() => void refresh()}>
+                            <ContextMenu.Item className={styles.trMenuItem} onSelect={refresh}>
                               刷新
                             </ContextMenu.Item>
                           </>
@@ -759,7 +719,7 @@ export function TrashPanel({
             onClose={() => setTaken(undefined)}
             onGone={(message) => {
               setTaken(undefined);
-              forget([taken]);
+              void forget([taken]);
               toast(message, "error");
             }}
             onRestored={(restored, asked, choice) => {

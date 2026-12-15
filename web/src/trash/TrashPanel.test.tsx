@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -109,6 +110,25 @@ function deferred() {
   let resolve = () => {};
   const promise = new Promise<void>((done) => (resolve = done));
   return { promise, resolve };
+}
+
+// serveReads counts the reads of the files in the bin and answers them with
+// what items says when each is asked for; the second waits for release.
+function serveReads(items: () => TrashItem[]) {
+  const asked = deferred();
+  const released = deferred();
+  const reads = { count: 0, second: asked.promise, release: released.resolve };
+  server.use(
+    http.get("/api/v1/trash", async ({ response }) => {
+      const answer = response(200).json({ items: items() });
+      if (++reads.count === 2) {
+        asked.resolve();
+        await released.promise;
+      }
+      return answer;
+    }),
+  );
+  return reads;
 }
 
 describe("TrashPanel", () => {
@@ -234,205 +254,75 @@ describe("TrashPanel", () => {
     expect(await screen.findByText("已永久删除“旧方案”")).toBeTruthy();
   });
 
-  it("shows a shared page trashed again in a refresh started after restoration", async () => {
+  it.each([
+    ["drops a shared page deleted again before it was restored", false],
+    ["keeps a shared page deleted again after it was restored", true],
+  ])("reads the list again when it shows another deletion than the one undone: %s", async (_case, deletedAgain) => {
     serve([plan]);
+    const reads = serveReads(() => [plan]);
+    reads.release();
     const store = workspaceStore();
     const page = workspacePage("page_1", "需求文档", [version(1)]);
-    const trashed = { page, deletedBy: reader, deletedAt: at(-day) };
-    store.trash = [trashed];
+    store.trash = [{ page, deletedBy: reader, deletedAt: at(-day) }];
     server.use(...workspaceHandlers(store));
-    let signalRead = () => {};
-    let releaseRead = () => {};
-    const started = new Promise<void>((resolve) => (signalRead = resolve));
-    const held = new Promise<void>((resolve) => (releaseRead = resolve));
-    let reads = 0;
+    // The restore answers late: the page was restored and deleted again
+    // meanwhile, before or after the NAS carried this restore out.
+    const posted = deferred();
+    const receipt = deferred();
+    const again = [{ page, deletedBy: other, deletedAt: at(-60_000) }];
     server.use(
-      http.get("/api/v1/workspace/trash", async ({ response }) => {
-        const items = store.trash.map(({ page, deletedBy, deletedAt }) => ({
-          id: page.id,
-          title: page.title,
-          createdBy: page.createdBy,
-          deletedBy,
-          deletedAt,
-          purgeAt: at(29 * day),
-          versions: page.latest.version,
-          sizeBytes: page.versions[0].size,
-        }));
-        if (++reads === 2) {
-          signalRead();
-          await held;
-        }
-        return response(200).json({ items });
+      http.post("/api/v1/workspace/trash/{pageId}/restore", async ({ response }) => {
+        posted.resolve();
+        await receipt.promise;
+        store.trash = deletedAgain ? again : [];
+        const { id, title, createdBy, createdAt, latest, presence } = page;
+        return response(200).json({ id, title, createdBy, createdAt, latest, presence });
       }),
     );
     const user = userEvent.setup();
     render(<Bin workspace />);
-    const restore = await screen.findByRole("button", { name: "恢复 需求文档" });
+    await user.click(await screen.findByRole("button", { name: "恢复 需求文档" }));
+    await posted.promise;
+    store.trash = again;
     const refresh = screen.getByRole("button", { name: "刷新" });
-    await waitFor(() => expect(refresh).toBeEnabled());
-    try {
-      await user.click(refresh);
-      await started;
-      await user.click(restore);
-      expect(await screen.findByText("已恢复“需求文档”到 共享工作区")).toBeTruthy();
-      await waitFor(() => expect(screen.queryByRole("button", { name: "恢复 需求文档" })).toBeNull());
-    } finally {
-      releaseRead();
-    }
-    await waitFor(() => expect(refresh).toBeEnabled());
-    expect(screen.queryByRole("button", { name: "恢复 需求文档" })).toBeNull();
-
-    store.trash = [trashed];
     await user.click(refresh);
-    expect(await screen.findByRole("button", { name: "恢复 需求文档" })).toBeTruthy();
+    await waitFor(() => expect(reads.count).toBe(2));
+    await waitFor(() => expect(refresh).toBeEnabled());
+
+    receipt.resolve();
+    expect(await screen.findByText("已恢复“需求文档”到 共享工作区")).toBeTruthy();
+    await waitFor(() => expect(reads.count).toBe(3));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The count, since a row that left the list fades out of it.
+    expect(screen.getByLabelText("回收站概况").textContent).toContain(deletedAgain ? "2 项" : "1 项");
   });
 
-  it.each([
-    [true, true],
-    [true, false],
-    [false, true],
-    [false, false],
-  ])(
-    "rechecks a different deletion generation (trashed after restore: %s; list already arrived: %s)",
-    async (trashedAfterRestore, listAlreadyArrived) => {
-      serve([plan]);
-      const store = workspaceStore();
-      const page = workspacePage("page_1", "需求文档", [version(1)]);
-      const original = at(-day).replace(/Z$/, "000001Z");
-      const newer = at(-day).replace(/Z$/, "000002Z");
-      const receipt = deferred();
-      const posted = deferred();
-      const sampled = deferred();
-      const list = deferred();
-      let deletedAt = original;
-      let reads = 0;
-      let posts = 0;
-      server.use(
-        http.get("/api/v1/workspace/trash", async ({ response }) => {
-          const items = deletedAt
-            ? [
-                {
-                  id: page.id,
-                  title: page.title,
-                  createdBy: page.createdBy,
-                  deletedBy: reader,
-                  deletedAt,
-                  purgeAt: at(29 * day),
-                  versions: page.latest.version,
-                  sizeBytes: page.versions[0].size,
-                },
-              ]
-            : [];
-          if (++reads === 2) {
-            sampled.resolve();
-            await list.promise;
-          }
-          return response(200).json({ items });
-        }),
-        http.post("/api/v1/workspace/trash/{pageId}/restore", async ({ response }) => {
-          posts += 1;
-          if (trashedAfterRestore) deletedAt = "";
-          posted.resolve();
-          await receipt.promise;
-          if (!trashedAfterRestore) deletedAt = "";
-          return response(200).json({
-            id: page.id,
-            title: page.title,
-            createdBy: page.createdBy,
-            createdAt: page.createdAt,
-            latest: page.latest,
-            presence: page.presence,
-          });
-        }),
-        ...workspaceHandlers(store),
-      );
-      const user = userEvent.setup();
-      render(<Bin workspace />);
-      const restore = await screen.findByRole("button", { name: "恢复 需求文档" });
-      const refresh = screen.getByRole("button", { name: "刷新" });
-      await waitFor(() => expect(refresh).toBeEnabled());
-      try {
-        await user.click(restore);
-        await posted.promise;
-        deletedAt = newer;
-        await user.click(refresh);
-        await sampled.promise;
-        if (listAlreadyArrived) {
-          list.resolve();
-          await waitFor(() => expect(refresh).toBeEnabled());
-        }
-        receipt.resolve();
-        expect(await screen.findByText("已恢复“需求文档”到 共享工作区")).toBeTruthy();
-        if (!listAlreadyArrived) expect(screen.queryByRole("button", { name: "恢复 需求文档" })).toBeNull();
-      } finally {
-        receipt.resolve();
-        list.resolve();
-      }
-      await waitFor(() => expect(reads).toBe(3));
-      await waitFor(() => expect(refresh).toBeEnabled());
-      expect(Boolean(screen.queryByRole("button", { name: "恢复 需求文档" }))).toBe(trashedAfterRestore);
-      expect(names()).toContain(plan.name);
-      expect(posts).toBe(1);
-    },
-  );
-
-  it("does not start a new list request after the recycle bin closes", async () => {
+  it("reads nothing more once the recycle bin closes", async () => {
     serve([plan]);
-    const page = workspacePage("page_1", "需求文档", [version(1)]);
-    const receipt = deferred();
+    const reads = serveReads(() => [plan]);
     const posted = deferred();
+    const receipt = deferred();
     const answered = deferred();
-    let reads = 0;
     server.use(
-      http.get("/api/v1/workspace/trash", ({ response }) =>
-        response(200).json({
-          items: [
-            {
-              id: page.id,
-              title: page.title,
-              createdBy: page.createdBy,
-              deletedBy: reader,
-              deletedAt: at(-++reads * day),
-              purgeAt: at(29 * day),
-              versions: page.latest.version,
-              sizeBytes: page.versions[0].size,
-            },
-          ],
-        }),
-      ),
-      http.post("/api/v1/workspace/trash/{pageId}/restore", async ({ response }) => {
+      http.post("/api/v1/trash/{trashId}/restore", async ({ response }) => {
         posted.resolve();
         await receipt.promise;
         answered.resolve();
-        return response(200).json({
-          id: page.id,
-          title: page.title,
-          createdBy: page.createdBy,
-          createdAt: page.createdAt,
-          latest: page.latest,
-          presence: page.presence,
-        });
+        return response(200).json(restoredAs(plan, plan.name));
       }),
     );
     const user = userEvent.setup();
-    const { unmount } = render(<Bin workspace />);
-    const restore = await screen.findByRole("button", { name: "恢复 需求文档" });
-    const refresh = screen.getByRole("button", { name: "刷新" });
-    try {
-      await user.click(restore);
-      await posted.promise;
-      await user.click(refresh);
-      await waitFor(() => expect(refresh).toBeEnabled());
-      expect(reads).toBe(2);
-      unmount();
-    } finally {
-      await act(async () => {
-        receipt.resolve();
-        await answered.promise;
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      });
-    }
-    expect(reads).toBe(2);
+    const { unmount } = render(<Bin />);
+    await user.click(await screen.findByRole("button", { name: "恢复 计划.docx" }));
+    await posted.promise;
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    await reads.second;
+    unmount();
+    receipt.resolve();
+    reads.release();
+    await answered.promise;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(reads.count).toBe(2);
   });
 
   it("lists the files when the shared pages cannot be read", async () => {
@@ -461,17 +351,16 @@ describe("TrashPanel", () => {
     // The window opens before the desktop knows that alice uses 共享工作区:
     // its first read, without pages, answers only after the second.
     serve([plan]);
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const asked = deferred();
+    const held = deferred();
     let reads = 0;
     let firstAnswered = false;
     server.use(
       http.get("/api/v1/trash", async ({ response }) => {
         reads += 1;
         if (reads === 1) {
-          await held;
+          asked.resolve();
+          await held.promise;
           firstAnswered = true;
         }
         return response(200).json({ items: [plan] });
@@ -481,9 +370,10 @@ describe("TrashPanel", () => {
     store.trash = [{ page: workspacePage("page_1", "需求文档", [version(1)]), deletedBy: reader, deletedAt: at(-day) }];
     server.use(...workspaceHandlers(store));
     const { rerender } = render(<Bin />);
+    await asked.promise;
     rerender(<Bin workspace />);
     await waitFor(() => expect(names()).toEqual(["计划.docx", "需求文档"]));
-    release();
+    held.resolve();
     await waitFor(() => expect(firstAnswered).toBe(true));
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(names()).toEqual(["计划.docx", "需求文档"]);
@@ -630,6 +520,17 @@ describe("TrashPanel", () => {
     expect(within(row("笔记.txt")).queryByRole("button", { name: /在文件管理中打开/ })).toBeNull();
   });
 
+  it("takes a restored item off the list without reading the list again", async () => {
+    serve([plan, photos]);
+    const reads = serveReads(() => [plan, photos]);
+    const user = userEvent.setup();
+    render(<Bin />);
+    await user.click(await screen.findByRole("button", { name: "恢复 计划.docx" }));
+    await waitFor(() => expect(names()).toEqual(["旅行照片"]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(reads.count).toBe(1);
+  });
+
   it("does not put a restored item back when an earlier refresh arrives late", async () => {
     let current = [plan, photos];
     const { restores } = serve(
@@ -639,42 +540,51 @@ describe("TrashPanel", () => {
         return restoredAs(plan, body.name);
       },
     );
-    let signalRead = () => {};
-    let releaseRead = () => {};
-    const started = new Promise<void>((resolve) => (signalRead = resolve));
-    const held = new Promise<void>((resolve) => (releaseRead = resolve));
-    let reads = 0;
-    server.use(
-      http.get("/api/v1/trash", async ({ response }) => {
-        reads += 1;
-        if (reads !== 2) return response(200).json({ items: current });
-        current = [...current, orphan];
-        const snapshot = current;
-        signalRead();
-        await held;
-        return response(200).json({ items: snapshot });
-      }),
+    const reads = serveReads(() => current);
+    const user = userEvent.setup();
+    render(<Bin />);
+    const restore = await screen.findByRole("button", { name: "恢复 计划.docx" });
+    current = [...current, orphan];
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    await reads.second;
+    await user.click(restore);
+
+    // That refresh still lists the restored file, so another takes its place
+    // and brings in what else changed.
+    await waitFor(() => expect(names()).toEqual(["旅行照片", "笔记.txt"]));
+    reads.release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(names()).toEqual(["旅行照片", "笔记.txt"]);
+    expect(restores).toHaveLength(1);
+    expect(reads.count).toBe(3);
+  });
+
+  it("reads the list again after a restore when the last refresh failed", async () => {
+    let current = [plan, photos];
+    serve(
+      () => current,
+      (id, body) => {
+        current = [...current.filter((entry) => entry.id !== id), orphan];
+        return restoredAs(plan, body.name);
+      },
     );
     const user = userEvent.setup();
     render(<Bin />);
     const restore = await screen.findByRole("button", { name: "恢复 计划.docx" });
-    const refresh = screen.getByRole("button", { name: "刷新" });
-    await waitFor(() => expect(refresh).toBeEnabled());
-    try {
-      await user.click(refresh);
-      await started;
-      await user.click(restore);
-      expect(await screen.findByText("已恢复“计划.docx”到 个人空间 / 文档 / 项目")).toBeTruthy();
-      await waitFor(() => expect(screen.queryByRole("button", { name: "恢复 计划.docx" })).toBeNull());
-    } finally {
-      releaseRead();
-    }
-
-    // The rest of the refresh is useful: it brings in the other new item.
-    await screen.findByRole("button", { name: "恢复 笔记.txt" });
-    expect(screen.queryByRole("button", { name: "恢复 计划.docx" })).toBeNull();
-    expect(restores).toHaveLength(1);
-    expect(reads).toBe(2);
+    server.use(
+      http.get(
+        "/api/v1/trash",
+        ({ response }) => response.untyped(HttpResponse.json(apiError("volume_unavailable"), { status: 503 })),
+        { once: true },
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    const failed = "数据卷当前不可用，请检查存储状态后重试";
+    expect(await screen.findByText(failed)).toBeTruthy();
+    expect(names()).toEqual(["计划.docx", "旅行照片"]);
+    await user.click(restore);
+    await waitFor(() => expect(names()).toEqual(["旅行照片", "笔记.txt"]));
+    expect(screen.queryByText(failed)).toBeNull();
   });
 
   it("says beforehand that an item whose folder is gone goes to the space root", async () => {
