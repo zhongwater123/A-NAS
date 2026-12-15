@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { speedText } from "./model";
+import { failureText, speedText } from "./model";
+
+it("distinguishes a changing archive source from a lost connection", () => {
+  expect(failureText("archive_changed")).toContain("打包时文件发生变化");
+  expect(failureText("interrupted")).toBe("连接中断");
+});
 
 describe("speedText", () => {
   it("adds how long is left only while bytes are left", () => {
