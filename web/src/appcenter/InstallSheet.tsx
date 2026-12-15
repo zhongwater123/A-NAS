@@ -35,7 +35,7 @@ import { AppIcon, JobOutput, Layer, Logins, Progress, RichText } from "./parts";
 
 interface SheetProps {
   app: CatalogApp;
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<unknown>;
   onClose: () => void;
 }
 
@@ -100,7 +100,7 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
   }, []);
 
   const confirm = async () => {
-    if (!plan || submitting || missingReceipt) return;
+    if (!plan) return;
     const previousStart = app.job?.startedAt;
     setSubmitting(true);
     setFailure(undefined);

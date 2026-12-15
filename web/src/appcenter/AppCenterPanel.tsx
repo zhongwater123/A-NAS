@@ -312,10 +312,12 @@ function useAppList() {
     return () => client.unmount();
   }, [client]);
 
+  // refetch, unlike polling and a return to the page, replaces the read in
+  // flight: the sheets call it after a write, which that read may predate.
   const {
     data: list,
     error,
-    refetch,
+    refetch: refresh,
   } = useQuery(
     {
       queryKey: ["app-center"],
@@ -330,11 +332,6 @@ function useAppList() {
     },
     client,
   );
-  // Manual refresh, including after a write, can replace a read begun
-  // before the change; polling and visibility changes share the read.
-  const refresh = useCallback(async () => {
-    await refetch();
-  }, [refetch]);
 
   return { list, error: error instanceof APIError ? error.code : error ? "request_failed" : undefined, refresh };
 }
