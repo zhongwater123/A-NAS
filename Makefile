@@ -82,9 +82,10 @@ api: api-install
 # file differs from what `make api` writes.
 api-check: api-install
 	@$(REDOCLY) lint --config api/redocly.yaml api/openapi.yaml
-	@out="$$(mktemp -d)"; trap 'rm -rf "$$out"' EXIT; \
+	@out="$$(mktemp -d)" || exit 1; trap 'rm -rf "$$out"' EXIT; \
 	$(MAKE) --no-print-directory api API_OUT="$$out" || exit 1; \
-	for file in $$(cd "$$out" && find * -type f | sort); do \
+	for generated in "$$out"/api/* "$$out"/web/src/*; do \
+		file=$${generated#"$$out"/}; \
 		if ! cmp -s "$$file" "$$out/$$file"; then \
 			diff -u "$$file" "$$out/$$file" | head -n 40; \
 			echo "$$file is out of date: run make api and commit the result" >&2; exit 1; \
