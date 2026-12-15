@@ -1,7 +1,7 @@
 import { call, client } from "../api/client";
 import type { TrashRestore } from "../api.generated";
 
-export const listTrash = async () => (await call(client.GET("/api/v1/trash"))).items;
+export const listTrash = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/trash", { signal }))).items;
 // RestoreConflict is what a restore does when its name is taken: ask answers
 // name_conflict, rename keeps both under "name (恢复)", replace (files only)
 // sends the file of that name to the recycle bin.

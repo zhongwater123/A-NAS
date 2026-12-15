@@ -76,8 +76,8 @@ export const listTimelineMonth = (libraryId: string, month: string, cursor = "",
   );
 // viewing adds a member library the caller is viewing read-only; library
 // narrows the search to one library of that scope. semantic is false when
-// local AI could not encode the query and only names and user tags were
-// matched; closest counts the results, over all pages, in the closest group.
+// local AI could not encode the query. Names, tags and photo text can still
+// match. closest counts the results, over all pages, in the closest group.
 // people are the person names in the query; the results keep to their photos.
 export const searchPhotos = (query: string, viewing = "", cursor = "", library = "", limit = 120) =>
   call(

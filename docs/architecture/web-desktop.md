@@ -9,7 +9,7 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
 | 位置 | 内容 |
 |---|---|
 | `main.tsx`、`App.tsx` | 入口：根错误边界，登录与桌面之间的切换 |
-| `api.generated.ts`、`api.validators.generated.ts`、`photos.validators.generated.ts` | `make api` 由契约生成，不手改 |
+| `api.generated.ts`、`api.validators.generated.ts`、`<领域>.validators.generated.ts` | `make api` 由契约生成，不手改 |
 | `styles/` | 全局样式：`index.css` 声明层顺序并引入其余文件；`tokens.css` 是[令牌](#令牌)；`base.css` 是重置；`utilities.css` 是各窗口共用、尚未做成 `ui/` 组件的几个类；`touch.css` 是触屏上长按不弹系统菜单、点按不闪高亮（[手机与触屏](#手机与触屏)） |
 | `api/` | `client.ts`：生成客户端的封装，包括请求、`APIError`、CSRF、写入闸门与带进度的上传；`errorMessages.ts`：错误码到文案的表（[规格](../specs/web-errors-and-time.md)） |
 | `desktop/` | 桌面外壳：窗口注册表 `apps.tsx`、窗口状态、`AppWindow`、程序坞、系统快捷栏、状态栏、桌面图标、通知、壁纸与屏保；外壳读取的接口在 `desktop/api.ts`，样式在 `desktop.module.css`（开机画面与根错误边界的兜底页也用它） |
@@ -41,7 +41,8 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
 - **渲染：** 窗口几何与窗口内容分开。
   - 拖动与缩放时，按下的标题栏或缩放角捕获指针（pointer capture），窗口自己跟随指针，松开后才告诉桌面；浏览器取消这次按压时窗口回到原处。
   - 窗口内容是 `memo` 组件。桌面给它的上下文 `WindowContext` 只放很少变化的东西，所以拖动、缩放与切换焦点不会重新渲染其他窗口。
-  - 主机状态每次轮询都是新的。它与设置窗口的分区、待执行的存储计划一起放在 `SettingsStateContext` 中，只有设置窗口因它们重新渲染。
+  - 主机状态每次轮询都是新的。它与设置窗口的分区、存储计划的存放处一起放在 `SettingsStateContext` 中，只有设置窗口因它们重新渲染。
+  - 存储计划从生成到执行完由 `settings/storagePlan.ts` 的 `StoragePlanStore` 管。它随设置窗口加载，实例放在桌面给的 `StoragePlanSlot` 里。每轮执行用一个 TanStack Query 观察器跟踪，同一时刻只读一次：关闭设置窗口后计划与查询继续，桌面关闭（退出登录、换账号）时结束。
 - **最大化与全屏：** 标题栏的最大化只在页面内放大窗口，留出快捷栏与程序坞。在 `apps.tsx` 中登记了 `fullscreen` 的应用（照片打分）没有这种最大化：标题栏的按钮与双击改为浏览器全屏窗口内容；应用自己的全屏入口经 `useWindowFullscreen()` 用同一个开关、读同一个状态（`desktop/windowFullscreen.ts`），两边始终一致。
 - **打开与跳转：** 窗口之间只通过桌面的 `open(id, intent)` 通信，意图的类型在 `WindowIntentPayloads` 中，例如文件管理的某个文件夹、相册的某张照片。窗口按对象身份比较意图：每次请求都是新对象，所以再次请求同一个地方仍会生效。窗口处理完后把它处理的那个意图交给 `onIntentHandled(intent)`；桌面只在这个意图仍是最新的时才清除，所以晚到的旧请求不会抹掉新请求。被新请求取代的旧请求不交回。
 - **出错：** 错误边界来自 react-error-boundary。
