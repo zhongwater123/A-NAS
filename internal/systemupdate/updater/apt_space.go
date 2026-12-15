@@ -150,7 +150,7 @@ func (s *Service) aptInstalledSizes(ctx context.Context, keys []string) (map[str
 // their own plan right before performing the requested action.
 func (s *Service) previewCandidateSpace(ctx context.Context, state *State) {
 	state.SpaceEstimateIncomplete = false
-	if s.FreeBytes != nil && state.Candidate != "" && (state.Phase == PhaseAvailable || state.Phase == PhaseReady) {
+	if state.Candidate != "" && (state.Phase == PhaseAvailable || state.Phase == PhaseReady) {
 		estimate, _ := s.aptUnpackEstimate(ctx, s.releaseArguments(ctx, state.Candidate), true)
 		state.SpaceEstimateIncomplete = estimate.incomplete
 	}
@@ -169,7 +169,7 @@ func (s *Service) refreshSpacePreviewIfChanged(ctx context.Context, state *State
 // system disk for all of it, so that a shortage names everything missing. It
 // returns the files to fetch, or false with the reason left in the state.
 func (s *Service) roomFor(ctx context.Context, state *State, packages []string, reinstall bool, problemCode string) ([]download, bool) {
-	files, err := s.aptDownloads(ctx, packages, reinstall)
+	files, err := s.downloads(ctx, packages, reinstall)
 	if err != nil {
 		// apt may have failed because the disk is full: that is the reason then.
 		if s.enoughSpace(state, 0) {
@@ -181,9 +181,6 @@ func (s *Service) roomFor(ctx context.Context, state *State, packages []string, 
 }
 
 func (s *Service) aptEnoughSpace(ctx context.Context, state *State, packages []string, files []download, reinstall bool, problemCode string) bool {
-	if s.FreeBytes == nil {
-		return true
-	}
 	estimate, planErr := s.aptUnpackEstimate(ctx, packages, reinstall)
 	state.SpaceEstimateIncomplete = estimate.incomplete
 	known := estimate.knownBytes

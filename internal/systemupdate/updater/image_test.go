@@ -138,6 +138,7 @@ func newImageService(t *testing.T) (*ImageService, *fakeImage) {
 		BootID:         func() string { return host.bootID },
 		HTTP:           http.DefaultClient,
 		BootWait:       time.Millisecond,
+		FreeBytes:      func(string) (int64, error) { return 1 << 40, nil },
 	}
 	host.service = s
 	for _, dir := range []string{s.Sysext, s.Extensions, s.Products, filepath.Join(s.ESP, "EFI", "Linux")} {

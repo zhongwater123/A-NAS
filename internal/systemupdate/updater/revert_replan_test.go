@@ -63,6 +63,10 @@ func TestRevertCandidatePlanResumesAfterInterruption(t *testing.T) {
 					if !strings.Contains(call, "a-nas=3") {
 						t.Fatalf("unexpected candidate planned: %s", call)
 					}
+				} else if strings.Contains(call, " --simulate ") {
+					if !strings.Contains(call, "a-nas=3") {
+						t.Fatalf("unexpected candidate's space estimated: %s", call)
+					}
 				} else if strings.HasPrefix(call, "apt-get ") || strings.HasPrefix(call, "dpkg --configure") {
 					t.Fatalf("resumption must only read the local plan, not replay or fetch: %s", call)
 				}

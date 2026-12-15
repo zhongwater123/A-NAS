@@ -232,6 +232,8 @@ func newService(t *testing.T, host *fakeHost) (*Service, *time.Time) {
 		Sources:  sources,
 		Backups:  filepath.Join(directory, "backups"),
 		Now:      func() time.Time { return now },
+		// Room for everything; a test of the space checks sets its own.
+		FreeBytes: func(string) (int64, error) { return 1 << 40, nil },
 	}, &now
 }
 

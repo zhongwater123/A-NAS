@@ -302,7 +302,7 @@ func (s *Service) checkSource(ctx context.Context, state *State, request Request
 // and the packages currently installed. It does not fetch or install anything.
 // A plan that works ends the series of failures LastCheckProblem stands for.
 func (s *Service) offerCandidate(ctx context.Context, state *State, candidate string) *Problem {
-	files, err := s.downloads(ctx, s.releaseArguments(ctx, candidate))
+	files, err := s.downloads(ctx, s.releaseArguments(ctx, candidate), false)
 	if err != nil {
 		return &Problem{Code: ProblemInstall, Detail: err.Error()}
 	}
@@ -536,12 +536,10 @@ type download struct {
 }
 
 // downloads lists what installing the packages has to fetch over the
-// network; a file: source has nothing to fetch.
-func (s *Service) downloads(ctx context.Context, packages []string) ([]download, error) {
-	return s.aptDownloads(ctx, packages, false)
-}
-
-func (s *Service) aptDownloads(ctx context.Context, packages []string, reinstall bool) ([]download, error) {
+// network; a file: source has nothing to fetch. With reinstall it plans what
+// installPackages runs, which also needs the archives of packages already at
+// their version.
+func (s *Service) downloads(ctx context.Context, packages []string, reinstall bool) ([]download, error) {
 	flags := []string{"--print-uris", "-qq"}
 	if reinstall {
 		flags = append(flags, "--reinstall")
@@ -651,9 +649,6 @@ func (s *Service) fetched(files []download) int64 {
 // missingSpace is how many bytes the file system lacks for need and the
 // margin; 0 when it has room.
 func (s *Service) missingSpace(path string, need int64) (int64, error) {
-	if s.FreeBytes == nil {
-		return 0, nil
-	}
 	free, err := s.FreeBytes(path)
 	if err != nil {
 		return 0, err
