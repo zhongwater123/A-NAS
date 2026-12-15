@@ -32,7 +32,7 @@ import (
 // until the job comes to them.
 
 // The templates a round's claim names, <mode>-v<version>: the planner puts
-// the mode's first message together from the fragments in
+// the mode's messages together from the fragments in
 // ai/anas_videocut/prompts/ and refuses a name it does not have. The version
 // counts the changes of one mode's words. domain/testdata/plan-templates.json
 // lists them with what each mode's brief request asks (briefRequest); the

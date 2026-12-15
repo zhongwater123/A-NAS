@@ -24,7 +24,7 @@ def two_versions_prompt():
     planner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(planner)
     planner.PROMPTS = str(PROMPTS)
-    return planner.entry("two_versions-v2")
+    return planner.assembled("two_versions-v2", "first")
 
 
 def videocut_server():

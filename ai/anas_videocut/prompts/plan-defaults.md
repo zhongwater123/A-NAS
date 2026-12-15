@@ -1,7 +1,9 @@
-一轮规划第一条消息里各模式共用的说法（不发给模型的说明写在第一个记号之前）。
+一轮规划的消息里各模式共用的说法（不发给模型的说明写在第一个记号之前）。
 
-第一条消息由规划发起方拼成（ai/assistant/videocut-planner.py 的 entry）：plan-common.md、出两版的 versions、
-两步的数据（$materials）、重剪的 recut、plan-step-1.md、plan-step-2.md、plan-samples.md，依次以空行隔开，模式没有的一段跳过。
+消息由规划发起方拼成（ai/assistant/videocut-planner.py 的 MESSAGES），每条只放它那一步的规则和样例，段与段空一行，模式没有的一段跳过：
+- 第一条（第一步）：plan-common.md、出两版的 versions、数据（$materials）、重剪的 recut、plan-step-1.md、plan-sample-outline.md、now_outline；
+- 第二条（第二步）：plan-shots.md、数据、重剪的 recut_shots、plan-step-2.md、plan-sample-shots.md、now_shots；
+- 出两版的下一版：plan-next.md、数据、now_outline；再是 plan-shots-again.md、数据、now_shots。规则和样例前两条说过了，不再说。
 这几个文件里的 $名字 由这里和模式自己的文件（plan-two-versions.md、plan-recut.md、plan-venus.md）的同名一段填上，
 模式的文件说了的以它为准；$job_id、$token、$round_id、$target、$materials 留给发起方按这一轮填。
 每段从 <!-- 名字 --> 那一行的下一行开始，到下一个记号为止，首尾的空行不算。
@@ -13,6 +15,12 @@
 
 <!-- messages -->
 这一轮分两条消息做：这一条给第一步（大纲）的数据
+
+<!-- now_outline -->
+现在只做第一步：写好大纲，调 videocut_submit_outline 交上去。
+
+<!-- now_shots -->
+现在只做第二步：挑好节拍，调 videocut_submit_shots 交上去。
 
 <!-- data_note -->
 

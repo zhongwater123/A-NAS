@@ -169,12 +169,10 @@ class Variant:
       inside the block Hermes would put the tool's result in, and the model has the two submitting tools alone: two
       calls of the model fewer.
     - product: the product's planner makes the messages, from its fragments (template) and the stand-in's briefs,
-      and decides on the second as it does in a member's round (videocut-planner.py, Messages).
-    - later, with product: the second step's rules (plan-step-2.md, as the product fills it) come at the end of the
-      second message instead of in the first, word for word (moved_later). A comparison only: the product says all
-      its rules in the first message.
-    - focused, with later: the sample's second half goes to the second message as well, and each message's last line
-      says which step to do now and with which tool (focused_on_its_step). A comparison only, too."""
+      and decides on the second as it does in a member's round (videocut-planner.py, Messages). How the product's
+      words were laid out before, with all the rules in the first message, was played from b29047b99, and the layout
+      it has now from a8bbec83e, where it was called pushed-step-by-step
+      (docs/decisions/2026-12-14-videocut-plan-materials-in-messages.md)."""
     name: str
     entry: Path | None
     rules_from: Path | None = None
@@ -183,8 +181,6 @@ class Variant:
     push: bool = False
     product: bool = False
     template: str = ""
-    later: bool = False
-    focused: bool = False
 
     @property
     def staged(self) -> bool:
@@ -203,60 +199,8 @@ VARIANTS = {v.name: v for v in (
     two_messages("two-messages"),
     two_messages("two-messages-rules-first", split=False),
     Variant("pushed", None, push=True, product=True, template=TEMPLATE),
-    Variant("pushed-rules-later", None, push=True, product=True, template=TEMPLATE, later=True),
-    Variant("pushed-step-by-step", None, push=True, product=True, template=TEMPLATE, later=True, focused=True),
     two_messages("pushed-rules-first", split=False, push=True),
 )}
-
-
-# Where the product's messages say that the second step's rules are in the first, and what they say when those come
-# with the second message (Variant.later).
-SAID_FIRST = "- 两步的规则都在这一条消息里。"
-SAID_LATER = "- 这一条只有第一步的规则，第二步的规则在下一条消息里。"
-SECOND_LEAD = "规则是第一条消息里“第二步：挑节拍”的规则。"
-SECOND_LATER = "规则是这一条消息末尾“第二步：挑节拍”的规则。"
-
-
-def moved_later(texts: dict[str, str], template: str) -> dict[str, str]:
-    """The product's messages (videocut-planner.py's checked) with the second step's rules moved from the first to the
-    end of the second, word for word; only the two lines that say where those rules are change with them."""
-    planner = product_planner()
-    first, second = texts[template], texts[planner.FOLLOWING["shots"]]
-    begin = first.index("## 第二步：挑节拍")
-    end = first.index(planner.prompt_file("plan-samples").lstrip("\n").partition("\n")[0], begin)
-    rules = first[begin:end]
-    for text, line in ((first, SAID_FIRST), (second, SECOND_LEAD)):
-        if text.count(line) != 1:
-            raise ValueError(f"the product's messages do not say once: {line}")
-    return {**texts, template: (first[:begin] + first[end:]).replace(SAID_FIRST, SAID_LATER),
-            planner.FOLLOWING["shots"]: second.rstrip("\n").replace(SECOND_LEAD, SECOND_LATER) + "\n\n" + rules.rstrip("\n") + "\n"}
-
-
-# The sample's introduction (plan-samples.md) in its pieces, and what each half says of itself once they are in two
-# messages (Variant.focused).
-SAMPLE, SAMPLE_WHOLE, SAMPLE_SECOND = "## 样例\n", "下面是一份合格的方案，", "\n\n第二步的节拍：\n"
-SAMPLE_OUTLINE = "下面是一份合格的大纲，"
-SAMPLE_WIDE = "；第 2 段用到的节拍（样例-6/1、样例-6/2、样例-7/2、样例-8/1、样例-8/2、样例-8/3）都是远景或全景。"
-SAMPLE_SHOTS = ("下面是一份合格的节拍，照第一条消息里那份样例大纲挑的，每个画面一个镜头；只为说明写法：卡片是虚构的，这一轮的数据里没有，"
-                "内容也不要照抄。") + SAMPLE_WIDE.removeprefix("；")
-# Each message's last line: the step it is for.
-NOW_OUTLINE = "现在只做第一步：写好大纲，调 videocut_submit_outline 交上去。"
-NOW_SHOTS = "现在只做第二步：挑好节拍，调 videocut_submit_shots 交上去。"
-
-
-def focused_on_its_step(texts: dict[str, str], template: str) -> dict[str, str]:
-    """moved_later's messages with the sample cut in two, each half with its step's rules, and a last line in each
-    message that says the step to do now. The answers in the sample and every rule stay word for word."""
-    follows = product_planner().FOLLOWING["shots"]
-    first, second = texts[template], texts[follows]
-    for text, line in ((first, SAMPLE), (first, SAMPLE_WHOLE), (first, SAMPLE_WIDE), (first, SAMPLE_SECOND), (second, SECOND_LATER)):
-        if text.count(line) != 1:
-            raise ValueError(f"the messages do not say once: {line}")
-    outline, _, beats = first.rstrip("\n").partition(SAMPLE_SECOND)
-    outline = outline.replace(SAMPLE_WHOLE, SAMPLE_OUTLINE).replace(SAMPLE_WIDE, "。")
-    second = second.rstrip("\n").replace(SECOND_LATER, SECOND_LATER.replace("消息末尾", "消息里"))
-    return {**texts, template: f"{outline}\n\n{NOW_OUTLINE}\n",
-            follows: f"{second}\n\n{SAMPLE}\n{SAMPLE_SHOTS}{SAMPLE_SECOND}{beats}\n\n{NOW_SHOTS}\n"}
 
 
 @functools.cache
@@ -382,8 +326,9 @@ class Round:
         # As VideoCut rounds the song's length for the claim (math.Round in planning.go): half a second up, where
         # Python's round() would go to the even number.
         self.target = math.floor(float(case["music"]["seconds"]) + 0.5)
-        rules = variant.rules_from.read_text(encoding="utf-8") if variant.rules_from else \
-            product_planner().entry(variant.template) if variant.product else None
+        rules = variant.rules_from.read_text(encoding="utf-8") if variant.rules_from else None
+        if variant.product:
+            rules = "\n\n".join(product_planner().assembled(variant.template, message) for message in ("first", "shots"))
         self.rules = {step: self.fill(text) for step, text in step_rules(rules).items()} if rules else {}
         self.briefs: dict[str, dict] = {}     # by step (outline, shots): what the product's brief built
         self.answers: dict[str, dict] = {}    # by step: the answer kept
@@ -398,12 +343,7 @@ class Round:
             planner = product_planner()
             claim = {"roundId": self.round_id, "jobId": self.job, "attemptToken": self.token, "template": variant.template,
                      "targetSeconds": self.target, "project": case["name"]}
-            said = planner.checked(claim)[0]
-            if variant.later:
-                said = moved_later(said, variant.template)
-            if variant.focused:
-                said = focused_on_its_step(said, variant.template)
-            self.messages = planner.Messages(claim, said, self.fetch)
+            self.messages = planner.Messages(claim, planner.checked(claim)[0], self.fetch)
 
     def fill(self, template: str) -> str:
         return string.Template(template).substitute(round_id=self.round_id, job_id=self.job, token=self.token, target=self.target)

@@ -29,8 +29,9 @@ import uuid
 from http.server import BaseHTTPRequestHandler
 
 SOCK, LOG = sys.argv[1], sys.argv[2]
-# The first line of the planning template; its ids and token are filled in after it.
-PLAN_PROMPT = "这是剪辑中心的一轮剪辑规划"
+# Words of the first line of a planning round's first message (plan-common.md, its kind as plan-defaults.md says it);
+# its ids and token are filled in after them. ai/tests/test_videocut_planner.py holds them to the planner's message.
+PLAN_PROMPT = "剪辑中心的一轮剪辑规划"
 PLAN_SLEEP = float(os.environ.get("FAKE_MODEL_PLAN_SLEEP", "0") or 0)
 PLAN_SKILL = "videocut-planning-notes"
 
@@ -111,7 +112,8 @@ def least(schema, counter, root=None):
             values.append(value)
         return values
     if kind == "string":
-        return "系统测试"
+        # Told apart by the cards named so far: VideoCut takes no two pictures of an outline with one query.
+        return f"系统测试 {counter[0]}"
     if kind in ("integer", "number"):
         return schema.get("minimum", 0)
     if kind == "boolean":
@@ -335,12 +337,17 @@ class TCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
 
 
-if SOCK.startswith("tcp:"):
-    host, port = SOCK[4:].rsplit(":", 1)
-    with TCPServer((host, int(port)), Handler) as server:
+def main():
+    if SOCK.startswith("tcp:"):
+        host, port = SOCK[4:].rsplit(":", 1)
+        with TCPServer((host, int(port)), Handler) as server:
+            server.serve_forever()
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+    with Server(SOCK, Handler) as server:
+        os.chmod(SOCK, 0o666)  # noqa: S103  the sandboxed assistant connects as another user
         server.serve_forever()
-if os.path.exists(SOCK):
-    os.unlink(SOCK)
-with Server(SOCK, Handler) as server:
-    os.chmod(SOCK, 0o666)  # noqa: S103  the sandboxed assistant connects as another user
-    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
