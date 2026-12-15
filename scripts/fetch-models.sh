@@ -86,45 +86,55 @@ fetch() {
     return
   fi
   mkdir -p -- "$incoming"
-  # gh writes an asset under its own name as it downloads, so a part an
-  # interruption cut short goes before --skip-existing would keep it.
-  if listing=$(gh release view "sha256-$4" --repo "$assets" --json assets --jq '.assets[] | "\(.size) \(.name)"'); then
-    while read -r bytes asset; do
-      if [[ -f "$incoming/$asset" && "$(wc -c <"$incoming/$asset" | tr -d ' ')" != "$bytes" ]]; then
-        rm -f -- "$incoming/$asset"
-      fi
-    done <<<"$listing"
-  fi
-  if ! gh release download "sha256-$4" --repo "$assets" --dir "$incoming" --skip-existing; then
-    rmdir -- "$incoming" "$root/.incoming" 2>/dev/null || true
-    echo "cannot download $1 (release sha256-$4) from $assets" >&2
-    exit 4
-  fi
-  # A file in place that failed the check goes once its replacement is here,
-  # so the join does not need room for both.
-  rm -f -- "$target"
-  parts=("$incoming/$2".part-*)
-  if [[ -f "${parts[0]}" ]]; then
-    # While the parts are here, the file is joined again, over whatever a join
-    # cut short left; one that fails goes at once, so its room is free.
-    if ! cat -- "${parts[@]}" >"$incoming/$2"; then
-      rm -f -- "$incoming/$2"
-      echo "cannot join $2 (is the disk full?): free some room and run again; the downloaded parts stay" >&2
+  # A failed placement can leave a verified join after its parts were removed.
+  # Reuse it without requiring access to the release, but never trust its size alone.
+  if ! pinned "$incoming/$2" "$3" "$4"; then
+    # gh writes an asset under its own name as it downloads, so a part an
+    # interruption cut short goes before --skip-existing would keep it.
+    if listing=$(gh release view "sha256-$4" --repo "$assets" --json assets --jq '.assets[] | "\(.size) \(.name)"'); then
+      while read -r bytes asset; do
+        if [[ -f "$incoming/$asset" && "$(wc -c <"$incoming/$asset" | tr -d ' ')" != "$bytes" ]]; then
+          rm -f -- "$incoming/$asset"
+        fi
+      done <<<"$listing"
+    fi
+    if ! gh release download "sha256-$4" --repo "$assets" --dir "$incoming" --skip-existing; then
+      rmdir -- "$incoming" "$root/.incoming" 2>/dev/null || true
+      echo "cannot download $1 (release sha256-$4) from $assets" >&2
       exit 4
     fi
-  elif [[ ! -f "$incoming/$2" ]]; then
-    echo "release sha256-$4 in $assets holds no $2" >&2
-    exit 4
+    parts=("$incoming/$2".part-*)
+    if [[ -f "${parts[0]}" ]]; then
+      # Free the stale file before joining: otherwise the old file, the parts
+      # and their join must all fit. An unsplit download is already assembled,
+      # so it can leave the old file in place until the verified replacement.
+      rm -f -- "$target"
+      # While the parts are here, the file is joined again, over whatever a join
+      # cut short left; one that fails goes at once, so its room is free.
+      if ! cat -- "${parts[@]}" >"$incoming/$2"; then
+        rm -f -- "$incoming/$2"
+        echo "cannot join $2 (is the disk full?): free some room and run again; the downloaded parts stay" >&2
+        exit 4
+      fi
+    elif [[ ! -f "$incoming/$2" ]]; then
+      echo "release sha256-$4 in $assets holds no $2" >&2
+      exit 4
+    fi
+    if ! pinned "$incoming/$2" "$3" "$4"; then
+      rm -rf -- "$incoming"
+      echo "the downloaded $2 does not match its manifest; run again to download it again" >&2
+      exit 4
+    fi
   fi
-  if ! pinned "$incoming/$2" "$3" "$4"; then
-    rm -rf -- "$incoming"
-    echo "the downloaded $2 does not match its manifest; run again to download it again" >&2
+  # mv would otherwise put a valid model inside a directory at its path.
+  if [[ -d "$target" ]]; then
+    echo "the model destination $target is a directory" >&2
     exit 4
   fi
   # The parts go before the file takes its place: a run stopped between the
   # two would leave them in .incoming, which the next run, finding the file
   # in place, never visits.
-  rm -f -- "${parts[@]}"
+  rm -f -- "$incoming/$2".part-*
   mkdir -p -- "$5"
   mv -f -- "$incoming/$2" "$target"
   rm -rf -- "$incoming"
