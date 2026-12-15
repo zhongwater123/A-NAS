@@ -7,12 +7,16 @@ resetting the member's Hermes home, which need root, are left out.
 """
 
 import asyncio
+import contextlib
 import http.client
 import importlib.util
+import io
 import json
 import socket
+import subprocess
 import tempfile
 import time
+import types
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -115,7 +119,7 @@ class PlanHermesTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def play(self, variant, turns, name="round", show=None):
+    def play(self, variant, turns, name="round", show=None, limit=60):
         socket_path = str(self.folder / "videocut.sock")
         instances = []
 
@@ -131,7 +135,7 @@ class PlanHermesTest(unittest.TestCase):
 
         record = self.hermes.play(Planner, tiny_case(), self.ev.VARIANTS[variant], self.folder / name, account="alice",
                                   model="deepseek-flash", socket=socket_path, log=self.log, home=self.folder,
-                                  kept=self.folder, limit=60)
+                                  kept=self.folder, limit=limit)
         return record, instances[0]
 
     def test_a_round_goes_to_the_planning_instance_as_the_planner_hands_it(self):
@@ -174,6 +178,77 @@ class PlanHermesTest(unittest.TestCase):
 
         self.assertEqual(asyncio.run(silent(instance))[0], "timeout")
         self.assertIn(("session.interrupt", {"session_id": "s1"}), instance.sent)
+
+    def test_a_round_out_of_time_is_stopped_and_counts(self):
+        """As the command line's: a variant whose rounds stall would otherwise look the better for it."""
+        with mock.patch.object(Instance, "say", lambda instance, text: self.log.write_text(
+                json.dumps({"t": time.time(), "account": "alice", "path": "/v1/chat/completions", "status": 200, "messages": [],
+                            "usage": {"prompt_tokens": 1000, "completion_tokens": 50}}) + "\n", encoding="utf-8")):
+            record, instance = self.play("baseline", [], limit=0.2)
+        self.assertIn(("session.interrupt", {"session_id": "s1"}), instance.sent)
+        self.assertEqual({key: record[key] for key in ("stopped", "error", "completed", "turns")},
+                         {"stopped": "time", "error": "", "completed": False, "turns": 1})
+        row = self.ev.table([record]).splitlines()[-1].split(" | ")
+        self.assertEqual((row[2], row[3], row[5]), ("1", "0", "0/1"))
+
+    def test_a_round_the_stand_in_failed_in_is_an_error(self):
+        with mock.patch.object(self.ev.Round, "handle", side_effect=KeyError("cards")):
+            record, _ = self.play("baseline", [[["brief"]]])
+        self.assertEqual(record["error"], "the evaluation's own stand-in failed: KeyError: 'cards'")
+
+    def run_main(self, *more):
+        """main with a member's home in the folder, as root would run it once setup ran."""
+        home, policy = self.folder / "alice" / "hermes", self.folder / "config.yaml"
+        if not home.exists():
+            home.mkdir(parents=True)
+            (home / "state.db").write_text("the member's", encoding="utf-8")
+            policy.write_text("", encoding="utf-8")
+            (self.folder / "case.json").write_text(json.dumps(tiny_case()), encoding="utf-8")
+        with mock.patch.object(self.hermes.os, "geteuid", lambda: 0), \
+                mock.patch.object(self.hermes, "HOMES", self.folder), \
+                mock.patch.object(self.hermes, "load_planner", lambda path: None), \
+                mock.patch.object(self.hermes, "subprocess", types.SimpleNamespace(run=self.as_root)):
+            return self.hermes.main(["run", "--cases", str(self.folder / "case.json"), "--out", str(self.folder / "out"), "--account", "alice",
+                                     "--planner", str(self.ev.HERE.parent / "assistant" / "videocut-planner.py"),
+                                     "--socket", str(self.folder / "videocut.sock"), "--policy", str(policy), *more])
+
+    @staticmethod
+    def as_root(command, **_how):
+        """The copies and removals the driver asks of cp and rm, wherever the machine has them."""
+        subprocess.run([Path(command[0]).name, *command[1:]], check=True)
+
+    def test_the_members_home_is_put_back_however_a_run_ends(self):
+        mock.patch.stopall()
+        begun, home = [], self.folder / "alice" / "hermes"
+
+        def played(*_args, home, kept, **_how):
+            self.hermes.reset(home, kept)
+            begun.append((home / "state.db").read_text(encoding="utf-8"))
+            (home / "state.db").write_text("a round's", encoding="utf-8")
+            (home / "sessions").mkdir()
+            raise KeyboardInterrupt
+
+        with mock.patch.object(self.hermes, "stop", self.stopped.append), mock.patch.object(self.hermes, "play", played):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_main()
+            self.assertEqual({path.name: path.read_text(encoding="utf-8") for path in home.iterdir()}, {"state.db": "the member's"})
+            # The member uses VNAS again before the run is gone on with: the round begins as the first did, and what
+            # the member did since is put back.
+            (home / "state.db").write_text("the member's, later", encoding="utf-8")
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_main()
+        self.assertEqual(begun, ["the member's", "the member's"])
+        self.assertEqual({path.name: path.read_text(encoding="utf-8") for path in home.iterdir()}, {"state.db": "the member's, later"})
+        self.assertFalse((self.folder / "out" / "hermes-home-before").exists())
+
+    def test_the_stand_in_never_takes_videocuts_own_socket(self):
+        self.assertNotEqual(self.hermes.SOCKET, self.hermes.PRODUCT_SOCKET)
+        for more, why in ((("--socket", self.hermes.PRODUCT_SOCKET), "VideoCut's own socket"),
+                          (("--socket", str(self.folder / "not-set-up" / "videocut.sock")), "setup first")):
+            said = io.StringIO()
+            with self.subTest(why=why), contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
+                self.run_main(*more)
+            self.assertIn(why, said.getvalue())
 
     def test_a_pushing_variant_leaves_the_brief_tools_out_of_the_planning_policy(self):
         assistant = Path(self.hermes.__file__).resolve().parents[1] / "assistant"
@@ -241,6 +316,10 @@ class PlanHermesTest(unittest.TestCase):
         self.log.write_text("".join(json.dumps(line) + "\n" for line in lines) + "not json\n", encoding="utf-8")
         self.assertEqual([r["t"] for r in self.hermes.requests(self.log, "alice", 5, 20)], [10])
         self.assertEqual(self.hermes.requests(self.folder / "none.jsonl", "alice", 0, 99), [])
+        # Those the gateway rotated away during the round come first.
+        for n, t in ((1, 8), (2, 6)):
+            (self.folder / f"{self.log.name}.{n}").write_text(json.dumps({**lines[0], "t": t}) + "\n", encoding="utf-8")
+        self.assertEqual([r["t"] for r in self.hermes.requests(self.log, "alice", 5, 20)], [6, 8, 10])
 
 
 if __name__ == "__main__":
