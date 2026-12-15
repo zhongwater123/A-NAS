@@ -82,14 +82,15 @@ export function Timeline(props: Props) {
     libraryRef.current = libraryId;
     const current = ++generation.current;
     loading.current.clear();
+    if (first) setInitialError(undefined);
     if (fresh) {
-      setInitialError(undefined);
       setMonths(undefined);
       setLoaded(new Map());
     }
     void (async () => {
       try {
         const nextMonths = await listTimelineMonths(libraryId);
+        if (current !== generation.current) return;
         const keep = fresh
           ? []
           : [...loadedRef.current.entries()]
