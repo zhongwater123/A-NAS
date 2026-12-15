@@ -30,6 +30,8 @@ A-NAS 的软件源由 A-NAS 存档密钥签名，设备只信任这把密钥（[
   - `release-key.sh check` 说签名目录里没有存档密钥的有效子密钥；
   - 公钥文件的指纹与 `release-key.sh show`、决定记录或 PR 中核对过的不一致；
   - 密钥文件的来源说不清。
+  - 首次导出需要公钥目录支持硬链接。增加或吊销子密钥时脚本会锁住同一公钥目录并核对主密钥指纹。锁冲突时等另一轮操作完成，重新核对最新公钥。同一目录的锁不能协调其他检出或机器。
+  - 公钥导出失败时原文件保持不变，但新输出目录可能已有敏感文件。保管好该目录，核对备份与公钥状态后再决定如何处理，勿直接分发。
 
 ## 步骤
 
@@ -111,6 +113,7 @@ A-NAS 的软件源由 A-NAS 存档密钥签名，设备只信任这把密钥（[
 
 ## 关联
 
+- [模拟导出与竞争写入测试](../../scripts/test_release_key_publish.py)
 - 决定记录：[发布用的签名密钥由谁、怎样保管](../decisions/2026-11-11-release-signing-key.md)、[软件源与更新文件放在哪里](../decisions/2026-11-11-update-hosting.md)
 - ADR：[0034](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)
 - 运行手册：[部署 A-NAS 软件包](deploy-a-nas-packages.md)
