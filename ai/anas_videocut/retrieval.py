@@ -1,0 +1,131 @@
+"""Local JD search. One serial compute worker keeps one content-keyed index."""
+import math
+import os
+import re
+from collections import Counter
+from functools import lru_cache
+from pathlib import Path
+
+# Fitted on the 127 labelled calibration queries, never selected per project.
+MEAN = (0.7016488435700183, 0.4691185243721083, 0.812671134859435)
+STD = (0.04708461107414872, 0.13792787858023453, 0.9302456935720301)
+CUT = -0.12081946731080653
+
+
+def passes(peak, dense, keyword):
+    if not keyword and (peak < .71 or dense < MEAN[1]):
+        return False
+    features = peak, dense, math.log1p(keyword)
+    return sum((x - m) / s for x, m, s in zip(features, MEAN, STD, strict=True)) / 3 >= CUT
+
+
+def fuse(*routes):
+    scores, best = {}, {}
+    for route in routes:
+        for rank, i in enumerate(route[:20], 1):
+            scores[i] = scores.get(i, 0) + 1 / (60 + rank)
+            best[i] = min(rank, best.get(i, 21))
+    # Caller supplies documents in beat ID order. Keep the union until Go
+    # has excluded used/blocked beats and applied the member's filters.
+    return [{"index": i, "score": scores[i]}
+            for i in sorted(scores, key=lambda i: (-scores[i], best[i], i))]
+
+
+def tokens(text, cut):
+    for part in re.findall(r"[\u4e00-\u9fff]+|[a-z0-9]+", text.lower()):
+        yield from cut(part)
+
+
+class Index:
+    def __init__(self, documents, encode, cut):
+        import numpy as np
+        self.cut = cut
+        self.encode = encode
+        self.words = [Counter(tokens(scene + " " + what, cut)) for scene, _, what in documents]
+        self.df = Counter(term for words in self.words for term in words)
+        lengths = [sum(words.values()) for words in self.words]
+        avg = sum(lengths) / len(lengths) or 1
+        self.norm = [1.2 * (.25 + .75 * length / avg) for length in lengths]
+        texts = ["。".join(fields) for fields in documents]
+        self.matrix = np.concatenate([encode(texts[i:i+12]) for i in range(0, len(texts), 12)])
+
+    def bm25(self, query):
+        terms = sorted(set(tokens(query, self.cut)) - set("的了在有里上"))
+        weights = {t: math.log((len(self.words) + 1) / (self.df[t] + .5)) for t in terms}
+        return [sum(w * d[t] * 2.2 / (d[t] + norm) for t, w in weights.items() if t in d)
+                for d, norm in zip(self.words, self.norm, strict=True)]
+
+    def search(self, query, peak, visual):
+        dense = self.matrix @ self.encode(["为这个句子生成表示以用于检索相关文章：" + query])[0]
+        keyword = self.bm25(query)
+        if not passes(peak, float(max(dense)), max(keyword)):
+            return []
+        return fuse(sorted(range(len(dense)), key=lambda i: -dense[i]),
+                    sorted((i for i, v in enumerate(visual) if v is not None), key=lambda i: -visual[i]),
+                    sorted((i for i, v in enumerate(keyword) if v > 0), key=lambda i: -keyword[i]))
+
+
+@lru_cache(maxsize=1)
+def providers():
+    import jieba
+    import torch
+    from safetensors.torch import load_file
+    from tokenizers import Tokenizer
+    from torch.nn import functional as fn
+
+    root = Path(os.environ.get("ANAS_JD_MODEL", "/usr/lib/a-nas/ai/videocut-jd.bundle"))
+    if jieba.__version__ != "0.42.1" or not root.is_dir():
+        raise RuntimeError("missing VideoCut search bundle")
+    torch.set_num_threads(min(torch.get_num_threads(), 6))
+    tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
+    tokenizer.enable_padding()
+    tokenizer.enable_truncation(max_length=256)
+    weights = load_file(str(root / "model.safetensors"), device="cpu")
+    segmenter = jieba.Tokenizer()
+    segmenter.initialize()
+
+    # The pinned four-layer BERT encoder only needs these CPU operations.
+    # Avoid loading the full Transformers stack on an interactive request.
+    def linear(x, name):
+        return fn.linear(x, weights[name + ".weight"], weights[name + ".bias"])
+
+    def norm(x, name):
+        return fn.layer_norm(x, (512,), weights[name + ".weight"], weights[name + ".bias"], 1e-12)
+
+    def attention(x, mask, prefix):
+        def heads(kind):
+            projected = linear(x, prefix + "self." + kind)
+            return projected.reshape(*x.shape[:2], 8, 64).transpose(1, 2)
+
+        output = fn.scaled_dot_product_attention(heads("query"), heads("key"), heads("value"), mask)
+        return linear(output.transpose(1, 2).reshape_as(x), prefix + "output.dense")
+
+    @torch.inference_mode()
+    def encode(texts):
+        batch = tokenizer.encode_batch(texts)
+        ids = torch.tensor([item.ids for item in batch])
+        mask = (ids != 0)[:, None, None, :]
+        x = weights["embeddings.word_embeddings.weight"][ids] + weights["embeddings.token_type_embeddings.weight"][0]
+        x = norm(x + weights["embeddings.position_embeddings.weight"][:ids.size(1)], "embeddings.LayerNorm")
+        for layer in range(4):
+            prefix = f"encoder.layer.{layer}."
+            x = norm(x + attention(x, mask, prefix + "attention."), prefix + "attention.output.LayerNorm")
+            hidden = fn.gelu(linear(x, prefix + "intermediate.dense"))
+            x = norm(x + linear(hidden, prefix + "output.dense"), prefix + "output.LayerNorm")
+        return fn.normalize(x[:, 0], dim=1).numpy()
+
+    return encode, segmenter.cut_for_search
+
+
+@lru_cache(maxsize=1)
+def index(documents):
+    return Index(documents, *providers())
+
+
+def retrieve(request, _arrays):
+    rows = request["documents"]
+    if not rows:
+        return {"matches": []}
+    documents = tuple((r["scene"], r["summary"], r["what"]) for r in rows)
+    visual = [r.get("visual") for r in rows]
+    return {"matches": index(documents).search(request["query"], request["peak"], visual)}

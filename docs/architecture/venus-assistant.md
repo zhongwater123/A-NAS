@@ -10,7 +10,7 @@
 ## 现状与前提
 
 - **契约**（#842）：`GET /videocut/assistant`、`POST /videocut/projects/{id}/assistant`、`POST /videocut/projects/{id}/assistant/{messageId}/rating` 都在 `api/paths/videocut.yaml`，剪辑服务里回 501（`internal/videocut/protocol/handler.go`）。
-- **检索**：相册的窗口检索 `SearchWindows`（#599）按文字返回最像的 2 秒画面窗口和分数；`draftops.go` 的 `searchBeats` 已能把窗口分数折算成片段分数。
+- **检索**：相册的窗口检索 `SearchWindows`（#599）按文字返回最像的 2 秒画面窗口和分数；`draftops.go` 的 `searchBeats` 保留给重洗，助手使用三路检索。
 - **Agent 运行时**：A-NAS 已选 Hermes（ADR 0024），成员沙箱里的 Hermes 实例、模型网关 `anas-assistant-gateway`、管理员在设置里填的 DeepSeek 密钥都是现成的。剪辑规划已经用单独的进程 `anas-assistant-plan@` 跑在成员的 VNAS 上（[规划会话](videocut-planning-session.md)）。
 - **缺的**：三个接口没有实现；没有存消息和赞踩的表；没有给模型用的成片页工具。
 
@@ -35,7 +35,7 @@
       模型用不了（没密钥、实例起不来、DeepSeek 出错、超时）→ 回 503，code 为 assistant_unavailable
       模型只写字、没调工具 → fallback
   → 按工具处理：
-      搜索     → 相册的窗口检索 → 过滤、排序、截断 → results / none_found / search_unavailable
+      搜索     → 相册的窗口检索与本地文字检索 → 判空、融合、过滤、截断 → results / none_found / search_unavailable
       问答     → 读时间线第 slot 镜 → 素材的拍摄时间、原片时长、宽高、这几秒的描述 → answer
       不支持   → unsupported + category（effect 另带是哪一种）
       指路     → guide + category
@@ -158,9 +158,9 @@ T0–T5 是决策 6 记的时间点。
 
 1. **范围**：本作品已上传、分析成功、不是废片的素材（PRD M8-2）。哪些片段在范围里，从最近一次生成读的目录读（和第 9b 步替换用的同一份，`venusGenerated`）；检索只在作品的授权里搜。
 2. **排除**：已在成片里的片段，以及选中的那一镜删过的（它的黑名单，`replace` 会拒）；同一段原片的其他时段可以出现（同 M7-1）。
-3. **相关性门槛**：PRD 要求“搜不到明确说没找到、不给不相干的”，“返回个数 = 相关片段数，上限 6”。分数挤在一起，固定阈值不好用；照 agent-demo 的思路，用“最高分离中位数多远”判断有没有，再取离最高分一定范围内的结果。中位数取相册这次回来的窗口（最多 200 个，拿不到全库的；素材超过约 7 分钟时偏高，“没找到”偏多，决定记录 A14）。数值是 `domain.VenusSearchGap`、`VenusSearchWindow`，实测前先用 demo 的数（差 0.09、窗口 0.06）占位，用三套评测素材实测后定，写进 `docs/research/`（12d）。
-4. **排序**：门槛范围里只按相关度排，同分按拍摄顺序；方向和成片比例不符的排到后面（同 M7-1）。PRD 的“按相关度和质量分排序”不做：Venus 的目录没有质量分，画质差的卡片目录已滤掉（A15）。
-5. **命中帧 `at`**：一个窗口只归一个片段：中点落在哪个片段里（含起点、不含终点，所以中点正好在分界上时归后一个）就算哪个的。片段的分数取名下窗口的最高分，`at` 是那个窗口的中点（秒），所以一定落在片段自己的时段里。片段太短、这段原片里一个窗口的中点都没落进来时（看的是这段原片的全部窗口，不只是检索回来的），借离片段中点最近的那个窗口（同样近取前一个）：这个窗口检索回来了就用它的分数，`at` 夹到片段时段内（照 agent-demo `vectors.py`，用户 12-05 定；第 1 轮评审 M1）。`from`、`to` 按 PRD 3.1 以 `at` 为中心取段（`venusTake`，和替换同一份）。选中了镜头时按那一镜的长度取段，并带上 `group.slot`；没选中时按片段自身的长度取，放进某一镜时 `replace` 带 `at` 按那一镜重新取（A17）。
+3. **查询判空**。用[三路检索与统一校准](videocut-jd.md)判断整句是否放行。没有逐片段相关性门槛，放行后仍可能出现不相关片段。
+4. **排序**。按三路等权 RRF 融合，排除不可用片段，方向和成片比例不符的排到后面（同 M7-1），最多六条。目录已经滤掉画质差的卡片。
+5. **命中帧 `at`**：仅文字命中时取片段中点。一个窗口只归一个片段：中点落在哪个片段里（含起点、不含终点，所以中点正好在分界上时归后一个）就算哪个的。片段的分数取名下窗口的最高分，`at` 是那个窗口的中点（秒），所以一定落在片段自己的时段里。片段太短、这段原片里一个窗口的中点都没落进来时（看的是这段原片的全部窗口，不只是检索回来的），借离片段中点最近的那个窗口（同样近取前一个）：这个窗口检索回来了就用它的分数，`at` 夹到片段时段内（照 agent-demo `vectors.py`，用户 12-05 定；第 1 轮评审 M1）。`from`、`to` 按 PRD 3.1 以 `at` 为中心取段（`venusTake`，和替换同一份）。选中了镜头时按那一镜的长度取段，并带上 `group.slot`；没选中时按片段自身的长度取，放进某一镜时 `replace` 带 `at` 按那一镜重新取（A17）。
 6. **没找到**（`none_found`，存档的 `error` 写 `none_found: <原因>`）：`not_in_footage` 素材里没有（过不了门槛）；`all_used` 相关的都在片里或被这一镜删过；`too_short` 相关的都是原片时长未知、取不了段的（PRD 3.1 不设放慢下限，比卡位短的照样能放慢填满，A18）。
 7. **检索不可用**：相册回 `ErrSearchUnavailable`、剪辑服务没配检索，或窗口是别的模型做的（`ErrSearchModel`），都回 `kind: search_unavailable`，HTTP 仍是 200，档案里记真实原因；之后 `GET /videocut/assistant` 回 `search: false`，直到有一次检索成功。
 8. **示例作品**：暂时回 `search_unavailable`，存档记原因。示例的素材不在相册、还没有检索数据，要等 #852 G7 之后给它建；这和规格“示例作品能搜”暂时不一致（A16）。

@@ -693,7 +693,7 @@ func TestCandidatesForAShot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(names(found.Results), []string{"c3/1", "c2/2"}) || *found.Results[0].Score != 0.9 {
+	if !slices.Equal(names(found.Results), []string{"c3/1", "c2/2"}) || *found.Results[0].Score != 0.9/20 {
 		t.Fatalf("found = %v", names(found.Results))
 	}
 	// Words as long as a search may be, with blank around them, are searched
@@ -1160,5 +1160,51 @@ func TestADraftKeepsOnlyItsShots(t *testing.T) {
 		if !slices.Equal(beats(got), []string{"c1/1", "c2/1", "c2/2", "c3/2"}) || got.Seconds != 14 || len(got.Shots[3].Slots) != 1 {
 			t.Fatalf("the draft = %v over %v s", beats(got), got.Seconds)
 		}
+	}
+}
+
+func (*editCompute) Retrieve(_ context.Context, r videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
+	var matches []videocutcompute.SearchMatch
+	for i, d := range r.Documents {
+		if d.Visual != nil {
+			matches = append(matches, videocutcompute.SearchMatch{Index: i, Score: *d.Visual / 20})
+		}
+	}
+	slices.Reverse(matches)
+	return matches, nil
+}
+
+type captureRetrieval struct {
+	Compute
+	request videocutcompute.RetrievalRequest
+}
+
+func (c *captureRetrieval) Retrieve(_ context.Context, r videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
+	c.request = r
+	if len(r.Documents) == 0 {
+		return nil, nil
+	}
+	return []videocutcompute.SearchMatch{{Index: 0, Score: 1.0 / 61}}, nil
+}
+
+func TestRetrievalChecksTextOnlyAssetsAndKeepsPeakOutsideCatalog(t *testing.T) {
+	env := newEditEnv(t)
+	c := &captureRetrieval{}
+	env.store.jobCompute = c
+	env.search.hits = []photos.WindowMatch{{AssetID: videoA, Window: 15, Score: .88}}
+	videos := []videoHead{{AssetID: videoA, ObjectID: "object:" + videoA, Windows: windowsOf(20)}, {AssetID: videoB, ObjectID: "object:" + videoB, Windows: windowsOf(6)}}
+	input := domain.VenusSearchInput{In: domain.VenusFillInput{Catalog: []string{"c"}, Cards: map[string]videocutcompute.CatalogCard{
+		"c": {ID: "c", Video: videoB, Start: 2, End: 6, Times: []float64{2}, Answer: json.RawMessage(`{"scene":"海面","summary":"近景","beats":[{"what":"鲸鱼"}]}`)},
+	}}}
+	got, err := env.store.retrieve(t.Context(), "grant:1", "鲸鱼", input, videos)
+	if err != nil || len(got) != 1 || got[0].At != 4 || c.request.Peak != .88 || len(c.request.Documents) != 1 ||
+		c.request.Documents[0] != (videocutcompute.SearchDocument{Scene: "海面", Summary: "近景", What: "鲸鱼"}) {
+		t.Fatalf("got %v, %v, request %+v", got, err, c.request)
+	}
+	env.grants.trashed = map[string]bool{videoB: true}
+	c.request = videocutcompute.RetrievalRequest{}
+	got, err = env.store.retrieve(t.Context(), "grant:1", "鲸鱼", input, videos)
+	if err != nil || len(got) != 0 || len(c.request.Documents) != 0 {
+		t.Fatalf("trashed: %v %v", got, err)
 	}
 }

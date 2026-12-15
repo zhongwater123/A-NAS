@@ -25,7 +25,7 @@ import (
 
 const (
 	// maxResults is how many of a search's beats are listed, best first.
-	maxResults = 60
+	maxResults = domain.VenusSearchMax
 	// shownScenes is how many scenes the filter lists; the rest are 其他.
 	shownScenes = 8
 	otherScene  = "其他"
@@ -96,13 +96,23 @@ func (s *Store) DraftCandidates(ctx context.Context, owner, draftID string, quer
 			}
 		}
 	} else {
-		found, err := s.searchBeats(ctx, src, []string{q})
+		videos := make([]videoHead, 0, len(src.videos))
+		for _, v := range src.videos {
+			videos = append(videos, v.videoHead)
+		}
+		input := domain.VenusSearchInput{In: domain.VenusFillInput{Cards: src.cards, Catalog: src.catalog}}
+		searchingCtx, cancel := context.WithTimeout(ctx, assistantSearchTimeout)
+		defer cancel()
+		found, err := s.retrieve(searchingCtx, src.grantID, q, input, videos)
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return domain.Candidates{}, domain.ErrSearchUnavailable
+		}
 		if err != nil {
 			return domain.Candidates{}, err
 		}
-		for _, hit := range found[0] {
+		for _, hit := range found {
 			score := hit.score
-			add(&results, hit.beat, &score)
+			add(&results, hit.Beat, &score)
 		}
 	}
 	for _, candidate := range results {

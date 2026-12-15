@@ -1,0 +1,49 @@
+import importlib.util
+import json
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from anas_videocut import retrieval as jd
+
+
+class Retrieval(unittest.TestCase):
+    def test_gate(self):
+        self.assertFalse(jd.passes(.70, 1, 0))
+        self.assertFalse(jd.passes(.98, .46, 0))
+        self.assertTrue(jd.passes(.71, 1, 0))
+        self.assertTrue(jd.passes(.98, jd.MEAN[1], 0))
+        self.assertFalse(jd.passes(.5, .2, .1))
+        self.assertTrue(jd.passes(.69, .8, 1))
+
+    def test_fusion(self):
+        self.assertEqual([r["index"] for r in jd.fuse([1, 0], [0, 1], [2])], [0, 1, 2])
+        self.assertEqual(len(jd.fuse(range(30), range(30, 60), range(60, 90))), 60)
+        self.assertEqual(jd.fuse([0], [0], [0])[0]["score"], 3 / 61)
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "needs numpy")
+    def test_retrieve(self):
+        import numpy as np
+
+        encoded = []
+
+        def encode(texts):
+            encoded.append(texts)
+            return np.array([[1, 0] if "鲸鱼" in t else [0, 1] for t in texts])
+
+        request = json.loads(Path(__file__).with_name("jd.json").read_text("utf8"))
+        self.addCleanup(jd.index.cache_clear)
+        with patch.object(jd, "providers", return_value=(encode, list)):
+            result = jd.retrieve(request, {})
+            self.assertEqual(encoded, [["草地。远景。小狗", "海面。近景。鲸鱼", "山地。鲸鱼。树"],
+                                       ["为这个句子生成表示以用于检索相关文章：鲸鱼"]])
+            self.assertEqual([m["index"] for m in result["matches"]], [1, 0, 2])
+            self.assertEqual(result["matches"][2]["score"], 1 / 62)
+            request["documents"][0]["visual"] = .95
+            request["query"] = "的了在有里上"
+            request["peak"] = .69
+            self.assertEqual(jd.retrieve(request, {}), {"matches": []})
+            self.assertEqual(len(encoded), 3)
+            request["documents"][1]["what"] = "船"
+            jd.retrieve(request, {})
+            self.assertEqual(len(encoded), 5)

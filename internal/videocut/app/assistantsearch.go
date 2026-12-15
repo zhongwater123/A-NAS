@@ -18,7 +18,7 @@ var assistantSearchTimeout = 8 * time.Second
 
 // findShots is 找片段 (决策 3, 12c): the model's words, checked as the photo
 // library takes them, searched for in the project's footage with the
-// library's window search, the beats found read by domain.VenusSearchHits.
+// library and compute worker, then filtered by domain.VenusSearchHits.
 // Every answer but rejected is final: searching again finds the same. The
 // model is told only how many were found and the title (决策 8).
 func findShots(ctx context.Context, s *Store, round db.AssistantRoundRow, arguments map[string]any) assistantOutcome {
@@ -98,34 +98,17 @@ func (s *Store) searchVenus(ctx context.Context, round db.AssistantRoundRow, que
 			input.Blocked = timeline.Blocked[*slot-1]
 		}
 	}
-	hits, err := s.search.SearchWindows(ctx, project.row.GrantID, []string{query}, searchWindows)
-	switch {
-	case errors.Is(err, domain.ErrSearchUnavailable), errors.Is(err, domain.ErrSearchModel):
-		s.searchDown.Store(true)
+	ranked, err := s.retrieve(ctx, project.row.GrantID, query, input, generated.videos)
+	if err != nil {
+		if errors.Is(err, domain.ErrSearchUnavailable) || errors.Is(err, domain.ErrSearchModel) {
+			s.searchDown.Store(true)
+		}
 		return domain.VenusSearch{}, "", err
-	case err != nil:
-		return domain.VenusSearch{}, "", err
-	case len(hits) != 1:
-		return domain.VenusSearch{}, "", fmt.Errorf("the search answered %d lists for 1 text", len(hits))
 	}
 	s.searchDown.Store(false)
-	// The windows as seconds into their videos, by number, as generating
-	// read them (venusSearched).
-	spans := map[string]map[int][2]float64{}
-	input.Windows = map[string][][2]float64{}
-	for _, video := range generated.videos {
-		spans[video.AssetID] = map[int][2]float64{}
-		for _, window := range video.Windows {
-			span := [2]float64{float64(window.StartMs) / 1000, float64(window.EndMs) / 1000}
-			spans[video.AssetID][window.Index] = span
-			input.Windows[video.AssetID] = append(input.Windows[video.AssetID], span)
-		}
+	beats := make([]domain.SearchBeat, len(ranked))
+	for i, b := range ranked {
+		beats[i] = b.SearchBeat
 	}
-	var found []domain.VenusWindowHit
-	for _, hit := range hits[0] {
-		if span, ok := spans[hit.AssetID][hit.Window]; ok {
-			found = append(found, domain.VenusWindowHit{Video: hit.AssetID, Start: span[0], End: span[1], Score: hit.Score})
-		}
-	}
-	return domain.VenusSearchHits(input, found), "", nil
+	return domain.VenusSearchHits(input, beats), "", nil
 }

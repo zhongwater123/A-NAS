@@ -117,3 +117,24 @@ func (c Client) Likeness(ctx context.Context, a, b []float32, dimensions int) (f
 	}, &answer)
 	return answer.Likeness, waitedError(err)
 }
+
+// Retrieve returns the ranked union, or no matches if the query failed the gate.
+func (c Client) Retrieve(ctx context.Context, request RetrievalRequest) ([]SearchMatch, error) {
+	var answer struct {
+		Matches *[]SearchMatch `json:"matches"`
+	}
+	if err := c.withBody(ctx, "retrieve", request, nil, &answer); err != nil {
+		return nil, err
+	}
+	if answer.Matches == nil || len(*answer.Matches) > 60 {
+		return nil, ErrWorkerRefused
+	}
+	seen := map[int]bool{}
+	for _, m := range *answer.Matches {
+		if m.Index < 0 || m.Index >= len(request.Documents) || seen[m.Index] || !(m.Score > 0 && m.Score <= 3.0/61) {
+			return nil, ErrWorkerRefused
+		}
+		seen[m.Index] = true
+	}
+	return *answer.Matches, nil
+}
