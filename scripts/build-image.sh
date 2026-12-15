@@ -59,28 +59,10 @@ if [[ "${1:-}" != --inside ]]; then
   mkdir -p "$4/$arch"
   updates=$(cd "$4/$arch" && pwd)
   gnupg=$(cd "$5" && pwd)
-  for dir in "$updates/index" "$updates/product" "$updates/install"; do
-    if [[ -e "$dir" || -L "$dir" ]]; then
-      [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || { echo "cannot inspect $dir" >&2; exit 2; }
-    fi
-  done
-  receipt=$updates/index/sequence
-  last=0
-  if [[ -e "$receipt" || -L "$receipt" ]]; then
-    [[ -f "$receipt" ]] || { echo "invalid sequence file $receipt" >&2; exit 2; }
-    last=$(cat "$receipt")
-    [[ "$last" =~ ^[1-9][0-9]*$ ]] || { echo "invalid sequence in $receipt" >&2; exit 2; }
-  else
-    for file in "$updates/product/SHA256SUMS" "$updates/product/SHA256SUMS.gpg" "$updates"/install/a-nas_*.raw.zst; do
-      [[ -e "$file" || -L "$file" ]] || continue
-      if [[ $file == "$updates/install/"* && ! ${file##*/} =~ ^a-nas_[1-9][0-9]*[.]raw[.]zst$ ]]; then
-        continue
-      fi
-      echo "missing $receipt for existing image output; restore it from a verified backup or use a new UPDATES directory" >&2
-      exit 2
-    done
-  fi
-  ((sequence > last)) || { echo "$updates published image $last already: SEQUENCE $sequence must be above it" >&2; exit 2; }
+  # shellcheck source=lib/image-updates.sh
+  . "$repo_root/scripts/lib/image-updates.sh"
+  last=$(published_sequence "$updates")
+  above "$sequence" "$last" || { echo "$updates published image $last already: SEQUENCE $sequence must be above it" >&2; exit 2; }
   for remnant in "$updates"/product/.retire.*; do
     [[ -e "$remnant" || -L "$remnant" ]] || continue
     echo "unfinished product retention stage $remnant; verify the published sequence and restore or remove it before continuing" >&2
@@ -118,25 +100,8 @@ if [[ "${1:-}" != --inside ]]; then
   disk_stage='' index_stage='' product_stage=''
   # shellcheck disable=SC2329 # invoked by the EXIT trap
   cleanup() {
-    local status=$? file observed=''
-    if [[ -n "$product_stage" ]]; then
-      if [[ -f "$receipt" ]]; then
-        observed=$(cat "$receipt" 2>/dev/null) || observed=''
-      elif [[ "$last" == 0 && ! -e "$receipt" && ! -L "$receipt" ]]; then
-        observed=0
-      fi
-      if [[ "$observed" == "$sequence" ]]; then
-        rm -rf -- "$product_stage" || echo "could not remove $product_stage" >&2
-      elif [[ "$observed" == "$last" ]]; then
-        for file in "$product_stage"/*; do
-          [[ -e "$file" || -L "$file" ]] || continue
-          mv -nT -- "$file" "$updates/product/${file##*/}" || true
-        done
-        rmdir -- "$product_stage" || echo "could not restore every product file; preserve $product_stage" >&2
-      else
-        echo "publication receipt unknown; preserve $product_stage until the sequence is verified" >&2
-      fi
-    fi
+    local status=$?
+    settle_products "$updates" "$last" "$sequence"
     rm -rf -- "$inputs" "$disk_stage" "$index_stage" || true
     return "$status"
   }
@@ -151,7 +116,9 @@ if [[ "${1:-}" != --inside ]]; then
   done < <(jq -r '.packages[] | "\(.name) \(.version)"' "$repo_root/deploy/upstream/packages.json")
   cp "$(deb a-nas "$version")" "$inputs/product/a-nas.deb"
   # The content, by role; the release's checkout names what it pins.
+  role_names=()
   while read -r role packages; do
+    role_names+=("$role")
     mkdir -p "$inputs/content/$role"
     for package in $packages; do cp "$(deb "$package" 1)" "$inputs/content/$role/"; done
   done < <(content_roles "$repo_root")
@@ -162,64 +129,12 @@ if [[ "${1:-}" != --inside ]]; then
   mkdir -p "$updates/install"
   disk_stage=$(mktemp -d "$updates/install/.disk.XXXXXX")
   image_builder_start "$work"
-  # Failed attempts can leave product files that a later signing run would
-  # advertise as updates. Clear unconfirmed generations before the builder
-  # counts product history; the current attempt writes its own product.
-  above_last() {
-    local generation=$1
-    # Leftover names need not fit in Bash arithmetic. A prefix forces an
-    # equal-width comparison to be textual.
-    ((${#generation} > ${#last})) || { ((${#generation} == ${#last})) && [[ "v$generation" > "v$last" ]]; }
-  }
-  for file in "$updates"/product/a-nas-product_*.raw "$updates"/product/a-nas-release_*.json; do
-    [[ ${file##*/} =~ ^a-nas-(product|release)_([1-9][0-9]*)[.](raw|json)$ ]] || continue
-    if above_last "${BASH_REMATCH[2]}"; then
-      rm -f -- "$file"
-    fi
-  done
-  # A retained release can reuse a much older base/content image. Failed
-  # attempts must not make that image eligible for removal by number alone.
+  # What failed attempts left goes before the build: the products, and the
+  # excess base and content images that no published release names.
+  discard_unpublished_products "$updates" "$last"
   declare -A retained=()
-  collect_retained_images() {
-    local manifest names name
-    for manifest in "$updates"/product/a-nas-release_*.json; do
-      [[ ${manifest##*/} =~ ^a-nas-release_[1-9][0-9]*[.]json$ ]] || continue
-      names=$(jq -er '.files | if type == "object" and length > 0 then keys[] else error("invalid release file inventory") end' "$manifest") || return 1
-      while IFS= read -r name; do
-        [[ -n "$name" ]] && retained["$name"]=1
-      done <<<"$names"
-    done
-  }
-  prune_unreferenced_images() {
-    local dir=$1 pattern=$2 floor=$3 phase=$4 file name generation
-    [[ -d "$dir" ]] || return 0
-    while IFS= read -r -d '' file; do
-      name=${file#"$updates/"}
-      [[ ! ${retained["$name"]+yes} ]] || continue
-      generation=${file##*_}
-      generation=${generation%%.*}
-      [[ $generation =~ ^[1-9][0-9]*$ ]] || continue
-      if [[ $phase == early ]] && ! above_last "$generation"; then continue; fi
-      rm -f -- "$file"
-    done < <(find "$dir" -maxdepth 1 -name "$pattern" -print0 | sort -zV | head -z -n "-$floor")
-  }
-  # Keep references from the last publication even if one of those products
-  # leaves the signed index on this attempt. Before building, free only
-  # excess, unreferenced files from attempts above the published sequence.
-  prune_images() {
-    local phase=$1 kind role_dir role
-    for kind in usr.raw.xz efi; do
-      prune_unreferenced_images "$updates/os" "a-nas_*.$kind" 3 "$phase"
-    done
-    for role_dir in "$inputs"/content/*/; do
-      [[ -d "$role_dir" ]] || continue
-      role_dir=${role_dir%/}
-      role=${role_dir##*/}
-      prune_unreferenced_images "$updates/content-$role" "a-nas-content-${role}_*.raw" 2 "$phase"
-    done
-  }
   may_prune_images=true
-  if collect_retained_images; then prune_images early; else may_prune_images=false; fi
+  if retain_images "$updates"; then prune_images "$updates" "$last" early "${role_names[@]}"; else may_prune_images=false; fi
   image_builder_run -v "$repo_root:/src:ro" -v "$inputs:/inputs:ro" -v "$updates:/updates" -- \
     bash /src/scripts/build-image.sh --inside "$version" "$sequence" "$(id -u):$(id -g)" "${disk_stage##*/}" "$last"
   disk=a-nas_$sequence.raw.zst
@@ -255,28 +170,14 @@ if [[ "${1:-}" != --inside ]]; then
     [[ -f "$updates/product/a-nas-product_${kept%.json}.raw" ]] || rm -f -- "$file"
   done
 
-  if "$may_prune_images" && collect_retained_images; then
-    prune_images signed
+  # retained still has what the last publication names, even if one of those
+  # products leaves the signed index on this attempt.
+  if "$may_prune_images" && retain_images "$updates"; then
+    prune_images "$updates" "$last" signed "${role_names[@]}"
   else
     echo "retained release inventory unreadable; keeping base and content images" >&2
   fi
-
-  # Keep the five newest products in the signed index. Move, don't remove,
-  # the older product/manifest pairs until the publication receipt advances.
-  # The checksum writer only reads top-level files, not the temporary stage.
-  while IFS= read -r -d '' file; do
-    generation=${file##*/a-nas-product_}
-    manifest=$updates/product/a-nas-release_${generation%.raw}.json
-    has_manifest=false
-    if [[ -e "$manifest" || -L "$manifest" ]]; then
-      [[ -f "$manifest" && ! -L "$manifest" ]] || { echo "cannot retire non-regular manifest $manifest" >&2; exit 2; }
-      has_manifest=true
-    fi
-    [[ -n "$product_stage" ]] || product_stage=$(mktemp -d "$updates/product/.retire.$last.$sequence.XXXXXX")
-    mv -T -- "$file" "$product_stage/${file##*/}"
-    if "$has_manifest"; then mv -T -- "$manifest" "$product_stage/${manifest##*/}"; fi
-  done < <(find "$updates/product" -regextype posix-extended -maxdepth 1 -type f \
-    -regex '.*/a-nas-product_[1-9][0-9]*[.]raw' -print0 | sort -zV | head -z -n -5)
+  retire_products "$updates" "$last" "$sequence"
 
   # Every directory systemd-sysupdate reads gets a signed SHA256SUMS, in one
   # container, so that the passphrase is given once.
@@ -300,7 +201,7 @@ if [[ "${1:-}" != --inside ]]; then
   mv -fT -- "$index_stage/sequence" "$updates/index/sequence"
   for old in "$updates"/install/a-nas_*.raw.zst; do
     [[ ${old##*/} =~ ^a-nas_([1-9][0-9]*)\.raw\.zst$ ]] || continue
-    ((BASH_REMATCH[1] < sequence)) || continue
+    above "$sequence" "${BASH_REMATCH[1]}" || continue
     rm -f -- "$old" || echo "image $sequence published; could not remove old installer $old" >&2
   done
   echo "image $sequence ($version): $description"
@@ -309,8 +210,13 @@ fi
 
 # ---- inside the builder ----------------------------------------------------
 version=$2 sequence=$3 owner=$4 disk_stage=$5 published=$6
-W=/work
-U=/updates
+# Where the builder container has the work disk, UPDATES, the inputs and this
+# checkout. For tests only: without a container, ANAS_IMAGE_BUILDER_ROOT is the
+# directory that has them instead of /.
+root=${ANAS_IMAGE_BUILDER_ROOT:-}
+W=$root/work U=$root/updates I=$root/inputs S=$root/src
+# shellcheck source=lib/image-updates.sh
+. "$S/scripts/lib/image-updates.sh"
 # The update files belong to the user who builds them, who signs and copies
 # them next.
 trap 'chown -R "$owner" "$U"' EXIT
@@ -354,7 +260,7 @@ package_contents() {
 # executable.
 config=$W/config
 rm -rf -- "$config"
-cp -r /src/deploy/image "$config"
+cp -r "$S/deploy/image" "$config"
 find "$config" -type d -exec chmod 0755 {} +
 find "$config" -type f -exec chmod 0644 {} +
 chmod 0755 "$config/mkosi.postinst" "$config/mkosi.finalize" "$config"/mkosi.extra/usr/lib/a-nas-image/*
@@ -366,7 +272,7 @@ chmod 0755 "$config/mkosi.postinst" "$config/mkosi.finalize" "$config"/mkosi.ext
 # ANAS_IMAGE_EXTRA does not count.
 host_id=$(
   {
-    for package in /inputs/base/a-nas-*.deb; do
+    for package in "$I"/base/a-nas-*.deb; do
       echo "$(dpkg-deb -f "$package" Package): $(dpkg-deb -f "$package" Depends | sed -E 's/ \([^)]*\)//g')"
       package_contents "$package"
     done
@@ -375,26 +281,12 @@ host_id=$(
 )
 echo "$host_id" >"$U/index/host"
 
-# The builder writes index/base and index/content before the host publishes
-# index/sequence. After a failure they can name an unpublished generation,
-# even one a retry has since overwritten with a partial file. Rebuild those
-# entries, including when skipping the failed sequence altogether.
-reusable() {
-  local generation=$1 file
-  shift
-  [[ $generation =~ ^[1-9][0-9]*$ ]] || return 1
-  ((${#generation} <= ${#published} && generation <= published)) || return 1
-  for file in "$@"; do
-    [[ -f "$file" && -s "$file" ]] || return 1
-  done
-}
-
 # The content: a role whose packages are those of the last image keeps its
 # file and number; a role with new content gets this release's. Each version
 # is an extension of its own name, so that a device merges the one before
 # beside it.
 declare -A content_version=() content_packages=()
-for role_dir in /inputs/content/*/; do
+for role_dir in "$I"/content/*/; do
   role=$(basename "$role_dir")
   name=a-nas-content-$role
   packages=$(cd "$role_dir" && find . -name '*.deb' -printf '%P\n' | LC_ALL=C sort | paste -sd ' ' -)
@@ -402,14 +294,14 @@ for role_dir in /inputs/content/*/; do
   previous=$(awk -v r="$role" '$1 == r { $1 = ""; print substr($0, 2) }' "$U/index/content")
   had=${previous%% *}
   dir=$U/content-$role
-  if [[ "${previous#* }" == "$packages" ]] && reusable "$had" "$dir/${name}_$had.raw"; then
+  if [[ "${previous#* }" == "$packages" ]] && reusable "$published" "$had" "$dir/${name}_$had.raw"; then
     content_version[$role]=$had
     continue
   fi
   tree=$W/content/$role
   rm -rf -- "$tree"
   mkdir -p "$tree" "$dir"
-  for package in $packages; do dpkg-deb -x "/inputs/content/$role/$package" "$tree"; done
+  for package in $packages; do dpkg-deb -x "$I/content/$role/$package" "$tree"; done
   extension "${name}_$sequence" "$tree" "$dir/${name}_$sequence.raw" ID=_any "ARCHITECTURE=$arch"
   rm -rf -- "$tree"
   content_version[$role]=$sequence
@@ -425,7 +317,7 @@ mv "$U/index/content.new" "$U/index/content"
 tree=$W/product
 rm -rf -- "$tree"
 mkdir -p "$tree"
-dpkg-deb -x /inputs/product/a-nas.deb "$tree"
+dpkg-deb -x "$I/product/a-nas.deb" "$tree"
 extension a-nas-product "$tree" "$U/product/a-nas-product_$sequence.raw" ID=debian VERSION_ID=13 \
   "ARCHITECTURE=$arch" "A_NAS_VERSION=$version" "A_NAS_SEQUENCE=$sequence" "A_NAS_HOST_ID=$host_id"
 rm -rf -- "$tree"
@@ -446,11 +338,11 @@ done
 
 # The base image.
 extra=()
-if [[ -d /inputs/extra ]]; then extra=(--extra-tree=/inputs/extra); fi
+if [[ -d "$I/extra" ]]; then extra=("--extra-tree=$I/extra"); fi
 out=$W/out
 rm -rf -- "$out"
 mkdir -p "$out" "$W/cache" "$W/pkgcache"
-if ! mkosi --directory="$config" --image-version="$sequence" --package-directory=/inputs/base \
+if ! mkosi --directory="$config" --image-version="$sequence" --package-directory="$I/base" \
   --environment="A_NAS_HOST_ID=$host_id" --extra-tree="$first" "${extra[@]}" --output-directory="$out" \
   --cache-directory="$W/cache" --package-cache-directory="$W/pkgcache" --workspace-directory=/var/tmp \
   --manifest-format=json -f build >"$W/mkosi.log" 2>&1; then
@@ -464,12 +356,12 @@ fingerprint=$(
   {
     echo "host $host_id"
     jq -r '.packages[] | select(.name | startswith("a-nas") | not) | "\(.name) \(.version)"' "$out/a-nas_$sequence.manifest"
-    if [[ -d /inputs/extra ]]; then cd /inputs/extra && find . -type f | LC_ALL=C sort | xargs sha256sum; fi
+    if [[ -d "$I/extra" ]]; then cd "$I/extra" && find . -type f | LC_ALL=C sort | xargs sha256sum; fi
   } | sha256sum | cut -d ' ' -f 1
 )
 read -r base had <"$U/index/base" || true
 if [[ "${had:-}" == "$fingerprint" ]] &&
-  reusable "$base" "$U/os/a-nas_$base.efi" "$U/os/a-nas_$base.usr.raw.xz"; then
+  reusable "$published" "$base" "$U/os/a-nas_$base.efi" "$U/os/a-nas_$base.usr.raw.xz"; then
   summary+=("base $base, unchanged")
 else
   mkdir -p "$U/os"

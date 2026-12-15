@@ -107,4 +107,4 @@
 - 研究：[设备镜像与 systemd-sysupdate 的验证](../research/sysupdate-image-verification.md)
 - 运行手册：[部署 A-NAS 软件包](deploy-a-nas-packages.md)、[管理发布签名密钥](manage-release-key.md)
 - 规格：[系统更新](../specs/system-update.md)
-- 代码：[镜像的 mkosi 配置](../../deploy/image/)、[`build-image.sh`](../../scripts/build-image.sh)、[整盘镜像发布测试](../../scripts/test_image_install.py)、[构建容器](../../scripts/image-builder.sh)、[`image-test.sh`](../../scripts/image-test.sh)（[虚拟机部分](../../scripts/image-test-vm.sh)）、[`a-nas-check`](../../deploy/site/a-nas-check.sh)、[镜像设备的更新服务](../../internal/systemupdate/updater/image.go)
+- 代码：[镜像的 mkosi 配置](../../deploy/image/)、[`build-image.sh`](../../scripts/build-image.sh)（[发布与保留](../../scripts/lib/image-updates.sh)、[测试](../../scripts/test_image_install.py)）、[构建容器](../../scripts/image-builder.sh)、[`image-test.sh`](../../scripts/image-test.sh)（[虚拟机部分](../../scripts/image-test-vm.sh)）、[`a-nas-check`](../../deploy/site/a-nas-check.sh)、[镜像设备的更新服务](../../internal/systemupdate/updater/image.go)

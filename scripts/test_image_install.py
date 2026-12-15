@@ -4,6 +4,7 @@ import hashlib
 import json
 import lzma
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -30,23 +31,28 @@ class ImageInstallTest(unittest.TestCase):
         self.marker.parent.mkdir()
         self.marker.write_text("1\n")
 
-        # Run both halves, rebasing only the builder's container paths.
+        # Run both halves of the script as it is. The container's directories
+        # are links under container/, which the second half reads instead of /.
         scripts = self.root / "scripts"
         (scripts / "lib").mkdir(parents=True)
-        outer, inner = SCRIPT.read_text().split("# ---- inside the builder")
-        inner = (inner.replace("W=/work", "W=$WORK").replace("U=/updates", "U=$UPDATES")
-                 .replace("/inputs/", '"$INPUTS"/').replace("/src/", '"$FIXTURE"/'))
-        self.assertIn("W=$WORK", inner)
-        self.assertIn("U=$UPDATES", inner)
         self.script = scripts / SCRIPT.name
-        self.script.write_text(outer + "# ---- inside the builder" + inner)
+        for name in (SCRIPT.name, "lib/image-updates.sh"):
+            shutil.copyfile(SCRIPT.parent / name, scripts / name)
         (scripts / "image-builder.sh").write_text(r'''
-image_builder_start() { mkdir -p "$1"; }
+image_builder_start() { image_builder_work=$1; mkdir -p "$1"; }
 image_builder_run() {
-  while [[ "$1" != -- ]]; do shift; done
-  [[ "$2" == bash && "$3" == /src/scripts/build-image.sh ]]
+  local container=$FIXTURE/container
+  rm -rf -- "$container"
+  mkdir -p "$container"
+  ln -s -- "$image_builder_work" "$container/work"
+  while [[ "$1" != -- ]]; do
+    [[ "$1" == -v && "$2" =~ ^(/.*):/([a-z]+)(:ro)?$ ]] || return 92
+    ln -s -- "${BASH_REMATCH[1]}" "$container/${BASH_REMATCH[2]}"
+    shift 2
+  done
+  [[ "$2" == bash && "$3" == /src/scripts/build-image.sh ]] || return 93
   shift 3
-  INPUTS=$inputs bash "$repo_root/scripts/build-image.sh" "$@"
+  ANAS_IMAGE_BUILDER_ROOT=$container bash "$container/src/scripts/build-image.sh" "$@"
 }
 ''')
         (scripts / "lib/content.sh").write_text('content_roles() { echo "model example"; }\n')
