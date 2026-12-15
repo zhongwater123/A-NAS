@@ -24,7 +24,7 @@ const tus = vi.hoisted(() => {
       this.url = `http://nas/api/v1/uploads/${id}`;
       this.options.onUploadUrlAvailable();
     }
-    fail(method: string, status: number, code = "", receiptState?: "failed" | "canceled" | "lost") {
+    fail(method: string, status: number, code = "", receiptState?: "failed" | "canceled" | "lost" | "unknown") {
       const error = Object.assign(new Error(`${method} ${status}`), {
         originalRequest: { getMethod: () => method },
         originalResponse: status
@@ -55,6 +55,7 @@ import { APIError } from "../api/client";
 import { transfer, transfersHandlers } from "../test/handlers/transfers";
 import { http, server } from "../test/server";
 import type { Transfer } from "./api";
+import * as transferAPI from "./api";
 import { transferItems } from "./model";
 import { classifyUploadError, TransferStore, type UploadTarget } from "./store";
 
@@ -94,6 +95,27 @@ afterEach(() => {
 const phases = () => store.getSnapshot().uploads.map((upload) => upload.phase);
 
 describe("the upload queue", () => {
+  it.each(["same", "different"])("ignores a delayed list after a newer poll for the %s account", async (account) => {
+    await store.refresh();
+    const old = transfer({ id: "old" });
+    const recent = transfer({ id: "recent" });
+    let answer!: (items: Transfer[]) => void;
+    const first = new Promise<Transfer[]>((resolve) => {
+      answer = resolve;
+    });
+    const list = vi.spyOn(transferAPI, "listTransfers").mockReturnValueOnce(first).mockResolvedValue([recent]);
+    try {
+      const pending = store.refresh();
+      if (account === "different") store.attach("user:bob");
+      else await store.refresh();
+      await vi.waitFor(() => expect(store.getSnapshot().server).toEqual([recent]));
+      answer([old]);
+      await pending;
+      expect(store.getSnapshot().server).toEqual([recent]);
+    } finally {
+      list.mockRestore();
+    }
+  });
   it("sends three files at a time and continues when one finishes", async () => {
     const uploaded = vi.fn();
     store.onUploaded(uploaded);
@@ -150,6 +172,38 @@ describe("the upload queue", () => {
     // Known uploads resume by address and never start a second copy.
     expect(tus.uploads[2].options).toMatchObject({ endpoint: null, uploadUrl: "/api/v1/uploads/upload-a" });
     expect(tus.uploads[3].options).toMatchObject({ endpoint: null, uploadUrl: "/api/v1/uploads/upload-b" });
+  });
+
+  it("does not abort an empty file waiting for its only reply when another file pauses the queue", () => {
+    store.enqueue([{ file: file("empty", 0) }, { file: file("full") }], target);
+    const task = store.getSnapshot().uploads[0];
+    tus.uploads[1].fail("PATCH", 507, "insufficient_storage");
+    store.pause(task.key);
+    store.release("space");
+    expect(tus.uploads.filter((u) => u.file.name === "empty")).toHaveLength(1);
+    expect(tus.uploads[0].aborted).toBe(0);
+    tus.uploads[0].options.onSuccess();
+    expect(phases()[0]).toBe("completed");
+  });
+
+  it("does not claim cancellation when an empty upload might already be saved", () => {
+    store.enqueue([{ file: file("empty", 0) }], target);
+    const key = store.getSnapshot().uploads[0].key;
+    store.cancel(key);
+    store.retry(key);
+    expect(tus.uploads).toHaveLength(1);
+    expect(store.getSnapshot().uploads[0].error?.code).toBe("upload_creation_unconfirmed");
+  });
+
+  it("cannot resume a save with an unknown result as a failed upload", () => {
+    store.enqueue([{ file: file("uncertain") }], target);
+    tus.uploads[0].created("uncertain");
+    expect(tus.uploads[0].fail("HEAD", 423, "", "unknown")).toBe(false);
+    const task = store.getSnapshot().uploads[0];
+    expect(task.error?.code).toBe("upload_result_unknown");
+    store.resumeBatch(task.batch);
+    store.retry(task.key);
+    expect(tus.uploads).toHaveLength(1);
   });
 
   it("holds the queue while the volume is full until the user continues", () => {

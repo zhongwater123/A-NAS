@@ -56,6 +56,7 @@ import {
   hasFailedReceipt,
   historyClearBlock,
   resumableUploads,
+  sendingEmptyFile,
   transferStore,
   unknownOutcome,
   useTransfers,
@@ -716,11 +717,12 @@ function RowActions({ item }: { item: TransferItem }) {
     }
     return (
       <>
-        {(item.status === "running" || item.status === "queued" || item.status === "waiting") && (
-          <IconButton label="暂停" onClick={() => transferStore.pause(local.key)}>
-            <Pause />
-          </IconButton>
-        )}
+        {!sendingEmptyFile(local) &&
+          (item.status === "running" || item.status === "queued" || item.status === "waiting") && (
+            <IconButton label="暂停" onClick={() => transferStore.pause(local.key)}>
+              <Pause />
+            </IconButton>
+          )}
         {item.status === "paused" && (
           <IconButton label="继续" onClick={() => transferStore.resume(local.key)}>
             <Play />

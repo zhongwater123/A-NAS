@@ -187,7 +187,7 @@ describe("canceling a file manager upload", () => {
     const failed: Transfer = {
       ...interrupted(),
       state: "failed",
-      error: { code: "upload_result_unknown", message: "unknown" },
+      error: { code: "file_too_large", message: "failed" },
       finishedAt: new Date().toISOString(),
     };
     server.use(http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) => response(200).json(failed)));
@@ -195,7 +195,7 @@ describe("canceling a file manager upload", () => {
       const ui = await openAndUpload();
       await ui.cancel();
       const row = within(ui.row());
-      expect(await row.findByText(/NAS 在保存时重启/)).toBeInTheDocument();
+      expect(await row.findByText(/文件大于数据卷可用空间/)).toBeInTheDocument();
       expect(row.queryByRole("button", { name: "取消" })).toBeNull();
       await ui.user.click(row.getByRole("button", { name: "从列表移除" }));
       expect(transferStore.getSnapshot().uploads).toHaveLength(0);

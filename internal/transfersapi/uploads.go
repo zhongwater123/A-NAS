@@ -104,7 +104,11 @@ func (u *upload) GetInfo(ctx context.Context) (tusd.FileInfo, error) {
 		// A HEAD response has no body. Keep this distinct from genuine 404
 		// (which tus-js-client may use to create another upload).
 		status := tusupload.Error(http.StatusLocked, "upload_receipt_terminal", "the upload has a terminal receipt")
-		status.HTTPResponse.Header["Upload-Receipt-State"] = string(t.State)
+		state := string(t.State)
+		if t.Error != nil && t.Error.Code == "upload_result_unknown" {
+			state = "unknown"
+		}
+		status.HTTPResponse.Header["Upload-Receipt-State"] = state
 		return tusd.FileInfo{}, status
 	}
 	return tusd.FileInfo{ID: u.id, Size: t.TotalBytes, Offset: offset}, nil

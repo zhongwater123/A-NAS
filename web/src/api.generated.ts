@@ -13170,7 +13170,7 @@ export interface operations {
             /** @description The offset or durable receipt is temporarily unavailable, or the known upload ended without a completed receipt. An Upload-Receipt-State header identifies a known terminal state that cannot resume. */
             423: {
                 headers: {
-                    "Upload-Receipt-State"?: "failed" | "canceled";
+                    "Upload-Receipt-State"?: "failed" | "canceled" | "unknown";
                     [name: string]: unknown;
                 };
                 content?: never;

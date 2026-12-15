@@ -145,10 +145,16 @@ export const unfinishedPhases: readonly UploadPhase[] = [
 ];
 const settledPhases: UploadPhase[] = ["completed", "failed", "canceled", "skipped"];
 
+// Creation is the final write for an empty file; there is no chunk to pause.
+export function sendingEmptyFile(upload: LocalUpload) {
+  return upload.phase === "running" && !upload.target.destination && upload.size === 0 && !upload.transferId;
+}
+
 export function unknownOutcome(upload: LocalUpload) {
   return (
     upload.error?.code === "upload_creation_unconfirmed" ||
     upload.error?.code === "upload_cancellation_unknown" ||
+    upload.error?.code === "upload_result_unknown" ||
     upload.error?.code === "upload_history_missing"
   );
 }
@@ -258,6 +264,7 @@ export function classifyUploadError(error: Error, upload?: LocalUpload): Classif
         return classified("invalid", status, "upload_creation_unconfirmed", message);
       }
       const terminal = response.getHeader?.("Upload-Receipt-State");
+      if (terminal === "unknown") return classified("invalid", status, "upload_result_unknown", message);
       if (terminal === "failed") return classified("invalid", status, "upload_receipt_failed", message);
       if (terminal === "canceled") return classified("canceled", status, "canceled", message);
       return code === "volume_unavailable" ? failure("volume", code) : failure("busy", "upload_locked");
@@ -319,6 +326,7 @@ export class TransferStore {
   private redos = new Map<string, () => void>();
   private pollTimer?: ReturnType<typeof setTimeout>;
   private lastListDay?: string;
+  private listRequest?: AbortController;
   private emitTimer?: ReturnType<typeof setTimeout>;
   private holdTimers = new Map<Hold, ReturnType<typeof setInterval>>();
   private listening = false;
@@ -369,6 +377,8 @@ export class TransferStore {
     this.holdTimers.clear();
     clearTimeout(this.pollTimer);
     this.pollTimer = undefined;
+    this.listRequest?.abort();
+    this.listRequest = undefined;
     this.lastListDay = undefined;
     this.userID = undefined;
     this.set({ uploads: [], batches: [], external: [], server: [], holds: [], rates: noRates, loaded: false });
@@ -441,7 +451,7 @@ export class TransferStore {
 
   pause(key: string) {
     const upload = this.find(key);
-    if (!upload || !["queued", "running", "waiting"].includes(upload.phase)) return;
+    if (!upload || sendingEmptyFile(upload) || !["queued", "running", "waiting"].includes(upload.phase)) return;
     this.stop(key);
     this.update(key, { phase: "paused", speed: 0, hold: undefined });
     if (upload.transferId && !upload.target.destination) void pauseTransfer(upload.transferId).catch(() => undefined);
@@ -507,6 +517,15 @@ export class TransferStore {
     if (upload.phase === "canceling" || hasFailedReceipt(upload) || unknownOutcome(upload)) return;
     this.redos.delete(key);
     this.stop(key);
+    if (sendingEmptyFile(upload)) {
+      this.update(key, {
+        phase: "failed",
+        speed: 0,
+        error: { code: "upload_creation_unconfirmed", message: "creation interrupted" },
+      });
+      this.schedule();
+      return;
+    }
     const waitForNAS = Boolean(upload.transferId && !upload.target.destination);
     this.update(key, {
       phase: waitForNAS ? "canceling" : "canceled",
@@ -857,12 +876,16 @@ export class TransferStore {
 
   async refresh() {
     if (!this.userID || this.snapshot.holds.includes("session")) return;
+    this.listRequest?.abort();
+    const request = new AbortController();
+    this.listRequest = request;
     // A poll already in flight when Cancel was clicked is not its answer.
     const cancellations = this.snapshot.uploads.filter(
       (upload) => upload.transferId && !upload.target.destination && ["canceling", "canceled"].includes(upload.phase),
     );
     try {
-      const server = await listTransfers();
+      const server = await listTransfers(request.signal);
+      if (request.signal.aborted) return;
       this.countServer(server);
       // The same history comes back as new JSON objects on each poll.
       const next = replaceEqualDeep(this.snapshot.server, server);
@@ -882,9 +905,12 @@ export class TransferStore {
       }
     } catch {
       // A failed poll keeps what is shown; the next one tries again.
-      if (!this.snapshot.loaded) this.set({ loaded: true });
+      if (!request.signal.aborted && !this.snapshot.loaded) this.set({ loaded: true });
     } finally {
-      this.poll();
+      if (this.listRequest === request) {
+        this.listRequest = undefined;
+        this.poll();
+      }
     }
   }
 
@@ -1170,17 +1196,16 @@ export class TransferStore {
   // hold pauses the queue for a cause every upload shares and retries when
   // it may have cleared; only a new sign-in clears an expired session.
   private hold(hold: Hold, key: string) {
-    for (const [other, upload] of this.running) {
-      if (other === key) continue;
-      this.running.delete(other);
-      void upload.abort(false);
-    }
     const holds = this.snapshot.holds.includes(hold) ? this.snapshot.holds : [...this.snapshot.holds, hold];
     this.set({
       holds,
-      uploads: this.snapshot.uploads.map((upload) =>
-        upload.key === key || upload.phase === "running" ? { ...upload, phase: "waiting", hold, speed: 0 } : upload,
-      ),
+      uploads: this.snapshot.uploads.map((upload) => {
+        if (upload.key !== key) {
+          if (upload.phase !== "running" || sendingEmptyFile(upload)) return upload;
+          this.stop(upload.key);
+        }
+        return { ...upload, phase: "waiting", hold, speed: 0 };
+      }),
     });
     if (hold === "session" || this.holdTimers.has(hold)) return;
     const every = { offline: 5000, volume: 30000, space: 60000 }[hold];

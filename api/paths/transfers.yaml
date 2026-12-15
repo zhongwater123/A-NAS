@@ -120,7 +120,7 @@
       "423":
         description: "The offset or durable receipt is temporarily unavailable, or the known upload ended without a completed receipt. An Upload-Receipt-State header identifies a known terminal state that cannot resume."
         headers:
-          Upload-Receipt-State: { required: false, schema: { type: string, enum: [failed, canceled] } }
+          Upload-Receipt-State: { required: false, schema: { type: string, enum: [failed, canceled, unknown] } }
   patch:
     operationId: appendUpload
     summary: "tus append: write a part at Upload-Offset. The last part saves the file in its folder."

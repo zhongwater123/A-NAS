@@ -299,6 +299,10 @@ func TestTusHeadDistinguishesTerminalReceiptsFromMissingUploads(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertReceipt("failed")
+	if _, err := db.ExecContext(t.Context(), "UPDATE transfers SET error_code = 'upload_result_unknown' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	assertReceipt("unknown")
 	for _, reason := range []string{"service_restarted", "expired"} {
 		if _, err := db.ExecContext(t.Context(), "UPDATE transfers SET error_code = ? WHERE id = ?", reason, id); err != nil {
 			t.Fatal(err)
