@@ -9,8 +9,10 @@
 # in DIR, in the directories listed below (layout), from which the
 # release content store is filled (scripts/build-content-packages.sh). A file already in place that
 # passes the check is kept. An interrupted download, or a join that runs out
-# of room, keeps the parts it finished in DIR/.incoming/<sha256>/; a file
-# that fails the check is removed, and the next run downloads it again.
+# of room, keeps the parts it finished in DIR/.incoming/<sha256>/; a download
+# that fails the check is removed, and the next run downloads it again. The
+# file it replaces stays until then, except for a split one, whose room the
+# join needs.
 #
 # --publish uploads the files the given manifests pin from the same layout in
 # DIR, after the same check. It skips a model whose release exists already:
@@ -85,6 +87,12 @@ fetch() {
     echo "$target"
     return
   fi
+  # Before downloading anything: mv would put a valid model inside a directory
+  # at its path, and the rm before a join would stop on it without a reason.
+  if [[ -d "$target" ]]; then
+    echo "the model destination $target is a directory" >&2
+    exit 4
+  fi
   mkdir -p -- "$incoming"
   # A failed placement can leave a verified join after its parts were removed.
   # Reuse it without requiring access to the release, but never trust its size alone.
@@ -125,11 +133,6 @@ fetch() {
       echo "the downloaded $2 does not match its manifest; run again to download it again" >&2
       exit 4
     fi
-  fi
-  # mv would otherwise put a valid model inside a directory at its path.
-  if [[ -d "$target" ]]; then
-    echo "the model destination $target is a directory" >&2
-    exit 4
   fi
   # The parts go before the file takes its place: a run stopped between the
   # two would leave them in .incoming, which the next run, finding the file

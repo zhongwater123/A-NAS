@@ -117,20 +117,28 @@ class FetchModelsTest(unittest.TestCase):
         self.assertEqual(target.read_bytes(), CONTENT)
         self.assertFalse((self.root / ".incoming").exists())
 
-    def test_a_directory_at_the_target_is_not_a_model_destination(self):
-        target = self.single_file_target()
-        target.unlink()
-        target.mkdir()
+    def test_a_directory_at_the_target_is_refused_before_any_download(self):
+        target = self.root / "dfine-obj365/official/model.onnx"
+        target.mkdir(parents=True)
         (target / "keep.txt").write_bytes(b"an existing directory")
-        (self.incoming / "model.onnx").write_bytes(CONTENT)
+        calls = self.root.parent / "gh-calls"
+        (self.bin / "gh").write_text(f'#!/bin/sh\necho "$2" >>"{calls}"\n', encoding="utf-8")
 
-        ran = self.fetch()
-        self.assertEqual(ran.returncode, 4)
-        self.assertIn("is a directory", ran.stderr)
-        self.assertEqual(ran.stdout, "")
-        self.assertEqual(list(target.iterdir()), [target / "keep.txt"])
-        self.assertEqual((target / "keep.txt").read_bytes(), b"an existing directory")
-        self.assertEqual((self.incoming / "model.onnx").read_bytes(), CONTENT)
+        # The parts of a split model are here first, then a whole file.
+        for split in (True, False):
+            with self.subTest(split=split):
+                if not split:
+                    for part in self.incoming.glob("model.onnx.part-*"):
+                        part.unlink()
+                    (self.incoming / "model.onnx").write_bytes(CONTENT)
+                staged = {path.name: path.read_bytes() for path in self.incoming.iterdir()}
+                ran = self.fetch()
+                self.assertEqual(ran.returncode, 4)
+                self.assertIn(f"the model destination {target} is a directory", ran.stderr)
+                self.assertEqual(ran.stdout, "")
+                self.assertFalse(calls.exists())
+                self.assertEqual([path.name for path in target.iterdir()], ["keep.txt"])
+                self.assertEqual({path.name: path.read_bytes() for path in self.incoming.iterdir()}, staged)
 
     def use_failing_placement(self):
         # The completed rename fails before changing either file, as with
