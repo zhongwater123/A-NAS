@@ -639,10 +639,6 @@ func (s *Store) Get(ctx context.Context, u User, id string, markViewed bool) (Sh
 	}
 	return s.view(r, u), nil
 }
-func (s *Store) List(ctx context.Context, u User, direction string) ([]Share, error) {
-	page, err := s.listPage(ctx, u, direction, 0, 0)
-	return page.Items, err
-}
 
 // ListPage returns one page of visible shares. Account checks still run for
 // the complete history, but only the returned page copies files and recipients.
@@ -650,11 +646,6 @@ func (s *Store) ListPage(ctx context.Context, u User, direction string, offset i
 	if offset < 0 || limit < 1 || limit > MaxPage {
 		return SharePage{}, ErrInvalid
 	}
-	return s.listPage(ctx, u, direction, offset, limit)
-}
-
-// A zero limit means all records, for callers of List.
-func (s *Store) listPage(ctx context.Context, u User, direction string, offset int64, limit int) (SharePage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lookup, err := s.activeAccounts(ctx)
@@ -683,7 +674,7 @@ func (s *Store) listPage(ctx context.Context, u User, direction string, offset i
 	end := int64(len(records))
 	start := min(offset, end)
 	next := int64(0)
-	if limit > 0 && int64(limit) < end-start {
+	if int64(limit) < end-start {
 		end = start + int64(limit)
 		next = end
 	}
