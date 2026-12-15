@@ -16,6 +16,8 @@ const comment = (feedbackId: string, commentId: string) => ({ params: { path: { 
 
 export const listFeedback = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/feedback", { signal }))).items;
+export const countPendingFeedback = async (signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/feedback/summary", { signal }))).pending;
 
 export const createFeedback = (text: string, images: Blob[]) =>
   call(client.POST("/api/v1/feedback", rawBody(form(text, images))));

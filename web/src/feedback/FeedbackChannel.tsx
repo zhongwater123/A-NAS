@@ -1,12 +1,10 @@
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
 import { LoaderCircle, MessageSquareText } from "lucide-react";
 import {
-  type Dispatch,
   PointerEvent as ReactPointerEvent,
   RefObject,
   type SetStateAction,
   Suspense,
-  useCallback,
   useEffect,
   useId,
   useRef,
@@ -15,7 +13,7 @@ import {
 import { ErrorBoundary } from "react-error-boundary";
 
 import { CodeMissing, lazyCode } from "../ui/lazyCode";
-import { describeFeedbackError, FeedbackItem, listFeedback } from "./api";
+import { countPendingFeedback, describeFeedbackError, FeedbackItem, listFeedback } from "./api";
 import { FEEDBACK_UI } from "./capture";
 import { useFeedbackDraft } from "./draft";
 import { useFeedbackOpener } from "./entry";
@@ -31,7 +29,14 @@ const ui = { [FEEDBACK_UI]: "" };
 // The list refreshes often while someone looks at it, and slowly for the badge.
 const OPEN_REFRESH = 15_000;
 const CLOSED_REFRESH = 60_000;
-const feedbackKey = ["feedback-list"] as const;
+const pendingFilter = { queryKey: ["feedback", "pending"] as const, exact: true };
+const listOptions = queryOptions({
+  queryKey: ["feedback", "list"] as const,
+  queryFn: ({ signal }) => listFeedback(signal),
+  networkMode: "always",
+  staleTime: 0,
+});
+const listFilter = { queryKey: listOptions.queryKey, exact: true };
 
 // FeedbackChannel is 问题反馈: a button on the right edge of the desktop that
 // opens one shared checklist every account can add to, edit, tick off and
@@ -42,14 +47,72 @@ export function FeedbackChannel() {
   const [open, setOpen] = useState(false);
   // Once opened, the panel stays mounted and keeps its draft while closed.
   const [started, setStarted] = useState(false);
-  const { items, loadError, refresh, setItems } = useFeedbackList(open);
+  const explicitRead = useRef<Promise<FeedbackItem[]> | undefined>(undefined);
   const panelID = useId();
   const button = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
   // What opened the panel from elsewhere, focused again when it closes.
   const returnTo = useRef<HTMLElement>(undefined);
   const composer = useFeedbackDraft();
+  // Neither list nor count survives the account's desktop.
+  const [queries] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false, refetchOnReconnect: false } } }),
+  );
+  const { data: pending } = useQuery(
+    {
+      queryKey: pendingFilter.queryKey,
+      queryFn: ({ signal }) => countPendingFeedback(signal),
+      enabled: !open,
+      networkMode: "always",
+      refetchInterval: open ? false : CLOSED_REFRESH,
+      refetchIntervalInBackground: true,
+      refetchOnWindowFocus: false,
+    },
+    queries,
+  );
+  const { data: items, error: listError } = useQuery(
+    {
+      ...listOptions,
+      enabled: open,
+      refetchInterval: open ? OPEN_REFRESH : false,
+      refetchIntervalInBackground: true,
+      refetchOnWindowFocus: false,
+    },
+    queries,
+  );
+  useEffect(() => {
+    if (open) void queries.cancelQueries(pendingFilter);
+  }, [open, queries]);
 
+  // A receipt or conflict can arrive after the old desktop was removed.
+  const hasListObserver = () => Boolean(queries.getQueryCache().find(listFilter)?.getObserversCount());
+  const applyItems = (update: SetStateAction<FeedbackItem[] | undefined>, pendingMayChange?: boolean) => {
+    if (!hasListObserver()) return;
+    explicitRead.current = undefined;
+    void queries.cancelQueries(listFilter);
+    queries.setQueryData(listOptions.queryKey, update);
+    if (!pendingMayChange) return;
+    // Keep the last verified count until the server returns a new summary.
+    void queries.cancelQueries(pendingFilter).then(() => queries.invalidateQueries(pendingFilter));
+  };
+
+  const refresh = async () => {
+    if (!hasListObserver()) return undefined;
+    // A version check cannot use a read started before the conflict.
+    void queries.cancelQueries(listFilter);
+    const read = queries.query(listOptions);
+    explicitRead.current = read;
+    try {
+      const list = await read;
+      // Query can resolve previously cached data after a reverting cancellation.
+      // Do not tell an editor that a superseded read verified the current version.
+      return explicitRead.current === read && hasListObserver() ? list : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      if (explicitRead.current === read) explicitRead.current = undefined;
+    }
+  };
   useEffect(() => {
     if (wasOpen.current && !open) {
       const from = returnTo.current;
@@ -57,16 +120,16 @@ export function FeedbackChannel() {
       if (from && !from.closest("[hidden]")) from.focus({ preventScroll: true });
       if (!from || document.activeElement !== from) button.current?.focus({ preventScroll: true });
     }
-    // Opening or closing reads immediately, but shares a read still on its way.
-    if (wasOpen.current !== open) void refresh(false);
     wasOpen.current = open;
-  }, [open, refresh]);
+  }, [open]);
 
-  const openCount = (items ?? []).filter((item) => !item.resolved).length;
+  const openCount = pending ?? 0;
   const show = () => {
     setOpen(true);
     setStarted(true);
   };
+  // A list read still on its way may finish while the panel is closed, and
+  // opening it again shares that read.
   const close = () => setOpen(false);
   useFeedbackOpener((from, text) => {
     if (text !== undefined) composer.prefill(text);
@@ -101,8 +164,8 @@ export function FeedbackChannel() {
               open={open}
               items={items}
               composer={composer}
-              loadError={loadError}
-              onItems={setItems}
+              loadError={listError ? describeFeedbackError(listError) : ""}
+              onItems={applyItems}
               onRefresh={refresh}
               onClose={close}
             />
@@ -111,51 +174,6 @@ export function FeedbackChannel() {
       )}
     </>
   );
-}
-
-// The list lives with this desktop, not across sessions. The panel and its
-// button read the same data; neither polls or caches a second copy.
-function useFeedbackList(open: boolean) {
-  const [client] = useState(
-    () => new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false, refetchOnReconnect: false } } }),
-  );
-  const {
-    data: items,
-    error,
-    refetch,
-  } = useQuery(
-    {
-      queryKey: feedbackKey,
-      queryFn: ({ signal }) => listFeedback(signal),
-      networkMode: "always",
-      refetchInterval: open ? OPEN_REFRESH : CLOSED_REFRESH,
-      refetchIntervalInBackground: true,
-      refetchOnWindowFocus: false,
-    },
-    client,
-  );
-  const confirmedWrites = useRef(0);
-  const refresh = useCallback(
-    async (cancelRefetch = true) => {
-      const before = confirmedWrites.current;
-      const result = await refetch({ cancelRefetch });
-      // TanStack can return successful cached data when a confirmed write
-      // canceled this read. It is not a new snapshot for conflict checks.
-      return result.isSuccess && confirmedWrites.current === before ? result.data : undefined;
-    },
-    [refetch],
-  );
-  const setItems = useCallback<Dispatch<SetStateAction<FeedbackItem[] | undefined>>>(
-    (update) => {
-      // A GET already in flight might predate this confirmed write. Cancel
-      // it before applying the result to the shared list and count.
-      confirmedWrites.current += 1;
-      void client.cancelQueries({ queryKey: feedbackKey, exact: true });
-      client.setQueryData(feedbackKey, update);
-    },
-    [client],
-  );
-  return { items, loadError: error ? describeFeedbackError(error) : "", refresh, setItems };
 }
 
 // PanelMissing stands in for the panel when its code did not download. React

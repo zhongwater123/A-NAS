@@ -46,6 +46,7 @@ const VALIDATED = [
   "pauseUpload",
   "cancelTransfer",
   "listFeedback",
+  "getFeedbackSummary",
   "createFeedback",
   "editFeedback",
   "resolveFeedback",

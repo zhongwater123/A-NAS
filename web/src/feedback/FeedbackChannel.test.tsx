@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import { forgetPeople, rememberPerson } from "../people/people";
-import { feedbackComment, feedbackHandlers, feedbackItem } from "../test/handlers/feedback";
+import { feedbackComment, feedbackHandlers, feedbackItem, feedbackSummaryHandler } from "../test/handlers/feedback";
 import { apiError, formOf, http, server } from "../test/server";
 import type { FeedbackItem } from "./api";
 import { FeedbackChannel } from "./FeedbackChannel";
@@ -102,6 +102,7 @@ describe("问题反馈", () => {
       release = resolve;
     });
     server.use(
+      feedbackSummaryHandler(() => items),
       http.get("/api/v1/feedback", async ({ request, response }) => {
         const snapshot = items;
         if (++reads === 2) {
@@ -122,8 +123,10 @@ describe("问题反馈", () => {
     const user = userEvent.setup();
     render(<FeedbackChannel />);
     try {
-      await screen.findByRole("button", { name: "问题反馈，1 条待处理" });
       let panel = await openPanel(user);
+      await within(panel).findByText(heic.text, shown);
+      await user.click(within(panel).getByRole("button", { name: "关闭问题反馈" }));
+      panel = await openPanel(user);
       await waitFor(() => expect(oldSignal).toBeDefined());
       await user.click(within(panel).getByRole("button", { name: "关闭问题反馈" }));
       panel = await openPanel(user);
@@ -407,6 +410,7 @@ describe("问题反馈", () => {
     });
     const edits: Array<[string, string, number]> = [];
     server.use(
+      feedbackSummaryHandler(() => [published, upload]),
       http.get("/api/v1/feedback", async ({ response }) => {
         reads += 1;
         if (nextRead === "fail") {
@@ -538,6 +542,7 @@ describe("问题反馈", () => {
       });
       const writes: string[] = [];
       server.use(
+        feedbackSummaryHandler(() => [heic, upload]),
         http.get("/api/v1/feedback", async ({ request, response }) => {
           if (holdNextRead) {
             holdNextRead = false;
@@ -624,6 +629,7 @@ describe("问题反馈", () => {
     });
     const edits: Array<[string, number]> = [];
     server.use(
+      feedbackSummaryHandler(() => items),
       http.get("/api/v1/feedback", async ({ request, response }) => {
         const snapshot = items;
         if (holdNext) {
@@ -870,6 +876,7 @@ describe("问题反馈的评论", () => {
     const writes: FormData[] = [];
     let read: "normal" | "failed" | "stale" | "newer" = "normal";
     server.use(
+      feedbackSummaryHandler(() => [subtitles]),
       http.get("/api/v1/feedback", ({ response }) => {
         if (read === "failed") {
           reads.push(503);
@@ -935,6 +942,7 @@ describe("问题反馈的评论", () => {
     let read: "normal" | "failed" | "deleted" = "normal";
     const writes: string[] = [];
     server.use(
+      feedbackSummaryHandler(() => [subtitles]),
       http.get("/api/v1/feedback", ({ response }) => {
         if (read === "failed") return response(503).json(apiError("feedback_unavailable", "temporarily unavailable"));
         return response(200).json({ items: [{ ...subtitles, comments: read === "deleted" ? [] : [reply] }] });
