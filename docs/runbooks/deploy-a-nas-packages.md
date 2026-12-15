@@ -98,7 +98,7 @@ A-NAS 以签名软件源中的 Debian 软件包发布（[ADR 0034](../adr/0034-r
    - 显式写出 `a-nas-docker-policy`，使其保留为手动安装的宿主机保护。它不与产品一起降级；即使回滚到尚不依赖它的历史版本，`apt autoremove` 也不会删掉它。不要为回滚而卸载此包。
    - `a-nas-host` 带上 Caddy、Docker、WireGuard 与 nftables，Caddy 与 Docker 不低于这一版固定的版本，低了 apt 就升级它们；Docker 升级时它与全部容器重启。Caddy 装上即提供局域网入口（[启用局域网 Web 访问](enable-lan-web-access.md)）；Docker 在地址池写好之前不启动，应用中心按[容器代理手册](install-container-agent.md)打开。`a-nas-check` 的 `INFO` 行列出这几项的状态。
    - `--force-confold` 保留 A-NAS 与管理员改过的配置文件，例如 `/etc/caddy/Caddyfile`；没有它时，上游包改了自带的配置文件，apt 会停下来询问。
-   - 预期：`preinst` 输出数据库副本的位置（升级时），`postinst` 最后运行 `a-nas-check`，全部 `PASS`。
+   - 预期：`preinst` 输出数据库副本的位置（升级时），`postinst` 最后运行 `a-nas-check`，全部 `PASS`。如果读不到 `a-nas` 软件包的单元清单，或清单没有产品单元，不把“没有旧单元覆盖”算作通过；先核对包管理器的文件记录。
    - 完成标准：`a-nas-check` 退出码为 0。
 7. NAS（root）：本机设置改了之后（`site.conf`、`internet.env`），不用重装，运行：
    ```bash
@@ -221,7 +221,7 @@ git diff deploy/upstream/packages.json
   systemctl start anas-workspace
   a-nas-check
   ```
-  副本是升级那一刻的数据库，之后的改动会丢失。两处各保留最近两份；副本不含 `-shm`，它由 SQLite 从日志重建。
+  副本是升级那一刻的数据库，之后的改动会丢失。两处各保留最近两份，两边都有新副本时，数据卷还会保留系统盘这两份的同名副本，以免断电留下的单边副本挤掉完整的一对；副本不含 `-shm`，它由 SQLite 从日志重建。停止写入服务失败且无法确认它们都已停止时不开始复制。数据库与日志均复制完成后才以时间命名，复制失败（例如系统盘写满）时升级停在解包之前，不留下残缺的副本，也不淘汰旧副本；腾出空间后重新运行同一条 apt 命令，不要加 `--reinstall`（apt 会对已解包、还没配置的 `a-nas-host` 报内部错误）。若中途断电，不要使用隐藏的 `.incoming.*` 目录，下一次升级会删掉它；恢复时确认所需数据库所在位置都有这次升级的同名副本。
 - 第一次换成软件包后要回到安装器：
   ```bash
   apt-get remove a-nas

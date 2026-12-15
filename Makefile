@@ -320,7 +320,7 @@ ops-check:
 	grep -Fqx 'ExecStart=/usr/lib/a-nas/assistant/runtime/venv/bin/python -I /usr/lib/a-nas/assistant/montage-planner.py' deploy/systemd/system/anas-montage-planner.service
 	grep -Fqx 'ConditionPathExists=/etc/credstore.encrypted/a-nas-assistant-deepseek' deploy/systemd/system/anas-montage-planner.service
 	test "$$(grep -c '^      systemctl stop anas-montage-assistant.socket || true$$' deploy/debian/a-nas/DEBIAN/prerm)" = 2
-	grep -Fqx '  systemctl stop anas-montage-assistant.socket 2>/dev/null || true' deploy/debian/a-nas/DEBIAN/preinst
+	grep -Fqx '  stop_writers anas-montage-assistant.socket' deploy/debian/a-nas/DEBIAN/preinst
 	@# Planning grants are in the Host Agent's own state, never under a service's directory.
 	grep -Fq '"/var/lib/a-nas-host/assistant/plans"' ai/assistant/montage-planner.py
 	! grep -rq 'a-nas/assistant-plans' ai/assistant cmd internal deploy scripts

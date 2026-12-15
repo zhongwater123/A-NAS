@@ -15,7 +15,8 @@ baseline=/var/lib/a-nas-health/baseline
 
 # failed FILE: writes the names of the checks that fail now to FILE, which
 # exists and is empty. An a-nas-check that cannot run or name its failures, as
-# when no product is merged, is a failure of its own.
+# when no product is merged, is a failure of its own. Fails when the list is cut
+# short (a-nas-check exits 3): it can neither judge a version nor be a baseline.
 failed() {
   local status
   if [[ ! -x /usr/sbin/a-nas-check ]]; then
@@ -24,6 +25,7 @@ failed() {
   fi
   /usr/sbin/a-nas-check --failed "$1"
   status=$?
+  ((status != 3)) || return 1
   if ((status > 1)) || { ((status == 1)) && [[ ! -s "$1" ]]; }; then echo a-nas-check >>"$1"; fi
 }
 
