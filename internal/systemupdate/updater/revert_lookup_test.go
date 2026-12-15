@@ -125,19 +125,22 @@ func TestPreviousLookupFailureKeepsRollbackWarningAndManualRetry(t *testing.T) {
 				failed.From != "" || failed.RevertBefore != nil || !host.ran("apt-cache madison a-nas") || host.ran("apt-get install") {
 				t.Errorf("failed lookup must preserve the prior release and warning without starting a revert: state %+v, commands %v", failed, host.calls)
 			}
+			if len(failed.Records) != len(warning.Records)+1 || failed.Records[0].Kind != RecordCheckFailed ||
+				failed.Records[0].By != "owner" || failed.Records[0].Problem == nil ||
+				failed.Records[0].Problem.Code != "candidate" || !strings.Contains(failed.Records[0].Problem.Detail, previousListError) ||
+				!reflect.DeepEqual(failed.Records[1:], warning.Records) {
+				t.Errorf("failed lookup must add one failure with the administrator and cause: %+v", failed.Records)
+			}
 			if request == RequestRevert {
 				if !errors.Is(err, lookupErr) || !strings.Contains(err.Error(), previousListError) {
 					t.Errorf("manual refusal must report the original read error: %v", err)
 				}
-				if !reflect.DeepEqual(failed, warning) || !slices.Equal(host.calls, []string{"apt-cache madison a-nas"}) {
-					t.Errorf("manual preflight must do only the read and not record an installation outcome: %v", host.calls)
+				if !slices.Equal(host.calls, []string{"apt-cache madison a-nas"}) {
+					t.Errorf("manual preflight must do only the read: %v", host.calls)
 				}
 			} else {
-				if err != nil || len(failed.Records) != len(warning.Records)+1 || failed.Records[0].Kind != RecordCheckFailed ||
-					failed.Records[0].By != "owner" || failed.Records[0].Problem == nil ||
-					failed.Records[0].Problem.Code != "candidate" || !strings.Contains(failed.Records[0].Problem.Detail, previousListError) ||
-					!reflect.DeepEqual(failed.Records[1:], warning.Records) {
-					t.Errorf("failed source check must add one failure with the administrator and cause: %+v, err=%v", failed.Records, err)
+				if err != nil {
+					t.Errorf("a failed source check is recorded, not returned: %v", err)
 				}
 				*now = now.Add(checkInterval)
 				if again := run(t, service, RequestTick); !reflect.DeepEqual(again.Records, failed.Records) {
@@ -184,18 +187,97 @@ func TestAcceptedRevertCanResumeWhenThePackageLookupWouldFail(t *testing.T) {
 	}
 }
 
-func TestManualRevertRequiresLivePreviousVersionEvidence(t *testing.T) {
-	host := newFakeHost()
-	service, _ := newService(t, host)
-	run(t, service, RequestCheck)
-	before := run(t, service, RequestInstall)
-	host.versions = []string{"2"}
-	host.calls = nil
+// The source can fail to answer, or answer that it no longer has the version.
+// Either way the administrator asked for a revert that does not start, and
+// the page must say so.
+func TestManualRevertWithoutThePreviousVersionIsAFailedCheck(t *testing.T) {
+	for _, lookup := range []struct {
+		name, detail, previous string
+		breaks                 func(*Service, *fakeHost)
+	}{
+		{name: "unreadable lists", detail: previousListError, previous: "1", breaks: func(service *Service, host *fakeHost) {
+			service.Commands = &previousLookupHost{fakeHost: host, lookupErr: errors.New("exit status 100")}
+		}},
+		{name: "version gone", detail: "a-nas 1 is no longer in the package source", breaks: func(_ *Service, host *fakeHost) {
+			host.versions = slices.DeleteFunc(host.versions, func(version string) bool { return version == "1" })
+		}},
+	} {
+		for _, shown := range []struct {
+			name, uris string
+			newer      bool
+			phase      Phase
+		}{
+			{name: "up to date", phase: PhaseCheckFailed},
+			// Reading back says nothing about the version on offer.
+			{name: "ready", newer: true, phase: PhaseReady},
+			{name: "available", newer: true, phase: PhaseAvailable,
+				uris: "'https://example.invalid/a-nas_3_amd64.deb' a-nas_3_amd64.deb 100 SHA256:00\n"},
+		} {
+			t.Run(lookup.name+"/"+shown.name, func(t *testing.T) {
+				host := newFakeHost()
+				service, _ := newService(t, host)
+				run(t, service, RequestCheck)
+				before := run(t, service, RequestInstall)
+				if shown.newer {
+					host.versions, host.uris = append(host.versions, "3"), shown.uris
+					if before = run(t, service, RequestCheck); before.Phase != shown.phase || before.Candidate != "3" {
+						t.Fatalf("setup did not offer the newer version: %+v", before)
+					}
+				}
+				lookup.breaks(service, host)
+				host.calls = nil
 
-	missing := run(t, service, RequestRevert)
-	if missing.Previous != "" || missing.Current != "2" || missing.Phase != before.Phase ||
-		!reflect.DeepEqual(missing.Records, before.Records) ||
-		!host.ran("apt-cache madison a-nas") || host.ran("apt-get install") {
-		t.Errorf("a successful lookup confirming absence must forget the prior release without starting a revert: state %+v, commands %v", missing, host.calls)
+				_ = service.Run(t.Context(), Request{Kind: RequestRevert, By: "owner"})
+				failed := load(t, service)
+				if len(failed.Records) != len(before.Records)+1 || !reflect.DeepEqual(failed.Records[1:], before.Records) {
+					t.Fatalf("the refused revert must add one record: %+v", failed.Records)
+				}
+				record := failed.Records[0]
+				if record.Kind != RecordCheckFailed || record.By != "owner" || record.Problem == nil ||
+					record.Problem.Code != ProblemCandidate || !strings.Contains(record.Problem.Detail, lookup.detail) {
+					t.Errorf("record %+v, problem %+v; want a failed check by owner with the cause", record, record.Problem)
+				}
+				if failed.Phase != shown.phase || failed.Candidate != before.Candidate || failed.DownloadBytes != before.DownloadBytes {
+					t.Errorf("phase %q, candidate %q; want %q, %q", failed.Phase, failed.Candidate, shown.phase, before.Candidate)
+				}
+				wantProblem := record.Problem
+				if shown.newer {
+					wantProblem = nil
+				}
+				if !reflect.DeepEqual(failed.Problem, wantProblem) {
+					t.Errorf("problem on the page %+v, want %+v", failed.Problem, wantProblem)
+				}
+				if failed.Current != "2" || failed.Previous != lookup.previous || failed.Reverting || failed.Target != "" ||
+					!slices.Equal(host.calls, []string{"apt-cache madison a-nas"}) {
+					t.Errorf("no revert may start: state %+v, commands %v", failed, host.calls)
+				}
+
+				_ = service.Run(t.Context(), Request{Kind: RequestRevert, By: "owner"})
+				if again := load(t, service); !reflect.DeepEqual(again.Records, failed.Records) {
+					t.Errorf("the same refusal again repeated the record: %+v", again.Records)
+				}
+			})
+		}
+	}
+}
+
+// The hourly check may have recorded the unreadable lists already; the
+// administrator's refused revert is still a line of its own.
+func TestManualRevertIsRecordedAfterAnAutomaticCheckFailedTheSameWay(t *testing.T) {
+	host := newFakeHost()
+	service, now := newService(t, host)
+	run(t, service, RequestCheck)
+	run(t, service, RequestInstall)
+	service.Commands = &previousLookupHost{fakeHost: host, lookupErr: errors.New("exit status 100")}
+	*now = now.Add(checkInterval)
+	before := run(t, service, RequestTick)
+	if before.Phase != PhaseCheckFailed || before.Records[0].By != ByAutomatic {
+		t.Fatalf("setup did not leave an automatic check failure: %+v", before)
+	}
+
+	_ = service.Run(t.Context(), Request{Kind: RequestRevert, By: "owner"})
+	failed := load(t, service)
+	if len(failed.Records) != len(before.Records)+1 || failed.Records[0].Kind != RecordCheckFailed || failed.Records[0].By != "owner" {
+		t.Errorf("the refused revert must be recorded for the administrator: %+v", failed.Records)
 	}
 }

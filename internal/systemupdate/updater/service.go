@@ -821,6 +821,18 @@ func (s *Service) goBack(ctx context.Context, state *State, cause *Problem) erro
 	return nil
 }
 
+// revertRefused records a revert that did not start, as the version to go
+// back to was not found, as a failed check. A version on offer still stands:
+// the failure is then only in the records.
+func (s *Service) revertRefused(state *State, by, detail string) {
+	problem := &Problem{Code: ProblemCandidate, Detail: detail}
+	if state.Phase == PhaseAvailable || state.Phase == PhaseReady {
+		s.recordCheckFailed(state, by, problem)
+		return
+	}
+	s.checkFailed(state, by, problem)
+}
+
 // revert goes back to the version before the last install that passed, as
 // the administrator asked; the version left is not offered again.
 func (s *Service) revert(ctx context.Context, state *State, by string) error {
@@ -829,10 +841,12 @@ func (s *Service) revert(ctx context.Context, state *State, by string) error {
 	}
 	available, err := s.packageAvailable(ctx, "a-nas", state.Previous)
 	if err != nil {
-		// No revert started; report the failure without writing an install outcome.
-		return fmt.Errorf("cannot start the revert: %w", err)
+		err = fmt.Errorf("cannot start the revert: %w", err)
+		s.revertRefused(state, by, err.Error())
+		return err
 	}
 	if !available {
+		s.revertRefused(state, by, "cannot start the revert: a-nas "+state.Previous+" is no longer in the package source")
 		state.Previous = ""
 		return nil
 	}

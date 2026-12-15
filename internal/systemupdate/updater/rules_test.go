@@ -755,12 +755,26 @@ func TestImageInstallCutOffWithNoProductMergedGoesBack(t *testing.T) {
 	}
 }
 
+// revertRefused fails unless the page shows that the owner's revert did not
+// start, once: as the failed check on top and in the records.
+func revertRefused(t *testing.T, state State, detail string) {
+	t.Helper()
+	want := Problem{Code: ProblemCandidate, Detail: "cannot start the revert: " + detail}
+	if state.Phase != PhaseCheckFailed || state.Problem == nil || *state.Problem != want {
+		t.Fatalf("phase %s, problem %+v; want check-failed with %+v", state.Phase, state.Problem, want)
+	}
+	if len(state.Records) != 2 || state.Records[1].Kind != RecordUpdated || state.Records[0].Kind != RecordCheckFailed ||
+		state.Records[0].By != "owner" || state.Records[0].Problem == nil || *state.Records[0].Problem != want {
+		t.Fatalf("records = %+v, want one failed check by owner after the install", state.Records)
+	}
+}
+
 // "Back to the version before" switches nothing and runs no command once
 // what it goes back to is gone: the product's file, or the other base, which
 // the write of a newer base replaces (docs/specs/system-update.md, 保留).
-// All it changes is that the state no longer names a version before, so the
-// page stops offering to go back.
-func TestImageRevertWithoutTheProductBeforeOnlyStopsOfferingIt(t *testing.T) {
+// The state no longer names a version before, so the page stops offering to
+// go back, and the administrator who asked sees a failed check.
+func TestImageRevertWithoutTheProductBeforeIsAFailedCheck(t *testing.T) {
 	s, host := newImageService(t)
 	host.versions["1002"] = "1.0.2"
 	publish(t, s.Staging, "1002", "1.0.2", "1001", nil)
@@ -773,16 +787,16 @@ func TestImageRevertWithoutTheProductBeforeOnlyStopsOfferingIt(t *testing.T) {
 	}
 	host.calls = nil
 	state := runImage(t, s, RequestRevert, "owner")
-	if state.Phase != PhaseUpToDate || state.Current != "1.0.2" || state.Previous != "" || len(state.Rejected) != 0 ||
-		state.Records[0].Kind != RecordUpdated {
+	if state.Current != "1.0.2" || state.Previous != "" || len(state.Rejected) != 0 {
 		t.Fatalf("state = %+v, want still on 1.0.2 with no version to go back to", state)
 	}
+	revertRefused(t, state, "1.0.1 is no longer on this device")
 	if got := linked(t, filepath.Join(s.Extensions, "a-nas-product.raw")); got != productFile("1002") || len(host.calls) != 0 {
 		t.Fatalf("the product link points at %s; calls = %v", got, host.calls)
 	}
 }
 
-func TestImageRevertWithoutTheBaseBeforeOnlyStopsOfferingIt(t *testing.T) {
+func TestImageRevertWithoutTheBaseBeforeIsAFailedCheck(t *testing.T) {
 	s, host := newImageService(t)
 	installBase(t, s, host, "owner")
 	runImage(t, s, RequestRestart, "owner")
@@ -796,9 +810,10 @@ func TestImageRevertWithoutTheBaseBeforeOnlyStopsOfferingIt(t *testing.T) {
 	}
 	host.calls = nil
 	state := runImage(t, s, RequestRevert, "owner")
-	if state.Phase != PhaseUpToDate || state.Current != "1.0.3" || state.Previous != "" || state.Reverting {
+	if state.Current != "1.0.3" || state.Previous != "" || state.Reverting {
 		t.Fatalf("state = %+v, want still on 1.0.3 with no version to go back to", state)
 	}
+	revertRefused(t, state, "1.0.1 is no longer on this device")
 	// The base that runs keeps its tries: it is the only one left to start.
 	if _, err := os.Stat(filepath.Join(uki, "a-nas_1003+3-0.efi")); err != nil || len(host.calls) != 0 {
 		t.Fatalf("the running base was marked as failed (%v); calls = %v", err, host.calls)
@@ -1002,9 +1017,9 @@ func TestDiskSpaceStopsAnInstall(t *testing.T) {
 }
 
 // The page offers to go back from the last check's answer; the source may
-// have dropped that version since. Then apt installs nothing, and the state
-// no longer names a version before.
-func TestRevertToAVersionTheSourceDroppedOnlyStopsOfferingIt(t *testing.T) {
+// have dropped that version since. Then apt installs nothing, the state no
+// longer names a version before, and the page shows a failed check.
+func TestRevertToAVersionTheSourceDroppedIsAFailedCheck(t *testing.T) {
 	host := newFakeHost()
 	service, _ := newService(t, host)
 	run(t, service, RequestCheck)
@@ -1014,10 +1029,10 @@ func TestRevertToAVersionTheSourceDroppedOnlyStopsOfferingIt(t *testing.T) {
 	host.versions = []string{"2"}
 	host.calls = nil
 	state := run(t, service, RequestRevert)
-	if state.Phase != PhaseUpToDate || state.Current != "2" || state.Previous != "" || len(state.Rejected) != 0 ||
-		state.Records[0].Kind != RecordUpdated {
+	if state.Current != "2" || state.Previous != "" || len(state.Rejected) != 0 {
 		t.Fatalf("state = %+v, want still on 2 with no version to go back to", state)
 	}
+	revertRefused(t, state, "a-nas 1 is no longer in the package source")
 	if host.installed["a-nas"] != "2" || host.ran("apt-get install") {
 		t.Fatalf("a-nas is %s; calls = %v", host.installed["a-nas"], host.calls)
 	}
