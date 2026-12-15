@@ -11,7 +11,7 @@ import { formatBytes } from "../lib/bytes";
 import { rowGestures } from "../ui/rowGestures";
 import { FileArtwork } from "./FileIcon";
 import styles from "./files.module.css";
-import { FileBrowserItem, FileView, formatFileDate } from "./model";
+import { createFileDateFormatter, FileBrowserItem, FileView } from "./model";
 import { DragProps } from "./useDragReorder";
 import { FileOrder, FileSort, isPinned } from "./useFileOrder";
 
@@ -76,6 +76,7 @@ export function FileList({
 }) {
   const [selectionRect, setSelectionRect] = useState<SelectionRect>();
   const { sortBy, direction } = order;
+  const dateForRow = createFileDateFormatter();
   const beginBoxSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
     const onControl = target.closest("button, a, input, select");
@@ -193,7 +194,7 @@ export function FileList({
                   {item.modifiedAt ? (
                     <>
                       <Clock3 />
-                      {formatFileDate(item.modifiedAt)}
+                      {dateForRow(item.modifiedAt)}
                     </>
                   ) : (
                     "—"

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { compareNames } from "../lib/fileNames";
 
@@ -23,9 +23,18 @@ export function fileOrderKey(userID: string, spaceID: string, parentID: string) 
   return `a-nas.file-order.v1:${JSON.stringify([userID, spaceID, parentID])}`;
 }
 
-function readOrder(key: string): FileOrder {
+function readStoredOrder(key: string): string | null {
   try {
-    const value = JSON.parse(localStorage.getItem(key) ?? "null");
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function parseOrder(raw: string | null): FileOrder {
+  if (raw === null) return defaults;
+  try {
+    const value = JSON.parse(raw);
     if (
       !value ||
       !["name", "modifiedAt", "type", "sizeBytes", "manual"].includes(value.sortBy) ||
@@ -50,7 +59,11 @@ export function useFileOrder(userID: string, spaceID: string, parentID: string) 
   const key = fileOrderKey(userID, spaceID, parentID);
   const [cache, setCache] = useState<Record<string, FileOrder>>({});
   const [storageError, setStorageError] = useState("");
-  const order = cache[key] ?? readOrder(key);
+  const saved = cache[key];
+  // Keep reading the current stored preference on render, but don't rebuild
+  // a validated order object for the very same stored value.
+  const stored = saved ? null : readStoredOrder(key);
+  const order = useMemo(() => saved ?? parseOrder(stored), [saved, stored]);
   const save = (next: FileOrder) => {
     setCache((current) => ({ ...current, [key]: next }));
     try {
@@ -68,12 +81,34 @@ export function isPinned(item: OrderableFile, order: FileOrder) {
 }
 
 export function sortFiles<T extends OrderableFile>(items: T[], order: FileOrder): T[] {
-  const ranks = new Map(order.manual.map((id, index) => [id, index]));
+  if (items.length < 2) return [...items];
+  const ranks = order.sortBy === "manual" ? new Map(order.manual.map((id, index) => [id, index])) : undefined;
+  // Only directories use pins. Avoid indexing stale pins for file-heavy
+  // listings; stop counting once there are enough directories to index.
+  const linearPinLimit = 16;
+  const linearDirectoryLimit = 64;
+  let directories = 0;
+  const indexPins =
+    order.pinned.length > linearPinLimit &&
+    items.length > linearDirectoryLimit &&
+    items.some((item) => item.kind === "directory" && ++directories > linearDirectoryLimit);
+  const pins = indexPins ? new Set<string>() : undefined;
+  if (pins) {
+    // Persisted pins can outlive thousands of deleted or moved directories.
+    // Index only the IDs in this sort, and stop if they are all matched.
+    const remaining = new Set<string>();
+    for (const item of items) if (item.kind === "directory") remaining.add(item.id);
+    for (const id of order.pinned) {
+      if (remaining.delete(id)) pins.add(id);
+      if (remaining.size === 0) break;
+    }
+  }
+  const pinned = (item: T) => item.kind === "directory" && (pins ? pins.has(item.id) : order.pinned.includes(item.id));
   const nameCompare = (a: T, b: T) => compareNames(a.name, b.name) || a.id.localeCompare(b.id);
   return [...items].sort((a, b) => {
-    const pin = Number(isPinned(b, order)) - Number(isPinned(a, order));
+    const pin = order.pinned.length ? Number(pinned(b)) - Number(pinned(a)) : 0;
     if (pin) return pin;
-    if (order.sortBy === "manual") {
+    if (ranks) {
       return (
         (ranks.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (ranks.get(b.id) ?? Number.MAX_SAFE_INTEGER) || nameCompare(a, b)
       );
