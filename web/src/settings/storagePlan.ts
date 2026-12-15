@@ -28,7 +28,9 @@ const followEvery = 1500;
 export class StoragePlanStore {
   private view: StoragePlanView = { phrase: "", error: "", awaitingReceipt: false, checkingReceipt: false };
   private listeners = new Set<() => void>();
-  private timer?: ReturnType<typeof setInterval>;
+  // following is the run of the plan being followed. Its reads end with it: a
+  // slow one must not answer for the next run of the same plan.
+  private following?: { timer: ReturnType<typeof setInterval>; reads: AbortController };
   private check?: AbortController;
   private ended = false;
 
@@ -46,28 +48,31 @@ export class StoragePlanStore {
   end() {
     this.ended = true;
     this.check?.abort();
-    clearInterval(this.timer);
+    this.unfollow();
+  }
+
+  private unfollow() {
+    clearInterval(this.following?.timer);
+    this.following?.reads.abort();
+    this.following = undefined;
   }
 
   private set(change: Partial<StoragePlanView>) {
     this.view = { ...this.view, ...change };
-    if (this.view.plan?.state !== "running" || this.ended) {
-      clearInterval(this.timer);
-      this.timer = undefined;
-    } else {
-      this.timer ??= setInterval(() => void this.follow(), followEvery);
+    const { plan } = this.view;
+    if (plan?.state !== "running" || this.ended) this.unfollow();
+    else if (!this.following) {
+      const reads = new AbortController();
+      this.following = { timer: setInterval(() => void this.follow(plan, reads.signal), followEvery), reads };
     }
     for (const listener of this.listeners) listener();
   }
 
   // follow reads a running plan until the device finishes it.
-  private async follow() {
-    const { plan } = this.view;
-    if (!plan) return;
+  private async follow(plan: StoragePlan, signal: AbortSignal) {
     // The device runs the plan regardless; the next check may reach it.
-    const next = await about(plan, getStoragePlan(plan.id)).catch(() => undefined);
-    const shown = this.view.plan;
-    if (next && shown?.id === plan.id && shown.state === "running") this.set({ plan: next });
+    const next = await about(plan, getStoragePlan(plan.id, signal)).catch(() => undefined);
+    if (next && !signal.aborted) this.set({ plan: next });
   }
 
   setPhrase = (phrase: string) => this.set({ phrase });

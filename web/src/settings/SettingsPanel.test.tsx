@@ -2030,6 +2030,49 @@ describe("storage execution receipts", () => {
     },
   );
 
+  it("keeps a slow read of one run from answering for the next", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let release = () => {};
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      setSession(owner);
+      const running = { ...plan, state: "running" as const, step: "mount" as const };
+      const stopped = { ...plan, state: "needs_attention" as const, step: "mount" as const, failure: "first run" };
+      serve({ plan });
+      let reads = 0;
+      let delivered = 0;
+      server.use(
+        http.post("/api/v1/storage/plans/{planId}/execute", ({ response }) => response(202).json(running)),
+        http.get("/api/v1/operations/{operationId}", async ({ response }) => {
+          reads++;
+          if (reads === 1) await hold;
+          delivered++;
+          return response(200).json(reads > 2 ? running : stopped);
+        }),
+      );
+      const { result } = renderHook(() => useStoragePlan(useStoragePlanSlot()));
+      act(() => result.current.resume(running));
+      await act(() => vi.advanceTimersByTimeAsync(1500));
+      await waitFor(() => expect(reads).toBe(1));
+      await act(() => vi.advanceTimersByTimeAsync(1500));
+      await waitFor(() => expect(result.current.plan?.state).toBe("needs_attention"));
+      await act(async () => result.current.execute());
+      expect(result.current.plan?.state).toBe("running");
+
+      await act(async () => release());
+      await waitFor(() => expect(delivered).toBe(2));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(result.current.plan?.state).toBe("running");
+      await act(() => vi.advanceTimersByTimeAsync(1500));
+      await waitFor(() => expect(reads).toBe(3));
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
   it("stops following a running plan once the desktop closes", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
