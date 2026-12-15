@@ -142,7 +142,8 @@ class PhotoCancellationTest(unittest.TestCase):
                                "recognizer load": 1, "blob": 1}),
             ("pet", "crop", {"decode": 1, "crop": 1}),
             ("object", "object load", {"pixels": 1, "object load": 1}),
-            ("face", "face load", {"decode": 1, "face load": 1}),
+            # Setting the size computes nothing, so it is not checked on its own.
+            ("face", "face load", {"decode": 1, "face load": 1, "face size": 1}),
             ("face", "face size", {"decode": 1, "face load": 1, "face size": 1}),
             ("face", "recognizer load", {"decode": 1, "face load": 1, "face size": 1, "face detect": 1, "crop": 3,
                                           "recognizer load": 1}),

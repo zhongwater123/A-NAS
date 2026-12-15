@@ -278,6 +278,31 @@ def _check_cancelled(run):
         raise Cancelled()
 
 
+def _run_session(load, inputs, run, outputs=None):
+    """Runs the ONNX Runtime session load returns on what inputs makes of it, unless run is told to stop first.
+
+    The session leaves this frame before an exception does, and Cancelled is
+    raised outside the handler: whoever keeps the exception would otherwise
+    keep the session, its memory and its threads, after release()
+    (docs/investigations/2026-10-13-ai-worker-kept-cancelled-detector-sessions.md).
+    """
+    _check_cancelled(run)
+    session = None
+    try:
+        session = load()
+        _check_cancelled(run)
+        feeds = inputs(session)
+        _check_cancelled(run)
+        return session.run(outputs, feeds, run)
+    except Exception:  # pylint: disable=broad-except
+        # A terminated run fails with ONNX Runtime's generic error.
+        if not run.terminate:
+            raise
+    finally:
+        del session
+    raise Cancelled()
+
+
 class OnnxDetector:
     """D-FINE (Objects365) exported with its post-processing, through ONNX Runtime.
 
@@ -311,31 +336,13 @@ class OnnxDetector:
         return onnxruntime.RunOptions()
 
     def detect(self, data, run):
-        _check_cancelled(run)
         import numpy
 
+        _check_cancelled(run)
         pixels = detector_pixels(data)
         size = numpy.array([[DETECTOR_INPUT, DETECTOR_INPUT]], dtype=numpy.int64)
-        _check_cancelled(run)
-        session = None
-        try:
-            session = self._load()
-            _check_cancelled(run)
-            labels, boxes, scores = session.run(["labels", "boxes", "scores"],
-                                                {"images": pixels, "orig_target_sizes": size}, run)
-        except Exception:  # pylint: disable=broad-except
-            # A terminated run fails with ONNX Runtime's generic error.
-            if not run.terminate:
-                raise
-            labels = None
-        finally:
-            # A caller holding an exception traceback must not pin a session
-            # after release() drops the provider's own reference.
-            del session
-        # Raised outside the handler, so no traceback keeps this frame, or the
-        # session it ran, alive after a release.
-        if labels is None:
-            raise Cancelled()
+        labels, boxes, scores = _run_session(
+            self._load, lambda _: {"images": pixels, "orig_target_sizes": size}, run, ["labels", "boxes", "scores"])
         return kept_boxes(labels[0].tolist(), (boxes[0] / DETECTOR_INPUT).tolist(), scores[0].tolist())
 
     def release(self):
@@ -516,10 +523,10 @@ class FaceProvider:
         return RunHandle()
 
     def detect(self, data, run):
-        _check_cancelled(run)
         import cv2
         import numpy
 
+        _check_cancelled(run)
         image = cv2.imdecode(numpy.frombuffer(data, numpy.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise InvalidInput("not an image")
@@ -527,11 +534,11 @@ class FaceProvider:
         _check_cancelled(run)
         detector = self._load_detector()
         try:
-            _check_cancelled(run)
             detector.setInputSize((width, height))
             _check_cancelled(run)
             _, found = detector.detect(image)
         finally:
+            # No exception keeps the model after release(), as in _run_session.
             del detector
         _check_cancelled(run)
         rows = [] if found is None else [row for row in found.tolist() if row[14] >= FACE_MIN_SCORE]
@@ -559,8 +566,8 @@ class FaceProvider:
         import cv2
         import numpy
 
-        _check_cancelled(run)
         if self.kind == "sface":
+            _check_cancelled(run)
             recognizer = self._load_embedder()
             vectors = []
             for crop in crops:
@@ -568,23 +575,9 @@ class FaceProvider:
                 vectors.append(recognizer.feature(crop).reshape(-1))
             vectors = numpy.stack(vectors)
         else:
-            session = self._load_embedder()
-            try:
-                _check_cancelled(run)
-                blob = cv2.dnn.blobFromImages(crops, 1 / 127.5, (ALIGNED_FACE, ALIGNED_FACE), (127.5, 127.5, 127.5),
-                                              swapRB=True)
-                _check_cancelled(run)
-                try:
-                    vectors = session.run(None, {session.get_inputs()[0].name: blob}, run)[0]
-                except Exception:  # pylint: disable=broad-except
-                    # A terminated run fails with ONNX Runtime's generic error.
-                    if not run.terminate:
-                        raise
-                    vectors = None
-            finally:
-                del session
-            if vectors is None:
-                raise Cancelled()
+            vectors = _run_session(self._load_embedder, lambda session: {
+                session.get_inputs()[0].name: cv2.dnn.blobFromImages(
+                    crops, 1 / 127.5, (ALIGNED_FACE, ALIGNED_FACE), (127.5, 127.5, 127.5), swapRB=True)}, run)[0]
         return vectors / numpy.linalg.norm(vectors, axis=1, keepdims=True)
 
     def release(self):
@@ -717,10 +710,10 @@ class AnimalProvider:
         return onnxruntime.RunOptions()
 
     def embed(self, data, boxes, run):
-        _check_cancelled(run)
         import cv2
         import numpy
 
+        _check_cancelled(run)
         image = cv2.imdecode(numpy.frombuffer(data, numpy.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise InvalidInput("not an image")
@@ -733,20 +726,7 @@ class AnimalProvider:
             crop = cv2.resize(animal_crop(image, box), (ANIMAL_INPUT, ANIMAL_INPUT), interpolation=cv2.INTER_AREA)
             crops.append(((crop[:, :, ::-1].astype(numpy.float32) / 255 - mean) / std).transpose(2, 0, 1))
         batch = numpy.stack(crops)
-        _check_cancelled(run)
-        session = self._load()
-        try:
-            _check_cancelled(run)
-            found = session.run(None, {session.get_inputs()[0].name: batch}, run)[0]
-        except Exception:  # pylint: disable=broad-except
-            # A terminated run fails with ONNX Runtime's generic error.
-            if not run.terminate:
-                raise
-            found = None
-        finally:
-            del session
-        if found is None:
-            raise Cancelled()
+        found = _run_session(self._load, lambda session: {session.get_inputs()[0].name: batch}, run)[0]
         # last_hidden_state: the CLS token after the final norm.
         vectors = found[:, 0] if found.ndim == 3 else found
         return [encode_unit(vector / numpy.linalg.norm(vector)) for vector in vectors]
@@ -1453,8 +1433,7 @@ class AestheticScorer:
         if not data:
             raise InvalidInput("empty image")
         try:
-            if run.terminate:
-                raise Cancelled()
+            _check_cancelled(run)
             if self._process is None:
                 self._connection, child = multiprocessing.Pipe()
                 with child:
