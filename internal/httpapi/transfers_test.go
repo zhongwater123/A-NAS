@@ -17,12 +17,15 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/files"
 	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
 	"github.com/zhongwater123/A-NAS/internal/httpapi"
+	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 	"github.com/zhongwater123/A-NAS/internal/transfers"
 	"github.com/zhongwater123/A-NAS/internal/transfersapi"
 )
 
 type transferFixture struct {
 	handler http.Handler
+	service *transfers.Service
+	path    string
 	files   *files.Service
 	shared  accounts.Space
 	owner   signedIn
@@ -51,7 +54,8 @@ func newTransferFixture(t *testing.T) *transferFixture {
 	}
 	t.Cleanup(func() { _ = fileStore.Close() })
 	fileService := files.NewLocalService(fileStore, filepath.Join(t.TempDir(), "volume"), accountService, files.Options{DisableCapacityReserve: true, AllowUnverifiedVolume: true})
-	service, err := transfers.Open(filepath.Join(t.TempDir(), "transfers.db"), fileService, accountService, transfers.Options{})
+	transferPath := filepath.Join(t.TempDir(), "transfers.db")
+	service, err := transfers.Open(transferPath, fileService, accountService, transfers.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +72,7 @@ func newTransferFixture(t *testing.T) *transferFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &transferFixture{handler: handler, files: fileService}
+	f := &transferFixture{handler: handler, service: service, path: transferPath, files: fileService}
 	for _, space := range spaces {
 		if space.Kind == accounts.SpaceKindShared {
 			f.shared = space
@@ -198,6 +202,121 @@ func TestUploadsResumeOverTusAndShowInTheTransferList(t *testing.T) {
 	}
 }
 
+func TestTusHeadWaitsForTheDurableUploadReceipt(t *testing.T) {
+	f := newTransferFixture(t)
+	create := tus(f.member, http.MethodPost, "/api/v1/uploads", map[string]string{
+		"Upload-Length":   "5",
+		"Upload-Metadata": tusMetadata(map[string]string{"filename": "receipt.txt", "spaceId": f.shared.ID}),
+	}, "", true)
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create upload = %d %s", create.Code, create.Body.String())
+	}
+	location := create.Header().Get("Location")
+	start := strings.Index(location, "/api/v1/uploads/")
+	if start < 0 {
+		t.Fatalf("unexpected upload Location %q", location)
+	}
+	path := location[start:]
+	id := path[len("/api/v1/uploads/"):]
+	db, err := sqlitedb.Open(f.path, sqlitedb.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `
+CREATE TRIGGER reject_completed_receipt BEFORE UPDATE ON transfers WHEN NEW.state = 'completed'
+BEGIN SELECT RAISE(ABORT, 'simulated receipt write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	last := tus(f.member, http.MethodPatch, path, map[string]string{
+		"Upload-Offset": "0", "Content-Type": "application/offset+octet-stream",
+	}, "hello", true)
+	if last.Code != http.StatusLocked || errorCode(t, last) != "upload_receipt_pending" {
+		t.Fatalf("last part before receipt = %d %s", last.Code, last.Body.String())
+	}
+	pending := tus(f.member, http.MethodHead, path, nil, "", false)
+	if pending.Code != http.StatusLocked || pending.Header().Get("Upload-Offset") != "" {
+		t.Fatalf("HEAD before receipt = %d offset %q", pending.Code, pending.Header().Get("Upload-Offset"))
+	}
+	get := f.member.call(t, http.MethodGet, "/api/v1/transfers/"+id, "")
+	if get.Code != http.StatusLocked || errorCode(t, get) != "upload_receipt_pending" {
+		t.Fatalf("GET before receipt = %d %s", get.Code, get.Body.String())
+	}
+	if _, err := db.ExecContext(ctx, "DROP TRIGGER reject_completed_receipt"); err != nil {
+		t.Fatal(err)
+	}
+	// A final service flush retries the receipt only, not the body or rename.
+	runCtx, stop := context.WithCancel(ctx)
+	stop()
+	f.service.Run(runCtx)
+	head := tus(f.member, http.MethodHead, path, nil, "", false)
+	if head.Code != http.StatusOK || head.Header().Get("Upload-Offset") != "5" || head.Header().Get("Upload-Length") != "5" {
+		t.Fatalf("HEAD after receipt = %d offset %q length %q", head.Code, head.Header().Get("Upload-Offset"), head.Header().Get("Upload-Length"))
+	}
+	if got := tus(f.member, http.MethodDelete, path, nil, "", true); got.Code != http.StatusLocked {
+		t.Fatalf("terminating a completed upload = %d, want 423", got.Code)
+	}
+}
+
+func TestTusHeadDistinguishesTerminalReceiptsFromMissingUploads(t *testing.T) {
+	f := newTransferFixture(t)
+	create := tus(f.member, http.MethodPost, "/api/v1/uploads", map[string]string{
+		"Upload-Length":   "5",
+		"Upload-Metadata": tusMetadata(map[string]string{"filename": "known.txt", "spaceId": f.shared.ID}),
+	}, "", true)
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create upload = %d %s", create.Code, create.Body.String())
+	}
+	location := create.Header().Get("Location")
+	start := strings.Index(location, "/api/v1/uploads/")
+	if start < 0 {
+		t.Fatalf("unexpected upload Location %q", location)
+	}
+	path := location[start:]
+	id := path[len("/api/v1/uploads/"):]
+	if canceled := f.member.call(t, http.MethodPost, "/api/v1/transfers/"+id+"/cancel", ""); canceled.Code != http.StatusOK {
+		t.Fatalf("cancel = %d %s", canceled.Code, canceled.Body.String())
+	}
+	assertReceipt := func(want string) {
+		t.Helper()
+		head := tus(f.member, http.MethodHead, path, nil, "", false)
+		if head.Code != http.StatusLocked || head.Header().Get("Upload-Receipt-State") != want ||
+			head.Header().Get("Upload-Offset") != "" || head.Body.Len() != 0 {
+			t.Fatalf("HEAD for %s receipt = %d, headers %v, body %q", want, head.Code, head.Header(), head.Body.String())
+		}
+	}
+	assertReceipt("canceled")
+
+	// Seed the other ordinary terminal state in this disposable database
+	// without trying to make a real file rename or catalog operation fail.
+	db, err := sqlitedb.Open(f.path, sqlitedb.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(context.Background(), "UPDATE transfers SET state = 'failed' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	assertReceipt("failed")
+	if _, err := db.ExecContext(t.Context(), "UPDATE transfers SET error_code = 'upload_result_unknown' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	assertReceipt("unknown")
+	for _, reason := range []string{"service_restarted", "expired"} {
+		if _, err := db.ExecContext(t.Context(), "UPDATE transfers SET error_code = ? WHERE id = ?", reason, id); err != nil {
+			t.Fatal(err)
+		}
+		if head := tus(f.member, http.MethodHead, path, nil, "", false); head.Code != http.StatusNotFound || head.Header().Get("Upload-Receipt-State") != "lost" {
+			t.Errorf("%s HEAD = %d %v, want 404 with explicit lost state", reason, head.Code, head.Header())
+		}
+	}
+
+	if missing := tus(f.member, http.MethodHead, "/api/v1/uploads/unknown-upload", nil, "", false); missing.Code != http.StatusNotFound {
+		t.Fatalf("unknown HEAD = %d", missing.Code)
+	}
+}
+
 func TestUploadsCanBePausedAndCanceledFromAnyBrowser(t *testing.T) {
 	f := newTransferFixture(t)
 	created := tus(f.member, http.MethodPost, "/api/v1/uploads", map[string]string{
@@ -218,7 +337,8 @@ func TestUploadsCanBePausedAndCanceledFromAnyBrowser(t *testing.T) {
 	if canceled := f.member.call(t, http.MethodPost, "/api/v1/transfers/"+id+"/cancel", ""); canceled.Code != http.StatusOK || !strings.Contains(canceled.Body.String(), `"state":"canceled"`) {
 		t.Fatalf("cancel = %d %s", canceled.Code, canceled.Body.String())
 	}
-	if gone := tus(f.member, http.MethodHead, "/api/v1/uploads/"+id, nil, "", false); gone.Code != http.StatusNotFound {
+	if gone := tus(f.member, http.MethodHead, "/api/v1/uploads/"+id, nil, "", false); gone.Code != http.StatusLocked ||
+		gone.Header().Get("Upload-Receipt-State") != "canceled" {
 		t.Fatalf("canceled upload HEAD = %d", gone.Code)
 	}
 	if cleared := f.member.call(t, http.MethodDelete, "/api/v1/transfers", ""); cleared.Code != http.StatusNoContent {
@@ -278,4 +398,68 @@ func accountsUser(f *transferFixture, username string) (accounts.User, error) {
 	}
 	err := json.Unmarshal(recorder.Body.Bytes(), &session)
 	return session.User, err
+}
+
+func TestUploadReceiptGateEmptyCreationDoesNotClaimSuccessWithoutReceipt(t *testing.T) {
+	f := newTransferFixture(t)
+	db, err := sqlitedb.Open(f.path, sqlitedb.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `CREATE TRIGGER gate_fail_empty_terminal BEFORE UPDATE OF state ON transfers
+		WHEN NEW.state = 'completed' BEGIN SELECT RAISE(ABORT, 'ordinary synthetic empty receipt write failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	const name = "empty-gate.txt"
+	created := tus(f.member, http.MethodPost, "/api/v1/uploads", map[string]string{
+		"Upload-Length":   "0",
+		"Upload-Metadata": tusMetadata(map[string]string{"filename": name, "spaceId": f.shared.ID, "conflict": "rename"}),
+	}, "", true)
+	if created.Code != http.StatusLocked || errorCode(t, created) != "upload_receipt_pending" {
+		t.Fatalf("zero-byte POST with pending receipt = %d %s", created.Code, created.Body.String())
+	}
+	// tusd's early error currently sends no creation Location; the browser
+	// must not turn this ordinary unknown result into a new POST.
+	if location := created.Header().Get("Location"); location != "" {
+		t.Fatalf("unexpected creation URL on the unconfirmed response: %q", location)
+	}
+	readList := func() transfers.Transfer {
+		t.Helper()
+		raw := f.member.call(t, http.MethodGet, "/api/v1/transfers", "")
+		var listed struct {
+			Items []transfers.Transfer `json:"items"`
+		}
+		if err := json.Unmarshal(raw.Body.Bytes(), &listed); err != nil || raw.Code != http.StatusOK || len(listed.Items) != 1 {
+			t.Fatalf("one empty-upload receipt expected: %d, %s, %v", raw.Code, raw.Body.String(), err)
+		}
+		return listed.Items[0]
+	}
+	pending := readList()
+	if pending.ID == "" || pending.FinishedAt != nil || pending.EntryID != "" {
+		t.Fatalf("pending zero receipt projected terminal metadata: %#v", pending)
+	}
+	if _, err := db.ExecContext(ctx, "DROP TRIGGER gate_fail_empty_terminal"); err != nil {
+		t.Fatal(err)
+	}
+	// The separate service and native known-ID HEAD tests prove a periodic
+	// retry. Here the shutdown flush keeps an extra timer out of this test.
+	runCtx, stop := context.WithCancel(ctx)
+	stop()
+	f.service.Run(runCtx)
+	final := readList()
+	if final.ID != pending.ID || final.State != transfers.StateCompleted ||
+		final.EntryID == "" || final.FinishedAt == nil || final.TotalBytes != 0 || final.TransferredBytes != 0 {
+		t.Fatalf("durable zero-byte receipt: %#v", final)
+	}
+	owner, err := accountsUser(f, "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileCtx := accounts.WithSessionToken(ctx, f.member.cookie.Value)
+	filesInSpace, err := f.files.List(fileCtx, owner, f.shared.ID, "")
+	if err != nil || len(filesInSpace) != 1 || filesInSpace[0].Name != name || filesInSpace[0].ID != final.EntryID {
+		t.Fatalf("empty upload was not committed exactly once: %#v, %v", filesInSpace, err)
+	}
 }
