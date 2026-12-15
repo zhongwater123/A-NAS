@@ -252,45 +252,51 @@ describe("TrashPanel", () => {
   it.each([
     ["drops a shared page deleted again before it was restored", false],
     ["keeps a shared page deleted again after it was restored", true],
-  ])("reads the list again when it shows another deletion than the one undone: %s", async (_case, deletedAgain) => {
-    serve([plan]);
-    const reads = serveReads(() => [plan]);
-    reads.release();
-    const store = workspaceStore();
-    const page = workspacePage("page_1", "需求文档", [version(1)]);
-    store.trash = [{ page, deletedBy: reader, deletedAt: at(-day) }];
-    server.use(...workspaceHandlers(store));
-    // The restore answers late: the page was restored and deleted again
-    // meanwhile, before or after the NAS carried this restore out.
-    const posted = deferred();
-    const receipt = deferred();
-    const again = [{ page, deletedBy: other, deletedAt: at(-60_000) }];
-    server.use(
-      http.post("/api/v1/workspace/trash/{pageId}/restore", async ({ response }) => {
-        posted.resolve();
-        await receipt.promise;
-        store.trash = deletedAgain ? again : [];
-        const { id, title, createdBy, createdAt, latest, presence } = page;
-        return response(200).json({ id, title, createdBy, createdAt, latest, presence });
-      }),
-    );
-    const user = userEvent.setup();
-    render(<Bin workspace />);
-    await user.click(await screen.findByRole("button", { name: "恢复 需求文档" }));
-    await posted.promise;
-    store.trash = again;
-    const refresh = screen.getByRole("button", { name: "刷新" });
-    await user.click(refresh);
-    await waitFor(() => expect(reads.count).toBe(2));
-    await waitFor(() => expect(refresh).toBeEnabled());
+    ["keeps an observed newer deletion if the confirmation read fails", true, true],
+  ])(
+    "reads the list again when it shows another deletion than the one undone: %s",
+    async (_case, deletedAgain, failedRead = false) => {
+      serve([plan]);
+      const reads = serveReads(() => [plan]);
+      reads.release();
+      const store = workspaceStore();
+      const page = workspacePage("page_1", "需求文档", [version(1)]);
+      store.trash = [{ page, deletedBy: reader, deletedAt: at(-day) }];
+      server.use(...workspaceHandlers(store));
+      // The restore answers late: the page was restored and deleted again
+      // meanwhile, before or after the NAS carried this restore out.
+      const posted = deferred();
+      const receipt = deferred();
+      const again = [{ page, deletedBy: other, deletedAt: at(-60_000) }];
+      server.use(
+        http.post("/api/v1/workspace/trash/{pageId}/restore", async ({ response }) => {
+          posted.resolve();
+          await receipt.promise;
+          store.trash = deletedAgain ? again : [];
+          const { id, title, createdBy, createdAt, latest, presence } = page;
+          return response(200).json({ id, title, createdBy, createdAt, latest, presence });
+        }),
+      );
+      const user = userEvent.setup();
+      render(<Bin workspace />);
+      await user.click(await screen.findByRole("button", { name: "恢复 需求文档" }));
+      await posted.promise;
+      store.trash = again;
+      const refresh = screen.getByRole("button", { name: "刷新" });
+      await user.click(refresh);
+      await waitFor(() => expect(reads.count).toBe(2));
+      await waitFor(() => expect(refresh).toBeEnabled());
 
-    receipt.resolve();
-    expect(await screen.findByText("已恢复“需求文档”到 共享工作区")).toBeTruthy();
-    await waitFor(() => expect(reads.count).toBe(3));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    // The count, since a row that left the list fades out of it.
-    expect(screen.getByLabelText("回收站概况").textContent).toContain(deletedAgain ? "2 项" : "1 项");
-  });
+      if (failedRead) server.use(http.untyped.get("/api/v1/trash", () => HttpResponse.error()));
+      receipt.resolve();
+      expect(await screen.findByText("已恢复“需求文档”到 共享工作区")).toBeTruthy();
+      if (failedRead) await screen.findByRole("alert");
+      else await waitFor(() => expect(reads.count).toBe(3));
+      await waitFor(() => expect(refresh).toBeEnabled());
+      // The count, since a row that left the list fades out of it.
+      expect(screen.getByLabelText("回收站概况").textContent).toContain(deletedAgain ? "2 项" : "1 项");
+    },
+  );
 
   it("reads nothing more once the recycle bin closes", async () => {
     serve([plan]);
@@ -372,6 +378,23 @@ describe("TrashPanel", () => {
     await waitFor(() => expect(firstAnswered).toBe(true));
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(names()).toEqual(["计划.docx", "需求文档"]);
+  });
+
+  it("drops shared pages and their confirmation on access loss even if the file refresh fails", async () => {
+    serve([plan]);
+    const store = workspaceStore();
+    store.trash = [{ page: workspacePage("page_1", "需求文档", [version(1)]), deletedBy: reader, deletedAt: at(-day) }];
+    server.use(...workspaceHandlers(store));
+    const user = userEvent.setup();
+    const { rerender } = render(<Bin workspace />);
+    await user.click(await screen.findByRole("button", { name: "永久删除 需求文档" }));
+    await screen.findByRole("dialog");
+    server.use(http.untyped.get("/api/v1/trash", () => HttpResponse.error()));
+    rerender(<Bin />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await screen.findByRole("alert");
+    expect(names()).toEqual(["计划.docx"]);
+    expect(screen.queryByText("需求文档")).toBeNull();
   });
 
   it("keeps the files and what is picked when the first read with the shared pages fails", async () => {

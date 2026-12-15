@@ -281,6 +281,38 @@ describe("网页搜索", () => {
     expect(sent.queries.map(({ page }) => page)).toEqual([1, 1]);
   });
 
+  it("keeps answers and a box received on an interrupted second page only until retry", async () => {
+    let interrupted = true;
+    serve({
+      answer: (query) => ({
+        ...pageFor(query),
+        answers: [{ text: "已有答案" }],
+        infobox: undefined,
+        ...(query.page === 2 && interrupted
+          ? {
+              results: [],
+              pending: 1,
+              answers: [{ text: "已有答案" }, { text: "第二页答案" }],
+              infobox: { title: "第二页资料", content: "第二页摘要" },
+            }
+          : {}),
+      }),
+    });
+    render(<WebSearchPanel />);
+    const user = await search("天气");
+    await user.click(await screen.findByRole("button", { name: "更多结果" }));
+    await screen.findByRole("alert");
+    expect(screen.getAllByText("已有答案")).toHaveLength(1);
+    expect(screen.getByText("第二页答案")).toBeVisible();
+    expect(screen.getByText("第二页摘要")).toBeVisible();
+    interrupted = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await screen.findByRole("link", { name: "天气 第 3 条" });
+    expect(screen.queryByText("第二页答案")).toBeNull();
+    expect(screen.queryByText("第二页摘要")).toBeNull();
+    expect(screen.getAllByText("已有答案")).toHaveLength(1);
+  });
+
   it("retries a page that was interrupted before its first result without replacing earlier pages", async () => {
     let interrupted = true;
     const sent = serve({

@@ -1572,37 +1572,69 @@ describe("Settings", () => {
     expect(members.sent.enabled).toEqual(["/api/v1/users/user%3Aalice/enable"]);
   });
 
-  it("deletes a disabled member after the choices and the administrator's password", async () => {
-    // Radix's radio group sizes the input it keeps in a form with
-    // ResizeObserver, which jsdom lacks.
-    globalThis.ResizeObserver ??= class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-    serve();
-    const members = membersHandlers([owner.user, { ...alice, status: "disabled" }]);
-    server.use(...members.handlers);
-    const user = userEvent.setup();
-    renderSettings();
-    await openSection(user, "用户与权限");
-    await user.click(await screen.findByRole("button", { name: "alice 的更多操作" }));
-    await user.click(screen.getByRole("menuitem", { name: "删除账号…" }));
-    const form = screen.getByRole("form", { name: "删除 alice" });
-    expect(within(form).getByText("放进你个人空间的“alice 的文件”文件夹")).toBeTruthy();
-    const library = within(form).getByRole("group", { name: "私有图库" });
-    await user.click(within(library).getByRole("radio", { name: "一并删除" }));
-    expect(within(form).getByText("连同图库回收站一起删除")).toBeTruthy();
-    await user.type(within(form).getByLabelText("你的密码"), "owner password 1");
-    await user.click(within(form).getByRole("button", { name: "删除账号" }));
-    expect(await screen.findByText(/alice 将于.*删除，在此之前可以撤销。/)).toBeTruthy();
-    expect(members.sent.deletions).toEqual([
-      {
-        path: "/api/v1/users/user%3Aalice/deletion",
-        body: { password: "owner password 1", personalSpace: "transfer", library: "delete" },
-      },
-    ]);
-  });
+  it.each(["confirmed", "wrong account", "incomplete"])(
+    "deletes a disabled member after confirmation (%s receipt)",
+    async (receipt) => {
+      // Radix's radio group sizes the input it keeps in a form with
+      // ResizeObserver, which jsdom lacks.
+      globalThis.ResizeObserver ??= class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      };
+      serve();
+      const members = membersHandlers([owner.user, { ...alice, status: "disabled" }]);
+      server.use(...members.handlers);
+      const user = userEvent.setup();
+      renderSettings();
+      await openSection(user, "用户与权限");
+      await user.click(await screen.findByRole("button", { name: "alice 的更多操作" }));
+      await user.click(screen.getByRole("menuitem", { name: "删除账号…" }));
+      server.use(http.untyped.get("/api/v1/users", () => HttpResponse.error()));
+      if (receipt !== "confirmed") {
+        const other = {
+          ...alice,
+          id: "other",
+          status: "disabled",
+          deletion: {
+            dueAt: "2027-01-12T10:00:00Z",
+            started: false,
+            personalSpace: "transfer",
+            library: "delete",
+          },
+        };
+        server.use(
+          http.untyped.put("/api/v1/users/:userId/deletion", () =>
+            HttpResponse.json(receipt === "wrong account" ? other : { id: alice.id }),
+          ),
+        );
+      }
+      const form = screen.getByRole("form", { name: "删除 alice" });
+      expect(within(form).getByText("放进你个人空间的“alice 的文件”文件夹")).toBeTruthy();
+      const library = within(form).getByRole("group", { name: "私有图库" });
+      await user.click(within(library).getByRole("radio", { name: "一并删除" }));
+      expect(within(form).getByText("连同图库回收站一起删除")).toBeTruthy();
+      await user.type(within(form).getByLabelText("你的密码"), "owner password 1");
+      await user.click(within(form).getByRole("button", { name: "删除账号" }));
+      if (receipt !== "confirmed") {
+        await screen.findByText(/未能核对删除计划/);
+        await screen.findByText("网络连接中断，请检查网络后重试");
+        expect(screen.queryByText(/alice 将于/)).toBeNull();
+        expect(screen.queryByText(/待删除 ·/)).toBeNull();
+        return;
+      }
+      expect(await screen.findByText(/alice 将于.*删除，在此之前可以撤销。/)).toBeTruthy();
+      await screen.findByText("网络连接中断，请检查网络后重试");
+      await user.click(screen.getByRole("button", { name: "alice 的更多操作" }));
+      expect(screen.getByRole("menuitem", { name: "撤销删除…" })).toBeVisible();
+      expect(members.sent.deletions).toEqual([
+        {
+          path: "/api/v1/users/user%3Aalice/deletion",
+          body: { password: "owner password 1", personalSpace: "transfer", library: "delete" },
+        },
+      ]);
+    },
+  );
 
   it("keeps a member waiting to be deleted, which stays disabled", async () => {
     serve();
@@ -2913,6 +2945,15 @@ describe("Settings confirmed member receipts", () => {
     expect(screen.getByRole("menuitem", { name: "撤销删除…" })).toBeVisible();
     expect(screen.queryByRole("menuitem", { name: "重新启用…" })).toBeNull();
     expect(reads).toBe(1);
+    server.use(...membersHandlers([pending]).handlers);
+    server.use(http.untyped.get("/api/v1/users", () => HttpResponse.error()));
+    await user.click(screen.getByRole("menuitem", { name: "撤销删除…" }));
+    await user.click(
+      within(screen.getByRole("form", { name: "撤销删除 alice" })).getByRole("button", { name: "撤销删除" }),
+    );
+    await screen.findByText(networkError);
+    expect(screen.queryByText(pendingLabel)).toBeNull();
+    expect(screen.getByText("已禁用")).toBeVisible();
   });
 
   it("keeps the last read error visible until the new authoritative list succeeds", async () => {

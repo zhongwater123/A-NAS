@@ -104,11 +104,11 @@ export function TrashPanel({
       // Once the desktop knows that the account uses 共享工作区, the pages are
       // read too. That read starts from the files listed so far, so they stay
       // when it fails; placeholderData would drop them.
-      initialData: () =>
-        client
-          .getQueriesData<Bin>({ queryKey: ["trash", userId] })
-          .map(([, data]) => data)
-          .find(Boolean),
+      initialData: () => {
+        const previous = client.getQueryData<Bin>(["trash", userId, !workspace]);
+        if (!previous || workspace) return previous;
+        return { ...previous, items: previous.items.filter((item) => item.kind !== "page"), pageError: "" };
+      },
     },
     client,
   );
@@ -161,6 +161,11 @@ export function TrashPanel({
     const kept = [...selected].filter((id) => ids.has(id));
     if (kept.length < selected.size) setSelected(new Set(kept));
   }
+  if (!workspace) {
+    if (spaceFilter === workspaceBin) setSpaceFilter("");
+    if (menuItem?.kind === "page") setMenuItem(undefined);
+    if (purging?.items.some((item) => item.kind === "page")) setPurging(undefined);
+  }
   const spaceOf = useCallback((item: BinItem) => spaces.find((space) => space.id === item.spaceId), [spaces]);
   const schedule = useMemo(() => purgeSchedule(all), [all]);
   // A day whose items are all gone no longer filters.
@@ -209,7 +214,8 @@ export function TrashPanel({
     await client.cancelQueries();
     client.setQueriesData<Bin>(
       {},
-      (current) => current && { ...current, items: current.items.filter((item) => !removed.has(item.id)) },
+      (current) =>
+        current && { ...current, items: current.items.filter((item) => removed.get(item.id) !== item.deletedAt) },
     );
     if (added || unsettled) await client.invalidateQueries();
   };
@@ -570,7 +576,7 @@ export function TrashPanel({
                     </button>
                   </div>
                 ) : (
-                  <ContextMenu.Root modal={false}>
+                  <ContextMenu.Root key={String(workspace)} modal={false}>
                     <ContextMenu.Trigger asChild disabled={busy}>
                       <div className={styles.trList} onContextMenuCapture={openMenu}>
                         {groups.map((group) => (

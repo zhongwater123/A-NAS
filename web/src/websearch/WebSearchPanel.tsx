@@ -323,10 +323,14 @@ function Results({
   const results = pages.flatMap((page) => page.results);
   const first = pages[0];
   const last = pages.at(-1);
-  const infobox = tiled.has(category) ? undefined : first?.infobox;
-  const answers = first?.answers ?? [];
+  const infobox = tiled.has(category) ? undefined : pages.find((page) => page.infobox)?.infobox;
+  // Each page can contribute an answer, including a page cut short.
+  const answers = new Map<string, WebSearchAnswer>();
+  for (const page of pages) {
+    for (const answer of page.answers) if (!answers.has(answer.text)) answers.set(answer.text, answer);
+  }
   const suggestions = first?.suggestions ?? [];
-  const hasContent = results.length > 0 || answers.length > 0 || infobox !== undefined;
+  const hasContent = results.length > 0 || answers.size > 0 || infobox !== undefined;
   const unresponsive = last?.unresponsive ?? [];
   const paused = last?.paused ?? [];
   const busy = last?.busy ?? [];
@@ -386,9 +390,9 @@ function Results({
         </div>
       )}
       <div className={styles.wsMain}>
-        {answers.length > 0 && (
+        {answers.size > 0 && (
           <div className={styles.wsAnswers}>
-            {answers.map((answer) => (
+            {Array.from(answers.values(), (answer) => (
               <p key={answer.text}>
                 {answer.url ? <ExternalLink href={answer.url}>{answer.text}</ExternalLink> : answer.text}
               </p>

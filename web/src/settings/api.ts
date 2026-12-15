@@ -22,10 +22,12 @@ export const scheduleDeletion = (
   library: DeletionChoice,
 ) =>
   call(
-    client.PUT("/api/v1/users/{userId}/deletion", {
-      params: { path: { userId } },
-      body: { password, personalSpace, library },
-    }),
+    client
+      .PUT("/api/v1/users/{userId}/deletion", {
+        params: { path: { userId } },
+        body: { password, personalSpace, library },
+      })
+      .then((result) => receiptStatus(result, 200)),
   );
 export const cancelDeletion = (userId: string) =>
   call(
@@ -40,8 +42,8 @@ export const startViewing = (userId: string, password: string, reason: string, s
 export const endViewing = (grantId: string) =>
   call(client.DELETE("/api/v1/viewing/{grantId}", { params: { path: { grantId } } }));
 
-// An unexpected success status does not confirm either membership change.
-function receiptStatus<Result extends { response: Response }>(result: Result, expected: 201 | 204): Result {
+// An unexpected success status does not confirm a membership change.
+function receiptStatus<Result extends { response: Response }>(result: Result, expected: 200 | 201 | 204): Result {
   if (result.response.ok && result.response.status !== expected) {
     throw new APIError(result.response.status, "malformed_response");
   }

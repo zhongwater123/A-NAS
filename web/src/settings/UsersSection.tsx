@@ -60,7 +60,7 @@ const deletionDays = 30;
 const userListKey = ["settings", "users"] as const;
 
 type UserList = { items: User[]; complete: boolean };
-type Receipt = { kind: "created"; user?: User } | { kind: "cancelledDeletion"; user: User };
+type Receipt = { kind: "created"; user?: User } | { kind: "cancelledDeletion" | "scheduledDeletion"; user: User };
 type Outcome = Pick<Toast, "text" | "tone"> & { receipt?: Receipt };
 
 const unconfirmedCreateToast = {
@@ -81,11 +81,14 @@ function applyReceipt(list: UserList | undefined, receipt: Receipt): UserList | 
     ...list,
     items: list.items.map((user) => {
       const pending = user.deletion;
-      // A 204 removes this pending deletion, not the disabled status or any
-      // other fields. A different observed deletion needs a fresh read.
+      if (user.id !== receipt.user.id || user.username !== receipt.user.username) return user;
+      if (receipt.kind === "scheduledDeletion") {
+        return pending || user.status !== "disabled" ? user : { ...user, deletion: before };
+      }
+      // A mixed snapshot can still say active when the deletion was read
+      // after the status. Cancellation leaves this account disabled.
       if (
-        user.id !== receipt.user.id ||
-        user.status !== "disabled" ||
+        (user.status !== "disabled" && user.status !== "active") ||
         !pending ||
         pending.started ||
         pending.dueAt !== before.dueAt ||
@@ -93,7 +96,7 @@ function applyReceipt(list: UserList | undefined, receipt: Receipt): UserList | 
         pending.library !== before.library
       )
         return user;
-      return { ...user, deletion: undefined };
+      return { ...user, status: "disabled", deletion: undefined };
     }),
   };
 }
@@ -415,9 +418,32 @@ function UserDialogView({
       });
     } else if (dialog.kind === "delete") {
       void run(async () => {
-        const deleted = await scheduleDeletion(dialog.user.id, value("password"), personalSpace, library);
-        const due = deleted.deletion ? calendarDate(deleted.deletion.dueAt) : `${deletionDays} 天后`;
-        return `${fullName(dialog.user)} 将于${due}删除，在此之前可以撤销。`;
+        const deleted = await scheduleDeletion(dialog.user.id, value("password"), personalSpace, library).catch(
+          (caught: unknown) => {
+            if (caught instanceof APIError && caught.status === 200 && caught.code === "malformed_response")
+              return undefined;
+            throw caught;
+          },
+        );
+        const plan = deleted?.deletion;
+        if (
+          !deleted ||
+          deleted.id !== dialog.user.id ||
+          deleted.username !== dialog.user.username ||
+          deleted.role !== "member" ||
+          deleted.status !== "disabled" ||
+          !plan ||
+          plan.started ||
+          !Number.isFinite(Date.parse(plan.dueAt)) ||
+          plan.personalSpace !== personalSpace ||
+          plan.library !== library
+        ) {
+          return { text: "未能核对删除计划。请勿重复提交，可重新读取账号清单确认。", tone: "error" };
+        }
+        return {
+          text: `${fullName(dialog.user)} 将于${calendarDate(plan.dueAt)}删除，在此之前可以撤销。`,
+          receipt: { kind: "scheduledDeletion", user: deleted },
+        };
       });
     } else if (dialog.kind === "cancelDeletion") {
       void run(async () => {
