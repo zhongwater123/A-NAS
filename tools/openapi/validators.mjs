@@ -124,6 +124,8 @@ ${keys.map(([key, name]) => `  ${JSON.stringify(key)}: ${name},`).join("\n")}
 const WINDOW_SCHEMAS = [
   // The storage wizard offers its next step by the plan a device answers with (web/src/settings/storagePlan.ts).
   { schema: "StoragePlan", file: "storage.validators.generated.ts" },
+  // Photos verifies an undo against the returned asset (web/src/photos/undoReceipts.ts).
+  { schema: "PhotoAsset", file: "photos.validators.generated.ts" },
 ];
 for (const { schema, file } of WINDOW_SCHEMAS) {
   const name = `validate${schema}`;

@@ -68,10 +68,11 @@ export const listTimeline = (libraryId: string, cursor = "", limit = 120) =>
   );
 export const listTimelineMonths = async (libraryId: string) =>
   (await call(client.GET("/api/v1/photos/libraries/{libraryId}/timeline/months", library(libraryId)))).items;
-export const listTimelineMonth = (libraryId: string, month: string, cursor = "", limit = 500) =>
+export const listTimelineMonth = (libraryId: string, month: string, cursor: string, signal: AbortSignal) =>
   call(
     client.GET("/api/v1/photos/libraries/{libraryId}/timeline", {
-      params: { path: { libraryId }, query: { month, ...page(cursor, limit) } },
+      params: { path: { libraryId }, query: { month, ...page(cursor, 500) } },
+      signal,
     }),
   );
 // viewing adds a member library the caller is viewing read-only; library
@@ -288,8 +289,8 @@ export const listPhotoTrash = async (libraryId: string) =>
 export const emptyPhotoTrash = async (libraryId: string) =>
   (await call(client.DELETE("/api/v1/photos/libraries/{libraryId}/trash", library(libraryId)))).purged;
 
-export const listAlbums = async (libraryId: string) =>
-  (await call(client.GET("/api/v1/photos/libraries/{libraryId}/albums", library(libraryId)))).items;
+export const listAlbums = async (libraryId: string, signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/photos/libraries/{libraryId}/albums", { ...library(libraryId), signal }))).items;
 export const createAlbum = (libraryId: string, name: string) =>
   call(client.POST("/api/v1/photos/libraries/{libraryId}/albums", { ...library(libraryId), body: { name } }));
 export const renameAlbum = (albumId: string, name: string) =>
@@ -299,16 +300,19 @@ export const listAlbumPhotos = (albumId: string, cursor = "", limit = 200) =>
   call(
     client.GET("/api/v1/photos/albums/{albumId}/assets", { params: { path: { albumId }, query: page(cursor, limit) } }),
   );
+export const postAlbumAsset = (albumId: string, assetId: string) =>
+  client.POST("/api/v1/photos/albums/{albumId}/assets", { ...album(albumId), body: { assetId } });
 // Adding a photo of another library copies it into the album's library; the
 // result is the photo the album holds.
-export const addToAlbum = (albumId: string, assetId: string) =>
-  call(client.POST("/api/v1/photos/albums/{albumId}/assets", { ...album(albumId), body: { assetId } }));
+export const addToAlbum = (albumId: string, assetId: string) => call(postAlbumAsset(albumId, assetId));
 export const removeFromAlbum = (albumId: string, assetId: string) =>
   call(client.DELETE("/api/v1/photos/albums/{albumId}/assets/{assetId}", { params: { path: { albumId, assetId } } }));
-export const addPhotoTag = (assetId: string, name: string) =>
-  call(client.POST("/api/v1/photos/assets/{assetId}/tags", { ...asset(assetId), body: { name } }));
+export const postAssetTag = (assetId: string, name: string) =>
+  client.POST("/api/v1/photos/assets/{assetId}/tags", { ...asset(assetId), body: { name } });
+export const addPhotoTag = (assetId: string, name: string) => call(postAssetTag(assetId, name));
 export const removePhotoTag = (assetId: string, name: string) =>
   call(client.DELETE("/api/v1/photos/assets/{assetId}/tags/{name}", { params: { path: { assetId, name } } }));
+
 export const thumbnailURL = (assetId: string) => `/api/v1/photos/assets/${id(assetId)}/thumbnail`;
 
 export const originalURL = (assetId: string, download = false) =>
