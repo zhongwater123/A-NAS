@@ -22,7 +22,8 @@
 # ~/A-NAS-models on macOS. Without MANIFEST, fetch all except the internal evaluation scorer,
 # which takes its manifest given explicitly, and the montage center's music models (allin1,
 # htdemucs), which are not in the repository while their licence is pending: they come from
-# Hugging Face (docs/runbooks/enable-montage-music.md). Both forms need jq and gh signed in to an account that can read
+# Hugging Face (docs/runbooks/enable-montage-music.md), and VideoCut's search
+# model (videocut-jd) until its release is published. Both forms need jq and gh signed in to an account that can read
 # (for --publish, write) the repository; ANAS_ASSETS_REPO names another one.
 set -euo pipefail
 
@@ -47,6 +48,8 @@ if [[ $# -eq 0 ]]; then
   for manifest in "$repo"/deploy/models/*.json; do
     case ${manifest##*/} in
       qwen35-4b-aesthetic-scorer.json | allin1-harmonix-all.json | htdemucs.json) ;;
+      # Not in A-NAS-assets yet (#1189): give its manifest explicitly once published.
+      videocut-jd.json) ;;
       *) set -- "$@" "$manifest" ;;
     esac
   done
