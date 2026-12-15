@@ -133,7 +133,7 @@
 ### 私聊
 
 - 消息按天分隔，同一人五分钟内的连续消息合并显示；只在自己最后一条消息下显示对方是否已读。
-- 发出者有多名接收者时，私聊顶部用头像切换讨论；每个讨论有自己的草稿和已读位置。
+- 发出者有多名接收者时，私聊顶部用头像切换讨论；每个讨论有自己的草稿和已读位置。没收到回执的回复，原文重发不会重复；草稿和重发标识只在这份分享打开时保留，换看别的分享或关闭窗口后清空。
 - Enter 发送，Shift+Enter 换行，输入法组字时的 Enter 不发送；输入框随内容增高，最多五行。分享结束后不能回复并说明原因。
 - 私聊收起不丢草稿，不推进隐藏消息的已读游标，也不抑制该讨论的新消息提醒；撤回、到期、私聊隔离等规则不变。
 - 自己发出的消息对自己视为已读，但若之前还有对方的未读消息，已读游标不越过它们；分享时附的留言对分享者也是已读。
@@ -183,5 +183,5 @@
 - ADR：[统一身份与文件 ACL](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)、[相册服务身份与 Catalog 授权](../adr/0011-run-the-photo-library-as-a-dedicated-service-identity.md)。
 - 规格：[基础存储与共享](basic-storage-and-sharing.md)、[统一身份与文件授权](unified-identity-and-file-acl.md)、[传输中心](transfer-center.md)。
 - 现有代码：[文件代理](../../internal/filebroker/rootbroker/server.go)、[文件操作](../../internal/files/service.go)、[桌面](../../web/src/desktop/Desktop.tsx)与[通知](../../web/src/desktop/NotificationCenter.tsx)、[文件预览](../../web/src/files/FileViewer.tsx)。
-- 界面：[分享窗口](../../web/src/shares/SharesPanel.tsx)、[详情](../../web/src/shares/ShareDetail.tsx)、[私聊](../../web/src/shares/Conversation.tsx)、[提醒与未读](../../web/src/shares/SharesProvider.tsx)；[界面测试](../../web/src/shares/shares.test.tsx)与[轮询测试](../../web/src/shares/polling.test.tsx)；未读规则的两边共用[样例](../../internal/shares/testdata/unread.json)；已读游标见[讨论](../../internal/shares/discussions.go)与[测试](../../internal/shares/lifecycle_test.go)。
+- 界面：[分享窗口](../../web/src/shares/SharesPanel.tsx)、[详情](../../web/src/shares/ShareDetail.tsx)、[私聊](../../web/src/shares/Conversation.tsx)、[提醒与未读](../../web/src/shares/SharesProvider.tsx)；[界面测试](../../web/src/shares/shares.test.tsx)、[轮询测试](../../web/src/shares/polling.test.tsx)与[草稿和重发测试](../../web/src/shares/Conversation.drafts.test.tsx)；未读规则的两边共用[样例](../../internal/shares/testdata/unread.json)；已读游标见[讨论](../../internal/shares/discussions.go)与[测试](../../internal/shares/lifecycle_test.go)。
 - 现有测试参考：[文件操作测试](../../internal/files/service_test.go)、[文件管理测试](../../web/src/files/FilePanel.test.tsx)。
