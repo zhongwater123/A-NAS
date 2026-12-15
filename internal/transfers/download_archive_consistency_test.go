@@ -86,7 +86,7 @@ func TestArchiveChecksFilesWhileStreaming(t *testing.T) {
 			state := f.state(t, f.alice, download.ID)
 			archive, zipErr := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
 			if tc.wantAbort {
-				if err == nil || state.State != StateFailed || state.FinishedAt == nil || state.Error == nil || state.Error.Code != "interrupted" || state.Skipped != 0 {
+				if err == nil || state.State != StateFailed || state.FinishedAt == nil || state.Error == nil || state.Error.Code != "archive_changed" || state.Skipped != 0 {
 					t.Errorf("stream must fail, not count as completed or skipped: error=%v state=%+v", err, state)
 				}
 				if !errors.Is(zipErr, zip.ErrFormat) {
