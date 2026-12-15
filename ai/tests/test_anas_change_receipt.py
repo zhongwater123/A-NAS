@@ -74,6 +74,8 @@ class ChangeReceiptTests(unittest.TestCase):
         for wire, write_failure in (
             (b"", False),
             (reply(success_prefix, extra=32), False),
+            (b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + success_prefix, False),
+            (reply(status=503), False),
             (b"HTTP/1.1 200 Fixture\r\nTransfer-Encoding: chunked\r\n\r\n20\r\nshort", False),
             (reply(b"\xff"), False),
             (reply(b" \n"), False),
@@ -100,6 +102,15 @@ class ChangeReceiptTests(unittest.TestCase):
         ):
             with self.subTest(status=status, answer=answer):
                 self.assertEqual(self.call(reply(answer.encode(), status=status)), answer)
+
+    def test_connection_cleanup_does_not_replace_a_complete_receipt(self):
+        def fail_close(sock):
+            sock.closed = True
+            raise OSError("close failed")
+
+        wire = reply(b"accepted").replace(b"Connection: close", b"Connection: keep-alive")
+        with patch.object(Socket, "close", fail_close):
+            self.assertEqual(self.call(wire), "accepted")
 
     def test_history_not_available_is_not_an_empty_history(self):
         empty = "最近没有更改。"

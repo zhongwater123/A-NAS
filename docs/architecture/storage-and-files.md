@@ -87,7 +87,7 @@ Windows SMB ── SMB3 ── 个人子卷 / Shared 子卷
 - Product Service 的每个文件操作都携带请求的会话令牌。File Broker 以只读方式打开 `control.db` 自行校验令牌、账号状态与过期时间，不信任 Product Service 声明的身份；令牌无效、账号被禁用或数据卷不可用时拒绝，不会派生进程。`control.db` 暂时读不出（如 SQLite 忙）时返回暂不可用而不是拒绝，也不关闭文件代理、终端、助手与相册、分享查询共用的只读句柄（[#166](https://github.com/zhongwater123/A-NAS/issues/166)）。
 - 通过校验后，Broker 为该用户（按 UID 与角色）派生 `anas-host-agent file-worker`：UID/GID 为账号 UID，附加组为 `a-nas-users`（管理员另加 `a-nas-admins`），只接受 20100–29999 内且与 `/etc/passwd` 一致的身份。工作进程拒绝以 root 运行，空闲 5 分钟后退出。同一账号最多同时有 4 个工作进程（助手“提交更改”的受限进程另算一组），每个一次执行一个操作：一个成员长时间的复制或删除不会挡住他的列目录、预览与上传，超出时排队等空闲的进程。
 - 工作进程与管理员的终端 Shell 各在一个 systemd 临时 scope（`anas-files-<账号>-<PID>.scope`、`anas-terminal-<账号>-<PID>.scope`）中运行，Host Agent 经 systemd 私有套接字创建（[`internal/systemdscope`](../../internal/systemdscope/scope.go)）：它们不计入 Host Agent 的 `MemoryMax`/`TasksMax`，写入日志也不以 Host Agent 的名义出现。scope 绑定（`BindsTo=`）Host Agent 的单元，Host Agent 停止、重启或崩溃时随之结束，与此前同在一个 cgroup 时相同。systemd 建不成 scope 时记录错误，进程留在 Host Agent 的 cgroup 中照常工作。
-- Product Service 关闭连接（浏览器离开、请求取消）时，Broker 向工作进程发送取消消息，工作进程停止正在执行的扫描、复制、删除或用量统计并照常应答，之后继续服务；复制大文件按 64 MiB 一段检查取消。助手“提交更改”的操作不随调用方取消，避免改到一半。工具没收到完整结果时不重提，可用只读的 `recent_changes` 找线索。摘要和时间即使只匹配一条记录，也不足以确认这是同一批或判断执行了多少；没有能确认本批结果的证据时，结果仍未知。
+- Product Service 关闭连接（浏览器离开、请求取消）时，Broker 向工作进程发送取消消息，工作进程停止正在执行的扫描、复制、删除或用量统计并照常应答，之后继续服务；复制大文件按 64 MiB 一段检查取消。助手“提交更改”的操作不随调用方取消，避免改到一半。工具没收到完整结果时不重提，可用只读的 `recent_changes` 找线索。[最近更改](../../internal/assistantchanges/executor.go)区分没有记录和暂时无法读取账本，后者不能用来判断执行结果。摘要和时间即使只匹配一条记录，也不足以确认这是同一批或判断执行了多少；没有能确认本批结果的证据时，结果仍未知。
 - 扫描结果分页传输：每条消息最多 2048 个条目（路径很长时继续减半），Broker 收到一页转发一页，root 进程不持有整棵树。单条消息仍以 64 MiB 为上限，超出时以错误应答，工作进程不退出。分页由请求声明，旧版 Product Service 仍收到单条消息。
 - 工作进程用 `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)` 解析数据卷内路径：`..` 与符号链接无法越界，经过仅可穿过的容器与回收站目录只需执行权限。改名使用 `RENAME_NOREPLACE`，不会覆盖已有条目。需要 Linux 5.6 及以上内核。
 - 下载与上传的文件内容不经过 root：工作进程打开或新建文件后经 `SCM_RIGHTS` 把描述符交回 Product Service。容量检查在 Product Service 中对数据卷根目录执行；复制目录按其中文件总大小检查，分片上传开始时检查整个文件、之后每片再检查一次，旧的 multipart 上传只检查下一块数据。
@@ -148,6 +148,8 @@ Windows SMB ── SMB3 ── 个人子卷 / Shared 子卷
 - Host Agent 先提供服务，再在后台对账数据卷：修复空间权限、把身份清单写到数据卷、刷新 Samba 配置（[#166](https://github.com/zhongwater123/A-NAS/issues/166)）。任何一步失败（如数据卷被 Btrfs 转为只读、身份注册表无法解析、`testparm` 或 `smbcontrol` 失败）只记录并经宿主机状态报告（`reconcileFailed`），系统健康显示[“数据卷的权限与共享设置没能更新”](../specs/system-health.md)；此后每 15 分钟重做完整对账，成功后恢复为只修权限。数据卷只读时 Web 文件可以读，写入返回卷不可用，终端与日志照常可用。原因与证据见[调查](../investigations/2026-10-21-host-agent-single-failures-stop-everything.md)。
 
 ## 关联
+
+- 助手文件更改的[工具](../../ai/assistant/anas_mcp.py)、[回执测试](../../ai/tests/test_anas_change_receipt.py)和[账本测试](../../internal/assistantchanges/executor_test.go)。
 
 - [ADR 0007](../adr/0007-use-btrfs-sqlite-and-a-typed-privilege-boundary.md)
 - [ADR 0008](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)：本页描述的身份与授权模型

@@ -3,6 +3,7 @@
 import grp
 import http.client
 import json
+import logging
 import os
 import runpy
 import socket
@@ -51,13 +52,17 @@ class GatewayReplyTest(unittest.TestCase):
         fixture = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         key = fixture / "only-synthetic-key"
         key.write_text("stand-in", encoding="utf-8")
-        with (patch.object(socketserver, "UnixStreamServer", StandInListener),
+        logger = logging.Logger("synthetic.gateway")
+        with (patch.object(logging, "getLogger", return_value=logger),
+              patch.object(socketserver, "UnixStreamServer", StandInListener),
               patch.object(grp, "getgrnam", return_value=SimpleNamespace(gr_gid=1)),
               patch.object(os, "chown"), patch.object(os, "chmod"),
               patch.object(sys, "argv", [str(SOURCE), str(fixture / "unused"), str(fixture / "unused.log")]),
               patch.dict(os.environ, {"ANAS_ASSISTANT_KEY_FILE": str(key), "GATEWAY_LOG_MESSAGES": "0",
                                       "GATEWAY_NO_CACHE": "0", "ANAS_ASSISTANT_UPSTREAM": "http://fixture.invalid"})):
             cls.handler = runpy.run_path(str(SOURCE))["Handler"]
+        for handler in logger.handlers:
+            cls.addClassCleanup(handler.close)
 
     def simulate(self, raw, *, end=True, method="POST"):
         model, upstream = socket.socketpair()
@@ -90,6 +95,13 @@ class GatewayReplyTest(unittest.TestCase):
             self.assertIsNone(source.sock)
             self.assertEqual(len(records), 1)
             return answer, records[0]
+
+    def test_only_the_media_type_identifies_streams_regardless_of_case(self):
+        answer, record = self.simulate(response(b"Text/Event-Stream; charset=utf-8", EVENT), end=False)
+        self.assertEqual(answer.split(b"\r\n\r\n", 1)[1], EVENT)
+        self.assertEqual(record["error"], "TimeoutError")
+        answer, _ = self.simulate(response(b'application/json; note="text/event-stream"', b"{", length=10))
+        self.assertTrue(answer.startswith(b"HTTP/1.1 502 "))
 
     def test_stream_timeout_does_not_insert_an_http_status_into_sse(self):
         answer, record = self.simulate(response(b"text/event-stream", EVENT), end=False)

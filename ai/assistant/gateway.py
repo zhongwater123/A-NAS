@@ -114,19 +114,15 @@ class Handler(BaseHTTPRequestHandler):
         upstream = upstream_connection()
         try:
             upstream.request(method, PREFIX + urllib.parse.urlsplit(self.path).path, body=body or None, headers=headers)
-            resp = upstream.getresponse()
-            try:
+            with upstream.getresponse() as resp:
                 return self.reply(resp)
-            finally:
-                with contextlib.suppress(OSError):
-                    resp.close()
         finally:
             with contextlib.suppress(OSError):
                 upstream.close()
 
     def reply(self, resp):
         content_type = resp.getheader("Content-Type", "application/json")
-        streaming = "text/event-stream" in (content_type or "")
+        streaming = resp.headers.get_content_type() == "text/event-stream"
         # A complete non-streaming body is available before any response
         # headers are buffered, so a failed read can still become a 502.
         data = None if streaming else resp.read()

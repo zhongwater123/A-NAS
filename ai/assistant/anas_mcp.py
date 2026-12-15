@@ -72,7 +72,12 @@ def broker(method: str, path: str, body: dict | None = None) -> str:
             return "暂时连不上文件服务，这次没有发出更改请求。" if change else history_unavailable
         try:
             conn.request(method, path, payload, {"Content-Type": "application/json"})
-            receipt = conn.getresponse().read().decode()
+            with conn.getresponse() as response:
+                # The Go broker frames its HTTP/1.1 replies. EOF alone
+                # cannot distinguish a full receipt from a partial one.
+                if response.length is None and not response.chunked:
+                    return result_unknown if change else history_unavailable
+                receipt = response.read().decode()
         except (OSError, http.client.HTTPException, UnicodeDecodeError):
             # A write failure may come after bytes have reached the broker;
             # work the broker accepted does not stop just because we lost its reply.
@@ -81,7 +86,8 @@ def broker(method: str, path: str, body: dict | None = None) -> str:
             return result_unknown if change else history_unavailable
         return receipt
     finally:
-        conn.close()
+        with contextlib.suppress(OSError):
+            conn.close()
 
 
 @server.tool()
