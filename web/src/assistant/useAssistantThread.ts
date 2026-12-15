@@ -142,6 +142,8 @@ export function useAssistantThread(
   const created = useRef<string | undefined>(undefined);
   const resumed = useRef<{ stored?: string; generation: number }>({ generation: -1 });
   const replyId = useRef<string | undefined>(undefined);
+  // The member's latest message sent from here.
+  const sent = useRef<string | undefined>(undefined);
   // The latest callbacks and connection, for events and sends.
   const notify = useRef(callbacks);
   const connected = useRef(ready);
@@ -155,21 +157,29 @@ export function useAssistantThread(
     setLiveId(id);
   };
 
+  // A message sent while the history was being read is not in it: that message
+  // and what followed stay below it, until the end of their turn reads again.
   const reload = useCallback(async (id: string) => {
-    const stored = await sessionMessages(id);
-    if (shown.current === id) setMessages(fromTranscript(stored));
+    const before = sent.current;
+    const stored = fromTranscript(await sessionMessages(id));
+    if (shown.current !== id) return;
+    const since = sent.current === before ? undefined : sent.current;
+    setMessages((list) => {
+      const from = since ? list.findIndex((message) => message.id === since) : -1;
+      return from < 0 ? stored : [...stored, ...list.slice(from)];
+    });
   }, []);
 
   // The reply being built from the turn's events, added when the first one arrives.
+  // Its id is settled here, not in the updater: React runs that later, when the
+  // end of the turn has already let go of the reply.
   const updateReply = useCallback((update: (message: ChatMessage) => ChatMessage) => {
-    setMessages((list) => {
-      const id = replyId.current;
-      if (id && list.some((message) => message.id === id))
-        return list.map((message) => (message.id === id ? update(message) : message));
-      const fresh = `live-${Date.now()}`;
-      replyId.current = fresh;
-      return [...list, update({ id: fresh, role: "assistant", parts: [], pending: true, timestamp: now() })];
-    });
+    const id = (replyId.current ??= `live-${Date.now()}`);
+    setMessages((list) =>
+      list.some((message) => message.id === id)
+        ? list.map((message) => (message.id === id ? update(message) : message))
+        : [...list, update({ id, role: "assistant", parts: [], pending: true, timestamp: now() })],
+    );
   }, []);
 
   // A conversation opened from the list: its history now, its live session when connected.
@@ -286,10 +296,9 @@ export function useAssistantThread(
     async (input: string) => {
       if (!input.trim()) return;
       setError("");
-      setMessages((list) => [
-        ...list,
-        { id: `local-${Date.now()}`, role: "user", parts: [textPart(input)], timestamp: now() },
-      ]);
+      const message = `local-${Date.now()}`;
+      sent.current = message;
+      setMessages((list) => [...list, { id: message, role: "user", parts: [textPart(input)], timestamp: now() }]);
       replyId.current = undefined;
       updateReply((message) => message);
       setRunning(true);
