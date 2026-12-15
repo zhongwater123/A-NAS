@@ -807,7 +807,7 @@ class PlanEvalTest(unittest.TestCase):
         # The brief is the compute Worker's for a Venus job: the member's words after the default instruction.
         self.assertEqual(first, {key: worker_brief(round_.case, "pick")[key] for key in ("data", "schema")})
         self.assertTrue(first["data"]["instruction"].endswith("；多一点海"), first["data"]["instruction"])
-        self.assertEqual(self.call(round_, "shots-brief"), {"status": "outline_first", "message": "先交大纲"})
+        self.assertEqual(self.call(round_, "shots-brief"), {"status": "outline_first", "message": "大纲还没收下"})
         self.assertEqual(self.status(round_, "shots", answer={"unmet": [], "parts": {}}), "outline_first")
         picked = outline([["a-1"], ["b-1"], ["c-1"]])
         self.assertEqual(self.call(round_, "outline", answer=picked), {"status": "accepted", "message": "已收下"})
@@ -851,10 +851,12 @@ class PlanEvalTest(unittest.TestCase):
     def test_the_text_of_an_answer_has_its_limits(self):
         # Card and beat names are not text; every other string counts towards the outline's total.
         schema = {"type": "object"}
-        wordy = {"design": "海" * 100, "parts": [{"summary": "山" * 100, "scenes": [{"query": "湖" * 100, "cards": ["海" * 500]}]}
-                                                 for _ in range(5)]}
-        self.assertEqual(self.eval.check(schema, wordy, "outline"), [])
-        wordy["parts"] *= 2
+        def wordy(parts):
+            return {"design": "海" * 100, "parts": [{"summary": "山" * 100, "scenes": [{"query": "湖" * 99 + str(n), "cards": ["海" * 499 + str(n)]}]}
+                                                    for n in range(parts)]}
+
+        self.assertEqual(self.eval.check(schema, wordy(5), "outline"), [])
+        wordy = wordy(10)
         self.assertEqual(self.eval.check(schema, wordy, "outline"), ["文字合计 2100 字，超过 1500 字"])
         self.assertEqual(self.eval.check(schema, wordy, "shots"), [])
         self.assertEqual(self.eval.check(schema, {"parts": {"段落1": {"画面1": {"beats": ["海" * 500], "shows": "海" * 121}}}}, "shots"),
@@ -870,6 +872,29 @@ class PlanEvalTest(unittest.TestCase):
         self.assertTrue(self.eval.check(schema, "大纲", "outline")[0].startswith("/："))
         self.assertEqual(len(self.eval.check({"type": "object", "required": [f"k{n}" for n in range(20)]}, {}, "outline")),
                          self.eval.MOST_REASONS)
+
+    def test_an_outline_asks_for_no_query_or_card_twice(self):
+        # As answers_test.go has it: the schema cannot say either, so VideoCut checks them (改动 6 of
+        # docs/specs/videocut-plan-prompt.md), and the reasons name where each was first.
+        schema = {"type": "object"}
+
+        def picked(second, third, cards=("v2-0",)):
+            return {"parts": [{"scenes": [{"query": "雨夜车窗上的雨滴", "cards": ["v1-0", "v1-0"]}, {"query": second, "cards": ["v1-1"]}]},
+                              {"scenes": [{"query": third, "cards": list(cards)}]}]}
+
+        self.assertEqual(self.eval.check(schema, picked("江边远眺高楼的灯火", "清晨渡轮靠岸"), "outline"), [])
+        self.assertEqual(self.eval.check(schema, picked("江边远眺高楼的灯火", " 雨夜车窗上的雨滴 "), "outline"),
+                         ["/parts/1/scenes/0/query：“雨夜车窗上的雨滴”和 /parts/0/scenes/0/query 重复，所有部分的 query 要互不重复"])
+        self.assertEqual(self.eval.check(schema, picked("江边远眺高楼的灯火", "清晨渡轮靠岸", ("v2-0", "v1-1")), "outline"),
+                         ["/parts/1/scenes/0/cards/1：卡片 v1-1 已经放进 /parts/0/scenes/1，一张卡片只放进一个画面"])
+        self.assertEqual(self.eval.check(schema, picked("雨夜车窗上的雨滴", "雨夜车窗上的雨滴"), "shots"), [])
+        # A round counts such a refusal as any other.
+        round_ = self.round()
+        twice = outline([["a-1"], ["b-1"], ["c-1"]])
+        twice["parts"][1]["scenes"][0]["cards"] = ["a-1"]
+        said = self.call(round_, "outline", answer=twice)
+        self.assertEqual(said["status"], "rejected")
+        self.assertTrue(said["reasons"][0].startswith("/parts/1/scenes/0/cards/0：卡片 a-1 已经放进 /parts/0/scenes/0"), said["reasons"])
 
     def test_a_good_answer_starts_the_count_of_refusals_again(self):
         round_ = self.round()
@@ -1074,7 +1099,8 @@ class PlanEvalTest(unittest.TestCase):
         round_ = self.round("pushed")
         first = round_.prompt()
         self.assertEqual(round_.prompt(), first, "the first message is made once")
-        self.assertTrue(first.startswith(f"这是剪辑中心的一轮剪辑规划。任务编号 {round_.job}，这一轮的 token 是 {round_.token}"))
+        self.assertTrue(first.startswith("你在替这位用户做剪辑中心的一轮剪辑规划"))
+        self.assertIn(f"任务编号 {round_.job}，这一轮的 token 是 {round_.token}", first)
         self.assertIn(planner.materials("outline", round_.brief("outline")), first)
         self.assertLess(first.index("<videocut_data"), first.index("## 第一步：大纲"))
         self.assertIn(round_.rules["outline"], first)
@@ -1228,9 +1254,14 @@ class PlanEvalTest(unittest.TestCase):
                          {"shots": 6, "sameCardNext": 1, "sameVideoNext": 2, "sameSizeNext": 2, "timeBack": 1, "placeReturns": 1,
                           "beatReuse": 0, "climaxFirstWide": False, "climaxNotWide": 2, "scenes": 3, "cardReuse": 0,
                           "queryRepeats": 0})
+        # VideoCut refuses an outline that puts a card in two pictures or asks a query twice (改动 6): the counts are
+        # of what an outline kept another way would hold, as one kept before the checks.
         reused = self.round()
-        self.call(reused, "outline", answer=outline([["a-1"], ["a-1", "b-1"], ["c-1"]]))
-        self.assertEqual(self.eval.measure(reused.case, reused)["cardReuse"], 1)
+        self.assertEqual(self.status(reused, "outline", answer=outline([["a-1"], ["a-1", "b-1"], ["c-1"]])), "rejected")
+        reused.answers["outline"] = outline([["a-1"], ["a-1", "b-1"], ["c-1"]])
+        reused.answers["outline"]["parts"][2]["scenes"][0]["query"] = "画面1"
+        self.assertEqual({key: self.eval.measure(reused.case, reused)[key] for key in ("cardReuse", "queryRepeats")},
+                         {"cardReuse": 1, "queryRepeats": 1})
 
     def test_the_products_server_reads_the_stand_in_on_its_socket(self):
         # The seam the evaluation runs on: the product's MCP server, with its socket at the stand-in's.

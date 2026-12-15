@@ -84,10 +84,11 @@ FOLLOWING = {"shots": "plan-shots", "next": "plan-next"}
 # The templates a claim may name, <mode>-v<version>, and their modes; the version counts the changes of one mode's
 # words. VideoCut names one by the job (templateOf in internal/videocut/app/planning.go); both sides' tests and the
 # compute Worker's read internal/videocut/domain/testdata/plan-templates.json.
-TEMPLATES = {"two_versions-v1": "two_versions", "recut-v1": "recut", "venus-v1": "venus"}
+TEMPLATES = {"two_versions-v2": "two_versions", "recut-v2": "recut", "venus-v2": "venus"}
 # A round's first message, in order, a blank line between two (entry): the fragments PROMPTS/<name>.md, the brief
-# (materials) and the parts of a mode that only some modes have (versions, recut).
-FIRST = ("plan-common", "versions", "plan-stop", "$materials", "recut", "plan-step-1", "plan-step-2")
+# (materials) and the parts of a mode that only some modes have (versions, recut). What the model does with each
+# tool's answer is said once, in plan-common's 工具的回答, which versions adds to; the answers say what happened alone.
+FIRST = ("plan-common", "versions", "$materials", "recut", "plan-step-1", "plan-step-2", "plan-samples")
 # What the planner fills in for the round (Messages.text); entry leaves them as they are.
 ROUND_FIELDS = ("round_id", "job_id", "token", "target", "materials")
 # A part of a mode's file (PROMPTS/plan-defaults.md, plan-<mode>.md) begins after its marker's line.

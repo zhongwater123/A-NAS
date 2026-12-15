@@ -1612,7 +1612,7 @@ PY
 # (ai/assistant/videocut-planner.py's entry), and the messages that follow it.
 prompts=/usr/lib/a-nas/assistant/videocut-prompts
 check "the prompt fragments of planning are installed" \
-  test -s "$prompts/plan-common.md" -a -s "$prompts/plan-stop.md" -a -s "$prompts/plan-step-1.md" \
+  test -s "$prompts/plan-common.md" -a -s "$prompts/plan-samples.md" -a -s "$prompts/plan-step-1.md" \
   -a -s "$prompts/plan-step-2.md" -a -s "$prompts/plan-defaults.md" -a -s "$prompts/plan-two-versions.md" \
   -a -s "$prompts/plan-recut.md" -a -s "$prompts/plan-venus.md" -a -s "$prompts/plan-shots.md" -a -s "$prompts/plan-next.md"
 check "the compute socket is available to the photo service" \

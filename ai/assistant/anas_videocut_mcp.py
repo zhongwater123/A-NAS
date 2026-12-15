@@ -56,33 +56,41 @@ CUT_UNREACHABLE = {"status": "unavailable", "final": False,
                    "message": "剪辑中心暂时连不上：这一轮到此为止，不要再调工具，只回答 [SILENT]。"}
 
 IDS = {
-    "jobId": {"type": "string", "description": "任务编号，第一条消息里给出"},
-    "attemptToken": {"type": "string", "description": "这一轮的 token，第一条消息里给出"},
+    "jobId": {"type": "string", "description": "任务编号，第一条消息开头给出"},
+    "attemptToken": {"type": "string", "description": "这一轮的 token，第一条消息开头给出"},
 }
-ANSWER = {"type": "object", "description": "按消息里这一步数据块中的 Schema 写的答案"}
+ANSWER = {"type": "object", "description": "答案，一个 JSON 对象，按消息里这一步 <videocut_data> 块中的 Schema 写"}
+# What each answer returns, the same for both tools: what happened, never what to do next, which the messages say
+# (plan-common.md, 工具的回答; docs/specs/videocut-plan-prompt.md, 改动 6).
+RETURNS = ("返回 status：rejected 是不合格，reasons 逐条写出答案里哪一项（如 /parts/1/scenes/0/cards/1）、为什么，按它改好再交，"
+           "连续 3 次不合格这一轮结束；cancelled、round_over 是任务已取消、这一轮已结束；not_found 是 jobId 或 attemptToken "
+           "不对，照第一条消息开头的改；unavailable 是剪辑中心暂时连不上。")
 # Each tool: its route on VideoCut's socket, whether it only reads, what it does, its arguments.
 TOOLS = {
     "videocut_submit_outline": ("/v1/tools/outline", False,
-                               "交第一步的大纲。收下回答 accepted；不合格回答 rejected 和原因，改好再交。",
+                               "交第一步（大纲）的答案，剪辑中心检查后收下第一份合格的。在写好大纲后调用：第一条消息里，"
+                               "出两版时还有下一版的消息里。收下返回 status accepted（大纲已收下）。" + RETURNS,
                                {**IDS, "answer": ANSWER}),
     "videocut_submit_shots": ("/v1/tools/shots", False,
-                             "交第二步的节拍。收下回答 accepted；不合格回答 rejected 和原因，改好再交。",
+                             "交第二步（挑节拍）的答案，剪辑中心检查后收下第一份合格的。在大纲收下、拿到第二步的数据后调用。"
+                             "收下返回 status accepted（全部方案都已收下）或 next_plan（这一版收下了，还有下一版）；"
+                             "outline_first 是大纲还没收下。" + RETURNS,
                              {**IDS, "answer": ANSWER}),
 }
 
+# What the model reads of each status: the result alone. What to do next is in the messages (plan-common.md).
 SAID = {
     "accepted": "已收下。",
     # What an accepted answer means depends on the step (said): never a word another answer also contains.
-    # The next step's data comes in the next message, which root's planner sends once VideoCut says it is due.
-    "outline_accepted": "大纲已收下：这一条到此为止，只回答 [SILENT]，等下一条消息。",
-    "shots_accepted": "全部方案都已收下：做完了，只回答 [SILENT]。",
-    "rejected": "不合格，按 reasons 改好再交。",
-    "outline_first": "先交大纲：大纲收下后，下一条消息才给第二步的数据。",
-    "next_plan": "这一版的节拍收下了，还有下一版：这一条到此为止，只回答 [SILENT]，等下一条消息。",
-    "cancelled": "任务已取消：立刻停下，只回答 [SILENT]。",
-    "round_over": "这一轮已结束：立刻停下，只回答 [SILENT]。",
-    "not_found": "任务编号或 token 不对：照第一条消息里给的写。",
-    "unavailable": "剪辑中心暂时连不上，稍后再试一次；仍不行就停下，只回答 [SILENT]。",
+    "outline_accepted": "大纲已收下。",
+    "shots_accepted": "全部方案都已收下。",
+    "rejected": "不合格，原因：",
+    "outline_first": "大纲还没收下，这份答案没有收。",
+    "next_plan": "这一版的节拍收好了，还有下一版。",
+    "cancelled": "任务已取消。",
+    "round_over": "这一轮已结束。",
+    "not_found": "任务编号或 token 不对。",
+    "unavailable": "剪辑中心暂时连不上。",
 }
 
 # The status an accepted answer is said with, by the tool that was answered.
@@ -114,7 +122,7 @@ def ask(route: str, body: dict) -> dict:
         return {"status": "not_found"}
     if response.status == 400:
         # VideoCut refused the call itself: the arguments, not the answer's content.
-        return {"status": "rejected", "reasons": ["调用的参数不对：jobId 和 attemptToken 是第一条消息里给的字符串，answer 是一个 JSON 对象"]}
+        return {"status": "rejected", "reasons": ["调用的参数不对：jobId 和 attemptToken 是第一条消息开头给的字符串，answer 是一个 JSON 对象"]}
     if response.status != 200 or not isinstance(answer, dict):
         return {"status": "unavailable"}
     return answer

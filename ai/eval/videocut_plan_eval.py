@@ -99,7 +99,7 @@ PLANNER = HERE.parent / "assistant" / "videocut-planner.py"
 FROZEN = HERE / "videocut_plan_variants" / "baseline.md"
 # The template a Venus round's claim names, which the product's planner puts together from the fragments in PROMPTS
 # (internal/videocut/app/planning.go, videocut-planner.py's entry).
-TEMPLATE = "venus-v1"
+TEMPLATE = "venus-v2"
 
 # The planning tools' routes on VideoCut's assistant socket, by the step they serve, and the tools' names
 # (anas_videocut_mcp.TOOLS).
@@ -116,7 +116,7 @@ REASON_CHARS = 300
 # base32 characters. The round's token is 32 hexadecimal characters, new for every round.
 JOB, ROUND = "job:EVAL" + "A" * 22, "round:EVAL" + "A" * 22
 # What VideoCut says with a status (toolMessages in briefs.go); a refusal has its reasons instead.
-MESSAGES = {"accepted": "已收下", "round_over": "这一轮已结束", "outline_first": "先交大纲"}
+MESSAGES = {"accepted": "已收下", "round_over": "这一轮已结束", "outline_first": "大纲还没收下"}
 # A submission without an answer.
 MISSING = object()
 
@@ -270,6 +270,30 @@ def check(schema: dict, answer: object, step: str) -> list[str]:
             reasons.append(f"/{'/'.join(path)}：{len(text)} 字，超过 {most} 字")
     if step == "outline" and total > MAX_TEXT:
         reasons.append(f"文字合计 {total} 字，超过 {MAX_TEXT} 字")
+    if step == "outline":
+        reasons += repeats(answer)
+    return reasons
+
+
+def repeats(outline: dict) -> list[str]:
+    """Where an outline asks twice for the same, as VideoCut's outlineRepeats says it: a query another picture asks
+    already, a card another picture takes already. A card named twice in one picture is still that picture's."""
+    reasons, queries, cards = [], {}, {}
+    for i, part in enumerate(outline.get("parts") or []):
+        for j, scene in enumerate(part.get("scenes") or [] if isinstance(part, dict) else []):
+            at = f"/parts/{i}/scenes/{j}"
+            scene = scene if isinstance(scene, dict) else {}
+            if isinstance(scene.get("query"), str):
+                query = scene["query"].strip()
+                if query in queries:
+                    reasons.append(f"{at}/query：“{query}”和 {queries[query]}/query 重复，所有部分的 query 要互不重复")
+                else:
+                    queries[query] = at
+            for k, card in enumerate(scene.get("cards") or []):
+                if not isinstance(card, str):
+                    continue
+                if cards.setdefault(card, at) != at:
+                    reasons.append(f"{at}/cards/{k}：卡片 {card} 已经放进 {cards[card]}，一张卡片只放进一个画面")
     return reasons
 
 

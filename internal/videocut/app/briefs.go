@@ -53,12 +53,16 @@ const (
 	ToolNextPlan = "next_plan"
 )
 
+// toolMessages say what happened, never what to do next: the planning's
+// messages say that, once (plan-common.md, 工具的回答; docs/specs/
+// videocut-plan-prompt.md, 改动 6). A 方案 with another to come is not
+// "已收下", which the model reads as the end of the round.
 var toolMessages = map[string]string{
 	ToolAccepted:     "已收下",
 	ToolCancelled:    "任务已取消",
 	ToolRoundOver:    "这一轮已结束",
-	ToolOutlineFirst: "先交大纲",
-	ToolNextPlan:     "这一版已收下，接着做下一版",
+	ToolOutlineFirst: "大纲还没收下",
+	ToolNextPlan:     "这一版的节拍收好了，还有下一版",
 }
 
 func toolAnswer(status string, reasons ...string) domain.ToolAnswer {
@@ -500,7 +504,54 @@ func checkAnswer(schema, answer json.RawMessage, step string) []string {
 	if step == StepOutline && total > maxAnswerText {
 		reasons = append(reasons, fmt.Sprintf("文字合计 %d 字，超过 %d 字", total, maxAnswerText))
 	}
+	if step == StepOutline {
+		reasons = append(reasons, outlineRepeats(value)...)
+	}
 	return reasons
+}
+
+// outlineRepeats says where an outline asks twice for the same: a query
+// another picture already asks, and a card another picture already takes.
+// The schema cannot say either (docs/specs/videocut-plan-prompt.md, 改动 6).
+// Two pictures with one query are filled with the same beats, and a card in
+// two pictures shows the same footage twice in the film. A card named twice
+// in one picture is still one picture's: the second step lists it once.
+func outlineRepeats(value any) []string {
+	var reasons []string
+	queries, cards := map[string]string{}, map[string]string{}
+	parts, _ := asObject(value)["parts"].([]any)
+	for i, part := range parts {
+		scenes, _ := asObject(part)["scenes"].([]any)
+		for j, scene := range scenes {
+			at := fmt.Sprintf("/parts/%d/scenes/%d", i, j)
+			if query, ok := asObject(scene)["query"].(string); ok {
+				query = strings.TrimSpace(query)
+				if first, seen := queries[query]; seen {
+					reasons = append(reasons, fmt.Sprintf("%s/query：“%s”和 %s/query 重复，所有部分的 query 要互不重复", at, query, first))
+				} else {
+					queries[query] = at
+				}
+			}
+			names, _ := asObject(scene)["cards"].([]any)
+			for k, name := range names {
+				card, ok := name.(string)
+				if !ok {
+					continue
+				}
+				if first, seen := cards[card]; seen && first != at {
+					reasons = append(reasons, fmt.Sprintf("%s/cards/%d：卡片 %s 已经放进 %s，一张卡片只放进一个画面", at, k, card, first))
+				} else if !seen {
+					cards[card] = at
+				}
+			}
+		}
+	}
+	return reasons
+}
+
+func asObject(value any) map[string]any {
+	object, _ := value.(map[string]any)
+	return object
 }
 
 // isEnumerated: enumerated values, such as card and beat names, are not text.
