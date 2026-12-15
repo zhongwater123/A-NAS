@@ -56,10 +56,32 @@ class UnixHTTP(http.client.HTTPConnection):
 
 
 def broker(method: str, path: str, body: dict | None = None) -> str:
+    change = method == "POST"
+    history_unavailable = "暂时无法读取最近更改，不代表没有更改记录。"
+    result_unknown = (
+        "没有收到这批更改的完整结果，不能确定是否执行。recent_changes 只能提供只读线索；"
+        "即使只有一条记录的摘要和时间相符，也不能仅凭它确认是这一批，或判断执行了多少。"
+        "没有能确认本批结果的证据时，结果仍未知；不要再次提交。"
+    )
+    payload = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
     conn = UnixHTTP(BROKER)
-    conn.request(method, path, json.dumps(body, ensure_ascii=False).encode() if body is not None else None,
-                 {"Content-Type": "application/json"})
-    return conn.getresponse().read().decode()
+    try:
+        try:
+            conn.connect()
+        except OSError:
+            return "暂时连不上文件服务，这次没有发出更改请求。" if change else history_unavailable
+        try:
+            conn.request(method, path, payload, {"Content-Type": "application/json"})
+            receipt = conn.getresponse().read().decode()
+        except (OSError, http.client.HTTPException, UnicodeDecodeError):
+            # A write failure may come after bytes have reached the broker;
+            # work the broker accepted does not stop just because we lost its reply.
+            return result_unknown if change else history_unavailable
+        if not receipt.strip():
+            return result_unknown if change else history_unavailable
+        return receipt
+    finally:
+        conn.close()
 
 
 @server.tool()
@@ -80,7 +102,7 @@ def submit_changes(summary: str, operations: list[dict]) -> str:
 
 @server.tool(annotations=READ_ONLY)
 def recent_changes() -> str:
-    """列出最近提交给用户的文件更改，以及每一批是已执行、被拒绝还是没有确认。"""
+    """只读查看最近的文件更改记录及状态；仅凭摘要和时间不能确认某次回执丢失的提交。"""
     return broker("GET", "/recent")
 
 
