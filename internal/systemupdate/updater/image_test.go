@@ -472,6 +472,9 @@ func TestImageSignatureTheKeyRefusesFailsTheCheck(t *testing.T) {
 	publish(t, s.Staging, "1002", "1.0.2", "1001", nil)
 	host.badSignature = true
 	state := runImage(t, s, RequestCheck, "owner")
+	if len(state.Records) != 1 || state.Records[0].By != "owner" {
+		t.Fatalf("manual check records = %+v", state.Records)
+	}
 	if state.Phase != PhaseCheckFailed || state.Problem == nil || state.Problem.Code != ProblemSignature {
 		t.Fatalf("state = %+v", state)
 	}
