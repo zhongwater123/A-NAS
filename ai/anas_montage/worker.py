@@ -121,12 +121,17 @@ def keyframe_grey(jpeg):
 
 def moves(frames):
     """The first half of picture.jitter: each neighbouring pair's shift, under its window."""
-    f = frames.astype(np.float32)
-    if len(f) < 2:
+    if len(frames) < 2:
         return []
-    h, w = f.shape[1:]
+    h, w = frames.shape[1:]
     window = np.hanning(h)[:, None] * np.hanning(w)[None, :]
-    return [list(picture.shift(f[i] * window, f[i + 1] * window)) for i in range(len(f) - 1)]
+    previous = frames[0].astype(np.float32, copy=False) * window
+    out = []
+    for frame in frames[1:]:
+        current = frame.astype(np.float32, copy=False) * window
+        out.append(list(picture.shift(previous, current)))
+        previous = current
+    return out
 
 
 def shake(pairs):
