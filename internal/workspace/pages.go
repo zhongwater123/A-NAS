@@ -185,13 +185,34 @@ func describe(ctx context.Context, q queryer, pageID string, version int, conten
 	}
 	info, err := scanVersion(q.QueryRowContext(ctx, query, arguments...).Scan, targets...)
 	if errors.Is(err, sql.ErrNoRows) {
-		return PageSummary{}, 0, ErrNotFound
+		if version == 0 {
+			err = missingLatest(ctx, q, pageID)
+		} else {
+			err = ErrNotFound
+		}
 	}
 	if err != nil {
 		return PageSummary{}, 0, err
 	}
 	summary.Latest, summary.CreatedAt = info, parseTime(createdAt)
 	return summary, latest, nil
+}
+
+// missingLatest says why a page's latest version could not be read. A page
+// whose latest version is gone is damaged, and its open tab must not say that
+// someone deleted it. One statement decides, so that a page taken out of the
+// trash just now does not pass for a damaged one.
+func missingLatest(ctx context.Context, q queryer, pageID string) error {
+	var latest int
+	err := q.QueryRowContext(ctx, `SELECT latest_version FROM pages p WHERE id = ? AND deleted_at = ''
+AND NOT EXISTS (SELECT 1 FROM versions v WHERE v.page_id = p.id AND v.version = p.latest_version)`, pageID).Scan(&latest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("page %s lost its latest version, v%d", pageID, latest)
 }
 
 // CreatePage stores a new page as its version 1. Its title is the page's
