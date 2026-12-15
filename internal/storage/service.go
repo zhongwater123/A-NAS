@@ -645,22 +645,13 @@ func (s *Service) ExecutePlan(ctx context.Context, actor accounts.User, planID s
 	}
 	plan.State, plan.Step, plan.Failure = PlanStateRunning, "", ""
 	checkedAdd := !addDeadline.IsZero()
-	var saveErr error
-	if checkedAdd {
-		// Do not publish a Running receipt unless both the durable plan and
-		// its audit event commit. The worker detaches only after admission.
-		saveErr = s.saveFirstAddAdmissionLocked(ctx, plan, actor.ID)
-		if saveErr == nil {
-			s.plans[planID] = plan
-		}
-	} else {
-		s.plans[planID] = plan
-		saveErr = s.savePlanLocked(ctx, plan, actor.ID)
-	}
-	if saveErr != nil {
+	// The plan runs only once that is stored: shown running without a start,
+	// nothing would follow it, and no other plan could take its place.
+	if err := s.savePlanLocked(ctx, plan, actor.ID); err != nil {
 		s.mu.Unlock()
-		return ExecutionPlan{}, saveErr
+		return ExecutionPlan{}, err
 	}
+	s.plans[planID] = plan
 	s.mu.Unlock()
 
 	if s.executor == nil {
@@ -1154,43 +1145,28 @@ func (s *Service) loadPlans(ctx context.Context) error {
 // savePlanLocked stores the plan and logs its new state as the actor's doing:
 // the administrator who planned, confirmed, started or cancelled it, or
 // activity.SystemActor when the service did it on its own (the plan expired,
-// ran into trouble or finished).
+// ran into trouble or finished). Both are written or neither is.
 func (s *Service) savePlanLocked(ctx context.Context, plan ExecutionPlan, actorID string) error {
 	if s.store == nil {
 		return nil
 	}
-	return s.writePlanRecordLocked(ctx, s.store.db, plan, actorID)
-}
-
-func (s *Service) saveFirstAddAdmissionLocked(ctx context.Context, plan ExecutionPlan, actorID string) error {
-	if s.store == nil {
-		return ctx.Err()
-	}
-	return sqlitedb.WithTx(ctx, s.store.db, func(tx *sql.Tx) error {
-		return s.writePlanRecordLocked(ctx, tx, plan, actorID)
-	})
-}
-
-type planRecordWriter interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}
-
-func (s *Service) writePlanRecordLocked(ctx context.Context, db planRecordWriter, plan ExecutionPlan, actorID string) error {
 	document, err := json.Marshal(plan)
 	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, `
+	return sqlitedb.WithTx(ctx, s.store.db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
 INSERT INTO storage_plans(id, document_json, updated_at) VALUES(?,?,?)
 ON CONFLICT(id) DO UPDATE SET document_json=excluded.document_json, updated_at=excluded.updated_at`,
-		plan.ID, string(document), sqlitedb.FormatTime(s.now()))
-	if err == nil {
-		_, err = db.ExecContext(ctx, `INSERT INTO audit_events
+			plan.ID, string(document), sqlitedb.FormatTime(s.now())); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO audit_events
 (id, actor_user_id, action, resource_type, resource_id, occurred_at, detail) VALUES(?,?,?,?,?,?,?)`,
 			"audit:"+strings.TrimPrefix(randomID(), "plan:"), actorID, "storage.plan."+string(plan.State), "storage_plan", plan.ID,
 			sqlitedb.FormatTime(s.now()), plan.Failure)
-	}
-	return err
+		return err
+	})
 }
 
 // eligibleDisk is the disk with the ID if a plan may erase it: an unused

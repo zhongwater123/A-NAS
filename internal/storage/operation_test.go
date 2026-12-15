@@ -2,6 +2,7 @@ package storage_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/clocktest"
 	"github.com/zhongwater123/A-NAS/internal/hoststate"
 	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
+	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 	"github.com/zhongwater123/A-NAS/internal/storage"
 )
 
@@ -153,6 +155,72 @@ func TestAPlanThatStoppedIsRetriedFromTheHostAgent(t *testing.T) {
 	if done.State != storage.PlanStateSucceeded || service.DataVolumeFilesystemUUID() != volumeUUID {
 		t.Fatalf("plan = %+v, want the volume taken over", done)
 	}
+}
+
+// A plan whose start was not stored has not started: it stays as it was
+// instead of running with nothing to follow it, and starts once the store
+// works again.
+func TestAPlanWhoseStartWasNotStoredStaysAsItWas(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		name := "first run"
+		if retry {
+			name = "retry"
+		}
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "storage.db")
+			host := newHostOperations()
+			service := followingService(t, fake.NewHealthy(), host, openStore(t, path))
+			plan := confirmedPlan(t, service, "disk:fake-data-01")
+			var started []string
+			if retry {
+				if _, err := service.ExecutePlan(t.Context(), storageAdministrator, plan.ID); err != nil {
+					t.Fatal(err)
+				}
+				host.set(plan.ID, storage.VolumeOperation{State: storage.OperationInterrupted, Step: storage.StepPrepare, Failure: "stopped"})
+				waitForPlan(t, service, plan.ID, func(plan storage.ExecutionPlan) bool { return plan.State == storage.PlanStateNeedsAttention })
+				started = []string{plan.ID}
+			}
+			before, err := service.GetPlan(plan.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, allowRunning := rejectRunningRecords(t, path)
+			if _, err := service.ExecutePlan(t.Context(), storageAdministrator, plan.ID); err == nil {
+				t.Fatal("ExecutePlan() succeeded without its record")
+			}
+			after, err := service.GetPlan(plan.ID)
+			if err != nil || after.State != before.State || after.Step != before.Step || after.Failure != before.Failure || !slices.Equal(host.started(), started) {
+				t.Fatalf("plan = %+v, %v, starts %v; want it as before: %+v", after, err, host.started(), before)
+			}
+			allowRunning()
+			again, err := service.ExecutePlan(t.Context(), storageAdministrator, plan.ID)
+			if err != nil || again.State != storage.PlanStateRunning || !slices.Equal(host.started(), append(started, plan.ID)) {
+				t.Fatalf("after the store recovered = %+v, %v, starts %v; want it started once", again, err, host.started())
+			}
+		})
+	}
+}
+
+// rejectRunningRecords makes storing a plan as running fail at its audit
+// event, after the plan itself was written, until allow is called.
+func rejectRunningRecords(t *testing.T, path string) (observer *sql.DB, allow func()) {
+	t.Helper()
+	observer, err := sqlitedb.Open(path, sqlitedb.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = observer.Close() })
+	change := func(statement string) {
+		t.Helper()
+		if _, err := observer.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change(`CREATE TRIGGER test_reject_running_audit BEFORE INSERT ON audit_events
+WHEN NEW.action = 'storage.plan.running' BEGIN
+ SELECT RAISE(ABORT, 'synthetic audit write failure');
+END`)
+	return observer, func() { t.Helper(); change("DROP TRIGGER test_reject_running_audit") }
 }
 
 // Once a later plan has run, a stopped plan is history: it is neither shown

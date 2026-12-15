@@ -2,7 +2,6 @@ package storage_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -520,18 +519,7 @@ func TestFirstAddDiskRejectsAnIncompleteRunningReceipt(t *testing.T) {
 	t.Cleanup(service.Close)
 	plan := confirmedMirrorAddition(t, service, reader, clock)
 
-	observer, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = observer.Close() })
-	if _, err := observer.ExecContext(t.Context(), `
-CREATE TRIGGER test_reject_running_audit BEFORE INSERT ON audit_events
-WHEN NEW.action = 'storage.plan.running' BEGIN
- SELECT RAISE(ABORT, 'synthetic audit write failure');
-END`); err != nil {
-		t.Fatal(err)
-	}
+	observer, allowRunning := rejectRunningRecords(t, path)
 	if _, err := service.ExecutePlan(t.Context(), storageAdministrator, plan.ID); err == nil ||
 		!strings.Contains(err.Error(), "synthetic audit write failure") || len(host.added) != 0 {
 		t.Fatalf("first add = %v, fake starts = %d; want rejected and never started", err, len(host.added))
@@ -548,9 +536,7 @@ END`); err != nil {
 	if err := json.Unmarshal(document, &stored); err != nil || stored.State != storage.PlanStateConfirmed || !stored.ExpiresAt.Equal(plan.ExpiresAt) {
 		t.Fatalf("durable plan after failed admission = %+v, %v; want original confirmation", stored, err)
 	}
-	if _, err := observer.ExecContext(t.Context(), "DROP TRIGGER test_reject_running_audit"); err != nil {
-		t.Fatal(err)
-	}
+	allowRunning()
 	got, err := service.ExecutePlan(t.Context(), storageAdministrator, plan.ID)
 	if err != nil || got.State != storage.PlanStateSucceeded || len(host.added) != 1 || host.added[0].PlanID != plan.ID {
 		t.Fatalf("same plan after writes recover = %+v, %v, fake starts = %v; want one accepted start", got, err, host.added)
