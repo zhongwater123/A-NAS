@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { HttpHandler } from "msw";
+import { type HttpHandler, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // tus-js-client resolves to its Node build here (test/forms.ts); FakeTus
@@ -51,6 +51,7 @@ import { scrolls, sizedScrollers } from "../test/layout";
 import { apiError, formOf, http, pathOf, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { phoneLayoutQuery } from "../ui/usePhoneLayout";
+import * as photosAPI from "./api";
 import { PhotosPanel } from "./PhotosPanel";
 
 // jsdom decodes no images: the image searched by is the file as it came.
@@ -210,6 +211,161 @@ describe("PhotosPanel timeline", () => {
     fireEvent.error(a);
     expect(a.getAttribute("src")).toBe("/api/v1/photos/assets/photo%3Aa/original");
   });
+
+  it.each([
+    ["network", "网络连接中断，请检查网络后重试"],
+    ["temporary service failure", "相册暂时不可用：数据卷未就绪，或此设备尚未启用相册"],
+  ] as const)("does not show an empty timeline after a first months %s", async (failure, message) => {
+    const months = vi.fn();
+    const pages = vi.fn();
+    serve(
+      {},
+      http.untyped.get(window.location.origin + "/api/v1/photos/libraries/:libraryId/timeline/months", ({ params }) => {
+        months(params.libraryId);
+        if (months.mock.calls.length > 2) {
+          return HttpResponse.json({ items: [{ month: "2026-05", photos: 2, videos: 0 }] });
+        }
+        return failure === "network"
+          ? HttpResponse.error()
+          : HttpResponse.json(apiError("photos_unavailable"), { status: 503 });
+      }),
+      http.get("/api/v1/photos/libraries/{libraryId}/timeline", ({ params, query, response }) => {
+        const cursor = query.get("cursor");
+        pages(params.libraryId, query.get("month"), cursor);
+        return response(200).json(
+          cursor ? { items: [asset("photo:second")] } : { items: [asset("photo:first")], next: "fixture-next-page" },
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(screen.queryByText("把照片拖到这里")).toBeNull();
+    expect(months).toHaveBeenCalledExactlyOnceWith(privateLibrary.id);
+    expect(pages).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(screen.queryByText("把照片拖到这里")).toBeNull();
+    expect(months).toHaveBeenCalledTimes(2);
+    expect(pages).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("heading", { name: "2026年5月" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "查看 photo:first.jpg" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "查看 photo:second.jpg" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(months.mock.calls).toEqual([[privateLibrary.id], [privateLibrary.id], [privateLibrary.id]]);
+    expect(pages.mock.calls).toEqual([
+      [privateLibrary.id, "2026-05", null],
+      [privateLibrary.id, "2026-05", "fixture-next-page"],
+    ]);
+  });
+
+  it("shows read-only empty copy only after a successful months read", async () => {
+    const own = { ...privateLibrary, id: "library:admin", ownerUserId: "user:admin", ownerName: "admin" };
+    const viewed: PhotoLibrary = {
+      ...privateLibrary,
+      ownerName: "alice",
+      viewing: { grantId: "viewing:fixture", expiresAt: "2026-10-09T09:00:00Z" },
+    };
+    const reads: string[] = [];
+    serve(
+      { libraries: () => [own, sharedLibrary, viewed] },
+      http.get("/api/v1/photos/libraries/{libraryId}/timeline/months", ({ params, response }) => {
+        reads.push(params.libraryId);
+        if (params.libraryId === viewed.id && reads.filter((id) => id === viewed.id).length === 1) {
+          return HttpResponse.error();
+        }
+        return response(200).json({ items: [] });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<PhotosPanel userId="user:admin" userName="admin" isAdmin />);
+    expect(await screen.findByText("把照片拖到这里")).toBeVisible();
+    expect(reads).toEqual([own.id]);
+    await user.click(screen.getByRole("tab", { name: "alice" }));
+    expect(await screen.findByText("没能载入照片")).toBeVisible();
+    expect(screen.queryByText("还没有照片")).toBeNull();
+    expect(screen.queryByRole("button", { name: /上传|选择照片/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("还没有照片")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(reads).toEqual([own.id, viewed.id, viewed.id]);
+  });
+
+  it.each(["staying open", "switching libraries"] as const)(
+    "keeps a background months failure separate from initial load after %s",
+    async (navigation) => {
+      const first = asset("photo:first");
+      const second = asset("photo:second");
+      const shared = asset("photo:shared", { libraryId: sharedLibrary.id });
+      const newName = "renamed.jpg";
+      const requested = vi.fn();
+      const reads = vi.spyOn(photosAPI, "listTimelineMonths");
+      let renamed = false;
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      serve(
+        { timelines: { ...mine(() => [first, second]), [sharedLibrary.id]: () => [shared] } },
+        http.patch("/api/v1/photos/assets/{assetId}", async ({ request, params, response }) => {
+          renamed = (await request.json()).name === newName && params.assetId === first.id;
+          return response(200).json({ ...first, name: newName });
+        }),
+        http.get("/api/v1/photos/libraries/{libraryId}/timeline/months", async ({ params, response }) => {
+          if (params.libraryId === privateLibrary.id && renamed) {
+            requested();
+            await held;
+            return HttpResponse.error();
+          }
+          return response(200).json({
+            items: [{ month: "2026-05", photos: params.libraryId === privateLibrary.id ? 2 : 1, videos: 0 }],
+          });
+        }),
+      );
+      const user = userEvent.setup();
+      render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+      try {
+        await openPhoto(user, first.name);
+        await user.click(await screen.findByRole("button", { name: "重命名照片" }));
+        const rename = screen.getByRole("dialog", { name: "重命名照片" });
+        fireEvent.change(within(rename).getByRole("textbox", { name: "名称" }), { target: { value: newName } });
+        await user.click(within(rename).getByRole("button", { name: "重命名" }));
+        expect(await screen.findByRole("heading", { name: newName })).toBeVisible();
+        await user.click(screen.getByRole("button", { name: "关闭查看" }));
+        await waitFor(() => expect(requested).toHaveBeenCalledOnce());
+
+        if (navigation === "switching libraries") {
+          await user.click(screen.getByRole("tab", { name: "共享" }));
+          expect(await screen.findByRole("button", { name: "查看 photo:shared.jpg" })).toBeVisible();
+        }
+
+        await act(async () => {
+          release();
+          await expect(reads.mock.results[1]?.value).rejects.toMatchObject({ code: "network_error" });
+        });
+        const connection = "网络连接中断，请检查网络后重试";
+        if (navigation === "staying open") {
+          expect(await screen.findByText(connection)).toBeVisible();
+          expect(screen.getByRole("button", { name: "查看 photo:first.jpg" })).toBeVisible();
+          expect(screen.getByRole("button", { name: "查看 photo:second.jpg" })).toBeVisible();
+          expect(reads.mock.calls).toEqual([[privateLibrary.id], [privateLibrary.id]]);
+        } else {
+          expect(screen.queryByText(connection)).toBeNull();
+          expect(screen.getByRole("button", { name: "查看 photo:shared.jpg" })).toBeVisible();
+          expect(screen.queryByRole("button", { name: "查看 photo:first.jpg" })).toBeNull();
+          expect(reads.mock.calls).toEqual([[privateLibrary.id], [privateLibrary.id], [sharedLibrary.id]]);
+        }
+        expect(screen.queryByText("把照片拖到这里")).toBeNull();
+        expect(screen.queryByText("没能载入照片")).toBeNull();
+        expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+      } finally {
+        release();
+      }
+    },
+  );
 
   it("switches a tile to its thumbnail once the thumbnail is ready", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
