@@ -8,11 +8,9 @@ import { useDialogs, useToasts } from "../ui/feedback";
 import { Modal } from "../ui/modal";
 import {
   cancelJoin,
-  type FamilyCatalog,
+  type FamilyBaby,
   type FamilyOverview,
   familyError,
-  getCatalog,
-  getFamily,
   issueRecoveryCode,
   joinFamily,
   recoverFamily,
@@ -23,6 +21,7 @@ import { BabyAvatar, BabyDialog } from "./BabyDialog";
 import { Channel } from "./Channel";
 import { FamilyContext } from "./context";
 import styles from "./family.module.css";
+import { useFamilyWindow } from "./queries";
 
 interface Props {
   userId: string;
@@ -35,10 +34,10 @@ interface Props {
 // FamilyPanel is the 家庭中心 window. Accounts outside the family see how to
 // join; members pick a baby in the narrow rail and read the channel beside it.
 export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Props) {
-  const [overview, setOverview] = useState<FamilyOverview>();
-  const [catalog, setCatalog] = useState<FamilyCatalog>();
-  const [failure, setFailure] = useState("");
-  const [openAttempt, setOpenAttempt] = useState(0);
+  const { data, error, refetch } = useFamilyWindow(userId);
+  const overview = data?.overview;
+  const catalog = data?.catalog;
+  const failed = !data && error !== null;
   const [selected, setSelected] = useState<string>();
   const [adding, setAdding] = useState(false);
   const [codeDialog, setCodeDialog] = useState(false);
@@ -46,46 +45,18 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   // Each request to show a channel reads it again, as photos may have joined it.
   const [opened, setOpened] = useState(0);
   const root = useRef<HTMLDivElement>(null);
-  // Only a newer applied overview supersedes an older reply. A failed
-  // or abandoned intent must not discard a refresh after a saved edit.
-  const reads = useRef<{ issued: number; applied: number; active: boolean; overview?: FamilyOverview }>({
-    issued: 0,
-    applied: 0,
-    active: false,
-  });
-  const openedFor = useRef<Props["intent"]>(undefined);
   const { prompt, confirm, dialog } = useDialogs();
   const { toast, element: toasts } = useToasts();
 
-  const acceptOverview = useCallback((next: FamilyOverview, read: number, preferredId?: string) => {
-    const state = reads.current;
-    if (!state.active || read <= state.applied) return false;
-    state.applied = read;
-    state.overview = next;
-    setOverview(next);
-    setSelected(
-      (current) =>
-        next.babies.find((baby) => baby.id === preferredId)?.id ??
-        next.babies.find((baby) => baby.id === current)?.id ??
-        next.babies[0]?.id,
-    );
-    return true;
-  }, []);
+  // The channel shown stays while the family has it; the first one is shown
+  // when the window opens and when that channel is gone.
+  if (overview && !overview.babies.some((baby) => baby.id === selected) && selected !== overview.babies[0]?.id)
+    setSelected(overview.babies[0]?.id);
 
+  // A read on its way may have left before the change, so it is replaced.
   const reload = useCallback(async () => {
-    const state = reads.current;
-    if (!state.active) return undefined;
-    const read = ++state.issued;
-    try {
-      const next = await getFamily();
-      if (!acceptOverview(next, read)) return undefined;
-      setFailure("");
-      return next;
-    } catch (caught) {
-      if (state.active && state.issued === read) setFailure(familyError(caught));
-      return undefined;
-    }
-  }, [acceptOverview]);
+    await refetch();
+  }, [refetch]);
 
   // The window's parts read the family through context; a new value only
   // when the family or the catalog changes keeps them from reading again.
@@ -97,87 +68,38 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
     [userId, overview, catalog, reload, toast, prompt, confirm, onShowPhoto],
   );
 
-  // An intent already waiting when the read starts can use that overview
-  // if it names a visible baby. A later or unresolved intent is handled
-  // by the ready panel, after a fresh read.
-  const openingIntent = useEffectEvent(() => intent);
-  const completeOpen = useEffectEvent(
-    (family: FamilyOverview, shipped: FamilyCatalog, read: number, initiallyAsked: Props["intent"]) => {
-      const requested = initiallyAsked === intent ? initiallyAsked : undefined;
-      const asked = requested && family.babies.find((baby) => baby.id === requested.babyId);
-      if (!acceptOverview(family, read, asked?.id)) return;
-      setCatalog(shipped);
-      setFailure("");
-      openedFor.current = asked ? requested : undefined;
-      if (asked && requested) onIntentHandled?.(requested);
-    },
-  );
-
-  useEffect(() => {
-    const state = reads.current;
-    state.active = true;
-    const read = ++state.issued;
-    const asked = openingIntent();
-    void Promise.all([getFamily(), getCatalog()]).then(
-      ([family, shipped]) => completeOpen(family, shipped, read, asked),
-      (caught: unknown) => {
-        if (state.active && state.issued === read) setFailure(familyError(caught));
-      },
-    );
-    return () => {
-      // Replies from this attempt, including any refreshes, no longer belong
-      // to the panel after closing it or replacing the opening attempt.
-      state.active = false;
-      state.applied = state.issued;
-    };
-  }, [openAttempt]);
-
-  // Once open, an intent needs only a fresh overview. An intent replaced
-  // before then is left to its successor.
-  const ready = !!overview && !!catalog;
+  // A channel asked for from another window shows once the family is read
+  // again, as it may be new. That joins a read already on its way, such as
+  // the one opening the window; if it left too early to name the channel, the
+  // family is read once more. An intent replaced before then is left to its
+  // successor, and one the window could not open for waits for 重试.
   const intentHandled = useEffectEvent((handled: { babyId: string }) => onIntentHandled?.(handled));
   useEffect(() => {
-    if (!intent) {
-      openedFor.current = undefined;
-      return;
-    }
-    if (!ready || openedFor.current === intent) return;
+    if (!intent || failed) return;
     let current = true;
-    const read = ++reads.current.issued;
-    void getFamily()
-      .then(
-        (next) => {
-          if (!current) return;
-          const accepted = acceptOverview(next, read, intent.babyId);
-          // If a newer read won, use its visible babies, not this reply's.
-          if (reads.current.overview?.babies.some((baby) => baby.id === intent.babyId)) {
-            if (!accepted) setSelected(intent.babyId);
-            setOpened((value) => value + 1);
-          }
-        },
-        () => undefined,
-      )
-      .finally(() => {
-        if (current) intentHandled(intent);
-      });
+    const read = async () => (await refetch({ cancelRefetch: false })).data?.overview.babies;
+    const named = (babies: FamilyBaby[]) => babies.some((baby) => baby.id === intent.babyId);
+    void (async () => {
+      let babies = await read();
+      if (current && babies && !named(babies)) babies = await read();
+      if (!current || !babies) return;
+      if (named(babies)) {
+        setSelected(intent.babyId);
+        setOpened((value) => value + 1);
+      }
+      intentHandled(intent);
+    })();
     return () => {
       current = false;
     };
-  }, [acceptOverview, intent, ready]);
+  }, [intent, failed, refetch]);
 
-  if (failure && !ready) {
+  if (failed) {
     return (
       <div className={styles.fcApp} ref={root}>
         <div className={styles.fcCentered}>
-          <p className={styles.fcFailure}>{failure}</p>
-          <button
-            type="button"
-            className={styles.fcSecondary}
-            onClick={() => {
-              setFailure("");
-              setOpenAttempt((attempt) => attempt + 1);
-            }}
-          >
+          <p className={styles.fcFailure}>{familyError(error)}</p>
+          <button type="button" className={styles.fcSecondary} onClick={() => void refetch()}>
             重试
           </button>
         </div>

@@ -51,8 +51,8 @@ const record = (recordId: string) => ({ params: { path: { recordId } } });
 const account = (accountId: string) => ({ params: { path: { accountId } } });
 const id = encodeURIComponent;
 
-export const getFamily = () => call(client.GET("/api/v1/family"));
-export const getCatalog = () => call(client.GET("/api/v1/family/catalog"));
+export const getFamily = (signal?: AbortSignal) => call(client.GET("/api/v1/family", { signal }));
+export const getCatalog = (signal?: AbortSignal) => call(client.GET("/api/v1/family/catalog", { signal }));
 export const joinFamily = (role: string) => call(client.POST("/api/v1/family/join", { body: { role } }));
 export const cancelJoin = () => call(client.DELETE("/api/v1/family/join"));
 export const leaveFamily = () => call(client.POST("/api/v1/family/leave"));

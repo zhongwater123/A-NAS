@@ -1,8 +1,9 @@
-import { type InfiniteData, QueryClient, useInfiniteQuery, useMutation } from "@tanstack/react-query";
+import { type InfiniteData, useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { addWallMessage, deleteComment, type FamilyComment, familyError, listWall, requestKey } from "./api";
+import { familyQueryClient } from "./queries";
 
 type Page =
   | { kind: "history"; items: FamilyComment[]; next?: string }
@@ -42,21 +43,7 @@ function applyReceipt(data: WallData | undefined, receipt: Receipt, error: strin
 }
 
 export function useWall(userId: string, babyId: string, onWriteError: (error: unknown) => void) {
-  const [queries] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            retry: false,
-            gcTime: 0,
-            refetchOnWindowFocus: false,
-            refetchOnReconnect: false,
-            networkMode: "always",
-          },
-          mutations: { retry: false, networkMode: "always" },
-        },
-      }),
-  );
+  const [queries] = useState(familyQueryClient);
   const [draft, setDraft] = useState<Draft>({ text: "" });
   const mounted = useRef(false);
   useEffect(() => {

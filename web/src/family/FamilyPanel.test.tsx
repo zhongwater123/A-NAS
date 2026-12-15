@@ -77,12 +77,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function holdFamilyResponse() {
+// holdNext keeps the next read of the family or of the catalog waiting until
+// it is given its answer.
+function holdNext(path: "/api/v1/family" | "/api/v1/family/catalog") {
+  const reached = vi.fn();
   let reply: (response: Response) => void = () => undefined;
   const pending = new Promise<Response>((resolve) => {
     reply = resolve;
   });
-  return { pending, reply };
+  let signal: AbortSignal | undefined;
+  server.use(
+    http.untyped.get(
+      window.location.origin + path,
+      ({ request }) => {
+        signal = request.signal;
+        reached();
+        return pending;
+      },
+      { once: true },
+    ),
+  );
+  return { reached, reply, cancelled: () => signal?.aborted };
 }
 
 describe("FamilyPanel", () => {
@@ -112,169 +127,94 @@ describe("FamilyPanel", () => {
     expect(reads).toEqual({ overview: failures + 1, catalog: failures + 1 });
   });
 
-  it("keeps an initial catalog failure visible with an intent, then opens the latest requested channel on retry", async () => {
-    const second = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
-    server.use(...familyHandlers({ overview: familyOverview({ babies: [familyBaby(), second] }) }));
-    const held = holdFamilyResponse();
-    server.use(http.untyped.get(window.location.origin + "/api/v1/family/catalog", () => held.pending, { once: true }));
-    const overviewReads = vi.spyOn(familyAPI, "getFamily");
-    const catalogReads = vi.spyOn(familyAPI, "getCatalog");
-    const handled = vi.fn();
-    const props = { userId: "user:mom", onShowPhoto: vi.fn(), onIntentHandled: handled };
-    const older = { babyId: "baby_1" };
-    const latest = { babyId: "baby_2" };
-    const panel = render(<FamilyPanel {...props} intent={older} />);
-    panel.rerender(<FamilyPanel {...props} intent={latest} />);
-    // Both the mount and any independent intent reads have settled before
-    // the catalog fails, so an intent cannot hide that error.
-    await act(async () => {
-      await Promise.all(overviewReads.mock.results.map(({ value }) => value));
-      held.reply(HttpResponse.error());
-      await catalogReads.mock.results[0]?.value.catch(() => undefined);
-    });
-    const retry = screen.getByRole("button", { name: "重试" });
-    expect(handled).not.toHaveBeenCalled();
-    expect(overviewReads).toHaveBeenCalledTimes(1);
+  it.each(["/api/v1/family", "/api/v1/family/catalog"] as const)(
+    "opens the latest channel asked for once a retry succeeds after %s failed",
+    async (path) => {
+      const second = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
+      server.use(...familyHandlers({ overview: familyOverview({ babies: [familyBaby(), second] }) }));
+      const opening = holdNext(path);
+      const handled = vi.fn();
+      const props = { userId: "user:mom", onShowPhoto: vi.fn(), onIntentHandled: handled };
+      const latest = { babyId: second.id };
+      const panel = render(<FamilyPanel {...props} intent={{ babyId: "baby_1" }} />);
+      panel.rerender(<FamilyPanel {...props} intent={latest} />);
+      await waitFor(() => expect(opening.reached).toHaveBeenCalledOnce());
+      opening.reply(HttpResponse.error());
+      const retry = await screen.findByRole("button", { name: "重试" });
+      expect(handled).not.toHaveBeenCalled();
 
-    fireEvent.click(retry);
-    expect(await screen.findByRole("complementary", { name: "二宝的资料" })).toBeVisible();
-    expect(handled.mock.calls).toEqual([[latest]]);
-    expect(overviewReads).toHaveBeenCalledTimes(2);
-    expect(catalogReads).toHaveBeenCalledTimes(2);
-  });
+      fireEvent.click(retry);
+      expect(await screen.findByRole("complementary", { name: "二宝的资料" })).toBeVisible();
+      await waitFor(() => expect(handled.mock.calls).toEqual([[latest]]));
+    },
+  );
 
-  it("keeps a successful join when an older intent read finishes late without reloading the catalog", async () => {
+  it("keeps a successful join when a channel asked for before it was still being read", async () => {
     const outside = familyOverview({ me: { status: "none", guardian: false }, members: [], babies: [] });
     server.use(...familyHandlers({ overview: outside }));
-    const overviewReads = vi.spyOn(familyAPI, "getFamily");
     const catalogReads = vi.spyOn(familyAPI, "getCatalog");
     const handled = vi.fn();
     const props = { userId: "user:mom", onShowPhoto: vi.fn(), onIntentHandled: handled };
     const panel = render(<FamilyPanel {...props} />);
     await screen.findByRole("heading", { name: "加入家庭中心" });
-    expect(overviewReads).toHaveBeenCalledTimes(1);
-    expect(catalogReads).toHaveBeenCalledTimes(1);
 
-    const held = holdFamilyResponse();
-    const reached = vi.fn();
-    server.use(
-      http.untyped.get(
-        window.location.origin + "/api/v1/family",
-        () => {
-          reached();
-          return held.pending;
-        },
-        { once: true },
-      ),
-    );
+    const older = holdNext("/api/v1/family");
     const intent = { babyId: "baby_1" };
     panel.rerender(<FamilyPanel {...props} intent={intent} />);
-    await waitFor(() => expect(reached).toHaveBeenCalledOnce());
+    await waitFor(() => expect(older.reached).toHaveBeenCalledOnce());
+    const me = { status: "pending", role: "妈妈", guardian: false } as const;
     server.use(
-      http.get("/api/v1/family", ({ response }) =>
-        response(200).json({ ...outside, me: { status: "pending", role: "妈妈", guardian: false } }),
-      ),
-      http.post("/api/v1/family/join", ({ response }) =>
-        response(200).json({ status: "pending", role: "妈妈", guardian: false }),
-      ),
+      http.get("/api/v1/family", ({ response }) => response(200).json({ ...outside, me })),
+      http.post("/api/v1/family/join", ({ response }) => response(200).json(me)),
     );
-    try {
-      await userEvent.click(screen.getByRole("radio", { name: "妈妈" }));
-      await userEvent.click(screen.getByRole("button", { name: "申请加入" }));
-      expect(await screen.findByText("等待家长批准")).toBeVisible();
-    } finally {
-      await act(async () => {
-        held.reply(HttpResponse.json(outside));
-        await overviewReads.mock.results[1]?.value;
-      });
-    }
+    await userEvent.click(screen.getByRole("radio", { name: "妈妈" }));
+    await userEvent.click(screen.getByRole("button", { name: "申请加入" }));
+    expect(await screen.findByText("等待家长批准")).toBeVisible();
+    expect(older.cancelled()).toBe(true);
+    await act(async () => older.reply(HttpResponse.json(outside)));
+    await waitFor(() => expect(handled.mock.calls).toEqual([[intent]]));
     expect(screen.getByText("等待家长批准")).toBeVisible();
-    expect(handled.mock.calls).toEqual([[intent]]);
-    expect(overviewReads).toHaveBeenCalledTimes(3);
-    expect(catalogReads).toHaveBeenCalledTimes(1);
+    expect(catalogReads).toHaveBeenCalledOnce();
   });
 
-  it.each(["fails", "is withdrawn"] as const)(
-    "keeps an accepted profile edit when a later intent read %s",
-    async (outcome) => {
+  it.each([true, false])(
+    "shows a saved profile edit when a channel is asked for while it is read again (withdrawn: %s)",
+    async (withdrawn) => {
       const old = familyBaby({ nickname: "" });
       const saved = { ...old, name: "新名字", version: 2 };
-      const changed = vi.fn();
       server.use(
         ...familyHandlers({ overview: familyOverview({ babies: [old] }) }),
-        http.patch("/api/v1/family/babies/{babyId}", async ({ request, response }) => {
-          changed(await request.json());
-          return response(200).json(saved);
-        }),
+        http.patch("/api/v1/family/babies/{babyId}", ({ response }) => response(200).json(saved)),
       );
       const reads = vi.spyOn(familyAPI, "getFamily");
       const handled = vi.fn();
       const props = { userId: "user:mom", onShowPhoto: vi.fn(), onIntentHandled: handled };
       const panel = render(<FamilyPanel {...props} />);
-      const held = holdFamilyResponse();
-      const laterRead = holdFamilyResponse();
-      const reached = vi.fn();
-      const laterReached = vi.fn();
       await userEvent.click(await screen.findByRole("button", { name: "编辑宝宝资料" }));
-      server.use(
-        http.untyped.get(
-          window.location.origin + "/api/v1/family",
-          () => {
-            reached();
-            return held.pending;
-          },
-          { once: true },
-        ),
-      );
-      try {
-        const edit = screen.getByRole("dialog", { name: "宝宝资料" });
-        fireEvent.change(within(edit).getByLabelText("姓名"), { target: { value: saved.name } });
-        await userEvent.click(within(edit).getByRole("button", { name: "保存" }));
-        await waitFor(() => expect(reached).toHaveBeenCalledOnce());
-        expect(changed).toHaveBeenCalledWith(expect.objectContaining({ name: saved.name }));
-        server.use(
-          http.untyped.get(
-            window.location.origin + "/api/v1/family",
-            () => {
-              laterReached();
-              return outcome === "fails" ? HttpResponse.error() : laterRead.pending;
-            },
-            { once: true },
-          ),
-        );
-        const intent = { babyId: old.id };
-        panel.rerender(<FamilyPanel {...props} intent={intent} />);
-        if (outcome === "fails") {
-          await waitFor(() => expect(handled).toHaveBeenCalledWith(intent));
-        } else {
-          await waitFor(() => expect(laterReached).toHaveBeenCalledOnce());
-          panel.rerender(<FamilyPanel {...props} />);
-          await act(async () => {
-            laterRead.reply(HttpResponse.json(familyOverview({ babies: [old] })));
-            await reads.mock.results[2]?.value;
-          });
-          expect(handled).not.toHaveBeenCalled();
-        }
-      } finally {
-        await act(async () => {
-          laterRead.reply(HttpResponse.error());
-          held.reply(HttpResponse.json(familyOverview({ babies: [saved] })));
-          await reads.mock.results[1]?.value;
-        });
-      }
-      expect(screen.getByRole("complementary", { name: "新名字的资料" })).toBeVisible();
+      const refresh = holdNext("/api/v1/family");
+      const edit = screen.getByRole("dialog", { name: "宝宝资料" });
+      fireEvent.change(within(edit).getByLabelText("姓名"), { target: { value: saved.name } });
+      await userEvent.click(within(edit).getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(refresh.reached).toHaveBeenCalledOnce());
+
+      const intent = { babyId: old.id };
+      panel.rerender(<FamilyPanel {...props} intent={intent} />);
+      if (withdrawn) panel.rerender(<FamilyPanel {...props} />);
+      refresh.reply(HttpResponse.json(familyOverview({ babies: [saved] })));
+      expect(await screen.findByRole("complementary", { name: "新名字的资料" })).toBeVisible();
+      if (!withdrawn) await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(intent));
+      else expect(handled).not.toHaveBeenCalled();
+      // The request joined the read after the edit, and replaced nothing.
+      expect(refresh.cancelled()).toBe(false);
+      expect(reads).toHaveBeenCalledTimes(2);
     },
   );
 
-  it("opens a later cold intent using a fresh family overview", async () => {
+  it("reads the family again for a channel the opening read left too early to name", async () => {
     const first = familyBaby();
     const second = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
     server.use(...familyHandlers({ overview: familyOverview({ babies: [first] }) }));
-    const heldCatalog = holdFamilyResponse();
-    const heldFresh = holdFamilyResponse();
-    server.use(
-      http.untyped.get(window.location.origin + "/api/v1/family/catalog", () => heldCatalog.pending, { once: true }),
-    );
+    const catalog = holdNext("/api/v1/family/catalog");
     const overviewReads = vi.spyOn(familyAPI, "getFamily");
     const catalogReads = vi.spyOn(familyAPI, "getCatalog");
     const handled = vi.fn();
@@ -283,106 +223,98 @@ describe("FamilyPanel", () => {
     await act(async () => {
       await overviewReads.mock.results[0]?.value;
     });
-    server.use(http.untyped.get(window.location.origin + "/api/v1/family", () => heldFresh.pending, { once: true }));
+    const fresh = familyOverview({ babies: [first, second] });
+    server.use(http.get("/api/v1/family", ({ response }) => response(200).json(fresh)));
     const intent = { babyId: second.id };
     panel.rerender(<FamilyPanel {...props} intent={intent} />);
-    await act(async () => {
-      heldCatalog.reply(HttpResponse.json(familyCatalog));
-      await catalogReads.mock.results[0]?.value;
-    });
-    await act(async () => {
-      heldFresh.reply(HttpResponse.json(familyOverview({ babies: [first, second] })));
-      await overviewReads.mock.results[1]?.value;
-    });
+    catalog.reply(HttpResponse.json(familyCatalog));
     expect(await screen.findByRole("complementary", { name: "二宝的资料" })).toBeVisible();
-    expect(handled).toHaveBeenCalledExactlyOnceWith(intent);
+    await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(intent));
     expect(overviewReads).toHaveBeenCalledTimes(2);
-    expect(catalogReads).toHaveBeenCalledTimes(1);
+    expect(catalogReads).toHaveBeenCalledOnce();
   });
 
-  it("falls back after a deleted channel intent overtakes deletion refresh", async () => {
+  it("falls back to a remaining channel when the one asked for was just deleted", async () => {
     const gone = familyBaby({ nickname: "" });
     const kept = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
-    const afterDeletion = familyOverview({ babies: [kept] });
-    const deleted = vi.fn();
     server.use(
       ...familyHandlers({ overview: familyOverview({ babies: [gone, kept] }) }),
-      http.delete("/api/v1/family/babies/{babyId}", ({ params, response }) => {
-        deleted(params.babyId);
-        return response(204).empty();
-      }),
+      http.delete("/api/v1/family/babies/{babyId}", ({ response }) => response(204).empty()),
     );
-    const reads = vi.spyOn(familyAPI, "getFamily");
     const handled = vi.fn();
     const props = { userId: "user:mom", onShowPhoto: vi.fn(), onIntentHandled: handled };
     const panel = render(<FamilyPanel {...props} />);
-    const held = holdFamilyResponse();
-    const reached = vi.fn();
     await userEvent.click(await screen.findByRole("button", { name: "编辑宝宝资料" }));
-    server.use(
-      http.untyped.get(
-        window.location.origin + "/api/v1/family",
-        () => {
-          reached();
-          return held.pending;
-        },
-        { once: true },
-      ),
-    );
-    try {
-      await userEvent.click(screen.getByRole("button", { name: "删除频道" }));
-      const confirmation = await screen.findByRole("dialog", { name: `删除${gone.name}的频道` });
-      fireEvent.change(within(confirmation).getByRole("textbox"), { target: { value: gone.name } });
-      await userEvent.click(within(confirmation).getByRole("button", { name: "删除" }));
-      await waitFor(() => expect(reached).toHaveBeenCalledOnce());
-      expect(deleted).toHaveBeenCalledWith(gone.id);
-      // Both reads report the same remaining baby, but the intent reply arrives first.
-      server.use(http.get("/api/v1/family", ({ response }) => response(200).json(afterDeletion)));
-      const intent = { babyId: gone.id };
-      panel.rerender(<FamilyPanel {...props} intent={intent} />);
-      await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(intent));
-    } finally {
-      await act(async () => {
-        held.reply(HttpResponse.json(afterDeletion));
-        await reads.mock.results[1]?.value;
-      });
-    }
+    const refresh = holdNext("/api/v1/family");
+    await userEvent.click(screen.getByRole("button", { name: "删除频道" }));
+    const confirmation = await screen.findByRole("dialog", { name: `删除${gone.name}的频道` });
+    fireEvent.change(within(confirmation).getByRole("textbox"), { target: { value: gone.name } });
+    await userEvent.click(within(confirmation).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(refresh.reached).toHaveBeenCalledOnce());
+    const left = familyOverview({ babies: [kept] });
+    server.use(http.get("/api/v1/family", ({ response }) => response(200).json(left)));
+    const intent = { babyId: gone.id };
+    panel.rerender(<FamilyPanel {...props} intent={intent} />);
+    refresh.reply(HttpResponse.json(left));
+
+    expect(await screen.findByRole("complementary", { name: "二宝的资料" })).toBeVisible();
     const rail = screen.getByRole("navigation", { name: "宝宝" });
     expect(within(rail).getByRole("button", { name: "二宝" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("complementary", { name: "二宝的资料" })).toBeVisible();
+    await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(intent));
+  });
+
+  it("shows a channel it already knows when the family cannot be read again", async () => {
+    const second = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
+    server.use(...familyHandlers({ overview: familyOverview({ babies: [familyBaby(), second] }) }));
+    const handled = vi.fn();
+    const props = { userId: "user:mom", onShowPhoto: vi.fn(), onIntentHandled: handled };
+    const panel = render(<FamilyPanel {...props} />);
+    await screen.findByRole("complementary", { name: "小米粒的资料" });
+    server.use(http.untyped.get(window.location.origin + "/api/v1/family", () => HttpResponse.error()));
+    const intent = { babyId: second.id };
+    panel.rerender(<FamilyPanel {...props} intent={intent} />);
+    expect(await screen.findByRole("complementary", { name: "二宝的资料" })).toBeVisible();
+    await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(intent));
+  });
+
+  it("keeps a channel on show when a baby was added but the family cannot be read again", async () => {
+    const added = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
+    server.use(
+      ...familyHandlers(),
+      http.post("/api/v1/family/babies", ({ response }) => response(201).json(added)),
+    );
+    const reads = vi.spyOn(familyAPI, "getFamily");
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "添加宝宝" }));
+    const refresh = holdNext("/api/v1/family");
+    const dialog = within(await screen.findByRole("dialog", { name: "添加宝宝" }));
+    fireEvent.change(dialog.getByLabelText("姓名"), { target: { value: added.name } });
+    await userEvent.click(dialog.getByRole("radio", { name: "女孩" }));
+    fireEvent.change(dialog.getByLabelText("出生日"), { target: { value: added.birthDate } });
+    await userEvent.click(dialog.getByRole("button", { name: "添加" }));
+    await waitFor(() => expect(refresh.reached).toHaveBeenCalledOnce());
+    await act(async () => {
+      refresh.reply(HttpResponse.error());
+      await reads.mock.results[1]?.value.catch(() => undefined);
+    });
+    expect(screen.getByRole("complementary", { name: "小米粒的资料" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "还没有宝宝" })).toBeNull();
   });
 
   it("does not finish a pending open after closing the window", async () => {
     server.use(...familyHandlers());
-    const held = holdFamilyResponse();
-    const started = vi.fn();
-    server.use(
-      http.untyped.get(
-        window.location.origin + "/api/v1/family/catalog",
-        () => {
-          started();
-          return held.pending;
-        },
-        { once: true },
-      ),
-    );
-    const catalogReads = vi.spyOn(familyAPI, "getCatalog");
+    const opening = holdNext("/api/v1/family/catalog");
     const handled = vi.fn();
     const panel = render(
       <FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} intent={{ babyId: "baby_1" }} onIntentHandled={handled} />,
     );
-    try {
-      await waitFor(() => expect(started).toHaveBeenCalledOnce());
-      panel.unmount();
-      server.use(...familyHandlers({ overview: familyOverview({ babies: [] }) }));
-      render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
-      expect(await screen.findByRole("heading", { name: "还没有宝宝" })).toBeVisible();
-    } finally {
-      await act(async () => {
-        held.reply(HttpResponse.json(familyCatalog));
-        await catalogReads.mock.results[0]?.value;
-      });
-    }
+    await waitFor(() => expect(opening.reached).toHaveBeenCalledOnce());
+    panel.unmount();
+    expect(opening.cancelled()).toBe(true);
+    server.use(...familyHandlers({ overview: familyOverview({ babies: [] }) }));
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    expect(await screen.findByRole("heading", { name: "还没有宝宝" })).toBeVisible();
+    await act(async () => opening.reply(HttpResponse.json(familyCatalog)));
     expect(handled).not.toHaveBeenCalled();
     expect(screen.getByRole("heading", { name: "还没有宝宝" })).toBeVisible();
   });
