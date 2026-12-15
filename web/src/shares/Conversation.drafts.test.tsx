@@ -191,6 +191,27 @@ it("reuses each lost text's own key after another text was lost too", async () =
   expect(records("s1", "bob").map(({ text }) => text)).toEqual(["第一句", "第二句"]);
 });
 
+it("sends the words of a lost reply anew once a later reply shows that it arrived", async () => {
+  const { posts, records } = serve("lost", "lost");
+  const { send } = await openSent();
+  for (const text of ["出发了吗", "好的"]) {
+    change(text);
+    await send();
+    await waitFor(() => expect(sendError()).toHaveTextContent("网络连接中断"));
+  }
+  change("出发了吗");
+  await send();
+  await waitFor(() => expect(editor()).toHaveValue(""));
+  // The confirmed reply read the conversation again: the lost one is there.
+  expect(await chat().findByText("好的")).toBeInTheDocument();
+
+  change("好的");
+  await send();
+  await waitFor(() => expect(editor()).toHaveValue(""));
+  expect(posts[3].requestId).not.toBe(posts[1].requestId);
+  expect(records("s1", "bob").map(({ text }) => text)).toEqual(["出发了吗", "好的", "好的"]);
+});
+
 it.each(["edit", "first refusal"] as const)("gets a new key after %s", async (kind) => {
   const { posts, records } = serve(kind === "edit" ? "lost" : "refused");
   const { send } = await openSent();

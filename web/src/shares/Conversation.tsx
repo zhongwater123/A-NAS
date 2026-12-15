@@ -24,7 +24,9 @@ interface ReplyDraft {
   error: string;
   pendingKey?: string;
   // The request key of each text sent without a known result, so sending that
-  // text again cannot store it twice.
+  // text again cannot store it twice. A confirmed reply ends them all: it reads
+  // the conversation again, which shows the lost ones that arrived, and the
+  // same words after that are a new message, not a retry the NAS would drop.
   uncertain: ReadonlyMap<string, string>;
 }
 const emptyDraft: ReplyDraft = { text: "", error: "", uncertain: new Map() };
