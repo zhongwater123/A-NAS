@@ -132,6 +132,12 @@ func (s *Service) serveFile(ctx context.Context, w *countingWriter, r *http.Requ
 	var modifiedAt time.Time
 	if info, err := content.Reader.Stat(); err == nil {
 		modifiedAt = info.ModTime()
+		// HTTP dates have second precision. A known change within that same
+		// second makes a date-based resume ambiguous even with a live stat.
+		if r.Header.Get("If-Range") != "" && modifiedAt.Unix() == content.ModifiedAt.Unix() && !modifiedAt.Equal(content.ModifiedAt) {
+			r = r.Clone(ctx)
+			r.Header.Del("Range")
+		}
 		s.mu.Lock()
 		live.transfer.TotalBytes = info.Size()
 		s.mu.Unlock()
@@ -229,6 +235,7 @@ func copyArchiveFile(ctx context.Context, archive *zip.Writer, header *zip.FileH
 	if err != nil {
 		return 0, err
 	}
+	header.Modified = before.ModTime()
 	entry, err := archive.CreateHeader(header)
 	if err != nil {
 		return 0, err

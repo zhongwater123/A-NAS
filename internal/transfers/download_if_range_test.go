@@ -61,6 +61,17 @@ func TestDownloadIfRangeUsesTheOpenFileModificationTime(t *testing.T) {
 	if err := os.WriteFile(path, []byte(updated), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// HTTP dates cannot distinguish two different mtimes within a second.
+	changed := before.ModTime().Truncate(time.Second)
+	if changed.Equal(before.ModTime()) {
+		changed = changed.Add(500 * time.Millisecond)
+	}
+	if err := os.Chtimes(path, changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	if got := get("bytes=4-", oldDate); got.Code != http.StatusOK || got.Body.String() != updated {
+		t.Errorf("stale same-second continuation = %d %q, want full new content", got.Code, got.Body.String())
+	}
 	mtime := before.ModTime().Truncate(time.Second).Add(2 * time.Second)
 	if err := os.Chtimes(path, mtime, mtime); err != nil {
 		t.Fatal(err)

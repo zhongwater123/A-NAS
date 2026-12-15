@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -109,6 +109,31 @@ beforeEach(() => {
 afterEach(() => transferStore.reset());
 
 describe("selecting files to resume across pages", () => {
+  it.each([false, true])(
+    "does not switch tasks while the picker is open (previously ambiguous: %s)",
+    async (ambiguous) => {
+      const records = [interrupted("old-A", "same.bin")];
+      if (ambiguous) records.push(interrupted("old-B", "same.bin"));
+      const nas = serve(records);
+      transferStore.attach("user:alice");
+      const noop = () => undefined;
+      render(<TransferCenter onOpenFiles={noop} onOpenLocation={noop} />);
+      const banner = await screen.findByRole("status");
+      const input = banner.querySelector<HTMLInputElement>('input[type="file"]')!;
+      await userEvent.setup().click(within(banner).getByRole("button", { name: "选择文件继续" }));
+      records.splice(0, records.length, interrupted("old-B", "same.bin"));
+      await act(async () => {
+        await transferStore.refresh();
+      });
+      expect(transferStore.getSnapshot().server[0].id).toBe("old-B");
+      fireEvent.change(input, { target: { files: [file("same.bin", "AAAAaaaa")] } });
+      await Promise.all(tus.uploads.map((upload) => upload.done));
+      expect(nas.requests).toEqual([]);
+      expect(transferStore.getSnapshot().uploads).toHaveLength(0);
+      expect(screen.getByText(/未继续/)).toBeInTheDocument();
+    },
+  );
+
   it.each([
     ["B", "A"],
     ["A", "B"],

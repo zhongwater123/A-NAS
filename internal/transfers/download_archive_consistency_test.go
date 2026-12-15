@@ -160,3 +160,30 @@ func readArchivePayload(t *testing.T, archive *zip.Reader, err error) ([]byte, u
 	t.Fatal("ZIP lacks the expected member")
 	return nil, 0
 }
+
+func TestArchiveHeaderUsesOpenedFileTime(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "fresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data bytes.Buffer
+	zw := zip.NewWriter(&data)
+	header := &zip.FileHeader{Name: "fresh", Modified: info.ModTime().Add(-time.Hour)}
+	if _, err := copyArchiveFile(t.Context(), zw, header, file, func(int64) {}); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data.Bytes()), int64(data.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := zr.File[0].Modified; got.Unix() != info.ModTime().Unix() {
+		t.Fatalf("archived time %v, opened file time %v", got, info.ModTime())
+	}
+}

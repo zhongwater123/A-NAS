@@ -557,19 +557,22 @@ export class TransferStore {
   // reattach resumes uploads a closed or reloaded page left on the NAS: the
   // browser may only read files the user picks again, so the picked files are
   // matched by name, size and modification time.
-  reattach(files: File[]) {
-    const owned = new Set(this.snapshot.uploads.map((upload) => upload.transferId));
-    const candidates = this.snapshot.server.filter(
-      (transfer) =>
-        transfer.direction === "upload" &&
-        (transfer.state === "paused" || transfer.state === "interrupted") &&
-        !owned.has(transfer.id),
-    );
+  reattach(files: File[], offered?: Transfer[]) {
+    const current = resumableUploads(this.snapshot);
+    // A poll can replace a task or remove one side of an ambiguity while
+    // the system file picker is open. Match against both sets, but only
+    // resume IDs that are still available and were originally offered.
+    const initial = new Map((offered ?? current).map((item) => [item.id, item]));
+    const available = new Set<string>();
+    for (const item of current) {
+      if (initial.has(item.id)) available.add(item.id);
+      initial.set(item.id, item);
+    }
     // Count both sides before resuming anything. Legacy records without a
     // modification time still compete with any file of the same name and size.
     const key = (name: string, size: number, modified?: number) => JSON.stringify([name, size, modified || null]);
     const groups = new Map<string, { transfer: Transfer; count: number; picked: number }>();
-    for (const transfer of candidates) {
+    for (const transfer of initial.values()) {
       const signature = key(transfer.name, transfer.totalBytes, transfer.lastModified);
       const group = groups.get(signature);
       if (group) group.count++;
@@ -585,18 +588,19 @@ export class TransferStore {
 
     const now = Date.now();
     const uploads: LocalUpload[] = [];
+    const existingBatches = new Set(this.snapshot.batches.map((batch) => batch.id));
     const batches = new Map<string, UploadBatch>();
     let ambiguous = 0;
     for (const { file, group, matches } of picked) {
       if (!group) continue;
-      if (matches !== 1 || group.picked !== 1) {
+      if (matches !== 1 || group.picked !== 1 || !available.has(group.transfer.id)) {
         ambiguous++;
         continue;
       }
       const { transfer } = group;
       const target: UploadTarget = { ...transfer.location, parentId: transfer.location.folders.at(-1)?.id ?? "" };
       const batch = transfer.batch || `r-${transfer.id}`;
-      if (!this.snapshot.batches.some((item) => item.id === batch))
+      if (!existingBatches.has(batch))
         batches.set(batch, { id: batch, target, createdAt: Date.parse(transfer.createdAt) || now });
       uploads.push({
         key: `u${(this.counter += 1)}`,
@@ -1134,6 +1138,16 @@ function fetchDownload(transfer: Transfer) {
   document.body.appendChild(link);
   link.click();
   link.remove();
+}
+
+export function resumableUploads(snapshot: TransferSnapshot) {
+  const owned = new Set(snapshot.uploads.map((upload) => upload.transferId));
+  return snapshot.server.filter(
+    (transfer) =>
+      transfer.direction === "upload" &&
+      (transfer.state === "paused" || transfer.state === "interrupted") &&
+      !owned.has(transfer.id),
+  );
 }
 
 export const transferStore = new TransferStore();
