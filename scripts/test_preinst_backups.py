@@ -25,9 +25,10 @@ DATA = {
 }
 STAND_INS = {
     "getent": "exit 2",
-    "systemctl": "exit 91",
+    "systemctl": 'echo "systemctl $1" >> "$FIXTURE/order"; exit 91',
     "mountpoint": '[ "$1" = -q ] && [ "$2" = "$FIXTURE/srv/a-nas/data" ] && [ "$MOUNTED" = yes ]',
     "date": '''
+echo date >> "$FIXTURE/order"
 if [ ! -e "$FIXTURE/date-called" ]; then
   : > "$FIXTURE/date-called"
   if [ -n "$REMOVE_PRIMARY" ]; then
@@ -243,6 +244,24 @@ class PreinstBackupsTest(unittest.TestCase):
         self.assert_names(self.volume, OLDER, PREVIOUS)
         self.assert_names(self.system, OLDER, PREVIOUS, CURRENT)
         self.assertEqual((self.system / CURRENT / "owner").read_text(), "other backup\n")
+
+    def test_the_backup_is_named_once_the_writers_have_stopped(self):
+        (self.root / "run/systemd/system").mkdir(parents=True)
+        ran = self.upgrade()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        order = (self.root / "order").read_text().splitlines()
+        self.assertEqual(order, ["systemctl stop", "systemctl stop", "date"])
+
+    def test_staging_that_a_power_cut_left_goes_with_the_next_upgrade(self):
+        for path in (self.system, self.volume):
+            left = path / ".incoming.Ab12Cd34/system-disk"
+            left.mkdir(parents=True)
+            (left / "control.db").write_bytes(b"part of a database")
+        ran = self.upgrade()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        for path in (self.system, self.volume):
+            self.assert_names(path, PREVIOUS, CURRENT)
+        self.assert_backup_bytes(CURRENT)
 
     def test_signal_during_copy_cleans_the_private_staging(self):
         failed = self.upgrade(STOP_COPY="srv/a-nas/data/photos/catalog.db-wal")

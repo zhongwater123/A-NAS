@@ -59,6 +59,16 @@ else
   from=unknown
 fi
 
+# The writers stop first, so that each copy is whole. The new release starts
+# them again; so does the old one if this one fails to unpack. The montage
+# center's socket for planning stops before its service, which root's planner
+# or a member's planning instance would otherwise start again through it while
+# montage.db is copied; a release before it has no such unit.
+if [[ -d /run/systemd/system ]]; then
+  systemctl stop anas-montage-assistant.socket 2>/dev/null || true
+  systemctl stop anas-api.service anas-photos.service anas-shares.service anas-family.service anas-montage.service \
+    anas-workspace.service 2>/dev/null || true
+fi
 # The system disk's copies go to /var/backups/a-nas; the data volume's stay on
 # it, where a copy shares the database's blocks until either changes. Both
 # copies of one upgrade have the same name.
@@ -75,6 +85,7 @@ backup_taken() {
   fi
   ((${#stores[@]} > 0)) && [[ -e "$volume_backups/$name" || -L "$volume_backups/$name" ]]
 }
+# Named once the writers have stopped: the name is the time of the copy.
 name=$(backup_name)
 if backup_taken; then
   # A retry in the same second must not overwrite a previous recovery copy.
@@ -84,17 +95,6 @@ if backup_taken; then
     echo "a-nas: a database backup named $name already exists" >&2
     exit 1
   fi
-fi
-
-# The writers stop first, so that each copy is whole. The new release starts
-# them again; so does the old one if this one fails to unpack. The montage
-# center's socket for planning stops before its service, which root's planner
-# or a member's planning instance would otherwise start again through it while
-# montage.db is copied; a release before it has no such unit.
-if [[ -d /run/systemd/system ]]; then
-  systemctl stop anas-montage-assistant.socket 2>/dev/null || true
-  systemctl stop anas-api.service anas-photos.service anas-shares.service anas-family.service anas-montage.service \
-    anas-workspace.service 2>/dev/null || true
 fi
 # copy DATABASE INTO: the selected database is required, even if it has
 # disappeared since discovery. The optional write-ahead log holds committed
@@ -148,7 +148,10 @@ promote() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
+# A power cut or SIGKILL runs no trap and leaves its staging behind, a whole
+# copy of the databases that no retention counts.
 install -d -m 0700 "$system_backups"
+rm -rf -- "$system_backups"/.incoming.*
 if ((${#databases[@]} > 0)); then
   system_stage=$(mktemp -d "$system_backups/.incoming.XXXXXXXX")
   for database in "${databases[@]}"; do
@@ -157,6 +160,7 @@ if ((${#databases[@]} > 0)); then
 fi
 if ((${#stores[@]} > 0)); then
   install -d -m 0700 "$volume_backups"
+  rm -rf -- "$volume_backups"/.incoming.*
   volume_stage=$(mktemp -d "$volume_backups/.incoming.XXXXXXXX")
   for store in "${stores[@]}"; do
     copy "/srv/a-nas/data/$store" "$volume_stage/${store%%/*}"

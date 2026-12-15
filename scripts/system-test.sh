@@ -3131,6 +3131,20 @@ PY
 # This release's own steps, which the next release's step follows.
 steps=$(probe_table)
 steps=${steps%%:*}
+# Out of room while preinst copies the databases, the upgrade stops before the
+# product is unpacked: dpkg's old postinst starts what preinst stopped, and no
+# part of a copy stays. A small file system over the copies stands for the full
+# disk; with it gone, the upgrade below is the administrator's second try.
+mount -t tmpfs -o size=16k,mode=0700 tmpfs /var/backups/a-nas
+check "an upgrade without room for the databases' copies stops" fails reinstall upgrade-no-room "$next"
+check "apt shows why" grep -q 'No space left on device' /tmp/upgrade-no-room.log
+check "no part of a copy stays on either disk" \
+  test -z "$(find /var/backups/a-nas -mindepth 1; find "$data/.a-nas-backups" -name '.incoming.*')"
+umount /var/backups/a-nas
+check "this release stays installed" test "$(dpkg-query -W -f='${Version} ${db:Status-Status}' a-nas)" = "$version installed"
+for unit in anas-api anas-photos anas-shares anas-family anas-montage anas-workspace; do
+  check "$unit runs again after the stopped upgrade" systemctl is-active --quiet "$unit"
+done
 check "apt upgrades to a release with a newer database step" reinstall upgrade-next "$next"
 check "the newer release applied its step" test "$(probe_table)" = "$((steps + 1)):1"
 check "the newer release brought its keyring" test "$(dpkg-query -W -f='${Version}' a-nas-archive-keyring)" = "$next"
