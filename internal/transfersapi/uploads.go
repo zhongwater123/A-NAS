@@ -97,7 +97,9 @@ func (u *upload) GetInfo(ctx context.Context) (tusd.FileInfo, error) {
 	case transfers.StateFailed, transfers.StateCanceled:
 		// Only discard the upload URL when no final save could have happened.
 		if t.State == transfers.StateFailed && t.Error != nil && (t.Error.Code == "service_restarted" || t.Error.Code == "expired") {
-			return tusd.FileInfo{}, tusd.ErrNotFound
+			status := tusupload.Error(http.StatusNotFound, "upload_lost", "the upload must start again")
+			status.HTTPResponse.Header["Upload-Receipt-State"] = "lost"
+			return tusd.FileInfo{}, status
 		}
 		// A HEAD response has no body. Keep this distinct from genuine 404
 		// (which tus-js-client may use to create another upload).
@@ -128,8 +130,12 @@ func (u *upload) FinishUpload(ctx context.Context) error {
 }
 
 func (u *upload) Terminate(ctx context.Context) error {
-	if _, err := u.store.service.Cancel(ctx, u.user, u.id); err != nil && !errors.Is(err, transfers.ErrNotFound) {
-		return u.store.failure(ctx, err)
+	t, err := u.store.service.Cancel(ctx, u.user, u.id)
+	if err != nil {
+		return u.store.uploadStatusFailure(ctx, err)
+	}
+	if t.State != transfers.StateCanceled {
+		return tusupload.Error(http.StatusLocked, "upload_receipt_terminal", "the upload already ended")
 	}
 	return nil
 }

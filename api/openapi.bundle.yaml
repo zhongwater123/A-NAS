@@ -2209,6 +2209,8 @@ paths:
           $ref: '#/components/responses/ProductError'
         '423':
           $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
     delete:
       operationId: removeTransfer
       summary: Remove a finished transfer from the history; unfinished ones answer transfer_state
@@ -2365,7 +2367,14 @@ paths:
                 type: integer
                 minimum: 0
         '404':
-          description: The upload is unknown, expired or lost before the final save began
+          description: Only an explicit lost state confirms that the upload can start again. An unknown ID may have lost its receipt.
+          headers:
+            Upload-Receipt-State:
+              required: false
+              schema:
+                type: string
+                enum:
+                  - lost
         '423':
           description: The offset or durable receipt is temporarily unavailable, or the known upload ended without a completed receipt. An Upload-Receipt-State header identifies a known terminal state that cannot resume.
           headers:
@@ -2409,7 +2418,18 @@ paths:
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
-          $ref: '#/components/responses/ProductError'
+          description: Only a lost state confirms that the upload can start again.
+          headers:
+            Upload-Receipt-State:
+              required: false
+              schema:
+                type: string
+                enum:
+                  - lost
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           $ref: '#/components/responses/ProductError'
         '410':
@@ -2420,7 +2440,7 @@ paths:
           $ref: '#/components/responses/ProductError'
     delete:
       operationId: terminateUpload
-      summary: 'tus termination: cancel an upload and discard its bytes'
+      summary: 'tus termination: discard an open upload. An already committed upload cannot be canceled and returns 423.'
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
         - $ref: '#/components/parameters/TusResumable'

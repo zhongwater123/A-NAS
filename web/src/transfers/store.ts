@@ -65,7 +65,7 @@ export interface LocalUpload {
   target: UploadTarget;
   conflict: ConflictPolicy;
   phase: UploadPhase;
-  cancelUnconfirmed?: boolean;
+  cancelUnconfirmed?: "unknown" | "active";
   transferred: number;
   speed: number;
   transferId?: string;
@@ -144,7 +144,11 @@ export const unfinishedPhases: readonly UploadPhase[] = [
 const settledPhases: UploadPhase[] = ["completed", "failed", "canceled", "skipped"];
 
 export function unknownOutcome(upload: LocalUpload) {
-  return upload.error?.code === "upload_creation_unconfirmed" || upload.error?.code === "upload_cancellation_unknown";
+  return (
+    upload.error?.code === "upload_creation_unconfirmed" ||
+    upload.error?.code === "upload_cancellation_unknown" ||
+    upload.error?.code === "upload_history_missing"
+  );
 }
 
 export function hasFailedReceipt(upload: LocalUpload): boolean {
@@ -191,7 +195,7 @@ export interface ClassifiedFailure extends APIError {
 
 // classifyUploadError says what an upload failure means for the queue. The
 // product API answers JSON errors; tusd's own protocol errors are text.
-export function classifyUploadError(error: Error): ClassifiedFailure {
+export function classifyUploadError(error: Error, upload?: LocalUpload): ClassifiedFailure {
   const detailed = error as Partial<DetailedError>;
   const classified = (kind: FailureKind, status: number, code: string, message: string): ClassifiedFailure =>
     Object.assign(new APIError(status, code, message), { kind });
@@ -203,6 +207,15 @@ export function classifyUploadError(error: Error): ClassifiedFailure {
   if (!detailed.originalRequest) return classified("file", 0, "file_unreadable", error.message);
   const response = detailed.originalResponse;
   const status = response?.getStatus() ?? 0;
+  // Empty files can commit on POST before we learn their upload URL.
+  const ordinary = upload && !upload.target.destination;
+  if (
+    ordinary &&
+    upload.size === 0 &&
+    detailed.originalRequest.getMethod() === "POST" &&
+    (!status || status >= 500 || (status >= 200 && status < 300))
+  )
+    return classified("invalid", status, "upload_creation_unconfirmed", error.message);
   if (!response || status === 0) return classified("network", 0, "network_error", error.message);
   let code = "";
   let message = "";
@@ -220,10 +233,13 @@ export function classifyUploadError(error: Error): ClassifiedFailure {
       return failure("session", "authentication_required");
     case 403:
       return code === "csrf_failed" ? failure("session", code) : failure("denied", "forbidden");
-    // The product API's not_found is the target folder; tusd's own 404 is
-    // an upload the NAS no longer knows.
     case 404:
-      return code === "not_found" ? failure("missing", code) : failure("lost", "upload_lost");
+      if (code === "not_found") return failure("missing", code);
+      // Another browser can clear history after a successful final PATCH.
+      // A missing receipt alone does not prove the bytes were lost.
+      if (ordinary && response.getHeader?.("Upload-Receipt-State") !== "lost")
+        return classified("invalid", status, "upload_history_missing", message);
+      return failure("lost", "upload_lost");
     case 409:
       return code === "name_conflict"
         ? failure("conflict", code)
@@ -431,7 +447,7 @@ export class TransferStore {
   resume(key: string) {
     const upload = this.find(key);
     if (!upload || !["paused", "failed", "waiting"].includes(upload.phase)) return;
-    if (upload.refused?.lasting || unknownOutcome(upload)) return;
+    if (upload.refused?.lasting || unknownOutcome(upload) || hasFailedReceipt(upload)) return;
     const redo = upload.phase === "failed" ? this.redos.get(key) : undefined;
     if (redo) {
       this.redos.delete(key);
@@ -497,21 +513,27 @@ export class TransferStore {
     });
     const destination = upload.target.destination;
     if (upload.transferId && destination) void terminate(uploadAddress(destination, upload.transferId));
-    else if (upload.transferId) void this.settleCancellation(upload, cancelTransfer(upload.transferId));
+    else if (upload.transferId) void this.settleCancellation(upload, upload.transferId, "cancel");
     this.schedule();
   }
 
   // A manual check reads the receipt without sending another cancellation.
-  async checkCancellation(key: string) {
+  async checkCancellation(key: string, action: "check" | "cancel" = "check") {
     const upload = this.find(key);
     if (upload?.phase !== "canceling" || !upload.cancelUnconfirmed || !upload.transferId) return;
+    if (action === "cancel" && upload.cancelUnconfirmed !== "active") return;
     this.update(key, { cancelUnconfirmed: undefined });
-    await this.settleCancellation(upload, getTransfer(upload.transferId));
+    await this.settleCancellation(upload, upload.transferId, action);
   }
 
-  private async settleCancellation(upload: LocalUpload, request: Promise<Transfer>) {
+  private async settleCancellation(upload: LocalUpload, id: string, action: "check" | "cancel") {
+    let active = false;
     try {
-      const transfer = await request;
+      const transfer = await (action === "check" ? getTransfer(id) : cancelTransfer(id));
+      active =
+        transfer.id === id &&
+        transfer.direction === "upload" &&
+        ["paused", "running", "interrupted"].includes(transfer.state);
       if (this.confirmCancellation(upload.key, transfer)) {
         this.merge(transfer);
         return;
@@ -519,7 +541,7 @@ export class TransferStore {
     } catch (error) {
       // Only a deliberate lookup can establish that the NAS has no receipt.
       // A missing row proves neither cancellation nor success.
-      if (upload.cancelUnconfirmed && error instanceof APIError && error.status === 404) {
+      if (action === "check" && error instanceof APIError && error.status === 404) {
         const current = this.find(upload.key);
         if (current?.phase === "canceling" && current.transferId === upload.transferId)
           this.update(upload.key, {
@@ -532,13 +554,9 @@ export class TransferStore {
         return;
       }
     }
-    this.unconfirmedCancellation(upload);
-  }
-
-  private unconfirmedCancellation(previous: LocalUpload) {
-    const upload = this.find(previous.key);
-    if (upload?.phase !== "canceling" || upload.transferId !== previous.transferId) return;
-    this.update(upload.key, { cancelUnconfirmed: true });
+    const current = this.find(upload.key);
+    if (current?.phase !== "canceling" || current.transferId !== id) return;
+    this.update(upload.key, { cancelUnconfirmed: active ? "active" : "unknown" });
     this.poll(500);
   }
 
@@ -666,8 +684,7 @@ export class TransferStore {
       server: this.snapshot.server.filter((transfer) => transfer.id !== transferId),
     });
     this.pruneBatches();
-    if (transferId && local?.error?.code !== "upload_cancellation_unknown")
-      void removeTransfer(transferId).catch(() => undefined);
+    if (transferId && !(local && unknownOutcome(local))) void removeTransfer(transferId).catch(() => undefined);
   }
 
   private clearing = false;
@@ -919,10 +936,16 @@ export class TransferStore {
       },
       onUploadUrlAvailable: () => {
         const id = upload.url ? decodeURIComponent(upload.url.slice(upload.url.lastIndexOf("/") + 1)) : "";
+        // tus-js-client falls back to POST inside its HEAD handler when
+        // endpoint is set. Once created, only this URL may be retried.
+        if (upload.url && !destination) {
+          upload.options.uploadUrl = upload.url;
+          upload.options.endpoint = null;
+        }
         if (id && id !== this.find(task.key)?.transferId) this.update(task.key, { transferId: id });
       },
       onProgress: (sent) => this.progress(task.key, sent),
-      onShouldRetry: (error) => retryable(classifyUploadError(error)),
+      onShouldRetry: (error) => retryable(classifyUploadError(error, task)),
       onError: (error) => this.failed(task.key, error),
       onSuccess: () => this.succeeded(task.key),
     });
@@ -1074,7 +1097,7 @@ export class TransferStore {
     const upload = this.find(key);
     // A paused or canceled upload stopped on purpose.
     if (!upload || upload.phase !== "running") return;
-    const failure = classifyUploadError(error);
+    const failure = classifyUploadError(error, upload);
     const reason: TransferFailure = { code: failure.code, message: failure.message };
     switch (failure.kind) {
       case "network":
@@ -1123,7 +1146,12 @@ export class TransferStore {
         setTimeout(() => this.schedule(), 5000);
         return;
       default:
-        this.update(key, { phase: "failed", error: reason, speed: 0 });
+        this.update(key, {
+          phase: "failed",
+          error: reason,
+          speed: 0,
+          finishedAt: reason.code === "upload_history_missing" ? Date.now() : undefined,
+        });
     }
     this.schedule();
   }

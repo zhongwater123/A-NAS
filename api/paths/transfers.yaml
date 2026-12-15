@@ -36,6 +36,7 @@
       "200": { description: The transfer, content: { application/json: { schema: { $ref: "../components/transfers.yaml#/schemas/Transfer" } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "423": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
   delete:
     operationId: removeTransfer
     summary: Remove a finished transfer from the history; unfinished ones answer transfer_state
@@ -112,7 +113,10 @@
         headers:
           Upload-Offset: { required: true, schema: { type: integer, minimum: 0 } }
           Upload-Length: { required: true, schema: { type: integer, minimum: 0 } }
-      "404": { description: "The upload is unknown, expired or lost before the final save began" }
+      "404":
+        description: "Only an explicit lost state confirms that the upload can start again. An unknown ID may have lost its receipt."
+        headers:
+          Upload-Receipt-State: { required: false, schema: { type: string, enum: [lost] } }
       "423":
         description: "The offset or durable receipt is temporarily unavailable, or the known upload ended without a completed receipt. An Upload-Receipt-State header identifies a known terminal state that cannot resume."
         headers:
@@ -132,14 +136,18 @@
           Upload-Offset: { required: true, schema: { type: integer, minimum: 0 } }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
-      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404":
+        description: "Only a lost state confirms that the upload can start again."
+        headers:
+          Upload-Receipt-State: { required: false, schema: { type: string, enum: [lost] } }
+        content: { application/json: { schema: { $ref: "../components/common.yaml#/schemas/ErrorResponse" } } }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "410": { $ref: "../components/common.yaml#/responses/ProductError" }
       "423": { $ref: "../components/common.yaml#/responses/ProductError" }
       "507": { $ref: "../components/common.yaml#/responses/ProductError" }
   delete:
     operationId: terminateUpload
-    summary: "tus termination: cancel an upload and discard its bytes"
+    summary: "tus termination: discard an open upload. An already committed upload cannot be canceled and returns 423."
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }, { $ref: "../components/transfers.yaml#/parameters/TusResumable" }]
     responses:
       "204": { description: Canceled }

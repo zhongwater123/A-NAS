@@ -1419,7 +1419,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** tus termination: cancel an upload and discard its bytes */
+        /** tus termination: discard an open upload. An already committed upload cannot be canceled and returns 423. */
         delete: operations["terminateUpload"];
         options?: never;
         /** tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; unknown uploads and progress lost to restart or expiry answer 404. */
@@ -12956,6 +12956,7 @@ export interface operations {
             };
             404: components["responses"]["ProductError"];
             423: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
         };
     };
     removeTransfer: {
@@ -13158,9 +13159,10 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The upload is unknown, expired or lost before the final save began */
+            /** @description Only an explicit lost state confirms that the upload can start again. An unknown ID may have lost its receipt. */
             404: {
                 headers: {
+                    "Upload-Receipt-State"?: "lost";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -13204,7 +13206,16 @@ export interface operations {
             };
             400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
-            404: components["responses"]["ProductError"];
+            /** @description Only a lost state confirms that the upload can start again. */
+            404: {
+                headers: {
+                    "Upload-Receipt-State"?: "lost";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             409: components["responses"]["ProductError"];
             410: components["responses"]["ProductError"];
             423: components["responses"]["ProductError"];

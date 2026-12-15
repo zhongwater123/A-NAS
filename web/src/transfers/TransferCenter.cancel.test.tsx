@@ -245,6 +245,34 @@ describe("canceling a file manager upload", () => {
     }
   });
 
+  it("only repeats a lost cancellation on request after checking the upload is still active", async () => {
+    const fixture = setup();
+    const asked = vi.fn();
+    server.use(
+      http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) => {
+        asked();
+        return asked.mock.calls.length === 1
+          ? response.untyped(HttpResponse.error())
+          : response(200).json({ ...interrupted(), state: "canceled", finishedAt: new Date().toISOString() });
+      }),
+      http.get("/api/v1/transfers/{transferId}", ({ response }) => response(200).json(interrupted())),
+    );
+    try {
+      const ui = await openAndUpload();
+      await ui.cancel();
+      expect(screen.queryByRole("button", { name: "再次请求取消" })).toBeNull();
+      await ui.user.click(await screen.findByRole("button", { name: "查询取消结果" }));
+      const again = await screen.findByRole("button", { name: "再次请求取消" });
+      expect(asked).toHaveBeenCalledTimes(1);
+      await ui.user.click(again);
+      await waitFor(() => expect(transferStore.getSnapshot().uploads[0].phase).toBe("canceled"));
+      expect(asked).toHaveBeenCalledTimes(2);
+      expect(tus.uploads).toHaveLength(1);
+    } finally {
+      fixture.unsubscribe();
+    }
+  });
+
   it("lets the user leave a missing cancellation receipt without retrying or deleting on the NAS", async () => {
     const fixture = setup();
     server.use(
@@ -256,9 +284,11 @@ describe("canceling a file manager upload", () => {
     try {
       const ui = await openAndUpload();
       await ui.cancel();
+      render(<TransferToasts hidden={false} onOpen={() => undefined} />);
       await ui.user.click(await screen.findByRole("button", { name: "查询取消结果" }));
       const row = within(ui.row());
       expect(await row.findByText(/找不到取消记录/)).toBeInTheDocument();
+      expect(screen.getByText("1 个文件的上传结果未确认")).toBeInTheDocument();
       expect(row.queryByRole("button", { name: "重试" })).toBeNull();
       await ui.user.click(row.getByRole("button", { name: "从列表移除" }));
       expect(fixture.sent).toEqual([]);

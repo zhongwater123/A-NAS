@@ -254,6 +254,9 @@ BEGIN SELECT RAISE(ABORT, 'simulated receipt write failure'); END`); err != nil 
 	if head.Code != http.StatusOK || head.Header().Get("Upload-Offset") != "5" || head.Header().Get("Upload-Length") != "5" {
 		t.Fatalf("HEAD after receipt = %d offset %q length %q", head.Code, head.Header().Get("Upload-Offset"), head.Header().Get("Upload-Length"))
 	}
+	if got := tus(f.member, http.MethodDelete, path, nil, "", true); got.Code != http.StatusLocked {
+		t.Fatalf("terminating a completed upload = %d, want 423", got.Code)
+	}
 }
 
 func TestTusHeadDistinguishesTerminalReceiptsFromMissingUploads(t *testing.T) {
@@ -300,8 +303,8 @@ func TestTusHeadDistinguishesTerminalReceiptsFromMissingUploads(t *testing.T) {
 		if _, err := db.ExecContext(t.Context(), "UPDATE transfers SET error_code = ? WHERE id = ?", reason, id); err != nil {
 			t.Fatal(err)
 		}
-		if head := tus(f.member, http.MethodHead, path, nil, "", false); head.Code != http.StatusNotFound {
-			t.Errorf("%s HEAD = %d, want 404 to restart once", reason, head.Code)
+		if head := tus(f.member, http.MethodHead, path, nil, "", false); head.Code != http.StatusNotFound || head.Header().Get("Upload-Receipt-State") != "lost" {
+			t.Errorf("%s HEAD = %d %v, want 404 with explicit lost state", reason, head.Code, head.Header())
 		}
 	}
 

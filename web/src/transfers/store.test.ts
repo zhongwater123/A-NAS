@@ -24,7 +24,7 @@ const tus = vi.hoisted(() => {
       this.url = `http://nas/api/v1/uploads/${id}`;
       this.options.onUploadUrlAvailable();
     }
-    fail(method: string, status: number, code = "", receiptState?: "failed" | "canceled") {
+    fail(method: string, status: number, code = "", receiptState?: "failed" | "canceled" | "lost") {
       const error = Object.assign(new Error(`${method} ${status}`), {
         originalRequest: { getMethod: () => method },
         originalResponse: status
@@ -186,7 +186,7 @@ describe("the upload queue", () => {
   it("starts a lost upload again once, and fails the folder's uploads when it is gone", async () => {
     store.enqueue([{ file: file("a.jpg") }], target);
     tus.uploads[0].created("upload-a");
-    tus.uploads[0].fail("PATCH", 404, "ERR_UPLOAD_NOT_FOUND");
+    tus.uploads[0].fail("PATCH", 404, "ERR_UPLOAD_NOT_FOUND", "lost");
     expect(store.getSnapshot().uploads[0]).toMatchObject({
       phase: "running",
       restarted: true,
@@ -198,7 +198,7 @@ describe("the upload queue", () => {
     // (A request reaches MSW's handlers a few turns of the event loop later.)
     await vi.waitFor(() => expect(calls).toContainEqual({ path: "/api/v1/transfers/upload-a", method: "DELETE" }));
     tus.uploads[1].created("upload-a2");
-    tus.uploads[1].fail("HEAD", 404);
+    tus.uploads[1].fail("HEAD", 404, "", "lost");
     expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "failed", error: { code: "upload_lost" } });
 
     store.enqueue(
@@ -559,11 +559,15 @@ describe("the upload queue", () => {
     expect(tus.uploads).toHaveLength(1);
   });
 
-  it("does not create an empty upload again when its first receipt was not confirmed", async () => {
+  it.each([
+    ["network", 0, ""],
+    ["gateway", 502, ""],
+    ["pending", 423, "upload_receipt_pending"],
+  ] as const)("does not repeat an empty upload after %s", async (_, status, code) => {
     const empty = file("empty.txt", 0);
     store.enqueue([{ file: empty }], target);
     const key = store.getSnapshot().uploads[0].key;
-    expect(tus.uploads[0].fail("POST", 423, "upload_receipt_pending")).toBe(false);
+    expect(tus.uploads[0].fail("POST", status, code)).toBe(false);
     expect(store.getSnapshot().uploads[0]).toMatchObject({
       file: empty,
       phase: "failed",

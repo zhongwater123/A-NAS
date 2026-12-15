@@ -447,7 +447,7 @@ function BatchCard({
   const status = groupStatus(group);
   const count = group.items.length;
   const done = group.counts.completed ?? 0;
-  const unconfirmed = group.items.filter(uploadCreationUnconfirmed).length;
+  const unconfirmed = group.items.filter((item) => item.local && unknownOutcome(item.local)).length;
   const failed = (group.counts.failed ?? 0) - unconfirmed;
   const conflicts = group.items.filter((item) => item.status === "conflict");
   const moving = (group.counts.running ?? 0) + (group.counts.queued ?? 0) + (group.counts.waiting ?? 0);
@@ -484,7 +484,7 @@ function BatchCard({
               status={status}
               label={
                 status === "failed" && unconfirmed > 0 && !failed
-                  ? "有创建结果未确认"
+                  ? "有上传结果未确认"
                   : status === "canceled" && group.items.some(nasCancellationLabel)
                     ? "NAS 报告取消"
                     : undefined
@@ -587,12 +587,7 @@ function ItemRow({
       <div className={styles.tcRowBody}>
         <div className={styles.tcTitleLine}>
           <strong title={item.name}>{item.name}</strong>
-          {item.status !== "running" && (
-            <StatusChip
-              status={item.status}
-              label={uploadCreationUnconfirmed(item) ? "创建结果未确认" : nasCancellationLabel(item)}
-            />
-          )}
+          {item.status !== "running" && <StatusChip status={item.status} label={outcomeLabel(item)} />}
         </div>
         {!compact &&
           (item.label ? (
@@ -747,6 +742,15 @@ function RowActions({ item }: { item: TransferItem }) {
             <RotateCcw />
           </IconButton>
         )}
+        {item.status === "canceling" && local.cancelUnconfirmed === "active" && (
+          <IconButton
+            label="再次请求取消"
+            danger
+            onClick={() => void transferStore.checkCancellation(local.key, "cancel")}
+          >
+            <X />
+          </IconButton>
+        )}
         {(hasFailedReceipt(local) || ["completed", "canceled", "skipped"].includes(item.status)) && (
           <IconButton label="从列表移除" onClick={() => transferStore.dismiss(item.id)}>
             <X />
@@ -811,8 +815,10 @@ function HistoryList({
   );
 }
 
-function uploadCreationUnconfirmed(item: TransferItem): boolean {
-  return item.status === "failed" && item.local?.error?.code === "upload_creation_unconfirmed";
+function outcomeLabel(item: TransferItem): string | undefined {
+  if (item.local && unknownOutcome(item.local))
+    return item.local.error?.code === "upload_creation_unconfirmed" ? "创建结果未确认" : "上传结果未确认";
+  return nasCancellationLabel(item);
 }
 
 function nasCancellationLabel(item: TransferItem): string | undefined {
