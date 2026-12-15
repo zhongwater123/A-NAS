@@ -12,7 +12,16 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { KeyboardEvent, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import {
+  KeyboardEvent,
+  type Ref,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { type ReactZoomPanPinchContentRef, TransformComponent, TransformWrapper } from "react-zoom-pan-pinch";
 
 import { type SwipeStart, swipeEnd, swipeStart } from "../lib/swipe";
@@ -85,6 +94,91 @@ function fly(root: HTMLElement, src: string, from: DOMRect, to: DOMRect, reverse
   return animation.finished.finally(() => image.remove());
 }
 
+type PreviewAttempt = { number: number; status: "loading" | "ready" | "failed" };
+
+// Keep each photo's preview state with its source and each retry with its own image.
+function ViewerPhoto({
+  asset,
+  src,
+  zoom,
+  onZoomed,
+  returnFocus,
+}: {
+  asset: PhotoAsset;
+  src: string;
+  zoom: Ref<ReactZoomPanPinchContentRef>;
+  onZoomed: (zoomed: boolean) => void;
+  returnFocus: () => void;
+}) {
+  const [attempt, setAttempt] = useState<PreviewAttempt>({ number: 0, status: "loading" });
+  const full = useRef<HTMLImageElement>(null);
+  const ready = attempt.status === "ready";
+  const failed = attempt.status === "failed";
+  const settle = (element: HTMLImageElement, status: "ready" | "failed") => {
+    if (element !== full.current) return;
+    setAttempt((current) => (current === attempt && current.status === "loading" ? { ...current, status } : current));
+  };
+  const retry = () => {
+    returnFocus();
+    setAttempt((current) =>
+      current === attempt && current.status === "failed" ? { number: current.number + 1, status: "loading" } : current,
+    );
+  };
+  // An image error does not tell us why it failed, or whether the thumbnail loaded.
+  const message = failed ? "无法显示清晰预览。" : !ready && attempt.number > 0 ? "正在重新加载预览…" : "";
+
+  return (
+    <>
+      <TransformWrapper
+        ref={zoom}
+        minScale={1}
+        maxScale={8}
+        centerOnInit
+        limitToBounds
+        doubleClick={{ mode: "toggle", step: 1.4 }}
+        wheel={{ step: 0.18 }}
+        panning={{ velocityDisabled: true }}
+        onTransform={(_, state) => onZoomed(state.scale > 1.01)}
+      >
+        <TransformComponent wrapperClass={styles.phZoomWrapper} contentClass={styles.phZoomContent}>
+          <div className={styles.phViewerImage}>
+            {asset.thumbnail === "ready" && !ready && (
+              <img className={styles.phViewerLow} src={thumbnailURL(asset.id)} alt="" draggable={false} />
+            )}
+            <img
+              key={attempt.number}
+              ref={full}
+              className={`${styles.phViewerFull}${ready ? ` ${styles.ready}` : ""}`}
+              src={src}
+              alt={asset.name}
+              draggable={false}
+              onLoad={(event) => settle(event.currentTarget, "ready")}
+              onError={(event) => settle(event.currentTarget, "failed")}
+            />
+          </div>
+        </TransformComponent>
+      </TransformWrapper>
+      {message && (
+        <div className={styles.phPreviewFeedback}>
+          <p role="status">{message}</p>
+          {failed && (
+            <button
+              type="button"
+              onClick={retry}
+              onKeyDown={(event) => {
+                // Let a focused button use Space instead of starting the slideshow.
+                if (event.key === " ") event.stopPropagation();
+              }}
+            >
+              重试预览
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 // Viewer shows one photo or video at a time over the whole window.
 export function Viewer({
   assets,
@@ -105,7 +199,6 @@ export function Viewer({
   const zoom = useRef<ReactZoomPanPinchContentRef>(null);
   const player = useRef<VideoControls>(null);
   const [details, setDetails] = useState<PhotoAsset>();
-  const [originalReady, setOriginalReady] = useState(false);
   const [entering, setEntering] = useState(Boolean(origin));
   const [closing, setClosing] = useState(false);
   const [idle, setIdle] = useState(false);
@@ -125,7 +218,6 @@ export function Viewer({
     setDetails(undefined);
     setLivePlaying(false);
     setLiveError(false);
-    setOriginalReady(false);
     setZoomed(false);
   }
   // The neighbours' originals load ahead.
@@ -219,6 +311,7 @@ export function Viewer({
   const film = assets.slice(start, index + filmstripReach + 1);
   const moment = momentOf(asset);
   const video = Boolean(asset.video);
+  const photoSrc = displayURL(asset);
   const keyDown = (event: KeyboardEvent) => {
     // Typing a tag keeps its keys; Escape there only leaves the field.
     if ((event.target as HTMLElement).closest("video") && event.key !== "Escape") return;
@@ -428,33 +521,14 @@ export function Viewer({
               onDownload={() => actions.download([asset])}
             />
           ) : (
-            <TransformWrapper
-              key={asset.id}
-              ref={zoom}
-              minScale={1}
-              maxScale={8}
-              centerOnInit
-              limitToBounds
-              doubleClick={{ mode: "toggle", step: 1.4 }}
-              wheel={{ step: 0.18 }}
-              panning={{ velocityDisabled: true }}
-              onTransform={(_, state) => setZoomed(state.scale > 1.01)}
-            >
-              <TransformComponent wrapperClass={styles.phZoomWrapper} contentClass={styles.phZoomContent}>
-                <div className={styles.phViewerImage}>
-                  {asset.thumbnail === "ready" && !originalReady && (
-                    <img className={styles.phViewerLow} src={thumbnailURL(asset.id)} alt="" draggable={false} />
-                  )}
-                  <img
-                    className={`${styles.phViewerFull}${originalReady ? ` ${styles.ready}` : ""}`}
-                    src={displayURL(asset)}
-                    alt={asset.name}
-                    draggable={false}
-                    onLoad={() => setOriginalReady(true)}
-                  />
-                </div>
-              </TransformComponent>
-            </TransformWrapper>
+            <ViewerPhoto
+              key={photoSrc}
+              asset={asset}
+              src={photoSrc}
+              zoom={zoom}
+              onZoomed={setZoomed}
+              returnFocus={() => root.current?.focus({ preventScroll: true })}
+            />
           )}
           {livePlaying && (
             <video
