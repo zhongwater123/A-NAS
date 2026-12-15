@@ -1,17 +1,20 @@
 """The photo tools hand the model what the device read from a photo, and say what to do when refused.
 
 The tests stand in for the MCP SDK, which only the assistant's runtime has, and
-for the photo service's assistant socket: `photos` answers from a table of
-paths. What the photo service itself gives an assistant (handles in place of
+for the photo service's assistant socket, using a table of paths or HTTP
+replies over socket pairs. What the service gives an assistant (handles in place of
 numbers, no view of a document) is tested with it, in internal/photos.
 """
 
+import base64
 import importlib.util
 import json
+import socket
 import sys
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[1] / "assistant" / "anas_mcp.py"
 
@@ -125,7 +128,7 @@ class PhotoToolTests(unittest.TestCase):
         # Only the name and text matches were asked about: the rest matched by the picture.
         self.assertNotIn("/assets/photo%3Asea/text", self.asked)
 
-    def test_a_later_page_and_a_failed_read_leave_the_results_as_they_are(self):
+    def test_a_later_page_skips_text_and_a_failed_read_keeps_the_match(self):
         self.answers["/search"] = {"items": [asset("photo:front", "IMG_1.jpg")], "names": 0, "texts": 1, "closest": 1,
                                    "semantic": True}
         self.answers["/assets/photo%3Afront/text"] = anas.PhotoError("相册暂时连不上，请稍后再试")
@@ -153,6 +156,121 @@ class PhotoToolTests(unittest.TestCase):
         self.answers["/assets/photo%3Ashot"] = asset("photo:shot", "IMG_2.png")
         self.assertNotIn("text", self.data(anas.photo_details("photo:shot")))
         self.assertNotIn("/assets/photo%3Ashot/text", self.asked)
+
+    def test_incomplete_reading_is_not_a_blank_detail_or_an_error_about_empty_metadata(self):
+        self.answers["/assets/photo%3Ashot"] = asset("photo:shot", "IMG.png", text="read")
+        self.answers["/assets/photo%3Ashot/metadata"] = {}
+        self.answers["/assets/photo%3Ashot/text"] = {"status": "read", "fields": []}
+        result = anas.photo_details("photo:shot")
+        self.assertTrue(result.is_error)
+        self.assertIn("文字", result.content[0].text)
+        for status in ("none", "off", "future"):
+            self.answers["/assets/photo%3Ashot/text"] = {"status": status}
+            details = self.data(anas.photo_details("photo:shot"))
+            self.assertEqual(details["id"], "photo:shot")
+            self.assertNotIn("text", details)
+            self.assertNotIn("text_status", details)
+
+    def test_similarity_waiting_for_analysis_is_not_a_completed_empty_search(self):
+        path = "/assets/photo%3Anew/similar"
+        self.answers[path] = {"ready": False, "items": []}
+        waiting = self.data(anas.similar_photos("photo:new"))
+        self.assertEqual(waiting["photos"], [])
+        self.assertIn("还没整理好", waiting["note"])
+        self.assertEqual(self.asked, [path])
+        self.answers[path] = {"ready": True, "items": []}
+        self.assertEqual(self.data(anas.similar_photos("photo:new")), {"photos": []})
+
+    def test_search_without_query_vector_can_still_match_stored_text(self):
+        self.answers["/search"] = {"items": [asset("photo:shot", "IMG_2.png")], "names": 0, "texts": 1,
+                                   "closest": 1, "semantic": False}
+        self.answers["/assets/photo%3Ashot/text"] = SCREENSHOT
+        data = self.data(anas.search_photos("会议"))
+        self.assertIn("会议", data["photos"][0]["text"])
+        self.assertIn("未按画面相似度搜索", data["note"])
+        self.assertNotIn("只按名称", data["note"])
+
+
+def reply(body, status="200 OK"):
+    if not isinstance(body, bytes):
+        body = json.dumps(body).encode()
+    return f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body
+
+
+class PhotoResponseTests(unittest.TestCase):
+    """Exercise http.client and the tools together, including ordinary mid-response disconnects."""
+
+    def exchange(self, call, *steps):
+        sockets = []
+
+        def connect(conn):
+            self.assertEqual(conn.path, anas.PHOTOS)
+            self.assertLess(len(sockets), len(steps), "unexpected extra photo request")
+            _, response = steps[len(sockets)]
+            client, peer = socket.socketpair()
+            self.addCleanup(client.close)
+            self.addCleanup(peer.close)
+            client.settimeout(2)
+            peer.settimeout(2)
+            peer.sendall(response)
+            peer.shutdown(socket.SHUT_WR)
+            sockets.append((client, peer))
+            conn.sock = client
+
+        with patch.object(anas.UnixHTTP, "connect", connect):
+            result = call()
+        for (client, peer), (path, _) in zip(sockets, steps, strict=True):
+            self.assertEqual(client.fileno(), -1)
+            with peer.makefile("rb") as request:
+                self.assertEqual(request.readline(), f"GET /api/v1/photos{path} HTTP/1.1\r\n".encode())
+        return result
+
+    def test_interrupted_optional_text_keeps_both_matches_and_the_next_reading(self):
+        found = {"items": [asset("photo:a", "a.jpg"), asset("photo:b", "b.jpg")], "names": 1, "texts": 1,
+                 "closest": 2, "semantic": True, "next": "more"}
+        libs = {"items": [{"id": "lib:alice", "kind": "private"}]}
+        incomplete = [{}, {"status": 1}, {"status": ""}, {"status": "read"},
+                      {**SCREENSHOT, "fields": {}}, {**SCREENSHOT, "fields": [None]},
+                      {**SCREENSHOT, "fields": [{"name": "标题", "value": "未核对"}]},
+                      {**SCREENSHOT, "text": None}, {**SCREENSHOT, "kind": []}]
+        for broken in (reply(SCREENSHOT)[:-2], reply(b""), reply(b"not JSON"), reply(None), *map(reply, incomplete)):
+            with self.subTest(length=len(broken)):
+                result = self.exchange(lambda: anas.search_photos("ticket"),
+                                       ("/search?q=ticket&limit=30", reply(found)), ("/libraries", reply(libs)),
+                                       ("/assets/photo%3Aa/text", broken), ("/assets/photo%3Ab/text", reply(FRONT)))
+                data = json.loads(result.content[0].text)
+                self.assertEqual(data, result.structured_content)
+                self.assertEqual((data["closest"], data["next"]), (2, "more"))
+                first, second = data["photos"]
+                self.assertEqual([first["id"], second["id"]], ["photo:a", "photo:b"])
+                self.assertIn("未能读取", first["text_status"])
+                self.assertNotIn("text", first)
+                self.assertEqual(second["fields"]["公民身份号码"], HANDLE)
+
+    def test_incomplete_required_response_is_a_tool_error_not_an_empty_result_or_image(self):
+        chunk = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\npart"
+        for call, path, body in (
+            (anas.browse_photos, "/libraries", chunk),
+            (lambda: anas.photo_details("photo:a"), "/assets/photo%3Aa", reply(b"")),
+            (lambda: anas.look_at_photo("photo:a"), "/assets/photo%3Aa/view", reply(b"picture")[:-2]),
+            (lambda: anas.look_at_photo("photo:a"), "/assets/photo%3Aa/view", chunk),
+            (lambda: anas.look_at_photo("photo:a"), "/assets/photo%3Aa/view", reply(b"")),
+        ):
+            with self.subTest(path=path, length=len(body)):
+                result = self.exchange(call, (path, body))
+                self.assertTrue(getattr(result, "is_error", False))
+                self.assertEqual([part.type for part in result.content], ["text"])
+                self.assertIn("稍后再试", result.content[0].text)
+
+    def test_complete_view_and_refusal_keep_their_original_meaning(self):
+        path = "/assets/photo%3Aa/view"
+        image = self.exchange(lambda: anas.look_at_photo("photo:a"), (path, reply(b"synthetic jpeg")))
+        self.assertEqual(base64.b64decode(image.content[1].data), b"synthetic jpeg")
+        for code, hint in (("sensitive_photo", "photo_details"), ("unread_photo", "还没读完")):
+            refusal = reply({"error": {"code": code}}, "403 Forbidden")
+            result = self.exchange(lambda: anas.look_at_photo("photo:a"), (path, refusal))
+            self.assertTrue(result.is_error)
+            self.assertIn(hint, result.content[0].text)
 
 
 class RefusalTests(unittest.TestCase):
