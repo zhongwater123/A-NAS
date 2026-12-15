@@ -44,7 +44,7 @@
    ```
 
    - 预期：输出 `build/montage-music-runtime.json`，`id` 与 `scripts/lib/content.sh` 的 `montage_music_runtime_id` 相同。NATTEN 单文件编译时约占 2 GiB，`ANAS_NATTEN_JOBS` 默认 2。
-   - 完成标准：`build/montage-music-runtime/<id>.tar.gz` 存在。
+   - 完成标准：脚本成功退出，`build/montage-music-runtime/<id>.tar.gz` 存在，清单含这次核对的 wheel 文件名与 SHA-256。若重跑报错，即使上一次完整清单仍在，也不算本次通过。
 
 2. **备好权重**。从 Hugging Face 的固定版本下载两份权重（地址与版本见 [`allin1-harmonix-all.json`](../../deploy/models/allin1-harmonix-all.json)、[`htdemucs.json`](../../deploy/models/htdemucs.json)），按内容库的布局放好：`CONTENT/models/<清单的 sha256>/<文件>`，`CONTENT/montage-music-runtimes/<id>.tar.gz`。
    - 完成标准：下一步的构建不报 `missing or not as pinned`（它按清单逐个核对大小与 SHA-256）。
