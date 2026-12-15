@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 from tests.test_montage_worker import RUNTIME
 
+# linux/fcntl.h: fcntl has these names only in a Python built against a newer C library, which uv's are not.
+F_ADD_SEALS, ALL_SEALS = 1033, 0b1111  # seal, shrink, grow, write
 # Sealed memfds are Linux's, as the Worker is.
 RUNS = RUNTIME and hasattr(os, "memfd_create")
 
@@ -28,8 +30,7 @@ class ArrayDescriptorTest(unittest.TestCase):
         fd = os.memfd_create("array-test", os.MFD_ALLOW_SEALING)
         try:
             self.assertEqual(os.write(fd, array.tobytes()), array.nbytes)
-            fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
-                        fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL)
+            fcntl.fcntl(fd, F_ADD_SEALS, ALL_SEALS)
             read_only = os.open(f"/proc/self/fd/{fd}", os.O_RDONLY)
         finally:
             os.close(fd)
