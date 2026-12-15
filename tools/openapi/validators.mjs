@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import standaloneCode from "ajv/dist/standalone/index.js";
 import { load } from "js-yaml";
+import { regexes } from "zod/v4/core";
 
 // The responses the desktop shell renders outside any window's error
 // boundary: sign-in, the status bar, the rail, notifications, people, the
@@ -75,13 +76,14 @@ const pointer = (...parts) => "#/" + parts.map((part) => encodeURIComponent(part
 // characters; Ajv's standalone code would count UTF-16 units, or need Ajv at
 // run time to count characters, and a string of any length breaks no desktop.
 // Error messages and inlined references would only make the code larger.
-const ajv = new Ajv2020({
+const options = {
   strict: false,
   validateFormats: false,
   messages: false,
   inlineRefs: false,
   code: { source: true, esm: true, lines: true },
-});
+};
+const ajv = new Ajv2020(options);
 ajv.removeKeyword("minLength");
 ajv.removeKeyword("maxLength");
 ajv.addSchema(bundle, "openapi.json");
@@ -126,11 +128,19 @@ const WINDOW_SCHEMAS = [
   { schema: "StoragePlan", file: "storage.validators.generated.ts" },
   // Photos verifies an undo against the returned asset (web/src/photos/undoReceipts.ts).
   { schema: "PhotoAsset", file: "photos.validators.generated.ts" },
+  // The App Center orders jobs by their server timestamps. Validate dates
+  // here without shipping Zod or tightening unrelated shell responses.
+  { schema: "AppJob", file: "appcenter.validators.generated.ts", dates: true },
 ];
-for (const { schema, file } of WINDOW_SCHEMAS) {
+for (const { schema, file, dates } of WINDOW_SCHEMAS) {
+  const compiler = dates ? new Ajv2020({ ...options, validateFormats: true }) : ajv;
+  if (dates) {
+    compiler.addFormat("date-time", regexes.datetime({ offset: true }));
+    compiler.addSchema(bundle, "openapi.json");
+  }
   const name = `validate${schema}`;
-  ajv.addSchema({ $ref: `openapi.json${pointer("components", "schemas", schema)}` }, name);
-  const windowCode = standaloneCode(ajv, { [name]: name });
+  compiler.addSchema({ $ref: `openapi.json${pointer("components", "schemas", schema)}` }, name);
+  const windowCode = standaloneCode(compiler, { [name]: name });
   if (/\brequire\(/.test(windowCode)) throw new Error(`${name} needs Ajv at run time`);
   writeFileSync(
     join(dirname(outPath), file),
