@@ -66,8 +66,9 @@ $(OPENAPI_DEPS_STAMP): tools/openapi/package.json tools/openapi/package-lock.jso
 # to) into api/openapi.bundle.yaml, which the Go contract tests load, and
 # generates from the bundle the Web client's types (web/src/api.generated.ts)
 # and the validators of the responses its desktop shell depends on
-# (web/src/api.validators.generated.ts). Run it after changing the contract
-# and commit what it writes.
+# (web/src/api.validators.generated.ts) and of the plan its storage settings
+# go by (web/src/storage.validators.generated.ts). Run it after changing the
+# contract and commit what it writes.
 api: api-install
 	@mkdir -p $(API_OUT)/api $(API_OUT)/web/src
 	@bundle=$(API_OUT)/api/openapi.bundle.yaml; \
@@ -83,7 +84,8 @@ api-check: api-install
 	@$(REDOCLY) lint --config api/redocly.yaml api/openapi.yaml
 	@out="$$(mktemp -d)"; trap 'rm -rf "$$out"' EXIT; \
 	$(MAKE) --no-print-directory api API_OUT="$$out" || exit 1; \
-	for file in api/openapi.bundle.yaml web/src/api.generated.ts web/src/api.validators.generated.ts; do \
+	for file in api/openapi.bundle.yaml web/src/api.generated.ts web/src/api.validators.generated.ts \
+		web/src/storage.validators.generated.ts; do \
 		if ! cmp -s "$$file" "$$out/$$file"; then \
 			diff -u "$$file" "$$out/$$file" | head -n 40; \
 			echo "$$file is out of date: run make api and commit the result" >&2; exit 1; \

@@ -1,247 +1,197 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 
 import { APIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { StoragePlan, VolumeLayout } from "../api.generated";
+import { validateStoragePlan } from "../storage.validators.generated";
 import { cancelStoragePlan, confirmStoragePlan, createStoragePlan, executeStoragePlan, getStoragePlan } from "./api";
+import type { StoragePlanSlot } from "./storagePlanSlot";
 
 export type PlanStep = "plan" | "confirm" | "execute" | "cancel";
 
-type AdminScope = { userID: string };
-
-export interface StoragePlanFlow {
+interface StoragePlanView {
   plan?: StoragePlan;
   phrase: string;
   busy?: PlanStep;
   error: string;
+  // awaitingReceipt: the plan was sent to run and no usable answer came back,
+  // so nothing else is offered until a read of the same plan tells its state.
   awaitingReceipt: boolean;
   checkingReceipt: boolean;
-  checkReceipt: () => Promise<void>;
-  setPhrase: (value: string) => void;
-  generate: (diskIDs: string[], layout?: VolumeLayout) => Promise<void>;
-  confirm: () => Promise<void>;
+}
+
+const followEvery = 1500;
+
+// StoragePlanStore takes the administrator's storage plan from planning to
+// its end. It lives outside React, in the desktop's slot, so that the plan and
+// the requests about it go on while the settings window is closed.
+export class StoragePlanStore {
+  private view: StoragePlanView = { phrase: "", error: "", awaitingReceipt: false, checkingReceipt: false };
+  private listeners = new Set<() => void>();
+  private timer?: ReturnType<typeof setInterval>;
+  private check?: AbortController;
+  private ended = false;
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getSnapshot = () => this.view;
+
+  // end stops every read, as when the administrator signs out. A request that
+  // changes something is left to the device; its answer starts no read.
+  end() {
+    this.ended = true;
+    this.check?.abort();
+    clearInterval(this.timer);
+  }
+
+  private set(change: Partial<StoragePlanView>) {
+    this.view = { ...this.view, ...change };
+    if (this.view.plan?.state !== "running" || this.ended) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    } else {
+      this.timer ??= setInterval(() => void this.follow(), followEvery);
+    }
+    for (const listener of this.listeners) listener();
+  }
+
+  // follow reads a running plan until the device finishes it.
+  private async follow() {
+    const { plan } = this.view;
+    if (!plan) return;
+    // The device runs the plan regardless; the next check may reach it.
+    const next = await about(plan, getStoragePlan(plan.id)).catch(() => undefined);
+    const shown = this.view.plan;
+    if (next && shown?.id === plan.id && shown.state === "running") this.set({ plan: next });
+  }
+
+  setPhrase = (phrase: string) => this.set({ phrase });
+
+  generate = async (diskIDs: string[], layout?: VolumeLayout) => {
+    if (this.view.awaitingReceipt) return;
+    this.set({ phrase: "" });
+    await this.run("plan", () => createStoragePlan(diskIDs, layout));
+  };
+
+  confirm = async () => {
+    const { plan, phrase, awaitingReceipt } = this.view;
+    if (plan && !awaitingReceipt) await this.run("confirm", () => confirmStoragePlan(plan.id, phrase));
+  };
+
+  private async run(busy: PlanStep, action: () => Promise<StoragePlan>) {
+    this.set({ busy, error: "" });
+    try {
+      this.set({ plan: await action(), busy: undefined });
+    } catch (caught) {
+      this.set({ error: storageErrorText(caught), busy: undefined });
+    }
+  }
+
   // execute starts a confirmed plan, or retries one that needs attention.
-  execute: () => Promise<void>;
+  execute = async () => {
+    const { plan, awaitingReceipt } = this.view;
+    if (!plan || awaitingReceipt) return;
+    this.set({ busy: "execute", error: "" });
+    try {
+      this.set({ plan: await about(plan, executeStoragePlan(plan.id)), busy: undefined });
+    } catch (caught) {
+      if (plan.state === "confirmed" && answerLost(caught)) {
+        this.set({ awaitingReceipt: true, busy: undefined });
+        await this.checkReceipt();
+        return;
+      }
+      // A plan that stopped on the device says where and why.
+      const stopped =
+        (caught as { code?: string }).code === "operation_needs_attention"
+          ? await about(plan, getStoragePlan(plan.id)).catch(() => undefined)
+          : undefined;
+      this.set({ ...(stopped ? { plan: stopped } : { error: storageErrorText(caught) }), busy: undefined });
+    }
+  };
+
+  // checkReceipt reads the plan whose execution got no answer. It never sends
+  // the execution again; a new check takes over from one still under way.
+  checkReceipt = async () => {
+    const { plan, awaitingReceipt } = this.view;
+    if (!plan || !awaitingReceipt || this.ended) return;
+    this.check?.abort();
+    const check = new AbortController();
+    this.check = check;
+    this.set({ checkingReceipt: true });
+    // A read that fails cannot tell whether the device took the request.
+    const next = await about(plan, getStoragePlan(plan.id, check.signal)).catch(() => undefined);
+    if (this.check !== check) return;
+    // Nor can a plan that is still confirmed.
+    if (!next || next.state === "confirmed") this.set({ checkingReceipt: false });
+    else this.set({ plan: next, awaitingReceipt: false, checkingReceipt: false });
+  };
+
   // cancel gives up a plan that has not run and forgets it; it reports
   // whether the plan is gone, so the wizard can close.
-  cancel: () => Promise<boolean>;
-  dismiss: () => void;
-  // resume shows a plan that ran on the device while this page was away.
-  resume: (plan: StoragePlan) => void;
-}
-
-// useStoragePlan belongs to the desktop rather than the storage section: the
-// unfinished-plan list cannot discover a plan that has not run, so closing
-// settings must not lose the known plan id. A running plan is followed until
-// the device finishes it.
-export function useStoragePlan(adminID?: string): StoragePlanFlow {
-  const [plan, setPlan] = useState<StoragePlan>();
-  const [phrase, setPhrase] = useState("");
-  const [busy, setBusy] = useState<PlanStep>();
-  const [error, setError] = useState("");
-  const [unconfirmed, setUnconfirmed] = useState<StoragePlan>();
-  const [checkingReceipt, setCheckingReceipt] = useState(false);
-  const [owner, setOwner] = useState(adminID);
-  // Settings can close without losing the receipt; changing admins cannot.
-  if (owner !== adminID) {
-    setOwner(adminID);
-    setPlan(undefined);
-    setPhrase("");
-    setBusy(undefined);
-    setError("");
-    setUnconfirmed(undefined);
-    setCheckingReceipt(false);
-  }
-  const receiptRead = useRef<AbortController | undefined>(undefined);
-  const access = useRef<AdminScope | undefined>(undefined);
-  useLayoutEffect(() => {
-    access.current = adminID ? { userID: adminID } : undefined;
-    return () => {
-      access.current = undefined;
-      receiptRead.current?.abort();
-      receiptRead.current = undefined;
-    };
-  }, [adminID]);
-  const planID = plan?.id;
-  const running = plan?.state === "running";
-  useEffect(() => {
-    const scope = access.current;
-    if (!scope || scope.userID !== adminID || !planID || !running) return;
-    let current = true;
-    const timer = window.setInterval(() => {
-      getStoragePlan(planID)
-        .then((next) => {
-          if (current && access.current === scope && next?.id === planID && observedState(next)) {
-            setPlan((shown) => (shown?.id === planID && shown.state === "running" ? next : shown));
-          }
-        })
-        // The device runs the plan regardless; the next check may reach it.
-        .catch(() => undefined);
-    }, 1500);
-    return () => {
-      current = false;
-      window.clearInterval(timer);
-    };
-  }, [adminID, planID, running]);
-  const resume = useCallback(
-    (found: StoragePlan) => {
-      if (!adminID || access.current?.userID !== adminID) return;
-      setPlan((shown) => shown ?? found);
-      setPhrase("");
-      setError("");
-    },
-    [adminID],
-  );
-  // Settings re-renders with a new flow only when the plan, the phrase or the
-  // progress changed, not whenever the desktop does.
-  return useMemo(() => {
-    const awaitingReceipt = plan !== undefined && plan === unconfirmed;
-    const currentAccess = () => (access.current?.userID === adminID ? access.current : undefined);
-    const readReceipt = async (original: StoragePlan, scope: AdminScope) => {
-      if (access.current !== scope) return;
-      receiptRead.current?.abort();
-      const controller = new AbortController();
-      receiptRead.current = controller;
-      setCheckingReceipt(true);
+  cancel = async () => {
+    const { plan, awaitingReceipt } = this.view;
+    if (awaitingReceipt) return false;
+    if (plan?.state === "planned" || plan?.state === "confirmed") {
+      this.set({ busy: "cancel", error: "" });
       try {
-        const next = await getStoragePlan(original.id, controller.signal);
-        if (
-          access.current !== scope ||
-          receiptRead.current !== controller ||
-          next?.id !== original.id ||
-          next.kind !== original.kind ||
-          !observedState(next)
-        ) {
-          return;
-        }
-        setPlan((shown) => (shown === original ? next : shown));
-        setUnconfirmed((shown) => (shown === original ? undefined : shown));
-      } catch {
-        // An unavailable read cannot tell whether the device took the request.
-      } finally {
-        if (access.current === scope && receiptRead.current === controller) {
-          receiptRead.current = undefined;
-          setCheckingReceipt(false);
-        }
-      }
-    };
-    const run = async (step: PlanStep, action: () => Promise<StoragePlan>, executing?: StoragePlan) => {
-      const scope = currentAccess();
-      if (!scope) return;
-      setBusy(step);
-      setError("");
-      try {
-        const next = await action();
-        if (access.current !== scope) return;
-        if (
-          executing?.state === "confirmed" &&
-          (next?.id !== executing.id || next.kind !== executing.kind || !observedState(next))
-        ) {
-          setUnconfirmed(executing);
-          void readReceipt(executing, scope);
-          return;
-        }
-        setPlan(next);
+        await cancelStoragePlan(plan.id);
       } catch (caught) {
-        if (access.current !== scope) return;
-        if (executing?.state === "confirmed" && uncertainExecutionReceipt(caught)) {
-          setUnconfirmed(executing);
-          void readReceipt(executing, scope);
-          return;
-        }
-        // An explicit stop still rereads its own recorded reason.
-        const stopped = executing && (caught as { code?: string } | undefined)?.code === "operation_needs_attention";
-        try {
-          if (stopped) {
-            const next = await getStoragePlan(executing.id);
-            if (access.current !== scope) return;
-            if (next?.id === executing.id) setPlan((shown) => (shown === executing ? next : shown));
-            else setError(storageErrorText(caught));
-          } else setError(storageErrorText(caught));
-        } catch {
-          if (access.current === scope) setError(storageErrorText(caught));
-        }
-      } finally {
-        if (access.current === scope) setBusy(undefined);
+        this.set({ error: storageErrorText(caught), busy: undefined });
+        return false;
       }
-    };
-    return {
-      plan,
-      phrase,
-      busy,
-      error,
-      awaitingReceipt,
-      checkingReceipt,
-      checkReceipt: async () => {
-        const scope = currentAccess();
-        if (!scope || !awaitingReceipt || !plan) return;
-        await readReceipt(plan, scope);
-      },
-      setPhrase,
-      resume,
-      generate: async (diskIDs, layout) => {
-        if (awaitingReceipt) return;
-        setPhrase("");
-        await run("plan", () => createStoragePlan(diskIDs, layout));
-      },
-      confirm: async () => {
-        if (plan && !awaitingReceipt) await run("confirm", () => confirmStoragePlan(plan.id, phrase));
-      },
-      execute: async () => {
-        if (plan && !awaitingReceipt) await run("execute", () => executeStoragePlan(plan.id), plan);
-      },
-      cancel: async () => {
-        const scope = currentAccess();
-        if (!scope || awaitingReceipt) return false;
-        if (plan?.state !== "planned" && plan?.state !== "confirmed") {
-          setPlan(undefined);
-          setPhrase("");
-          setError("");
-          return true;
-        }
-        setBusy("cancel");
-        setError("");
-        try {
-          await cancelStoragePlan(plan.id);
-          if (access.current !== scope) return false;
-          setPlan(undefined);
-          setPhrase("");
-          return true;
-        } catch (caught) {
-          if (access.current === scope) setError(storageErrorText(caught));
-          return false;
-        } finally {
-          if (access.current === scope) setBusy(undefined);
-        }
-      },
-      dismiss: () => {
-        if (awaitingReceipt) return;
-        setPlan(undefined);
-        setPhrase("");
-        setError("");
-      },
-    };
-  }, [adminID, plan, phrase, busy, error, resume, unconfirmed, checkingReceipt]);
+    }
+    this.dismiss();
+    return true;
+  };
+
+  dismiss = () => {
+    if (!this.view.awaitingReceipt) this.set({ plan: undefined, phrase: "", busy: undefined, error: "" });
+  };
+
+  // resume shows a plan that ran on the device while this page was away,
+  // unless one is shown or being made here.
+  resume = (found: StoragePlan) => {
+    if (!this.view.plan && !this.view.busy) this.set({ plan: found, phrase: "", error: "" });
+  };
 }
 
-function uncertainExecutionReceipt(error: unknown): boolean {
-  return (
-    error instanceof APIError &&
-    ((error.code === "network_error" && error.status === 0) ||
-      (error.code === "malformed_response" && [0, 200, 202].includes(error.status)))
-  );
+export type StoragePlanFlow = StoragePlanView &
+  Pick<
+    StoragePlanStore,
+    "setPhrase" | "generate" | "confirm" | "execute" | "checkReceipt" | "cancel" | "dismiss" | "resume"
+  >;
+
+const storeIn = (slot: StoragePlanSlot) => {
+  slot.store ??= new StoragePlanStore();
+  return slot.store;
+};
+
+export function useStoragePlan(slot: StoragePlanSlot): StoragePlanFlow {
+  const store = storeIn(slot);
+  const view = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  return useMemo(() => {
+    const { setPhrase, generate, confirm, execute, checkReceipt, cancel, dismiss, resume } = store;
+    return { ...view, setPhrase, generate, confirm, execute, checkReceipt, cancel, dismiss, resume };
+  }, [store, view]);
 }
 
-// A still-confirmed plan cannot establish whether this request was accepted.
-function observedState(plan: StoragePlan): boolean {
-  return (
-    plan.state === "running" ||
-    plan.state === "succeeded" ||
-    plan.state === "needs_attention" ||
-    plan.state === "failed" ||
-    plan.state === "expired" ||
-    plan.state === "cancelled"
-  );
+// about waits for what the device says of the plan. The wizard offers its next
+// step by it, so a body that breaks the contract or is about another plan is no answer.
+async function about(plan: StoragePlan, answer: Promise<StoragePlan>): Promise<StoragePlan> {
+  const next = await answer;
+  if (!validateStoragePlan(next) || next.id !== plan.id) throw new APIError(0, "malformed_response");
+  return next;
+}
+
+// answerLost: the request may have reached the device all the same. Every
+// other failure is the device's own refusal.
+function answerLost(error: unknown): boolean {
+  return error instanceof APIError && (error.code === "network_error" || error.code === "malformed_response");
 }
 
 // storageErrorText turns the storage API's error codes into what to do.

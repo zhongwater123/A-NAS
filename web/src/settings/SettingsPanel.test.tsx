@@ -15,7 +15,9 @@ import { disk, storagePlan, volume } from "../test/handlers/storage";
 import { nextVersion, systemUpdateStatus } from "../test/handlers/systemupdate";
 import { accountHandlers, alice, membersHandlers } from "../test/handlers/users";
 import { apiError, http, pathOf, server } from "../test/server";
-import { SettingsPanel, type SettingsSection, useStoragePlan } from "./SettingsPanel";
+import { SettingsPanel, type SettingsSection } from "./SettingsPanel";
+import { useStoragePlan } from "./storagePlan";
+import { useStoragePlanSlot } from "./storagePlanSlot";
 import type { SessionStatus } from "./terminal";
 
 const xterm = vi.hoisted(() => ({ mounts: 0, onStatus: undefined as ((status: SessionStatus) => void) | undefined }));
@@ -79,7 +81,7 @@ function Settings({
   const [current, setCurrent] = useState(signedIn);
   const host = useHostState(true);
   const [section, setSection] = useState<SettingsSection>("overview");
-  const storagePlan = useStoragePlan(current.user.role === "admin" ? current.user.id : undefined);
+  const storagePlan = useStoragePlanSlot();
   if (!open) return null;
   return (
     <SettingsPanel
@@ -1906,7 +1908,7 @@ describe("storage execution receipts", () => {
   });
 
   it.each(["before read", "during read"] as const)(
-    "does not use the previous admin's plan or start late reads after an account change %s",
+    "keeps the plan off the next desktop and starts no read after this one closes %s",
     async (when) => {
       serve({ plan });
       setSession(owner);
@@ -1917,6 +1919,7 @@ describe("storage execution receipts", () => {
       let posts = 0;
       let reads = 0;
       let postSignal: AbortSignal | undefined;
+      let readSignal: AbortSignal | undefined;
       server.use(
         http.post("/api/v1/storage/plans/{planId}/execute", async ({ request }) => {
           posts++;
@@ -1924,15 +1927,15 @@ describe("storage execution receipts", () => {
           if (when === "before read") await hold;
           return HttpResponse.error();
         }),
-        http.get("/api/v1/operations/{operationId}", async ({ response }) => {
+        http.get("/api/v1/operations/{operationId}", async ({ request, response }) => {
           reads++;
+          readSignal = request.signal;
           await hold;
           return response(200).json({ ...plan, state: "succeeded" });
         }),
       );
-      const { result, rerender } = renderHook(({ adminID }: { adminID?: string }) => useStoragePlan(adminID), {
-        initialProps: { adminID: owner.user.id } as { adminID?: string },
-      });
+      const desktop = () => renderHook(() => useStoragePlan(useStoragePlanSlot()));
+      const { result, unmount } = desktop();
       await act(async () => result.current.generate(["disk:spare"]));
       act(() => result.current.setPhrase(plan.confirmationPhrase!));
       await act(async () => result.current.confirm());
@@ -1944,22 +1947,45 @@ describe("storage execution receipts", () => {
       try {
         await waitFor(() => expect(posts).toBe(1));
         if (when === "during read") await waitFor(() => expect(reads).toBe(1));
-        rerender({ adminID: when === "before read" ? undefined : "user:other-admin" });
-        expect(result.current.plan).toBeUndefined();
+        unmount();
+        // The device goes on with what it was asked to change; only the read stops.
         if (when === "before read") expect(postSignal?.aborted).toBe(false);
-      } finally {
+        else expect(readSignal?.aborted).toBe(true);
+        const next = desktop();
+        expect(next.result.current.plan).toBeUndefined();
+        expect(next.result.current.awaitingReceipt).toBe(false);
         await act(async () => {
           release();
           await old;
         });
+        expect(next.result.current.plan).toBeUndefined();
+        expect(next.result.current.awaitingReceipt).toBe(false);
+      } finally {
+        release();
       }
-      expect(result.current.plan).toBeUndefined();
-      expect(result.current.awaitingReceipt).toBe(false);
-      expect(result.current.busy).toBeUndefined();
       expect(posts).toBe(1);
       expect(reads).toBe(when === "before read" ? 0 : 1);
     },
   );
+
+  it("stops following a running plan once the desktop closes", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      setSession(owner);
+      const running = { ...plan, state: "running" as const, step: "format" as const };
+      const sent = serve({ operation: running });
+      const { result, unmount } = renderHook(() => useStoragePlan(useStoragePlanSlot()));
+      act(() => result.current.resume(running));
+      await act(() => vi.advanceTimersByTimeAsync(1500));
+      expect(sent.requests).toEqual([`GET ${operationPath}`]);
+      unmount();
+      await act(() => vi.advanceTimersByTimeAsync(6000));
+      expect(sent.requests).toEqual([`GET ${operationPath}`]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["running", "unauthorized"] as const)(
     "replaces a held receipt read without polling, reposting or applying late %s",
     async (lateResult) => {

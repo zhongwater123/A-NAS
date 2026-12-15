@@ -4,6 +4,7 @@
 // (web/src/api/client.ts). Standalone code needs no eval at run time, which the
 // desktop's Content-Security-Policy would refuse.
 import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { Ajv2020 } from "ajv/dist/2020.js";
 import standaloneCode from "ajv/dist/standalone/index.js";
@@ -19,40 +20,32 @@ import { load } from "js-yaml";
 // clients used to check their shape by hand. A body that breaks the contract
 // fails the call instead of the desktop (docs/investigations/2026-10-07-blank-disk-plan-ui-crash.md).
 // Each needs a Go contract test, so that the server keeps to what is checked.
-// Keep registration order explicit so a new check can be appended without
-// renumbering the existing generated validators.
 const VALIDATED = [
-  "getHostState",
-  "getHostMetrics",
   "getSetupStatus",
   "setupAdministrator",
-  "createSession",
   "getSession",
-  "listProfiles",
+  "createSession",
+  "getHostState",
+  "getHostMetrics",
   "listNotifications",
-  "getLocalDisplay",
+  "listProfiles",
   "getWallpaper",
+  "getLocalDisplay",
+  "listAppShortcuts",
+  "getAssistantStatus",
   "getWebSearch",
-  "listTransfers",
-  "createDownload",
-  "getTransfer",
-  "pauseUpload",
-  "cancelTransfer",
-  "listMemberShares",
-  "listShareNotifications",
-  "countUnreadMemberShares",
-  "getMemberShare",
-  "listShareMessages",
-  "listFamilyHints",
-  "listTodoReminders",
-  "listMontageNotices",
   "listModules",
   "getScoringMe",
-  "listApps",
-  "listAppShortcuts",
-  "getAppInstallPlan",
-  "getContainerSnapshot",
-  "getTerminalStatus",
+  "listShareNotifications",
+  "countUnreadMemberShares",
+  "listMemberShares",
+  "getMemberShare",
+  "listShareMessages",
+  "listTransfers",
+  "getTransfer",
+  "createDownload",
+  "pauseUpload",
+  "cancelTransfer",
   "listFeedback",
   "createFeedback",
   "editFeedback",
@@ -60,9 +53,13 @@ const VALIDATED = [
   "addFeedbackComment",
   "editFeedbackComment",
   "deleteFeedbackComment",
-  "getAssistantStatus",
-  "getOperation",
-  "executeStoragePlan",
+  "getTerminalStatus",
+  "listApps",
+  "getAppInstallPlan",
+  "getContainerSnapshot",
+  "listFamilyHints",
+  "listTodoReminders",
+  "listMontageNotices",
 ];
 
 const [bundlePath, outPath] = process.argv.slice(2);
@@ -87,24 +84,22 @@ ajv.addSchema(bundle, "openapi.json");
 
 const exports = {};
 const keys = [];
-const operations = new Map();
+const found = new Set();
 for (const [path, item] of Object.entries(bundle.paths)) {
   for (const [method, operation] of Object.entries(item)) {
-    if (operation?.operationId) operations.set(operation.operationId, { path, method, operation });
+    if (!VALIDATED.includes(operation?.operationId)) continue;
+    found.add(operation.operationId);
+    for (const [status, response] of Object.entries(operation.responses)) {
+      if (!/^2\d\d$/.test(status) || !response.content?.["application/json"]?.schema) continue;
+      const name = `validate${keys.length}`;
+      ajv.addSchema({ $ref: `openapi.json${pointer("paths", path, method, "responses", status, "content", "application/json", "schema")}` }, name);
+      exports[name] = name;
+      keys.push([`${method.toUpperCase()} ${path} ${status}`, name]);
+    }
   }
 }
-const missing = VALIDATED.filter((operationId) => !operations.has(operationId));
+const missing = VALIDATED.filter((operationId) => !found.has(operationId));
 if (missing.length) throw new Error(`no such operation in the contract: ${missing.join(", ")}`);
-for (const operationId of VALIDATED) {
-  const { path, method, operation } = operations.get(operationId);
-  for (const [status, response] of Object.entries(operation.responses)) {
-    if (!/^2\d\d$/.test(status) || !response.content?.["application/json"]?.schema) continue;
-    const name = `validate${keys.length}`;
-    ajv.addSchema({ $ref: `openapi.json${pointer("paths", path, method, "responses", status, "content", "application/json", "schema")}` }, name);
-    exports[name] = name;
-    keys.push([`${method.toUpperCase()} ${path} ${status}`, name]);
-  }
-}
 
 const code = standaloneCode(ajv, exports);
 if (/\brequire\(/.test(code)) throw new Error("the validators need Ajv at run time; keep to keywords standalone code covers itself");
@@ -116,5 +111,20 @@ ${code}
 export const responseValidators: Record<string, { (data: unknown): boolean; errors?: unknown[] | null }> = {
 ${keys.map(([key, name]) => `  ${JSON.stringify(key)}: ${name},`).join("\n")}
 };
+`,
+);
+
+// The storage wizard offers its next step by the plan a device answers with,
+// so it checks the whole plan (web/src/settings/storagePlan.ts). Only the
+// settings window needs that check, so it goes to a file of its own beside the
+// one above, which every page loads first (web/.size-limit.js).
+ajv.addSchema({ $ref: `openapi.json${pointer("components", "schemas", "StoragePlan")}` }, "validateStoragePlan");
+const planCode = standaloneCode(ajv, { validateStoragePlan: "validateStoragePlan" });
+if (/\brequire\(/.test(planCode)) throw new Error("the storage plan's validator needs Ajv at run time");
+writeFileSync(
+  join(dirname(outPath), "storage.validators.generated.ts"),
+  `// @ts-nocheck
+// Generated by \`make api\` (tools/openapi/validators.mjs) from api/openapi.bundle.yaml with Ajv. Do not edit.
+${planCode}
 `,
 );
