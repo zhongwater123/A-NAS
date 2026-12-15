@@ -120,7 +120,7 @@ func write(t *testing.T, path string, data []byte) {
 func (h *harness) importAll(t *testing.T) {
 	t.Helper()
 	for range 1000 {
-		worked, err := h.store.ImportStep(context.Background())
+		worked, err := h.store.importStep(context.Background(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1428,7 +1428,7 @@ func TestAtTheReserveTheModuleScoresImportsAndRendersNothing(t *testing.T) {
 	if _, err := h.store.CreateBatch(ctx, "user:admin", another); !errors.Is(err, ErrInsufficientSpace) {
 		t.Fatalf("a new batch at the reserve: %v", err)
 	}
-	if worked, err := h.store.ImportStep(ctx); worked || !errors.Is(err, ErrInsufficientSpace) {
+	if worked, err := h.store.importStep(ctx, nil); worked || !errors.Is(err, ErrInsufficientSpace) {
 		t.Fatalf("an import at the reserve: %v, %v", worked, err)
 	}
 	if paused, err := h.store.Batch(ctx, waiting.ID); err != nil || paused.State != "importing" || !paused.WaitingForSpace || paused.Files != 0 {

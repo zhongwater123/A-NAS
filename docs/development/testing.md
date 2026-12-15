@@ -14,7 +14,7 @@
 | Fake 模式界面预览 | Windows 用 [fake-preview](../../.agents/skills/fake-preview/SKILL.md)，macOS 用[Colima 预览](environments/macos.md#fake-预览) |
 | systemd 系统测试 | [system-test](../../.agents/skills/system-test/SKILL.md) |
 
-`make check-steps` 执行 `make check` 的检查目标；后者还依赖 Git 写入部署校验清单。开发机上 `make check` 以 `make -k` 运行这些目标，一步失败后继续运行其余各步，一次报出全部失败；CI 把 Makefile 的 `CHECK_FLAGS` 设为空，在第一个失败处停止。直接运行 `make check-steps` 时同样加 `-k`。记录实际目标、失败项和日志位置；纯文档检查或缺依赖跳过的测试不能作为完整门禁证据。
+`make check-steps` 执行 `make check` 的检查目标；后者依赖 Git，并在符合发布条件时写入部署校验清单。开发机上 `make check` 以 `make -k` 运行这些目标，一步失败后继续运行其余各步，一次报出全部失败；CI 把 Makefile 的 `CHECK_FLAGS` 设为空，在第一个失败处停止。直接运行 `make check-steps` 时同样加 `-k`。记录实际目标、失败项和日志位置；纯文档检查或缺依赖跳过的测试不能作为完整门禁证据。
 
 `make test` 与 `make race-test` 带 `-count=1`，每个测试都实际运行。不带它时，源码没变的包由 Go 的构建缓存直接回答 `ok (cached)`，而 CI 每次都恢复这份缓存：2026-11-30 两个必需的测试作业各有 97 个包中的 37 个没有运行，11-27 的一次 `main` 推送是 75 个，结果都来自 11-26 存下的缓存。缓存的结果只认源码，看不到 runner 的工具与内核、当天的日期，也不会再碰一次偶发失败的测试。开发时反复跑一个包，直接用 `go test ./internal/<包>`，缓存照常生效；门禁的日志里出现 `(cached)` 就不是完整的门禁证据。
 
@@ -137,7 +137,7 @@ gh 下载时直接写入最终文件名，中断后 `--skip-existing` 会保留�
 make check
 ```
 
-日常迭代先运行受影响的现有目标，例如 `go test ./internal/storage`、`make web-test` 或 `make ops-check`；RC 提交只运行一次完整 `make check`。版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)，ADR 0034），不再手写 `VERSION=`。完整检查会把提交、产品版本和两个二进制哈希写入可丢弃的 `build/.validated-build`，系统测试通过后把软件包的哈希写入 `build/.system-tested`；`make release` 只发布两者都对得上的软件包，`deploy-dev.ps1` 在对得上时不重跑门禁（[部署 A-NAS 软件包](../runbooks/deploy-a-nas-packages.md)）。这样不会用“跳过测试”换速度，也不会为同一制品重复执行全量测试。
+日常迭代先运行受影响的现有目标，例如 `go test ./internal/storage`、`make web-test` 或 `make ops-check`；RC 提交只运行一次完整 `make check`。版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)，ADR 0034），不再手写 `VERSION=`。未提交的改动仍可以跑完整检查。指定 `CHECK_STEPS` 子集或用 `-i` 忽略错误时不出具发布凭证。只有检查前后工作区都干净、HEAD 是同一提交，且构建使用的版本与检查结束时从 Git 读出的版本相同，检查通过后才会把提交、产品版本和两个二进制哈希写入可丢弃的 `build/.validated-build`。系统测试通过后把软件包的哈希写入 `build/.system-tested`；`make release` 只发布两者都对得上的软件包，`deploy-dev.ps1` 在对得上时不重跑门禁（[部署 A-NAS 软件包](../runbooks/deploy-a-nas-packages.md)）。普通发布按生成顺序核对检查凭证的四行记录，提交、版本和两个二进制摘要都必须唯一且与当前制品相符，且本次选中的每个产品包在 `build/.system-tested` 中各有一条可校验的记录。这样不会用“跳过测试”换速度，也不会为同一制品重复执行全量测试。
 
 完整检查中的 `make vuln-check` 用 `go.mod` 的 `tool` 指令固定的 govulncheck 扫描代码可达的已知漏洞，需要能访问 `vuln.go.dev`。它报告可达漏洞时检查失败：升级对应模块，或一起修改 `.go-version` 与 `go.mod` 的 `toolchain` 行来升级 Go。CI 每周一还在 `main` 上单独运行一次（`.github/workflows/vuln.yml`，也可手动触发），这样没有人推送时，新公布的漏洞也会报出；修改这个工作流的 PR 也会运行它，其他 PR 不运行，所以它不能设为必需检查。
 
@@ -312,7 +312,7 @@ root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不
 
 - 系统测试启动前核对镜像是不是为本检出的输入构建的（`scripts/check-system-test-env.sh`），规则见 [system-test](../../.agents/skills/system-test/SKILL.md)。
 - 镜像用 debootstrap 从 `deb.debian.org` 组装，因此不依赖 Docker Hub；镜像内 systemd 版本与实验 NAS 一致。镜像中的产品依赖取自 `a-nas-host` 包定义的 `Depends`（[ADR 0031](../adr/0031-declare-host-dependencies-in-debian-packages.md)）与 Docker、Caddy 的软件包依赖的 Debian 包，另加助手沙箱的工具与只供测试用的工具；Docker 与 Caddy 本身不在镜像中，由测试从软件源安装。
-- 系统测试按部署的顺序安装：外层脚本用 `make release` 的同一套脚本（aptly）做一个以临时测试密钥签名的软件源，含本 release、同样程序的“上一 release”与多一步迁移的“下一 release”（`go build -tags rollbacktest`），以及替身内容包与 `scripts/fetch-upstream-packages.sh` 取得的 Docker、Caddy 软件包；容器只读这个软件源，不联网。包列出了镜像中没有的依赖时，apt 安装失败。
+- 系统测试按部署的顺序安装：外层脚本用 `make release` 的同一套脚本（aptly）做一个以临时测试密钥签名的软件源，含本 release、同样程序的“上一 release”与多一步迁移的“下一 release”（`go build -tags rollbacktest`），以及替身内容包与 `scripts/fetch-upstream-packages.sh` 取得的 Docker、Caddy 软件包；容器只读这个软件源，不联网。包列出了镜像中没有的依赖时，apt 安装失败。两个构建器若共用内容包缓存，每个包写完才就位，先就位的完整包会被复用；这不意味着能并行运行共用工作目录的整套系统测试。
 - 容器没有真实磁盘，脚本在 `lsblk` 边界把 loop 卷呈现为 SATA 数据盘，并写入与存储初始化相同的卷记录；`lsblk` 之上的 Host Agent、存储状态和卷校验均为正式代码。
 - CI 的 `System test (Debian 13, systemd)` 作业运行同一流程。同一作业还运行 `make release-key-test`：用一次性密钥走一遍存档密钥的生成、两台机器签名、吊销与增加子密钥，由镜像中的 apt 判断接受还是拒绝（[管理发布签名密钥](../runbooks/manage-release-key.md#验证)）。
 - 每条检查在它保护的东西坏掉时都要失败（[#423](https://github.com/zhongwater123/A-NAS/issues/423)）：
@@ -354,6 +354,7 @@ root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不
 
 ## 关联
 
+- [检查凭证生成测试](../../scripts/test_validation_manifest.py)、[发布前凭证核对](../../scripts/lib/release-validation-receipt.sh)、[系统测试包覆盖](../../scripts/test_system_test_receipt_coverage.py)
 - [Makefile](../../Makefile)
 - [CI 工作流](../../.github/workflows/ci.yml)、[范围判定脚本](../../scripts/ci-scope.sh)与[它的测试](../../scripts/test_ci_scope.py)
 - [安全工作流](../../.github/workflows/security.yml)与 [Gitleaks 的放行清单](../../.gitleaksignore)
