@@ -337,19 +337,20 @@ class LlamaReaderTest(unittest.TestCase):
         # The same http.client request/response parsing as a real socket, but
         # the child and connection transport are stand-ins. EOF can arrive
         # before status, inside an HTTP chunk, or partway through a data line
-        # on a connection whose close ends the response.
+        # on a connection whose close ends the response. A whole line that is
+        # no event says as little about the rest of the answer.
         chunked = (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
                    + (b"%x\r\n" % len(token)) + token + b"\r\n10\r\npartial")
         partial = status + b"\r\n" + token + b'data: {"choices":[{"delta":{"content":"'
-        for broken, error, retire in (
-            (b"", http.client.RemoteDisconnected, True),
-            (chunked, http.client.IncompleteRead, True),
-            (partial, json.JSONDecodeError, True),
-            (partial + b"\xe5\x9b", UnicodeDecodeError, True),
-            # A malformed but terminated data line is not evidence of EOF.
-            (partial + b"\n\n", json.JSONDecodeError, False),
+        for broken, error in (
+            (b"", http.client.RemoteDisconnected),
+            (chunked, http.client.IncompleteRead),
+            (partial, json.JSONDecodeError),
+            (partial + b"\xe5\x9b", UnicodeDecodeError),
+            (partial + b"\n\n", json.JSONDecodeError),
+            (status + b"\r\n" + token + b"data: null\n\n", AttributeError),
         ):
-            with self.subTest(error=error.__name__, retire=retire):
+            with self.subTest(broken=broken):
                 reader = self.reader()
                 first, replacement = mock.Mock(), mock.Mock()
                 for proc in (first, replacement):
@@ -366,15 +367,11 @@ class LlamaReaderTest(unittest.TestCase):
                     with self.assertRaises(error):
                         reader.read(b"jpeg", "text", None, reader.run_options())
                     self.assertEqual(start.call_count, 1, "do not resend a reading whose response broke")
-                    if retire:
-                        first.terminate.assert_called_once_with()
-                        self.assertIsNone(reader._process)
-                    else:
-                        first.terminate.assert_not_called()
-                        self.assertIs(reader._process, first)
+                    first.terminate.assert_called_once_with()
+                    self.assertIsNone(reader._process)
                     self.assertEqual(reader.read(b"jpeg", "text", None, reader.run_options())["text"], "ok")
-                    self.assertEqual(start.call_count, 2 if retire else 1)
-                    self.assertIs(reader._process, replacement if retire else first)
+                    self.assertEqual(start.call_count, 2)
+                    self.assertIs(reader._process, replacement)
                 reader.release()
 
     def test_hanging_up_while_the_server_starts_stops_it(self):
