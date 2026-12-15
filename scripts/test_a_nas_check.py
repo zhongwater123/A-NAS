@@ -72,13 +72,14 @@ journalctl() {
 def workspace_store_check(**overrides):
     source = SCRIPT.read_text(encoding="utf-8")
     # Retain the real poll and PASS/FAIL decision, without probing its mount
-    # and root-only setup. This extracts the same block on old and new code.
+    # and root-only setup.
+    reader = source[source.index("store_state() {\n"):source.index("if mountpoint -q /srv/a-nas/data; then\n  for store")]
     start = source.index("      continue\n    fi\n", source.index("# A store on the data volume"))
     start += len("      continue\n    fi\n")
     end = source.index("  done\nelse\n", start)
     return subprocess.run(
         ["bash", "-s"],
-        input=COMMANDS + source[start:end] + "printf 'sleeps=%s\\n' \"$sleeps\"\n",
+        input=COMMANDS + reader + source[start:end] + "printf 'sleeps=%s\\n' \"$sleeps\"\n",
         env={
             "PATH": os.environ.get("PATH", os.defpath),
             "LC_ALL": "C",
