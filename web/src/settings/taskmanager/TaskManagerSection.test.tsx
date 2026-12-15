@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse } from "msw";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -90,6 +90,44 @@ it("lets a member navigate every device page and view services and processes", a
   expect(rows()).toEqual(["ten"]);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "missing" } });
   expect(screen.getByText("没有匹配的进程")).toBeTruthy();
+});
+
+it("cancels the device request when Settings is minimized and reads once when restored", async () => {
+  serve();
+  let reads = 0;
+  let pending: AbortSignal | undefined;
+  let release = () => {};
+  const slow = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get("/api/v1/task-manager/device", async ({ request, response }) => {
+      if (++reads === 1) {
+        pending = request.signal;
+        await slow;
+      }
+      return response(200).json(device);
+    }),
+  );
+  const frame = (hidden: boolean) => (
+    <div data-window-id="settings" hidden={hidden}>
+      <Panel />
+    </div>
+  );
+  const { rerender } = render(frame(false));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
+    await waitFor(() => expect(pending).toBeDefined());
+    rerender(frame(true));
+    await waitFor(() => expect(pending?.aborted).toBe(true));
+    expect(reads).toBe(1);
+    rerender(frame(false));
+    expect(await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ })).toBeTruthy();
+    expect(reads).toBe(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    release();
+  }
 });
 
 it("keeps a failed service observation distinct from an empty running list", async () => {
