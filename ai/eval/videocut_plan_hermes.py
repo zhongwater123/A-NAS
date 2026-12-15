@@ -183,13 +183,14 @@ def shown(messages: list, tools: tuple[str, ...]) -> list[int]:
             and any(names.get(message.get("tool_call_id"), "").endswith(tool) for tool in tools)]
 
 
-def cut(round_: ev.Round, messages: list) -> bool:
+def cut(round_: ev.Round, messages: list, stopped: str | None = None) -> bool:
     """Whether a brief reached the model shorter or other than the stand-in's imitation of Hermes says it would:
-    each call of a brief tool paired, in order, with what the model was shown for it."""
+    each call of a brief tool paired, in order, with what the model was shown for it. A stopped round may lack the
+    last: the gateway logs a request once it is answered, and the one that brought the brief was not."""
     briefs = ("brief", "shots-brief")
     sent = [call.get("chars") for call in round_.calls if call["tool"] in briefs]
     seen = shown(messages, tuple(ev.NAMES[tool] for tool in briefs))
-    return any(chars is not None and (n >= len(seen) or seen[n] != chars) for n, chars in enumerate(sent))
+    return any(chars is not None and (seen[n] != chars if n < len(seen) else not stopped) for n, chars in enumerate(sent))
 
 
 async def turn(hermes, session: str, limit: float) -> tuple[str, str, str]:
@@ -281,6 +282,7 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
     folder.mkdir(parents=True, exist_ok=True)
     prompt = round_.prompt()
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
+    (folder / "second.txt").unlink(missing_ok=True)  # an earlier try's
     stop(account)
     reset(home, kept)
     began, clock, stopped = time.time(), time.perf_counter(), None
@@ -309,7 +311,7 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
         "rulesChars": sum(len(text) for text in round_.rules.values()), "messages": said, **ev.measure(case, round_),
         "silent": words.strip() == ev.SILENT,
         **spent(model, found), "seconds": seconds,
-        "stopped": stopped, "error": error or ("a brief was cut before the model read it" if longest and cut(round_, longest) else ""),
+        "stopped": stopped, "error": error or ("a brief was cut before the model read it" if longest and cut(round_, longest, stopped) else ""),
         "calls": round_.calls, "film": ev.film(case, round_)}
     ev.keep_round(folder, round_)
     (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")

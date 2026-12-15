@@ -181,9 +181,16 @@ class PlanHermesTest(unittest.TestCase):
 
     def test_a_round_out_of_time_is_stopped_and_counts(self):
         """As the command line's: a variant whose rounds stall would otherwise look the better for it."""
-        with mock.patch.object(Instance, "say", lambda instance, text: self.log.write_text(
-                json.dumps({"t": time.time(), "account": "alice", "path": "/v1/chat/completions", "status": 200, "messages": [],
-                            "usage": {"prompt_tokens": 1000, "completion_tokens": 50}}) + "\n", encoding="utf-8")):
+
+        def stalls(instance, text):
+            # The model asks for the brief, and the request that brings it back is never answered, so never logged.
+            names = {"jobId": text.split("任务编号 ")[1].split("，")[0], "attemptToken": text.split("token 是 ")[1].split("（")[0]}
+            self.log.write_text(json.dumps({"t": time.time(), "account": "alice", "path": "/v1/chat/completions", "status": 200,
+                                            "messages": [{"role": "user", "content": text}],
+                                            "usage": {"prompt_tokens": 1000, "completion_tokens": 50}}) + "\n", encoding="utf-8")
+            instance.ask("brief", names)
+
+        with mock.patch.object(Instance, "say", stalls):
             record, instance = self.play("baseline", [], limit=0.2)
         self.assertIn(("session.interrupt", {"session_id": "s1"}), instance.sent)
         self.assertEqual({key: record[key] for key in ("stopped", "error", "completed", "turns")},
