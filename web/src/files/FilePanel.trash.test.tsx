@@ -87,6 +87,24 @@ afterEach(() => {
 });
 
 describe("moving a batch to the recycle bin", () => {
+  it("closes a stale second confirmation when a background refresh fails", async () => {
+    const { user, start, sent } = setup("rejected");
+    await start();
+    await within(browser()).findByText(/请核对当前列表/);
+    await user.click(await row(c));
+    await user.click(button("删除"));
+    expect(deleteDialog()).toBeInTheDocument();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", ({ response }) =>
+        response.untyped(HttpResponse.json(apiError("volume_unavailable"), { status: 423 })),
+      ),
+    );
+    fireEvent.click(button("刷新文件列表"));
+    await within(browser()).findByText(/数据卷.*不可用/);
+    expect(deleteDialog()).toBeNull();
+    expect(sent).toEqual([a.id, b.id]);
+  });
+
   it.each(["rejected", "lost"] as const)(
     "%s receipt: refreshes the folder, reports the stop and never replays the old selection",
     async (failure) => {

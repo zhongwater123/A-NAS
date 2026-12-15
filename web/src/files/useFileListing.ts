@@ -17,6 +17,7 @@ export function useFileListing() {
   const [volume, setVolume] = useState<Volume>();
   const [trail, setTrail] = useState<FileFolder[]>([]);
   const [loading, setLoading] = useState(false);
+  // An operation error can clear independently of a failed directory read.
   const [error, setError] = useState("");
   const [listingError, setListingError] = useState("");
   const [spaceError, setSpaceError] = useState("");

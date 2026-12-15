@@ -160,7 +160,6 @@ export function FilePanel({
     if (listingFresh) {
       setSelectedItemID("");
       setSelectedItemIDs([]);
-      setPendingDelete(undefined);
     }
   }
   const managerRef = useRef<HTMLDivElement>(null);
@@ -301,6 +300,8 @@ export function FilePanel({
   // At a stopped destination, only the explicit continuation may send writes.
   const can = stoppedHere ? { ...available, paste: false } : available;
   const canRemove = can.mutate && (!removalHere || listingFresh);
+  // A refresh can invalidate a confirmation before the person submits it.
+  if (pendingDelete && !activity && !canRemove) setPendingDelete(undefined);
   const canCreate = Boolean(spaceID) && !viewing && !activity;
   const canReorder = order.sortBy === "manual" && !normalizedQuery && !loading && !activity;
   const reorderPeers =
