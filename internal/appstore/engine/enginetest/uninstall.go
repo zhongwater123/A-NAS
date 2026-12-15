@@ -17,29 +17,35 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/appstore/engine"
 )
 
-// UninstallProbe delays only an explicitly selected Containers response, after
-// the underlying inspector took it. The runner still runs the same commands.
+// UninstallProbe delays only the Containers answer HoldContainers selects,
+// after the underlying inspector took it. The runner still runs the same
+// commands.
 type UninstallProbe struct {
 	engine.Inspector
 	engine.Runner
 	downs atomic.Int64
 }
 
-type oldUninstallKey struct{}
+type heldContainersKey struct{}
 
-type oldUninstallRead struct {
-	id       string
-	snapshot chan bool
-	release  chan struct{}
-	captured atomic.Bool
+type heldContainers struct {
+	taken   chan []engine.ContainerInfo
+	release chan struct{}
+	used    atomic.Bool
+}
+
+// HoldContainers returns a context whose first Containers call, through an
+// UninstallProbe, returns what the inspector answered only after release.
+// taken receives that answer as soon as it was read, empty if it failed.
+func HoldContainers(ctx context.Context) (held context.Context, taken <-chan []engine.ContainerInfo, release func()) {
+	hold := &heldContainers{taken: make(chan []engine.ContainerInfo, 1), release: make(chan struct{})}
+	return context.WithValue(ctx, heldContainersKey{}, hold), hold.taken, sync.OnceFunc(func() { close(hold.release) })
 }
 
 func (p *UninstallProbe) Containers(ctx context.Context) ([]engine.ContainerInfo, error) {
 	containers, err := p.Inspector.Containers(ctx)
-	if held, ok := ctx.Value(oldUninstallKey{}).(*oldUninstallRead); ok && held.captured.CompareAndSwap(false, true) {
-		held.snapshot <- err == nil && slices.ContainsFunc(containers, func(c engine.ContainerInfo) bool {
-			return c.AppID == held.id && c.Running
-		})
+	if held, ok := ctx.Value(heldContainersKey{}).(*heldContainers); ok && held.used.CompareAndSwap(false, true) {
+		held.taken <- slices.Clone(containers)
 		select {
 		case <-held.release:
 		case <-ctx.Done():
@@ -63,20 +69,19 @@ func (p *UninstallProbe) CheckUninstallAfterReinstall(t *testing.T, store *engin
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	held := &oldUninstallRead{id: id, snapshot: make(chan bool, 1), release: make(chan struct{})}
-	release := sync.OnceFunc(func() { close(held.release) })
+	held, taken, release := HoldContainers(ctx)
 	result := make(chan error, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, err := store.Uninstall(context.WithValue(ctx, oldUninstallKey{}, held), id)
+		_, err := store.Uninstall(held, id)
 		result <- err
 	}()
 	// Finish the old request and any job it accepted before fixture cleanup.
 	defer func() { release(); <-done; store.Wait() }()
 	select {
-	case running := <-held.snapshot:
-		if !running {
+	case containers := <-taken:
+		if !slices.ContainsFunc(containers, func(c engine.ContainerInfo) bool { return c.AppID == id && c.Running }) {
 			t.Fatal("old uninstall did not inspect our running test app")
 		}
 	case <-ctx.Done():

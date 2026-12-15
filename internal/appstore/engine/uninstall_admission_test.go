@@ -10,38 +10,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/appstore"
 	"github.com/zhongwater123/A-NAS/internal/appstore/engine"
+	"github.com/zhongwater123/A-NAS/internal/appstore/engine/enginetest"
 	"github.com/zhongwater123/A-NAS/internal/appstoreapi"
 )
 
-// heldUninstallRead returns the first list as it was when the request read
-// it, but lets subsequent inspections run before that list is returned.
-type heldUninstallRead struct {
-	*fakeDocker
-	calls  atomic.Int32
-	read   chan struct{}
-	resume <-chan struct{}
-}
-
-func (f *heldUninstallRead) Containers(ctx context.Context) ([]engine.ContainerInfo, error) {
-	containers, err := f.fakeDocker.Containers(ctx)
-	if f.calls.Add(1) == 1 {
-		close(f.read)
-		select {
-		case <-f.resume:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	return containers, err
-}
-
+// The first request keeps the list as it was when it read it, while later
+// requests run to their end.
 func TestUninstallRejectsOutdatedInspection(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -60,18 +39,15 @@ func TestUninstallRejectsOutdatedInspection(t *testing.T) {
 			}
 			installed := []engine.ContainerInfo{{AppID: id, Name: id, Running: true}}
 			docker := &fakeDocker{containers: slices.Clone(installed)}
-			resume := make(chan struct{})
-			var once sync.Once
-			release := func() { once.Do(func() { close(resume) }) }
-			held := &heldUninstallRead{fakeDocker: docker, read: make(chan struct{}), resume: resume}
 			runner := &fakeRunner{after: composeOn(docker, installed), quiet: true}
+			probe := &enginetest.UninstallProbe{Inspector: docker, Runner: runner}
 			stateDir := t.TempDir()
 			store := engine.New(entries, appstore.Policy{
 				AppDataRoot: "/srv/a-nas/data/apps", DataRoot: "/srv/a-nas/data/spaces/shared", TZ: "UTC",
-			}, stateDir, held, runner)
+			}, stateDir, probe, probe)
 			store.SetStartupCheck(30*time.Millisecond, 10*time.Millisecond)
 			handler := appstoreapi.New(store, appstoreapi.DataSourceSimulated, appstoreapi.Options{})
-			request := func() *httptest.ResponseRecorder {
+			request := func(ctx context.Context) *httptest.ResponseRecorder {
 				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1/api/v1/apps/"+id+"/uninstall", strings.NewReader("{}"))
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("Origin", "http://127.0.0.1")
@@ -80,11 +56,12 @@ func TestUninstallRejectsOutdatedInspection(t *testing.T) {
 				return recorder
 			}
 
+			held, taken, release := enginetest.HoldContainers(ctx)
 			older := make(chan *httptest.ResponseRecorder, 1)
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				older <- request()
+				older <- request(held)
 			}()
 			defer func() {
 				release()
@@ -92,12 +69,12 @@ func TestUninstallRejectsOutdatedInspection(t *testing.T) {
 				store.Wait()
 			}()
 			select {
-			case <-held.read:
+			case <-taken:
 			case <-ctx.Done():
 				t.Fatalf("wait for first inspection: %v", ctx.Err())
 			}
 
-			latest := request()
+			latest := request(ctx)
 			if latest.Code != http.StatusAccepted {
 				t.Fatalf("current uninstall = %d %s; want 202", latest.Code, latest.Body)
 			}
