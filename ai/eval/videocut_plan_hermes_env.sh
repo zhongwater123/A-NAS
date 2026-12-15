@@ -7,14 +7,15 @@
 #
 # setup points the member's planning instance at the evaluation's VideoCut stand-in (/run/vc-eval/videocut.sock)
 # and at a copy of the planning policy that a pushing variant may change, puts this checkout's videocut MCP server
-# beside that copy (managed-plan-eval/videocut/, which the product's variant, pushed, runs), stops the member's everyday VNAS and
-# curator (they share the Hermes home every round resets), and has the gateway log whole messages. VideoCut and
+# beside that copy (managed-plan-eval/videocut/, which the product's variant, pushed, runs), stops the member's everyday VNAS,
+# curator and scheduled tasks (they share the Hermes home every round resets), and has the gateway log whole messages. VideoCut and
 # every other member's VNAS stay as they are. teardown undoes it, and keeps of the gateway's log, for the time
 # whole messages were logged, only how many messages each request had, as the product logs it.
 set -euo pipefail
 what=${1:?setup or teardown}
 account=${2:?the member whose planning instance plays the rounds}
 unit=anas-assistant-plan@$account.service
+others=("anas-assistant-cron@$account.service" "anas-assistant-curator@$account.service")
 # Each record of a gateway log with its messages keeps only how many there were.
 scrub=$(cat <<'PY'
 import json, os, sys
@@ -75,10 +76,12 @@ setup)
   install -d /etc/systemd/system/anas-assistant-gateway.service.d
   printf '[Service]\nEnvironment=GATEWAY_LOG_MESSAGES=1\n' > /etc/systemd/system/anas-assistant-gateway.service.d/vc-eval.conf
   systemctl daemon-reload
-  # The member's everyday VNAS and its weekly curator share the Hermes home every round resets: off for the run.
+  # The member's everyday VNAS, its weekly curator and its scheduled tasks share the Hermes home every round resets:
+  # off for the run. The tasks' unit is masked, for root's cron waker starts it whenever one is due, and the curator's
+  # with it; a task due meanwhile runs after teardown.
   systemctl stop "anas-assistant-api@$account.socket" "anas-assistant-curator@$account.timer"
-  systemctl stop "anas-assistant-api@$account.service" "anas-assistant@$account.service" "$unit" || true
-  date +%s.%N > /run/vc-eval/logging-since
+  systemctl mask --runtime "${others[@]}"
+  systemctl stop "anas-assistant-api@$account.service" "anas-assistant@$account.service" "${others[@]}" "$unit" || true
   systemctl restart anas-assistant-gateway.service
   systemctl is-active anas-assistant-gateway.service
   systemctl show "$unit" -p Environment | tr ' ' '\n' | grep HERMES_MANAGED_DIR
@@ -90,19 +93,25 @@ teardown)
   rmdir "/etc/systemd/system/$unit.d" 2>/dev/null || true
   rmdir /etc/systemd/system/anas-assistant-gateway.service.d 2>/dev/null || true
   systemctl daemon-reload
-  systemctl restart anas-assistant-gateway.service
+  # The gateway keeps its log open, and would go on writing to the file scrub replaces: it is off meanwhile, and comes
+  # back also when a file could not be scrubbed.
+  systemctl stop anas-assistant-gateway.service
+  log=/var/log/anas-assistant-gateway/requests.jsonl
+  left=0
+  for file in "$log" "$log".1 "$log".2 "$log".3 "$log".4; do
+    [[ -f $file ]] || continue
+    python3 -c "$scrub" "$file" || { echo "$file still holds whole messages" >&2; left=1; }
+  done
+  systemctl start anas-assistant-gateway.service
   if [[ -e /run/vc-eval/round-added ]]; then
     rm -rf /run/anas-videocut-planner /run/anas-assistant-videocut/round
   fi
   rm -rf /usr/lib/a-nas/assistant/managed-plan-eval /run/vc-eval
+  systemctl unmask --runtime "${others[@]}"
   systemctl start "anas-assistant-api@$account.socket" "anas-assistant-curator@$account.timer"
-  log=/var/log/anas-assistant-gateway/requests.jsonl
-  for file in "$log" "$log".1 "$log".2 "$log".3 "$log".4; do
-    [[ -f $file ]] || continue
-    python3 -c "$scrub" "$file"
-  done
   grep -c '"messages": \[' "$log" || true
   systemctl is-active anas-assistant-gateway.service
+  exit "$left"
   ;;
 *)
   echo "setup or teardown" >&2

@@ -81,6 +81,10 @@ TURN = 60 * 60  # the whole conversation, all its messages: VideoCut ends a star
 # VideoCut keeps each brief once it is built; the second step's, asked for before the job came to that step, may wait
 # behind the compute Worker's other work (the MCP server, which asked for them before, gave it 90 s).
 BRIEF = 120
+# Seconds before a brief VideoCut did not give is asked for once more, as the model was told to when it asked itself:
+# VideoCut or its compute Worker starting again must not cost a round whose outline is taken. Not more often: VideoCut
+# ends the round 65 minutes after it started, TURN and two tries are within that.
+BRIEF_AGAIN = 10
 # The two steps' briefs on VideoCut's assistant socket (internal/videocut/protocol/assistant.go), and the names the
 # templates know them by, those of the tools that read them before the planner did.
 BRIEFS = {"outline": "/v1/tools/brief", "shots": "/v1/tools/shots-brief"}
@@ -414,8 +418,7 @@ def checked(claim):
 
 def briefed(answer):
     """Whether VideoCut answered with a brief, its data and schema, rather than with a status."""
-    return isinstance(answer, dict) and "status" not in answer and isinstance(answer.get("data"), dict) \
-        and isinstance(answer.get("schema"), dict)
+    return "status" not in answer and isinstance(answer.get("data"), dict) and isinstance(answer.get("schema"), dict)
 
 
 def materials(step, answer):
@@ -428,13 +431,22 @@ def materials(step, answer):
 def brief(account, claim, step):
     """VideoCut's answer to the step's brief for the claimed round, asked as root for the member with the round's job
     and token: the data and schema, or a status (outline_first, round_over, cancelled), as the model's tool read it
-    before. Unreachable when VideoCut does not answer."""
+    before. Unreachable when VideoCut does not answer, Broken when it answers neither, each after a second try."""
+    try:
+        return brief_once(account, claim, step)
+    except (Unreachable, Broken) as broken:
+        say(f"{account}: asking again for the {step} brief of round {claim['roundId']}: {broken}")
+    time.sleep(BRIEF_AGAIN)
+    return brief_once(account, claim, step)
+
+
+def brief_once(account, claim, step):
     status, answer = videocut(account, BRIEFS[step], {"jobId": claim["jobId"], "attemptToken": claim["attemptToken"]},
                               timeout=BRIEF)
     if status == 404:
         return {"status": "not_found"}
-    if status != 200 or not isinstance(answer, dict):
-        raise Broken(f"VideoCut answered {status} to the {step} brief")
+    if status != 200 or not isinstance(answer, dict) or not (briefed(answer) or answer.get("status")):
+        raise Broken(f"VideoCut answered {status} to the {step} brief" + (", and no brief" if status == 200 else ""))
     return answer
 
 
@@ -464,8 +476,7 @@ class Messages:
         """The first message. Broken when VideoCut gives no brief for it."""
         answer = self.fetch("outline")
         if not briefed(answer):
-            status = answer.get("status") if isinstance(answer, dict) else None
-            raise Broken(f"VideoCut gave no brief for the round: {STOPPED.get(status, status)}")
+            raise Broken(f"VideoCut gave no brief for the round: {STOPPED.get(answer['status'], answer['status'])}")
         self.step, self.plan = "outline", self.plan_of(answer)
         return self.text("first", "outline", answer)
 
@@ -483,9 +494,8 @@ class Messages:
                 self.step, self.plan = "outline", self.plan_of(answer)
                 return self.text("next", "outline", answer)
             if briefed(answer):
-                answer = {"status": "done"}
-        status = answer.get("status") if isinstance(answer, dict) else None
-        self.stopped = STOPPED.get(status, status or "")
+                return None  # the same 方案 still: its shots, the last, are in
+        self.stopped = STOPPED.get(answer["status"], answer["status"])
         return None
 
 
@@ -613,30 +623,29 @@ class Hermes:
             raise TimeoutError from None
 
     async def turn(self, session, limit):
-        """(result, what to report, videocut tools called) of the prompt's turn: until its message.complete, the
-        connection closing, or limit seconds."""
-        deadline, tools = time.monotonic() + limit, 0
+        """(result, what to report) of the prompt's turn: until its message.complete, the connection closing, or limit
+        seconds."""
+        deadline = time.monotonic() + limit
         while True:
             try:
                 frame = await self.event(max(0.0, deadline - time.monotonic()))
             except TimeoutError:
                 with contextlib.suppress(Exception):
                     await self.call("session.interrupt", {"session_id": session})
-                return "timeout", f"the conversation had not ended after {limit} s", tools
+                return "timeout", f"the conversation had not ended after {limit} s"
             kind, payload = frame.get("type"), frame.get("payload") or {}
             if kind == "closed":
-                return "interrupted", payload.get("reason", "the connection closed"), tools
+                return "interrupted", payload.get("reason", "the connection closed")
             if frame.get("session_id") not in (None, session):
                 continue
             if kind == "tool.start" and "videocut_" in str(payload.get("name", "")):
-                tools += 1
                 self.tools += 1
             elif kind == "message.complete":
                 status = payload.get("status") or "complete"
                 if status == "complete":
-                    return "complete", "complete", tools
+                    return "complete", "complete"
                 said = payload.get("error") or payload.get("failure_reason") or payload.get("text") or ""
-                return "error", f"{status}: {said}"[:500], tools
+                return "error", f"{status}: {said}"[:500]
 
     async def conversation(self, session, text, messages, limit):
         """(result, what to report, messages said) of the round's conversation: text, then each message VideoCut
@@ -645,7 +654,9 @@ class Hermes:
         while True:
             await self.call("prompt.submit", {"session_id": session, "text": text})
             said += 1
-            result, outcome, _ = await self.turn(session, max(0.0, deadline - time.monotonic()))
+            result, outcome = await self.turn(session, max(0.0, deadline - time.monotonic()))
+            if result == "timeout":
+                outcome = f"the conversation had not ended after {limit} s, at message {said}"
             if result != "complete":
                 return result, outcome, said
             try:
@@ -655,7 +666,7 @@ class Hermes:
             except Broken as broken:
                 return "error", f"after message {said}: {broken}", said
             if text is None:
-                return "complete", "complete" if messages.stopped in ("", "done") else f"complete: {messages.stopped}", said
+                return "complete", f"complete: {messages.stopped}" if messages.stopped else "complete", said
             say(f"the conversation {session} goes on with message {said + 1}")
 
     async def review(self, session, limit):

@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler
 
 SOCK, LOG = sys.argv[1], sys.argv[2]
 # Words of the first line of a planning round's first message (plan-common.md, its kind as plan-defaults.md says it);
-# the round has no id or token there (the MCP server adds them). ai/tests/test_videocut_planner.py holds them to the planner's message.
+# the round has no id or token there (the MCP server adds them). ai/tests/test_videocut_plan_eval.py holds them to the planner's message.
 PLAN_PROMPT = "剪辑中心的一轮剪辑规划"
 PLAN_SLEEP = float(os.environ.get("FAKE_MODEL_PLAN_SLEEP", "0") or 0)
 PLAN_SKILL = "videocut-planning-notes"

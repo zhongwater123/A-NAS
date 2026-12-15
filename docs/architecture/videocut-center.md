@@ -578,7 +578,7 @@ videocut/
   - brief：第一步的 brief 两个方案相同，存在方案一的键下，只做一次；第二步的按各自的键存。方案二第一步的 brief 在返回前另拼上 `plan` 与 `earlierOutlines`（方案一收下的大纲），让它换一种讲法；这两项不存进 `plan_briefs`。
   - 一轮的身份只记方案一第一步的键（`rounds.input_key`），领取时也按它连接 `steps`。
   - 这一轮在方案二交齐之前结束：方案一照常往下做、存进相册，1 分钟后自动再要一轮，只规划方案二（2026-11-25 用户[决定](../decisions/2026-11-25-montage-planning-retries.md)；原来按 #514 停下等成员）。
-- **答案的上限**模型交之前就知道：每个方案的场景数等于段落数，写在 brief 的 Schema 里（`prefixItems`，`items: false`）；文字的上限写在提示词里，由 `checkAnswer` 检查：大纲的 `design` 最多 300 字，其余每项最多 120 字，全部文字最多 1,500 字，枚举不计（[#607](https://github.com/zhongwater123/A-NAS/pull/607)）。Schema 表达不了的两条也由 `checkAnswer` 检查（`outlineRepeats`，[#1179](https://github.com/zhongwater123/A-NAS/issues/1179)）：大纲所有画面的 `query` 互不重复（去掉首尾空白后比较），一张卡片只放进一个画面（同一个画面里写两遍不算）；不合格的原因写明重复的位置和它第一次出现的位置。提示词里仍写着这两条（规则 8、9）。`design` 原来也是 120 字，评测中 48 轮有 27 次因它超字数被退回，2026-12-12 维护者放宽到 300 字（[#1136](https://github.com/zhongwater123/A-NAS/issues/1136)）。
+- **答案的上限**模型交之前就知道：每个方案的场景数等于段落数，写在 brief 的 Schema 里（`prefixItems`，`items: false`）；文字的上限写在提示词里，由 `checkAnswer` 检查：大纲的 `design` 最多 300 字，其余每项最多 120 字，全部文字最多 1,500 字，枚举不计（[#607](https://github.com/zhongwater123/A-NAS/pull/607)）。Schema 表达不了的两条也由 `checkAnswer` 检查（`outlineRepeats`，[#1179](https://github.com/zhongwater123/A-NAS/issues/1179)）：大纲所有画面的 `query` 互不重复（去掉首尾空白后比较），一张卡片只放进一个画面（同一个画面里写两遍不算；目录里的卡片比段落少时不查这一条，因为每段至少要一个有卡片的画面，不重复用就交不出合格的大纲）；不合格的原因写明重复的位置和它第一次出现的位置。提示词里仍写着这两条（规则 8、9）。`design` 原来也是 120 字，评测中 48 轮有 27 次因它超字数被退回，2026-12-12 维护者放宽到 300 字（[#1136](https://github.com/zhongwater123/A-NAS/issues/1136)）。
 
 **规则、数据与 Schema 分开**
 - 第八版的提示词把规则和数据写在一起，Schema 又按每个任务动态生成：卡片 ID 是枚举，段落数固定，第二步的画面和可选节拍取决于第一步的答案。交给 VNAS 时拆成三样：
@@ -590,7 +590,7 @@ videocut/
   - 第二条（第二步）：`plan-shots.md`、第二步的材料、重剪的 `recut_shots`、`plan-step-2.md`（含冲突时的取舍）、`plan-sample-shots.md`（同一份方案的节拍）、`now_shots`。
   - 出两版的下一版：`plan-next.md`、材料、`now_outline`；然后 `plan-shots-again.md`、材料、`now_shots`。规则前两条给过，只指回去。一轮从第二版开始时，第二步仍用第二条的拼法。
 
-  规则编号 1–34 各模式相同，模式只换某一条的内容；工具的回答只报结果，接下来做什么只写在消息里。片段里的 `$名字` 由模式自己的文件（`plan-two-versions.md`、`plan-recut.md`、`plan-venus.md`）里的同名一段填，没写的用 `plan-defaults.md` 的；各模式的文件开头写着怎样拼。工具名写全 `mcp__videocut__` 前缀。软件包只把它们装进规划进程读的 `/usr/lib/a-nas/assistant/videocut-prompts/`，不装进计算 Worker 的 `/usr/lib/a-nas/ai/anas_videocut/`（Worker 不读规则，按请求里的 `venus`、`change` 给数据）。发起方只认自己有的模板名，只填进经过校验的两项：目标秒数和材料。所以剪辑中心决定不了提示词；它被攻破时还能经工具结果诱导模型，剩下的风险见“规划授权”。模板名、各模式的请求带哪几项、只有哪个模式的数据带哪几项，写在 [`plan-templates.json`](../../internal/videocut/domain/testdata/plan-templates.json)，剪辑中心、发起方与计算 Worker 的测试都读它（[跨进程契约](../development/testing.md#跨进程契约)）。
+  规则编号 1–34 各模式相同，模式只换某一条的内容；工具的回答只报结果，接下来做什么只写在消息里。片段里的 `$名字` 由模式自己的文件（`plan-two-versions.md`、`plan-recut.md`、`plan-venus.md`）里的同名一段填，没写的用 `plan-defaults.md` 的；`plan-defaults.md` 的开头写着怎样拼。工具名写全 `mcp__videocut__` 前缀。软件包只把它们装进规划进程读的 `/usr/lib/a-nas/assistant/videocut-prompts/`，不装进计算 Worker 的 `/usr/lib/a-nas/ai/anas_videocut/`（Worker 不读规则，按请求里的 `venus`、`change` 给数据）。发起方只认自己有的模板名，只填进经过校验的两项：目标秒数和材料。所以剪辑中心决定不了提示词；它被攻破时还能经工具结果诱导模型，剩下的风险见“规划授权”。模板名、各模式的请求带哪几项、只有哪个模式的数据带哪几项，写在 [`plan-templates.json`](../../internal/videocut/domain/testdata/plan-templates.json)，剪辑中心、发起方与计算 Worker 的测试都读它（[跨进程契约](../development/testing.md#跨进程契约)）。
 - 拆分改变了第八版的提示词，所以规划不在黄金比对之内，靠固定样本上的人工对比验收（规格的“剪辑行为迁移”）。
 - 后台对话里没有人回答审批，规划发起方对审批请求一律答拒绝，只有 MCP 服务器问“是不是这一轮的”例外。提示词仍要求不把描述写进记忆。
 
@@ -715,7 +715,7 @@ videocut/
 |---|---|---|
 | 素材范围 | 项目的素材集合非空；只用 `project_assets` 里的视频；选中为空时不会退回“全部” | 请求回答 400 |
 | 歌曲 | 见“配乐”的“不可用” | 这首歌不可选，写明原因 |
-| 第一步答案 | 符合 Schema；段落数与音乐段落一致；引用的卡片都在本次目录里；`design` 不超过 300 字，其余文字字段每项不超过 120 字，合计不超过 1,500 字；所有画面的 `query` 互不重复；一张卡片只放进一个画面 | `rejected` 退回给 VNAS 改；连续 3 次不合格，这一轮结束，任务另起一轮规划 |
+| 第一步答案 | 符合 Schema；段落数与音乐段落一致；引用的卡片都在本次目录里；`design` 不超过 300 字，其余文字字段每项不超过 120 字，合计不超过 1,500 字；所有画面的 `query` 互不重复；一张卡片只放进一个画面（卡片比段落少时不查） | `rejected` 退回给 VNAS 改；连续 3 次不合格，这一轮结束，任务另起一轮规划 |
 | 第二步答案 | 符合 Schema；节拍属于所引用的卡片；文字字段每项不超过 120 字 | 同上 |
 | 时间线 | 每个镜头的起止有限、起点小于终点、不超出原片时长；引用属于本项目；槽位不重叠；各镜头帧数之和等于音乐选段的帧数；没有空槽；镜头不超过 100 个（`assemble` 上限的前提） | `failed`，不渲染，不报成功 |
 | 要求 | 不超过默认规则的字数上限 | 请求回答 400 |
@@ -954,7 +954,7 @@ web/src/videocut/
 **重剪的规划**
 - `POST /versions/{id}/recut` 加进 `protocol.PlanningRoutes`，成为第五条登记规划授权的请求，行为与另外四条相同（见“规划授权”）。
 - brief 多两项：`base` 是来源版本收下的大纲与镜头，`edit` 版本取它所来自的规划，手动改的镜头不带；`change` 是这句话。`base` 取两步规划交回的原文，带各部分与各画面的衔接（`link`）；上一次没找到的内容（`unmet`）不带，由新的一轮自己写。卡片号按视频在任务里的先后编号（`v{n}-{序号}`），重剪任务移除了视频、或视频重新分析过时，卡片重新编号，`base` 里的旧编号会指向别的画面。所以建任务时同时记下 `base` 用到的每张卡片在视频里的位置（`settings_json` 的 `recut.cards`：视频、起止与各节拍的时刻），到出 brief 时按这一次的目录对齐：同一个视频里同一位置的卡片还在，就换成它现在的编号；不在了（视频已移除，或重新切过、重新描述过），就从大纲各场的 `cards` 与各画面的 `beats` 里去掉，一场或一个画面一张都不剩时去掉这一项，模板写明这时照它的 `query`、`shows` 与 `link` 从这一次的卡片里重新挑，其余照 `base` 保留（[`recut.go`](../../internal/videocut/app/recut.go) 的 `alignBase`）。重剪要等素材分析做完才出 brief，所以正在分析的素材也按做完后的卡片对齐。
-- 重剪的模板 `recut-v3` 和首版共用两步的规则（[`test_videocut_planner.py`](../../ai/tests/test_videocut_planner.py) 的 `test_a_recut_starts_from_base_with_the_same_steps_rules` 断言），没有出两版、换一种讲法的流程（只出一版），写明 `change` 只当作剪辑要求读，并加“重剪”一节（`plan-recut.md`）的五条：`change` 没提到的部分、画面、卡片与节拍照 `base` 保留，顺序不变；要改的地方按规则重新安排，可以调整紧挨着的一两个画面；`design` 照 `base` 写，再加一句说明改了什么；要的内容卡片里找不到时照 `base` 保留并写进 `unmet`；`base` 里不合现在规则的地方照规则改。第二步的数据照旧等大纲交回后才给。一个任务用哪个模板由剪辑中心按任务种类给出（`templateOf`：生成 `two_versions-v3`，重剪 `recut-v3`，Venus `venus-v3`）。
+- 重剪的模板 `recut-v3` 和首版共用两步的规则（[`test_videocut_planner.py`](../../ai/tests/test_videocut_planner.py) 的 `test_a_recut_starts_from_base_with_the_same_steps_rules` 断言），没有出两版、换一种讲法的流程（只出一版），写明 `change` 只当作剪辑要求读，并加“重剪”一节（`plan-recut.md`）的五条：`change` 没提到的部分、画面、卡片与节拍照 `base` 保留，顺序不变；要改的地方按规则重新安排，可以调整紧挨着的一两个画面；`design` 照 `base` 写，再加一句说明改了什么；要的内容卡片里找不到时照 `base` 保留并写进 `unmet`；`base` 的画面没有卡片或节拍（原来的视频已经移除或重新分析过）时重新挑。顾不全时先满足这一步的规则和 Schema（`base` 里不合现在规则的地方照规则改），再是 `change`，最后是 `base`。第二步的数据照旧等大纲交回后才给。一个任务用哪个模板由剪辑中心按任务种类给出（`templateOf`：生成 `two_versions-v3`，重剪 `recut-v3`，Venus `venus-v3`）。
 - 这句话照“一句话要求”限 200 字：服务端只查它不为空、不超过 200 字（[`recut.go`](../../internal/videocut/app/recut.go)）。“不支持的要求”的词表只在网页里（[`words.ts`](../../web/src/videocut/lib/words.ts) 的 `limitsOf`，写要求的页面在输入框下提示，不拦着继续），而重剪还没有网页入口，所以现在没有哪一处拿这句话对词表。[ADR 0039](../adr/0039-edit-montage-films-as-server-side-drafts-saved-as-new-versions.md) 第 7 项要它也过词表，这一条还没做，随新界面的 ADR 定在哪一侧做（[#632](https://github.com/zhongwater123/A-NAS/issues/632)）。
 
 **缩略图**：`GET /projects/{id}/frames/{assetId}?t=<毫秒>`

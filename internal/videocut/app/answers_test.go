@@ -46,7 +46,7 @@ func TestAnOutlinesCardsAreCheckedAgainstTheCatalogWrittenOnce(t *testing.T) {
 	schema := json.RawMessage(`{"$defs":{"cardId":{"type":"string","enum":["v1-0","v2-0"]}},"type":"object","required":["parts"],` +
 		`"properties":{"parts":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[` + part + `,` + part + `],"items":false}}}`)
 	answer := func(second string) json.RawMessage {
-		return json.RawMessage(`{"parts":[{"scenes":[{"cards":["v1-0"]}]},{"scenes":[{"cards":["v2-0",` + second + `]}]}]}`)
+		return json.RawMessage(`{"parts":[{"scenes":[{"query":"海","cards":["v1-0"]}]},{"scenes":[{"query":"山","cards":["v2-0",` + second + `]}]}]}`)
 	}
 	if reasons := checkAnswer(schema, answer(`"v2-0"`), StepOutline); len(reasons) != 0 {
 		t.Fatalf("cards of the catalog = %v", reasons)
@@ -143,5 +143,24 @@ func TestAnOutlinesCardIsInOnePictureAlone(t *testing.T) {
 	if len(reasons) != 1 || !strings.HasPrefix(reasons[0], "/parts/1/scenes/0/cards/1：") ||
 		!strings.Contains(reasons[0], "v1-1") || !strings.Contains(reasons[0], "/parts/0/scenes/0") || !strings.Contains(reasons[0], "只放进一个画面") {
 		t.Fatalf("a card in two pictures = %v", reasons)
+	}
+}
+
+// With fewer cards than parts no outline can keep each card to one picture:
+// the schema asks every part for a picture with a card. Such a job is planned
+// with cards used again, as before the check, not refused until it fails.
+func TestAnOutlineShortOfCardsMayUseOneAgain(t *testing.T) {
+	schema := func(cards string) json.RawMessage {
+		return json.RawMessage(`{"$defs":{"cardId":{"type":"string","enum":[` + cards + `]}},"type":"object"}`)
+	}
+	answer := json.RawMessage(`{"parts":[{"scenes":[{"query":"海","cards":["v1-0"]}]},{"scenes":[{"query":"山","cards":["v1-1"]}]},` +
+		`{"scenes":[{"query":"海","cards":["v1-0"]}]}]}`)
+	reasons := checkAnswer(schema(`"v1-0","v1-1"`), answer, StepOutline)
+	if len(reasons) != 1 || !strings.HasPrefix(reasons[0], "/parts/2/scenes/0/query：") {
+		t.Fatalf("two cards for three parts, a query asked twice = %v", reasons)
+	}
+	reasons = checkAnswer(schema(`"v1-0","v1-1","v1-2"`), answer, StepOutline)
+	if len(reasons) != 2 || !strings.HasPrefix(reasons[1], "/parts/2/scenes/0/cards/0：") {
+		t.Fatalf("a card for each part, one used twice = %v", reasons)
 	}
 }

@@ -7,7 +7,6 @@ VideoCut fail where each side's own tests pass. These run the server with stand-
 
 import asyncio
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -35,9 +34,7 @@ STANDING = {"roundId": CONFIRM["roundId"], "jobId": "job:" + "B" * 26, "attemptT
 
 
 def root_planner():
-    spec = importlib.util.spec_from_file_location("videocut_planner", PLANNER)
-    planner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(planner)
+    planner = companion_tests._exec("videocut_planner", PLANNER)
     planner.PROMPTS = str(PROMPTS)
     return planner
 

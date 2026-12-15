@@ -1,11 +1,7 @@
-"""卡片描述用的提示词，作为数据（第六版 tag_beats.py 原文），和第一步目录每行的格式。
+"""卡片描述用的提示词，作为数据（第六版 tag_beats.py 原文）。
 
 改描述的提示词只改这里，拼装请求的逻辑在 describe.py。规划的规则不在这里：在 prompts/ 的片段里。
 """
-
-# The first step's catalog: what each line says, in the brief's lineFormat (ops/brief.py). The rules of planning are the
-# fragments in prompts/, which root's planner puts in its messages.
-LINE_FORMAT = "每行：卡片 id {where}起始时间 时长 | 场景 | 过程（这张卡片里依次发生的事）"
 
 # 卡片描述（本机视觉模型）。
 SHOT_SIZES = ["远景", "全景", "中景", "近景", "特写"]

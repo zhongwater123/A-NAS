@@ -99,7 +99,7 @@ PLANNER = HERE.parent / "assistant" / "videocut-planner.py"
 # variants that hand its rules out otherwise cut them from it.
 FROZEN = HERE / "videocut_plan_variants" / "baseline.md"
 # The template a Venus round's claim names, which the product's planner puts together from the fragments in PROMPTS
-# (internal/videocut/app/planning.go, videocut-planner.py's entry).
+# (internal/videocut/app/planning.go, videocut-planner.py's assembled).
 TEMPLATE = "venus-v3"
 
 # The planning tools' routes on VideoCut's assistant socket, by the step they serve, and the tools' names
@@ -272,31 +272,29 @@ def check(schema: dict, answer: object, step: str) -> list[str]:
         most = MAX_DESIGN if step == "outline" and path == ("design",) else MAX_RUNES
         if len(text) > most:
             reasons.append(f"/{'/'.join(path)}：{len(text)} 字，超过 {most} 字")
-    if step == "outline" and total > MAX_TEXT:
-        reasons.append(f"文字合计 {total} 字，超过 {MAX_TEXT} 字")
     if step == "outline":
-        reasons += repeats(answer)
+        if total > MAX_TEXT:
+            reasons.append(f"文字合计 {total} 字，超过 {MAX_TEXT} 字")
+        reasons += repeats(schema, answer)
     return reasons
 
 
-def repeats(outline: dict) -> list[str]:
+def repeats(schema: dict, outline: dict) -> list[str]:
     """Where an outline asks twice for the same, as VideoCut's outlineRepeats says it: a query another picture asks
-    already, a card another picture takes already. A card named twice in one picture is still that picture's."""
+    already, a card another picture takes already. A card named twice in one picture is still that picture's, and
+    with fewer cards in the catalog than parts a card may be used again."""
     reasons, queries, cards = [], {}, {}
-    for i, part in enumerate(outline.get("parts") or []):
-        for j, scene in enumerate(part.get("scenes") or [] if isinstance(part, dict) else []):
+    catalog = schema.get("$defs", {}).get("cardId", {}).get("enum", [])
+    parts = outline.get("parts", [])
+    short = 0 < len(catalog) < len(parts)
+    for i, part in enumerate(parts):
+        for j, scene in enumerate(part.get("scenes", [])):
             at = f"/parts/{i}/scenes/{j}"
-            scene = scene if isinstance(scene, dict) else {}
-            if isinstance(scene.get("query"), str):
-                query = scene["query"].strip()
-                if query in queries:
-                    reasons.append(f"{at}/query：“{query}”和 {queries[query]}/query 重复，所有部分的 query 要互不重复")
-                else:
-                    queries[query] = at
-            for k, card in enumerate(scene.get("cards") or []):
-                if not isinstance(card, str):
-                    continue
-                if cards.setdefault(card, at) != at:
+            query = scene["query"].strip()
+            if queries.setdefault(query, at) != at:
+                reasons.append(f"{at}/query：“{query}”和 {queries[query]}/query 重复，所有部分的 query 要互不重复")
+            for k, card in enumerate(scene["cards"]):
+                if cards.setdefault(card, at) != at and not short:
                     reasons.append(f"{at}/cards/{k}：卡片 {card} 已经放进 {cards[card]}，一张卡片只放进一个画面")
     return reasons
 
@@ -498,29 +496,20 @@ class Sockets(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 def serving(round_: Round, path: str | None = None):
     """The stand-in on a Unix socket, as the planning instance finds VideoCut's: yields the path. Without path, on a
     socket of its own; with one, on that path (VideoCut's own, open to every UID as its socket unit makes it)."""
-    folder = None if path else tempfile.mkdtemp(prefix="vc-eval-")
-    path = path or os.path.join(folder, "videocut.sock")
-    if len(path.encode()) > 100:
-        if folder:
-            shutil.rmtree(folder, ignore_errors=True)
-        raise OSError(f"{path} is too long for a Unix socket: set TMPDIR to a shorter folder")
-    if not folder:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(path)
-    server = Sockets(path, handler(round_))
-    if not folder:
+    with tempfile.TemporaryDirectory(prefix="vc-eval-", ignore_cleanup_errors=True) as folder:
+        path = path or os.path.join(folder, "videocut.sock")
+        if len(path.encode()) > 100:
+            raise OSError(f"{path} is too long for a Unix socket: set TMPDIR to a shorter folder")
+        Path(path).unlink(missing_ok=True)
+        server = Sockets(path, handler(round_))
         os.chmod(path, 0o666)  # noqa: S103 - as VideoCut's socket unit opens its own to every UID
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        yield path
-    finally:
-        server.shutdown()
-        server.server_close()
-        if folder:
-            shutil.rmtree(folder, ignore_errors=True)
-        else:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(path)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield path
+        finally:
+            server.shutdown()
+            server.server_close()
+            Path(path).unlink(missing_ok=True)
 
 
 def film(case: dict, round_: Round) -> list[dict]:

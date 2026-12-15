@@ -22,6 +22,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests import test_companion_mcp as companion_tests
 from tests.test_videocut_mcp import videocut_server
 
 DEPENDENCIES = all(importlib.util.find_spec(name) for name in ("numpy", "jsonschema"))
@@ -921,6 +922,16 @@ class PlanEvalTest(unittest.TestCase):
         self.assertEqual(said["status"], "rejected")
         self.assertTrue(said["reasons"][0].startswith("/parts/1/scenes/0/cards/0：卡片 a-1 已经放进 /parts/0/scenes/0"), said["reasons"])
 
+    def test_an_outline_short_of_cards_may_use_one_again(self):
+        # As answers_test.go has it, on the compute Worker's own schema: with fewer cards than parts, each of which
+        # must have a picture with a card, no outline could keep a card to one picture.
+        music = {"parts": [{"slots": [[0, 2]]}] * 3}
+        answer = {**outline([["a-1"], ["b-1"], ["a-1"]]), "unmet": []}
+        for cards, refused in ((["a-1", "b-1"], 0), (["a-1", "b-1", "c-1"], 1)):
+            with self.subTest(cards=cards):
+                schema = self.eval.planrules.pick_schema([{"id": card} for card in cards], music)
+                self.assertEqual(len(self.eval.check(schema, answer, "outline")), refused)
+
     def test_a_good_answer_starts_the_count_of_refusals_again(self):
         round_ = self.round()
         bad = {**outline([["a-1"], ["b-1"], ["c-1"]]), "opening": "海" * 200}
@@ -1150,10 +1161,8 @@ class PlanEvalTest(unittest.TestCase):
         message's words and answers with the least VideoCut takes: without a Hermes runtime the system test leaves
         its planning out, and a change of those words or checks would go unseen."""
         path = Path(__file__).resolve().parents[1] / "assistant-spike" / "fake_model.py"
-        spec = importlib.util.spec_from_file_location("fake_model", path)
-        model = importlib.util.module_from_spec(spec)
         with mock.patch("sys.argv", [str(path), "model.sock", "model.jsonl"]):
-            spec.loader.exec_module(model)
+            model = companion_tests._exec("fake_model", path)
         round_, tools = self.round("pushed"), ["mcp__videocut__videocut_submit_outline", "mcp__videocut__videocut_submit_shots"]
         messages = []
         for said, tool in ((round_.prompt, "outline"), (round_.second, "shots")):

@@ -45,7 +45,8 @@ def pick_schema(cards: list[dict], m: dict) -> dict:
     def part(slots: int) -> dict:
         # A part has no more pictures than its music part has slots: a picture without a slot is never filled
         # (music.slotted), and the film could not be cut. prefixItems gives each part its own limit. The card ids
-        # are written once, in $defs: in each part they were the catalog again (#1136).
+        # are written once, in $defs: in each part they were the catalog again (#1136). VideoCut counts
+        # them there (tooFewCards in internal/videocut/app/briefs.go), and so does the evaluation (repeats).
         return {"type": "object", "required": ["name", "summary", "link", "scenes"], "properties": {
             "name": {"type": "string"}, "summary": {"type": "string"}, "link": {"type": "string"},
             "scenes": {"type": "array", "minItems": 1, "maxItems": slots, "items": {
@@ -75,7 +76,7 @@ def shots_plan(picked: dict, cards: dict, m: dict, venus: bool = False) -> dict:
         for k, sc in enumerate(p["scenes"], 1):
             shots_here = len(slots[n - 1][k - 1])
             ids = [f"{cid}/{j}" for cid in dict.fromkeys(sc["cards"]) if cid in cards
-                   for j, _start, _length in units(cards[cid], CAP)]
+                   for j in range(1, len(cards[cid]["answer"]["beats"]) + 1)]
             need = min(len(ids), shots_here + (SPARE_VENUS if venus else 1))
             items.append({"type": "object", "required": ["beats", "shows", "link"], "properties": {
                 "beats": {"type": "array", "minItems": max(1, need), "maxItems": max(1, min(len(ids), need + 4)),

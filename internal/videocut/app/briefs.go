@@ -501,11 +501,11 @@ func checkAnswer(schema, answer json.RawMessage, step string) []string {
 			reasons = append(reasons, fmt.Sprintf("/%s：%d 字，超过 %d 字", strings.Join(path, "/"), n, most))
 		}
 	})
-	if step == StepOutline && total > maxAnswerText {
-		reasons = append(reasons, fmt.Sprintf("文字合计 %d 字，超过 %d 字", total, maxAnswerText))
-	}
 	if step == StepOutline {
-		reasons = append(reasons, outlineRepeats(value)...)
+		if total > maxAnswerText {
+			reasons = append(reasons, fmt.Sprintf("文字合计 %d 字，超过 %d 字", total, maxAnswerText))
+		}
+		reasons = append(reasons, outlineRepeats(schema, answer)...)
 	}
 	return reasons
 }
@@ -516,32 +516,32 @@ func checkAnswer(schema, answer json.RawMessage, step string) []string {
 // Two pictures with one query are filled with the same beats, and a card in
 // two pictures shows the same footage twice in the film. A card named twice
 // in one picture is still one picture's: the second step lists it once.
-func outlineRepeats(value any) []string {
+// Where the catalog has fewer cards than the outline has parts, cards may be
+// used again: each part must have a picture with one (pick_schema in
+// ai/anas_videocut/algo/plan.py), so no outline could do without.
+func outlineRepeats(schema, answer json.RawMessage) []string {
+	var picked pickedDoc
+	if json.Unmarshal(answer, &picked) != nil {
+		return nil // its schema, checked before, says these fields' types
+	}
 	var reasons []string
 	queries, cards := map[string]string{}, map[string]string{}
-	parts, _ := asObject(value)["parts"].([]any)
-	for i, part := range parts {
-		scenes, _ := asObject(part)["scenes"].([]any)
-		for j, scene := range scenes {
+	short := tooFewCards(schema, len(picked.Parts))
+	for i, part := range picked.Parts {
+		for j, scene := range part.Scenes {
 			at := fmt.Sprintf("/parts/%d/scenes/%d", i, j)
-			if query, ok := asObject(scene)["query"].(string); ok {
-				query = strings.TrimSpace(query)
-				if first, seen := queries[query]; seen {
-					reasons = append(reasons, fmt.Sprintf("%s/query：“%s”和 %s/query 重复，所有部分的 query 要互不重复", at, query, first))
-				} else {
-					queries[query] = at
-				}
+			query := strings.TrimSpace(scene.Query)
+			if first, seen := queries[query]; seen {
+				reasons = append(reasons, fmt.Sprintf("%s/query：“%s”和 %s/query 重复，所有部分的 query 要互不重复", at, query, first))
+			} else {
+				queries[query] = at
 			}
-			names, _ := asObject(scene)["cards"].([]any)
-			for k, name := range names {
-				card, ok := name.(string)
-				if !ok {
-					continue
-				}
-				if first, seen := cards[card]; seen && first != at {
-					reasons = append(reasons, fmt.Sprintf("%s/cards/%d：卡片 %s 已经放进 %s，一张卡片只放进一个画面", at, k, card, first))
-				} else if !seen {
+			for k, card := range scene.Cards {
+				first, seen := cards[card]
+				if !seen {
 					cards[card] = at
+				} else if first != at && !short {
+					reasons = append(reasons, fmt.Sprintf("%s/cards/%d：卡片 %s 已经放进 %s，一张卡片只放进一个画面", at, k, card, first))
 				}
 			}
 		}
@@ -549,9 +549,19 @@ func outlineRepeats(value any) []string {
 	return reasons
 }
 
-func asObject(value any) map[string]any {
-	object, _ := value.(map[string]any)
-	return object
+// tooFewCards reports whether an outline's schema, which lists the catalog's
+// cards once, in $defs, has fewer of them than parts.
+func tooFewCards(schema json.RawMessage, parts int) bool {
+	var catalog struct {
+		Defs struct {
+			CardID struct {
+				Enum []string `json:"enum"`
+			} `json:"cardId"`
+		} `json:"$defs"`
+	}
+	err := json.Unmarshal(schema, &catalog)
+	cards := len(catalog.Defs.CardID.Enum)
+	return err == nil && cards > 0 && cards < parts
 }
 
 // isEnumerated: enumerated values, such as card and beat names, are not text.

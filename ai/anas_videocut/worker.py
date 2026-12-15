@@ -36,7 +36,8 @@ Operations:
                 the window vectors each beat covers; answers the cosine of
                 their means (#596: which neighbour a deleted shot's slot goes
                 to).
-  plan          the request of a planning step: "step" pick or shots.
+  plan_brief    a planning step's data and exact schema: "step" pick or shots
+                (ops/brief.py).
   shots_answer  the second step's answer, back to lists.
 """
 

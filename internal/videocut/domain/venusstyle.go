@@ -30,8 +30,8 @@ func VenusStylePrompt(settings VenusSettings) string {
 // brief.py): the style's words are the member's ask, put after the default
 // instruction, and only 时间顺序 keeps the shooting order that instruction
 // starts with. The other styles leave the order to the model, which is then
-// told to keep each place's shots together (ORDER_ASKS in
-// ai/anas_videocut/algo/prompts.py). Both are words in the prompt, not
+// told to keep each place's shots together (order in
+// ai/anas_videocut/prompts/plan-step-1.md). Both are words in the prompt, not
 // rules of their own (#778). The job that plans a Venus film takes these
 // two fields; the song and the rest are the job's.
 func VenusPlanning(settings VenusSettings) JobSettings {
