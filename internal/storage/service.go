@@ -873,10 +873,15 @@ func (s *Service) ListVolumes(ctx context.Context) ([]Volume, error) {
 		current.State, current.AvailableBytes = VolumeStateUnavailable, nil
 		return []Volume{current}, nil
 	}
-	// A data role names the mount, not its identity. Do not report a
-	// known different mount as this volume. This is the read-side view;
-	// leave the plan and execution preflight paths as they were.
-	volume := observeVolumeWithMount(current, state, !state.DataVolume.HasDifferentFilesystemUUID(current.FilesystemUUID))
+	var volume Volume
+	if state.DataVolume.HasDifferentFilesystemUUID(current.FilesystemUUID) {
+		// A data role names the mount, not its identity: another volume is
+		// mounted in this one's place. Only this view says so; planning and
+		// execution leave the refusal to the Host Agent, which checks the UUID.
+		volume = offlineVolume(current, state)
+	} else {
+		volume = observeVolume(current, state)
+	}
 	s.describeMissing(&volume)
 	return []Volume{volume}, nil
 }
@@ -966,22 +971,28 @@ func (s *Service) currentVolumeLocked() (Volume, bool) {
 	return volume, true
 }
 
+// offlineVolume is the volume while it is not mounted: the size its disks
+// give it, and which of them the host does not show.
+func offlineVolume(volume Volume, state hoststate.State) Volume {
+	volume.State, volume.AvailableBytes, volume.Conversion, volume.Spread, volume.Restoring = VolumeStateUnavailable, nil, nil, nil, false
+	volume.MissingDisks = missingDisks(volume.DiskIDs, offlineMembers(state, volume.FilesystemUUID))
+	if sizes := diskSizes(state, volume.DiskIDs); len(sizes) > 0 {
+		volume.CapacityBytes = UsableBytes(volume.Layout, sizes)
+	}
+	if volume.DiskIDs == nil {
+		volume.DiskIDs = []string{}
+	}
+	return volume
+}
+
 // observeVolume adds what the host shows of the volume: whether it is
 // mounted and writable, its size and free space, its disks, and how far a
 // conversion to its layout has come.
 func observeVolume(volume Volume, state hoststate.State) Volume {
-	return observeVolumeWithMount(volume, state, true)
-}
-
-func observeVolumeWithMount(volume Volume, state hoststate.State, includeMount bool) Volume {
 	planned := volume.DiskIDs
-	volume.State, volume.AvailableBytes, volume.Conversion, volume.Spread, volume.MissingDisks, volume.Restoring = VolumeStateUnavailable, nil, nil, nil, nil, false
-	var raw []uint64
+	volume = offlineVolume(volume, state)
 	for _, disk := range state.Disks {
-		if slices.Contains(volume.DiskIDs, disk.ID.String()) {
-			raw = append(raw, disk.CapacityBytes)
-		}
-		if !includeMount || disk.Role != hoststate.DiskRoleData {
+		if disk.Role != hoststate.DiskRoleData {
 			continue
 		}
 		if volume.State == VolumeStateUnavailable {
@@ -995,17 +1006,15 @@ func observeVolumeWithMount(volume Volume, state hoststate.State, includeMount b
 			volume.CapacityBytes, volume.AvailableBytes = *disk.FilesystemCapacityBytes, &available
 		}
 	}
-	if volume.AvailableBytes == nil && len(raw) > 0 {
-		volume.CapacityBytes = UsableBytes(volume.Layout, raw)
-	}
-	if volume.DiskIDs == nil {
-		volume.DiskIDs = []string{}
-	}
+	// The details below are this volume's only when the host names it. An
+	// older Host Agent names no filesystem, which HasDifferentFilesystemUUID
+	// does not count as another volume: the disks' role then still says that
+	// the volume is mounted.
 	mounted := state.DataVolume
 	if mounted == nil || volume.State == VolumeStateUnavailable || (volume.FilesystemUUID != "" && !strings.EqualFold(mounted.FilesystemUUID, volume.FilesystemUUID)) {
-		volume.MissingDisks = missingDisks(planned, offlineMembers(state, volume.FilesystemUUID))
 		return volume
 	}
+	volume.MissingDisks = nil
 	volume.DiskIDs = make([]string, 0, len(mounted.DiskIDs))
 	for _, id := range mounted.DiskIDs {
 		volume.DiskIDs = append(volume.DiskIDs, id.String())
