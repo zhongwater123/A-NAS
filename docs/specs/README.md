@@ -45,6 +45,7 @@
 - [网页搜索](web-search.md)（implemented）
 - [家庭中心：宝宝频道](family-center.md)（M1 implemented；M2 draft）
 - [照片打分](photo-scoring.md)（draft；可移除模块，实验 NAS 待安装）
+- [相册美学评分](photo-aesthetic-scores.md)（draft；Worker 一侧已实现，相册一侧待定）
 - [硬盘用途与数据卷冗余](disk-roles-and-redundancy.md)（M1 implemented；M2、M3 draft）
 - [家庭待办](family-todos.md)（implemented）
 - [墨水屏（第一批：配对、客厅待办屏）](eink-screens.md)（draft）
