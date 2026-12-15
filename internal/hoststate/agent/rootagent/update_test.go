@@ -84,7 +84,8 @@ func TestSystemUpdateSizeNoticeKeepsTheOldHostResponseShape(t *testing.T) {
 		t.Run(candidate.method, func(t *testing.T) {
 			for _, optedIn := range []bool{false, true} {
 				updater := &fakeUpdater{status: systemupdate.Status{State: systemupdate.State{
-					Phase: systemupdate.PhaseReady, Current: "1", Candidate: "2", SpaceEstimateIncomplete: true}}}
+					Phase: systemupdate.PhaseReady, Current: "1", Candidate: "2", SpaceEstimateIncomplete: true,
+					RevertBefore: &systemupdate.RevertDisplay{Phase: systemupdate.PhaseReady}, RevertReplan: "2"}}}
 				handler := rootagent.NewOperationsHandler(rootagent.Services{SystemUpdate: updater}, discardLogger())
 				target := candidate.path
 				if optedIn {
@@ -95,6 +96,11 @@ func TestSystemUpdateSizeNoticeKeepsTheOldHostResponseShape(t *testing.T) {
 				if res.Code != http.StatusOK || strings.Contains(res.Body.String(), `"spaceEstimateIncomplete"`) != optedIn ||
 					(optedIn && !strings.Contains(res.Body.String(), `"spaceEstimateIncomplete":true`)) {
 					t.Fatalf("%s (%t) status=%d, body=%s", candidate.method, optedIn, res.Code, res.Body.String())
+				}
+				for _, field := range []string{"revertBefore", "revertReplan"} {
+					if strings.Contains(res.Body.String(), field) {
+						t.Errorf("%s (%t) sent the updater's own %s: %s", candidate.method, optedIn, field, res.Body.String())
+					}
 				}
 			}
 		})
