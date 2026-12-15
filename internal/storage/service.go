@@ -644,10 +644,22 @@ func (s *Service) ExecutePlan(ctx context.Context, actor accounts.User, planID s
 		}
 	}
 	plan.State, plan.Step, plan.Failure = PlanStateRunning, "", ""
-	s.plans[planID] = plan
-	if err := s.savePlanLocked(ctx, plan, actor.ID); err != nil {
+	checkedAdd := !addDeadline.IsZero()
+	var saveErr error
+	if checkedAdd {
+		// Do not publish a Running receipt unless both the durable plan and
+		// its audit event commit. The worker detaches only after admission.
+		saveErr = s.saveFirstAddAdmissionLocked(ctx, plan, actor.ID)
+		if saveErr == nil {
+			s.plans[planID] = plan
+		}
+	} else {
+		s.plans[planID] = plan
+		saveErr = s.savePlanLocked(ctx, plan, actor.ID)
+	}
+	if saveErr != nil {
 		s.mu.Unlock()
-		return ExecutionPlan{}, err
+		return ExecutionPlan{}, saveErr
 	}
 	s.mu.Unlock()
 
@@ -663,7 +675,6 @@ func (s *Service) ExecutePlan(ctx context.Context, actor accounts.User, planID s
 	}
 	// Only detach after saving Running. Additions reuse the preflight's
 	// Host time budget without inheriting the request's cancellation.
-	checkedAdd := !addDeadline.IsZero()
 	startCtx := context.WithoutCancel(ctx)
 	var cancel context.CancelFunc
 	if checkedAdd {
@@ -1132,16 +1143,33 @@ func (s *Service) savePlanLocked(ctx context.Context, plan ExecutionPlan, actorI
 	if s.store == nil {
 		return nil
 	}
+	return s.writePlanRecordLocked(ctx, s.store.db, plan, actorID)
+}
+
+func (s *Service) saveFirstAddAdmissionLocked(ctx context.Context, plan ExecutionPlan, actorID string) error {
+	if s.store == nil {
+		return ctx.Err()
+	}
+	return sqlitedb.WithTx(ctx, s.store.db, func(tx *sql.Tx) error {
+		return s.writePlanRecordLocked(ctx, tx, plan, actorID)
+	})
+}
+
+type planRecordWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (s *Service) writePlanRecordLocked(ctx context.Context, db planRecordWriter, plan ExecutionPlan, actorID string) error {
 	document, err := json.Marshal(plan)
 	if err != nil {
 		return err
 	}
-	_, err = s.store.db.ExecContext(ctx, `
+	_, err = db.ExecContext(ctx, `
 INSERT INTO storage_plans(id, document_json, updated_at) VALUES(?,?,?)
 ON CONFLICT(id) DO UPDATE SET document_json=excluded.document_json, updated_at=excluded.updated_at`,
 		plan.ID, string(document), sqlitedb.FormatTime(s.now()))
 	if err == nil {
-		_, err = s.store.db.ExecContext(ctx, `INSERT INTO audit_events
+		_, err = db.ExecContext(ctx, `INSERT INTO audit_events
 (id, actor_user_id, action, resource_type, resource_id, occurred_at, detail) VALUES(?,?,?,?,?,?,?)`,
 			"audit:"+strings.TrimPrefix(randomID(), "plan:"), actorID, "storage.plan."+string(plan.State), "storage_plan", plan.ID,
 			sqlitedb.FormatTime(s.now()), plan.Failure)

@@ -2,6 +2,7 @@ package storage_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -506,5 +507,56 @@ func TestAcceptedAddCompletesAfterTheRequestCancels(t *testing.T) {
 	waitForPlan(t, service, plan.ID, func(p storage.ExecutionPlan) bool { return p.State == storage.PlanStateSucceeded })
 	if !slices.Equal(journal.host.started(), []string{plan.ID}) {
 		t.Fatalf("accepted starts = %v; want one", journal.host.started())
+	}
+}
+
+// Keep this storage failure after the tentative Running upsert: the first
+// add must not become visible until its Running receipt and audit both commit.
+func TestFirstAddDiskRejectsAnIncompleteRunningReceipt(t *testing.T) {
+	clock := clocktest.New(time.Date(2026, time.December, 9, 9, 0, 0, 0, time.UTC))
+	reader, host := capacityReader(t), &recordingExecutor{}
+	path := filepath.Join(t.TempDir(), "storage.db")
+	service := newService(t, reader, host, storage.Options{Now: clock.Now, Store: openStore(t, path)})
+	t.Cleanup(service.Close)
+	plan := confirmedMirrorAddition(t, service, reader, clock)
+
+	observer, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = observer.Close() })
+	if _, err := observer.ExecContext(t.Context(), `
+CREATE TRIGGER test_reject_running_audit BEFORE INSERT ON audit_events
+WHEN NEW.action = 'storage.plan.running' BEGIN
+ SELECT RAISE(ABORT, 'synthetic audit write failure');
+END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ExecutePlan(t.Context(), storageAdministrator, plan.ID); err == nil ||
+		!strings.Contains(err.Error(), "synthetic audit write failure") || len(host.added) != 0 {
+		t.Fatalf("first add = %v, fake starts = %d; want rejected and never started", err, len(host.added))
+	}
+	inMemory, err := service.GetPlan(plan.ID)
+	if err != nil || inMemory.State != storage.PlanStateConfirmed || !inMemory.ExpiresAt.Equal(plan.ExpiresAt) {
+		t.Fatalf("memory after failed admission = %+v, %v; want original confirmation", inMemory, err)
+	}
+	var document []byte
+	if err := observer.QueryRowContext(t.Context(), "SELECT document_json FROM storage_plans WHERE id = ?", plan.ID).Scan(&document); err != nil {
+		t.Fatal(err)
+	}
+	var stored storage.ExecutionPlan
+	if err := json.Unmarshal(document, &stored); err != nil || stored.State != storage.PlanStateConfirmed || !stored.ExpiresAt.Equal(plan.ExpiresAt) {
+		t.Fatalf("durable plan after failed admission = %+v, %v; want original confirmation", stored, err)
+	}
+	if _, err := observer.ExecContext(t.Context(), "DROP TRIGGER test_reject_running_audit"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := service.ExecutePlan(t.Context(), storageAdministrator, plan.ID)
+	if err != nil || got.State != storage.PlanStateSucceeded || len(host.added) != 1 || host.added[0].PlanID != plan.ID {
+		t.Fatalf("same plan after writes recover = %+v, %v, fake starts = %v; want one accepted start", got, err, host.added)
+	}
+	var receipts int
+	if err := observer.QueryRowContext(t.Context(), "SELECT count(*) FROM audit_events WHERE resource_id = ? AND action = 'storage.plan.running'", plan.ID).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("running audit receipts = %d, %v; want exactly one", receipts, err)
 	}
 }
