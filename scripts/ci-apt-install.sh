@@ -15,12 +15,12 @@
 #
 # So each fetch (the package lists, then the files) gets FETCH_SECONDS while
 # the cloud mirror is listed. Past that, the mirror leaves the list and the
-# fetch runs again from archive.ubuntu.com, keeping the files it already has;
-# the step's timeout-minutes bounds that second fetch. The cloud mirror stays
-# first because it is the faster one: on 2026-12-04, twelve runners fetched
-# ffmpeg, file and fonts-noto-cjk (128 MB) in 2–15 s from Azure's and in
-# 11–42 s from archive.ubuntu.com, so 60 s is four times its slowest normal
-# fetch.
+# fetch runs again from archive.ubuntu.com with that mirror's own lists,
+# keeping the files it already has; the step's timeout-minutes bounds that
+# second fetch. The cloud mirror stays first because it is the faster one: on
+# 2026-12-04, twelve runners fetched ffmpeg, file and fonts-noto-cjk (128 MB)
+# in 2–15 s from Azure's and in 11–42 s from archive.ubuntu.com, so 60 s is
+# four times its slowest normal fetch.
 #
 # Usage: scripts/ci-apt-install.sh PACKAGE...
 set -euo pipefail
@@ -46,14 +46,18 @@ fi
 
 # fetch ARG...: apt-get ARG..., timed while the cloud mirror is listed.
 fetch() {
-  if grep -Eqs '[[:space:]]priority:1$' "$mirrors"; then
-    local status=0
+  local cloud status=0
+  cloud=$(grep -Es '[[:space:]]priority:1$' "$mirrors" | cut -f1 || true)
+  if [[ -n $cloud ]]; then
     sudo timeout --kill-after=10 "$FETCH_SECONDS" apt-get "$@" || status=$?
     if ((status != 124 && status != 137)); then
       return "$status"
     fi
-    echo "::warning::apt-get $1 took over $FETCH_SECONDS s on $(grep -E '[[:space:]]priority:1$' "$mirrors" | cut -f1); fetching from the next mirror instead"
+    echo "::warning::apt-get $1 took over $FETCH_SECONDS s on $cloud; fetching from the next mirror instead"
     sudo sed -i -E '/[[:space:]]priority:1$/d' "$mirrors"
+    # The lists came from the mirror just left, which may trail the archive:
+    # a version they name can be gone from the archive's pool.
+    [[ $1 == update ]] || sudo apt-get update
   fi
   sudo apt-get "$@"
 }
