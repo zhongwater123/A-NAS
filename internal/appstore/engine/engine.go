@@ -144,9 +144,9 @@ type Store struct {
 	preparations map[string]*installPreparation
 	wait         sync.WaitGroup
 
-	// unsavedJobEnds holds app IDs whose latest job's final record is only
-	// in memory. It is guarded by mu, like jobs.
-	unsavedJobEnds map[string]struct{}
+	// unsavedJobEnds holds, by app, the final record of its latest job while
+	// that could not be written; Stop tries again. mu guards it, like jobs.
+	unsavedJobEnds map[string]appstore.Job
 }
 
 func New(entries []appstore.Entry, policy appstore.Policy, stateDir string, docker Inspector, runner Runner) *Store {
@@ -159,6 +159,8 @@ func New(entries []appstore.Entry, policy appstore.Policy, stateDir string, dock
 		now:          time.Now,
 		jobs:         map[string]*appstore.Job{},
 		preparations: map[string]*installPreparation{},
+
+		unsavedJobEnds: map[string]appstore.Job{},
 
 		startupWindow: defaultStartupWindow,
 		startupPoll:   defaultStartupPoll,

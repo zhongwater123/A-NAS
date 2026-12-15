@@ -164,19 +164,20 @@ func (s *Store) end(job *appstore.Job, err error) {
 		job.Error = err.Error()
 	}
 	if saveErr := s.saveJob(job); saveErr != nil {
+		// The line below is untrue once Stop writes the record, so the copy
+		// is taken without it.
+		s.unsavedJobEnds[job.AppID] = copyJob(job)
 		job.Output = append(job.Output, "无法保存任务记录："+saveErr.Error())
-		if s.unsavedJobEnds == nil {
-			s.unsavedJobEnds = make(map[string]struct{})
-		}
-		s.unsavedJobEnds[job.AppID] = struct{}{}
 	} else {
 		delete(s.unsavedJobEnds, job.AppID)
 	}
 }
 
 // Stop cancels a running install, which removes what it created, lets an
-// uninstall finish, and waits for both; the agent takes no job after it.
-func (s *Store) Stop() {
+// uninstall finish, and waits for both; the agent takes no job after it. It
+// returns an error for each finished job whose record still cannot be
+// written: the next start takes that job for an interrupted one.
+func (s *Store) Stop() error {
 	s.mu.Lock()
 	s.stopped = true
 	if job := s.jobs[s.active]; s.cancel != nil && job != nil && job.Action == appstore.JobInstall {
@@ -185,14 +186,18 @@ func (s *Store) Stop() {
 	s.mu.Unlock()
 	s.wait.Wait()
 
-	// No new jobs can start, and every worker has reported its result.
-	// Retry only the latest unsaved terminal record for each app, once.
+	// No new jobs can start, and every worker has reported its result. A job
+	// that started since took its app's unsaved record out (startChecked), so
+	// an older result never replaces a newer one.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for id := range s.unsavedJobEnds {
-		if job := s.jobs[id]; job != nil && (job.State == appstore.JobSucceeded || job.State == appstore.JobFailed) {
-			_ = s.saveJob(job)
+	var problems []error
+	for id, job := range s.unsavedJobEnds {
+		if err := s.saveJob(&job); err != nil {
+			problems = append(problems, fmt.Errorf("job record of %s: %w", id, err))
+			continue
 		}
+		delete(s.unsavedJobEnds, id)
 	}
-	clear(s.unsavedJobEnds)
+	return errors.Join(problems...)
 }

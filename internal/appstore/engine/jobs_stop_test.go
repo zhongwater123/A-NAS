@@ -67,10 +67,21 @@ func stopTestStatus(t *testing.T, store *engine.Store) appstore.AppStatus {
 func requireUnsavedSuccess(t *testing.T, job *appstore.Job, action appstore.JobAction) {
 	t.Helper()
 	if job.Action != action || job.State != appstore.JobSucceeded ||
-		!slices.ContainsFunc(job.Output, func(line string) bool { return strings.HasPrefix(line, "无法保存任务记录：") }) {
+		!slices.ContainsFunc(job.Output, isSaveProblem) {
 		t.Fatalf("job = %+v, want successful %s with a failed record write", job, action)
 	}
 }
+
+// requireNoSaveProblem checks a record that Stop wrote: it no longer says
+// that it could not be written.
+func requireNoSaveProblem(t *testing.T, job *appstore.Job) {
+	t.Helper()
+	if slices.ContainsFunc(job.Output, isSaveProblem) {
+		t.Fatalf("the written record still says it could not be written: %q", job.Output)
+	}
+}
+
+func isSaveProblem(line string) bool { return strings.HasPrefix(line, "无法保存任务记录：") }
 
 func newJobSaveFixture(t *testing.T) (jobSaveFixture, func()) {
 	t.Helper()
@@ -125,7 +136,9 @@ func TestStopPersistsAnInstallThatAlreadyPassedItsChecks(t *testing.T) {
 				restore()
 			}
 			if tc.stop {
-				f.store.Stop()
+				if err := f.store.Stop(); (err == nil) != tc.restoreFirst {
+					t.Fatalf("Stop = %v; want an error only while the record cannot be written", err)
+				}
 			}
 			if !tc.restoreFirst {
 				restore()
@@ -137,6 +150,7 @@ func TestStopPersistsAnInstallThatAlreadyPassedItsChecks(t *testing.T) {
 					t.Fatalf("after graceful restart: status=%s running=%d job=%+v Compose=%v; want the checked install kept",
 						status.State, status.Running, status.Job, verbs)
 				}
+				requireNoSaveProblem(t, status.Job)
 			} else if status.State != appstore.StateAvailable || status.Job.State != appstore.JobFailed ||
 				!strings.Contains(status.Job.Error, "安装已回滚") || !slices.Equal(verbs, []string{"down"}) {
 				t.Fatalf("after restart without a terminal record: status=%s job=%+v Compose=%v; want the conservative rollback",
@@ -178,7 +192,9 @@ func TestStopNeverRewritesAnUninstallWithAnOlderInstall(t *testing.T) {
 				persisted = info
 			}
 
-			f.store.Stop()
+			if err := f.store.Stop(); err != nil {
+				t.Fatal(err)
+			}
 			if persisted != nil {
 				info, err := os.Stat(path)
 				if err != nil {
@@ -194,6 +210,7 @@ func TestStopNeverRewritesAnUninstallWithAnOlderInstall(t *testing.T) {
 				t.Fatalf("after restart: status=%s job=%+v Compose=%v; want only the completed uninstall",
 					status.State, status.Job, verbs)
 			}
+			requireNoSaveProblem(t, status.Job)
 		})
 	}
 }

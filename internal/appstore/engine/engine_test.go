@@ -864,7 +864,9 @@ func TestStoppingTheAgentRollsBackARunningInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-runner.held
-	store.Stop()
+	if err := store.Stop(); err != nil {
+		t.Fatal(err)
+	}
 
 	if verbs := runner.verbs(); !slices.Equal(verbs, pullsThen(plan, "up", "down")) {
 		t.Fatalf("compose ran %v, want up cancelled and then down", verbs)
