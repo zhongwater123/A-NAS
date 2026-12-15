@@ -61,6 +61,12 @@ func SetMinTimelineRangeAssets(n int) func() {
 	return func() { minTimelineRangeAssets = previous }
 }
 
+// CountsMonthsInRanges reports whether TimelineMonths would try to count the
+// library's months in ranges rather than row by row.
+func (s *Service) CountsMonthsInRanges(ctx context.Context, p Principal, libraryID string) (bool, error) {
+	return s.prefersTimelineMonthRanges(ctx, p, libraryID)
+}
+
 // WaitUploads waits for the imports of resumable uploads already started.
 func (s *Service) WaitUploads() { s.uploadWork.Wait() }
 
