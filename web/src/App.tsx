@@ -76,7 +76,9 @@ export default function App() {
           onLogout={signOut}
         />
       ) : (
+        // Another account gets a desktop of its own, with nothing left over from this one.
         <Desktop
+          key={session.user.id}
           session={session}
           onLogout={signOut}
           onUserChange={(user) => setSessionState((current) => current && { ...current, user })}

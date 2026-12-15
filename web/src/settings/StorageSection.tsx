@@ -83,28 +83,36 @@ export function useVolumes(planState?: string): VolumesView {
 
 // useUnfinishedPlan finds a plan that ran on the device while this page was
 // away: a running one is shown at once, one that stopped is offered.
-function useUnfinishedPlan(isAdmin: boolean, flow: StoragePlanFlow): StoragePlan | undefined {
-  const [stopped, setStopped] = useState<StoragePlan>();
-  const showing = Boolean(flow.plan);
+function useUnfinishedPlan(isAdmin: boolean, flow: StoragePlanFlow) {
+  const [result, setResult] = useState<StoragePlan | "failed">();
+  const [attempt, setAttempt] = useState(0);
+  // A list read must not take over a plan the desktop already shows or is changing.
+  const canRead = isAdmin && !flow.plan && !flow.busy;
   const { resume } = flow;
   useEffect(() => {
-    if (!isAdmin || showing) return;
+    if (!canRead) return;
     let current = true;
     listUnfinishedStoragePlans()
       .then((items) => {
         if (!current) return;
         const running = items.find((plan) => plan.state === "running");
         if (running) resume(running);
-        setStopped(running ? undefined : items[0]);
+        setResult(running ? undefined : items[0]);
       })
       .catch(() => {
-        if (current) setStopped(undefined);
+        if (current) setResult("failed");
       });
     return () => {
       current = false;
     };
-  }, [isAdmin, showing, resume]);
-  return showing ? undefined : stopped;
+  }, [canRead, resume, attempt]);
+  return {
+    stopped: canRead && result !== "failed" ? result : undefined,
+    failed: canRead && result === "failed",
+    refresh: () => {
+      if (canRead) setAttempt((last) => last + 1);
+    },
+  };
 }
 
 export function StorageSection({
@@ -121,7 +129,12 @@ export function StorageSection({
   const { snapshot, refresh: refreshHost } = host;
   // The wizard the administrator opened, until a plan takes its place.
   const [wizardOpen, setWizardOpen] = useState<WizardMode>();
-  const stopped = useUnfinishedPlan(isAdmin, flow);
+  // Hide only the UI, not the desktop's unresolved receipt or its write guard.
+  const [receiptCollapsed, setReceiptCollapsed] = useState(false);
+  // It lasts as long as that receipt: the same plan may run again and lose the next one.
+  if (receiptCollapsed && !flow.awaitingReceipt) setReceiptCollapsed(false);
+  const allowStorageWrites = isAdmin && !flow.awaitingReceipt;
+  const { stopped, failed: planReadFailed, refresh: refreshPlan } = useUnfinishedPlan(isAdmin, flow);
   const planState = flow.plan?.state;
   useEffect(() => {
     if (planState === "succeeded") void refreshHost();
@@ -146,7 +159,8 @@ export function StorageSection({
   const degraded = volume?.state === "degraded";
   const canReplace = degraded && volume?.layout === "mirror";
   const allowed: Record<WizardMode, boolean> = { create: noVolume, add: canAdd, replace: canReplace };
-  const showWizard = isAdmin && (Boolean(flow.plan) || (wizardOpen !== undefined && allowed[wizardOpen]));
+  const showWizard =
+    isAdmin && !receiptCollapsed && (Boolean(flow.plan) || (wizardOpen !== undefined && allowed[wizardOpen]));
   const mode: WizardMode = flow.plan ? planModes[flow.plan.kind] : (wizardOpen ?? "create");
   const finish = () => {
     flow.dismiss();
@@ -160,15 +174,33 @@ export function StorageSection({
         action={
           <RefreshButton
             label="刷新存储状态"
-            busy={host.refreshing}
+            busy={!flow.awaitingReceipt && host.refreshing}
             onClick={() => {
+              if (isAdmin && flow.awaitingReceipt) {
+                void flow.checkReceipt();
+                if (!receiptCollapsed) return;
+              }
               void volumes.refresh();
               void refreshHost();
+              refreshPlan();
             }}
           />
         }
       />
       {volumes.error && <Banner tone="error">{volumes.error}</Banner>}
+      {planReadFailed && <Banner tone="error">无法读取未完成的存储操作。点“刷新存储状态”重试。</Banner>}
+      {receiptCollapsed && flow.plan && (
+        <div className={`${styles.setCard} ${styles.spareCard}`}>
+          <IconTile tone="danger" icon={TriangleAlert} size="lg" />
+          <div>
+            <h3>存储操作结果待确认</h3>
+            <p>{planKinds[flow.plan.kind]}。点“刷新存储状态”继续核对，不要重复执行。</p>
+          </div>
+          <button className={styles.setBtn} onClick={() => setReceiptCollapsed(false)}>
+            查看待确认计划
+          </button>
+        </div>
+      )}
       {!showWizard && stopped && <StoppedPlan plan={stopped} onOpen={() => flow.resume(stopped)} />}
       {showWizard ? (
         <VolumeWizard
@@ -177,6 +209,7 @@ export function StorageSection({
           volume={volume}
           flow={flow}
           onClose={() => setWizardOpen(undefined)}
+          onCollapseReceipt={() => setReceiptCollapsed(true)}
           onFinish={finish}
           onCancel={async () => {
             if (await flow.cancel()) setWizardOpen(undefined);
@@ -194,13 +227,15 @@ export function StorageSection({
           <span className={styles.setEmptyArt}>
             <Database />
           </span>
-          <h3>尚未创建数据卷</h3>
-          <p>
-            {isAdmin
-              ? "选择空闲硬盘初始化为数据卷后，就可以开始存放文件、照片和共享内容。"
-              : "文件、照片和共享内容都保存在数据卷中。尚未创建数据卷，请联系管理员初始化。"}
-          </p>
-          {isAdmin && (
+          <h3>{receiptCollapsed ? "上次读取未发现数据卷" : "尚未创建数据卷"}</h3>
+          {!receiptCollapsed && (
+            <p>
+              {isAdmin
+                ? "选择空闲硬盘初始化为数据卷后，就可以开始存放文件、照片和共享内容。"
+                : "文件、照片和共享内容都保存在数据卷中。尚未创建数据卷，请联系管理员初始化。"}
+            </p>
+          )}
+          {allowStorageWrites && (
             <button className={`${styles.setBtn} primary`} onClick={() => setWizardOpen("create")}>
               初始化数据卷…
             </button>
@@ -213,11 +248,11 @@ export function StorageSection({
               volume={volume}
               readAt={volumes.readAt}
               disks={disks}
-              isAdmin={isAdmin}
+              isAdmin={allowStorageWrites}
               onRefresh={volumes.refresh}
-              onReplace={isAdmin && canReplace ? () => setWizardOpen("replace") : undefined}
+              onReplace={allowStorageWrites && canReplace ? () => setWizardOpen("replace") : undefined}
             />
-            {isAdmin && usable.length > 0 && !degraded && (
+            {allowStorageWrites && usable.length > 0 && !degraded && (
               <SpareDisks count={usable.length} volume={volume} canAdd={canAdd} onOpen={() => setWizardOpen("add")} />
             )}
           </>
@@ -742,13 +777,14 @@ interface LayoutOption {
 
 // The wizard can be left at every step but while a plan runs: before a plan
 // by closing it, with a plan that has not run by cancelling it, and once a
-// plan ended by finishing it.
+// plan ended by finishing it. An unknown receipt can be collapsed, not dismissed.
 function VolumeWizard({
   mode,
   disks,
   volume,
   flow,
   onClose,
+  onCollapseReceipt,
   onFinish,
   onCancel,
 }: {
@@ -757,10 +793,11 @@ function VolumeWizard({
   volume?: Volume;
   flow: StoragePlanFlow;
   onClose: () => void;
+  onCollapseReceipt: () => void;
   onFinish: () => void;
   onCancel: () => Promise<void>;
 }) {
-  const { plan, busy } = flow;
+  const { plan, busy, awaitingReceipt } = flow;
   const replacing = mode === "replace";
   // The new disk must hold what the missing one held.
   const missing = volume?.missingDisks ?? [];
@@ -800,18 +837,26 @@ function VolumeWizard({
         ? ["选择硬盘", "冗余方式", "核对计划", "执行"]
         : ["选择硬盘", "核对计划", "执行"];
 
-  const pending = plan?.state === "planned" || plan?.state === "confirmed";
+  const pending = !awaitingReceipt && (plan?.state === "planned" || plan?.state === "confirmed");
   const minutesLeft = useMinutesLeft(plan && pending ? Date.parse(plan.expiresAt) : undefined);
   const expired = Boolean(plan && pending && minutesLeft === 0);
-  const running = busy === "execute" || plan?.state === "running";
-  const state = !plan ? stage : running ? "running" : expired ? "expired" : plan.state;
+  const running = !awaitingReceipt && (busy === "execute" || plan?.state === "running");
+  const state = !plan
+    ? stage
+    : awaitingReceipt
+      ? "unconfirmed"
+      : running
+        ? "running"
+        : expired
+          ? "expired"
+          : plan.state;
   const review = steps.indexOf("核对计划");
   const stepIndex =
     state === "disks"
       ? 0
       : state === "layout"
         ? 1
-        : state === "confirmed" || state === "running"
+        : state === "confirmed" || state === "running" || state === "unconfirmed"
           ? review + 1
           : state === "succeeded"
             ? steps.length
@@ -832,8 +877,12 @@ function VolumeWizard({
           <p>{summary}</p>
         </div>
         <span className={styles.wizHeadEnd}>
-          {plan && <Pill tone={planTone(state)}>{planStateLabel(state)}</Pill>}
-          {!running && (
+          {plan && (
+            <Pill tone={awaitingReceipt ? "warning" : planTone(state)}>
+              {awaitingReceipt ? "执行结果待确认" : planStateLabel(state)}
+            </Pill>
+          )}
+          {!running && !awaitingReceipt && (
             <button
               className={styles.setIconBtn}
               aria-label={pending && !expired ? "取消计划并关闭" : `关闭${title}`}
@@ -863,6 +912,13 @@ function VolumeWizard({
       </ol>
       <div className={styles.wizBody}>
         {flow.error && <Banner tone="error">{flow.error}</Banner>}
+        {awaitingReceipt && (
+          <Banner tone="error">
+            {flow.checkingReceipt
+              ? "网络连接中断，正在核对这项计划的执行状态。"
+              : "网络连接中断后，尚不能确认这项计划是否已执行。请点“刷新存储状态”继续核对。若一直无法确认，请先查看设备状态和操作记录，不要重复执行。"}
+          </Banner>
+        )}
         {!plan && stage === "disks" && (
           <>
             {mode === "add" && (
@@ -1026,6 +1082,11 @@ function VolumeWizard({
         )}
       </div>
       <div className={styles.wizFoot}>
+        {awaitingReceipt && (
+          <button className={styles.setBtn} onClick={onCollapseReceipt}>
+            收起向导，查看存储概况
+          </button>
+        )}
         {!plan && stage === "disks" && (
           <>
             <p className={styles.wizWarn}>
@@ -1097,7 +1158,7 @@ function VolumeWizard({
             完成
           </button>
         )}
-        {state === "expired" && (
+        {(state === "expired" || state === "cancelled") && (
           <button className={`${styles.setBtn} primary`} onClick={flow.dismiss}>
             重新开始
           </button>
@@ -1281,6 +1342,11 @@ function PlanReview({
           为保证硬盘身份没有变化，计划只在十分钟内有效。请重新开始。
         </Callout>
       )}
+      {state === "cancelled" && (
+        <Callout tone="warning" title="计划已取消">
+          可以重新开始。
+        </Callout>
+      )}
       {(state === "failed" || state === "needs_attention") && (
         <Callout tone="danger" title={state === "failed" ? "执行失败" : "需要人工处理"}>
           {planKinds[plan.kind]}
@@ -1434,6 +1500,7 @@ function planStateLabel(state: string): string {
     failed: "失败",
     needs_attention: "需要人工处理",
     expired: "已过期",
+    cancelled: "已取消",
   };
   return labels[state] ? `${labels[state]} · ${state}` : state;
 }
@@ -1441,7 +1508,7 @@ function planStateLabel(state: string): string {
 function planTone(state: string): Tone {
   if (state === "succeeded") return "success";
   if (state === "failed" || state === "needs_attention") return "danger";
-  if (state === "expired") return "warning";
+  if (state === "expired" || state === "cancelled") return "warning";
   return "accent";
 }
 

@@ -8,7 +8,7 @@ import type { Session, TaskManagerDeviceResponse, TaskManagerMetricStatus } from
 import { taskManagerDevice as device, taskManagerTasks as tasks } from "../../test/fixtures";
 import { type TaskManagerSamples, taskManagerHandlers } from "../../test/handlers/taskmanager";
 import { apiError, http, server } from "../../test/server";
-import { SettingsPanel, type SettingsSection, type StoragePlanFlow } from "../SettingsPanel";
+import { SettingsPanel, type SettingsSection } from "../SettingsPanel";
 
 vi.mock("../AvatarDialog", () => ({ AvatarDialog: () => null }));
 vi.mock("../TerminalSection", () => ({ TerminalSection: () => null }));
@@ -33,7 +33,7 @@ function Panel() {
       section={section}
       onSectionChange={setSection}
       host={{ loading: true, refreshing: false, disconnected: false, refresh: vi.fn() }}
-      storagePlan={{ phrase: "", error: "" } as StoragePlanFlow}
+      storagePlan={{}}
       onUserChange={vi.fn()}
       onLogout={vi.fn()}
     />
