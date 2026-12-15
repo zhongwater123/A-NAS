@@ -45,30 +45,8 @@ flat() {
   index=$repo/dists/$dist/main/binary-$arch/Packages
   [[ -f "$index" ]] || { echo "no distribution $dist in $repo" >&2; return 2; }
   [[ ! -e "$out" ]] || { echo "$out exists: name a new directory" >&2; return 2; }
-  # Read each Packages stanza independently. A missing field must not
-  # borrow a value from the previous package, even before KEEP is applied.
-  entries=$(LC_ALL=C awk '
-    function emit() {
-      if (!record) return
-      if (!("package" in field && "version" in field && "filename" in field)) bad = 1
-      print field["package"], field["version"], field["filename"], tolower(field["sha256"])
-      delete field
-      record = 0
-      count++
-    }
-    { sub(/\r$/, "") }
-    /^[ \t]*$/ { emit(); next }
-    { record = 1 }
-    /^[ \t]/ { if (key != "") bad = 1; next }
-    { key = "" }
-    match(tolower($0), /^(package|version|filename|sha256):/) {
-      key = tolower(substr($0, 1, RLENGTH - 1))
-      $0 = substr($0, RLENGTH + 1)
-      if (key in field || NF != 1) bad = 1
-      field[key] = $1
-    }
-    END { emit(); if (bad || !count) exit 2 }
-  ' "$index") || { echo "incomplete or ambiguous package index: $index" >&2; return 2; }
+  entries=$(LC_ALL=C awk -f "$repo_root/scripts/lib/packages-index.awk" "$index") || return 2
+  [[ -n "$entries" ]] || { echo "no packages in $index" >&2; return 2; }
   # With KEEP, the newest KEEP versions of each A-NAS package, by Debian's
   # order: each version replaces the oldest kept one it is newer than.
   declare -A top=()
@@ -93,13 +71,17 @@ flat() {
   mkdir -p "$out"
   out=$(cd "$out" && pwd)
   staged=$out/.next-deb
-  while read -r package version file expected; do
+  while read -r package version _ file expected; do
     if [[ -n "$keep" && "$package" =~ $product ]] && ! grep -qxF -- "$version" <<<"${top[$package]:-}"; then
       continue
     fi
     # Hash the file we actually staged, not a path the pool may replace
     # before the link or copy. Check the index digest when it supplies one.
-    ln -- "$repo/$file" "$staged" 2>/dev/null || cp -- "$repo/$file" "$staged"
+    ln -- "$repo/$file" "$staged" 2>/dev/null || cp -- "$repo/$file" "$staged" || {
+      rm -f -- "$staged"
+      echo "cannot take $file from $repo" >&2
+      return 2
+    }
     sha=$(sha256sum <"$staged" | cut -d ' ' -f 1)
     if [[ -n "$expected" && "$expected" != "$sha" ]]; then
       rm -f -- "$staged"

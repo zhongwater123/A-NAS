@@ -70,7 +70,7 @@ esac
     def test_missing_fields_never_carry_over_from_the_previous_package(self):
         complete = self.entry("a-nas", "1")
         last = self.entry("a-nas-host", "2")
-        for field in ("Package:", "Version:", "Filename:"):
+        for field in ("Package:", "Version:", "Architecture:", "Filename:"):
             with self.subTest(field=field):
                 truncated = "\n".join(line for line in last.splitlines() if not line.startswith(field))
                 result = self.flat(complete + "\n" + truncated)
@@ -92,6 +92,23 @@ esac
         self.assertIn("a-nas_1_all.deb", result.stderr)
         self.assertFalse(self.log.exists())
         self.assertFalse(list(self.out.glob("*.deb")))
+
+    def test_a_file_missing_from_the_pool_leaves_nothing_half_staged(self):
+        entry = self.entry("a-nas", "1")
+        (self.pool / "a-nas_1_all.deb").unlink()
+        result = self.flat(entry)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("cannot take pool/a-nas_1_all.deb", result.stderr)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_an_index_without_packages_is_not_published(self):
+        for index in ("", "\n"):
+            with self.subTest(index=index):
+                result = self.flat(index)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("no packages in", result.stderr)
+                self.assertFalse(self.out.exists())
 
     def test_copy_fallback_checks_the_staged_bytes(self):
         entry = self.entry("a-nas", "1")

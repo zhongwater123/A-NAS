@@ -194,8 +194,9 @@ case "${1:-}" in
       debs+=("${seen[$directory]}/$(basename "$deb")")
     done
     # shellcheck disable=SC2016 # the script expands its variables in the image
-    in_image "${secret[@]}" "$gnupg:/gnupg" "$base:/base" "${mounts[@]}" -- \
-      env APTLY_CONFIG="/base/$state/aptly.conf" PUBLISHED="/base/$name" bash -c '
+    in_image "${secret[@]}" "$gnupg:/gnupg" "$base:/base" "${mounts[@]}" \
+      "$repo_root/scripts/lib/packages-index.awk:/packages-index.awk:ro" -- \
+      env APTLY_CONFIG="/base/$state/aptly.conf" PUBLISHED="/base/$name" PACKAGES_INDEX=/packages-index.awk bash -c '
       set -euo pipefail
       dist=$1 sign=$2 arch=$3 import_index=$4
       shift 4
@@ -209,38 +210,14 @@ case "${1:-}" in
       index=$PUBLISHED/dists/$dist/main/binary-$arch/Packages
       if [[ "$import_index" == present ]]; then
         have=$("${aptly[@]}" repo show -with-packages "$dist")
-        # Read the tracked package IDs into a set, then scan the published
-        # index once. Capture the result so an index read error stops publish.
+        # Both are captured, so that an index that cannot be read whole stops
+        # the publish before anything is added.
+        entries=$(awk -f "$PACKAGES_INDEX" "$index")
+        # The files of the packages that aptly does not have, in order.
         files=$(awk '\''
-          inventory { if (/^  /) present[substr($0, 3)] = 1; next }
-          function required(field, value) {
-            if (seen[field]++) duplicate = 1
-            return value
-          }
-          function finish(    field) {
-            if (stanza) {
-              if (duplicate) {
-                print "duplicate required package field in " FILENAME > "/dev/stderr"
-                invalid = 1
-              } else if (p == "" || v == "" || a == "" || f == "") {
-                print "incomplete package stanza in " FILENAME > "/dev/stderr"
-                invalid = 1
-              } else if (!((p "_" v "_" a) in present)) print f
-              for (field in seen) delete seen[field]
-            }
-            duplicate = stanza = 0
-            p = v = a = f = ""
-          }
-          # A nonblank stanza is not empty just because identity fields are absent.
-          /^[ \t]*$/ { finish(); next }
-          { stanza = 1 }
-          # If a separator is lost, do not let the later record overwrite the earlier one.
-          /^Package: / { p = required("Package", $2) }
-          /^Version: / { v = required("Version", $2) }
-          /^Architecture: / { a = required("Architecture", $2) }
-          /^Filename: / { f = required("Filename", $2) }
-          END { finish(); if (invalid) exit 2 }
-        '\'' inventory=1 - inventory=0 "$index" <<<"$have")
+          NR == FNR { if (/^  /) present[substr($0, 3)] = 1; next }
+          NF && !(($1 "_" $2 "_" $3) in present) { print $4 }
+        '\'' <(printf "%s\n" "$have") <(printf "%s\n" "$entries"))
         if [[ -n "$files" ]]; then
           mapfile -t missing <<<"$files"
           for i in "${!missing[@]}"; do missing[i]=$PUBLISHED/${missing[i]}; done
