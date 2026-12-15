@@ -1,3 +1,4 @@
+import { QueryClient, useQueries } from "@tanstack/react-query";
 import { CalendarClock, Camera, FileSearch, HardDriveUpload, LayoutDashboard, PanelLeft } from "lucide-react";
 import {
   createContext,
@@ -16,6 +17,7 @@ import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
 import { spaceLabel } from "../lib/spaces";
 import type { TransferLocation } from "../transfers/api";
+import { useWindowShown } from "../ui/useWindowShown";
 import { Dialog, Spinner, type Toast, useToasts } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
@@ -152,14 +154,16 @@ export function BackupCenter({
   const [spaceId, setSpaceId] = useState("");
   const [focus, setFocus] = useState<string>();
   const [data, setData] = useState<Record<string, SpaceData>>({});
-  const spaceReads = useRef(new Map<string, { started: number; applied: number }>());
-  const scheduleWrites = useRef(new Map<string, number>());
+  const spaceReads = useRef(new Map<string, { started: number; applied: number; saves: number }>());
+  const manual = useRef<AbortSignal | null>(null);
   const [creating, setCreating] = useState<Space>();
   const [restores, setRestores] = useState<RestoreJob[]>([]);
   const [restored, setRestored] = useState(0);
   const [width, setWidth] = useState(1000);
   const [drawer, setDrawer] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const shown = useWindowShown(root);
+  const [client] = useState(() => new QueryClient());
   const restoreKey = useRef(0);
   const { toast, element: toasts } = useToasts();
   const narrow = width < narrowWidth;
@@ -175,10 +179,10 @@ export function BackupCenter({
   // Viewing another member's space is for browsing files, not for managing
   // its snapshots, so the backup center shows only the user's own spaces.
   useEffect(() => {
-    let live = true;
-    listSpaces()
+    const controller = new AbortController();
+    listSpaces(controller.signal)
       .then((items) => {
-        if (!live) return;
+        if (controller.signal.aborted) return;
         const own = items
           .filter((space) => !space.viewing)
           .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "private" ? -1 : 1));
@@ -186,26 +190,24 @@ export function BackupCenter({
         setSpaceId((current) => current || own[0]?.id || "");
       })
       .catch((caught) => {
-        if (live) setFailure(messageOf(caught));
+        if (!controller.signal.aborted) setFailure(messageOf(caught));
       });
-    return () => {
-      live = false;
-    };
+    return () => controller.abort();
   }, [spaceAttempt]);
 
-  const loadSpace = useCallback(async (id: string) => {
-    const read = spaceReads.current.get(id) ?? { started: 0, applied: 0 };
+  const loadSpace = useCallback(async (id: string, signal: AbortSignal) => {
+    const read = spaceReads.current.get(id) ?? { started: 0, applied: 0, saves: 0 };
     spaceReads.current.set(id, read);
     const attempt = ++read.started;
-    const before = scheduleWrites.current.get(id);
-    const [snapshots, schedule] = await Promise.allSettled([listSnapshots(id), getSchedule(id)]);
+    const before = read.saves;
+    const [snapshots, schedule] = await Promise.allSettled([listSnapshots(id, signal), getSchedule(id, signal)]);
     // Allow progress while newer reads wait, but never replace a newer
     // applied result or update after the polling lifecycle ends.
-    if (spaceReads.current.get(id) !== read || attempt < read.applied) return;
+    if (signal.aborted || attempt < read.applied) return;
     read.applied = attempt;
     // A confirmed schedule save makes an earlier read's value or error
     // stale for this space, but the separate snapshot list still applies.
-    const scheduleIsCurrent = scheduleWrites.current.get(id) === before;
+    const scheduleIsCurrent = read.saves === before;
     setData((current) => ({
       ...current,
       [id]: {
@@ -223,23 +225,48 @@ export function BackupCenter({
 
   const refresh = useCallback(
     async (id?: string) => {
+      const signal = manual.current;
+      if (!signal) return;
       const targets = id ? [id] : (spaces ?? []).map((space) => space.id);
-      await Promise.all(targets.map(loadSpace));
+      await Promise.all(targets.map((target) => loadSpace(target, signal)));
     },
     [loadSpace, spaces],
   );
 
-  // Scheduled snapshots appear without the window being reopened.
   useEffect(() => {
-    if (!spaces) return;
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), refreshEvery);
-    const reads = spaceReads.current;
+    client.mount();
+    return () => client.unmount();
+  }, [client]);
+
+  // A manual refresh may overlap polling and must not cancel a useful
+  // earlier response. Both kinds of reads stop when the window is hidden.
+  useEffect(() => {
+    if (!shown) return;
+    const controller = new AbortController();
+    manual.current = controller.signal;
     return () => {
-      window.clearInterval(timer);
-      reads.clear();
+      manual.current = null;
+      controller.abort();
     };
-  }, [refresh, spaces]);
+  }, [shown]);
+
+  useQueries(
+    {
+      queries: shown
+        ? (spaces ?? []).map(({ id }) => ({
+            queryKey: ["backup", userId, id],
+            queryFn: async ({ signal }: { signal: AbortSignal }) => {
+              await loadSpace(id, signal);
+              return null;
+            },
+            refetchInterval: refreshEvery,
+            retry: false,
+            gcTime: 0,
+          }))
+        : [],
+    },
+    client,
+  );
 
   const navigate = useCallback((next: Page, options?: { spaceId?: string; focus?: string }) => {
     if (options?.spaceId) setSpaceId(options.spaceId);
@@ -255,7 +282,8 @@ export function BackupCenter({
     [data, isAdmin, userId],
   );
   const setSchedule = useCallback((schedule: SnapshotSchedule) => {
-    scheduleWrites.current.set(schedule.spaceId, (scheduleWrites.current.get(schedule.spaceId) ?? 0) + 1);
+    const read = spaceReads.current.get(schedule.spaceId);
+    if (read) read.saves++;
     setData((current) => ({
       ...current,
       [schedule.spaceId]: { ...current[schedule.spaceId], schedule, scheduleError: undefined },
@@ -427,7 +455,7 @@ export function BackupCenter({
             onClose={() => setCreating(undefined)}
             onCreated={(snapshot) => {
               setCreating(undefined);
-              void loadSpace(snapshot.spaceId);
+              void refresh(snapshot.spaceId);
               toast(`已创建快照“${snapshot.name}”`, "success", {
                 label: "查看",
                 run: () => navigate("snapshots", { spaceId: snapshot.spaceId, focus: snapshot.id }),

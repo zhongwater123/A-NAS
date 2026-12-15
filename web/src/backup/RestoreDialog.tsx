@@ -65,6 +65,7 @@ export function RestoreDialog({
   const [name, setName] = useState(initialName);
   // The names in the target folder, so a clash shows before restoring.
   const [taken, setTaken] = useState<Set<string>>();
+  const [listingError, setListingError] = useState("");
   // The name the dialog put in place of a taken one, while it is unchanged.
   const [suggested, setSuggested] = useState("");
   const [busy, setBusy] = useState(false);
@@ -77,13 +78,13 @@ export function RestoreDialog({
   // Start where the entry used to be: the deepest folder of its original
   // path that still exists in the space.
   useEffect(() => {
-    let live = true;
+    const controller = new AbortController();
     void (async () => {
       const trail: Crumb[] = [];
       let lost = "";
       try {
         for (const folder of request.folders) {
-          const items = await listEntries(space.id, trail.at(-1)?.id ?? "");
+          const items = await listEntries(space.id, trail.at(-1)?.id ?? "", controller.signal);
           const match = items.find((item) => item.kind === "directory" && item.name === folder);
           if (!match) {
             lost = folder;
@@ -93,16 +94,16 @@ export function RestoreDialog({
         }
       } catch (caught) {
         // A failed read does not mean the next folder is absent.
-        if (live) setLookupFailure({ trail, message: messageOf(caught) });
+        if (!controller.signal.aborted) setLookupFailure({ trail, message: messageOf(caught) });
         return;
       }
-      if (!live) return;
+      if (controller.signal.aborted) return;
       setTarget(trail);
       setMissing(lost);
       setOriginal(!lost);
     })();
     return () => {
-      live = false;
+      controller.abort();
     };
   }, [request.folders, space.id, lookupAttempt]);
 
@@ -117,7 +118,8 @@ export function RestoreDialog({
     listedFor.kind !== entry.kind
   ) {
     setListedFor({ target, spaceId: space.id, initialName, kind: entry.kind });
-    if (target) setTaken(undefined);
+    setTaken(undefined);
+    setListingError("");
   }
   // The name is read as it is when the listing returns.
   const suggestFor = useEffectEvent((names: Set<string>) => {
@@ -132,19 +134,19 @@ export function RestoreDialog({
   });
   useEffect(() => {
     if (!target) return;
-    let live = true;
-    listEntries(space.id, target.at(-1)?.id ?? "")
+    const controller = new AbortController();
+    listEntries(space.id, target.at(-1)?.id ?? "", controller.signal)
       .then((items) => {
-        if (!live) return;
+        if (controller.signal.aborted) return;
         const names = new Set(items.map((item) => nameKey(item.name)));
         setTaken(names);
         suggestFor(names);
       })
-      .catch(() => {
-        if (live) setTaken(new Set());
+      .catch((caught) => {
+        if (!controller.signal.aborted) setListingError(messageOf(caught));
       });
     return () => {
-      live = false;
+      controller.abort();
     };
   }, [target, space.id, initialName, entry.kind]);
 
@@ -154,7 +156,7 @@ export function RestoreDialog({
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!target || busy) return;
+    if (!target || !taken || busy || clash) return;
     const finalName = name.trim();
     if (!finalName) return;
     setBusy(true);
@@ -221,7 +223,7 @@ export function RestoreDialog({
             type="submit"
             form="bk-restore-form"
             className={workspaceStyles.bkPrimary}
-            disabled={!target || busy || !name.trim() || clash}
+            disabled={!target || !taken || busy || !name.trim() || clash}
           >
             {busy ? (
               <>
@@ -291,6 +293,14 @@ export function RestoreDialog({
               {picking ? "收起" : lookupFailure ? "选择位置" : "更改"}
             </button>
           </div>
+          {target && listingError && (
+            <div className={workspaceStyles.bkInlineError} role="alert">
+              <span>无法读取恢复位置。{listingError}</span>
+              <button type="button" className={styles.bkLink} onClick={() => setTarget([...target])}>
+                重试读取
+              </button>
+            </div>
+          )}
           {lookupFailure && (
             <div className={workspaceStyles.bkInlineError} role="alert">
               <span>无法查找原位置：{lookupFailure.message}</span>
@@ -400,16 +410,16 @@ function FolderPicker({ space, start, onPick }: { space: Space; start: Crumb[]; 
     setError("");
   }
   useEffect(() => {
-    let live = true;
-    listEntries(space.id, parentId)
+    const controller = new AbortController();
+    listEntries(space.id, parentId, controller.signal)
       .then((items) => {
-        if (live) setFolders(items.filter((item) => item.kind === "directory"));
+        if (!controller.signal.aborted) setFolders(items.filter((item) => item.kind === "directory"));
       })
       .catch((caught) => {
-        if (live) setError(messageOf(caught));
+        if (!controller.signal.aborted) setError(messageOf(caught));
       });
     return () => {
-      live = false;
+      controller.abort();
     };
   }, [space.id, parentId]);
 

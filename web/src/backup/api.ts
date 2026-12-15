@@ -28,8 +28,8 @@ export const maxKeep = 100;
 const space = (spaceId: string) => ({ params: { path: { spaceId } } });
 const snapshot = (snapshotId: string) => ({ params: { path: { snapshotId } } });
 
-export const listSnapshots = async (spaceId: string) =>
-  (await call(client.GET("/api/v1/spaces/{spaceId}/snapshots", space(spaceId)))).items;
+export const listSnapshots = async (spaceId: string, signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), signal }))).items;
 export const createSnapshot = (spaceId: string, name: string) =>
   call(client.POST("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), body: { name } }));
 export const deleteSnapshot = (snapshotId: string) =>
@@ -64,8 +64,8 @@ export const listRemovedEntries = (spaceId: string, signal?: AbortSignal) =>
 // listVersions reads the versions snapshots hold of a file in the space.
 export const listVersions = (fileId: string) =>
   call(client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } } }));
-export const getSchedule = (spaceId: string) =>
-  call(client.GET("/api/v1/spaces/{spaceId}/snapshot-schedule", space(spaceId)));
+export const getSchedule = (spaceId: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/spaces/{spaceId}/snapshot-schedule", { ...space(spaceId), signal }));
 export const saveSchedule = (spaceId: string, settings: ScheduleSettings) =>
   call(client.PUT("/api/v1/spaces/{spaceId}/snapshot-schedule", { ...space(spaceId), body: settings }));
 export const searchSnapshots = (spaceId: string, query: string, signal?: AbortSignal) =>

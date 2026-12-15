@@ -26,7 +26,7 @@ func TestBackupCenterRestoresAnExternallyMovedFileToItsOriginalPath(t *testing.T
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, apiCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(accountStore, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	fileStore, err := files.OpenSQLite(filepath.Join(t.TempDir(), "files.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -162,8 +162,8 @@ func TestBackupCenterRestoresAnExternallyMovedFileToItsOriginalPath(t *testing.T
 		}
 		return id
 	}
-	if originalID, movedID := readLive(originalFolder, snapshotBytes, snapshotTime), readLive(movedFolder, movedBytes, movedTime); originalID != restored.ID || originalID == movedID {
-		t.Fatalf("live original, receipt, and moved IDs = %q, %q, %q", originalID, restored.ID, movedID)
+	if originalID, movedID := readLive(originalFolder, snapshotBytes, snapshotTime), readLive(movedFolder, movedBytes, movedTime); originalID != restored.ID || originalID == movedID || movedID != uploaded.ID {
+		t.Fatalf("live original, receipt, moved and uploaded IDs = %q, %q, %q, %q", originalID, restored.ID, movedID, uploaded.ID)
 	}
 	if after := readRemoved(); len(after) != 0 {
 		t.Fatalf("after restore: removed entries = %+v", after)

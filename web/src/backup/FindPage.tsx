@@ -85,7 +85,7 @@ export function FindPage() {
     () => (scope === allSpaces ? spaces : spaces.filter((space) => space.id === scope)),
     [scope, spaces],
   );
-  const noSnapshots = targets.every((space) => data[space.id]?.snapshots?.length === 0);
+  const noSnapshots = targets.every(({ id }) => !data[id]?.error && data[id]?.snapshots?.length === 0);
   const where = targets.length === 1 ? spaceLabel(targets[0]) : "所有空间";
 
   const [searchedBefore, setSearchedBefore] = useState({ query, targets, restored, attempt });

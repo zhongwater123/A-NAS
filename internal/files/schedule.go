@@ -95,8 +95,9 @@ type SnapshotSchedule struct {
 	// NextRunAt is when the next attempt is expected; zero when disabled.
 	NextRunAt time.Time `json:"nextRunAt,omitzero"`
 	// CanManage tells the caller whether they may change the schedule.
-	CanManage   bool `json:"canManage"`
-	minuteOfDay int
+	CanManage       bool `json:"canManage"`
+	minuteOfDay     int
+	cadenceRevision int64
 }
 
 // ScheduleRun is the outcome of a schedule's latest attempt.
@@ -173,6 +174,8 @@ func (s *Service) UpdateSnapshotSchedule(ctx context.Context, actor accounts.Use
 		return SnapshotSchedule{}, err
 	}
 	defer unlock()
+	// Invalidate queued work even if the schedule is disabled and restored
+	// during one pass. Retention edits and unused clock fields leave it valid.
 	tiers := settings.Tiers
 	if _, err := s.store.db.ExecContext(ctx, `
 INSERT INTO snapshot_schedules(space_id, enabled, frequency, minute_of_day, weekday, keep, retention,
@@ -182,7 +185,11 @@ ON CONFLICT(space_id) DO UPDATE SET enabled = excluded.enabled, frequency = excl
     minute_of_day = excluded.minute_of_day, weekday = excluded.weekday, keep = excluded.keep,
     retention = excluded.retention, keep_hourly = excluded.keep_hourly, keep_daily = excluded.keep_daily,
     keep_weekly = excluded.keep_weekly, keep_monthly = excluded.keep_monthly,
-    updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    updated_by = excluded.updated_by, updated_at = excluded.updated_at,
+    cadence_revision = cadence_revision + (enabled <> excluded.enabled OR frequency <> excluded.frequency
+        OR minute_of_day % 60 <> excluded.minute_of_day % 60
+        OR (frequency <> 'hourly' AND minute_of_day <> excluded.minute_of_day)
+        OR (frequency = 'weekly' AND weekday <> excluded.weekday))`,
 		spaceID, settings.Enabled, settings.Frequency, minuteOfDay, settings.Weekday, settings.Keep, settings.Retention,
 		tiers.Hourly, tiers.Daily, tiers.Weekly, tiers.Monthly, actor.ID, formatTime(s.now())); err != nil {
 		return SnapshotSchedule{}, err
@@ -265,7 +272,7 @@ func (s *Service) visibleSpace(ctx context.Context, actor accounts.User, spaceID
 func (s *Service) loadSchedules(ctx context.Context, where string, args ...any) ([]SnapshotSchedule, error) {
 	rows, err := s.store.db.QueryContext(ctx, `
 SELECT space_id, enabled, frequency, minute_of_day, weekday, keep, retention, keep_hourly, keep_daily, keep_weekly, keep_monthly,
-    updated_at, last_run_at, last_status, last_error, last_snapshot_id
+    updated_at, last_run_at, last_status, last_error, last_snapshot_id, cadence_revision
 FROM snapshot_schedules `+where+` ORDER BY space_id`, args...)
 	if err != nil {
 		return nil, err
@@ -278,7 +285,7 @@ FROM snapshot_schedules `+where+` ORDER BY space_id`, args...)
 		tiers := &schedule.Tiers
 		if err := rows.Scan(&schedule.SpaceID, &schedule.Enabled, &schedule.Frequency, &schedule.minuteOfDay, &schedule.Weekday,
 			&schedule.Keep, &schedule.Retention, &tiers.Hourly, &tiers.Daily, &tiers.Weekly, &tiers.Monthly,
-			&updatedAt, &lastRunAt, &lastStatus, &lastError, &lastSnapshotID); err != nil {
+			&updatedAt, &lastRunAt, &lastStatus, &lastError, &lastSnapshotID, &schedule.cadenceRevision); err != nil {
 			return nil, err
 		}
 		schedule.Time = fmt.Sprintf("%02d:%02d", schedule.minuteOfDay/60, schedule.minuteOfDay%60)
@@ -475,19 +482,7 @@ type scheduledSnapshotAdmission struct {
 	admitted bool
 }
 
-// Keep the same cadence comparison for admission and for a failure before
-// admission. Retention and the unused parts of a schedule do not affect it.
-const currentSnapshotCadence = `space_id = ? AND enabled = 1 AND frequency = ?
-       AND CASE WHEN frequency = 'hourly' THEN minute_of_day % 60 ELSE minute_of_day END = ?
-       AND (frequency <> 'weekly' OR weekday = ?)`
-
-func (s SnapshotSchedule) cadenceArguments(spaceID string) []any {
-	minute := s.minuteOfDay
-	if s.Frequency == FrequencyHourly {
-		minute %= 60
-	}
-	return []any{spaceID, s.Frequency, minute, s.Weekday}
-}
+const currentSnapshotCadence = `space_id = ? AND enabled = 1 AND cadence_revision = ?`
 
 func (s *Service) runSchedule(ctx context.Context, spaces SpaceLookup, schedule SnapshotSchedule, now time.Time, logger *slog.Logger) error {
 	admission := scheduledSnapshotAdmission{schedule: schedule}
@@ -537,7 +532,7 @@ func (s *Service) recordScheduleRun(ctx context.Context, spaceID string, run Sch
 		_, err := s.store.db.ExecContext(ctx, query+"space_id = ?", append(args, spaceID)...)
 		return err == nil, err
 	}
-	result, err := s.store.db.ExecContext(ctx, query+currentSnapshotCadence, append(args, requireCadence.cadenceArguments(spaceID)...)...)
+	result, err := s.store.db.ExecContext(ctx, query+currentSnapshotCadence, append(args, spaceID, requireCadence.cadenceRevision)...)
 	if err != nil {
 		return false, err
 	}

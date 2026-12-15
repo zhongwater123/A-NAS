@@ -160,7 +160,7 @@ func (s *Service) createSnapshot(ctx context.Context, spaceID, actorID, name str
 		// either finds this held note or leaves no schedule to admit.
 		note = `INSERT INTO pending_snapshots(id, space_id, created_at)
 SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM snapshot_schedules WHERE ` + currentSnapshotCadence + `)`
-		args = append(args, admission.schedule.cadenceArguments(spaceID)...)
+		args = append(args, spaceID, admission.schedule.cadenceRevision)
 	}
 	result, err := s.store.db.ExecContext(ctx, note, args...)
 	var noted int64

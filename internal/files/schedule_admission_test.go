@@ -60,6 +60,7 @@ func TestQueuedScheduledSnapshotUsesTheCurrentCadenceAtAdmission(t *testing.T) {
 		edit      func(*files.SnapshotScheduleSettings)
 		wantB     int
 		movesA    bool
+		reenable  bool
 		before    time.Time
 		nextPass  time.Time
 		dueOnExit bool
@@ -74,6 +75,10 @@ func TestQueuedScheduledSnapshotUsesTheCurrentCadenceAtAdmission(t *testing.T) {
 			nextPass: at(0, 3, 7), dueOnExit: true,
 		},
 		{name: "disable before admission", edit: func(p *files.SnapshotScheduleSettings) { p.Enabled = false }},
+		{
+			name: "disable then restore the old time before admission", reenable: true,
+			edit: func(*files.SnapshotScheduleSettings) {}, before: at(1, 2, 59), nextPass: at(1, 3, 0),
+		},
 		{name: "retention only", edit: func(p *files.SnapshotScheduleSettings) { p.Keep = 9 }, wantB: 1},
 		{name: "unused daily weekday", edit: func(p *files.SnapshotScheduleSettings) { p.Weekday = 5 }, wantB: 1},
 		{
@@ -138,6 +143,11 @@ func TestQueuedScheduledSnapshotUsesTheCurrentCadenceAtAdmission(t *testing.T) {
 				t.Fatalf("fake A capture did not reach the durable admission: recorded=%d pending=%d", recorded, pending)
 			}
 			f.clock.Set(at(0, 3, 2))
+			if tc.reenable {
+				off := settings
+				off.Enabled = false
+				f.setSchedule(f.admin, b, off)
+			}
 			newB := settings
 			tc.edit(&newB)
 			saved, err := f.files.UpdateSnapshotSchedule(ctx, f.admin, b.ID, newB)

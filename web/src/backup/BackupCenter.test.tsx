@@ -125,6 +125,31 @@ function serveSchedules(schedules: SnapshotSchedule[]) {
 }
 
 describe("BackupCenter", () => {
+  it("cancels polling when minimized and reloads on return", async () => {
+    serve();
+    const signals: AbortSignal[] = [];
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshots", async ({ request, response }) => {
+        signals.push(request.signal);
+        if (signals.length === 1)
+          await new Promise<void>((resolve) => {
+            request.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        return response(200).json({ items: [] });
+      }),
+    );
+    const frame = (hidden: boolean) => (
+      <div data-window-id="backup" hidden={hidden}>
+        <BackupCenter userId={owner} isAdmin />
+      </div>
+    );
+    const { rerender } = render(frame(false));
+    await waitFor(() => expect(signals.length).toBe(2));
+    rerender(frame(true));
+    await waitFor(() => expect(signals[0].aborted).toBe(true));
+    rerender(frame(false));
+    await waitFor(() => expect(signals.length).toBe(4));
+  });
   it("retries the initial space list in the same window and keeps the selected page and access rules", async () => {
     const reads = vi.fn();
     const loadedSchedules = vi.fn();
@@ -1079,6 +1104,86 @@ describe("BackupCenter", () => {
     await user.click(screen.getByRole("radio", { name: "个人空间" }));
     await waitFor(() => expect(screen.queryByText("菜谱.docx")).toBeNull());
     expect(await screen.findByText("照片.jpg")).toBeTruthy();
+  });
+
+  it("does not restore until the destination listing confirms the name", async () => {
+    serve();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    let writes = 0;
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", async ({ query, response }) => {
+        if (query.get("parentId") !== liveDocs.id) return;
+        if (++reads === 1) {
+          await pending;
+          return response(423).json(apiError("volume_unavailable"));
+        }
+        return response(200).json({
+          items: [{ ...liveDocs, id: "file:clash", parentId: liveDocs.id, name: "计划.DOCX", kind: "file" }],
+        });
+      }),
+      http.post("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", ({ response }) => {
+        writes++;
+        return response(409).json(apiError("name_conflict"));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    await user.click(
+      within(await screen.findByRole("navigation", { name: "备份中心导航" })).getByRole("button", { name: "快照" }),
+    );
+    const browser = await screen.findByRole("region", { name: `快照 ${nightly.name}` });
+    await user.click(await within(browser).findByRole("button", { name: "文档" }));
+    await user.click(await within(browser).findByRole("button", { name: "恢复 计划.docx" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "恢复文件" }));
+    const submit = dialog.getByRole("button", { name: "恢复" });
+    try {
+      await waitFor(() => expect(reads).toBe(1));
+      expect(submit).toBeDisabled();
+    } finally {
+      release();
+    }
+    expect(await dialog.findByRole("alert")).toHaveTextContent("无法读取恢复位置");
+    expect(submit).toBeDisabled();
+    await user.click(dialog.getByRole("textbox", { name: "恢复后的名称" }));
+    await user.keyboard("{Enter}");
+    expect(writes).toBe(0);
+    await user.click(dialog.getByRole("button", { name: "重试读取" }));
+    expect(await dialog.findByText(/原位置已有/)).toBeVisible();
+    expect(submit).toBeEnabled();
+    expect(reads).toBe(2);
+    expect(writes).toBe(0);
+  });
+
+  it("does not skip comparison after an empty snapshot list fails to refresh", async () => {
+    serve({ snapshots: [] });
+    let fail = false;
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshots", ({ params, response }) => {
+        if (fail && params.spaceId === personal.id)
+          return response.untyped(Response.json(apiError("volume_unavailable"), { status: 423 }));
+      }),
+      http.get("/api/v1/spaces/{spaceId}/removed-entries", ({ params, response }) =>
+        params.spaceId === personal.id
+          ? response(423).json(apiError("volume_unavailable"))
+          : response(200).json({ items: [], truncated: false }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    const nav = within(await screen.findByRole("navigation", { name: "备份中心导航" }));
+    await user.click(nav.getByRole("button", { name: "找回文件" }));
+    expect(await screen.findByText("所有空间还没有快照")).toBeVisible();
+    fail = true;
+    await user.click(nav.getByRole("button", { name: "快照" }));
+    await user.click(screen.getByRole("button", { name: "刷新快照" }));
+    expect(await screen.findByText(/恢复后才能浏览快照/)).toBeVisible();
+    await user.click(nav.getByRole("button", { name: "找回文件" }));
+    expect(await screen.findByRole("button", { name: "重试比对" })).toBeVisible();
+    expect(screen.queryByText("所有空间还没有快照")).toBeNull();
   });
 
   it("suggests a new name before restoring when the original folder already has one", async () => {
