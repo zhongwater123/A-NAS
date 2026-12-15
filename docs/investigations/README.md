@@ -4,6 +4,7 @@
 
 ## 索引
 
+- [2026-12-07：墨水屏走实验 NAS 的手机直连热点时，约两成醒来问不到 NAS](2026-12-07-eink-screen-misses-the-nas-over-the-hotspot.md)
 - [2026-12-06：向量索引的就绪脚本把启动中的 Qdrant 当成已退出](2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md)
 - [2026-12-04：相册上传后的照片没有位置或拍摄时间](2026-12-04-photo-upload-loses-location-and-time.md)
 - [2026-12-02：伙伴的透明视频盖住毛玻璃时出现亮带](2026-12-02-companion-light-band-over-blur.md)
