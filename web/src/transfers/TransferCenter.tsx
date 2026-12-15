@@ -31,6 +31,7 @@ import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "rea
 
 import { formatBytes, formatRate } from "../lib/bytes";
 import { isAudioFile, isPreviewableImage, isVideoFile } from "../lib/fileTypes";
+import { useWindowShown } from "../ui/useWindowShown";
 import type { Transfer, TransferLocation } from "./api";
 import {
   dayLabel,
@@ -77,7 +78,9 @@ export function TransferCenter({
   onOpenLocation: (location: TransferLocation) => void;
 }) {
   const snapshot = useTransfers();
-  useEffect(() => transferStore.watch(), []);
+  const root = useRef<HTMLDivElement>(null);
+  const shown = useWindowShown(root);
+  useEffect(() => (shown ? transferStore.watch() : undefined), [shown]);
   const [view, setView] = useState<View>("current");
   const [filter, setFilter] = useState<HistoryFilter>("all");
   const [notice, setNotice] = useState("");
@@ -120,7 +123,7 @@ export function TransferCenter({
   };
 
   return (
-    <div className={`${styles.tcShell} ${notices.tcShell}`}>
+    <div ref={root} className={`${styles.tcShell} ${notices.tcShell}`}>
       <aside className={styles.tcSide} aria-label="传输分类">
         <Overview totals={totals} active={current.length} />
         <nav className={styles.tcNav}>

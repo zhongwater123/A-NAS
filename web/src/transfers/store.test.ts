@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const tus = vi.hoisted(() => {
@@ -95,6 +96,54 @@ afterEach(() => {
 const phases = () => store.getSnapshot().uploads.map((upload) => upload.phase);
 
 describe("the upload queue", () => {
+  it("refreshes after clearing history even if the first list is still pending", async () => {
+    store.reset();
+    let answer!: (items: Transfer[]) => void;
+    const first = new Promise<Transfer[]>((resolve) => {
+      answer = resolve;
+    });
+    const list = vi.spyOn(transferAPI, "listTransfers").mockReturnValueOnce(first).mockResolvedValue([]);
+    try {
+      store.attach("user:alice");
+      const clearing = store.clearFinished();
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2), { timeout: 600 });
+      expect(list.mock.calls[0][0]?.aborted).toBe(true);
+      answer([transfer({ id: "removed" })]);
+      await clearing;
+      expect(store.getSnapshot().server).toEqual([]);
+    } finally {
+      answer([]);
+      list.mockRestore();
+    }
+  });
+
+  it("polls again after failure, preserving the last list, and stops on sign-out", async () => {
+    await store.refresh();
+    const current = transfer({ id: "recent" });
+    const list = vi
+      .spyOn(transferAPI, "listTransfers")
+      .mockResolvedValueOnce([current])
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue([]);
+    focusManager.setFocused(false);
+    const unwatch = store.watch();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.getSnapshot().server).toEqual([current]);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot().server).toEqual([current]);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(store.getSnapshot().server).toEqual([]);
+      store.reset();
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(list).toHaveBeenCalledTimes(3);
+    } finally {
+      focusManager.setFocused(undefined);
+      unwatch();
+      list.mockRestore();
+    }
+  });
   it.each(["same", "different"])("ignores a delayed list after a newer poll for the %s account", async (account) => {
     await store.refresh();
     const old = transfer({ id: "old" });

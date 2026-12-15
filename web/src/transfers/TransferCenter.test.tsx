@@ -74,6 +74,24 @@ const open = () => {
 };
 
 describe("传输中心", () => {
+  it("releases fast polling while minimized and resumes when restored", async () => {
+    const stop = vi.fn();
+    const watch = vi.spyOn(transferStore, "watch").mockReturnValue(stop);
+    const window = (hidden: boolean) => (
+      <div data-window-id="transfers" hidden={hidden}>
+        <TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />
+      </div>
+    );
+    const panel = render(window(false));
+    expect(watch).toHaveBeenCalledOnce();
+    panel.rerender(window(true));
+    await waitFor(() => expect(stop).toHaveBeenCalledOnce());
+    panel.rerender(window(false));
+    await waitFor(() => expect(watch).toHaveBeenCalledTimes(2));
+    panel.unmount();
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps an unchanged history quiet across polls and still displays a changed record", async () => {
     listed = Array.from({ length: 80 }, (_, index) => transfer({ id: `download-${index}`, name: `片段-${index}.mp4` }));
     transferStore.attach("user:alice");

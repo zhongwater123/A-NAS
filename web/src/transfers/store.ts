@@ -1,4 +1,4 @@
-import { replaceEqualDeep } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import { type DetailedError, Upload } from "tus-js-client";
 
@@ -284,6 +284,11 @@ export function classifyUploadError(error: Error, upload?: LocalUpload): Classif
 const retryable = (failure: ClassifiedFailure) =>
   failure.kind === "server" || failure.kind === "busy" || (failure.kind === "network" && navigator.onLine !== false);
 
+type TransferList = {
+  server: Transfer[];
+  cancellations: { key: string; id: string }[];
+};
+
 // TransferStore runs this browser's uploads and follows every transfer of the
 // signed-in account. It lives outside React, so uploads survive closing the
 // transfer center or the file manager, and even an expired session: they
@@ -324,9 +329,8 @@ export class TransferStore {
   // redos hold what a retry does instead of sending again, for a file its
   // destination took whose follow-up failed (refuse).
   private redos = new Map<string, () => void>();
-  private pollTimer?: ReturnType<typeof setTimeout>;
+  private list?: QueryObserver<TransferList>;
   private lastListDay?: string;
-  private listRequest?: AbortController;
   private emitTimer?: ReturnType<typeof setTimeout>;
   private holdTimers = new Map<Hold, ReturnType<typeof setInterval>>();
   private listening = false;
@@ -356,7 +360,8 @@ export class TransferStore {
     this.listen();
     this.meters.upload.add(Date.now(), this.moved.upload);
     this.release("session");
-    void this.refresh();
+    if (this.list) void this.refresh();
+    else this.followTransfers(userID);
   }
 
   // reset stops everything, as when signing out.
@@ -375,10 +380,7 @@ export class TransferStore {
     this.rateTimer = undefined;
     for (const timer of this.holdTimers.values()) clearInterval(timer);
     this.holdTimers.clear();
-    clearTimeout(this.pollTimer);
-    this.pollTimer = undefined;
-    this.listRequest?.abort();
-    this.listRequest = undefined;
+    this.stopList();
     this.lastListDay = undefined;
     this.userID = undefined;
     this.set({ uploads: [], batches: [], external: [], server: [], holds: [], rates: noRates, loaded: false });
@@ -387,9 +389,11 @@ export class TransferStore {
   // watch polls quickly while someone looks at the transfers.
   watch() {
     this.watchers += 1;
-    void this.refresh();
+    void this.list?.refetch({ cancelRefetch: false });
     return () => {
       this.watchers = Math.max(0, this.watchers - 1);
+      if (this.list && !this.watchers)
+        this.list.setOptions({ ...this.list.options, refetchInterval: this.listInterval });
     };
   }
 
@@ -875,54 +879,86 @@ export class TransferStore {
   }
 
   async refresh() {
-    if (!this.userID || this.snapshot.holds.includes("session")) return;
-    this.listRequest?.abort();
-    const request = new AbortController();
-    this.listRequest = request;
-    // A poll already in flight when Cancel was clicked is not its answer.
-    const cancellations = this.snapshot.uploads.filter(
-      (upload) => upload.transferId && !upload.target.destination && ["canceling", "canceled"].includes(upload.phase),
-    );
-    try {
-      const server = await listTransfers(request.signal);
-      if (request.signal.aborted) return;
+    await this.list?.refetch();
+  }
+
+  // The observer belongs to a sign-in, not to the window. Destroying it
+  // detaches the listener and aborts the read before another account starts.
+  private followTransfers(userID: string) {
+    this.list = new QueryObserver<TransferList>(new QueryClient(), {
+      queryKey: ["transfers", userID],
+      // Refetch after DELETE must supersede even the first GET. Without
+      // initial data Query would join that older request. Only the first
+      // settled read marks the store loaded.
+      initialData: { server: [], cancellations: [] },
+      queryFn: async ({ signal }) => {
+        // A read already in flight when Cancel was clicked is not its answer.
+        const cancellations = this.snapshot.uploads.flatMap((upload) =>
+          upload.transferId &&
+          !upload.target.destination &&
+          (upload.phase === "canceling" || upload.phase === "canceled")
+            ? [{ key: upload.key, id: upload.transferId }]
+            : [],
+        );
+        return { server: await listTransfers(signal), cancellations };
+      },
+      retry: false,
+      gcTime: 0,
+      networkMode: "always",
+      // The desktop still needs upload receipts when the tab is hidden.
+      refetchIntervalInBackground: true,
+      refetchInterval: this.listInterval,
+    });
+    this.list.subscribe(({ isFetching, isError, data }) => {
+      if (isFetching) return;
+      if (isError || !data) {
+        if (!this.snapshot.loaded) this.set({ loaded: true });
+        return;
+      }
+      const { server, cancellations } = data;
       this.countServer(server);
-      // The same history comes back as new JSON objects on each poll.
-      const next = replaceEqualDeep(this.snapshot.server, server);
-      // Even unchanged records move from "today" to "yesterday" at midnight.
+      // Query shares unchanged records. Regroup them at local midnight.
       const day = today();
-      const dayChanged = day !== this.lastListDay;
+      if (server !== this.snapshot.server || day !== this.lastListDay || !this.snapshot.loaded)
+        this.set({ server, loaded: true });
       this.lastListDay = day;
-      if (next !== this.snapshot.server || dayChanged || !this.snapshot.loaded)
-        this.set({ server: next, loaded: true });
       this.measure();
       if (cancellations.length) {
         const byId = new Map(server.map((transfer) => [transfer.id, transfer]));
-        for (const upload of cancellations) {
-          const transfer = upload.transferId ? byId.get(upload.transferId) : undefined;
-          if (transfer) this.confirmCancellation(upload.key, transfer);
+        for (const { key, id } of cancellations) {
+          const transfer = byId.get(id);
+          if (transfer) this.confirmCancellation(key, transfer);
         }
       }
-    } catch {
-      // A failed poll keeps what is shown; the next one tries again.
-      if (!request.signal.aborted && !this.snapshot.loaded) this.set({ loaded: true });
-    } finally {
-      if (this.listRequest === request) {
-        this.listRequest = undefined;
-        this.poll();
-      }
-    }
+    });
   }
 
-  private poll(delay?: number) {
-    clearTimeout(this.pollTimer);
-    if (!this.userID) return;
+  private stopList() {
+    this.list?.destroy();
+    this.list = undefined;
+  }
+
+  private listInterval = () => {
     const serverActive = this.snapshot.server.some(
       (transfer) => transfer.state === "pending" || transfer.state === "running",
     );
     const localActive = this.snapshot.uploads.some((upload) => upload.phase === "running");
-    const next = delay ?? (this.watchers > 0 || serverActive ? 1500 : localActive ? 4000 : 30000);
-    this.pollTimer = setTimeout(() => void this.refresh(), next);
+    return this.watchers > 0 || serverActive ? 1500 : localActive ? 4000 : 30000;
+  };
+
+  // Shorten only the next interval after a local change. The observer
+  // resumes its usual cadence as soon as the query advances.
+  private poll(delay: number) {
+    const list = this.list;
+    if (!list) return;
+    const { dataUpdateCount, errorUpdateCount } = list.getCurrentQuery().state;
+    list.setOptions({
+      ...list.options,
+      refetchInterval: ({ state }) =>
+        state.dataUpdateCount === dataUpdateCount && state.errorUpdateCount === errorUpdateCount
+          ? delay
+          : this.listInterval(),
+    });
   }
 
   private schedule() {
@@ -1207,7 +1243,8 @@ export class TransferStore {
         return { ...upload, phase: "waiting", hold, speed: 0 };
       }),
     });
-    if (hold === "session" || this.holdTimers.has(hold)) return;
+    if (hold === "session") return this.stopList();
+    if (this.holdTimers.has(hold)) return;
     const every = { offline: 5000, volume: 30000, space: 60000 }[hold];
     this.holdTimers.set(
       hold,
