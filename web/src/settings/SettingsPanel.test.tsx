@@ -1818,61 +1818,87 @@ describe("Settings confirmed member receipts", () => {
     expect(reads).toBe(3);
   });
 
-  it("does not overwrite an existing ID returned by a newer list with a late create receipt", async () => {
-    serve();
-    const initial = [owner.user, pending];
-    const members = membersHandlers(initial);
-    const readback = hold();
-    const receipt = hold();
-    const latestCarol = { ...carol, status: "disabled" as const, nickname: "已更新昵称" };
-    let reads = 0;
-    let created = false;
-    server.use(...members.handlers);
-    server.use(
-      http.untyped.get("/api/v1/users", async () => {
-        if (++reads === 1) return HttpResponse.json({ items: initial });
-        if (reads === 2) {
-          await readback.untilReleased;
-          return HttpResponse.json({ items: [owner.user, disabled, latestCarol] });
+  it.each(["same identity", "different username", "different ID"] as const)(
+    "keeps the latest account row when a create receipt arrives (%s)",
+    async (identity) => {
+      serve();
+      const initial = [owner.user, pending];
+      const members = membersHandlers(initial);
+      const readback = hold();
+      const receipt = hold();
+      const latestAccount = {
+        ...carol,
+        id: identity === "different ID" ? "user:other-carol" : carol.id,
+        username: identity === "different username" ? "dana" : carol.username,
+        status: "disabled" as const,
+        nickname: "已更新昵称",
+      };
+      let reads = 0;
+      let creates = 0;
+      server.use(...members.handlers);
+      server.use(
+        http.untyped.get("/api/v1/users", async () => {
+          if (++reads === 1) return HttpResponse.json({ items: initial });
+          if (reads === 2) {
+            await readback.untilReleased;
+            return HttpResponse.json({ items: [owner.user, disabled, latestAccount] });
+          }
+          if (reads === 4) {
+            return HttpResponse.json({ items: [owner.user, disabled, { ...carol, nickname: "已由清单核实" }] });
+          }
+          return HttpResponse.error();
+        }),
+        http.untyped.post("/api/v1/users", async () => {
+          creates++;
+          await receipt.untilReleased;
+          return HttpResponse.json(carol, { status: 201 });
+        }),
+      );
+      const user = userEvent.setup();
+      renderSettings();
+      await openSection(user, "用户与权限");
+      await screen.findByText(pendingLabel);
+      try {
+        await keepAlice(user);
+        await screen.findByText(deletedToast);
+        await waitFor(() => expect(reads).toBe(2));
+        await addCarol(user);
+        await waitFor(() => expect(creates).toBe(1));
+        await act(async () => readback.release());
+        expect(await screen.findByText("已更新昵称")).toBeVisible();
+        await act(async () => receipt.release());
+        if (identity === "same identity") {
+          expect(await screen.findByText(createdToast)).toBeVisible();
+        } else {
+          expect(await screen.findByText(/未能核对成员是否已添加/)).toBeVisible();
+          expect(screen.queryByText(createdToast)).toBeNull();
         }
-        return HttpResponse.error();
-      }),
-      http.untyped.post("/api/v1/users", async () => {
-        created = true;
-        await receipt.untilReleased;
-        return HttpResponse.json(carol, { status: 201 });
-      }),
-    );
-    const user = userEvent.setup();
-    renderSettings();
-    await openSection(user, "用户与权限");
-    await screen.findByText(pendingLabel);
-    try {
-      await keepAlice(user);
-      await screen.findByText(deletedToast);
-      await waitFor(() => expect(reads).toBe(2));
-      await addCarol(user);
-      await waitFor(() => expect(created).toBe(true));
-      await act(async () => readback.release());
-      expect(await screen.findByText("已更新昵称")).toBeVisible();
-      await act(async () => receipt.release());
-      await screen.findByText(createdToast);
-      await screen.findByText(networkError);
+        await screen.findByText(networkError);
 
-      expect(screen.getAllByText("已更新昵称")).toHaveLength(1);
-      expect(screen.queryByRole("button", { name: "carol 的更多操作" })).toBeNull();
-      const label = "已更新昵称（carol） 的更多操作";
-      await user.click(screen.getByRole("button", { name: label }));
-      expect(
-        within(screen.getByRole("menu", { name: label })).getByRole("menuitem", { name: "重新启用…" }),
-      ).toBeVisible();
-      expect(members.sent.enabled).toHaveLength(0);
-      expect(reads).toBe(3);
-    } finally {
-      readback.release();
-      receipt.release();
-    }
-  });
+        expect(screen.getAllByText("已更新昵称")).toHaveLength(1);
+        expect(screen.queryByRole("button", { name: "carol 的更多操作" })).toBeNull();
+        const label = `已更新昵称（${latestAccount.username}） 的更多操作`;
+        await user.click(screen.getByRole("button", { name: label }));
+        expect(
+          within(screen.getByRole("menu", { name: label })).getByRole("menuitem", { name: "重新启用…" }),
+        ).toBeVisible();
+        expect(members.sent.enabled).toHaveLength(0);
+        expect(reads).toBe(3);
+        if (identity === "different ID") {
+          await user.keyboard("{Escape}");
+          await user.click(screen.getByRole("button", { name: "重新读取账号" }));
+          expect(await screen.findByText("已由清单核实")).toBeVisible();
+          expect(screen.queryByText("已更新昵称")).toBeNull();
+          expect(screen.queryByText(networkError)).toBeNull();
+          expect(reads).toBe(4);
+        }
+        expect(creates).toBe(1);
+      } finally {
+        readback.release();
+        receipt.release();
+      }
+    },
+  );
 
   it("does not clear a different deletion that the most recent list shows", async () => {
     serve();
@@ -1992,7 +2018,9 @@ describe("Settings confirmed member receipts", () => {
       await screen.findByRole("button", { name: "alice 的更多操作" });
       try {
         await addCarol(user);
-        expect(await screen.findByText("服务确认已创建成员，但未返回完整详情。正在重新读取账号清单。")).toBeVisible();
+        expect(
+          await screen.findByText("收到服务回执，但未能核对成员是否已添加。请勿重复提交，可重新读取账号清单确认。"),
+        ).toBeVisible();
         await waitFor(() => expect(reads).toBe(2));
         expect(screen.queryByRole("form", { name: "添加成员" })).toBeNull();
         expect(screen.queryByRole("button", { name: "carol 的更多操作" })).toBeNull();
@@ -2097,6 +2125,77 @@ describe("Settings confirmed member receipts", () => {
       expect(members.sent.created).toHaveLength(1);
     },
   );
+
+  it("retries a failed first account read without submitting a write", async () => {
+    serve();
+    let reads = 0;
+    const writes = vi.fn();
+    const held = hold();
+    server.use(
+      http.untyped.get("/api/v1/users", async () => {
+        if (++reads === 1) return HttpResponse.error();
+        await held.untilReleased;
+        return HttpResponse.json({ items: [owner.user, alice] });
+      }),
+      http.untyped.post("/api/v1/users", () => {
+        writes();
+        return HttpResponse.error();
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    await openSection(user, "用户与权限");
+    try {
+      await screen.findByText(networkError);
+      const retry = screen.getByRole("button", { name: "重新读取账号" });
+      expect(screen.queryByText("正在读取账号…")).toBeNull();
+      await user.click(retry);
+      await waitFor(() => expect(reads).toBe(2));
+      expect(retry).toBeDisabled();
+      expect(screen.getByText("正在读取账号…")).toBeVisible();
+      await act(async () => held.release());
+      expect(await screen.findByRole("button", { name: "alice 的更多操作" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: "重新读取账号" })).toBeNull();
+      expect(writes).not.toHaveBeenCalled();
+    } finally {
+      held.release();
+    }
+  });
+
+  it("offers a read-only retry when an unconfirmed create and failed reads leave no account list", async () => {
+    serve();
+    let reads = 0;
+    let writes = 0;
+    server.use(
+      http.untyped.get("/api/v1/users", () => {
+        if (++reads < 3) return HttpResponse.error();
+        return HttpResponse.json({ items: [owner.user, alice, carol] });
+      }),
+      http.untyped.post("/api/v1/users", () => {
+        writes++;
+        return HttpResponse.json({ id: carol.id }, { status: 201 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderSettings();
+    await openSection(user, "用户与权限");
+    await screen.findByText(networkError);
+    await addCarol(user);
+
+    expect(await screen.findByText(/未能核对成员是否已添加/)).toBeVisible();
+    await waitFor(() => expect(reads).toBe(2));
+    const retry = screen.getByRole("button", { name: "重新读取账号" });
+    await waitFor(() => expect(retry).toBeEnabled());
+    expect(screen.queryByText("正在读取账号…")).toBeNull();
+    expect(screen.queryByRole("button", { name: "carol 的更多操作" })).toBeNull();
+    expect(screen.queryByText(/^\d+ 个$/)).toBeNull();
+
+    await user.click(retry);
+    expect(await screen.findByRole("button", { name: "carol 的更多操作" })).toBeVisible();
+    expect(screen.queryByText(networkError)).toBeNull();
+    expect(reads).toBe(3);
+    expect(writes).toBe(1);
+  });
 
   it("shows only the confirmed member until the first complete list can be retrieved", async () => {
     serve();

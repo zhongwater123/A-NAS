@@ -13,6 +13,7 @@ import {
 } from "../auth/accountRules";
 import { calendarDate } from "../lib/time";
 import { displayName, fullName } from "../people/people";
+import type { Toast } from "../ui/feedback";
 import { PasswordInput } from "./AccountSection";
 import {
   cancelDeletion,
@@ -60,7 +61,12 @@ const userListKey = ["settings", "users"] as const;
 
 type UserList = { items: User[]; complete: boolean };
 type Receipt = { kind: "created"; user?: User } | { kind: "cancelledDeletion"; user: User };
-type Outcome = { text: string; receipt?: Receipt };
+type Outcome = Pick<Toast, "text" | "tone"> & { receipt?: Receipt };
+
+const unconfirmedCreateToast = {
+  text: "收到服务回执，但未能核对成员是否已添加。请勿重复提交，可重新读取账号清单确认。",
+  tone: "error",
+} as const;
 
 function applyReceipt(list: UserList | undefined, receipt: Receipt): UserList | undefined {
   if (receipt.kind === "created") {
@@ -145,16 +151,30 @@ function UsersPage({ currentUser, onChangeOwnPassword }: Props) {
     gcTime: 0,
   });
   const directory = members.data;
-  const finish = async ({ text, receipt }: Outcome) => {
+  const finish = async ({ text, tone, receipt }: Outcome) => {
     if (!active.current) return;
     setDialog(undefined);
-    toast({ text });
     if (receipt) {
-      // Stop a read that preceded the confirmed write before merging it into
-      // the latest list. The next server list is still authoritative.
+      // Stop a read that preceded the write before consulting the latest list.
+      // The next server list is still authoritative.
       await cache.cancelQueries({ queryKey: userListKey, exact: true });
       if (!active.current) return;
-      if (receipt.user) cache.setQueryData<UserList>(userListKey, (current) => applyReceipt(current, receipt));
+    }
+    const received = receipt?.user;
+    const contradictsDirectory =
+      receipt?.kind === "created" &&
+      received &&
+      cache.getQueryData<UserList>(userListKey)?.items.some((user) => {
+        // A matching ID and username are the same account even if its other fields changed.
+        const sameID = user.id === received.id;
+        const sameUsername = user.username === received.username;
+        return sameID !== sameUsername;
+      });
+    if (contradictsDirectory) {
+      toast(unconfirmedCreateToast);
+    } else {
+      toast({ text, tone });
+      if (receipt?.user) cache.setQueryData<UserList>(userListKey, (current) => applyReceipt(current, receipt));
     }
     await cache.invalidateQueries({ queryKey: userListKey, exact: true });
   };
@@ -173,7 +193,21 @@ function UsersPage({ currentUser, onChangeOwnPassword }: Props) {
           </button>
         }
       />
-      {readError && <Banner tone="error">{readError}</Banner>}
+      {readError && (
+        <Banner tone="error">
+          {readError}{" "}
+          {directory?.complete !== false && (
+            <button
+              type="button"
+              className={styles.setBtn}
+              disabled={members.isFetching}
+              onClick={() => void members.refetch()}
+            >
+              重新读取账号
+            </button>
+          )}
+        </Banner>
+      )}
       {directory && !directory.complete && (
         <Banner tone="warning">
           仅显示已确认添加的成员，完整账号清单尚未读取。{" "}
@@ -192,10 +226,12 @@ function UsersPage({ currentUser, onChangeOwnPassword }: Props) {
           audited, notifies the member and ends after 24 hours; its dialog says so. */}
       <Group title="账号" aside={directory?.complete ? `${directory.items.length} 个` : undefined} anchor="members">
         {directory === undefined ? (
-          <div className={`${styles.setState} ${styles.compact}`}>
-            <span className="loader" />
-            <p>正在读取账号…</p>
-          </div>
+          members.isFetching ? (
+            <div className={`${styles.setState} ${styles.compact}`}>
+              <span className="loader" />
+              <p>正在读取账号…</p>
+            </div>
+          ) : null
         ) : (
           sortUsers(directory.items, currentUser.id).map((user) => {
             const self = user.id === currentUser.id;
@@ -355,10 +391,7 @@ function UserDialogView({
           member.status !== "active" ||
           member.deletion !== undefined
         ) {
-          return {
-            text: "服务确认已创建成员，但未返回完整详情。正在重新读取账号清单。",
-            receipt: { kind: "created" },
-          };
+          return { ...unconfirmedCreateToast, receipt: { kind: "created" } };
         }
         return { text: `已添加成员 ${member.username}。`, receipt: { kind: "created", user: member } };
       });
