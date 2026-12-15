@@ -20,6 +20,7 @@ g() {
   count=$(cat "$TRACE")
   ((count+=1))
   printf '%s\n' "$count" >"$TRACE"
+  ((count <= UNANSWERED)) && return 255
   if ((count == HIT)); then
     printf '%s\n' "$WRITER"
     return 0
@@ -36,7 +37,7 @@ booted() { printf '%s\n' "$VERSION"; return "$READ_STATUS"; }
 
 
 class TestImagePowerCutOracle(unittest.TestCase):
-    def replay(self, command="cut_base_write", *, hit=0, miss=1, writer="42", kill=0, wait=137,
+    def replay(self, command="cut_base_write", *, hit=0, miss=1, unanswered=0, writer="42", kill=0, wait=137,
                boot=0, version="1001", read_status=0):
         with tempfile.TemporaryDirectory() as scratch:
             trace = Path(scratch) / "probe-count"
@@ -44,7 +45,7 @@ class TestImagePowerCutOracle(unittest.TestCase):
             env = {
                 "PATH": "/usr/bin:/bin", "TRACE": str(trace), "HIT": str(hit),
                 "MISS": str(miss), "WRITER": writer, "KILL": str(kill),
-                "WAIT": str(wait), "BOOT": str(boot),
+                "WAIT": str(wait), "BOOT": str(boot), "UNANSWERED": str(unanswered),
                 "VERSION": version, "READ_STATUS": str(read_status),
             }
             result = subprocess.run(
@@ -70,12 +71,22 @@ class TestImagePowerCutOracle(unittest.TestCase):
     def test_probe_failure_is_not_no_match(self):
         for status in (2, 255):
             with self.subTest(status=status):
-                self.failed_before_cut(self.replay(miss=status), f"status {status}", 1)
+                self.failed_before_cut(self.replay(miss=status), f"5 times in a row (status {status})", 5)
 
-    def test_empty_or_multiple_matches_cannot_credit_a_cut(self):
-        for writer in ("", "42\n43"):
+    def test_a_device_that_misses_a_few_probes_is_still_observed(self):
+        status, lines, count = self.replay(unanswered=4, hit=6)
+        self.assertEqual((status, count), (0, 6))
+        self.assertIn("PASS the device boots the prior base after a cut with the offset writer observed", lines)
+
+    def test_unreadable_match_cannot_credit_a_cut(self):
+        for writer in ("", "no process"):
             with self.subTest(writer=writer):
-                self.failed_before_cut(self.replay(hit=1, writer=writer), "ambiguous", 1)
+                self.failed_before_cut(self.replay(hit=1, writer=writer), "unreadable", 1)
+
+    def test_several_writers_are_a_writer_observed(self):
+        status, lines, _ = self.replay(hit=1, writer="42\n43")
+        self.assertEqual(status, 0)
+        self.assertIn("cut after observing base offset writer PID 42 43; byte progress not measured", lines)
 
     def test_positive_writer_at_first_or_last_poll_has_no_blind_wait(self):
         for hit in (1, 360):

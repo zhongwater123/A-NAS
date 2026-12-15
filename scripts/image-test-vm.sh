@@ -313,34 +313,41 @@ keep() {
 # when QEMU stops, so nothing waits between the two. Only a writer seen, a QEMU
 # that SIGKILL ended and a device that answers again earn the check.
 cut_base_write() {
-  local writer='' status version
+  local writers='' writer status=1 unanswered=0 version
   ask install >/dev/null 2>&1 &
   for _ in $(seq 1 360); do
-    if writer=$(g "pgrep -f 'systemd-pull raw .*-[-]offset'"); then
-      if [[ ! "$writer" =~ ^[1-9][0-9]*$ ]]; then
-        note "FAIL power-cut case: ambiguous base offset writer observation"
-        exit 1
-      fi
-      break
-    else
-      status=$?
-      if ((status != 1)); then
-        note "FAIL power-cut case: base offset writer probe failed (status $status)"
-        exit 1
-      fi
-      writer=
-    fi
+    status=0
+    writers=$(g "pgrep -f 'systemd-pull raw .*-[-]offset'") || status=$?
+    case $status in
+      0) break ;;
+      1) unanswered=0 ;;
+      *)
+        # A device busy with the base may miss an SSH connection; one that
+        # answers none of five in a row cannot be observed.
+        unanswered=$((unanswered + 1))
+        if ((unanswered == 5)); then
+          note "FAIL power-cut case: base offset writer probe failed $unanswered times in a row (status $status)"
+          exit 1
+        fi
+        ;;
+    esac
     sleep 0.5
   done
-  if [[ -z "$writer" ]]; then
+  if ((status != 0)); then
     note "FAIL power-cut case: did not observe the base offset writer"
+    exit 1
+  fi
+  # Every match writes a base, so several are a writer seen as well.
+  writer=${writers%%$'\n'*}
+  if [[ ! "$writer" =~ ^[1-9][0-9]*$ ]]; then
+    note "FAIL power-cut case: unreadable base offset writer observation"
     exit 1
   fi
   if ! power_cut confirmed; then
     note "FAIL power-cut case: VM termination was not confirmed"
     exit 1
   fi
-  note "cut after observing base offset writer PID $writer; byte progress not measured"
+  note "cut after observing base offset writer PID ${writers//$'\n'/ }; byte progress not measured"
   if ! boot_until_up 3; then
     note "FAIL power-cut case: VM did not boot after the cut"
     exit 1
