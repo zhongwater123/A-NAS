@@ -162,7 +162,7 @@ function Letters({ baby }: { baby: FamilyBaby }) {
   const wall = useWall(family.userId, baby.id, (error) => family.toast({ text: familyError(error), tone: "error" }));
 
   return (
-    <section className={styles.fcBoardSection} aria-label="留言墙">
+    <section className={styles.fcBoardSection}>
       <h3>留言墙</h3>
       <form
         className={styles.fcLetterForm}
