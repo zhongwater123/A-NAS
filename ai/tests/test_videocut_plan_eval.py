@@ -1173,7 +1173,7 @@ class PlanEvalTest(unittest.TestCase):
         self.assertEqual(firsts[1].partition("## 样例")[0], firsts[0].partition("## 样例")[0])
         self.assertEqual(seconds[1].partition("\n## 样例")[0], seconds[0].rstrip("\n").replace("消息末尾", "消息里") + "\n")
         # The first has nothing of the second step's rules or sample, and cites no rule it does not hold.
-        for words in ("## 第二步", "## 冲突时", "第二步的节拍", "样例-6/1"):
+        for words in ("## 第二步", "## 冲突时", ev.SAMPLE_SECOND, "样例-6/1"):
             self.assertNotIn(words, firsts[1])
             self.assertIn(words, seconds[1])
         held = {int(n) for n in re.findall(r"(?m)^(\d+)\. ", firsts[1][firsts[1].index("## 第一步：大纲"):])}
