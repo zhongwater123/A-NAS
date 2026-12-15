@@ -676,3 +676,36 @@ it("reads the list again when feedback is submitted after the first read failed"
   await within(panel).findByText(olderItem.text);
   expect(within(panel).getByRole("tab", { name: "待处理 2" })).toBeVisible();
 });
+
+it("shows what the panel showed when it closes, until the count is read again", async () => {
+  signedIn("test-reader");
+  const other = feedbackItem("feedback:other", { text: "另一条反馈" });
+  const fresh = deferred();
+  let summaries = 0;
+  server.use(
+    http.get(summaryPath, async ({ response }) => {
+      if (++summaries === 1) return response(200).json({ pending: 5 });
+      await fresh.promise;
+      return response(200).json({ pending: 4 });
+    }),
+    http.get(listPath, ({ response }) => response(200).json({ items: [item, other] })),
+    http.patch("/api/v1/feedback/{feedbackId}", ({ response }) => response(200).json({ ...item, resolved: true })),
+  );
+  const user = userEvent.setup();
+  render(<FeedbackChannel />);
+  try {
+    await user.click(await badge(5));
+    const panel = await screen.findByRole("dialog", { name: "问题反馈" });
+    const row = (await within(panel).findByText(item.text)).closest("li")!;
+    await user.click(within(row).getByRole("checkbox", { name: "标记为已处理" }));
+    await within(panel).findByRole("tab", { name: "待处理 1" });
+    await user.click(within(panel).getByRole("button", { name: "关闭问题反馈" }));
+    await waitFor(() => expect(summaries).toBe(2));
+    expect(screen.getByRole("button", { name: "问题反馈，1 条待处理" })).toBeVisible();
+
+    await act(async () => fresh.resolve());
+    await badge(4);
+  } finally {
+    await act(async () => fresh.resolve());
+  }
+});

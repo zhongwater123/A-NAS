@@ -106,7 +106,7 @@ function useFeedbackList(open: boolean) {
   const [client] = useState(
     () => new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false, refetchOnReconnect: false } } }),
   );
-  const { data: pending } = useQuery(
+  const { data: pending, dataUpdatedAt: countedAt } = useQuery(
     {
       queryKey: PENDING_KEY,
       queryFn: ({ signal }) => countPendingFeedback(signal),
@@ -122,6 +122,7 @@ function useFeedbackList(open: boolean) {
   // the panel again shares it.
   const {
     data: items,
+    dataUpdatedAt: listedAt,
     error,
     refetch,
   } = useQuery(
@@ -147,7 +148,10 @@ function useFeedbackList(open: boolean) {
   const confirm = (update: (items: FeedbackItem[]) => FeedbackItem[]) => {
     confirmedWrites.current += 1;
     void client.cancelQueries();
-    const listed = client.setQueryData<FeedbackItem[]>(LIST_KEY, (before) => before && update(before));
+    const listed = client.setQueryData<FeedbackItem[]>(LIST_KEY, (before) => before && update(before), {
+      // Still as old as the read it changes: see openCount.
+      updatedAt: client.getQueryState(LIST_KEY)?.dataUpdatedAt,
+    });
     void client.invalidateQueries(listed ? { queryKey: PENDING_KEY } : undefined);
   };
   // refresh reads the list now, in place of a read already on its way, and
@@ -158,7 +162,10 @@ function useFeedbackList(open: boolean) {
     const read = await refetch();
     return read.isSuccess && confirmedWrites.current === before ? read.data : undefined;
   };
-  return { items, loadError: error ? describeFeedbackError(error) : "", openCount: pending ?? 0, refresh, confirm };
+  // Whichever was read last: as the panel closes, the list it showed; then the
+  // count. A list from before the last count may miss what others have added.
+  const openCount = items && listedAt >= countedAt ? items.filter((item) => !item.resolved).length : (pending ?? 0);
+  return { items, loadError: error ? describeFeedbackError(error) : "", openCount, refresh, confirm };
 }
 
 // PanelMissing stands in for the panel when its code did not download. React
