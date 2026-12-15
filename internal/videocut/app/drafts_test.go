@@ -134,11 +134,10 @@ func (g *editGrants) Open(_ context.Context, _, assetID string) (*os.File, strin
 }
 
 // editCompute's likeness is the dot product of the first windows; it
-// keeps the briefs asked for, and briefs a recut for plan-v2 when stale.
+// keeps the briefs asked for.
 type editCompute struct {
 	Compute
 	briefed []videocutcompute.PlanBriefRequest
-	stale   bool
 }
 
 func (*editCompute) Likeness(_ context.Context, a, b []float32, dimensions int) (float64, error) {

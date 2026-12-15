@@ -28,7 +28,7 @@ const (
 )
 
 // Limits of an answer's text (docs/architecture/videocut-center.md, 校验).
-// The prompts (plan-v2.md to plan-v4.md) say the same: 120 characters a
+// The prompts (plan-step-1.md, plan-step-2.md) say the same: 120 characters a
 // field, 300 for an outline's design, 1,500 in all of an outline, card and
 // beat names not counted. Bytes undercounted Chinese threefold: 2 KiB was
 // about 680 characters, less than an outline of four parts needs. design asks
@@ -177,20 +177,13 @@ func (s *Store) briefOf(ctx context.Context, jobID, step, key string, input func
 	if err != nil {
 		return videocutcompute.PlanBrief{}, err
 	}
-	request := venusBriefRequest(videocutcompute.PlanBriefRequest{Step: step, Cards: in.Cards, Music: in.Music, Ask: in.Settings.Ask,
-		Chronological: in.Settings.Chronological, Picked: in.Picked}, in.Settings)
-	if recut := in.Settings.Recut; recut != nil {
-		request.Change = recut.Change
-		if request.Base, err = alignBase(recut.Base, recut.Cards, in.Cards); err != nil {
-			return videocutcompute.PlanBrief{}, err
-		}
+	request, err := briefRequest(step, in)
+	if err != nil {
+		return videocutcompute.PlanBrief{}, err
 	}
 	brief, err = s.jobCompute.PlanBrief(ctx, request)
 	if err != nil {
 		return videocutcompute.PlanBrief{}, err
-	}
-	if want := templateOf(in.Settings); brief.Template != want {
-		return videocutcompute.PlanBrief{}, fmt.Errorf("the compute Worker briefs for %q, VideoCut for %q", brief.Template, want)
 	}
 	encoded, err := json.Marshal(brief)
 	if err != nil {
@@ -199,6 +192,23 @@ func (s *Store) briefOf(ctx context.Context, jobID, step, key string, input func
 	// The same inputs give the same brief, whoever built it first.
 	err = s.db.KeepPlanBrief(ctx, jobID, step, key, string(encoded))
 	return brief, err
+}
+
+// briefRequest is what the compute Worker briefs a step from: the input,
+// and what the job's mode asks of the data (templateOf): venus a slot a shot,
+// a recut its sentence and the plan it starts from. Which mode asks which is
+// in domain/testdata/plan-templates.json, which the Worker's tests read too.
+func briefRequest(step string, in domain.PlanInput) (videocutcompute.PlanBriefRequest, error) {
+	request := venusBriefRequest(videocutcompute.PlanBriefRequest{Step: step, Cards: in.Cards, Music: in.Music, Ask: in.Settings.Ask,
+		Chronological: in.Settings.Chronological, Picked: in.Picked}, in.Settings)
+	if recut := in.Settings.Recut; recut != nil {
+		request.Change = recut.Change
+		var err error
+		if request.Base, err = alignBase(recut.Base, recut.Cards, in.Cards); err != nil {
+			return videocutcompute.PlanBriefRequest{}, err
+		}
+	}
+	return request, nil
 }
 
 // shotsTaken reports whether both steps of a 方案 have their answers.

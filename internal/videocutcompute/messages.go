@@ -24,17 +24,18 @@ type PlanBriefRequest struct {
 	Change string          `json:"change,omitempty"`
 	Base   json.RawMessage `json:"base,omitempty"`
 	// Venus, for a Venus film (#852, docs/architecture/venus-generate.md
-	// 决策 3): briefed for plan-v4, a slot a shot. A first-release request
+	// 决策 3): a slot a shot, two spare beats. A first-release request
 	// leaves it out and is briefed as before.
 	Venus bool `json:"venus,omitempty"`
 }
 
 // PlanBrief is a step's brief: Data and Schema go to the model; Slots and
-// Pictures stay here, for the fill and to turn the answer back.
+// Pictures stay here, for the fill and to turn the answer back. The request
+// decides the data (internal/videocut/domain/testdata/plan-templates.json);
+// the brief does not name a template.
 type PlanBrief struct {
 	Data     json.RawMessage `json:"data"`
 	Schema   json.RawMessage `json:"schema"`
-	Template string          `json:"template"`
 	Slots    json.RawMessage `json:"slots,omitempty"`
 	Pictures []int           `json:"pictures,omitempty"`
 }

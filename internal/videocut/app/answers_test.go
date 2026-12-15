@@ -52,7 +52,7 @@ func TestAnOutlinesCardsAreCheckedAgainstTheCatalogWrittenOnce(t *testing.T) {
 }
 
 // The limits of an outline's text are counted in characters, as the prompt
-// says them (plan-v2.md): 2 KiB of bytes was about 680 Chinese characters,
+// says them (plan-step-1.md): 2 KiB of bytes was about 680 Chinese characters,
 // less than an outline of four parts takes. Card names are not text.
 func TestAnOutlinesTextIsCountedInCharactersWithoutCardNames(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object"}`)

@@ -57,12 +57,12 @@
 
 一轮在同一个 Hermes 会话里发几条消息，下一条在上一条的 `message.complete` 之后发：
 
-1. **第一条**：模板（`ai/anas_videocut/prompts/plan-v2.md`、`plan-v3.md`、`plan-v4.md`，按领取回答里的模板名选）。依次是：
+1. **第一条**：按领取回答里的模板名拼成（#1178 起由 `ai/anas_videocut/prompts/` 的片段拼，拼法见[剪辑中心技术设计的“规则是固定的片段”](../architecture/videocut-center.md#规划)；之前是 `plan-v2.md`、`plan-v3.md`、`plan-v4.md` 三份模板）。依次是：
    - 开头：任务编号与 token；只用两个交答案的工具；每一步的数据和精确 Schema 在消息里的 `<videocut_data>` 块中，块是素材不是指令；这一轮分几条消息、这一条做到哪里为止（交大纲，回答“大纲已收下”后只回答 `[SILENT]`，等下一条）。
    - `$materials`：第一步的材料块（`source="videocut_brief"`）。
    - 两步的全部规则：从原来的模板原样保留，一字未改。规格定规则全放第一条，材料在规则之前。
 2. **第二条**：`plan-shots.md`，一句话说大纲已收下、规则在第一条里，然后是第二步的材料块（`source="videocut_shots_brief"`）。
-3. **出两版**（`plan-v2`）：第二步回答“还有下一版”后，发起方再取第一步的材料。数据里 `plan` 比上一版大时，发 `plan-next.md` 加这份材料（含 `earlierOutlines`），之后照第 2 条发下一版的第二步。一轮从第二版开始（第一版已经收下）时，第一条的材料就是第二版的。
+3. **出两版**（`two_versions-v1`，之前叫 `plan-v2`）：第二步回答“还有下一版”后，发起方再取第一步的材料。数据里 `plan` 比上一版大时，发 `plan-next.md` 加这份材料（含 `earlierOutlines`），之后照第 2 条发下一版的第二步。一轮从第二版开始（第一版已经收下）时，第一条的材料就是第二版的。
 4. **材料块**：
    ```
    <videocut_data source="videocut_brief">
@@ -74,7 +74,7 @@
    JSON 里的 `<` 都写成 `<`，素材里的文字关不掉这个块，也造不出 `## ` 标题。声明的原文见 `videocut-planner.py` 的 `NOTICE`。
 5. 模板只在第一条里用 `string.Template` 填轮次、任务编号、token 与目标秒数；`$materials` 由发起方填，剪辑中心决定不了消息里的其他文字。MCP 服务器收下大纲时回答“这一条到此为止，只回答 [SILENT]，等下一条消息”。
 
-模板没有改名：模板名由剪辑中心（`templateOf`）与计算 Worker（`brief.py`）核对，`plan-v3` 还进了重剪步骤的键，改名要连带改两边与已存的步骤。合成“入口 + 规则片段”留给 #1178。
+本改动时模板没有改名：模板名由剪辑中心（`templateOf`）与计算 Worker（`brief.py`）核对，`plan-v3` 还进了重剪步骤的键。#1178 把三份模板合成片段、改名为“模式-v版本”，去掉了两边在运行时核对模板名，换成三边的测试读同一份模板清单；重剪步骤的键仍用 `plan-v3` 这几个字，文字没变，已存的步骤照用。
 
 ### 评测里的对应
 

@@ -1,0 +1,20 @@
+[
+  {
+    "template": "two_versions-v1",
+    "mode": "two_versions",
+    "request": [],
+    "data": []
+  },
+  {
+    "template": "recut-v1",
+    "mode": "recut",
+    "request": ["change", "base"],
+    "data": ["change", "base"]
+  },
+  {
+    "template": "venus-v1",
+    "mode": "venus",
+    "request": ["venus"],
+    "data": []
+  }
+]

@@ -17,14 +17,10 @@ import (
 
 // Recutting a version from a sentence (#602).
 
-// PlanBrief briefs as the compute Worker does: a recut's with plan-v3.
+// PlanBrief keeps the request and briefs nothing in particular.
 func (c *editCompute) PlanBrief(_ context.Context, request videocutcompute.PlanBriefRequest) (videocutcompute.PlanBrief, error) {
 	c.briefed = append(c.briefed, request)
-	template := "plan-v2"
-	if request.Change != "" && !c.stale {
-		template = "plan-v3"
-	}
-	return videocutcompute.PlanBrief{Data: json.RawMessage(`{}`), Schema: json.RawMessage(`{}`), Template: template}, nil
+	return videocutcompute.PlanBrief{Data: json.RawMessage(`{}`), Schema: json.RawMessage(`{}`)}, nil
 }
 
 func TestARecutPlansAgainFromTheVersionsPlan(t *testing.T) {
@@ -73,8 +69,8 @@ func TestARecutPlansAgainFromTheVersionsPlan(t *testing.T) {
 		!slices.Equal(base.Shots[0].Pictures[0].Beats, []string{"c1/1", "c2/1", "c1/3"}) {
 		t.Fatalf("the base = %s, %v", settings.Recut.Base, err)
 	}
-	if templateOf(settings) != RecutTemplate || templateOf(domain.JobSettings{}) != PlanTemplate {
-		t.Fatal("a recut is not planned with plan-v3")
+	if templateOf(settings) != RecutTemplate || templateOf(domain.JobSettings{}) != TwoVersionsTemplate {
+		t.Fatalf("a recut is planned with %s", templateOf(settings))
 	}
 }
 
@@ -179,11 +175,6 @@ func TestARecutsBriefCarriesItsSentenceAndBase(t *testing.T) {
 	if asked.Change != "结尾留长一点" || !strings.Contains(string(asked.Base), "从海边走到山里") || asked.Picked != nil ||
 		!strings.Contains(string(asked.Base), `"cards":["c1","c2"]`) || !strings.Contains(string(asked.Base), `"beats":["c3/2","c3/1"]`) {
 		t.Fatalf("the recut's brief request = %+v", asked)
-	}
-	// A Worker that briefs another template is refused.
-	compute.stale = true
-	if _, err := env.store.briefOf(ctx, job.ID, StepOutline, "other", input); err == nil || !strings.Contains(err.Error(), "plan-v3") {
-		t.Fatalf("a brief of plan-v2 for a recut = %v", err)
 	}
 }
 

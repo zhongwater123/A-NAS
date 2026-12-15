@@ -195,9 +195,9 @@ check "her scheduled tasks are back on the ordinary policy" \
 check "her planning instance has a socket of its own, root's alone" \
   test "$(stat -c '%a %U' /run/a-nas-assistant-plan/alice.sock 2>/dev/null)" = "600 root"
 check "root's planner runs while the key is saved" systemctl is-active --quiet anas-videocut-planner.service
-check "the prompt templates of planning are installed, and the messages that follow the first" \
-  test -s /usr/lib/a-nas/assistant/videocut-prompts/plan-v2.md -a -s /usr/lib/a-nas/assistant/videocut-prompts/plan-shots.md \
-  -a -s /usr/lib/a-nas/assistant/videocut-prompts/plan-next.md
+check "the prompt fragments of planning are installed, and the messages that follow the first" \
+  test -s /usr/lib/a-nas/assistant/videocut-prompts/plan-common.md -a -s /usr/lib/a-nas/assistant/videocut-prompts/plan-venus.md \
+  -a -s /usr/lib/a-nas/assistant/videocut-prompts/plan-shots.md -a -s /usr/lib/a-nas/assistant/videocut-prompts/plan-next.md
 # The units bind it into each sandbox. To drive it as alice from outside one, the test binds
 # it at the sandbox's path on the host too.
 mount --bind /run/a-nas/assistant-changes.sock /run/anas-change-agent/agent.sock || true
