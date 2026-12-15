@@ -79,7 +79,7 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		}
 		shown[v.AssetID] = true
 		// Windows still being made, or failed, give no visual score.
-		if !windowsDone(assets[i]) {
+		if !allDone(assets[i].Windows) {
 			continue
 		}
 		spans[v.AssetID] = map[int][2]float64{}

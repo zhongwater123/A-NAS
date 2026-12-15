@@ -108,10 +108,8 @@ type Grants interface {
 
 // A catalog description can outlive access to its source video.
 func searchableAsset(a photos.GrantedAsset) bool {
-	return a.Status == photos.GrantAvailable && a.ObjectID != ""
+	return grantAvailable(a) && a.ObjectID != ""
 }
-
-func windowsDone(a photos.GrantedAsset) bool { return a.Windows == photos.AnalysisDone }
 
 // Photo telemetry shares the grant contract with the photo service. The
 // optional ports allow older services and test doubles to omit measurements.

@@ -41,29 +41,22 @@ _VECTOR_LIMIT = 20_000
 
 
 def description_vectors(texts, encode):
-    # Keep this index's rows even if the batch evicts them from the LRU.
-    rows = {}
-    missing = []
-    for text in dict.fromkeys(texts):
-        key = (encode, text)
-        if key in _vectors:
-            rows[text] = _vectors[key]
-            _vectors.move_to_end(key)
-        else:
-            missing.append(text)
+    missing = [text for text in dict.fromkeys(texts) if (encode, text) not in _vectors]
     for i in range(0, len(missing), 12):
         batch = missing[i:i+12]
         for text, vector in zip(batch, encode(batch), strict=True):
             # A view would keep the whole batch alive.
-            rows[text] = _vectors[encode, text] = vector.copy()
-            if len(_vectors) > _VECTOR_LIMIT:
-                _vectors.popitem(last=False)
-    return [rows[text] for text in texts]
+            _vectors[encode, text] = vector.copy()
+    for text in texts:
+        _vectors.move_to_end((encode, text))
+    rows = [_vectors[encode, text] for text in texts]
+    while len(_vectors) > _VECTOR_LIMIT:
+        _vectors.popitem(last=False)
+    return rows
 
 
 class Index:
     def __init__(self, documents, encode, cut):
-        import numpy as np
         self.cut = cut
         self.encode = encode
         self.words = [Counter(tokens(scene + " " + what, cut)) for scene, _, what in documents]
@@ -72,7 +65,8 @@ class Index:
         avg = sum(lengths) / len(lengths) or 1
         self.norm = [1.2 * (.25 + .75 * length / avg) for length in lengths]
         texts = ["。".join(fields) for fields in documents]
-        self.matrix = np.stack(description_vectors(texts, encode))
+        # Rows are shared with the vector cache; the matrix is built per query.
+        self.rows = description_vectors(texts, encode)
 
     def bm25(self, query):
         terms = sorted(set(tokens(query, self.cut)) - set("的了在有里上"))
@@ -81,7 +75,8 @@ class Index:
                 for d, norm in zip(self.words, self.norm, strict=True)]
 
     def search(self, query, peak, visual):
-        dense = self.matrix @ self.encode(["为这个句子生成表示以用于检索相关文章：" + query])[0]
+        import numpy as np
+        dense = np.stack(self.rows) @ self.encode(["为这个句子生成表示以用于检索相关文章：" + query])[0]
         keyword = self.bm25(query)
         if not passes(peak, float(max(dense)), max(keyword)):
             return []
@@ -155,7 +150,7 @@ def providers():
     return encode, segmenter.cut_for_search
 
 
-# Reuse BM25 and the ordered matrix for unchanged projects.
+# Reuse BM25 and the ordered rows for unchanged projects.
 @lru_cache(maxsize=4)
 def index(documents, encode, cut):
     return Index(documents, encode, cut)
