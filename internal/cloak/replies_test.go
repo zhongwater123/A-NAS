@@ -1,0 +1,271 @@
+package cloak
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const ourLetter = "1f2e3d4c5b6a.cloak@mail.test"
+
+func parse(t *testing.T, raw []byte) parsedReply {
+	t.Helper()
+	p, err := parseReply(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestVerifyReply(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	sent := map[string]bool{ourLetter: true}
+	base := []string{header("From", "Privacy Team <privacy@beenverified.com>"), header("To", "ben@mail.test"),
+		header("Subject", "Your request"), dateHeader(at), messageIDHeader("x1@beenverified.com")}
+	with := func(top ...string) []byte { return rawMail(append(top, base...), "Your information has been deleted.") }
+	for _, tc := range []struct {
+		name    string
+		raw     []byte
+		trusted string
+		ok      bool
+	}{
+		{"dmarc pass", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=beenverified.com; spf=pass smtp.mailfrom=beenverified.com; dmarc=pass header.from=beenverified.com")), "mx.mail.test", true},
+		{"aligned dkim without dmarc", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=mail.beenverified.com")), "mx.mail.test", true},
+		{"dkim for another domain", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=bulkmailer.example; dmarc=fail header.from=beenverified.com")), "mx.mail.test", false},
+		{"dmarc fail", with(header("Authentication-Results", "mx.mail.test; spf=fail smtp.mailfrom=beenverified.com; dmarc=fail header.from=beenverified.com")), "", false},
+		{"no results", with(), "", false},
+		// The sender wrote a passing header of its own below the receiving server's.
+		{"forged lower header", with(header("Authentication-Results", "mx.mail.test; dmarc=fail header.from=beenverified.com"),
+			header("Authentication-Results", "mx.mail.test; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false},
+		{"someone else's server", with(header("Authentication-Results", "evil.example; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false},
+		{"any server when none is trusted", with(header("Authentication-Results", "mx.other.test; dmarc=pass header.from=beenverified.com")), "", true},
+		{"answers our letter", with(header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
+		{"references another letter", with(header("References", "<other@mail.test>")), "mx.mail.test", false},
+	} {
+		ok, why := verify(parse(t, tc.raw), sent, tc.trusted)
+		if ok != tc.ok {
+			t.Errorf("%s: verified %v (%s), want %v", tc.name, ok, why, tc.ok)
+		}
+		if why == "" {
+			t.Errorf("%s: no reason given", tc.name)
+		}
+	}
+}
+
+func TestBounceQuotingLetterIsVerified(t *testing.T) {
+	raw := rawMail([]string{header("From", "Mail Delivery Subsystem <mailer-daemon@mail.test>"), header("To", "ben@mail.test"),
+		header("Subject", "Delivery Status Notification (Failure)"), dateHeader(time.Now())},
+		"Your message wasn't delivered to legal@whitepages.com because the address couldn't be found.\n\n"+
+			"----- Original message -----\nMessage-ID: <"+ourLetter+">\nSubject: Consumer privacy request")
+	p := parse(t, raw)
+	if ok, why := verify(p, map[string]bool{ourLetter: true}, "mx.mail.test"); !ok {
+		t.Fatalf("bounce quoting our Message-ID not verified: %s", why)
+	}
+	if kind := classify(p); kind != ReplyBounced {
+		t.Fatalf("bounce classified %s", kind)
+	}
+}
+
+func TestClassifyReply(t *testing.T) {
+	for _, tc := range []struct{ subject, body, want string }{
+		{"Re: Consumer privacy request", "We have deleted your personal information from our systems.", ReplyDeleted},
+		{"Request complete", "Your opt-out request has been processed and your records have been suppressed.", ReplyDeleted},
+		{"Your request", "We were unable to find any records matching the information you provided.", ReplyNoData},
+		{"Action required", "Please click the link below to verify your email address and confirm the request.", ReplyVerification},
+		{"Your request", "To proceed, please provide additional information so we can locate your record.", ReplyNeedsInfo},
+		{"Your request", "We cannot process requests sent by email. Please use our web form.", ReplyNeedsInfo},
+		{"Your request", "We are unable to honor your request because the data is exempt.", ReplyRejected},
+		{"Automatic reply", "This is an automated response. We have received your request; ticket number 48213.", ReplyReceived},
+		{"Hello", "Thanks for writing.", ReplyUnknown},
+		{"Undeliverable: Consumer privacy request", "", ReplyBounced},
+	} {
+		raw := rawMail([]string{header("From", "privacy@broker.example"), header("Subject", tc.subject)}, tc.body)
+		if got := classify(parse(t, raw)); got != tc.want {
+			t.Errorf("%q / %q = %s, want %s", tc.subject, tc.body, got, tc.want)
+		}
+	}
+}
+
+func TestParseHTMLReply(t *testing.T) {
+	raw := []byte("From: privacy@acxiom.com\r\nSubject: Update\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
+		"<html><style>p{color:red}</style><body><p>Your data has <b>been deleted</b>.</p><script>alert(1)</script></body></html>\r\n")
+	p := parse(t, raw)
+	if strings.Contains(p.text, "color") || strings.Contains(p.text, "alert") || !strings.Contains(p.text, "been deleted") {
+		t.Fatalf("html text = %q", p.text)
+	}
+	if classify(p) != ReplyDeleted || p.fromDomain != "acxiom.com" {
+		t.Fatalf("html reply: %s from %s", classify(p), p.fromDomain)
+	}
+}
+
+func TestAligned(t *testing.T) {
+	for _, tc := range []struct {
+		signer, from string
+		ok           bool
+	}{
+		{"beenverified.com", "beenverified.com", true},
+		{"mail.beenverified.com", "beenverified.com", true},
+		{"beenverified.com", "privacy.beenverified.com", true},
+		{"notbeenverified.com", "beenverified.com", false},
+		{"", "beenverified.com", false},
+	} {
+		if got := aligned(tc.signer, tc.from); got != tc.ok {
+			t.Errorf("aligned(%q, %q) = %v", tc.signer, tc.from, got)
+		}
+	}
+}
+
+// A broker's answer may attach a PDF, and a provider's bounce attaches its
+// report and the returned letter: the reader reads the text, skips the PDF,
+// and still finds the letter's Message-ID in the bounce.
+func TestReplyWithAttachments(t *testing.T) {
+	answer := mime("From: Acxiom Privacy <askprivacy@acxiom.com>", "Subject: Re: Consumer privacy request",
+		"In-Reply-To: <"+ourLetter+">", `Content-Type: multipart/mixed; boundary="b1"`, "",
+		"--b1", "Content-Type: text/plain; charset=utf-8", "", "Your personal information has been deleted. Our answer is attached.",
+		"--b1", "Content-Type: application/pdf", `Content-Disposition: attachment; filename="answer.pdf"`, "Content-Transfer-Encoding: base64", "",
+		"JVBERi0xLjQKJSBzYW1wbGUK", "--b1--")
+	p := parse(t, answer)
+	if kind := classify(p); kind != ReplyDeleted || strings.Contains(p.text, "PDF") {
+		t.Fatalf("answer with a PDF: %s, text %q", kind, p.text)
+	}
+	bounce := mime("From: Mail Delivery Subsystem <mailer-daemon@mail.test>", "Subject: Undelivered Mail Returned to Sender",
+		`Content-Type: multipart/report; report-type=delivery-status; boundary="b2"`, "",
+		"--b2", "Content-Type: text/plain", "", "Your message could not be delivered.",
+		"--b2", "Content-Type: message/delivery-status", "", "Reporting-MTA: dns; mail.test", "",
+		"Final-Recipient: rfc822; support@nuwber.com", "Action: failed", "Status: 5.1.1",
+		"--b2", "Content-Type: message/rfc822", "", "Message-ID: <"+ourLetter+">", "Subject: Consumer privacy request", "", "To Nuwber Inc",
+		"--b2--")
+	p = parse(t, bounce)
+	if ok, why := verify(p, map[string]bool{ourLetter: true}, "mx.mail.test"); !ok || classify(p) != ReplyBounced {
+		t.Fatalf("bounce with the letter attached: verified %v (%s), %s", ok, why, classify(p))
+	}
+}
+
+// mime joins a raw MIME message's lines.
+func mime(lines ...string) []byte {
+	return []byte("MIME-Version: 1.0\r\n" + strings.Join(lines, "\r\n") + "\r\n")
+}
+
+// A broker that acknowledges first may still ask for verification: the
+// receipt leaves the case where it was, and so does a receipt the person
+// confirms on review.
+func TestReceiptLeavesTheCaseOpen(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeMail(t)
+	s, clock := newTestService(t, fake.transport())
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "Ben Sample")); err != nil {
+		t.Fatal(err)
+	}
+	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom", "whitepages"}}, nil)
+	clock.Advance(24 * time.Hour)
+	cases, err := s.cases(ben.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := func(n int, from, inReplyTo, body string) {
+		headers := []string{header("From", from), header("To", "ben@mail.test"), header("Subject", "Re: Consumer privacy request"),
+			dateHeader(clock.Now()), messageIDHeader(fmt.Sprintf("receipt%d@broker.test", n))}
+		if inReplyTo != "" {
+			headers = append(headers, header("In-Reply-To", "<"+inReplyTo+">"))
+		}
+		fake.deliver(t, "ben@mail.test", rawMail(headers, body), clock.Now())
+		if err := s.PollMail(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply(1, "askprivacy@acxiom.com", cases["acxiom"].MessageID, "We have received your request. Your ticket number is 48213.")
+	expectCase(t, s, ben.ID, "acxiom", StateSubmitted, "received")
+	reply(2, "askprivacy@acxiom.com", cases["acxiom"].MessageID, "Please click the link below to verify your email address.")
+	expectCase(t, s, ben.ID, "acxiom", StateVerificationPending, "verify_link")
+
+	// Unverified, a receipt waits for Ben, and he says it is only that.
+	reply(3, "legal@whitepages.com", "", "We have received your request.")
+	pending := caseOf(t, s, ben.ID, "whitepages")
+	if len(pending.Review) != 1 {
+		t.Fatalf("whitepages: %+v", pending)
+	}
+	confirm(t, s, "ben", ToolReviewReply, map[string]any{"profile": "self", "reply": pending.Review[0], "verdict": "received"}, nil)
+	expectCase(t, s, ben.ID, "whitepages", StateSubmitted, "received")
+}
+
+// A reply is classified by what its sender wrote, not by the history it
+// quotes: our own letter and older answers sit below it.
+func TestClassifyReadsWhatTheSenderWrote(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"quoted with >", "We have received your request. Your ticket number is 48213.\n\nOn Mon, Dec 14, 2026 at 9:00 AM Ben Sample <ben@mail.test> wrote:\n> Please provide confirmation once my information has been deleted.", ReplyReceived},
+		{"wrapped quote header", "Your records have been removed.\n\nOn Mon, Dec 14, 2026 at 9:00 AM Ben Sample\n<ben@mail.test> wrote:\n> We decline nothing.", ReplyDeleted},
+		{"outlook", "We have removed your listing.\n\n-----Original Message-----\nFrom: Ben Sample\nSent: Monday, December 14, 2026 9:00 AM\n\nIf you are not able to honor this request, tell me why.", ReplyDeleted},
+		{"outlook without the rule", "We have removed your listing.\n\nFrom: Ben Sample <ben@mail.test>\nSent: Monday, December 14, 2026 9:00 AM\nSubject: Consumer privacy request\n\nIf you are not able to honor this request, tell me why.", ReplyDeleted},
+		{"only a quote", "> Your personal information has been deleted.", ReplyDeleted},
+	} {
+		p := parse(t, rawMail([]string{header("From", "privacy@broker.test"), header("Subject", "Re: Consumer privacy request")}, tc.body))
+		if kind := classify(p); kind != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, kind, tc.want)
+		}
+	}
+	attached := mime("From: privacy@broker.test", "Subject: Re: Consumer privacy request", `Content-Type: multipart/mixed; boundary="b3"`, "",
+		"--b3", "Content-Type: text/plain", "", "Thanks, we will get back to you.",
+		"--b3", "Content-Type: message/rfc822", "", "Subject: Consumer privacy request", "", "If you are not able to honor this request, tell me why.",
+		"--b3--")
+	if kind := classify(parse(t, attached)); kind != ReplyUnknown {
+		t.Errorf("our letter attached to an answer: %s", kind)
+	}
+}
+
+// A reply past the size limit is not downloaded, and one past its profile's
+// quota of kept mail is not kept: each waits for the person's judgment from
+// their own mailbox, recorded once.
+func TestRepliesKeepWithinLimits(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeMail(t)
+	clock := &fakeClock{now: start}
+	s, err := New(Options{Dir: t.TempDir(), Now: clock.Now, Transport: fake.transport(), SendGap: time.Millisecond,
+		ReplyLimit: 64 << 10, Logger: quietLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "Ben Sample")); err != nil {
+		t.Fatal(err)
+	}
+	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"acxiom", "whitepages"}}, nil)
+	clock.Advance(24 * time.Hour)
+	cases, err := s.cases(ben.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := func() int {
+		entries, _ := os.ReadDir(filepath.Join(s.dir, "evidence", ben.ID))
+		return len(entries)
+	}
+	letters := kept()
+	reply := func(n int, broker, from, body string) {
+		fake.deliver(t, "ben@mail.test", rawMail([]string{header("From", from), header("To", "ben@mail.test"),
+			header("Subject", "Re: Consumer privacy request"), dateHeader(clock.Now()), messageIDHeader(fmt.Sprintf("big%d@broker.test", n)),
+			header("In-Reply-To", "<"+cases[broker].MessageID+">")}, body), clock.Now())
+		for range 2 {
+			if err := s.PollMail(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	expectUnkept := func(broker, why string) {
+		t.Helper()
+		c := caseOf(t, s, ben.ID, broker)
+		pending := pendingOf(t, s, "ben", broker)
+		if c.State != StateSubmitted || len(c.Review) != 1 || len(pending) != 1 || !strings.Contains(pending[0].Why, why) || kept() != letters {
+			t.Fatalf("%s: %+v, pending %+v, %d files kept for %d letters", broker, c, pending, kept(), letters)
+		}
+	}
+	reply(1, "acxiom", "askprivacy@acxiom.com", "Your personal information has been deleted.\n"+strings.Repeat("padding ", 16<<10))
+	expectUnkept("acxiom", "没有下载")
+
+	s.evidenceQuota = s.evidenceUsage(ben.ID) + 100
+	reply(2, "whitepages", "legal@whitepages.com", "Your personal information has been deleted.")
+	expectUnkept("whitepages", "没有存原件")
+}

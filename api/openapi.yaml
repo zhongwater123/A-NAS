@@ -80,6 +80,9 @@ paths:
   /api/v1/snapshots/{snapshotId}: { $ref: "paths/snapshots.yaml#/~1api~1v1~1snapshots~1{snapshotId}" }
   /api/v1/activity: { $ref: "paths/logs.yaml#/~1api~1v1~1activity" }
   /api/v1/system-logs: { $ref: "paths/logs.yaml#/~1api~1v1~1system-logs" }
+  /api/v1/cloak/mailbox: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1mailbox" }
+  /api/v1/cloak/mailbox/check: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1mailbox~1check" }
+  /api/v1/cloak/status: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1status" }
   /api/v1/web-search: { $ref: "paths/web-search.yaml#/~1api~1v1~1web-search" }
   /api/v1/network/phone-hotspot: { $ref: "paths/phone-hotspot.yaml#/~1api~1v1~1network~1phone-hotspot" }
   /api/v1/network/phone-hotspot/settings: { $ref: "paths/phone-hotspot.yaml#/~1api~1v1~1network~1phone-hotspot~1settings" }
@@ -509,6 +512,16 @@ components:
     SystemLogService: { $ref: "components/logs.yaml#/schemas/SystemLogService" }
     SystemLogEntry: { $ref: "components/logs.yaml#/schemas/SystemLogEntry" }
     SystemLogPage: { $ref: "components/logs.yaml#/schemas/SystemLogPage" }
+    CloakSMTPSecurity: { $ref: "components/cloak.yaml#/schemas/CloakSMTPSecurity" }
+    CloakMailbox: { $ref: "components/cloak.yaml#/schemas/CloakMailbox" }
+    CloakMailboxFields: { $ref: "components/cloak.yaml#/schemas/CloakMailboxFields" }
+    CloakCheckResult: { $ref: "components/cloak.yaml#/schemas/CloakCheckResult" }
+    CloakMailboxCheck: { $ref: "components/cloak.yaml#/schemas/CloakMailboxCheck" }
+    CloakChannel: { $ref: "components/cloak.yaml#/schemas/CloakChannel" }
+    CloakCase: { $ref: "components/cloak.yaml#/schemas/CloakCase" }
+    CloakProfile: { $ref: "components/cloak.yaml#/schemas/CloakProfile" }
+    CloakTodo: { $ref: "components/cloak.yaml#/schemas/CloakTodo" }
+    CloakStatus: { $ref: "components/cloak.yaml#/schemas/CloakStatus" }
     WebSearchCategory: { $ref: "components/web-search.yaml#/schemas/WebSearchCategory" }
     WebSearchStatus: { $ref: "components/web-search.yaml#/schemas/WebSearchStatus" }
     PhoneHotspotStatus: { $ref: "components/phone-hotspot.yaml#/schemas/PhoneHotspotStatus" }
@@ -676,3 +689,4 @@ components:
     AssistantApprovalEnvelope: { $ref: "components/assistant.yaml#/schemas/AssistantApprovalEnvelope" }
     AssistantApproval: { $ref: "components/assistant.yaml#/schemas/AssistantApproval" }
     AssistantChange: { $ref: "components/assistant.yaml#/schemas/AssistantChange" }
+    AssistantCloakCard: { $ref: "components/assistant.yaml#/schemas/AssistantCloakCard" }

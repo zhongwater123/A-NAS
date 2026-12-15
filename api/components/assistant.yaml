@@ -120,6 +120,28 @@ schemas:
     required: [approval]
     properties:
       approval: { $ref: "#/schemas/AssistantApproval" }
+  AssistantCloakCard:
+    type: object
+    description: "A call of one of the cloak's tools that changes something, as the member decides on it (docs/architecture/cloak.md): a profile and its consent, deletion letters, a DROP record, a reply's verdict or a consent withdrawn."
+    additionalProperties: false
+    required: [id, status, tool, title, items]
+    properties:
+      id: { type: string }
+      status: { type: string, enum: [awaiting, approved, applied, failed, rejected, expired] }
+      tool: { type: string, enum: [cloak_save_profile, cloak_send_letters, cloak_record_drop, cloak_review_reply, cloak_withdraw_consent] }
+      title: { type: string }
+      items:
+        type: array
+        description: "What the member reads before confirming: each letter in full, or each field of the profile."
+        items:
+          type: object
+          additionalProperties: false
+          required: [label, text]
+          properties:
+            label: { type: string }
+            text: { type: string, description: "Shown as written, line breaks kept." }
+      notes: { type: array, items: { type: string } }
+      result: { type: string, description: "What the tool did once confirmed, or why it did not." }
   AssistantApproval:
     type: object
     description: "One thing the assistant asked the member in a running turn (ADR 0024 decisions 3 and 4)."
@@ -129,13 +151,14 @@ schemas:
       requestId: { type: string }
       kind:
         type: string
-        enum: [change, command, question]
-        description: "change: a call of 提交更改 the executor carries out as the member (change). command: a dangerous command or a script the assistant runs in its sandbox, which reaches nothing outside its own folder (command). question: the clarify tool's questions (questions), answered with /answer."
+        enum: [change, cloak, command, question]
+        description: "change: a call of 提交更改 the executor carries out as the member (change). cloak: a call of one of the cloak's tools that changes something, which the cloak carries out once the member confirmed it (cloak). command: a dangerous command or a script the assistant runs in its sandbox, which reaches nothing outside its own folder (command). question: the clarify tool's questions (questions), answered with /answer."
       sessionId: { type: string, description: "The live conversation (Hermes's runtime id) it was asked in." }
       storedSessionId: { type: string, description: "The stored conversation, when known." }
       status: { type: string, enum: [awaiting, deciding, approved, answered, applied, failed, rejected, expired, stopped], description: "Only awaiting can be confirmed, rejected or answered; a rejected question was skipped." }
       createdAt: { type: integer, description: Unix seconds. }
       change: { $ref: "#/schemas/AssistantChange" }
+      cloak: { $ref: "#/schemas/AssistantCloakCard" }
       command:
         type: object
         additionalProperties: false

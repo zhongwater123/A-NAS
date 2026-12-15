@@ -1809,6 +1809,99 @@ paths:
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/mailbox:
+    get:
+      operationId: getCloakMailbox
+      summary: The caller's own mailbox that the cloak sends their deletion letters from and reads the brokers' replies in (docs/architecture/cloak.md), without its password; not found when none is set
+      responses:
+        '200':
+          description: The mailbox
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloakMailbox'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+    put:
+      operationId: setCloakMailbox
+      summary: 'Keep the caller''s mailbox for the cloak: their own address and an app password they made for it, which never passes through the assistant. Only TLS or STARTTLS are offered. An empty password keeps the one kept already'
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloakMailboxFields'
+      responses:
+        '200':
+          description: The mailbox
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloakMailbox'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+    delete:
+      operationId: deleteCloakMailbox
+      summary: Forget the caller's mailbox and how far its inbox was read; letters already sent stay in the ledger
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Forgotten
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/mailbox/check:
+    post:
+      operationId: checkCloakMailbox
+      summary: 'Log in to the caller''s kept mailbox, SMTP and IMAP, and open the inbox read-only: nothing is sent and nothing in the mailbox changes. Each server''s part says in the member''s words what is wrong, if anything'
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '200':
+          description: How the check went
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloakMailboxCheck'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/status:
+    get:
+      operationId: getCloakStatus
+      summary: 'Where the caller''s cloak stands (docs/architecture/cloak.md): their own profile and those of the minors they manage, each one''s legal channel, DROP and the case with each broker, and what waits for them. Read-only: changes go through VNAS and its cards'
+      responses:
+        '200':
+          description: The caller's cloak
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloakStatus'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
   /api/v1/web-search:
     get:
       operationId: getWebSearch
@@ -13297,6 +13390,287 @@ components:
           description: 'Pass as after to follow the log: the newest line a read without before saw, or the last line an after read reached, whether it matched or not. Absent on before reads and when the read saw no line.'
         dataSource:
           $ref: '#/components/schemas/DataSource'
+    CloakSMTPSecurity:
+      type: string
+      enum:
+        - tls
+        - starttls
+      description: 'tls: implicit TLS (usually port 465). starttls: STARTTLS (usually port 587). Plain text is not offered.'
+    CloakMailbox:
+      type: object
+      description: 'A member''s own mailbox for the cloak''s letters, as shown back: never its password.'
+      additionalProperties: false
+      required:
+        - address
+        - username
+        - smtpHost
+        - smtpPort
+        - smtpSecurity
+        - imapHost
+        - imapPort
+        - updated
+      properties:
+        address:
+          type: string
+          description: The address letters are sent from and replies come to.
+        displayName:
+          type: string
+          description: The sender's name in the From header, which the brokers see.
+        username:
+          type: string
+        smtpHost:
+          type: string
+        smtpPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        smtpSecurity:
+          $ref: '#/components/schemas/CloakSMTPSecurity'
+        imapHost:
+          type: string
+          description: The inbox is read with IMAP over TLS, read-only.
+        imapPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        trustedAuthServId:
+          type: string
+          description: 'The authserv-id the provider writes in Authentication-Results (mx.google.com for Gmail): a reply''s sender check is believed only from it. Empty believes the topmost one.'
+        updated:
+          type: string
+          format: date-time
+    CloakMailboxFields:
+      type: object
+      description: A member's mailbox as they set it.
+      additionalProperties: false
+      required:
+        - address
+        - username
+        - smtpHost
+        - smtpPort
+        - smtpSecurity
+        - imapHost
+        - imapPort
+      properties:
+        address:
+          type: string
+          maxLength: 254
+        displayName:
+          type: string
+          maxLength: 200
+        username:
+          type: string
+          maxLength: 254
+        password:
+          type: string
+          maxLength: 1024
+          writeOnly: true
+          description: An app password made for this; empty or left out keeps the one kept already.
+        smtpHost:
+          type: string
+          maxLength: 253
+        smtpPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        smtpSecurity:
+          $ref: '#/components/schemas/CloakSMTPSecurity'
+        imapHost:
+          type: string
+          maxLength: 253
+        imapPort:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        trustedAuthServId:
+          type: string
+          maxLength: 253
+    CloakCheckResult:
+      type: object
+      additionalProperties: false
+      required:
+        - ok
+      properties:
+        ok:
+          type: boolean
+        problem:
+          type: string
+          description: What went wrong, in the member's words; absent when it worked.
+    CloakMailboxCheck:
+      type: object
+      description: 'A check of the member''s mailbox: logging in to each server, sending nothing.'
+      additionalProperties: false
+      required:
+        - smtp
+        - imap
+      properties:
+        smtp:
+          $ref: '#/components/schemas/CloakCheckResult'
+        imap:
+          $ref: '#/components/schemas/CloakCheckResult'
+    CloakChannel:
+      type: object
+      description: 'The legal channel a person''s letters go by: their state''s law pack, or the universal voluntary request.'
+      additionalProperties: false
+      required:
+        - universal
+        - dropFirst
+        - legalReview
+        - reviewBy
+        - note
+      properties:
+        law:
+          type: string
+          description: The state law the letters cite; absent for the universal request.
+        universal:
+          type: boolean
+        dropFirst:
+          type: boolean
+          description: 'California: the state''s DROP comes before any letter.'
+        legalReview:
+          type: boolean
+          description: Whether a lawyer reviewed the pack; false for all of remove-your-data's packs.
+        reviewBy:
+          type: string
+          description: The date the pack is due for review.
+        note:
+          type: string
+    CloakCase:
+      type: object
+      description: One person's case with one broker, or their California DROP (broker drop).
+      additionalProperties: false
+      required:
+        - broker
+        - brokerName
+        - label
+        - overdue
+        - reviews
+        - updated
+      properties:
+        broker:
+          type: string
+        brokerName:
+          type: string
+        label:
+          type: string
+          description: Where the case stands, in the member's words.
+        outcome:
+          type: string
+          enum:
+            - deleted
+            - no_data
+            - verify_link
+            - needs_info
+            - rejected
+            - bounced
+            - received
+        sentAt:
+          type: string
+          format: date-time
+        due:
+          type: string
+          format: date-time
+          description: When the broker's answer is due by the channel's clock.
+        nextCheck:
+          type: string
+          format: date-time
+          description: 'DROP: when to look at the brokers'' statuses again.'
+        overdue:
+          type: boolean
+        reviews:
+          type: integer
+          minimum: 0
+          description: Replies the member has to judge, which the cloak could not.
+        updated:
+          type: string
+          format: date-time
+    CloakProfile:
+      type: object
+      description: 'A person the member''s cloak works for: the member, or a minor they manage. Only the name and state; VNAS shows the rest on its cards.'
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - state
+        - stateName
+        - minor
+        - mine
+        - active
+        - channel
+        - cases
+        - unsentBrokers
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        state:
+          type: string
+          description: Two letters.
+        stateName:
+          type: string
+        minor:
+          type: boolean
+        mine:
+          type: boolean
+          description: The member's own profile, not a minor's.
+        active:
+          type: boolean
+          description: 'False once consent was withdrawn: no letter goes in this name.'
+        channel:
+          $ref: '#/components/schemas/CloakChannel'
+        drop:
+          $ref: '#/components/schemas/CloakCase'
+        dropNote:
+          type: string
+        cases:
+          type: array
+          items:
+            $ref: '#/components/schemas/CloakCase'
+        unsentBrokers:
+          type: integer
+          minimum: 0
+          description: Brokers on the list no letter went to yet.
+    CloakTodo:
+      type: object
+      description: 'Something only the person can do: a DROP step, a link to click, a reply to judge, a broker that did not answer.'
+      additionalProperties: false
+      required:
+        - what
+      properties:
+        profile:
+          type: string
+        name:
+          type: string
+        broker:
+          type: string
+        what:
+          type: string
+        since:
+          type: string
+          format: date-time
+    CloakStatus:
+      type: object
+      description: The member's cloak as their settings page shows it.
+      additionalProperties: false
+      required:
+        - note
+        - profiles
+        - todo
+      properties:
+        mailbox:
+          type: string
+          description: The address letters go from; absent before the member sets one.
+        note:
+          type: string
+        profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/CloakProfile'
+        todo:
+          type: array
+          items:
+            $ref: '#/components/schemas/CloakTodo'
     WebSearchCategory:
       type: string
       description: A tab of the window; torrents only while an administrator has turned it on.
@@ -18704,9 +19078,10 @@ components:
           type: string
           enum:
             - change
+            - cloak
             - command
             - question
-          description: 'change: a call of 提交更改 the executor carries out as the member (change). command: a dangerous command or a script the assistant runs in its sandbox, which reaches nothing outside its own folder (command). question: the clarify tool''s questions (questions), answered with /answer.'
+          description: 'change: a call of 提交更改 the executor carries out as the member (change). cloak: a call of one of the cloak''s tools that changes something, which the cloak carries out once the member confirmed it (cloak). command: a dangerous command or a script the assistant runs in its sandbox, which reaches nothing outside its own folder (command). question: the clarify tool''s questions (questions), answered with /answer.'
         sessionId:
           type: string
           description: The live conversation (Hermes's runtime id) it was asked in.
@@ -18731,6 +19106,8 @@ components:
           description: Unix seconds.
         change:
           $ref: '#/components/schemas/AssistantChange'
+        cloak:
+          $ref: '#/components/schemas/AssistantCloakCard'
         command:
           type: object
           additionalProperties: false
@@ -18865,6 +19242,60 @@ components:
               beforeHiddenSize:
                 type: integer
                 description: Bytes of old content omitted from before.
+    AssistantCloakCard:
+      type: object
+      description: 'A call of one of the cloak''s tools that changes something, as the member decides on it (docs/architecture/cloak.md): a profile and its consent, deletion letters, a DROP record, a reply''s verdict or a consent withdrawn.'
+      additionalProperties: false
+      required:
+        - id
+        - status
+        - tool
+        - title
+        - items
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum:
+            - awaiting
+            - approved
+            - applied
+            - failed
+            - rejected
+            - expired
+        tool:
+          type: string
+          enum:
+            - cloak_save_profile
+            - cloak_send_letters
+            - cloak_record_drop
+            - cloak_review_reply
+            - cloak_withdraw_consent
+        title:
+          type: string
+        items:
+          type: array
+          description: 'What the member reads before confirming: each letter in full, or each field of the profile.'
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - label
+              - text
+            properties:
+              label:
+                type: string
+              text:
+                type: string
+                description: Shown as written, line breaks kept.
+        notes:
+          type: array
+          items:
+            type: string
+        result:
+          type: string
+          description: What the tool did once confirmed, or why it did not.
     SystemStorage:
       type: object
       description: Observed capacity and available space on the filesystem at /var/lib, where system state is stored; absent when unavailable.

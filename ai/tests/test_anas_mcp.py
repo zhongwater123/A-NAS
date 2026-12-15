@@ -6,9 +6,12 @@ paths. What the photo service itself gives an assistant (handles in place of
 numbers, no view of a document) is tested with it, in internal/photos.
 """
 
+import base64
 import importlib.util
 import json
+import os
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -173,3 +176,57 @@ class RefusalTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CloakToolTests(unittest.TestCase):
+    """The cloak's tools pass the model's arguments on as written: the member's card was made
+    from the same call, so nothing may be added or changed on the way."""
+
+    def setUp(self):
+        self.calls = []
+        self.addCleanup(setattr, anas, "cloak", anas.cloak)
+        anas.cloak = self.cloak
+        self.nas = tempfile.TemporaryDirectory()
+        self.addCleanup(self.nas.cleanup)
+        self.addCleanup(setattr, anas, "NAS", anas.NAS)
+        anas.NAS = os.path.realpath(self.nas.name) + os.sep
+
+    def cloak(self, op, body):
+        self.calls.append((op, body))
+        return json.dumps({"result": "done"} if op == "apply" else {"items": []})
+
+    def test_read_only_tools_leave_out_what_the_model_did_not_write(self):
+        anas.cloak_status()
+        anas.cloak_status(profile="Cleo Sample")
+        anas.cloak_guide(topic="channel", state="TX")
+        self.assertEqual(self.calls, [("status", {}), ("status", {"profile": "Cleo Sample"}),
+                                      ("guide", {"topic": "channel", "state": "TX"})])
+
+    def test_a_change_goes_on_as_the_model_wrote_it(self):
+        self.assertEqual(anas.cloak_save_profile(name="Ben Sample", state="TX", former_names=[]), "done")
+        anas.cloak_send_letters(profile="self", brokers=["acxiom", "nuwber"])
+        (op, first), (_, second) = self.calls[:2]
+        self.assertEqual(op, "apply")
+        self.assertEqual(first["tool"], "mcp__anas__cloak_save_profile")
+        self.assertEqual(first["args"], {"name": "Ben Sample", "state": "TX"})
+        self.assertEqual(first["attachment"], "")
+        self.assertEqual(second["args"], {"profile": "self", "brokers": ["acxiom", "nuwber"]})
+        anas.cloak_send_appeal(profile="self", broker="acxiom")
+        self.assertEqual(self.calls[-1][1]["tool"], "mcp__anas__cloak_send_appeal")
+        self.assertEqual(self.calls[-1][1]["args"], {"profile": "self", "broker": "acxiom"})
+
+    def test_a_drop_screenshot_is_read_from_the_nas_only(self):
+        picture = Path(self.nas.name) / "drop.png"
+        picture.write_bytes(b"\x89PNG\r\n\x1a\n picture")
+        anas.cloak_record_drop(profile="self", stage="submitted", screenshot=str(picture))
+        body = self.calls[-1][1]
+        self.assertEqual(body["args"], {"profile": "self", "stage": "submitted", "screenshot": str(picture)})
+        self.assertEqual(base64.b64decode(body["attachment"]), picture.read_bytes())
+
+        with tempfile.NamedTemporaryFile(suffix=".png") as outside:
+            self.assertIn("/nas/", anas.cloak_record_drop(profile="self", stage="status", screenshot=outside.name))
+        self.assertIn("读不到", anas.cloak_record_drop(profile="self", stage="status", screenshot=str(Path(self.nas.name) / "none.png")))
+        large = Path(self.nas.name) / "large.png"
+        large.write_bytes(b"0" * (anas.MAX_SCREENSHOT + 1))
+        self.assertIn("10 MiB", anas.cloak_record_drop(profile="self", stage="status", screenshot=str(large)))
+        self.assertEqual(len(self.calls), 1)

@@ -1,0 +1,26 @@
+{
+  "source": {
+    "title": "California Data Broker Registry (California Privacy Protection Agency)",
+    "url": "https://cppa.ca.gov/data_broker_registry/registry.csv",
+    "page": "https://cppa.ca.gov/data_broker_registry/",
+    "retrieved": "2026-12-11",
+    "page_last_updated": "2026-10-30",
+    "sha256": "9a465f1104a55eec20fd733d7f7fa395b10f87d8c974ef7f291e553a567b870d",
+    "fields": "Broker ID, name, DBA, primary website, primary contact email, privacy rights page",
+    "note": "The registry's primary contact email is not necessarily where the broker takes privacy requests: request_address_verified stays false until someone checks the broker's own privacy notice."
+  },
+  "brokers": [
+    {"id": "beenverified", "registry_id": "1322", "name": "BeenVerified, LLC", "dba": "BeenVerified, PeopleLooker, PeopleSmart", "website": "https://www.beenverified.com", "email": "privacy@beenverified.com", "privacy_url": "https://www.beenverified.com/svc/optout/search/comprehensive_optouts", "domains": ["beenverified.com", "peoplelooker.com", "peoplesmart.com"], "request_address_verified": false},
+    {"id": "intelius", "registry_id": "1242", "name": "Intelius, LLC", "dba": "Intelius, US Search", "website": "https://www.intelius.com", "email": "legal@intelius.com", "privacy_url": "https://www.intelius.com/privacy-center", "domains": ["intelius.com", "ussearch.com", "peopleconnect.us"], "request_address_verified": false},
+    {"id": "truthfinder", "registry_id": "1241", "name": "TruthFinder, LLC", "dba": "TruthFinder", "website": "https://www.truthfinder.com", "email": "legal@peopleconnect.us", "privacy_url": "https://www.truthfinder.com/privacy-center/", "domains": ["truthfinder.com", "peopleconnect.us"], "request_address_verified": false},
+    {"id": "truepeoplesearch", "registry_id": "1346", "name": "Free Data Services, LLC", "dba": "TruePeopleSearch.com", "website": "https://www.truepeoplesearch.com", "email": "privacy@truepeoplesearch.com", "privacy_url": "https://www.truepeoplesearch.com/privacy", "domains": ["truepeoplesearch.com"], "request_address_verified": false},
+    {"id": "mtalley", "registry_id": "1366", "name": "Mississippi Tornado Alley, LLC", "dba": "FastPeopleSearch, CyberBackgroundChecks, AdvancedBackgroundChecks, USPhoneBook and others", "website": "https://www.fastpeoplesearch.com", "email": "privacy@mtalley.zendesk.com", "privacy_url": "https://www.advancedbackgroundchecks.com/privacy", "domains": ["mtalley.zendesk.com", "fastpeoplesearch.com", "advancedbackgroundchecks.com", "cyberbackgroundchecks.com", "usphonebook.com"], "request_address_verified": false},
+    {"id": "whitepages", "registry_id": "1170", "name": "Whitepages, Inc", "dba": "", "website": "https://www.whitepages.com", "email": "legal@whitepages.com", "privacy_url": "https://www.whitepages.com/privacy", "domains": ["whitepages.com"], "request_address_verified": false},
+    {"id": "nuwber", "registry_id": "1042", "name": "Nuwber Inc", "dba": "", "website": "https://nuwber.com", "email": "support@nuwber.com", "privacy_url": "https://nuwber.com/policy", "domains": ["nuwber.com"], "request_address_verified": false},
+    {"id": "peoplefinders", "registry_id": "1180", "name": "Peoplefinders, LLC", "dba": "FindANeighborhood; StudorDud.com", "website": "https://www.peoplefinders.com", "email": "customercare@peoplefinders.com", "privacy_url": "https://www.peoplefinders.com/about/privacy", "domains": ["peoplefinders.com"], "request_address_verified": false},
+    {"id": "acxiom", "registry_id": "1175", "name": "Acxiom LLC", "dba": "", "website": "https://www.acxiom.com", "email": "askprivacy@acxiom.com", "privacy_url": "https://www.acxiom.com/privacy", "domains": ["acxiom.com"], "request_address_verified": false},
+    {"id": "epsilon", "registry_id": "1026", "name": "Epsilon Data Management, LLC", "dba": "", "website": "https://www.epsilon.com", "email": "privacy@epsilon.com", "privacy_url": "https://legal.epsilon.com/dsr/", "domains": ["epsilon.com"], "request_address_verified": false},
+    {"id": "lexisnexis", "registry_id": "1165", "name": "RELX Inc.", "dba": "LexisNexis", "website": "https://www.lexisnexis.com", "email": "privacy.inquiries@lexisnexis.com", "privacy_url": "https://www.lexisnexis.com/global/privacy/en/privacy-center-us.page", "domains": ["lexisnexis.com", "relx.com"], "request_address_verified": false},
+    {"id": "zoominfo", "registry_id": "1137", "name": "ZoomInfo Technologies, LLC", "dba": "ZoomInfo", "website": "https://www.zoominfo.com", "email": "privacy@zoominfo.com", "privacy_url": "https://www.zoominfo.com/trust-center/your-privacy", "domains": ["zoominfo.com"], "request_address_verified": false}
+  ]
+}

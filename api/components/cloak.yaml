@@ -1,0 +1,119 @@
+schemas:
+  CloakSMTPSecurity:
+    type: string
+    enum: [tls, starttls]
+    description: "tls: implicit TLS (usually port 465). starttls: STARTTLS (usually port 587). Plain text is not offered."
+  CloakMailbox:
+    type: object
+    description: "A member's own mailbox for the cloak's letters, as shown back: never its password."
+    additionalProperties: false
+    required: [address, username, smtpHost, smtpPort, smtpSecurity, imapHost, imapPort, updated]
+    properties:
+      address: { type: string, description: "The address letters are sent from and replies come to." }
+      displayName: { type: string, description: "The sender's name in the From header, which the brokers see." }
+      username: { type: string }
+      smtpHost: { type: string }
+      smtpPort: { type: integer, minimum: 1, maximum: 65535 }
+      smtpSecurity: { $ref: "#/schemas/CloakSMTPSecurity" }
+      imapHost: { type: string, description: "The inbox is read with IMAP over TLS, read-only." }
+      imapPort: { type: integer, minimum: 1, maximum: 65535 }
+      trustedAuthServId: { type: string, description: "The authserv-id the provider writes in Authentication-Results (mx.google.com for Gmail): a reply's sender check is believed only from it. Empty believes the topmost one." }
+      updated: { type: string, format: date-time }
+  CloakMailboxFields:
+    type: object
+    description: "A member's mailbox as they set it."
+    additionalProperties: false
+    required: [address, username, smtpHost, smtpPort, smtpSecurity, imapHost, imapPort]
+    properties:
+      address: { type: string, maxLength: 254 }
+      displayName: { type: string, maxLength: 200 }
+      username: { type: string, maxLength: 254 }
+      password: { type: string, maxLength: 1024, writeOnly: true, description: "An app password made for this; empty or left out keeps the one kept already." }
+      smtpHost: { type: string, maxLength: 253 }
+      smtpPort: { type: integer, minimum: 1, maximum: 65535 }
+      smtpSecurity: { $ref: "#/schemas/CloakSMTPSecurity" }
+      imapHost: { type: string, maxLength: 253 }
+      imapPort: { type: integer, minimum: 1, maximum: 65535 }
+      trustedAuthServId: { type: string, maxLength: 253 }
+  CloakCheckResult:
+    type: object
+    additionalProperties: false
+    required: [ok]
+    properties:
+      ok: { type: boolean }
+      problem: { type: string, description: "What went wrong, in the member's words; absent when it worked." }
+  CloakMailboxCheck:
+    type: object
+    description: "A check of the member's mailbox: logging in to each server, sending nothing."
+    additionalProperties: false
+    required: [smtp, imap]
+    properties:
+      smtp: { $ref: "#/schemas/CloakCheckResult" }
+      imap: { $ref: "#/schemas/CloakCheckResult" }
+  CloakChannel:
+    type: object
+    description: "The legal channel a person's letters go by: their state's law pack, or the universal voluntary request."
+    additionalProperties: false
+    required: [universal, dropFirst, legalReview, reviewBy, note]
+    properties:
+      law: { type: string, description: "The state law the letters cite; absent for the universal request." }
+      universal: { type: boolean }
+      dropFirst: { type: boolean, description: "California: the state's DROP comes before any letter." }
+      legalReview: { type: boolean, description: "Whether a lawyer reviewed the pack; false for all of remove-your-data's packs." }
+      reviewBy: { type: string, description: "The date the pack is due for review." }
+      note: { type: string }
+  CloakCase:
+    type: object
+    description: "One person's case with one broker, or their California DROP (broker drop)."
+    additionalProperties: false
+    required: [broker, brokerName, label, overdue, reviews, updated]
+    properties:
+      broker: { type: string }
+      brokerName: { type: string }
+      label: { type: string, description: "Where the case stands, in the member's words." }
+      outcome: { type: string, enum: [deleted, no_data, verify_link, needs_info, rejected, bounced, received] }
+      sentAt: { type: string, format: date-time }
+      due: { type: string, format: date-time, description: "When the broker's answer is due by the channel's clock." }
+      nextCheck: { type: string, format: date-time, description: "DROP: when to look at the brokers' statuses again." }
+      overdue: { type: boolean }
+      reviews: { type: integer, minimum: 0, description: "Replies the member has to judge, which the cloak could not." }
+      updated: { type: string, format: date-time }
+  CloakProfile:
+    type: object
+    description: "A person the member's cloak works for: the member, or a minor they manage. Only the name and state; VNAS shows the rest on its cards."
+    additionalProperties: false
+    required: [id, name, state, stateName, minor, mine, active, channel, cases, unsentBrokers]
+    properties:
+      id: { type: string }
+      name: { type: string }
+      state: { type: string, description: "Two letters." }
+      stateName: { type: string }
+      minor: { type: boolean }
+      mine: { type: boolean, description: "The member's own profile, not a minor's." }
+      active: { type: boolean, description: "False once consent was withdrawn: no letter goes in this name." }
+      channel: { $ref: "#/schemas/CloakChannel" }
+      drop: { $ref: "#/schemas/CloakCase" }
+      dropNote: { type: string }
+      cases: { type: array, items: { $ref: "#/schemas/CloakCase" } }
+      unsentBrokers: { type: integer, minimum: 0, description: "Brokers on the list no letter went to yet." }
+  CloakTodo:
+    type: object
+    description: "Something only the person can do: a DROP step, a link to click, a reply to judge, a broker that did not answer."
+    additionalProperties: false
+    required: [what]
+    properties:
+      profile: { type: string }
+      name: { type: string }
+      broker: { type: string }
+      what: { type: string }
+      since: { type: string, format: date-time }
+  CloakStatus:
+    type: object
+    description: "The member's cloak as their settings page shows it."
+    additionalProperties: false
+    required: [note, profiles, todo]
+    properties:
+      mailbox: { type: string, description: "The address letters go from; absent before the member sets one." }
+      note: { type: string }
+      profiles: { type: array, items: { $ref: "#/schemas/CloakProfile" } }
+      todo: { type: array, items: { $ref: "#/schemas/CloakTodo" } }

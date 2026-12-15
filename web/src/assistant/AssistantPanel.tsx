@@ -639,6 +639,12 @@ export function AssistantPanel({
                 approval={approval}
                 onDecide={(confirm, forSession) => decide(approval, confirm, forSession)}
               />
+            ) : approval.kind === "cloak" ? (
+              <CloakCard
+                key={approval.requestId}
+                approval={approval}
+                onDecide={(confirm) => decide(approval, confirm)}
+              />
             ) : approval.kind === "question" ? (
               <QuestionCard
                 key={approval.requestId}
@@ -1623,6 +1629,65 @@ export function ApprovalCard({
           onClick={() => choose(true)}
         >
           {busy || status === "deciding" ? <LoaderCircle /> : <Check />}确认更改
+        </button>
+      </footer>
+    </article>
+  );
+}
+
+// A call of one of the cloak's tools that changes something
+// (docs/architecture/cloak.md): every letter is shown whole, as it will be sent.
+export function CloakCard({ approval, onDecide }: { approval: Approval; onDecide(confirm: boolean): Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const choose = (confirm: boolean) => {
+    setBusy(true);
+    void onDecide(confirm).finally(() => setBusy(false));
+  };
+  const { cloak, status } = approval;
+  if (!cloak) return null;
+  return (
+    <article className={styles.asChange}>
+      <header>
+        <span className={styles.asChangeMark}>
+          <ShieldCheck />
+        </span>
+        <div>
+          <strong>{cloak.title}</strong>
+          <small>隐形斗篷 · 你确认之前什么都不会发出或改动</small>
+        </div>
+      </header>
+      {cloak.items.map((item, index) => (
+        <section key={index} aria-label={item.label}>
+          <small>{item.label}</small>
+          <pre className={styles.asCommandText}>{item.text}</pre>
+        </section>
+      ))}
+      {cloak.notes && cloak.notes.length > 0 && (
+        <ul>
+          {cloak.notes.map((note, index) => (
+            <li key={index}>
+              <small>{note}</small>
+            </li>
+          ))}
+        </ul>
+      )}
+      {cloak.result && <p role="status">{cloak.result}</p>}
+      <footer>
+        <button
+          type="button"
+          className={styles.asReject}
+          disabled={busy || status !== "awaiting"}
+          onClick={() => choose(false)}
+        >
+          拒绝
+        </button>
+        <button
+          type="button"
+          className={styles.asConfirm}
+          disabled={busy || status !== "awaiting"}
+          onClick={() => choose(true)}
+        >
+          {busy || status === "deciding" ? <LoaderCircle /> : <Check />}确认
         </button>
       </footer>
     </article>

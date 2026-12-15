@@ -1,0 +1,466 @@
+import { EyeOff, Mail, Trash2 } from "lucide-react";
+import { type FormEvent, useEffect, useState } from "react";
+
+import { errorText } from "../api/errorMessages";
+import {
+  type CloakCase,
+  type CloakMailbox,
+  type CloakMailboxCheck,
+  type CloakMailboxFields,
+  type CloakProfile,
+  type CloakStatus,
+  checkMailbox,
+  deleteMailbox,
+  providerOf,
+  providers,
+  readCloakStatus,
+  readMailbox,
+  type SMTPSecurity,
+  saveMailbox,
+} from "../cloak/api";
+import { calendarDate } from "../lib/time";
+import { PasswordInput } from "./AccountSection";
+import { Banner, Field, Group, IconTile, Modal, PageHeader, Pill, Row, Segmented, type Tone } from "./parts";
+import styles from "./settings.module.css";
+
+// CloakSection is Settings → 隐形斗篷 (docs/architecture/cloak.md), for every member while the
+// device has the cloak on: the member's own mailbox, which the deletion letters go from and the
+// brokers' replies are read in, and where their cloak stands. The page only reads the cloak:
+// profiles, letters and DROP records change through VNAS, each on a card the member confirms.
+export function CloakSection() {
+  // undefined while reading; null while the device has the cloak off.
+  const [status, setStatus] = useState<CloakStatus | null>();
+  const [mailbox, setMailbox] = useState<CloakMailbox | null>();
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [dialog, setDialog] = useState<"mailbox" | "delete" | null>(null);
+  const [check, setCheck] = useState<CloakMailboxCheck>();
+  const [checking, setChecking] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    readCloakStatus(controller.signal)
+      .then(async (next) => {
+        if (controller.signal.aborted) return;
+        setStatus(next);
+        if (next) setMailbox(await readMailbox());
+      })
+      .catch((caught: unknown) => !controller.signal.aborted && setError(errorText(caught, "cloak")));
+    return () => controller.abort();
+  }, []);
+
+  const runCheck = async () => {
+    setChecking(true);
+    setCheck(undefined);
+    setError("");
+    try {
+      setCheck(await checkMailbox());
+    } catch (caught) {
+      setError(errorText(caught, "cloak"));
+    } finally {
+      setChecking(false);
+    }
+  };
+  const refresh = () => {
+    readCloakStatus()
+      .then(setStatus)
+      .catch(() => undefined);
+  };
+
+  if (status === null)
+    return (
+      <>
+        <PageHeader title="隐形斗篷" />
+        <Group>
+          <Row label="这台 NAS 没有打开隐形斗篷" />
+        </Group>
+      </>
+    );
+  return (
+    <>
+      <PageHeader title="隐形斗篷" />
+      {error && (
+        <Banner tone="error" onClose={() => setError("")}>
+          {error}
+        </Banner>
+      )}
+      {notice && (
+        <Banner tone="success" onClose={() => setNotice("")}>
+          {notice}
+        </Banner>
+      )}
+      <Group>
+        <Row
+          icon={<IconTile tone="accent" icon={EyeOff} />}
+          label="替你和你代管的孩子，向美国的数据经纪商要求删除资料"
+          detail="只走法定通道：加州居民走州政府的 DROP，其他州从你的邮箱寄删除信。资料只存在这台 NAS 上。建档案、寄信、记 DROP 都在 VNAS 里说，每一步都要你在卡片上确认。"
+        />
+      </Group>
+      <Group title="发信邮箱" anchor="cloak-mailbox">
+        <Row
+          label={
+            <>
+              {mailbox ? mailbox.address : "还没有填写"}
+              {mailbox !== undefined && (
+                <Pill tone={mailbox ? "success" : "neutral"}>{mailbox ? "已填写" : "未填写"}</Pill>
+              )}
+            </>
+          }
+          detail={
+            mailbox
+              ? `${mailbox.displayName ? `经纪商看到的发件人：${mailbox.displayName} · ` : ""}${mailbox.smtpHost}`
+              : "删除信从你自己的邮箱发出；经纪商的回信也只在这里读，只读，不标已读。"
+          }
+        >
+          {mailbox && (
+            <>
+              <button type="button" className={`${styles.setBtn} ${styles.danger}`} onClick={() => setDialog("delete")}>
+                删除
+              </button>
+              <button type="button" className={styles.setBtn} disabled={checking} onClick={() => void runCheck()}>
+                {checking ? "正在检查…" : "检查"}
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className={`${styles.setBtn} ${mailbox ? "" : "primary"}`}
+            disabled={mailbox === undefined}
+            onClick={() => setDialog("mailbox")}
+          >
+            {mailbox ? "修改" : "填写"}
+          </button>
+        </Row>
+        {check && (
+          <>
+            <CheckRow label="寄信（SMTP）" result={check.smtp} />
+            <CheckRow label="收信（IMAP）" result={check.imap} />
+          </>
+        )}
+      </Group>
+      {status && status.todo.length > 0 && (
+        <Group title="等你做的事" anchor="cloak-todo">
+          {status.todo.map((item, index) => (
+            <Row key={index} label={item.what} detail={item.name} />
+          ))}
+        </Group>
+      )}
+      {status?.profiles.map((profile) => (
+        <ProfileGroup key={profile.id} profile={profile} />
+      ))}
+      {status && status.profiles.length === 0 && (
+        <Group title="档案">
+          <Row label="还没有档案" detail="在 VNAS 里说“帮我建隐形斗篷的档案”，确认卡片上的资料和同意后才会保存。" />
+        </Group>
+      )}
+      {status && <p className={styles.setDisclosure}>{status.note}</p>}
+      {dialog === "mailbox" && (
+        <MailboxDialog
+          mailbox={mailbox ?? null}
+          onClose={() => setDialog(null)}
+          onSaved={(next) => {
+            setMailbox(next);
+            setDialog(null);
+            setNotice("已保存，并自动检查一次能不能登录。检查不寄任何信");
+            refresh();
+            void runCheck();
+          }}
+        />
+      )}
+      {dialog === "delete" && (
+        <DeleteDialog
+          onClose={() => setDialog(null)}
+          onDeleted={() => {
+            setMailbox(null);
+            setCheck(undefined);
+            setDialog(null);
+            setNotice("已删除。已寄出的信和账本都留着");
+            refresh();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function CheckRow({ label, result }: { label: string; result: CloakMailboxCheck["smtp"] }) {
+  return (
+    <Row label={label} detail={result.problem}>
+      <Pill tone={result.ok ? "success" : "danger"}>{result.ok ? "能登录" : "不能登录"}</Pill>
+    </Row>
+  );
+}
+
+const day = (value?: string) => (value ? calendarDate(value) : undefined);
+
+function caseTone(item: CloakCase): Tone {
+  if (item.overdue || item.outcome === "bounced" || item.outcome === "rejected") return "warning";
+  if (item.reviews > 0 || item.outcome === "verify_link" || item.outcome === "needs_info") return "accent";
+  if (item.outcome === "deleted" || item.outcome === "no_data") return "success";
+  return "neutral";
+}
+
+function ProfileGroup({ profile }: { profile: CloakProfile }) {
+  const { channel } = profile;
+  const title = `${profile.name}（${profile.stateName || profile.state}）`;
+  return (
+    <Group title={title} aside={profile.minor ? "你代管的孩子" : undefined}>
+      <Row
+        label={
+          <>
+            {channel.universal ? "自愿请求" : channel.law}
+            {!channel.legalReview && <Pill outline>未经律师审阅</Pill>}
+          </>
+        }
+        detail={channel.note}
+      />
+      {!profile.active && <Row label="已撤回同意" detail="不再以这个名义寄信，也不再提醒；账本留着。" />}
+      {profile.drop && (
+        <Row
+          label="加州 DROP"
+          detail={profile.drop.label}
+          value={profile.drop.nextCheck ? `${day(profile.drop.nextCheck)} 回去看` : undefined}
+        />
+      )}
+      {profile.dropNote && <Row label={profile.dropNote} />}
+      {profile.cases.map((item) => (
+        <Row
+          key={item.broker}
+          label={item.brokerName || item.broker}
+          detail={item.sentAt ? `${day(item.sentAt)} 寄出` : undefined}
+        >
+          <Pill tone={caseTone(item)}>{item.label}</Pill>
+        </Row>
+      ))}
+      {profile.active && profile.unsentBrokers > 0 && !channel.dropFirst && (
+        <Row
+          label={`还有 ${profile.unsentBrokers} 家没寄信`}
+          detail="在 VNAS 里说“给这几家寄删除信”，每封信的全文都在卡片上。"
+        />
+      )}
+    </Group>
+  );
+}
+
+const securityChoices: ReadonlyArray<{ value: SMTPSecurity; label: string }> = [
+  { value: "tls", label: "TLS" },
+  { value: "starttls", label: "STARTTLS" },
+];
+
+type ServerFields = Pick<
+  CloakMailbox,
+  "smtpHost" | "smtpPort" | "smtpSecurity" | "imapHost" | "imapPort" | "trustedAuthServId"
+>;
+type Servers = Required<ServerFields>;
+
+const blankServers: Servers = {
+  smtpHost: "",
+  smtpPort: 465,
+  smtpSecurity: "tls",
+  imapHost: "",
+  imapPort: 993,
+  trustedAuthServId: "",
+};
+
+// serversOf takes the server fields of a preset or a saved mailbox; a saved
+// mailbox leaves trustedAuthServId out when it is empty.
+function serversOf(source: ServerFields): Servers {
+  const { smtpHost, smtpPort, smtpSecurity, imapHost, imapPort, trustedAuthServId = "" } = source;
+  return { smtpHost, smtpPort, smtpSecurity, imapHost, imapPort, trustedAuthServId };
+}
+
+function MailboxDialog({
+  mailbox,
+  onClose,
+  onSaved,
+}: {
+  mailbox: CloakMailbox | null;
+  onClose: () => void;
+  onSaved: (mailbox: CloakMailbox) => void;
+}) {
+  const [provider, setProvider] = useState(mailbox ? providerOf(mailbox) : providers[0].id);
+  const preset = providers.find((item) => item.id === provider);
+  // 其他 starts from the member's own servers when their mailbox is already
+  // one of those, else from nothing: a preset's trusted verification server
+  // left behind would make every broker's reply look forged.
+  const serversFor = (id: string): Servers => {
+    const preset = providers.find((item) => item.id === id);
+    if (preset) return serversOf(preset);
+    return mailbox && providerOf(mailbox) === "other" ? serversOf(mailbox) : blankServers;
+  };
+  const [servers, setServers] = useState(() => (mailbox ? serversOf(mailbox) : serversFor(provider)));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const pick = (id: string) => {
+    setProvider(id);
+    setServers(serversFor(id));
+  };
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const text = (name: string) => String(form.get(name) ?? "").trim();
+    const address = text("address");
+    const fields: CloakMailboxFields = {
+      address,
+      displayName: text("displayName"),
+      username: text("username") || address,
+      ...servers,
+    };
+    const password = String(form.get("password") ?? "");
+    if (password) fields.password = password;
+    setBusy(true);
+    setError("");
+    try {
+      onSaved(await saveMailbox(fields));
+    } catch (caught) {
+      setError(errorText(caught, "cloak"));
+      setBusy(false);
+    }
+  };
+  const title = mailbox ? "修改发信邮箱" : "填写发信邮箱";
+  return (
+    <Modal title={title} icon={<IconTile tone="accent" icon={Mail} size="lg" />} busy={busy} onClose={onClose}>
+      <form className={styles.setDialogForm} aria-label={title} autoComplete="off" onSubmit={submit}>
+        <Field label="邮箱服务商" group>
+          <Segmented
+            label="邮箱服务商"
+            value={provider}
+            choices={[
+              ...providers.map((item) => ({ value: item.id, label: item.label })),
+              { value: "other", label: "其他" },
+            ]}
+            onChange={pick}
+          />
+        </Field>
+        <Field label="邮箱地址" hint="信从这个地址寄出，经纪商也回信到这里">
+          <input
+            className={styles.setInput}
+            name="address"
+            type="email"
+            required
+            defaultValue={mailbox?.address}
+            autoFocus
+          />
+        </Field>
+        <Field label="发件人名字（可不填）" hint="经纪商会看到。不填就只显示邮箱地址">
+          <input className={styles.setInput} name="displayName" maxLength={200} defaultValue={mailbox?.displayName} />
+        </Field>
+        <Field
+          label="应用专用密码"
+          hint={`${preset?.passwordHint ?? "多数邮箱要专门生成的应用密码，而不是登录密码"}。${mailbox ? "留空就不改。" : ""}只存在这台 NAS 上，不经过 VNAS，保存后不再显示`}
+        >
+          <PasswordInput name="password" autoComplete="off" required={!mailbox} />
+        </Field>
+        <details className={styles.setPackages} open={provider === "other"}>
+          <summary>服务器设置</summary>
+          <Field label="用户名" hint="不填就用邮箱地址">
+            <input className={styles.setInput} name="username" defaultValue={mailbox?.username} />
+          </Field>
+          <Field label="SMTP 服务器">
+            <input
+              className={styles.setInput}
+              required
+              value={servers.smtpHost}
+              onChange={(event) => setServers({ ...servers, smtpHost: event.target.value.trim() })}
+            />
+          </Field>
+          <Field label="SMTP 端口">
+            <input
+              className={styles.setInput}
+              type="number"
+              min={1}
+              max={65535}
+              required
+              value={servers.smtpPort}
+              onChange={(event) => setServers({ ...servers, smtpPort: Number(event.target.value) })}
+            />
+          </Field>
+          <Field label="SMTP 加密" group>
+            <Segmented
+              label="SMTP 加密"
+              value={servers.smtpSecurity}
+              choices={securityChoices}
+              onChange={(smtpSecurity) => setServers({ ...servers, smtpSecurity })}
+            />
+          </Field>
+          <Field label="IMAP 服务器" hint="只用 TLS（通常是 993 端口）">
+            <input
+              className={styles.setInput}
+              required
+              value={servers.imapHost}
+              onChange={(event) => setServers({ ...servers, imapHost: event.target.value.trim() })}
+            />
+          </Field>
+          <Field label="IMAP 端口">
+            <input
+              className={styles.setInput}
+              type="number"
+              min={1}
+              max={65535}
+              required
+              value={servers.imapPort}
+              onChange={(event) => setServers({ ...servers, imapPort: Number(event.target.value) })}
+            />
+          </Field>
+          <Field
+            label="信任的验证服务器（可不填）"
+            hint="邮件服务商写在 Authentication-Results 里的名字，Gmail 是 mx.google.com。填了只信它的判定"
+          >
+            <input
+              className={styles.setInput}
+              value={servers.trustedAuthServId}
+              onChange={(event) => setServers({ ...servers, trustedAuthServId: event.target.value.trim() })}
+            />
+          </Field>
+        </details>
+        {error && <Banner tone="error">{error}</Banner>}
+        <footer>
+          <button type="button" className={styles.setBtn} onClick={onClose} disabled={busy}>
+            取消
+          </button>
+          <button className={`${styles.setBtn} primary`} disabled={busy}>
+            {busy ? "正在保存…" : "保存"}
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
+function DeleteDialog({ onClose, onDeleted }: { onClose: () => void; onDeleted: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const remove = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await deleteMailbox();
+      onDeleted();
+    } catch (caught) {
+      setError(errorText(caught, "cloak"));
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title="删除发信邮箱"
+      description="删除后不能再寄删除信，也不再读经纪商的回信。已寄出的信和账本都留着。"
+      icon={<IconTile tone="danger" icon={Trash2} size="lg" />}
+      busy={busy}
+      onClose={onClose}
+    >
+      <form className={styles.setDialogForm} aria-label="删除发信邮箱" onSubmit={remove}>
+        {error && <Banner tone="error">{error}</Banner>}
+        <footer>
+          <button type="button" className={styles.setBtn} onClick={onClose} disabled={busy}>
+            取消
+          </button>
+          <button className={`${styles.setBtn} ${styles.danger}`} disabled={busy}>
+            {busy ? "正在删除…" : "删除"}
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}

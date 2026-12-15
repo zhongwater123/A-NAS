@@ -3,6 +3,7 @@ import {
   Bot,
   ChevronRight,
   CircleFadingArrowUp,
+  EyeOff,
   Globe,
   HardDrive,
   LayoutDashboard,
@@ -29,6 +30,7 @@ import {
 } from "react";
 
 import type { Session, User } from "../api.generated";
+import { readCloakStatus } from "../cloak/api";
 import type { HostStateView } from "../desktop/useHostState";
 import type { PinyinMatch } from "../music/library";
 import { loadPinyin } from "../music/pinyin";
@@ -37,6 +39,7 @@ import { hasNewVersion, useSystemUpdate, waitsForRestart } from "../systemupdate
 import { useToasts } from "../ui/feedback";
 import { AccountSection } from "./AccountSection";
 import { AssistantSection } from "./AssistantSection";
+import { CloakSection } from "./CloakSection";
 import { EinkSection } from "./EinkSection";
 import { roleLabel } from "./labels";
 import { type LogsPreset, LogsSection } from "./logs/LogsSection";
@@ -71,13 +74,16 @@ export type SettingsSection =
   | "task-manager"
   | "web-search"
   | "eink"
-  | "assistant";
+  | "assistant"
+  | "cloak";
 
 interface SectionLink {
   id: SettingsSection;
   label: string;
   icon: LucideIcon;
   adminOnly?: boolean;
+  // cloak shows only while the device has the cloak on (ANAS_CLOAK_ENABLED).
+  cloak?: boolean;
 }
 
 // The sidebar's sections, in groups: the device, the household, diagnostics.
@@ -95,6 +101,7 @@ const sectionGroups: SectionLink[][] = [
     { id: "web-search", label: "网页搜索", icon: Globe, adminOnly: true },
     { id: "eink", label: "墨水屏", icon: Tablet, adminOnly: true },
     { id: "assistant", label: "VNAS", icon: Bot, adminOnly: true },
+    { id: "cloak", label: "隐形斗篷", icon: EyeOff, cloak: true },
   ],
   [
     { id: "logs", label: "日志", icon: ScrollText },
@@ -141,6 +148,15 @@ export function SettingsPanel({
   const { user } = session;
   const isAdmin = user.role === "admin";
   const current = !isAdmin && sectionLinks.some((link) => link.id === section && link.adminOnly) ? "overview" : section;
+  // 隐形斗篷 is listed only while the device answers its status (docs/architecture/cloak.md).
+  const [cloakOn, setCloakOn] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    readCloakStatus(controller.signal)
+      .then((status) => !controller.signal.aborted && setCloakOn(status !== null))
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
   // 用户与权限 can open My account with its password dialog showing; the
   // request is used up once the dialog is shown.
   const [passwordRequested, setPasswordRequested] = useState(false);
@@ -239,7 +255,7 @@ export function SettingsPanel({
   };
 
   const links = sectionGroups
-    .map((group) => group.filter((link) => isAdmin || !link.adminOnly))
+    .map((group) => group.filter((link) => (isAdmin || !link.adminOnly) && (cloakOn || !link.cloak)))
     .filter((group) => group.length > 0);
 
   return (
@@ -297,6 +313,7 @@ export function SettingsPanel({
               {current === "eink" && <EinkSection />}
               {current === "network" && <NetworkSection />}
               {current === "assistant" && <AssistantSection onKeyChange={onAssistantKeyChange} />}
+              {current === "cloak" && <CloakSection />}
               {current === "users" && (
                 <UsersSection
                   currentUser={user}

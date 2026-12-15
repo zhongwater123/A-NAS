@@ -1,0 +1,273 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { setSession } from "../api/client";
+import type { CloakMailbox, CloakMailboxFields, CloakStatus } from "../api.generated";
+import { session } from "../test/fixtures";
+import { apiError, http, server } from "../test/server";
+import { CloakSection } from "./CloakSection";
+
+const ben: CloakStatus = {
+  mailbox: "ben@mail.test",
+  note: "只列出你自己和你代管的孩子的档案。",
+  profiles: [
+    {
+      id: "p-ben",
+      name: "Ben Sample",
+      state: "TX",
+      stateName: "Texas",
+      minor: false,
+      mine: true,
+      active: true,
+      channel: {
+        law: "Texas Data Privacy and Security Act",
+        universal: false,
+        dropFirst: false,
+        legalReview: false,
+        reviewBy: "2027-06-01",
+        note: "信按 Texas Data Privacy and Security Act 写。",
+      },
+      cases: [
+        {
+          broker: "acxiom",
+          brokerName: "Acxiom LLC",
+          label: "没回（2027-01-28 到期）",
+          sentAt: "2026-12-14T17:00:00Z",
+          overdue: true,
+          reviews: 0,
+          updated: "2026-12-14T17:00:00Z",
+        },
+        {
+          broker: "beenverified",
+          brokerName: "BeenVerified",
+          label: "已删（经纪商回报）",
+          outcome: "deleted",
+          overdue: false,
+          reviews: 0,
+          updated: "2026-12-20T17:00:00Z",
+        },
+      ],
+      unsentBrokers: 10,
+    },
+  ],
+  todo: [{ profile: "p-ben", name: "Ben Sample", broker: "acxiom", what: "Acxiom LLC 过了期限没回信。" }],
+};
+
+const kept: CloakMailbox = {
+  address: "ben@gmail.com",
+  username: "ben@gmail.com",
+  smtpHost: "smtp.gmail.com",
+  smtpPort: 465,
+  smtpSecurity: "tls",
+  imapHost: "imap.gmail.com",
+  imapPort: 993,
+  trustedAuthServId: "mx.google.com",
+  updated: "2026-12-14T17:00:00Z",
+};
+
+// serve answers the cloak as the Product Service would and records what the page sent.
+function serve(status: CloakStatus | null, initial: CloakMailbox | null) {
+  let mailbox = initial;
+  const sent: { saved: CloakMailboxFields[]; checks: number; deleted: number } = { saved: [], checks: 0, deleted: 0 };
+  server.use(
+    http.get("/api/v1/cloak/status", ({ response }) =>
+      status ? response(200).json(status) : response(503).json(apiError("cloak_unavailable")),
+    ),
+    http.get("/api/v1/cloak/mailbox", ({ response }) =>
+      mailbox ? response(200).json(mailbox) : response(404).json(apiError("cloak_mailbox_not_found")),
+    ),
+    http.put("/api/v1/cloak/mailbox", async ({ request, response }) => {
+      const body = await request.json();
+      sent.saved.push(body);
+      const { password: _password, ...shown } = body;
+      mailbox = { ...shown, updated: "2026-12-14T18:00:00Z" };
+      return response(200).json(mailbox);
+    }),
+    http.post("/api/v1/cloak/mailbox/check", ({ response }) => {
+      sent.checks++;
+      return response(200).json({
+        smtp: { ok: true },
+        imap: {
+          ok: false,
+          problem: "服务器不接受这个用户名和密码。多数邮箱要用专门生成的应用专用密码，而不是登录密码。",
+        },
+      });
+    }),
+    http.delete("/api/v1/cloak/mailbox", ({ response }) => {
+      sent.deleted++;
+      mailbox = null;
+      return response(204).empty();
+    }),
+  );
+  return sent;
+}
+
+describe("Settings → 隐形斗篷", () => {
+  beforeEach(() => {
+    setSession(session());
+    // Radix's toggle group in the dialog sizes itself with ResizeObserver, which jsdom lacks.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {
+          /* no layout in jsdom */
+        }
+        unobserve() {
+          /* none */
+        }
+        disconnect() {
+          /* none */
+        }
+      },
+    );
+  });
+  afterEach(() => {
+    setSession();
+    vi.unstubAllGlobals();
+  });
+
+  it("says so while the device has the cloak off", async () => {
+    serve(null, null);
+    render(<CloakSection />);
+    expect(await screen.findByText("这台 NAS 没有打开隐形斗篷")).toBeInTheDocument();
+  });
+
+  it("shows where each broker stands and what waits, and changes nothing itself", async () => {
+    serve(ben, kept);
+    render(<CloakSection />);
+
+    const group = await screen.findByRole("region", { name: "Ben Sample（Texas）" });
+    expect(within(group).getByText("未经律师审阅")).toBeInTheDocument();
+    expect(within(group).getByText("没回（2027-01-28 到期）")).toBeInTheDocument();
+    expect(within(group).getByText("已删（经纪商回报）")).toBeInTheDocument();
+    expect(within(group).getByText("还有 10 家没寄信")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "等你做的事" })).getByText("Acxiom LLC 过了期限没回信。"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("ben@gmail.com")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /寄|发送/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps a new mailbox with its provider's servers and checks it right away", async () => {
+    const sent = serve(ben, null);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    await user.click(await screen.findByRole("button", { name: "填写" }));
+    const dialog = await screen.findByRole("dialog", { name: "填写发信邮箱" });
+    await user.type(within(dialog).getByLabelText("邮箱地址"), "ben@gmail.com");
+    await user.type(within(dialog).getByLabelText("应用专用密码"), "abcd efgh ijkl mnop");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+
+    expect(await screen.findByText("不能登录")).toBeInTheDocument();
+    expect(screen.getByText("能登录")).toBeInTheDocument();
+    expect(screen.getByText(/应用专用密码，而不是登录密码/)).toBeInTheDocument();
+    expect(sent.saved).toEqual([
+      {
+        address: "ben@gmail.com",
+        displayName: "",
+        username: "ben@gmail.com",
+        password: "abcd efgh ijkl mnop",
+        smtpHost: "smtp.gmail.com",
+        smtpPort: 465,
+        smtpSecurity: "tls",
+        imapHost: "imap.gmail.com",
+        imapPort: 993,
+        trustedAuthServId: "mx.google.com",
+      },
+    ]);
+    expect(sent.checks).toBe(1);
+    expect(screen.queryByText("abcd efgh ijkl mnop")).not.toBeInTheDocument();
+  });
+
+  it("starts 其他 from no servers rather than the last provider's", async () => {
+    const sent = serve(ben, null);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    await user.click(await screen.findByRole("button", { name: "填写" }));
+    const dialog = await screen.findByRole("dialog", { name: "填写发信邮箱" });
+    await user.type(within(dialog).getByLabelText("邮箱地址"), "ben@mail.test");
+    await user.type(within(dialog).getByLabelText("应用专用密码"), "test-app-password");
+    await user.click(within(dialog).getByRole("radio", { name: "其他" }));
+    expect(within(dialog).getByLabelText("SMTP 服务器")).toHaveValue("");
+    expect(within(dialog).getByLabelText("信任的验证服务器（可不填）")).toHaveValue("");
+    await user.type(within(dialog).getByLabelText("SMTP 服务器"), "smtp.mail.test");
+    await user.type(within(dialog).getByLabelText("IMAP 服务器"), "imap.mail.test");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+
+    await screen.findByText("不能登录");
+    expect(sent.saved[0]).toMatchObject({
+      smtpHost: "smtp.mail.test",
+      smtpPort: 465,
+      imapHost: "imap.mail.test",
+      imapPort: 993,
+      trustedAuthServId: "",
+    });
+  });
+
+  it("gives a custom mailbox its own servers back after trying a preset", async () => {
+    const custom: CloakMailbox = {
+      address: "ben@mail.test",
+      username: "ben@mail.test",
+      smtpHost: "smtp.mail.test",
+      smtpPort: 587,
+      smtpSecurity: "starttls",
+      imapHost: "imap.mail.test",
+      imapPort: 993,
+      updated: "2026-12-14T17:00:00Z",
+    };
+    const sent = serve(ben, custom);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    await user.click(await screen.findByRole("button", { name: "修改" }));
+    const dialog = await screen.findByRole("dialog", { name: "修改发信邮箱" });
+    expect(within(dialog).getByRole("radio", { name: "其他" })).toBeChecked();
+    await user.click(within(dialog).getByRole("radio", { name: "Gmail" }));
+    expect(within(dialog).getByLabelText("信任的验证服务器（可不填）")).toHaveValue("mx.google.com");
+    await user.click(within(dialog).getByRole("radio", { name: "其他" }));
+    expect(within(dialog).getByLabelText("信任的验证服务器（可不填）")).toHaveValue("");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+
+    await screen.findByText("不能登录");
+    expect(sent.saved[0]).toMatchObject({
+      smtpHost: "smtp.mail.test",
+      smtpPort: 587,
+      smtpSecurity: "starttls",
+      trustedAuthServId: "",
+    });
+  });
+
+  it("leaves the password out when the member changes only the servers", async () => {
+    const sent = serve(ben, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    await user.click(await screen.findByRole("button", { name: "修改" }));
+    const dialog = await screen.findByRole("dialog", { name: "修改发信邮箱" });
+    expect(within(dialog).getByRole("radio", { name: "Gmail" })).toBeChecked();
+    await user.click(within(dialog).getByRole("radio", { name: "iCloud" }));
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+
+    await screen.findByText("不能登录");
+    expect(sent.saved).toHaveLength(1);
+    expect(sent.saved[0]).not.toHaveProperty("password");
+    expect(sent.saved[0]).toMatchObject({ smtpHost: "smtp.mail.me.com", smtpPort: 587, smtpSecurity: "starttls" });
+  });
+
+  it("forgets the mailbox after confirming", async () => {
+    const sent = serve(ben, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    await user.click(await screen.findByRole("button", { name: "删除" }));
+    const dialog = await screen.findByRole("dialog", { name: "删除发信邮箱" });
+    expect(dialog).toHaveTextContent("已寄出的信和账本都留着");
+    await user.click(within(dialog).getByRole("button", { name: "删除" }));
+
+    expect(await screen.findByText("未填写")).toBeInTheDocument();
+    expect(sent.deleted).toBe(1);
+  });
+});

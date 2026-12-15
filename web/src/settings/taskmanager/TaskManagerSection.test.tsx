@@ -39,11 +39,13 @@ function Panel() {
     />
   );
 }
-// serve answers the task manager's samples, and the settings window's own read
-// of the data volumes, which it shows on 概览 before 任务管理器 is opened.
+// serve answers the task manager's samples, and the settings window's own reads:
+// the data volumes, which it shows on 概览 before 任务管理器 is opened, and
+// whether the device has the cloak on, which it is not here.
 function serve(samples: TaskManagerSamples = {}) {
   server.use(
     http.get("/api/v1/volumes", ({ response }) => response(200).json({ items: [] })),
+    http.get("/api/v1/cloak/status", ({ response }) => response(503).json(apiError("cloak_unavailable"))),
     ...taskManagerHandlers(samples),
   );
 }

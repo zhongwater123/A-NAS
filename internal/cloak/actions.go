@@ -1,0 +1,938 @@
+package cloak
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+)
+
+// The tools that change something wait for the person's confirmation card
+// (ADR 0024 decision 4): the card is made from the call's arguments when
+// Hermes asks for approval, the person's confirmation records a one-time
+// grant bound to the account, the tool and the arguments' digest, and the
+// tool's own call then carries out exactly what the card showed, once.
+const (
+	ToolSaveProfile     = "cloak_save_profile"
+	ToolSendLetters     = "cloak_send_letters"
+	ToolRecordDrop      = "cloak_record_drop"
+	ToolReviewReply     = "cloak_review_reply"
+	ToolWithdrawConsent = "cloak_withdraw_consent"
+	ToolSendAppeal      = "cloak_send_appeal"
+)
+
+// Tools lists the tools that need a card.
+var Tools = []string{ToolSaveProfile, ToolSendLetters, ToolRecordDrop, ToolReviewReply, ToolWithdrawConsent, ToolSendAppeal}
+
+// grantLife bounds how long a confirmed card waits for its tool, the same
+// as the approval's own timeout.
+const grantLife = 24 * time.Hour
+
+// keepDecided is how long a decided card stays readable.
+const keepDecided = 48 * time.Hour
+
+// maxLetters bounds the letters on one card: the person reads them all.
+const maxLetters = 12
+
+// maxScreenshot bounds a DROP screenshot.
+const maxScreenshot = 10 << 20
+
+// Card statuses.
+const (
+	CardAwaiting = "awaiting"
+	CardApproved = "approved"
+	CardApplied  = "applied"
+	CardFailed   = "failed"
+	CardRejected = "rejected"
+	CardExpired  = "expired"
+)
+
+// Card is what the person sees and decides.
+type Card struct {
+	ID     string     `json:"id"`
+	Status string     `json:"status"`
+	Tool   string     `json:"tool"`
+	Title  string     `json:"title"`
+	Items  []CardItem `json:"items"`
+	Notes  []string   `json:"notes,omitempty"`
+	Result string     `json:"result,omitempty"`
+}
+
+// CardItem is one labelled block of a card; Text is shown as written.
+type CardItem struct {
+	Label string `json:"label"`
+	Text  string `json:"text"`
+}
+
+// Decisions on a card.
+const (
+	Approve = "approve"
+	Reject  = "reject"
+	Expire  = "expire"
+)
+
+type action struct {
+	card    Card
+	account string
+	tool    string
+	digest  string
+	created time.Time
+	decided time.Time
+	used    bool
+	run     func(ctx context.Context, attachment []byte) (string, error)
+}
+
+// Arguments of the tools. Parsing into these and marshalling again is the
+// canonical form the grant's digest is taken over: the product service sees
+// the call as Hermes reports it starting, the MCP tool as the model wrote it.
+type saveProfileArgs struct {
+	Profile     string    `json:"profile,omitempty"`
+	Who         string    `json:"who,omitempty"`
+	Name        string    `json:"name"`
+	FormerNames []string  `json:"former_names,omitempty"`
+	Addresses   []Address `json:"addresses,omitempty"`
+	Phones      []string  `json:"phones,omitempty"`
+	Emails      []string  `json:"emails,omitempty"`
+	State       string    `json:"state"`
+}
+
+type sendLettersArgs struct {
+	Profile string   `json:"profile"`
+	Brokers []string `json:"brokers"`
+}
+
+type recordDropArgs struct {
+	Profile    string `json:"profile"`
+	Stage      string `json:"stage"`
+	Screenshot string `json:"screenshot,omitempty"`
+	Note       string `json:"note,omitempty"`
+}
+
+type reviewReplyArgs struct {
+	Profile string `json:"profile"`
+	Reply   string `json:"reply"`
+	Verdict string `json:"verdict"`
+	Note    string `json:"note,omitempty"`
+}
+
+type withdrawArgs struct {
+	Profile string `json:"profile"`
+}
+
+type sendAppealArgs struct {
+	Profile string `json:"profile"`
+	Broker  string `json:"broker"`
+}
+
+func invalid(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
+}
+
+// canonical parses a tool's arguments into its own type and returns the
+// digest of their canonical form.
+func canonical(tool string, raw []byte, into any) (string, error) {
+	if len(raw) > 1<<20 {
+		return "", invalid("参数太长")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if err := decoder.Decode(into); err != nil {
+		return "", invalid("参数不是有效的 JSON 对象：%v", err)
+	}
+	normal, err := json.Marshal(into)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(append([]byte(tool+"\n"), normal...))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func newID(prefix string) string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return prefix + hex.EncodeToString(b[:])
+}
+
+// Prepare turns one call of a tool into a card awaiting the person.
+// ErrInvalid says why it cannot be carried out; the tool then tells the
+// assistant instead of a card being shown.
+func (s *Service) Prepare(ctx context.Context, account, tool string, args []byte) (Card, error) {
+	a, err := s.prepare(account, tool, args)
+	if err != nil {
+		return Card{}, err
+	}
+	a.card.ID, a.card.Tool, a.card.Status = newID(""), tool, CardAwaiting
+	s.actionsMu.Lock()
+	defer s.actionsMu.Unlock()
+	s.prune()
+	s.actions[a.card.ID] = a
+	return a.card, nil
+}
+
+// check reports why a call could not be prepared, if it could not.
+func (s *Service) check(account, tool string, args []byte) error {
+	_, err := s.prepare(account, tool, args)
+	return err
+}
+
+func (s *Service) prepare(account, tool string, args []byte) (*action, error) {
+	if !accountPattern.MatchString(account) {
+		return nil, ErrNotFound
+	}
+	a := &action{account: account, tool: tool, created: s.now()}
+	var err error
+	switch tool {
+	case ToolSaveProfile:
+		err = s.prepareSaveProfile(a, args)
+	case ToolSendLetters:
+		err = s.prepareSendLetters(a, args)
+	case ToolRecordDrop:
+		err = s.prepareRecordDrop(a, args)
+	case ToolReviewReply:
+		err = s.prepareReview(a, args)
+	case ToolWithdrawConsent:
+		err = s.prepareWithdraw(a, args)
+	case ToolSendAppeal:
+		err = s.prepareSendAppeal(a, args)
+	default:
+		return nil, invalid("没有工具 %s", tool)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func (s *Service) prune() {
+	now := s.now()
+	for id, a := range s.actions {
+		if a.card.Status == CardAwaiting && now.Sub(a.created) > grantLife {
+			a.card.Status, a.decided = CardExpired, now
+		}
+		if a.card.Status == CardApproved && !a.used && now.Sub(a.decided) > grantLife {
+			a.card.Status = CardExpired
+		}
+		if !a.decided.IsZero() && now.Sub(a.decided) > keepDecided {
+			delete(s.actions, id)
+		}
+	}
+}
+
+// Decide records the person's answer to a card, from their own signed-in
+// session: approve grants the one call it shows; reject and expire end it.
+func (s *Service) Decide(account, id, decision string) (Card, error) {
+	s.actionsMu.Lock()
+	defer s.actionsMu.Unlock()
+	s.prune()
+	a, ok := s.actions[id]
+	if !ok || a.account != account {
+		return Card{}, ErrNotFound
+	}
+	if decision == Expire && a.card.Status == CardApproved && !a.used {
+		a.card.Status, a.decided = CardExpired, s.now()
+		return a.card, nil
+	}
+	if a.card.Status != CardAwaiting {
+		return a.card, ErrDecided
+	}
+	switch decision {
+	case Approve:
+		a.card.Status = CardApproved
+	case Reject:
+		a.card.Status = CardRejected
+	case Expire:
+		a.card.Status = CardExpired
+	default:
+		return Card{}, invalid("decision is approve, reject or expire")
+	}
+	a.decided = s.now()
+	return a.card, nil
+}
+
+// CardOf returns a card as it is now.
+func (s *Service) CardOf(account, id string) (Card, error) {
+	s.actionsMu.Lock()
+	defer s.actionsMu.Unlock()
+	s.prune()
+	a, ok := s.actions[id]
+	if !ok || a.account != account {
+		return Card{}, ErrNotFound
+	}
+	return a.card, nil
+}
+
+// Apply is the tool's own call: it carries out the card the person
+// approved for exactly these arguments, once. attachment is the screenshot
+// the MCP server read for cloak_record_drop. The answer is for the assistant.
+func (s *Service) Apply(ctx context.Context, account, tool string, args, attachment []byte) string {
+	var into any
+	switch tool {
+	case ToolSaveProfile:
+		into = &saveProfileArgs{}
+	case ToolSendLetters:
+		into = &sendLettersArgs{}
+	case ToolRecordDrop:
+		into = &recordDropArgs{}
+	case ToolReviewReply:
+		into = &reviewReplyArgs{}
+	case ToolWithdrawConsent:
+		into = &withdrawArgs{}
+	case ToolSendAppeal:
+		into = &sendAppealArgs{}
+	default:
+		return "没有这个工具。"
+	}
+	digest, err := canonical(tool, args, into)
+	if err != nil {
+		return "没有执行：" + reason(err)
+	}
+	s.actionsMu.Lock()
+	s.prune()
+	var granted *action
+	for _, a := range s.actions {
+		if a.account == account && a.tool == tool && a.digest == digest && a.card.Status == CardApproved && !a.used {
+			granted = a
+			break
+		}
+	}
+	if granted != nil {
+		granted.used = true
+	}
+	s.actionsMu.Unlock()
+	if granted == nil {
+		// A call refused before any card was shown gets its reason.
+		if err := s.check(account, tool, args); err != nil {
+			return "没有执行：" + reason(err)
+		}
+		return "没有执行：本人没有在确认卡片上同意这一次操作，或者同意已经用过、过期了。"
+	}
+	result, err := granted.run(ctx, attachment)
+	s.actionsMu.Lock()
+	defer s.actionsMu.Unlock()
+	if err != nil {
+		granted.card.Status, granted.card.Result = CardFailed, reason(err)
+		return "没有做完：" + reason(err)
+	}
+	granted.card.Status, granted.card.Result = CardApplied, result
+	return result
+}
+
+func reason(err error) string {
+	return strings.TrimPrefix(strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "), ErrNotFound.Error()+": ")
+}
+
+func lines(values []string) string {
+	if len(values) == 0 {
+		return "（无）"
+	}
+	return strings.Join(values, "\n")
+}
+
+func (s *Service) prepareSaveProfile(a *action, raw []byte) error {
+	var args saveProfileArgs
+	digest, err := canonical(a.tool, raw, &args)
+	if err != nil {
+		return err
+	}
+	a.digest = digest
+	var existing *Profile
+	if args.Profile != "" {
+		if existing, err = s.profileFor(a.account, args.Profile); err != nil {
+			return invalid("没有你能改的档案 %s", args.Profile)
+		}
+	}
+	child := args.Who == "child"
+	switch {
+	case args.Who != "" && args.Who != "self" && args.Who != "child":
+		return invalid("who 只能是 self（本人）或 child（你代管的未成年孩子）")
+	case existing != nil && existing.Minor != child && args.Who != "":
+		return invalid("这份档案是%s的，who 不对", map[bool]string{true: "孩子", false: "成年人本人"}[existing.Minor])
+	case existing != nil && !existing.Minor && existing.Account != a.account:
+		return invalid("成年人的档案只能由本人在自己的账号里改")
+	}
+	if existing != nil {
+		child = existing.Minor
+	}
+	if existing == nil && !child {
+		// A member has one profile of their own.
+		if own, err := s.profileFor(a.account, "self"); err == nil {
+			existing = own
+		}
+	}
+	p := &Profile{Name: strings.TrimSpace(args.Name), FormerNames: args.FormerNames, Addresses: args.Addresses, Phones: args.Phones,
+		Emails: args.Emails, State: strings.ToUpper(strings.TrimSpace(args.State)), Minor: child}
+	for i := range p.Addresses {
+		p.Addresses[i].State = strings.ToUpper(strings.TrimSpace(p.Addresses[i].State))
+	}
+	if problems := p.check(); len(problems) > 0 {
+		return invalid("%s", strings.Join(problems, "；"))
+	}
+	if existing != nil {
+		p.ID, p.Account, p.Guardians, p.Created = existing.ID, existing.Account, existing.Guardians, existing.Created
+	} else {
+		p.ID = newID("p-")
+		if child {
+			p.Guardians = []string{a.account}
+		} else {
+			p.Account = a.account
+		}
+	}
+	consent := Consent{By: a.account, As: p.Sender(), Text: consentText(p, a.account)}
+	var addresses []string
+	for _, addr := range p.Addresses {
+		when := strings.Trim(addr.From+"–"+addr.To, "–")
+		addresses = append(addresses, strings.TrimSpace(strings.Join(slices.DeleteFunc([]string{addr.Line, addr.City, addr.State, addr.Zip, when},
+			func(v string) bool { return v == "" }), ", ")))
+	}
+	whose := "本人"
+	if child {
+		whose = "你代管的孩子（未成年）"
+	}
+	verb := "建立"
+	if existing != nil {
+		verb = "更新"
+	}
+	a.card.Title = fmt.Sprintf("%s斗篷档案：%s（%s）", verb, p.Name, whose)
+	a.card.Items = []CardItem{
+		{"姓名", p.Name}, {"曾用名", lines(p.FormerNames)}, {"住过的地址", lines(addresses)}, {"电话", lines(p.Phones)},
+		{"邮箱", lines(p.Emails)}, {"现在住的州", fmt.Sprintf("%s（%s）", StateName(p.State), p.State)}, {"同意", consent.Text},
+	}
+	a.card.Notes = []string{
+		"这些资料只存在这台 NAS 上，家里其他人（包括管理员）看不到。",
+		"删除信里只写姓名、所在州和回信地址，不写住址、电话和生日。",
+	}
+	a.run = func(context.Context, []byte) (string, error) {
+		now := s.now().UTC()
+		if p.Created.IsZero() {
+			p.Created = now
+		}
+		p.Updated = now
+		c := consent
+		c.At = now
+		p.Consent = &c
+		s.mu.Lock()
+		err := s.saveProfile(p)
+		s.mu.Unlock()
+		if err != nil {
+			return "", err
+		}
+		if _, _, err := s.record(p.ID, Event{Kind: EventProfileSaved, By: a.account, Card: a.card.ID}); err != nil {
+			return "", err
+		}
+		if _, _, err := s.record(p.ID, Event{Kind: EventConsent, By: a.account, Card: a.card.ID, Note: c.Text}); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("档案已%s：%s，编号 %s。同意已记进账本。", verb, p.Name, p.ID), nil
+	}
+	return nil
+}
+
+func (s *Service) prepareSendLetters(a *action, raw []byte) error {
+	var args sendLettersArgs
+	digest, err := canonical(a.tool, raw, &args)
+	if err != nil {
+		return err
+	}
+	a.digest = digest
+	p, err := s.profileFor(a.account, args.Profile)
+	if err != nil {
+		return invalid("没有你能用的档案 %q", args.Profile)
+	}
+	switch {
+	case !p.Active():
+		return invalid("%s 的同意已经撤回，不能再发信", p.Name)
+	case strings.EqualFold(p.State, "CA"):
+		return invalid("%s 住在加州：这些经纪商都在加州登记册里，DROP 一次提交就覆盖它们。先走 DROP（cloak_guide）", p.Name)
+	case len(args.Brokers) == 0:
+		return invalid("brokers 至少要一家（cloak_brokers 列出名单）")
+	case len(args.Brokers) > maxLetters:
+		return invalid("一张卡最多 %d 封信", maxLetters)
+	}
+	m, err := s.mailbox(a.account)
+	if err != nil {
+		return invalid("还没有填发信用的邮箱：请在 A-NAS 的斗篷设置里填你自己的邮箱和应用专用密码")
+	}
+	_, sel, err := s.channel(p.State)
+	if err != nil {
+		return invalid("%v", err)
+	}
+	cases, err := s.cases(p.ID)
+	if err != nil {
+		return err
+	}
+	disclosed := []string{"name", "state_of_residence", "reply_address"}
+	if m.DisplayName != "" {
+		disclosed = append(disclosed, "sender_display_name")
+	}
+	var letters []Letter
+	seen := map[string]bool{}
+	for _, id := range args.Brokers {
+		b := s.broker(id)
+		if b == nil {
+			return invalid("名单里没有 %q（cloak_brokers 列出名单）", id)
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if c := cases[id]; c != nil && c.State != StateNew {
+			return invalid("%s 已经发过（%s），不重发", b.Name, s.view(c, s.now()).Label)
+		}
+		rendered, err := s.packs.Render(sel, b.Name, p.Name, p.Sender(), m.Address)
+		if err != nil {
+			return invalid("%v", err)
+		}
+		letters = append(letters, Letter{Broker: b.ID, BrokerName: b.Name, To: b.Email, From: m.Address, Subject: rendered.Subject,
+			Body: rendered.Body, Pack: sel.Pack.ID, PackVer: sel.Pack.Version, Template: rendered.Template, Universal: sel.Universal,
+			Disclosed: disclosed})
+	}
+	who := p.Name
+	if p.Minor {
+		who += "（以监护人的名义）"
+	}
+	a.card.Title = fmt.Sprintf("从 %s 发 %d 封删除信：%s", m.Address, len(letters), who)
+	for _, l := range letters {
+		a.card.Items = append(a.card.Items, CardItem{Label: l.BrokerName + " <" + l.To + ">",
+			Text: "发件：" + l.From + "\n主题：" + l.Subject + "\n\n" + l.Body})
+	}
+	channel, _, _ := s.channel(p.State)
+	told := "信里只告诉经纪商：姓名、回信地址，引用州法时还有所在州。"
+	if p.Minor {
+		told = "信里只告诉经纪商：孩子的姓名、回信地址，写信的是监护人，引用州法时还有所在州。"
+	}
+	if m.DisplayName != "" {
+		told += "发件人显示为“" + m.DisplayName + "”。"
+	}
+	a.card.Notes = []string{channel.Note, told,
+		"收件地址取自加州数据经纪商登记册的联系邮箱，还没逐家核对是不是收隐私请求的地址。",
+		"每封信的原文和发送记录都会存进账本。"}
+	a.run = func(ctx context.Context, _ []byte) (string, error) {
+		return s.sendLetters(ctx, a, p, letters, m.Address, m.DisplayName)
+	}
+	return nil
+}
+
+func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letters []Letter, address, displayName string) (string, error) {
+	m, err := s.mailbox(a.account)
+	if err != nil {
+		return "", invalid("发信用的邮箱已经删掉了")
+	}
+	if err := sameSender(m, address, displayName); err != nil {
+		return "", err
+	}
+	current, err := s.profileFor(a.account, p.ID)
+	if err != nil || !current.Active() {
+		return "", invalid("%s 的同意已经撤回", p.Name)
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	var done, failed []string
+	for i, letter := range letters {
+		if err := s.throttle(ctx, a.account); err != nil {
+			failed = append(failed, letter.BrokerName+"（"+reason(err)+"）")
+			continue
+		}
+		// Consent withdrawn while the batch waited, for the lock or between
+		// two letters, stops the letters not sent yet.
+		if current, err := s.profileFor(a.account, p.ID); err != nil || !current.Active() {
+			for _, rest := range letters[i:] {
+				failed = append(failed, rest.BrokerName+"（"+p.Name+" 的同意已经撤回）")
+			}
+			break
+		}
+		cases, err := s.cases(p.ID)
+		if err != nil {
+			return "", err
+		}
+		if c := cases[letter.Broker]; c != nil && c.State != StateNew {
+			failed = append(failed, letter.BrokerName+"（已经发过）")
+			continue
+		}
+		if err := s.deliver(ctx, a, p, m, letter, ResponseDue); err != nil {
+			var sendErr sendError
+			if !errors.As(err, &sendErr) {
+				return "", err
+			}
+			failed = append(failed, letter.BrokerName+"（"+sendErr.err.Error()+"）")
+			if errors.Is(sendErr.err, ErrMailAuth) {
+				break
+			}
+			continue
+		}
+		done = append(done, letter.BrokerName)
+	}
+	result := fmt.Sprintf("已发出 %d 封：%s。", len(done), strings.Join(done, "、"))
+	if len(failed) > 0 {
+		result += fmt.Sprintf(" 没发出 %d 封：%s。", len(failed), strings.Join(failed, "；"))
+	}
+	if len(done) == 0 {
+		return "", errors.New(result)
+	}
+	return result + " 回信会自动收进账本。", nil
+}
+
+// sameSender refuses to send when the mailbox changed after the card showed
+// it: the address and the name the member approved are the ones on the card.
+func sameSender(m *Mailbox, address, displayName string) error {
+	if !strings.EqualFold(m.Address, address) || m.DisplayName != displayName {
+		return invalid("发信邮箱在卡片生成之后改过了（卡片上是 %s），没有发信；请重新生成卡片", address)
+	}
+	return nil
+}
+
+// sendError is a letter the mail server did not take: nothing was recorded.
+type sendError struct{ err error }
+
+func (e sendError) Error() string { return e.err.Error() }
+func (e sendError) Unwrap() error { return e.err }
+
+// deliver sends one letter from m and records it in p's ledger with the due
+// date due gives; a sendError means the server refused it and nothing was
+// recorded. The caller holds sendMu and has throttled.
+func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox, letter Letter, due func(*Pack, time.Time) time.Time) error {
+	now := s.now().UTC()
+	letter.MessageID = newMessageID(letter.From)
+	message, err := compose(letter, m.DisplayName, now, letter.MessageID)
+	if err != nil {
+		return err
+	}
+	if err := s.transport.Send(ctx, m, letter.To, message); err != nil {
+		return sendError{err}
+	}
+	s.sent[a.account] = append(s.sent[a.account], now)
+	evidence, err := s.keepEvidence(p.ID, message, "eml", "letter")
+	if err != nil {
+		return err
+	}
+	_, _, err = s.record(p.ID, Event{Kind: EventLetterSent, By: a.account, Card: a.card.ID, Broker: letter.Broker, To: StateSubmitted,
+		Letter: &letter, Evidence: evidence, Due: due(s.packs.Pack(letter.Pack), now), At: now})
+	return err
+}
+
+func (s *Service) prepareSendAppeal(a *action, raw []byte) error {
+	var args sendAppealArgs
+	digest, err := canonical(a.tool, raw, &args)
+	if err != nil {
+		return err
+	}
+	a.digest = digest
+	p, err := s.profileFor(a.account, args.Profile)
+	if err != nil {
+		return invalid("没有你能用的档案 %q", args.Profile)
+	}
+	if !p.Active() {
+		return invalid("%s 的同意已经撤回，不能再发信", p.Name)
+	}
+	b := s.broker(args.Broker)
+	if b == nil {
+		return invalid("名单里没有 %q（cloak_brokers 列出名单）", args.Broker)
+	}
+	cases, err := s.cases(p.ID)
+	if err != nil {
+		return err
+	}
+	c := cases[b.ID]
+	switch {
+	case c == nil || c.SentAt.IsZero():
+		return invalid("还没有给 %s 寄过删除信", b.Name)
+	case c.Appealed:
+		return invalid("已经给 %s 寄过上诉信了，一家只上诉一次", b.Name)
+	case c.Outcome != "rejected":
+		return invalid("%s 没有拒绝（现在是：%s），不用上诉", b.Name, s.view(c, s.now()).Label)
+	case !s.appealable(c):
+		return invalid("给 %s 的信是自愿请求，或者所在州的法律没有上诉，不能按州法上诉", b.Name)
+	}
+	m, err := s.mailbox(a.account)
+	if err != nil {
+		return invalid("还没有填发信用的邮箱：请在 A-NAS 的斗篷设置里填你自己的邮箱和应用专用密码")
+	}
+	pack := s.packs.Pack(c.Pack)
+	rendered, err := s.packs.RenderAppeal(pack, b.Name, p.Name, p.Sender(), m.Address, c.SentAt.UTC().Format(time.DateOnly))
+	if err != nil {
+		return invalid("%v", err)
+	}
+	disclosed := []string{"name", "state_of_residence", "reply_address"}
+	if m.DisplayName != "" {
+		disclosed = append(disclosed, "sender_display_name")
+	}
+	letter := Letter{Broker: b.ID, BrokerName: b.Name, To: b.Email, From: m.Address, Subject: rendered.Subject, Body: rendered.Body,
+		Pack: pack.ID, PackVer: pack.Version, Template: rendered.Template, Disclosed: disclosed, Kind: LetterAppeal, InReplyTo: c.MessageID}
+	who := p.Name
+	if p.Minor {
+		who += "（以监护人的名义）"
+	}
+	a.card.Title = fmt.Sprintf("从 %s 给 %s 寄上诉信：%s", m.Address, b.Name, who)
+	a.card.Items = []CardItem{{Label: b.Name + " <" + b.Email + ">",
+		Text: "发件：" + letter.From + "\n主题：" + letter.Subject + "\n\n" + letter.Body}}
+	r := pack.Clocks.Appeal.Response
+	a.card.Notes = []string{
+		fmt.Sprintf("按%s上诉：经纪商应在收到后 %d 天内书面答复。一家只上诉一次。", pack.Law.Name, r.Days),
+		"上诉信接在原来那封信的邮件线程里，内容和原信一样只有姓名、所在州和回信地址。",
+		"通道表来自 remove-your-data，未经律师审阅。上诉信的原文和发送记录都会存进账本。"}
+	a.run = func(ctx context.Context, _ []byte) (string, error) {
+		return s.sendAppeal(ctx, a, p, letter, m.Address, m.DisplayName)
+	}
+	return nil
+}
+
+func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter Letter, address, displayName string) (string, error) {
+	m, err := s.mailbox(a.account)
+	if err != nil {
+		return "", invalid("发信用的邮箱已经删掉了")
+	}
+	if err := sameSender(m, address, displayName); err != nil {
+		return "", err
+	}
+	current, err := s.profileFor(a.account, p.ID)
+	if err != nil || !current.Active() {
+		return "", invalid("%s 的同意已经撤回", p.Name)
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	cases, err := s.cases(p.ID)
+	if err != nil {
+		return "", err
+	}
+	if c := cases[letter.Broker]; c == nil || !s.appealable(c) {
+		return "", invalid("%s 的情况已经变了，没有寄上诉信", letter.BrokerName)
+	}
+	if err := s.throttle(ctx, a.account); err != nil {
+		return "", err
+	}
+	if current, err := s.profileFor(a.account, p.ID); err != nil || !current.Active() {
+		return "", invalid("%s 的同意已经撤回", p.Name)
+	}
+	if err := s.deliver(ctx, a, p, m, letter, AppealDue); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("已给 %s 寄出上诉信，回信会自动收进账本。", letter.BrokerName), nil
+}
+
+// throttle waits out the gap since the mailbox's last letter and refuses
+// past its daily limit. The caller holds sendMu.
+func (s *Service) throttle(ctx context.Context, account string) error {
+	now := s.now()
+	recent := slices.DeleteFunc(s.sent[account], func(t time.Time) bool { return now.Sub(t) > 24*time.Hour })
+	s.sent[account] = recent
+	if len(recent) >= s.dailyLimit {
+		return invalid("这个邮箱 24 小时内已经发了 %d 封，明天再发", len(recent))
+	}
+	if len(recent) > 0 {
+		if wait := s.sendGap - now.Sub(recent[len(recent)-1]); wait > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(wait):
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) prepareRecordDrop(a *action, raw []byte) error {
+	var args recordDropArgs
+	digest, err := canonical(a.tool, raw, &args)
+	if err != nil {
+		return err
+	}
+	a.digest = digest
+	p, err := s.profileFor(a.account, args.Profile)
+	if err != nil {
+		return invalid("没有你能用的档案 %q", args.Profile)
+	}
+	target, ok := dropStageState[args.Stage]
+	switch {
+	case !p.Active():
+		return invalid("%s 的同意已经撤回", p.Name)
+	case p.Minor:
+		return invalid("未成年人能不能用 DROP 还没核实，本期不引导")
+	case !strings.EqualFold(p.State, "CA"):
+		return invalid("DROP 只给加州居民，%s 住在 %s", p.Name, StateName(p.State))
+	case p.Account != a.account:
+		return invalid("DROP 只能本人记")
+	case !ok:
+		return invalid("stage 是 started、submitted 或 status")
+	case args.Stage != DropStarted && args.Screenshot == "":
+		return invalid("提交和看状态都要一张截图（screenshot：个人空间里的图片路径）")
+	case len(args.Note) > 2000:
+		return invalid("说明太长")
+	}
+	cases, err := s.cases(p.ID)
+	if err != nil {
+		return err
+	}
+	from := StateNew
+	if c := cases[dropCase]; c != nil {
+		from = c.State
+	}
+	if !CanTransition(from, target) {
+		return invalid("账本里 DROP 现在是 %s，不能直接记成 %s", from, args.Stage)
+	}
+	stageWords := map[string]string{DropStarted: "开始了（等身份核实）", DropSubmitted: "已提交", DropStatus: "看过状态"}
+	a.card.Title = "记一笔加州 DROP：" + p.Name + " " + stageWords[args.Stage]
+	a.card.Items = []CardItem{{"阶段", stageWords[args.Stage]}}
+	if args.Screenshot != "" {
+		a.card.Items = append(a.card.Items, CardItem{"截图", args.Screenshot})
+	}
+	if args.Note != "" {
+		a.card.Items = append(a.card.Items, CardItem{"说明", args.Note})
+	}
+	if next := nextDropCheck(args.Stage, s.now()); !next.IsZero() {
+		a.card.Notes = append(a.card.Notes, "下次提醒："+next.Format(time.DateOnly))
+	}
+	a.card.Notes = append(a.card.Notes, "截图存进这台 NAS 的账本，记 SHA-256；NAS 不登录 DROP，也不替你提交。")
+	a.run = func(_ context.Context, attachment []byte) (string, error) {
+		var evidence *Evidence
+		if args.Screenshot != "" {
+			ext, ok := imageType(attachment)
+			if !ok {
+				return "", invalid("截图要是 PNG、JPEG、WebP 或 PDF，不超过 10 MiB")
+			}
+			if evidence, err = s.keepEvidence(p.ID, attachment, ext, "drop_screenshot"); err != nil {
+				return "", err
+			}
+		}
+		now := s.now().UTC()
+		_, c, err := s.record(p.ID, Event{Kind: EventDrop, By: a.account, Card: a.card.ID, Broker: dropCase, To: target, Note: args.Stage,
+			Evidence: evidence, Due: nextDropCheck(args.Stage, now), At: now})
+		if err != nil {
+			return "", err
+		}
+		result := "已记进账本：DROP " + stageWords[args.Stage] + "。"
+		if evidence != nil {
+			result += " 截图 SHA-256 " + evidence.SHA256[:16] + "…。"
+		}
+		if !c.Due.IsZero() {
+			result += " 下次提醒 " + c.Due.Format(time.DateOnly) + "。"
+		}
+		return result, nil
+	}
+	return nil
+}
+
+// imageType names a screenshot's type by its bytes.
+func imageType(data []byte) (string, bool) {
+	if len(data) == 0 || len(data) > maxScreenshot {
+		return "", false
+	}
+	switch http.DetectContentType(data) {
+	case "image/png":
+		return "png", true
+	case "image/jpeg":
+		return "jpg", true
+	case "image/webp":
+		return "webp", true
+	case "application/pdf":
+		return "pdf", true
+	}
+	return "", false
+}
+
+func (s *Service) prepareReview(a *action, raw []byte) error {
+	var args reviewReplyArgs
+	digest, err := canonical(a.tool, raw, &args)
+	if err != nil {
+		return err
+	}
+	a.digest = digest
+	p, err := s.profileFor(a.account, args.Profile)
+	if err != nil {
+		return invalid("没有你能用的档案 %q", args.Profile)
+	}
+	effect, known := replyEffect[args.Verdict]
+	if !known && args.Verdict != ReplyNotBroker {
+		return invalid("verdict 是 deleted、no_data、verification、needs_info、rejected、bounced、received 或 not_broker")
+	}
+	s.mu.Lock()
+	events, err := s.ledger(p.ID).read()
+	snap, snapErr := s.ledger(p.ID).cases()
+	s.mu.Unlock()
+	if err = errors.Join(err, snapErr); err != nil {
+		return err
+	}
+	var reply *Reply
+	var broker string
+	for _, e := range events {
+		if e.Kind == EventReply && e.Reply != nil && e.Reply.ID == args.Reply {
+			reply, broker = e.Reply, e.Broker
+		}
+	}
+	c := snap.Cases[broker]
+	if reply == nil || c == nil || !slices.Contains(c.Review, args.Reply) {
+		return invalid("没有待复核的回信 %q", args.Reply)
+	}
+	if known && effect.state != "" && !CanTransition(c.State, effect.state) {
+		return invalid("账本里这家现在是 %s，不能记成 %s", c.State, args.Verdict)
+	}
+	verdictWords := map[string]string{ReplyDeleted: "已删", ReplyNoData: "没有我的资料", ReplyVerification: "要点确认链接",
+		ReplyNeedsInfo: "要补材料", ReplyRejected: "拒绝", ReplyBounced: "退信", ReplyReceived: "只是收到回执", ReplyNotBroker: "不是这家经纪商的回信，不算数"}
+	name := broker
+	if b := s.broker(broker); b != nil {
+		name = b.Name
+	}
+	a.card.Title = "复核一封回信：" + name
+	a.card.Items = []CardItem{{"发件人", reply.From}, {"主题", reply.Subject}, {"摘要", reply.Snippet}, {"为什么要你看", reply.Why},
+		{"记成", verdictWords[args.Verdict]}}
+	if args.Note != "" {
+		a.card.Items = append(a.card.Items, CardItem{"说明", args.Note})
+	}
+	a.run = func(context.Context, []byte) (string, error) {
+		e := Event{Kind: EventReview, By: a.account, Card: a.card.ID, Broker: broker, Reply: reply, Note: args.Note}
+		if known {
+			e.To, e.Outcome = effect.state, effect.outcome
+			if effect.state == "" && c.Outcome != "" {
+				// A receipt does not hide what the broker said before.
+				e.Outcome = ""
+			}
+		}
+		if _, _, err := s.record(p.ID, e); err != nil {
+			return "", err
+		}
+		return "已记下你的判断：" + verdictWords[args.Verdict] + "。", nil
+	}
+	return nil
+}
+
+func (s *Service) prepareWithdraw(a *action, raw []byte) error {
+	var args withdrawArgs
+	digest, err := canonical(a.tool, raw, &args)
+	if err != nil {
+		return err
+	}
+	a.digest = digest
+	p, err := s.profileFor(a.account, args.Profile)
+	if err != nil {
+		return invalid("没有你能用的档案 %q", args.Profile)
+	}
+	if !p.Active() {
+		return invalid("%s 的同意已经撤回了", p.Name)
+	}
+	a.card.Title = "撤回同意：" + p.Name
+	a.card.Items = []CardItem{{"撤回后", "不再以 " + p.Name + " 的名义发任何信，也不再提醒。档案和账本留着，可以再次同意。"}}
+	a.run = func(context.Context, []byte) (string, error) {
+		s.mu.Lock()
+		current, err := s.loadProfile(p.ID)
+		if err == nil {
+			now := s.now().UTC()
+			current.Consent.Withdrawn = &now
+			current.Updated = now
+			err = s.saveProfile(current)
+		}
+		s.mu.Unlock()
+		if err != nil {
+			return "", err
+		}
+		if _, _, err := s.record(p.ID, Event{Kind: EventConsentWithdrawn, By: a.account, Card: a.card.ID}); err != nil {
+			return "", err
+		}
+		return "已撤回 " + p.Name + " 的同意。", nil
+	}
+	return nil
+}
