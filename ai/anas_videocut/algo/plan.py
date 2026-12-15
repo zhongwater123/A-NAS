@@ -75,7 +75,7 @@ def shots_plan(picked: dict, cards: dict, m: dict, venus: bool = False) -> dict:
         for k, sc in enumerate(p["scenes"], 1):
             shots_here = len(slots[n - 1][k - 1])
             ids = [f"{cid}/{j}" for cid in dict.fromkeys(sc["cards"]) if cid in cards
-                   for j, _start, _length in units(cards[cid], CAP)]
+                   for j in range(1, len(cards[cid]["answer"]["beats"]) + 1)]
             need = min(len(ids), shots_here + (SPARE_VENUS if venus else 1))
             items.append({"type": "object", "required": ["beats", "shows", "link"], "properties": {
                 "beats": {"type": "array", "minItems": max(1, need), "maxItems": max(1, min(len(ids), need + 4)),

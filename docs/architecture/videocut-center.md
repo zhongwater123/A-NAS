@@ -590,7 +590,7 @@ videocut/
   - 第二条（第二步）：`plan-shots.md`、第二步的材料、重剪的 `recut_shots`、`plan-step-2.md`（含冲突时的取舍）、`plan-sample-shots.md`（同一份方案的节拍）、`now_shots`。
   - 出两版的下一版：`plan-next.md`、材料、`now_outline`；然后 `plan-shots-again.md`、材料、`now_shots`。规则前两条给过，只指回去。一轮从第二版开始时，第二步仍用第二条的拼法。
 
-  规则编号 1–34 各模式相同，模式只换某一条的内容；工具的回答只报结果，接下来做什么只写在消息里。片段里的 `$名字` 由模式自己的文件（`plan-two-versions.md`、`plan-recut.md`、`plan-venus.md`）里的同名一段填，没写的用 `plan-defaults.md` 的；各模式的文件开头写着怎样拼。工具名写全 `mcp__videocut__` 前缀。软件包只把它们装进规划进程读的 `/usr/lib/a-nas/assistant/videocut-prompts/`，不装进计算 Worker 的 `/usr/lib/a-nas/ai/anas_videocut/`（Worker 不读规则，按请求里的 `venus`、`change` 给数据）。发起方只认自己有的模板名，只填进经过校验的几项：轮次与任务编号、token、目标秒数和材料。所以剪辑中心决定不了提示词；它被攻破时还能经工具结果诱导模型，剩下的风险见“规划授权”。模板名、各模式的请求带哪几项、只有哪个模式的数据带哪几项，写在 [`plan-templates.json`](../../internal/videocut/domain/testdata/plan-templates.json)，剪辑中心、发起方与计算 Worker 的测试都读它（[跨进程契约](../development/testing.md#跨进程契约)）。
+  规则编号 1–34 各模式相同，模式只换某一条的内容；工具的回答只报结果，接下来做什么只写在消息里。片段里的 `$名字` 由模式自己的文件（`plan-two-versions.md`、`plan-recut.md`、`plan-venus.md`）里的同名一段填，没写的用 `plan-defaults.md` 的；`plan-defaults.md` 的开头写着怎样拼。工具名写全 `mcp__videocut__` 前缀。软件包只把它们装进规划进程读的 `/usr/lib/a-nas/assistant/videocut-prompts/`，不装进计算 Worker 的 `/usr/lib/a-nas/ai/anas_videocut/`（Worker 不读规则，按请求里的 `venus`、`change` 给数据）。发起方只认自己有的模板名，只填进经过校验的几项：轮次与任务编号、token、目标秒数和材料。所以剪辑中心决定不了提示词；它被攻破时还能经工具结果诱导模型，剩下的风险见“规划授权”。模板名、各模式的请求带哪几项、只有哪个模式的数据带哪几项，写在 [`plan-templates.json`](../../internal/videocut/domain/testdata/plan-templates.json)，剪辑中心、发起方与计算 Worker 的测试都读它（[跨进程契约](../development/testing.md#跨进程契约)）。
 - 拆分改变了第八版的提示词，所以规划不在黄金比对之内，靠固定样本上的人工对比验收（规格的“剪辑行为迁移”）。
 - 后台对话里没有人回答审批，规划发起方对审批请求一律答拒绝。提示词仍要求不把描述写进记忆。
 

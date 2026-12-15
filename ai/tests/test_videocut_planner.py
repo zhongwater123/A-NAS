@@ -186,6 +186,7 @@ class PlannerTests(unittest.TestCase):
                   patch.object(planner, "model_check", lambda: ("ok", 200)),
                   patch.object(planner, "connect", connect),
                   patch.object(planner, "REVIEW", 2),
+                  patch.object(planner, "BRIEF_AGAIN", 0),
                   patch.object(planner, "say", self.said.append)):
             p.start()
             self.addCleanup(p.stop)
@@ -409,10 +410,10 @@ class PlannerTests(unittest.TestCase):
     def test_a_round_videocut_gives_no_first_brief_for_is_abandoned_before_any_conversation(self):
         self.member("alice")
         self.instance()
-        for answer, failure in (({"status": "round_over"}, "error"), (503, "unreachable"), (500, "error")):
-            with self.subTest(answer=answer):
+        for answers, failure in (([{"status": "round_over"}], "error"), ([503, 503], "unreachable"), ([500, 500], "error")):
+            with self.subTest(answers=answers):
                 self.abandoned.clear()
-                self.briefs["/v1/tools/brief"].append(answer)
+                self.briefs["/v1/tools/brief"] += answers
                 planner.Planner().cycle(self.now)
                 self.assertEqual([a["failure"] for a in self.abandoned], [failure])
         self.assertEqual((self.connected, self.started), ([], []))
@@ -421,13 +422,32 @@ class PlannerTests(unittest.TestCase):
     def test_videocut_not_answering_between_messages_ends_the_round_as_interrupted(self):
         self.member("alice")
         self.instance()
-        self.briefs["/v1/tools/shots-brief"].append(503)
+        self.briefs["/v1/tools/shots-brief"] += [503, 503]
         planner.Planner().cycle(self.now)
         self.assertEqual(len(self.hermes.calls("prompt.submit")), 1)
         self.assertEqual([e["result"] for e in self.ended], ["interrupted"])
         self.assertIn("after message 1", self.ended[0]["outcome"])
         # The model handed its outline in: the round counts.
         self.assertEqual(list(self.counts().values()), [1])
+
+    def test_a_brief_videocut_fails_to_give_once_is_asked_for_again(self):
+        """VideoCut or its compute Worker starting again does not cost a round whose outline is taken."""
+        self.instance()
+        for answer in (503, 500, {}):
+            with self.subTest(answer=answer):
+                self.ended.clear()
+                self.member("alice")
+                self.briefs["/v1/tools/shots-brief"].append(answer)
+                planner.Planner().cycle(self.now)
+                self.assertEqual(len(self.hermes.calls("prompt.submit")), 2)
+                self.assertEqual(self.ended, [{"result": "complete", "outcome": "complete"}])
+
+    def test_an_answer_that_is_neither_a_brief_nor_a_status_does_not_end_the_round_as_complete(self):
+        self.member("alice")
+        self.instance()
+        self.briefs["/v1/tools/shots-brief"] += [{}, {}]
+        planner.Planner().cycle(self.now)
+        self.assertEqual(self.ended, [{"result": "error", "outcome": "after message 1: VideoCut answered 200 to the shots brief, and no brief"}])
 
     def test_the_round_has_its_time_for_all_its_messages_together(self):
         self.member("alice")
@@ -441,7 +461,7 @@ class PlannerTests(unittest.TestCase):
         with patch.object(planner, "TURN", 0.5):
             planner.Planner().cycle(self.now)
         self.assertEqual(len(self.hermes.calls("prompt.submit")), 2)
-        self.assertEqual([e["result"] for e in self.ended], ["timeout"])
+        self.assertEqual(self.ended, [{"result": "timeout", "outcome": "the conversation had not ended after 0.5 s, at message 2"}])
         self.assertEqual(len(self.hermes.calls("session.interrupt")), 1)
         self.assertEqual(list(self.counts().values()), [1], "the model called a videocut tool in the first message")
 
@@ -604,6 +624,10 @@ class PlannerTests(unittest.TestCase):
                     (self.root / "prompts" / f"{broken['missing']}.md").unlink()
                 planner.Planner().cycle(self.now)
                 self.assertEqual([a["failure"] for a in self.abandoned], ["error"])
+                if "missing" in broken:
+                    # Put back, so that the next is abandoned for its own.
+                    self.assertIn(broken["missing"] + ".md", self.abandoned[0]["outcome"])
+                    shutil.copy(PROMPTS / f"{broken['missing']}.md", self.root / "prompts")
         self.assertEqual(self.connected, [])
         self.assertFalse(any(path.startswith("/v1/tools/") for _, path, _, _ in self.videocut_calls))
 
@@ -701,9 +725,10 @@ class TemplateTests(unittest.TestCase):
                     self.assertEqual(text.count("$materials"), 1)
                     self.assertTrue(text.endswith("\n") and not text.endswith("\n\n"))
                     # The data a mode's briefs alone carry is named in the messages that bring its rules, and no
-                    # other mode's is in any.
+                    # other mode's is in any. re.ASCII: a Chinese character beside the name does not make it
+                    # another word.
                     for field in own:
-                        named = re.search(rf"\b{field}\b", text) is not None
+                        named = re.search(rf"\b{field}\b", text, re.ASCII) is not None
                         self.assertEqual(named, field in mode["data"] and message in ("first", "shots"), field)
 
     def test_every_part_a_modes_file_writes_is_put_in(self):

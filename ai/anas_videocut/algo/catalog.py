@@ -1,8 +1,6 @@
-"""规划能用的卡片目录：去掉误拍、画质差的、（只用横拍时）竖拍的卡片；人标的精彩度怎么读。"""
+"""规划能用的卡片目录：去掉误拍、画质差的、（只用横拍时）竖拍的卡片。"""
 
 from .quality import poor
-
-MARK = {"3": "精彩", "2": "可用", "1": "平淡", "x": "有问题"}
 
 
 def left_out(excluded: list[dict]) -> dict:
@@ -22,17 +20,6 @@ def usable(described: list[dict], measures: dict, kept: set, excluded: list[dict
     return [c for c in described if c["id"] not in bad
             and not any(a - 0.01 <= c["start"] < b - 0.01 for a, b in out_spans.get(c["video"], []))
             and not (wide and upright(c)) and (videos is None or c["video"] in videos)]
-
-
-def card_mark(labels: dict, cid: str, beats: int) -> str:
-    """第一步看到的卡片精彩度：卡片里最好的节拍；精彩带个数，全部有问题才算有问题。"""
-    marks = [labels.get(f"{cid}/{n}") for n in range(1, beats + 1)]
-    if "3" in marks:
-        return f"精彩（{marks.count('3')}）"
-    for v in ("2", "1"):
-        if v in marks:
-            return MARK[v]
-    return MARK["x"] if marks and all(m == "x" for m in marks) else ""
 
 
 def best_videos(labels: dict, cards: dict) -> set:

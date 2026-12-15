@@ -18,6 +18,8 @@ from pathlib import Path
 RUNTIME = bool(importlib.util.find_spec("numpy") and importlib.util.find_spec("PIL"))
 # The planning templates, their modes and what each mode's brief request asks (docs/development/testing.md#跨进程契约).
 TEMPLATES = Path(__file__).resolve().parents[2] / "internal/videocut/domain/testdata/plan-templates.json"
+# A Venus film's cards, music and outline, which VideoCut's tests read too (#852).
+VENUS_BRIEF = TEMPLATES.with_name("venus-plan-brief.json")
 
 if not RUNTIME and os.environ.get("ANAS_VIDEOCUT_PYTHON"):
     raise RuntimeError("VideoCut Worker tests require NumPy and Pillow")
@@ -317,8 +319,7 @@ class BriefTest(unittest.TestCase):
     def test_a_venus_brief_keeps_a_slot_a_shot(self):
         # The sample VideoCut's domain test builds and its app test reads (#852, 决策 3): a Venus request says venus;
         # a first-release request does not and is briefed as before. Neither marks a card as to be used.
-        sample = json.loads((Path(__file__).resolve().parents[2] / "internal/videocut/domain/testdata/venus-plan-brief.json")
-                            .read_text(encoding="utf-8"))
+        sample = json.loads(VENUS_BRIEF.read_text(encoding="utf-8"))
         plain = {"cards": sample["cards"], "music": sample["music"], "ask": "", "chronological": True}
         venus = {**plain, **sample["venus"]}
         chorus = sample["music"]["parts"][1]["slots"]
@@ -346,21 +347,19 @@ class BriefTest(unittest.TestCase):
         # The template list VideoCut's and the planner's tests read too (docs/development/testing.md#跨进程契约): a
         # mode's brief request says what the list's request names, and only that mode's briefs carry its data, the
         # fields its words in prompts/ name.
-        modes = json.loads(TEMPLATES.read_text(encoding="utf-8"))
-        cards = [described("v1-0", "photo:a", 0.0, 10.0), described("v2-0", "photo:b", 0.0, 12.0)]
-        picked = {"design": "从海边开始", "opening": "v1-0", "ending": "v2-0", "unmet": [],
-                  "parts": [{"name": "海", "summary": "海边", "link": "开场", "scenes": [{"query": "海边远景", "cards": ["v1-0"]}]},
-                            {"name": "人", "summary": "人", "link": "走近", "scenes": [{"query": "人望海", "cards": ["v2-0"]}]}]}
+        modes = {mode["mode"]: mode for mode in json.loads(TEMPLATES.read_text(encoding="utf-8"))}
+        sample = json.loads(VENUS_BRIEF.read_text(encoding="utf-8"))
+        picked = sample["picked"]
         asked = {"venus": True, "change": "结尾留长一点", "base": {"outline": picked, "shots": []}}
-        own = {field for mode in modes for field in mode["data"]}
-        self.assertTrue(own)
-        for mode in modes:
-            request = {"cards": cards, "music": brief_music(), "ask": "", "chronological": True,
-                       **{field: asked[field] for field in mode["request"]}}
-            for step in ("pick", "shots"):
-                with self.subTest(mode=mode["mode"], step=step):
-                    data = worker.op_plan_brief({**request, "step": step, "picked": picked}, {})["data"]
-                    self.assertEqual(own & set(data), set(mode["data"]))
+        for step in ("pick", "shots"):
+            given = {name: set(worker.op_plan_brief(
+                {"step": step, "cards": sample["cards"], "music": sample["music"], "ask": "", "chronological": True, "picked": picked,
+                 **{field: asked[field] for field in mode["request"]}}, {})["data"]) for name, mode in modes.items()}
+            # What every mode's data carries; the rest is the mode's own, and the list names all of it.
+            shared = set.intersection(*given.values())
+            for name, mode in modes.items():
+                with self.subTest(mode=name, step=step):
+                    self.assertEqual(given[name] - shared, set(mode["data"]))
 
     def test_a_recuts_briefs_carry_its_sentence_and_the_plan_it_starts_from(self):
         cards = [described("v1-0", "photo:a", 0.0, 10.0), described("v2-0", "photo:b", 0.0, 12.0)]
@@ -383,6 +382,7 @@ class BriefTest(unittest.TestCase):
         self.assertEqual(second["data"]["change"], "结尾留长一点")
         with self.assertRaises(KeyError):
             worker.op_plan_brief({**request, "step": "shots"}, {})
+
 
 @unittest.skipUnless(RUNTIME, "NumPy and Pillow are in the AI runtime")
 class ProtocolTest(unittest.TestCase):
