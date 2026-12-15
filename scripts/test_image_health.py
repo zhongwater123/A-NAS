@@ -9,7 +9,9 @@ import unittest
 from pathlib import Path
 
 
-HEALTH = Path(__file__).resolve().parents[1] / "deploy/image/mkosi.extra/usr/lib/a-nas-image/health"
+ROOT = Path(__file__).resolve().parents[1]
+HEALTH = ROOT / "deploy/image/mkosi.extra/usr/lib/a-nas-image/health"
+CHECK = ROOT / "deploy/site/a-nas-check.sh"
 PASS = "a-nas-health: no check fails that passed before this version"
 REFUSED = "a-nas-health: cannot assess:"
 
@@ -141,9 +143,38 @@ exec {self.command("sort")} "$@"
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("a-nas-health: this version fails: " + names, result.stdout)
 
+    def test_failed_check_list_cut_short_is_neither_judged_nor_recorded(self):
+        # a-nas-check's own writer, with a write error after the first name.
+        _, anchor, writer = CHECK.read_text(encoding="utf-8").rpartition('if [[ -n "$failed_file" ]]; then\n')
+        self.assertTrue(anchor)
+        self.write_script(
+            self.checker,
+            r"""
+failed_file=$2
+failed=(old-check new-check)
+printf() {
+  builtin printf '%s\n' "$2"
+  return 1
+}
+"""
+            + anchor
+            + writer,
+        )
+        recorded = "a-nas-check\nold-check\n"
+        self.baseline.write_text(recorded, encoding="utf-8")
+        self.assert_assessment_error(self.assess())
+        result = self.assess(mode="record")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("could not record", result.stderr)
+        self.assertEqual(self.baseline.read_text(encoding="utf-8"), recorded)
+
     def test_unavailable_temporary_location_fails(self):
         self.write_script(self.bin / "mktemp", "exit 1\n")
         self.assert_assessment_error(self.assess())
+        result = self.assess(mode="record")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("could not record", result.stderr)
+        self.assertFalse(self.baseline.exists())
 
     def test_current_report_read_error_fails(self):
         self.baseline.write_text("old-check\n", encoding="utf-8")
@@ -158,6 +189,13 @@ exec {self.command("sort")} "$@"
         result = self.assess()
         self.assertEqual(self.fault.read_text(encoding="utf-8"), str(self.baseline))
         self.assert_assessment_error(result)
+
+    def test_baseline_that_is_no_file_is_not_an_absent_baseline(self):
+        self.baseline.symlink_to("missing")
+        self.assert_assessment_error(self.assess())
+        self.baseline.unlink()
+        self.baseline.mkdir()
+        self.assert_assessment_error(self.assess())
 
     def test_comparison_error_fails(self):
         self.write_script(self.bin / "comm", "exit 1\n")
