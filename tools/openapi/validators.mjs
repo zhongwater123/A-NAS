@@ -100,6 +100,11 @@ for (const [path, item] of Object.entries(bundle.paths)) {
 const missing = VALIDATED.filter((operationId) => !found.has(operationId));
 if (missing.length) throw new Error(`no such operation in the contract: ${missing.join(", ")}`);
 
+// Some workflows need a complete receipt only for a particular action, not
+// for every caller of the same endpoint (for example, a photo group's undo).
+ajv.addSchema({ $ref: `openapi.json${pointer("components", "schemas", "PhotoAsset")}` }, "validatePhotoAsset");
+exports.validatePhotoAsset = "validatePhotoAsset";
+
 const code = standaloneCode(ajv, exports);
 if (/\brequire\(/.test(code)) throw new Error("the validators need Ajv at run time; keep to keywords standalone code covers itself");
 writeFileSync(
