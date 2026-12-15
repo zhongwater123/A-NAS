@@ -16491,7 +16491,7 @@ components:
           type: string
         semantic:
           type: boolean
-          description: False when local AI could not encode the query and only names and user tags were matched.
+          description: False when local AI could not encode the query. Names, user tags and text read from photos can still match.
         closest:
           type: integer
           minimum: 0

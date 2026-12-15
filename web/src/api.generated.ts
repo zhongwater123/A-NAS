@@ -8173,7 +8173,7 @@ export interface components {
         PhotoSearchResults: {
             items: components["schemas"]["PhotoAsset"][];
             next?: string;
-            /** @description False when local AI could not encode the query and only names and user tags were matched. */
+            /** @description False when local AI could not encode the query. Names, user tags and text read from photos can still match. */
             semantic: boolean;
             /** @description How many results, counted over all pages, make up the closest group: the name and user tag matches, the photos whose text holds the query, then the photos the object detector found the query's things in or, without those, the photos within a small similarity of the best match. The results after them are less related; every page carries the same count. */
             closest: number;
