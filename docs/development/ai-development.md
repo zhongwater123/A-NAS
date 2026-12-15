@@ -179,21 +179,21 @@ python3 -m eval.videocut_plan_eval report --out <目录>/results
 它在一台没人用、或可以暂时让出一个成员的 A-NAS 里，以 root 运行，一次一轮。`ai/eval/videocut_plan_hermes_env.sh setup <成员>` 做好周边：
 
 - 这个成员的规划实例改绑替身的套接字，并改读一份规划策略的副本，同时把这个检出里的 MCP 服务器拷进副本旁边（`managed-plan-eval/videocut/`）：`pushed` 跑的是这份，只有两个交答案的工具，装着的旧服务器不受影响；`pushed-rules-first` 在副本里屏蔽两个 brief 工具（Hermes 的 `tools.exclude`）；其余写法用装着的服务器，所以要装着改动前（#1177 之前，四个工具）的软件包才跑得了；装上新的以后经 Hermes 只能比 `pushed` 一类的写法。改了 `anas_videocut_mcp.py` 要重新 `setup`。剪辑服务和其他成员的 VNAS 不受影响。
-- 停掉这个成员的日常 VNAS 和每周整理：它们和规划实例共用 Hermes 目录，而每一轮开始前要把这个目录还原成开跑时的样子，免得一轮学到的东西带进下一轮。
+- 停掉这个成员的日常 VNAS、每周整理和定时任务（到期的任务等 `teardown` 之后再跑）：它们和规划实例共用 Hermes 目录，而每一轮开始前要把这个目录还原成开跑时的样子，免得一轮学到的东西带进下一轮。
 - 网关记录完整消息（`GATEWAY_LOG_MESSAGES=1`）。这期间其他成员的对话也会被记下：`teardown` 把这段时间的日志改回只记消息条数。
 
 systemd 把 `BindPaths` 与 `BindReadOnlyPaths` 放在同一张表里，清空其中一种会连另一种一起清掉，Hermes 就读不到成员的配置，报 “no auth providers are registered” 后退出（2026-12-14 在演示机上踩到）。所以 `setup` 改绑时两种都重新列一遍。
 
 ```bash
 bash ai/eval/videocut_plan_hermes_env.sh setup admin
-cd ai && PYTHONPATH=<有 NumPy 的目录>:. /usr/lib/a-nas/assistant/runtime/venv/bin/python -m eval.videocut_plan_hermes run \
+(cd ai && PYTHONPATH=<有 NumPy 的目录>:. /usr/lib/a-nas/assistant/runtime/venv/bin/python -m eval.videocut_plan_hermes run \
   --cases <目录>/case-*.json --variants baseline pushed --repeats 3 --out <目录>/results-hermes --account admin \
-  --planner ai/assistant/videocut-planner.py --socket /run/vc-eval/videocut.sock \
-  --policy /usr/lib/a-nas/assistant/managed-plan-eval/config.yaml
+  --planner assistant/videocut-planner.py --socket /run/vc-eval/videocut.sock \
+  --policy /usr/lib/a-nas/assistant/managed-plan-eval/config.yaml)
 bash ai/eval/videocut_plan_hermes_env.sh teardown admin
 ```
 
-- 结果目录和命令行评测的一样自带 `plan.json`（参数、case 全文、代码摘要）：同一条命令再跑一次会接着跑没跑的轮次（`--retry-errors` 重跑出错的），参数、case 或代码变了就拒绝，要换 `--out`。出表用 `python -m eval.videocut_plan_eval report --out <目录>/results-hermes`。
+- 结果目录和命令行评测的一样自带 `plan.json`（参数、case 全文、代码摘要）：同一条命令再跑一次会接着跑没跑的轮次（`--retry-errors` 重跑出错的），参数、case 或代码变了就拒绝，要换 `--out`。每次跑完或中断，都把成员的 Hermes 目录还原成这一次开跑前的样子。出表用 `python -m eval.videocut_plan_eval report --out <目录>/results-hermes`。
 - 用规划实例自己的 Python：它有 websockets 与 jsonschema，NumPy 要另外解一个和它版本相同的 wheel 放进 `PYTHONPATH`。
 - 每一轮结束就停掉规划实例，不等 Hermes 事后的回顾，所以开销不含回顾那一两次请求。
 - 跑的期间不要以这个成员的身份做剪辑：规划器会把这个成员的轮次交给已经改绑替身的规划实例。
