@@ -2347,7 +2347,7 @@ paths:
       - $ref: '#/components/parameters/TransferID'
     head:
       operationId: getUploadOffset
-      summary: 'tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; only an unknown upload answers 404.'
+      summary: 'tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; unknown uploads and progress lost to restart or expiry answer 404.'
       parameters:
         - $ref: '#/components/parameters/TusResumable'
       responses:
@@ -2365,7 +2365,7 @@ paths:
                 type: integer
                 minimum: 0
         '404':
-          description: The upload is unknown
+          description: The upload is unknown, expired or lost before the final save began
         '423':
           description: The offset or durable receipt is temporarily unavailable, or the known upload ended without a completed receipt. An Upload-Receipt-State header identifies a known terminal state that cannot resume.
           headers:

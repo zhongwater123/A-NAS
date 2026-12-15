@@ -284,3 +284,27 @@ func TestPendingUploadReceiptQueueContinuesAfterLastAttempt(t *testing.T) {
 		t.Fatalf("queue after stalled attempt = %v; want %v", got, want)
 	}
 }
+
+func TestRestartAfterCommitWithoutReceiptMustNotReplayUpload(t *testing.T) {
+    f := newFixture(t)
+    item := f.beginUpload(t, f.alice, "saved.txt", 5)
+    s := f.service
+    if _, err := s.WriteUpload(f.ctx, f.alice, item.ID, 0, strings.NewReader("hello")); err != nil {
+        t.Fatal(err)
+    }
+    if _, err := s.store.db.ExecContext(f.ctx, `
+CREATE TRIGGER reject_completed_receipt BEFORE UPDATE ON transfers WHEN NEW.state = 'completed'
+BEGIN SELECT RAISE(ABORT, 'simulated receipt write failure'); END`); err != nil { t.Fatal(err) }
+    if _, err := s.FinishUpload(f.ctx, f.alice, item.ID); !errors.Is(err, ErrUploadReceiptPending) {
+        t.Fatal(err)
+    }
+    if err := s.Close(); err != nil { t.Fatal(err) }
+    f.open(t)
+    got := f.state(t, f.alice, item.ID)
+    if got.State != StateFailed || got.Error == nil || got.Error.Code != "upload_result_unknown" {
+        t.Fatalf("after restart committed file must not look like lost progress: %+v",got.Error)
+    }
+    if body,err := os.ReadFile(filepath.Join(f.root,"saved.txt")); err != nil || string(body)!="hello" {
+        t.Fatalf("saved file = %q, %v",body,err)
+    }
+}

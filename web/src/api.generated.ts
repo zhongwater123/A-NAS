@@ -1422,7 +1422,7 @@ export interface paths {
         /** tus termination: cancel an upload and discard its bytes */
         delete: operations["terminateUpload"];
         options?: never;
-        /** tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; only an unknown upload answers 404. */
+        /** tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; unknown uploads and progress lost to restart or expiry answer 404. */
         head: operations["getUploadOffset"];
         /** tus append: write a part at Upload-Offset. The last part saves the file in its folder. */
         patch: operations["appendUpload"];
@@ -13158,7 +13158,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The upload is unknown */
+            /** @description The upload is unknown, expired or lost before the final save began */
             404: {
                 headers: {
                     [name: string]: unknown;
