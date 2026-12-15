@@ -187,3 +187,32 @@ func TestArchiveHeaderUsesOpenedFileTime(t *testing.T) {
 		t.Fatalf("archived time %v, opened file time %v", got, info.ModTime())
 	}
 }
+
+func TestArchiveMetadataFailureKeepsWriterUsable(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var data bytes.Buffer
+	zw := zip.NewWriter(&data)
+	_, err = copyArchiveFile(t.Context(), zw, &zip.FileHeader{Name: "unreadable"}, file, func(int64) {})
+	if !errors.Is(err, errArchiveMetadata) {
+		t.Fatalf("metadata failure: %v", err)
+	}
+	if _, err := zw.Create("next"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data.Bytes()), int64(data.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zr.File) != 1 || zr.File[0].Name != "next" {
+		t.Fatalf("unexpected members: %v", zr.File)
+	}
+}

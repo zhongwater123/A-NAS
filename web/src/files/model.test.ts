@@ -15,7 +15,7 @@ import {
 } from "./model";
 import { FileOrder } from "./useFileOrder";
 
-const order: FileOrder = { sortBy: "name", direction: "ascending", pinned: [], manual: [] };
+const order: FileOrder = { sortBy: "name", direction: "ascending", pinned: new Set<string>([]), manual: [] };
 const entry = (id: string, kind: FileEntry["kind"] = "file", parentId?: string): FileEntry => ({
   id,
   spaceId: "space:own",
@@ -79,7 +79,7 @@ describe("file manager selection", () => {
     expect(selectionCommands(state([photos, music]))).toMatchObject({ pin: true, allPinned: false });
     expect(selectionCommands(state([photos, report]))).toMatchObject({ pin: false });
     expect(selectionCommands(state([photos], { loading: true }))).toMatchObject({ pin: false });
-    const pinned = { ...order, pinned: [photos.id, music.id] };
+    const pinned = { ...order, pinned: new Set<string>([photos.id, music.id]) };
     expect(selectionCommands(state([photos, music], { order: pinned }))).toMatchObject({ allPinned: true });
   });
 
@@ -110,9 +110,11 @@ describe("file manager order", () => {
 
   it("pins folders, and unpins them once all are pinned", () => {
     const one = withPins(order, [photos]);
-    expect(one.pinned).toEqual([photos.id]);
-    expect(withPins(one, [photos, music]).pinned).toEqual([photos.id, music.id]);
-    expect(withPins({ ...order, pinned: [photos.id, music.id] }, [photos, music]).pinned).toEqual([]);
+    expect(one.pinned).toEqual(new Set([photos.id]));
+    expect(withPins(one, [photos, music]).pinned).toEqual(new Set([photos.id, music.id]));
+    expect(withPins({ ...order, pinned: new Set<string>([photos.id, music.id]) }, [photos, music]).pinned).toEqual(
+      new Set([]),
+    );
   });
 });
 

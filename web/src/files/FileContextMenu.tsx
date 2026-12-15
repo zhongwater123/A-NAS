@@ -31,6 +31,7 @@ export function FileContextMenu({
   commands,
   canCreate,
   canRefresh,
+  canRemove,
   onOpen,
   onDownload,
   onCreateDirectory,
@@ -43,6 +44,7 @@ export function FileContextMenu({
   commands: FileCommands;
   canCreate: boolean;
   canRefresh: boolean;
+  canRemove: boolean;
   onOpen: (item: FileBrowserItem) => void;
   onDownload: (entries: FileEntry[]) => void;
   onCreateDirectory: () => void;
@@ -115,7 +117,7 @@ export function FileContextMenu({
             </button>
           )}
           <i />
-          <button className={styles.danger} role="menuitem" disabled={!can.mutate} onClick={choose(commands.remove)}>
+          <button className={styles.danger} role="menuitem" disabled={!canRemove} onClick={choose(commands.remove)}>
             <Trash2 />
             <span>移到回收站</span>
           </button>
