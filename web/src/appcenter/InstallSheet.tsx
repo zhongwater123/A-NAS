@@ -194,7 +194,7 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
         </>
       )}
       {observed && (
-        <div className={styles.acBannerNote} role="note">
+        <div className={`${styles.acBannerNote} ${styles.warning}`} role="note">
           <CircleAlert />
           未收到安装回执，以下是应用的当前状态。
         </div>
