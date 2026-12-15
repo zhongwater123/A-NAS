@@ -36,6 +36,8 @@ type UndoError =
   | "invalid"
   | "invalid-date"
   | "date-only"
+  | "no-such-day"
+  | "wrong-time"
   | "null"
   | "wrong-asset"
   | "wrong-library";
@@ -59,6 +61,8 @@ const outcomes: Outcome[] = [
   { name: "a 200 reply with an invalid photo field does not confirm the undo", undoErrors: { [b]: "invalid" } },
   { name: "a clearly invalid import time does not confirm the undo", undoErrors: { [b]: "invalid-date" } },
   { name: "an import date without its time does not confirm the undo", undoErrors: { [b]: "date-only" } },
+  { name: "an import time on no calendar day does not confirm the undo", undoErrors: { [b]: "no-such-day" } },
+  { name: "another import time does not confirm the undo", undoErrors: { [b]: "wrong-time" } },
   { name: "a 200 null reply does not confirm the undo", undoErrors: { [b]: "null" } },
   { name: "a 200 complete reply for another photo does not confirm the undo", undoErrors: { [b]: "wrong-asset" } },
   { name: "a 200 complete reply for another library does not confirm the undo", undoErrors: { [b]: "wrong-library" } },
@@ -109,12 +113,13 @@ function serveGroup(
     if (error === "invalid") return HttpResponse.json({ ...asset(id), width: "4000" });
     if (error === "invalid-date") return HttpResponse.json(asset(id, { importedAt: "not a date" }));
     if (error === "date-only") return HttpResponse.json(asset(id, { importedAt: "2026-10-08" }));
+    if (error === "no-such-day") return HttpResponse.json(asset(id, { importedAt: "2026-02-30T09:00:00Z" }));
+    if (error === "wrong-time") return HttpResponse.json(asset(id, { importedAt: "2026-10-08T09:00:01Z" }));
     if (error === "null") return HttpResponse.json(null);
     if (error === "wrong-asset") return HttpResponse.json(asset("photo:another"));
     if (error === "wrong-library") return HttpResponse.json(asset(id, { libraryId: "library:another" }));
     return null;
   };
-  const receipt = (id: string) => asset(id, { importedAt: "2026-10-08T09:00:00.123456789+08:00" });
   const nameOfAlbum = (id: string) => [first, second].find((item) => item.id === id)?.name ?? id;
   server.use(
     ...photosHandlers({
@@ -142,7 +147,7 @@ function serveGroup(
       http.post("/api/v1/photos/albums/{albumId}/assets", async ({ params, request, response }) => {
         const { assetId } = await request.json();
         const error = await restore(nameOfAlbum(params.albumId), assetId);
-        return error ? response.untyped(error) : response(200).json(receipt(assetId));
+        return error ? response.untyped(error) : response(200).json(asset(assetId));
       }),
     );
   } else {
@@ -158,7 +163,7 @@ function serveGroup(
       http.post("/api/v1/photos/assets/{assetId}/tags", async ({ params, request, response }) => {
         const { name } = await request.json();
         const error = await restore(name, params.assetId);
-        return error ? response.untyped(error) : response(200).json(receipt(params.assetId));
+        return error ? response.untyped(error) : response(200).json(asset(params.assetId));
       }),
     );
   }

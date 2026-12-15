@@ -9,10 +9,8 @@ export const undoRemovePhotoTag = (name: string, removed: PhotoAsset) =>
 
 // Undo can only confirm the original asset. A successful-looking response
 // without that complete receipt does not tell us whether the write happened.
-// The generated validators leave formats to the server (validators.mjs), so
-// the import time is checked here: ajv-formats would turn formats on for all
-// of them and need a run-time import in their chunk.
-const receiptDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
+// The generated validator leaves formats to the server (validators.mjs). The
+// import time never changes, so the photo put back has the one it had.
 function confirmUndoReceipt(pending: Parameters<typeof call<PhotoAsset>>[0], removed: PhotoAsset) {
   return call(
     pending.then((result) => {
@@ -22,9 +20,8 @@ function confirmUndoReceipt(pending: Parameters<typeof call<PhotoAsset>>[0], rem
         response.status === 200 &&
         data?.id === removed.id &&
         data.libraryId === removed.libraryId &&
-        validatePhotoAsset(data) &&
-        receiptDateTime.test(data.importedAt) &&
-        Number.isFinite(Date.parse(data.importedAt))
+        data.importedAt === removed.importedAt &&
+        validatePhotoAsset(data)
       ) {
         return result;
       }
