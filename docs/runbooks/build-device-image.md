@@ -1,7 +1,7 @@
 # 构建与安装设备镜像
 
 状态：draft（2026-11-17 `make image-test` 在虚拟机中经更新服务更新；尚未写到真机）
-更新时间：2026-12-12
+更新时间：2026-12-15
 
 ## 目的
 
@@ -23,7 +23,7 @@
 
 - **序号**是构建它的提交在 main 的第一父提交链上的位置（`git rev-list --count --first-parent`），沿这条链只增不减；Debian 版本写在扩展的 `A_NAS_VERSION` 中。systemd-sysupdate 不接受 Debian 版本中的 `~`，换成别的字符时它的比较又把预发布排到正式版之后，所以更新文件不用 Debian 版本。`make image` 只构建这条链上、已提交的提交（合并进 main 的提交或直接推到 main 的提交）；序号不高于 `UPDATES` 上一次发布的，构建会被拒绝。
 - **持久的根分区**（`a-nas-state`）放 `/etc`、`/var`（含 `/var/lib/a-nas`）与各个扩展。第一次开机时分区扩展到整块硬盘，其中的 ext4 随之扩展（`/etc/fstab` 的 `x-systemd.growfs`；分区的 grow-file-system 标志只对 systemd-gpt-auto-generator 挂载的根分区起作用）。切换 `/usr` 槽位时不动它。
-- **`/etc`**：持久的根分区保留管理员的改动。新的基础镜像在 `/etc` 中新增的文件（新软件包的配置、PAM 文件、单元链接）由 `a-nas-etc.service` 在开机时补上；以前的镜像放过的文件不再改动，被删掉的也不再出现，所以已有文件的新默认值不会自动换上。软件包脚本用 `useradd` 建的账号由镜像中生成的 `sysusers.d` 文件在开机时补上。
+- **`/etc`**：持久的根分区保留管理员的改动。新的基础镜像在 `/etc` 中新增的文件（新软件包的配置、PAM 文件、单元链接）由 `a-nas-etc.service` 在开机时补上；以前的镜像放过的文件不再改动，被删掉的也不再出现，所以已有文件的新默认值不会自动换上。设备把镜像中的一个目录换成了文件时，这个目录里新增的文件不补，日志写明是哪一个，其余照常。软件包脚本用 `useradd` 建的账号由镜像中生成的 `sysusers.d` 文件在开机时补上。
 - **产品与基础镜像**：产品与它运行的基础镜像可以来自不同的 release。基础镜像的 os-release 与产品的发布文件都写有 `A_NAS_HOST_ID`，即产品需要的基础镜像内容（A-NAS 自己的软件包与镜像配置）；两者不一致时 `a-nas-check` 报 `FAIL`。每个基础镜像在 `/var/lib/a-nas-image/product` 中链接它的产品，开机时 `a-nas-product-select.service` 在合并之前选好：新的基础镜像带着与它一起装的产品启动，systemd-boot 退回时上一基础镜像也带回它自己的产品。
 - **启动**：systemd-boot 加载 UKI。新版本的 UKI 带三次启动机会。只在被计数的启动中做健康检查（`/usr/lib/a-nas-image/health assess`）：运行 `a-nas-check`，出现基线中没有的 `FAIL` 就重启；三次都不通过，systemd-boot 回到上一版本。基线是不被计数的启动时 `a-nas-check` 的不通过项（`a-nas-health-baseline.service`），所以早已不通过的设置或硬盘不会挡住新版本；没有基线时，任何 `FAIL` 都算。内核崩溃靠 `panic=10` 重启，内核卡死靠主板的硬件看门狗。
 - **SSH 主机密钥**：镜像中不带主机密钥，每台设备在缺少时自己生成（`sshd-keygen.service`）。

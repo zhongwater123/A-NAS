@@ -40,9 +40,16 @@ while IFS= read -r path; do
     parent+=/${rest%%/*}
     rest=${rest#*/}
   done
+  first=${rest%%/*}
+  # A file, or a link to nothing, where the image has a directory is the
+  # administrator's choice too. It must not keep the entries after it out of
+  # /etc, at this boot and every later one.
+  if [[ "$rest" == */* ]] && [[ -e "$live/$parent/$first" || -L "$live/$parent/$first" ]]; then
+    echo "a-nas-etc: /etc/$path left out: /etc/${path%"$rest"}$first is not a directory"
+    continue
+  fi
   stage=$(mktemp -d "$live/$parent/.a-nas-etc.XXXXXX")
   (cd "$factory/$parent" && cp -a --parents -- "$rest" "$stage/")
-  first=${rest%%/*}
   mv -nT -- "$stage/$first" "$live/$parent/$first"
   # If the destination appeared during the copy, mv -n can succeed without
   # moving anything. A nonempty stage must stop us from recording success.

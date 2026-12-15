@@ -131,6 +131,22 @@ fi
         self.assertEqual((self.live / "settings/default").read_text(), "from image")
         self.assertEqual(kept.read_text(), "custom")
 
+    def test_a_file_in_place_of_a_directory_does_not_hold_back_later_defaults(self):
+        for name in ("a/blocked/one", "a/dangling/two", "later"):
+            (self.factory / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.factory / name).write_text("from image")
+        (self.live / "a").mkdir()
+        (self.live / "a/blocked").write_text("custom")
+        (self.live / "a/dangling").symlink_to("nowhere")
+        result = self.run_service()
+        self.assertIn("a/blocked/one left out: ", result.stdout)
+        self.assertIn("/a/dangling is not a directory", result.stdout)
+        self.assertEqual((self.live / "a/blocked").read_text(), "custom")
+        self.assertEqual((self.live / "a/dangling").readlink(), Path("nowhere"))
+        self.assertEqual((self.live / "later").read_text(), "from image")
+        self.assertEqual(self.offered.read_bytes(), b"a/blocked/one\na/dangling/two\nlater\n")
+        self.assertEqual(self.run_service().stdout, "")
+
     def test_file_link_and_directory_choices_survive_the_next_image(self):
         config = self.live / "settings"
         config.mkdir()
