@@ -62,6 +62,10 @@ func (h answering) Run(ctx context.Context, name string, args ...string) ([]byte
 	return h.Commands.Run(ctx, name, args...)
 }
 
+func (h answering) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return h.Run(ctx, name, args...)
+}
+
 var errExit = errors.New("exit status 1")
 
 // rewriteRelease changes release sequence's file in dir and writes the

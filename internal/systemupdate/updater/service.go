@@ -16,10 +16,13 @@ import (
 	"time"
 )
 
-// Commands runs the host's commands. Run returns standard output and standard
-// error together; a non-zero exit is an error.
+// Commands runs the host's commands; a non-zero exit is an error. Run returns
+// standard output and standard error together. Output returns standard output
+// alone, for output that is parsed whole, and what a failed command said on
+// standard error after it.
 type Commands interface {
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
+	Output(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
 // The packages of an A-NAS release, at one version; the last only where it is

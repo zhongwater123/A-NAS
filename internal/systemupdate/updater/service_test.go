@@ -213,6 +213,11 @@ func (h *fakeHost) Run(_ context.Context, name string, args ...string) ([]byte, 
 	return nil, fmt.Errorf("unexpected command %s", name)
 }
 
+// Output answers as Run: the fake writes no warnings.
+func (h *fakeHost) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return h.Run(ctx, name, args...)
+}
+
 func (h *fakeHost) ran(prefix string) bool {
 	return slices.ContainsFunc(h.calls, func(call string) bool { return strings.HasPrefix(call, prefix) })
 }

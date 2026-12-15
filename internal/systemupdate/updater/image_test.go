@@ -77,6 +77,10 @@ func (h *fakeImage) Run(_ context.Context, name string, args ...string) ([]byte,
 	return nil, nil
 }
 
+func (h *fakeImage) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return h.Run(ctx, name, args...)
+}
+
 func (h *fakeImage) ran(prefix string) bool {
 	return slices.ContainsFunc(h.calls, func(call string) bool { return strings.HasPrefix(call, prefix) })
 }

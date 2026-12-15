@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +26,10 @@ func (h *aptCapacityHost) Run(ctx context.Context, name string, args ...string) 
 		return []byte("Package: " + modelForCapacityProbe + "\nVersion: 1\nArchitecture: all\nInstalled-Size: 12800\n"), nil
 	}
 	return h.fakeHost.Run(ctx, name, args...)
+}
+
+func (h *aptCapacityHost) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return h.Run(ctx, name, args...)
 }
 
 func TestAptCapacityCountsUnpackedModelBeforeDownloadAndInstall(t *testing.T) {
@@ -121,6 +124,10 @@ func (h *aptMixedCapacityHost) Run(ctx context.Context, name string, args ...str
 		return []byte(strings.Join(records, "\n")), nil
 	}
 	return h.fakeHost.Run(ctx, name, args...)
+}
+
+func (h *aptMixedCapacityHost) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return h.Run(ctx, name, args...)
 }
 
 func TestAptCapacityKnownShortageSurvivesMissingOldMetadata(t *testing.T) {
@@ -299,7 +306,7 @@ func TestAptCapacityFallsBackWithoutLosingKnownShortage(t *testing.T) {
 	}
 }
 
-func TestMetadataCommandOutputSeparatesSuccessfulWarnings(t *testing.T) {
+func TestCommandOutputSeparatesSuccessfulWarnings(t *testing.T) {
 	for _, tc := range []struct {
 		name, exit, want string
 		wantError        bool
@@ -308,9 +315,8 @@ func TestMetadataCommandOutputSeparatesSuccessfulWarnings(t *testing.T) {
 		{"failure", "1", "Package: fixture\nW: diagnostic", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), "sh", "-c",
+			got, err := execCommands{}.Output(t.Context(), "sh", "-c",
 				`printf 'Package: fixture'; printf 'W: diagnostic' >&2; exit "$1"`, "apt-fixture", tc.exit)
-			got, err := metadataCommandOutput(cmd)
 			if string(got) != tc.want || (err != nil) != tc.wantError {
 				t.Fatalf("output = %q, err = %v; want %q, error=%t", got, err, tc.want, tc.wantError)
 			}

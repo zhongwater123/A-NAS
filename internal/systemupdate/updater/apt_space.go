@@ -90,7 +90,9 @@ func (s *Service) aptUnpackEstimate(ctx context.Context, packages []string, rein
 }
 
 func (s *Service) aptInstalledSizes(ctx context.Context, keys []string) (map[string]installedSize, error) {
-	output, err := s.Commands.Run(ctx, "apt-cache", append([]string{"--no-all-versions", "show"}, keys...)...)
+	// Output: a successful query can still warn on standard error, which is
+	// not part of a stanza.
+	output, err := s.Commands.Output(ctx, "apt-cache", append([]string{"--no-all-versions", "show"}, keys...)...)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read apt metadata for %s: %s", strings.Join(keys, ", "), lastLines(string(output), 3))
 	}
