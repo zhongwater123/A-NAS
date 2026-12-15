@@ -1608,13 +1608,10 @@ if probe:
 else:
     assert answer["blur"] == 2.0 and answer["shake"] == 0.0 and answer["reasons"] == [], answer
 PY
-# The fragments root's planner puts a round's first message together from
-# (ai/assistant/videocut-planner.py's entry), and the messages that follow it.
-prompts=/usr/lib/a-nas/assistant/videocut-prompts
+# What root's planner puts a round's messages together from (ai/assistant/videocut-planner.py):
+# every file of the checkout's, so that a new fragment needs no line here.
 check "the prompt fragments of planning are installed" \
-  test -s "$prompts/plan-common.md" -a -s "$prompts/plan-stop.md" -a -s "$prompts/plan-step-1.md" \
-  -a -s "$prompts/plan-step-2.md" -a -s "$prompts/plan-defaults.md" -a -s "$prompts/plan-two-versions.md" \
-  -a -s "$prompts/plan-recut.md" -a -s "$prompts/plan-venus.md" -a -s "$prompts/plan-shots.md" -a -s "$prompts/plan-next.md"
+  diff -r /src/ai/anas_videocut/prompts /usr/lib/a-nas/assistant/videocut-prompts
 check "the compute socket is available to the photo service" \
   test "$(stat -c '%a %G' /run/a-nas-videocut-compute/compute.sock)" = "660 a-nas-photos"
 check "the photo service can activate the compute worker" \

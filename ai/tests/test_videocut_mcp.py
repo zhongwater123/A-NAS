@@ -5,7 +5,6 @@ VideoCut fail where each side's own tests pass. These run the server with stand-
 (tests.test_companion_mcp.load) against a VideoCut on a socket of its own.
 """
 
-import importlib.util
 import json
 import unittest
 from http.server import BaseHTTPRequestHandler
@@ -20,9 +19,7 @@ PROMPTS = Path(__file__).resolve().parents[1] / "anas_videocut" / "prompts"
 
 def two_versions_prompt():
     """A two-version round's first message as root's planner puts it together, the round's own fields unfilled."""
-    spec = importlib.util.spec_from_file_location("videocut_planner", PLANNER)
-    planner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(planner)
+    planner = companion_tests._exec("videocut_planner", PLANNER)
     planner.PROMPTS = str(PROMPTS)
     return planner.entry("two_versions-v1")
 

@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,8 +45,8 @@ func TestEachModeIsPlannedWithItsListedTemplateAndAsksForItsData(t *testing.T) {
 		"recut":        {Recut: &domain.RecutSettings{Change: "结尾留长一点", Base: base}},
 		"venus":        {Venus: &domain.VenusJobSettings{}},
 	}
-	// Every field a mode may add to the request, as the compute Worker reads it.
-	optional := []string{"venus", "change", "base"}
+	// The fields every request has; what a mode adds to them is its own.
+	always := requestFields(t, videocutcompute.PlanBriefRequest{})
 	modes := make([]string, 0, len(list))
 	for _, entry := range list {
 		modes = append(modes, entry.Mode)
@@ -61,27 +62,32 @@ func TestEachModeIsPlannedWithItsListedTemplateAndAsksForItsData(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			encoded, err := json.Marshal(request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(encoded, &fields); err != nil {
-				t.Fatal(err)
-			}
-			var asked []string
-			for _, field := range optional {
-				if _, ok := fields[field]; ok {
-					asked = append(asked, field)
-				}
-			}
-			if !slices.Equal(asked, entry.Request) && (len(asked) > 0 || len(entry.Request) > 0) {
-				t.Errorf("a %s job's %s request asks %v; the list says %v", entry.Mode, step, asked, entry.Request)
+			asked := requestFields(t, request)
+			maps.DeleteFunc(asked, func(field string, _ json.RawMessage) bool {
+				_, ok := always[field]
+				return ok
+			})
+			if got, want := slices.Sorted(maps.Keys(asked)), slices.Sorted(slices.Values(entry.Request)); !slices.Equal(got, want) {
+				t.Errorf("a %s job's %s request asks %v; the list says %v", entry.Mode, step, got, want)
 			}
 		}
 	}
 	slices.Sort(modes)
-	if want := []string{"recut", "two_versions", "venus"}; !slices.Equal(modes, want) {
+	if want := slices.Sorted(maps.Keys(settings)); !slices.Equal(modes, want) {
 		t.Fatalf("the list's modes are %v, VideoCut's %v", modes, want)
 	}
+}
+
+// requestFields are the fields a brief request carries on the wire.
+func requestFields(t *testing.T, request videocutcompute.PlanBriefRequest) map[string]json.RawMessage {
+	t.Helper()
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	return fields
 }

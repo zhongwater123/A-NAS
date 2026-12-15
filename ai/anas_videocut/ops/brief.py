@@ -13,12 +13,12 @@ import statistics
 from pathlib import PurePath
 
 from ..algo import plan as planrules
-from ..algo.catalog import MARK, card_mark
 from ..algo.options import Case, CutOptions
-from ..algo.prompts import LINE_FORMAT
 
 # What a member who asked for nothing gets: the eighth version's cases each wrote their own.
 DEFAULT_INSTRUCTION = "按拍摄时间顺序，把这些素材剪成一个有开头、中间和结尾的短片"
+# What each line of the first step's catalog says (pick_brief writes them), in the brief's lineFormat.
+LINE_FORMAT = "每行：卡片 id {where}起始时间 时长 | 场景 | 过程（这张卡片里依次发生的事）"
 
 
 def case_of(request):
@@ -66,8 +66,7 @@ def pick_brief(request):
     for c in cards:
         where = f"视频{int(c['video'])} " if many else ""
         lines.append(f"{c['id']} {where}{planrules.clock(c['start'])} {c['end'] - c['start']:.0f}秒 | {planrules.place(c['answer'])} | "
-                     + " → ".join(c["answer"]["process"])
-                     + (f" | {card_mark(opts.labels, c['id'], len(c['answer']['beats']))}" if opts.labels else ""))
+                     + " → ".join(c["answer"]["process"]))
     data = {"instruction": opts.instruction(case), "minutes": round(sum(c["end"] - c["start"] for c in cards) / 60, 1),
             "cardCount": len(cards), "lineFormat": LINE_FORMAT.format(where="所在视频 " if many else ""),
             "catalog": lines, "music": music_parts(m), "order": "free" if opts.free_order else "shooting",
@@ -98,9 +97,7 @@ def shots_brief(request):
                 a = c["answer"]
                 beats = []
                 for (j, _start, length), b in zip(planrules.units(c, planrules.CAP), a["beats"], strict=True):
-                    mark = MARK.get(opts.labels.get(f"{cid}/{j}", ""), "")
-                    beats.append({"beat": f"{cid}/{j}", "shotSize": b["shot_size"], "seconds": round(length),
-                                  "what": b["what"], **({"mark": mark} if mark else {})})
+                    beats.append({"beat": f"{cid}/{j}", "shotSize": b["shot_size"], "seconds": round(length), "what": b["what"]})
                 choices.append({"card": cid, "video": int(c["video"]),
                                 "from": planrules.clock(c["start"]), "to": planrules.clock(c["end"]),
                                 "scene": planrules.place(a), "summary": a["summary"], "beats": beats})
