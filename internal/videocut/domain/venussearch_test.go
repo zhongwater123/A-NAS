@@ -129,6 +129,22 @@ func TestASearchSaysWhyItFoundNothing(t *testing.T) {
 	}
 }
 
+// Only relevant beats give the reason: a relevant one in the film beside
+// irrelevant offers is all used; an irrelevant one in the film is not.
+func TestARelevantUsedBeatExplainsNothingFound(t *testing.T) {
+	in := searchFootage(3)
+	relevant := domain.SearchBeat{Beat: "c1/1", Video: "v1", Dense: .95, End: 2}
+	noise := domain.SearchBeat{Beat: "c2/1", Video: "v2", Dense: .1, End: 2}
+	input := domain.VenusSearchInput{In: in, InFilm: map[string]bool{"c1/1": true}}
+	if got := domain.VenusSearchHits(input, []domain.SearchBeat{relevant, noise}); got.None != domain.VenusFoundUsed {
+		t.Fatalf("relevant used = %+v", got)
+	}
+	input.InFilm = map[string]bool{"c2/1": true}
+	if got := domain.VenusSearchHits(input, []domain.SearchBeat{noise}); got.None != domain.VenusFoundNothing {
+		t.Fatalf("irrelevant used = %+v", got)
+	}
+}
+
 // A window across the boundary of two beats is one beat's, the one its
 // middle falls in: the other is not offered with the same frame, nor in
 // place of the first when that one is in the film or deleted from the shot
@@ -253,7 +269,8 @@ func TestSegmentFilterAfterBusinessTopSix(t *testing.T) {
 	if !slices.Equal(offeredBeats(got.Items), []string{"c5/1", "c7/1", "c8/1", "c9/1"}) {
 		t.Fatalf("filtered: %+v", got)
 	}
-	for i := 3; i < 9; i++ {
+	// The used c2 and c3 are irrelevant too, so nothing is all used.
+	for i := 1; i < 9; i++ {
 		beats[i].Dense = .1
 	}
 	if empty := domain.VenusSearchHits(input, beats); empty.None != domain.VenusFoundNothing || len(empty.Items) != 0 {

@@ -182,21 +182,29 @@ func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
 	}
 	in := input.In
 	var offered []SearchBeat
-	used := false
+	// Only relevant beats explain why nothing was offered (决策 3 第 6 条).
+	used, short := false, false
 	for _, b := range beats {
 		switch {
 		case input.InFilm[b.Beat] || slices.Contains(input.Blocked, b.Beat):
-			used = true
+			used = used || b.KeepSegment()
 		case venusRound3(in.Videos[b.Video].Duration) <= 0:
+			short = short || b.KeepSegment()
 		default:
 			offered = append(offered, b)
 		}
 	}
-	if len(offered) == 0 {
-		if used {
+	none := func() VenusSearch {
+		switch {
+		case used:
 			return VenusSearch{None: VenusFoundUsed}
+		case short:
+			return VenusSearch{None: VenusFoundTooShort}
 		}
-		return VenusSearch{None: VenusFoundTooShort}
+		return VenusSearch{None: VenusFoundNothing}
+	}
+	if len(offered) == 0 {
+		return none()
 	}
 	slices.SortStableFunc(offered, func(a, b SearchBeat) int {
 		fa, fb := in.fitted(a.Video), in.fitted(b.Video)
@@ -211,7 +219,7 @@ func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
 	offered = offered[:min(len(offered), VenusSearchMax)]
 	offered = slices.DeleteFunc(offered, func(b SearchBeat) bool { return !b.KeepSegment() })
 	if len(offered) == 0 {
-		return VenusSearch{None: VenusFoundNothing}
+		return none()
 	}
 	items := make([]VenusCandidate, len(offered))
 	for i, b := range offered {
