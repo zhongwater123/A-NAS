@@ -6,7 +6,7 @@ export type ViewingScope = ViewingGrant["scope"];
 // The step a running storage plan is at on the device, or the one it stopped in.
 export type StorageStep = NonNullable<StoragePlan["step"]>;
 
-export const listUsers = async () => (await call(client.GET("/api/v1/users"))).items;
+export const listUsers = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/users", { signal }))).items;
 export const createMember = (username: string, password: string) =>
   call(client.POST("/api/v1/users", { body: { username, password } }));
 export const resetMember = (userId: string, password: string) =>
