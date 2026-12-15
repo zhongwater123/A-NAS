@@ -619,6 +619,7 @@ describe("FamilyPanel", () => {
     const second = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
     server.use(...familyHandlers({ overview: familyOverview({ babies: [familyBaby(), second] }) }));
     const overviewReads = vi.spyOn(familyAPI, "getFamily");
+    const recordReads = vi.spyOn(familyAPI, "listRecords");
     const handled = vi.fn();
     const intent = { babyId: "baby_2" };
     render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} intent={intent} onIntentHandled={handled} />);
@@ -626,6 +627,8 @@ describe("FamilyPanel", () => {
     await waitFor(() => expect(handled).toHaveBeenCalledWith(intent));
     expect(screen.getByRole("button", { name: "二宝" }).getAttribute("aria-current")).toBe("page");
     expect(overviewReads).toHaveBeenCalledOnce();
+    // The first channel was not opened on the way.
+    expect(recordReads.mock.calls.map(([babyId]) => babyId)).toEqual(["baby_2"]);
   });
 
   it("approves a join request with the role the guardian saw", async () => {
