@@ -85,6 +85,8 @@
 
 **选段的黄金比对**（开发机 C，[`ai/eval/montage_music_golden.py`](../../ai/eval/montage_music_golden.py)）：第八版的 10 个 allin1 结构文件，经剪辑服务发出的 JSON 与 float32 响度交给 `op_music`，选段与小节槽和第八版的 `Allin1.music` 逐个相同（10/10）；第八版那次运行留下的 5 个 `music-*.json` 也逐个相同。
 
+两个命令在找不到任何结构文件时均返回失败。allin1 对照的 `--only` 若没有匹配，也不会写入空报告覆盖上次结果。
+
 **allin1 与开发机结构文件的对照**（[`ai/eval/montage_music_allin1.py`](../../ai/eval/montage_music_allin1.py)，每首起一个 Worker，经套接字与两条管道交歌，与剪辑服务相同）。本票定的误差范围：
 
 | 项 | 要求 | 理由 |

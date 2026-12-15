@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/activity"
 	"github.com/zhongwater123/A-NAS/internal/hoststate"
 	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
+	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 	"github.com/zhongwater123/A-NAS/internal/storage"
 )
 
@@ -225,6 +227,35 @@ func TestDataVolumeFilesystemUUIDNeedsNoHostRead(t *testing.T) {
 	}
 	if reader.reads != 0 {
 		t.Fatalf("host reads = %d, want none", reader.reads)
+	}
+}
+
+// Two created volumes cannot come from plans made here; should the records
+// hold them anyway, neither is the one to check the mounted volume against.
+func TestTwoRecordedVolumesGiveNoFilesystemUUID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "storage.db")
+	store := openStore(t, path)
+	records, err := sqlitedb.Open(path, sqlitedb.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = records.Close() })
+	for i, want := range []string{"first-uuid", ""} {
+		plan := storage.ExecutionPlan{ID: "plan-" + strconv.Itoa(i), Kind: storage.PlanKindCreateVolume, Layout: storage.LayoutSingle, State: storage.PlanStateSucceeded,
+			Volume: &storage.Volume{ID: "volume:" + strconv.Itoa(i), FilesystemUUID: []string{"first-uuid", "second-uuid"}[i]}}
+		document, err := json.Marshal(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := records.ExecContext(t.Context(), "INSERT INTO storage_plans(id,document_json,updated_at) VALUES(?,?,?)",
+			plan.ID, string(document), "2026-12-10T00:00:00Z"); err != nil {
+			t.Fatal(err)
+		}
+		service := newService(t, fake.NewHealthy(), &recordingExecutor{}, storage.Options{Store: store})
+		if got := service.DataVolumeFilesystemUUID(); got != want {
+			t.Fatalf("UUID with %d recorded volumes = %q, want %q", i+1, got, want)
+		}
+		service.Close()
 	}
 }
 

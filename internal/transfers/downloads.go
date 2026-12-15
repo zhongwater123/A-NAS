@@ -234,6 +234,8 @@ func (s *Service) serveArchive(ctx context.Context, w *countingWriter, owner acc
 // Before the member header is sent we can still skip this file safely.
 var errArchiveMetadata = errors.New("cannot read archive member metadata")
 
+var errArchiveChanged = errors.New("archive member changed while being read")
+
 // copyArchiveFile checks the opened file, not the path or directory scan:
 // replacing the path does not change the already opened file.
 func copyArchiveFile(ctx context.Context, archive *zip.Writer, header *zip.FileHeader, file *os.File, report func(int64)) (int64, error) {
@@ -256,7 +258,7 @@ func copyArchiveFile(ctx context.Context, archive *zip.Writer, header *zip.FileH
 		return count, err
 	}
 	if count != before.Size() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
-		return count, fmt.Errorf("%w: archive member changed while being read", ErrInterrupted)
+		return count, errArchiveChanged
 	}
 	return count, nil
 }

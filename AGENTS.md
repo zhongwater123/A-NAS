@@ -15,6 +15,7 @@
 2. 延续既有计划、判断优先级或接手未完成工作时，读 `docs/status/CURRENT.md`。
 3. 涉及产品概念、领域命名或资源身份时，读 `CONTEXT.md`。
 4. 改下面“局部规则”中的目录前，读其中的 AGENTS.md；其余文档按“文档路由”只读与任务相关的。
+5. 会话本身跑在共享开发服务器上时，先读[在服务器上工作](docs/development/environments/shared-dev-server.md#在服务器上工作)；在自己的电脑上工作不受那一节约束。
 
 ## 局部规则
 

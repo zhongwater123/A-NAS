@@ -16,10 +16,13 @@ import (
 	"time"
 )
 
-// Commands runs the host's commands. Run returns standard output and standard
-// error together; a non-zero exit is an error.
+// Commands runs the host's commands; a non-zero exit is an error. Run returns
+// standard output and standard error together. Output returns standard output
+// alone, for output that is parsed whole, and what a failed command said on
+// standard error after it.
 type Commands interface {
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
+	Output(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
 // The packages of an A-NAS release, at one version; the last only where it is
@@ -76,17 +79,22 @@ func (s *Service) Run(ctx context.Context, request Request) error {
 	if err != nil {
 		return err
 	}
+	previousCurrent, previousCandidate := state.Current, state.Candidate
 	if request.By == "" {
 		request.By = ByAutomatic
 	}
-	if state.Phase.Busy() && request.Kind != RequestBoot {
+	if state.Unsettled("") && request.Kind != RequestBoot {
 		err = s.boot(ctx, &state)
+		if err == nil {
+			s.refreshSpacePreviewIfChanged(ctx, &state, previousCurrent, previousCandidate)
+		}
 		if saveErr := s.Store.Save(state); err == nil {
 			err = saveErr
 		}
 		if err != nil {
 			return err
 		}
+		previousCurrent, previousCandidate = state.Current, state.Candidate
 	}
 	switch request.Kind {
 	case RequestTick:
@@ -105,6 +113,9 @@ func (s *Service) Run(ctx context.Context, request Request) error {
 		// apt installs without a restart.
 	default:
 		return fmt.Errorf("no such update request: %q", request.Kind)
+	}
+	if err == nil && (request.Kind == RequestRevert || request.Kind == RequestBoot) {
+		s.refreshSpacePreviewIfChanged(ctx, &state, previousCurrent, previousCandidate)
 	}
 	if saveErr := s.Store.Save(state); err == nil {
 		err = saveErr
@@ -218,8 +229,18 @@ func keepRollbackWarning(ctx context.Context, state *State, newer bool, health f
 	return !newer
 }
 
-// check reads the source's signed index and finds the candidate.
+// check previews legacy metadata for the candidate after reading the signed
+// source. It does not require the preview to be complete, and every action
+// still checks its own fresh plan.
 func (s *Service) check(ctx context.Context, state *State, request Request) {
+	s.checkSource(ctx, state, request)
+	if state.LastCheckProblem == nil {
+		s.previewCandidateSpace(ctx, state)
+	}
+}
+
+// checkSource reads the source's signed index and finds the candidate.
+func (s *Service) checkSource(ctx context.Context, state *State, request Request) {
 	if state.Phase.Busy() {
 		return
 	}
@@ -243,9 +264,15 @@ func (s *Service) check(ctx context.Context, state *State, request Request) {
 		s.checkFailed(state, request.By, problem)
 		return
 	}
-	// The page offers to go back only while the source still has the version.
-	if state.Previous != "" && !s.available(ctx, state.Previous) {
-		state.Previous = ""
+	// Forget the rollback target only on a successful lookup. A failed read
+	// says nothing about it and must not prevent planning a newer release.
+	var previousErr error
+	if state.Previous != "" {
+		var available bool
+		available, previousErr = s.packageAvailable(ctx, "a-nas", state.Previous)
+		if previousErr == nil && !available {
+			state.Previous = ""
+		}
 	}
 	candidate, err := s.candidate(ctx)
 	if err != nil {
@@ -254,21 +281,37 @@ func (s *Service) check(ctx context.Context, state *State, request Request) {
 	}
 	newer := false
 	if candidate != "" && !slices.Contains(state.Rejected, candidate) {
-		newer = s.newer(ctx, candidate, current)
+		newer, err = s.newer(ctx, candidate, current)
+		if err != nil {
+			s.checkFailed(state, request.By, &Problem{Code: ProblemCandidate, Detail: err.Error()})
+			return
+		}
 	}
 	keepWarning := keepRollbackWarning(ctx, state, newer, s.checkInstalled)
 	if !newer || keepWarning {
+		withdrawCandidate(state)
+		if previousErr != nil {
+			s.checkFailed(state, request.By, &Problem{Code: ProblemCandidate, Detail: previousErr.Error()})
+			return
+		}
 		state.LastCheckProblem = nil
-		state.Candidate, state.DownloadBytes, state.DownloadedBytes = "", 0, 0
 		if !keepWarning {
 			state.Phase, state.Problem = PhaseUpToDate, nil
 		}
 		return
 	}
-	files, err := s.downloads(ctx, s.releaseArguments(ctx, candidate))
+	if problem := s.offerCandidate(ctx, state, candidate); problem != nil {
+		s.checkFailed(state, request.By, problem)
+	}
+}
+
+// offerCandidate re-evaluates the download from apt's existing package lists
+// and the packages currently installed. It does not fetch or install anything.
+// A plan that works ends the series of failures LastCheckProblem stands for.
+func (s *Service) offerCandidate(ctx context.Context, state *State, candidate string) *Problem {
+	files, err := s.downloads(ctx, s.releaseArguments(ctx, candidate), false)
 	if err != nil {
-		s.checkFailed(state, request.By, &Problem{Code: ProblemInstall, Detail: err.Error()})
-		return
+		return &Problem{Code: ProblemInstall, Detail: err.Error()}
 	}
 	state.Candidate, state.Problem, state.LastCheckProblem = candidate, nil, nil
 	state.DownloadBytes, state.DownloadedBytes = downloadTotal(files), 0
@@ -277,6 +320,13 @@ func (s *Service) check(ctx context.Context, state *State, request Request) {
 	} else {
 		state.Phase = PhaseAvailable
 	}
+	return nil
+}
+
+// withdrawCandidate stops offering the candidate, and takes what the page
+// says about it along.
+func withdrawCandidate(state *State) {
+	state.Candidate, state.DownloadBytes, state.DownloadedBytes, state.SpaceEstimateIncomplete = "", 0, 0, false
 }
 
 // updateProblem reads what apt-get update said: a signature it refused, or a
@@ -413,23 +463,19 @@ func (s *Service) candidate(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// available reports whether the source still has a version of a-nas.
-func (s *Service) available(ctx context.Context, version string) bool {
-	return s.packageAvailable(ctx, "a-nas", version)
-}
-
-func (s *Service) packageAvailable(ctx context.Context, name, version string) bool {
+// packageAvailable reports whether a successful lookup found a package version.
+func (s *Service) packageAvailable(ctx context.Context, name, version string) (bool, error) {
 	output, err := s.Commands.Run(ctx, "apt-cache", "madison", name)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("read availability of %s %s: %w: %s", name, version, err, lastLines(string(output), 3))
 	}
 	for line := range strings.Lines(string(output)) {
 		fields := strings.Split(line, "|")
 		if len(fields) >= 2 && strings.TrimSpace(fields[1]) == version {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // A release that suggests its radio package must publish the matching build.
@@ -449,13 +495,22 @@ func (s *Service) updatesHotspotRadio(ctx context.Context, version string) bool 
 			return true
 		}
 	}
-	return s.packageAvailable(ctx, hotspotRadio, version)
+	available, err := s.packageAvailable(ctx, hotspotRadio, version)
+	return err != nil || available
 }
 
 // newer reports whether a is a later Debian version than b.
-func (s *Service) newer(ctx context.Context, a, b string) bool {
+func (s *Service) newer(ctx context.Context, a, b string) (bool, error) {
 	_, err := s.Commands.Run(ctx, "dpkg", "--compare-versions", a, "gt", b)
-	return err == nil
+	if err == nil {
+		return true, nil
+	}
+	// Only exit 1 means the comparison was false.
+	var exit interface{ ExitCode() int }
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("compare package versions %s and %s: %w", a, b, err)
 }
 
 // releaseArguments are the release's packages at a version, as apt-get
@@ -496,9 +551,15 @@ type download struct {
 }
 
 // downloads lists what installing the packages has to fetch over the
-// network; a file: source has nothing to fetch.
-func (s *Service) downloads(ctx context.Context, packages []string) ([]download, error) {
-	output, err := s.Commands.Run(ctx, "apt-get", aptInstall(packages, "--print-uris", "-qq")...)
+// network; a file: source has nothing to fetch. With reinstall it plans what
+// installPackages runs, which also needs the archives of packages already at
+// their version.
+func (s *Service) downloads(ctx context.Context, packages []string, reinstall bool) ([]download, error) {
+	flags := []string{"--print-uris", "-qq"}
+	if reinstall {
+		flags = append(flags, "--reinstall")
+	}
+	output, err := s.Commands.Run(ctx, "apt-get", aptInstall(packages, flags...)...)
 	if err != nil {
 		return nil, fmt.Errorf("apt cannot install %s: %s", strings.Join(packages, " "), lastLines(string(output), 3))
 	}
@@ -529,13 +590,9 @@ func (s *Service) download(ctx context.Context, state *State) error {
 	if state.Phase != PhaseAvailable || state.Candidate == "" {
 		return nil
 	}
-	if !s.enoughSpace(state, state.DownloadBytes) {
-		return nil
-	}
 	packages := s.releaseArguments(ctx, state.Candidate)
-	files, err := s.downloads(ctx, packages)
-	if err != nil {
-		state.Problem = &Problem{Code: ProblemDownload, Detail: err.Error()}
+	files, ok := s.roomFor(ctx, state, packages, false, ProblemDownload)
+	if !ok {
 		return nil
 	}
 	state.Phase, state.StartedAt = PhaseDownloading, s.now()
@@ -607,9 +664,6 @@ func (s *Service) fetched(files []download) int64 {
 // missingSpace is how many bytes the file system lacks for need and the
 // margin; 0 when it has room.
 func (s *Service) missingSpace(path string, need int64) (int64, error) {
-	if s.FreeBytes == nil {
-		return 0, nil
-	}
 	free, err := s.FreeBytes(path)
 	if err != nil {
 		return 0, err
@@ -633,7 +687,8 @@ func (s *Service) install(ctx context.Context, state *State, by string) error {
 	if state.Phase != PhaseReady || state.Candidate == "" {
 		return nil
 	}
-	if !s.enoughSpace(state, 0) {
+	packages := s.releaseArguments(ctx, state.Candidate)
+	if _, ok := s.roomFor(ctx, state, packages, true, ProblemInstall); !ok {
 		return nil
 	}
 	state.Phase, state.Target, state.From, state.By = PhaseInstalling, state.Candidate, state.Current, by
@@ -642,7 +697,7 @@ func (s *Service) install(ctx context.Context, state *State, by string) error {
 	if err := s.Store.Save(*state); err != nil {
 		return err
 	}
-	if problem := s.installVersion(ctx, state.Target); problem != nil {
+	if problem := s.installPackages(ctx, packages); problem != nil {
 		if s.untouched(ctx, state) {
 			s.notInstalled(state, problem)
 			return nil
@@ -666,7 +721,11 @@ func (s *Service) notInstalled(state *State, problem *Problem) {
 // installed at the version dpkg still records, which apt takes for installed
 // when the way back asks for that version.
 func (s *Service) installVersion(ctx context.Context, version string) *Problem {
-	output, err := s.Commands.Run(ctx, "apt-get", aptInstall(s.releaseArguments(ctx, version), "--reinstall")...)
+	return s.installPackages(ctx, s.releaseArguments(ctx, version))
+}
+
+func (s *Service) installPackages(ctx context.Context, packages []string) *Problem {
+	output, err := s.Commands.Run(ctx, "apt-get", aptInstall(packages, "--reinstall")...)
 	if err != nil {
 		// A package left half done must not stop the next apt command.
 		_, _ = s.Commands.Run(ctx, "dpkg", "--configure", "-a")
@@ -685,7 +744,8 @@ func (s *Service) verify(ctx context.Context, state *State) error {
 	s.keepContent(ctx, state.Target, state.From)
 	state.Record(Record{At: s.now(), Kind: RecordUpdated, Version: state.Target, From: state.From, By: state.By})
 	state.Previous, state.Current, state.InstalledAt = state.From, state.Target, s.now()
-	state.Phase, state.Candidate, state.DownloadBytes, state.DownloadedBytes = PhaseUpToDate, "", 0, 0
+	state.Phase = PhaseUpToDate
+	withdrawCandidate(state)
 	state.Target, state.From, state.By, state.BackupName, state.DpkgBefore = "", "", "", "", ""
 	return nil
 }
@@ -768,9 +828,21 @@ func (s *Service) goBack(ctx context.Context, state *State, cause *Problem) erro
 	}
 	state.Record(Record{At: s.now(), Kind: kind, Version: failed, From: state.From, By: state.By, Problem: problem})
 	state.Current, state.Phase, state.Problem = state.From, PhaseRolledBack, problem
-	state.Candidate, state.DownloadBytes, state.DownloadedBytes = "", 0, 0
+	withdrawCandidate(state)
 	state.Target, state.From, state.By, state.BackupName, state.DpkgBefore = "", "", "", "", ""
 	return nil
+}
+
+// revertRefused records a revert that did not start, as the version to go
+// back to was not found, as a failed check. A version on offer still stands:
+// the failure is then only in the records.
+func (s *Service) revertRefused(state *State, by, detail string) {
+	problem := &Problem{Code: ProblemCandidate, Detail: detail}
+	if state.Phase == PhaseAvailable || state.Phase == PhaseReady {
+		s.recordCheckFailed(state, by, problem)
+		return
+	}
+	s.checkFailed(state, by, problem)
 }
 
 // revert goes back to the version before the last install that passed, as
@@ -779,10 +851,18 @@ func (s *Service) revert(ctx context.Context, state *State, by string) error {
 	if state.Phase.Busy() || state.Previous == "" {
 		return nil
 	}
-	if !s.available(ctx, state.Previous) {
+	available, err := s.packageAvailable(ctx, "a-nas", state.Previous)
+	if err != nil {
+		err = fmt.Errorf("cannot start the revert: %w", err)
+		s.revertRefused(state, by, err.Error())
+		return err
+	}
+	if !available {
+		s.revertRefused(state, by, "cannot start the revert: a-nas "+state.Previous+" is no longer in the package source")
 		state.Previous = ""
 		return nil
 	}
+	state.RevertBefore = &RevertDisplay{Phase: state.Phase, Problem: state.Problem}
 	state.Phase, state.Reverting, state.Target, state.From, state.By = PhaseRollingBack, true, state.Previous, state.Current, by
 	state.StartedAt, state.Problem, state.DpkgBefore = s.now(), nil, s.dpkgDigest(ctx)
 	if err := s.Store.Save(*state); err != nil {
@@ -810,13 +890,27 @@ func (s *Service) reverting(ctx context.Context, state *State) error {
 			}
 			return s.restoreAfterRevert(ctx, state)
 		}
-		s.finishFailedRevert(state, nil)
+		s.finishFailedRevert(state, nil, true)
 		return nil
 	}
 	state.Reject(state.From)
 	state.Record(Record{At: s.now(), Kind: RecordReverted, Version: state.Target, From: state.From, By: state.By})
+	candidate := state.Candidate
 	state.Current, state.Previous, state.InstalledAt, state.Phase = state.Target, "", s.now(), PhaseUpToDate
+	state.RevertBefore = nil
 	state.Reverting, state.Target, state.From, state.By, state.DpkgBefore = false, "", "", "", ""
+	withdrawCandidate(state)
+	// Keep a newer release visible, but don't reuse the download plan from
+	// before reverting: apt may now need different packages.
+	if candidate != "" && !slices.Contains(state.Rejected, candidate) {
+		// Commit the successful revert and the pending local plan together.
+		// A cut can repeat planning without replaying the completed revert.
+		state.RevertReplan = candidate
+		if err := s.Store.Save(*state); err != nil {
+			return err
+		}
+		s.replanAfterRevert(ctx, state)
+	}
 	return nil
 }
 
@@ -826,25 +920,57 @@ func (s *Service) restoreAfterRevert(ctx context.Context, state *State) error {
 	if failure == nil {
 		failure = s.checkInstalled(ctx)
 	}
-	s.finishFailedRevert(state, failure)
+	s.finishFailedRevert(state, failure, false)
 	return nil
 }
 
-func (s *Service) finishFailedRevert(state *State, failure *Problem) {
+func (s *Service) finishFailedRevert(state *State, failure *Problem, untouched bool) {
 	state.Phase = PhaseUpToDate
 	if failure != nil {
 		state.Problem = &Problem{Code: ProblemRollback, Detail: state.Problem.Detail + "\n" + failure.Detail}
 		state.Phase = PhaseRolledBack
 	}
 	state.Record(Record{At: s.now(), Kind: RecordFailed, Version: state.Target, From: state.From, By: state.By, Problem: state.Problem})
+	if untouched && state.RevertBefore != nil {
+		state.Phase, state.Problem = state.RevertBefore.Phase, state.RevertBefore.Problem
+	}
+	state.RevertBefore = nil
 	state.Reverting, state.Target, state.From, state.By, state.DpkgBefore = false, "", "", "", ""
 }
 
-// boot finishes an install, rollback or revert that a power cut or reboot
-// stopped: dpkg completes what it had unpacked; an install that landed whole
+// replanAfterRevert completes the read-only half of a package revert.
+func (s *Service) replanAfterRevert(ctx context.Context, state *State) {
+	candidate := state.RevertReplan
+	state.RevertReplan = ""
+	// Run resumes planning before it accepts another request. The first
+	// record was saved with the candidate and names the version we left.
+	if len(state.Records) == 0 || state.Records[0].Kind != RecordReverted || state.Records[0].From == "" {
+		s.checkFailed(state, ByAutomatic, &Problem{Code: ProblemCandidate, Detail: "missing completed revert record"})
+		return
+	}
+	newer, err := s.newer(ctx, candidate, state.Records[0].From)
+	if err != nil {
+		s.checkFailed(state, ByAutomatic, &Problem{Code: ProblemCandidate, Detail: err.Error()})
+		return
+	}
+	if !newer {
+		return
+	}
+	if problem := s.offerCandidate(ctx, state, candidate); problem != nil {
+		s.checkFailed(state, ByAutomatic, problem)
+	}
+}
+
+// boot finishes interrupted update work. After a completed package revert
+// only the pending candidate plan is read. For a package operation that was
+// in progress dpkg completes what it had unpacked; an install that landed whole
 // is checked as after any install, one after which dpkg records every
 // package as before is offered again, and any other goes back.
 func (s *Service) boot(ctx context.Context, state *State) error {
+	if state.RevertReplan != "" {
+		s.replanAfterRevert(ctx, state)
+		return nil
+	}
 	if !state.Phase.Busy() || state.Phase == PhaseDownloading {
 		if state.Phase == PhaseDownloading {
 			state.Phase = PhaseAvailable

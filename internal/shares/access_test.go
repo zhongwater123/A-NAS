@@ -55,8 +55,8 @@ func TestRecipientsDoNotSeeASharePreparingOrFailed(t *testing.T) {
 		if got, err := s.Get(ctx, bob, v.ID, false); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("recipient Get() of a %s share = %q, %v; want ErrNotFound", status, got.Status, err)
 		}
-		if received, err := s.List(ctx, bob, "received"); err != nil || len(received) != 0 {
-			t.Fatalf("recipient's received list with a %s share = %+v, %v; want empty", status, received, err)
+		if received, err := s.ListPage(ctx, bob, "received", 0, MaxPage); err != nil || len(received.Items) != 0 {
+			t.Fatalf("recipient's received list with a %s share = %+v, %v; want empty", status, received.Items, err)
 		}
 	}
 	hidden("preparing")
@@ -82,8 +82,8 @@ func TestAShareTakesAtMostOneHundredSourcesAndRecipients(t *testing.T) {
 	if _, err := s.Create(ctx, sender, CreateRequest{RequestID: "recipients", SourceIDs: []string{"source"}, RecipientIDs: ids("user", 101)}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("Create() with 101 recipients error = %v, want ErrInvalid", err)
 	}
-	if sent, err := s.List(ctx, sender, "sent"); err != nil || len(sent) != 0 {
-		t.Fatalf("refused shares were kept: %+v, %v", sent, err)
+	if sent, err := s.ListPage(ctx, sender, "sent", 0, MaxPage); err != nil || len(sent.Items) != 0 {
+		t.Fatalf("refused shares were kept: %+v, %v", sent.Items, err)
 	}
 	v, err := s.Create(ctx, sender, CreateRequest{RequestID: "limit", SourceIDs: ids("source", 100), RecipientIDs: ids("user", 100)})
 	if err != nil {
@@ -130,9 +130,9 @@ func TestSentAndReceivedListsDoNotMix(t *testing.T) {
 		sent, received int
 	}{{sender, 1, 0}, {bob, 0, 1}, {User{ID: "dave"}, 0, 0}} {
 		for direction, want := range map[string]int{"sent": c.sent, "received": c.received} {
-			list, err := s.List(context.Background(), c.user, direction)
-			if err != nil || len(list) != want || (want == 1 && list[0].ID != v.ID) {
-				t.Errorf("%s's %s list = %+v, %v; want %d share(s)", c.user.ID, direction, list, err, want)
+			list, err := s.ListPage(context.Background(), c.user, direction, 0, MaxPage)
+			if err != nil || len(list.Items) != want || (want == 1 && list.Items[0].ID != v.ID) {
+				t.Errorf("%s's %s list = %+v, %v; want %d share(s)", c.user.ID, direction, list.Items, err, want)
 			}
 		}
 	}
