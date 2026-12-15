@@ -11,22 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from anas_ai import protocol, worker
-
-
-class Listener:
-    """The normal serve loop accepts already-connected sockets in these tests."""
-
-    def __init__(self, connections):
-        self.connections = iter(connections)
-
-    def settimeout(self, _seconds):
-        pass
-
-    def accept(self):
-        connection = next(self.connections, None)
-        if connection is None:
-            raise TimeoutError
-        return connection, None
+from tests.test_worker_input_read import Listener
 
 
 class OptionalOCRStartupTest(unittest.TestCase):
