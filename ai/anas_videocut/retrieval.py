@@ -1,4 +1,4 @@
-"""Local JD search. One serial compute worker keeps one content-keyed index."""
+"""Local JD search. One serial compute worker keeps a few content-keyed indexes."""
 import math
 import os
 import re
@@ -130,7 +130,9 @@ def providers():
     return encode, segmenter.cut_for_search
 
 
-@lru_cache(maxsize=1)
+# A few projects' indexes (a few MB each) so that alternating between
+# projects does not re-encode every description on each search.
+@lru_cache(maxsize=4)
 def index(documents):
     return Index(documents, *providers())
 

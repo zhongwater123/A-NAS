@@ -1213,3 +1213,24 @@ func TestRetrievalChecksTextOnlyAssetsAndKeepsPeakOutsideCatalog(t *testing.T) {
 		t.Fatalf("trashed: %v %v", got, err)
 	}
 }
+
+// A video kept before object identities were recorded, or with no windows,
+// is still searched by its words; an unreadable card is searched without
+// them rather than failing the search.
+func TestRetrievalKeepsLegacyAndWindowlessVideosAndSkipsBadCards(t *testing.T) {
+	env := newEditEnv(t)
+	c := &captureRetrieval{}
+	env.store.jobCompute = c
+	env.search.hits = []photos.WindowMatch{{AssetID: videoA, Window: 15, Score: .88}}
+	videos := []videoHead{{AssetID: videoA, ObjectID: "object:" + videoA, Windows: windowsOf(20)}, {AssetID: videoB}}
+	input := domain.VenusSearchInput{In: domain.VenusFillInput{Catalog: []string{"c", "d"}, Cards: map[string]videocutcompute.CatalogCard{
+		"c": {ID: "c", Video: videoB, Start: 2, End: 6, Times: []float64{2}, Answer: json.RawMessage(`{"scene":"海面","summary":"近景","beats":[{"what":"鲸鱼"}]}`)},
+		"d": {ID: "d", Video: videoB, Start: 6, End: 8, Times: []float64{6}, Answer: json.RawMessage(`{"scene":`)},
+	}}}
+	got, err := env.store.retrieve(t.Context(), "grant:1", "鲸鱼", input, videos)
+	if err != nil || len(got) != 1 || len(c.request.Documents) != 2 ||
+		c.request.Documents[0] != (videocutcompute.SearchDocument{Scene: "海面", Summary: "近景", What: "鲸鱼"}) ||
+		c.request.Documents[1] != (videocutcompute.SearchDocument{}) {
+		t.Fatalf("got %v, %v, request %+v", got, err, c.request)
+	}
+}

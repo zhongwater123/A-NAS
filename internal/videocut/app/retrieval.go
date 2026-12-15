@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 
@@ -11,7 +12,14 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
-var errRetrievalWorker = errors.New("retrieval worker failed")
+// errRetrievalLocal marks a failure on VideoCut's side of retrieval (its
+// compute worker, grant lookup or wiring), not the photo library's window
+// search: it must not mark search as down for every project.
+var errRetrievalLocal = errors.New("retrieval failed outside the window search")
+
+func localRetrievalError(err error) error {
+	return errors.Join(domain.ErrSearchUnavailable, errRetrievalLocal, err)
+}
 
 type rankedBeat struct {
 	domain.SearchBeat
@@ -21,15 +29,18 @@ type rankedBeat struct {
 // retrieve is shared by both interactive text searches. Generation and
 // shuffle have separate, batch picture queries and no query-level gate.
 func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.VenusSearchInput, videos []videoHead) ([]rankedBeat, error) {
-	if s.search == nil || s.jobCompute == nil || s.grants == nil {
+	if s.search == nil {
 		return nil, domain.ErrSearchUnavailable
+	}
+	if s.jobCompute == nil || s.grants == nil {
+		return nil, localRetrievalError(errors.New("no compute worker or grants"))
 	}
 	hits, err := s.search.SearchWindows(ctx, grant, []string{query}, searchWindows)
 	if err != nil {
 		return nil, err
 	}
 	if len(hits) != 1 {
-		return nil, domain.ErrSearchUnavailable
+		return nil, localRetrievalError(fmt.Errorf("the search answered %d lists for 1 text", len(hits)))
 	}
 	if len(hits[0]) == 0 {
 		return nil, nil
@@ -43,7 +54,10 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 	}
 	assets, err := s.lookupAssets(ctx, grant, ids)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, localRetrievalError(err)
 	}
 	visible := map[string]string{}
 	for _, a := range assets {
@@ -51,12 +65,18 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 			visible[a.AssetID] = a.ObjectID
 		}
 	}
+	// A video recorded before object identities were kept (no ObjectID) is
+	// checked for availability alone, as grantAvailable does. A visible video
+	// without windows still has its beats searched by their words.
+	shown := map[string]bool{}
 	spans := map[string]map[int][2]float64{}
 	input.Windows = map[string][][2]float64{}
 	for _, v := range videos {
-		if v.ObjectID == "" || visible[v.AssetID] != v.ObjectID {
+		object, ok := visible[v.AssetID]
+		if !ok || (v.ObjectID != "" && object != v.ObjectID) {
 			continue
 		}
+		shown[v.AssetID] = true
 		spans[v.AssetID] = map[int][2]float64{}
 		for _, w := range v.Windows {
 			span := [2]float64{float64(w.StartMs) / 1000, float64(w.EndMs) / 1000}
@@ -76,7 +96,7 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		return nil, nil
 	}
 	beats := domain.SearchFootage(input, windows)
-	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return len(spans[b.Video]) == 0 })
+	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return !shown[b.Video] })
 	if len(beats) == 0 {
 		return nil, nil
 	}
@@ -89,7 +109,10 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 			about = cardAbout{}
 			if raw := input.In.Cards[id].Answer; len(raw) > 0 {
 				if err := json.Unmarshal(raw, &about); err != nil {
-					return nil, domain.ErrSearchUnavailable
+					// One unreadable card is searched without its words
+					// rather than failing every search of the project.
+					s.logger.WarnContext(ctx, "a card's description cannot be read for search", "card", id, "error", err)
+					about = cardAbout{}
 				}
 			}
 		}
@@ -104,7 +127,7 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, errors.Join(domain.ErrSearchUnavailable, errRetrievalWorker, err)
+		return nil, localRetrievalError(err)
 	}
 	out := make([]rankedBeat, 0, len(matches))
 	for _, m := range matches {

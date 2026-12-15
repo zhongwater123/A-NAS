@@ -36,6 +36,8 @@ def prepare(model, jieba, output):
 
     # Only the search-mode segmenter and dictionaries. Never execute setup.py.
     partial = output.with_name(output.name + ".partial")
+    # Left by a run that was killed before it could clean up.
+    partial.unlink(missing_ok=True)
     target = partial.open("xb")
     try:
         with (
