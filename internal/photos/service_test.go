@@ -292,6 +292,51 @@ func TestDirectoryListingPagesAssetsByName(t *testing.T) {
 	}
 }
 
+func TestNamedDirectoryListingPagesAcrossEqualNames(t *testing.T) {
+	ctx := context.Background()
+	service, _, _ := newService(t)
+	private, _ := libraries(t, service, alice)
+	album, err := service.CreateDirectory(ctx, alice, private.ID, "", "Album")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := service.CreateDirectory(ctx, alice, private.ID, album.ID, "Child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := importPhoto(t, service, alice, private.ID, album.ID, "a.png", encodePNG(1))
+	second := importPhoto(t, service, alice, private.ID, album.ID, "a.png", encodePNG(2))
+	last := importPhoto(t, service, alice, private.ID, album.ID, "z.png", encodePNG(3))
+	importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(4))
+	importPhoto(t, service, alice, private.ID, child.ID, "a.png", encodePNG(5))
+	trashed := importPhoto(t, service, alice, private.ID, album.ID, "a.png", encodePNG(6))
+	if _, err := service.Trash(ctx, alice, trashed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if second.ID < first.ID {
+		first, second = second, first
+	}
+
+	cursor := ""
+	for i, want := range []string{first.ID, second.ID, last.ID} {
+		listing, err := service.ListDirectory(ctx, alice, private.ID, album.ID, cursor, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(listing.Assets) != 1 || listing.Assets[0].ID != want {
+			t.Fatalf("page %d assets = %+v; want only %s", i+1, listing.Assets, want)
+		}
+		if i == 0 && (len(listing.Directories) != 1 || listing.Directories[0].ID != child.ID) ||
+			i > 0 && len(listing.Directories) != 0 {
+			t.Fatalf("page %d unexpected directories: %+v", i+1, listing.Directories)
+		}
+		if (listing.Next != "") != (i < 2) {
+			t.Fatalf("page %d next = %q", i+1, listing.Next)
+		}
+		cursor = listing.Next
+	}
+}
+
 func TestVirtualDirectoriesOrganiseWithoutChangingAssets(t *testing.T) {
 	ctx := context.Background()
 	service, _, _ := newService(t)

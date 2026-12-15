@@ -1042,7 +1042,7 @@ export interface paths {
         };
         /**
          * Read A-NAS service logs from the systemd journal through the Host Agent, newest first
-         * @description Administrators only. The Host Agent reads only the allowlisted A-NAS services (ADR 0020); levels, messages and fields of JSON log lines come from the line itself. A page stops after 20,000 scanned lines; next then continues from the last line scanned.
+         * @description Administrators only. The Host Agent reads only the allowlisted A-NAS services (ADR 0020); levels, messages and fields of JSON log lines come from the line itself. A page stops after 20,000 scanned lines; next, or latest when following, then continues from the last line scanned.
          */
         get: operations["listSystemLogs"];
         put?: never;
@@ -6894,6 +6894,8 @@ export interface components {
             scannedThrough?: string;
             /** @description An after query found more new lines than one page holds. */
             overflow?: boolean;
+            /** @description Pass as after to follow the log: the newest line a read without before saw, or the last line an after read reached, whether it matched or not. Absent on before reads and when the read saw no line. */
+            latest?: string;
             dataSource: components["schemas"]["DataSource"];
         };
         /**
@@ -7100,7 +7102,7 @@ export interface components {
         SystemUpdatePhase: "up-to-date" | "available" | "downloading" | "ready" | "installing" | "rolling-back" | "rolled-back" | "check-failed" | "restart-pending";
         SystemUpdateProblem: {
             /** @enum {string} */
-            code: "unreachable" | "signature" | "disk_space" | "download" | "install" | "check" | "rollback" | "staging" | "not_installed" | "boot";
+            code: "unreachable" | "signature" | "disk_space" | "candidate" | "download" | "install" | "check" | "rollback" | "staging" | "not_installed" | "boot";
             /** @description What apt, systemd-sysupdate or a-nas-check said; for disk_space, the bytes still missing. */
             detail?: string;
         };
@@ -12485,7 +12487,7 @@ export interface operations {
                 q?: string;
                 /** @description Continue with lines older than this cursor (the next value of the previous page). */
                 before?: string;
-                /** @description Only lines newer than this cursor, for following the log. */
+                /** @description Only lines newer than this cursor, for following the log (the latest value of the previous page). */
                 after?: string;
                 limit?: number;
             };

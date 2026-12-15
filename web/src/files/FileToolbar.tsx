@@ -151,6 +151,7 @@ export function FileCommandBar({
   can,
   commands,
   canCreate,
+  canRemove,
   onToggleCreate,
   order,
   onOrder,
@@ -163,6 +164,7 @@ export function FileCommandBar({
   can: SelectionCommands;
   commands: FileCommands;
   canCreate: boolean;
+  canRemove: boolean;
   onToggleCreate: () => void;
   order: FileOrder;
   onOrder: (order: FileOrder) => void;
@@ -254,7 +256,7 @@ export function FileCommandBar({
         className={`${styles.fileCommandButton} ${styles.danger}`}
         aria-label="删除"
         title="移到回收站"
-        disabled={!can.mutate}
+        disabled={!canRemove}
         onClick={commands.remove}
       >
         <Trash2 />

@@ -29,6 +29,8 @@
 - Web 测试同时运行 4 个测试文件（`web/vite.config.ts` 的 `maxWorkers`），`VITEST_MAX_WORKERS` 改变一次运行的数目。一个文件里的用例仍逐个运行，所以最慢的文件决定 Web 测试的下限：用例不要等真实的时长，用假时钟或等它真正等待的条件。
 - 并行与负载会暴露测试自己的竞态，例如看到套接字文件就去连（文件在 bind 时出现，比 listen 早）。这类失败按缺陷修：等就绪的条件，不等固定时长，也不放宽时限。
 
+相册行为测试的 [`newService`](../../internal/photos/helpers_test.go) 复制本次测试用迁移生成的空 Catalog，每例仍各有数据库文件、照片目录和时钟。检查首次打开、升级或退回的用例直接打开空目录或旧库，不走这份预备 Catalog。
+
 ## Qdrant 测试依赖
 
 向量索引的测试（`internal/vectorindex` 与相册的同步）运行 [`deploy/qdrant/qdrant.json`](../../deploy/qdrant/qdrant.json) 固定的 Qdrant 二进制。在 Linux x86_64 开发环境中先运行一次 `scripts/fetch-qdrant.sh`：它下载官方压缩包，核对大小与 SHA-256，把二进制留在 `build/qdrant/<sha256>/`。测试默认取这个位置，也可以用 `ANAS_QDRANT_BINARY` 指定。缺少二进制时这些测试跳过；设 `ANAS_QDRANT_REQUIRED=1` 时改为失败，CI 就是这样设的。ext4 副本不带 `build/`，复制后再把 `build/qdrant` 一并复制过去，或在副本中重新获取。
@@ -41,11 +43,11 @@
 
 ## 真实编解码器的测试
 
-6 个测试用真实的 FFmpeg 与 libheif 检查转码与抽帧、音频解码、HEIC、动态照片和几种视频编码：`internal/ffmpegworker` 的 `TestRealFFmpeg`、`TestRealFFmpegAudio`、`TestRealHEIF`，`internal/music` 的 `TestRealFFmpegDecodesThroughTheWorker`，`internal/photos` 的 `TestRealMotionPhotoCodecs`、`TestRealVideoCodecs`。样本都由测试自己生成。
+12 个测试用真实的 FFmpeg 与 libheif 检查转码与抽帧、音频解码、HEIC、动态照片、几种视频编码和剪辑用的操作：`internal/ffmpegworker` 的 `TestRealFFmpeg`、`TestRealFFmpegAudio`、`TestRealHEIF`，剪辑的取帧、渲染片段、合成成片与采样 `TestRealFFmpegFrames`、`TestRealFFmpegRangesJoin`、`TestRealFFmpegFilm`、`TestRealFFmpegPortraitFilm`、`TestRealFFmpegSparseSourcesSlowed`、`TestRealFFmpegSamples`（[#864](https://github.com/zhongwater123/A-NAS/issues/864)），`internal/music` 的 `TestRealFFmpegDecodesThroughTheWorker`，`internal/photos` 的 `TestRealMotionPhotoCodecs`、`TestRealVideoCodecs`。样本都由测试自己生成。
 
 普通 Go 测试按本机可用的工具运行。CI 的 `Project checks` 为软件包检查按需安装 FFmpeg，缺少 libheif 工具时相关用例仍会跳过。Debian 13 的编解码测试设置 `ANAS_CODECS_REQUIRED=1`，缺工具或生成不了样本会使作业失败（[`codectest`](../../internal/codectest/codectest.go)，[#425](https://github.com/zhongwater123/A-NAS/issues/425)）。
 
-CI 的系统测试作业用 [`scripts/codec-test.sh`](../../scripts/codec-test.sh) 运行它们：在作业中编译这三个包的测试程序，以普通用户在系统测试的 Debian 13 镜像中运行（编解码器与设备上的相同），并核对 6 个测试都出现在输出里且通过。本地有 Docker 与这个镜像时：
+CI 的系统测试作业用 [`scripts/codec-test.sh`](../../scripts/codec-test.sh) 运行它们：在作业中编译这三个包的测试程序，以普通用户在系统测试的 Debian 13 镜像中运行（编解码器与设备上的相同），并核对 12 个测试都出现在输出里且通过。本地有 Docker 与这个镜像时：
 
 ```bash
 scripts/build-system-test-image.sh && make codec-test
@@ -75,7 +77,7 @@ scripts/build-system-test-image.sh && make app-docker-test
 |---|---|---|
 | `internal/hostops/linux` 的 root 集成测试 | 构建标签 `rootintegration` | 系统测试作业，[`root-integration-test.sh`](../../scripts/root-integration-test.sh) |
 | `internal/sharefiles` 的 `TestBtrfsCaptureAtomicAndPublishedCopyIndependent`、`TestShareACLMatrix` | 要 root 与 Btrfs | 同上，[`btrfs.sh`](../../internal/sharefiles/testdata/btrfs.sh) 要求它们出现并通过 |
-| [真实编解码器的 6 个测试](#真实编解码器的测试) | 缺 FFmpeg 或 libheif 时跳过 | 系统测试作业，[`codec-test.sh`](../../scripts/codec-test.sh) 要求它们出现并通过 |
+| [真实编解码器的 12 个测试](#真实编解码器的测试) | 缺 FFmpeg 或 libheif 时跳过 | 系统测试作业，[`codec-test.sh`](../../scripts/codec-test.sh) 要求它们出现并通过 |
 | `internal/appstore/engine` 的 5 个真实 Docker 测试 | 构建标签 `dockerintegration` | 系统测试作业，[`app-docker-test.sh`](../../scripts/app-docker-test.sh) 要求它们出现并通过 |
 | `ai/tests` 中伙伴与桌面 MCP 服务器的 `SdkPathTests`、`test_worker.ScorerBundleTest` | 缺 MCP SDK 或 pydantic | `make ai-sdk-test`，缺 SDK 即失败 |
 | `internal/httpapi` 的 `TestTheProductServiceKeepsToTheContractForWhatAToolAsks` | 没有 `ANAS_CONTRACT_TOOL` 时跳过：直接 `go test`，以及 `make race-test` | `make test` 安装 Schemathesis 并设置它；工具装不上、或没有问到该问的操作即失败，见[服务端的契约测试](api-contract.md#服务端的契约测试) |
@@ -122,6 +124,10 @@ sha256sum -c --ignore-missing SHA256SUMS
 ```
 
 gh 下载时直接写入最终文件名，中断后 `--skip-existing` 会保留不完整的文件，核对失败的删掉后重跑。2026-11-04 实测下载约 1.7 MB/s，全部拉取约需 16 小时。
+
+### 一次性测试账号
+
+文件服务与 HTTP 路由测试需要账号或会话作为前置条件时，用包内测试文件的 `fixturePasswordCost`。仍由真实账号服务创建账号、散列密码并签发会话，只降低一次性测试账号的计算开销。[登录与空间可见性](../../internal/httpapi/product_test.go)和[重置后改密](../../internal/httpapi/viewing_test.go)仍覆盖默认参数。登录限速用例单独指定较低的成本。不要修改生产默认值或以伪造会话代替授权检查。
 
 ## Web 桌面
 
@@ -183,6 +189,8 @@ python3 -m venv ~/.local/opt/ai-tools
 开发机 B 在 2026-11-18 装上 `python3-venv` 之前没有 `ensurepip`，它的 `~/.local/opt/ai-tools` 是用 uv 建的；装不了系统包的机器照此办理：先从 uv 的 GitHub 发布页下载锁文件固定版本的 `uv-x86_64-unknown-linux-gnu.tar.gz`，按同页的 `.sha256` 核对后装进 `~/.local/opt/bin`，再用 `uv venv ~/.local/opt/ai-tools` 建环境，`uv pip install --python ~/.local/opt/ai-tools/bin/python --require-hashes -r ai/requirements-dev.txt` 安装。
 
 `make race-test` 以竞态检测器、每次 4 个包运行 `internal/webui` 以外的全部 Go 测试，需要 gcc，不需要 Node.js；CI 另开作业运行，修改并发代码时本地也运行。测试注入的时钟与 ID 生成器也会被后台 goroutine 调用，要像 `time.Now` 一样可以并发调用：时钟用 `internal/clocktest`，不要在闭包里改写捕获的变量，否则这个作业会偶发失败。测试启动的后台操作也要在测试返回前等它结束：之后才写进 `t.TempDir()` 的 goroutine 会让清理报 `directory not empty`（[调查](../investigations/2026-11-04-volume-test-writes-after-cleanup.md)）。存储或服务自己启动的后台工作，由它的 `Close` 停下并等它结束（如 [`internal/scoring/store.go`](../../internal/scoring/store.go) 的 `Close`），不在测试里补等待。
+
+编辑钩子用 Python 3 标准库读取事件（Windows 可用 WSL 中的 Python），按编辑时的工作目录解析路径。只有未指定文件的事件才回退到 Git 变更清单。纯删除、解析失败或没有可格式化文件时跳过，避免改动其他未提交文件。排查时在 Linux 或 WSL 运行 `python3 -m unittest discover -s scripts -p test_format_changed.py`，手动 `make fmt` 不需要解析钩子事件。
 
 Web 代码由 Biome 格式化并排列导入（`web/biome.json`：先 Node 与 npm 包，空一行，再相对路径）：提交前运行 `make fmt`，它只格式化改动的 Go 与 Web 文件，Claude Code 与 Codex 的钩子在每次编辑后也运行它（[编码工具](../../AGENTS.md#编码工具)）；整个 `web/` 仍可用 `cd web && npm run format`。2026-10-22 对全部 Web 代码的一次格式化提交列在 `.git-blame-ignore-revs`，GitHub 的 blame 跳过它，本地运行 `git config blame.ignoreRevsFile .git-blame-ignore-revs`。在它之前分出的分支先合并它的父提交，在分支上运行 `npm run format` 并提交，再合并 `main`，这样只剩真正的冲突。
 
@@ -264,6 +272,8 @@ docker run --rm --privileged -e CGO_ENABLED=1 \
 - 这类接缝的样例（请求、回答、编号与 token 的格式）只放一处，两边的测试都读它；或者一边的测试从另一边的实现读出格式，例如 [`planner_ids_test.go`](../../internal/montage/planner_ids_test.go) 从规划发起方读出它认的编号，用剪辑中心真实生成的编号核对。
 - 能生成就生成：接缝两边有一边能导出 JSON Schema 时，另一边按它校验，不再手写一份。
 - 剪辑中心的领取、简报、答案、填槽请求与选段还没有共用的样例（[规划会话的“测试”](../architecture/montage-planning-session.md#测试)）。
+- 恢复类测试走到恢复后的下一次操作。比如[家庭恢复](../../internal/family/family_test.go)：用 Go 建库，运行真实 Python 导入工具，再用 Go 兑换恢复码，核对原宝宝 ID、家长权限和审计时间格式；另测恢复后的最后一位家长退出，仍需要新的恢复码。只看导入工具的退出码，不能证明这些行为。
+- 对客户端承诺的准确边界，从客户端断言，不把正常波动时的容差带到边界。[SMB 系统测试](../../scripts/system-test.sh)在临时小卷低于保留线时用 `smbclient du` 断言可用空间恰为零。它证明客户端看到的数值，不证明服务端拒绝越线写入。
 
 ## 系统测试
 

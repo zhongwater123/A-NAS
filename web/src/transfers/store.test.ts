@@ -430,7 +430,7 @@ describe("the upload queue", () => {
     listed = [left("upload-x", "x.mov", 10, 1), left("upload-y", "y.mov", 10, 2)];
     await store.refresh();
     const result = store.reattach([file("x.mov", 10, 1), file("y.mov", 10, 99), file("z.mov", 10, 1)]);
-    expect(result).toEqual({ matched: 1, unmatched: 2 });
+    expect(result).toEqual({ matched: 1, ambiguous: 0, unmatched: 2 });
     expect(tus.uploads[0].options).toMatchObject({ uploadUrl: "/api/v1/uploads/upload-x", endpoint: null });
     expect(store.getSnapshot().uploads[0]).toMatchObject({ transferred: 4, target: { parentId: "file:photos" } });
   });
@@ -487,15 +487,27 @@ describe("the upload queue", () => {
       createdAt: "2026-10-13T08:00:00Z",
       updatedAt: "2026-10-13T08:00:00Z",
     });
+    // Let the attach read finish before changing what the NAS returns.
+    if (!store.getSnapshot().loaded) {
+      await new Promise<void>((resolve) => {
+        const unsubscribe = store.subscribe(() => {
+          if (!store.getSnapshot().loaded) return;
+          unsubscribe();
+          resolve();
+        });
+      });
+    }
     listed = [download(0, "pending")];
     await store.refresh();
+    expect(store.getSnapshot().server).toEqual(listed);
+    // Move the clock without firing the automatic poll beside this explicit read.
+    vi.setSystemTime(Date.now() + 1500);
     listed = [download(30_000_000, "running")];
-    await vi.advanceTimersByTimeAsync(1500);
     await store.refresh();
     expect(store.getSnapshot().rates.download).toBe(20_000_000);
     // A download finishing between two polls still counts.
+    vi.setSystemTime(Date.now() + 1500);
     listed = [download(100_000_000, "completed")];
-    await vi.advanceTimersByTimeAsync(1500);
     await store.refresh();
     expect(store.getSnapshot().rates.download).toBeGreaterThan(30_000_000);
   });
