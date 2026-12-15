@@ -15,7 +15,7 @@ SPEC = importlib.util.spec_from_file_location("montage_planner_selection", SOURC
 planner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(planner)
 
-NO_WORK = (409, {"error": {"code": "no_plan_wanted"}})
+NO_WORK = (409, {"error": {"code": planner.NO_PLAN_WANTED}})
 ROUND = "round:" + "C" * 26
 
 
