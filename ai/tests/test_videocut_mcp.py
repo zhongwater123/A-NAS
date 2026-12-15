@@ -156,7 +156,7 @@ class VideoCutToolTests(unittest.TestCase):
                 for word in ("交第", "调用", "返回", "accepted", "rejected", "改好再交"):
                     self.assertIn(word, description)
 
-    def test_each_acceptance_says_the_next_step_and_none_reads_as_another(self):
+    def test_no_acceptance_reads_as_another(self):
         self.center(200, {"status": "accepted"})
         outline = self.said(self.module.call("videocut_submit_outline", {"answer": {}}, STANDING))
         shots = self.said(self.module.call("videocut_submit_shots", {"answer": {}}, STANDING))
@@ -204,6 +204,7 @@ class RoundTests(unittest.TestCase):
         self.planner.ROUNDS = folder.name
         # What the instance's unit binds at the server's path: the member's folder of the planner's.
         self.file = Path(folder.name) / "alice" / Path(self.module.ROUND).name
+        self.file.parent.mkdir()
         for p in (patch.object(self.module, "ROUND", str(self.file)),
                   patch.object(self.planner.pwd, "getpwnam", lambda account: pwd.getpwuid(os.geteuid()))):
             p.start()
@@ -305,7 +306,6 @@ class RoundTests(unittest.TestCase):
         self.assertLessEqual(self.module.CONFIRM_TIMEOUT, 10)
 
     def test_what_is_no_round_is_none(self):
-        self.file.parent.mkdir()
         for written in ("", "{", "[]", "null", json.dumps({**STANDING, "jobId": 7}), json.dumps({"roundId": STANDING["roundId"]})):
             with self.subTest(written=written):
                 self.file.write_text(written, encoding="utf-8")

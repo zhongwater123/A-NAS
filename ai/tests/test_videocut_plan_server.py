@@ -61,6 +61,28 @@ class PlanServerTest(unittest.TestCase):
                 self.calling(center, how, "videocut_submit_shots", {**names, "answer": wrong})
                 self.assertEqual(center.received[-1][1]["answer"], sent)
 
+    def test_the_server_of_the_old_ways_says_the_old_words(self):
+        """What the model read before: the product's words of now would point it at what its messages do not have."""
+        import anyio
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        async def read(how, path, notes):
+            started = StdioServerParameters(command=sys.executable, args=[str(SERVER), path, notes, how])
+            async with stdio_client(started) as (reading, writing), ClientSession(reading, writing) as session:
+                said = (await session.initialize()).instructions
+                return said, json.dumps([tool.model_dump() for tool in (await session.list_tools()).tools], ensure_ascii=False)
+
+        center = companion_tests._Companion(self, types.SimpleNamespace(SOCKET=""), attribute="SOCKET")
+        center.serve(200, {"tools": []})
+        for how, names, not_there in (("--naming", "第一条消息开头给出", "提示词里给出"), ("--fetching", "提示词里给出", "videocut_data")):
+            with self.subTest(how=how), tempfile.TemporaryDirectory() as folder:
+                instructions, tools = anyio.run(read, how, center.path, str(Path(folder) / "handed.jsonl"))
+                self.assertIn("每次调用都带上", instructions)
+                self.assertIn("任务编号或 token", instructions)
+                self.assertIn(names, tools)
+                self.assertNotIn(not_there, tools)
+
     def test_a_client_reads_what_the_server_notes_it_handed_over(self):
         from eval import videocut_plan_server as server
 

@@ -124,6 +124,7 @@ STOPPED = {"outline_first": "大纲没有收下", "round_over": "这一轮已结
 CONFIRM = "videocut round "
 ELICITATION = "mcp_elicitation"
 ROUND_FILE = "round.json"
+ROUND_PARTIAL = ".round.json.new"  # while it is written
 REVIEW = 150
 VIDEOCUT_WAITS = (120, 240, 480, 900)
 TITLE = "剪辑规划 · "
@@ -339,13 +340,10 @@ def hand_round(account, claim):
     (ROUND in anas_videocut_mcp.py): root's file, the member's group's to read, in the directory the instance's unit
     binds. Whole at once, for the server may be reading."""
     directory, gid = os.path.join(ROUNDS, account), pwd.getpwnam(account).pw_gid
-    # The unit made it when the instance started; the instance holds this very directory, so it is never replaced.
-    with contextlib.suppress(FileExistsError):
-        os.mkdir(directory, 0o750)
-        os.chown(directory, -1, gid)
-    partial = os.path.join(directory, f".{ROUND_FILE}.new")
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(partial)
+    # The unit made the directory when the instance started, and the instance holds that very one. Without it this fails:
+    # an instance that binds none would be told of every answer that the round is over.
+    take_back(account)
+    partial = os.path.join(directory, ROUND_PARTIAL)
     fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out:
         json.dump({key: claim[key] for key in ("roundId", "jobId", "attemptToken")}, out)
@@ -356,9 +354,10 @@ def hand_round(account, claim):
 
 
 def take_back(account):
-    """The round is over: the instance has its job and token no longer."""
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(os.path.join(ROUNDS, account, ROUND_FILE))
+    """The round is over: the instance has its job and token no longer, nor what a hand-over cut short left."""
+    for name in (ROUND_FILE, ROUND_PARTIAL):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(ROUNDS, account, name))
 
 
 def forget_rounds():

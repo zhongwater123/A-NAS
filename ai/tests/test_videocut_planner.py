@@ -218,7 +218,8 @@ class PlannerTests(unittest.TestCase):
         return 204, [], None
 
     def instance(self, account="alice"):
-        """The member's planning instance's login on its socket."""
+        """The member's planning instance's login on its socket, and the folder of the round its unit makes."""
+        (self.root / "rounds" / account).mkdir(mode=0o750, exist_ok=True)
 
         def login(method, path, headers, body):
             if path != "/auth/password-login" or body != {"provider": "basic", "username": account, "password": SECRET}:
@@ -381,11 +382,25 @@ class PlannerTests(unittest.TestCase):
         planner.hand_round("alice", {"roundId": "round:" + "B" * 26, "jobId": JOB, "attemptToken": second})
         self.assertEqual(json.loads(self.round_file().read_text())["attemptToken"], second)
         (self.root / "rounds" / "bob").mkdir()
+        # One that died while it wrote the file left it under its other name.
+        self.round_file().with_name(planner.ROUND_PARTIAL).write_text(TOKEN)
         planner.forget_rounds()
-        self.assertFalse(self.round_file().exists())
+        self.assertEqual(list(self.round_file().parent.iterdir()), [])
         self.assertEqual(held, [TOKEN])
         # The instance holds the member's directory: it stays.
         self.assertTrue(self.round_file().parent.is_dir())
+
+    def test_an_instance_without_the_rounds_folder_gets_no_prompt(self):
+        """It binds none, so it would be told of every answer that the round is over: the round ends with the fault."""
+        self.member("alice")
+        self.instance()
+        self.round_file().parent.rmdir()
+        planner.Planner().cycle(self.now)
+        self.assertEqual(self.hermes.calls("prompt.submit"), [])
+        self.assertEqual([round_["result"] for round_ in self.ended], ["error"])
+        self.assertIn("FileNotFoundError", self.ended[0]["outcome"])
+        self.assertNotIn(TOKEN, json.dumps(self.ended) + "".join(self.said))
+        self.assertEqual(list(self.counts().values()), [0])
 
     def test_each_steps_brief_comes_in_its_own_message_of_the_same_conversation(self):
         self.member("alice")
