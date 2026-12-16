@@ -232,7 +232,13 @@ class PlanHermesTest(unittest.TestCase):
                 ("the last brief not logged, the round ended", [brief, again], [("videocut_brief", 900)], None, True),
                 ("cut, and then the round stopped", [brief], [("videocut_brief", 300)], "time", True)):
             with self.subTest(why):
-                self.assertEqual(self.hermes.cut(types.SimpleNamespace(calls=calls), conversation(*results), stopped), cut)
+                self.assertEqual(self.hermes.cut(types.SimpleNamespace(calls=calls), [conversation(*results)], stopped), cut)
+        # Hermes compressed the conversation after the first step: no request has both briefs, and the longest only one.
+        long = [*conversation(("videocut_brief", 900)), *({"role": "user", "content": "…"} for _ in range(8))]
+        for length, cut in ((700, False), (300, True)):
+            with self.subTest(compressed=length):
+                self.assertEqual(self.hermes.cut(types.SimpleNamespace(calls=[brief, again]),
+                                                 [long, conversation(("videocut_shots_brief", length))]), cut)
 
     def test_a_round_the_gateway_has_no_request_of_is_an_error(self):
         with mock.patch.object(self.hermes, "requests", lambda *args: []):

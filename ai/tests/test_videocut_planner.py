@@ -928,6 +928,13 @@ class TemplateTests(unittest.TestCase):
             self.assertLess(messages["first"].index("$materials"), messages["first"].index("## 第一步：大纲"))
             self.assertLess(messages["shots"].index("$materials"), messages["shots"].index("## 第二步：挑节拍"))
 
+    def test_a_recut_is_told_how_to_mend_a_query_its_base_has_twice(self):
+        """VideoCut refuses an outline with a query twice (outlineRepeats in internal/videocut/app/briefs.go), and took
+        such outlines before: a recut that keeps its base as it is would be sent back until the round is over."""
+        first = self.messages["recut"]["first"]
+        self.assertIn("两个画面的 query 一样时，画面和卡片都照旧，只把后一个的 query 按它自己的卡片重写", first)
+        self.assertNotIn("两个画面的 query 一样时", self.messages["venus"]["first"])
+
     def test_a_recut_starts_from_base_with_the_same_steps_rules(self):
         for message, heading in (("first", "## 第一步：大纲"), ("shots", "## 第二步：挑节拍")):
             two, recut = self.messages["two_versions"][message], self.messages["recut"][message]
