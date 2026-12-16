@@ -25,7 +25,7 @@ import (
 
 const (
 	// maxResults is how many of a search's beats are listed, best first.
-	maxResults = 60
+	maxResults = domain.VenusSearchMax
 	// shownScenes is how many scenes the filter lists; the rest are 其他.
 	shownScenes = 8
 	otherScene  = "其他"
@@ -88,6 +88,7 @@ func (s *Store) DraftCandidates(ctx context.Context, owner, draftID string, quer
 		return candidate.Scene == query.Scene
 	}
 	var results []domain.Candidate
+	var evidence map[string]domain.SearchBeat
 	searching := q != ""
 	if !searching {
 		for _, id := range src.catalog {
@@ -96,19 +97,35 @@ func (s *Store) DraftCandidates(ctx context.Context, owner, draftID string, quer
 			}
 		}
 	} else {
-		found, err := s.searchBeats(ctx, src, []string{q})
+		videos := make([]videoHead, 0, len(src.videos))
+		for _, v := range src.videos {
+			videos = append(videos, v.videoHead)
+		}
+		input := domain.VenusSearchInput{In: domain.VenusFillInput{Cards: src.cards, Catalog: src.catalog}}
+		searchingCtx, cancel := context.WithTimeout(ctx, assistantSearchTimeout)
+		defer cancel()
+		found, err := s.retrieve(searchingCtx, src.grantID, q, input, videos)
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return domain.Candidates{}, domain.ErrSearchUnavailable
+		}
 		if err != nil {
 			return domain.Candidates{}, err
 		}
-		for _, hit := range found[0] {
+		evidence = make(map[string]domain.SearchBeat, len(found))
+		for _, hit := range found {
+			evidence[hit.Beat] = hit.SearchBeat
 			score := hit.score
-			add(&results, hit.beat, &score)
+			add(&results, hit.Beat, &score)
 		}
 	}
 	for _, candidate := range results {
-		if keep(candidate) && (!searching || len(answer.Results) < maxResults) {
+		// LR before the cap, as the assistant's search (VenusSearchHits).
+		if keep(candidate) && (!searching || evidence[candidate.Beat].KeepSegment()) {
 			answer.Results = append(answer.Results, candidate)
 		}
+	}
+	if searching {
+		answer.Results = answer.Results[:min(len(answer.Results), maxResults)]
 	}
 	return answer, nil
 }

@@ -41,6 +41,7 @@ type WindowSearch interface {
 // Compute is what the steps ask of the compute Worker
 // (ai/anas_videocut/worker.py); videocutcompute.Client provides it.
 type Compute interface {
+	Retrieve(context.Context, videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error)
 	// Catalog lists the cards that may go into the film, in the order
 	// given.
 	Catalog(ctx context.Context, request videocutcompute.CatalogRequest) ([]string, error)
@@ -103,6 +104,11 @@ type Grants interface {
 	Analyze(ctx context.Context, grantID string, assetIDs []string, retry bool) error
 	Analysis(ctx context.Context, grantID, assetID string) (photos.GrantAnalysis, []byte, error)
 	SaveFilm(ctx context.Context, grantID, versionKey, name string, film *os.File) (string, error)
+}
+
+// A catalog description can outlive access to its source video.
+func searchableAsset(a photos.GrantedAsset) bool {
+	return grantAvailable(a) && a.ObjectID != ""
 }
 
 // Photo telemetry shares the grant contract with the photo service. The

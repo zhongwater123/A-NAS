@@ -13,7 +13,12 @@ function Window({ onConfirm, onCancel }: { onConfirm: () => void; onCancel: () =
       <WindowRoot.Provider value={root}>
         <ConfirmDialog
           title="删除作品"
-          message="删除后不能恢复"
+          message={
+            <>
+              <span>删除「11-02·1天」？</span>
+              <span>删除后不能恢复</span>
+            </>
+          }
           confirm="删除"
           onConfirm={onConfirm}
           onCancel={onCancel}
@@ -33,13 +38,23 @@ describe("ConfirmDialog", () => {
     expect(onCancel).not.toHaveBeenCalled();
   });
 
-  it("runs only onCancel when the member cancels, by the button or Escape", async () => {
+  it("runs only onCancel when the member cancels, by the button, × or Escape", async () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
     render(<Window onConfirm={onConfirm} onCancel={onCancel} />);
     await userEvent.click(await screen.findByRole("button", { name: "取消" }));
+    await userEvent.click(screen.getByRole("button", { name: "关闭" }));
     await userEvent.keyboard("{Escape}");
-    expect(onCancel).toHaveBeenCalledTimes(2);
+    expect(onCancel).toHaveBeenCalledTimes(3);
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("is named by its head and described by the message's lines (PRD A.1)", async () => {
+    render(<Window onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    const dialog = await screen.findByRole("alertdialog", { name: "删除作品" });
+    // Each line is read on its own.
+    expect(dialog).toHaveAccessibleDescription("删除「11-02·1天」？ 删除后不能恢复");
+    // It opens with the focus on 取消, not on × or the dangerous button.
+    expect(screen.getByRole("button", { name: "取消" })).toHaveFocus();
   });
 });

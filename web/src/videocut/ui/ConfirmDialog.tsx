@@ -1,8 +1,11 @@
-// ConfirmDialog asks before something that cannot be taken back (PRD A.1):
-// centred, over a 60% black backdrop, 440 wide, the dangerous button in
-// magenta. Radix's AlertDialog keeps focus in it and takes Escape. It is
-// open while mounted: onConfirm and onCancel each close it by unmounting it,
-// and exactly one of them runs.
+// ConfirmDialog asks before something that cannot be taken back (PRD A.1,
+// the prototype's #dlg-del): centred, over a 60% black backdrop, 440 wide.
+// Its head names what is asked and closes it with ×; the message is under a
+// line; the foot has 取消 and the dangerous button, its words in magenta.
+// Radix's AlertDialog keeps focus in it and takes Escape. It is open while
+// mounted: onConfirm and onCancel each close it by unmounting it, and
+// exactly one of them runs.
+import { X } from "lucide-react";
 import { AlertDialog } from "radix-ui";
 import type { ReactNode } from "react";
 
@@ -18,6 +21,7 @@ export function ConfirmDialog({
   onCancel,
 }: {
   title: string;
+  /** What is asked: a sentence, or a line each in an element of its own. */
   message: ReactNode;
   confirm: string;
   onConfirm: () => void;
@@ -35,11 +39,27 @@ export function ConfirmDialog({
     >
       <AlertDialog.Portal container={container.current}>
         <AlertDialog.Overlay className={styles.dialogBackdrop} />
-        <AlertDialog.Content className={styles.dialog}>
-          <AlertDialog.Title>{title}</AlertDialog.Title>
-          <AlertDialog.Description>{message}</AlertDialog.Description>
-          <div className={styles.dialogActions}>
-            <AlertDialog.Cancel className={styles.action}>{messages.cancel}</AlertDialog.Cancel>
+        <AlertDialog.Content className={`${styles.dialog} ${styles.confirm}`}>
+          <header className={styles.confirmHead}>
+            <AlertDialog.Title>{title}</AlertDialog.Title>
+            {/* × cancels, as 取消 and Escape. Not a second AlertDialog.Cancel:
+                the dialog opens with its focus on the one it has, 取消. */}
+            <button
+              type="button"
+              className={`${styles.iconButton} ${styles.small}`}
+              aria-label={messages.close}
+              title={messages.close}
+              onClick={onCancel}
+            >
+              <X size={16} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          </header>
+          {/* A block, so the message may be several lines of its own. */}
+          <AlertDialog.Description asChild>
+            <div className={styles.confirmBody}>{message}</div>
+          </AlertDialog.Description>
+          <footer className={styles.confirmFoot}>
+            <AlertDialog.Cancel className={`${styles.action} ${styles.quiet}`}>{messages.cancel}</AlertDialog.Cancel>
             {/* Action would also close the dialog, which reports a cancel: it
                 confirms only, and the caller closes it as it does for onCancel. */}
             <AlertDialog.Action
@@ -51,7 +71,7 @@ export function ConfirmDialog({
             >
               {confirm}
             </AlertDialog.Action>
-          </div>
+          </footer>
         </AlertDialog.Content>
       </AlertDialog.Portal>
     </AlertDialog.Root>

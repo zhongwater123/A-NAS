@@ -84,7 +84,8 @@ describe("生成设置", () => {
   it("listens to a song's highlight, then offers the whole song, with no progress bar (M4-1, A.1)", async () => {
     const music = await open(60_000);
     const row = (title: string) => within(music).getByRole("radio", { name: title }).parentElement as HTMLElement;
-    await within(music).findByRole("button", { name: "试听 夏日" });
+    // The pointer on 试听 reads what a click plays (the prototype's title).
+    expect(await within(music).findByRole("button", { name: "试听 夏日" })).toHaveAttribute("title", "试听15秒");
     // By default: 试听, the title, its category and its length.
     expect(within(row("夏日")).queryByText("听整首")).toBeNull();
     expect(within(row("夏日")).getByText("欢快")).toBeInTheDocument();
@@ -96,7 +97,8 @@ describe("生成设置", () => {
       expect(audio.src).toContain("/api/v1/videocut/songs/builtin%3Asummer/audio");
       expect(audio.currentTime).toBe(42);
       expect(within(row("夏日")).getByText("试听中")).toBeInTheDocument();
-      expect(within(row("夏日")).getByRole("button", { name: "听整首" })).toBeInTheDocument();
+      expect(within(row("夏日")).getByRole("button", { name: "停止 夏日" })).toHaveAttribute("title", "停止");
+      expect(within(row("夏日")).getByRole("button", { name: "听整首" })).toHaveAttribute("title", "从头播放整首");
       // The 15 seconds count from when it plays: a slow load does not cut them short.
       await act(() => vi.advanceTimersByTimeAsync(5_000));
       expect(within(row("夏日")).getByText("试听中")).toBeInTheDocument();
@@ -147,8 +149,10 @@ describe("生成设置", () => {
     picked.files = [new File(["x"], "我的歌.mp3")];
     await userEvent.click(within(music).getByRole("button", { name: "导入音乐" }));
     expect(await within(music).findByText("我的歌")).toBeInTheDocument();
-    // Heard at once, while its beats are analysed: from its start (用户 12-11).
+    // Heard at once, while its beats are analysed: from its start (用户 12-11),
+    // and its 试听 says so, not 15 seconds.
     expect(within(music).getByText("分析节拍中")).toBeInTheDocument();
+    expect(within(music).getByRole("button", { name: "试听 我的歌" })).toHaveAttribute("title", "从头试听");
     // 夏日 plays from its highlight; the imported song then starts over.
     await userEvent.click(within(music).getByRole("button", { name: "试听 夏日" }));
     const audio = music.querySelector("audio") as HTMLAudioElement;
@@ -170,6 +174,7 @@ describe("生成设置", () => {
     // Analysed, 试听 plays its highlight.
     fake.songReady(workId);
     await waitFor(() => expect(within(music).queryByText("分析节拍中")).toBeNull());
+    expect(within(music).getByRole("button", { name: "试听 我的歌" })).toHaveAttribute("title", "试听15秒");
     await userEvent.click(within(music).getByRole("button", { name: "试听 我的歌" }));
     expect(audio.currentTime).toBe(20);
     // Its analysis finds no beats.

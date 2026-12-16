@@ -64,6 +64,8 @@ type editGrants struct {
 	asked        []string
 	// durations are the videos' lengths the library looks up, 0 unless set.
 	durations map[string]float64
+	// replaced are the videos the library now holds another object for.
+	replaced map[string]bool
 }
 
 func (g *editGrants) Analyze(_ context.Context, _ string, ids []string, _ bool) error {
@@ -111,7 +113,11 @@ func (g *editGrants) Lookup(_ context.Context, _ string, ids []string) ([]photos
 		if !ok {
 			windows = photos.AnalysisDone
 		}
-		found = append(found, photos.GrantedAsset{AssetID: id, ObjectID: "object:" + id, Status: status, Windows: windows, Duration: g.durations[id],
+		object := "object:" + id
+		if g.replaced[id] {
+			object += ":replaced"
+		}
+		found = append(found, photos.GrantedAsset{AssetID: id, ObjectID: object, Status: status, Windows: windows, Duration: g.durations[id],
 			Cards: photos.AnalysisDone, Quality: photos.AnalysisDone, Descriptions: photos.AnalysisDone})
 	}
 	return found, nil
@@ -212,7 +218,8 @@ type editEnv struct {
 	version string
 }
 
-func newEditEnv(t *testing.T) *editEnv {
+// newEditEnv puts the extra cards after c1–c4 in the catalog.
+func newEditEnv(t *testing.T, extra ...videocutcompute.CatalogCard) *editEnv {
 	t.Helper()
 	ctx := t.Context()
 	env := &editEnv{grants: &editGrants{windows: map[string][]int{videoA: make([]int, 20), videoB: make([]int, 6)}},
@@ -246,7 +253,12 @@ func newEditEnv(t *testing.T) *editEnv {
 		{AssetID: videoA, ObjectID: "object:" + videoA, Dimensions: 4, Width: 1920, Height: 1080, TakenAt: &taken, Windows: windowsOf(20)},
 		{AssetID: videoB, ObjectID: "object:" + videoB, Dimensions: 4, Width: 1080, Height: 1920, Windows: windowsOf(6)},
 	}})
-	catalog, _ := json.Marshal(catalogResult{Cards: cards, Catalog: []string{"c1", "c2", "c3", "c4"}})
+	order := []string{"c1", "c2", "c3", "c4"}
+	for _, c := range extra {
+		cards[c.ID] = c
+		order = append(order, c.ID)
+	}
+	catalog, _ := json.Marshal(catalogResult{Cards: cards, Catalog: order})
 	music := `{"seconds":14,"parts":[{"start":0,"end":8,"level":"主歌","slots":[[0,4],[4,8]]},{"start":8,"end":14,"level":"高潮","slots":[[8,11],[11,14]]}]}`
 	song, _ := json.Marshal(domain.Excerpt{Key: "song", Music: json.RawMessage(music), Start: 31.5, Frames: 420})
 	pick := `{"design":"从海边走到山里","opening":"海","ending":"山","unmet":["直升机"," 雪地 "],"parts":[{"name":"海边","summary":"走","scenes":[{"query":"海边散步","cards":["c1","c2"]}]},
@@ -692,8 +704,13 @@ func TestCandidatesForAShot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(names(found.Results), []string{"c3/1", "c2/2"}) || *found.Results[0].Score != 0.9 {
+	if !slices.Equal(names(found.Results), []string{"c3/1"}) || *found.Results[0].Score != 0.9/20 {
 		t.Fatalf("found = %v", names(found.Results))
+	}
+	env.search.hits = []photos.WindowMatch{{AssetID: videoA, Window: 15, Score: .4}}
+	empty, err := env.store.DraftCandidates(ctx, editOwner, draft.ID, domain.CandidateQuery{Shot: 1, Q: "山"})
+	if err != nil || len(empty.Results) != 0 || len(empty.SameCard) != 2 || len(empty.Planned) != 1 {
+		t.Fatalf("empty search must leave suggestions alone: %+v, %v", empty, err)
 	}
 	// Words as long as a search may be, with blank around them, are searched
 	// for without it, as the photo library counts them.
@@ -1159,5 +1176,182 @@ func TestADraftKeepsOnlyItsShots(t *testing.T) {
 		if !slices.Equal(beats(got), []string{"c1/1", "c2/1", "c2/2", "c3/2"}) || got.Seconds != 14 || len(got.Shots[3].Slots) != 1 {
 			t.Fatalf("the draft = %v over %v s", beats(got), got.Seconds)
 		}
+	}
+}
+
+func (*editCompute) Retrieve(_ context.Context, r videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
+	var matches []videocutcompute.SearchMatch
+	for i, d := range r.Documents {
+		if d.Visual != nil {
+			matches = append(matches, videocutcompute.SearchMatch{Index: i, Score: *d.Visual / 20, Text: &videocutcompute.SearchText{Dense: .65}})
+		}
+	}
+	slices.Reverse(matches)
+	return matches, nil
+}
+
+type captureRetrieval struct {
+	Compute
+	request videocutcompute.RetrievalRequest
+}
+
+func (c *captureRetrieval) Retrieve(_ context.Context, r videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
+	c.request = r
+	if len(r.Documents) == 0 {
+		return nil, nil
+	}
+	return []videocutcompute.SearchMatch{{Index: 0, Score: 1.0 / 61, Text: &videocutcompute.SearchText{Dense: .65}}}, nil
+}
+
+func TestRetrievalChecksTextOnlyAssetsAndKeepsPeakOutsideCatalog(t *testing.T) {
+	env := newEditEnv(t)
+	c := &captureRetrieval{}
+	env.store.jobCompute = c
+	env.search.hits = []photos.WindowMatch{{AssetID: videoA, Window: 15, Score: .88}}
+	videos := []videoHead{{AssetID: videoA, ObjectID: "object:" + videoA, Windows: windowsOf(20)}, {AssetID: videoB, ObjectID: "object:" + videoB, Windows: windowsOf(6)}}
+	input := domain.VenusSearchInput{In: domain.VenusFillInput{Catalog: []string{"c"}, Cards: map[string]videocutcompute.CatalogCard{
+		"c": {ID: "c", Video: videoB, Start: 2, End: 6, Times: []float64{2}, Answer: json.RawMessage(`{"scene":"海面","summary":"近景","beats":[{"what":"鲸鱼"}]}`)},
+	}}}
+	got, err := env.store.retrieve(t.Context(), "grant:1", "鲸鱼", input, videos)
+	if err != nil || len(got) != 1 || got[0].At != 4 || c.request.Peak != .88 || len(c.request.Documents) != 1 ||
+		c.request.Documents[0] != (videocutcompute.SearchDocument{Scene: "海面", Summary: "近景", What: "鲸鱼"}) {
+		t.Fatalf("got %v, %v, request %+v", got, err, c.request)
+	}
+	env.grants.trashed = map[string]bool{videoB: true}
+	c.request = videocutcompute.RetrievalRequest{}
+	got, err = env.store.retrieve(t.Context(), "grant:1", "鲸鱼", input, videos)
+	if err != nil || len(got) != 0 || len(c.request.Documents) != 0 {
+		t.Fatalf("trashed: %v %v", got, err)
+	}
+}
+
+func TestRetrievalSearchesWordsWhenWindowAnalysisFails(t *testing.T) {
+	env := newEditEnv(t)
+	c := &captureRetrieval{}
+	env.store.jobCompute = c
+	env.grants.windowsState = map[string]photos.AnalysisState{videoB: photos.AnalysisFailed}
+	env.search.hits = []photos.WindowMatch{
+		{AssetID: videoB, Window: 1, Score: .99},
+		{AssetID: videoA, Window: 15, Score: .88},
+	}
+	videos := []videoHead{
+		{AssetID: videoA, ObjectID: "object:" + videoA, Windows: windowsOf(20)},
+		{AssetID: videoB, ObjectID: "object:" + videoB, Windows: windowsOf(6)},
+	}
+	input := domain.VenusSearchInput{In: domain.VenusFillInput{Catalog: []string{"c"}, Cards: map[string]videocutcompute.CatalogCard{
+		"c": {ID: "c", Video: videoB, Start: 2, End: 6, Times: []float64{2}, Answer: json.RawMessage(`{"beats":[{"what":"鲸鱼"}]}`)},
+	}}}
+	got, err := env.store.retrieve(t.Context(), "grant:1", "鲸鱼", input, videos)
+	if err != nil || len(got) != 1 || c.request.Peak != .88 || len(c.request.Documents) != 1 ||
+		c.request.Documents[0] != (videocutcompute.SearchDocument{What: "鲸鱼"}) {
+		t.Fatalf("got %v, %v, request %+v", got, err, c.request)
+	}
+}
+
+// A video kept before object identities were recorded, or with no windows,
+// is still searched by its words; an unreadable card is searched without
+// them rather than failing the search.
+func TestRetrievalKeepsLegacyAndWindowlessVideosAndSkipsBadCards(t *testing.T) {
+	env := newEditEnv(t)
+	c := &captureRetrieval{}
+	env.store.jobCompute = c
+	env.search.hits = []photos.WindowMatch{{AssetID: videoA, Window: 15, Score: .88}}
+	videos := []videoHead{{AssetID: videoA, ObjectID: "object:" + videoA, Windows: windowsOf(20)}, {AssetID: videoB}}
+	input := domain.VenusSearchInput{In: domain.VenusFillInput{Catalog: []string{"c", "d"}, Cards: map[string]videocutcompute.CatalogCard{
+		"c": {ID: "c", Video: videoB, Start: 2, End: 6, Times: []float64{2}, Answer: json.RawMessage(`{"scene":"海面","summary":"近景","beats":[{"what":"鲸鱼"}]}`)},
+		"d": {ID: "d", Video: videoB, Start: 6, End: 8, Times: []float64{6}, Answer: json.RawMessage(`{"scene":`)},
+	}}}
+	got, err := env.store.retrieve(t.Context(), "grant:1", "鲸鱼", input, videos)
+	if err != nil || len(got) != 1 || len(c.request.Documents) != 2 ||
+		c.request.Documents[0] != (videocutcompute.SearchDocument{Scene: "海面", Summary: "近景", What: "鲸鱼"}) ||
+		c.request.Documents[1] != (videocutcompute.SearchDocument{}) {
+		t.Fatalf("got %v, %v, request %+v", got, err, c.request)
+	}
+}
+
+// rankRetrieval ranks every beat of a c card above the x cards' and gives
+// it words too far off for KeepSegment; the x cards' words are kept.
+type rankRetrieval struct{ Compute }
+
+func (rankRetrieval) Retrieve(_ context.Context, r videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
+	var off, near []videocutcompute.SearchMatch
+	for i, d := range r.Documents {
+		if strings.HasPrefix(d.What, "x") {
+			near = append(near, videocutcompute.SearchMatch{Index: i, Text: &videocutcompute.SearchText{Dense: .65}})
+		} else {
+			off = append(off, videocutcompute.SearchMatch{Index: i, Text: &videocutcompute.SearchText{Dense: .1}})
+		}
+	}
+	matches := append(off, near...)
+	for i := range matches {
+		matches[i].Score = 1 / float64(61+i)
+	}
+	return matches, nil
+}
+
+// A draft's text search drops irrelevant beats before it takes six, as
+// 找片段 does: those ranked first neither take a relevant beat's place nor
+// are made up for by fewer results.
+func TestDraftSearchTakesSixRelevantBeats(t *testing.T) {
+	var extra []videocutcompute.CatalogCard
+	for i := range 7 {
+		at := float64(4 * i)
+		extra = append(extra, card("x"+string(rune('1'+i)), videoA, at, at+4, []float64{at + 1}, "海边", "全景"))
+	}
+	env := newEditEnv(t, extra...)
+	env.store.jobCompute = rankRetrieval{}
+	env.search.hits = []photos.WindowMatch{{AssetID: videoB, Window: 5, Score: .66}}
+	draft, err := env.store.VersionDraft(t.Context(), editOwner, env.version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := env.store.DraftCandidates(t.Context(), editOwner, draft.ID, domain.CandidateQuery{Shot: 1, Q: "海"})
+	var got []string
+	for _, c := range found.Results {
+		got = append(got, c.Beat)
+	}
+	if err != nil || !slices.Equal(got, []string{"x1/1", "x2/1", "x3/1", "x4/1", "x5/1", "x6/1"}) {
+		t.Fatalf("found %v, %v", got, err)
+	}
+}
+
+type stalledRetrieval struct{ Compute }
+
+func (stalledRetrieval) Retrieve(ctx context.Context, _ videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A draft's text search that runs out of time is search_unavailable, as
+// 找片段 is, not an internal error.
+func TestDraftSearchOutOfTimeIsUnavailable(t *testing.T) {
+	env := newEditEnv(t)
+	env.store.jobCompute = stalledRetrieval{}
+	ShortenAssistantSearch(t, 10*time.Millisecond)
+	env.search.hits = []photos.WindowMatch{{AssetID: videoA, Window: 15, Score: .88}}
+	draft, err := env.store.VersionDraft(t.Context(), editOwner, env.version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.DraftCandidates(t.Context(), editOwner, draft.ID, domain.CandidateQuery{Shot: 1, Q: "山"}); !errors.Is(err, domain.ErrSearchUnavailable) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A video whose content the library replaced since it was analysed is left
+// out of both searches: its old descriptions no longer show it.
+func TestRetrievalSkipsAVideoWhoseContentWasReplaced(t *testing.T) {
+	env := newEditEnv(t)
+	c := &captureRetrieval{}
+	env.store.jobCompute = c
+	env.grants.replaced = map[string]bool{videoB: true}
+	env.search.hits = []photos.WindowMatch{{AssetID: videoA, Window: 15, Score: .88}}
+	videos := []videoHead{{AssetID: videoA, ObjectID: "object:" + videoA, Windows: windowsOf(20)}, {AssetID: videoB, ObjectID: "object:" + videoB, Windows: windowsOf(6)}}
+	input := domain.VenusSearchInput{In: domain.VenusFillInput{Catalog: []string{"c"}, Cards: map[string]videocutcompute.CatalogCard{
+		"c": {ID: "c", Video: videoB, Start: 2, End: 6, Times: []float64{2}, Answer: json.RawMessage(`{"beats":[{"what":"鲸鱼"}]}`)},
+	}}}
+	got, err := env.store.retrieve(t.Context(), "grant:1", "鲸鱼", input, videos)
+	if err != nil || len(got) != 0 || len(c.request.Documents) != 0 {
+		t.Fatalf("got %v, %v, request %+v", got, err, c.request)
 	}
 }
