@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { CreateMemberShare, MemberShareJob, SaveMemberShare, Space } from "../api.generated";
@@ -11,6 +11,7 @@ import {
   message,
   notice,
   readCursors,
+  recipient,
   saveJob,
   shareCreations,
   sharedAt,
@@ -176,6 +177,46 @@ it("summarises what is unread when the desktop opens", async () => {
   );
   expect(await screen.findByText("有未读的分享")).toBeTruthy();
   expect(screen.getByText("1 个收到的分享有新内容")).toBeTruthy();
+});
+
+it.each([
+  { through: "the summary", received: 0, shows: "我发出的分享" },
+  { through: "the rail", received: 0, shows: "我发出的分享" },
+  { through: "the summary", received: 1, shows: "收到的分享" },
+])("opened through $through with $received received and 1 sent share unread, lists $shows", async (opened) => {
+  vi.useFakeTimers();
+  const toAlice = memberShare({
+    id: "s2",
+    sender: { id: "carol", username: "Carol" },
+    entries: [{ id: "note", path: "便条.txt", isDir: false, size: 1 }],
+    recipients: [recipient("alice")],
+  });
+  const received = opened.received ? [toAlice] : [];
+  const sent = [memberShare({ recipients: [recipient("bob", { lastMessage: 2, senderReadThrough: 1 })] })];
+  server.use(...sharesHandlers({ received, sent, userId: "alice" }));
+  function Desk() {
+    const [open, setOpen] = useState(false);
+    return (
+      <SharesProvider userId="alice" active={open} windowVisible={open} onOpen={() => setOpen(true)}>
+        <button onClick={() => setOpen(true)}>打开分享</button>
+        {open && <SharesPanel />}
+      </SharesProvider>
+    );
+  }
+  render(<Desk />);
+  await tick();
+  fireEvent.click(screen.getByRole("button", { name: opened.through === "the rail" ? "打开分享" : /有未读的分享/ }));
+  await tick();
+  const list = () => screen.getByRole("button", { name: /^(收到的分享|我发出的分享)$/, pressed: true });
+  expect(list()).toHaveAccessibleName(opened.shows);
+  const rows = within(screen.getByRole("navigation", { name: "分享列表" }));
+  expect(rows.getByRole("button", { name: opened.received ? /便条.txt/ : /计划.txt/ })).toBeVisible();
+
+  // Counts that change while the window is open leave the list the member is reading.
+  received.length = 0;
+  if (!opened.received) received.push(toAlice);
+  await tick(30_000);
+  expect(list()).toHaveAccessibleName(opened.shows);
 });
 
 it("groups live replies of one conversation into a single toast", async () => {
