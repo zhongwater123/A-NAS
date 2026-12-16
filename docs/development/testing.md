@@ -81,6 +81,7 @@ scripts/build-system-test-image.sh && make app-docker-test
 | `internal/appstore/engine` 的 5 个真实 Docker 测试 | 构建标签 `dockerintegration` | 系统测试作业，[`app-docker-test.sh`](../../scripts/app-docker-test.sh) 要求它们出现并通过 |
 | `ai/tests` 中伙伴与桌面 MCP 服务器的 `SdkPathTests`、`test_worker.ScorerBundleTest` | 缺 MCP SDK 或 pydantic | `make ai-sdk-test`，缺 SDK 即失败 |
 | `internal/httpapi` 的 `TestTheProductServiceKeepsToTheContractForWhatAToolAsks` | 没有 `ANAS_CONTRACT_TOOL` 时跳过：直接 `go test`，以及 `make race-test` | `make test` 安装 Schemathesis 并设置它；工具装不上、或没有问到该问的操作即失败，见[服务端的契约测试](api-contract.md#服务端的契约测试) |
+| `cmd/anas-api` 的 `TestTheProgramDeletesDueAccountsAndTakesScheduledSnapshots` | 没有构建 Web UI 时跳过：直接 `go test`，以及 `make race-test` | `make test` 先构建 Web UI；没有它时 `internal/webui` 的测试同时失败 |
 | `deploy/network/test_phone_hotspot.py` 的 2 个网络测试 | 要隔离的 root 网络 | 系统测试（[`system-test.sh`](../../scripts/system-test.sh)） |
 
 没有检查运行：
@@ -273,13 +274,14 @@ docker run --rm --privileged -e CGO_ENABLED=1 \
 - 能生成就生成：接缝两边有一边能导出 JSON Schema 时，另一边按它校验，不再手写一份。
 - 剪辑中心已共用[没有待规划任务的回答](../../ai/tests/fixtures/montage-no-work.json)。成功领取、简报、答案、填槽请求与选段还没有共用的样例（[规划会话的“测试”](../architecture/montage-planning-session.md#测试)）。
 - 恢复类测试走到恢复后的下一次操作。比如[家庭恢复](../../internal/family/family_test.go)：用 Go 建库，运行真实 Python 导入工具，再用 Go 兑换恢复码，核对原宝宝 ID、家长权限和审计时间格式；另测恢复后的最后一位家长退出，仍需要新的恢复码。只看导入工具的退出码，不能证明这些行为。
+- 升级前的备份与更新失败后的恢复写在两处：软件包的 `preinst` 复制，更新服务的脚本放回。[`restore_test.go`](../../internal/systemupdate/updater/restore_test.go) 把两份脚本按原样接着运行，只把路径换到临时目录，再比较每个数据库的内容。数据卷上的数据库清单从 `preinst` 读出，所以只在 `preinst` 里加一个数据库时，这个测试会失败。
 - 对客户端承诺的准确边界，从客户端断言，不把正常波动时的容差带到边界。[SMB 系统测试](../../scripts/system-test.sh)在临时小卷低于保留线时用 `smbclient du` 断言可用空间恰为零。它证明客户端看到的数值，不证明服务端拒绝越线写入。
 
 ## 系统测试
 
 root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不到正式 systemd unit 的沙箱。[ADR 0008 升级后 Web 文件无法使用](../investigations/2026-10-08-host-agent-loses-setuid-under-systemd.md)正是这类缺口。系统测试在以 systemd 为 PID 1 的 Debian 13 容器中，从签名软件源用 apt 安装 A-NAS 的软件包（[ADR 0034](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)），再按用户检查：
 
-- 软件包：先装上一 release、再升级到本 release，`a-nas-check` 通过，`dpkg --verify` 没有差异；软件源里被改过的包、签名之后被改过的索引，apt 都拒绝；本机设置从 `site.conf` 经 `a-nas-site` 生效；升级前数据库被复制；升级带上本版本的 `a-nas-archive-keyring`，回滚不降级它；
+- 软件包：先装上一 release、再升级到本 release，`a-nas-check` 通过，`dpkg --verify` 没有差异；软件源里被改过的包、签名之后被改过的索引，apt 都拒绝；本机设置从 `site.conf` 经 `a-nas-site` 生效；升级前系统盘、相册、共享与家庭的数据库被复制；升级带上本版本的 `a-nas-archive-keyring`，回滚不降级它；
 - [模拟安装中断](../../scripts/system-test.sh)要等更新服务写入 `installing` 且 dpkg 正在解包。只按进程名中断可能打断安装前的只读检查。恢复后若再次提供安装，须核对所有包（含依赖）的状态和版本都没改变，且 `dpkg --audit` 成功、无输出，见[安装中断电或重启](../specs/system-update.md#安装中断电或重启)；
 - 装好的单元经与 NAS 相同版本的 `systemd-analyze verify` 校验，警告也算失败。`make ops-check` 的 grep 只核对单元中的约定值，不做这项：校验要求单元启动的命令与依赖的单元都存在，开发机与 CI 的检查作业没有它们；
 - Host Agent 保留 `CAP_SETUID`/`CAP_SETGID` 并通过启动自检；

@@ -2739,7 +2739,8 @@ check "web search turned off stays off across an upgrade" test "$(systemctl is-a
 rm -f /var/lib/a-nas-host/web-search-disabled
 systemctl start anas-search
 check "the upgrade copied the databases first" \
-  test -n "$(find /var/backups/a-nas -path '*/system-disk/control.db')" -a -n "$(find "$data/.a-nas-backups" -path '*/photos/catalog.db')"
+  test -n "$(find /var/backups/a-nas -path '*/system-disk/control.db')" -a -n "$(find "$data/.a-nas-backups" -path '*/photos/catalog.db')" \
+  -a -n "$(find "$data/.a-nas-backups" -path '*/shares/catalog.db')" -a -n "$(find "$data/.a-nas-backups" -path '*/family/family.db')"
 check "the databases' copies are root's alone" \
   test "$(stat -c '%U %a' /var/backups/a-nas):$(stat -c '%U %a' "$data/.a-nas-backups")" = 'root 700:root 700'
 # The data volume's copies share the catalog's blocks: reflinked, not
