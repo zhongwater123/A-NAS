@@ -4,10 +4,10 @@ import { FormEvent, useEffect, useEffectEvent, useState } from "react";
 
 import { composing } from "../lib/keys";
 import feedbackStyles from "../ui/feedback.module.css";
+import { useReturnFocus } from "../ui/useReturnFocus";
 import { listAlbums, type PhotoAlbum, type PhotoAsset, type PhotoLibrary, thumbnailURL } from "./api";
 import { assetsLabel, type Caller, canEditAlbum, libraryName, ownLibrary, sharedLibrary } from "./model";
 import styles from "./photos.module.css";
-import { useReturnFocus } from "./useReturnFocus";
 
 interface Props {
   caller: Caller;

@@ -7,10 +7,10 @@ import { addRecord, babyAvatarURL, type FamilyBaby, familyError, requestKey } fr
 import { batchByDay, dayOf, inAlbum, needsCopy, sharedIdOf, toShared } from "../family/fromLibrary";
 import { initial } from "../people/PersonAvatar";
 import feedbackStyles from "../ui/feedback.module.css";
+import { useReturnFocus } from "../ui/useReturnFocus";
 import type { PhotoAsset } from "./api";
 import { assetsLabel } from "./model";
 import styles from "./photos.module.css";
-import { useReturnFocus } from "./useReturnFocus";
 
 interface Props {
   assets: PhotoAsset[];

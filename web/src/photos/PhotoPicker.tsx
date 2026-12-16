@@ -3,6 +3,7 @@ import { Dialog } from "radix-ui";
 import { useCallback, useRef, useState } from "react";
 
 import feedbackStyles from "../ui/feedback.module.css";
+import { useReturnFocus } from "../ui/useReturnFocus";
 import { AssetGrid } from "./AssetGrid";
 import { listTimeline, type PhotoAlbum, type PhotoAsset } from "./api";
 import { Empty } from "./Collections";
@@ -10,7 +11,6 @@ import { clampRowHeight } from "./layout";
 import type { ScrollerHandle } from "./PhotoScroller";
 import styles from "./photos.module.css";
 import { useSelection } from "./selection";
-import { useReturnFocus } from "./useReturnFocus";
 
 interface Props {
   // The library picked from and the name it goes by: an album to add to, or
