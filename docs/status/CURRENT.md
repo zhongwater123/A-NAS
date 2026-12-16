@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间：2026-12-09
+更新时间：2026-12-16
 
 本页是目录：只记当前事实、阻塞、待用户决定的事与下一步，每条一两行，细节在链接的文档中。使用者可见的变化见 [CHANGELOG](../../CHANGELOG.md)，版本范围见[发布记录](../releases/README.md)，决定的经过见[决定记录](../decisions/README.md)与 [ADR](../adr/README.md)。每次部署前的本页存为同目录下按安装日期命名的快照（如 [2026-11-10](2026-11-10.md)），规则见[文档系统](../README.md#写入规则)第 8 条。
 
@@ -41,18 +41,18 @@
 
 ## 下一步
 
-已部署功能的实机验收逐项写在验收手册，这里只有第 2 条指向它。
+已部署功能的实机验收逐项写在验收手册（第 2 条）。
 
 1. 完成 v1.0.1 闭环：重建 Samba 凭据后，按[实机配置与验收手册](../runbooks/provision-v1.0.1-experimental-storage.md#功能验收)完成全部验收项，全部通过后才打标签。
 2. 按[已部署功能的实机验收手册](../runbooks/accept-features-on-experimental-nas.md)逐模块核对；每完成一节，就从手册中删去这一节。
 3. Frank 的 Demo 样机上已安装的 OpenList 仍在用默认密码，需在应用中修改。
-4. 处理架构审查 [#159](https://github.com/zhongwater123/A-NAS/issues/159) 与开发实践审查 [#217](https://github.com/zhongwater123/A-NAS/issues/217) 索引中仍开放的问题。
+4. 处理各次审查索引中仍开放的问题：[#159](https://github.com/zhongwater123/A-NAS/issues/159)、[#267](https://github.com/zhongwater123/A-NAS/issues/267)、[#319](https://github.com/zhongwater123/A-NAS/issues/319)、[#357](https://github.com/zhongwater123/A-NAS/issues/357)，以及单列的 [#189](https://github.com/zhongwater123/A-NAS/issues/189)、[#218](https://github.com/zhongwater123/A-NAS/issues/218)、[#222](https://github.com/zhongwater123/A-NAS/issues/222)。
 5. 家庭中心 M2：认领、隐藏（[规格](../specs/family-center.md)）。
 6. 家庭局域网版的 NAS 侧（发现、配对、HTTPS）：等“开始做”（[决定](../decisions/2026-11-09-home-network-first.md)）。
 7. 硬盘用途 M3：更改冗余方式、移除硬盘（[规格](../specs/disk-roles-and-redundancy.md)）。
 8. 设备镜像：用存档密钥构建正式镜像，按[手册](../runbooks/build-device-image.md)写到真机试点；实验 NAS 改用镜像以 AI 助手 V1 验收通过为前提。
-9. 剪辑中心：allin1 版权待议；二次编辑的界面按新交互重做，先写新的 ADR 与规格（[#632](https://github.com/zhongwater123/A-NAS/issues/632)），再拆 #596 的子 issue；导出与修改稿、重剪从修改稿出发两处要先定（[ADR 0039 的修订说明](../adr/0039-edit-montage-films-as-server-side-drafts-saved-as-new-versions.md#实现与后续修订2026-11-25)）；已有的服务端见[实施方案](../architecture/montage-center.md#出片后的二次编辑)。
-10. 共享工作区：实机验收 M1（共享页面与 agent 修改），再做 M2 的批注与版本对比（[规格](../specs/shared-workspace.md)）。
+9. 剪辑中心：按 PRD v3 的改版在长期分支 `videocut-center` 上做（[#689](https://github.com/zhongwater123/A-NAS/issues/689)，[ADR 0041](https://github.com/zhongwater123/A-NAS/blob/videocut-center/docs/adr/0041-edit-venus-films-on-one-timeline-per-project.md)），取代 ADR 0039 的二次编辑；allin1 版权待议。
+10. 共享工作区 M2：批注与版本对比（[规格](../specs/shared-workspace.md)）。
 11. 墨水屏（第一批、早上的“今天”一页、第二批的门口屏与宝宝屏，[#688](https://github.com/zhongwater123/A-NAS/pull/688)、[#707](https://github.com/zhongwater123/A-NAS/pull/707)、[#868](https://github.com/zhongwater123/A-NAS/pull/868)）：在实验 NAS 上用真屏跑一遍（[规格](../specs/eink-screens.md)，#503，上线清单 #687）；待定项在 [ADR 0042](../adr/0042-let-eink-screens-read-their-picture-with-device-tokens-the-family-service-keeps.md)（proposed）。
 12. 后续能力：外部备份（[#27](https://github.com/zhongwater123/A-NAS/issues/27)，依赖 USB 存储 [#25](https://github.com/zhongwater123/A-NAS/issues/25) 或第二块硬盘）；账号数据导出（[#26](https://github.com/zhongwater123/A-NAS/issues/26)）；运行中热插拔与自动恢复；把密码校验与会话签发移到 Host Agent（[#98](https://github.com/zhongwater123/A-NAS/issues/98) 的 E01）。
 13. 低端参考机 RK3588（[里程碑](../releases/rk3588-arm64-milestone-2026-11-18.md)）：先写多架构 ADR，再从 `main` 重做完整产品的 arm64 构建（[#712](https://github.com/zhongwater123/A-NAS/issues/712)）；板上触控、输入与联网待验收。

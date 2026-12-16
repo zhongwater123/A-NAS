@@ -55,7 +55,7 @@
 ## 验证
 
 - 检查不访问实验 NAS，只写可丢弃的构建产物，可直接运行。纯文档跑 `make docs-check`；Go、构建、CI 或跨模块契约跑 `make check`（要联网，新的漏洞公告会让它在代码没变时失败：先升级受影响的依赖）；其他变更跑能证明结果的最小检查。细节见[测试与验证](docs/development/testing.md)。
-- 先跑相关的单个测试：`go test ./internal/<包> -run <名称>`、`cd web && npx vitest run src/<文件>`、`cd ai && python3 -m unittest <模块>`；Windows 上 Go 在 WSL 中运行。改完全部文件再一次格式化、一次门禁：几个会话共用 WSL，每多一轮都要多等几十分钟。
+- 先跑相关的单个测试：`go test ./internal/<包> -run <名称>`、`cd web && npx vitest run src/<文件>`、`cd ai && python3 -m unittest <模块>`；Windows 上 Go 在 WSL 中运行。改完全部文件再一次格式化、一次门禁：几个会话共用服务器与 WSL，每多一轮都要多等几十分钟。
 - 提交前运行 `make fmt`（编辑后的钩子也会运行）；改并发代码另跑 `make race-test`。
 - 跨进程接缝（服务之间、Go 与 Python、服务与 Hermes）两边的测试读同一份样例（[跨进程契约](docs/development/testing.md#跨进程契约)）；AI 助手与剪辑规划交部署前，跑一次带真实运行环境的系统测试。
 
