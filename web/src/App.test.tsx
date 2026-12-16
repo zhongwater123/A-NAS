@@ -335,6 +335,41 @@ describe("A-NAS v1.0.1 desktop", () => {
     expect(logins).toEqual([{ username: "owner", password: "correct horse battery staple" }]);
   });
 
+  it("sends a short password to sign in and shows the server's answer", async () => {
+    const logins: unknown[] = [];
+    serveDesktop();
+    server.use(
+      http.get("/api/v1/session", ({ response }) => response.untyped(sessionExpired())),
+      http.post("/api/v1/session", async ({ request, response }) => {
+        logins.push(await request.json());
+        return response(401).json(apiError("invalid_credentials"));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await screen.findByLabelText("账号"), "owner");
+    const password = screen.getByLabelText("密码");
+    // jsdom holds no form back for a minimum length; a browser does, with a bubble over the button.
+    expect(password).not.toHaveAttribute("minlength");
+    await user.type(password, "correct");
+    await user.click(screen.getByRole("button", { name: "登录" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("账号或密码不正确");
+    expect(logins).toEqual([{ username: "owner", password: "correct" }]);
+  });
+
+  it("asks for a password of twelve characters when the device is set up", async () => {
+    // /api/v1/setup/admin is not served: a request to it fails the test.
+    serveDesktop({ setup: { setupRequired: true } });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await screen.findByLabelText("账号"), "owner");
+    const password = screen.getByLabelText("密码");
+    expect(password).toHaveAttribute("minlength", "12");
+    await user.type(password, "correct");
+    await user.click(screen.getByRole("button", { name: "创建管理员并启用" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/12/);
+  });
+
   it("asks for a session that lasts until sign-out on the local console", async () => {
     window.history.replaceState(null, "", "/?local-console=1");
     try {
