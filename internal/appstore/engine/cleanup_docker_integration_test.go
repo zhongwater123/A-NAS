@@ -52,7 +52,9 @@ func TestRealDockerBoundsLogsAndCleansAppResources(t *testing.T) {
 			if err := os.Mkdir(build, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(build, "Dockerfile"), []byte("FROM "+base+"\nLABEL anas.cleanup-test="+id+"\nVOLUME [\"/anonymous\"]\n"), 0o600); err != nil {
+			// The base image stops systemd, with a signal a program as PID 1
+			// ignores: every stop would wait out its ten seconds.
+			if err := os.WriteFile(filepath.Join(build, "Dockerfile"), []byte("FROM "+base+"\nSTOPSIGNAL SIGKILL\nLABEL anas.cleanup-test="+id+"\nVOLUME [\"/anonymous\"]\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			docker("build", "--network=none", "-t", image, build)
