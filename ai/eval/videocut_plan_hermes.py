@@ -203,29 +203,31 @@ def text_of(content: object) -> str:
     return ""
 
 
-def shown(messages: list, tools: tuple[str, ...]) -> list[int]:
-    """The length of each result of the tools named, as the model was shown it, in the conversation's order: the
-    chat messages of role tool, paired with the assistant's calls by their ids. A tool is named as the model's list
-    names it, or by its own name at the end of that."""
+def shown(messages: list, tools: tuple[str, ...]) -> dict[str, int]:
+    """The length of each result of the tools named, as the model was shown it, by its call's id: the chat messages
+    of role tool, paired with the assistant's calls. A tool is named as the model's list names it, or by its own name
+    at the end of that."""
     names = {}
     for message in messages:
         for called in (message.get("tool_calls") or []) if isinstance(message, dict) else []:
             names[called.get("id")] = (called.get("function") or {}).get("name", "")
-    return [len(text_of(message.get("content"))) for message in messages
+    return {message.get("tool_call_id"): len(text_of(message.get("content"))) for message in messages
             if isinstance(message, dict) and message.get("role") == "tool"
-            and any(names.get(message.get("tool_call_id"), "").endswith(tool) for tool in tools)]
+            and any(names.get(message.get("tool_call_id"), "").endswith(tool) for tool in tools)}
 
 
-def cut(round_: ev.Round, messages: list, stopped: str | None = None) -> bool:
-    """Whether the model was never shown a brief as long as the stand-in's imitation of Hermes says it is. The two
-    sides are not paired by their order: calls made together reach the stand-in in any, and one that the MCP server or
-    Hermes answered itself never reaches it. A stopped round may lack its last brief: the gateway logs a request once
-    it is answered, and the one that brought the brief was not."""
+def cut(round_: ev.Round, conversations: list[list], stopped: str | None = None) -> bool:
+    """Whether the model was never shown a brief as long as the stand-in's imitation of Hermes says it is, in any of
+    the round's requests (their messages): Hermes compresses a conversation grown long, and a brief may be whole only
+    in the longest request or only in a later, shorter one. The two sides are not paired by their order: calls made
+    together reach the stand-in in any, and one that the MCP server or Hermes answered itself never reaches it. A
+    stopped round may lack its last brief: the gateway logs a request once it is answered, and the one that brought
+    the brief was not."""
     for tool in ("brief", "shots-brief"):
         calls = [call for call in round_.calls if call["tool"] == tool]
-        seen = shown(messages, (ev.NAMES[tool],))
-        unseen = {call["chars"] for call in calls if call["status"] == "brief"} - set(seen)
-        if unseen and not (stopped and len(seen) < len(calls)):
+        seen = {result for messages in conversations for result in shown(messages, (ev.NAMES[tool],)).items()}
+        unseen = {call["chars"] for call in calls if call["status"] == "brief"} - {chars for _, chars in seen}
+        if unseen and not (stopped and len({called for called, _ in seen}) < len(calls)):
             return True
     return False
 
@@ -333,7 +335,7 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
     # The gateway writes a request's record once its answer has gone back, before Hermes reads the answer.
     found = requests(log, account, began, time.time())
     (folder / "requests.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in found), encoding="utf-8")
-    longest = max((r.get("messages") for r in found if isinstance(r.get("messages"), list)), key=len, default=[])
+    conversations = [r["messages"] for r in found if isinstance(r.get("messages"), list)]
     if not error and round_.broke:
         error = f"the evaluation's own stand-in failed: {'; '.join(round_.broke)}"[:500]
     if not error and not found:
@@ -344,7 +346,7 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
         "rulesChars": sum(len(text) for text in round_.rules.values()), "messages": said, **ev.measure(case, round_),
         "silent": words.strip() == ev.SILENT,
         **spent(model, found), "seconds": seconds,
-        "stopped": stopped, "error": error or ("a brief was cut before the model read it" if longest and cut(round_, longest, stopped) else ""),
+        "stopped": stopped, "error": error or ("a brief was cut before the model read it" if conversations and cut(round_, conversations, stopped) else ""),
         "calls": round_.calls, "film": ev.film(case, round_)}
     ev.keep_round(folder, round_)
     (folder / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
