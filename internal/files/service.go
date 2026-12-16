@@ -317,11 +317,12 @@ func (s *Service) trashEntry(ctx context.Context, actor accounts.User, spaceID, 
 		return TrashItem{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	from, to := below(oldRelative)
 	if _, err := tx.ExecContext(ctx, `
 UPDATE entries
 SET relative_path = ? || substr(relative_path, length(?) + 1), trashed = 1, trash_id = ?
-WHERE space_id = ? AND trashed = 0 AND (relative_path = ? OR substr(relative_path, 1, length(?) + 1) = ? || '/')`,
-		trashRelative, oldRelative, trashID, spaceID, oldRelative, oldRelative, oldRelative); err != nil {
+WHERE space_id = ? AND trashed = 0 AND (relative_path = ? OR relative_path >= ? AND relative_path < ?)`,
+		trashRelative, oldRelative, trashID, spaceID, oldRelative, from, to); err != nil {
 		rollback()
 		return TrashItem{}, err
 	}
@@ -985,10 +986,11 @@ func (s *Service) Move(ctx context.Context, actor accounts.User, entryID, target
 		return Entry{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	from, to := below(oldRelative)
 	if _, err := tx.ExecContext(ctx, `
 UPDATE entries SET relative_path = ? || substr(relative_path, length(?) + 1)
-WHERE space_id = ? AND trashed = 0 AND (relative_path = ? OR substr(relative_path, 1, length(?) + 1) = ? || '/')`,
-		newRelative, oldRelative, spaceID, oldRelative, oldRelative, oldRelative); err != nil {
+WHERE space_id = ? AND trashed = 0 AND (relative_path = ? OR relative_path >= ? AND relative_path < ?)`,
+		newRelative, oldRelative, spaceID, oldRelative, from, to); err != nil {
 		rollback()
 		return Entry{}, err
 	}

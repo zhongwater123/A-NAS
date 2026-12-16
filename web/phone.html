@@ -192,7 +192,10 @@
         const url = new URL(state.path || "/", location.origin);
         if (state.touch) url.searchParams.set("touch", "");
         else url.searchParams.delete("touch");
-        return url.pathname + url.search.replace("touch=", "touch") + url.hash;
+        // With this server's own address in front, so that a typed address never
+        // leaves it: a path without its leading slash can hold another scheme.
+        const path = url.pathname.startsWith("/") ? url.pathname : `/${url.pathname}`;
+        return location.origin + path + url.search.replace("touch=", "touch") + url.hash;
       };
 
       for (const device of devices) {

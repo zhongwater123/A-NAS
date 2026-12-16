@@ -295,6 +295,59 @@ func TestUnusableDiskObservationsCannotBePlanned(t *testing.T) {
 	}
 }
 
+// Erasing a disk starts with this refusal. Each case makes the disk a plan
+// takes unfit in one way only, so that losing one condition fails here, also
+// where another condition holds for the same disk in real life.
+func TestEachReasonAloneKeepsADiskOutOfAPlan(t *testing.T) {
+	const diskID = "disk:fake-data-01"
+	plan := func(t *testing.T, change func(*hoststate.Disk)) error {
+		t.Helper()
+		state, err := fake.NewHealthy().Read(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for i := range state.Disks {
+			if state.Disks[i].ID.String() == diskID {
+				change(&state.Disks[i])
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("the healthy host has no %s", diskID)
+		}
+		service := newService(t, &stateReader{state: state}, &recordingExecutor{}, storage.Options{})
+		_, err = service.PlanVolume(t.Context(), storageAdministrator, []string{diskID}, "")
+		return err
+	}
+	if err := plan(t, func(*hoststate.Disk) {}); err != nil {
+		t.Fatalf("the disk as it is cannot be planned, so the cases below show nothing: %v", err)
+	}
+	for name, change := range map[string]func(*hoststate.Disk){
+		"its observation has an issue": func(d *hoststate.Disk) {
+			d.ObservationIssues = []hoststate.DiskObservationIssue{hoststate.DiskReadOnly}
+		},
+		"no capacity":                func(d *hoststate.Disk) { d.CapacityBytes = 0 },
+		"no model":                   func(d *hoststate.Disk) { d.Model = " " },
+		"the system disk":            func(d *hoststate.Disk) { d.Role = hoststate.DiskRoleSystem },
+		"attached by USB":            func(d *hoststate.Disk) { d.Transport = hoststate.TransportUSB },
+		"attached in an unknown way": func(d *hoststate.Disk) { d.Transport = hoststate.TransportUnknown },
+		"removable":                  func(d *hoststate.Disk) { d.Removable = true },
+		"in use":                     func(d *hoststate.Disk) { d.InUse = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := plan(t, change); !errors.Is(err, storage.ErrDiskNotEligible) {
+				t.Fatalf("PlanVolume() = %v, want ErrDiskNotEligible", err)
+			}
+		})
+	}
+	// A disk of a data volume says that the host has one, which refuses
+	// every plan to create another.
+	if err := plan(t, func(d *hoststate.Disk) { d.Role = hoststate.DiskRoleData }); !errors.Is(err, storage.ErrVolumeExists) {
+		t.Errorf("a disk of a data volume: PlanVolume() = %v, want ErrVolumeExists", err)
+	}
+}
+
 func (r *stateReader) Read(ctx context.Context) (hoststate.State, error) {
 	r.reads++
 	if err := ctx.Err(); err != nil {

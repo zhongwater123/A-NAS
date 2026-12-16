@@ -410,6 +410,32 @@ describe("the VNAS window", () => {
     cleanup();
     expect(shown()).toBeNull();
   });
+
+  it("reads the conversations again for a new one's name, unless it is closed first", async () => {
+    await open();
+    const requests = vi.spyOn(globalThis, "fetch");
+    const lists = () =>
+      requests.mock.calls.filter(([input]) =>
+        new URL(input instanceof Request ? input.url : input, location.href).pathname.endsWith("/assistant/sessions"),
+      ).length;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await emit("message.complete", { status: "complete" });
+      expect(lists()).toBe(1);
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(lists()).toBe(2);
+
+      await emit("message.complete", { status: "complete" });
+      expect(lists()).toBe(3);
+      cleanup();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(lists()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      requests.mockRestore();
+    }
+  });
+
   it("does not move the companion for a conversation whose prompt from this window did not go in", async () => {
     await open();
     // The turn the conversation was running when it opened ends.

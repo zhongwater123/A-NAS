@@ -343,6 +343,69 @@ func TestRejectingAScriptAnswersDeny(t *testing.T) {
 	}
 }
 
+// Every member's approvals are their own: another member signed in to the same
+// device neither sees a card nor decides or answers it, and what they send
+// reaches neither Hermes nor the executor. The owner can still decide after.
+func TestAnotherMemberNeitherSeesNorDecidesAnApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt, card string
+		// others are what bob tries on alice's card; confirm is alice's.
+		others            []string
+		confirm, body     string
+		status, heard     string
+		executorCallsThen int
+	}{
+		{"a change", "write", "req-1", []string{"confirm", "reject"}, "confirm", `{}`, "applied", "once", 1},
+		{"a command", "rm", "req-3", []string{"confirm", "reject"}, "confirm", `{}`, cardApproved, "once", 0},
+		{"a question", "ask", "srq-00000000000b", []string{"answer", "reject"}, "answer", `{"answers":{"q1":"照片"}}`, cardAnswered, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			w := h.open()
+			w.call("session.create", `{"cols":80}`)
+			w.send("prompt.submit", `{"session_id":"`+fakeRuntime+`","text":"`+tc.prompt+`"}`)
+			w.waitFor(cardIs(cardAwaiting))
+
+			bob := func(method, path, body string) *httptest.ResponseRecorder {
+				request := httptest.NewRequest(method, PathPrefix+path, strings.NewReader(body))
+				request.Header.Set("Content-Type", "application/json")
+				ctx := accounts.WithUser(accounts.WithSessionToken(request.Context(), "bob-session"), accounts.User{ID: "u-bob", Username: "bob"})
+				recorder := httptest.NewRecorder()
+				h.api.ServeHTTP(recorder, request.WithContext(ctx))
+				return recorder
+			}
+			if list := bob(http.MethodGet, "/approvals", ""); list.Code != http.StatusOK || strings.Contains(list.Body.String(), tc.card) {
+				t.Errorf("bob's approvals = %d %s, want none of alice's", list.Code, list.Body)
+			}
+			for _, decision := range tc.others {
+				body := `{}`
+				if decision == tc.confirm {
+					body = tc.body
+				}
+				if answer := bob(http.MethodPost, "/approvals/"+tc.card+"/"+decision, body); answer.Code != http.StatusNotFound {
+					t.Errorf("bob's %s = %d %s, want 404", decision, answer.Code, answer.Body)
+				}
+			}
+			select {
+			case choice := <-h.serve.answered:
+				t.Fatalf("Hermes was answered %q by another member", choice)
+			case <-time.After(200 * time.Millisecond):
+			}
+			if calls, _ := h.changes.recorded(); len(calls) != tc.executorCallsThen {
+				t.Fatalf("executor calls after bob = %v, want %d", calls, tc.executorCallsThen)
+			}
+
+			if response := h.postJSON("/approvals/"+tc.card+"/"+tc.confirm, tc.body); response.StatusCode != http.StatusOK {
+				t.Fatalf("alice's %s = %d, want 200", tc.confirm, response.StatusCode)
+			}
+			w.waitFor(cardIs(tc.status))
+			if tc.heard != "" && h.serve.firstAnswer() != tc.heard {
+				t.Fatalf("Hermes heard %v, want %s", h.serve.answers, tc.heard)
+			}
+		})
+	}
+}
+
 func TestQuestionsAreAnsweredAsTheReplyToHermes(t *testing.T) {
 	h := newHarness(t)
 	w := h.open()

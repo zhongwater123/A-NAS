@@ -30,7 +30,7 @@
   min-height: 600px;
   overflow: hidden;
   color: white;
-  background: #031127 url("./assets/a-nas-wallpaper.png") center center / cover no-repeat;
+  background: #031127;
 }
 
 .desktop-shell::before,

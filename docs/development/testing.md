@@ -81,6 +81,7 @@ scripts/build-system-test-image.sh && make app-docker-test
 | `internal/appstore/engine` 的 5 个真实 Docker 测试 | 构建标签 `dockerintegration` | 系统测试作业，[`app-docker-test.sh`](../../scripts/app-docker-test.sh) 要求它们出现并通过 |
 | `ai/tests` 中伙伴与桌面 MCP 服务器的 `SdkPathTests`、`test_worker.ScorerBundleTest` | 缺 MCP SDK 或 pydantic | `make ai-sdk-test`，缺 SDK 即失败 |
 | `internal/httpapi` 的 `TestTheProductServiceKeepsToTheContractForWhatAToolAsks` | 没有 `ANAS_CONTRACT_TOOL` 时跳过：直接 `go test`，以及 `make race-test` | `make test` 安装 Schemathesis 并设置它；工具装不上、或没有问到该问的操作即失败，见[服务端的契约测试](api-contract.md#服务端的契约测试) |
+| `cmd/anas-api` 的 `TestTheProgramDeletesDueAccountsAndTakesScheduledSnapshots` | 没有构建 Web UI 时跳过：直接 `go test`，以及 `make race-test` | `make test` 先构建 Web UI；没有它时 `internal/webui` 的测试同时失败 |
 | `deploy/network/test_phone_hotspot.py` 的 2 个网络测试 | 要隔离的 root 网络 | 系统测试（[`system-test.sh`](../../scripts/system-test.sh)） |
 
 没有检查运行：
@@ -273,13 +274,14 @@ docker run --rm --privileged -e CGO_ENABLED=1 \
 - 能生成就生成：接缝两边有一边能导出 JSON Schema 时，另一边按它校验，不再手写一份。
 - 剪辑中心已共用[没有待规划任务的回答](../../ai/tests/fixtures/montage-no-work.json)。成功领取、简报、答案、填槽请求与选段还没有共用的样例（[规划会话的“测试”](../architecture/montage-planning-session.md#测试)）。
 - 恢复类测试走到恢复后的下一次操作。比如[家庭恢复](../../internal/family/family_test.go)：用 Go 建库，运行真实 Python 导入工具，再用 Go 兑换恢复码，核对原宝宝 ID、家长权限和审计时间格式；另测恢复后的最后一位家长退出，仍需要新的恢复码。只看导入工具的退出码，不能证明这些行为。
+- 升级前的备份与更新失败后的恢复写在两处：软件包的 `preinst` 复制，更新服务的脚本放回。[`restore_test.go`](../../internal/systemupdate/updater/restore_test.go) 把两份脚本按原样接着运行，只把路径换到临时目录，再比较每个数据库的内容。数据卷上的数据库清单从 `preinst` 读出，所以只在 `preinst` 里加一个数据库时，这个测试会失败。
 - 对客户端承诺的准确边界，从客户端断言，不把正常波动时的容差带到边界。[SMB 系统测试](../../scripts/system-test.sh)在临时小卷低于保留线时用 `smbclient du` 断言可用空间恰为零。它证明客户端看到的数值，不证明服务端拒绝越线写入。
 
 ## 系统测试
 
 root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不到正式 systemd unit 的沙箱。[ADR 0008 升级后 Web 文件无法使用](../investigations/2026-10-08-host-agent-loses-setuid-under-systemd.md)正是这类缺口。系统测试在以 systemd 为 PID 1 的 Debian 13 容器中，从签名软件源用 apt 安装 A-NAS 的软件包（[ADR 0034](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)），再按用户检查：
 
-- 软件包：先装上一 release、再升级到本 release，`a-nas-check` 通过，`dpkg --verify` 没有差异；软件源里被改过的包、签名之后被改过的索引，apt 都拒绝；本机设置从 `site.conf` 经 `a-nas-site` 生效；升级前数据库被复制；升级带上本版本的 `a-nas-archive-keyring`，回滚不降级它；
+- 软件包：先装上一 release、再升级到本 release，`a-nas-check` 通过，`dpkg --verify` 没有差异；软件源里被改过的包、签名之后被改过的索引，apt 都拒绝；本机设置从 `site.conf` 经 `a-nas-site` 生效；升级前系统盘、相册、共享与家庭的数据库被复制；升级带上本版本的 `a-nas-archive-keyring`，回滚不降级它；
 - [模拟安装中断](../../scripts/system-test.sh)要等更新服务写入 `installing` 且 dpkg 正在解包。只按进程名中断可能打断安装前的只读检查。恢复后若再次提供安装，须核对所有包（含依赖）的状态和版本都没改变，且 `dpkg --audit` 成功、无输出，见[安装中断电或重启](../specs/system-update.md#安装中断电或重启)；
 - 装好的单元经与 NAS 相同版本的 `systemd-analyze verify` 校验，警告也算失败。`make ops-check` 的 grep 只核对单元中的约定值，不做这项：校验要求单元启动的命令与依赖的单元都存在，开发机与 CI 的检查作业没有它们；
 - Host Agent 保留 `CAP_SETUID`/`CAP_SETGID` 并通过启动自检；
@@ -346,7 +348,7 @@ root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不
 
 ## 安全扫描
 
-依赖与公告：Dependabot 按[配置文件](../../.github/dependabot.yml)每月更新 Go 模块（含 `tools/` 下各工具的模块）、`web/` 与接口工具的 npm 包、`ai/` 的 uv 锁和工作流引用的 Action，只取发布满 7 天的版本，安全更新不等。已知漏洞由上文的 `make vuln-check` 检查：govulncheck 查产品与 `tools/` 下各 Go 工具的模块，只报代码可达的漏洞；pip-audit 查 AI 与网页搜索运行环境的 Python 锁；`npm audit --omit=dev` 查 Web 的运行依赖。Web 的开发依赖、`tools/` 下 npm 工具（`openapi`、`changelog`）的包和 `ai/requirements-dev.txt` 不在门禁中，有公告时只出现在 GitHub 的 Dependabot 告警中，同样先升级。助手运行环境按 Hermes 的锁安装（[`build-runtime.sh`](../../ai/assistant-spike/build-runtime.sh)），它和 [`companion-mcp-sdk.txt`](../../ai/assistant/companion-mcp-sdk.txt) 既不在门禁中，GitHub 的依赖图也看不到。`github.com/disintegration/imaging` 的告警 CVE-2023-36308 没有修复版本：交给 imaging 的图片都经 `imagerender.Decode` 解码，它拒绝像素超出调色板的图片，见[调查](../investigations/2026-11-17-imaging-panics-end-the-process.md)。仓库设置中另开着 GitHub 自带的密钥扫描与推送保护（2026-11-16 核对），它们只认服务商格式的密钥。
+依赖与公告：Dependabot 按[配置文件](../../.github/dependabot.yml)每月更新 Go 模块（含 `tools/` 下各工具的模块）、`web/` 与接口工具的 npm 包、`ai/` 的 uv 锁和工作流引用的 Action，只取发布满 7 天的版本，安全更新不等。已知漏洞由上文的 `make vuln-check` 检查：govulncheck 查产品与 `tools/` 下各 Go 工具的模块，只报代码可达的漏洞；pip-audit 查 AI、配乐分析与网页搜索运行环境的 Python 锁；`npm audit --omit=dev` 查 Web 的运行依赖。Web 的开发依赖、`tools/` 下 npm 工具（`openapi`、`changelog`）的包和 `ai/requirements-dev.txt` 不在门禁中，有公告时只出现在 GitHub 的 Dependabot 告警中，同样先升级。配乐分析的锁 [`deploy/montage-music/requirements.txt`](../../deploy/montage-music/requirements.txt) 不在 Dependabot 的每月更新里，它的安全更新也会失败：Dependabot 找不到 PyTorch 自己索引上的 `+cpu` 版本。有公告时按[升级依赖](../architecture/montage-music.md#升级依赖)手工重锁。助手运行环境按 Hermes 的锁安装（[`build-runtime.sh`](../../ai/assistant-spike/build-runtime.sh)），它和 [`companion-mcp-sdk.txt`](../../ai/assistant/companion-mcp-sdk.txt) 既不在门禁中，GitHub 的依赖图也看不到。`github.com/disintegration/imaging` 的告警 CVE-2023-36308 没有修复版本：交给 imaging 的图片都经 `imagerender.Decode` 解码，它拒绝像素超出调色板的图片，见[调查](../investigations/2026-11-17-imaging-panics-end-the-process.md)。仓库设置中另开着 GitHub 自带的密钥扫描与推送保护（2026-11-16 核对），它们只认服务商格式的密钥。
 
 工作流：`make ops-check` 先用 actionlint 检查语法与表达式，再用 zizmor 检查工作流与 Dependabot 配置的安全问题，如模板注入、检出后保留凭据、更新没有冷却期。zizmor 的版本由 `ai/requirements-dev.txt` 按哈希固定，`PATH` 上的版本不同即失败，安装见[静态检查](#静态检查)。设了 `GH_TOKEN` 时它还做在线审计，如固定的 Action 提交是否属于该仓库、Action 是否有已知公告；CI 的 `Project checks` 传入作业的只读令牌，本地没有令牌时只做离线审计。检出都写 `persist-credentials: false`，否则 zizmor 报 `artipacked`。
 
